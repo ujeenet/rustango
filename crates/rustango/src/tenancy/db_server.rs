@@ -347,6 +347,20 @@ impl std::fmt::Display for AdminUrl {
     }
 }
 
+/// Where tenants on a server connect: host (default `localhost`) and port
+/// (the backend's default); `None` for SQLite.
+fn place_of(
+    backend: BackendKind,
+    host: Option<&str>,
+    port: Option<i32>,
+) -> Option<crate::sql::server::ServerHost> {
+    if backend == BackendKind::Sqlite {
+        return None;
+    }
+    let port = port.map_or(Some(default_port(backend)), |p| u16::try_from(p).ok())?;
+    crate::sql::server::ServerHost::new(host.unwrap_or("localhost"), port).ok()
+}
+
 fn default_port(backend: BackendKind) -> u16 {
     match backend {
         BackendKind::MySql => 3306,
@@ -355,6 +369,11 @@ fn default_port(backend: BackendKind) -> u16 {
 }
 
 impl DbServer {
+    /// Where tenants on this server connect; `None` for SQLite.
+    pub(crate) fn server_host(&self) -> Option<crate::sql::server::ServerHost> {
+        place_of(self.backend, self.host.as_deref(), self.port)
+    }
+
     /// Whether an admin password is saved.
     #[must_use]
     pub fn has_password(&self) -> bool {
@@ -808,6 +827,22 @@ pub async fn list(registry: &Pool) -> Result<Vec<DbServer>, DbServerError> {
     Ok(rows)
 }
 
+/// The active saved server at `place`: the admin of a tenant whose URL
+/// connects there. The first by name when two are saved for one place.
+///
+/// # Errors
+/// A registry read failure.
+#[allow(dead_code)] // reached through `LoginAdmin::for_tenant`, which the pools call next
+pub(crate) async fn for_place(
+    registry: &Pool,
+    place: &crate::sql::server::ServerHost,
+) -> Result<Option<DbServer>, DbServerError> {
+    Ok(list(registry)
+        .await?
+        .into_iter()
+        .find(|s| s.active && s.server_host().as_ref() == Some(place)))
+}
+
 /// The server named `name`.
 ///
 /// # Errors
@@ -1217,6 +1252,27 @@ impl From<crate::sql::UnsavedRow> for DbServerError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tenant URL finds its server's admin by host and port.
+    #[test]
+    fn a_server_is_found_by_its_place() {
+        let at = |h: &str, p: u16| crate::sql::server::ServerHost::new(h, p).unwrap();
+        assert_eq!(
+            pg("DB.internal").server_host(),
+            Some(at("db.internal", 6543))
+        );
+        let mut mine = pg("db");
+        mine.port = None;
+        assert_eq!(mine.server_host(), Some(at("db", 5432)));
+        mine.backend = BackendKind::MySql;
+        mine.host = None;
+        assert_eq!(mine.server_host(), Some(at("localhost", 3306)));
+        mine.port = Some(70_000);
+        assert_eq!(mine.server_host(), None, "no port past u16");
+        mine.backend = BackendKind::Sqlite;
+        mine.port = None;
+        assert_eq!(mine.server_host(), None);
+    }
 
     fn pg(host: &str) -> DbServer {
         DbServer {

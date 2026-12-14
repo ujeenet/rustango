@@ -190,6 +190,20 @@ impl Grant {
     }
 }
 
+/// The names a target's grant rows carry, so `check` compares rows to a
+/// plan without knowing the backend.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub(crate) struct PlannedNames {
+    /// `database` / `schema` rows, spelt as the grant stores them.
+    pub(crate) held: Vec<String>,
+    /// Containers of finer rows (`schema.table`, `db.routine`, `schema:kind`).
+    pub(crate) containers: Vec<String>,
+    /// More names the login reaches by design (Postgres schema mode: its
+    /// database, through PUBLIC).
+    pub(crate) reach: Vec<String>,
+}
+
 /// A grant the backend cannot express.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("MySQL has no schema tenants: a schema scope has no MySQL grant")]
@@ -243,11 +257,19 @@ pub(crate) trait LoginEmitter: Send + Sync {
     fn tenant_rights_sql(&self, db: &DatabaseName, login: &Login) -> Option<CompiledStatement>;
 
     /// Wait for the per-login lock, so two processes never set one login
-    /// up at once. Postgres: held to the end of the transaction.
+    /// up at once. A session lock: take, use and release it on one pinned
+    /// connection. One row: `0` or `NULL` when it was not taken.
     fn login_lock_sql(&self, login: &Login) -> CompiledStatement;
 
-    /// Release [`Self::login_lock_sql`]; `None` where the transaction does.
-    fn login_unlock_sql(&self, login: &Login) -> Option<CompiledStatement>;
+    /// Release [`Self::login_lock_sql`] on the same connection.
+    fn login_unlock_sql(&self, login: &Login) -> CompiledStatement;
+
+    /// One row of `(user, host)`: the account running it; host empty on Postgres.
+    fn current_account_sql(&self) -> &'static str;
+
+    /// How [`Self::held_grants_sql`] and [`Self::effective_reach_sql`]
+    /// rows name what `on` covers.
+    fn planned_names(&self, caps: &ServerCaps, on: &GrantTarget) -> PlannedNames;
 
     // ---- grants ----
 

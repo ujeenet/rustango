@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::core::Column as _;
-use crate::sql::server::{Rights, ServerHost, SiblingName};
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+use crate::sql::server::ServerHost;
+use crate::sql::server::{Rights, SiblingName};
 use crate::sql::FetcherPool as _;
 use crate::sql::{Pool, SchemaAliasError};
 
@@ -111,15 +113,10 @@ impl ServerPlace {
     /// The place of database `database` on a saved server, as a pool on
     /// it reads it; `None` on SQLite.
     pub(crate) fn of_server(server: &super::DbServer, database: &str) -> Option<Self> {
-        let host = server.host.as_deref().unwrap_or("localhost");
-        let at = |port: i32| ServerHost::new(host, u16::try_from(port).ok()?).ok();
+        let host = server.server_host()?;
         match server.backend {
-            BackendKind::MySql => Some(Self(at(server.port.unwrap_or(3306))?.as_str().to_owned())),
-            BackendKind::Postgres => Some(Self(format!(
-                "{}/{database}",
-                at(server.port.unwrap_or(5432))?.as_str()
-            ))),
-            BackendKind::Sqlite => None,
+            BackendKind::Postgres => Some(Self(format!("{}/{database}", host.as_str()))),
+            _ => Some(Self(host.as_str().to_owned())),
         }
     }
 

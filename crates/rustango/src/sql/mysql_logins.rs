@@ -6,7 +6,7 @@
 
 use super::logins::{
     has_delete_history, placeholders, version_at_least, AdminQuery, AdminStmt, At, Grant,
-    GrantTarget, LoginEmitter, NoSchemaScope, ServerCaps, MARIADB_DB_PRIVILEGES,
+    GrantTarget, LoginEmitter, NoSchemaScope, PlannedNames, ServerCaps, MARIADB_DB_PRIVILEGES,
     MYSQL_DB_PRIVILEGES,
 };
 use super::server::{DatabaseName, DbIdent, Login, LoginPassword, Rights, ServerAccount};
@@ -155,11 +155,28 @@ impl LoginEmitter for MySql {
         )
     }
 
-    fn login_unlock_sql(&self, login: &Login) -> Option<CompiledStatement> {
-        Some(CompiledStatement::with_text(
+    fn login_unlock_sql(&self, login: &Login) -> CompiledStatement {
+        CompiledStatement::with_text(
             "SELECT CAST(RELEASE_LOCK(CONCAT('rgo_login:', ?)) AS CHAR)",
             [login.name().as_str().to_owned()],
-        ))
+        )
+    }
+
+    fn current_account_sql(&self) -> &'static str {
+        "SELECT CAST(SUBSTRING_INDEX(CURRENT_USER(), '@', 1) AS CHAR), \
+         CAST(SUBSTRING_INDEX(CURRENT_USER(), '@', -1) AS CHAR)"
+    }
+
+    /// A `db.*` grant row holds the pattern; finer rows the plain name.
+    fn planned_names(&self, caps: &ServerCaps, on: &GrantTarget) -> PlannedNames {
+        let Ok(db) = target_db(on) else {
+            return PlannedNames::default();
+        };
+        PlannedNames {
+            held: vec![db_pattern(caps, db)],
+            containers: vec![db.to_owned()],
+            reach: Vec::new(),
+        }
     }
 
     /// The own database's `Migrate` is what `ALL` holds; a sibling gets

@@ -6,7 +6,7 @@
 
 use super::logins::{
     placeholders, AdminQuery, AdminStmt, At, Grant, GrantTarget, LoginEmitter, NoSchemaScope,
-    ServerCaps,
+    PlannedNames, ServerCaps,
 };
 use super::postgres::escape_string_literal;
 use super::server::{DatabaseName, DbIdent, Login, LoginPassword, Rights, ServerAccount};
@@ -193,15 +193,48 @@ impl LoginEmitter for Postgres {
         ))
     }
 
+    /// Waits; the key is the schema-mode role lock's.
     fn login_lock_sql(&self, login: &Login) -> CompiledStatement {
         CompiledStatement::with_text(
-            "SELECT pg_advisory_xact_lock(hashtext($1))::text",
+            "SELECT pg_advisory_lock(hashtext($1))::text",
             [format!("rustango.tenant-role:{}", login.name())],
         )
     }
 
-    fn login_unlock_sql(&self, _login: &Login) -> Option<CompiledStatement> {
-        None
+    fn login_unlock_sql(&self, login: &Login) -> CompiledStatement {
+        CompiledStatement::with_text(
+            "SELECT pg_advisory_unlock(hashtext($1))::text",
+            [format!("rustango.tenant-role:{}", login.name())],
+        )
+    }
+
+    fn current_account_sql(&self) -> &'static str {
+        "SELECT current_user::text, ''::text"
+    }
+
+    /// Database mode: the database by name, the `public` schema inside it.
+    fn planned_names(&self, _caps: &ServerCaps, on: &GrantTarget) -> PlannedNames {
+        let one = |n: &str| vec![n.to_owned()];
+        match on {
+            GrantTarget::Own(scope) => match (scope.schema_parts(), scope.db()) {
+                (Some((database, schema)), _) => PlannedNames {
+                    held: one(schema),
+                    containers: one(schema),
+                    reach: one(database),
+                },
+                (None, Some(db)) => PlannedNames {
+                    held: vec![db.as_str().to_owned(), "public".to_owned()],
+                    containers: one("public"),
+                    reach: one(db.as_str()),
+                },
+                (None, None) => PlannedNames::default(),
+            },
+            GrantTarget::Sibling { name, .. } => PlannedNames {
+                held: one(name.as_str()),
+                containers: one(name.as_str()),
+                reach: Vec::new(),
+            },
+        }
     }
 
     /// A new database grants PUBLIC CONNECT and TEMP: taken back, so other
@@ -351,8 +384,12 @@ impl LoginEmitter for Postgres {
                    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
                    CROSS JOIN LATERAL aclexplode(c.relacl) a \
                    WHERE a.grantee = (SELECT oid FROM r) \
-                 UNION ALL SELECT 'routine', p.oid::regprocedure::text, a.privilege_type::text \
-                   FROM pg_catalog.pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a \
+                 UNION ALL SELECT 'routine', n.nspname || '.' || p.proname || '(' \
+                   || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')', \
+                   a.privilege_type::text \
+                   FROM pg_catalog.pg_proc p \
+                   JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                   CROSS JOIN LATERAL aclexplode(p.proacl) a \
                    WHERE a.grantee = (SELECT oid FROM r) \
                  UNION ALL SELECT 'default', \
                    COALESCE(n.nspname::text, '*') || ':' || d.defaclobjtype::text, \

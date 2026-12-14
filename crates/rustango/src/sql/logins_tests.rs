@@ -119,12 +119,14 @@ fn postgres_lifecycle_goldens() {
     assert!(rights.sql.contains("ADMIN OPTION") && rights.sql.contains("pg_signal_backend"));
     pg_binds_match(&rights);
     let lock = d.login_lock_sql(&login("u"));
-    assert_eq!(lock.sql, "SELECT pg_advisory_xact_lock(hashtext($1))::text");
+    assert_eq!(lock.sql, "SELECT pg_advisory_lock(hashtext($1))::text");
     assert_eq!(
         lock.params()[0],
         crate::core::SqlValue::String("rustango.tenant-role:u".into())
     );
-    assert!(d.login_unlock_sql(&login("u")).is_none());
+    let unlock = d.login_unlock_sql(&login("u"));
+    assert_eq!(unlock.sql, "SELECT pg_advisory_unlock(hashtext($1))::text");
+    assert_eq!(unlock.params(), lock.params());
 }
 
 /// The new password never reaches the statement as text on Postgres.
@@ -185,7 +187,7 @@ fn mysql_lifecycle_goldens() {
         "SELECT CAST(GET_LOCK(CONCAT('rgo_login:', ?), 30) AS CHAR)"
     );
     binds_match(&lock);
-    binds_match(&d.login_unlock_sql(&login("u")).unwrap());
+    binds_match(&d.login_unlock_sql(&login("u")));
 }
 
 /// RETAIN only where the server keeps two passwords: MySQL 8.0.14+, never
@@ -547,4 +549,55 @@ fn a_grant_name_is_stricter_than_a_dropped_one() {
         );
     }
     assert!(BroughtDatabase::new("postgres", DialectKind::Postgres).is_err());
+}
+
+/// `check` compares rows to these names; MySQL's `db.*` row holds the
+/// pattern, finer rows the plain name.
+#[test]
+fn planned_names_follow_the_grant_rows() {
+    let db = |k| DbIdent::new("acme_dw", k).unwrap();
+    let own_db = |k| {
+        GrantTarget::Own(LoginScope::database(
+            ServerHost::new("h", 1).unwrap(),
+            db(k),
+        ))
+    };
+    let names = |held: &[&str], containers: &[&str], reach: &[&str]| PlannedNames {
+        held: held.iter().map(|s| (*s).to_owned()).collect(),
+        containers: containers.iter().map(|s| (*s).to_owned()).collect(),
+        reach: reach.iter().map(|s| (*s).to_owned()).collect(),
+    };
+    let off = ServerCaps::mysql_for_tests("8.4.2", false);
+    let on = ServerCaps::mysql_for_tests("8.4.2", true);
+    assert_eq!(
+        MySql.planned_names(&off, &own_db(DialectKind::Mysql)),
+        names(&[r"acme\_dw"], &["acme_dw"], &[])
+    );
+    assert_eq!(
+        MySql.planned_names(&on, &sibling("acme_dw", At::Server)),
+        names(&["acme_dw"], &["acme_dw"], &[])
+    );
+    assert_eq!(
+        MySql.planned_names(
+            &off,
+            &GrantTarget::Own(LoginScope::schema("app", "x").unwrap())
+        ),
+        PlannedNames::default()
+    );
+    let caps = pg_caps();
+    assert_eq!(
+        Postgres.planned_names(&caps, &own_db(DialectKind::Postgres)),
+        names(&["acme_dw", "public"], &["public"], &["acme_dw"])
+    );
+    assert_eq!(
+        Postgres.planned_names(
+            &caps,
+            &GrantTarget::Own(LoginScope::schema("app", "acme").unwrap())
+        ),
+        names(&["acme"], &["acme"], &["app"])
+    );
+    assert_eq!(
+        Postgres.planned_names(&caps, &sibling("geo", At::Server)),
+        names(&["geo"], &["geo"], &[])
+    );
 }

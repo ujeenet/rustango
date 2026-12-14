@@ -138,16 +138,28 @@ async fn exercise(var: &str, backend: &str) {
                 .unwrap();
         assert_eq!(rows.len(), 1);
     }
-    let lock = e.login_lock_sql(&login);
-    let taken: Vec<(Option<String>,)> = raw_query_pool(&lock.sql, lock.params().to_vec(), &s.admin)
-        .await
-        .unwrap();
-    assert_eq!(taken.len(), 1);
-    if let Some(unlock) = e.login_unlock_sql(&login) {
-        let _: Vec<(Option<String>,)> =
-            raw_query_pool(&unlock.sql, unlock.params().to_vec(), &s.admin)
+    // A session lock: taken and released on one connection.
+    {
+        let mut pinned = s.admin.acquire().await.unwrap();
+        pinned.close_on_drop();
+        let lock = e.login_lock_sql(&login);
+        let taken: Vec<(Option<String>,)> =
+            crate::sql::raw_query_on(&lock.sql, lock.params().to_vec(), &mut pinned)
                 .await
                 .unwrap();
+        assert_ne!(taken[0].0.as_deref(), Some("0"), "lock not taken");
+        let unlock = e.login_unlock_sql(&login);
+        let freed: Vec<(Option<String>,)> =
+            crate::sql::raw_query_on(&unlock.sql, unlock.params().to_vec(), &mut pinned)
+                .await
+                .unwrap();
+        let freed = freed[0].0.as_deref();
+        assert!(matches!(freed, Some("1" | "true")), "{freed:?}");
+        let me: Vec<(String, String)> =
+            crate::sql::raw_query_on(e.current_account_sql(), Vec::new(), &mut pinned)
+                .await
+                .unwrap();
+        assert!(!me[0].0.is_empty());
     }
 
     // ---- grants ----
@@ -196,6 +208,16 @@ async fn exercise(var: &str, backend: &str) {
 
     // ---- catalog ----
     let held = s.rows(&inside, &e.held_grants_sql(&s.caps, &login)).await;
+    // `check` matches rows to these names: the spelling must be the stored one.
+    for on in [&own, &sibling] {
+        for name in e.planned_names(&s.caps, on).held {
+            assert!(
+                held.iter()
+                    .any(|(k, o, _)| (k == "database" || k == "schema") && *o == name),
+                "{name} not in {held:?}"
+            );
+        }
+    }
     assert!(held.iter().any(|(k, _, _)| k == "database"), "{held:?}");
     assert!(
         held.iter()

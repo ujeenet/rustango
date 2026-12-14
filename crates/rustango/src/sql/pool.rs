@@ -364,7 +364,8 @@ impl Pool {
     /// A one-connection admin pool on the server behind `url`, for
     /// database and login DDL. `database: None` picks the maintenance
     /// target: Postgres' `postgres` database, no database on MySQL.
-    /// Each connection first runs [`Dialect::admin_session_sql`].
+    /// Each connection first runs [`Dialect::admin_session_sql`]. Statement
+    /// logging is off: login DDL carries passwords.
     ///
     /// # Errors
     /// A [`ConnectDiagnosis`]; SQLite and unknown schemes are refused.
@@ -380,10 +381,8 @@ impl Pool {
         match scheme.as_str() {
             #[cfg(feature = "postgres")]
             "postgres" | "postgresql" => {
-                use std::str::FromStr as _;
-                let opts = sqlx::postgres::PgConnectOptions::from_str(url)
-                    .map_err(|e| ConnectDiagnosis::of(url, &e))?
-                    .database(database.unwrap_or(super::server::PG_MAINTENANCE_DATABASE));
+                let opts =
+                    admin_pg_options(url, database).map_err(|e| ConnectDiagnosis::of(url, &e))?;
                 let pool = sqlx::postgres::PgPoolOptions::new()
                     .max_connections(1)
                     .acquire_timeout(timeout)
@@ -394,11 +393,8 @@ impl Pool {
             }
             #[cfg(feature = "mysql")]
             "mysql" => {
-                let mut opts = mysql_connect_options(&without_database(url))
+                let opts = admin_mysql_options(url, database)
                     .map_err(|e| ConnectDiagnosis::of(url, &e))?;
-                if let Some(db) = database {
-                    opts = opts.database(db);
-                }
                 let setup = super::mysql::MySql.admin_session_sql();
                 let pool = sqlx::mysql::MySqlPoolOptions::new()
                     .max_connections(1)
@@ -1008,6 +1004,57 @@ fn without_database(url: &str) -> String {
     match query {
         Some(q) => format!("{head}{host}?{q}"),
         None => format!("{head}{host}"),
+    }
+}
+
+/// The admin's Postgres options: `database`, else the maintenance one;
+/// no statement is logged, not even a slow one.
+#[cfg(feature = "postgres")]
+fn admin_pg_options(
+    url: &str,
+    database: Option<&str>,
+) -> Result<sqlx::postgres::PgConnectOptions, sqlx::Error> {
+    use sqlx::ConnectOptions as _;
+    use std::str::FromStr as _;
+    Ok(sqlx::postgres::PgConnectOptions::from_str(url)?
+        .database(database.unwrap_or(super::server::PG_MAINTENANCE_DATABASE))
+        .disable_statement_logging())
+}
+
+/// The admin's MySQL options: `database`, else none; nothing logged.
+#[cfg(feature = "mysql")]
+fn admin_mysql_options(
+    url: &str,
+    database: Option<&str>,
+) -> Result<sqlx::mysql::MySqlConnectOptions, sqlx::Error> {
+    use sqlx::ConnectOptions as _;
+    let mut opts = mysql_connect_options(&without_database(url))?;
+    if let Some(db) = database {
+        opts = opts.database(db);
+    }
+    Ok(opts.disable_statement_logging())
+}
+
+#[cfg(all(test, any(feature = "postgres", feature = "mysql")))]
+mod admin_options_tests {
+    /// Login DDL holds passwords: neither driver may log it, slow or not.
+    fn silent(debug: &str) {
+        assert!(debug.contains("statements_level: Off"), "{debug}");
+        assert!(debug.contains("slow_statements_level: Off"), "{debug}");
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn the_postgres_admin_logs_no_statement() {
+        let opts = super::admin_pg_options("postgres://a:b@h/x", None).unwrap();
+        silent(&format!("{opts:?}"));
+    }
+
+    #[cfg(feature = "mysql")]
+    #[test]
+    fn the_mysql_admin_logs_no_statement() {
+        let opts = super::admin_mysql_options("mysql://a:b@h/x", Some("y")).unwrap();
+        silent(&format!("{opts:?}"));
     }
 }
 

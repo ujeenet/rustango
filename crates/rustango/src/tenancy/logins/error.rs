@@ -154,6 +154,89 @@ pub enum LoginError {
     /// Driver failures; never carries SQL text.
     #[error(transparent)]
     Exec(#[from] crate::sql::ExecError),
+
+    /// SQLite: each tenant is a file, with no login to manage.
+    #[error(
+        "SQLite tenants have no logins: each tenant is its own file, so set its file \
+         permissions instead"
+    )]
+    FileOnly,
+
+    /// Another process holds this login's lock past the wait.
+    #[error(
+        "another process is setting up login `{login}`: run `ensure-tenant-roles` again \
+         once it has finished"
+    )]
+    LockBusy { login: LoginName },
+
+    /// A step the server refused. Carries the driver's code only: login
+    /// statements hold passwords.
+    #[error(
+        "could not {step} for a tenant login{}: grant the admin login what \
+         `ensure-tenant-roles --check` lists, then run it again",
+        .code.as_deref().map(|c| format!(" (server code {c})")).unwrap_or_default()
+    )]
+    Step {
+        step: LoginStep,
+        code: Option<String>,
+    },
+}
+
+/// The login step a [`LoginError::Step`] failed at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LoginStep {
+    Connect,
+    Lock,
+    CreateLogin,
+    SetPassword,
+    LoginOptions,
+    Grant,
+    Revoke,
+    ReadCatalog,
+    DropOwned,
+    DropLogin,
+    DiscardOldPassword,
+}
+
+impl std::fmt::Display for LoginStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Connect => "connect",
+            Self::Lock => "take the login lock",
+            Self::CreateLogin => "create the login",
+            Self::SetPassword => "set the password",
+            Self::LoginOptions => "set the login options",
+            Self::Grant => "grant the plan",
+            Self::Revoke => "revoke grants",
+            Self::ReadCatalog => "read the grant catalogs",
+            Self::DropOwned => "drop what the login owns",
+            Self::DropLogin => "drop the login",
+            Self::DiscardOldPassword => "discard the old password",
+        })
+    }
+}
+
+impl LoginError {
+    /// `e` at `step`, keeping only the driver's code.
+    pub(crate) fn at(step: LoginStep, e: &crate::sql::ExecError) -> Self {
+        Self::Step {
+            step,
+            code: driver_code(e),
+        }
+    }
+}
+
+/// The SQLSTATE (MySQL: the error number) of a driver error.
+fn driver_code(e: &crate::sql::ExecError) -> Option<String> {
+    let crate::sql::ExecError::Driver(crate::sql::sqlx::Error::Database(db)) = e else {
+        return None;
+    };
+    #[cfg(feature = "mysql")]
+    if let Some(my) = db.try_downcast_ref::<crate::sql::sqlx::mysql::MySqlDatabaseError>() {
+        return Some(my.number().to_string());
+    }
+    db.code().map(std::borrow::Cow::into_owned)
 }
 
 #[cfg(test)]
@@ -213,6 +296,14 @@ mod tests {
             LoginError::BadUrl(super::super::UrlProblem::NotAServer),
             LoginError::BadUrl(super::super::UrlProblem::NoHost),
             LoginError::BadUrl(super::super::UrlProblem::RoutingKey { key: "user".into() }),
+            LoginError::FileOnly,
+            LoginError::LockBusy {
+                login: LoginName::new("rgo_t_x").unwrap(),
+            },
+            LoginError::Step {
+                step: LoginStep::SetPassword,
+                code: Some("1045".into()),
+            },
         ];
         let verbs = [
             "run", "add", "put", "drop", "let", "revoke", "grant", "set", "percent", "rebuild",
@@ -223,5 +314,21 @@ mod tests {
             assert!(verbs.iter().any(|v| text.contains(v)), "no fix in: {text}");
             assert!(!text.contains("secret_body"), "{text}");
         }
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::*;
+
+    /// Login statements hold passwords: a failed one keeps only its code.
+    #[test]
+    fn a_failed_step_never_shows_the_driver_text() {
+        let e = crate::sql::ExecError::Driver(crate::sql::sqlx::Error::Protocol(
+            "near IDENTIFIED BY 's3cret-pass'".into(),
+        ));
+        let text = LoginError::at(LoginStep::SetPassword, &e).to_string();
+        assert!(!text.contains("s3cret"), "{text}");
+        assert!(text.contains("set the password"), "{text}");
     }
 }

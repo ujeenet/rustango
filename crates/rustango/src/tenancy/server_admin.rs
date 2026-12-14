@@ -17,7 +17,7 @@ use crate::sql::logins::{
     has_delete_history, version_at_least, At, Grant, GrantTarget, ServerCaps,
     MARIADB_DB_PRIVILEGES, MYSQL_DB_PRIVILEGES,
 };
-use crate::sql::server::{LoginScope, Rights, ServerHost};
+use crate::sql::server::{DbIdent, LoginScope, Rights, ServerHost};
 use crate::sql::{Collation, DatabaseName, ExecError, Login, LoginName, LoginPassword, Pool};
 
 use super::TenancyError;
@@ -260,8 +260,7 @@ pub struct ServerAdmin {
 enum Target {
     Server {
         pool: Pool,
-        url: String,
-        timeout: Duration,
+        origin: Origin,
         /// Read once at connect.
         caps: ServerCaps,
     },
@@ -269,6 +268,18 @@ enum Target {
         dir: PathBuf,
     },
 }
+
+/// Where a server admin's pool came from.
+enum Origin {
+    /// Opened from this URL, and closed with the admin.
+    Url { url: String, timeout: Duration },
+    /// Another pool's clone ([`ServerAdmin::over`]): never closed here,
+    /// and it opens no other database.
+    Borrowed,
+}
+
+/// What a borrowed admin cannot do.
+const BORROWED: &str = "an admin over an existing pool cannot open other databases";
 
 /// `user@host` (MySQL: the host follows the last `@`), or a bare user.
 pub(crate) fn split_account(account: &str, has_host: bool) -> crate::sql::ServerAccount {
@@ -458,8 +469,10 @@ impl ServerAdmin {
         Ok(Self {
             target: Target::Server {
                 pool,
-                url: url.to_owned(),
-                timeout,
+                origin: Origin::Url {
+                    url: url.to_owned(),
+                    timeout,
+                },
                 caps,
             },
             protected: user
@@ -669,10 +682,13 @@ impl ServerAdmin {
             }
             Target::Server {
                 pool,
-                url,
-                timeout,
+                origin: Origin::Url { url, timeout },
                 caps,
             } => (pool, url, *timeout, caps),
+            Target::Server {
+                origin: Origin::Borrowed,
+                ..
+            } => return Err(TenantDbError::Unsupported(BORROWED)),
         };
         // Built first: nothing to undo when the admin URL cannot yield one.
         let tenant = tenant_url(url, login, password, name)?;
@@ -726,7 +742,7 @@ impl ServerAdmin {
                 step(pool, &g.sql, "grant a login its database").await?;
             }
             if !inside.is_empty() {
-                let db = connect_to(url, name, timeout).await?;
+                let db = connect_to(url, name.as_str(), timeout).await?;
                 let mut res = Ok(());
                 for g in &inside {
                     res = step(&db, &g.sql, "grant a login its database").await;
@@ -993,7 +1009,14 @@ impl ServerAdmin {
         name: &DatabaseName,
     ) -> Result<Option<Pool>, TenantDbError> {
         match &self.target {
-            Target::Server { url, timeout, .. } => connect_to(url, name, *timeout).await.map(Some),
+            Target::Server {
+                origin: Origin::Url { url, timeout },
+                ..
+            } => connect_to(url, name.as_str(), *timeout).await.map(Some),
+            Target::Server {
+                origin: Origin::Borrowed,
+                ..
+            } => Err(TenantDbError::Unsupported(BORROWED)),
             Target::Sqlite { .. } => Ok(None),
         }
     }
@@ -1006,21 +1029,71 @@ impl ServerAdmin {
         }
     }
 
-    /// Close the admin connection.
+    /// An admin pool inside database `db`, whose name may hold `_`.
+    ///
+    /// # Errors
+    /// [`TenantDbError::Unsupported`] for SQLite or a borrowed admin, or
+    /// [`TenantDbError::Connect`].
+    pub(crate) async fn connect_inside(&self, db: &DbIdent) -> Result<Pool, TenantDbError> {
+        match &self.target {
+            Target::Server {
+                origin: Origin::Url { url, timeout },
+                ..
+            } => connect_to(url, db.as_str(), *timeout).await,
+            Target::Server {
+                origin: Origin::Borrowed,
+                ..
+            } => Err(TenantDbError::Unsupported(BORROWED)),
+            Target::Sqlite { .. } => {
+                Err(TenantDbError::Unsupported("a SQLite tenant has no login"))
+            }
+        }
+    }
+
+    /// An admin over `pool`, such as the registry's in schema mode: no new
+    /// pool on the request path, and [`Self::close`] leaves `pool` open.
+    ///
+    /// # Errors
+    /// [`TenantDbError::Unsupported`] for SQLite, or a failed caps read.
+    pub(crate) async fn over(pool: &Pool) -> Result<Self, TenantDbError> {
+        let caps = ServerCaps::read(pool)
+            .await?
+            .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
+        Ok(Self {
+            target: Target::Server {
+                pool: pool.clone(),
+                origin: Origin::Borrowed,
+                caps,
+            },
+            protected: Vec::new(),
+            collation: None,
+        })
+    }
+
+    /// The server's caps; `None` for a SQLite directory.
+    pub(crate) fn caps(&self) -> Option<&ServerCaps> {
+        match &self.target {
+            Target::Server { caps, .. } => Some(caps),
+            Target::Sqlite { .. } => None,
+        }
+    }
+
+    /// Close the admin connection; a borrowed pool stays open.
     pub async fn close(self) {
-        if let Target::Server { pool, .. } = self.target {
+        if let Target::Server {
+            pool,
+            origin: Origin::Url { .. },
+            ..
+        } = self.target
+        {
             pool.close().await;
         }
     }
 }
 
 /// The admin at `url`, inside database `name`.
-async fn connect_to(
-    url: &str,
-    name: &DatabaseName,
-    timeout: Duration,
-) -> Result<Pool, TenantDbError> {
-    Pool::connect_admin(url, Some(name.as_str()), timeout)
+async fn connect_to(url: &str, name: &str, timeout: Duration) -> Result<Pool, TenantDbError> {
+    Pool::connect_admin(url, Some(name), timeout)
         .await
         .map_err(TenantDbError::Connect)
 }

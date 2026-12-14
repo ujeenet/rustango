@@ -280,6 +280,15 @@ impl LoginScope {
         }
     }
 
+    /// The server of a database scope.
+    #[must_use]
+    pub fn server(&self) -> Option<&ServerHost> {
+        match &self.0 {
+            Scope::Database { server, .. } => Some(server),
+            Scope::Schema { .. } => None,
+        }
+    }
+
     /// `rgo_t_` and 24 hex digits of the scope's SHA-256.
     #[must_use]
     pub fn login_name(&self) -> LoginName {

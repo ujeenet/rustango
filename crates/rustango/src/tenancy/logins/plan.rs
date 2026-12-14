@@ -4,7 +4,7 @@
 
 use crate::sql::logins::{At, Grant, GrantTarget};
 pub use crate::sql::server::Rights;
-use crate::sql::server::{Login, SiblingName};
+use crate::sql::server::{Login, LoginScope, SiblingName};
 
 use super::TenantAuth;
 
@@ -43,6 +43,7 @@ impl SharedSibling {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub(crate) struct GrantPlan {
+    scope: LoginScope,
     grants: Vec<Grant>,
     migrates: Migrates,
 }
@@ -76,7 +77,16 @@ impl GrantPlan {
                 .iter()
                 .map(|s| Grant::new(sibling(&s.0), Rights::Read)),
         );
-        Some(Self { grants, migrates })
+        Some(Self {
+            scope: scope.clone(),
+            grants,
+            migrates,
+        })
+    }
+
+    /// The tenant's own scope: its first grant.
+    pub(crate) fn scope(&self) -> &LoginScope {
+        &self.scope
     }
 
     pub(crate) fn grants(&self) -> &[Grant] {
@@ -92,7 +102,7 @@ impl GrantPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sql::server::{LoginName, LoginScope};
+    use crate::sql::server::LoginName;
 
     fn sib(s: &str) -> SiblingName {
         SiblingName::new(s).unwrap()

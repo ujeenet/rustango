@@ -1,0 +1,447 @@
+//! `LoginAdmin` on live PG and MySQL servers. Each run gets its own
+//! databases and login; a guard drops them even when an assert fails.
+
+use std::time::Duration;
+
+use super::*;
+use crate::auth::signed_cookie::SessionSecret;
+use crate::sql::server::{ServerHost, SiblingName};
+use crate::sql::{DialectKind, LoginPassword};
+use crate::tenancy::logins::{GrantPlan, LoginDeriver, LoginGeneration, Migrates, OwnSibling};
+
+const T: Duration = Duration::from_secs(30);
+
+/// Drops the run's databases and login on drop, from its own runtime, so a
+/// failed assert leaves nothing on the server.
+struct Cleanup {
+    admin_url: String,
+    databases: Vec<String>,
+    login: Login,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let (url, dbs, login) = (
+            self.admin_url.clone(),
+            std::mem::take(&mut self.databases),
+            self.login.clone(),
+        );
+        let _ = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let Ok(admin) = Pool::connect_admin(&url, None, T).await else {
+                    return;
+                };
+                let d = admin.dialect();
+                let force = if d.kind() == DialectKind::Postgres {
+                    " WITH (FORCE)"
+                } else {
+                    ""
+                };
+                for db in dbs {
+                    let sql = format!("DROP DATABASE IF EXISTS {}{force}", d.quote_ident(&db));
+                    let _ = raw_execute_pool(&sql, Vec::new(), &admin).await;
+                }
+                if let Some(e) = d.logins() {
+                    // Postgres: a role with grants left elsewhere needs DROP OWNED first.
+                    if let Some(sql) = e.drop_owned_sql(&login) {
+                        let _ = raw_execute_pool(&sql, Vec::new(), &admin).await;
+                    }
+                    let _ = raw_execute_pool(&e.drop_login_sql(&login), Vec::new(), &admin).await;
+                }
+                admin.close().await;
+            });
+        })
+        .join();
+    }
+}
+
+fn unique(prefix: &str) -> String {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{prefix}-{}-{n}", std::process::id())
+}
+
+struct Run {
+    admin_url: String,
+    raw: Pool,
+    kind: DialectKind,
+    db: String,
+    other: String,
+    login: TenantLogin,
+    plan: GrantPlan,
+    url: TenantUrl,
+    _cleanup: Cleanup,
+}
+
+impl Run {
+    async fn new(var: &str, backend: &str) -> Option<Self> {
+        let admin_url = crate::testkit::matrix::live_url(var, backend)?;
+        let raw = Pool::connect_admin(&admin_url, None, T)
+            .await
+            .expect("admin");
+        let kind = raw.dialect().kind();
+        let db = unique("rgo-la");
+        let other = format!("{db}-b");
+        let sibling = format!("{}_dw", db.replace('-', "_"));
+        let deriver = LoginDeriver::new(SessionSecret::from_bytes(vec![9; 32]), None);
+        let admin = TenantUrl::new(admin_url.clone()).expect("admin URL");
+        let server: ServerHost = admin.server().expect("host");
+        let scope = LoginScope::database(server, DbIdent::new(&db, kind).unwrap());
+        let login = deriver.login_for(&scope, LoginGeneration::ZERO);
+        let cleanup = Cleanup {
+            admin_url: admin_url.clone(),
+            databases: vec![db.clone(), other.clone(), sibling.clone()],
+            login: login.login().clone(),
+        };
+        let q = |n: &str| raw.dialect().quote_ident(n);
+        for name in [&db, &other] {
+            raw_execute_pool(&format!("CREATE DATABASE {}", q(name)), Vec::new(), &raw)
+                .await
+                .unwrap();
+        }
+        let auth = TenantAuth::Derived(scope);
+        let own = if kind == DialectKind::Mysql {
+            vec![OwnSibling::claimed(SiblingName::new(&sibling).unwrap())]
+        } else {
+            Vec::new()
+        };
+        let plan = GrantPlan::for_tenant(&auth, &own, &[], Migrates::TenantLogin).unwrap();
+        let url = admin.with_database(&db);
+        Some(Self {
+            admin_url,
+            raw,
+            kind,
+            db,
+            other,
+            login,
+            plan,
+            url,
+            _cleanup: cleanup,
+        })
+    }
+
+    async fn admin(&self) -> LoginAdmin {
+        let admin = ServerAdmin::connect(&self.admin_url, T)
+            .await
+            .expect("admin");
+        LoginAdmin::new("acme", admin).expect("a server")
+    }
+
+    async fn exec(&self, pool: &Pool, sql: &str) {
+        raw_execute_pool(sql, Vec::new(), pool)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+
+    /// A pool as the tenant login, inside its database.
+    async fn as_tenant(&self, password: &LoginPassword) -> Result<Pool, String> {
+        let url = self
+            .url
+            .with_userinfo(self.login.name(), Some(password.expose()));
+        Pool::connect_diagnosed(url.expose(), T)
+            .await
+            .map_err(|d| format!("{:?}", d.fault))
+    }
+
+    fn grantee(&self) -> String {
+        let d = self.raw.dialect();
+        let name = d.quote_ident(self.login.name());
+        if self.kind == DialectKind::Mysql {
+            format!("{name}@'%'")
+        } else {
+            name
+        }
+    }
+}
+
+/// Create, re-run, repair the password, revoke a fleet extra, refuse a
+/// foreign extra, rotate, then drop.
+async fn lifecycle(var: &str, backend: &str) {
+    let Some(r) = Run::new(var, backend).await else {
+        return;
+    };
+    let a = r.admin().await;
+    let none: &[GrantTarget] = &[];
+
+    let first = a
+        .ensure(&r.login, &r.plan, Grantor::Admin, &r.url, none)
+        .await
+        .expect("ensure");
+    assert!(first.created && !first.password_reset, "{first:?}");
+    let again = a
+        .ensure(&r.login, &r.plan, Grantor::Admin, &r.url, none)
+        .await
+        .expect("ensure again");
+    assert!(!again.created && !again.password_reset, "{again:?}");
+    let tenant = r
+        .as_tenant(r.login.current())
+        .await
+        .expect("tenant logs in");
+    r.exec(&tenant, "CREATE TABLE t (id INT PRIMARY KEY)").await;
+    tenant.close().await;
+
+    // A password changed by hand is put back.
+    let alter = format!(
+        "ALTER {} {} {}",
+        if r.kind == DialectKind::Mysql {
+            "USER"
+        } else {
+            "ROLE"
+        },
+        r.grantee(),
+        if r.kind == DialectKind::Mysql {
+            "IDENTIFIED BY 'other-pass'"
+        } else {
+            "PASSWORD 'other-pass'"
+        }
+    );
+    r.exec(&r.raw, &alter).await;
+    let repaired = a
+        .ensure(&r.login, &r.plan, Grantor::Admin, &r.url, none)
+        .await
+        .expect("repair");
+    assert!(repaired.password_reset, "{repaired:?}");
+
+    // An extra grant on another rustango target is revoked; on anything
+    // else it refuses with the fix.
+    let other_db = DbIdent::new(&r.other, r.kind).unwrap();
+    let other_scope = LoginScope::database(ServerHost::new("x", 1).unwrap(), other_db.clone());
+    let other = GrantTarget::Own(other_scope);
+    let on_other = if r.kind == DialectKind::Mysql {
+        format!(
+            "GRANT SELECT ON {}.* TO {}",
+            r.raw.dialect().quote_ident(&r.other),
+            r.grantee()
+        )
+    } else {
+        format!(
+            "GRANT CONNECT ON DATABASE {} TO {}",
+            r.raw.dialect().quote_ident(&r.other),
+            r.grantee()
+        )
+    };
+    r.exec(&r.raw, &on_other).await;
+    let refused = a
+        .ensure(&r.login, &r.plan, Grantor::Admin, &r.url, none)
+        .await;
+    assert!(
+        matches!(refused, Err(LoginError::ExtraRights { .. })),
+        "{refused:?}"
+    );
+    let fixed = a
+        .ensure(
+            &r.login,
+            &r.plan,
+            Grantor::Admin,
+            &r.url,
+            std::slice::from_ref(&other),
+        )
+        .await
+        .expect("revoked as a fleet target");
+    assert!(!fixed.revoked.is_empty(), "{fixed:?}");
+
+    // The owner's pool makes the in-database grants just as well.
+    let inside = Pool::connect_admin(&r.admin_url, Some(&r.db), T)
+        .await
+        .unwrap();
+    a.ensure(&r.login, &r.plan, Grantor::Owner(&inside), &r.url, none)
+        .await
+        .expect("ensure through the owner");
+    inside.close().await;
+
+    // A purged target keeps no grant for a later claimant.
+    let revoked = a.revoke_target(&other).await.expect("revoke a target");
+    assert!(revoked.accounts.is_empty(), "already revoked: {revoked:?}");
+    r.exec(&r.raw, &on_other).await;
+    let revoked = a.revoke_target(&other).await.expect("revoke a target");
+    assert!(
+        revoked
+            .accounts
+            .iter()
+            .any(|a| a.starts_with(r.login.name())),
+        "{revoked:?}"
+    );
+
+    // Rotation keeps the old password only where the server can.
+    let rotated = a.rotate(&r.login).await.expect("rotate");
+    let expected = if a.caps.dual_passwords {
+        Rotated::Retained
+    } else {
+        Rotated::Replaced
+    };
+    assert_eq!(rotated, expected);
+    let discarded = a.discard_old(r.login.login()).await.expect("discard");
+    assert_eq!(discarded == Discarded::Done, rotated == Rotated::Retained);
+
+    let own = OwnLogin::of(&TenantAuth::Registry, |_| unreachable!());
+    assert!(own.is_none());
+    let own = OwnLogin(r.login.login().clone());
+    a.drop(&own).await.expect("drop");
+    let gone: Vec<(i64,)> = raw_query_pool(
+        &a.emitter.login_exists_sql(r.login.login()).sql,
+        a.emitter
+            .login_exists_sql(r.login.login())
+            .params()
+            .to_vec(),
+        &r.raw,
+    )
+    .await
+    .unwrap();
+    assert_eq!(gone[0].0, 0);
+    a.close().await;
+    r.raw.close().await;
+}
+
+/// The lock lives on the pinned connection that took it, until unlock.
+async fn the_lock_is_pinned(var: &str, backend: &str) {
+    let Some(r) = Run::new(var, backend).await else {
+        return;
+    };
+    let a = r.admin().await;
+    let mut locked = a.lock(r.login.login()).await.expect("lock");
+    let holder: Vec<(String,)> = if r.kind == DialectKind::Mysql {
+        raw_query_on(
+            "SELECT CAST(CONNECTION_ID() AS CHAR)",
+            Vec::new(),
+            &mut locked.conn,
+        )
+        .await
+        .unwrap()
+    } else {
+        raw_query_on(
+            "SELECT pg_backend_pid()::text",
+            Vec::new(),
+            &mut locked.conn,
+        )
+        .await
+        .unwrap()
+    };
+    let key = format!("rgo_login:{}", r.login.name());
+    let seen: Vec<(Option<String>,)> = if r.kind == DialectKind::Mysql {
+        raw_query_pool(
+            "SELECT CAST(IS_USED_LOCK(?) AS CHAR)",
+            vec![key.clone().into()],
+            &r.raw,
+        )
+        .await
+        .unwrap()
+    } else {
+        raw_query_pool(
+            "SELECT pid::text FROM pg_locks WHERE locktype = 'advisory' AND granted \
+             AND objid = (hashtext($1)::bigint & 4294967295)::oid",
+            vec![format!("rustango.tenant-role:{}", r.login.name()).into()],
+            &r.raw,
+        )
+        .await
+        .unwrap()
+    };
+    assert_eq!(
+        seen.first().and_then(|s| s.0.clone()),
+        Some(holder[0].0.clone())
+    );
+    locked.unlock().await.expect("unlock");
+    let free: Vec<(Option<String>,)> = if r.kind == DialectKind::Mysql {
+        raw_query_pool(
+            "SELECT CAST(IS_USED_LOCK(?) AS CHAR)",
+            vec![key.into()],
+            &r.raw,
+        )
+        .await
+        .unwrap()
+    } else {
+        raw_query_pool(
+            "SELECT pid::text FROM pg_locks WHERE locktype = 'advisory' AND granted \
+             AND objid = (hashtext($1)::bigint & 4294967295)::oid",
+            vec![format!("rustango.tenant-role:{}", r.login.name()).into()],
+            &r.raw,
+        )
+        .await
+        .unwrap()
+    };
+    assert!(free.first().and_then(|s| s.0.clone()).is_none(), "{free:?}");
+    a.close().await;
+    r.raw.close().await;
+}
+
+/// MySQL: a login that still defines a view is not dropped (DROP USER
+/// would only warn, 4005, and orphan the view).
+async fn a_definer_blocks_the_drop(var: &str, backend: &str) {
+    let Some(r) = Run::new(var, backend).await else {
+        return;
+    };
+    if r.kind != DialectKind::Mysql {
+        return;
+    }
+    let a = r.admin().await;
+    a.ensure(&r.login, &r.plan, Grantor::Admin, &r.url, &[])
+        .await
+        .expect("ensure");
+    let inside = Pool::connect_admin(&r.admin_url, Some(&r.db), T)
+        .await
+        .unwrap();
+    r.exec(&inside, "CREATE TABLE t (id INT PRIMARY KEY)").await;
+    r.exec(
+        &inside,
+        &format!(
+            "CREATE DEFINER = {} SQL SECURITY DEFINER VIEW v AS SELECT id FROM t",
+            r.grantee()
+        ),
+    )
+    .await;
+    let own = OwnLogin(r.login.login().clone());
+    let refused = a.drop(&own).await;
+    assert!(
+        matches!(refused, Err(LoginError::DefinerRemains { .. })),
+        "{refused:?}"
+    );
+    r.exec(&inside, "DROP VIEW v").await;
+    inside.close().await;
+    a.drop(&own).await.expect("drop once nothing is defined");
+    a.close().await;
+    r.raw.close().await;
+}
+
+/// `over` borrows the pool: closing the service leaves it open.
+async fn over_leaves_the_pool_open(var: &str, backend: &str) {
+    let Some(r) = Run::new(var, backend).await else {
+        return;
+    };
+    let a = LoginAdmin::over("acme", &r.raw).await.expect("over");
+    a.close().await;
+    let one: Vec<(i64,)> = raw_query_pool("SELECT 1", Vec::new(), &r.raw)
+        .await
+        .expect("the borrowed pool still works");
+    assert_eq!(one[0].0, 1);
+    r.raw.close().await;
+}
+
+macro_rules! per_backend {
+    ($($name:ident),* $(,)?) => {
+        $(
+            mod $name {
+                #[cfg(feature = "postgres")]
+                #[tokio::test]
+                async fn postgres() {
+                    super::$name("DATABASE_URL", "postgres").await;
+                }
+
+                #[cfg(feature = "mysql")]
+                #[tokio::test]
+                async fn mysql() {
+                    super::$name("MYSQL_TEST_URL", "mysql").await;
+                }
+            }
+        )*
+    };
+}
+
+per_backend!(
+    lifecycle,
+    the_lock_is_pinned,
+    a_definer_blocks_the_drop,
+    over_leaves_the_pool_open,
+);
