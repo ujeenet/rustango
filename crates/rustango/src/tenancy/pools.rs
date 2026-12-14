@@ -636,7 +636,42 @@ impl BackgroundPool {
     }
 }
 
-/// How long [`TenantPools::close_tenant`] waits for connections in use: a/// How long [`TenantPools::close_tenant`] waits for connections in use: a
+/// Held by the maintenance watcher: clears the flag when the task ends.
+struct Watching<DB: TenantDb>(Weak<TenantPools<DB>>);
+
+impl<DB: TenantDb> Drop for Watching<DB> {
+    fn drop(&mut self) {
+        if let Some(pools) = self.0.upgrade() {
+            pools.watching_maintenance.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// Why [`TenantPools::background_pool`] has no pool.
+#[derive(Debug)]
+pub(crate) enum BackgroundRefusal {
+    /// A schema tenant's role is missing or lacks its grants: background
+    /// work never sets it up, as it never writes to the registry.
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    RoleNotReady(TenancyError),
+    Other(TenancyError),
+}
+
+impl From<TenancyError> for BackgroundRefusal {
+    fn from(e: TenancyError) -> Self {
+        Self::Other(e)
+    }
+}
+
+impl From<BackgroundRefusal> for TenancyError {
+    fn from(e: BackgroundRefusal) -> Self {
+        match e {
+            BackgroundRefusal::RoleNotReady(e) | BackgroundRefusal::Other(e) => e,
+        }
+    }
+}
+
+/// How long [`TenantPools::close_tenant`] waits for connections in use: a
 /// long query must not stall a decommission.
 pub const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -1168,6 +1203,8 @@ impl<DB: TenantDb> TenantPools<DB> {
         // Weak: the watcher never keeps the pools (and their connections) open.
         let pools = Arc::downgrade(self);
         tokio::spawn(async move {
+            // A watcher that dies (a panic, its runtime gone) hands the gate back.
+            let _watching = Watching(pools.clone());
             let mut tick = tokio::time::interval(MAINTENANCE_RECHECK);
             loop {
                 tick.tick().await;
@@ -1796,8 +1833,12 @@ impl<DB: TenantDb> TenantPools<DB> {
     ///
     /// # Errors
     /// [`TenancyError::Maintenance`] for a tenant whose migrations failed,
-    /// else as [`Self::scoped_pool`].
-    pub(crate) async fn background_pool(&self, org: &Org) -> Result<BackgroundPool, TenancyError> {
+    /// [`BackgroundRefusal::RoleNotReady`] for a schema tenant whose role
+    /// is not set up, else as [`Self::scoped_pool`].
+    pub(crate) async fn background_pool(
+        &self,
+        org: &Org,
+    ) -> Result<BackgroundPool, BackgroundRefusal> {
         self.read_maintenance_unwatched().await;
         self.refuse_maintenance(&org.slug).await?;
         match org.storage_mode {
@@ -1807,7 +1848,8 @@ impl<DB: TenantDb> TenantPools<DB> {
                         slug: org.slug.clone(),
                         org: org.backend_kind,
                         serving: DB::BACKEND,
-                    });
+                    }
+                    .into());
                 }
                 let source = PoolSource::database(org);
                 if let Some(pool) = self.peek_database_pool(&org.slug, &source).await {
@@ -1839,7 +1881,8 @@ impl<DB: TenantDb> TenantPools<DB> {
                 }
                 Err(TenancyError::SchemaModeUnsupported {
                     slug: org.slug.clone(),
-                })
+                }
+                .into())
             }
         }
     }
@@ -2126,8 +2169,16 @@ impl TenantPools<sqlx::Postgres> {
                 PoolUse::Queries => self.config.scoped_pool_max_connections,
                 PoolUse::Held => self.config.scoped_held_pool_max_connections,
             };
+            let role = self.tenant_role(&schema).await?;
+            if let Some(role) = &role {
+                // A missing role, or a schema recreated since its grants: set it up first.
+                if !super::schema_role::can_use(&registry, role, &schema).await? {
+                    super::schema_role::ensure(&registry, role, &schema, &path.schemas[1..])
+                        .await?;
+                }
+            }
             let (scoped, on_previous) = self
-                .build_scoped_pool(&path, &registry, &schema, max)
+                .build_scoped_pool(&path, &registry, &schema, max, role)
                 .await?;
             tracing::info!(
                 target: "rustango::tenancy::pools",
@@ -2198,19 +2249,16 @@ impl TenantPools<sqlx::Postgres> {
         registry: &PgPool,
         schema: &str,
         max: u32,
+        role: Option<super::schema_role::TenantRole>,
     ) -> Result<(PgPool, bool), TenancyError> {
         let base = (*registry.connect_options()).clone();
         let options = || scoped_pool_options(&self.config, max);
-        let Some(role) = self.tenant_role(schema).await? else {
+        let Some(role) = role else {
             return Ok((
                 path.connect(base, options(), None, Apply::Startup).await?,
                 false,
             ));
         };
-        // A missing role, or a schema recreated since its grants: set it up first.
-        if !super::schema_role::can_use(registry, &role, schema).await? {
-            super::schema_role::ensure(registry, &role, schema, &path.schemas[1..]).await?;
-        }
         // Never reset the password here: two secrets would flip it back and forth.
         let err = match path
             .connect(base.clone(), options(), Some(&role), Apply::Startup)
@@ -2235,7 +2283,7 @@ impl TenantPools<sqlx::Postgres> {
 
     /// [`TenantPools::background_pool`] for a schema tenant: its cached
     /// scoped pool, else one built the same way and never cached.
-    async fn pg_background_pool(&self, org: &Org) -> Result<BackgroundPool, TenancyError> {
+    async fn pg_background_pool(&self, org: &Org) -> Result<BackgroundPool, BackgroundRefusal> {
         let schema = org.effective_schema().to_owned();
         let source = PoolSource::Schema(schema.clone());
         {
@@ -2248,8 +2296,20 @@ impl TenantPools<sqlx::Postgres> {
         let timeout = self.config.database_pool_acquire_timeout;
         let path =
             TenantSearchPath::open(&registry, &schema, FallThrough::OpenPool, timeout).await?;
+        let role = self.tenant_role(&schema).await?;
+        if let Some(role) = &role {
+            if !super::schema_role::can_use(&registry, role, &schema).await? {
+                return Err(BackgroundRefusal::RoleNotReady(TenancyError::Validation(
+                    format!(
+                        "tenant role `{}` may not use schema `{schema}` yet, and background \
+                         work never sets it up: run `ensure-tenant-roles --tenant {}`",
+                        role.name, org.slug
+                    ),
+                )));
+            }
+        }
         let (pool, _) = self
-            .build_scoped_pool(&path, &registry, &schema, BACKGROUND_MAX_CONNECTIONS)
+            .build_scoped_pool(&path, &registry, &schema, BACKGROUND_MAX_CONNECTIONS, role)
             .await?;
         Ok(BackgroundPool::own(pool.into()))
     }
@@ -3137,6 +3197,31 @@ mod tests {
         assert!(matches!(gate.admit().await, Err(TenancyError::PoolBusy)));
         drop(held);
         assert!(gate.admit().await.is_ok(), "slot back after the build");
+    }
+
+    /// A watcher whose runtime ends hands the maintenance read back to
+    /// `background_pool`, so the gate never goes stale.
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn a_dead_watcher_clears_its_flag() {
+        let rt = || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        };
+        let pools = rt().block_on(async {
+            let registry = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+            let pools = Arc::new(TenantPools::new(registry));
+            pools.watch_maintenance();
+            tokio::task::yield_now().await;
+            assert!(pools.watching_maintenance.load(Ordering::Acquire));
+            pools
+        });
+        assert!(
+            !pools.watching_maintenance.load(Ordering::Acquire),
+            "the watcher's runtime ended but the flag says it runs"
+        );
     }
 
     /// Every public tenant accessor refuses a tenant parked in maintenance.
