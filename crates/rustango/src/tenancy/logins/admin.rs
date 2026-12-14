@@ -1204,4 +1204,4 @@ mod tests;
 
 #[cfg(all(test, any(feature = "postgres", feature = "mysql")))]
 #[path = "admin_live_tests.rs"]
-mod live_tests;
+pub(super) mod live_tests;

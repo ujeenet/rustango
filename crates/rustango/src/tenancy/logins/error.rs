@@ -30,9 +30,10 @@ pub enum LoginError {
     #[error(transparent)]
     Secret(#[from] SecretError),
 
-    /// Database mode: the derived login does not exist yet.
+    /// Database mode: the derived login is missing, or on another password.
     #[error(
-        "tenant `{slug}`'s login does not exist yet: run `ensure-tenant-roles --tenant {slug}`"
+        "tenant `{slug}`'s login is not set up (missing, or on another password): run \
+         `ensure-tenant-roles --tenant {slug}`"
     )]
     NotEnsured { slug: String },
 

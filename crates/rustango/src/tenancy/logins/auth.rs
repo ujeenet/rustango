@@ -31,16 +31,25 @@ pub(crate) enum TenantAuth {
 /// Whether the backend has logins at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[cfg_attr(not(test), allow(dead_code))] // picked by the login service next
 pub(crate) enum LoginSupport {
     Logins,
     /// SQLite: a file per tenant, isolated by the file system.
     FileOnly,
 }
 
+impl LoginSupport {
+    /// What `dialect`'s login emitter offers; none means files.
+    pub(crate) fn of(dialect: &dyn crate::sql::Dialect) -> Self {
+        match dialect.logins() {
+            Some(_) => Self::Logins,
+            None => Self::FileOnly,
+        }
+    }
+}
+
 /// What a tenant's login is parsed from.
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(not(test), allow(dead_code))] // built by the pools next
+#[cfg_attr(not(test), allow(dead_code))] // `Schema`: built by schema mode next
 pub(crate) enum AuthSource<'a> {
     Schema {
         database: &'a str,
@@ -61,16 +70,18 @@ pub(crate) enum AuthSource<'a> {
 impl TenantAuth {
     /// Parse `slug`'s login. Refuses a URL that logs in as another
     /// tenant's login, or as its own with a password not derived for it.
+    /// `deriver` is called only for a URL naming an `rgo_t_` user, so a
+    /// fleet of shared logins never needs the secret.
     ///
     /// # Errors
-    /// [`LoginError::ForeignLogin`], [`LoginError::WrongPassword`], or
-    /// [`LoginError::Name`] for a URL naming no usable database.
-    #[cfg_attr(not(test), allow(dead_code))] // called by the pools next
-    pub(crate) fn parse(
+    /// [`LoginError::ForeignLogin`], [`LoginError::WrongPassword`],
+    /// [`LoginError::Name`] for a URL naming no usable database, or the
+    /// deriver's own error.
+    pub(crate) fn parse<'d>(
         slug: &str,
         source: AuthSource<'_>,
         support: LoginSupport,
-        deriver: &LoginDeriver,
+        deriver: &dyn Fn() -> Result<&'d LoginDeriver, LoginError>,
         generation: LoginGeneration,
     ) -> Result<Self, LoginError> {
         if support == LoginSupport::FileOnly {
@@ -102,7 +113,7 @@ impl TenantAuth {
         };
         if user.starts_with(TENANT_LOGIN_PREFIX) {
             let scope = scope()?;
-            let own = deriver.login_for(&scope, generation);
+            let own = deriver()?.login_for(&scope, generation);
             if user != own.name() {
                 return Err(LoginError::ForeignLogin {
                     slug: slug.to_owned(),
@@ -139,6 +150,8 @@ mod tests {
         )
     }
 
+    static DERIVER: std::sync::LazyLock<LoginDeriver> = std::sync::LazyLock::new(deriver);
+
     fn on_h(db: &str) -> LoginScope {
         LoginScope::database(
             ServerHost::new("h", 5432).unwrap(),
@@ -166,7 +179,7 @@ mod tests {
                 backend: DialectKind::Postgres,
             },
             LoginSupport::Logins,
-            &deriver(),
+            &|| Ok(&*DERIVER),
             LoginGeneration::ZERO,
         )
     }
@@ -239,6 +252,45 @@ mod tests {
         ));
     }
 
+    /// Only a URL naming an `rgo_t_` user reads the secret.
+    #[test]
+    fn only_a_derived_user_reads_the_secret() {
+        let unset = || Err(LoginError::Secret(super::super::SecretError::Missing));
+        let parse = |url: &str| {
+            let url = TenantUrl::new(url).unwrap();
+            TenantAuth::parse(
+                "acme",
+                AuthSource::Database {
+                    url: &url,
+                    from_template: true,
+                    stored_login: None,
+                    backend: DialectKind::Postgres,
+                },
+                LoginSupport::Logins,
+                &unset,
+                LoginGeneration::ZERO,
+            )
+        };
+        assert_eq!(
+            parse("postgres://app:pw@h/acme").unwrap(),
+            TenantAuth::Shared {
+                user: Some("app".into())
+            }
+        );
+        assert_eq!(parse("postgres://h/acme").unwrap(), TenantAuth::Derived(acme()));
+        assert!(matches!(
+            parse("postgres://rgo_t_x:pw@h/acme"),
+            Err(LoginError::Secret(_))
+        ));
+    }
+
+    #[test]
+    fn support_follows_the_login_emitter() {
+        assert_eq!(LoginSupport::of(&crate::sql::Sqlite), LoginSupport::FileOnly);
+        assert_eq!(LoginSupport::of(&crate::sql::Postgres), LoginSupport::Logins);
+        assert_eq!(LoginSupport::of(&crate::sql::MySql), LoginSupport::Logins);
+    }
+
     #[test]
     fn schema_mode_and_files() {
         let d = deriver();
@@ -248,7 +300,7 @@ mod tests {
             roles,
         };
         let p = |source, support| {
-            TenantAuth::parse("acme", source, support, &d, LoginGeneration::ZERO).unwrap()
+            TenantAuth::parse("acme", source, support, &|| Ok(&d), LoginGeneration::ZERO).unwrap()
         };
         assert_eq!(
             p(schema(true), LoginSupport::Logins),

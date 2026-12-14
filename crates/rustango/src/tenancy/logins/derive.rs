@@ -75,8 +75,9 @@ impl LoginGeneration {
 pub enum SecretError {
     /// Unset on the prod tier.
     #[error(
-        "{ROLE_SECRET_ENV} is not set: tenant logins derive their passwords from it ({HINT}), \
-         or turn off TenantPoolsConfig::schema_tenant_roles"
+        "{ROLE_SECRET_ENV} is not set: tenant logins derive their passwords from it ({HINT}); \
+         or turn off TenantPoolsConfig::schema_tenant_roles and put a user in each database \
+         tenant's URL"
     )]
     Missing,
     #[error("{var} is {problem}; {HINT}")]

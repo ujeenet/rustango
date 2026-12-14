@@ -2154,25 +2154,10 @@ pub fn tenant_url_on_registry_server(registry_url: &str, database: &str) -> Opti
     }
     Some(format!(
         "{scheme}://{authority}/{database}{}",
-        tls_query_suffix(query)
+        super::logins::tls_query_suffix(query)
     ))
 }
 
-/// `?<tls keys>` from `query`, or empty. Only TLS keys carry over: sqlx
-/// lets `dbname`/`host`/`user` in the query override the URL, so keeping
-/// them could point at the registry.
-pub(crate) fn tls_query_suffix(query: Option<&str>) -> String {
-    use super::logins::{query_pairs, TLS_QUERY_KEYS};
-    let tls: Vec<&str> = query_pairs(query.unwrap_or(""))
-        .filter(|(key, _)| TLS_QUERY_KEYS.contains(&key.as_str()))
-        .map(|(_, chunk)| chunk)
-        .collect();
-    if tls.is_empty() {
-        String::new()
-    } else {
-        format!("?{}", tls.join("&"))
-    }
-}
 
 /// The schema a schema-mode tenant lives in: whatever the request
 /// named, or the slug. `None` in database-mode, which has no schema.

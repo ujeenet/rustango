@@ -33,10 +33,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `TenantPools::login_secrets(LoginDeriver)` on every backend; schema roles derive from their org's `login_generation`.
 - `Org.login_generation` (default 0) rotates one tenant's derived login password; the `rustango_orgs` fingerprint includes it, so other pods rebuild that tenant's pools. It is read-only in the admin and the operator console.
 - `ConnectFault::LoginNotAllowed`: the server lets the login in from nowhere here (PostgreSQL `28000`, MySQL `1130`).
+- Database tenants log in as their derived login when their URL names its `rgo_t_` user or a `url_template` names no user: pools fill in the password, fall back to `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS`'s on a refused password, and a missing login is `LoginError::NotEnsured`. The secret is read only for such tenants.
 
 ### Changed
 
 - Admin connections (`Pool::connect_admin`, so `ServerAdmin` and saved servers) log no statements, slow ones included: login SQL carries passwords.
+- While `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` is set, every tenant pool on a derived login (schema roles included) is rebuilt after `org_change_settles_within`, not only one on the previous secret after 30 s.
 - Schema tenants: a role or PUBLIC that can still create objects is refused as `LoginError::CanCreate` with the revokes to run, read and fixed through the login emitter.
 - Login DDL, grants and catalog reads moved off `Dialect` into one backend emitter per server; `ServerAdmin` reads the server's settings once at connect, and MySQL grants spell `_` in a database name as `partial_revokes` reads it.
 - PostgreSQL `28000` (pg_hba.conf) is `ConnectFault::LoginNotAllowed`, no longer `AuthFailed`; only a wrong password falls back to the previous role secret.

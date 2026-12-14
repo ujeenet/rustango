@@ -539,6 +539,15 @@ impl BackendKind {
         }
     }
 
+    /// The dialect this backend's SQL is written in.
+    pub(crate) fn dialect(self) -> &'static dyn crate::sql::Dialect {
+        match self {
+            Self::Postgres => &crate::sql::Postgres,
+            Self::MySql => &crate::sql::MySql,
+            Self::Sqlite => &crate::sql::Sqlite,
+        }
+    }
+
     /// The backend `pool` runs on.
     #[must_use]
     pub fn of(pool: &crate::sql::Pool) -> Self {
