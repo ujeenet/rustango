@@ -8,7 +8,7 @@
 //! A tenant role creates nothing: no trigger, function, table or temp object
 //! the registry login could later run or resolve.
 
-use crate::sql::logins::LoginEmitter as _;
+use crate::sql::logins::{Grantee, Held, LoginEmitter as _};
 use crate::sql::server::Rights;
 use crate::sql::sqlx::{self, postgres::PgConnectOptions, postgres::PgPool};
 use crate::sql::Dialect as _;
@@ -132,7 +132,7 @@ pub(crate) async fn ensure(
     // The grants above took in the ledgers too: the tenant reads them only.
     lock_ledgers(&mut tx, Some(schema), role.name()).await?;
     revoke_public_writes(&mut tx).await?;
-    refuse_writable(&mut *tx, role.name(), "then `ensure-tenant-roles`").await?;
+    refuse_writable(&mut tx, role.name()).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -398,8 +398,14 @@ pub(crate) async fn secure_database_login(pool: &PgPool, login: &str) -> Result<
         format!("REVOKE CREATE, TEMPORARY ON DATABASE {d} FROM {l}"),
         format!("GRANT CONNECT ON DATABASE {d} TO {l}"),
     ];
-    for s in creatable_schemas(&mut conn, login).await? {
-        stmts.push(format!("REVOKE CREATE ON SCHEMA {} FROM {l}", q(&s)));
+    let account = crate::sql::ServerAccount {
+        user: login.to_owned(),
+        host: None,
+    };
+    for h in writable(&mut conn, Grantee::Account(&account)).await? {
+        if h.kind == "schema" {
+            stmts.push(format!("REVOKE CREATE ON SCHEMA {} FROM {l}", q(&h.object)));
+        }
     }
     let used: Vec<String> = sqlx::query_scalar(
         "SELECT nspname::text FROM pg_catalog.pg_namespace \
@@ -424,7 +430,7 @@ pub(crate) async fn secure_database_login(pool: &PgPool, login: &str) -> Result<
             .await?;
     }
     lock_ledgers(&mut conn, None, login).await?;
-    refuse_writable(&mut conn, login, "then migrate again").await
+    refuse_writable(&mut conn, login).await
 }
 
 /// What `role` gets in sibling schema `schema`: `USAGE`, then rows (or
@@ -453,19 +459,12 @@ const SEQUENCE_RIGHTS: &str = "USAGE, SELECT, UPDATE";
 pub(crate) async fn revoke_public_writes(
     conn: &mut sqlx::PgConnection,
 ) -> Result<(), TenancyError> {
-    let (database, temp): (String, bool) = sqlx::query_as(
-        "SELECT current_database()::text, \
-         has_database_privilege('public', current_database(), 'TEMP')",
-    )
-    .fetch_one(&mut *conn)
-    .await?;
-    if temp {
-        let sql = format!("REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC", q(&database));
-        crate::sql::audited::query(sql).execute(&mut *conn).await?;
-    }
-    for schema in creatable_schemas(&mut *conn, "public").await? {
-        let sql = format!("REVOKE CREATE ON SCHEMA {} FROM PUBLIC", q(&schema));
-        crate::sql::audited::query(sql).execute(&mut *conn).await?;
+    let pg = crate::sql::Postgres;
+    let caps = pg.caps(&[]);
+    for h in writable(&mut *conn, Grantee::Public).await? {
+        for sql in pg.revoke_held_sql(&caps, &h, Grantee::Public) {
+            crate::sql::audited::query(sql).execute(&mut *conn).await?;
+        }
     }
     Ok(())
 }
@@ -487,18 +486,17 @@ pub(crate) async fn revoke_public_writes_beside_others(
     revoke_public_writes(conn).await
 }
 
-/// Schemas `grantee` (a role, or `public` for PUBLIC) may create objects in.
-async fn creatable_schemas(
+/// Where `who` may create objects in the current database.
+async fn writable(
     conn: &mut sqlx::PgConnection,
-    grantee: &str,
-) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT nspname::text FROM pg_catalog.pg_namespace \
-         WHERE has_schema_privilege($1, oid, 'CREATE') ORDER BY 1",
-    )
-    .bind(grantee)
-    .fetch_all(conn)
-    .await
+    who: Grantee<'_>,
+) -> Result<Vec<Held>, TenancyError> {
+    let Some(stmt) = crate::sql::Postgres.writable_by_sql(who) else {
+        return Ok(Vec::new());
+    };
+    let rows: Vec<(String, String, String)> =
+        crate::sql::raw_query_on(&stmt.sql, stmt.params().to_vec(), conn).await?;
+    Ok(rows.into_iter().map(Held::from).collect())
 }
 
 /// Refuse when `grantee` (a role, or `public`) can create temp objects or
@@ -506,38 +504,21 @@ async fn creatable_schemas(
 pub(crate) async fn refuse_writable(
     conn: &mut sqlx::PgConnection,
     grantee: &str,
-    then: &str,
 ) -> Result<(), TenancyError> {
-    let (database, temp): (String, bool) = sqlx::query_as(
-        "SELECT current_database()::text, has_database_privilege($1, current_database(), 'TEMP')",
-    )
-    .bind(grantee)
-    .fetch_one(&mut *conn)
-    .await?;
-    let schemas = creatable_schemas(conn, grantee).await?;
-    if !temp && schemas.is_empty() {
-        return Ok(());
-    }
-    let mut fix = Vec::new();
-    if temp {
-        fix.push(format!(
-            "REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC",
-            q(&database)
-        ));
-    }
-    for s in &schemas {
-        fix.push(format!("REVOKE CREATE ON SCHEMA {} FROM PUBLIC", q(s)));
-    }
-    let who = if grantee == "public" {
-        "every role".to_owned()
+    let public = writable(&mut *conn, Grantee::Public).await?;
+    let (who, own, account) = if grantee == "public" {
+        ("every role".to_owned(), Vec::new(), None)
     } else {
-        format!("tenant role `{grantee}`")
+        let account = crate::sql::ServerAccount {
+            user: grantee.to_owned(),
+            host: None,
+        };
+        let own = writable(&mut *conn, Grantee::Account(&account)).await?;
+        (format!("tenant role `{grantee}`"), own, Some(account))
     };
-    Err(TenancyError::Validation(format!(
-        "{who} can create objects in this database, so tenant SQL could plant code \
-         the migrating login runs; as the owner run: {}; {then}",
-        fix.join("; ")
-    )))
+    let pg = crate::sql::Postgres;
+    super::logins::can_create(&pg, &pg.caps(&[]), &who, &public, &own, account.as_ref())
+        .map_err(Into::into)
 }
 
 /// One setup statement. Never echoed: the login one carries the verifier.

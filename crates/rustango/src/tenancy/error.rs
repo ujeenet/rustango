@@ -213,10 +213,8 @@ impl TenancyError {
                         .to_owned(),
                 )
             }
-            // Login refusals name no secret; driver errors stay withheld.
-            Self::Login(e) if !matches!(e, super::logins::LoginError::Exec(_)) => {
-                Some(self.to_string())
-            }
+            // Login errors carry no driver text: a failed step keeps its code only.
+            Self::Login(_) => Some(self.to_string()),
             _ => None,
         }
     }

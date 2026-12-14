@@ -1121,6 +1121,41 @@ impl Ledger {
         }
     }
 
+    /// Both ledgers read-only to tenant `login` on `pool` (its home):
+    /// Postgres in `schema` or on the path; MySQL row rights per table.
+    ///
+    /// # Errors
+    /// Driver failures, or `login` can still write a ledger table.
+    #[cfg(feature = "tenancy")]
+    pub(crate) async fn lock_down_login(
+        pool: &Pool,
+        schema: Option<&str>,
+        login: &str,
+    ) -> Result<(), MigrateError> {
+        let (project, system) = (Self::default_names(), Self::system());
+        match pool.dialect().kind() {
+            crate::sql::DialectKind::Mysql => {
+                project.revoke_mysql(pool, login).await?;
+                system.revoke_mysql(pool, login).await?;
+                Self::grant_rows(pool, login, &[&project, &system]).await
+            }
+            #[cfg(feature = "postgres")]
+            crate::sql::DialectKind::Postgres => {
+                #[allow(irrefutable_let_patterns)] // Postgres-only builds
+                let Pool::Postgres(pg) = pool
+                else {
+                    return Ok(());
+                };
+                let mut conn = pg.acquire().await?;
+                Self::pg_lock_down(&[&project, &system], &mut conn, schema, login).await
+            }
+            _ => {
+                let _ = schema;
+                Ok(())
+            }
+        }
+    }
+
     #[cfg(feature = "tenancy")]
     async fn revoke_pg(&self, pool: &Pool, role: &str) -> Result<(), MigrateError> {
         #[cfg(feature = "postgres")]

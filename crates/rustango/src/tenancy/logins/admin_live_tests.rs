@@ -16,14 +16,17 @@ const T: Duration = Duration::from_secs(30);
 struct Cleanup {
     admin_url: String,
     databases: Vec<String>,
+    /// `(database, schema)` of a schema-mode run.
+    schema: Option<(String, String)>,
     login: Login,
 }
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        let (url, dbs, login) = (
+        let (url, dbs, schema, login) = (
             self.admin_url.clone(),
             std::mem::take(&mut self.databases),
+            self.schema.take(),
             self.login.clone(),
         );
         let _ = std::thread::spawn(move || {
@@ -44,6 +47,17 @@ impl Drop for Cleanup {
                 for db in dbs {
                     let sql = format!("DROP DATABASE IF EXISTS {}{force}", d.quote_ident(&db));
                     let _ = raw_execute_pool(&sql, Vec::new(), &admin).await;
+                }
+                if let Some((db, schema)) = schema {
+                    if let Ok(inside) = Pool::connect_admin(&url, Some(&db), T).await {
+                        let sql =
+                            format!("DROP SCHEMA IF EXISTS {} CASCADE", d.quote_ident(&schema));
+                        let _ = raw_execute_pool(&sql, Vec::new(), &inside).await;
+                        if let Some(sql) = d.logins().and_then(|e| e.drop_owned_sql(&login)) {
+                            let _ = raw_execute_pool(&sql, Vec::new(), &inside).await;
+                        }
+                        inside.close().await;
+                    }
                 }
                 if let Some(e) = d.logins() {
                     // Postgres: a role with grants left elsewhere needs DROP OWNED first.
@@ -95,6 +109,7 @@ impl Run {
         let cleanup = Cleanup {
             admin_url: admin_url.clone(),
             databases: vec![db.clone(), other.clone(), sibling.clone()],
+            schema: None,
             login: login.login().clone(),
         };
         let q = |n: &str| raw.dialect().quote_ident(n);
@@ -165,7 +180,7 @@ async fn lifecycle(var: &str, backend: &str) {
         return;
     };
     let a = r.admin().await;
-    let none: &[GrantTarget] = &[];
+    let none = &Fleet::new(&r.plan, []);
 
     let first = a
         .ensure(&r.login, &r.plan, Grantor::Admin, &r.url, none)
@@ -238,7 +253,7 @@ async fn lifecycle(var: &str, backend: &str) {
             &r.plan,
             Grantor::Admin,
             &r.url,
-            std::slice::from_ref(&other),
+            &Fleet::new(&r.plan, [other.clone()]),
         )
         .await
         .expect("revoked as a fleet target");
@@ -280,7 +295,12 @@ async fn lifecycle(var: &str, backend: &str) {
     let own = OwnLogin::of(&TenantAuth::Registry, |_| unreachable!());
     assert!(own.is_none());
     let own = OwnLogin(r.login.login().clone());
-    a.drop(&own).await.expect("drop");
+    if r.kind == DialectKind::Postgres {
+        // It owns `t`: kept unless the data goes too.
+        let kept = a.drop(&own, DropData::Keep).await;
+        assert!(matches!(kept, Err(LoginError::OwnsData { .. })), "{kept:?}");
+    }
+    a.drop(&own, DropData::Purge).await.expect("drop");
     let gone: Vec<(i64,)> = raw_query_pool(
         &a.emitter.login_exists_sql(r.login.login()).sql,
         a.emitter
@@ -377,9 +397,15 @@ async fn a_definer_blocks_the_drop(var: &str, backend: &str) {
         return;
     }
     let a = r.admin().await;
-    a.ensure(&r.login, &r.plan, Grantor::Admin, &r.url, &[])
-        .await
-        .expect("ensure");
+    a.ensure(
+        &r.login,
+        &r.plan,
+        Grantor::Admin,
+        &r.url,
+        &Fleet::new(&r.plan, []),
+    )
+    .await
+    .expect("ensure");
     let inside = Pool::connect_admin(&r.admin_url, Some(&r.db), T)
         .await
         .unwrap();
@@ -393,23 +419,130 @@ async fn a_definer_blocks_the_drop(var: &str, backend: &str) {
     )
     .await;
     let own = OwnLogin(r.login.login().clone());
-    let refused = a.drop(&own).await;
+    let refused = a.drop(&own, DropData::Keep).await;
     assert!(
         matches!(refused, Err(LoginError::DefinerRemains { .. })),
         "{refused:?}"
     );
     r.exec(&inside, "DROP VIEW v").await;
     inside.close().await;
-    a.drop(&own).await.expect("drop once nothing is defined");
+    a.drop(&own, DropData::Keep)
+        .await
+        .expect("drop once nothing is defined");
     a.close().await;
     r.raw.close().await;
 }
 
-/// `over` borrows the pool: closing the service leaves it open.
+/// Dropping a held lock without `unlock` frees it: its connection closes.
+async fn a_dropped_lock_is_freed(var: &str, backend: &str) {
+    let Some(r) = Run::new(var, backend).await else {
+        return;
+    };
+    let a = r.admin().await;
+    let held = a.lock(r.login.login()).await.expect("lock");
+    drop(held);
+    let again = tokio::time::timeout(LOCK_WAIT, a.lock(r.login.login()))
+        .await
+        .expect("within the wait")
+        .expect("lock again");
+    again.unlock().await.expect("unlock");
+    a.close().await;
+    r.raw.close().await;
+}
+
+/// Postgres schema mode: over the registry's pool, ensure and drop a
+/// schema tenant's login; `DROP OWNED` runs once, on the pinned connection.
+async fn schema_mode_over_ensure_drop(var: &str, backend: &str) {
+    let Some(admin_url) = crate::testkit::matrix::live_url(var, backend) else {
+        return;
+    };
+    let registry = Pool::connect(&admin_url).await.expect("registry");
+    if registry.dialect().kind() != DialectKind::Postgres {
+        registry.close().await;
+        return;
+    }
+    let db: Vec<(String,)> =
+        raw_query_pool("SELECT current_database()::text", Vec::new(), &registry)
+            .await
+            .unwrap();
+    let db = db[0].0.clone();
+    let schema = unique("rgo_la_s").replace('-', "_");
+    let scope = LoginScope::schema(&db, &schema).unwrap();
+    let deriver = LoginDeriver::new(SessionSecret::from_bytes(vec![9; 32]), None);
+    let login = deriver.login_for(&scope, LoginGeneration::ZERO);
+    let _cleanup = Cleanup {
+        admin_url: admin_url.clone(),
+        databases: Vec::new(),
+        schema: Some((db.clone(), schema.clone())),
+        login: login.login().clone(),
+    };
+    let q = registry.dialect().quote_ident(&schema);
+    raw_execute_pool(&format!("CREATE SCHEMA {q}"), Vec::new(), &registry)
+        .await
+        .unwrap();
+    raw_execute_pool(
+        &format!("CREATE TABLE {q}.posts (id INT PRIMARY KEY)"),
+        Vec::new(),
+        &registry,
+    )
+    .await
+    .unwrap();
+    let me = crate::sql::server::LoginName::new("rgo-registry").unwrap();
+    let plan = GrantPlan::for_tenant(
+        &TenantAuth::Schema(scope),
+        &[],
+        &[],
+        Migrates::Migrator(Login::new(me)),
+    )
+    .unwrap();
+    let url = TenantUrl::new(admin_url).expect("URL");
+    let a = LoginAdmin::over("acme", &registry).await.expect("over");
+    let ensured = a
+        .ensure(&login, &plan, Grantor::Admin, &url, &Fleet::new(&plan, []))
+        .await
+        .expect("ensure");
+    assert!(ensured.created, "{ensured:?}");
+    assert!(ensured.report.extra.is_empty(), "{ensured:?}");
+    // The registry's own login is never dropped through it (a reserved
+    // name such as `postgres` cannot even be named as a tenant login).
+    let me = a.me().await.expect("me");
+    if let Ok(name) = crate::sql::server::LoginName::new(me.user) {
+        let refused = a.drop(&OwnLogin(Login::new(name)), DropData::Purge).await;
+        assert!(
+            matches!(refused, Err(LoginError::Protected { .. })),
+            "{refused:?}"
+        );
+    }
+    let own = OwnLogin(login.login().clone());
+    a.drop(&own, DropData::Keep).await.expect("drop");
+    let gone: Vec<(i64,)> = raw_query_pool(
+        &a.emitter.login_exists_sql(login.login()).sql,
+        a.emitter.login_exists_sql(login.login()).params().to_vec(),
+        &registry,
+    )
+    .await
+    .unwrap();
+    assert_eq!(gone[0].0, 0);
+    a.close().await;
+    registry.close().await;
+}
+
+/// `over` borrows the pool: closing the service leaves it open. Only
+/// Postgres schema tenants use it.
 async fn over_leaves_the_pool_open(var: &str, backend: &str) {
     let Some(r) = Run::new(var, backend).await else {
         return;
     };
+    if r.kind == DialectKind::Mysql {
+        let refused = LoginAdmin::over("acme", &r.raw).await;
+        assert!(
+            matches!(refused, Err(LoginError::BorrowedAdmin)),
+            "{:?}",
+            refused.err()
+        );
+        r.raw.close().await;
+        return;
+    }
     let a = LoginAdmin::over("acme", &r.raw).await.expect("over");
     a.close().await;
     let one: Vec<(i64,)> = raw_query_pool("SELECT 1", Vec::new(), &r.raw)
@@ -442,6 +575,8 @@ macro_rules! per_backend {
 per_backend!(
     lifecycle,
     the_lock_is_pinned,
+    a_dropped_lock_is_freed,
     a_definer_blocks_the_drop,
+    schema_mode_over_ensure_drop,
     over_leaves_the_pool_open,
 );

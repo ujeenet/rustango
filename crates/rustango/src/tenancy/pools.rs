@@ -1082,8 +1082,7 @@ async fn pg_boot_checks<DB: TenantDb>(pools: &TenantPools<DB>) -> Result<(), Ten
         }
         let mut conn = registry.acquire().await?;
         super::schema_role::revoke_public_writes_beside_others(&mut conn).await?;
-        super::schema_role::refuse_writable(&mut conn, "public", "then `ensure-tenant-roles`")
-            .await?;
+        super::schema_role::refuse_writable(&mut conn, "public").await?;
     }
     Ok(())
 }

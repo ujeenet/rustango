@@ -89,6 +89,11 @@ impl GrantPlan {
         &self.scope
     }
 
+    /// What the login gets on its own scope: `Migrate` unless a migrator runs.
+    pub(crate) fn own_rights(&self) -> Rights {
+        self.grants[0].rights
+    }
+
     pub(crate) fn grants(&self) -> &[Grant] {
         &self.grants
     }

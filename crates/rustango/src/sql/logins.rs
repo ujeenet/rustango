@@ -190,18 +190,145 @@ impl Grant {
     }
 }
 
-/// The names a target's grant rows carry, so `check` compares rows to a
-/// plan without knowing the backend.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// One catalog grant row: `(kind, object, privilege)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub(crate) struct PlannedNames {
-    /// `database` / `schema` rows, spelt as the grant stores them.
-    pub(crate) held: Vec<String>,
-    /// Containers of finer rows (`schema.table`, `db.routine`, `schema:kind`).
-    pub(crate) containers: Vec<String>,
+pub(crate) struct Held {
+    pub(crate) kind: String,
+    pub(crate) object: String,
+    pub(crate) privilege: String,
+}
+
+impl Held {
+    pub(crate) fn new(kind: &str, object: &str, privilege: &str) -> Self {
+        Self {
+            kind: kind.to_owned(),
+            object: object.to_owned(),
+            privilege: privilege.to_owned(),
+        }
+    }
+
+    /// The database or schema a finer row sits in: `s.table`, `s:kind`.
+    pub(crate) fn container(&self) -> &str {
+        self.object.split(['.', ':']).next().unwrap_or(&self.object)
+    }
+
+    pub(crate) fn text(&self) -> String {
+        format!("{} on {} {}", self.privilege, self.kind, self.object)
+            .trim()
+            .to_owned()
+    }
+}
+
+impl From<(String, String, String)> for Held {
+    fn from((kind, object, privilege): (String, String, String)) -> Self {
+        Self {
+            kind,
+            object,
+            privilege,
+        }
+    }
+}
+
+/// Who a revoke takes from.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Grantee<'a> {
+    /// Postgres' PUBLIC; MySQL has none.
+    Public,
+    Account(&'a ServerAccount),
+}
+
+/// The rows a rule covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Object {
+    /// The row's object is this name.
+    Named(String),
+    /// The row sits in this container ([`Held::container`]).
+    Inside(String),
+}
+
+/// The privileges a rule allows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Privileges {
+    /// The login owns or makes these objects.
+    Any,
+    Only(Vec<&'static str>),
+}
+
+/// One rule of a plan: rows of `kinds` on `object` with `privileges`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub(crate) struct Allowed {
+    pub(crate) kinds: &'static [&'static str],
+    pub(crate) object: Object,
+    pub(crate) privileges: Privileges,
+    /// The login must hold a row here, or `check` reports it missing.
+    pub(crate) required: bool,
+}
+
+impl Allowed {
+    pub(crate) fn new(
+        kinds: &'static [&'static str],
+        object: Object,
+        privileges: Privileges,
+    ) -> Self {
+        Self {
+            kinds,
+            object,
+            privileges,
+            required: false,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn required(mut self) -> Self {
+        self.required = true;
+        self
+    }
+
+    /// Kind and object match, whatever the privilege.
+    pub(crate) fn covers(&self, h: &Held) -> bool {
+        self.kinds.contains(&h.kind.as_str())
+            && match &self.object {
+                Object::Named(n) => *n == h.object,
+                Object::Inside(c) => c == h.container(),
+            }
+    }
+
+    pub(crate) fn allows(&self, privilege: &str) -> bool {
+        match &self.privileges {
+            Privileges::Any => true,
+            Privileges::Only(list) => list.iter().any(|p| p.eq_ignore_ascii_case(privilege)),
+        }
+    }
+}
+
+/// What one grant lets the login hold, as the catalog rows spell it, so
+/// `check` compares rows to a plan without knowing the backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub(crate) struct Planned {
+    /// First match wins.
+    pub(crate) allowed: Vec<Allowed>,
     /// More names the login reaches by design (Postgres schema mode: its
-    /// database, through PUBLIC).
+    /// database, through PUBLIC; MySQL: the plain database name).
     pub(crate) reach: Vec<String>,
+    /// Where the target's tables live, as table rows name it.
+    pub(crate) tables_in: Option<String>,
+    /// Where its finer rows are read: the server for MySQL, a database
+    /// (or the admin's own, schema mode) for Postgres.
+    pub(crate) home: At,
+}
+
+impl Default for Planned {
+    fn default() -> Self {
+        Self {
+            allowed: Vec::new(),
+            reach: Vec::new(),
+            tables_in: None,
+            home: At::Server,
+        }
+    }
 }
 
 /// A grant the backend cannot express.
@@ -256,20 +383,26 @@ pub(crate) trait LoginEmitter: Send + Sync {
     /// where the server-wide rights decide it.
     fn tenant_rights_sql(&self, db: &DatabaseName, login: &Login) -> Option<CompiledStatement>;
 
-    /// Wait for the per-login lock, so two processes never set one login
-    /// up at once. A session lock: take, use and release it on one pinned
-    /// connection. One row: `0` or `NULL` when it was not taken.
+    /// Try once for the per-login lock, so two processes never set one
+    /// login up at once; the caller retries until its deadline. A session
+    /// lock: take, use and release it on one pinned connection. One row:
+    /// `0`, `false` or `NULL` when it was not taken.
     fn login_lock_sql(&self, login: &Login) -> CompiledStatement;
 
     /// Release [`Self::login_lock_sql`] on the same connection.
     fn login_unlock_sql(&self, login: &Login) -> CompiledStatement;
 
-    /// One row of `(user, host)`: the account running it; host empty on Postgres.
-    fn current_account_sql(&self) -> &'static str;
-
     /// How [`Self::held_grants_sql`] and [`Self::effective_reach_sql`]
-    /// rows name what `on` covers.
-    fn planned_names(&self, caps: &ServerCaps, on: &GrantTarget) -> PlannedNames;
+    /// rows show what `grant` gives.
+    fn planned(&self, caps: &ServerCaps, grant: &Grant) -> Planned;
+
+    /// Take back the one grant `held` names from `from`; empty where no
+    /// statement does it (PUBLIC on MySQL, an unknown kind). Runs where
+    /// the row was read.
+    fn revoke_held_sql(&self, caps: &ServerCaps, held: &Held, from: Grantee<'_>) -> Vec<String>;
+
+    /// The account a [`Self::grants_on_sql`] grantee names; `None` for PUBLIC.
+    fn account_of(&self, grantee: &str) -> Option<ServerAccount>;
 
     // ---- grants ----
 
@@ -295,8 +428,9 @@ pub(crate) trait LoginEmitter: Send + Sync {
         from: &ServerAccount,
     ) -> Result<Vec<AdminStmt>, NoSchemaScope>;
 
-    /// Rows of `(user, host)`: every account holding a grant on `on`;
-    /// `PUBLIC` for Postgres' PUBLIC, host empty on Postgres.
+    /// Rows of `(grantee, kind, object, privilege)`: every grant on `on`
+    /// and what it holds, the objects' owners left out. Grantee as
+    /// [`Self::account_of`] reads it.
     ///
     /// # Errors
     /// [`NoSchemaScope`] for a schema scope on MySQL.
@@ -325,9 +459,19 @@ pub(crate) trait LoginEmitter: Send + Sync {
     fn foreign_definers_sql(&self, db: &DbIdent, logins: &[Login]) -> AdminQuery;
 
     /// Rows of `(kind, object, extra)` that keep `login` from being
-    /// dropped: objects it defines (MySQL), databases holding its objects
-    /// or grants (Postgres).
+    /// dropped: objects it defines (MySQL), databases it owns (`owner`), and
+    /// databases holding its objects or grants (Postgres: `database`, extra
+    /// `here` for the current one).
     fn definers_of_sql(&self, login: &Login) -> CompiledStatement;
+
+    /// Rows of `(kind, object, '')`: what `login` owns in the current
+    /// database, which `DROP OWNED` would drop; `None` where logins own nothing.
+    fn owned_by_sql(&self, login: &Login) -> Option<CompiledStatement>;
+
+    /// Rows of `(kind, object, privilege)`: where `who` may create objects
+    /// in the current database (temp objects, schemas); `None` where only
+    /// the plan's grants let it.
+    fn writable_by_sql(&self, who: Grantee<'_>) -> Option<CompiledStatement>;
 
     /// Rows of `(kind, object, owner)`: objects in the current database
     /// owned by a login other than `logins`; `None` where nothing has an owner.
@@ -366,6 +510,25 @@ pub(crate) fn parse_grantee(grantee: &str) -> Option<ServerAccount> {
         user: user.to_owned(),
         host: Some(host.to_owned()),
     })
+}
+
+/// The privileges in a catalog cell (`Execute,Alter Routine`), upper case;
+/// MySQL's `Grant` is `GRANT OPTION`. `None` unless letters and spaces only.
+pub(super) fn privilege_words(cell: &str) -> Option<Vec<String>> {
+    let words: Vec<String> = cell
+        .split(',')
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            if w.eq_ignore_ascii_case("grant") {
+                "GRANT OPTION".to_owned()
+            } else {
+                w.to_uppercase()
+            }
+        })
+        .collect();
+    let plain = |w: &String| w.chars().all(|c| c.is_ascii_alphabetic() || c == ' ');
+    (!words.is_empty() && words.iter().all(plain)).then_some(words)
 }
 
 /// `$1, $2, …` from `first` for Postgres, `?` for MySQL: one per name.

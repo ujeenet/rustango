@@ -151,9 +151,63 @@ pub enum LoginError {
     #[error(transparent)]
     Name(#[from] InvalidName),
 
-    /// Driver failures; never carries SQL text.
-    #[error(transparent)]
-    Exec(#[from] crate::sql::ExecError),
+    /// Objects the login owns, which dropping it would drop too.
+    #[error(
+        "login `{login}` still owns {}: dropping it would drop them; give them another owner \
+         (`REASSIGN OWNED BY` or `ALTER … OWNER TO`), or drop it with its data",
+        .objects.join(", ")
+    )]
+    OwnsData {
+        login: LoginName,
+        objects: Vec<String>,
+    },
+
+    /// Databases the login owns, which Postgres will not orphan.
+    #[error(
+        "login `{login}` owns database(s) {}: give them to the admin with `ALTER DATABASE … \
+         OWNER TO <admin>`, then drop the login again",
+        .databases.join(", ")
+    )]
+    OwnsDatabase {
+        login: LoginName,
+        databases: Vec<String>,
+    },
+
+    /// Tenant SQL could create objects another login later runs.
+    #[error(
+        "{who} can create objects ({}), so tenant SQL could plant code another login runs: as \
+         the owner run {}; then run `ensure-tenant-roles` again",
+        .objects.join(", "),
+        .fix_sql.join("; ")
+    )]
+    CanCreate {
+        who: String,
+        objects: Vec<String>,
+        fix_sql: Vec<String>,
+    },
+
+    /// Grants a revoke left in place (another grantor's, or the owner's).
+    #[error(
+        "grants on `{target}` remain after the revoke ({}): revoke them as their grantor or \
+         the owner, then run it again",
+        .grants.join(", ")
+    )]
+    GrantsRemain { target: String, grants: Vec<String> },
+
+    /// The admin's own login, or one the admin was told to keep.
+    #[error("login `{login}` is the admin's own or protected: drop it by hand if you mean to")]
+    Protected { login: LoginName },
+
+    /// Only Postgres schema tenants are managed over the registry's pool.
+    #[error(
+        "only Postgres schema tenants manage their logins over the registry's pool: add a \
+         saved server with `add-db-server` for this tenant"
+    )]
+    BorrowedAdmin,
+
+    /// The tenant login could still write the migration ledger.
+    #[error("{reason}")]
+    LedgerWritable { reason: String },
 
     /// SQLite: each tenant is a file, with no login to manage.
     #[error(
@@ -197,6 +251,7 @@ pub enum LoginStep {
     DropOwned,
     DropLogin,
     DiscardOldPassword,
+    Harden,
 }
 
 impl std::fmt::Display for LoginStep {
@@ -213,6 +268,7 @@ impl std::fmt::Display for LoginStep {
             Self::DropOwned => "drop what the login owns",
             Self::DropLogin => "drop the login",
             Self::DiscardOldPassword => "discard the old password",
+            Self::Harden => "lock the login down",
         })
     }
 }
@@ -296,6 +352,27 @@ mod tests {
             LoginError::BadUrl(super::super::UrlProblem::NotAServer),
             LoginError::BadUrl(super::super::UrlProblem::NoHost),
             LoginError::BadUrl(super::super::UrlProblem::RoutingKey { key: "user".into() }),
+            LoginError::OwnsData {
+                login: LoginName::new("rgo_t_x").unwrap(),
+                objects: vec!["relation acme.t".into()],
+            },
+            LoginError::OwnsDatabase {
+                login: LoginName::new("rgo_t_x").unwrap(),
+                databases: vec!["acme".into()],
+            },
+            LoginError::CanCreate {
+                who: "PUBLIC".into(),
+                objects: vec!["CREATE on schema public".into()],
+                fix_sql: vec!["REVOKE …".into()],
+            },
+            LoginError::GrantsRemain {
+                target: "acme".into(),
+                grants: vec!["u: SELECT".into()],
+            },
+            LoginError::Protected {
+                login: LoginName::new("rgo_t_x").unwrap(),
+            },
+            LoginError::BorrowedAdmin,
             LoginError::FileOnly,
             LoginError::LockBusy {
                 login: LoginName::new("rgo_t_x").unwrap(),

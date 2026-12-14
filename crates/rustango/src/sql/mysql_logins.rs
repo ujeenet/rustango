@@ -5,9 +5,9 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use super::logins::{
-    has_delete_history, placeholders, version_at_least, AdminQuery, AdminStmt, At, Grant,
-    GrantTarget, LoginEmitter, NoSchemaScope, PlannedNames, ServerCaps, MARIADB_DB_PRIVILEGES,
-    MYSQL_DB_PRIVILEGES,
+    has_delete_history, parse_grantee, placeholders, privilege_words, version_at_least, AdminQuery,
+    AdminStmt, Allowed, At, Grant, GrantTarget, Grantee, Held, LoginEmitter, NoSchemaScope, Object,
+    Planned, Privileges, ServerCaps, MARIADB_DB_PRIVILEGES, MYSQL_DB_PRIVILEGES,
 };
 use super::server::{DatabaseName, DbIdent, Login, LoginPassword, Rights, ServerAccount};
 use super::{CompiledStatement, Dialect as _, MySql};
@@ -35,6 +35,16 @@ fn grantee_text(login: &Login) -> String {
 /// `user@host`, as a `DEFINER` column holds it.
 fn definer_text(login: &Login) -> String {
     format!("{}@{}", login.name(), login.host())
+}
+
+/// What `ALL` on the own database holds.
+fn own_db_privileges(caps: &ServerCaps) -> Vec<&'static str> {
+    let extra: &[&'static str] = if has_delete_history(&caps.version) {
+        MARIADB_DB_PRIVILEGES
+    } else {
+        &[]
+    };
+    MYSQL_DB_PRIVILEGES.iter().chain(extra).copied().collect()
 }
 
 /// The database a grant of `target` is on.
@@ -147,10 +157,10 @@ impl LoginEmitter for MySql {
         None
     }
 
-    /// Waits up to 30 s; one row, `1` when taken.
+    /// Never waits; one row, `1` when taken.
     fn login_lock_sql(&self, login: &Login) -> CompiledStatement {
         CompiledStatement::with_text(
-            "SELECT CAST(GET_LOCK(CONCAT('rgo_login:', ?), 30) AS CHAR)",
+            "SELECT CAST(GET_LOCK(CONCAT('rgo_login:', ?), 0) AS CHAR)",
             [login.name().as_str().to_owned()],
         )
     }
@@ -162,21 +172,100 @@ impl LoginEmitter for MySql {
         )
     }
 
-    fn current_account_sql(&self) -> &'static str {
-        "SELECT CAST(SUBSTRING_INDEX(CURRENT_USER(), '@', 1) AS CHAR), \
-         CAST(SUBSTRING_INDEX(CURRENT_USER(), '@', -1) AS CHAR)"
+    /// A `db.*` grant row holds the pattern; finer rows the plain name.
+    /// The own database under a migrator gets table rights only: MySQL
+    /// cannot narrow a database grant by table, and the ledger stays read-only.
+    fn planned(&self, caps: &ServerCaps, grant: &Grant) -> Planned {
+        let Ok(db) = target_db(&grant.on) else {
+            return Planned::default();
+        };
+        let own = matches!(grant.on, GrantTarget::Own(_));
+        let migrate = grant.rights == Rights::Migrate;
+        let inside = || Object::Inside(db.to_owned());
+        let allowed = if own && !migrate {
+            let rows = Privileges::Only(grant.rights.privileges().to_vec());
+            vec![Allowed::new(&["table", "column"], inside(), rows)]
+        } else {
+            let on_db = if own {
+                own_db_privileges(caps)
+            } else {
+                grant.rights.privileges().to_vec()
+            };
+            let mut out = vec![Allowed::new(
+                &["database"],
+                Object::Named(db_pattern(caps, db)),
+                Privileges::Only(on_db),
+            )
+            .required()];
+            if migrate {
+                let finer = &["table", "column", "function", "procedure"];
+                out.push(Allowed::new(finer, inside(), Privileges::Any));
+            }
+            out
+        };
+        Planned {
+            allowed,
+            reach: vec![db.to_owned()],
+            tables_in: Some(db.to_owned()),
+            home: At::Server,
+        }
     }
 
-    /// A `db.*` grant row holds the pattern; finer rows the plain name.
-    fn planned_names(&self, caps: &ServerCaps, on: &GrantTarget) -> PlannedNames {
-        let Ok(db) = target_db(on) else {
-            return PlannedNames::default();
+    /// Objects are quoted from the row's parts; privileges are catalog words.
+    fn revoke_held_sql(&self, caps: &ServerCaps, held: &Held, from: Grantee<'_>) -> Vec<String> {
+        let Grantee::Account(account) = from else {
+            return Vec::new();
         };
-        PlannedNames {
-            held: vec![db_pattern(caps, db)],
-            containers: vec![db.to_owned()],
-            reach: Vec::new(),
-        }
+        let g = self.grantee(account);
+        let o = held.object.as_str();
+        let q = |n: &str| self.quote_ident(n);
+        let other = |o: &str| {
+            o.rsplit_once('@').map(|(user, host)| {
+                self.grantee(&ServerAccount {
+                    user: user.to_owned(),
+                    host: Some(host.to_owned()),
+                })
+            })
+        };
+        let sql = match held.kind.as_str() {
+            "role" => other(o).map(|r| format!("REVOKE {r} FROM {g}")),
+            "proxy" => other(o).map(|r| format!("REVOKE PROXY ON {r} FROM {g}")),
+            "default_role" if caps.is_mariadb => Some(format!("SET DEFAULT ROLE NONE FOR {g}")),
+            "default_role" => Some(format!("ALTER USER {g} DEFAULT ROLE NONE")),
+            kind => {
+                let Some(words) = privilege_words(&held.privilege) else {
+                    return Vec::new();
+                };
+                let p = words.join(", ");
+                match (kind, o.splitn(3, '.').collect::<Vec<_>>().as_slice()) {
+                    ("database", _) => Some(format!("REVOKE {p} ON {}.* FROM {g}", q(o))),
+                    ("global", _) => Some(format!("REVOKE {p} ON *.* FROM {g}")),
+                    ("table", [d, t]) => Some(format!("REVOKE {p} ON {}.{} FROM {g}", q(d), q(t))),
+                    ("column", [d, t, c]) => {
+                        let cols: Vec<String> =
+                            words.iter().map(|w| format!("{w} ({})", q(c))).collect();
+                        Some(format!(
+                            "REVOKE {} ON {}.{} FROM {g}",
+                            cols.join(", "),
+                            q(d),
+                            q(t)
+                        ))
+                    }
+                    ("function" | "procedure", [d, r]) => Some(format!(
+                        "REVOKE {p} ON {} {}.{} FROM {g}",
+                        kind.to_uppercase(),
+                        q(d),
+                        q(r)
+                    )),
+                    _ => None,
+                }
+            }
+        };
+        sql.into_iter().collect()
+    }
+
+    fn account_of(&self, grantee: &str) -> Option<ServerAccount> {
+        parse_grantee(grantee)
     }
 
     /// The own database's `Migrate` is what `ALL` holds; a sibling gets
@@ -188,17 +277,12 @@ impl LoginEmitter for MySql {
         to: &ServerAccount,
     ) -> Result<Vec<AdminStmt>, NoSchemaScope> {
         let db = target_db(&grant.on)?;
-        let own_migrate =
-            matches!(grant.on, GrantTarget::Own(_)) && grant.rights == Rights::Migrate;
-        let privileges: Vec<&str> = if own_migrate {
-            let extra: &[&str] = if has_delete_history(&caps.version) {
-                MARIADB_DB_PRIVILEGES
-            } else {
-                &[]
-            };
-            MYSQL_DB_PRIVILEGES.iter().chain(extra).copied().collect()
-        } else {
-            grant.rights.privileges().to_vec()
+        let own = matches!(grant.on, GrantTarget::Own(_));
+        let privileges: Vec<&str> = match (own, grant.rights) {
+            (true, Rights::Migrate) => own_db_privileges(caps),
+            // The migrator grants rows per table (`Ledger::grant_rows`).
+            (true, _) => return Ok(Vec::new()),
+            (false, rights) => rights.privileges().to_vec(),
         };
         Ok(vec![AdminStmt::server_stmt(format!(
             "GRANT {} ON {}.* TO {}",
@@ -238,24 +322,50 @@ impl LoginEmitter for MySql {
             .collect())
     }
 
+    /// Database rows in either spelling, as stored; GRANT OPTION as rows
+    /// of its own, which the caller revokes after the rest.
     fn grants_on_sql(
         &self,
         _caps: &ServerCaps,
         on: &GrantTarget,
     ) -> Result<AdminQuery, NoSchemaScope> {
         let db = target_db(on)?;
+        let c = |e: &str| format!("CAST({e} AS CHAR)");
+        let escaped = db.replace('_', "\\_");
         Ok(AdminQuery {
             at: At::Server,
             stmt: CompiledStatement::with_text(
-                "SELECT DISTINCT CAST(User AS CHAR), CAST(Host AS CHAR) FROM ( \
-                   SELECT User, Host FROM mysql.db WHERE Db IN (?, ?) \
-                   UNION ALL SELECT User, Host FROM mysql.tables_priv WHERE Db = ? \
-                   UNION ALL SELECT User, Host FROM mysql.columns_priv WHERE Db = ? \
-                   UNION ALL SELECT User, Host FROM mysql.procs_priv WHERE Db = ? \
-                 ) g ORDER BY 1, 2",
+                format!(
+                    "SELECT {g}, 'database', {s}, {p} FROM information_schema.SCHEMA_PRIVILEGES \
+                       WHERE TABLE_SCHEMA IN (?, ?) \
+                     UNION SELECT {g}, 'database', {s}, 'GRANT OPTION' \
+                       FROM information_schema.SCHEMA_PRIVILEGES \
+                       WHERE TABLE_SCHEMA IN (?, ?) AND IS_GRANTABLE = 'YES' \
+                     UNION SELECT {g}, 'table', {t}, {p} FROM information_schema.TABLE_PRIVILEGES \
+                       WHERE TABLE_SCHEMA = ? \
+                     UNION SELECT {g}, 'table', {t}, 'GRANT OPTION' \
+                       FROM information_schema.TABLE_PRIVILEGES \
+                       WHERE TABLE_SCHEMA = ? AND IS_GRANTABLE = 'YES' \
+                     UNION SELECT {g}, 'column', {col}, {p} \
+                       FROM information_schema.COLUMN_PRIVILEGES WHERE TABLE_SCHEMA = ? \
+                     UNION SELECT {pg}, {rk}, {rn}, {rp} FROM mysql.procs_priv WHERE Db = ? \
+                     ORDER BY 1, 2, 3, 4",
+                    g = c("GRANTEE"),
+                    s = c("TABLE_SCHEMA"),
+                    p = c("PRIVILEGE_TYPE"),
+                    t = c("CONCAT(TABLE_SCHEMA, '.', TABLE_NAME)"),
+                    col = c("CONCAT(TABLE_SCHEMA, '.', TABLE_NAME, '.', COLUMN_NAME)"),
+                    pg = c("CONCAT('''', User, '''@''', Host, '''')"),
+                    rk = c("LOWER(Routine_type)"),
+                    rn = c("CONCAT(Db, '.', Routine_name)"),
+                    rp = c("Proc_priv"),
+                ),
                 [
                     db.to_owned(),
-                    db.replace('_', "\\_"),
+                    escaped.clone(),
+                    db.to_owned(),
+                    escaped,
+                    db.to_owned(),
                     db.to_owned(),
                     db.to_owned(),
                     db.to_owned(),
@@ -299,7 +409,7 @@ impl LoginEmitter for MySql {
                WHERE GRANTEE = ? \
              UNION ALL SELECT 'column', {}, {} FROM information_schema.COLUMN_PRIVILEGES \
                WHERE GRANTEE = ? \
-             UNION ALL SELECT 'routine', {}, {} FROM mysql.procs_priv WHERE User = ? AND Host = ? \
+             UNION ALL SELECT {}, {}, {} FROM mysql.procs_priv WHERE User = ? AND Host = ? \
              UNION ALL SELECT 'global', '*', {} FROM information_schema.USER_PRIVILEGES \
                WHERE GRANTEE = ? AND PRIVILEGE_TYPE <> 'USAGE' \
              UNION ALL {roles} \
@@ -312,6 +422,7 @@ impl LoginEmitter for MySql {
             c("PRIVILEGE_TYPE"),
             c("CONCAT(TABLE_SCHEMA, '.', TABLE_NAME, '.', COLUMN_NAME)"),
             c("PRIVILEGE_TYPE"),
+            c("LOWER(Routine_type)"),
             c("CONCAT(Db, '.', Routine_name)"),
             c("Proc_priv"),
             c("PRIVILEGE_TYPE"),
@@ -426,6 +537,15 @@ impl LoginEmitter for MySql {
 
     /// MySQL objects have definers, not owners.
     fn foreign_owners_sql(&self, _logins: &[Login]) -> Option<CompiledStatement> {
+        None
+    }
+
+    fn owned_by_sql(&self, _login: &Login) -> Option<CompiledStatement> {
+        None
+    }
+
+    /// No PUBLIC: only grants let a login create, and `check` reads those.
+    fn writable_by_sql(&self, _who: Grantee<'_>) -> Option<CompiledStatement> {
         None
     }
 

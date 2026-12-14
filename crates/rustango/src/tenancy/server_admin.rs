@@ -511,7 +511,7 @@ impl ServerAdmin {
         self
     }
 
-    fn is_protected(&self, name: &str) -> bool {
+    pub(crate) fn is_protected(&self, name: &str) -> bool {
         self.protected.iter().any(|p| p.eq_ignore_ascii_case(name))
     }
 
@@ -1009,15 +1009,8 @@ impl ServerAdmin {
         name: &DatabaseName,
     ) -> Result<Option<Pool>, TenantDbError> {
         match &self.target {
-            Target::Server {
-                origin: Origin::Url { url, timeout },
-                ..
-            } => connect_to(url, name.as_str(), *timeout).await.map(Some),
-            Target::Server {
-                origin: Origin::Borrowed,
-                ..
-            } => Err(TenantDbError::Unsupported(BORROWED)),
             Target::Sqlite { .. } => Ok(None),
+            Target::Server { .. } => self.open_inside(name.as_str()).await.map(Some),
         }
     }
 
@@ -1035,11 +1028,16 @@ impl ServerAdmin {
     /// [`TenantDbError::Unsupported`] for SQLite or a borrowed admin, or
     /// [`TenantDbError::Connect`].
     pub(crate) async fn connect_inside(&self, db: &DbIdent) -> Result<Pool, TenantDbError> {
+        self.open_inside(db.as_str()).await
+    }
+
+    /// The one way into a database as the admin.
+    async fn open_inside(&self, name: &str) -> Result<Pool, TenantDbError> {
         match &self.target {
             Target::Server {
                 origin: Origin::Url { url, timeout },
                 ..
-            } => connect_to(url, db.as_str(), *timeout).await,
+            } => connect_to(url, name, *timeout).await,
             Target::Server {
                 origin: Origin::Borrowed,
                 ..

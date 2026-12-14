@@ -5,8 +5,8 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use super::logins::{
-    placeholders, AdminQuery, AdminStmt, At, Grant, GrantTarget, LoginEmitter, NoSchemaScope,
-    PlannedNames, ServerCaps,
+    placeholders, privilege_words, AdminQuery, AdminStmt, Allowed, At, Grant, GrantTarget, Grantee,
+    Held, LoginEmitter, NoSchemaScope, Object, Planned, Privileges, ServerCaps,
 };
 use super::postgres::escape_string_literal;
 use super::server::{DatabaseName, DbIdent, Login, LoginPassword, Rights, ServerAccount};
@@ -14,6 +14,13 @@ use super::{CompiledStatement, Dialect as _, Postgres};
 
 const TABLE_RIGHTS: &str = "SELECT, INSERT, UPDATE, DELETE";
 const SEQUENCE_RIGHTS: &str = "USAGE, SELECT, UPDATE";
+
+/// What [`TABLE_RIGHTS`] and [`SEQUENCE_RIGHTS`] show as in the catalogs.
+const ROW_PRIVILEGES: &[&str] = &["SELECT", "INSERT", "UPDATE", "DELETE"];
+const SEQUENCE_PRIVILEGES: &[&str] = &["USAGE", "SELECT", "UPDATE"];
+/// Default privileges: rows and sequences, and in the own schema routines and types.
+const SIBLING_DEFAULTS: &[&str] = &["SELECT", "INSERT", "UPDATE", "DELETE", "USAGE"];
+const OWN_DEFAULTS: &[&str] = &["SELECT", "INSERT", "UPDATE", "DELETE", "USAGE", "EXECUTE"];
 
 /// User schemas: not the catalogs, `pg_toast` or temp schemas.
 const USER_SCHEMA: &str =
@@ -73,6 +80,38 @@ fn schema_revokes(s: &str, from: &str) -> Vec<String> {
     out.push(format!("REVOKE ALL ON SCHEMA {s} FROM {from}"));
     out
 }
+
+/// The revoke of a `default` row, `schema:objtype:owner` (`*` for no schema).
+fn default_revoke(object: &str, privilege: &str, from: &str) -> Option<String> {
+    let mut parts = object.splitn(3, ':');
+    let (schema, objtype, owner) = (parts.next()?, parts.next()?, parts.next()?);
+    let on = match objtype {
+        "r" => "TABLES",
+        "S" => "SEQUENCES",
+        "f" => "FUNCTIONS",
+        "T" => "TYPES",
+        "n" => "SCHEMAS",
+        _ => return None,
+    };
+    let schema = if schema == "*" {
+        String::new()
+    } else {
+        format!(" IN SCHEMA {}", q(schema))
+    };
+    Some(format!(
+        "ALTER DEFAULT PRIVILEGES FOR ROLE {}{schema} REVOKE {privilege} ON {on} FROM {from}",
+        q(owner)
+    ))
+}
+
+/// A `pg_class` row's kind: sequences revoke `ON SEQUENCE`.
+const RELATION_KIND: &str = "CASE WHEN c.relkind = 'S' THEN 'sequence' ELSE 'table' END";
+/// `schema.name(args)`, as `ON ROUTINE` reads it back.
+const ROUTINE_NAME: &str = "n.nspname || '.' || p.proname || '(' \
+    || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')'";
+/// `schema:objtype:owner`: default privileges belong to the login that creates.
+const DEFAULT_NAME: &str = "COALESCE(n.nspname::text, '*') || ':' || d.defaclobjtype::text \
+    || ':' || pg_catalog.pg_get_userbyid(d.defaclrole)::text";
 
 /// The grantee of an ACL entry, `PUBLIC` for oid 0.
 const GRANTEE: &str = "CASE WHEN a.grantee = 0 THEN 'PUBLIC' \
@@ -193,10 +232,10 @@ impl LoginEmitter for Postgres {
         ))
     }
 
-    /// Waits; the key is the schema-mode role lock's.
+    /// Never waits; the key is the schema-mode role lock's.
     fn login_lock_sql(&self, login: &Login) -> CompiledStatement {
         CompiledStatement::with_text(
-            "SELECT pg_advisory_lock(hashtext($1))::text",
+            "SELECT pg_try_advisory_lock(hashtext($1))::text",
             [format!("rustango.tenant-role:{}", login.name())],
         )
     }
@@ -208,33 +247,124 @@ impl LoginEmitter for Postgres {
         )
     }
 
-    fn current_account_sql(&self) -> &'static str {
-        "SELECT current_user::text, ''::text"
-    }
-
     /// Database mode: the database by name, the `public` schema inside it.
-    fn planned_names(&self, _caps: &ServerCaps, on: &GrantTarget) -> PlannedNames {
-        let one = |n: &str| vec![n.to_owned()];
-        match on {
+    fn planned(&self, _caps: &ServerCaps, grant: &Grant) -> Planned {
+        let rights = grant.rights;
+        let migrate = rights == Rights::Migrate;
+        let only = |p: &[&'static str]| Privileges::Only(p.to_vec());
+        let or_any = |p: &[&'static str]| if migrate { Privileges::Any } else { only(p) };
+        let in_schema = |s: &str, own: bool| {
+            let named = Object::Named(s.to_owned());
+            let inside = || Object::Inside(s.to_owned());
+            let usage: &[&'static str] = if migrate {
+                &["USAGE", "CREATE"]
+            } else {
+                &["USAGE"]
+            };
+            let mut out = vec![Allowed::new(&["schema"], named, only(usage)).required()];
+            if rights == Rights::Read {
+                out.push(Allowed::new(&["table"], inside(), only(&["SELECT"])));
+                return out;
+            }
+            out.push(Allowed::new(&["table"], inside(), or_any(ROW_PRIVILEGES)));
+            out.push(Allowed::new(
+                &["sequence"],
+                inside(),
+                or_any(SEQUENCE_PRIVILEGES),
+            ));
+            let later: &[&'static str] = if own { OWN_DEFAULTS } else { SIBLING_DEFAULTS };
+            out.push(Allowed::new(&["default"], inside(), or_any(later)));
+            if own {
+                out.push(Allowed::new(&["routine"], inside(), or_any(&["EXECUTE"])));
+            }
+            out
+        };
+        match &grant.on {
             GrantTarget::Own(scope) => match (scope.schema_parts(), scope.db()) {
-                (Some((database, schema)), _) => PlannedNames {
-                    held: one(schema),
-                    containers: one(schema),
-                    reach: one(database),
+                (Some((database, schema)), _) => Planned {
+                    allowed: in_schema(schema, true),
+                    reach: vec![database.to_owned()],
+                    tables_in: Some(schema.to_owned()),
+                    home: At::Server,
                 },
-                (None, Some(db)) => PlannedNames {
-                    held: vec![db.as_str().to_owned(), "public".to_owned()],
-                    containers: one("public"),
-                    reach: one(db.as_str()),
-                },
-                (None, None) => PlannedNames::default(),
+                (None, Some(db)) => {
+                    let on_db: &[&'static str] = if migrate {
+                        &["CONNECT", "CREATE", "TEMPORARY", "TEMP"]
+                    } else {
+                        &["CONNECT"]
+                    };
+                    let mut allowed = vec![Allowed::new(
+                        &["database"],
+                        Object::Named(db.as_str().to_owned()),
+                        only(on_db),
+                    )
+                    .required()];
+                    allowed.extend(in_schema("public", true));
+                    Planned {
+                        allowed,
+                        reach: Vec::new(),
+                        tables_in: Some("public".to_owned()),
+                        home: At::Database(db.clone()),
+                    }
+                }
+                (None, None) => Planned::default(),
             },
-            GrantTarget::Sibling { name, .. } => PlannedNames {
-                held: one(name.as_str()),
-                containers: one(name.as_str()),
+            GrantTarget::Sibling { name, home } => Planned {
+                allowed: in_schema(name.as_str(), false),
                 reach: Vec::new(),
+                tables_in: Some(name.as_str().to_owned()),
+                home: home.clone(),
             },
         }
+    }
+
+    /// Objects are quoted from the row's parts; privileges are catalog words.
+    fn revoke_held_sql(&self, _caps: &ServerCaps, held: &Held, from: Grantee<'_>) -> Vec<String> {
+        let (g, account) = match from {
+            Grantee::Public => ("PUBLIC".to_owned(), false),
+            Grantee::Account(a) => (q(&a.user), true),
+        };
+        let o = held.object.as_str();
+        let one = |sql: Option<String>| sql.into_iter().collect::<Vec<_>>();
+        let in_schema = |o: &str| o.split_once('.').map(|(s, t)| format!("{}.{}", q(s), q(t)));
+        match held.kind.as_str() {
+            "attribute" if account => one([
+                "superuser",
+                "createrole",
+                "createdb",
+                "replication",
+                "bypassrls",
+            ]
+            .contains(&o)
+            .then(|| format!("ALTER ROLE {g} NO{}", o.to_uppercase()))),
+            "member" if account => vec![format!("REVOKE {} FROM {g}", q(o))],
+            kind => {
+                let Some(p) = privilege_words(&held.privilege).map(|w| w.join(", ")) else {
+                    return Vec::new();
+                };
+                one(match kind {
+                    "database" => Some(format!("REVOKE {p} ON DATABASE {} FROM {g}", q(o))),
+                    "schema" => Some(format!("REVOKE {p} ON SCHEMA {} FROM {g}", q(o))),
+                    "table" => in_schema(o).map(|t| format!("REVOKE {p} ON TABLE {t} FROM {g}")),
+                    "sequence" => {
+                        in_schema(o).map(|t| format!("REVOKE {p} ON SEQUENCE {t} FROM {g}"))
+                    }
+                    "routine" => o.split_once('(').and_then(|(name, args)| {
+                        in_schema(name)
+                            .map(|n| format!("REVOKE {p} ON ROUTINE {n}({args} FROM {g}"))
+                    }),
+                    "default" => default_revoke(o, &p, &g),
+                    _ => None,
+                })
+            }
+        }
+    }
+
+    fn account_of(&self, grantee: &str) -> Option<ServerAccount> {
+        (grantee != "PUBLIC").then(|| ServerAccount {
+            user: grantee.to_owned(),
+            host: None,
+        })
     }
 
     /// A new database grants PUBLIC CONNECT and TEMP: taken back, so other
@@ -332,18 +462,24 @@ impl LoginEmitter for Postgres {
             at,
             stmt: CompiledStatement::with_text(
                 format!(
-                    "SELECT DISTINCT {GRANTEE}, ''::text FROM ( \
-                       SELECT n.nspacl AS acl FROM pg_catalog.pg_namespace n WHERE n.nspname = $1 \
-                       UNION ALL SELECT c.relacl FROM pg_catalog.pg_class c \
+                    "SELECT {GRANTEE}, o.kind, o.object, a.privilege_type::text FROM ( \
+                       SELECT 'schema'::text AS kind, n.nspname::text AS object, \
+                         n.nspacl AS acl, n.nspowner AS owner \
+                         FROM pg_catalog.pg_namespace n WHERE n.nspname = $1 \
+                       UNION ALL SELECT {RELATION_KIND}, n.nspname || '.' || c.relname, \
+                         c.relacl, c.relowner FROM pg_catalog.pg_class c \
                          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
                          WHERE n.nspname = $1 \
-                       UNION ALL SELECT p.proacl FROM pg_catalog.pg_proc p \
+                       UNION ALL SELECT 'routine', {ROUTINE_NAME}, p.proacl, p.proowner \
+                         FROM pg_catalog.pg_proc p \
                          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
                          WHERE n.nspname = $1 \
-                       UNION ALL SELECT d.defaclacl FROM pg_catalog.pg_default_acl d \
+                       UNION ALL SELECT 'default', {DEFAULT_NAME}, d.defaclacl, d.defaclrole \
+                         FROM pg_catalog.pg_default_acl d \
                          JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace \
                          WHERE n.nspname = $1 \
-                     ) o CROSS JOIN LATERAL aclexplode(o.acl) a ORDER BY 1"
+                     ) o CROSS JOIN LATERAL aclexplode(o.acl) a \
+                     WHERE a.grantee <> o.owner ORDER BY 1, 2, 3, 4"
                 ),
                 [schema.to_owned()],
             ),
@@ -355,9 +491,10 @@ impl LoginEmitter for Postgres {
                     at: At::Server,
                     stmt: CompiledStatement::with_text(
                         format!(
-                            "SELECT DISTINCT {GRANTEE}, ''::text FROM pg_catalog.pg_database d \
+                            "SELECT {GRANTEE}, 'database'::text, d.datname::text, \
+                             a.privilege_type::text FROM pg_catalog.pg_database d \
                              CROSS JOIN LATERAL aclexplode(d.datacl) a \
-                             WHERE d.datname = $1 ORDER BY 1"
+                             WHERE d.datname = $1 AND a.grantee <> d.datdba ORDER BY 1, 2, 3, 4"
                         ),
                         [db.map_or_else(String::new, |d| d.as_str().to_owned())],
                     ),
@@ -379,21 +516,17 @@ impl LoginEmitter for Postgres {
                  UNION ALL SELECT 'schema', n.nspname::text, a.privilege_type::text \
                    FROM pg_catalog.pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a \
                    WHERE a.grantee = (SELECT oid FROM r) \
-                 UNION ALL SELECT 'table', n.nspname || '.' || c.relname, a.privilege_type::text \
-                   FROM pg_catalog.pg_class c \
+                 UNION ALL SELECT {RELATION_KIND}, n.nspname || '.' || c.relname, \
+                   a.privilege_type::text FROM pg_catalog.pg_class c \
                    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
                    CROSS JOIN LATERAL aclexplode(c.relacl) a \
                    WHERE a.grantee = (SELECT oid FROM r) \
-                 UNION ALL SELECT 'routine', n.nspname || '.' || p.proname || '(' \
-                   || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')', \
-                   a.privilege_type::text \
+                 UNION ALL SELECT 'routine', {ROUTINE_NAME}, a.privilege_type::text \
                    FROM pg_catalog.pg_proc p \
                    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
                    CROSS JOIN LATERAL aclexplode(p.proacl) a \
                    WHERE a.grantee = (SELECT oid FROM r) \
-                 UNION ALL SELECT 'default', \
-                   COALESCE(n.nspname::text, '*') || ':' || d.defaclobjtype::text, \
-                   a.privilege_type::text \
+                 UNION ALL SELECT 'default', {DEFAULT_NAME}, a.privilege_type::text \
                    FROM pg_catalog.pg_default_acl d \
                    LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace \
                    CROSS JOIN LATERAL aclexplode(d.defaclacl) a \
@@ -450,7 +583,8 @@ impl LoginEmitter for Postgres {
     fn definers_of_sql(&self, login: &Login) -> CompiledStatement {
         CompiledStatement::with_text(
             "WITH r AS (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1) \
-             SELECT DISTINCT 'database', d.datname::text, ''::text \
+             SELECT DISTINCT 'database', d.datname::text, \
+               CASE WHEN d.datname = current_database() THEN 'here' ELSE '' END \
                FROM pg_catalog.pg_shdepend s \
                JOIN pg_catalog.pg_database d ON d.oid = s.dbid \
                WHERE s.refclassid = 'pg_catalog.pg_authid'::regclass \
@@ -503,6 +637,44 @@ impl LoginEmitter for Postgres {
                 not_in(&owner("t.typowner"), n, 3 * n + 1),
             ),
             (0..4).flat_map(|_| names(logins)),
+        ))
+    }
+
+    /// Extension members too: `DROP OWNED` takes them as well.
+    fn owned_by_sql(&self, login: &Login) -> Option<CompiledStatement> {
+        Some(CompiledStatement::with_text(
+            "WITH r AS (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1) \
+             SELECT 'schema', n.nspname::text, ''::text FROM pg_catalog.pg_namespace n \
+               WHERE n.nspowner = (SELECT oid FROM r) \
+             UNION ALL SELECT 'relation', n.nspname || '.' || c.relname, '' \
+               FROM pg_catalog.pg_class c \
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+               WHERE c.relowner = (SELECT oid FROM r) \
+                 AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') \
+             UNION ALL SELECT 'routine', p.oid::regprocedure::text, '' \
+               FROM pg_catalog.pg_proc p WHERE p.proowner = (SELECT oid FROM r) \
+             UNION ALL SELECT 'type', n.nspname || '.' || t.typname, '' \
+               FROM pg_catalog.pg_type t \
+               JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
+               WHERE t.typowner = (SELECT oid FROM r) AND t.typtype IN ('d', 'e', 'r', 'm') \
+             ORDER BY 1, 2",
+            [login.name().as_str().to_owned()],
+        ))
+    }
+
+    /// `public` is PUBLIC to `has_*_privilege`.
+    fn writable_by_sql(&self, who: Grantee<'_>) -> Option<CompiledStatement> {
+        let name = match who {
+            Grantee::Public => "public".to_owned(),
+            Grantee::Account(a) => a.user.clone(),
+        };
+        Some(CompiledStatement::with_text(
+            "SELECT 'database'::text, current_database()::text, 'TEMPORARY'::text \
+               WHERE has_database_privilege($1, current_database(), 'TEMP') \
+             UNION ALL SELECT 'schema', n.nspname::text, 'CREATE' \
+               FROM pg_catalog.pg_namespace n WHERE has_schema_privilege($1, n.oid, 'CREATE') \
+             ORDER BY 1, 2",
+            [name],
         ))
     }
 

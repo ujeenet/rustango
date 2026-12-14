@@ -119,7 +119,7 @@ fn postgres_lifecycle_goldens() {
     assert!(rights.sql.contains("ADMIN OPTION") && rights.sql.contains("pg_signal_backend"));
     pg_binds_match(&rights);
     let lock = d.login_lock_sql(&login("u"));
-    assert_eq!(lock.sql, "SELECT pg_advisory_lock(hashtext($1))::text");
+    assert_eq!(lock.sql, "SELECT pg_try_advisory_lock(hashtext($1))::text");
     assert_eq!(
         lock.params()[0],
         crate::core::SqlValue::String("rustango.tenant-role:u".into())
@@ -184,7 +184,7 @@ fn mysql_lifecycle_goldens() {
     let lock = d.login_lock_sql(&login("u"));
     assert_eq!(
         lock.sql,
-        "SELECT CAST(GET_LOCK(CONCAT('rgo_login:', ?), 30) AS CHAR)"
+        "SELECT CAST(GET_LOCK(CONCAT('rgo_login:', ?), 0) AS CHAR)"
     );
     binds_match(&lock);
     binds_match(&d.login_unlock_sql(&login("u")));
@@ -551,10 +551,22 @@ fn a_grant_name_is_stricter_than_a_dropped_one() {
     assert!(BroughtDatabase::new("postgres", DialectKind::Postgres).is_err());
 }
 
-/// `check` compares rows to these names; MySQL's `db.*` row holds the
+fn held(kind: &str, object: &str, privilege: &str) -> Held {
+    Held::new(kind, object, privilege)
+}
+
+/// The first rule covering a row decides; `None` when none covers it.
+fn verdict(p: &Planned, h: &Held) -> Option<bool> {
+    p.allowed
+        .iter()
+        .find(|a| a.covers(h))
+        .map(|a| a.allows(&h.privilege))
+}
+
+/// `check` compares rows to these rules; MySQL's `db.*` row holds the
 /// pattern, finer rows the plain name.
 #[test]
-fn planned_names_follow_the_grant_rows() {
+fn planned_rules_follow_the_grant_rows() {
     let db = |k| DbIdent::new("acme_dw", k).unwrap();
     let own_db = |k| {
         GrantTarget::Own(LoginScope::database(
@@ -562,42 +574,210 @@ fn planned_names_follow_the_grant_rows() {
             db(k),
         ))
     };
-    let names = |held: &[&str], containers: &[&str], reach: &[&str]| PlannedNames {
-        held: held.iter().map(|s| (*s).to_owned()).collect(),
-        containers: containers.iter().map(|s| (*s).to_owned()).collect(),
-        reach: reach.iter().map(|s| (*s).to_owned()).collect(),
-    };
     let off = ServerCaps::mysql_for_tests("8.4.2", false);
     let on = ServerCaps::mysql_for_tests("8.4.2", true);
-    assert_eq!(
-        MySql.planned_names(&off, &own_db(DialectKind::Mysql)),
-        names(&[r"acme\_dw"], &["acme_dw"], &[])
+    let own = MySql.planned(
+        &off,
+        &Grant::new(own_db(DialectKind::Mysql), Rights::Migrate),
     );
     assert_eq!(
-        MySql.planned_names(&on, &sibling("acme_dw", At::Server)),
-        names(&["acme_dw"], &["acme_dw"], &[])
+        verdict(&own, &held("database", r"acme\_dw", "INSERT")),
+        Some(true)
+    );
+    assert_eq!(verdict(&own, &held("database", "acme_dw", "INSERT")), None);
+    assert_eq!(
+        verdict(&own, &held("table", "acme_dw.t", "DROP")),
+        Some(true)
+    );
+    assert_eq!(own.reach, ["acme_dw"]);
+    let sib = MySql.planned(
+        &on,
+        &Grant::new(sibling("acme_dw", At::Server), Rights::Read),
     );
     assert_eq!(
-        MySql.planned_names(
+        verdict(&sib, &held("database", "acme_dw", "SELECT")),
+        Some(true)
+    );
+    assert_eq!(
+        verdict(&sib, &held("database", "acme_dw", "INSERT")),
+        Some(false)
+    );
+    assert_eq!(verdict(&sib, &held("table", "acme_dw.t", "SELECT")), None);
+    // A migrator runs: rows per table, no database grant at all.
+    let rows = MySql.planned(&off, &Grant::new(own_db(DialectKind::Mysql), Rights::Rows));
+    assert_eq!(
+        verdict(&rows, &held("database", r"acme\_dw", "SELECT")),
+        None
+    );
+    assert_eq!(
+        verdict(&rows, &held("table", "acme_dw.t", "INSERT")),
+        Some(true)
+    );
+    assert_eq!(
+        verdict(&rows, &held("table", "acme_dw.t", "DROP")),
+        Some(false)
+    );
+    assert!(MySql
+        .grant_sql(
             &off,
-            &GrantTarget::Own(LoginScope::schema("app", "x").unwrap())
+            &Grant::new(own_db(DialectKind::Mysql), Rights::Rows),
+            &ServerAccount {
+                user: "u".into(),
+                host: Some("%".into())
+            }
+        )
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        MySql.planned(
+            &off,
+            &Grant::new(
+                GrantTarget::Own(LoginScope::schema("app", "x").unwrap()),
+                Rights::Rows
+            )
         ),
-        PlannedNames::default()
+        Planned::default()
     );
+
     let caps = pg_caps();
-    assert_eq!(
-        Postgres.planned_names(&caps, &own_db(DialectKind::Postgres)),
-        names(&["acme_dw", "public"], &["public"], &["acme_dw"])
+    let pg_db = Postgres.planned(
+        &caps,
+        &Grant::new(own_db(DialectKind::Postgres), Rights::Rows),
     );
     assert_eq!(
-        Postgres.planned_names(
-            &caps,
-            &GrantTarget::Own(LoginScope::schema("app", "acme").unwrap())
+        verdict(&pg_db, &held("database", "acme_dw", "CONNECT")),
+        Some(true)
+    );
+    assert_eq!(
+        verdict(&pg_db, &held("database", "acme_dw", "CREATE")),
+        Some(false)
+    );
+    assert_eq!(
+        verdict(&pg_db, &held("schema", "public", "USAGE")),
+        Some(true)
+    );
+    assert_eq!(
+        verdict(&pg_db, &held("table", "public.t", "TRUNCATE")),
+        Some(false)
+    );
+    assert_eq!(
+        verdict(&pg_db, &held("sequence", "public.s", "USAGE")),
+        Some(true)
+    );
+    assert_eq!(pg_db.home, At::Database(db(DialectKind::Postgres)));
+    let schema = Postgres.planned(
+        &caps,
+        &Grant::new(
+            GrantTarget::Own(LoginScope::schema("app", "acme").unwrap()),
+            Rights::Rows,
         ),
-        names(&["acme"], &["acme"], &["app"])
     );
     assert_eq!(
-        Postgres.planned_names(&caps, &sibling("geo", At::Server)),
-        names(&["geo"], &["geo"], &[])
+        verdict(&schema, &held("schema", "acme", "USAGE")),
+        Some(true)
     );
+    assert_eq!(
+        verdict(&schema, &held("schema", "acme", "CREATE")),
+        Some(false)
+    );
+    // A database row of the same name is not the schema.
+    assert_eq!(verdict(&schema, &held("database", "acme", "CONNECT")), None);
+    assert_eq!(
+        verdict(&schema, &held("routine", "acme.f(integer)", "EXECUTE")),
+        Some(true)
+    );
+    assert_eq!(schema.reach, ["app"]);
+    let read = Postgres.planned(&caps, &Grant::new(sibling("geo", At::Server), Rights::Read));
+    assert_eq!(
+        verdict(&read, &held("table", "geo.t", "SELECT")),
+        Some(true)
+    );
+    for p in ["INSERT", "TRUNCATE", "UPDATE"] {
+        assert_eq!(
+            verdict(&read, &held("table", "geo.t", p)),
+            Some(false),
+            "{p}"
+        );
+    }
+    assert_eq!(
+        verdict(&read, &held("schema", "geo", "CREATE")),
+        Some(false)
+    );
+    assert_eq!(
+        verdict(&read, &held("default", "geo:r:mig", "SELECT")),
+        None
+    );
+}
+
+/// One revoke per held row, quoted from the row's parts.
+#[test]
+fn a_held_row_has_one_revoke() {
+    let caps = pg_caps();
+    let u = ServerAccount {
+        user: "u".into(),
+        host: None,
+    };
+    let pg = |kind, object, privilege| {
+        Postgres.revoke_held_sql(&caps, &held(kind, object, privilege), Grantee::Account(&u))
+    };
+    assert_eq!(
+        pg("database", "acme", "TEMPORARY"),
+        [r#"REVOKE TEMPORARY ON DATABASE "acme" FROM "u""#]
+    );
+    assert_eq!(
+        pg("sequence", "acme.s", "USAGE"),
+        [r#"REVOKE USAGE ON SEQUENCE "acme"."s" FROM "u""#]
+    );
+    assert_eq!(
+        pg("routine", "acme.f(a integer)", "EXECUTE"),
+        [r#"REVOKE EXECUTE ON ROUTINE "acme"."f"(a integer) FROM "u""#]
+    );
+    assert_eq!(
+        pg("default", "acme:r:mig", "INSERT"),
+        [
+            r#"ALTER DEFAULT PRIVILEGES FOR ROLE "mig" IN SCHEMA "acme" REVOKE INSERT ON TABLES FROM "u""#
+        ]
+    );
+    assert_eq!(
+        pg("attribute", "createrole", ""),
+        [r#"ALTER ROLE "u" NOCREATEROLE"#]
+    );
+    assert_eq!(
+        pg("member", "pg_read_all_data", ""),
+        [r#"REVOKE "pg_read_all_data" FROM "u""#]
+    );
+    assert!(
+        pg("table", "acme.t", "SELECT; DROP").is_empty(),
+        "not a catalog word"
+    );
+    assert_eq!(
+        Postgres.revoke_held_sql(&caps, &held("schema", "public", "CREATE"), Grantee::Public),
+        [r#"REVOKE CREATE ON SCHEMA "public" FROM PUBLIC"#]
+    );
+    let off = ServerCaps::mysql_for_tests("8.4.2", false);
+    let m = ServerAccount {
+        user: "u".into(),
+        host: Some("%".into()),
+    };
+    let my = |kind, object, privilege| {
+        MySql.revoke_held_sql(&off, &held(kind, object, privilege), Grantee::Account(&m))
+    };
+    assert_eq!(
+        my("database", r"acme\_dw", "INSERT"),
+        [r"REVOKE INSERT ON `acme\_dw`.* FROM `u`@`%`"]
+    );
+    assert_eq!(
+        my("column", "acme.t.c", "SELECT"),
+        ["REVOKE SELECT (`c`) ON `acme`.`t` FROM `u`@`%`"]
+    );
+    assert_eq!(
+        my("procedure", "acme.p", "Execute,Grant"),
+        ["REVOKE EXECUTE, GRANT OPTION ON PROCEDURE `acme`.`p` FROM `u`@`%`"]
+    );
+    assert_eq!(my("role", "r@%", ""), ["REVOKE `r`@`%` FROM `u`@`%`"]);
+    assert!(MySql
+        .revoke_held_sql(&off, &held("database", "acme", "SELECT"), Grantee::Public)
+        .is_empty());
+    assert_eq!(MySql.account_of("'u'@'%'"), Some(m));
+    assert_eq!(Postgres.account_of("PUBLIC"), None);
 }

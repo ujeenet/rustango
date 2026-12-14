@@ -147,7 +147,11 @@ async fn exercise(var: &str, backend: &str) {
             crate::sql::raw_query_on(&lock.sql, lock.params().to_vec(), &mut pinned)
                 .await
                 .unwrap();
-        assert_ne!(taken[0].0.as_deref(), Some("0"), "lock not taken");
+        let taken = taken[0].0.as_deref();
+        assert!(
+            matches!(taken, Some("1" | "true")),
+            "lock not taken: {taken:?}"
+        );
         let unlock = e.login_unlock_sql(&login);
         let freed: Vec<(Option<String>,)> =
             crate::sql::raw_query_on(&unlock.sql, unlock.params().to_vec(), &mut pinned)
@@ -155,11 +159,6 @@ async fn exercise(var: &str, backend: &str) {
                 .unwrap();
         let freed = freed[0].0.as_deref();
         assert!(matches!(freed, Some("1" | "true")), "{freed:?}");
-        let me: Vec<(String, String)> =
-            crate::sql::raw_query_on(e.current_account_sql(), Vec::new(), &mut pinned)
-                .await
-                .unwrap();
-        assert!(!me[0].0.is_empty());
     }
 
     // ---- grants ----
@@ -195,11 +194,15 @@ async fn exercise(var: &str, backend: &str) {
         } else {
             &inside
         };
-        let rows: Vec<(String, String)> =
+        let rows: Vec<(String, String, String, String)> =
             raw_query_pool(&q.stmt.sql, q.stmt.params().to_vec(), pool)
                 .await
                 .unwrap_or_else(|err| panic!("{}: {err}", q.stmt.sql));
-        assert!(rows.iter().any(|(u, _)| *u == name), "{on:?}: {rows:?}");
+        assert!(
+            rows.iter()
+                .any(|(g, ..)| e.account_of(g).is_some_and(|a| a.user == name)),
+            "{on:?}: {rows:?}"
+        );
     }
     let tables = [q("t")];
     for sql in e.table_grant_sql(&["SELECT", "INSERT"], &tables, &account) {
@@ -208,13 +211,21 @@ async fn exercise(var: &str, backend: &str) {
 
     // ---- catalog ----
     let held = s.rows(&inside, &e.held_grants_sql(&s.caps, &login)).await;
-    // `check` matches rows to these names: the spelling must be the stored one.
-    for on in [&own, &sibling] {
-        for name in e.planned_names(&s.caps, on).held {
+    // `check` matches rows to these rules: the spelling must be the stored one.
+    let held_rows: Vec<Held> = held.iter().cloned().map(Held::from).collect();
+    for grant in [
+        Grant::new(own.clone(), Rights::Migrate),
+        Grant::new(sibling.clone(), Rights::Read),
+    ] {
+        for rule in e
+            .planned(&s.caps, &grant)
+            .allowed
+            .iter()
+            .filter(|a| a.required)
+        {
             assert!(
-                held.iter()
-                    .any(|(k, o, _)| (k == "database" || k == "schema") && *o == name),
-                "{name} not in {held:?}"
+                held_rows.iter().any(|h| rule.covers(h)),
+                "{rule:?} not in {held:?}"
             );
         }
     }
@@ -261,6 +272,40 @@ async fn exercise(var: &str, backend: &str) {
         let rows = s.rows(&inside, &owners).await;
         assert!(rows.iter().any(|(_, o, _)| o == "public.t"), "{rows:?}");
     }
+
+    if pg {
+        // The current database is marked, so `drop` runs `DROP OWNED` there once.
+        let here = s.rows(&inside, &e.definers_of_sql(&login)).await;
+        assert!(
+            here.iter()
+                .any(|(k, o, x)| k == "database" && *o == name && x == "here"),
+            "{here:?}"
+        );
+        let owned = e.owned_by_sql(&login).unwrap();
+        assert!(s.rows(&inside, &owned).await.is_empty(), "the admin made t");
+        let writable = e.writable_by_sql(Grantee::Account(&account)).unwrap();
+        let rows = s.rows(&inside, &writable).await;
+        assert!(
+            rows.iter().any(|(k, ..)| k == "database"),
+            "Migrate holds TEMP: {rows:?}"
+        );
+        assert!(e.writable_by_sql(Grantee::Public).is_some());
+    }
+    // One held row taken back by its own revoke: the syntax runs.
+    let insert = held_rows
+        .iter()
+        .find(|h| h.kind == "table" && h.object.ends_with(".t") && h.privilege == "INSERT")
+        .expect("INSERT on t");
+    for sql in e.revoke_held_sql(&s.caps, insert, Grantee::Account(&account)) {
+        s.exec(&inside, &sql).await;
+    }
+    let after = s.rows(&inside, &e.held_grants_sql(&s.caps, &login)).await;
+    assert!(
+        !after
+            .iter()
+            .any(|(k, o, p)| k == "table" && o.ends_with(".t") && p == "INSERT"),
+        "{after:?}"
+    );
 
     // ---- take it all back ----
     for sql in e.table_revoke_sql(&[], &tables, &account) {

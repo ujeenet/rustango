@@ -303,6 +303,13 @@ pub enum DbServerError {
     Stale(String),
     #[error("database server `{name}` may be used by tenant(s) {}", tenants.join(", "))]
     InUse { name: String, tenants: Vec<String> },
+    /// Two active saved servers at one host and port.
+    #[error(
+        "database servers {} all point at {place}: deactivate all but one, so each tenant \
+         login has one admin",
+        names.join(", ")
+    )]
+    SamePlace { place: String, names: Vec<String> },
     #[error(transparent)]
     Exec(#[from] crate::sql::ExecError),
     #[error(transparent)]
@@ -828,19 +835,35 @@ pub async fn list(registry: &Pool) -> Result<Vec<DbServer>, DbServerError> {
 }
 
 /// The active saved server at `place`: the admin of a tenant whose URL
-/// connects there. The first by name when two are saved for one place.
+/// connects there.
 ///
 /// # Errors
-/// A registry read failure.
+/// [`DbServerError::SamePlace`] when two are saved for one place, or a
+/// registry read failure.
 #[allow(dead_code)] // reached through `LoginAdmin::for_tenant`, which the pools call next
 pub(crate) async fn for_place(
     registry: &Pool,
     place: &crate::sql::server::ServerHost,
 ) -> Result<Option<DbServer>, DbServerError> {
-    Ok(list(registry)
-        .await?
+    only_at(list(registry).await?, place)
+}
+
+/// The one active server at `place`; two would give a login two admins.
+fn only_at(
+    servers: Vec<DbServer>,
+    place: &crate::sql::server::ServerHost,
+) -> Result<Option<DbServer>, DbServerError> {
+    let mut at: Vec<DbServer> = servers
         .into_iter()
-        .find(|s| s.active && s.server_host().as_ref() == Some(place)))
+        .filter(|s| s.active && s.server_host().as_ref() == Some(place))
+        .collect();
+    if at.len() > 1 {
+        return Err(DbServerError::SamePlace {
+            place: place.as_str().to_owned(),
+            names: at.into_iter().map(|s| s.name).collect(),
+        });
+    }
+    Ok(at.pop())
 }
 
 /// The server named `name`.
@@ -1272,6 +1295,27 @@ mod tests {
         mine.backend = BackendKind::Sqlite;
         mine.port = None;
         assert_eq!(mine.server_host(), None);
+    }
+
+    /// Two saved servers at one place: no guess at which is the admin.
+    #[test]
+    fn two_servers_at_one_place_are_refused() {
+        let at = crate::sql::server::ServerHost::new("db.internal", 6543).unwrap();
+        let mut other = pg("db.internal");
+        other.name = "spare".into();
+        assert_eq!(
+            only_at(vec![pg("db.internal")], &at).unwrap().unwrap().name,
+            "main"
+        );
+        assert!(matches!(
+            only_at(vec![pg("db.internal"), other.clone()], &at),
+            Err(DbServerError::SamePlace { .. })
+        ));
+        other.active = false;
+        assert!(only_at(vec![pg("db.internal"), other], &at)
+            .unwrap()
+            .is_some());
+        assert!(only_at(vec![pg("elsewhere")], &at).unwrap().is_none());
     }
 
     fn pg(host: &str) -> DbServer {
