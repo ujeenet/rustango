@@ -1,5 +1,7 @@
 # ViewSets — CRUD REST APIs
 
+> **Watch the demo:** [A REST API in 9 minutes](https://www.youtube.com/watch?v=hYv0H3bJNDs): a model, a serializer and a ViewSet, a bulk create, filters, search, ordering and pages, partial updates, JSON errors, and writes behind a signed token.
+
 A ViewSet turns a model into a full REST resource — endpoints to **list,
 create, read, update and delete** records — from one declaration.
 

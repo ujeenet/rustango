@@ -1,6 +1,12 @@
 # Vídeos
 
-Recorridos breves (en inglés) que construyen una pequeña aplicación desde una carpeta vacía. Cada uno muestra los comandos, el código y el resultado en el navegador.
+Recorridos breves (en inglés) que construyen una pequeña aplicación desde una carpeta vacía. Cada uno muestra los comandos, el código y el resultado.
+
+## Una API REST en 9 minutos
+
+[![Una API REST en 9 minutos](https://img.youtube.com/vi/hYv0H3bJNDs/hqdefault.jpg)](https://youtu.be/hYv0H3bJNDs)
+
+Un modelo, un serializer y un ViewSet, creación en lote en una transacción, filtros, búsqueda, orden y páginas, actualizaciones parciales y borrados, errores JSON y escrituras protegidas por un token firmado. Guía: [ViewSets](viewsets.md).
 
 ## El panel de administración en 8 minutos
 

@@ -1,6 +1,12 @@
 # Videos
 
-Kurze Rundgänge (auf Englisch), die eine kleine App aus einem leeren Ordner bauen. Jedes Video zeigt die Befehle, den Code und das Ergebnis im Browser.
+Kurze Rundgänge (auf Englisch), die eine kleine App aus einem leeren Ordner bauen. Jedes Video zeigt die Befehle, den Code und das Ergebnis.
+
+## Eine REST-API in 9 Minuten
+
+[![Eine REST-API in 9 Minuten](https://img.youtube.com/vi/hYv0H3bJNDs/hqdefault.jpg)](https://youtu.be/hYv0H3bJNDs)
+
+Ein Model, ein Serializer und ein ViewSet, Massenanlage in einer Transaktion, Filter, Suche, Sortierung und Seiten, Teil-Updates und Löschen, JSON-Fehler und Schreibzugriffe hinter einem signierten Token. Leitfaden: [ViewSets](viewsets.md).
 
 ## Die Admin-Oberfläche in 8 Minuten
 

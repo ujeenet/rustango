@@ -1,6 +1,12 @@
 # Videos
 
-Short walkthroughs that build a small app from an empty folder. Each one shows the commands, the code and the result in the browser.
+Short walkthroughs that build a small app from an empty folder. Each one shows the commands, the code and the result.
+
+## A REST API in 9 minutes
+
+[![A REST API in 9 minutes](https://img.youtube.com/vi/hYv0H3bJNDs/hqdefault.jpg)](https://youtu.be/hYv0H3bJNDs)
+
+A model, a serializer and a ViewSet, a bulk create in one transaction, filters, search, ordering and pages, partial updates and deletes, JSON errors, and writes behind a signed token. Guide: [ViewSets](viewsets.md).
 
 ## The admin in 8 minutes
 
