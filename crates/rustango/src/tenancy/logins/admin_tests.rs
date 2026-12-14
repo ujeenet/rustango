@@ -283,7 +283,7 @@ fn a_fleet_database_is_another_place() {
     let plan = GrantPlan::for_tenant(
         &TenantAuth::Derived(match db("acme") {
             GrantTarget::Own(s) => s,
-            GrantTarget::Sibling { .. } => unreachable!(),
+            _ => unreachable!(),
         }),
         &[],
         &[],
@@ -418,4 +418,72 @@ async fn sqlite_has_no_login_service() {
         LoginAdmin::new("acme", ServerAdmin::sqlite_dir(dir.path())),
         Err(LoginError::FileOnly)
     ));
+}
+
+/// Keeping the data, a drop revokes the login's grants as their grantor:
+/// `DROP OWNED` would need the login's own privileges. Attributes and
+/// memberships go with the login.
+#[test]
+fn a_kept_drop_revokes_grants_only() {
+    let l = Login::new(LoginName::new("rgo_t_x").unwrap());
+    let rows = vec![
+        ("attribute".to_owned(), "createdb".to_owned(), String::new()),
+        ("member".to_owned(), "app".to_owned(), String::new()),
+        ("schema".to_owned(), "acme".to_owned(), "USAGE".to_owned()),
+        ("table".to_owned(), "acme.t".to_owned(), "SELECT".to_owned()),
+        (
+            "default".to_owned(),
+            "acme:r:registry".to_owned(),
+            "INSERT".to_owned(),
+        ),
+    ];
+    assert_eq!(
+        drop_revokes(&Postgres, &Postgres.caps(&[]), &l, rows),
+        [
+            r#"REVOKE USAGE ON SCHEMA "acme" FROM "rgo_t_x""#,
+            r#"REVOKE SELECT ON TABLE "acme"."t" FROM "rgo_t_x""#,
+            r#"ALTER DEFAULT PRIVILEGES FOR ROLE "registry" IN SCHEMA "acme" REVOKE INSERT ON TABLES FROM "rgo_t_x""#,
+        ]
+    );
+}
+
+/// Schema mode: the registry migrates, so the login gets rows, never a
+/// ledger write, and `USAGE` on the extension schemas of its path.
+#[test]
+fn a_registry_migrated_schema_plan() {
+    let plan = schema_plan(Migrates::Registry).with_extension_schemas(&["extensions".into()]);
+    assert_eq!(plan.own_rights(), Rights::Rows);
+    let ledger = crate::migrate::v2::ledger::Ledger::default_names();
+    assert!(ledger_tables(&plan).contains(&ledger.table));
+    let report = compare(
+        &pg_rules(&plan),
+        vec![
+            row("schema", "acme", "USAGE"),
+            row("schema", "geo", "USAGE"),
+            row("schema", "extensions", "USAGE"),
+        ],
+        Vec::new(),
+    );
+    assert!(report.isolated(), "{report:?}");
+    let report = compare(
+        &pg_rules(&plan),
+        vec![
+            row("schema", "acme", "USAGE"),
+            row("schema", "geo", "USAGE"),
+            row("schema", "extensions", "CREATE"),
+        ],
+        Vec::new(),
+    );
+    assert_eq!(objects(&report.extra), ["CREATE extensions"]);
+    // A login that migrates writes its own ledger.
+    assert!(ledger_tables(&schema_plan(Migrates::TenantLogin)).is_empty());
+    // Database mode has no search path to add.
+    let db = LoginScope::database(
+        ServerHost::new("h", 5432).unwrap(),
+        DbIdent::new("acme", crate::sql::DialectKind::Postgres).unwrap(),
+    );
+    let plan = GrantPlan::for_tenant(&TenantAuth::Derived(db), &[], &[], Migrates::Registry)
+        .unwrap()
+        .with_extension_schemas(&["extensions".into()]);
+    assert_eq!(plan.grants().len(), 1);
 }

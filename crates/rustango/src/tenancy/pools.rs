@@ -39,7 +39,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, Weak};
 
 #[cfg(feature = "postgres")]
-use super::schema_role::RoleSetup;
+use super::logins::{
+    readiness, DropData, Fleet, GrantPlan, Grantor, LoginAdmin, LoginScope, Migrates, OwnLogin,
+    ProbeAt, Readiness, TenantAuth, TenantLogin,
+};
 #[cfg(feature = "postgres")]
 use crate::sql::sqlx::postgres::{PgPool, PgPoolOptions};
 use crate::sql::sqlx::{self, Database};
@@ -49,6 +52,8 @@ use tracing::Instrument as _;
 use super::error::TenancyError;
 use super::secrets::{ChainSecretsResolver, SecretsResolver, TenantSecrets};
 use crate::core::tenant::{BackendKind, Org, StorageMode};
+#[cfg(feature = "postgres")]
+use crate::core::tenant::effective_schema;
 
 /// Configuration for [`TenantPools`].
 #[derive(Debug, Clone)]
@@ -1071,7 +1076,7 @@ async fn pg_boot_checks<DB: TenantDb>(pools: &TenantPools<DB>) -> Result<(), Ten
         return Ok(());
     }
     if pg.config.schema_tenant_roles {
-        super::schema_role::check_can_create_roles(registry).await?;
+        check_can_create_roles(registry).await?;
         pg.deriver()?;
         if pg.config.max_cached_scoped_pools == 0 {
             return Err(TenancyError::Validation(
@@ -1080,11 +1085,32 @@ async fn pg_boot_checks<DB: TenantDb>(pools: &TenantPools<DB>) -> Result<(), Ten
                     .into(),
             ));
         }
-        let mut conn = registry.acquire().await?;
-        super::schema_role::revoke_public_writes_beside_others(&mut conn).await?;
-        super::schema_role::refuse_writable(&mut conn, "public").await?;
+        let admin = LoginAdmin::over("registry", &pg.registry).await?;
+        let hardened = admin.harden_public().await;
+        admin.close().await;
+        hardened?;
     }
     Ok(())
+}
+
+/// Refuse a registry login that cannot create the tenant roles.
+#[cfg(feature = "postgres")]
+pub(crate) async fn check_can_create_roles(registry: &PgPool) -> Result<(), TenancyError> {
+    use crate::sql::Dialect as _;
+    let sql = crate::sql::Postgres
+        .login_privileges_sql()
+        .expect("Postgres reads login privileges");
+    let (superuser, _createdb, createrole): (bool, bool, bool) =
+        sqlx::query_as(sql).fetch_one(registry).await?;
+    if superuser || createrole {
+        return Ok(());
+    }
+    Err(TenancyError::Validation(
+        "schema tenants log in as their own roles, and the registry login cannot create \
+         them: run `ALTER ROLE <registry login> CREATEROLE`, or turn off \
+         TenantPoolsConfig::schema_tenant_roles"
+            .into(),
+    ))
 }
 
 /// Warn when the schema pools and the registry pool can open more
@@ -2211,7 +2237,7 @@ impl TenantPools<sqlx::Postgres> {
                 PoolUse::Held => self.config.scoped_held_pool_max_connections,
             };
             let role = self
-                .ready_role(org, &registry, &path, &schema, setup)
+                .ready_role(org, &path, &schema, setup)
                 .await?;
             let (scoped, on_previous) = self.build_scoped_pool(&path, &registry, max, role).await?;
             tracing::info!(
@@ -2282,7 +2308,7 @@ impl TenantPools<sqlx::Postgres> {
         path: &TenantSearchPath,
         registry: &PgPool,
         max: u32,
-        role: Option<super::logins::TenantLogin>,
+        role: Option<TenantLogin>,
     ) -> Result<(PgPool, bool), TenancyError> {
         let base = (*registry.connect_options()).clone();
         let options = || scoped_pool_options(&self.config, max);
@@ -2301,7 +2327,9 @@ impl TenantPools<sqlx::Postgres> {
             Err(TenancyError::Driver(e)) => e,
             Err(e) => return Err(e),
         };
-        if super::schema_role::is_bad_password(&err) {
+        // TODO: use the shared tenant-pool helpers (`wrong_password`, `refused`)
+        // once they land, and drop these two from `LoginError`.
+        if super::logins::LoginError::is_wrong_password(&err) {
             if let Some(previous) = role.on_previous() {
                 if let Ok(pool) = path
                     .connect(base, options(), Some(&previous), Apply::Startup)
@@ -2311,7 +2339,7 @@ impl TenantPools<sqlx::Postgres> {
                 }
             }
         }
-        Err(super::schema_role::login_error(&role, err))
+        Err(super::logins::LoginError::of_login(&role, err))
     }
 
     /// [`TenantPools::background_pool`] for a schema tenant: its cached
@@ -2330,7 +2358,7 @@ impl TenantPools<sqlx::Postgres> {
         let path =
             TenantSearchPath::open(&registry, &schema, FallThrough::OpenPool, timeout).await?;
         let role = self
-            .ready_role(org, &registry, &path, &schema, OnUnready::Refuse)
+            .ready_role(org, &path, &schema, OnUnready::Refuse)
             .await?;
         let (pool, _) = self
             .build_scoped_pool(&path, &registry, BACKGROUND_MAX_CONNECTIONS, role)
@@ -2343,36 +2371,140 @@ impl TenantPools<sqlx::Postgres> {
     async fn ready_role(
         &self,
         org: &Org,
-        registry: &PgPool,
         path: &TenantSearchPath,
         schema: &str,
         setup: OnUnready,
-    ) -> Result<Option<super::logins::TenantLogin>, TenancyError> {
+    ) -> Result<Option<TenantLogin>, TenancyError> {
         let generation = super::logins::LoginGeneration::of(org)?;
         let Some(role) = self.tenant_role(generation, schema).await? else {
             return Ok(None);
         };
+        let scope = self.schema_scope(schema).await?;
         // A worker never creates tables, so only a role that cannot use the
         // schema at all stops it.
-        match (
-            super::schema_role::setup_needed(registry, &role, schema).await?,
-            setup,
-        ) {
-            (RoleSetup::Ready, _) | (RoleSetup::Cover, OnUnready::Refuse) => {}
-            (RoleSetup::Ensure, OnUnready::Refuse) => {
+        match (readiness(&self.registry, role.login(), &scope).await?, setup) {
+            (Readiness::Ready, _) | (Readiness::Cover, OnUnready::Refuse) => {}
+            (Readiness::Ensure, OnUnready::Refuse) => {
                 return Err(TenancyError::RoleNotReady {
                     slug: org.slug.clone(),
                     role: role.name().to_owned(),
                 });
             }
-            (RoleSetup::Ensure, OnUnready::Ensure) => {
-                super::schema_role::ensure(registry, &role, schema, &path.schemas[1..]).await?;
+            (Readiness::Ensure, OnUnready::Ensure) => {
+                let fleet = self.schema_tenant_schemas().await?;
+                self.ensure_role(&org.slug, &role, schema, &path.schemas[1..], &fleet)
+                    .await?;
             }
-            (RoleSetup::Cover, OnUnready::Ensure) => {
-                super::schema_role::cover(registry, &role, schema).await?;
+            (Readiness::Cover, OnUnready::Ensure) => {
+                self.cover_role(&org.slug, &role, schema).await?;
             }
         }
         Ok(Some(role))
+    }
+
+    /// The grants a schema tenant's role gets: its schema, the siblings
+    /// it has, and `USAGE` on the `extensions` on its path.
+    async fn schema_plan(
+        &self,
+        scope: LoginScope,
+        schema: &str,
+        extensions: &[String],
+    ) -> Result<GrantPlan, TenancyError> {
+        let (own, shared) = super::siblings::schema_tenant_siblings(&self.registry, schema).await?;
+        let plan = GrantPlan::for_tenant(
+            &TenantAuth::Schema(scope),
+            &own,
+            &shared,
+            Migrates::Registry,
+        )
+        .expect("a schema tenant's login has a plan");
+        Ok(plan.with_extension_schemas(extensions))
+    }
+
+    /// Every schema tenant's schema, read from the registry: what a tenant
+    /// role's grants are taken back on, its own aside. Empty before the
+    /// registry is migrated.
+    pub(crate) async fn schema_tenant_schemas(&self) -> Result<Vec<String>, TenancyError> {
+        use crate::core::Column as _;
+        use crate::core::SqlValue;
+        // Two columns only: one unreadable row must not stop every pool build.
+        // Boxed: it sits deep in pool builds, past the type depth limit.
+        let rows = Box::pin(
+            Org::objects()
+                .where_(Org::storage_mode.eq(StorageMode::Schema))
+                .values_list(&["slug", "schema_name"])
+                .fetch(&self.registry),
+        )
+        .await;
+        let rows = match rows {
+            Ok(rows) => rows,
+            Err(crate::sql::ExecError::Driver(sqlx::Error::Database(d)))
+                if d.code().as_deref() == Some("42P01") =>
+            {
+                return Ok(Vec::new());
+            }
+            Err(e) => return Err(e.into()),
+        };
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| match row.as_slice() {
+                [SqlValue::String(slug), named] => {
+                    let named = match named {
+                        SqlValue::String(s) => Some(s.as_str()),
+                        _ => None,
+                    };
+                    Some(effective_schema(named, slug).to_owned())
+                }
+                _ => None,
+            })
+            .collect())
+    }
+
+    /// Create `role` or bring it to its plan, over the registry's pool:
+    /// grants on the `fleet` schemas (other tenants') are revoked.
+    async fn ensure_role(
+        &self,
+        slug: &str,
+        role: &TenantLogin,
+        schema: &str,
+        extensions: &[String],
+        fleet: &[String],
+    ) -> Result<(), TenancyError> {
+        let scope = self.schema_scope(schema).await?;
+        let plan = self.schema_plan(scope, schema, extensions).await?;
+        let mut targets = Vec::with_capacity(fleet.len());
+        for other in fleet {
+            // A name no role could be scoped to holds no grant to take back;
+            // one bad row never stops another tenant's set-up.
+            if let Ok(scope) = self.schema_scope(other).await {
+                targets.push(crate::sql::logins::GrantTarget::Own(scope));
+            }
+        }
+        let fleet = Fleet::new(&plan, targets);
+        let admin = LoginAdmin::over(slug, &self.registry).await?;
+        let probe = ProbeAt::Beside(&self.registry);
+        let done = admin
+            .ensure(role, &plan, Grantor::Admin, probe, &fleet)
+            .await;
+        admin.close().await;
+        done?;
+        Ok(())
+    }
+
+    /// What the registry login made in `schema`, and makes later, reaching
+    /// `role`, beside the login that set it up. Needs no CREATEROLE.
+    async fn cover_role(
+        &self,
+        slug: &str,
+        role: &TenantLogin,
+        schema: &str,
+    ) -> Result<(), TenancyError> {
+        let scope = self.schema_scope(schema).await?;
+        let plan = self.schema_plan(scope, schema, &[]).await?;
+        let admin = LoginAdmin::over(slug, &self.registry).await?;
+        let done = admin.cover(role.login(), &plan).await;
+        admin.close().await;
+        Ok(done?)
     }
 
     /// A small uncached pool on the tenant's schema logging in as the
@@ -2384,9 +2516,9 @@ impl TenantPools<sqlx::Postgres> {
         let generation = super::logins::LoginGeneration::of(org)?;
         if let Some(role) = self.tenant_role(generation, schema).await? {
             // No role yet: this login's next pool after `ensure` covers it.
-            if super::schema_role::setup_needed(registry, &role, schema).await? == RoleSetup::Cover
-            {
-                super::schema_role::cover(registry, &role, schema).await?;
+            let scope = self.schema_scope(schema).await?;
+            if readiness(&self.registry, role.login(), &scope).await? == Readiness::Cover {
+                self.cover_role(&org.slug, &role, schema).await?;
             }
         }
         let path = TenantSearchPath::open(registry, schema, FallThrough::OpenPool, timeout).await?;
@@ -2423,14 +2555,19 @@ impl TenantPools<sqlx::Postgres> {
         &self,
         generation: super::logins::LoginGeneration,
         schema: &str,
-    ) -> Result<Option<super::logins::TenantLogin>, TenancyError> {
+    ) -> Result<Option<TenantLogin>, TenancyError> {
         if !self.config.schema_tenant_roles {
             return Ok(None);
         }
         let deriver = self.deriver()?;
-        let scope = super::logins::LoginScope::schema(self.database_name().await?, schema)
-            .map_err(super::logins::LoginError::from)?;
+        let scope = self.schema_scope(schema).await?;
         Ok(Some(deriver.login_for(&scope, generation)))
+    }
+
+    /// The login scope of schema tenant `schema` in the registry's database.
+    async fn schema_scope(&self, schema: &str) -> Result<LoginScope, TenancyError> {
+        LoginScope::schema(self.database_name().await?, schema)
+            .map_err(|e| super::logins::LoginError::from(e).into())
     }
 
     /// Create or refresh `schema`'s role and its grants. Its name, or `None` when off.
@@ -2439,22 +2576,45 @@ impl TenantPools<sqlx::Postgres> {
         generation: super::logins::LoginGeneration,
         schema: &str,
     ) -> Result<Option<String>, TenancyError> {
+        if !self.config.schema_tenant_roles {
+            return Ok(None);
+        }
+        let fleet = self.schema_tenant_schemas().await?;
+        self.ensure_tenant_role_beside(generation, schema, &fleet)
+            .await
+    }
+
+    /// [`Self::ensure_tenant_role`] with the `fleet` already read
+    /// ([`Self::schema_tenant_schemas`]).
+    pub(crate) async fn ensure_tenant_role_beside(
+        &self,
+        generation: super::logins::LoginGeneration,
+        schema: &str,
+        fleet: &[String],
+    ) -> Result<Option<String>, TenancyError> {
         let Some(role) = self.tenant_role(generation, schema).await? else {
             return Ok(None);
         };
         let registry = self.pg_registry(schema)?;
         let unchecked = TenantSearchPath::resolve(registry, schema).await?;
         let extensions = &unchecked.path.schemas[1..];
-        super::schema_role::ensure(registry, &role, schema, extensions).await?;
+        self.ensure_role(schema, &role, schema, extensions, fleet)
+            .await?;
         Ok(Some(role.name().to_owned()))
     }
 
     /// Drop `schema`'s role, if one exists; for a schema that is gone.
     pub(crate) async fn drop_tenant_role(&self, schema: &str) -> Result<(), TenancyError> {
-        let scope = super::logins::LoginScope::schema(self.database_name().await?, schema)
-            .map_err(super::logins::LoginError::from)?;
-        let name = scope.login_name();
-        super::schema_role::drop_role(self.pg_registry(schema)?, name.as_str()).await
+        let scope = self.schema_scope(schema).await?;
+        let Some(own) = OwnLogin::of(&TenantAuth::Schema(scope), |s| {
+            crate::sql::server::Login::new(s.login_name())
+        }) else {
+            return Ok(());
+        };
+        let admin = LoginAdmin::over(schema, &self.registry).await?;
+        let dropped = admin.drop(&own, DropData::Keep).await;
+        admin.close().await;
+        Ok(dropped?)
     }
 }
 
@@ -2493,6 +2653,15 @@ fn tenant_tables() -> &'static [String] {
             .map(|s| s.table.to_owned())
             .collect()
     })
+}
+
+/// `base` (the registry's options) logging in as `role`.
+#[cfg(feature = "postgres")]
+pub(crate) fn pg_login(
+    role: &TenantLogin,
+    base: sqlx::postgres::PgConnectOptions,
+) -> sqlx::postgres::PgConnectOptions {
+    base.username(role.name()).password(role.current().expose())
 }
 
 #[cfg(feature = "postgres")]
@@ -2657,7 +2826,7 @@ impl TenantSearchPath {
         apply: Apply,
     ) -> Result<PgPool, TenancyError> {
         let base = match login {
-            Some(role) => super::schema_role::pg_login(role, base),
+            Some(role) => pg_login(role, base),
             None => base,
         };
         let pool = match apply {

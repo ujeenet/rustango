@@ -269,6 +269,23 @@ mod tests {
         on("db1", name)
     }
 
+    fn role(secret: u8, database: &str) -> TenantLogin {
+        LoginDeriver::new(SessionSecret::from_bytes(vec![secret; 32]), None)
+            .login_for(&schema(database, "acme"), LoginGeneration::ZERO)
+    }
+
+    #[test]
+    fn names_differ_by_database_and_never_show_the_password() {
+        let a = role(7, "app");
+        assert_eq!(a.name(), role(7, "app").name());
+        assert_ne!(a.name(), role(7, "other").name());
+        assert_ne!(a.name(), "acme");
+        assert!(!format!("{a:?}").contains(a.current().expose()));
+        let other = role(8, "app");
+        assert_eq!(a.name(), other.name());
+        assert_ne!(a.current(), other.current());
+    }
+
     /// Values from an independent HMAC-SHA256 and the base commit's
     /// `TenantRole::derive`: generation 0 renames and re-keys nothing.
     #[test]

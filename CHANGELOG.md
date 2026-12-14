@@ -38,6 +38,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - Admin connections (`Pool::connect_admin`, so `ServerAdmin` and saved servers) log no statements, slow ones included: login SQL carries passwords.
 - Schema tenants: a role or PUBLIC that can still create objects is refused as `LoginError::CanCreate` with the revokes to run, read and fixed through the login emitter.
+- Schema tenant roles are set up through the login service: no single transaction but the role's lock, `USAGE` on the schema granted last so a stopped run leaves nothing usable, the password set only when the role refuses it, and a role holding more than its plan refused with the revokes; every set-up, first pool included, takes back what a role holds on another tenant's schema; set-up runs on the connection holding the lock, so a one-connection registry pool works.
 - Login DDL, grants and catalog reads moved off `Dialect` into one backend emitter per server; `ServerAdmin` reads the server's settings once at connect, and MySQL grants spell `_` in a database name as `partial_revokes` reads it.
 - PostgreSQL `28000` (pg_hba.conf) is `ConnectFault::LoginNotAllowed`, no longer `AuthFailed`; only a wrong password falls back to the previous role secret.
 - M2M `set` deletes only the links that go and inserts only new ones, so a kept link keeps its row; the same for `generic_m2m`. `add` and `set` stamp `auto_now*` and `default_uuid_v7` columns of a through model.

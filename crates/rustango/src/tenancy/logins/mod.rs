@@ -9,8 +9,10 @@ mod error;
 mod plan;
 mod url;
 
-#[allow(unused_imports)] // used by the pools and `ensure-tenant-roles` next
-pub(crate) use admin::{can_create, DropData, Fleet, Grantor, LoginAdmin, LoginReport, OwnLogin};
+#[cfg_attr(not(feature = "postgres"), allow(unused_imports))] // schema mode only, for now
+pub(crate) use admin::{
+    can_create, readiness, DropData, Fleet, Grantor, LoginAdmin, OwnLogin, ProbeAt, Readiness,
+};
 #[allow(unused_imports)] // used by the login service next
 pub(crate) use auth::{LoginSupport, TenantAuth};
 pub use derive::{

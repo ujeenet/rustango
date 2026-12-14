@@ -30,39 +30,53 @@ fn q(name: &str) -> String {
     Postgres.quote_ident(name)
 }
 
-/// What `rights` give on the objects of schema `s` (quoted), now and for
-/// what the granting login makes later. `own`: the tenant's own schema,
-/// which also holds its routines and types.
+/// What `rights` give on what the running login makes later in schema `s`
+/// (quoted). `own`: the tenant's own schema, which also holds its routines
+/// and types. Read-only gets nothing later.
+fn schema_defaults(s: &str, to: &str, rights: Rights, own: bool) -> Vec<String> {
+    if rights == Rights::Read {
+        return Vec::new();
+    }
+    let later = |what: &str| format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT {what} TO {to}");
+    let mut out = vec![
+        later(&format!("{TABLE_RIGHTS} ON TABLES")),
+        later(&format!("{SEQUENCE_RIGHTS} ON SEQUENCES")),
+    ];
+    if own {
+        out.push(later("EXECUTE ON FUNCTIONS"));
+        out.push(later("USAGE ON TYPES"));
+    }
+    out
+}
+
+/// [`schema_defaults`], then `USAGE` on the schema last: until it lands
+/// the rest is out of reach, so a run stopped half way leaves nothing usable.
+/// Existing objects come from [`LoginEmitter::object_grants_sql`].
 fn schema_grants(s: &str, to: &str, rights: Rights, own: bool) -> Vec<String> {
     let usage = if rights == Rights::Migrate {
         "USAGE, CREATE"
     } else {
         "USAGE"
     };
-    let mut out = vec![format!("GRANT {usage} ON SCHEMA {s} TO {to}")];
-    if rights == Rights::Read {
-        out.push(format!("GRANT SELECT ON ALL TABLES IN SCHEMA {s} TO {to}"));
-        return out;
-    }
-    out.push(format!(
-        "GRANT {TABLE_RIGHTS} ON ALL TABLES IN SCHEMA {s} TO {to}"
-    ));
-    out.push(format!(
-        "GRANT {SEQUENCE_RIGHTS} ON ALL SEQUENCES IN SCHEMA {s} TO {to}"
-    ));
-    if own {
-        out.push(format!(
-            "GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {s} TO {to}"
-        ));
-    }
-    let later = |what: &str| format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT {what} TO {to}");
-    out.push(later(&format!("{TABLE_RIGHTS} ON TABLES")));
-    out.push(later(&format!("{SEQUENCE_RIGHTS} ON SEQUENCES")));
-    if own {
-        out.push(later("EXECUTE ON FUNCTIONS"));
-        out.push(later("USAGE ON TYPES"));
-    }
+    let mut out = schema_defaults(s, to, rights, own);
+    out.push(format!("GRANT {usage} ON SCHEMA {s} TO {to}"));
     out
+}
+
+/// The schema a grant's objects live in, where, and whether it is the
+/// tenant's own; `None` where no object grant applies.
+fn object_home(grant: &Grant) -> Option<(String, At, bool)> {
+    match &grant.on {
+        GrantTarget::Own(scope) => match (scope.schema_parts(), scope.db()) {
+            (Some((_, schema)), _) => Some((schema.to_owned(), At::Server, true)),
+            // The login owns what it migrates: nothing to grant.
+            (None, Some(_)) if grant.rights == Rights::Migrate => None,
+            (None, Some(db)) => Some(("public".to_owned(), At::Database(db.clone()), true)),
+            (None, None) => None,
+        },
+        GrantTarget::Sibling { name, home } => Some((name.as_str().to_owned(), home.clone(), false)),
+        GrantTarget::ExtensionSchema(_) => None,
+    }
 }
 
 /// Everything [`schema_grants`] may have given, taken back.
@@ -203,11 +217,11 @@ impl LoginEmitter for Postgres {
         format!("DROP ROLE IF EXISTS {}", q(login.name().as_str()))
     }
 
-    /// SUPERUSER, REPLICATION and BYPASSRLS only a holder may change;
-    /// `check` reads them instead.
+    /// SUPERUSER, REPLICATION, BYPASSRLS and (PG 16+) CREATEDB only a
+    /// holder may name, even to unset; `check` reads them instead.
     fn login_options_sql(&self, _caps: &ServerCaps, login: &Login) -> Vec<String> {
         vec![format!(
-            "ALTER ROLE {} LOGIN NOINHERIT NOCREATEDB NOCREATEROLE",
+            "ALTER ROLE {} LOGIN NOINHERIT NOCREATEROLE",
             q(login.name().as_str())
         )]
     }
@@ -315,6 +329,18 @@ impl LoginEmitter for Postgres {
                 tables_in: Some(name.as_str().to_owned()),
                 home: home.clone(),
             },
+            // Not required: PUBLIC often holds it, and a grantor without
+            // grant option there grants nothing.
+            GrantTarget::ExtensionSchema(schema) => Planned {
+                allowed: vec![Allowed::new(
+                    &["schema"],
+                    Object::Named(schema.clone()),
+                    only(&["USAGE"]),
+                )],
+                reach: Vec::new(),
+                tables_in: None,
+                home: At::Server,
+            },
         }
     }
 
@@ -413,7 +439,124 @@ impl LoginEmitter for Postgres {
                     .map(|s| AdminStmt::at(&at, s))
                     .collect()
             }
+            GrantTarget::ExtensionSchema(schema) => vec![AdminStmt::server_stmt(format!(
+                "GRANT USAGE ON SCHEMA {} TO {r}",
+                q(schema)
+            ))],
         })
+    }
+
+    fn defaults_sql(&self, grant: &Grant, to: &ServerAccount) -> Vec<AdminStmt> {
+        let Some((schema, at, own)) = object_home(grant) else {
+            return Vec::new();
+        };
+        schema_defaults(&q(&schema), &q(&to.user), grant.rights, own)
+            .into_iter()
+            .map(|s| AdminStmt::at(&at, s))
+            .collect()
+    }
+
+    /// Only what the running login holds with grant option: a table another
+    /// login made would fail an `ON ALL TABLES` grant with 42501; that login
+    /// grants its own. `regprocedure` reads back as the same routine.
+    fn grantable_sql(&self, grant: &Grant, except: &[String]) -> Option<AdminQuery> {
+        let (schema, at, own) = object_home(grant)?;
+        let read_only = grant.rights == Rights::Read;
+        let table_check = if read_only {
+            "SELECT WITH GRANT OPTION"
+        } else {
+            "SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION, \
+             UPDATE WITH GRANT OPTION, DELETE WITH GRANT OPTION"
+        };
+        let relkinds = if read_only {
+            "'r', 'p', 'v', 'm', 'f'"
+        } else {
+            "'r', 'p', 'v', 'm', 'f', 'S'"
+        };
+        let mut sql = format!(
+            "SELECT {RELATION_KIND}, \
+               pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname), \
+               ''::text FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = $1 AND c.relkind IN ({relkinds}){} \
+               AND CASE WHEN c.relkind = 'S' THEN has_sequence_privilege(c.oid, \
+                 'USAGE WITH GRANT OPTION, SELECT WITH GRANT OPTION, UPDATE WITH GRANT OPTION') \
+               ELSE has_table_privilege(c.oid, '{table_check}') END",
+            not_in("c.relname::text", except.len(), 2)
+        );
+        if own {
+            sql.push_str(
+                " UNION ALL SELECT 'routine', p.oid::regprocedure::text, '' \
+                 FROM pg_catalog.pg_proc p \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                 WHERE n.nspname = $1 AND p.prokind <> 'p' \
+                   AND has_function_privilege(p.oid, 'EXECUTE WITH GRANT OPTION')",
+            );
+        }
+        sql.push_str(" ORDER BY 1, 2");
+        Some(AdminQuery {
+            at,
+            stmt: CompiledStatement::with_text(
+                sql,
+                std::iter::once(schema).chain(except.iter().cloned()),
+            ),
+        })
+    }
+
+    /// Rows only: TRIGGER, TRUNCATE or REFERENCES would let tenant SQL act
+    /// when another login writes these tables.
+    fn object_grants_sql(
+        &self,
+        grant: &Grant,
+        to: &ServerAccount,
+        rows: &[(String, String, String)],
+    ) -> Vec<String> {
+        let r = q(&to.user);
+        let of = |kind: &str| -> Vec<&str> {
+            rows.iter()
+                .filter(|(k, _, _)| k == kind)
+                .map(|(_, name, _)| name.as_str())
+                .collect()
+        };
+        let table_rights = if grant.rights == Rights::Read {
+            "SELECT"
+        } else {
+            TABLE_RIGHTS
+        };
+        [
+            ("table", format!("{table_rights} ON TABLE")),
+            ("sequence", format!("{SEQUENCE_RIGHTS} ON SEQUENCE")),
+            ("routine", "EXECUTE ON ROUTINE".to_owned()),
+        ]
+        .into_iter()
+        .filter_map(|(kind, what)| {
+            let names = of(kind);
+            (!names.is_empty()).then(|| format!("GRANT {what} {} TO {r}", names.join(", ")))
+        })
+        .collect()
+    }
+
+    /// One read, as it runs on every scoped pool build.
+    fn schema_readiness_sql(
+        &self,
+        login: &Login,
+        schema: &str,
+    ) -> Result<CompiledStatement, NoSchemaScope> {
+        Ok(CompiledStatement::with_text(
+            "SELECT CASE \
+               WHEN NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1) \
+                 THEN 'ensure' \
+               WHEN NOT has_schema_privilege($1, $2, 'USAGE') THEN 'ensure' \
+               WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_default_acl d \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace \
+                 CROSS JOIN LATERAL aclexplode(d.defaclacl) a \
+                 JOIN pg_catalog.pg_roles g ON g.oid = a.grantee \
+                 JOIN pg_catalog.pg_roles me ON me.oid = d.defaclrole \
+                 WHERE me.rolname = current_user AND n.nspname = $2 \
+                   AND d.defaclobjtype = 'r' AND g.rolname = $1) THEN 'ready' \
+               ELSE 'cover' END",
+            [login.name().as_str().to_owned(), schema.to_owned()],
+        ))
     }
 
     fn revoke_sql(
@@ -450,6 +593,10 @@ impl LoginEmitter for Postgres {
                     .map(|s| AdminStmt::at(&at, s))
                     .collect()
             }
+            GrantTarget::ExtensionSchema(schema) => vec![AdminStmt::server_stmt(format!(
+                "REVOKE USAGE ON SCHEMA {} FROM {r}",
+                q(schema)
+            ))],
         })
     }
 
@@ -501,6 +648,7 @@ impl LoginEmitter for Postgres {
                 },
             },
             GrantTarget::Sibling { name, home } => schema_query(home.clone(), name.as_str()),
+            GrantTarget::ExtensionSchema(schema) => schema_query(At::Server, schema),
         })
     }
 

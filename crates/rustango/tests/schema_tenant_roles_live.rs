@@ -596,3 +596,89 @@ async fn a_generation_bump_moves_the_schema_role_password() {
         .await
         .expect("pools derive the stored generation");
 }
+
+/// A role set up before the login service may hold grants on another
+/// tenant's schema. Once its own schema needs setting up again, the next
+/// pool takes those back and serves; a grant on anything else is refused.
+#[tokio::test]
+async fn an_upgraded_role_loses_grants_on_other_tenants() {
+    let Some(env) = Env::boot("rgo_roles_upgrade").await else {
+        return;
+    };
+    let pools = env.pools(true);
+    env.run(&pools, &["migrate-registry"])
+        .await
+        .expect("registry");
+    let alpha = env.create_schema_tenant(&pools, "alpha").await;
+    env.create_schema_tenant(&pools, "beta").await;
+    sqlx::query("CREATE TABLE beta.notes (x int)")
+        .execute(&env.raw)
+        .await
+        .unwrap();
+    let role = {
+        let mut c = pools.scoped_pg(&alpha).await.unwrap().acquire().await.unwrap();
+        current_user(&mut c).await
+    };
+    // Rights on beta, as the old set-up could leave them; alpha recreated since.
+    for sql in [
+        format!("GRANT USAGE ON SCHEMA beta TO \"{role}\""),
+        format!("GRANT SELECT ON beta.notes TO \"{role}\""),
+        format!("REVOKE USAGE ON SCHEMA alpha FROM \"{role}\""),
+    ] {
+        rustango::testkit::sql::query(&sql)
+            .execute(&env.raw)
+            .await
+            .unwrap();
+    }
+    let scoped = env
+        .pools(true)
+        .scoped_pg(&alpha)
+        .await
+        .expect("an old grant on another tenant is no outage");
+    let mut c = scoped.acquire().await.unwrap();
+    assert_eq!(
+        refusal(&mut c, "SELECT count(*) FROM rustango_users").await,
+        None
+    );
+    assert_eq!(
+        refusal(&mut c, "SELECT * FROM beta.notes").await.as_deref(),
+        Some("42501")
+    );
+    drop(c);
+    let kept: (bool, bool) = sqlx::query_as(
+        "SELECT has_schema_privilege($1, 'beta', 'USAGE'), \
+                has_table_privilege($1, 'beta.notes', 'SELECT')",
+    )
+    .bind(&role)
+    .fetch_one(&env.raw)
+    .await
+    .unwrap();
+    assert_eq!(kept, (false, false), "the grants on beta stayed");
+
+    // Outside the fleet: refused, with the revoke that fixes it.
+    for sql in [
+        format!("GRANT SELECT ON public.rustango_orgs TO \"{role}\""),
+        format!("REVOKE USAGE ON SCHEMA alpha FROM \"{role}\""),
+    ] {
+        rustango::testkit::sql::query(&sql)
+            .execute(&env.raw)
+            .await
+            .unwrap();
+    }
+    let err = env
+        .pools(true)
+        .scoped_pg(&alpha)
+        .await
+        .expect_err("a grant outside the fleet");
+    let err = err.to_string();
+    assert!(
+        err.contains("beyond its plan") && err.contains("REVOKE"),
+        "{err}"
+    );
+
+    for slug in ["alpha", "beta"] {
+        env.run(&pools, &["purge-tenant", slug, "--confirm", slug])
+            .await
+            .expect("purge");
+    }
+}

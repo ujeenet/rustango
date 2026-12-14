@@ -106,8 +106,10 @@ fn postgres_lifecycle_goldens() {
     assert_eq!(d.drop_login_sql(&login("u")), r#"DROP ROLE IF EXISTS "u""#);
     assert_eq!(
         d.login_options_sql(&caps, &login("u")),
-        [r#"ALTER ROLE "u" LOGIN NOINHERIT NOCREATEDB NOCREATEROLE"#]
+        [r#"ALTER ROLE "u" LOGIN NOINHERIT NOCREATEROLE"#]
     );
+    // A CREATEROLE admin without CREATEDB may not name it on PG 16+.
+    assert!(!d.login_options_sql(&caps, &login("u"))[0].contains("CREATEDB"));
     let exists = d.login_exists_sql(&login("u"));
     assert_eq!(
         exists.sql,
@@ -388,16 +390,34 @@ fn a_postgres_database_grant_runs_where_it_must() {
     assert_eq!(
         rows[2..].iter().map(|s| s.sql.as_str()).collect::<Vec<_>>(),
         [
-            r#"GRANT USAGE ON SCHEMA public TO "u""#,
-            r#"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "u""#,
-            r#"GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO "u""#,
-            r#"GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO "u""#,
             r#"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO "u""#,
             r#"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO "u""#,
             r#"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO "u""#,
             r#"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE ON TYPES TO "u""#,
+            r#"GRANT USAGE ON SCHEMA public TO "u""#,
         ]
     );
+    // Existing objects: only what the grantor may grant, read first.
+    let rows_grant = Grant::new(GrantTarget::Own(scope.clone()), Rights::Rows);
+    let q = d.grantable_sql(&rows_grant, &[]).expect("rows name objects");
+    assert_eq!(q.at, inside);
+    let found = [
+        ("table", r#""public"."t""#),
+        ("sequence", r#""public"."t_id_seq""#),
+        ("routine", "f(integer)"),
+    ]
+    .map(|(k, n)| (k.to_owned(), n.to_owned(), String::new()));
+    assert_eq!(
+        d.object_grants_sql(&rows_grant, &u, &found),
+        [
+            r#"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "public"."t" TO "u""#,
+            r#"GRANT USAGE, SELECT, UPDATE ON SEQUENCE "public"."t_id_seq" TO "u""#,
+            r#"GRANT EXECUTE ON ROUTINE f(integer) TO "u""#,
+        ]
+    );
+    assert!(d.object_grants_sql(&rows_grant, &u, &[]).is_empty());
+    // The login owns what it migrates.
+    assert!(d.grantable_sql(&migrate, &[]).is_none());
     let revoke = d.revoke_sql(&caps, &GrantTarget::Own(scope), &u).unwrap();
     assert_eq!(
         revoke.last().map(|s| (s.at.clone(), s.sql.as_str())),
@@ -419,24 +439,32 @@ fn postgres_schema_and_sibling_grants() {
     );
     let stmts = d.grant_sql(&caps, &own, &u).unwrap();
     assert!(stmts.iter().all(|s| s.at == At::Server));
-    assert_eq!(stmts[0].sql, r#"GRANT USAGE ON SCHEMA "acme" TO "u""#);
+    // USAGE last: a run stopped half way leaves the rest out of reach.
+    assert_eq!(
+        stmts.last().map(|s| s.sql.as_str()),
+        Some(r#"GRANT USAGE ON SCHEMA "acme" TO "u""#)
+    );
+    assert_eq!(
+        stmts.iter().filter(|s| s.sql.contains("ON SCHEMA")).count(),
+        1
+    );
     let inside = At::Database(DbIdent::new("acme", DialectKind::Postgres).unwrap());
     let read = Grant::new(sibling("geo", inside.clone()), Rights::Read);
     assert_eq!(
         texts(&d.grant_sql(&caps, &read, &u).unwrap()),
-        [
-            (inside.clone(), r#"GRANT USAGE ON SCHEMA "geo" TO "u""#),
-            (
-                inside.clone(),
-                r#"GRANT SELECT ON ALL TABLES IN SCHEMA "geo" TO "u""#
-            ),
-        ]
+        [(inside.clone(), r#"GRANT USAGE ON SCHEMA "geo" TO "u""#)]
+    );
+    assert!(d.defaults_sql(&read, &u).is_empty(), "read-only gets nothing later");
+    let found = [("table".to_owned(), r#""geo"."t""#.to_owned(), String::new())];
+    assert_eq!(
+        d.object_grants_sql(&read, &u, &found),
+        [r#"GRANT SELECT ON TABLE "geo"."t" TO "u""#]
     );
     let migrate = Grant::new(sibling("acme_dw", At::Server), Rights::Migrate);
     let stmts = d.grant_sql(&caps, &migrate, &u).unwrap();
     assert_eq!(
-        stmts[0].sql,
-        r#"GRANT USAGE, CREATE ON SCHEMA "acme_dw" TO "u""#
+        stmts.last().map(|s| s.sql.as_str()),
+        Some(r#"GRANT USAGE, CREATE ON SCHEMA "acme_dw" TO "u""#)
     );
     assert!(
         !stmts.iter().any(|s| s.sql.contains("FUNCTIONS")),
@@ -780,4 +808,86 @@ fn a_held_row_has_one_revoke() {
         .is_empty());
     assert_eq!(MySql.account_of("'u'@'%'"), Some(m));
     assert_eq!(Postgres.account_of("PUBLIC"), None);
+}
+
+/// Only objects the grantor holds with grant option, never a ledger, and
+/// routines in the own schema only; binds match the text.
+#[test]
+fn postgres_grantable_reads_what_the_grantor_may_grant() {
+    let d = Postgres;
+    let own = Grant::new(
+        GrantTarget::Own(LoginScope::schema("app", "acme").unwrap()),
+        Rights::Rows,
+    );
+    let except = ["ledger".to_owned(), "x".to_owned()];
+    let q = d.grantable_sql(&own, &except).unwrap();
+    assert_eq!(q.at, At::Server);
+    assert!(
+        q.stmt.sql.contains(
+            "has_table_privilege(c.oid, 'SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION"
+        ),
+        "{}",
+        q.stmt.sql
+    );
+    assert!(q.stmt.sql.contains("NOT IN ($2, $3)"), "{}", q.stmt.sql);
+    assert!(q.stmt.sql.contains("'routine'"), "{}", q.stmt.sql);
+    assert_eq!(q.stmt.params().len(), 3);
+    pg_binds_match(&q.stmt);
+    let read = Grant::new(sibling("geo", At::Server), Rights::Read);
+    let q = d.grantable_sql(&read, &[]).unwrap();
+    assert!(!q.stmt.sql.contains("'routine'"), "{}", q.stmt.sql);
+    assert!(
+        q.stmt.sql.contains("c.relkind IN ('r', 'p', 'v', 'm', 'f')"),
+        "no sequences: {}",
+        q.stmt.sql
+    );
+    assert!(!q.stmt.sql.contains("INSERT WITH"), "{}", q.stmt.sql);
+    assert!(
+        q.stmt
+            .sql
+            .contains("has_table_privilege(c.oid, 'SELECT WITH GRANT OPTION')"),
+        "{}",
+        q.stmt.sql
+    );
+    pg_binds_match(&q.stmt);
+    let ext = Grant::new(GrantTarget::ExtensionSchema("extensions".into()), Rights::Read);
+    assert!(d.grantable_sql(&ext, &[]).is_none());
+}
+
+/// An extension schema gets USAGE alone, never its tables; MySQL has none.
+#[test]
+fn an_extension_schema_gets_usage_only() {
+    let u = login("u").account();
+    let ext = Grant::new(GrantTarget::ExtensionSchema("public".into()), Rights::Read);
+    let d = Postgres;
+    assert_eq!(
+        texts(&d.grant_sql(&pg_caps(), &ext, &u).unwrap()),
+        [(At::Server, r#"GRANT USAGE ON SCHEMA "public" TO "u""#)]
+    );
+    assert!(d.defaults_sql(&ext, &u).is_empty());
+    let planned = d.planned(&pg_caps(), &ext);
+    assert_eq!(planned.allowed.len(), 1);
+    let rule = &planned.allowed[0];
+    assert!(rule.covers(&Held::new("schema", "public", "USAGE")) && rule.allows("USAGE"));
+    assert!(!rule.covers(&Held::new("table", "public.rustango_orgs", "SELECT")));
+    assert!(!rule.required, "PUBLIC often holds it");
+    let caps = ServerCaps::mysql_for_tests("8.4.2", false);
+    assert_eq!(MySql.grant_sql(&caps, &ext, &u), Err(NoSchemaScope));
+    assert!(MySql.grantable_sql(&ext, &[]).is_none());
+}
+
+/// Schema mode reads its state in one query; MySQL has no schema tenants.
+#[test]
+fn schema_readiness_is_postgres_only() {
+    let q = Postgres
+        .schema_readiness_sql(&login("rgo_t_x"), "acme")
+        .unwrap();
+    pg_binds_match(&q);
+    for word in ["'ensure'", "'cover'", "'ready'", "current_user"] {
+        assert!(q.sql.contains(word), "{word}: {}", q.sql);
+    }
+    assert_eq!(
+        MySql.schema_readiness_sql(&login("rgo_t_x"), "acme").err(),
+        Some(NoSchemaScope)
+    );
 }

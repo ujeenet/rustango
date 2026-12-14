@@ -419,6 +419,49 @@ impl Pool {
         }
     }
 
+    /// A one-connection pool on this pool's server and database, logging
+    /// in as `user`: the same TLS and host settings, no URL round trip.
+    ///
+    /// # Errors
+    /// The driver's connect error; SQLite has no logins.
+    #[cfg(feature = "tenancy")]
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))] // schema mode only, for now
+    pub(crate) async fn connect_as(
+        &self,
+        user: &str,
+        password: &str,
+        timeout: Duration,
+    ) -> Result<Self, sqlx::Error> {
+        #[cfg(not(any(feature = "postgres", feature = "mysql")))]
+        let _ = (user, password, timeout);
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(p) => {
+                let opts = (*p.connect_options()).clone();
+                let pool = sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(1)
+                    .acquire_timeout(timeout)
+                    .connect_with(opts.username(user).password(password))
+                    .await?;
+                Ok(Self::Postgres(pool))
+            }
+            #[cfg(feature = "mysql")]
+            Self::Mysql(p) => {
+                let opts = (*p.connect_options()).clone();
+                let pool = sqlx::mysql::MySqlPoolOptions::new()
+                    .max_connections(1)
+                    .acquire_timeout(timeout)
+                    .connect_with(opts.username(user).password(password))
+                    .await?;
+                Ok(Self::Mysql(pool))
+            }
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(_) => Err(sqlx::Error::Configuration(
+                "a SQLite database has no logins".into(),
+            )),
+        }
+    }
+
     /// Read connection details from environment variables and connect.
     /// See [`crate::env::database_url_from_env`] for the var resolution
     /// order (`DATABASE_URL` takes precedence; otherwise assembled from

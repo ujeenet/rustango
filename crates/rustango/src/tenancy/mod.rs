@@ -109,10 +109,10 @@ pub mod operator_totp;
 pub mod operators;
 pub mod org_edit;
 pub mod org_host;
+#[cfg(feature = "postgres")]
+mod migrator_login;
 pub(crate) mod password;
 mod pools;
-#[cfg(feature = "postgres")]
-pub(crate) mod schema_role;
 pub use logins::{ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV};
 /// Reaching a tenant's database before anything is written to the
 /// registry, so a bad URL cannot leave a half-provisioned tenant.

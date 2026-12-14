@@ -52,6 +52,7 @@ fn target_db(target: &GrantTarget) -> Result<&str, NoSchemaScope> {
     match target {
         GrantTarget::Own(scope) => scope.db().map(DbIdent::as_str).ok_or(NoSchemaScope),
         GrantTarget::Sibling { name, .. } => Ok(name.as_str()),
+        GrantTarget::ExtensionSchema(_) => Err(NoSchemaScope),
     }
 }
 
@@ -290,6 +291,33 @@ impl LoginEmitter for MySql {
             self.quote_ident(&db_pattern(caps, db)),
             self.grantee(to)
         ))])
+    }
+
+    /// Database grants cover what anyone makes there later.
+    fn defaults_sql(&self, _grant: &Grant, _to: &ServerAccount) -> Vec<AdminStmt> {
+        Vec::new()
+    }
+
+    /// Grants are database-wide, never per object.
+    fn grantable_sql(&self, _grant: &Grant, _except: &[String]) -> Option<AdminQuery> {
+        None
+    }
+
+    fn object_grants_sql(
+        &self,
+        _grant: &Grant,
+        _to: &ServerAccount,
+        _rows: &[(String, String, String)],
+    ) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn schema_readiness_sql(
+        &self,
+        _login: &Login,
+        _schema: &str,
+    ) -> Result<CompiledStatement, NoSchemaScope> {
+        Err(NoSchemaScope)
     }
 
     /// Both spellings of the name where the server can skip a missing
