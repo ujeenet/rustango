@@ -767,6 +767,7 @@ impl Cli {
     /// Run `jobs`' workers for every active tenant beside the tenancy
     /// server: started once the fleet is migrated, stopped after the drain
     /// and before [`Cli::on_shutdown`]. Handlers take `Extension<TenantJobs>`.
+    /// Needs [`Cli::tenancy`]: `runserver` refuses it without.
     #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
     #[must_use]
     pub fn tenant_jobs(mut self, jobs: crate::jobs::TenantJobs) -> Self {
@@ -2047,6 +2048,13 @@ impl Cli {
                         the serving pool is the registry's"
                     .into(),
             );
+        }
+        // Else the workers would never start, and dispatches never run.
+        #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
+        if !self.tenancy && self.tenant_jobs.is_some() {
+            return Err("Cli::tenant_jobs runs workers for every tenant and needs \
+                        .tenancy(); a single-database app starts a DatabaseJobQueue"
+                .into());
         }
         // axum panics on a root nest; `[admin] url_prefix = "/"` reaches here as "".
         if let Some((path, _)) = self
@@ -5827,6 +5835,19 @@ mod observability_without_admin_tests {
                 "{err}"
             );
         }
+    }
+
+    /// Tenant job workers on a single-database app would never start: refused.
+    #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
+    #[tokio::test]
+    async fn tenant_jobs_without_tenancy_is_refused() {
+        let _serial = serialized();
+        let err = Cli::new()
+            .tenant_jobs(crate::jobs::TenantJobs::new())
+            .runserver()
+            .await
+            .expect_err("tenant jobs without tenancy must not serve");
+        assert!(err.to_string().contains("needs .tenancy()"), "{err}");
     }
 
     /// `nest_with` builds its router from the serving pool, at assembly.

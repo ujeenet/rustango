@@ -1397,7 +1397,11 @@ async fn pick_one(
             // steps inside one transaction: reserve an id with
             // `FOR UPDATE SKIP LOCKED`, update it, then read the row.
             // The claim is the worker's own: it never joins a caller's block.
-            let mut tx = my.begin().await?;
+            // READ COMMITTED takes no gap locks, so a claim never holds up
+            // a dispatch's insert. `SET TRANSACTION` covers this one only.
+            let mut tx = my
+                .begin_with("SET TRANSACTION ISOLATION LEVEL READ COMMITTED; START TRANSACTION")
+                .await?;
             // `LIMIT` must come before `FOR UPDATE SKIP LOCKED`.
             // MySQL rejects the other order with a 1064 syntax error,
             // even though PG and SQLite accept both.
@@ -1806,8 +1810,6 @@ async fn handle_dead_letter(
     error: &str,
     tenant: Option<&RunTenant>,
 ) {
-    #[cfg(not(feature = "tenancy"))]
-    let _ = tenant;
     // Confirm the lease first: the callback must not fire for a row
     // another worker now owns.
     if !heartbeat(pool, &worker.id, job.id).await {
@@ -1846,10 +1848,11 @@ async fn handle_dead_letter(
         {
             dl.tenant = tenant.cloned();
         }
-        // The callback sees who enqueued the job, as the job did.
+        // The callback sees who enqueued the job and the tenant it ran on,
+        // as the job did.
         job.context
             .clone()
-            .install(super::deliver_dead_letter(cb, dl))
+            .install(run_scope(pool, tenant, super::deliver_dead_letter(cb, dl)))
             .await;
     } else {
         tracing::error!(

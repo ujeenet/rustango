@@ -53,8 +53,11 @@ pub mod pg;
 
 /// Job workers for every active tenant under one budget.
 #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
-pub mod tenant;
+mod tenant;
 
+#[cfg(all(feature = "jobs-postgres", feature = "tenancy", feature = "testkit"))]
+#[doc(hidden)]
+pub use tenant::ProbeStats;
 #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
 pub use tenant::{JobTenant, TenantBound, TenantJobs, TenantQueue, TenantWorkers};
 
@@ -374,7 +377,7 @@ impl JobCtx {
 
     /// The tenant whose worker runs this job, with its pool; `None` on a
     /// queue of one database. Dispatch a follow-up with
-    /// [`TenantJobs::on`](tenant::TenantJobs::on).
+    /// [`TenantJobs::on`].
     #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
     #[must_use]
     pub fn tenant(&self) -> Option<&tenant::JobTenant> {
@@ -1608,6 +1611,39 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(500)).await;
         q.shutdown().await;
         assert_eq!(RUNS.load(Ordering::SeqCst), 3);
+    }
+
+    /// `register_with` hands the closure its run's context on the in-memory queue too.
+    #[tokio::test]
+    async fn in_memory_register_with_gets_the_runs_ctx() {
+        static ATTEMPTS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+        #[derive(Serialize, Deserialize)]
+        struct Twice;
+        impl Job for Twice {
+            const NAME: &'static str = "test:ctx_closure";
+            fn retry_backoff(_: u32) -> Duration {
+                Duration::from_millis(5)
+            }
+            async fn run(&self) -> Result<(), JobError> {
+                Ok(())
+            }
+        }
+        let q = InMemoryJobQueue::with_workers(1);
+        q.register_with(|_: Twice, ctx: JobCtx| async move {
+            let attempt = ctx.attempt();
+            ATTEMPTS.lock().unwrap().push(attempt);
+            if attempt == 1 {
+                Err(JobError::Retryable("once more".into()))
+            } else {
+                Ok(())
+            }
+        })
+        .await;
+        q.start().await;
+        q.dispatch(&Twice).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        q.shutdown().await;
+        assert_eq!(*ATTEMPTS.lock().unwrap(), [1, 2]);
     }
 
     /// Panicking `retry_delay` / `max_attempts` overrides fall back to the
