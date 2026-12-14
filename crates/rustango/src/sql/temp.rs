@@ -479,22 +479,10 @@ fn temp_table_ddl(
     crate::migrate::v2::render::create_temp_table(b, &ts).map_err(unsupported)
 }
 
-/// A refused CREATE as [`TempTableError::NotPermitted`]: PostgreSQL 42501,
-/// MySQL 1044. Schema tenancy revokes TEMPORARY from PUBLIC.
+/// A refused CREATE as [`TempTableError::NotPermitted`]: any backend's permission fault. Schema tenancy revokes TEMPORARY from PUBLIC.
 fn denied(e: sqlx::Error, table: &'static str) -> ExecError {
-    let refused = match &e {
-        sqlx::Error::Database(db) => {
-            let pg = db.code().as_deref() == Some("42501");
-            #[cfg(feature = "mysql")]
-            let my = db
-                .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
-                .is_some_and(|my| my.number() == 1044);
-            #[cfg(not(feature = "mysql"))]
-            let my = false;
-            pg || my
-        }
-        _ => false,
-    };
+    let refused =
+        matches!(&e, sqlx::Error::Database(db) if super::is_permission_denied(db.as_ref()));
     if refused {
         TempTableError::NotPermitted { table, source: e }.into()
     } else {

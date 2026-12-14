@@ -410,7 +410,10 @@ async fn own_object_grants(
     let rights = if read_only { "SELECT" } else { TABLE_RIGHTS };
     let mut stmts = Vec::new();
     if !tables.is_empty() {
-        stmts.push(format!("GRANT {rights} ON TABLE {} TO {r}", tables.join(", ")));
+        stmts.push(format!(
+            "GRANT {rights} ON TABLE {} TO {r}",
+            tables.join(", ")
+        ));
     }
     if !sequences.is_empty() {
         stmts.push(format!(
@@ -539,7 +542,11 @@ pub(crate) async fn sibling_grants(
     role: &str,
     rights: SiblingRights,
 ) -> Result<Vec<String>, TenancyError> {
-    let mut stmts = vec![format!("GRANT USAGE ON SCHEMA {} TO {}", q(schema), q(role))];
+    let mut stmts = vec![format!(
+        "GRANT USAGE ON SCHEMA {} TO {}",
+        q(schema),
+        q(role)
+    )];
     stmts.extend(own_object_grants(conn, schema, role, Scope::Sibling(rights)).await?);
     Ok(stmts)
 }
@@ -650,7 +657,7 @@ async fn run(
         .await
     {
         Ok(_) => Ok(()),
-        Err(sqlx::Error::Database(d)) if d.code().as_deref() == Some("42501") => {
+        Err(sqlx::Error::Database(d)) if crate::sql::is_permission_denied(d.as_ref()) => {
             Err(TenancyError::Validation(format!(
                 "could not set up the login role of schema `{schema}`: {} — the registry \
                  login needs CREATEROLE and must own the tenant schema",

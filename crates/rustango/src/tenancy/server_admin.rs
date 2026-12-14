@@ -1277,8 +1277,12 @@ enum Fault {
     Other,
 }
 
-/// Classified on the SQLSTATE (Postgres) or error number (MySQL).
+/// Classified on the SQLSTATE (Postgres) or error number (MySQL); a denial
+/// is the shared classifier's.
 fn fault(e: &ExecError) -> Fault {
+    if e.is_permission_denied() {
+        return Fault::Denied;
+    }
     let ExecError::Driver(sqlx::Error::Database(db)) = e else {
         return Fault::Other;
     };
@@ -1287,9 +1291,6 @@ fn fault(e: &ExecError) -> Fault {
         return match my.number() {
             // 1007 database exists, 1396 CREATE USER failed (it exists).
             1007 | 1396 => Fault::Exists,
-            // access denied: to database, command, specific privilege,
-            // creating a user with GRANT.
-            1044 | 1142 | 1227 | 1410 => Fault::Denied,
             _ => Fault::Other,
         };
     }
@@ -1305,7 +1306,6 @@ fn pg_fault(code: Option<&str>, constraint: Option<&str>) -> Fault {
         (Some("23505"), Some("pg_database_datname_index" | "pg_authid_rolname_index")) => {
             Fault::Exists
         }
-        (Some("42501"), _) => Fault::Denied,
         // object_in_use
         (Some("55006"), _) => Fault::InUse,
         // invalid_catalog_name: no such database
@@ -1769,11 +1769,16 @@ mod tests {
 
         async fn done(self) {
             self.set_allow(true).await;
-            let force = crate::sql::Postgres.force_drop_database_sql(&self.name).unwrap();
+            let force = crate::sql::Postgres
+                .force_drop_database_sql(&self.name)
+                .unwrap();
             crate::sql::raw_execute_pool(&force, Vec::new(), self.pool())
                 .await
                 .unwrap();
-            self.admin.drop_tenant_database(&self.name, &self.login).await.unwrap();
+            self.admin
+                .drop_tenant_database(&self.name, &self.login)
+                .await
+                .unwrap();
         }
     }
 
@@ -1793,7 +1798,10 @@ mod tests {
         foreign.close().await;
         t.done().await;
         one.unwrap();
-        assert!(matches!(refused, Err(ClosedDropError::Foreign)), "{refused:?}");
+        assert!(
+            matches!(refused, Err(ClosedDropError::Foreign)),
+            "{refused:?}"
+        );
         assert!(!open, "the drop let sessions in");
     }
 
@@ -1842,7 +1850,10 @@ mod tests {
         }
         t.done().await;
         foreign.expect("a foreign session opened while the ALTER waited");
-        assert!(matches!(refused, Err(ClosedDropError::Foreign)), "{refused:?}");
+        assert!(
+            matches!(refused, Err(ClosedDropError::Foreign)),
+            "{refused:?}"
+        );
         assert!(open, "new sessions are still refused");
     }
 

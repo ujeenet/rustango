@@ -1121,35 +1121,148 @@ async fn waiting_turn_never_sets_up_a_role<DB: TenantDb>(_tt: &TwoTenants<DB>, _
 
 /// A registry that does not answer never holds up a shutdown: the org
 /// list read races the stop.
-#[cfg(feature = "postgres")]
+// SQLite's WAL registry never makes a reader wait on a writer (checked:
+// `BEGIN EXCLUSIVE` still lets it read), so no lock can stall it.
+#[cfg_attr(
+    not(any(feature = "postgres", feature = "mysql")),
+    allow(unreachable_code, unused_variables, dropping_copy_types)
+)]
 async fn shutdown_is_not_held_by_a_slow_registry<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
-    if !matches!(row, Row::PgDatabase | Row::PgSchema | Row::PgSchemaNoRoles) {
+    if row == Row::Sqlite {
         return;
     }
     let jobs = tenant_jobs();
     register(&jobs).await;
     let workers = jobs.start(tt.pools().clone()).await.expect("start");
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let Pool::Postgres(pg) = tt.registry() else {
-        unreachable!()
+    let lock = match tt.registry() {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(pg) => lock_pg(pg, "rustango_orgs".into()).await,
+        #[cfg(feature = "mysql")]
+        Pool::Mysql(my) => {
+            // Its own connection, closed on drop: the lock never goes back to the pool.
+            let mut conn = my.acquire().await.unwrap().detach();
+            rustango::sql::sqlx::raw_sql("LOCK TABLES rustango_orgs WRITE")
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            Held::My(conn)
+        }
+        _ => return,
     };
-    let mut tx = pg.begin().await.unwrap();
-    rustango::sql::sqlx::query("LOCK TABLE rustango_orgs IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
     // The list read now waits on the lock.
     rustango::tenancy::invalidate_org_cache();
     tokio::time::sleep(Duration::from_millis(300)).await;
     let started = Instant::now();
     workers.shutdown().await;
     let took = started.elapsed();
-    tx.rollback().await.unwrap();
+    drop(lock);
     assert!(took < Duration::from_millis(1700), "shutdown took {took:?}");
 }
 
-#[cfg(not(feature = "postgres"))]
-async fn shutdown_is_not_held_by_a_slow_registry<DB: TenantDb>(_tt: &TwoTenants<DB>, _row: Row) {}
+/// A tenant login with no rights on the job tables is `denied`, on every
+/// backend, never `not_migrated`: MySQL hides such a table from the catalog.
+// SQLite has no logins; PG schema tenants without roles run as the owner.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+async fn login_without_job_rights_is_denied<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
+    let registry = tt.registry();
+    let name = format!("rgo_jt_app_{}", std::process::id());
+    let org = tt.org(Side::A).clone();
+    let mut cleanup = Vec::new();
+    let mut moved = org.clone();
+    match row {
+        Row::PgDatabase => {
+            let q = |sql: String| {
+                let registry = registry.clone();
+                async move { rustango::sql::raw_execute_pool(&sql, Vec::new(), &registry).await }
+            };
+            q(format!("DROP ROLE IF EXISTS {name}")).await.unwrap();
+            q(format!("CREATE ROLE {name} LOGIN PASSWORD 'pw'"))
+                .await
+                .unwrap();
+            cleanup.push(format!("DROP ROLE IF EXISTS {name}"));
+            moved.database_url = Some(with_login(org.database_url.as_deref().unwrap(), &name));
+        }
+        Row::MySql => {
+            let url = org.database_url.clone().unwrap();
+            let db = url.rsplit_once('/').unwrap().1.to_owned();
+            let q = |sql: String| {
+                let registry = registry.clone();
+                async move { rustango::sql::raw_execute_pool(&sql, Vec::new(), &registry).await }
+            };
+            q(format!("DROP USER IF EXISTS '{name}'@'%'"))
+                .await
+                .unwrap();
+            q(format!("CREATE USER '{name}'@'%' IDENTIFIED BY 'pw'"))
+                .await
+                .unwrap();
+            // Rights on one other table, so the login connects but sees no job table.
+            q(format!(
+                "GRANT SELECT ON `{db}`.rustango_jobs_failed TO '{name}'@'%'"
+            ))
+            .await
+            .unwrap();
+            cleanup.push(format!("DROP USER IF EXISTS '{name}'@'%'"));
+            moved.database_url = Some(with_login(&url, &name));
+        }
+        Row::PgSchema => {
+            let schema = org.schema_name.clone().unwrap();
+            let roles: Vec<(String,)> = rustango::sql::raw_query_pool(
+                "SELECT rolname::text FROM pg_roles WHERE rolname LIKE 'rgo\\_t\\_%' \
+                 AND has_schema_privilege(rolname, $1, 'USAGE')",
+                vec![schema.clone().into()],
+                &registry,
+            )
+            .await
+            .unwrap();
+            assert_eq!(roles.len(), 1, "{roles:?}");
+            rustango::sql::raw_execute_pool(
+                &format!(
+                    "REVOKE ALL ON ALL TABLES IN SCHEMA \"{schema}\" FROM \"{}\"",
+                    roles[0].0
+                ),
+                Vec::new(),
+                &registry,
+            )
+            .await
+            .unwrap();
+        }
+        _ => return,
+    }
+    save(tt, &moved).await;
+    tt.pools().close_tenant(&org.slug).await;
+    rustango::tenancy::invalidate_org_cache();
+
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let id = tt.tenant_slug(Side::A).org_id;
+    let denied = wait_until(Duration::from_secs(6), || {
+        jobs.phase_of(id) == Some("denied")
+    })
+    .await;
+    let seen = jobs.phase_of(id);
+    workers.shutdown().await;
+    tt.pools().close_tenant(&org.slug).await;
+    save(tt, &org).await;
+    for sql in cleanup {
+        rustango::sql::raw_execute_pool(&sql, Vec::new(), &registry)
+            .await
+            .unwrap();
+    }
+    assert!(denied, "a login without rights ended as {seen:?}");
+}
+
+#[cfg(not(any(feature = "postgres", feature = "mysql")))]
+async fn login_without_job_rights_is_denied<DB: TenantDb>(_tt: &TwoTenants<DB>, _row: Row) {}
+
+/// `url` with `user` as its login.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+fn with_login(url: &str, user: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap();
+    let (_, host) = rest.rsplit_once('@').unwrap();
+    format!("{scheme}://{user}:pw@{host}")
+}
 
 /// A row a dead worker left locked long ago is freed and run; another
 /// tenant's row locked just now by a live worker is left alone.
@@ -1308,6 +1421,7 @@ rows! {
     workers_never_set_up_a_tenant_role: "0",
     waiting_turn_never_sets_up_a_role: "0",
     shutdown_is_not_held_by_a_slow_registry: "0",
+    login_without_job_rights_is_denied: "0",
     stale_lock_is_reclaimed_fresh_lock_kept: "0",
     worker_budget_is_shared: "0",
 }

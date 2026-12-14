@@ -14,7 +14,7 @@ use super::{
     DeadLetterFn, Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobRegistry,
     JobSink, Running, StopSignal,
 };
-use crate::core::tenant::{Org, TenantSlug};
+use crate::core::tenant::{Org, StorageMode, TenantSlug};
 use crate::sql::Pool;
 use crate::tenancy::{TenancyError, TenantDb, TenantPools};
 
@@ -177,6 +177,8 @@ impl Shared {
 struct Stats {
     probes: std::sync::atomic::AtomicU64,
     own_pools: std::sync::atomic::AtomicU64,
+    /// Each tenant's latest state name, by org id.
+    phases: std::sync::Mutex<HashMap<i64, &'static str>>,
 }
 
 /// What [`TenantJobs::probe_stats`] counted, for tests.
@@ -407,6 +409,21 @@ impl TenantJobs {
         })
     }
 
+    /// The state name (`denied`, `not_migrated`, ...) a tenant's workers last
+    /// left it in, for tests.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn phase_of(&self, org_id: i64) -> Option<&'static str> {
+        let phases = self
+            .shared
+            .stats
+            .phases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        phases.get(&org_id).copied()
+    }
+
     /// Probes run and pools opened only for a probe, for tests.
     #[cfg(feature = "testkit")]
     #[doc(hidden)]
@@ -579,12 +596,32 @@ struct TenantState {
     since: Instant,
 }
 
+/// What puts right a login that may not use its job tables.
+#[derive(Clone, Copy)]
+enum Fix {
+    /// A schema tenant's own role: `ensure-tenant-roles`.
+    EnsureRoles,
+    /// Any other login: the grants are the operator's (`migrate` grants on MySQL).
+    GrantRights,
+}
+
+impl Fix {
+    fn advice(self, slug: &str) -> String {
+        match self {
+            Self::EnsureRoles => format!("run `ensure-tenant-roles --tenant {slug}`"),
+            Self::GrantRights => "grant the tenant's login rights on the job tables \
+                                  (`rustango_jobs`, `rustango_jobs_failed`)"
+                .to_owned(),
+        }
+    }
+}
+
 /// What one turn did.
 enum Outcome {
     Ran,
     Idle(Option<Duration>),
     NotMigrated,
-    Denied(String),
+    Denied(String, Fix),
     Failing { error: String, relist: bool },
     Parked,
 }
@@ -901,14 +938,13 @@ impl<DB: TenantDb> Supervisor<DB> {
                 t.backoff = grow(t.backoff, NOT_MIGRATED);
                 (Phase::NotMigrated, t.backoff)
             }
-            Outcome::Denied(error) => {
+            Outcome::Denied(error, fix) => {
                 if t.phase != Phase::Denied {
                     t.backoff = Duration::ZERO;
                     tracing::error!(
                         target: "rustango::jobs::tenant", slug = %t.slug.slug, org_id = t.slug.org_id,
                         state = "denied", error = %error,
-                        "the tenant's login may not use its job tables; run \
-                         `ensure-tenant-roles --tenant {}`", t.slug.slug
+                        "the tenant's login may not use its job tables; {}", fix.advice(&t.slug.slug)
                     );
                 }
                 t.backoff = grow(t.backoff, FAILING);
@@ -943,6 +979,13 @@ impl<DB: TenantDb> Supervisor<DB> {
         };
         if phase != t.phase {
             log_phase(t, phase);
+            #[cfg(feature = "testkit")]
+            self.shared
+                .stats
+                .phases
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(org_id, phase.name());
             t.phase = phase;
             t.since = now;
         } else if phase == Phase::NotMigrated && t.since.elapsed() >= NOT_MIGRATED_WARN {
@@ -1211,6 +1254,17 @@ impl<DB: TenantDb> Turn<DB> {
         end.outcome = Some(self.work(slots).await);
     }
 
+    /// Only a schema tenant with its own role is mended by `ensure-tenant-roles`.
+    fn fix(&self) -> Fix {
+        if self.org.storage_mode == StorageMode::Schema
+            && self.pools.pool_config().schema_tenant_roles
+        {
+            Fix::EnsureRoles
+        } else {
+            Fix::GrantRights
+        }
+    }
+
     fn worker(&self, pool: &Pool) -> Worker {
         Worker {
             id: self.lease.locked_by.clone(),
@@ -1240,7 +1294,7 @@ impl<DB: TenantDb> Turn<DB> {
             Ok(Ok(due)) => due,
             Ok(Err(e)) => {
                 bg.close().await;
-                return fault(e);
+                return fault(e, self.fix());
             }
             Err(_) => {
                 bg.close().await;
@@ -1258,7 +1312,7 @@ impl<DB: TenantDb> Turn<DB> {
                     ),
                     Ok(Err(e)) => {
                         bg.close().await;
-                        return fault(e);
+                        return fault(e, self.fix());
                     }
                     Err(_) => {
                         bg.close().await;
@@ -1317,7 +1371,7 @@ impl<DB: TenantDb> Turn<DB> {
         {
             Ok(0) => Outcome::Idle(None),
             Ok(_) => Outcome::Ran,
-            Err(e) => fault(e),
+            Err(e) => fault(e, self.fix()),
         }
     }
 
@@ -1333,7 +1387,7 @@ impl<DB: TenantDb> Turn<DB> {
 /// A tenant pool refused, as the tenant's next state.
 fn refused(e: TenancyError) -> Outcome {
     match e {
-        TenancyError::RoleNotReady { .. } => Outcome::Denied(e.to_string()),
+        TenancyError::RoleNotReady { .. } => Outcome::Denied(e.to_string(), Fix::EnsureRoles),
         TenancyError::Maintenance { .. } => Outcome::Parked,
         e => Outcome::Failing {
             relist: matches!(e, TenancyError::Driver(_) | TenancyError::Validation(_)),
@@ -1351,14 +1405,10 @@ fn timed_out(step: &str) -> Outcome {
 }
 
 /// A job-store fault as the tenant's next state.
-fn fault(e: JobError) -> Outcome {
+fn fault(e: JobError, fix: Fix) -> Outcome {
     match &e {
         JobError::TableMissing { .. } => Outcome::NotMigrated,
-        JobError::Store(crate::sql::ExecError::Driver(sqlx::Error::Database(d)))
-            if is_denied(d.as_ref()) =>
-        {
-            Outcome::Denied(e.to_string())
-        }
+        JobError::Store(x) if x.is_permission_denied() => Outcome::Denied(e.to_string(), fix),
         _ => Outcome::Failing {
             error: e.to_string(),
             relist: false,
@@ -1366,21 +1416,19 @@ fn fault(e: JobError) -> Outcome {
     }
 }
 
-/// Postgres `42501` or MySQL `1142`: the login may not use the table.
-fn is_denied(d: &dyn sqlx::error::DatabaseError) -> bool {
-    if d.code().as_deref() == Some("42501") {
-        return true;
-    }
-    #[cfg(feature = "mysql")]
-    if let Some(my) = d.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
-        return my.number() == 1142;
-    }
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_role_tenant_is_told_to_ensure_roles() {
+        assert!(Fix::EnsureRoles
+            .advice("acme")
+            .contains("ensure-tenant-roles --tenant acme"));
+        assert!(!Fix::GrantRights
+            .advice("acme")
+            .contains("ensure-tenant-roles"));
+    }
 
     #[test]
     fn backoff_doubles_to_its_cap() {
