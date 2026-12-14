@@ -304,7 +304,8 @@ impl<DB: TenantDb> TwoTenants<DB> {
         password: &str,
     ) -> Result<Vec<crate::auth::User>, FixtureError> {
         let pool = self.pool(side).await?;
-        let hash = crate::auth::passwords::hash(password)
+        let hash = crate::auth::passwords::hash_async(password)
+            .await
             .map_err(|e| TenancyError::Validation(format!("hash a fixture password: {e}")))?;
         let mut users = Vec::with_capacity(names.len());
         for name in names {
