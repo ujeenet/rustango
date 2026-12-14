@@ -551,6 +551,9 @@ async fn a_generation_bump_moves_the_schema_role_password() {
         return;
     };
     let pools = env.pools(true);
+    env.run(&pools, &["migrate-registry"])
+        .await
+        .expect("registry");
     env.create_schema_tenant(&pools, "eps").await;
     sqlx::query("UPDATE rustango_orgs SET login_generation = 1 WHERE slug = 'eps'")
         .execute(&env.raw)
