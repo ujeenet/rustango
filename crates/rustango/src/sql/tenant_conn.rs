@@ -4,6 +4,15 @@
 use crate::sql::sqlx::{self, Database};
 use crate::sql::PoolId;
 
+/// The role of the tenant whose schema is `schema` in `database`. Role names
+/// are global to the server, so the database is part of the name.
+#[cfg(all(feature = "tenancy", feature = "postgres"))]
+pub(crate) fn role_name(database: &str, schema: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("{database}\0{schema}").as_bytes());
+    format!("rgo_t_{}", &crate::hex::hex_encode(&digest)[..24])
+}
+
 /// A connection scoped to a tenant. Generic over the backend, named
 /// at every use (`TenantConn<sqlx::Postgres>`). For schema mode the connection comes from a per-tenant
 /// pool with `search_path` set, and reset on drop (PG-only);

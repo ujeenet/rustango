@@ -75,13 +75,7 @@ pub(crate) fn load_secret() -> Result<RoleSecrets, String> {
     Ok(RoleSecrets { current, previous })
 }
 
-/// The role of the tenant whose schema is `schema` in `database`. Role names
-/// are global to the server, so the database is part of the name.
-pub(crate) fn role_name(database: &str, schema: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(format!("{database}\0{schema}").as_bytes());
-    format!("rgo_t_{}", &crate::hex::hex_encode(&digest)[..24])
-}
+pub(crate) use crate::sql::tenant_conn::role_name;
 
 /// A tenant's login. `Debug` never shows the password.
 #[derive(Clone, Debug)]
