@@ -219,10 +219,12 @@ fn classify_db(db: &dyn sqlx::error::DatabaseError) -> ConnectFault {
             // MySQL sends it for a missing database the user has no global
             // rights to see, so the two cannot be told apart (#1678).
             1049 | 1044 => ConnectFault::NoSuchDatabase,
-            // 1142 table command denied
-            1142 => ConnectFault::PermissionDenied,
+            _ if super::is_permission_denied(db) => ConnectFault::PermissionDenied,
             _ => ConnectFault::Other,
         };
+    }
+    if super::is_permission_denied(db) {
+        return ConnectFault::PermissionDenied;
     }
 
     let Some(code) = db.code() else {
@@ -241,14 +243,10 @@ fn classify_db(db: &dyn sqlx::error::DatabaseError) -> ConnectFault {
         "28P01" | "28000" => ConnectFault::AuthFailed,
         // 3D000 invalid_catalog_name
         "3D000" => ConnectFault::NoSuchDatabase,
-        // 42501 insufficient_privilege
-        "42501" => ConnectFault::PermissionDenied,
 
         // ---- SQLite (extended result codes, as strings) ----
         // 14 SQLITE_CANTOPEN — the file (or its directory) is not there
         "14" => ConnectFault::Unreachable,
-        // 8 SQLITE_READONLY, 3 SQLITE_PERM, 1032 READONLY_DBMOVED
-        "8" | "3" | "1032" => ConnectFault::PermissionDenied,
 
         _ => ConnectFault::Other,
     }

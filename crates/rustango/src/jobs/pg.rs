@@ -225,7 +225,8 @@ async fn read_columns(pool: &Pool) -> Result<Columns, JobError> {
 }
 
 /// `table`'s columns, or `TableMissing` when the connection's own schema lacks
-/// it: a schema tenant never uses another schema's job tables.
+/// it: a schema tenant never uses another schema's job tables. An empty read
+/// is probed: MySQL hides a table the login has no right on, which is a denial.
 async fn own_table(
     pool: &Pool,
     table: &'static str,
@@ -234,7 +235,16 @@ async fn own_table(
         .await
         .map_err(JobError::Store)?;
     if cols.is_empty() {
-        return Err(JobError::TableMissing { table });
+        let probe = format!(
+            "SELECT 1 FROM {} LIMIT 0",
+            pool.dialect().quote_ident(table)
+        );
+        return Err(
+            match crate::sql::raw_query_pool::<(i32,)>(&probe, Vec::new(), pool).await {
+                Err(e) if e.is_permission_denied() => JobError::Store(e),
+                _ => JobError::TableMissing { table },
+            },
+        );
     }
     Ok(cols)
 }
