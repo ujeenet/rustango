@@ -1,5 +1,7 @@
 # ViewSets — API REST CRUD
 
+> **Vidéo de démo :** [Une API REST en 9 minutes](https://www.youtube.com/watch?v=hYv0H3bJNDs) (en anglais) : un modèle, un serializer et un ViewSet, une création en lot, filtres, recherche, tri et pages, mises à jour partielles, erreurs JSON, et écritures protégées par un jeton signé.
+
 Un ViewSet transforme un modèle en une ressource REST complète — des endpoints pour **lister,
 créer, lire, mettre à jour et supprimer** des enregistrements — à partir d'une seule déclaration. Vous
 décrivez le modèle et le contrat souhaité ; le routage, la pagination et la

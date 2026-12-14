@@ -1,5 +1,7 @@
 # L'admin
 
+> **Vidéo de démo :** [L'admin en 8 minutes](https://www.youtube.com/watch?v=JYdRTRmiBA0) (en anglais) : deux modèles avec un bloc admin, migrations et données de démo, connexion, filtres, une erreur de formulaire corrigée puis enregistrée, une action groupée et un admin du personnel avec moins de droits.
+
 **Rustango** génère une interface d'administration complète à partir de vos
 modèles — un back-office prêt à l'emploi pour parcourir et modifier vos
 données, mais avec **zéro boilerplate par modèle**. Ajoutez

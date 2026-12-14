@@ -209,6 +209,8 @@ cargo run -- dbmigrate down 1                # roll back the last migration
 
 ## Auto-admin
 
+> **Watch:** [The admin in 8 minutes](https://www.youtube.com/watch?v=JYdRTRmiBA0) — models, sign-in, filters, forms, bulk actions and a staff admin, start to finish.
+
 An `admin(...)` block on a model gives you a full CRUD admin — `list_display`, `list_filter`, `search_fields`, `date_hierarchy`, `fieldsets`, ordering, pagination, and bulk actions — with zero hand-written views:
 
 <p align="center">
@@ -220,6 +222,8 @@ Also included: a token-driven **theme system** with dark mode and per-tenant bra
 📖 [Admin guide](https://github.com/ujeenet/rustango/blob/main/docs/admin.md)
 
 ## APIs — ViewSets, Serializers, JWT, OpenAPI
+
+> **Watch:** [A REST API in 9 minutes](https://www.youtube.com/watch?v=hYv0H3bJNDs) — serializer, ViewSet, filters, pages, errors and token-protected writes, start to finish.
 
 `#[derive(ViewSet)]` gives you full REST CRUD — list (page or cursor pagination), retrieve, create (one row or a whole array in a single POST), update, partial update, destroy (soft when the model opts in) — with per-action permission gates:
 
@@ -424,6 +428,7 @@ list as the scaffolder sees it.
 ## Documentation
 
 - **Guides & tutorials**: <https://rustango.com>
+- **Videos**: [walkthroughs](https://github.com/ujeenet/rustango/blob/main/docs/videos.md) — the admin, the ORM and a REST API, start to finish.
 - **Runnable cookbook**: [`cookbook_blog/COOKBOOK.md`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/cookbook_blog/COOKBOOK.md) — a test-backed recipe for every feature, on all three backends.
 - **In-repo guides** ([`docs/`](https://github.com/ujeenet/rustango/tree/main/docs/)): [getting started](https://github.com/ujeenet/rustango/blob/main/docs/getting-started.md) · [common tasks](https://github.com/ujeenet/rustango/blob/main/docs/common-tasks.md) · [models](https://github.com/ujeenet/rustango/blob/main/docs/models.md) · [ORM](https://github.com/ujeenet/rustango/blob/main/docs/orm.md) · [migrations & CLI](https://github.com/ujeenet/rustango/blob/main/docs/manage.md) · [admin](https://github.com/ujeenet/rustango/blob/main/docs/admin.md) · [viewsets](https://github.com/ujeenet/rustango/blob/main/docs/viewsets.md) · [serializers](https://github.com/ujeenet/rustango/blob/main/docs/serializers.md) · [auth](https://github.com/ujeenet/rustango/blob/main/docs/auth-flows.md) · [security](https://github.com/ujeenet/rustango/blob/main/docs/security.md) · [middleware](https://github.com/ujeenet/rustango/blob/main/docs/middleware.md) · [caching](https://github.com/ujeenet/rustango/blob/main/docs/caching.md) · [email](https://github.com/ujeenet/rustango/blob/main/docs/email.md) · [files](https://github.com/ujeenet/rustango/blob/main/docs/files.md) · [jobs](https://github.com/ujeenet/rustango/blob/main/docs/jobs.md) · [i18n](https://github.com/ujeenet/rustango/blob/main/docs/i18n.md) · [MCP](https://github.com/ujeenet/rustango/blob/main/docs/mcp.md) · [testing](https://github.com/ujeenet/rustango/blob/main/docs/testing.md) · [glossary](https://github.com/ujeenet/rustango/blob/main/docs/glossary.md)
 - **API reference**: <https://docs.rs/rustango>

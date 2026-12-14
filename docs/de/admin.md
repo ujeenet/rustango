@@ -1,5 +1,7 @@
 # Die Administrationsoberfläche
 
+> **Demo-Video:** [Die Admin-Oberfläche in 8 Minuten](https://www.youtube.com/watch?v=JYdRTRmiBA0) (Englisch): zwei Models mit admin-Block, Migrationen und Demodaten, Anmeldung, Filter, ein Formularfehler korrigiert und gespeichert, eine Sammelaktion und ein Staff-Admin mit weniger Rechten.
+
 **Rustango** erzeugt eine vollständige Admin-Oberfläche aus deinen Modellen — ein
 fertiges Backoffice zum Durchsuchen und Bearbeiten deiner Daten, aber mit
 **null Boilerplate pro Modell**. Füge `#[derive(Model)]` hinzu, binde das Admin einmal
