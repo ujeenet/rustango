@@ -19,7 +19,7 @@ use super::state::{Backend, ColumnDef, HashMemo, State, Target};
 use super::{Code, LoadError};
 use crate::migrate::places::Placement;
 use crate::migrate::MigrateError;
-use crate::sql::{raw_execute_pool, raw_execute_tx, Pool};
+use crate::sql::{raw_execute_pool, raw_execute_tx, raw_query_pool, Pool};
 
 /// Run options.
 #[derive(Debug, Default, Clone)]
@@ -915,6 +915,7 @@ async fn migrate_project(
         .flat_map(|f| super::data::misses(&f.file, b, false))
         .collect();
     super::data::refuse_misses(&misses, "plan")?;
+    refuse_binlog_routines(pool, pending()).await?;
     let mut warnings = step_changes(pool, &ledger, project, &rows, opts).await?;
     warnings.extend(crate::migrate::library::stale_warnings(&project.libraries));
     // Before the system chain and the ledger: a refused switch leaves the
@@ -1301,6 +1302,58 @@ fn behind(at: &str, legacy: &str) -> RunError {
              before `dbmigrate adopt` to reach `{legacy}`, then `manage dbmigrate apply`"
         ),
     )
+}
+
+/// MySQL: a pending trigger or function on a server that keeps a binary log
+/// and does not trust function creators, run by a login without `SUPER`,
+/// fails at its statement with error 1419; refuse it before any statement.
+/// A setting or grant the server will not show does not block: the run tells.
+async fn refuse_binlog_routines<'a>(
+    pool: &Pool,
+    pending: impl Iterator<Item = &'a Loaded>,
+) -> Result<(), RunError> {
+    let d = pool.dialect();
+    let Some(sql) = d.binlog_routine_trust_sql() else {
+        return Ok(());
+    };
+    let found: Vec<String> = pending
+        .flat_map(|f| {
+            super::render::mysql_trigger_or_function_ops(&f.file)
+                .into_iter()
+                .map(move |(op, kind)| format!("{} (`{op}`, a {kind})", f.at))
+        })
+        .collect();
+    if found.is_empty() {
+        return Ok(());
+    }
+    let vars: Option<Vec<(i64, i64)>> = raw_query_pool(sql, Vec::new(), pool).await.ok();
+    let Some((1, 0)) = vars.and_then(|v| v.into_iter().next()) else {
+        return Ok(());
+    };
+    let grants = match d.login_grants_sql() {
+        Some(sql) => raw_query_pool::<(String,)>(sql, Vec::new(), pool)
+            .await
+            .ok(),
+        None => None,
+    };
+    let Some(lines) = grants.map(|g| g.into_iter().map(|(l,)| l).collect::<Vec<_>>()) else {
+        return Ok(());
+    };
+    if crate::sql::server::mysql_holds_super(&lines) {
+        return Ok(());
+    }
+    Err(refused(
+        Code::BinlogRoutine,
+        "plan",
+        format!(
+            "MySQL refuses CREATE TRIGGER and CREATE FUNCTION from a login without SUPER while \
+             the binary log is on and log_bin_trust_function_creators is off (error 1419); \
+             nothing ran. Run `SET PERSIST log_bin_trust_function_creators = ON` (on RDS or \
+             Azure, set it in the managed parameter group), or run as a login with SUPER. \
+             Pending: {}",
+            found.join(", ")
+        ),
+    ))
 }
 
 /// Each pending adopt checkpoint whose v1 base this database has not

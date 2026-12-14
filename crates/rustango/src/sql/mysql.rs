@@ -475,6 +475,13 @@ impl Dialect for MySql {
         Some("SHOW GRANTS")
     }
 
+    fn binlog_routine_trust_sql(&self) -> Option<&'static str> {
+        Some(
+            "SELECT CAST(@@GLOBAL.log_bin AS SIGNED), \
+             CAST(@@GLOBAL.log_bin_trust_function_creators AS SIGNED)",
+        )
+    }
+
     /// `user@host`; the host follows the last `@`.
     fn current_account_sql(&self) -> Option<&'static str> {
         Some("SELECT CAST(CURRENT_USER() AS CHAR)")

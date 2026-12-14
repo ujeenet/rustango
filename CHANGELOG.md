@@ -51,6 +51,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- Engine v2 refuses a pending MySQL `raw_sql` trigger or function (`MV2-E038`) before any statement when the binary log is on, `log_bin_trust_function_creators` is off and the login lacks `SUPER`, instead of failing midway with error 1419; the message gives the fix. Postgres and SQLite are unaffected.
 - One permission-fault classifier (PostgreSQL 42501, MySQL 1044/1142/1143/1227/1410, SQLite PERM/READONLY/AUTH) serves tenant jobs, server admin, connect diagnosis and temp tables. A MySQL tenant login with no rights on the job tables is now `denied`, not `not_migrated` forever, and the log names the fix that fits (`ensure-tenant-roles` only for PostgreSQL schema roles).
 - A default-only `alter_column` to an expression default such as `CURRENT_TIMESTAMP(6)` applies on MySQL (it failed with a syntax error); only a literal default uses `ALTER COLUMN … SET DEFAULT`, so PostgreSQL, MySQL and SQLite end in the same state.
 - A `min`/`max` validation error reads as words ("value 3000 is not between 1450 and 2100") instead of showing `Some(..)`.
