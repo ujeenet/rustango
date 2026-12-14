@@ -930,6 +930,7 @@ async fn renamed_tenant_runs_under_its_new_slug<DB: TenantDb>(tt: &TwoTenants<DB
 )]
 async fn hanging_probe_holds_no_worker<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
     let a = tt.pool(Side::A).await.unwrap();
+    #[cfg_attr(not(feature = "postgres"), allow(unused_variables))]
     let schema = tt.org(Side::A).schema_name.clone();
     let lock = match (row, &a) {
         #[cfg(feature = "postgres")]
