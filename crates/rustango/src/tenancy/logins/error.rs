@@ -60,6 +60,13 @@ pub enum LoginError {
     )]
     LoginRefused { login: LoginName },
 
+    /// The probe login failed for a reason other than its password.
+    #[error("login `{login}` could not connect to prove its password: {}", .fault.advice())]
+    ProbeFailed {
+        login: LoginName,
+        fault: crate::sql::connect_diagnosis::ConnectFault,
+    },
+
     /// The server refused the derived password, as after a secret change.
     #[error(
         "login `{login}` refused its derived password: run `ensure-tenant-roles` after \
@@ -374,6 +381,10 @@ mod tests {
                 login: LoginName::new("rgo_t_x").unwrap(),
             },
             LoginError::BorrowedAdmin,
+            LoginError::ProbeFailed {
+                login: LoginName::new("rgo_t_x").unwrap(),
+                fault: crate::sql::connect_diagnosis::ConnectFault::Unreachable,
+            },
             LoginError::FileOnly,
             LoginError::LockBusy {
                 login: LoginName::new("rgo_t_x").unwrap(),
