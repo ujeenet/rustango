@@ -24,13 +24,22 @@ use super::{
 #[non_exhaustive]
 pub(crate) enum Status {
     /// Its own login, holding and reaching only its plan.
-    Isolated { login: String },
+    Isolated {
+        login: String,
+    },
     /// Its own login, with what is beyond or missing from its plan.
-    Drift { login: String, report: LoginReport },
+    Drift {
+        login: String,
+        report: LoginReport,
+    },
     /// A login the operator chose: never changed by rustango.
-    Shared { user: Option<String> },
+    Shared {
+        user: Option<String>,
+    },
     /// A login made before 0.96, with a random stored password.
-    Stored { login: String },
+    Stored {
+        login: String,
+    },
     /// Schema mode with roles off: the registry login.
     Registry,
     File,
@@ -64,11 +73,17 @@ impl std::fmt::Display for Status {
                 Ok(())
             }
             Self::Shared { user: Some(u) } => {
-                write!(f, "shared login `{u}` (operator choice; `--adopt` moves it)")
+                write!(
+                    f,
+                    "shared login `{u}` (operator choice; `--adopt` moves it)"
+                )
             }
             Self::Shared { user: None } => f.write_str("shared login (operator choice)"),
             Self::Stored { login } => {
-                write!(f, "stored login `{login}` (made before 0.96; `--adopt` moves it)")
+                write!(
+                    f,
+                    "stored login `{login}` (made before 0.96; `--adopt` moves it)"
+                )
             }
             Self::Registry => f.write_str("registry login (schema_tenant_roles off)"),
             Self::File => f.write_str("file isolation"),
@@ -123,9 +138,8 @@ async fn database_tenant<DB: TenantDb>(
             login: None,
         });
     };
-    let backend = BackendKind::of_url(url.expose()).map_or(crate::sql::DialectKind::Postgres, |b| {
-        b.dialect().kind()
-    });
+    let backend = BackendKind::of_url(url.expose())
+        .map_or(crate::sql::DialectKind::Postgres, |b| b.dialect().kind());
     let record = TenantDatabase::of_org(&pools.registry_pool(), org).await?;
     let stored = record
         .and_then(|r| r.login_name)
@@ -138,7 +152,13 @@ async fn database_tenant<DB: TenantDb>(
         backend,
     };
     let deriver = || pools.login_deriver();
-    let auth = TenantAuth::parse(&org.slug, source, LoginSupport::Logins, &deriver, generation)?;
+    let auth = TenantAuth::parse(
+        &org.slug,
+        source,
+        LoginSupport::Logins,
+        &deriver,
+        generation,
+    )?;
     let scope = match (url.server(), url.database()) {
         (Some(server), Some(db)) => DbIdent::new(&db, backend)
             .ok()
@@ -171,8 +191,10 @@ fn database_plan(slug: &str, scope: &LoginScope) -> Result<GrantPlan, LoginError
         }
     }
     let auth = TenantAuth::Derived(scope.clone());
-    Ok(GrantPlan::for_tenant(&auth, &[], &[], Migrates::TenantLogin)
-        .expect("a derived login has a plan"))
+    Ok(
+        GrantPlan::for_tenant(&auth, &[], &[], Migrates::TenantLogin)
+            .expect("a derived login has a plan"),
+    )
 }
 
 /// Every other database tenant's scope on the same server: the grants
@@ -211,9 +233,7 @@ async fn others<DB: TenantDb>(
 fn fleet(plan: &GrantPlan, others: Vec<LoginScope>) -> Fleet {
     Fleet::new(
         plan,
-        others
-            .into_iter()
-            .map(crate::sql::logins::GrantTarget::Own),
+        others.into_iter().map(crate::sql::logins::GrantTarget::Own),
     )
 }
 
@@ -261,7 +281,13 @@ pub(crate) async fn create_tenant_login(
     let plan = GrantPlan::for_tenant(&auth, &[], &[], Migrates::TenantLogin)
         .expect("a derived login has a plan");
     let done = admin
-        .ensure(login, &plan, Grantor::Admin, ProbeAt::Url(url), &Fleet::new(&plan, []))
+        .ensure(
+            login,
+            &plan,
+            Grantor::Admin,
+            ProbeAt::Url(url),
+            &Fleet::new(&plan, []),
+        )
         .await;
     admin.close().await;
     done.map(drop)
@@ -420,9 +446,10 @@ async fn rewritten_url<DB: TenantDb>(
         .into());
     }
     let next = url.with_login(new);
-    let sealed = crate::tenancy::secrets::stored_form(next.expose(), next.expose(), pools.secrets())
-        .await
-        .map_err(TenancyError::Validation)?;
+    let sealed =
+        crate::tenancy::secrets::stored_form(next.expose(), next.expose(), pools.secrets())
+            .await
+            .map_err(TenancyError::Validation)?;
     Ok(Some((raw.to_owned(), sealed)))
 }
 
@@ -706,14 +733,18 @@ async fn adopt_on<DB: TenantDb>(
         match admin.restore_missing(db, &pending.definers).await {
             Ok(back) => {
                 for name in back {
-                    rep.done(Step::Check, RunText::adopt_record("put back", &format!("`{name}`")))
-                        .await;
+                    rep.done(
+                        Step::Check,
+                        RunText::adopt_record("put back", &format!("`{name}`")),
+                    )
+                    .await;
                 }
             }
             Err(e) => return rep.fail(Step::Check, e.into()).await,
         }
     }
-    if let (TenantAuth::Derived(scope), Some(login), Some(from)) = (&t.auth, &t.login, &pending.from)
+    if let (TenantAuth::Derived(scope), Some(login), Some(from)) =
+        (&t.auth, &t.login, &pending.from)
     {
         return resume_hand_over(admin, org, scope, login, from, rep).await;
     }
@@ -745,7 +776,12 @@ async fn resume_hand_over(
         Err(e) => return rep.fail(Step::Check, e).await,
     };
     rep.ok(Step::Check).await;
-    for step in [Step::EnsureLogin, Step::RebuildDefiners, Step::SwitchLogin, Step::Settle] {
+    for step in [
+        Step::EnsureLogin,
+        Step::RebuildDefiners,
+        Step::SwitchLogin,
+        Step::Settle,
+    ] {
         rep.skipped(step, "done by an earlier run").await;
     }
     let db = scope.db().expect("a database scope");
@@ -787,7 +823,13 @@ async fn adopt_with<DB: TenantDb>(
         Err(e) => return rep.fail(Step::EnsureLogin, e.into()).await,
     };
     let beside = admin
-        .ensure_beside(&a.login, &a.plan, &a.url, &a.fleet, old.as_ref().map(|o| (o, &db)))
+        .ensure_beside(
+            &a.login,
+            &a.plan,
+            &a.url,
+            &a.fleet,
+            old.as_ref().map(|o| (o, &db)),
+        )
         .await;
     if let Err(e) = beside {
         return rep.fail(Step::EnsureLogin, e.into()).await;
@@ -798,7 +840,10 @@ async fn adopt_with<DB: TenantDb>(
     // Kept before any drop: a re-run puts back what a stopped one dropped.
     for d in &definers {
         let saved = SavedDefiner::from(d);
-        if let Err(e) = rep.kept(Step::RebuildDefiners, record(DEFINER_TAG, &saved)).await {
+        if let Err(e) = rep
+            .kept(Step::RebuildDefiners, record(DEFINER_TAG, &saved))
+            .await
+        {
             return rep.fail(Step::RebuildDefiners, e).await;
         }
     }
@@ -818,7 +863,9 @@ async fn adopt_with<DB: TenantDb>(
                 return rep.fail(Step::RebuildDefiners, e.into()).await;
             }
         };
-        let rebuilt = admin.rebuild_definers(&session, &db, &keep, &definers).await;
+        let rebuilt = admin
+            .rebuild_definers(&session, &db, &keep, &definers)
+            .await;
         session.close().await;
         if let Err(e) = rebuilt {
             return rep.fail(Step::RebuildDefiners, e.into()).await;
@@ -862,7 +909,8 @@ async fn switch<DB: TenantDb>(
     let next = a.url.with_login(&a.login);
     let bare = a.url.with_userinfo(a.login.name(), None);
     let sealed =
-        crate::tenancy::secrets::sealed_or_bare(next.expose(), bare.expose(), pools.secrets()).await;
+        crate::tenancy::secrets::sealed_or_bare(next.expose(), bare.expose(), pools.secrets())
+            .await;
     let registry = pools.registry_pool();
     let (id, raw, slug) = (org.id.require()?, a.raw.clone(), org.slug.clone());
     let stored = match &a.t.auth {
@@ -985,7 +1033,11 @@ mod tests {
             }
         );
         assert_eq!(
-            Previous::Shared("app".into()).login().unwrap().name().as_str(),
+            Previous::Shared("app".into())
+                .login()
+                .unwrap()
+                .name()
+                .as_str(),
             "app"
         );
     }
@@ -1018,6 +1070,9 @@ mod tests {
             },
         };
         assert!(!drift.isolated());
-        assert!(drift.to_string().contains("lacks CREATE in acme"), "{drift}");
+        assert!(
+            drift.to_string().contains("lacks CREATE in acme"),
+            "{drift}"
+        );
     }
 }

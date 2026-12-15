@@ -142,7 +142,10 @@ pub(crate) const TENANT_TEMPLATES: &[(&str, &str)] = &[
         "_auth_base.html",
         include_str!("../admin/templates/_auth_base.html"),
     ),
-    ("_icons.html", include_str!("../admin/templates/_icons.html")),
+    (
+        "_icons.html",
+        include_str!("../admin/templates/_icons.html"),
+    ),
     (
         "_theme_toggle.html",
         include_str!("../admin/templates/_theme_toggle.html"),
@@ -2414,7 +2417,9 @@ fn tenant_login_facts(sso_providers: usize) -> serde_json::Value {
 /// The admin stylesheet and fonts under `static_url`: public, the same
 /// for every tenant, so served before any tenant or session check.
 fn admin_asset_response(path: &str, routes: &super::routes::RouteConfig) -> Option<Response> {
-    let rel = path.strip_prefix(routes.static_url.as_str())?.strip_prefix('/')?;
+    let rel = path
+        .strip_prefix(routes.static_url.as_str())?
+        .strip_prefix('/')?;
     crate::styles::assets::response(rel)
 }
 

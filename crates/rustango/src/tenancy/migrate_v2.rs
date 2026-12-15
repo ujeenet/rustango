@@ -73,9 +73,9 @@ impl Target {
     pub(crate) async fn open(&self) -> Result<Open, TenancyError> {
         let pool = match &self.conn {
             #[cfg(feature = "postgres")]
-            Conn::Schema { url, path, timeout } => {
-                boxed(|| schema_only_pool(url, path, *timeout)).await?.into()
-            }
+            Conn::Schema { url, path, timeout } => boxed(|| schema_only_pool(url, path, *timeout))
+                .await?
+                .into(),
             Conn::Migrator { url, login, .. } => {
                 boxed(|| connect_step(url, Some(login), None)).await?
             }
@@ -1167,14 +1167,16 @@ async fn fleet_rounds<DB: TenantDb>(
         if fresh.is_empty() {
             break;
         }
-        let (s, unreachable) = boxed(|| survey_all(
-            pools,
-            &fresh,
-            registry_url,
-            fo.migrator.as_ref(),
-            fleet.project,
-            fleet.parallel,
-        ))
+        let (s, unreachable) = boxed(|| {
+            survey_all(
+                pools,
+                &fresh,
+                registry_url,
+                fo.migrator.as_ref(),
+                fleet.project,
+                fleet.parallel,
+            )
+        })
         .await;
         round_base = failures.load(SeqCst);
         bump(unreachable.len());

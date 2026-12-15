@@ -57,7 +57,8 @@ pub(crate) fn coerce_form_to_json(field: &FieldSchema, raw: &str) -> serde_json:
 pub(crate) use crate::forms::input_value::{json_bool, render_value_for_input_json};
 
 /// An empty cell: a subtle dash the screen reader names.
-pub(crate) const NULL_HTML: &str = r#"<span class="null" title="NULL">—<span class="sr-only">empty</span></span>"#;
+pub(crate) const NULL_HTML: &str =
+    r#"<span class="null" title="NULL">—<span class="sr-only">empty</span></span>"#;
 
 /// A boolean cell: an icon plus the word for screen readers.
 pub(crate) fn bool_html(value: bool) -> &'static str {
@@ -112,8 +113,8 @@ fn choice_tone(value: &str) -> &'static str {
         | "open" | "enabled" | "live" | "success" => "b-success",
         "archived" | "pending" | "review" | "in_review" | "paused" | "on_hold" | "waiting"
         | "warning" => "b-warning",
-        "failed" | "error" | "rejected" | "cancelled" | "canceled" | "blocked"
-        | "disabled" | "deleted" => "b-error",
+        "failed" | "error" | "rejected" | "cancelled" | "canceled" | "blocked" | "disabled"
+        | "deleted" => "b-error",
         _ => "b-neutral",
     }
 }
@@ -763,7 +764,10 @@ mod tests {
         let row = json!({ "active": true });
         let html = render_value_json(&row, &f);
         assert!(html.contains("rcms-bool yes"));
-        assert!(html.contains("#i-check-circle") && html.contains(">Yes<"), "{html}");
+        assert!(
+            html.contains("#i-check-circle") && html.contains(">Yes<"),
+            "{html}"
+        );
         let row = json!({ "active": false });
         let html = render_value_json(&row, &f);
         assert!(html.contains("rcms-bool no"));
@@ -775,9 +779,15 @@ mod tests {
         let mut f = field("status", "status", FieldType::String);
         f.choices = Some(&[("active", "Active"), ("draft", "Draft <x>")]);
         let html = render_value_json(&json!({ "status": "active" }), &f);
-        assert_eq!(html, r#"<span class="badge b-success" data-value="active">Active</span>"#);
+        assert_eq!(
+            html,
+            r#"<span class="badge b-success" data-value="active">Active</span>"#
+        );
         let html = render_value_json(&json!({ "status": "draft" }), &f);
-        assert!(html.contains("b-neutral") && html.contains("Draft &lt;x&gt;"), "{html}");
+        assert!(
+            html.contains("b-neutral") && html.contains("Draft &lt;x&gt;"),
+            "{html}"
+        );
         // A value outside the choices stays plain text.
         assert_eq!(render_value_json(&json!({ "status": "gone" }), &f), "gone");
     }

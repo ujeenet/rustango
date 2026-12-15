@@ -94,7 +94,9 @@ pub fn set_override_css(css: &str) -> Result<(), BadThemeCss> {
             css: Arc::from(css),
         })
     });
-    *OVERRIDE.write().unwrap_or_else(std::sync::PoisonError::into_inner) = next;
+    *OVERRIDE
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
     Ok(())
 }
 
@@ -191,11 +193,7 @@ impl BrandColor {
         let digit = |i: usize| u8::from_str_radix(&rest[i..=i], 16).ok();
         let pair = |i: usize| u8::from_str_radix(&rest[i..i + 2], 16).ok();
         match rest.len() {
-            3 => Some(Self([
-                digit(0)? * 17,
-                digit(1)? * 17,
-                digit(2)? * 17,
-            ])),
+            3 => Some(Self([digit(0)? * 17, digit(1)? * 17, digit(2)? * 17])),
             6 => Some(Self([pair(0)?, pair(2)?, pair(4)?])),
             _ => None,
         }
@@ -288,23 +286,30 @@ mod tests {
         let b = text.as_bytes();
         for (i, _) in text.match_indices('#') {
             let before_ok = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'&');
-            let hex = b[i + 1..].iter().take_while(|c| c.is_ascii_hexdigit()).count();
-            let after_ok = b.get(i + 1 + hex).is_none_or(|c| !c.is_ascii_alphanumeric());
+            let hex = b[i + 1..]
+                .iter()
+                .take_while(|c| c.is_ascii_hexdigit())
+                .count();
+            let after_ok = b
+                .get(i + 1 + hex)
+                .is_none_or(|c| !c.is_ascii_alphanumeric());
             if before_ok && after_ok && matches!(hex, 3 | 4 | 6 | 8) {
                 return Some(text[i..=i + hex].to_owned());
             }
         }
         let lower = text.to_ascii_lowercase();
-        ["rgb(", "rgba(", "hsl(", "hsla(", "hwb(", "lab(", "lch(", "oklab(", "oklch(", "color("]
-            .iter()
-            .find_map(|f| {
-                lower.match_indices(f).find_map(|(i, _)| {
-                    let prev = lower[..i].chars().next_back();
-                    // `color-mix(` / `light-dark(` hold tokens, not values.
-                    (!prev.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-'))
-                        .then(|| lower[i..].chars().take(24).collect())
-                })
+        [
+            "rgb(", "rgba(", "hsl(", "hsla(", "hwb(", "lab(", "lch(", "oklab(", "oklch(", "color(",
+        ]
+        .iter()
+        .find_map(|f| {
+            lower.match_indices(f).find_map(|(i, _)| {
+                let prev = lower[..i].chars().next_back();
+                // `color-mix(` / `light-dark(` hold tokens, not values.
+                (!prev.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-'))
+                    .then(|| lower[i..].chars().take(24).collect())
             })
+        })
     }
 
     /// The console's filter inputs must not take the full-width form-control
@@ -324,7 +329,9 @@ mod tests {
         assert_eq!(colour_literal("a{color:#fff}").as_deref(), Some("#fff"));
         assert!(colour_literal("b{background:rgba(0,0,0,.1)}").is_some());
         assert!(colour_literal("{# see #253 #}/* #1703 */ <a href=\"#i-x\">&#160;</a>").is_none());
-        assert!(colour_literal("x{color:color-mix(in srgb, var(--rg-bg) 9%, transparent)}").is_none());
+        assert!(
+            colour_literal("x{color:color-mix(in srgb, var(--rg-bg) 9%, transparent)}").is_none()
+        );
     }
 
     /// Every registered built-in template, by name.
@@ -342,7 +349,11 @@ mod tests {
             );
         }
         #[cfg(feature = "template_views")]
-        sources.extend(crate::http::error_pages::layer::BUILTIN_TEMPLATES.iter().copied());
+        sources.extend(
+            crate::http::error_pages::layer::BUILTIN_TEMPLATES
+                .iter()
+                .copied(),
+        );
         sources
     }
 
@@ -366,9 +377,13 @@ mod tests {
     fn inline_style(src: &str) -> Option<String> {
         let text = strip_comments(src);
         let lower = text.to_ascii_lowercase();
-        ["<style", " style=", "\tstyle=", "\nstyle="].iter().find_map(|needle| {
-            lower.find(needle).map(|i| text[i..].chars().take(60).collect())
-        })
+        ["<style", " style=", "\tstyle=", "\nstyle="]
+            .iter()
+            .find_map(|needle| {
+                lower
+                    .find(needle)
+                    .map(|i| text[i..].chars().take(60).collect())
+            })
     }
 
     /// Rules live in `theme.css` only, so the project's override restyles
@@ -380,7 +395,11 @@ mod tests {
             if name == THEME_HEAD.0 {
                 continue;
             }
-            assert_eq!(inline_style(src), None, "{name}: move the rules into styles/theme.css");
+            assert_eq!(
+                inline_style(src),
+                None,
+                "{name}: move the rules into styles/theme.css"
+            );
         }
     }
 
@@ -430,9 +449,25 @@ mod tests {
     #[cfg(any(feature = "admin", all(feature = "config", feature = "template_views")))]
     #[test]
     fn parses_short_and_long_hex() {
-        assert_eq!(BrandColor::parse("#A1B").map(BrandColor::hex).as_deref(), Some("#aa11bb"));
-        assert_eq!(BrandColor::parse(" #2C6FB0 ").map(BrandColor::hex).as_deref(), Some("#2c6fb0"));
-        for bad in ["", "2c6fb0", "#1234", "#zzzzzz", "red", "</style>", "#2c6fb0;}"] {
+        assert_eq!(
+            BrandColor::parse("#A1B").map(BrandColor::hex).as_deref(),
+            Some("#aa11bb")
+        );
+        assert_eq!(
+            BrandColor::parse(" #2C6FB0 ")
+                .map(BrandColor::hex)
+                .as_deref(),
+            Some("#2c6fb0")
+        );
+        for bad in [
+            "",
+            "2c6fb0",
+            "#1234",
+            "#zzzzzz",
+            "red",
+            "</style>",
+            "#2c6fb0;}",
+        ] {
             assert_eq!(BrandColor::parse(bad), None, "{bad}");
         }
     }

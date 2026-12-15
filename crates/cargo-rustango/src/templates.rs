@@ -850,7 +850,9 @@ pub fn main_rs_for(template: Template, name: &str, features: &[String]) -> Strin
     let has = |f: &str| features.iter().any(|x| x == f);
     let mut extra = String::new();
     if has("csrf") {
-        extra.push_str("        // `--features csrf`: form POSTs must carry `_csrf`. A Bearer/JSON API\n");
+        extra.push_str(
+            "        // `--features csrf`: form POSTs must carry `_csrf`. A Bearer/JSON API\n",
+        );
         extra.push_str("        // needs `.with_csrf_config(CsrfConfig::default().token_api_prefix(\"/api\"))`.\n");
         extra.push_str("        .with_csrf()\n");
     }

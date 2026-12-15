@@ -218,7 +218,10 @@ pub(crate) fn chrome_context_with_session(
             (None, false) => serde_json::Value::Null,
         },
     });
-    crate::styles::insert_vars(&mut ctx, crate::styles::linked_vars(&state.config.static_url));
+    crate::styles::insert_vars(
+        &mut ctx,
+        crate::styles::linked_vars(&state.config.static_url),
+    );
     ctx
 }
 
@@ -289,15 +292,21 @@ pub(crate) fn app_groups(state: &AppState) -> Vec<AppGroup> {
     }
     let mut groups: Vec<AppGroup> = by_app
         .into_iter()
-        .map(|((framework, label), models)| AppGroup { label, framework, models })
+        .map(|((framework, label), models)| AppGroup {
+            label,
+            framework,
+            models,
+        })
         .collect();
     groups.sort_by(|a, b| {
-        a.framework.cmp(&b.framework).then_with(|| match (a.label.as_str(), b.label.as_str()) {
-            ("Project", "Project") => std::cmp::Ordering::Equal,
-            ("Project", _) => std::cmp::Ordering::Greater,
-            (_, "Project") => std::cmp::Ordering::Less,
-            _ => a.label.cmp(&b.label),
-        })
+        a.framework
+            .cmp(&b.framework)
+            .then_with(|| match (a.label.as_str(), b.label.as_str()) {
+                ("Project", "Project") => std::cmp::Ordering::Equal,
+                ("Project", _) => std::cmp::Ordering::Greater,
+                (_, "Project") => std::cmp::Ordering::Less,
+                _ => a.label.cmp(&b.label),
+            })
     });
     groups
 }

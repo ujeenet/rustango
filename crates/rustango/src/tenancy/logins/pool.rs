@@ -170,7 +170,11 @@ impl PoolLogin {
     ///
     /// # Errors
     /// [`LoginError::RecordMismatch`].
-    pub(crate) fn check_record(&self, slug: &str, recorded: Option<&str>) -> Result<(), LoginError> {
+    pub(crate) fn check_record(
+        &self,
+        slug: &str,
+        recorded: Option<&str>,
+    ) -> Result<(), LoginError> {
         let (Self::Derived { login, .. }, Some(recorded)) = (self, recorded) else {
             return Ok(());
         };

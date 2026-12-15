@@ -616,7 +616,13 @@ async fn an_upgraded_role_loses_grants_on_other_tenants() {
         .await
         .unwrap();
     let role = {
-        let mut c = pools.scoped_pg(&alpha).await.unwrap().acquire().await.unwrap();
+        let mut c = pools
+            .scoped_pg(&alpha)
+            .await
+            .unwrap()
+            .acquire()
+            .await
+            .unwrap();
         current_user(&mut c).await
     };
     // Rights on beta, as the old set-up could leave them; alpha recreated since.

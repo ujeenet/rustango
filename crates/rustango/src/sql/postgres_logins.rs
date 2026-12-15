@@ -84,7 +84,9 @@ fn object_home(grant: &Grant) -> Option<(String, At, bool)> {
             (None, Some(db)) => Some(("public".to_owned(), At::Database(db.clone()), true)),
             (None, None) => None,
         },
-        GrantTarget::Sibling { name, home } => Some((name.as_str().to_owned(), home.clone(), false)),
+        GrantTarget::Sibling { name, home } => {
+            Some((name.as_str().to_owned(), home.clone(), false))
+        }
         GrantTarget::ExtensionSchema(_) => None,
     }
 }
@@ -879,8 +881,10 @@ impl LoginEmitter for Postgres {
         let pg16 = pg_major(&caps.version) >= 16;
         let r = q(role.name().as_str());
         let held = match (inherit, pg16) {
-            (true, true) => "pg_has_role(current_user, $1, 'USAGE') \
-                             AND pg_has_role(current_user, $1, 'SET')",
+            (true, true) => {
+                "pg_has_role(current_user, $1, 'USAGE') \
+                             AND pg_has_role(current_user, $1, 'SET')"
+            }
             (true, false) => "pg_has_role(current_user, $1, 'USAGE')",
             (false, true) => "pg_has_role(current_user, $1, 'SET')",
             (false, false) => "pg_has_role(current_user, $1, 'MEMBER')",
@@ -927,7 +931,10 @@ impl LoginEmitter for Postgres {
     }
 
     fn reown_database_sql(&self, db: &DbIdent) -> Option<String> {
-        Some(format!("ALTER DATABASE {} OWNER TO CURRENT_USER", q(db.as_str())))
+        Some(format!(
+            "ALTER DATABASE {} OWNER TO CURRENT_USER",
+            q(db.as_str())
+        ))
     }
 
     /// An owner change moves a `SECURITY DEFINER` routine: no rebuild.

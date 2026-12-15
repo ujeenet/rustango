@@ -22,7 +22,10 @@ pub(crate) const TEMPLATES: &[(&str, &str)] = &[
     ("_auth_base.html", include_str!("templates/_auth_base.html")),
     ("base.html", include_str!("templates/base.html")),
     ("_sidebar.html", include_str!("templates/_sidebar.html")),
-    ("_model_tile.html", include_str!("templates/_model_tile.html")),
+    (
+        "_model_tile.html",
+        include_str!("templates/_model_tile.html"),
+    ),
     ("index.html", include_str!("templates/index.html")),
     ("list.html", include_str!("templates/list.html")),
     ("detail.html", include_str!("templates/detail.html")),

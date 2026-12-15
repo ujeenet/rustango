@@ -2833,7 +2833,12 @@ where
     F: FnOnce(LockHeld) -> Fut,
     Fut: std::future::Future<Output = Result<R, MigrateError>>,
 {
-    hold_migrate_lock(pool, &LockScope::Session, crate::migrate::boxed(|| body(LockHeld(())))).await
+    hold_migrate_lock(
+        pool,
+        &LockScope::Session,
+        crate::migrate::boxed(|| body(LockHeld(()))),
+    )
+    .await
 }
 
 /// The migrate lock for the engine v2 runner: the same key, so v1 and v2
@@ -2948,7 +2953,12 @@ where
         return hold_lock_session(pool, scope, body).await;
     }
     refuse_nested_lock()?;
-    hold_lock_session(pool, scope, crate::migrate::boxed(|| LOCK_HELD.scope((), body))).await
+    hold_lock_session(
+        pool,
+        scope,
+        crate::migrate::boxed(|| LOCK_HELD.scope((), body)),
+    )
+    .await
 }
 
 /// How often a held lock's session is checked while its run goes on.
@@ -3106,13 +3116,15 @@ where
                 };
             }
             // Boxed, like `body`: these futures sit in every migrate's stack.
-            let run = crate::migrate::boxed(|| while_held(
-                held.conn(),
-                body,
-                LOCK_CHECK_EVERY,
-                LOCK_CHECK_TIMEOUT,
-                |conn| pg_lock_held(conn, key, pid),
-            ))
+            let run = crate::migrate::boxed(|| {
+                while_held(
+                    held.conn(),
+                    body,
+                    LOCK_CHECK_EVERY,
+                    LOCK_CHECK_TIMEOUT,
+                    |conn| pg_lock_held(conn, key, pid),
+                )
+            })
             .await;
             // A failed release means the session, and so the lock, went mid-run.
             let unlock = crate::sql::audited::query_scalar::<_, bool>(release)
@@ -3150,23 +3162,25 @@ where
                 .await?;
             let check = crate::sql::mysql::session_lock_held_sql();
             // Boxed, like `body`: these futures sit in every migrate's stack.
-            let run = crate::migrate::boxed(|| while_held(
-                held.conn(),
-                body,
-                LOCK_CHECK_EVERY,
-                LOCK_CHECK_TIMEOUT,
-                |conn| {
-                    let (sql, database) = (check.clone(), database.clone());
-                    Box::pin(async move {
-                        let held: Option<i64> = crate::sql::audited::query_scalar(sql)
-                            .bind(name)
-                            .bind(database)
-                            .fetch_one(&mut *conn)
-                            .await?;
-                        Ok(held == Some(1))
-                    })
-                },
-            ))
+            let run = crate::migrate::boxed(|| {
+                while_held(
+                    held.conn(),
+                    body,
+                    LOCK_CHECK_EVERY,
+                    LOCK_CHECK_TIMEOUT,
+                    |conn| {
+                        let (sql, database) = (check.clone(), database.clone());
+                        Box::pin(async move {
+                            let held: Option<i64> = crate::sql::audited::query_scalar(sql)
+                                .bind(name)
+                                .bind(database)
+                                .fetch_one(&mut *conn)
+                                .await?;
+                            Ok(held == Some(1))
+                        })
+                    },
+                )
+            })
             .await;
             // 1: released; 0 or NULL: another session had it, or nobody.
             let unlock = crate::sql::audited::query_scalar::<_, Option<i64>>(release)

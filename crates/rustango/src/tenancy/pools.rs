@@ -51,9 +51,9 @@ use tracing::Instrument as _;
 
 use super::error::TenancyError;
 use super::secrets::{ChainSecretsResolver, SecretsResolver, TenantSecrets};
-use crate::core::tenant::{BackendKind, Org, StorageMode};
 #[cfg(feature = "postgres")]
 use crate::core::tenant::effective_schema;
+use crate::core::tenant::{BackendKind, Org, StorageMode};
 
 /// Configuration for [`TenantPools`].
 #[derive(Debug, Clone)]
@@ -1040,7 +1040,9 @@ impl<DB: TenantDb> TenantPools<DB> {
     }
 
     /// The deriver, its secrets read here on first use.
-    pub(crate) fn login_deriver(&self) -> Result<&super::logins::LoginDeriver, super::logins::LoginError> {
+    pub(crate) fn login_deriver(
+        &self,
+    ) -> Result<&super::logins::LoginDeriver, super::logins::LoginError> {
         self.secrets_for_logins
             .deriver
             .get_or_init(super::logins::LoginDeriver::from_env)
@@ -2383,9 +2385,7 @@ impl TenantPools<sqlx::Postgres> {
                 PoolUse::Queries => self.config.scoped_pool_max_connections,
                 PoolUse::Held => self.config.scoped_held_pool_max_connections,
             };
-            let role = self
-                .ready_role(org, &path, &schema, setup)
-                .await?;
+            let role = self.ready_role(org, &path, &schema, setup).await?;
             let (scoped, rotating) = self.build_scoped_pool(&path, &registry, max, role).await?;
             tracing::info!(
                 target: "rustango::tenancy::pools",
@@ -2528,7 +2528,10 @@ impl TenantPools<sqlx::Postgres> {
         let scope = self.schema_scope(schema).await?;
         // A worker never creates tables, so only a role that cannot use the
         // schema at all stops it.
-        match (readiness(&self.registry, role.login(), &scope).await?, setup) {
+        match (
+            readiness(&self.registry, role.login(), &scope).await?,
+            setup,
+        ) {
             (Readiness::Ready, _) | (Readiness::Cover, OnUnready::Refuse) => {}
             (Readiness::Ensure, OnUnready::Refuse) => {
                 return Err(TenancyError::RoleNotReady {
@@ -3791,14 +3794,19 @@ mod tests {
         let templated = crate::core::tenant::Org::new("beta");
         assert!(matches!(
             pools.resolved_database_url(&templated).await,
-            Err(TenancyError::Login(LoginError::Secret(SecretError::Missing)))
+            Err(TenancyError::Login(LoginError::Secret(
+                SecretError::Missing
+            )))
         ));
         let pools = pools.login_secrets(LoginDeriver::new(
             crate::auth::signed_cookie::SessionSecret::from_bytes(vec![7; 32]),
             None,
         ));
         let url = pools.resolved_database_url(&templated).await.unwrap();
-        assert!(url.starts_with("postgres://rgo_t_"), "derived login filled in");
+        assert!(
+            url.starts_with("postgres://rgo_t_"),
+            "derived login filled in"
+        );
         assert!(url.ends_with("@h/beta"), "only the login is filled in");
     }
 
@@ -3938,9 +3946,8 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn an_expired_pool_is_rebuilt() {
-        let pools: TenantPools<sqlx::Sqlite> = TenantPools::new(
-            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
-        );
+        let pools: TenantPools<sqlx::Sqlite> =
+            TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"));
         let org = cold_sqlite_org();
         let first = pools.pool_for_database_mode(&org).await.unwrap();
         let again = pools.pool_for_database_mode(&org).await.unwrap();
@@ -3949,7 +3956,10 @@ mod tests {
             entry.expires = Some(std::time::Instant::now());
         }
         let rebuilt = pools.pool_for_database_mode(&org).await.unwrap();
-        assert!(!Arc::ptr_eq(&first, &rebuilt), "an expired entry is rebuilt");
+        assert!(
+            !Arc::ptr_eq(&first, &rebuilt),
+            "an expired entry is rebuilt"
+        );
     }
 
     /// Holds the lookup of a URL naming `old`, so a second build overlaps it.

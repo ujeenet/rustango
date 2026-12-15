@@ -19,7 +19,11 @@ impl Default for CountCap {
 impl CountCap {
     pub(crate) fn new(rows: u64) -> Self {
         // One below i64::MAX leaves room for the probe row.
-        Self(i64::try_from(rows).unwrap_or(i64::MAX - 1).clamp(1, i64::MAX - 1))
+        Self(
+            i64::try_from(rows)
+                .unwrap_or(i64::MAX - 1)
+                .clamp(1, i64::MAX - 1),
+        )
     }
 
     /// One row past the cap tells "more" without reading the rest.
@@ -130,11 +134,15 @@ mod tests {
         for (name, d) in dialects {
             let stmt = d.compile_count(&query).unwrap();
             let sql = stmt.sql.to_lowercase();
-            assert!(sql.starts_with("select count(*) from (select "), "{name}: {sql}");
+            assert!(
+                sql.starts_with("select count(*) from (select "),
+                "{name}: {sql}"
+            );
             assert!(sql.contains(" limit "), "{name}: {sql}");
             assert!(sql.contains(") as "), "{name}: {sql}");
             assert!(
-                stmt.params().iter().any(|p| matches!(p, SqlValue::I64(6))) || sql.contains("limit 6"),
+                stmt.params().iter().any(|p| matches!(p, SqlValue::I64(6)))
+                    || sql.contains("limit 6"),
                 "{name}: probe is cap + 1: {sql} {:?}",
                 stmt.params()
             );
@@ -146,9 +154,15 @@ mod tests {
         let cap = CountCap::new(5);
         assert_eq!(cap.total(5), RowTotal::Exact(5));
         assert_eq!(cap.total(6), RowTotal::AtLeast(5));
-        assert_eq!(RowTotal::AtLeast(10_000).label(("row", "rows")), "10,000+ rows");
+        assert_eq!(
+            RowTotal::AtLeast(10_000).label(("row", "rows")),
+            "10,000+ rows"
+        );
         assert_eq!(RowTotal::Exact(1).label(("row", "rows")), "1 row");
-        assert_eq!(RowTotal::Exact(1234567).label(("row", "rows")), "1,234,567 rows");
+        assert_eq!(
+            RowTotal::Exact(1234567).label(("row", "rows")),
+            "1,234,567 rows"
+        );
         assert_eq!(RowTotal::Exact(0).label(("row", "rows")), "0 rows");
     }
 }

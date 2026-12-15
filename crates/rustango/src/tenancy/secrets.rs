@@ -323,7 +323,11 @@ pub(crate) async fn stored_form(
 /// `with_password` sealed, when a key is set and `secrets` opens it back;
 /// else `bare`, the URL without its password. For a derived login, whose
 /// password pods fill in, so it is never stored in plain text.
-pub(crate) async fn sealed_or_bare(with_password: &str, bare: &str, secrets: &TenantSecrets) -> String {
+pub(crate) async fn sealed_or_bare(
+    with_password: &str,
+    bare: &str,
+    secrets: &TenantSecrets,
+) -> String {
     if let Ok(sealed) = seal(with_password) {
         if secrets.resolve(&sealed).await.ok().as_deref() == Some(with_password) {
             return sealed;

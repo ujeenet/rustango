@@ -696,8 +696,7 @@ impl Dialect for MySql {
             // `DROP DEFAULT` on a nullable column is error 1364.
             None if nullable => Some("SET DEFAULT NULL".to_owned()),
             None => Some("DROP DEFAULT".to_owned()),
-            Some(text) => super::is_plain_literal(text)
-                .then(|| format!("SET DEFAULT {text}")),
+            Some(text) => super::is_plain_literal(text).then(|| format!("SET DEFAULT {text}")),
         }
     }
 

@@ -189,12 +189,24 @@ async fn lifecycle(var: &str, backend: &str) {
     let none = &Fleet::new(&r.plan, []);
 
     let first = a
-        .ensure(&r.login, &r.plan, Grantor::Admin, ProbeAt::Url(&r.url), none)
+        .ensure(
+            &r.login,
+            &r.plan,
+            Grantor::Admin,
+            ProbeAt::Url(&r.url),
+            none,
+        )
         .await
         .expect("ensure");
     assert!(first.created && !first.password_reset, "{first:?}");
     let again = a
-        .ensure(&r.login, &r.plan, Grantor::Admin, ProbeAt::Url(&r.url), none)
+        .ensure(
+            &r.login,
+            &r.plan,
+            Grantor::Admin,
+            ProbeAt::Url(&r.url),
+            none,
+        )
         .await
         .expect("ensure again");
     assert!(!again.created && !again.password_reset, "{again:?}");
@@ -222,7 +234,13 @@ async fn lifecycle(var: &str, backend: &str) {
     );
     r.exec(&r.raw, &alter).await;
     let repaired = a
-        .ensure(&r.login, &r.plan, Grantor::Admin, ProbeAt::Url(&r.url), none)
+        .ensure(
+            &r.login,
+            &r.plan,
+            Grantor::Admin,
+            ProbeAt::Url(&r.url),
+            none,
+        )
         .await
         .expect("repair");
     assert!(repaired.password_reset, "{repaired:?}");
@@ -247,7 +265,13 @@ async fn lifecycle(var: &str, backend: &str) {
     };
     r.exec(&r.raw, &on_other).await;
     let refused = a
-        .ensure(&r.login, &r.plan, Grantor::Admin, ProbeAt::Url(&r.url), none)
+        .ensure(
+            &r.login,
+            &r.plan,
+            Grantor::Admin,
+            ProbeAt::Url(&r.url),
+            none,
+        )
         .await;
     assert!(
         matches!(refused, Err(LoginError::ExtraRights { .. })),
@@ -269,9 +293,15 @@ async fn lifecycle(var: &str, backend: &str) {
     let inside = Pool::connect_admin(&r.admin_url, Some(&r.db), T)
         .await
         .unwrap();
-    a.ensure(&r.login, &r.plan, Grantor::Owner(&inside), ProbeAt::Url(&r.url), none)
-        .await
-        .expect("ensure through the owner");
+    a.ensure(
+        &r.login,
+        &r.plan,
+        Grantor::Owner(&inside),
+        ProbeAt::Url(&r.url),
+        none,
+    )
+    .await
+    .expect("ensure through the owner");
     inside.close().await;
 
     // A purged target keeps no grant for a later claimant.
@@ -504,7 +534,13 @@ async fn schema_mode_over_ensure_drop(var: &str, backend: &str) {
     let url = TenantUrl::new(admin_url).expect("URL");
     let a = LoginAdmin::over("acme", &registry).await.expect("over");
     let ensured = a
-        .ensure(&login, &plan, Grantor::Admin, ProbeAt::Url(&url), &Fleet::new(&plan, []))
+        .ensure(
+            &login,
+            &plan,
+            Grantor::Admin,
+            ProbeAt::Url(&url),
+            &Fleet::new(&plan, []),
+        )
         .await
         .expect("ensure");
     assert!(ensured.created, "{ensured:?}");
@@ -546,7 +582,11 @@ async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
         return;
     }
     let tag = unique("rgo_la_cr").replace('-', "_");
-    let (reg, other, schema) = (format!("{tag}_reg"), format!("{tag}_oth"), format!("{tag}_s"));
+    let (reg, other, schema) = (
+        format!("{tag}_reg"),
+        format!("{tag}_oth"),
+        format!("{tag}_s"),
+    );
     // Its own registry database, hardened as `ensure` asks: a CREATEROLE
     // registry cannot take TEMPORARY from PUBLIC on a database it does not own.
     let db = format!("{tag}_db");
@@ -565,7 +605,9 @@ async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
         raw_execute_pool(&sql, Vec::new(), &server).await.unwrap();
     }
     server.close().await;
-    let root = Pool::connect_admin(&admin_url, Some(&db), T).await.expect("registry");
+    let root = Pool::connect_admin(&admin_url, Some(&db), T)
+        .await
+        .expect("registry");
     let _other_cleanup = Cleanup {
         admin_url: admin_url.clone(),
         databases: Vec::new(),
@@ -594,7 +636,11 @@ async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
     for sql in [
         format!("CREATE SCHEMA {}", q(&schema)),
         format!("CREATE TABLE {}.posts (id INT)", q(&schema)),
-        format!("GRANT USAGE, CREATE ON SCHEMA {} TO {}", q(&schema), q(&other)),
+        format!(
+            "GRANT USAGE, CREATE ON SCHEMA {} TO {}",
+            q(&schema),
+            q(&other)
+        ),
     ] {
         raw_execute_pool(&sql, Vec::new(), &registry).await.unwrap();
     }
@@ -610,8 +656,13 @@ async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
             .unwrap();
     }
     drop(conn);
-    let plan = GrantPlan::for_tenant(&TenantAuth::Schema(scope.clone()), &[], &[], Migrates::Registry)
-        .unwrap();
+    let plan = GrantPlan::for_tenant(
+        &TenantAuth::Schema(scope.clone()),
+        &[],
+        &[],
+        Migrates::Registry,
+    )
+    .unwrap();
     let a = LoginAdmin::over("acme", &registry).await.expect("over");
     a.ensure(
         &login,
@@ -633,7 +684,8 @@ async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
     let read = |t: &str| format!("SELECT count(*) FROM {}.{t}", q(&schema));
     let ok: Result<Vec<(i64,)>, _> = raw_query_pool(&read("posts"), Vec::new(), &tenant).await;
     assert!(ok.is_ok(), "{ok:?}");
-    let refused: Result<Vec<(i64,)>, _> = raw_query_pool(&read("theirs"), Vec::new(), &tenant).await;
+    let refused: Result<Vec<(i64,)>, _> =
+        raw_query_pool(&read("theirs"), Vec::new(), &tenant).await;
     assert!(refused.is_err(), "another login's table without its grant");
     tenant.close().await;
     a.drop(&OwnLogin(login.login().clone()), DropData::Keep)
@@ -690,9 +742,15 @@ async fn check_probes_create(var: &str, backend: &str) {
     };
     let a = r.admin().await;
     let none = &Fleet::new(&r.plan, []);
-    a.ensure(&r.login, &r.plan, Grantor::Admin, ProbeAt::Url(&r.url), none)
-        .await
-        .expect("ensure");
+    a.ensure(
+        &r.login,
+        &r.plan,
+        Grantor::Admin,
+        ProbeAt::Url(&r.url),
+        none,
+    )
+    .await
+    .expect("ensure");
     let report = a
         .check(&r.login, &r.plan, ProbeAt::Url(&r.url))
         .await
@@ -714,15 +772,25 @@ async fn check_probes_create(var: &str, backend: &str) {
     let inside = Pool::connect_admin(&r.admin_url, Some(&r.db), T)
         .await
         .unwrap();
-    r.exec(if r.kind == DialectKind::Mysql { &r.raw } else { &inside }, &revoke)
-        .await;
+    r.exec(
+        if r.kind == DialectKind::Mysql {
+            &r.raw
+        } else {
+            &inside
+        },
+        &revoke,
+    )
+    .await;
     inside.close().await;
     let report = a
         .check(&r.login, &r.plan, ProbeAt::Url(&r.url))
         .await
         .expect("check");
     assert!(
-        report.missing.iter().any(|m| m == &format!("CREATE in {}", r.db)),
+        report
+            .missing
+            .iter()
+            .any(|m| m == &format!("CREATE in {}", r.db)),
         "{report:?}"
     );
     a.close().await;
@@ -750,8 +818,15 @@ async fn definers_are_rebuilt_as_the_tenant(var: &str, backend: &str) {
     };
     let d = r.raw.dialect();
     for sql in [
-        format!("CREATE USER {}@'%' IDENTIFIED BY 'old-pw-1'", d.quote_ident(&old)),
-        format!("GRANT ALL ON {}.* TO {}@'%'", d.quote_ident(&r.db), d.quote_ident(&old)),
+        format!(
+            "CREATE USER {}@'%' IDENTIFIED BY 'old-pw-1'",
+            d.quote_ident(&old)
+        ),
+        format!(
+            "GRANT ALL ON {}.* TO {}@'%'",
+            d.quote_ident(&r.db),
+            d.quote_ident(&old)
+        ),
     ] {
         r.exec(&r.raw, &sql).await;
     }
@@ -801,7 +876,11 @@ async fn definers_are_rebuilt_as_the_tenant(var: &str, backend: &str) {
            WHERE ROUTINE_SCHEMA = ? \
          UNION ALL SELECT CAST(DEFINER AS CHAR) FROM information_schema.EVENTS \
            WHERE EVENT_SCHEMA = ?",
-        vec![r.db.clone().into(), r.db.clone().into(), r.db.clone().into()],
+        vec![
+            r.db.clone().into(),
+            r.db.clone().into(),
+            r.db.clone().into(),
+        ],
         &r.raw,
     )
     .await
@@ -829,7 +908,11 @@ async fn definers_are_rebuilt_as_the_tenant(var: &str, backend: &str) {
         );
     } else {
         let plan = with_trigger.expect("plan");
-        assert!(plan[0].rebuild.stmts.iter().any(|s| s.starts_with("LOCK TABLES")));
+        assert!(plan[0]
+            .rebuild
+            .stmts
+            .iter()
+            .any(|s| s.starts_with("LOCK TABLES")));
         a.rebuild_definers(&session, &db, &keep, &plan)
             .await
             .expect("trigger rebuilt");
@@ -896,7 +979,10 @@ async fn reown_hands_objects_over(var: &str, backend: &str) {
     for what in ["table public.t", "view public.v", "sequence public.s"] {
         assert!(moved.iter().any(|m| m == what), "{what}: {moved:?}");
     }
-    assert!(moved.iter().any(|m| m.starts_with("database ")), "{moved:?}");
+    assert!(
+        moved.iter().any(|m| m.starts_with("database ")),
+        "{moved:?}"
+    );
     let owners: Vec<(String,)> = raw_query_pool(
         "SELECT DISTINCT pg_get_userbyid(relowner)::text FROM pg_class c \
          JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public'",
@@ -917,8 +1003,11 @@ async fn reown_hands_objects_over(var: &str, backend: &str) {
     // The live admin is a superuser: it always may, and was granted nothing.
     assert_eq!(held[0].0, "yes");
     // So the old role's cleanup finds nothing left in the database.
-    r.exec(&inside, &format!("REVOKE ALL ON SCHEMA public FROM {}", q(&old)))
-        .await;
+    r.exec(
+        &inside,
+        &format!("REVOKE ALL ON SCHEMA public FROM {}", q(&old)),
+    )
+    .await;
     inside.close().await;
     a.close().await;
     r.raw.close().await;
@@ -1011,16 +1100,30 @@ async fn old_login(r: &Run, tag: &str) -> (Login, Cleanup, String) {
     let d = r.raw.dialect();
     let sqls = if r.kind == DialectKind::Mysql {
         vec![
-            format!("CREATE USER {}@'%' IDENTIFIED BY 'old-pw-1'", d.quote_ident(&name)),
-            format!("GRANT ALL ON {}.* TO {}@'%'", d.quote_ident(&r.db), d.quote_ident(&name)),
+            format!(
+                "CREATE USER {}@'%' IDENTIFIED BY 'old-pw-1'",
+                d.quote_ident(&name)
+            ),
+            format!(
+                "GRANT ALL ON {}.* TO {}@'%'",
+                d.quote_ident(&r.db),
+                d.quote_ident(&name)
+            ),
         ]
     } else {
-        vec![format!("CREATE ROLE {} LOGIN PASSWORD 'old-pw-1'", d.quote_ident(&name))]
+        vec![format!(
+            "CREATE ROLE {} LOGIN PASSWORD 'old-pw-1'",
+            d.quote_ident(&name)
+        )]
     };
     for sql in sqls {
         r.exec(&r.raw, &sql).await;
     }
-    let url = r.url.with_userinfo(&name, Some("old-pw-1")).expose().to_owned();
+    let url = r
+        .url
+        .with_userinfo(&name, Some("old-pw-1"))
+        .expose()
+        .to_owned();
     (login, cleanup, url)
 }
 
@@ -1047,10 +1150,19 @@ async fn ensure_beside_keeps_the_old_login_connected(var: &str, backend: &str) {
     assert!(logs_in(&old_url).await, "the old login starts connected");
     let a = r.admin().await;
     let db = DbIdent::new(&r.db, r.kind).unwrap();
-    a.ensure_beside(&r.login, &r.plan, &r.url, &Fleet::new(&r.plan, []), Some((&old, &db)))
-        .await
-        .expect("ensure beside");
-    assert!(logs_in(&old_url).await, "the old login was cut off before the switch");
+    a.ensure_beside(
+        &r.login,
+        &r.plan,
+        &r.url,
+        &Fleet::new(&r.plan, []),
+        Some((&old, &db)),
+    )
+    .await
+    .expect("ensure beside");
+    assert!(
+        logs_in(&old_url).await,
+        "the old login was cut off before the switch"
+    );
     a.revoke_own(&old, &r.plan).await.expect("hand over");
     assert!(!logs_in(&old_url).await, "the old login keeps its way in");
     a.close().await;
@@ -1068,9 +1180,15 @@ async fn a_failed_rebuild_puts_the_object_back(var: &str, backend: &str) {
     }
     let (old, _old_cleanup, old_url) = old_login(&r, "rb").await;
     let a = r.admin().await;
-    a.ensure(&r.login, &r.plan, Grantor::Admin, ProbeAt::Url(&r.url), &Fleet::new(&r.plan, []))
-        .await
-        .expect("ensure");
+    a.ensure(
+        &r.login,
+        &r.plan,
+        Grantor::Admin,
+        ProbeAt::Url(&r.url),
+        &Fleet::new(&r.plan, []),
+    )
+    .await
+    .expect("ensure");
     let as_old = Pool::connect(&old_url).await.expect("old login");
     for sql in [
         "CREATE TABLE t (id INT PRIMARY KEY)",
@@ -1116,7 +1234,9 @@ async fn a_failed_rebuild_puts_the_object_back(var: &str, backend: &str) {
         "the procedure was lost"
     );
     // A run that stopped before putting it back: the next one does.
-    let inside = Pool::connect_admin(&r.admin_url, Some(&r.db), T).await.unwrap();
+    let inside = Pool::connect_admin(&r.admin_url, Some(&r.db), T)
+        .await
+        .unwrap();
     r.exec(&inside, "DROP PROCEDURE p").await;
     inside.close().await;
     let saved = [SavedDefiner::from(&plan[0])];
@@ -1136,7 +1256,9 @@ async fn trigger_order_survives_a_rebuild(var: &str, backend: &str) {
         return;
     }
     let a = r.admin().await;
-    let inside = Pool::connect_admin(&r.admin_url, Some(&r.db), T).await.unwrap();
+    let inside = Pool::connect_admin(&r.admin_url, Some(&r.db), T)
+        .await
+        .unwrap();
     for sql in [
         "CREATE TABLE t (id INT PRIMARY KEY, n INT)",
         "CREATE TRIGGER a1 BEFORE INSERT ON t FOR EACH ROW SET NEW.n = 1",
@@ -1145,7 +1267,10 @@ async fn trigger_order_survives_a_rebuild(var: &str, backend: &str) {
         r.exec(&inside, sql).await;
     }
     let db = DbIdent::new(&r.db, r.kind).unwrap();
-    let source = a.emitter.definer_source_sql(&db, Defined::Trigger, "a1").unwrap();
+    let source = a
+        .emitter
+        .definer_source_sql(&db, Defined::Trigger, "a1")
+        .unwrap();
     let rows: Vec<Six> = raw_query_pool(&source.stmt.sql, source.stmt.params().to_vec(), &r.raw)
         .await
         .unwrap();
@@ -1156,7 +1281,9 @@ async fn trigger_order_survives_a_rebuild(var: &str, backend: &str) {
         .unwrap();
     let mut conn = inside.acquire().await.unwrap();
     for sql in &rebuild.stmts {
-        conn.execute_unprepared(sql).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
+        conn.execute_unprepared(sql)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
     drop(conn);
     let order: Vec<(String, i64)> = raw_query_pool(

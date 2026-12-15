@@ -172,7 +172,11 @@ impl<'a> OpReporter<'a> {
     }
 
     /// [`Self::done`], refused unless the run holds it: a re-run reads it back.
-    pub(crate) async fn kept(&self, step: OperationStep, text: RunText) -> Result<(), TenancyError> {
+    pub(crate) async fn kept(
+        &self,
+        step: OperationStep,
+        text: RunText,
+    ) -> Result<(), TenancyError> {
         self.emit_kept(step, StepStatus::Ok, &text).await
     }
 

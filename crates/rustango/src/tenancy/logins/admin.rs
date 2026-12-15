@@ -35,7 +35,12 @@ const LOCK_POLL: Duration = Duration::from_millis(250);
 type Row = (String, String, String);
 
 /// A `definer_source_sql` row, four or six text columns wide.
-type Four = (Option<String>, Option<String>, Option<String>, Option<String>);
+type Four = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 type Six = (
     Option<String>,
     Option<String>,
@@ -709,7 +714,8 @@ impl LoginAdmin {
         let mut locked = self.lock(login.login()).await?;
         // Boxed, as in `cover` and `drop`: pool builds would else pass the
         // type depth limit.
-        let done = Box::pin(self.ensure_locked(&mut locked, login, plan, grantor, probe, fleet)).await;
+        let done =
+            Box::pin(self.ensure_locked(&mut locked, login, plan, grantor, probe, fleet)).await;
         let unlocked = locked.unlock().await;
         let ensured = done?;
         unlocked?;
@@ -1574,7 +1580,9 @@ impl LoginAdmin {
                 };
                 let row: Option<SourceRow> = if source.columns > 4 {
                     let rows: Vec<Six> = query(on, &source.stmt, LoginStep::ReadCatalog).await?;
-                    rows.into_iter().next().map(|(a, b, c, d, e, f)| [a, b, c, d, e, f])
+                    rows.into_iter()
+                        .next()
+                        .map(|(a, b, c, d, e, f)| [a, b, c, d, e, f])
                 } else {
                     let rows: Vec<Four> = query(on, &source.stmt, LoginStep::ReadCatalog).await?;
                     rows.into_iter().next().map(|(a, b, c, d)| {
@@ -1663,7 +1671,10 @@ impl LoginAdmin {
         .await;
         close_all(inside).await;
         let left = left?;
-        match plan.iter().find(|d| left.iter().any(|(_, n, _)| *n == d.name)) {
+        match plan
+            .iter()
+            .find(|d| left.iter().any(|(_, n, _)| *n == d.name))
+        {
             Some(d) => Err(failed(d)),
             None => Ok(()),
         }
@@ -1747,8 +1758,12 @@ impl LoginAdmin {
                     moved.push(format!("{kind} {object}"));
                 }
             }
-            let owns: Vec<Row> = query(&self.pool, &e.definers_of_sql(old), LoginStep::ReadCatalog).await?;
-            if owns.iter().any(|(k, o, _)| k == "owner" && o == db.as_str()) {
+            let owns: Vec<Row> =
+                query(&self.pool, &e.definers_of_sql(old), LoginStep::ReadCatalog).await?;
+            if owns
+                .iter()
+                .any(|(k, o, _)| k == "owner" && o == db.as_str())
+            {
                 if let Some(sql) = e.reown_database_sql(db) {
                     exec(&self.pool, &sql, LoginStep::Reown).await?;
                     moved.push(format!("database {}", db.as_str()));
@@ -1802,10 +1817,16 @@ impl LoginAdmin {
     ) -> Result<LoginReport, LoginError> {
         let e = self.emitter;
         let held: Vec<Row> = on
-            .query(&e.held_grants_sql(&self.caps, login), LoginStep::ReadCatalog)
+            .query(
+                &e.held_grants_sql(&self.caps, login),
+                LoginStep::ReadCatalog,
+            )
             .await?;
         let reach: Vec<Row> = on
-            .query(&e.effective_reach_sql(&self.caps, login), LoginStep::ReadCatalog)
+            .query(
+                &e.effective_reach_sql(&self.caps, login),
+                LoginStep::ReadCatalog,
+            )
             .await?;
         Ok(compare(
             &plan_rules(e, &self.caps, plan),

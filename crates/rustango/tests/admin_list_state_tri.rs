@@ -306,7 +306,11 @@ async fn links_keep_the_whole_filter_state(pool: &Pool) {
     assert!(body.contains(&clear), "{body}");
     // Each chip drops its own filter and keeps the rest; the rail's
     // "Reset" keeps only the search.
-    for (key, kept) in [("q=", "rank=0"), ("rank=", "kind=low"), ("kind=", "year=2024")] {
+    for (key, kept) in [
+        ("q=", "rank=0"),
+        ("rank=", "kind=low"),
+        ("kind=", "year=2024"),
+    ] {
         let x = chip_links(&body)
             .into_iter()
             .find(|l| !l.contains(key))

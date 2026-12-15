@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use crate::core::{
-    Assignment, DeleteQuery, FieldSchema, Filter, InsertQuery, Op,
-    SearchClause, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
+    Assignment, DeleteQuery, FieldSchema, Filter, InsertQuery, Op, SearchClause, SelectQuery,
+    SqlValue, UpdateQuery, WhereExpr,
 };
 use axum::extract::{Path, Query};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -21,9 +21,9 @@ use super::helpers::{
     render_cell_json, render_secret_cell, resolve_model, resolve_model_and_pk, search_columns,
     url_filterable, FormLayout, ListQuery,
 };
+use super::notice::Notice;
 use super::queryset_hooks::{LinkedWrite, RowScope};
 use super::render;
-use super::notice::Notice;
 use super::templates::render_with_chrome;
 use super::urls::{ActionPerm, AppState, CREATE_SEGMENT};
 use crate::auth::object_permissions::AdminWrite;
@@ -528,17 +528,15 @@ pub(crate) async fn table_view(
     };
     let total: i64 = row_total.map_or(0, super::row_total::RowTotal::shown);
     // No exact total: "Page N" with prev/next from one extra row.
-    let open_pager = row_total.and_then(super::row_total::RowTotal::exact).is_none();
+    let open_pager = row_total
+        .and_then(super::row_total::RowTotal::exact)
+        .is_none();
     let joins = build_fk_joins(&state, model, &parts);
     let order_by = list_order_by(model, &admin_cfg);
     // With the count skipped, fetch one extra row to detect "has
     // more" without counting the table. The extra row is trimmed
     // before rendering.
-    let fetch_limit = if open_pager {
-        page_size + 1
-    } else {
-        page_size
-    };
+    let fetch_limit = if open_pager { page_size + 1 } else { page_size };
     let scalar_fields: Vec<&'static FieldSchema> = model.scalar_fields().collect();
     let mut rows = crate::sql::select_rows_as_json(
         &SelectQuery {
@@ -872,7 +870,11 @@ pub(crate) async fn table_view(
     let q_remove_url = list_query.without(&["q", "page"]).url();
     // "Reset" in the filter rail keeps only the search and the trash view.
     let mut reset = ListQuery::new(format!("{}/{}", state.config.admin_prefix, model.table));
-    for (k, v) in list_query.pairs().iter().filter(|(k, _)| k == "q" || k == "trashed") {
+    for (k, v) in list_query
+        .pairs()
+        .iter()
+        .filter(|(k, _)| k == "q" || k == "trashed")
+    {
         reset.push(k.clone(), v.clone());
     }
     let filters_reset_url = reset.url();
@@ -1288,7 +1290,10 @@ async fn uncounted_facet_rows(
         count: None,
     };
     if is_bool {
-        let rows = vec![row(SqlValue::Bool(true), None), row(SqlValue::Bool(false), None)];
+        let rows = vec![
+            row(SqlValue::Bool(true), None),
+            row(SqlValue::Bool(false), None),
+        ];
         return Ok(Some((rows, 2)));
     }
     if let Some(choices) = field.choices {
@@ -1537,7 +1542,13 @@ async fn fk_display_names(
             &state.pool,
         )
         .await?;
-        names.extend(fk_name_entries(&rows, parts, target, on_field, display_field));
+        names.extend(fk_name_entries(
+            &rows,
+            parts,
+            target,
+            on_field,
+            display_field,
+        ));
     }
     Ok(names)
 }
@@ -1936,7 +1947,10 @@ pub(crate) fn post_save_redirect(
 /// A filter value as people read it: a choice's label, Yes / No for a
 /// bool, else the stored text.
 fn filter_value_label(field: &FieldSchema, raw: &str) -> String {
-    if let Some((_, label)) = field.choices.and_then(|c| c.iter().find(|(v, _)| *v == raw)) {
+    if let Some((_, label)) = field
+        .choices
+        .and_then(|c| c.iter().find(|(v, _)| *v == raw))
+    {
         return (*label).to_owned();
     }
     if field.ty == crate::core::FieldType::Bool {
@@ -1951,7 +1965,12 @@ fn filter_value_label(field: &FieldSchema, raw: &str) -> String {
 
 /// Numbered pager links around `page`: the first, the last, two on each
 /// side, and `gap` markers between. A count-skipped list has no last page.
-fn page_links(page: i64, last_page: i64, q: &ListQuery, count_skipped: bool) -> Vec<serde_json::Value> {
+fn page_links(
+    page: i64,
+    last_page: i64,
+    q: &ListQuery,
+    count_skipped: bool,
+) -> Vec<serde_json::Value> {
     if count_skipped || last_page <= 1 {
         return Vec::new();
     }

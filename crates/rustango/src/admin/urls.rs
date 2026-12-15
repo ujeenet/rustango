@@ -1008,7 +1008,9 @@ fn protected_routes(
         StateSource::PerRequest => routes,
     };
     routes
-        .layer(axum::middleware::from_fn(super::notice::scope_request_notice))
+        .layer(axum::middleware::from_fn(
+            super::notice::scope_request_notice,
+        ))
         .layer(axum::middleware::from_fn(
             super::session::scope_request_session,
         ))

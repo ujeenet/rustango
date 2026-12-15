@@ -223,7 +223,10 @@ impl Env {
                 }
             }
             if let Some(derived) = self.derived_login(s) {
-                admin.drop_login(&derived).await.expect("drop the derived login");
+                admin
+                    .drop_login(&derived)
+                    .await
+                    .expect("drop the derived login");
             }
         }
         admin.close().await;
@@ -238,7 +241,9 @@ impl Env {
         let url = TenantUrl::new(self.url.clone()).unwrap();
         let db = rustango::sql::server::DbIdent::new(slug, self.registry.dialect().kind()).unwrap();
         let scope = LoginScope::database(url.server().unwrap(), db);
-        let login = LoginDeriver::from_env().unwrap().login_for(&scope, LoginGeneration::ZERO);
+        let login = LoginDeriver::from_env()
+            .unwrap()
+            .login_for(&scope, LoginGeneration::ZERO);
         Some(login.login().clone())
     }
 
@@ -248,7 +253,11 @@ impl Env {
         let admin = self.admin().await;
         let name = db_name(slug);
         let made = admin
-            .create_tenant_database(&name, &Login::new(tenant_login_name(&name)), &LoginPassword::generate())
+            .create_tenant_database(
+                &name,
+                &Login::new(tenant_login_name(&name)),
+                &LoginPassword::generate(),
+            )
             .await
             .expect("database");
         admin.close().await;
@@ -727,7 +736,10 @@ async fn adopt_moves_a_stored_login_to_its_own(pool: &Pool) {
             .run(&["ensure-tenant-roles", "--adopt", "--tenant", &a])
             .await
             .expect_err("no login");
-        assert!(err.to_string().contains("SQLite tenants have no logins"), "{err}");
+        assert!(
+            err.to_string().contains("SQLite tenants have no logins"),
+            "{err}"
+        );
         return;
     }
     let old_url = env.stored_tenant(&a).await;
@@ -735,13 +747,22 @@ async fn adopt_moves_a_stored_login_to_its_own(pool: &Pool) {
         .run(&["ensure-tenant-roles", "--check", "--tenant", &a])
         .await
         .expect_err("a stored login is not isolated");
-    assert!(err.to_string().contains(&format!("not isolated: {a}")), "{err}");
+    assert!(
+        err.to_string().contains(&format!("not isolated: {a}")),
+        "{err}"
+    );
 
     let out = env
         .run(&["ensure-tenant-roles", "--adopt", "--tenant", &a])
         .await
         .expect("adopt");
-    for step in ["check", "ensure_login", "switch_login", "settle", "hand_over"] {
+    for step in [
+        "check",
+        "ensure_login",
+        "switch_login",
+        "settle",
+        "hand_over",
+    ] {
         assert!(out.contains(&format!("  {step} ... ok")), "{step}: {out}");
     }
     let org = env.org(&a).await.unwrap();
@@ -749,15 +770,31 @@ async fn adopt_moves_a_stored_login_to_its_own(pool: &Pool) {
     let new_url = env.resolved_url(&org).await;
     let derived = user_of(&new_url);
     assert!(derived.starts_with("rgo_t_"), "{derived}");
-    assert_eq!(env.records(&a).await[0].login_name.as_deref(), Some(derived.as_str()));
+    assert_eq!(
+        env.records(&a).await[0].login_name.as_deref(),
+        Some(derived.as_str())
+    );
     assert!(usable(&new_url).await, "the derived login works");
     assert!(!usable(&old_url).await, "the old login still works");
-    assert!(!env.login_exists(&user_of(&old_url)).await, "the stored login stays");
+    assert!(
+        !env.login_exists(&user_of(&old_url)).await,
+        "the stored login stays"
+    );
     let (run, steps) = env.last_run(&a, RunKind::AdoptLogin).await;
-    assert_eq!(RunState::parse(&run.state), RunState::Succeeded, "{steps:?}");
+    assert_eq!(
+        RunState::parse(&run.state),
+        RunState::Succeeded,
+        "{steps:?}"
+    );
     let trail = env.trail().await;
-    for pw in [password_of(&old_url).unwrap(), password_of(&new_url).unwrap()] {
-        assert!(!out.contains(&pw) && !trail.contains(&pw), "a password leaked");
+    for pw in [
+        password_of(&old_url).unwrap(),
+        password_of(&new_url).unwrap(),
+    ] {
+        assert!(
+            !out.contains(&pw) && !trail.contains(&pw),
+            "a password leaked"
+        );
     }
     // A shared PG server may leave other databases open to PUBLIC: that
     // reach is reported, but the login itself holds its plan exactly.
@@ -845,8 +882,14 @@ async fn adopt_keeps_a_shared_login(pool: &Pool) {
     assert!(out.contains("now logs in as its own login"), "{out}");
     let new_url = env.resolved_url(&env.org(&a).await.unwrap()).await;
     assert!(usable(&new_url).await);
-    assert!(env.login_exists(&shared).await, "a shared login is never dropped");
-    assert!(!usable(&old_url).await, "the shared login keeps its grants here");
+    assert!(
+        env.login_exists(&shared).await,
+        "a shared login is never dropped"
+    );
+    assert!(
+        !usable(&old_url).await,
+        "the shared login keeps its grants here"
+    );
 
     env.clean(&[&a]).await;
     env.drop_login(&user_of(&new_url)).await;
@@ -870,7 +913,9 @@ async fn adopt_resumes_a_stopped_hand_over(pool: &Pool) {
     // What the old login holds outside the tenant stops its drop.
     let (block, unblock) = if env.backend() == BackendKind::MySql {
         (
-            vec![format!("CREATE DEFINER = '{old}'@'%' VIEW stray AS SELECT 1")],
+            vec![format!(
+                "CREATE DEFINER = '{old}'@'%' VIEW stray AS SELECT 1"
+            )],
             "DROP VIEW stray".to_owned(),
         )
     } else {
@@ -898,7 +943,11 @@ async fn adopt_resumes_a_stopped_hand_over(pool: &Pool) {
     assert!(out.contains("  hand_over ... ok"), "{out}");
     assert!(!env.login_exists(&old).await, "the stored login stays");
     let (run, steps) = env.last_run(&a, RunKind::AdoptLogin).await;
-    assert_eq!(RunState::parse(&run.state), RunState::Succeeded, "{steps:?}");
+    assert_eq!(
+        RunState::parse(&run.state),
+        RunState::Succeeded,
+        "{steps:?}"
+    );
     let err = env.run(&adopt).await.expect_err("finished");
     assert!(err.to_string().contains("already logs in"), "{err}");
     env.clean(&[&a]).await;
@@ -920,11 +969,18 @@ async fn adopt_puts_back_what_a_stopped_run_dropped(pool: &Pool) {
     // Defined by the admin, which holds SYSTEM_USER: the tenant login may
     // not drop it, so every run stops at the rebuild.
     let inside = Pool::connect_admin(&env.url, Some(&a), T).await.unwrap();
-    exec_text(&inside, "CREATE DEFINER = CURRENT_USER PROCEDURE p() SELECT 1").await;
+    exec_text(
+        &inside,
+        "CREATE DEFINER = CURRENT_USER PROCEDURE p() SELECT 1",
+    )
+    .await;
     let adopt = ["ensure-tenant-roles", "--adopt", "--tenant", &a];
     env.run(&adopt).await.expect_err("stopped at the rebuild");
     let (_, steps) = env.last_run(&a, RunKind::AdoptLogin).await;
-    assert!(steps.iter().any(|s| s == "rebuild_definers:failed"), "{steps:?}");
+    assert!(
+        steps.iter().any(|s| s == "rebuild_definers:failed"),
+        "{steps:?}"
+    );
     // As if the run had stopped between the drop and the create.
     exec_text(&inside, "DROP PROCEDURE p").await;
     env.run(&adopt).await.expect_err("stops again");

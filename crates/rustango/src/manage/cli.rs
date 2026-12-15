@@ -1289,7 +1289,8 @@ impl Cli {
         #[cfg(feature = "config")]
         if crate::logging::is_server_verb(verb) {
             if let Some(s) = self.settings_for_layers.as_ref() {
-                crate::styles::apply_settings(s).map_err(|e| -> Box<dyn std::error::Error> { e })?;
+                crate::styles::apply_settings(s)
+                    .map_err(|e| -> Box<dyn std::error::Error> { e })?;
             }
         }
         // v0.30.11 — install logging here (the outermost dispatch
@@ -5887,13 +5888,23 @@ mod observability_without_admin_tests {
             .expect("app");
         let res = app
             .clone()
-            .oneshot(Request::builder().uri("/admin/?q=1").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/admin/?q=1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .expect("request");
         assert_eq!(res.status(), axum::http::StatusCode::PERMANENT_REDIRECT);
         assert_eq!(res.headers()[axum::http::header::LOCATION], "/admin?q=1");
         let res = app
-            .oneshot(Request::builder().uri("/admin").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/admin")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .expect("request");
         let body = axum::body::to_bytes(res.into_body(), 64).await.unwrap();

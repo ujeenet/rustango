@@ -6,9 +6,9 @@ use super::render::{create_table_sql_for, Unit};
 use super::state::{ColumnDef, TableState, Target};
 use crate::core::SqlValue;
 use crate::migrate::MigrateError;
-use crate::sql::{raw_execute_pool, raw_query_pool, DialectKind, Pool};
 #[cfg(feature = "tenancy")]
 use crate::sql::{raw_execute_on, raw_query_on, PoolConn};
+use crate::sql::{raw_execute_pool, raw_query_pool, DialectKind, Pool};
 
 /// Where a migration stands in the ledger. Pending = no row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1118,7 +1118,9 @@ impl Ledger {
     pub(crate) async fn revoke(&self, pool: &Pool, role: &str) -> Result<(), MigrateError> {
         match pool.dialect().kind() {
             crate::sql::DialectKind::Postgres => self.revoke_pg(pool, role).await,
-            crate::sql::DialectKind::Mysql => self.revoke_mysql(&mut pool.acquire().await?, role).await,
+            crate::sql::DialectKind::Mysql => {
+                self.revoke_mysql(&mut pool.acquire().await?, role).await
+            }
             _ => Ok(()),
         }
     }
@@ -1146,8 +1148,7 @@ impl Ledger {
             #[cfg(feature = "postgres")]
             crate::sql::DialectKind::Postgres => {
                 #[allow(irrefutable_let_patterns)] // Postgres-only builds
-                let crate::sql::PooledConn::Postgres(pg) = conn.conn()
-                else {
+                let crate::sql::PooledConn::Postgres(pg) = conn.conn() else {
                     return Ok(());
                 };
                 Self::pg_lock_down(&[&project, &system], pg, schema, login).await

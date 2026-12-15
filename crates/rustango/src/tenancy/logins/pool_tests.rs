@@ -69,7 +69,10 @@ fn a_derived_login_gets_its_password_filled_in() {
     let me = own(&d);
     for (url, template) in [
         ("postgres://h/acme?sslmode=require", true),
-        (&*format!("postgres://{}@h/acme?sslmode=require", me.name()), false),
+        (
+            &*format!("postgres://{}@h/acme?sslmode=require", me.name()),
+            false,
+        ),
         (
             &*format!(
                 "postgres://{}:{}@h/acme?sslmode=require",
@@ -116,12 +119,32 @@ fn urls_a_derived_login_may_not_open_are_refused() {
     let d = deriver(false);
     for (url, template, why) in [
         ("env://TENANT_URL", false, "a reference left unresolved"),
-        ("postgres://app:pw@h/acme?user=rgo_t_x", false, "re-routed to a derived login"),
-        ("mysql://app:pw@h/acme?user=rgo_t_x", false, "re-routed to a derived login"),
-        ("postgres://h/acme?host=other", true, "a template re-routed by host"),
-        ("mysql://h/acme?socket=/tmp/x.sock", true, "a template on a socket"),
+        (
+            "postgres://app:pw@h/acme?user=rgo_t_x",
+            false,
+            "re-routed to a derived login",
+        ),
+        (
+            "mysql://app:pw@h/acme?user=rgo_t_x",
+            false,
+            "re-routed to a derived login",
+        ),
+        (
+            "postgres://h/acme?host=other",
+            true,
+            "a template re-routed by host",
+        ),
+        (
+            "mysql://h/acme?socket=/tmp/x.sock",
+            true,
+            "a template on a socket",
+        ),
         ("postgres:///acme", true, "a template with no host"),
-        ("postgres://rgo_t_x@/acme?host=/tmp", false, "a derived login on a socket"),
+        (
+            "postgres://rgo_t_x@/acme?host=/tmp",
+            false,
+            "a derived login on a socket",
+        ),
     ] {
         assert!(
             matches!(resolve(url, template, &d), Err(LoginError::BadUrl(_))),
@@ -172,7 +195,9 @@ fn url_holders_show_no_password() {
         panic!("{derived:?}")
     };
     let previous = derived.on_previous().unwrap();
-    let err: ConnectError<String> = ConnectError::Login(LoginError::NotEnsured { slug: "acme".into() });
+    let err: ConnectError<String> = ConnectError::Login(LoginError::NotEnsured {
+        slug: "acme".into(),
+    });
     let shown = [
         format!("{derived:?}"),
         format!("{stored:?}"),
@@ -186,7 +211,11 @@ fn url_holders_show_no_password() {
         format!("{err:?}"),
     ];
     for text in shown {
-        for secret in [me.current().expose(), me.previous().unwrap().expose(), "s3cr3t"] {
+        for secret in [
+            me.current().expose(),
+            me.previous().unwrap().expose(),
+            "s3cr3t",
+        ] {
             assert!(!text.contains(secret), "{text}");
         }
     }
@@ -241,8 +270,15 @@ async fn connect_falls_back_to_the_previous_secret_on_a_wrong_password() {
             async { Err::<(), _>(sqlx::Error::Database(Box::new(Refused("28000")))) }
         })
         .await;
-    assert!(matches!(refused, Err(ConnectError::Login(LoginError::LoginRefused { .. }))));
-    assert_eq!(*tried.lock().unwrap(), 1, "pg_hba is not a password problem");
+    assert!(matches!(
+        refused,
+        Err(ConnectError::Login(LoginError::LoginRefused { .. }))
+    ));
+    assert_eq!(
+        *tried.lock().unwrap(),
+        1,
+        "pg_hba is not a password problem"
+    );
 }
 
 #[derive(Debug)]

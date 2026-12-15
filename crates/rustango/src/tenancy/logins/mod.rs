@@ -19,18 +19,18 @@ pub(crate) use admin::{
 };
 #[allow(unused_imports)] // used by the login service next
 pub(crate) use auth::{LoginSupport, TenantAuth};
-pub(crate) use migrator::{secure_beside_migrator, AppLogin};
-pub(crate) use pool::PoolLogin;
-#[cfg(feature = "postgres")]
-pub(crate) use pool::{refused_login, wrong_password};
 pub use derive::{
     LoginDeriver, LoginGeneration, LoginScope, SecretError, SecretProblem, TenantLogin,
     ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV,
 };
 pub use error::{LoginError, LoginStep};
+pub(crate) use migrator::{secure_beside_migrator, AppLogin};
 pub use plan::Rights;
 #[allow(unused_imports)] // used by the login service next
 pub(crate) use plan::{GrantPlan, Migrates, OwnSibling, SharedSibling};
+pub(crate) use pool::PoolLogin;
+#[cfg(feature = "postgres")]
+pub(crate) use pool::{refused_login, wrong_password};
 pub(crate) use url::{tls_query_suffix, url_parts};
 pub use url::{TenantUrl, UrlProblem};
 

@@ -235,7 +235,10 @@ async fn render_login_form(
         // build-time flag is enough and the login GET needs no lookup.
         "totp_enabled": cfg!(feature = "totp"),
     });
-    crate::styles::insert_vars(&mut ctx, crate::styles::linked_vars(&state.config.static_url));
+    crate::styles::insert_vars(
+        &mut ctx,
+        crate::styles::linked_vars(&state.config.static_url),
+    );
     render_template("login.html", ctx)
 }
 

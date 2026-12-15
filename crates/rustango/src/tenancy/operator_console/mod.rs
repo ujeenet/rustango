@@ -590,7 +590,10 @@ pub(crate) const OPERATOR_TEMPLATES: &[(&str, &str)] = &[
         "_auth_base.html",
         include_str!("../../admin/templates/_auth_base.html"),
     ),
-    ("_icons.html", include_str!("../../admin/templates/_icons.html")),
+    (
+        "_icons.html",
+        include_str!("../../admin/templates/_icons.html"),
+    ),
     (
         "_op_styles.html",
         include_str!("../templates/_op_styles.html"),

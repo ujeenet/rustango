@@ -94,9 +94,11 @@ impl GrantPlan {
     #[must_use]
     pub(crate) fn with_extension_schemas(mut self, schemas: &[String]) -> Self {
         if self.scope.schema_parts().is_some() {
-            self.grants.extend(schemas.iter().map(|s| {
-                Grant::new(GrantTarget::ExtensionSchema(s.clone()), Rights::Read)
-            }));
+            self.grants.extend(
+                schemas
+                    .iter()
+                    .map(|s| Grant::new(GrantTarget::ExtensionSchema(s.clone()), Rights::Read)),
+            );
         }
         self
     }
@@ -182,7 +184,10 @@ mod tests {
         assert_eq!(plan.own_rights(), Rights::Rows);
         assert_eq!(
             plan.grants()[1],
-            Grant::new(GrantTarget::ExtensionSchema("extensions".into()), Rights::Read)
+            Grant::new(
+                GrantTarget::ExtensionSchema("extensions".into()),
+                Rights::Read
+            )
         );
     }
 

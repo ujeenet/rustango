@@ -820,9 +820,9 @@ impl TwoLogins {
             .unwrap()
             .expect("roles on");
         let opts: sqlx::postgres::PgConnectOptions = self.f.db.url.parse().unwrap();
-        <sqlx::PgConnection as sqlx::Connection>::connect_with(
-            &crate::tenancy::pools::pg_login(&role, opts),
-        )
+        <sqlx::PgConnection as sqlx::Connection>::connect_with(&crate::tenancy::pools::pg_login(
+            &role, opts,
+        ))
         .await
         .unwrap()
     }
@@ -5064,10 +5064,16 @@ async fn a_shared_app_login_keeps_what_it_owns_elsewhere() {
         let (base, _) = a.url.rsplit_once('@').unwrap();
         let scheme = base.split_once("://").unwrap().0;
         let rest = a.url.rsplit_once('@').unwrap().1;
-        let as_app = Pool::connect(&format!("{scheme}://{app}:pw@{rest}")).await.unwrap();
-        raw_execute_pool("CREATE TABLE items (id serial PRIMARY KEY)", Vec::new(), &as_app)
+        let as_app = Pool::connect(&format!("{scheme}://{app}:pw@{rest}"))
             .await
             .unwrap();
+        raw_execute_pool(
+            "CREATE TABLE items (id serial PRIMARY KEY)",
+            Vec::new(),
+            &as_app,
+        )
+        .await
+        .unwrap();
         as_app.close().await;
         let login = Login::new(LoginName::new(app.as_str()).unwrap());
         let who = if derived {
@@ -5081,10 +5087,15 @@ async fn a_shared_app_login_keeps_what_it_owns_elsewhere() {
             .unwrap();
         let owner_here = count(
             &migrator,
-            &format!("SELECT COUNT(*) FROM pg_tables WHERE tablename = 'items' AND tableowner = '{app}'"),
+            &format!(
+                "SELECT COUNT(*) FROM pg_tables WHERE tablename = 'items' AND tableowner = '{app}'"
+            ),
         )
         .await;
-        assert_eq!(owner_here, 0, "derived {derived}: items still the app login's");
+        assert_eq!(
+            owner_here, 0,
+            "derived {derived}: items still the app login's"
+        );
         let owns_other = count(
             &root,
             &format!(
@@ -5100,9 +5111,10 @@ async fn a_shared_app_login_keeps_what_it_owns_elsewhere() {
             "derived {derived}: the other database's owner"
         );
         migrator.close().await;
-        for sql in [
-            format!("ALTER DATABASE {} OWNER TO CURRENT_USER", other.name),
-        ] {
+        for sql in [format!(
+            "ALTER DATABASE {} OWNER TO CURRENT_USER",
+            other.name
+        )] {
             raw_execute_pool(&sql, Vec::new(), &root).await.unwrap();
         }
         root.close().await;

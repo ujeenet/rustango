@@ -240,7 +240,10 @@ impl Env {
                 }
             }
             if let Some(derived) = self.derived_login(s) {
-                admin.drop_login(&derived).await.expect("drop the derived login");
+                admin
+                    .drop_login(&derived)
+                    .await
+                    .expect("drop the derived login");
             }
         }
         admin.close().await;
@@ -255,7 +258,9 @@ impl Env {
         let url = TenantUrl::new(self.url.clone()).unwrap();
         let db = rustango::sql::server::DbIdent::new(slug, self.registry.dialect().kind()).unwrap();
         let scope = LoginScope::database(url.server().unwrap(), db);
-        let login = LoginDeriver::from_env().unwrap().login_for(&scope, LoginGeneration::ZERO);
+        let login = LoginDeriver::from_env()
+            .unwrap()
+            .login_for(&scope, LoginGeneration::ZERO);
         Some(login.login().clone())
     }
 
@@ -1523,7 +1528,10 @@ async fn a_login_that_cannot_sign_in_is_rolled_back(pool: &Pool) {
     assert!(env.nothing_left(&a).await, "the database or login survived");
     let steps = env.steps(&a).await;
     // The login service tries the login as it makes it.
-    assert!(steps.iter().any(|s| s == "create_login:failed"), "{steps:?}");
+    assert!(
+        steps.iter().any(|s| s == "create_login:failed"),
+        "{steps:?}"
+    );
     assert!(steps.iter().any(|s| s == "rollback:ok"), "{steps:?}");
 }
 
@@ -1675,7 +1683,10 @@ async fn a_reclaim_drops_the_recorded_login(pool: &Pool) {
         TenantDatabase::objects()
             .where_(TenantDatabase::org_slug.eq(a.clone()))
             .update()
-            .set("created_at", chrono::Utc::now() - chrono::Duration::hours(1))
+            .set(
+                "created_at",
+                chrono::Utc::now() - chrono::Duration::hours(1),
+            )
             .execute(&env.registry)
             .await
             .unwrap();

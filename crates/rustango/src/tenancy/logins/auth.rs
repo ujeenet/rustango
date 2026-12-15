@@ -277,7 +277,10 @@ mod tests {
                 user: Some("app".into())
             }
         );
-        assert_eq!(parse("postgres://h/acme").unwrap(), TenantAuth::Derived(acme()));
+        assert_eq!(
+            parse("postgres://h/acme").unwrap(),
+            TenantAuth::Derived(acme())
+        );
         assert!(matches!(
             parse("postgres://rgo_t_x:pw@h/acme"),
             Err(LoginError::Secret(_))
@@ -286,8 +289,14 @@ mod tests {
 
     #[test]
     fn support_follows_the_login_emitter() {
-        assert_eq!(LoginSupport::of(&crate::sql::Sqlite), LoginSupport::FileOnly);
-        assert_eq!(LoginSupport::of(&crate::sql::Postgres), LoginSupport::Logins);
+        assert_eq!(
+            LoginSupport::of(&crate::sql::Sqlite),
+            LoginSupport::FileOnly
+        );
+        assert_eq!(
+            LoginSupport::of(&crate::sql::Postgres),
+            LoginSupport::Logins
+        );
         assert_eq!(LoginSupport::of(&crate::sql::MySql), LoginSupport::Logins);
     }
 

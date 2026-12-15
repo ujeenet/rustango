@@ -985,12 +985,20 @@ mod tests {
     #[tokio::test]
     async fn the_error_page_inlines_the_theme_override() {
         crate::styles::set_override_css(".error-probe { --rg-r2: 0px; }").unwrap();
-        let got = call(app(ErrorPagesLayer::new()), get_req("/nowhere", "text/html", false)).await;
+        let got = call(
+            app(ErrorPagesLayer::new()),
+            get_req("/nowhere", "text/html", false),
+        )
+        .await;
         crate::styles::set_override_css("").unwrap();
         let theme = got.body.find(".rg-error").expect("theme rules inlined");
         let probe = got.body.find(".error-probe").expect("override inlined");
         assert!(theme < probe, "{}", got.body);
-        assert!(!got.body.contains("<link rel=\"stylesheet\""), "{}", got.body);
+        assert!(
+            !got.body.contains("<link rel=\"stylesheet\""),
+            "{}",
+            got.body
+        );
     }
 
     #[cfg(feature = "admin")]

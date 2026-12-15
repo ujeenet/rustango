@@ -65,28 +65,31 @@ pub(crate) fn version() -> &'static str {
 pub(crate) fn response(rel: &str) -> Option<Response> {
     if rel == OVERRIDE_PATH {
         let o = super::override_css()?;
-        return Some(file_response("text/css; charset=utf-8", o.css.as_bytes().to_vec()));
+        return Some(file_response(
+            "text/css; charset=utf-8",
+            o.css.as_bytes().to_vec(),
+        ));
     }
     let asset = ASSETS.iter().find(|a| a.path == rel)?;
     Some(file_response(asset.content_type, asset.bytes))
 }
 
 fn file_response(content_type: &'static str, body: impl Into<axum::body::Body>) -> Response {
-        (
-            [
-                (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
-                (
-                    header::CACHE_CONTROL,
-                    HeaderValue::from_static("public, max-age=31536000, immutable"),
-                ),
-                (
-                    header::X_CONTENT_TYPE_OPTIONS,
-                    HeaderValue::from_static("nosniff"),
-                ),
-            ],
-            body.into(),
-        )
-            .into_response()
+    (
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=31536000, immutable"),
+            ),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+        ],
+        body.into(),
+    )
+        .into_response()
 }
 
 #[cfg(test)]
@@ -100,7 +103,10 @@ mod tests {
             assert_eq!(r.status(), 200);
         }
         let css = response("theme.css").unwrap();
-        assert_eq!(css.headers()[header::CONTENT_TYPE], "text/css; charset=utf-8");
+        assert_eq!(
+            css.headers()[header::CONTENT_TYPE],
+            "text/css; charset=utf-8"
+        );
         assert!(response("../Cargo.toml").is_none());
         assert!(response("fonts/").is_none());
         assert_eq!(version().len(), 8);

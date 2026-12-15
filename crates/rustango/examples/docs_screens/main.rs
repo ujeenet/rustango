@@ -20,8 +20,8 @@ mod admin_demo;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rustango::core::Model as _;
 use rustango::core::tenant::{BackendKind, Org, StorageMode};
+use rustango::core::Model as _;
 use rustango::sql::sqlx;
 use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::provision::Provisioner;

@@ -57,7 +57,6 @@ impl Notice {
     pub(crate) fn view(self) -> serde_json::Value {
         serde_json::json!({ "tone": "success", "text": self.text() })
     }
-
 }
 
 /// Make the request's notice visible to [`current`] while its page renders.
@@ -80,12 +79,20 @@ mod tests {
 
     #[test]
     fn round_trips_through_the_url() {
-        for n in [Notice::Created, Notice::Saved, Notice::Deleted, Notice::ActionDone] {
+        for n in [
+            Notice::Created,
+            Notice::Saved,
+            Notice::Deleted,
+            Notice::ActionDone,
+        ] {
             let url = n.on("/admin/post");
             let q = url.split_once('?').map(|(_, q)| q);
             assert_eq!(Notice::from_query(q), Some(n));
         }
-        assert_eq!(Notice::Saved.on("/a?trashed=1"), "/a?trashed=1&_notice=saved");
+        assert_eq!(
+            Notice::Saved.on("/a?trashed=1"),
+            "/a?trashed=1&_notice=saved"
+        );
         assert_eq!(Notice::from_query(Some("_notice=<script>")), None);
         assert_eq!(Notice::from_query(Some("x_notice=saved")), None);
         assert_eq!(Notice::from_query(None), None);

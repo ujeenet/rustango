@@ -2158,7 +2158,6 @@ pub fn tenant_url_on_registry_server(registry_url: &str, database: &str) -> Opti
     ))
 }
 
-
 /// The schema a schema-mode tenant lives in: whatever the request
 /// named, or the slug. `None` in database-mode, which has no schema.
 pub(crate) fn schema_name_for(request: &ProvisionRequest) -> Option<String> {
@@ -2741,9 +2740,19 @@ impl ServerDatabase {
             return rep.fail(ProvisionStep::CreateDatabase, e).await;
         }
         if let Some((tenant, scope, url)) = &derived {
-            let created =
-                Self::create_derived(admin, server, slug, &name, tenant, scope, url, &mut record, registry, rep)
-                    .await?;
+            let created = Self::create_derived(
+                admin,
+                server,
+                slug,
+                &name,
+                tenant,
+                scope,
+                url,
+                &mut record,
+                registry,
+                rep,
+            )
+            .await?;
             return Ok((created, record));
         }
         let password = crate::sql::LoginPassword::generate();
@@ -2819,7 +2828,8 @@ impl ServerDatabase {
                 tracing::warn!(target: "rustango::tenancy::provision", error = %d, "could not delete the record of a failed create");
             }
         };
-        rep.step(ProvisionStep::CreateDatabase, Progress::Started).await;
+        rep.step(ProvisionStep::CreateDatabase, Progress::Started)
+            .await;
         // An existing login is refused, never taken over.
         let made = async {
             admin.names_free(name, tenant.login()).await?;
@@ -2832,7 +2842,8 @@ impl ServerDatabase {
         }
         mark_created(record, registry).await;
         rep.step(ProvisionStep::CreateDatabase, Progress::Ok).await;
-        rep.step(ProvisionStep::CreateLogin, Progress::Started).await;
+        rep.step(ProvisionStep::CreateLogin, Progress::Started)
+            .await;
         let ensured = async {
             let own = server.connect(ADMIN_TIMEOUT).await?;
             super::logins::fleet::create_tenant_login(own, slug, tenant, scope, url)
@@ -2853,7 +2864,9 @@ impl ServerDatabase {
                 )
                 .await
                 {
-                    Err(d) => TenancyError::Validation(login_refused(tenant.login().name(), name, &d)),
+                    Err(d) => {
+                        TenancyError::Validation(login_refused(tenant.login().name(), name, &d))
+                    }
                     Ok(pool) => {
                         pool.close().await;
                         e
@@ -2870,7 +2883,8 @@ impl ServerDatabase {
                         name,
                         Some(tenant.login().name()),
                     );
-                    rep.step(ProvisionStep::Rollback, Progress::Done(text)).await;
+                    rep.step(ProvisionStep::Rollback, Progress::Done(text))
+                        .await;
                 }
                 // Marked created: a retry reclaims them.
                 Err(u) => {

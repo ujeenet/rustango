@@ -6661,9 +6661,15 @@ async fn run_after_deleting_a_folder(b: B, library: bool) -> Option<Result<Repor
             .unwrap();
         lib.sync(&dir).unwrap();
     } else {
-        let f = LB_NOTE.replace("lbr", "pa").replace("adopt_table", "create_table");
+        let f = LB_NOTE
+            .replace("lbr", "pa")
+            .replace("adopt_table", "create_table");
         let f: Value = serde_json::from_str(&f).unwrap();
-        put(&root.path().join("pa").join("migrations"), "0001_initial", &f);
+        put(
+            &root.path().join("pa").join("migrations"),
+            "0001_initial",
+            &f,
+        );
     }
     migrate(pool, &dir, &opts())
         .await

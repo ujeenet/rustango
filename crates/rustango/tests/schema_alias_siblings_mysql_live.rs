@@ -626,7 +626,8 @@ async fn a_purge_leaves_no_grant_on_its_dropped_siblings() {
     let dw = sibling(&slug);
     let (admin, db, login) = fresh_server_tenant(&env, &slug).await;
     let other = format!("sbl{}o", std::process::id());
-    env.exec(&format!("DROP USER IF EXISTS '{other}'@'%'")).await;
+    env.exec(&format!("DROP USER IF EXISTS '{other}'@'%'"))
+        .await;
     env.exec(&format!("CREATE USER '{other}'@'%' IDENTIFIED BY 'pw'"))
         .await;
     env.add_server().await;
@@ -636,13 +637,23 @@ async fn a_purge_leaves_no_grant_on_its_dropped_siblings() {
         .await;
     let on_dw = |grants: &[String]| grants.iter().any(|g| g.contains(slug.as_str()));
     assert!(on_dw(&env.grants(&other, "%").await), "the planted grant");
-    env.run(&["purge-tenant", &slug, "--confirm", &slug, "--purge-database"])
-        .await
-        .expect("purge");
+    env.run(&[
+        "purge-tenant",
+        &slug,
+        "--confirm",
+        &slug,
+        "--purge-database",
+    ])
+    .await
+    .expect("purge");
     assert!(!env.database_exists(&dw).await, "the sibling was dropped");
     let left = env.grants(&other, "%").await;
-    assert!(!on_dw(&left), "a grant on the dropped sibling remains: {left:?}");
-    env.exec(&format!("DROP USER IF EXISTS '{other}'@'%'")).await;
+    assert!(
+        !on_dw(&left),
+        "a grant on the dropped sibling remains: {left:?}"
+    );
+    env.exec(&format!("DROP USER IF EXISTS '{other}'@'%'"))
+        .await;
     let _ = admin.drop_tenant_database(&db, &login).await;
     admin.close().await;
 }

@@ -399,7 +399,9 @@ fn a_postgres_database_grant_runs_where_it_must() {
     );
     // Existing objects: only what the grantor may grant, read first.
     let rows_grant = Grant::new(GrantTarget::Own(scope.clone()), Rights::Rows);
-    let q = d.grantable_sql(&rows_grant, &[]).expect("rows name objects");
+    let q = d
+        .grantable_sql(&rows_grant, &[])
+        .expect("rows name objects");
     assert_eq!(q.at, inside);
     let found = [
         ("table", r#""public"."t""#),
@@ -454,7 +456,10 @@ fn postgres_schema_and_sibling_grants() {
         texts(&d.grant_sql(&caps, &read, &u).unwrap()),
         [(inside.clone(), r#"GRANT USAGE ON SCHEMA "geo" TO "u""#)]
     );
-    assert!(d.defaults_sql(&read, &u).is_empty(), "read-only gets nothing later");
+    assert!(
+        d.defaults_sql(&read, &u).is_empty(),
+        "read-only gets nothing later"
+    );
     let found = [("table".to_owned(), r#""geo"."t""#.to_owned(), String::new())];
     assert_eq!(
         d.object_grants_sql(&read, &u, &found),
@@ -837,7 +842,9 @@ fn postgres_grantable_reads_what_the_grantor_may_grant() {
     let q = d.grantable_sql(&read, &[]).unwrap();
     assert!(!q.stmt.sql.contains("'routine'"), "{}", q.stmt.sql);
     assert!(
-        q.stmt.sql.contains("c.relkind IN ('r', 'p', 'v', 'm', 'f')"),
+        q.stmt
+            .sql
+            .contains("c.relkind IN ('r', 'p', 'v', 'm', 'f')"),
         "no sequences: {}",
         q.stmt.sql
     );
@@ -850,7 +857,10 @@ fn postgres_grantable_reads_what_the_grantor_may_grant() {
         q.stmt.sql
     );
     pg_binds_match(&q.stmt);
-    let ext = Grant::new(GrantTarget::ExtensionSchema("extensions".into()), Rights::Read);
+    let ext = Grant::new(
+        GrantTarget::ExtensionSchema("extensions".into()),
+        Rights::Read,
+    );
     assert!(d.grantable_sql(&ext, &[]).is_none());
 }
 
@@ -938,7 +948,12 @@ fn definer_rebuild_recipes() {
         .rebuild_definer_sql(
             Defined::View,
             "v",
-            &row("v", "CREATE DEFINER=`r`@`%` VIEW `v` AS select 1", "utf8mb4", ""),
+            &row(
+                "v",
+                "CREATE DEFINER=`r`@`%` VIEW `v` AS select 1",
+                "utf8mb4",
+                "",
+            ),
         )
         .unwrap();
     assert_eq!(view.stmts, ["CREATE OR REPLACE VIEW `v` AS select 1"]);
@@ -948,7 +963,12 @@ fn definer_rebuild_recipes() {
         .rebuild_definer_sql(
             Defined::Procedure,
             "p",
-            &row("p", "STRICT_TRANS_TABLES", "CREATE DEFINER=`r`@`%` PROCEDURE `p`() SELECT 1", ""),
+            &row(
+                "p",
+                "STRICT_TRANS_TABLES",
+                "CREATE DEFINER=`r`@`%` PROCEDURE `p`() SELECT 1",
+                "",
+            ),
         )
         .unwrap();
     assert_eq!(
@@ -969,12 +989,20 @@ fn definer_rebuild_recipes() {
             "SET SESSION sql_mode = DEFAULT, time_zone = DEFAULT",
         ]
     );
-    assert_eq!(p.cleanup, ["SET SESSION sql_mode = DEFAULT, time_zone = DEFAULT"]);
+    assert_eq!(
+        p.cleanup,
+        ["SET SESSION sql_mode = DEFAULT, time_zone = DEFAULT"]
+    );
     let e = d
         .rebuild_definer_sql(
             Defined::Event,
             "e",
-            &row("e", "", "SYSTEM", "CREATE DEFINER=`r`@`%` EVENT `e` ON SCHEDULE EVERY 1 DAY DO SELECT 1"),
+            &row(
+                "e",
+                "",
+                "SYSTEM",
+                "CREATE DEFINER=`r`@`%` EVENT `e` ON SCHEDULE EVERY 1 DAY DO SELECT 1",
+            ),
         )
         .unwrap();
     assert_eq!(e.stmts[0], "SET SESSION time_zone = 'SYSTEM'");
@@ -1020,24 +1048,47 @@ fn definer_rebuild_recipes() {
             &wide(["t", "", "BEFORE INSERT", "SET NEW.id = 1", "", "Ptr2"]),
         )
         .unwrap();
-    assert!(first.stmts[2].contains("FOR EACH ROW PRECEDES `tr2` SET"), "{:?}", first.stmts);
+    assert!(
+        first.stmts[2].contains("FOR EACH ROW PRECEDES `tr2` SET"),
+        "{:?}",
+        first.stmts
+    );
     assert!(d
         .rebuild_definer_sql(Defined::View, "v", &row("v", "garbage", "", ""))
         .is_none());
     // Postgres moves owners instead.
     let db = DbIdent::new("acme", DialectKind::Postgres).unwrap();
-    assert!(Postgres.definer_source_sql(&db, Defined::Routine, "f").is_none());
+    assert!(Postgres
+        .definer_source_sql(&db, Defined::Routine, "f")
+        .is_none());
     let my_db = DbIdent::new("acme", DialectKind::Mysql).unwrap();
-    for kind in [Defined::View, Defined::Procedure, Defined::Function, Defined::Event] {
+    for kind in [
+        Defined::View,
+        Defined::Procedure,
+        Defined::Function,
+        Defined::Event,
+    ] {
         let q = d.definer_source_sql(&my_db, kind, "x").unwrap();
         let sql = &q.stmt.sql;
-        assert!(sql.starts_with("SHOW CREATE") && sql.ends_with("`acme`.`x`"), "{sql}");
+        assert!(
+            sql.starts_with("SHOW CREATE") && sql.ends_with("`acme`.`x`"),
+            "{sql}"
+        );
         assert_eq!(q.columns, if kind == Defined::View { 4 } else { 6 });
     }
     let tr = d.definer_source_sql(&my_db, Defined::Trigger, "x").unwrap();
-    assert!(tr.stmt.sql.contains("information_schema.TRIGGERS") && tr.stmt.sql.contains("ACTION_ORDER"));
+    assert!(
+        tr.stmt.sql.contains("information_schema.TRIGGERS") && tr.stmt.sql.contains("ACTION_ORDER")
+    );
     assert_eq!(tr.columns, 6);
-    for k in [Defined::View, Defined::Procedure, Defined::Function, Defined::Trigger, Defined::Event, Defined::Routine] {
+    for k in [
+        Defined::View,
+        Defined::Procedure,
+        Defined::Function,
+        Defined::Trigger,
+        Defined::Event,
+        Defined::Routine,
+    ] {
         assert_eq!(Defined::parse(k.as_str()), Some(k));
     }
     assert!(Defined::Trigger.needs_trusted_creator() && Defined::Function.needs_trusted_creator());
@@ -1068,7 +1119,9 @@ fn acting_for_a_role_and_owner_changes() {
     pg_binds_match(&act.held);
     let to = login("rgo_t_x");
     assert_eq!(
-        Postgres.reown_sql("materialized view", "public.mv", Some(&to)).unwrap(),
+        Postgres
+            .reown_sql("materialized view", "public.mv", Some(&to))
+            .unwrap(),
         r#"ALTER MATERIALIZED VIEW public.mv OWNER TO "rgo_t_x""#
     );
     assert!(Postgres.reown_sql("index", "public.i", Some(&to)).is_none());
@@ -1082,6 +1135,9 @@ fn acting_for_a_role_and_owner_changes() {
     assert!(MySql.reown_sql("table", "t", Some(&to)).is_none());
     assert_eq!(
         MySql.probe_table_sql("p"),
-        ["CREATE TABLE `p` (id INT)".to_owned(), "DROP TABLE `p`".to_owned()]
+        [
+            "CREATE TABLE `p` (id INT)".to_owned(),
+            "DROP TABLE `p`".to_owned()
+        ]
     );
 }

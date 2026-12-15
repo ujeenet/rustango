@@ -240,7 +240,9 @@ pub(crate) async fn run<W: Write + Send, F: Fleet>(
         crate::cli_args::parse(rest, spec)?;
     }
     match (verb, route) {
-        ("make", _) if value(rest, "--rebase")?.is_some() => crate::migrate::boxed(|| rebase(pool, dir, rest, w)).await,
+        ("make", _) if value(rest, "--rebase")?.is_some() => {
+            crate::migrate::boxed(|| rebase(pool, dir, rest, w)).await
+        }
         ("make", _) if rest.iter().any(|a| a == "--merge") => {
             let path = super::merge::merge(dir, &app_folder(dir, rest)?).map_err(load)?;
             writeln!(w, "Wrote {}", path.display()).map_err(io)
@@ -256,7 +258,9 @@ pub(crate) async fn run<W: Write + Send, F: Fleet>(
             let on_signal = crate::server::shutdown::StopOnSignal::listen();
             crate::migrate::boxed(|| down(pool, dir, rest, w, on_signal.flag())).await
         }
-        ("status", Route::Single(pool)) => crate::migrate::boxed(|| status(pool, dir, rest, w)).await,
+        ("status", Route::Single(pool)) => {
+            crate::migrate::boxed(|| status(pool, dir, rest, w)).await
+        }
         ("check", Route::Single(pool)) if rest.iter().any(|a| a == "--drift") => {
             crate::migrate::boxed(|| drift(pool, dir, rest, w)).await
         }
@@ -267,7 +271,10 @@ pub(crate) async fn run<W: Write + Send, F: Fleet>(
         ("check", Route::Fleet(f)) if rest.iter().any(|a| a == "--drift") => {
             crate::migrate::boxed(|| f.drift(dir, rest, w)).await
         }
-        ("check", _) => crate::migrate::boxed(|| check(pool, matches!(route, Route::Fleet(_)), dir, rest, w)).await,
+        ("check", _) => {
+            crate::migrate::boxed(|| check(pool, matches!(route, Route::Fleet(_)), dir, rest, w))
+                .await
+        }
         ("sql", _) => {
             // `--dialect` reads nothing; the fleet's backends need the registry.
             let defaults = match route {

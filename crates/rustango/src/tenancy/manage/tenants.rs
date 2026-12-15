@@ -866,7 +866,9 @@ pub(crate) async fn ensure_tenant_roles<W: Write + Send, DB: TenantDb>(
     if let Some(slug) = &tenant {
         orgs.retain(|o| &o.slug == slug);
         if orgs.is_empty() {
-            return Err(TenancyError::Validation(format!("no tenant with slug `{slug}`")));
+            return Err(TenancyError::Validation(format!(
+                "no tenant with slug `{slug}`"
+            )));
         }
     }
     let schema: Vec<&Org> = orgs
@@ -877,7 +879,9 @@ pub(crate) async fn ensure_tenant_roles<W: Write + Send, DB: TenantDb>(
     if !schema.is_empty() {
         schema_roles(pools, action, &schema, writer, &mut not_isolated).await?;
     }
-    let database = orgs.iter().filter(|o| o.storage_mode == StorageMode::Database);
+    let database = orgs
+        .iter()
+        .filter(|o| o.storage_mode == StorageMode::Database);
     let mut count = 0;
     for org in database {
         count += 1;
@@ -1029,20 +1033,28 @@ async fn schema_roles<W: Write + Send, DB: TenantDb>(
                     RolesAction::DiscardOld => fleet::refuse_previous(&role)
                         .map(|()| Ok(()))
                         .map_err(TenancyError::from),
-                    _ => async {
-                        let next = generation.next(org)?;
-                        let Some(new) = pg.tenant_role(next, schema).await? else {
-                            return Ok(Ok(()));
-                        };
-                        let progress = OperationProgress::new(&mut *writer);
-                        let done =
-                            fleet::bump(pg, org, &admin, (&role, &new, next), None, Some(&progress))
-                                .await;
-                        let w = progress.into_inner();
-                        done?;
-                        Ok(writeln!(w, "  {}: login_generation raised", org.slug))
+                    _ => {
+                        async {
+                            let next = generation.next(org)?;
+                            let Some(new) = pg.tenant_role(next, schema).await? else {
+                                return Ok(Ok(()));
+                            };
+                            let progress = OperationProgress::new(&mut *writer);
+                            let done = fleet::bump(
+                                pg,
+                                org,
+                                &admin,
+                                (&role, &new, next),
+                                None,
+                                Some(&progress),
+                            )
+                            .await;
+                            let w = progress.into_inner();
+                            done?;
+                            Ok(writeln!(w, "  {}: login_generation raised", org.slug))
+                        }
+                        .await
                     }
-                    .await,
                 };
                 admin.close().await;
                 done??;

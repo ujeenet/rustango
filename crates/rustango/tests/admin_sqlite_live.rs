@@ -389,7 +389,11 @@ async fn get(app: &axum::Router, uri: &str) -> (StatusCode, axum::http::HeaderMa
         .unwrap();
     let (status, headers) = (resp.status(), resp.headers().clone());
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    (status, headers, String::from_utf8_lossy(&bytes).into_owned())
+    (
+        status,
+        headers,
+        String::from_utf8_lossy(&bytes).into_owned(),
+    )
 }
 
 /// A save redirects with a fixed toast code and the next page shows the
@@ -411,7 +415,10 @@ async fn a_write_redirect_shows_a_toast_on_the_next_page() {
         )
         .await
         .unwrap();
-    let to = resp.headers()[header::LOCATION].to_str().unwrap().to_owned();
+    let to = resp.headers()[header::LOCATION]
+        .to_str()
+        .unwrap()
+        .to_owned();
     assert_eq!(to, "/__admin/admin_blog_post?_notice=created");
     let (status, _, body) = get(&app, to.strip_prefix("/__admin").unwrap()).await;
     assert_eq!(status, StatusCode::OK);
@@ -435,7 +442,9 @@ async fn pages_have_a_viewport_and_the_stylesheet_is_served() {
         assert_eq!(status, StatusCode::OK, "{uri}");
         assert!(body.contains(r#"<meta name="viewport""#), "{uri}: {body}");
         // `router` links under its `/__admin` mount; the router itself serves `/`.
-        let start = body.find("/__admin/__static__/theme.css?v=").expect("stylesheet link");
+        let start = body
+            .find("/__admin/__static__/theme.css?v=")
+            .expect("stylesheet link");
         let end = start + body[start..].find('"').unwrap();
         css_url = body[start + "/__admin".len()..end].to_owned();
     }
@@ -483,7 +492,10 @@ async fn the_login_page_shows_config_facts_and_no_version() {
     assert!(body.contains(r#"<meta name="viewport""#), "{body}");
     assert!(body.contains("HttpOnly · SameSite=Lax · Secure"), "{body}");
     assert!(!body.contains("TLS"), "{body}");
-    assert!(!body.contains(env!("CARGO_PKG_VERSION")), "version leaked: {body}");
+    assert!(
+        !body.contains(env!("CARGO_PKG_VERSION")),
+        "version leaked: {body}"
+    );
 }
 
 /// The changelist reads like a product: sentence-case headers, numbers on
@@ -508,11 +520,26 @@ async fn the_changelist_has_labels_icons_chips_and_a_row_range() {
     let (status, _, body) = get(&app, "/admin_blog_post?q=a").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains(r#"scope="col">Is published</th>"#), "{body}");
-    assert!(body.contains(r#"<th class="num" scope="col">Views</th>"#), "{body}");
-    assert!(body.contains(r#"data-label="Views" class="num">"#), "{body}");
-    assert!(body.contains(r#"<span class="sr-only">Yes</span>"#), "{body}");
-    assert!(body.contains(r#"class="chip-x" href="/__admin/admin_blog_post""#), "{body}");
-    assert!(body.contains("Showing <b>1&ndash;3</b> of <b>3</b>"), "{body}");
+    assert!(
+        body.contains(r#"<th class="num" scope="col">Views</th>"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"data-label="Views" class="num">"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"<span class="sr-only">Yes</span>"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"class="chip-x" href="/__admin/admin_blog_post""#),
+        "{body}"
+    );
+    assert!(
+        body.contains("Showing <b>1&ndash;3</b> of <b>3</b>"),
+        "{body}"
+    );
 }
 
 #[derive(Model, Debug, Clone)]
@@ -566,9 +593,15 @@ async fn a_table_past_the_count_cap_shows_a_lower_bound() {
     assert!(body.contains("<span>Page 1</span>"), "open pager: {body}");
     assert!(!body.contains(" of <b>"), "no last page: {body}");
     // One page of 7 rows: no next page, found without a count.
-    assert!(body.contains(r#"<span class="disabled">next &rarr;</span>"#), "{body}");
+    assert!(
+        body.contains(r#"<span class="disabled">next &rarr;</span>"#),
+        "{body}"
+    );
     // Schema values, no counts; a plain text column has no facet.
-    assert!(body.contains("<h4>Kind</h4>") && body.contains("<h4>Is on</h4>"), "{body}");
+    assert!(
+        body.contains("<h4>Kind</h4>") && body.contains("<h4>Is on</h4>"),
+        "{body}"
+    );
     assert!(!body.contains("<h4>Name</h4>"), "{body}");
     assert!(body.contains(">Used</a>"), "{body}");
     assert!(!body.contains(r#"<span class="count">"#), "{body}");
@@ -576,7 +609,10 @@ async fn a_table_past_the_count_cap_shows_a_lower_bound() {
     let exact = rustango::admin::Builder::new(pool).admin_prefix("").build();
     let (_, _, body) = get(&exact, "/admin_cap_item").await;
     assert!(body.contains("<span>7 rows</span>"), "{body}");
-    assert!(body.contains("Showing <b>1&ndash;7</b> of <b>7</b>"), "{body}");
+    assert!(
+        body.contains("Showing <b>1&ndash;7</b> of <b>7</b>"),
+        "{body}"
+    );
     assert!(body.contains(r#"<span class="count">4</span>"#), "{body}");
 }
 
@@ -591,8 +627,12 @@ async fn the_theme_override_loads_after_the_theme() {
         .theme_css(":root { --rg-r2: 0px; }")
         .build();
     let (_, _, body) = get(&app, "/").await;
-    let theme = body.find(r#"href="/__static__/theme.css?v="#).expect("theme link");
-    let at = body.find(r#"href="/__static__/theme-override.css?v="#).expect("override link");
+    let theme = body
+        .find(r#"href="/__static__/theme.css?v="#)
+        .expect("theme link");
+    let at = body
+        .find(r#"href="/__static__/theme-override.css?v="#)
+        .expect("override link");
     assert!(theme < at, "the override comes after the theme: {body}");
     let start = at + r#"href=""#.len();
     let url = &body[start..start + body[start..].find('"').unwrap()];
@@ -616,7 +656,9 @@ pub struct AdminFormItem {
 
 /// The text from `<label for="{name}">` to the end of its field head.
 fn field_head<'a>(body: &'a str, name: &str) -> &'a str {
-    let start = body.find(&format!(r#"<label for="{name}">"#)).expect("label");
+    let start = body
+        .find(&format!(r#"<label for="{name}">"#))
+        .expect("label");
     let rest = &body[start..];
     &rest[..rest.find("</div>").expect("field head end")]
 }
@@ -649,10 +691,19 @@ async fn the_change_form_marks_optional_fields_and_offers_delete() {
 
     let (status, _, body) = get(&app, "/admin_form_item/1/edit").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains(r#"<label for="short_name">Short name</label>"#), "{body}");
-    assert!(body.contains(r#"<div class="field f-2">"#), "a 20-char field is narrow: {body}");
+    assert!(
+        body.contains(r#"<label for="short_name">Short name</label>"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"<div class="field f-2">"#),
+        "a 20-char field is narrow: {body}"
+    );
     assert!(field_head(&body, "note").contains("Optional"), "{body}");
-    assert!(!field_head(&body, "short_name").contains("Optional"), "{body}");
+    assert!(
+        !field_head(&body, "short_name").contains("Optional"),
+        "{body}"
+    );
     assert!(!field_head(&body, "count").contains("Optional"), "{body}");
     assert!(body.contains(r#"form="delete-form""#), "{body}");
     assert!(
@@ -664,7 +715,10 @@ async fn the_change_form_marks_optional_fields_and_offers_delete() {
     assert!(!body.contains("delete-form"), "{body}");
 
     let (_, _, body) = get(&app, "/admin_form_item/1").await;
-    assert!(body.contains(r#"<dt>Table</dt><dd class="mono">admin_form_item</dd>"#), "{body}");
+    assert!(
+        body.contains(r#"<dt>Table</dt><dd class="mono">admin_form_item</dd>"#),
+        "{body}"
+    );
     assert!(body.contains("<dt>Short name</dt>"), "{body}");
 }
 
@@ -677,12 +731,24 @@ async fn the_home_page_folds_the_framework_tables() {
     let app = rustango::admin::Builder::new(pool).admin_prefix("").build();
     let (_, _, body) = get(&app, "/").await;
     let main = &body[body.find(r#"class="index-main""#).expect("index")..];
-    let project = main.find(r#"href="/admin_blog_post""#).expect("project model");
-    let fold = main.find(r#"<details class="card app-card framework-tables">"#).expect("fold");
-    let audit = main.find(r#"href="/rustango_audit_log""#).expect("framework model");
+    let project = main
+        .find(r#"href="/admin_blog_post""#)
+        .expect("project model");
+    let fold = main
+        .find(r#"<details class="card app-card framework-tables">"#)
+        .expect("fold");
+    let audit = main
+        .find(r#"href="/rustango_audit_log""#)
+        .expect("framework model");
     assert!(project < fold && fold < audit, "{main}");
-    assert!(body.contains(r#"<details class="nav-fold" data-rustango-nav-fold>"#), "{body}");
+    assert!(
+        body.contains(r#"<details class="nav-fold" data-rustango-nav-fold>"#),
+        "{body}"
+    );
     // On a framework table's own page the sidebar fold opens.
     let (_, _, body) = get(&app, "/rustango_audit_log").await;
-    assert!(body.contains(r#"<details class="nav-fold" data-rustango-nav-fold open>"#), "{body}");
+    assert!(
+        body.contains(r#"<details class="nav-fold" data-rustango-nav-fold open>"#),
+        "{body}"
+    );
 }

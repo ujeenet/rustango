@@ -79,10 +79,12 @@ pub(crate) async fn secure_beside_migrator(
         let named: Vec<(String,)> = query(pool, &q).await?;
         for (schema,) in named {
             let grant = Grant::new(GrantTarget::ExtensionSchema(schema), Rights::Read);
-            let usage = e.grant_sql(&caps, &grant, &account).map_err(|_| LoginError::Step {
-                step: LoginStep::Grant,
-                code: None,
-            })?;
+            let usage = e
+                .grant_sql(&caps, &grant, &account)
+                .map_err(|_| LoginError::Step {
+                    step: LoginStep::Grant,
+                    code: None,
+                })?;
             stmts.extend(usage.into_iter().map(|s| s.sql));
         }
     }

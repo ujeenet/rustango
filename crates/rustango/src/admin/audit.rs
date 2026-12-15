@@ -65,7 +65,8 @@ impl AuditReader<'_> {
         cap: CountCap,
     ) -> Result<RowTotal, crate::sql::ExecError> {
         let limit = Some(cap.probe_limit());
-        let n = crate::orm::audit::count_in(self.pool, filter, self.tables.as_deref(), limit).await?;
+        let n =
+            crate::orm::audit::count_in(self.pool, filter, self.tables.as_deref(), limit).await?;
         Ok(cap.total(n))
     }
 
@@ -278,12 +279,22 @@ pub(crate) async fn audit_log_view(
     // view works on any supported backend.
     // Bounded: a page view reads at most `count_cap + 1` log rows to count.
     let count_cap = state.count_cap();
-    let row_total = reader.count(&filter, count_cap).await.unwrap_or(RowTotal::Exact(0));
+    let row_total = reader
+        .count(&filter, count_cap)
+        .await
+        .unwrap_or(RowTotal::Exact(0));
     let total = row_total.shown();
     let capped = row_total.exact().is_none();
     // Past the cap there is no last page: one extra row tells "next".
-    let fetch = if capped { AUDIT_PAGE_SIZE + 1 } else { AUDIT_PAGE_SIZE };
-    let mut entries = reader.list(&filter, fetch, offset).await.unwrap_or_default();
+    let fetch = if capped {
+        AUDIT_PAGE_SIZE + 1
+    } else {
+        AUDIT_PAGE_SIZE
+    };
+    let mut entries = reader
+        .list(&filter, fetch, offset)
+        .await
+        .unwrap_or_default();
     let has_next = capped && entries.len() as i64 > AUDIT_PAGE_SIZE;
     entries.truncate(usize::try_from(AUDIT_PAGE_SIZE).unwrap_or(usize::MAX));
     // Facets read the whole log, so they count only when it is under the cap.
@@ -291,7 +302,10 @@ pub(crate) async fn audit_log_view(
         !capped
     } else {
         let all = crate::orm::audit::AuditFilter::default();
-        reader.count(&all, count_cap).await.is_ok_and(|t| t.exact().is_some())
+        reader
+            .count(&all, count_cap)
+            .await
+            .is_ok_and(|t| t.exact().is_some())
     };
 
     // Distinct values and counts per facet. Always read from the
@@ -311,7 +325,10 @@ pub(crate) async fn audit_log_view(
             AUDIT_FACET_TRUNCATE
         };
         let (facet_rows, total_values) = if facets_counted {
-            reader.facet(col, cap, active_value).await.unwrap_or_default()
+            reader
+                .facet(col, cap, active_value)
+                .await
+                .unwrap_or_default()
         } else {
             match reader.listed_values(&state, col, active_value) {
                 Some(rows) => {

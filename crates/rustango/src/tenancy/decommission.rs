@@ -22,12 +22,12 @@
 
 use super::db_identity::DbIdentity;
 use super::error::TenancyError;
+use super::logins::{DropData, LoginAdmin, OwnLogin};
 use super::operation::{OpReporter, OperationObserver, OperationStep as Step};
 use super::org_host::OrgHost;
 use super::pools::TenantPools;
 use super::provision_store::{RunKind, RunText};
 use super::server_admin::ServerAdmin;
-use super::logins::{DropData, LoginAdmin, OwnLogin};
 use super::server_tenant::ServerTenant;
 use super::SchemaName;
 use crate::core::tenant::{BackendKind, Org, StorageMode};
@@ -401,9 +401,12 @@ async fn exclusive_database<DB: TenantDb>(
     org: &Org,
 ) -> Result<(), String> {
     let login = pools.pool_login(org).await.map_err(|e| e.to_string())?;
-    let me = DbIdentity::of_login(&org.slug, &login).await?.ok_or_else(|| {
-        "the database may be shared: its URL names no existing file or server database".to_owned()
-    })?;
+    let me = DbIdentity::of_login(&org.slug, &login)
+        .await?
+        .ok_or_else(|| {
+            "the database may be shared: its URL names no existing file or server database"
+                .to_owned()
+        })?;
     refuse_twins(pools, registry, org, &me, false).await
 }
 
@@ -721,10 +724,9 @@ async fn check_brought<DB: TenantDb>(
         }
         #[cfg(feature = "sqlite")]
         BackendKind::Sqlite => {
-            let opts = <sqlx::sqlite::SqliteConnectOptions as std::str::FromStr>::from_str(
-                login.url(),
-            )
-            .map_err(|e| refused(e.to_string()))?;
+            let opts =
+                <sqlx::sqlite::SqliteConnectOptions as std::str::FromStr>::from_str(login.url())
+                    .map_err(|e| refused(e.to_string()))?;
             let path = super::provision::sqlite_file(opts.get_filename());
             Ok(DropPlan::BroughtElsewhere(BroughtDrop::File(path)))
         }
@@ -810,7 +812,12 @@ async fn check_derived_drop<DB: TenantDb>(
     };
     let me = DbIdentity::of_login(&org.slug, login)
         .await
-        .map_err(|e| refused(format!("it cannot be identified ({})", crate::sql::connect_diagnosis::redact(&e))))?
+        .map_err(|e| {
+            refused(format!(
+                "it cannot be identified ({})",
+                crate::sql::connect_diagnosis::redact(&e)
+            ))
+        })?
         .ok_or_else(|| refused("its URL names no database".to_owned()))?;
     refuse_twins(pools, registry, org, &me, false)
         .await
@@ -880,7 +887,10 @@ async fn check_admin<DB: TenantDb>(
                 })?;
         }
     }
-    let login = plan.login.as_ref().map(|l| crate::sql::Login::new(l.name().clone()));
+    let login = plan
+        .login
+        .as_ref()
+        .map(|l| crate::sql::Login::new(l.name().clone()));
     let rights = admin.tenant_rights(&plan.database, login.as_ref()).await?;
     if !rights.drop_database {
         return Err(TenancyError::Validation(format!(
@@ -1111,7 +1121,12 @@ async fn drop_server_database(
     rep: &OpReporter<'_>,
 ) -> Result<(), TenancyError> {
     rep.started(Step::DropDatabase).await;
-    if let Err(e) = s.admin.server().drop_database(&s.database, Some(&s.tag)).await {
+    if let Err(e) = s
+        .admin
+        .server()
+        .drop_database(&s.database, Some(&s.tag))
+        .await
+    {
         return rep.fail(Step::DropDatabase, e.into()).await;
     }
     report.database_dropped = Some(format!(
@@ -1147,7 +1162,10 @@ async fn drop_server_database(
 
 /// Every login's grants on the dropped `siblings`: MySQL keeps grants
 /// after `DROP DATABASE`, so a tenant reclaiming a name would inherit them.
-async fn revoke_on_siblings(admin: &LoginAdmin, siblings: &[SiblingName]) -> Result<(), TenancyError> {
+async fn revoke_on_siblings(
+    admin: &LoginAdmin,
+    siblings: &[SiblingName],
+) -> Result<(), TenancyError> {
     use crate::sql::logins::{At, GrantTarget};
     for name in siblings {
         let target = GrantTarget::Sibling {

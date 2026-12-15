@@ -795,7 +795,10 @@ impl ServerAdmin {
     /// # Errors
     /// [`TenantDbError::DatabaseExists`], [`TenantDbError::Unsupported`] for
     /// SQLite or a borrowed pool, or the step's error.
-    pub(crate) async fn create_database_alone(&self, name: &DatabaseName) -> Result<(), TenantDbError> {
+    pub(crate) async fn create_database_alone(
+        &self,
+        name: &DatabaseName,
+    ) -> Result<(), TenantDbError> {
         let pool = match &self.target {
             Target::Server {
                 pool,

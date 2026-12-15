@@ -308,10 +308,16 @@ mod tests {
     /// A tenant URL is built on the admin's host only; a socket admin URL has none.
     #[test]
     fn on_server_keeps_the_host_and_tls_only() {
-        let u = TenantUrl::on_server("postgres://admin:pw@db:5433/postgres?sslmode=require", "acme")
-            .unwrap();
+        let u = TenantUrl::on_server(
+            "postgres://admin:pw@db:5433/postgres?sslmode=require",
+            "acme",
+        )
+        .unwrap();
         assert_eq!(u.expose(), "postgres://db:5433/acme?sslmode=require");
-        for admin in ["postgres://admin:pw@/postgres?host=/tmp", "postgres:///postgres"] {
+        for admin in [
+            "postgres://admin:pw@/postgres?host=/tmp",
+            "postgres:///postgres",
+        ] {
             assert!(
                 matches!(
                     TenantUrl::on_server(admin, "acme"),

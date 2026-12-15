@@ -55,8 +55,8 @@ pub mod inlines;
 pub mod list_filters;
 pub(crate) mod login_facts;
 mod login_view;
-mod notice;
 mod manage_admin;
+mod notice;
 pub mod queryset_hooks;
 pub mod session;
 /// OpenID Connect and social-OAuth login for the admin. The core is

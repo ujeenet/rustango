@@ -638,12 +638,7 @@ pub(crate) trait LoginEmitter: Send + Sync {
     /// The statements that recreate `name` as the running login from a
     /// [`Self::definer_source_sql`] row, run in its database; `None` for
     /// a text whose header does not parse.
-    fn rebuild_definer_sql(
-        &self,
-        kind: Defined,
-        name: &str,
-        row: &SourceRow,
-    ) -> Option<Rebuild>;
+    fn rebuild_definer_sql(&self, kind: Defined, name: &str, row: &SourceRow) -> Option<Rebuild>;
 
     /// Create, then drop, table `name`: a login that migrates may.
     fn probe_table_sql(&self, name: &str) -> [String; 2];
