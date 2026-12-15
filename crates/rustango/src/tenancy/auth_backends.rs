@@ -221,6 +221,30 @@ pub type BoxedBackend = Arc<dyn AuthBackend>;
 
 // ------------------------------------------------------------------ ModelBackend
 
+/// What a right password opens over Basic: the tenant's SSO rules, and no
+/// second factor, which a Basic header cannot carry. An unreadable device refuses.
+async fn basic_allowed(
+    pool: &Pool,
+    registry: Option<&Pool>,
+    #[cfg_attr(not(feature = "totp"), allow(unused_variables))]
+    tenant: &crate::core::tenant::TenantSlug,
+    user: &super::auth::User,
+) -> bool {
+    if !super::auth::password_login_allowed(pool, registry, user).await {
+        return false;
+    }
+    #[cfg(feature = "totp")]
+    {
+        use super::user_totp::{owed, Owner};
+        let Ok(uid) = user.id.require() else {
+            return false;
+        };
+        matches!(owed(pool, Owner::new(tenant, uid)).await, Ok(None))
+    }
+    #[cfg(not(feature = "totp"))]
+    true
+}
+
 /// Username + password backend. Reads `Authorization: Basic <b64>` and
 /// verifies against `rustango_users` with argon2id.
 ///
@@ -279,7 +303,7 @@ impl AuthBackend for ModelBackend {
                 .resolve(super::login_key(field, u))
                 .await
                 .map_err(refused)?;
-            let allowed = super::auth::password_login_allowed(pool, registry.as_ref(), u).await;
+            let allowed = basic_allowed(pool, registry.as_ref(), &tenant, u).await;
             attempt.settle(allowed).await;
             return Ok(allowed.then_some(hit));
         }
@@ -302,7 +326,7 @@ impl AuthBackend for ModelBackend {
             .map_err(AuthError::Refused)?;
         // A parallel request may have verified it while this one waited.
         if let Some(hit) = cached(&user) {
-            let allowed = super::auth::password_login_allowed(pool, registry.as_ref(), &user).await;
+            let allowed = basic_allowed(pool, registry.as_ref(), &tenant, &user).await;
             attempt.settle(allowed).await;
             return Ok(allowed.then_some(hit));
         }
@@ -315,7 +339,7 @@ impl AuthBackend for ModelBackend {
             .is_match();
         // Only after a right password, so the refusal reads as a wrong one.
         // Its extra reads are not timing-hidden; the caller knew the password.
-        let ok = ok && super::auth::password_login_allowed(pool, registry.as_ref(), &user).await;
+        let ok = ok && basic_allowed(pool, registry.as_ref(), &tenant, &user).await;
         if !user.active || !ok {
             attempt.settle(false).await;
             // Audit N4 — an inactive account must look identical to a

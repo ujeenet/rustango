@@ -35,7 +35,7 @@ use crate::query::QuerySet;
 use crate::sql::Pool;
 
 /// The auth-signal `source` for a tenant console SSO sign-in.
-const SIGNAL_SOURCE: &str = "tenant_admin_sso";
+const SIGNAL_SOURCE: &str = super::console_access::Via::Sso.signal_source();
 
 /// The `?sso_error=` of every refused sign-in: the rule stays server-side.
 pub(crate) const REFUSED: &str = "nouser";
@@ -755,7 +755,7 @@ pub(super) async fn tenant_sso_callback(
             ttl_secs: policy.session_ttl(route_ttl, user.is_superuser),
             user: &user,
             landing,
-            source: SIGNAL_SOURCE,
+            via: super::console_access::Via::Sso,
             request: meta(),
         },
         attempt,
@@ -767,8 +767,8 @@ pub(super) async fn tenant_sso_callback(
             refuse(&ctx, &Refusal::NoConsoleAccess).await;
             login_error(routes, NO_ACCESS)
         }
-        Err(ConsoleRefused::Storage(e)) => {
-            tracing::error!(target: "rustango::tenancy::sso", tenant = %org.slug, slug, "console access read: {e}");
+        Err(e) => {
+            tracing::error!(target: "rustango::tenancy::sso", tenant = %org.slug, slug, "console sign-in: {e}");
             login_error(routes, REFUSED)
         }
     };

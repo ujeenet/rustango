@@ -162,6 +162,14 @@ pub(crate) const TENANT_TEMPLATES: &[(&str, &str)] = &[
         "tenant_change_password.html",
         include_str!("templates/tenant_change_password.html"),
     ),
+    (
+        "tenant_login_totp.html",
+        include_str!("templates/tenant_login_totp.html"),
+    ),
+    (
+        "tenant_totp.html",
+        include_str!("templates/tenant_totp.html"),
+    ),
 ];
 
 /// The tenant admin's login and change-password pages.
@@ -615,6 +623,8 @@ async fn handle_request<DB: TenantDb>(
     // Who the session acts as: the chrome, the audit source and the
     // impersonation banner all come from it.
     let mut actor: Option<SessionActor> = None;
+    #[cfg(feature = "totp")]
+    let session_iat: i64;
     if let Some(cfg) = session {
         let path = parts.uri.path().to_owned();
         let method = parts.method.clone();
@@ -764,6 +774,21 @@ async fn handle_request<DB: TenantDb>(
                 _ => (StatusCode::METHOD_NOT_ALLOWED, "method not allowed").into_response(),
             };
         }
+        #[cfg(feature = "totp")]
+        if path == super::console_totp::code_url(routes) {
+            return match totp_page(
+                &org,
+                cfg,
+                &pool,
+                &pools.registry_pool(),
+                routes,
+                cookie_path,
+                brand_storage,
+            ) {
+                Ok(page) => super::console_totp::code_step(page, &parts, body).await,
+                Err(resp) => resp,
+            };
+        }
         if path == routes.logout_url && method == axum::http::Method::POST {
             use crate::orm::signals::auth::{
                 meta_from_parts, send_user_logged_out, UserLoggedOutContext,
@@ -832,7 +857,13 @@ async fn handle_request<DB: TenantDb>(
 
         // Private surface — require a valid session cookie.
         match validate_session(&parts.headers, cfg, &org, &pool, &pools.registry_pool()).await {
-            SessionCheck::Authenticated { actor: who, .. } => {
+            SessionCheck::Authenticated { actor: who, iat } => {
+                #[cfg(feature = "totp")]
+                {
+                    session_iat = iat;
+                }
+                #[cfg(not(feature = "totp"))]
+                let _ = iat;
                 let regular_user = match &who {
                     SessionActor::User {
                         id,
@@ -917,6 +948,32 @@ async fn handle_request<DB: TenantDb>(
                     .await
                 }
                 _ => (StatusCode::METHOD_NOT_ALLOWED, "method not allowed").into_response(),
+            };
+        }
+        // Before the access check, like the password page: a user who signs
+        // in for app pages still enrols here.
+        #[cfg(feature = "totp")]
+        if super::console_totp::is_account_path(routes, &path) {
+            let (user_id, exp) = match &actor {
+                Some(SessionActor::User { id, exp, .. }) => (*id, *exp),
+                _ => (0, 0),
+            };
+            let session = super::console_totp::Session {
+                user_id,
+                exp,
+                iat: session_iat,
+            };
+            return match totp_page(
+                &org,
+                cfg,
+                &pool,
+                &pools.registry_pool(),
+                routes,
+                cookie_path,
+                brand_storage,
+            ) {
+                Ok(page) => super::console_totp::account(page, session, &parts, body).await,
+                Err(resp) => resp,
             };
         }
         // `user_perms` is set only for a non-superuser tenant user.
@@ -1328,17 +1385,7 @@ async fn login_form(
     // Under `build()` the request's token (and its cookie) comes from
     // `csrf_context`; minting a second one here would not match (#1713).
     #[cfg(feature = "csrf")]
-    let set_cookie = match crate::admin::session::current_csrf_token() {
-        Some(token) => {
-            ctx.insert("csrf_token", &token);
-            None
-        }
-        None => {
-            let (token, cookie) = crate::forms::csrf::ensure_token_under_layer(headers, extensions);
-            ctx.insert("csrf_token", &token);
-            cookie
-        }
-    };
+    let set_cookie = seed_csrf(&mut ctx, headers, extensions);
 
     // v0.27.5 — log render errors instead of silently rendering an
     // empty body. The previous `unwrap_or_default()` hid a real
@@ -1554,7 +1601,7 @@ async fn login_submit(
             user: &user,
             ttl_secs: route_ttl(routes),
             landing,
-            source: "tenant_admin",
+            via: super::console_access::Via::Password,
             request: meta.clone(),
         },
         attempt,
@@ -1567,11 +1614,39 @@ async fn login_submit(
             let text = super::console_access::refusal_text(tenant_pool).await;
             flash::signed_redirect(&cfg.secret, &routes.login_url, flash::Flash::Error(&text))
         }
-        Err(ConsoleRefused::Storage(e)) => {
-            warn!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "console access read");
+        Err(e) => {
+            warn!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "console sign-in");
             (StatusCode::INTERNAL_SERVER_ERROR, "login failed").into_response()
         }
     }
+}
+
+/// What the two-factor pages need from this request's tenant.
+#[cfg(feature = "totp")]
+fn totp_page<'a>(
+    org: &'a Org,
+    cfg: &'a TenantSessionConfig,
+    pool: &'a crate::sql::Pool,
+    registry: &'a crate::sql::Pool,
+    routes: &'a super::routes::RouteConfig,
+    cookie_path: &'a str,
+    brand_storage: &BoxedStorage,
+) -> Result<super::console_totp::Page<'a>, Response> {
+    let Some(tenant) = TenantSlug::of(org) else {
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response());
+    };
+    Ok(super::console_totp::Page {
+        org,
+        tenant,
+        secret: &cfg.secret,
+        tera: &cfg.tera,
+        rule: cfg.console_access,
+        pool,
+        registry,
+        routes,
+        cookie_path,
+        ctx: password_page_ctx(org, brand_storage, routes),
+    })
 }
 
 /// The route's tenant session lifetime, in seconds.
@@ -1836,8 +1911,29 @@ fn change_password_form(
     render_password_page(org, cfg, &ctx)
 }
 
+/// The form's CSRF token in `ctx`: the request's own under `build()`, else a
+/// new one whose cookie the caller sets.
+#[cfg(feature = "csrf")]
+pub(super) fn seed_csrf(
+    ctx: &mut Context,
+    headers: &HeaderMap,
+    extensions: &axum::http::Extensions,
+) -> Option<String> {
+    match crate::admin::session::current_csrf_token() {
+        Some(token) => {
+            ctx.insert("csrf_token", &token);
+            None
+        }
+        None => {
+            let (token, cookie) = crate::forms::csrf::ensure_token_under_layer(headers, extensions);
+            ctx.insert("csrf_token", &token);
+            cookie
+        }
+    }
+}
+
 /// What the change- and set-password pages share: the tenant's brand and routes.
-fn password_page_ctx(
+pub(super) fn password_page_ctx(
     org: &Org,
     brand_storage: &BoxedStorage,
     routes: &super::routes::RouteConfig,
@@ -1861,6 +1957,8 @@ fn password_page_ctx(
     let brand_css = super::branding::build_brand_css(org);
     ctx.insert("brand_css", &brand_css);
     ctx.insert("change_password_url", &routes.change_password_url);
+    #[cfg(feature = "totp")]
+    ctx.insert("account_totp_url", &routes.account_totp_url);
     // Always set: a `default(value=<var>)` fallback in Tera escapes twice.
     ctx.insert("form_action", &routes.change_password_url);
     ctx.insert("admin_url", &routes.admin_url);
@@ -2136,17 +2234,7 @@ async fn set_password(
     }
     // Same token seeding as the login page: the visitor has no session yet.
     #[cfg(feature = "csrf")]
-    let set_cookie = match crate::admin::session::current_csrf_token() {
-        Some(token) => {
-            ctx.insert("csrf_token", &token);
-            None
-        }
-        None => {
-            let (token, cookie) = crate::forms::csrf::ensure_token_under_layer(headers, extensions);
-            ctx.insert("csrf_token", &token);
-            cookie
-        }
-    };
+    let set_cookie = seed_csrf(&mut ctx, headers, extensions);
     #[cfg(not(feature = "csrf"))]
     let _ = (headers, extensions);
     let mut resp = render_password_page(org, cfg, &ctx).into_response();

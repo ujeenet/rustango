@@ -223,6 +223,7 @@ pub(crate) const KEYS: &[Key] = &[
     key("routes.static_url", F),
     key("routes.brand_url", TENANCY),
     key("routes.change_password_url", F),
+    key("routes.account_totp_url", TENANCY),
     key("routes.impersonation_handoff_url", TENANCY),
     key("audit.retention_days", F),
     key("audit.redact_query_params", F),

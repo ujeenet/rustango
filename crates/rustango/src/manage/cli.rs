@@ -2917,6 +2917,9 @@ fn routes_from_settings(
     if let Some(v) = s.change_password_url.as_deref() {
         rc.change_password_url = v.to_owned();
     }
+    if let Some(v) = s.account_totp_url.as_deref() {
+        rc.account_totp_url = v.to_owned();
+    }
     if let Some(v) = s.impersonation_handoff_url.as_deref() {
         rc.impersonation_handoff_url = v.to_owned();
     }

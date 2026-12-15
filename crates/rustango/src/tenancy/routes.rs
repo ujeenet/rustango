@@ -88,6 +88,10 @@ pub struct RouteConfig {
     /// distinct namespace from per-table admin routes. Default
     /// `/change-password` (since v0.29; was `/__change-password`).
     pub change_password_url: String,
+    /// The tenant user's two-factor (TOTP) page: set it up or turn it off.
+    /// Reached before the console access check, like
+    /// [`Self::change_password_url`]. Default `/account/totp`.
+    pub account_totp_url: String,
     /// URL on the tenant admin where the operator console's
     /// impersonation flow lands the browser to redeem a signed
     /// handoff token. Solves the Chromium-localhost
@@ -123,6 +127,7 @@ with_setters!(RouteConfig {
     with_static_url => static_url: String,
     with_brand_url => brand_url: String,
     with_change_password_url => change_password_url: String,
+    with_account_totp_url => account_totp_url: String,
     with_impersonation_handoff_url => impersonation_handoff_url: String,
     with_tenant_session_ttl => tenant_session_ttl: Duration,
     with_operator_session_ttl => operator_session_ttl: Duration,
@@ -142,6 +147,7 @@ impl Default for RouteConfig {
             static_url: "/_static".to_owned(),
             brand_url: "/_brand".to_owned(),
             change_password_url: "/change-password".to_owned(),
+            account_totp_url: "/account/totp".to_owned(),
             impersonation_handoff_url: "/_impersonation_handoff".to_owned(),
             tenant_session_ttl: Duration::from_secs(7 * 24 * 60 * 60),
             operator_session_ttl: Duration::from_secs(12 * 60 * 60),
@@ -186,6 +192,7 @@ impl RouteConfig {
             static_url: "/__static__".to_owned(),
             brand_url: "/__brand__".to_owned(),
             change_password_url: "/__change-password".to_owned(),
+            account_totp_url: "/__account/totp".to_owned(),
             // Note: keep the underscore-prefixed handoff URL even on
             // the legacy preset — older deployments didn't have
             // this surface at all, so any path is non-breaking; the
@@ -252,6 +259,7 @@ impl RouteConfig {
             admin_url: join(&self.admin_url),
             static_url: join(&self.static_url),
             change_password_url: join(&self.change_password_url),
+            account_totp_url: join(&self.account_totp_url),
             impersonation_handoff_url: join(&self.impersonation_handoff_url),
             brand_url: join(self.brand_prefix()),
             ..self.clone()

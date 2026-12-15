@@ -72,6 +72,7 @@ const SHIPPED_APPS: &[&str] = &[
     "rustango_tenancy_siblings_registry",
     "rustango_tenancy_sso_registry",
     "rustango_tenancy_used_jti_registry",
+    "rustango_tenancy_user_totp",
 ];
 
 /// Checksums deployed ledgers hold for each `0001_initial`: a shipped file
@@ -176,6 +177,10 @@ const SHIPPED_CHECKSUMS: &[(&str, &str)] = &[
     (
         "rustango_tenancy_used_jti_registry",
         "1343371b5bc704ff224fa859083957bd7fdd3d02bd9d2bc8f5350ee9d216e69d",
+    ),
+    (
+        "rustango_tenancy_user_totp",
+        "672b92534eee8380eee9352a263da0804cc754c704d915aec6a637074e2b650f",
     ),
 ];
 

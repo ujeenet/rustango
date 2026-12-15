@@ -35,6 +35,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `TenantPools::login_secrets(LoginDeriver)` on every backend; schema roles derive from their org's `login_generation`.
 - `Org.login_generation` (default 0) rotates one tenant's derived login password; the `rustango_orgs` fingerprint includes it, so other pods rebuild that tenant's pools. It is read-only in the admin and the operator console.
 - `ConsoleAccess` (`TenantAdminBuilder::console_access`, `server::Builder::admin_console_access`): `AccessAdmin` (default), `SuperusersOnly` or `AnyActiveUser`. A password or SSO sign-in that lands on the tenant admin without access gets no session and a refusal on the login page (with the tenant's `access_denied_message`); one that lands on an app page keeps its session. `AuthFailureReason::NoAccess`, SSO audit rule `console_access`.
+- Two-factor sign-in for tenant users (`totp`): enrol at `RouteConfig::account_totp_url` (`/account/totp`, `[routes] account_totp_url`); password and SSO console sign-ins then ask for a code at `{login_url}/totp`, and the JWT login takes `totp_code`. Devices live in each tenant's `rustango_user_totp` (system app `rustango_tenancy_user_totp`), sealed under `RUSTANGO_SECRET_KEY`; `reset-user-totp` and `tenancy::reset_user_totp` remove one, and `reseal-tenant-secrets` covers them.
 - `check --deploy` warns when a tenant provider signs users up but no default role grants `auth.access_admin` and no role map or landing rule sends them elsewhere.
 - `ConnectFault::LoginNotAllowed`: the server lets the login in from nowhere here (PostgreSQL `28000`, MySQL `1130`).
 - `RunKind::AdoptLogin` and `RunKind::RotateLogin` for login runs; `rotate_password` rows still read as `RotatePassword`.
@@ -44,6 +45,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- HTTP Basic refuses a tenant user with a confirmed two-factor device: it cannot carry a code. Confirming a device ends the user's other sessions.
 - `require_access_admin(bool)` and `admin_require_access_admin(bool)` stay as shortcuts: `true` is `ConsoleAccess::AccessAdmin`, `false` `AnyActiveUser`.
 - `create-tenant --server` (and the console, API and webhook equivalents) creates the tenant's derived login through the login service, not a slug login with a random password, and stores its URL without a password.
 - Admin connections (`Pool::connect_admin`, so `ServerAdmin` and saved servers) log no statements, slow ones included: login SQL carries passwords.

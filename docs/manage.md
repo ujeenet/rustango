@@ -171,6 +171,7 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 | `seed-permissions [--slug <s>]` | Seed the default permission rows |
 | `create-api-key` | Issue an API key |
 | `revoke-passkey <slug> <username> [--credential <id>]` | Delete one of a tenant user's passkeys, or all of them (`passkey` feature) |
+| `reset-user-totp <slug> <username>` | Remove a tenant user's two-factor device after a lost phone and end their sessions (`totp` feature). Audited with source `cli` |
 
 ### Tenants **T**
 

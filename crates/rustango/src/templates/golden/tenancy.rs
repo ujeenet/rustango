@@ -365,6 +365,37 @@ fn tenant_cases() -> Vec<(&'static str, Value)> {
                 json!({
                     "set_password": false, "form_action": "/__change-password", "success": "s", "done": false,
                     "dead": false, "login_url": "/login", "admin_url": "/__admin",
+                    "account_totp_url": "/__account/totp",
+                }),
+            ),
+        ),
+        (
+            "tenant_login_totp.html",
+            merge(
+                base.clone(),
+                json!({"code_url": "/__login/totp", "login_url": "/__login"}),
+            ),
+        ),
+        (
+            "tenant_totp.html",
+            merge(
+                base.clone(),
+                json!({
+                    "username": "alice", "enabled": false, "secret_base32": "JBSWY3DPEHPK3PXP",
+                    "otpauth_url": "otpauth://totp/Acme:alice?secret=JBSWY3DPEHPK3PXP",
+                    "account_totp_url": "/__account/totp", "disable_url": "/__account/totp/disable",
+                    "admin_url": "/__admin", "success": "s",
+                }),
+            ),
+        ),
+        (
+            "tenant_totp.html#enabled",
+            merge(
+                bare.clone(),
+                json!({
+                    "username": "alice", "enabled": true, "csrf_token": "TOKEN",
+                    "account_totp_url": "/__account/totp", "disable_url": "/__account/totp/disable",
+                    "admin_url": "/__admin",
                 }),
             ),
         ),

@@ -176,9 +176,23 @@ async fn redeem(
     redeem_in::<AdminTotp>(pool, user_id, &Stored::plain(secret), code, confirm).await
 }
 
+/// Whose device a row is: the key it is stored under, and what its seal binds to.
+pub(crate) trait DeviceOwner: Copy + Send + Sync + 'static {
+    /// The primary-key value.
+    fn id(self) -> i64;
+}
+
+impl DeviceOwner for i64 {
+    fn id(self) -> i64 {
+        self
+    }
+}
+
 /// A TOTP device table: one row per account, keyed by its id. The admin's
-/// stores base32; the operator console's seals the secret.
+/// stores base32; the operator console's and tenant users' seal the secret.
 pub(crate) trait DeviceTable: crate::core::Model + Send + 'static {
+    /// The account a row belongs to.
+    type Owner: DeviceOwner;
     /// The account-id column, the primary key.
     const OWNER: &'static str;
     /// The confirmed (or, unconfirmed, the enrolling) secret.
@@ -186,9 +200,9 @@ pub(crate) trait DeviceTable: crate::core::Model + Send + 'static {
     /// A re-enrollment's new secret, beside a confirmed one.
     const PENDING: &'static str;
     /// The stored text for `secret`.
-    fn seal(owner: i64, secret: &TotpSecret) -> Result<String, crate::sql::ExecError>;
+    fn seal(owner: Self::Owner, secret: &TotpSecret) -> Result<String, crate::sql::ExecError>;
     /// `None` when `stored` does not decode for `owner`.
-    fn open(owner: i64, stored: &str) -> Option<TotpSecret>;
+    fn open(owner: Self::Owner, stored: &str) -> Option<TotpSecret>;
     /// Bring an older table up to date, after a write failed on it.
     fn upgrade(
         pool: &Pool,
@@ -196,6 +210,7 @@ pub(crate) trait DeviceTable: crate::core::Model + Send + 'static {
 }
 
 impl DeviceTable for AdminTotp {
+    type Owner = i64;
     const OWNER: &'static str = "user_id";
     const SECRET: &'static str = "secret_base32";
     const PENDING: &'static str = "pending_secret_base32";
@@ -208,6 +223,52 @@ impl DeviceTable for AdminTotp {
     async fn upgrade(pool: &Pool) -> Result<(), crate::sql::ExecError> {
         Ok(add_new_columns(pool).await?)
     }
+}
+
+/// Secrets sealed (`enc:v1:`) under `RUSTANGO_SECRET_KEY`, bound to their
+/// owner by the AAD, so a row copied to another owner does not open.
+#[cfg(feature = "tenancy")]
+pub(crate) mod sealed {
+    use crate::auth::totp::TotpSecret;
+    use crate::sql::ExecError;
+
+    const SEALED_V1: &str = "enc:v1:";
+
+    pub(crate) fn seal(aad: &[u8], secret: &TotpSecret) -> Result<String, ExecError> {
+        crate::crypto::aead::encrypt(secret.as_bytes(), aad)
+            .map(|b64| format!("{SEALED_V1}{b64}"))
+            .map_err(|_| {
+                ExecError::Driver(sqlx::Error::Configuration(
+                    "RUSTANGO_SECRET_KEY is not set; cannot seal a TOTP secret".into(),
+                ))
+            })
+    }
+
+    pub(crate) fn open(aad: &[u8], stored: &str) -> Option<TotpSecret> {
+        let b64 = stored.strip_prefix(SEALED_V1)?;
+        let bytes = crate::crypto::aead::decrypt(b64, aad).ok()?;
+        TotpSecret::try_from(bytes).ok()
+    }
+
+    /// `stored` opened (the previous key too) and sealed again under the
+    /// current key, for `reseal-tenant-secrets`.
+    pub(crate) fn reseal(aad: &[u8], stored: &str) -> Result<String, String> {
+        let b64 = stored.strip_prefix(SEALED_V1).ok_or("not a sealed value")?;
+        let plain = crate::crypto::aead::decrypt(b64, aad).map_err(|e| format!("{e:?}"))?;
+        crate::crypto::aead::encrypt(&plain, aad)
+            .map(|b64| format!("{SEALED_V1}{b64}"))
+            .map_err(|e| format!("cannot seal: {e:?}"))
+    }
+}
+
+/// `M`'s table provably absent from the pool's own schema; a failed probe is
+/// not "absent". A Postgres `search_path` that falls through to `public` does not count.
+#[cfg(feature = "tenancy")]
+pub(crate) async fn table_missing<M: crate::core::Model>(pool: &Pool) -> bool {
+    matches!(
+        crate::migrate::try_table_exists_here(pool, M::SCHEMA.table).await,
+        Ok(false)
+    )
 }
 
 /// A secret as read from its row. Writes pin to the stored text, since a
@@ -226,7 +287,7 @@ impl Stored {
         }
     }
 
-    fn read<M: DeviceTable>(owner: i64, text: String) -> Option<Self> {
+    fn read<M: DeviceTable>(owner: M::Owner, text: String) -> Option<Self> {
         M::open(owner, &text).map(|secret| Self { secret, text })
     }
 }
@@ -234,7 +295,7 @@ impl Stored {
 /// [`redeem_code`] (`confirm = false`) or [`confirm_with_code`] on any device table.
 pub(crate) async fn redeem_in<M: DeviceTable>(
     pool: &Pool,
-    owner: i64,
+    owner: M::Owner,
     secret: &Stored,
     code: &str,
     confirm: bool,
@@ -258,7 +319,7 @@ pub(crate) async fn redeem_in<M: DeviceTable>(
 
 async fn write_step<M: DeviceTable>(
     pool: &Pool,
-    owner: i64,
+    owner: M::Owner,
     secret: &Stored,
     step: i64,
     confirm: bool,
@@ -268,7 +329,7 @@ async fn write_step<M: DeviceTable>(
     if confirm {
         // A re-enroll: swap the pending secret in, in one write.
         let promoted = QuerySet::<M>::new()
-            .filter(M::OWNER, owner)
+            .filter(M::OWNER, owner.id())
             .filter(M::PENDING, secret.text.clone())
             .update()
             .set(M::SECRET, secret.text.clone())
@@ -284,7 +345,7 @@ async fn write_step<M: DeviceTable>(
     // Pinned to the secret the code was checked against, so a
     // re-enrollment in between cannot be confirmed by the old one.
     let q = QuerySet::<M>::new()
-        .filter(M::OWNER, owner)
+        .filter(M::OWNER, owner.id())
         .filter(M::SECRET, secret.text.clone());
     // A sign-in redeems only a confirmed device's code, never an enrolling one's.
     let q = q.filter("confirmed", !confirm);
@@ -304,11 +365,11 @@ async fn write_step<M: DeviceTable>(
 /// confirmed row that will not decode, is an error: it still gates.
 pub(crate) async fn confirmed_in<M: DeviceTable>(
     pool: &Pool,
-    owner: i64,
+    owner: M::Owner,
 ) -> Result<Option<Stored>, crate::sql::ExecError> {
     // Only the secret, so a table from before `last_used_step` still reads.
     let secrets: Vec<String> = crate::query::QuerySet::<M>::new()
-        .filter(M::OWNER, owner)
+        .filter(M::OWNER, owner.id())
         .filter("confirmed", true)
         .values_list_flat(M::SECRET)
         .fetch(pool)
@@ -331,11 +392,11 @@ pub(crate) async fn confirmed_in<M: DeviceTable>(
 #[cfg(feature = "tenancy")]
 pub(crate) async fn pending_in<M: DeviceTable>(
     pool: &Pool,
-    owner: i64,
+    owner: M::Owner,
 ) -> Result<Option<Stored>, crate::sql::ExecError> {
     use crate::query::{QuerySet, Q};
     let staged: Vec<String> = QuerySet::<M>::new()
-        .filter(M::OWNER, owner)
+        .filter(M::OWNER, owner.id())
         .filter("confirmed", true)
         .where_(Q::is_not_null(M::PENDING))
         .values_list_flat(M::PENDING)
@@ -344,7 +405,7 @@ pub(crate) async fn pending_in<M: DeviceTable>(
     let text = match staged.into_iter().next() {
         Some(t) => Some(t),
         None => QuerySet::<M>::new()
-            .filter(M::OWNER, owner)
+            .filter(M::OWNER, owner.id())
             .filter("confirmed", false)
             .values_list_flat(M::SECRET)
             .fetch(pool)
@@ -358,7 +419,7 @@ pub(crate) async fn pending_in<M: DeviceTable>(
 /// [`start_enrollment`] on any device table.
 pub(crate) async fn start_in<M: DeviceTable>(
     pool: &Pool,
-    owner: i64,
+    owner: M::Owner,
     secret: &TotpSecret,
 ) -> Result<(), crate::sql::ExecError> {
     use crate::core::SqlValue;
@@ -366,7 +427,7 @@ pub(crate) async fn start_in<M: DeviceTable>(
     use crate::sql::UpdaterPool as _;
     let stored = M::seal(owner, secret)?;
     let staged = QuerySet::<M>::new()
-        .filter(M::OWNER, owner)
+        .filter(M::OWNER, owner.id())
         .filter("confirmed", true)
         .update()
         .set(M::PENDING, stored.clone())
@@ -378,7 +439,7 @@ pub(crate) async fn start_in<M: DeviceTable>(
     // No confirmed device: replace a pending one. Never deletes a
     // confirmed row, so a race cannot drop the factor either.
     let del = QuerySet::<M>::new()
-        .filter(M::OWNER, owner)
+        .filter(M::OWNER, owner.id())
         .filter("confirmed", false)
         .compile_delete()?;
     crate::sql::delete_pool(&del, pool).await?;
@@ -386,7 +447,7 @@ pub(crate) async fn start_in<M: DeviceTable>(
         M::SCHEMA,
         vec![M::OWNER, M::SECRET, "confirmed", "created_at"],
         vec![
-            SqlValue::I64(owner),
+            SqlValue::I64(owner.id()),
             SqlValue::String(stored),
             SqlValue::Bool(false),
             SqlValue::DateTime(chrono::Utc::now()),
@@ -398,11 +459,11 @@ pub(crate) async fn start_in<M: DeviceTable>(
 /// Drop the confirmed device whose secret is `secret`; `false` when it changed meanwhile.
 pub(crate) async fn remove_in<M: DeviceTable>(
     pool: &Pool,
-    owner: i64,
+    owner: M::Owner,
     secret: &Stored,
 ) -> Result<bool, crate::sql::ExecError> {
     let del = crate::query::QuerySet::<M>::new()
-        .filter(M::OWNER, owner)
+        .filter(M::OWNER, owner.id())
         .filter(M::SECRET, secret.text.clone())
         .filter("confirmed", true)
         .compile_delete()?;
@@ -412,10 +473,10 @@ pub(crate) async fn remove_in<M: DeviceTable>(
 /// Drop every device of `owner`, confirmed or not: a lost authenticator.
 pub(crate) async fn reset_in<M: DeviceTable>(
     pool: &Pool,
-    owner: i64,
+    owner: M::Owner,
 ) -> Result<u64, crate::sql::ExecError> {
     let del = crate::query::QuerySet::<M>::new()
-        .filter(M::OWNER, owner)
+        .filter(M::OWNER, owner.id())
         .compile_delete()?;
     crate::sql::delete_pool(&del, pool).await
 }

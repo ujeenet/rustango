@@ -385,6 +385,10 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
         "revoke-passkey" => {
             boxed(|| users::revoke_passkey_cmd(pools, registry_url, &args[1..], writer)).await
         }
+        #[cfg(feature = "totp")]
+        "reset-user-totp" => {
+            boxed(|| users::reset_user_totp_cmd(pools, registry_url, &args[1..], writer)).await
+        }
         "reset-password" => {
             boxed(|| users::reset_password_cmd(pools, registry_url, &args[1..], writer)).await
         }
@@ -858,6 +862,12 @@ pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), Tena
         w,
         "  revoke-passkey <slug> <username> [--credential <id>]\n                       \
          Delete one passkey of a tenant user, or all of them."
+    )?;
+    #[cfg(feature = "totp")]
+    writeln!(
+        w,
+        "  reset-user-totp <slug> <username>\n                       \
+         Remove a tenant user's two-factor device (lost phone)."
     )?;
     writeln!(
         w,
