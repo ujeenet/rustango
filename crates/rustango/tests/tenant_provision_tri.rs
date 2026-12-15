@@ -1618,6 +1618,49 @@ async fn an_interrupted_run_is_reclaimed(pool: &Pool) {
     env.clean(&[&a]).await;
 }
 
+/// A reclaim drops the login its record names, never one derived from
+/// the database name: a tenant's login may have been renamed since.
+async fn a_reclaim_drops_the_recorded_login(pool: &Pool) {
+    let _g = env_lock().lock().await;
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let env = Env::new(pool).await;
+    let a = slug("rlog");
+    env.clean(&[&a]).await;
+    env.add_server("main").await;
+    let admin = env.admin().await;
+    let name = db_name(&a);
+    let recorded = Login::new(rustango::sql::LoginName::new(format!("{a}_own")).unwrap());
+    admin
+        .create_tenant_database(&name, &recorded, &LoginPassword::generate())
+        .await
+        .expect("leftover");
+    let mut record = TenantDatabase::new(a.clone(), "main", a.clone());
+    record.created = true;
+    record.login_name = (env.backend() != BackendKind::Sqlite).then(|| recorded.name().to_string());
+    record.insert(&env.registry).await.unwrap();
+    {
+        use rustango::sql::UpdaterPool as _;
+        TenantDatabase::objects()
+            .where_(TenantDatabase::org_slug.eq(a.clone()))
+            .update()
+            .set("created_at", chrono::Utc::now() - chrono::Duration::hours(1))
+            .execute(&env.registry)
+            .await
+            .unwrap();
+    }
+    env.provision(&env.dir("good"), &ProvisionRequest::on_server(&a, "main"))
+        .await
+        .expect("reclaimed and created");
+    let other = DatabaseName::new(format!("{a}-none").as_str()).unwrap();
+    let left = admin.names_free(&other, &recorded).await;
+    admin.close().await;
+    assert!(left.is_ok(), "the recorded login survived: {left:?}");
+    env.clean(&[&a]).await;
+    let admin = env.admin().await;
+    let _ = admin.drop_login(&recorded).await;
+    admin.close().await;
+}
+
 /// A project root with an app's migrations: `migrations/` and `blog/migrations/`.
 fn project_root(env: &Env) -> PathBuf {
     let root = env.dir("project");
@@ -1724,6 +1767,7 @@ tri_dialect_test! {
         the_tenant_database_takes_the_registry_collation,
         late_failures_roll_back,
         an_interrupted_run_is_reclaimed,
+        a_reclaim_drops_the_recorded_login,
         concurrent_creates_make_one_tenant,
         the_engine_migrates_every_app_dir,
         the_api_runs_the_engine_steps,

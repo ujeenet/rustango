@@ -610,13 +610,7 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
     }
 }
 
-/// `make`'s future on the heap, built in this frame: in a debug build each
-/// arm of `dispatch_with` otherwise keeps a copy of its verb's whole future
-/// in the poll frame, which overflowed a 2 MiB thread.
-#[inline(never)]
-fn boxed<F: std::future::Future>(make: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
-    Box::pin(make())
-}
+use crate::migrate::boxed;
 
 /// Render the curated help text for `cargo run` (or
 /// equivalent). Covers every tenancy verb with a brief description +

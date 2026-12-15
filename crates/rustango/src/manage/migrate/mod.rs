@@ -225,24 +225,24 @@ async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
             Ok(())
         }
         "makemigrations" => makemigrations(dir, &args[1..], writer),
-        "dbmigrate" => crate::migrate::v2::cli::run(route, dir, &args[1..], writer).await,
-        "migrate" => migrate(pool, dir, &args[1..], writer).await,
-        "downgrade" => downgrade(pool, dir, &args[1..], writer).await,
-        "showmigrations" | "status" => showmigrations(pool, dir, writer).await,
+        "dbmigrate" => crate::migrate::boxed(|| crate::migrate::v2::cli::run(route, dir, &args[1..], writer)).await,
+        "migrate" => crate::migrate::boxed(|| migrate(pool, dir, &args[1..], writer)).await,
+        "downgrade" => crate::migrate::boxed(|| downgrade(pool, dir, &args[1..], writer)).await,
+        "showmigrations" | "status" => crate::migrate::boxed(|| showmigrations(pool, dir, writer)).await,
         "sqlmigrate" => sqlmigrate_cmd(pool, dir, &args[1..], writer),
-        "forget-pending" => forget_pending_cmd(pool, dir, &args[1..], writer).await,
+        "forget-pending" => crate::migrate::boxed(|| forget_pending_cmd(pool, dir, &args[1..], writer)).await,
         "startapp" => startapp(&args[1..], writer),
         "add-data-op" => add_data_op_cmd(dir, &args[1..], writer),
         c if MAKE_VERBS.contains(&c) => make_cmd(c, &args[1..], writer, compiled_feature),
-        "about" => about_cmd(pool, writer).await,
-        "check" => check_cmd(pool, dir, &args[1..], writer).await,
+        "about" => crate::migrate::boxed(|| about_cmd(pool, writer)).await,
+        "check" => crate::migrate::boxed(|| check_cmd(pool, dir, &args[1..], writer)).await,
         "docs" => docs_cmd(writer),
         "version" | "--version" => version_cmd(writer),
         "db:dump" => db_dump_cmd(&args[1..]),
         "db:restore" => db_restore_cmd(&args[1..], writer),
         "db:info" => db_info_cmd(writer),
-        "dumpdata" => dumpdata_cmd(pool, &args[1..], DataScope::All, writer).await,
-        "loaddata" => loaddata_cmd(pool, &args[1..], DataScope::All, writer).await,
+        "dumpdata" => crate::migrate::boxed(|| dumpdata_cmd(pool, &args[1..], DataScope::All, writer)).await,
+        "loaddata" => crate::migrate::boxed(|| loaddata_cmd(pool, &args[1..], DataScope::All, writer)).await,
         "showurls" => showurls_cmd(&args[1..], writer),
         "showmodels" => showmodels_cmd(&args[1..], writer),
         // #253 slice B — bootstrap an AdminUser row for projects
@@ -250,31 +250,31 @@ async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
         // when the `admin` feature is on; without it, fall through
         // to the unknown-subcommand error.
         #[cfg(feature = "admin")]
-        "create-admin" => crate::admin::create_admin_cmd(pool, &args[1..], writer).await,
+        "create-admin" => crate::migrate::boxed(|| crate::admin::create_admin_cmd(pool, &args[1..], writer)).await,
         #[cfg(feature = "admin")]
-        "reset-password" => crate::admin::reset_password_cmd(pool, &args[1..], writer).await,
+        "reset-password" => crate::migrate::boxed(|| crate::admin::reset_password_cmd(pool, &args[1..], writer)).await,
         #[cfg(feature = "admin")]
-        "change-password" => crate::admin::change_password_cmd(pool, &args[1..], writer).await,
+        "change-password" => crate::migrate::boxed(|| crate::admin::change_password_cmd(pool, &args[1..], writer)).await,
         #[cfg(feature = "admin")]
-        "set-admin-active" => crate::admin::set_admin_active_cmd(pool, &args[1..], writer).await,
+        "set-admin-active" => crate::migrate::boxed(|| crate::admin::set_admin_active_cmd(pool, &args[1..], writer)).await,
         #[cfg(all(feature = "admin", feature = "totp"))]
-        "reset-admin-totp" => crate::admin::reset_admin_totp_cmd(pool, &args[1..], writer).await,
-        "flush" => flush_cmd(pool, &args[1..], FlushScope::All, writer).await,
+        "reset-admin-totp" => crate::migrate::boxed(|| crate::admin::reset_admin_totp_cmd(pool, &args[1..], writer)).await,
+        "flush" => crate::migrate::boxed(|| flush_cmd(pool, &args[1..], FlushScope::All, writer)).await,
         // #822 — bulk pruning of stale rows from `Prunable` models.
-        "prune" => prune_cmd(pool, &args[1..], writer).await,
-        "audit-cleanup" => audit_cleanup_cmd(pool, &args[1..], writer).await,
+        "prune" => crate::migrate::boxed(|| prune_cmd(pool, &args[1..], writer)).await,
+        "audit-cleanup" => crate::migrate::boxed(|| audit_cleanup_cmd(pool, &args[1..], writer)).await,
         // Purges expired entries from a DatabaseCache-backed
         // table. Works for any
         // table written by `cache::DatabaseCache`, including the
         // sessions-backend table.
         #[cfg(feature = "cache")]
         verb @ ("clear-cache" | "clearsessions") => {
-            clear_cache_cmd(pool, verb, &args[1..], writer).await
+            crate::migrate::boxed(|| clear_cache_cmd(pool, verb, &args[1..], writer)).await
         }
         // Idempotent `CREATE TABLE IF NOT EXISTS` for DatabaseCache.
         #[cfg(feature = "cache")]
         "createcachetable" | "create-cache-table" => {
-            createcachetable_cmd(pool, &args[1..], writer).await
+            crate::migrate::boxed(|| createcachetable_cmd(pool, &args[1..], writer)).await
         }
         #[cfg(not(feature = "cache"))]
         verb @ ("clear-cache" | "clearsessions" | "createcachetable" | "create-cache-table") => {
@@ -282,11 +282,11 @@ async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
                 "`{verb}` needs the `cache` feature on rustango"
             )))
         }
-        "sendtestemail" => sendtestemail_cmd(&args[1..], writer).await,
+        "sendtestemail" => crate::migrate::boxed(|| sendtestemail_cmd(&args[1..], writer)).await,
         // v0.38 — `inspectdb` is tri-dialect: PG + MySQL via
         // `information_schema`, SQLite via `PRAGMA table_info` +
         // `sqlite_master`. Dispatch happens inside `inspectdb_cmd`.
-        "inspectdb" => crate::migrate::inspectdb::inspectdb_cmd(pool, &args[1..], writer).await,
+        "inspectdb" => crate::migrate::boxed(|| crate::migrate::inspectdb::inspectdb_cmd(pool, &args[1..], writer)).await,
         other => Err(MigrateError::Validation(crate::cli_verbs::unknown_verb(
             other, verbs,
         ))),

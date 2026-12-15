@@ -201,6 +201,26 @@ pub enum LoginError {
         databases: Vec<String>,
     },
 
+    /// The tenant login owns its database, which the migrator may not take over.
+    #[error(
+        "tenant login `{login}` owns its database `{database}`, which the migrator cannot \
+         take over: make the migrator own it (`ALTER DATABASE \"{database}\" OWNER TO \
+         <migrator>` as a superuser) or run the fleet as a superuser"
+    )]
+    OwnsItsDatabase { login: LoginName, database: String },
+
+    /// The migrator could not take over what the tenant login made.
+    #[error(
+        "tenant login `{login}` owns objects in its database, which the migrator must own \
+         before it runs anything there: grant it the login's rights (`GRANT \"{login}\" TO \
+         <migrator>`) or run `{}` as a superuser, then migrate again",
+        .fix_sql.join("; ")
+    )]
+    MigratorCannotOwn {
+        login: LoginName,
+        fix_sql: Vec<String>,
+    },
+
     /// Tenant SQL could create objects another login later runs.
     #[error(
         "{who} can create objects ({}), so tenant SQL could plant code another login runs: as \
@@ -393,6 +413,14 @@ mod tests {
             LoginError::OwnsDatabase {
                 login: LoginName::new("rgo_t_x").unwrap(),
                 databases: vec!["acme".into()],
+            },
+            LoginError::OwnsItsDatabase {
+                login: LoginName::new("app").unwrap(),
+                database: "acme".into(),
+            },
+            LoginError::MigratorCannotOwn {
+                login: LoginName::new("app").unwrap(),
+                fix_sql: vec!["ALTER TABLE …".into()],
             },
             LoginError::CanCreate {
                 who: "PUBLIC".into(),

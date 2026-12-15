@@ -109,8 +109,6 @@ pub mod operator_totp;
 pub mod operators;
 pub mod org_edit;
 pub mod org_host;
-#[cfg(feature = "postgres")]
-mod migrator_login;
 pub(crate) mod password;
 mod pools;
 pub use logins::{ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV};

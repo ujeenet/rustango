@@ -6,6 +6,7 @@ mod admin;
 mod auth;
 mod derive;
 mod error;
+mod migrator;
 mod plan;
 mod pool;
 mod url;
@@ -16,6 +17,7 @@ pub(crate) use admin::{
 };
 #[allow(unused_imports)] // used by the login service next
 pub(crate) use auth::{LoginSupport, TenantAuth};
+pub(crate) use migrator::{secure_beside_migrator, AppLogin};
 pub(crate) use pool::PoolLogin;
 #[cfg(feature = "postgres")]
 pub(crate) use pool::{refused_login, wrong_password};

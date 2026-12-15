@@ -593,6 +593,41 @@ async fn fresh_server_tenant(
     (admin, db, login)
 }
 
+/// A purge revokes every login's grants on the siblings it drops: MySQL
+/// keeps them after `DROP DATABASE`, so a tenant reclaiming the name would
+/// inherit them.
+#[tokio::test]
+async fn a_purge_leaves_no_grant_on_its_dropped_siblings() {
+    let _s = SERIAL.lock().await;
+    let Some(env) = env("a_purge_leaves_no_grant_on_its_dropped_siblings").await else {
+        return;
+    };
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let slug = name("pq");
+    let dw = sibling(&slug);
+    let (admin, db, login) = fresh_server_tenant(&env, &slug).await;
+    let other = format!("sbl{}o", std::process::id());
+    env.exec(&format!("DROP USER IF EXISTS '{other}'@'%'")).await;
+    env.exec(&format!("CREATE USER '{other}'@'%' IDENTIFIED BY 'pw'"))
+        .await;
+    env.add_server().await;
+    env.on_server(&slug).await.expect("provision");
+    let escaped = dw.replace('_', "\\_");
+    env.exec(&format!("GRANT SELECT ON `{escaped}`.* TO '{other}'@'%'"))
+        .await;
+    let on_dw = |grants: &[String]| grants.iter().any(|g| g.contains(slug.as_str()));
+    assert!(on_dw(&env.grants(&other, "%").await), "the planted grant");
+    env.run(&["purge-tenant", &slug, "--confirm", &slug, "--purge-database"])
+        .await
+        .expect("purge");
+    assert!(!env.database_exists(&dw).await, "the sibling was dropped");
+    let left = env.grants(&other, "%").await;
+    assert!(!on_dw(&left), "a grant on the dropped sibling remains: {left:?}");
+    env.exec(&format!("DROP USER IF EXISTS '{other}'@'%'")).await;
+    let _ = admin.drop_tenant_database(&db, &login).await;
+    admin.close().await;
+}
+
 /// A sibling that exists before a server create is someone else's: the
 /// create is refused before it is claimed or granted, and the sibling, its
 /// rows, no tenant, no claim and no login are what is left.

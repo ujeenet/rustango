@@ -515,6 +515,30 @@ pub(crate) trait LoginEmitter: Send + Sync {
     /// there; `None` where dropping the login does it.
     fn drop_owned_sql(&self, login: &Login) -> Option<String>;
 
+    /// One row of `(database, owned, can_take)`, `true` / `false` as text:
+    /// the current database, whether `login` owns it, and whether the
+    /// running login may take a database over. `None` where nothing has an owner.
+    fn takeover_sql(&self, login: &Login) -> Option<CompiledStatement>;
+
+    /// Give everything `login` owns, here and elsewhere (other databases
+    /// included), to the running login: for a login of one tenant only.
+    fn reassign_owned_sql(&self, login: &Login) -> Option<String>;
+
+    /// Rows of `(kind, object, '')`, `object` quoted: what `login` owns in
+    /// the current database that [`Self::alter_owner_sql`] moves, extension
+    /// members and sequences a table owns left out.
+    fn owned_here_sql(&self, login: &Login) -> Option<CompiledStatement>;
+
+    /// Give one [`Self::owned_here_sql`] row (or `database`) to the running login.
+    fn alter_owner_sql(&self, kind: &str, object: &str) -> Option<String>;
+
+    /// `CONNECT` on `db` for `to`; `None` where a database grant gives it.
+    fn connect_grant_sql(&self, db: &DbIdent, to: &ServerAccount) -> Option<String>;
+
+    /// Rows of `(name,)`: which of `names` exist as schemas in the current
+    /// database; `None` where schemas are databases.
+    fn schemas_named_sql(&self, names: &[&str]) -> Option<CompiledStatement>;
+
     // ---- table rights (the migration ledger) ----
 
     /// Grant `privileges` on `tables` (quoted names) to `to`.

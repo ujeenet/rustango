@@ -180,3 +180,11 @@ pub use runner::{
 #[doc(hidden)]
 pub use runner::{registered_models, sqlmigrate_one};
 pub use snapshot::{FieldSnapshot, IndexSnapshot, RelationSnapshot, SchemaSnapshot, TableSnapshot};
+
+/// `make`'s future on the heap, built in this frame: in a debug build each
+/// arm of a dispatcher, or each step of a run, otherwise keeps a copy of
+/// its whole future in the poll frame, and a fleet run overflows 2 MiB.
+#[inline(never)]
+pub(crate) fn boxed<F: std::future::Future>(make: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
+    Box::pin(make())
+}
