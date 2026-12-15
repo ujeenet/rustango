@@ -473,8 +473,10 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
             let brand_storage = brand_storage.clone();
             let routes = routes.clone();
             let admin_router = admin_router.clone();
+            // Boxed: the full handler future is deep enough to overflow the
+            // compiler's layout query when every feature is on.
             async move {
-                handle_request::<DB>(
+                Box::pin(handle_request::<DB>(
                     req,
                     admin_router,
                     &pools,
@@ -489,7 +491,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
                     &brand_storage,
                     &routes,
                     require_access_admin,
-                )
+                ))
                 .await
             }
         });

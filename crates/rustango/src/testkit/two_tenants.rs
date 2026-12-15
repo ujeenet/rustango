@@ -1,10 +1,10 @@
 //! Two tenants holding different data, for tests that must fail when one
 //! tenant's rows, users or cache entries reach the other.
 //!
-//! [`TwoTenants`] owns a registry of its own and two orgs with distinct ids
+//! [`TwoTenants`](crate::testkit::two_tenants::TwoTenants) owns a registry of its own and two orgs with distinct ids
 //! and process-unique slugs, both migrated as `migrate-tenants` would:
 //!
-//! | backend  | [`TwoTenants::database`]          | [`TwoTenants::schema`]                |
+//! | backend  | [`TwoTenants::database`](crate::testkit::two_tenants::TwoTenants::database)          | [`TwoTenants::schema`](crate::testkit::two_tenants::TwoTenants::schema)                |
 //! |----------|-----------------------------------|---------------------------------------|
 //! | SQLite   | `reg.db`, `a.db`, `b.db` in a temp dir | —                                |
 //! | MySQL    | three scratch databases           | —                                     |

@@ -255,7 +255,7 @@ impl UniqueKey {
     }
 }
 
-/// How [`JobQueue::enqueue`] queues a job: when it may run, and an
+/// How [`JobSink::enqueue`] queues a job: when it may run, and an
 /// optional [`UniqueKey`].
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
@@ -306,7 +306,7 @@ impl Dispatch {
     }
 }
 
-/// What [`JobQueue::enqueue`] did.
+/// What [`JobSink::enqueue`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Enqueued {

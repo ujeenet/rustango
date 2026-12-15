@@ -116,7 +116,7 @@ pub struct DbIdent(String);
 
 #[cfg(feature = "tenancy")]
 impl DbIdent {
-    /// [`BroughtDatabase`]'s refusals, plus `%`, `\`, `'`, a backtick or
+    /// `BroughtDatabase`'s refusals, plus `%`, `\`, `'`, a backtick or
     /// NUL, which a grant could misread: fail closed, rename it.
     ///
     /// # Errors
