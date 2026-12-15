@@ -169,6 +169,7 @@ impl LoginEmitter for MySql {
         let is_mariadb = super::mysql::is_mariadb(&version);
         ServerCaps {
             dual_passwords: !is_mariadb && version_at_least(&version, (8, 0, 14)),
+            system_user: !is_mariadb && version_at_least(&version, (8, 0, 16)),
             is_mariadb,
             partial_revokes: ServerCaps::on(settings, "partial_revokes"),
             log_bin: ServerCaps::on(settings, "log_bin"),

@@ -143,16 +143,22 @@ impl PrivilegeReport {
         super::rights::RightsReport::for_new_database(self)
     }
 
+    /// Why this server's version refuses tenant databases, if it does.
+    #[must_use]
+    pub fn version_gate(&self) -> Option<&'static str> {
+        self.pg_major.is_some_and(|m| m < 15).then_some(
+            "PostgreSQL 15 or later is needed: before 15 every login may create \
+             tables in the shared databases",
+        )
+    }
+
     /// The first reason tenant databases cannot be made here.
     #[must_use]
     pub fn blocker(&self) -> Option<&'static str> {
         if !self.can_login {
             Some("the admin login is refused")
-        } else if self.pg_major.is_some_and(|m| m < 15) {
-            Some(
-                "PostgreSQL 15 or later is needed: before 15 every login may create \
-                 tables in the shared databases",
-            )
+        } else if let Some(gate) = self.version_gate() {
+            Some(gate)
         } else if !self.rights_read {
             // Unknown rights do not block: the create itself will tell.
             None

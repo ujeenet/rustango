@@ -355,6 +355,71 @@ pub fn skip_outside_ci(why: &str) {
     eprintln!("skipping: {why}");
 }
 
+/// What a live arm needs from its server beyond the backend. The reason a
+/// server lacks it is the framework's own refusal, so lifting a gate runs
+/// the arm again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Needs {
+    /// Migrations engine v2, which refuses MariaDB and old servers.
+    EngineV2,
+    /// Provisioned tenant databases, refused before PostgreSQL 15.
+    #[cfg(feature = "tenancy")]
+    TenantDatabases,
+    /// MySQL's `SYSTEM_USER`, which MariaDB lacks.
+    #[cfg(feature = "tenancy")]
+    SystemUser,
+}
+
+impl Needs {
+    /// Why `pool`'s server cannot run an arm needing this; `None` if it can.
+    ///
+    /// # Panics
+    /// When the server cannot be read: a failed read never skips.
+    pub async fn refused(self, pool: &crate::sql::Pool) -> Option<String> {
+        match self {
+            Needs::EngineV2 => crate::migrate::v2::ledger::refuse_unsupported(pool)
+                .await
+                .err()
+                .map(|e| e.to_string()),
+            #[cfg(feature = "tenancy")]
+            Needs::TenantDatabases => {
+                if pool.dialect().logins().is_none() {
+                    return None;
+                }
+                let admin = crate::tenancy::server_admin::ServerAdmin::over(pool)
+                    .await
+                    .expect("admin over the pool");
+                let report = admin.probe().await.expect("probe");
+                admin.close().await;
+                report.version_gate().map(str::to_owned)
+            }
+            #[cfg(feature = "tenancy")]
+            Needs::SystemUser => match crate::sql::logins::ServerCaps::read(pool)
+                .await
+                .expect("server caps")
+            {
+                Some(caps) if pool.dialect().kind() == crate::sql::DialectKind::Mysql => {
+                    (!caps.system_user).then(|| format!("{} has no SYSTEM_USER", caps.version))
+                }
+                _ => None,
+            },
+        }
+    }
+
+    /// `true`, after printing why, when `test` cannot run on `pool`'s server.
+    ///
+    /// # Panics
+    /// As [`Self::refused`].
+    pub async fn unmet(self, pool: &crate::sql::Pool, test: &str) -> bool {
+        let Some(why) = self.refused(pool).await else {
+            return false;
+        };
+        eprintln!("skipping `{test}`: {why}");
+        true
+    }
+}
+
 /// `env::var(var)`, or a skip that fails in CI. For suites whose only
 /// backend is this server, so every CI job running them sets `var`.
 pub fn required_env(var: &str) -> Option<String> {

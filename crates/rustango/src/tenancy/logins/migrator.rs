@@ -7,6 +7,7 @@ use crate::sql::logins::{Grant, GrantTarget, Grantee, Held, LoginEmitter, Server
 use crate::sql::server::{DbIdent, Login, LoginName, LoginScope, Rights, ServerHost};
 use crate::sql::{raw_execute_pool, raw_query_pool, CompiledStatement, Pool};
 
+use super::admin::{revoke_public_writes, writable, On};
 use super::{can_create, LoginError, LoginStep, PoolLogin};
 
 /// The schemas an app login gets `USAGE` on beside a migrator.
@@ -44,7 +45,8 @@ impl AppLogin {
 
 /// Make the migrator (the login of `pool`, inside the tenant database on
 /// `server`) own what `app` made there, leave `app` rows only, now and on
-/// what the migrator makes later, and refuse while `app` or PUBLIC can create.
+/// what the migrator makes later, take PUBLIC's writes back where it may,
+/// and refuse while `app` or PUBLIC can create.
 ///
 /// # Errors
 /// [`LoginError::OwnsItsDatabase`], [`LoginError::MigratorCannotOwn`],
@@ -70,7 +72,7 @@ pub(crate) async fn secure_beside_migrator(
         stmts.extend(e.revoke_held_sql(&caps, &held, Grantee::Account(&account)));
         stmts.extend(e.connect_grant_sql(db, &account));
     }
-    for h in writable(e, pool, Grantee::Account(&account)).await? {
+    for h in writable(e, &mut On::Pool(pool), Grantee::Account(&account)).await? {
         if h.kind == "schema" {
             stmts.extend(e.revoke_held_sql(&caps, &h, Grantee::Account(&account)));
         }
@@ -110,8 +112,11 @@ pub(crate) async fn secure_beside_migrator(
         .await
         .map_err(super::admin::ledger_error)?;
     drop(conn);
-    let public = writable(e, pool, Grantee::Public).await?;
-    let own = writable(e, pool, Grantee::Account(&account)).await?;
+    // PG 14 and older grant PUBLIC CREATE on `public`; a superuser migrator may take it back.
+    let on = &mut On::Pool(pool);
+    Box::pin(revoke_public_writes(e, &caps, on)).await?;
+    let public = writable(e, on, Grantee::Public).await?;
+    let own = writable(e, on, Grantee::Account(&account)).await?;
     let who = format!("tenant role `{}`", login.name());
     can_create(e, &caps, &who, &public, &own, Some(&account))
 }
@@ -171,19 +176,6 @@ async fn take_over(
         }
     }
     Ok(Some(DbIdent::new(&db, pool.dialect().kind())?))
-}
-
-/// Where `who` may create objects in the current database.
-async fn writable(
-    e: &dyn LoginEmitter,
-    pool: &Pool,
-    who: Grantee<'_>,
-) -> Result<Vec<Held>, LoginError> {
-    let Some(q) = e.writable_by_sql(who) else {
-        return Ok(Vec::new());
-    };
-    let rows: Vec<(String, String, String)> = query(pool, &q).await?;
-    Ok(rows.into_iter().map(Held::from).collect())
 }
 
 async fn query<T>(pool: &Pool, stmt: &CompiledStatement) -> Result<Vec<T>, LoginError>

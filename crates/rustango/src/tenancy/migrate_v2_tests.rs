@@ -650,8 +650,10 @@ async fn a_separate_migrator_role_runs_the_fleet() {
         format!("CREATE ROLE {role} LOGIN CREATEROLE PASSWORD 'pw'"),
         format!("GRANT CREATE ON DATABASE {} TO {role}", f.db.name),
         format!("GRANT CREATE ON SCHEMA public TO {role}"),
-        // As the owner, so tenant roles cannot create objects (the role check).
+        // As the owner, so tenant roles cannot create objects (the role
+        // check); PG 14 and older also grant PUBLIC CREATE on `public`.
         format!("REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC", f.db.name),
+        "REVOKE CREATE ON SCHEMA public FROM PUBLIC".to_owned(),
     ] {
         raw_execute_pool(&sql, Vec::new(), &reg).await.unwrap();
     }
@@ -735,7 +737,9 @@ impl TwoLogins {
             format!("CREATE ROLE {app_role} LOGIN PASSWORD 'pw'"),
             format!("GRANT CREATE ON DATABASE {} TO {mig_role}", f.db.name),
             format!("GRANT CREATE ON SCHEMA public TO {mig_role}"),
+            // As the owner: the role check refuses PUBLIC writes (PG 14 grants CREATE).
             format!("REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC", f.db.name),
+            "REVOKE CREATE ON SCHEMA public FROM PUBLIC".to_owned(),
         ] {
             raw_execute_pool(&sql, Vec::new(), &reg).await.unwrap();
         }
@@ -1128,7 +1132,7 @@ async fn db_mode_tenants_stay_apart_postgres() {
 #[tokio::test]
 async fn db_mode_tenants_stay_apart_mysql() {
     let _g = serial().lock().await;
-    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+    let Some(admin) = engine_mysql_url("db_mode_tenants_stay_apart_mysql").await else {
         return;
     };
     let (r, a, b) = (
@@ -1349,7 +1353,7 @@ async fn a_library_chain_runs_in_db_tenants_postgres() {
 #[tokio::test]
 async fn a_library_chain_runs_in_db_tenants_mysql() {
     let _g = serial().lock().await;
-    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+    let Some(admin) = engine_mysql_url("a_library_chain_runs_in_db_tenants_mysql").await else {
         return;
     };
     let (r, a, b) = (
@@ -2197,7 +2201,7 @@ async fn a_tenant_fk_to_the_registry_is_refused_in_db_mode_postgres() {
 #[tokio::test]
 async fn a_tenant_fk_to_the_registry_is_refused_in_db_mode_mysql() {
     let _g = serial().lock().await;
-    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+    let Some(admin) = engine_mysql_url("a_tenant_fk_to_the_registry_is_refused_in_db_mode_mysql").await else {
         return;
     };
     let (r, a) = (
@@ -2391,7 +2395,7 @@ async fn upgrade_from_0_69_db_mode_postgres() {
 #[tokio::test]
 async fn upgrade_from_0_69_db_mode_mysql() {
     let _g = serial().lock().await;
-    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+    let Some(admin) = engine_mysql_url("upgrade_from_0_69_db_mode_mysql").await else {
         return;
     };
     let (r, a, b) = (
@@ -2691,7 +2695,7 @@ async fn registry_models_stay_in_the_registry_db_mode_postgres() {
 #[tokio::test]
 async fn registry_models_stay_in_the_registry_db_mode_mysql() {
     let _g = serial().lock().await;
-    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+    let Some(admin) = engine_mysql_url("registry_models_stay_in_the_registry_db_mode_mysql").await else {
         return;
     };
     let (r, a, b) = (
@@ -3057,7 +3061,7 @@ async fn mysql_tenant_login_with_database_writes_refuses() {
 #[tokio::test]
 async fn mysql_wildcard_and_role_grants_are_wide() {
     let _g = serial().lock().await;
-    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+    let Some(admin) = engine_mysql_url("mysql_wildcard_and_role_grants_are_wide").await else {
         return;
     };
     let db = Scratch::create(&admin, "wg").await;
@@ -3116,7 +3120,7 @@ async fn mysql_wildcard_and_role_grants_are_wide() {
 #[cfg(feature = "mysql")]
 async fn mysql_revoke_case(wide_case: bool) {
     let _g = serial().lock().await;
-    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+    let Some(admin) = engine_mysql_url("mysql_revoke_case").await else {
         return;
     };
     let (r, mut a, mut b) = (
@@ -3549,7 +3553,7 @@ async fn every_database_runs_on_each_database_postgres() {
 #[tokio::test]
 async fn every_database_runs_on_each_database_mysql() {
     let _g = serial().lock().await;
-    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+    let Some(admin) = engine_mysql_url("every_database_runs_on_each_database_mysql").await else {
         return;
     };
     let (r, a, b) = (
@@ -4329,7 +4333,7 @@ fn dbmigrate_routes_through_the_fleet_in_db_mode_postgres() {
 fn dbmigrate_routes_through_the_fleet_in_db_mode_mysql() {
     on_main_stack(|| async {
         let _g = serial().lock().await;
-        let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+        let Some(admin) = engine_mysql_url("dbmigrate_routes_through_the_fleet_in_db_mode_mysql").await else {
             return;
         };
         let (r, a, b) = (
@@ -4740,7 +4744,7 @@ async fn a_waiter_leaves_a_hung_fleet_holder_postgres() {
 #[tokio::test]
 async fn a_waiter_leaves_a_hung_fleet_holder_mysql() {
     let _g = serial().lock().await;
-    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+    let Some(admin) = engine_mysql_url("a_waiter_leaves_a_hung_fleet_holder_mysql").await else {
         return;
     };
     let r = Scratch::create(&admin, "hung").await;
@@ -4934,7 +4938,7 @@ async fn db_mode_connections_follow_parallel_postgres() {
 #[tokio::test]
 async fn db_mode_connections_follow_parallel_mysql() {
     let _g = serial().lock().await;
-    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+    let Some(admin) = engine_mysql_url("db_mode_connections_follow_parallel_mysql").await else {
         return;
     };
     db_mode_connections_follow_parallel::<sqlx::MySql>(
@@ -5464,7 +5468,7 @@ async fn squash_under_the_fleet_db_mode<DB: TenantDb>(
 #[tokio::test]
 async fn squash_under_the_fleet_in_db_mode_mysql() {
     let _g = serial().lock().await;
-    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+    let Some(admin) = engine_mysql_url("squash_under_the_fleet_in_db_mode_mysql").await else {
         return;
     };
     let (r, a, b) = (
@@ -6070,6 +6074,16 @@ async fn mariadb_is_refused_before_the_grant_check() {
     pool.close().await;
 }
 
+/// `MYSQL_TEST_URL`, unless engine v2 refuses that server (MariaDB).
+#[cfg(feature = "mysql")]
+async fn engine_mysql_url(test: &str) -> Option<String> {
+    let url = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql")?;
+    let pool = Pool::connect(&url).await.unwrap();
+    let unmet = crate::testkit::matrix::Needs::EngineV2.unmet(&pool, test).await;
+    pool.close().await;
+    (!unmet).then_some(url)
+}
+
 /// Whether database (Postgres: schema) `name` exists on `pool`'s server.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 async fn sibling_exists(pool: &Pool, name: &str) -> bool {
@@ -6246,7 +6260,7 @@ async fn a_placed_table_goes_to_the_tenants_sibling_postgres() {
 #[tokio::test]
 async fn a_placed_table_goes_to_the_tenants_sibling_mysql() {
     let _g = serial().lock().await;
-    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+    let Some(admin) = engine_mysql_url("a_placed_table_goes_to_the_tenants_sibling_mysql").await else {
         return;
     };
     a_placed_table_goes_to_the_tenants_sibling::<sqlx::MySql>(
@@ -6419,7 +6433,7 @@ async fn a_tenant_login_gets_rows_in_its_sibling_postgres() {
 #[tokio::test]
 async fn a_tenant_login_gets_rows_in_its_sibling_mysql() {
     let _g = serial().lock().await;
-    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+    let Some(admin) = engine_mysql_url("a_tenant_login_gets_rows_in_its_sibling_mysql").await else {
         return;
     };
     a_tenant_login_gets_rows_in_its_sibling::<sqlx::MySql>(
@@ -6785,7 +6799,7 @@ async fn db_tenants_keep_their_through_rows_postgres() {
 #[tokio::test]
 async fn db_tenants_keep_their_through_rows_mysql() {
     let _g = serial().lock().await;
-    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+    let Some(admin) = engine_mysql_url("db_tenants_keep_their_through_rows_mysql").await else {
         return;
     };
     let (r, a, b) = (
