@@ -92,8 +92,13 @@ pub(crate) async fn readiness(
 /// The ledger tables a login that does not migrate must never be granted
 /// rows on, even for a moment: [`Harden::LedgerReadOnly`] sets their rights.
 fn ledger_tables(plan: &GrantPlan) -> Vec<String> {
+    ledger_tables_for(plan.own_rights())
+}
+
+/// [`ledger_tables`] for a login with `own` rights on its scope.
+pub(super) fn ledger_tables_for(own: Rights) -> Vec<String> {
     use crate::migrate::v2::ledger::Ledger;
-    if plan.own_rights() == Rights::Migrate {
+    if own == Rights::Migrate {
         return Vec::new();
     }
     [Ledger::default_names(), Ledger::system()]
@@ -108,6 +113,25 @@ fn ledger_tables(plan: &GrantPlan) -> Vec<String> {
 pub(crate) struct OwnLogin(Login);
 
 impl OwnLogin {
+    /// The tenant's derived login.
+    pub(super) fn derived(login: &TenantLogin) -> Self {
+        Self(login.login().clone())
+    }
+
+    /// The login rustango made with the database `record` names.
+    ///
+    /// # Errors
+    /// A stored name no login may have.
+    pub(crate) fn of_record(
+        record: &crate::tenancy::TenantDatabase,
+    ) -> Result<Option<Self>, TenancyError> {
+        Ok(record.login()?.map(Self))
+    }
+
+    pub(crate) fn name(&self) -> &crate::sql::server::LoginName {
+        self.0.name()
+    }
+
     /// `None` for the registry, shared and file logins.
     pub(crate) fn of(
         auth: &TenantAuth,
@@ -376,7 +400,6 @@ fn drop_revokes(
 
 /// What `revoke_target` runs for `rows` of `(grantee, kind, object,
 /// privilege)`: GRANT OPTION last, PUBLIC and `me` left out.
-#[cfg_attr(not(test), allow(dead_code))] // database mode uses it next
 fn revoke_plan(
     emitter: &dyn LoginEmitter,
     caps: &ServerCaps,
@@ -411,7 +434,6 @@ fn revoke_plan(
 }
 
 /// A target as an operator names it.
-#[cfg_attr(not(test), allow(dead_code))] // database mode uses it next
 fn target_name(t: &GrantTarget) -> String {
     match t {
         GrantTarget::Sibling { name, .. } => name.as_str().to_owned(),
@@ -460,7 +482,6 @@ pub(crate) enum Discarded {
 /// What `revoke_target` took back.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
-#[cfg_attr(not(test), allow(dead_code))] // database mode uses it next
 pub(crate) struct Revoked {
     /// `user@host` (Postgres: `user`) of every account that lost grants.
     pub(crate) accounts: Vec<String>,
@@ -538,7 +559,6 @@ impl LoginAdmin {
     /// # Errors
     /// [`LoginError::NoAdmin`] with the `add-db-server` fix,
     /// [`LoginError::FileOnly`], or a record / connect failure.
-    #[allow(dead_code)] // database mode uses it next
     pub(crate) async fn for_tenant(
         registry: &Pool,
         org: &Org,
@@ -575,6 +595,11 @@ impl LoginAdmin {
             .await?
             .ok_or_else(no_admin)?;
         Ok(Self::new(slug, server.connect(CONNECT_TIMEOUT).await?)?)
+    }
+
+    /// The server admin this service runs on.
+    pub(crate) fn server(&self) -> &ServerAdmin {
+        &self.admin
     }
 
     /// Close the admin connection; a pool given to [`Self::over`] stays open.
@@ -1093,7 +1118,6 @@ impl LoginAdmin {
     /// # Errors
     /// [`LoginError::GrantsRemain`] when a grant outlives its revoke, or a
     /// failed step.
-    #[cfg_attr(not(test), allow(dead_code))] // database mode uses it next
     pub(crate) async fn revoke_target(&self, target: &GrantTarget) -> Result<Revoked, LoginError> {
         let q = self
             .emitter
@@ -1407,7 +1431,7 @@ fn db_error(step: LoginStep, e: TenantDbError) -> LoginError {
 
 /// A ledger lock-down failure: its refusal says what to change; a driver
 /// failure keeps only its code.
-fn ledger_error(e: crate::migrate::MigrateError) -> LoginError {
+pub(super) fn ledger_error(e: crate::migrate::MigrateError) -> LoginError {
     use crate::migrate::MigrateError as M;
     match e {
         M::Validation(reason) => LoginError::LedgerWritable { reason },

@@ -240,7 +240,7 @@ pub(crate) async fn run<W: Write + Send, F: Fleet>(
         crate::cli_args::parse(rest, spec)?;
     }
     match (verb, route) {
-        ("make", _) if value(rest, "--rebase")?.is_some() => rebase(pool, dir, rest, w).await,
+        ("make", _) if value(rest, "--rebase")?.is_some() => crate::migrate::boxed(|| rebase(pool, dir, rest, w)).await,
         ("make", _) if rest.iter().any(|a| a == "--merge") => {
             let path = super::merge::merge(dir, &app_folder(dir, rest)?).map_err(load)?;
             writeln!(w, "Wrote {}", path.display()).map_err(io)
@@ -249,25 +249,25 @@ pub(crate) async fn run<W: Write + Send, F: Fleet>(
         ("apply", Route::Single(pool)) => {
             // SIGTERM or Ctrl-C: the unit in flight finishes, then it stops (6.11).
             let on_signal = crate::server::shutdown::StopOnSignal::listen();
-            apply(pool, dir, rest, w, on_signal.flag()).await
+            crate::migrate::boxed(|| apply(pool, dir, rest, w, on_signal.flag())).await
         }
         ("down", Route::Single(pool)) => {
             // As `apply`: the unit in flight finishes, the row records `stopped`.
             let on_signal = crate::server::shutdown::StopOnSignal::listen();
-            down(pool, dir, rest, w, on_signal.flag()).await
+            crate::migrate::boxed(|| down(pool, dir, rest, w, on_signal.flag())).await
         }
-        ("status", Route::Single(pool)) => status(pool, dir, rest, w).await,
+        ("status", Route::Single(pool)) => crate::migrate::boxed(|| status(pool, dir, rest, w)).await,
         ("check", Route::Single(pool)) if rest.iter().any(|a| a == "--drift") => {
-            drift(pool, dir, rest, w).await
+            crate::migrate::boxed(|| drift(pool, dir, rest, w)).await
         }
         // Boxed: the fleet futures are large in debug builds.
-        ("apply", Route::Fleet(f)) => Box::pin(f.apply(dir, rest, w)).await,
-        ("down", Route::Fleet(f)) => Box::pin(f.down(dir, rest, w)).await,
-        ("status", Route::Fleet(f)) => Box::pin(f.status(dir, rest, w)).await,
+        ("apply", Route::Fleet(f)) => crate::migrate::boxed(|| f.apply(dir, rest, w)).await,
+        ("down", Route::Fleet(f)) => crate::migrate::boxed(|| f.down(dir, rest, w)).await,
+        ("status", Route::Fleet(f)) => crate::migrate::boxed(|| f.status(dir, rest, w)).await,
         ("check", Route::Fleet(f)) if rest.iter().any(|a| a == "--drift") => {
-            f.drift(dir, rest, w).await
+            crate::migrate::boxed(|| f.drift(dir, rest, w)).await
         }
-        ("check", _) => check(pool, matches!(route, Route::Fleet(_)), dir, rest, w).await,
+        ("check", _) => crate::migrate::boxed(|| check(pool, matches!(route, Route::Fleet(_)), dir, rest, w)).await,
         ("sql", _) => {
             // `--dialect` reads nothing; the fleet's backends need the registry.
             let defaults = match route {

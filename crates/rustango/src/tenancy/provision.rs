@@ -2543,7 +2543,11 @@ async fn reclaim(
             server.name
         )));
     }
-    let login = crate::sql::Login::new(super::server_admin::tenant_login_name(name));
+    // The login the record names; a SQLite registry records none, so the
+    // one this run would have made.
+    let login = record
+        .login()?
+        .unwrap_or_else(|| crate::sql::Login::new(super::server_admin::tenant_login_name(name)));
     if record.created {
         rep.step(ProvisionStep::Rollback, Progress::Started).await;
         if let Err(e) = admin.drop_tenant_database(name, &login).await {

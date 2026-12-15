@@ -10,7 +10,10 @@ use crate::tenancy::error::TenancyError;
 
 use super::auth::{AuthSource, LoginSupport, TenantAuth};
 use super::url::{query_pairs, url_parts};
-use super::{LoginDeriver, LoginError, LoginGeneration, TenantLogin, TenantUrl, UrlProblem};
+use super::{
+    LoginDeriver, LoginError, LoginGeneration, LoginScope, OwnLogin, TenantLogin, TenantUrl,
+    UrlProblem,
+};
 
 /// A database tenant's URL with its login filled in. `Debug` shows no password.
 #[derive(Debug, Clone)]
@@ -20,7 +23,11 @@ pub(crate) enum PoolLogin {
     /// A shared or stored login: the URL exactly as the operator wrote it.
     AsStored(StoredUrl),
     /// The tenant's derived login, its current password in `url`.
-    Derived { url: TenantUrl, login: TenantLogin },
+    Derived {
+        url: TenantUrl,
+        login: TenantLogin,
+        scope: LoginScope,
+    },
 }
 
 /// A shared or stored tenant URL, kept as written (sockets and query hosts
@@ -146,6 +153,7 @@ impl PoolLogin {
                 Ok(Self::Derived {
                     url: strict.with_login(&login),
                     login,
+                    scope,
                 })
             }
             TenantAuth::Shared { .. } | TenantAuth::Stored { .. } => {
@@ -176,6 +184,24 @@ impl PoolLogin {
         })
     }
 
+    /// How the tenant logs in, for its login service: `Shared` for any
+    /// login it does not derive, which is never dropped or re-owned.
+    pub(crate) fn auth(&self) -> TenantAuth {
+        match self {
+            Self::File(_) => TenantAuth::File,
+            Self::AsStored(_) => TenantAuth::Shared { user: None },
+            Self::Derived { scope, .. } => TenantAuth::Derived(scope.clone()),
+        }
+    }
+
+    /// The derived login, which [`super::LoginAdmin::drop`] may drop.
+    pub(crate) fn own_login(&self) -> Option<OwnLogin> {
+        match self {
+            Self::Derived { login, .. } => Some(OwnLogin::derived(login)),
+            _ => None,
+        }
+    }
+
     /// Whether the URL logs in as the tenant's derived login.
     pub(crate) fn is_derived(&self) -> bool {
         matches!(self, Self::Derived { .. })
@@ -191,7 +217,7 @@ impl PoolLogin {
 
     /// The URL on the previous secret's password, while one is set.
     pub(crate) fn on_previous(&self) -> Option<TenantUrl> {
-        let Self::Derived { url, login } = self else {
+        let Self::Derived { url, login, .. } = self else {
             return None;
         };
         let previous = login.previous()?;
@@ -273,7 +299,7 @@ impl PoolLogin {
     /// 1044) without rights on its database is [`LoginError::NotEnsured`].
     /// `None` for any other login or failure.
     pub(crate) fn refused(&self, slug: &str, fault: ConnectFault) -> Option<LoginError> {
-        let Self::Derived { url, login } = self else {
+        let Self::Derived { url, login, .. } = self else {
             return None;
         };
         let not_ensured = || LoginError::NotEnsured {

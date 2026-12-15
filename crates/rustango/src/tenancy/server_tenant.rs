@@ -72,13 +72,7 @@ impl ServerTenant {
         }
         let bad = |e: crate::sql::InvalidName| TenancyError::Validation(e.to_string());
         let database = DatabaseName::new(record.database_name.clone()).map_err(bad)?;
-        let login = record
-            .login_name
-            .clone()
-            .map(LoginName::new)
-            .transpose()
-            .map_err(bad)?
-            .map(Login::new);
+        let login = record.login()?;
         Ok(Some(Self {
             record,
             server,

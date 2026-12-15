@@ -33,6 +33,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `TenantPools::login_secrets(LoginDeriver)` on every backend; schema roles derive from their org's `login_generation`.
 - `Org.login_generation` (default 0) rotates one tenant's derived login password; the `rustango_orgs` fingerprint includes it, so other pods rebuild that tenant's pools. It is read-only in the admin and the operator console.
 - `ConnectFault::LoginNotAllowed`: the server lets the login in from nowhere here (PostgreSQL `28000`, MySQL `1130`).
+- `RunKind::AdoptLogin` and `RunKind::RotateLogin` for login runs; `rotate_password` rows still read as `RotatePassword`.
 - Database tenants whose URL names their `rgo_t_` login get its password filled in. Pools, `migrate-tenants`, background pools, decommission, `migrate-tenant-storage` and the console's connection test fall back to `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS`'s on a refused password; a missing login is `LoginError::NotEnsured`, a login other than the recorded one `LoginError::RecordMismatch`. The secret is read only for such tenants.
 
 ### Changed
@@ -43,6 +44,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Schema tenant roles are set up through the login service: no single transaction but the role's lock, `USAGE` on the schema granted last so a stopped run leaves nothing usable, the password set only when the role refuses it, and a role holding more than its plan refused with the revokes; every set-up, first pool included, takes back what a role holds on another tenant's schema; set-up runs on the connection holding the lock, so a one-connection registry pool works.
 - Login DDL, grants and catalog reads moved off `Dialect` into one backend emitter per server; `ServerAdmin` reads the server's settings once at connect, and MySQL grants spell `_` in a database name as `partial_revokes` reads it.
 - PostgreSQL `28000` (pg_hba.conf) is `ConnectFault::LoginNotAllowed`, no longer `AuthFailed`; only a wrong password falls back to the previous role secret.
+- Beside a separate migrator, a shared app login hands over only what it owns in the tenant's database, one object at a time; `REASSIGN OWNED` (which takes its other databases too) runs only for the tenant's derived login. The step runs through the login emitter.
+- A purge drops a tenant's login through the login service, refusing while it still owns objects elsewhere; a tenant on its derived login has its database dropped by the saved server's admin, and on MySQL every login's grants on the dropped siblings are revoked, so a reclaimed name inherits none.
+- A reclaimed interrupted create drops the login its record names, when it names one, not one derived from the database name.
+- A debug-build fleet `dbmigrate` needs about 1.25 MiB of stack, down from about 2.3 MiB: the CLI dispatchers and run steps build their futures on the heap.
 - A Postgres or MySQL `url_template` with no user logs in as each tenant's derived login (made by `ensure-tenant-roles`), not as the server's default user. `rotate-tenant-password` refuses a tenant on its derived login as `LoginError::DerivedRotation`.
 - M2M `set` deletes only the links that go and inserts only new ones, so a kept link keeps its row; the same for `generic_m2m`. `add` and `set` stamp `auto_now*` and `default_uuid_v7` columns of a through model.
 - `truncate` empties a `schema = "…"` model's own table instead of refusing it, and a shared schema alias refuses it like any other write; `truncate_cascade` still refuses such a model.

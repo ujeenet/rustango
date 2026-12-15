@@ -4279,8 +4279,8 @@ async fn dbmigrate_routes_in_db_mode<DB: TenantDb>(
     registry.close().await;
 }
 
-/// The fleet run nests about 2 MiB deep in a debug build, a test thread's
-/// whole stack: run it on the 8 MiB `#[rustango::main]` gives the CLI.
+/// A debug-build fleet run needs about 1.25 MiB of stack: run it on 1.5 MiB,
+/// so a future that grows back toward a test thread's 2 MiB fails here.
 fn on_main_stack<F, Fut>(body: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -4294,7 +4294,7 @@ where
             .block_on(body());
     };
     let thread = std::thread::Builder::new()
-        .stack_size(8 * 1024 * 1024)
+        .stack_size(3 * 512 * 1024)
         .spawn(run)
         .unwrap();
     if let Err(panic) = thread.join() {
@@ -5022,6 +5022,93 @@ async fn apply_prints_why_a_tenant_failed() {
         "{e}"
     );
     registry.close().await;
+}
+
+/// Beside a migrator, a shared app login hands over only what it owns in
+/// the tenant's database; a derived one, used by this tenant alone, hands
+/// over everything (`REASSIGN OWNED`), other databases included.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_shared_app_login_keeps_what_it_owns_elsewhere() {
+    use crate::sql::server::{Login, LoginName, ServerHost};
+    use crate::tenancy::logins::{secure_beside_migrator, AppLogin};
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("DATABASE_URL", "postgres") else {
+        return;
+    };
+    for derived in [false, true] {
+        let (mut a, other) = (
+            Scratch::create(&admin, "sha").await,
+            Scratch::create(&admin, "sho").await,
+        );
+        let app = format!("rv6a_{}_{derived}", std::process::id());
+        a.roles.push(app.clone());
+        let root = Pool::connect(&admin).await.unwrap();
+        for sql in [
+            format!("CREATE ROLE {app} LOGIN PASSWORD 'pw'"),
+            format!("ALTER DATABASE {} OWNER TO {app}", other.name),
+            format!("REVOKE ALL ON DATABASE {} FROM PUBLIC", a.name),
+            format!("GRANT ALL PRIVILEGES ON DATABASE {} TO {app}", a.name),
+        ] {
+            raw_execute_pool(&sql, Vec::new(), &root).await.unwrap();
+        }
+        // The fleet's migrator: the admin, inside the tenant database.
+        let migrator = Pool::connect(&a.url).await.unwrap();
+        raw_execute_pool(
+            &format!("GRANT ALL ON SCHEMA public TO {app}"),
+            Vec::new(),
+            &migrator,
+        )
+        .await
+        .unwrap();
+        let (base, _) = a.url.rsplit_once('@').unwrap();
+        let scheme = base.split_once("://").unwrap().0;
+        let rest = a.url.rsplit_once('@').unwrap().1;
+        let as_app = Pool::connect(&format!("{scheme}://{app}:pw@{rest}")).await.unwrap();
+        raw_execute_pool("CREATE TABLE items (id serial PRIMARY KEY)", Vec::new(), &as_app)
+            .await
+            .unwrap();
+        as_app.close().await;
+        let login = Login::new(LoginName::new(app.as_str()).unwrap());
+        let who = if derived {
+            AppLogin::Derived(login)
+        } else {
+            AppLogin::Shared(login)
+        };
+        let server = ServerHost::of_url(&a.url).unwrap();
+        secure_beside_migrator(&migrator, &who, &server)
+            .await
+            .unwrap();
+        let owner_here = count(
+            &migrator,
+            &format!("SELECT COUNT(*) FROM pg_tables WHERE tablename = 'items' AND tableowner = '{app}'"),
+        )
+        .await;
+        assert_eq!(owner_here, 0, "derived {derived}: items still the app login's");
+        let owns_other = count(
+            &root,
+            &format!(
+                "SELECT COUNT(*) FROM pg_database WHERE datname = '{}' \
+                 AND pg_get_userbyid(datdba) = '{app}'",
+                other.name
+            ),
+        )
+        .await;
+        assert_eq!(
+            owns_other,
+            i64::from(!derived),
+            "derived {derived}: the other database's owner"
+        );
+        migrator.close().await;
+        for sql in [
+            format!("ALTER DATABASE {} OWNER TO CURRENT_USER", other.name),
+        ] {
+            raw_execute_pool(&sql, Vec::new(), &root).await.unwrap();
+        }
+        root.close().await;
+        drop(other);
+        drop(a);
+    }
 }
 
 /// A migrator cannot take over a database its tenant login owns: refused up

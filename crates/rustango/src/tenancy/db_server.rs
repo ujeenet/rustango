@@ -791,6 +791,20 @@ impl TenantDatabase {
         }
     }
 
+    /// The login this record names: what every drop of it uses, never a
+    /// name derived again. `None` for a SQLite file.
+    ///
+    /// # Errors
+    /// [`TenancyError::Validation`] for a stored name no login may have.
+    pub(crate) fn login(&self) -> Result<Option<crate::sql::Login>, super::TenancyError> {
+        self.login_name
+            .clone()
+            .map(crate::sql::LoginName::new)
+            .transpose()
+            .map(|n| n.map(crate::sql::Login::new))
+            .map_err(|e| super::TenancyError::Validation(e.to_string()))
+    }
+
     /// The record of the database rustango made for `org`: by tenant id,
     /// else by slug while the record was never linked.
     ///

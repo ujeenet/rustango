@@ -831,6 +831,110 @@ impl LoginEmitter for Postgres {
         Some(format!("DROP OWNED BY {}", q(login.name().as_str())))
     }
 
+    fn takeover_sql(&self, login: &Login) -> Option<CompiledStatement> {
+        Some(CompiledStatement::with_text(
+            "SELECT d.datname::text, \
+                    (pg_catalog.pg_get_userbyid(d.datdba) = $1)::text, \
+                    (r.rolsuper OR r.rolcreatedb)::text \
+             FROM pg_catalog.pg_database d, pg_catalog.pg_roles r \
+             WHERE d.datname = current_database() AND r.rolname = current_user",
+            [login.name().as_str().to_owned()],
+        ))
+    }
+
+    /// Databases and tablespaces the login owns move too.
+    fn reassign_owned_sql(&self, login: &Login) -> Option<String> {
+        Some(format!(
+            "REASSIGN OWNED BY {} TO CURRENT_USER",
+            q(login.name().as_str())
+        ))
+    }
+
+    /// A table's `ALTER … OWNER` takes its serial and identity sequences.
+    fn owned_here_sql(&self, login: &Login) -> Option<CompiledStatement> {
+        let ext = |class: &str, oid: &str| {
+            format!(
+                "NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend e WHERE e.classid = \
+                 '{class}'::regclass AND e.objid = {oid} AND e.deptype = 'e')"
+            )
+        };
+        Some(CompiledStatement::with_text(
+            format!(
+                "WITH r AS (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1) \
+                 SELECT 'schema', pg_catalog.quote_ident(n.nspname), ''::text \
+                   FROM pg_catalog.pg_namespace n \
+                   WHERE n.nspowner = (SELECT oid FROM r) AND {USER_SCHEMA} \
+                     AND {} \
+                 UNION ALL SELECT CASE c.relkind WHEN 'v' THEN 'view' \
+                     WHEN 'm' THEN 'materialized view' WHEN 'S' THEN 'sequence' \
+                     WHEN 'f' THEN 'foreign table' ELSE 'table' END, \
+                   pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname), '' \
+                   FROM pg_catalog.pg_class c \
+                   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                   WHERE c.relowner = (SELECT oid FROM r) AND {USER_SCHEMA} \
+                     AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND {} \
+                     AND NOT (c.relkind = 'S' AND EXISTS (SELECT 1 FROM pg_catalog.pg_depend a \
+                       WHERE a.classid = 'pg_catalog.pg_class'::regclass AND a.objid = c.oid \
+                         AND a.deptype IN ('a', 'i'))) \
+                 UNION ALL SELECT 'routine', pg_catalog.quote_ident(n.nspname) || '.' \
+                     || pg_catalog.quote_ident(p.proname) || '(' \
+                     || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')', '' \
+                   FROM pg_catalog.pg_proc p \
+                   JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                   WHERE p.proowner = (SELECT oid FROM r) AND {USER_SCHEMA} AND {} \
+                 UNION ALL SELECT CASE t.typtype WHEN 'd' THEN 'domain' ELSE 'type' END, \
+                   pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(t.typname), '' \
+                   FROM pg_catalog.pg_type t \
+                   JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
+                   WHERE t.typowner = (SELECT oid FROM r) AND {USER_SCHEMA} \
+                     AND t.typtype IN ('d', 'e', 'r', 'm') AND {} \
+                 ORDER BY 1, 2",
+                ext("pg_catalog.pg_namespace", "n.oid"),
+                ext("pg_catalog.pg_class", "c.oid"),
+                ext("pg_catalog.pg_proc", "p.oid"),
+                ext("pg_catalog.pg_type", "t.oid"),
+            ),
+            [login.name().as_str().to_owned()],
+        ))
+    }
+
+    /// `object` as [`Self::owned_here_sql`] quotes it.
+    fn alter_owner_sql(&self, kind: &str, object: &str) -> Option<String> {
+        let what = match kind {
+            "schema" => "SCHEMA",
+            "table" => "TABLE",
+            "view" => "VIEW",
+            "materialized view" => "MATERIALIZED VIEW",
+            "sequence" => "SEQUENCE",
+            "foreign table" => "FOREIGN TABLE",
+            "routine" => "ROUTINE",
+            "type" => "TYPE",
+            "domain" => "DOMAIN",
+            "database" => return Some(format!("ALTER DATABASE {} OWNER TO CURRENT_USER", q(object))),
+            _ => return None,
+        };
+        Some(format!("ALTER {what} {object} OWNER TO CURRENT_USER"))
+    }
+
+    fn connect_grant_sql(&self, db: &DbIdent, to: &ServerAccount) -> Option<String> {
+        Some(format!(
+            "GRANT CONNECT ON DATABASE {} TO {}",
+            q(db.as_str()),
+            q(&to.user)
+        ))
+    }
+
+    fn schemas_named_sql(&self, names: &[&str]) -> Option<CompiledStatement> {
+        Some(CompiledStatement::with_text(
+            format!(
+                "SELECT nspname::text FROM pg_catalog.pg_namespace WHERE nspname IN ({}) \
+                 ORDER BY 1",
+                placeholders(names.len(), Some(1))
+            ),
+            names.iter().map(|n| (*n).to_owned()),
+        ))
+    }
+
     fn table_grant_sql(
         &self,
         privileges: &[&str],

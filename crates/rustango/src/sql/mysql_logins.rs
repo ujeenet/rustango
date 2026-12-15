@@ -582,6 +582,32 @@ impl LoginEmitter for MySql {
         None
     }
 
+    /// Databases and objects have definers, not owners.
+    fn takeover_sql(&self, _login: &Login) -> Option<CompiledStatement> {
+        None
+    }
+
+    fn reassign_owned_sql(&self, _login: &Login) -> Option<String> {
+        None
+    }
+
+    fn owned_here_sql(&self, _login: &Login) -> Option<CompiledStatement> {
+        None
+    }
+
+    fn alter_owner_sql(&self, _kind: &str, _object: &str) -> Option<String> {
+        None
+    }
+
+    /// Database grants give the right to connect.
+    fn connect_grant_sql(&self, _db: &DbIdent, _to: &ServerAccount) -> Option<String> {
+        None
+    }
+
+    fn schemas_named_sql(&self, _names: &[&str]) -> Option<CompiledStatement> {
+        None
+    }
+
     /// One statement per table: MySQL grants on one table at a time.
     fn table_grant_sql(
         &self,

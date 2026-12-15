@@ -2833,7 +2833,7 @@ where
     F: FnOnce(LockHeld) -> Fut,
     Fut: std::future::Future<Output = Result<R, MigrateError>>,
 {
-    hold_migrate_lock(pool, &LockScope::Session, Box::pin(body(LockHeld(())))).await
+    hold_migrate_lock(pool, &LockScope::Session, crate::migrate::boxed(|| body(LockHeld(())))).await
 }
 
 /// The migrate lock for the engine v2 runner: the same key, so v1 and v2
@@ -2847,7 +2847,7 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<R, MigrateError>>,
 {
-    hold_migrate_lock(pool, scope, Box::pin(body())).await
+    hold_migrate_lock(pool, scope, crate::migrate::boxed(|| body())).await
 }
 
 /// Which lock a run takes (6.6). Built from the target, never from the
@@ -2948,7 +2948,7 @@ where
         return hold_lock_session(pool, scope, body).await;
     }
     refuse_nested_lock()?;
-    hold_lock_session(pool, scope, Box::pin(LOCK_HELD.scope((), body))).await
+    hold_lock_session(pool, scope, crate::migrate::boxed(|| LOCK_HELD.scope((), body))).await
 }
 
 /// How often a held lock's session is checked while its run goes on.
@@ -3080,7 +3080,7 @@ where
             };
             let mut conn =
                 LockSession::<sqlx::PgConnection>::connect(&opts, connect_timeout).await?;
-            let pid = Box::pin(pg_lock_session(&mut conn, pg)).await?;
+            let pid = crate::migrate::boxed(|| pg_lock_session(&mut conn, pg)).await?;
             let mut held = LockSession::wait_on(conn, |conn| {
                 let sql = acquire.clone();
                 Box::pin(async move {
@@ -3098,7 +3098,7 @@ where
                 let unlock = crate::sql::audited::query_scalar::<_, bool>(release.clone())
                     .bind(key)
                     .fetch_one(held.conn());
-                let _ = Box::pin(bounded_release(ours.is_ok(), unlock)).await;
+                let _ = crate::migrate::boxed(|| bounded_release(ours.is_ok(), unlock)).await;
                 held.close(ours.is_ok()).await;
                 return match ours {
                     Ok(Err(e)) => Err(e.into()),
@@ -3106,7 +3106,7 @@ where
                 };
             }
             // Boxed, like `body`: these futures sit in every migrate's stack.
-            let run = Box::pin(while_held(
+            let run = crate::migrate::boxed(|| while_held(
                 held.conn(),
                 body,
                 LOCK_CHECK_EVERY,
@@ -3118,7 +3118,7 @@ where
             let unlock = crate::sql::audited::query_scalar::<_, bool>(release)
                 .bind(key)
                 .fetch_one(held.conn());
-            let released = Box::pin(bounded_release(run.answers, unlock)).await;
+            let released = crate::migrate::boxed(|| bounded_release(run.answers, unlock)).await;
             held.close(run.answers).await;
             after_release(run.result, released == Some(true))
         }
@@ -3150,7 +3150,7 @@ where
                 .await?;
             let check = crate::sql::mysql::session_lock_held_sql();
             // Boxed, like `body`: these futures sit in every migrate's stack.
-            let run = Box::pin(while_held(
+            let run = crate::migrate::boxed(|| while_held(
                 held.conn(),
                 body,
                 LOCK_CHECK_EVERY,
@@ -3173,7 +3173,7 @@ where
                 .bind(name)
                 .bind(&database)
                 .fetch_one(held.conn());
-            let released = Box::pin(bounded_release(run.answers, unlock)).await;
+            let released = crate::migrate::boxed(|| bounded_release(run.answers, unlock)).await;
             held.close(run.answers).await;
             after_release(run.result, released == Some(Some(1)))
         }
