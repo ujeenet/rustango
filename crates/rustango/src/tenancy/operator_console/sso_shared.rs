@@ -370,7 +370,24 @@ async fn render_list(
         Ok(r) => r,
         Err(e) => return server_error("operator_console", &e),
     };
-    let view: Vec<_> = rows.into_iter().map(|r| list_row(r, callbacks)).collect();
+    let central = crate::tenancy::sso_central::sso_central_host()
+        .ok()
+        .flatten();
+    let mut view = Vec::with_capacity(rows.len());
+    for r in rows {
+        let mut v = list_row(r, callbacks);
+        // A central row has one redirect URI, on the central host.
+        if let (Some(c), Some(id)) = (&central, v["id"].as_i64()) {
+            let source = crate::auth::sso::link::LinkSource::Shared;
+            if crate::tenancy::sso_central::uses_central(&state.registry, source, id).await
+                == Ok(true)
+            {
+                let slug = v["slug"].as_str().unwrap_or_default().to_owned();
+                v["callback"] = serde_json::json!({ "pattern": c.callback_uri(&slug) });
+            }
+        }
+        view.push(v);
+    }
     let mut ctx = base_ctx(state, op);
     ctx.insert("providers", &view);
     ctx.insert("creating", &true);

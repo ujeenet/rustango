@@ -96,7 +96,7 @@ impl CentralHost {
     }
 
     /// The IdP redirect URI for `slug`.
-    fn callback_uri(&self, slug: &str) -> String {
+    pub(crate) fn callback_uri(&self, slug: &str) -> String {
         format!("{}/sso/{slug}/callback", self.origin())
     }
 

@@ -39,6 +39,8 @@ test('a tenant user signs in through the central SSO host, once', async ({ page,
     await db.createDatabase(dbName);
     cli(['create-tenant', slug, '--database-url', databaseUrl(dbName), '--host-pattern', `${slug}.localhost`]);
     cli(['create-user', slug, 'ann', '--email', 'ann@corp.test', '--generate']);
+    // A tenant's first user is a superuser, and SSO never links one by email.
+    cli(['set-superuser', slug, 'ann', '--off']);
 
     await operatorSignIn(page);
     await page.goto('/sso-shared');
@@ -52,7 +54,10 @@ test('a tenant user signs in through the central SSO host, once', async ({ page,
     await page.locator('#sso_allow_email_link').check();
     await page.locator('#sso_central_callback').check();
     await page.getByRole('button', { name: 'Add provider' }).click();
-    await expect(page.getByRole('row').filter({ hasText: provider })).toBeVisible();
+    await expect(page.locator('tr.sso-row').filter({ hasText: provider })).toBeVisible();
+    // The IdP needs one redirect URI, on the central host.
+    const callback = `http://${cfg.centralHost}/sso/${provider}/callback`;
+    await expect(page.locator('tr.sso-callback-row').filter({ hasText: provider })).toContainText(callback);
 
     // A fresh browser on the tenant host.
     const tenant = await (await browser.newContext()).newPage();
@@ -77,7 +82,6 @@ test('a tenant user signs in through the central SSO host, once', async ({ page,
     expect(tenant.url()).not.toContain('sso_error');
     expect(await names()).toContain('rustango_tenant_session');
     expect(await names()).not.toContain('rustango_sso_bind');
-    const callback = `http://${cfg.centralHost}/sso/${provider}/callback`;
     expect(idp.redirects).toEqual([callback, callback]);
     expect(handoffs).toHaveLength(2);
 
