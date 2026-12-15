@@ -49,10 +49,10 @@
 //!
 //! #[derive(rustango::Model)]
 //! #[rustango(table = "posts")]
-//! struct Post {
+//! pub struct Post {
 //!     #[rustango(primary_key)]
-//!     id: rustango::Auto<i64>,
-//!     title: String,
+//!     pub id: rustango::Auto<i64>,
+//!     pub title: String,
 //! }
 //!
 //! # async fn demo(pool: Pool, form_data: HashMap<String, String>, post_id: i64) {
@@ -62,6 +62,7 @@
 //!     Ok(pk) => println!("created {pk:?}"),
 //!     Err(ModelFormError::Validation(errors)) => println!("{errors}"),
 //!     Err(ModelFormError::Database(e)) => eprintln!("{e}"),
+//!     Err(e) => eprintln!("{e}"),
 //! }
 //!
 //! // Update (provide the existing PK)
@@ -69,6 +70,7 @@
 //! let form = ModelForm::for_update(Post::SCHEMA, form_data, pk);
 //! let _ = form.save(&pool).await;
 //! # }
+//! # fn main() {}
 //! ```
 
 use std::collections::HashMap;

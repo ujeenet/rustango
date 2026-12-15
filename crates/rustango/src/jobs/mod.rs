@@ -203,7 +203,7 @@ impl JobId {
     }
 }
 
-/// Back from [`JobId::as_str`], e.g. to [`JobQueue::cancel`] a stored id.
+/// Back from [`JobId::as_str`], e.g. to [`JobSink::cancel`] a stored id.
 impl std::str::FromStr for JobId {
     type Err = std::convert::Infallible;
     fn from_str(s: &str) -> Result<Self, Self::Err> {

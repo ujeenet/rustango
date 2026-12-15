@@ -1,3 +1,5 @@
+// Driver-less builds keep only the tests that need no URL parsing.
+#![cfg_attr(not(feature = "postgres"), allow(dead_code, unused_imports))]
 use super::*;
 use crate::auth::signed_cookie::SessionSecret;
 use crate::sql::server::{DbIdent, ServerHost};
@@ -63,6 +65,7 @@ fn files_and_shared_logins_never_read_the_secret() {
     }
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_derived_login_gets_its_password_filled_in() {
     let d = deriver(false);
@@ -99,6 +102,7 @@ fn a_derived_login_gets_its_password_filled_in() {
     ));
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn the_previous_secret_is_the_fallback_and_makes_the_pool_expire() {
     let d = deriver(true);
@@ -114,6 +118,7 @@ fn the_previous_secret_is_the_fallback_and_makes_the_pool_expire() {
     assert_ne!(previous.expose(), login.url());
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn urls_a_derived_login_may_not_open_are_refused() {
     let d = deriver(false);
@@ -182,6 +187,7 @@ fn shared_urls_on_sockets_resolve_as_written() {
 }
 
 /// M2: no URL holder shows a password, current or previous.
+#[cfg(feature = "postgres")]
 #[test]
 fn url_holders_show_no_password() {
     let d = deriver(true);
@@ -222,6 +228,7 @@ fn url_holders_show_no_password() {
 }
 
 /// A recorded login other than the derived one is an unfinished adopt.
+#[cfg(feature = "postgres")]
 #[test]
 fn a_derived_login_must_match_its_record() {
     let d = deriver(false);
@@ -239,6 +246,7 @@ fn a_derived_login_must_match_its_record() {
 
 /// Mid-rotation the current secret's password is refused; the previous
 /// one logs in. Any other failure is not retried.
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn connect_falls_back_to_the_previous_secret_on_a_wrong_password() {
     let d = deriver(true);
@@ -312,6 +320,7 @@ impl sqlx::error::DatabaseError for Refused {
 
 /// The running app has no admin: a derived login the server refuses is
 /// `NotEnsured`; pg_hba is `LoginRefused`; other logins keep the driver error.
+#[cfg(feature = "postgres")]
 #[test]
 fn a_refused_derived_login_is_typed() {
     let err = |code| sqlx::Error::Database(Box::new(Refused(code)));
@@ -331,12 +340,18 @@ fn a_refused_derived_login_is_typed() {
     assert!(derived
         .refused("acme", ConnectFault::NoSuchDatabase)
         .is_none());
-    // MySQL 1044: no rights on its own database, so not ensured.
+    let shared = resolve("postgres://app:pw@h/acme", false, &d).unwrap();
+    assert!(shared.refused("acme", ConnectFault::AuthFailed).is_none());
+}
+
+/// MySQL 1044: no rights on its own database, so not ensured.
+#[cfg(feature = "mysql")]
+#[test]
+fn a_mysql_login_refused_its_database_is_not_ensured() {
+    let d = deriver(false);
     let mysql = resolve("mysql://h:3306/acme", true, &d).unwrap();
     assert!(matches!(
         mysql.refused("acme", ConnectFault::NoSuchDatabase),
         Some(LoginError::NotEnsured { .. })
     ));
-    let shared = resolve("postgres://app:pw@h/acme", false, &d).unwrap();
-    assert!(shared.refused("acme", ConnectFault::AuthFailed).is_none());
 }

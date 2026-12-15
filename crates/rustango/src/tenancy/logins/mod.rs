@@ -1,6 +1,7 @@
 //! Tenant logins on every backend: how a tenant logs in (`TenantAuth`),
-//! its derived name and password ([`LoginDeriver`]) and the reach it gets
-//! (`GrantPlan`). Nothing here matches on the backend.
+//! its derived name and password
+//! ([`LoginDeriver`](crate::tenancy::logins::LoginDeriver)) and the reach
+//! it gets (`GrantPlan`). Nothing here matches on the backend.
 
 mod admin;
 mod auth;

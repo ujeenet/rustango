@@ -314,6 +314,7 @@ mod tests {
 
     /// The console's filter inputs must not take the full-width form-control
     /// rule, or the audit filter stacks one field per line.
+    #[cfg(feature = "admin")]
     #[test]
     fn console_filter_bar_inputs_stay_on_one_line() {
         let theme = THEME_CSS;

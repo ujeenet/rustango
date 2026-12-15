@@ -23,7 +23,7 @@ test.beforeEach(async ({ page }) => {
 async function signIn(page: Page) {
   await page.goto('/login');
   await page.getByLabel('Username').fill(cfg.operator.username);
-  await page.getByLabel('Password').fill(cfg.operator.password);
+  await page.getByLabel('Password', { exact: true }).fill(cfg.operator.password);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
 }
@@ -59,7 +59,7 @@ async function tenantPage(browser: Browser) {
 async function tenantSignIn(page: Page, slug: string, username: string, password: string) {
   await page.goto(`${cfg.tenantBase(slug)}/login`);
   await page.getByLabel('Username').fill(username);
-  await page.getByLabel('Password').fill(password);
+  await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.waitForLoadState();
 }

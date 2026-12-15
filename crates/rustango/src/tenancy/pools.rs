@@ -3764,7 +3764,7 @@ mod tests {
 
     /// A fleet of shared logins never reads the login secret; a derived
     /// login without one is refused, typed, and gets its password with one.
-    #[cfg(feature = "sqlite")]
+    #[cfg(all(feature = "sqlite", feature = "postgres"))]
     #[tokio::test]
     async fn only_derived_logins_read_the_secret() {
         use super::super::logins::{LoginDeriver, LoginError, SecretError};
@@ -3811,7 +3811,7 @@ mod tests {
     }
 
     /// A derived login other than the one its record names is refused.
-    #[cfg(feature = "sqlite")]
+    #[cfg(all(feature = "sqlite", feature = "postgres"))]
     #[tokio::test]
     async fn a_derived_login_is_held_to_its_record() {
         use super::super::logins::LoginError;

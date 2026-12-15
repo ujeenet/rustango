@@ -139,6 +139,8 @@ impl TenantAuth {
 
 #[cfg(test)]
 mod tests {
+    // Driver-less builds keep only the tests that need no URL parsing.
+    #![cfg_attr(not(feature = "postgres"), allow(dead_code, unused_imports))]
     use super::*;
     use crate::auth::signed_cookie::SessionSecret;
     use crate::sql::server::ServerHost;
@@ -184,6 +186,7 @@ mod tests {
         )
     }
 
+    #[cfg(feature = "postgres")]
     #[test]
     fn parse_table() {
         let own = deriver().login_for(&acme(), LoginGeneration::ZERO);
@@ -253,6 +256,7 @@ mod tests {
     }
 
     /// Only a URL naming an `rgo_t_` user reads the secret.
+    #[cfg(feature = "postgres")]
     #[test]
     fn only_a_derived_user_reads_the_secret() {
         let unset = || Err(LoginError::Secret(super::super::SecretError::Missing));
