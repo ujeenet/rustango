@@ -403,6 +403,14 @@ async fn migrate_adopts_an_older_jobs_table(backend: Backend) {
             eprintln!("skipping — backend URL unset");
             return;
         };
+        // Engine v1 still runs where the server refuses engine v2 (MariaDB).
+        if verb[0] == "dbmigrate"
+            && rustango::testkit::matrix::Needs::EngineV2
+                .unmet(&pool, "migrate_adopts_an_older_jobs_table (dbmigrate)")
+                .await
+        {
+            continue;
+        }
         let dir = tmp.path().join("app/migrations");
         std::fs::create_dir_all(&dir).unwrap();
         let (id, json, now) = match pool.dialect().kind() {

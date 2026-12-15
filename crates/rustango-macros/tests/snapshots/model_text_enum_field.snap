@@ -1,4 +1,5 @@
 impl ::rustango::__rt::core::Model for Task {
+    const TABLE: &'static str = "snap_task";
     const SCHEMA: &'static ::rustango::__rt::core::ModelSchema = &{
         ::rustango::__rt::core::ModelSchema::from_parts(::rustango::__rt::core::ModelSchemaParts {
             name: "Task",
@@ -187,6 +188,11 @@ impl ::rustango::__rt::core::Model for Task {
         })
     };
 }
+const _: () = ::core::assert!(
+    ::rustango::__rt::core::str_eq(< Task as ::rustango::__rt::core::Model > ::TABLE, <
+    Task as ::rustango::__rt::core::Model > ::SCHEMA.table,),
+    "`Model::TABLE` must equal `SCHEMA.table`",
+);
 impl Task {
     /// Start a new `QuerySet` over this model.
     #[must_use]

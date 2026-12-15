@@ -302,6 +302,11 @@ async fn schema_mode_admin_refuses_grant_escalation() {
     let url = std::env::var("DATABASE_URL").unwrap();
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
+    // A tenant table has no business in `public`: with an extension there it blocks the pool.
+    sqlx::query("DROP TABLE IF EXISTS public.ten_admin_widget")
+        .execute(&pool)
+        .await
+        .unwrap();
     let schema = unique("admin_grants");
     drop_schema(&pool, &schema).await;
     let slug = unique("grants");

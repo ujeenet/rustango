@@ -235,10 +235,22 @@ async fn own_table(
         .await
         .map_err(JobError::Store)?;
     if cols.is_empty() {
-        let probe = format!(
-            "SELECT 1 FROM {} LIMIT 0",
-            pool.dialect().quote_ident(table)
-        );
+        let d = pool.dialect();
+        // Qualified: an unqualified name would reach `public`'s table on a schema tenant.
+        let own = match d.own_schema_sql() {
+            Some(sql) => crate::sql::raw_query_pool::<(Option<String>,)>(sql, Vec::new(), pool)
+                .await
+                .map_err(JobError::Store)?
+                .into_iter()
+                .next()
+                .and_then(|(n,)| n),
+            None => None,
+        };
+        let target = match own {
+            Some(schema) => format!("{}.{}", d.quote_ident(&schema), d.quote_ident(table)),
+            None => d.quote_ident(table),
+        };
+        let probe = format!("SELECT 1 FROM {target} LIMIT 0");
         return Err(
             match crate::sql::raw_query_pool::<(i32,)>(&probe, Vec::new(), pool).await {
                 Err(e) if e.is_permission_denied() => JobError::Store(e),

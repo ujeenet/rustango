@@ -467,8 +467,9 @@ async fn superuser_login_grants_read_write_admin() {
     assert!(body.contains("rw_marker"), "row should render: {body}");
     // Superuser sees the "+ new" link.
     assert!(
-        body.replace("&#x2F;", "/")
-            .contains(r#"<a href="/__admin/tenauth_widget/new">"#),
+        body.replace("&#x2F;", "/").contains(
+            r#"<a href="/__admin/tenauth_widget/new" class="btn btn-primary btn-sm add-link">"#
+        ),
         "superuser should see write-link, got: {body}"
     );
 

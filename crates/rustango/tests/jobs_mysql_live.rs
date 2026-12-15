@@ -67,6 +67,16 @@ impl Job for MysqlDispatchInc {
 }
 
 #[derive(Serialize, Deserialize)]
+struct MysqlClaimNoop;
+
+impl Job for MysqlClaimNoop {
+    const NAME: &'static str = "mysql_live:claim_noop";
+    async fn run(&self) -> Result<(), JobError> {
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 struct MysqlPendingInc;
 
 impl Job for MysqlPendingInc {
@@ -223,6 +233,7 @@ async fn claims_take_no_gap_locks_on_mysql() {
         .expect("a locked row");
     }
     let q = PgJobQueue::with_workers(pool.clone(), 4).poll_interval(Duration::from_millis(5));
+    q.register::<MysqlClaimNoop>().await;
     q.start().await;
     let mut levels = std::collections::BTreeSet::new();
     let mut slowest = Duration::ZERO;
@@ -237,6 +248,8 @@ async fn claims_take_no_gap_locks_on_mysql() {
         .await
         .expect("innodb_trx");
         levels.extend(seen);
+        // InnoDB refreshes `innodb_trx` only when it was last read 0.1 s ago.
+        tokio::time::sleep(Duration::from_millis(110)).await;
         let t = std::time::Instant::now();
         sqlx::query("INSERT INTO rustango_jobs (name, payload, max_attempts, run_at) VALUES ('later', '{}', 5, ?)")
             .bind(chrono::Utc::now() + chrono::Duration::hours(1))
@@ -244,6 +257,15 @@ async fn claims_take_no_gap_locks_on_mysql() {
             .await
             .expect("insert");
         slowest = slowest.max(t.elapsed());
+        // A due row to claim: a claim that locks a row is one InnoDB lists.
+        sqlx::query(
+            "INSERT INTO rustango_jobs (name, payload, max_attempts, run_at) \
+             VALUES ('mysql_live:claim_noop', 'null', 5, ?)",
+        )
+        .bind(chrono::Utc::now() - chrono::Duration::seconds(1))
+        .execute(my)
+        .await
+        .expect("a due row");
     }
     q.shutdown().await;
     assert!(!levels.is_empty(), "no claim was seen in flight");

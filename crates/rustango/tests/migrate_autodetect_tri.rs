@@ -4432,11 +4432,23 @@ async fn fk_column_rename_frees_the_old_name(pool: &Pool) {
         .hand(
             pool,
             with(vec![id(), col("writer_id", "i64", fk(a))]),
-            vec![SchemaChange::RenameColumn {
-                table: b.into(),
-                old_column: "author_id".into(),
-                new_column: "writer_id".into(),
-            }],
+            vec![
+                SchemaChange::RenameColumn {
+                    table: b.into(),
+                    old_column: "author_id".into(),
+                    new_column: "writer_id".into(),
+                },
+                // The FK's index moves to the name the snapshot gives it.
+                serde_json::from_value(json!({"CreateIndex": {
+                    "name": "mad_fo_book_writer_id_idx", "table": b,
+                    "columns": ["writer_id"], "unique": false,
+                }}))
+                .unwrap(),
+                SchemaChange::DropIndex {
+                    name: "mad_fo_book_author_id_idx".into(),
+                    table: b.into(),
+                },
+            ],
             None,
         )
         .await

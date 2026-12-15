@@ -123,17 +123,9 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
     }
     // Secret references (`env://…`) resolve to connect; only the
     // reference is printed and stored (#2384).
-    let (source_ref, source_url) = match current {
-        StorageMode::Schema => (registry_url.to_owned(), registry_url.to_owned()),
-        StorageMode::Database => (
-            org.database_url.clone().unwrap_or_default(),
-            // Mid-rotation a derived login may still be on the previous secret.
-            pools
-                .pool_login(&org)
-                .await?
-                .live_url(&org.slug, std::time::Duration::from_secs(10))
-                .await?,
-        ),
+    let source_ref = match current {
+        StorageMode::Schema => registry_url.to_owned(),
+        StorageMode::Database => org.database_url.clone().unwrap_or_default(),
     };
     let source_schema = match current {
         StorageMode::Schema => Some(SchemaName::existing(org.effective_schema())?),
@@ -201,6 +193,18 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
         writeln!(writer, "  [dry-run] no changes — exit.")?;
         return Ok(());
     }
+    // Connects, so after every refusal above.
+    let source_url = match current {
+        StorageMode::Schema => registry_url.to_owned(),
+        // Mid-rotation a derived login may still be on the previous secret.
+        StorageMode::Database => {
+            pools
+                .pool_login(&org)
+                .await?
+                .live_url(&org.slug, std::time::Duration::from_secs(10))
+                .await?
+        }
+    };
     // Sealed like a created tenant's; after the dry-run, which stores nothing.
     let target_stored = match parsed.target {
         StorageMode::Database => Some(

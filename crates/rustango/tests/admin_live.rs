@@ -510,6 +510,8 @@ async fn create_submit_for_auto_pk_assigns_pk_and_redirects() {
         "expected /__admin/admin_widget/<id>, got `{location}`"
     );
     let pk: i64 = location[prefix.len()..]
+        .strip_suffix("?_notice=created")
+        .expect("the created notice")
         .parse()
         .expect("redirect should include numeric PK");
     assert!(pk > 0, "expected server-assigned positive PK, got `{pk}`");
@@ -552,7 +554,7 @@ async fn create_submit_inserts_row_and_redirects() {
         .unwrap()
         .to_str()
         .unwrap();
-    assert_eq!(location, "/__admin/admin_user/42");
+    assert_eq!(location, "/__admin/admin_user/42?_notice=created");
 
     // Verify the row landed via direct sqlx.
     let row = sqlx::query("SELECT name, age, is_active FROM admin_user WHERE id = 42")
@@ -618,7 +620,7 @@ async fn create_submit_validation_error_re_renders_form() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = body_string(response).await;
     assert!(
-        body.contains("out of range"),
+        body.contains("field `AdminUser.age` value 200 is not between 0 and 150"),
         "missing validation error: {body}",
     );
     // The submitted values should be preserved in the re-rendered form.
@@ -692,7 +694,7 @@ async fn edit_submit_updates_row_and_redirects() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         response.headers().get(header::LOCATION).unwrap(),
-        "/__admin/admin_user/1",
+        "/__admin/admin_user/1?_notice=saved",
     );
 
     let row = sqlx::query("SELECT name, age FROM admin_user WHERE id = 1")
@@ -721,7 +723,7 @@ async fn delete_submit_removes_row_and_redirects() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         response.headers().get(header::LOCATION).unwrap(),
-        "/__admin/admin_user",
+        "/__admin/admin_user?_notice=deleted",
     );
 
     let count: i64 = sqlx::query("SELECT COUNT(*) FROM admin_user")
@@ -1459,7 +1461,8 @@ async fn fk_falls_back_to_raw_when_target_hidden() {
     );
     // Raw author_id renders.
     assert!(
-        body.contains("<td>1</td>") && body.contains("<td>2</td>"),
+        body.contains(r#"<td data-label="Author ID">1</td>"#)
+            && body.contains(r#"<td data-label="Author ID">2</td>"#),
         "raw author_id missing: {body}",
     );
 
@@ -1616,7 +1619,7 @@ async fn field_filter_keeps_only_matching_rows() {
     assert!(body.contains("bob"), "bob should match: {body}");
     assert!(!body.contains("alice"), "alice should not match: {body}");
     assert!(
-        body.contains("<code>is_active=false</code>"),
+        body.contains(r#"<span class="chip" data-key="is_active"><b>Is active</b> No "#),
         "missing filter badge: {body}",
     );
 
@@ -1789,14 +1792,20 @@ async fn list_display_attr_renders_only_named_columns() {
         .unwrap();
     let body = body_string(resp).await;
     let head = body.split("<tbody").next().expect("tbody marker present");
-    assert!(head.contains(">name<"), "name column missing: {head}");
-    assert!(head.contains(">color<"), "color column missing: {head}");
     assert!(
-        !head.contains(">id<"),
+        head.contains(r#"<th scope="col">Name</th>"#),
+        "name column missing: {head}"
+    );
+    assert!(
+        head.contains(r#"<th scope="col">Color</th>"#),
+        "color column missing: {head}"
+    );
+    assert!(
+        !head.contains(r#"<th scope="col">ID"#),
         "id should be hidden by list_display: {head}"
     );
     assert!(
-        !head.contains(">notes<"),
+        !head.contains(r#"<th scope="col">Notes</th>"#),
         "notes should be hidden by list_display: {head}"
     );
 
@@ -1885,9 +1894,14 @@ async fn no_admin_attr_falls_back_to_all_scalar_fields() {
         .unwrap();
     let body = body_string(resp).await;
     let head = body.split("<tbody").next().expect("tbody marker present");
-    for col in ["id", "name", "age", "is_active"] {
+    for col in [
+        r#"<th scope="col">ID <small>(pk)</small></th>"#,
+        r#"<th scope="col">Name</th>"#,
+        r#"<th class="num" scope="col">Age</th>"#,
+        r#"<th scope="col">Is active</th>"#,
+    ] {
         assert!(
-            head.contains(&format!(">{col}")),
+            head.contains(col),
             "expected default-list_display column `{col}`: {head}"
         );
     }
@@ -1916,7 +1930,7 @@ async fn sidebar_renders_on_admin_pages() {
             .unwrap();
         let body = body_string(resp).await;
         assert!(
-            body.contains(r#"<aside class="sidebar">"#),
+            body.contains(r#"<aside class="sidebar" aria-label="Admin navigation">"#),
             "sidebar missing on `{path}`: {body}"
         );
     }
@@ -1964,15 +1978,19 @@ async fn list_filter_attr_renders_facet_card_with_distinct_values() {
         .await
         .unwrap();
     let body = body_string(resp).await;
-    assert!(body.contains("By color"), "facet header missing: {body}");
+    assert!(
+        body.contains("<h4>Color</h4>"),
+        "facet header missing: {body}"
+    );
+    // Each color appears once, so each value counts 1.
     for color in ["red", "green", "blue"] {
         assert!(
-            body.contains(&format!(">{color}<")),
+            body.contains(&format!(
+                r#"<a href="/__admin/admin_showcase?color={color}">{color}<span class="count">1</span></a>"#
+            )),
             "facet value `{color}` missing: {body}"
         );
     }
-    // Each color appears once; the count should read `(1)` next to it.
-    assert!(body.contains("(1)"), "facet count `(1)` missing: {body}");
 
     migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
@@ -2080,7 +2098,7 @@ async fn delete_selected_action_removes_named_rows() {
         resp.headers()
             .get(header::LOCATION)
             .and_then(|v| v.to_str().ok()),
-        Some("/__admin/admin_showcase"),
+        Some("/__admin/admin_showcase?_notice=deleted"),
     );
 
     let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM admin_showcase")
