@@ -34,6 +34,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `Org.login_generation` (default 0) rotates one tenant's derived login password; the `rustango_orgs` fingerprint includes it, so other pods rebuild that tenant's pools. It is read-only in the admin and the operator console.
 - `ConnectFault::LoginNotAllowed`: the server lets the login in from nowhere here (PostgreSQL `28000`, MySQL `1130`).
 - Database tenants whose URL names their `rgo_t_` login get its password filled in. Pools, `migrate-tenants`, background pools, decommission, `migrate-tenant-storage` and the console's connection test fall back to `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS`'s on a refused password; a missing login is `LoginError::NotEnsured`, a login other than the recorded one `LoginError::RecordMismatch`. The secret is read only for such tenants.
+- `ensure-tenant-roles` covers database tenants on every backend, with `--tenant`, `--check` (read-only; exits non-zero while a tenant is shared or not isolated; logs in as each login and, when it migrates, creates and drops a table), `--adopt` (moves a shared or pre-0.96 tenant to its own derived login without downtime, recreating MySQL views, routines, triggers and events under it and handing Postgres ownership over after the switch), `--rotate` / `--discard-old` (fleet secret rotation) and `--rotate-generation` (one tenant). Adopt and generation runs are recorded (`RunKind::AdoptLogin`, `RunKind::RotateLogin`).
 
 ### Changed
 
@@ -60,6 +61,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Past the count cap a list shows "10,000+ rows", a pager without a last page, and facets without counts (bools and choices from the schema, FK values from the target table); no GROUP BY runs over the big table.
 - `JobQueue` is split into `JobRegistry` (`register`, `register_with`) and `JobSink` (`dispatch`, `enqueue`, `dispatch_at`, `cancel`); `JobQueue` keeps `start`, `shutdown` and `pending_count`. The email and webhook job helpers take the narrower trait.
 - `register_with` closures receive the run's `JobCtx`: `|job: T, ctx: JobCtx|`.
+
+### Removed
+
+- `rotate-tenant-password`, `server_tenant::rotate_tenant_password` / `rotate_password_recorded` / `rotate_password_in_run`, `TenantProvisioner::rotate_password_in_run` and the console's "Rotate database password" button: tenant passwords are derived now; `ensure-tenant-roles --adopt` moves a tenant onto its derived login and `--rotate-generation` rotates it.
 
 ### Fixed
 

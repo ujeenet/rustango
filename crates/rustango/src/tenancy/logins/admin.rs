@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use crate::core::tenant::Org;
 use crate::sql::connect_diagnosis::{classify, ConnectFault};
 use crate::sql::logins::{
-    AdminStmt, Allowed, At, Grant, GrantTarget, Grantee, Held, LoginEmitter, Object, Planned,
-    Privileges, ServerCaps,
+    AdminStmt, Allowed, At, Defined, Grant, GrantTarget, Grantee, Held, LoginEmitter, Object,
+    Planned, Privileges, Rebuild, ServerCaps,
 };
 use crate::sql::server::{DbIdent, Login, LoginScope, Rights, ServerAccount};
 use crate::sql::{
@@ -33,6 +33,17 @@ const LOCK_POLL: Duration = Duration::from_millis(250);
 
 /// One catalog row: `(kind, object, privilege)`.
 type Row = (String, String, String);
+
+/// A `definer_source_sql` row: up to four text columns.
+type SourceRow = (Option<String>, Option<String>, Option<String>, Option<String>);
+
+/// One object [`LoginAdmin::definer_plan`] found, and how it is recreated.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub(crate) struct DefinerRebuild {
+    pub(crate) name: String,
+    pub(crate) rebuild: Rebuild,
+}
 
 /// Who makes the grants inside a tenant database: the admin, or the
 /// owner of its objects (the migrator, holding them `WITH GRANT OPTION`).
@@ -411,7 +422,6 @@ fn revoke_plan(
 }
 
 /// A target as an operator names it.
-#[cfg_attr(not(test), allow(dead_code))] // database mode uses it next
 fn target_name(t: &GrantTarget) -> String {
     match t {
         GrantTarget::Sibling { name, .. } => name.as_str().to_owned(),
@@ -472,6 +482,16 @@ pub(crate) struct Revoked {
 enum Probe {
     Ok,
     WrongPassword,
+    /// It logged in but could not create and drop a table.
+    CannotCreate,
+}
+
+/// A table name the create probe may use once.
+fn probe_table() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    format!("rgo_login_probe_{:x}{nanos:x}", std::process::id())
 }
 
 /// Admin pools inside tenant databases, opened once per operation.
@@ -696,17 +716,23 @@ impl LoginAdmin {
         }
         // Altered only when refused: RETAIN belongs to `rotate`, never here.
         let mut password_reset = false;
-        if let Probe::WrongPassword = self.probe(login, probe).await? {
+        let create = plan.own_rights() == Rights::Migrate;
+        let mut probed = self.probe(login, probe, create).await?;
+        if let Probe::WrongPassword = probed {
             let sql = e.alter_login_password_sql(&self.caps, l, login.current(), false);
             locked.exec(&sql, LoginStep::SetPassword).await?;
             password_reset = true;
-            if let Probe::WrongPassword = self.probe(login, probe).await? {
+            probed = self.probe(login, probe, create).await?;
+            if let Probe::WrongPassword = probed {
                 return Err(LoginError::SecretMismatch {
                     login: l.name().clone(),
                 });
             }
         }
         let rules = plan_rules(e, &self.caps, plan);
+        if let Probe::CannotCreate = probed {
+            return Err(self.cannot_create(l, plan));
+        }
         let fleet: Vec<Planned> = fleet
             .0
             .iter()
@@ -943,10 +969,15 @@ impl LoginAdmin {
         }
     }
 
-    /// Log in as `login` and run one query. A database the login may not
-    /// open yet (MySQL 1044 before the migrator's first table) still
-    /// proves the password.
-    async fn probe(&self, login: &TenantLogin, at: ProbeAt<'_>) -> Result<Probe, LoginError> {
+    /// Log in as `login` and run one query; with `create`, also create and
+    /// drop a table. A database the login may not open yet (MySQL 1044
+    /// before the migrator's first table) still proves the password.
+    async fn probe(
+        &self,
+        login: &TenantLogin,
+        at: ProbeAt<'_>,
+        create: bool,
+    ) -> Result<Probe, LoginError> {
         let connected = match at {
             ProbeAt::Url(url) => {
                 let url = url.with_login(login);
@@ -978,9 +1009,34 @@ impl LoginAdmin {
         };
         // Run, not decoded: `SELECT 1` is INT4 on Postgres, BIGINT on MySQL.
         let one = raw_execute_pool("SELECT 1", Vec::new(), &pool).await;
+        let made = match (&one, create) {
+            (Ok(_), true) => {
+                let [make, drop] = self.emitter.probe_table_sql(&probe_table());
+                match raw_execute_pool(&make, Vec::new(), &pool).await {
+                    Ok(_) => raw_execute_pool(&drop, Vec::new(), &pool).await.is_ok(),
+                    Err(_) => false,
+                }
+            }
+            _ => true,
+        };
         pool.close().await;
         one.map_err(|e| LoginError::at(LoginStep::Connect, &e))?;
-        Ok(Probe::Ok)
+        Ok(if made { Probe::Ok } else { Probe::CannotCreate })
+    }
+
+    /// The login cannot create in its own database: the own grant fixes it.
+    fn cannot_create(&self, login: &Login, plan: &GrantPlan) -> LoginError {
+        let own = target_name(&plan.grants()[0].on);
+        let fix_sql = self
+            .emitter
+            .grant_sql(&self.caps, &plan.grants()[0], &login.account())
+            .map(|stmts| stmts.into_iter().map(|s| s.sql).collect())
+            .unwrap_or_default();
+        LoginError::MissingRights {
+            login: login.name().clone(),
+            missing: vec![format!("CREATE in {own}")],
+            fix_sql,
+        }
     }
 
     /// Run `stmts` where each says ([`Self::at`]).
@@ -1269,6 +1325,287 @@ impl LoginAdmin {
                 objects: after.defines,
             })
         }
+    }
+
+    /// Read-only: what `login` holds and reaches against `plan`, then a log
+    /// in as it (and, when it migrates, a table created and dropped).
+    ///
+    /// # Errors
+    /// [`LoginError::SecretMismatch`] when it refuses its derived password,
+    /// [`LoginError::LoginRefused`], or a failed catalog read.
+    pub(crate) async fn check(
+        &self,
+        login: &TenantLogin,
+        plan: &GrantPlan,
+        probe: ProbeAt<'_>,
+    ) -> Result<LoginReport, LoginError> {
+        let mut inside = Inside::new();
+        let read = async {
+            let mut on = match At::home_of(plan.scope()) {
+                At::Server => On::Pool(&self.pool),
+                At::Database(db) => On::Pool(self.inside(&mut inside, &db).await?),
+            };
+            self.read_report(&mut on, login.login(), plan).await
+        }
+        .await;
+        close_all(inside).await;
+        let mut report = read?;
+        match self
+            .probe(login, probe, plan.own_rights() == Rights::Migrate)
+            .await?
+        {
+            Probe::Ok => {}
+            Probe::WrongPassword => {
+                return Err(LoginError::SecretMismatch {
+                    login: login.login().name().clone(),
+                })
+            }
+            Probe::CannotCreate => report
+                .missing
+                .push(format!("CREATE in {}", target_name(&plan.grants()[0].on))),
+        }
+        Ok(report)
+    }
+
+    /// Let `login` reach rows of objects the admin may grant on, in the
+    /// plan's own database: at adopt, while another login still owns them.
+    ///
+    /// # Errors
+    /// [`LoginError::LockBusy`], or a failed step.
+    pub(crate) async fn bridge(&self, login: &Login, plan: &GrantPlan) -> Result<(), LoginError> {
+        let rows = Grant::new(GrantTarget::Own(plan.scope().clone()), Rights::Rows);
+        let mut locked = self.lock(login).await?;
+        let except = ledger_tables(plan);
+        let done = Box::pin(self.grant_objects(
+            &rows,
+            &login.account(),
+            Grantor::Admin,
+            &except,
+            &mut locked,
+        ))
+        .await;
+        let unlocked = locked.unlock().await;
+        done?;
+        unlocked
+    }
+
+    /// Make the admin act for `role`'s objects (see
+    /// [`LoginEmitter::act_for_sql`]). Returns the revoke to run after,
+    /// `None` when it already could or the backend has no owners.
+    ///
+    /// # Errors
+    /// [`LoginError::CannotSetRole`] when the grant is refused.
+    pub(crate) async fn act_for(
+        &self,
+        role: &Login,
+        inherit: bool,
+    ) -> Result<Option<String>, LoginError> {
+        let Some(act) = self.emitter.act_for_sql(&self.caps, role, inherit) else {
+            return Ok(None);
+        };
+        let held: Vec<(String,)> = query(&self.pool, &act.held, LoginStep::ReadCatalog).await?;
+        if held.first().is_some_and(|(h,)| h == "yes") {
+            return Ok(None);
+        }
+        // Mapped by step: Postgres reuses 42501 for every refusal.
+        exec(&self.pool, &act.grant, LoginStep::Grant)
+            .await
+            .map_err(|_| LoginError::CannotSetRole {
+                role: role.name().clone(),
+            })?;
+        Ok(Some(act.revoke))
+    }
+
+    /// Undo [`Self::act_for`]; a failure is the admin's own membership
+    /// left behind, so it is reported, never fatal.
+    pub(crate) async fn stop_acting(&self, revokes: Vec<String>) -> Vec<String> {
+        let mut left = Vec::new();
+        for sql in revokes {
+            if exec(&self.pool, &sql, LoginStep::Revoke).await.is_err() {
+                left.push(sql);
+            }
+        }
+        left
+    }
+
+    /// Every object in `db` that runs as a login other than `keep`, with
+    /// how to recreate it: read before anything changes.
+    ///
+    /// # Errors
+    /// [`LoginError::UntrustedFunctionCreators`] when a trigger or function
+    /// could not be recreated, [`LoginError::DefinerRebuild`] for a text
+    /// that does not parse, or a failed read.
+    pub(crate) async fn definer_plan(
+        &self,
+        db: &DbIdent,
+        keep: &[Login],
+    ) -> Result<Vec<DefinerRebuild>, LoginError> {
+        let e = self.emitter;
+        let q = e.foreign_definers_sql(db, keep);
+        let mut inside = Inside::new();
+        let done = async {
+            let on = match &q.at {
+                At::Server => &self.pool,
+                At::Database(db) => self.inside(&mut inside, db).await?,
+            };
+            let rows: Vec<Row> = query(on, &q.stmt, LoginStep::ReadCatalog).await?;
+            let found: Vec<(Defined, String)> = rows
+                .into_iter()
+                .filter_map(|(kind, name, _)| Defined::parse(&kind).map(|k| (k, name)))
+                .collect();
+            let untrusted = self.caps.log_bin && !self.caps.log_bin_trust_function_creators;
+            if untrusted && found.iter().any(|(k, _)| k.needs_trusted_creator()) {
+                return Err(LoginError::UntrustedFunctionCreators);
+            }
+            let mut out = Vec::new();
+            for (kind, name) in found {
+                let Some(stmt) = e.definer_source_sql(db, kind, &name) else {
+                    continue;
+                };
+                let rows: Vec<SourceRow> = query(on, &stmt, LoginStep::ReadCatalog).await?;
+                // Gone since the list was read: nothing to rebuild.
+                let Some((a, b, c, d)) = rows.into_iter().next() else {
+                    continue;
+                };
+                let row = [a, b, c, d];
+                let rebuild = e.rebuild_definer_sql(kind, &name, &row).ok_or_else(|| {
+                    LoginError::DefinerRebuild {
+                        object: name.clone(),
+                        original_sql: row.iter().flatten().cloned().collect::<Vec<_>>().join(" "),
+                    }
+                })?;
+                out.push(DefinerRebuild { name, rebuild });
+            }
+            Ok(out)
+        }
+        .await;
+        close_all(inside).await;
+        done
+    }
+
+    /// Recreate each of `plan` on one connection of `session`, the new
+    /// definer's, then confirm none still runs as another login.
+    ///
+    /// # Errors
+    /// [`LoginError::DefinerRebuild`] naming the object, with its original SQL.
+    pub(crate) async fn rebuild_definers(
+        &self,
+        session: &Pool,
+        db: &DbIdent,
+        keep: &[Login],
+        plan: &[DefinerRebuild],
+    ) -> Result<(), LoginError> {
+        let failed = |d: &DefinerRebuild| LoginError::DefinerRebuild {
+            object: d.name.clone(),
+            original_sql: d.rebuild.original.clone(),
+        };
+        for d in plan {
+            let Ok(mut conn) = session.acquire().await else {
+                return Err(failed(d));
+            };
+            // A lock or session mode left by a failed step dies with it.
+            conn.close_on_drop();
+            // MySQL refuses CREATE TRIGGER/EVENT and LOCK TABLES prepared.
+            for sql in &d.rebuild.stmts {
+                if conn.execute_unprepared(sql).await.is_err() {
+                    return Err(failed(d));
+                }
+            }
+        }
+        let q = self.emitter.foreign_definers_sql(db, keep);
+        let mut inside = Inside::new();
+        let left = async {
+            let on = match &q.at {
+                At::Server => &self.pool,
+                At::Database(db) => self.inside(&mut inside, db).await?,
+            };
+            query::<Row>(on, &q.stmt, LoginStep::ReadCatalog).await
+        }
+        .await;
+        close_all(inside).await;
+        let left = left?;
+        match plan.iter().find(|d| left.iter().any(|(_, n, _)| *n == d.name)) {
+            Some(d) => Err(failed(d)),
+            None => Ok(()),
+        }
+    }
+
+    /// Give what `old` owns in `db` to `new`, and `db` itself to the
+    /// admin. Returns what moved.
+    ///
+    /// # Errors
+    /// [`LoginError::CannotSetRole`] when the admin may not act for `old`
+    /// or `new`, or a failed step.
+    pub(crate) async fn reown(
+        &self,
+        db: &DbIdent,
+        old: &Login,
+        new: &Login,
+    ) -> Result<Vec<String>, LoginError> {
+        let e = self.emitter;
+        let Some(owners) = e.foreign_owners_sql(std::slice::from_ref(new)) else {
+            return Ok(Vec::new());
+        };
+        let mut revokes = Vec::new();
+        let mut inside = Inside::new();
+        let done = async {
+            revokes.extend(self.act_for(old, true).await?);
+            revokes.extend(self.act_for(new, false).await?);
+            let pool = self.inside(&mut inside, db).await?;
+            let mut rows: Vec<Row> = query(pool, &owners, LoginStep::ReadCatalog).await?;
+            rows.retain(|(_, _, owner)| owner == old.name().as_str());
+            // Schemas first: the new owner needs CREATE on a schema to own in it.
+            rows.sort_by_key(|(kind, _, _)| kind != "schema");
+            let mut moved = Vec::new();
+            for (kind, object, _) in &rows {
+                if let Some(sql) = e.reown_sql(kind, object, new) {
+                    exec(pool, &sql, LoginStep::Reown).await?;
+                    moved.push(format!("{kind} {object}"));
+                }
+            }
+            let owns: Vec<Row> = query(&self.pool, &e.definers_of_sql(old), LoginStep::ReadCatalog).await?;
+            if owns.iter().any(|(k, o, _)| k == "owner" && o == db.as_str()) {
+                if let Some(sql) = e.reown_database_sql(db) {
+                    exec(&self.pool, &sql, LoginStep::Reown).await?;
+                    moved.push(format!("database {}", db.as_str()));
+                }
+            }
+            Ok::<_, LoginError>(moved)
+        }
+        .await;
+        close_all(inside).await;
+        // Never kept: the admin acting for a tenant login past adopt.
+        let left = self.stop_acting(revokes).await;
+        let moved = done?;
+        if !left.is_empty() {
+            return Err(LoginError::Step {
+                step: LoginStep::Revoke,
+                code: None,
+            });
+        }
+        Ok(moved)
+    }
+
+    /// Take `old`'s grants on `plan`'s own target back, exactly: a
+    /// wildcard or server-wide grant that also covers it stays, and
+    /// `check` reports it.
+    ///
+    /// # Errors
+    /// [`LoginError::LockBusy`], or a failed step.
+    pub(crate) async fn revoke_own(&self, old: &Login, plan: &GrantPlan) -> Result<(), LoginError> {
+        let target = &plan.grants()[0].on;
+        let stmts = self
+            .emitter
+            .revoke_sql(&self.caps, target, &old.account())
+            .map_err(|_| LoginError::Step {
+                step: LoginStep::Revoke,
+                code: None,
+            })?;
+        let mut locked = self.lock(old).await?;
+        let done = Box::pin(self.run(&stmts, Grantor::Admin, &mut locked, LoginStep::Revoke)).await;
+        let unlocked = locked.unlock().await;
+        done?;
+        unlocked
     }
 
     /// Read-only: what `login` holds and reaches against `plan`, read on

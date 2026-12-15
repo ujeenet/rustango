@@ -50,13 +50,6 @@ pub enum LoginError {
         recorded: String,
     },
 
-    /// A derived login's password is derived, never stored, so it is not rotated by hand.
-    #[error(
-        "tenant `{slug}` logs in as its derived login, whose password follows the login secret \
-         and the tenant's `login_generation`: change those, then run `ensure-tenant-roles`"
-    )]
-    DerivedRotation { slug: String },
-
     /// The URL logs in as another tenant's login.
     #[error(
         "tenant `{slug}`'s URL logs in as `{login}`, a login rustango derives for another \
@@ -251,6 +244,49 @@ pub enum LoginError {
     )]
     LockBusy { login: LoginName },
 
+    /// Two tenants on one database would share one derived login.
+    #[error(
+        "tenants `{slug}` and `{other}` use the same database, so they would share one login: \
+         give `{slug}` a database of its own, then run `ensure-tenant-roles` again"
+    )]
+    ScopeShared { slug: String, other: String },
+
+    /// The tenant has siblings, whose grants adopt does not plan yet.
+    #[error(
+        "tenant `{slug}` has sibling databases, which its own login would not reach yet: \
+         keep its current login, or drop the siblings from the schema-alias rule first"
+    )]
+    HasSiblings { slug: String },
+
+    /// `--discard-old` while pods may still log in with the old password.
+    #[error(
+        "{} is still set, so pods may log in with the old password: unset it, roll every \
+         pod, then run `ensure-tenant-roles --discard-old`",
+        super::ROLE_SECRET_PREVIOUS_ENV
+    )]
+    PreviousSecretSet,
+
+    /// A per-tenant rotation of a tenant that has no derived login.
+    #[error(
+        "tenant `{slug}` does not log in as its own derived login: run \
+         `ensure-tenant-roles --adopt --tenant {slug}` first"
+    )]
+    NotDerived { slug: String },
+
+    /// Adopt of a tenant already on its derived login.
+    #[error(
+        "tenant `{slug}` already logs in as its own login: run `ensure-tenant-roles --check \
+         --tenant {slug}` to see its state"
+    )]
+    AlreadyDerived { slug: String },
+
+    /// The URL comes from `url_template`, which adopt cannot rewrite.
+    #[error(
+        "tenant `{slug}`'s URL comes from url_template: drop the user and password from the \
+         template so every tenant logs in as its own login, then run `ensure-tenant-roles`"
+    )]
+    FromTemplate { slug: String },
+
     /// A step the server refused. Carries the driver's code only: login
     /// statements hold passwords.
     #[error(
@@ -280,6 +316,8 @@ pub enum LoginStep {
     DropLogin,
     DiscardOldPassword,
     Harden,
+    /// Hand a login's objects to another.
+    Reown,
 }
 
 impl std::fmt::Display for LoginStep {
@@ -297,6 +335,7 @@ impl std::fmt::Display for LoginStep {
             Self::DropLogin => "drop the login",
             Self::DiscardOldPassword => "discard the old password",
             Self::Harden => "lock the login down",
+            Self::Reown => "hand the objects to the tenant login",
         })
     }
 }
@@ -342,7 +381,6 @@ mod tests {
                 login: login.clone(),
                 recorded: "acme".into(),
             },
-            LoginError::DerivedRotation { slug: "a".into() },
             LoginError::ForeignLogin {
                 slug: "a".into(),
                 login: "rgo_t_y".into(),
@@ -412,6 +450,15 @@ mod tests {
                 fault: crate::sql::connect_diagnosis::ConnectFault::Unreachable,
             },
             LoginError::FileOnly,
+            LoginError::ScopeShared {
+                slug: "a".into(),
+                other: "b".into(),
+            },
+            LoginError::HasSiblings { slug: "a".into() },
+            LoginError::PreviousSecretSet,
+            LoginError::NotDerived { slug: "a".into() },
+            LoginError::AlreadyDerived { slug: "a".into() },
+            LoginError::FromTemplate { slug: "a".into() },
             LoginError::LockBusy {
                 login: LoginName::new("rgo_t_x").unwrap(),
             },

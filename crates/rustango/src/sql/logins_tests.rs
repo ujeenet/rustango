@@ -891,3 +891,158 @@ fn schema_readiness_is_postgres_only() {
         Some(NoSchemaScope)
     );
 }
+
+/// The `DEFINER` clause goes from the header of every kind; a body that
+/// names a definer, or a quoted name holding the word, stays.
+#[test]
+fn the_definer_clause_is_cut_from_the_header_only() {
+    use super::super::mysql_logins::strip_definer;
+    let cases = [
+        (
+            "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `v` AS select 1",
+            "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v` AS select 1",
+        ),
+        (
+            "CREATE DEFINER=`a``b`@`%` PROCEDURE `p`()\nSELECT 'DEFINER=`x`@`y`'",
+            "CREATE PROCEDURE `p`()\nSELECT 'DEFINER=`x`@`y`'",
+        ),
+        (
+            "CREATE DEFINER = 'u'@'h' FUNCTION `f`() RETURNS int DETERMINISTIC RETURN 1",
+            "CREATE FUNCTION `f`() RETURNS int DETERMINISTIC RETURN 1",
+        ),
+        (
+            "CREATE DEFINER=CURRENT_USER() TRIGGER `tr` BEFORE INSERT ON `t` FOR EACH ROW SET @a = 1",
+            "CREATE TRIGGER `tr` BEFORE INSERT ON `t` FOR EACH ROW SET @a = 1",
+        ),
+        (
+            "CREATE DEFINER=root@localhost EVENT `e` ON SCHEDULE EVERY 1 DAY DO DELETE FROM t",
+            "CREATE EVENT `e` ON SCHEDULE EVERY 1 DAY DO DELETE FROM t",
+        ),
+        // No clause: as it is.
+        ("CREATE VIEW `definer` AS select 1", "CREATE VIEW `definer` AS select 1"),
+    ];
+    for (input, want) in cases {
+        assert_eq!(strip_definer(input).as_deref(), Some(want), "{input}");
+    }
+    assert_eq!(strip_definer("SELECT 1"), None);
+}
+
+/// Each kind's recipe: a view in place, routines and events dropped then
+/// made, a trigger swapped under a table lock; the session mode follows.
+#[test]
+fn definer_rebuild_recipes() {
+    let d = MySql;
+    let row = |a: &str, b: &str, c: &str, e: &str| {
+        [a, b, c, e].map(|s| (!s.is_empty()).then(|| s.to_owned()))
+    };
+    let view = d
+        .rebuild_definer_sql(
+            Defined::View,
+            "v",
+            &row("v", "CREATE DEFINER=`r`@`%` VIEW `v` AS select 1", "utf8mb4", ""),
+        )
+        .unwrap();
+    assert_eq!(view.stmts, ["CREATE OR REPLACE VIEW `v` AS select 1"]);
+    assert!(view.original.contains("DEFINER"));
+    let p = d
+        .rebuild_definer_sql(
+            Defined::Procedure,
+            "p",
+            &row("p", "STRICT_TRANS_TABLES", "CREATE DEFINER=`r`@`%` PROCEDURE `p`() SELECT 1", ""),
+        )
+        .unwrap();
+    assert_eq!(
+        p.stmts,
+        [
+            "SET SESSION sql_mode = 'STRICT_TRANS_TABLES'",
+            "DROP PROCEDURE IF EXISTS `p`",
+            "CREATE PROCEDURE `p`() SELECT 1",
+            "SET SESSION sql_mode = DEFAULT, time_zone = DEFAULT",
+        ]
+    );
+    let e = d
+        .rebuild_definer_sql(
+            Defined::Event,
+            "e",
+            &row("e", "", "SYSTEM", "CREATE DEFINER=`r`@`%` EVENT `e` ON SCHEDULE EVERY 1 DAY DO SELECT 1"),
+        )
+        .unwrap();
+    assert_eq!(e.stmts[0], "SET SESSION time_zone = 'SYSTEM'");
+    assert_eq!(e.stmts[1], "DROP EVENT IF EXISTS `e`");
+    let tr = d
+        .rebuild_definer_sql(
+            Defined::Trigger,
+            "tr",
+            &row("t", "", "BEFORE INSERT", "SET NEW.id = 1"),
+        )
+        .unwrap();
+    assert_eq!(
+        tr.stmts,
+        [
+            "LOCK TABLES `t` WRITE",
+            "DROP TRIGGER IF EXISTS `tr`",
+            "CREATE TRIGGER `tr` BEFORE INSERT ON `t` FOR EACH ROW SET NEW.id = 1",
+            "UNLOCK TABLES",
+        ]
+    );
+    assert!(d
+        .rebuild_definer_sql(Defined::View, "v", &row("v", "garbage", "", ""))
+        .is_none());
+    // Postgres moves owners instead.
+    let db = DbIdent::new("acme", DialectKind::Postgres).unwrap();
+    assert!(Postgres.definer_source_sql(&db, Defined::Routine, "f").is_none());
+    let my_db = DbIdent::new("acme", DialectKind::Mysql).unwrap();
+    for kind in [Defined::View, Defined::Procedure, Defined::Function, Defined::Event] {
+        let q = d.definer_source_sql(&my_db, kind, "x").unwrap();
+        assert!(q.sql.starts_with("SHOW CREATE") && q.sql.ends_with("`acme`.`x`"), "{}", q.sql);
+    }
+    assert!(d
+        .definer_source_sql(&my_db, Defined::Trigger, "x")
+        .unwrap()
+        .sql
+        .contains("information_schema.TRIGGERS"));
+    assert!(Defined::Trigger.needs_trusted_creator() && Defined::Function.needs_trusted_creator());
+    assert!(!Defined::View.needs_trusted_creator());
+}
+
+/// PG 16 grants INHERIT and SET apart; older servers inherit by default.
+/// Owners move with `ALTER <kind>`; MySQL has neither.
+#[test]
+fn acting_for_a_role_and_owner_changes() {
+    let old = login("app");
+    let pg = |v: &str| ServerCaps {
+        version: v.to_owned(),
+        ..pg_caps()
+    };
+    let act = Postgres.act_for_sql(&pg("16.4"), &old, true).unwrap();
+    assert_eq!(
+        act.grant,
+        r#"GRANT "app" TO CURRENT_USER WITH INHERIT TRUE, SET TRUE"#
+    );
+    assert_eq!(act.revoke, r#"REVOKE "app" FROM CURRENT_USER"#);
+    assert!(act.held.sql.contains("'SET'"));
+    let set = Postgres.act_for_sql(&pg("17.0"), &old, false).unwrap();
+    assert!(set.grant.ends_with("WITH INHERIT FALSE, SET TRUE"));
+    let old_pg = Postgres.act_for_sql(&pg("15.8"), &old, true).unwrap();
+    assert_eq!(old_pg.grant, r#"GRANT "app" TO CURRENT_USER"#);
+    assert!(!old_pg.held.sql.contains("'SET'"));
+    pg_binds_match(&act.held);
+    let to = login("rgo_t_x");
+    assert_eq!(
+        Postgres.reown_sql("materialized view", "public.mv", &to).unwrap(),
+        r#"ALTER MATERIALIZED VIEW public.mv OWNER TO "rgo_t_x""#
+    );
+    assert!(Postgres.reown_sql("index", "public.i", &to).is_none());
+    let db = DbIdent::new("acme", DialectKind::Postgres).unwrap();
+    assert_eq!(
+        Postgres.reown_database_sql(&db).unwrap(),
+        r#"ALTER DATABASE "acme" OWNER TO CURRENT_USER"#
+    );
+    let caps = ServerCaps::mysql_for_tests("8.4.2", false);
+    assert!(MySql.act_for_sql(&caps, &old, true).is_none());
+    assert!(MySql.reown_sql("table", "t", &to).is_none());
+    assert_eq!(
+        MySql.probe_table_sql("p"),
+        ["CREATE TABLE `p` (id INT)".to_owned(), "DROP TABLE `p`".to_owned()]
+    );
+}

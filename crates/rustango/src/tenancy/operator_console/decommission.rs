@@ -173,25 +173,6 @@ async fn purge_in_run(
     Redirect::to(&format!("/orgs/provision/{run}")).into_response()
 }
 
-/// Give a server-made tenant's login a new password, as a recorded run.
-pub(super) async fn rotate_password(
-    State(state): State<ConsoleState>,
-    Extension(op): Extension<auth::Operator>,
-    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
-) -> Response<Body> {
-    let Some(provisioner) = state.provisioner.clone() else {
-        return not_available();
-    };
-    let run = match open_run(&state, &op, &slug, RunKind::RotatePassword).await {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    tokio::spawn(async move {
-        let _ = provisioner.rotate_password_in_run(run, &slug).await;
-    });
-    Redirect::to(&format!("/orgs/provision/{run}")).into_response()
-}
-
 /// Open a run of `kind` for `slug` and audit it with the run id.
 async fn open_run(
     state: &ConsoleState,
@@ -219,11 +200,7 @@ async fn open_run(
     let run_id = run.id.require().map_err(super::unsaved_response)?;
     let mut extra = serde_json::Map::new();
     extra.insert("run_id".into(), serde_json::json!(run_id));
-    let verb = match kind {
-        RunKind::RotatePassword => "tenant_rotate_password",
-        _ => "tenant_purge",
-    };
-    super::emit_op_audit(&state.registry, slug, op, verb, extra).await;
+    super::emit_op_audit(&state.registry, slug, op, "tenant_purge", extra).await;
     Ok(run_id)
 }
 

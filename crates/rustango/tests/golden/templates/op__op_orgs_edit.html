@@ -228,13 +228,6 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
     <button type="submit" class="btn btn-secondary">Run migrations</button>
   </form>
   
-  
-  <form method="post" action="/op/orgs/acme/rotate-password" class="inline-form"
-        data-confirm="Give acme's database login a new password? Other pods reconnect within seconds.">
-    <input type="hidden" name="csrf_token" value="TOKEN">
-    <button type="submit" class="btn btn-secondary" id="rotate-password">Rotate database password</button>
-  </form>
-  
 </div>
 <div id="probe-result"></div>
 

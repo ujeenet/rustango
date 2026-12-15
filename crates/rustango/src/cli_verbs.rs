@@ -152,7 +152,6 @@ pub(crate) const TENANCY_VERBS: &[&str] = &[
     "test-tenant-connection",
     "drop-tenant",
     "purge-tenant",
-    "rotate-tenant-password",
     "list-tenants",
     "check-tenants",
     "repair-tenant",
