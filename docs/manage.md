@@ -1161,8 +1161,8 @@ prints the `GRANT` for each one it may not use; see
 [MySQL notes](tenant-databases.md#mysql-notes).
 
 With `--server`, the server's admin rights are checked first, then a
-database named exactly as the slug is created with its own login (random
-password, granted that database only); SQLite creates `<dir>/<slug>.db`.
+database named exactly as the slug is created with its own login (password
+derived from `RUSTANGO_TENANT_ROLE_SECRET`, granted that database only); SQLite creates `<dir>/<slug>.db`.
 An existing database of that name is refused, never reused. The new login
 must then sign in (a pg_hba rule or a shadowing MySQL account fails here). On
 MySQL the database copies the registry's utf8mb4 collation. The tenant URL
@@ -1555,8 +1555,15 @@ and granted through its saved server; a shared login is listed, never
 changed. `--check` only reads and exits non-zero while a tenant is shared or
 not isolated. `--adopt --tenant <slug>` moves a tenant to its own login,
 `--rotate-generation --tenant <slug>` gives it a new password, and `--rotate`
-/ `--discard-old` follow a new `RUSTANGO_TENANT_ROLE_SECRET`. See
-[Tenant databases on a saved server](tenant-databases.md).
+/ `--discard-old` follow a new `RUSTANGO_TENANT_ROLE_SECRET`: set it with the
+old value in `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS`, roll every pod, run
+`--rotate`, unset `_PREVIOUS`, roll again, run `--discard-old`. Passwords are
+derived, never stored. A SQLite tenant has no login. A shared login is the
+operator's choice: it is listed, never changed or refused. On MySQL, adopt
+needs `log_bin_trust_function_creators = ON` when it recreates triggers or
+functions. Adopt and rotate are recorded runs; an adopt keeps the original
+SQL of the objects it recreates. See
+[a tenant's own login](tenant-databases.md#5-a-tenants-own-login).
 
 ### `prewarm-pools`
 
