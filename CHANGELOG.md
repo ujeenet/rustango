@@ -44,7 +44,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
-- `require_access_admin(bool)` and `admin_require_access_admin(bool)` are deprecated; they map to `ConsoleAccess::AccessAdmin` / `AnyActiveUser`.
+- `require_access_admin(bool)` and `admin_require_access_admin(bool)` stay as shortcuts: `true` is `ConsoleAccess::AccessAdmin`, `false` `AnyActiveUser`.
 - `create-tenant --server` (and the console, API and webhook equivalents) creates the tenant's derived login through the login service, not a slug login with a random password, and stores its URL without a password.
 - Admin connections (`Pool::connect_admin`, so `ServerAdmin` and saved servers) log no statements, slow ones included: login SQL carries passwords.
 - While `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` is set, every tenant pool on a derived login (schema roles included) is rebuilt after `org_change_settles_within`, not only one on the previous secret after 30 s.

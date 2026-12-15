@@ -221,8 +221,8 @@ impl<DB: TenantDb, A> TenantAdminBuilder<DB, A> {
         self
     }
 
-    /// `true` is [`ConsoleAccess::AccessAdmin`], `false` [`ConsoleAccess::AnyActiveUser`].
-    #[deprecated(since = "0.96.0", note = "use `console_access(ConsoleAccess::..)`")]
+    /// Shortcut for [`Self::console_access`]: `true` is [`ConsoleAccess::AccessAdmin`],
+    /// `false` [`ConsoleAccess::AnyActiveUser`].
     #[must_use]
     pub fn require_access_admin(self, required: bool) -> Self {
         self.console_access(ConsoleAccess::from_required(required))
