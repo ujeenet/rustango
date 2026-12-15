@@ -130,10 +130,7 @@ fn pick_apex(env: Option<String>, setting: Option<String>) -> Option<String> {
 static SSO_CENTRAL_FROM_SETTINGS: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
 
 /// Record `[tenancy] sso_central_host`; the first value wins.
-#[cfg(all(
-    feature = "sso",
-    any(test, all(feature = "config", feature = "manage"))
-))]
+#[cfg(all(feature = "sso", feature = "config", feature = "manage"))]
 pub(crate) fn set_sso_central_host_setting(host: &str) {
     let mut slot = SSO_CENTRAL_FROM_SETTINGS
         .write()

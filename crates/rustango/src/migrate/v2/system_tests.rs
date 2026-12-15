@@ -187,7 +187,7 @@ const SHIPPED_CHECKSUMS: &[(&str, &str)] = &[
     ),
     (
         "rustango_tenancy_sso_registry_central",
-        "0000000000000000000000000000000000000000000000000000000000000000",
+        "90e9633012524bb4ab8ee18e7f07cdbe5843c5fda9fa71f4f091734c25dd35c4",
     ),
     (
         "rustango_tenancy_sso_registry_pages",

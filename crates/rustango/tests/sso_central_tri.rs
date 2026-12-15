@@ -353,8 +353,10 @@ async fn a_tenant_row_added_mid_flow_refuses<DB: TenantDb>(tt: &TwoTenants<DB>) 
     let a = tt.host(Side::A);
     idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
     let at = to_idp(&app, &idp, a, "/api/auth/sso/corp").await;
+    // Enabled and at the same IdP, so only the row check can refuse it.
     let mut own = SsoProvider::new("corp", "oidc", "cid", "s3cret");
-    own.enabled = false;
+    own.issuer_url = Some(idp.issuer.clone());
+    own.signup_mode = Some("open".into());
     own.insert(&tt.pool(Side::A).await.unwrap()).await.unwrap();
     let back = central_callback(&app, &at).await;
     assert!(back.contains("/handoff?sso_error="), "{back}");
@@ -389,6 +391,8 @@ async fn set_active(registry: &Pool, slug: &str, active: bool) {
         .execute(registry)
         .await
         .unwrap();
+    // As the console's own toggle does: every replica re-reads the org.
+    rustango::tenancy::invalidate_org_cache();
 }
 
 /// No tenant may claim the central host.
