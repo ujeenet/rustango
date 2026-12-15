@@ -149,6 +149,8 @@ pub enum Refusal {
     SignupRate,
     /// A signed id_token carried another sign-in's `nonce`.
     IdTokenReplayed,
+    /// The tenant console's access rule keeps the user out.
+    NoConsoleAccess,
 }
 
 impl Refusal {
@@ -175,6 +177,7 @@ impl Refusal {
             Self::Inactive => "inactive",
             Self::SignupRate => "signup_rate",
             Self::IdTokenReplayed => "id_token_replayed",
+            Self::NoConsoleAccess => "console_access",
         }
     }
 
@@ -185,6 +188,7 @@ impl Refusal {
         use crate::orm::signals::auth::AuthFailureReason as R;
         match self {
             Self::Inactive => R::Inactive,
+            Self::NoConsoleAccess => R::NoAccess,
             _ => R::InvalidCredentials,
         }
     }

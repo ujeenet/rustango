@@ -510,7 +510,10 @@ call `permissions::adopt_role(name, &pool)`); a superuser can also tick Managed 
 the admin.
 
 A user an SSO sign-in creates enters the tenant admin only if a mapped role holds
-`auth.access_admin`.
+`auth.access_admin` (under the default `ConsoleAccess`). Without it, a sign-in
+that lands on the admin is refused with no session (audit rule
+`console_access`); a landing rule to an app page keeps the session.
+`check --deploy` warns when a provider signs users up into that refusal.
 
 A new user is never a superuser. Roles go through the permission engine
 (`UserRole`); a role name with no `Role` row is skipped and written to the

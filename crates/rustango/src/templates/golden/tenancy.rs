@@ -339,6 +339,16 @@ fn tenant_cases() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "tenant_login.html#no_access",
+            merge(
+                bare.clone(),
+                json!({
+                    "login_url": "/__login", "password_form": true, "csrf_token": "TOKEN",
+                    "error": crate::tenancy::console_access::NO_ACCESS,
+                }),
+            ),
+        ),
+        (
             "tenant_login.html#sso_only",
             merge(
                 bare.clone(),

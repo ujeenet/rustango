@@ -178,6 +178,9 @@ pub enum AuthFailureReason {
     /// Lockout, rate limit or captcha. The exact rule is up to the
     /// surface.
     Locked,
+    /// The credential was right, but the account may not enter (the
+    /// tenant console's access rule).
+    NoAccess,
     /// Anything else. Framework code uses the variants above, so
     /// this one is rare.
     Other,

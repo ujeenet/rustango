@@ -26,13 +26,11 @@ use crate::admin::sso_provider::SsoProvider;
 use crate::auth::sso::build_provider_for;
 use crate::auth::sso::link::{signal_refused, LinkSource, ProviderKey};
 use crate::auth::sso::policy::{
-    admit, refuse, AdmitRequest, Denied, EffectivePolicy, Identity, PolicyError, RefusalContext,
-    SharedOverride, Surface, TenantSettings,
+    admit, refuse, AdmitRequest, Denied, EffectivePolicy, Identity, PolicyError, Refusal,
+    RefusalContext, SharedOverride, Surface, TenantSettings,
 };
 use crate::auth::sso::provider::{load_rows, lookup_row, resolve_row, Lookup, ResolvedProvider};
-use crate::orm::signals::auth::{
-    meta_from_parts, send_user_logged_in, AuthFailureReason, UserLoggedInContext,
-};
+use crate::orm::signals::auth::{meta_from_parts, AuthFailureReason};
 use crate::query::QuerySet;
 use crate::sql::Pool;
 
@@ -41,6 +39,8 @@ const SIGNAL_SOURCE: &str = "tenant_admin_sso";
 
 /// The `?sso_error=` of every refused sign-in: the rule stays server-side.
 pub(crate) const REFUSED: &str = "nouser";
+/// The `?sso_error=` of a sign-in the console's access rule refused.
+const NO_ACCESS: &str = "no_access";
 
 /// IdP callback params (`?code=…&state=…` or `?error=…`).
 #[derive(serde::Deserialize, Default)]
@@ -56,9 +56,10 @@ struct BeginParams {
     next: Option<String>,
 }
 
+use super::console_access::{ConsoleAccess, ConsoleRefused, ConsoleSignIn};
 use super::member_auth;
 use super::routes::RouteConfig;
-use super::tenant_console::{self, SessionSecret, TenantSessionPayload};
+use super::tenant_console::SessionSecret;
 use crate::core::tenant::Org;
 
 /// A registry-wide SSO provider offered to **every** tenant — the shared
@@ -476,22 +477,18 @@ pub(crate) async fn login_notice(
         .find_map(|p| p.strip_prefix("sso_error="))?;
     let notice = match code {
         REFUSED => "You can't sign in with this account. Ask your administrator for access.",
+        NO_ACCESS => super::console_access::NO_ACCESS,
         "denied" => "The sign-in was cancelled.",
         "expired" | "callback" | "handshake" => "The sign-in did not finish. Please try again.",
         "config" | "disabled" => "This sign-in option is not available right now.",
         _ => return None,
     };
-    let note = if code == REFUSED {
-        denied_note(tenant_pool).await
+    let note = if code == REFUSED || code == NO_ACCESS {
+        super::console_access::denied_note(tenant_pool).await
     } else {
         None
     };
     Some((notice, note))
-}
-
-/// The tenant's `access_denied_message`, if set and readable.
-async fn denied_note(pool: &Pool) -> Option<String> {
-    TenantSettings::load(pool).await.ok()?.access_denied_message
 }
 
 /// Set on the login page's automatic redirect; while it lives the page
@@ -623,6 +620,7 @@ pub(super) async fn tenant_sso_callback(
     org: &Org,
     slug: &str,
     secret: &SessionSecret,
+    rule: ConsoleAccess,
     tenant_pool: &Pool,
     registry_pool: &Pool,
     routes: &RouteConfig,
@@ -695,21 +693,21 @@ pub(super) async fn tenant_sso_callback(
     let policy = tenant_policy(tenant_pool, &cfg, &key, slug, &settings).await;
     let request = AdmitRequest::new(tenant_pool, Surface::TenantAdmin, &key, &policy, &identity)
         .provider(slug);
+    let ctx = RefusalContext {
+        pool: tenant_pool,
+        surface: Surface::TenantAdmin,
+        signal_source: SIGNAL_SOURCE,
+        provider: slug,
+        key: &key,
+        identity: &identity,
+        tenant: Some(org.slug.clone()),
+        extensions: &parts.extensions,
+        headers: &parts.headers,
+        path: parts.uri.path(),
+    };
     let uid = match admit(request, &member_auth::TenantAccounts(tenant_pool)).await {
         Ok(a) => a.user_id,
         Err(Denied::Refused(r)) => {
-            let ctx = RefusalContext {
-                pool: tenant_pool,
-                surface: Surface::TenantAdmin,
-                signal_source: SIGNAL_SOURCE,
-                provider: slug,
-                key: &key,
-                identity: &identity,
-                tenant: Some(org.slug.clone()),
-                extensions: &parts.extensions,
-                headers: &parts.headers,
-                path: parts.uri.path(),
-            };
             refuse(&ctx, &r).await;
             attempt.failed().await;
             return login_error(routes, REFUSED);
@@ -734,24 +732,7 @@ pub(super) async fn tenant_sso_callback(
         return login_error(routes, REFUSED);
     }
 
-    // Mint the tenant session — same shape as a password login.
-    attempt.succeeded().await;
-    let route_ttl = i64::try_from(routes.tenant_session_ttl.as_secs())
-        .unwrap_or(tenant_console::SESSION_TTL_SECS);
-    let ttl = policy.session_ttl(route_ttl, user.is_superuser);
-    let mut payload = TenantSessionPayload::new(
-        crate::core::UserId::new(uid),
-        &tenant,
-        ttl,
-        super::session::PasswordFingerprint::of(secret, &user.password_hash),
-    );
-    payload.iat = crate::auth::signed_cookie::issued_at(user.sessions_revoked_at);
-    let cookie_value = tenant_console::encode(secret, &payload);
-    let session_cookie = format!(
-        "{}={cookie_value}; Path={cookie_path}; HttpOnly; SameSite=Lax; Max-Age={ttl}{}",
-        tenant_console::COOKIE_NAME,
-        secure_suffix()
-    );
+    let route_ttl = super::admin::route_ttl(routes);
     // An explicit `next` wins; then the landing rules, on the scoped identity.
     let landing = match super::admin::tenant_next(flow.next.as_deref(), routes, cookie_path) {
         Some(next) => next,
@@ -762,20 +743,38 @@ pub(super) async fn tenant_sso_callback(
                 .unwrap_or_else(|| routes.admin_url.clone())
         }
     };
-    let mut resp = Redirect::to(&landing).into_response();
-    set_cookie(&mut resp, &session_cookie);
+    let signed_in = super::console_access::finish_tenant_admin(
+        ConsoleSignIn {
+            org,
+            tenant: &tenant,
+            secret,
+            pool: tenant_pool,
+            routes,
+            cookie_path,
+            rule,
+            ttl_secs: policy.session_ttl(route_ttl, user.is_superuser),
+            user: &user,
+            landing,
+            source: SIGNAL_SOURCE,
+            request: meta(),
+        },
+        attempt,
+    )
+    .await;
+    let mut resp = match signed_in {
+        Ok(resp) => resp,
+        Err(ConsoleRefused::NoAccess) => {
+            refuse(&ctx, &Refusal::NoConsoleAccess).await;
+            login_error(routes, NO_ACCESS)
+        }
+        Err(ConsoleRefused::Storage(e)) => {
+            tracing::error!(target: "rustango::tenancy::sso", tenant = %org.slug, slug, "console access read: {e}");
+            login_error(routes, REFUSED)
+        }
+    };
     for c in flow_cookie(cookie_path).clear() {
         set_cookie(&mut resp, &c);
     }
-    send_user_logged_in(UserLoggedInContext {
-        source: SIGNAL_SOURCE,
-        user_id: uid,
-        username: user.username.clone(),
-        is_superuser: user.is_superuser,
-        request: meta(),
-        tenant: Some(org.slug.clone()),
-    })
-    .await;
     resp
 }
 

@@ -155,6 +155,8 @@ untouched.
 
 ## Unreleased
 
+- **A sign-in that lands on the tenant admin needs console access.** Without `auth.access_admin` (the default rule) a password or SSO sign-in to the admin makes no session and shows a refusal; it used to make one and answer 403 on every admin page. Sign-ins that land elsewhere (`next`, a landing rule, the tenant home) are unchanged. An SSO sign-in with no `next` lands on the admin, so give SSO users a role that holds `auth.access_admin`, or a landing rule to an app page.
+- `TenantAdminBuilder::require_access_admin(bool)` and `server::Builder::admin_require_access_admin(bool)` are deprecated: use `console_access(ConsoleAccess::..)` / `admin_console_access(..)`. `AuthFailureReason::NoAccess` and `sso::policy::Refusal::NoConsoleAccess` are new variants.
 - **`Org` has a `login_generation` column** (default 0). Run `makemigrations` and `migrate`; engine v2 runs the new system step `rustango_tenancy_org_login_generation`. `Org` struct literals need the field.
 - `TenantPools::tenant_role_secret(s)` (Postgres only) are gone: use `TenantPools::login_secrets(LoginDeriver::new(current, previous))`, on any backend. A schema role refused at login is `LoginError::LoginRefused` or `LoginError::SecretMismatch`, no longer `Validation`.
 - The login methods on `Dialect` (`create_login_sql`, `drop_login_sql`, `login_exists_sql`, `alter_login_password_sql`, `discard_old_password_sql`, `tenant_rights_sql`, `grant_database_sql`, `grant_in_database_sql`) are gone; `ServerAdmin` and `tenancy::logins` write login SQL now.
