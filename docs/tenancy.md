@@ -229,6 +229,9 @@ whichever login makes them.
   itself, so two processes on different secrets never undo each other.
   Cost: while the old value is set, each pool on a derived login is rebuilt
   once per `org_change_settles_within` (one connect per tenant and pool).
+  Database-mode tenants have their own logins too, on PostgreSQL and MySQL;
+  SQLite tenants have none, only a file. See
+  [a tenant's own login](tenant-databases.md#5-a-tenants-own-login).
 - `pg_hba.conf` must let these roles log in like the registry login. Behind
   PgBouncer, give it an `auth_query` so it can authenticate them. PgBouncer
   keeps one server pool per user, so each active tenant gets its own:

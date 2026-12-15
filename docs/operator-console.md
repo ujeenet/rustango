@@ -192,7 +192,7 @@ In database mode, pick one:
 - **Create a new database on a saved server**: choose the server. It uses the
   server's admin login once; the tenant gets its own login. The
   database is named exactly as the slug and gets a login of its own with a
-  random password, granted that database only. The run shows
+  a password derived from the fleet secret, granted that database only. The run shows
   `create_database`, `create_login`, `grant` and `check_login` (the new login
   signs in). An existing database of that name is refused. If a later step
   fails, the run's `rollback` step drops the new database, login and tenant
@@ -269,8 +269,7 @@ host and port (SQLite: a file in its directory), or cannot be resolved, while
 a database rustango created there is still recorded, and on a console built
 without tenant pools.
 
-A tenant whose database was made on a saved server gets **Rotate database
-password** on its page. That and **Purge** run as recorded runs, followed live
+A tenant whose database was made on a saved server gets **Purge** on its page. It runs as a recorded run, followed live
 like a create. The whole flow is in
 [Tenant databases on a saved server](tenant-databases.md).
 

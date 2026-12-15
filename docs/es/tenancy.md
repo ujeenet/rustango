@@ -216,6 +216,9 @@ Las migraciones, el aprovisionamiento, los verbos manage y la consola de operado
 - Para rotar el secreto, pon el valor nuevo en `RUSTANGO_TENANT_ROLE_SECRET`
   y el antiguo en `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` en cada proceso.
   Los pools inician sesión con el que tenga el rol. Luego ejecuta `ensure-tenant-roles` y, cuando termine, borra el valor antiguo. Un pool nunca restablece una contraseña por sí mismo, así que dos procesos con secretos distintos no se deshacen el trabajo.
+  Los tenants en modo base de datos también tienen logins propios en
+  PostgreSQL y MySQL; los tenants SQLite no tienen, solo un archivo. Ver
+  [el login propio de un tenant](tenant-databases.md#5-el-login-propio-de-un-tenant).
 - `pg_hba.conf` debe dejar que estos roles inicien sesión como el login del registry. Detrás de PgBouncer, dale una `auth_query` para que pueda autenticarlos. PgBouncer mantiene un pool de servidor por usuario, así que cada tenant activo tiene el suyo: presupuesta `max_db_connections` (o un `pool_size` por usuario), no `default_pool_size` por el número de tenants.
 - `max_cached_scoped_pools = 0` se rechaza al arrancar: cada petición abriría un login nuevo.
 - `TenantPoolsConfig::default().with_schema_tenant_roles(false)` lo desactiva y comparte el login del registry, como antes de 0.66.0.
