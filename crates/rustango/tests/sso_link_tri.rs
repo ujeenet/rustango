@@ -465,6 +465,261 @@ async fn a_link_older_than_its_account(pool: &Pool) {
         .is_none());
 }
 
+/// A tenant user and a link to it, with fresh names; `(id, subject, email)`.
+async fn user_with_link(pool: &Pool, tag: &str) -> (i64, String, String) {
+    let name = format!("{tag}-{}", chrono::Utc::now().timestamp_micros());
+    let email = format!("{name}@example.com");
+    let uid = user(pool, &name, &email).await;
+    let sub = format!("sub-{name}");
+    create_link(pool, &app_key(), &sub, uid).await.unwrap();
+    (uid, sub, email)
+}
+
+/// Whether `sub` still signs in as `uid` through its link.
+async fn signs_in(pool: &Pool, sub: &str, email: &str, uid: i64) -> bool {
+    let got =
+        find_or_provision_app_member(pool, &app_key(), false, &profile(sub, email), false).await;
+    match got {
+        Ok(MemberSignIn::Member(id)) => id == uid,
+        Ok(MemberSignIn::NotLinked) => false,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Editing `created_at` (a backfill, an import fix-up) keeps the user's
+/// links: the stale check reads the framework's `joined_at`.
+async fn editing_created_at_keeps_the_link(pool: &Pool) {
+    use rustango::auth::User;
+    use rustango::sql::UpdaterPool as _;
+    let _g = policy_lock().lock().await;
+    let (uid, sub, email) = user_with_link(pool, "edited").await;
+    User::objects()
+        .filter("id", uid)
+        .update()
+        .set(
+            "created_at",
+            chrono::Utc::now() + chrono::TimeDelta::days(2),
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(
+        signs_in(pool, &sub, &email, uid).await,
+        "the link was dropped"
+    );
+    assert!(linked_user(pool, &app_key(), &sub).await.unwrap().is_some());
+}
+
+/// A new user under a deleted user's id gets a newer `joined_at`, so the
+/// old user's link is dropped, not inherited.
+async fn a_reused_id_drops_the_link(pool: &Pool) {
+    use rustango::auth::User;
+    use rustango::sql::FetcherPool as _;
+    let _g = policy_lock().lock().await;
+    let (uid, sub, email) = user_with_link(pool, "reused").await;
+    age_link_by(pool, &sub, chrono::TimeDelta::days(1)).await;
+    joined_back(pool, uid, chrono::TimeDelta::days(2)).await;
+    {
+        use rustango::sql::UpdaterPool as _;
+        User::objects()
+            .filter("id", uid)
+            .update()
+            .set(
+                "created_at",
+                chrono::Utc::now() - chrono::TimeDelta::days(2),
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    assert!(
+        signs_in(pool, &sub, &email, uid).await,
+        "the first user's link"
+    );
+    let old = User::objects()
+        .filter("id", uid)
+        .fetch(pool)
+        .await
+        .unwrap()
+        .remove(0);
+    assert!(old.joined().is_some(), "joined_at is read back");
+    old.delete(pool).await.unwrap();
+    // Same id and the same (copied) created_at: only joined_at tells them apart.
+    let mut again = rustango::testkit::user();
+    again.id = Auto::Set(uid);
+    again.username = old.username.clone();
+    again.email = old.email.clone();
+    again.created_at = old.created_at;
+    again.insert(pool).await.unwrap();
+    assert!(
+        !signs_in(pool, &sub, &email, uid).await,
+        "the earlier user's link signed in"
+    );
+    assert!(linked_user(pool, &app_key(), &sub).await.unwrap().is_none());
+}
+
+async fn manage(pool: &Pool, args: &[&str]) -> Result<String, String> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut buf: Vec<u8> = Vec::new();
+    rustango::manage::migrate::run_with_writer(
+        pool,
+        dir.path(),
+        args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+        &mut buf,
+    )
+    .await
+    .map(|()| String::from_utf8_lossy(&buf).into_owned())
+    .map_err(|e| e.to_string())
+}
+
+/// `uid`'s user row and `sub`'s link from a full dump, then deleted, so a
+/// load puts them back.
+async fn dump_and_delete(pool: &Pool, uid: i64, sub: &str) -> Vec<serde_json::Value> {
+    use rustango::auth::User;
+    use rustango::sql::FetcherPool as _;
+    let out = manage(
+        pool,
+        &[
+            "dumpdata",
+            "--model",
+            "tenancy.User",
+            "--model",
+            "sso.SsoLink",
+        ],
+    )
+    .await
+    .expect("dumpdata");
+    let all: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
+    let mine: Vec<serde_json::Value> = all
+        .into_iter()
+        .filter(|e| match e["model"].as_str() {
+            Some("tenancy.User") => e["pk"] == uid,
+            Some("sso.SsoLink") => e["fields"]["subject"] == sub,
+            _ => false,
+        })
+        .collect();
+    assert_eq!(mine.len(), 2, "{mine:?}");
+    for l in SsoLink::objects()
+        .filter("subject", sub.to_owned())
+        .fetch(pool)
+        .await
+        .unwrap()
+    {
+        l.delete(pool).await.unwrap();
+    }
+    for u in User::objects().filter("id", uid).fetch(pool).await.unwrap() {
+        u.delete(pool).await.unwrap();
+    }
+    mine
+}
+
+async fn load(pool: &Pool, fixture: &[serde_json::Value]) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("fixture.json");
+    std::fs::write(&path, serde_json::to_string(fixture).unwrap()).unwrap();
+    manage(pool, &["loaddata", path.to_str().unwrap(), "--fail-fast"])
+        .await
+        .expect("loaddata");
+}
+
+/// A dump of a user and its link loads back with the link working: the
+/// dump carries `joined_at`, so the DB default does not stamp it now.
+async fn loaddata_keeps_a_user_and_its_link(pool: &Pool) {
+    let _g = policy_lock().lock().await;
+    let (uid, sub, email) = user_with_link(pool, "dumped").await;
+    age_link_by(pool, &sub, chrono::TimeDelta::days(3)).await;
+    joined_back(pool, uid, chrono::TimeDelta::days(4)).await;
+    let fixture = dump_and_delete(pool, uid, &sub).await;
+    assert!(
+        fixture
+            .iter()
+            .any(|e| e["fields"].get("joined_at").is_some()),
+        "{fixture:?}"
+    );
+    load(pool, &fixture).await;
+    assert!(
+        signs_in(pool, &sub, &email, uid).await,
+        "the loaded link was dropped"
+    );
+}
+
+/// A dump from before `joined_at` existed: the load copies `created_at`,
+/// as the upgrade did, so the link still signs in.
+async fn loaddata_of_an_older_dump_keeps_the_link(pool: &Pool) {
+    let _g = policy_lock().lock().await;
+    let (uid, sub, email) = user_with_link(pool, "olddump").await;
+    age_link_by(pool, &sub, chrono::TimeDelta::days(3)).await;
+    let mut fixture = dump_and_delete(pool, uid, &sub).await;
+    for e in &mut fixture {
+        let f = e["fields"].as_object_mut().unwrap();
+        if f.remove("joined_at").is_some() {
+            let at = chrono::Utc::now() - chrono::TimeDelta::days(4);
+            f.insert("created_at".into(), serde_json::json!(at.to_rfc3339()));
+        }
+    }
+    load(pool, &fixture).await;
+    assert!(
+        signs_in(pool, &sub, &email, uid).await,
+        "the loaded link was dropped"
+    );
+}
+
+/// Move `uid`'s `joined_at` back by `by`, as an import of an older account would.
+async fn joined_back(pool: &Pool, uid: i64, by: chrono::TimeDelta) {
+    use rustango::auth::User;
+    use rustango::sql::UpdaterPool as _;
+    User::objects()
+        .filter("id", uid)
+        .update()
+        .set("joined_at", chrono::Utc::now() - by)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// A row written without `joined_at` (an old release mid-upgrade) gets the
+/// database clock, in UTC: MySQL's `CURRENT_TIMESTAMP` follows the session
+/// time zone, which the framework's connections pin to UTC.
+async fn the_db_default_joined_at_is_utc(pool: &Pool) {
+    use rustango::auth::User;
+    use rustango::sql::FetcherPool as _;
+    let name = format!("rawjoin-{}", chrono::Utc::now().timestamp_micros());
+    rustango::sql::raw_execute_pool(
+        &format!(
+            "INSERT INTO rustango_users (username, password_hash, is_superuser, active, \
+             created_at, data) VALUES ('{name}', '', false, true, '2020-01-01 00:00:00', '{{}}')"
+        ),
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    let u = User::objects()
+        .filter("username", name)
+        .fetch(pool)
+        .await
+        .unwrap()
+        .remove(0);
+    let joined = u.joined().expect("joined_at is read back");
+    let off = (chrono::Utc::now() - joined).num_minutes().abs();
+    assert!(off < 60, "joined_at {joined} is {off} min off UTC now");
+}
+
+/// `check --deploy` counts the links a sign-in would drop.
+async fn check_counts_links_older_than_their_user(pool: &Pool) {
+    use rustango::testkit::sso_check::tenant_stale_links;
+    let _g = policy_lock().lock().await;
+    let before = tenant_stale_links(pool).await.unwrap();
+    let (_, sub, _) = user_with_link(pool, "counted").await;
+    assert_eq!(
+        tenant_stale_links(pool).await.unwrap(),
+        before,
+        "a fresh link counted"
+    );
+    age_link_by(pool, &sub, chrono::TimeDelta::days(2)).await;
+    assert_eq!(tenant_stale_links(pool).await.unwrap(), before + 1);
+}
+
 async fn provider_changes_drop_links(pool: &Pool) {
     use rustango::sql::FetcherPool as _;
     let key_of = |slug: &'static str| async move {
@@ -856,6 +1111,12 @@ tri_dialect_test!(
         sign_in_rules,
         a_link_to_a_deleted_user_is_dropped,
         a_link_older_than_its_account,
+        editing_created_at_keeps_the_link,
+        a_reused_id_drops_the_link,
+        loaddata_keeps_a_user_and_its_link,
+        loaddata_of_an_older_dump_keeps_the_link,
+        check_counts_links_older_than_their_user,
+        the_db_default_joined_at_is_utc,
         provider_changes_drop_links,
         resolve_reads_row_secret_and_flag,
         a_table_without_the_flag_still_serves_logins,

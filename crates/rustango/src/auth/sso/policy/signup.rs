@@ -925,6 +925,7 @@ mod store {
                 is_superuser: false,
                 active: true,
                 created_at: chrono::Utc::now(),
+                joined_at: crate::sql::Auto::Unset,
                 data: data.clone(),
                 password_changed_at: None,
                 sessions_revoked_at: None,

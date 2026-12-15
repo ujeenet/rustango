@@ -336,12 +336,16 @@ users), or by a superuser adding an `SsoLink` row: `provider_source`
 (`Builder::with_session_auth`, or the tenant admin's `with_session`);
 without it nobody can add links.
 
-A link created more than an hour before the account it points at (an id
+A link created more than an hour before the account's `joined_at` (an id
 reused after a restore, say) is deleted, and sign-in goes on as if unlinked.
+`joined_at` is set on insert and `save` never rewrites it, so editing
+`created_at` keeps links; `dumpdata` / `loaddata` carry it, and import code
+keeps it with `User::with_joined_at`. `check --deploy` counts the links a
+sign-in would drop.
 A link whose user no longer exists is deleted at the next sign-in, and
 deleting a user in the admin deletes its links.
-When account `created_at` values are imported or backfilled after their
-links, `rustango::auth::sso::link::set_stale_links(StaleLinks::Warn)` only logs a
+When accounts were imported without their `joined_at`,
+`rustango::auth::sso::link::set_stale_links(StaleLinks::Warn)` only logs a
 warning and still signs in.
 
 With the `totp` feature, a bare-admin user with a confirmed TOTP device

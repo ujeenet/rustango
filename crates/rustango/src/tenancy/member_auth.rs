@@ -920,11 +920,13 @@ impl TenantAccounts<'_> {
             return Ok(None);
         };
         let privileged = user.is_superuser || holds_permissions(self.0, user_id).await;
-        Ok(Some(
-            Account::new(user_id, privileged, user.active)
-                .with_superuser(user.is_superuser)
-                .with_created_at(user.created_at),
-        ))
+        let a = Account::new(user_id, privileged, user.active)
+            .with_superuser(user.is_superuser)
+            .with_created_at(user.created_at);
+        Ok(Some(match user.joined() {
+            Some(at) => a.with_joined_at(at),
+            None => a,
+        }))
     }
 }
 

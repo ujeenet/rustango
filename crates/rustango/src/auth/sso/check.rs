@@ -422,6 +422,83 @@ pub async fn admin_providers(pool: &Pool) -> Result<Vec<String>, ExecError> {
     Ok(rows.into_iter().map(|c| c.slug).collect())
 }
 
+/// How many `sources` links on `pool` predate their user's `joined_at`: the
+/// next sign-in through each drops it. Missing tables count as empty.
+async fn stale_links<U: Model + crate::sql::DecodeModel + Send>(
+    pool: &Pool,
+    sources: &[LinkSource],
+    joined: fn(&U) -> Option<(i64, chrono::DateTime<chrono::Utc>)>,
+) -> Result<usize, ExecError> {
+    use crate::core::SqlValue;
+    use crate::sql::FetcherPool as _;
+    if !try_table_exists_here(pool, super::SsoLink::SCHEMA.table).await?
+        || !try_table_exists_here(pool, U::SCHEMA.table).await?
+    {
+        return Ok(0);
+    }
+    let names = sources.iter().map(|s| SqlValue::from(s.as_str())).collect();
+    let links = super::SsoLink::objects()
+        .filter("provider_source__in", SqlValue::List(names))
+        .fetch(pool)
+        .await?;
+    let ids: std::collections::BTreeSet<i64> = links.iter().map(|l| l.user_id).collect();
+    let ids: Vec<i64> = ids.into_iter().collect();
+    let mut since = std::collections::HashMap::new();
+    for chunk in ids.chunks(crate::query::list_params::MAX_IN_VALUES) {
+        let list = chunk.iter().copied().map(SqlValue::I64).collect();
+        let users = QuerySet::<U>::new()
+            .filter("id__in", SqlValue::List(list))
+            .fetch(pool)
+            .await?;
+        since.extend(users.iter().filter_map(joined));
+    }
+    Ok(links
+        .iter()
+        .filter(|l| {
+            l.created_at
+                .get()
+                .zip(since.get(&l.user_id))
+                .is_some_and(|(linked, at)| super::link::outlives(*at, *linked))
+        })
+        .count())
+}
+
+/// Tenant users' links older than the user's `joined_at`.
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "tenancy")]
+pub async fn tenant_stale_links(tenant: &Pool) -> Result<usize, ExecError> {
+    let sources = [LinkSource::Tenant, LinkSource::Shared, LinkSource::App];
+    stale_links::<crate::auth::User>(tenant, &sources, |u| {
+        Some((u.id.get().copied()?, u.joined()?))
+    })
+    .await
+}
+
+/// Admin users' links older than the account's `joined_at`.
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "admin-sso")]
+pub async fn admin_stale_links(pool: &Pool) -> Result<usize, ExecError> {
+    stale_links::<crate::admin::AdminUser>(pool, &[LinkSource::Admin], |u| {
+        Some((u.id.get().copied()?, u.joined()?))
+    })
+    .await
+}
+
+/// `check --deploy` line for `n` links older than their account; `whose`
+/// names the store, e.g. ``tenant `acme` `` or `admin`.
+#[must_use]
+pub(crate) fn stale_warning(whose: &str, n: usize) -> String {
+    format!(
+        "[sso] {whose}: {n} SSO link(s) are older than their account's joined_at, so the next \
+         sign-in through each drops it (an earlier user with the same id) — check them, or \
+         set StaleLinks::Warn while you do"
+    )
+}
+
 /// What to do about `why`, for the warning lines.
 #[cfg(feature = "tenancy")]
 fn refusal_text(why: Refusal) -> &'static str {

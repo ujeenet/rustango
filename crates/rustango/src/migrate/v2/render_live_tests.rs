@@ -210,8 +210,63 @@ async fn every_golden_applies_and_probes(pool: &Pool) {
     clean(pool).await;
 }
 
+/// The shipped `rustango_users.joined_at` app on a copy of the table with a
+/// row in it, op by op, an old writer's insert (no `joined_at`) after each:
+/// the old row keeps its `created_at`, and NOT NULL holds at the end.
+async fn joined_at_app_fills_old_and_mid_migration_rows(pool: &Pool) {
+    let b = backend(pool);
+    let _ = exec(pool, "DROP TABLE IF EXISTS s3_joined").await;
+    let create = serde_json::json!([{"op": "create_table", "v": 1, "table": {"name": "s3_joined",
+        "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "auto": true, "nullable": false},
+            {"column": "created_at", "ty": "datetime", "nullable": false}]}}]);
+    let (units, s0) = render(&State::default(), &create, b).unwrap();
+    run(pool, &units, "joined setup").await;
+    let old_writer = |at: &'static str| async move {
+        exec(
+            pool,
+            &format!("INSERT INTO s3_joined (created_at) VALUES ('{at}')"),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: an old writer fails mid-migration: {e}"));
+    };
+    old_writer("2020-01-02 03:04:05").await;
+    let (_, _, text) = super::system::FILES
+        .iter()
+        .find(|(a, _, _)| *a == "rustango_auth_joined")
+        .expect("the joined_at app ships");
+    let mut file: serde_json::Value =
+        serde_json::from_str(&text.replace("rustango_users", "s3_joined")).unwrap();
+    // The runner adds an adopted column that is missing.
+    assert_eq!(file["operations"][0]["op"], "adopt_column");
+    file["operations"][0]["op"] = "add_column".into();
+    let ops = &file["operations"];
+    let (units, _) = render(&s0, ops, b).unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    for i in 0..ops.as_array().unwrap().len() {
+        let here: Vec<Unit> = units.iter().filter(|u| u.op == i).cloned().collect();
+        run(pool, &here, &format!("joined op {i}")).await;
+        old_writer("2021-01-02 03:04:05").await;
+    }
+    let count = |sql: &'static str| async move {
+        let n: Vec<(i64,)> = raw_query_pool(sql, vec![], pool).await.unwrap();
+        n[0].0
+    };
+    assert_eq!(
+        count("SELECT COUNT(*) FROM s3_joined WHERE joined_at IS NULL").await,
+        0,
+        "{b:?}"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM s3_joined WHERE id = 1 AND joined_at = created_at").await,
+        1,
+        "{b:?}: the old row's joined_at is not its created_at"
+    );
+    assert_eq!(count("SELECT COUNT(*) FROM s3_joined").await, 5, "{b:?}");
+    let _ = exec(pool, "DROP TABLE IF EXISTS s3_joined").await;
+}
+
 macro_rules! per_backend {
-    ($($name:ident: $backend:ident if $feature:literal),* $(,)?) => {
+    ($run:ident; $($name:ident: $backend:ident if $feature:literal),* $(,)?) => {
         $(
             #[cfg(feature = $feature)]
             #[tokio::test]
@@ -221,13 +276,21 @@ macro_rules! per_backend {
                     crate::testkit::matrix::Backend::$backend.skip_arm(stringify!($name));
                     return;
                 };
-                every_golden_applies_and_probes(&pool).await;
+                $run(&pool).await;
             }
         )*
     };
 }
 
 per_backend!(
+    joined_at_app_fills_old_and_mid_migration_rows;
+    joined_at_app_live_postgres: Postgres if "postgres",
+    joined_at_app_live_mysql: MySql if "mysql",
+    joined_at_app_live_sqlite: Sqlite if "sqlite",
+);
+
+per_backend!(
+    every_golden_applies_and_probes;
     goldens_apply_live_postgres: Postgres if "postgres",
     goldens_apply_live_mysql: MySql if "mysql",
     goldens_apply_live_sqlite: Sqlite if "sqlite",

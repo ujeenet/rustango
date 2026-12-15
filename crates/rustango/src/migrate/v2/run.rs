@@ -3127,6 +3127,12 @@ impl Runner<'_> {
         let mut file = f.file.clone();
         let mut before = state.clone();
         let mut replace: Vec<(usize, Vec<Op>)> = Vec::new();
+        // The state this file leaves: an adopted column may already be live as it.
+        let mut end = state.clone();
+        for (i, env) in f.file.operations.iter().enumerate() {
+            let at = format!("{}#/operations/{i}", f.at);
+            apply(&mut end, &env.op, &at, &self.ctx(), &[])?;
+        }
         for (i, env) in f.file.operations.iter().enumerate() {
             let at = format!("{}#/operations/{i}", f.at);
             let mut after = before.clone();
@@ -3167,8 +3173,9 @@ impl Runner<'_> {
                     let mut one = after.clone();
                     one.tables.retain(|k, _| **k == *table.name);
                     // A live column a later `adopt_column` takes over is checked
-                    // with its own definition, not taken for a difference.
+                    // there, by its own definition, not taken for a difference.
                     let live = super::catalog::read_table(self.pool, &placed).await?;
+                    let mut checked_later: Vec<String> = Vec::new();
                     let live_has = |c: &str| {
                         live.as_ref()
                             .is_some_and(|l| l.columns.iter().any(|x| x.name == c))
@@ -3186,6 +3193,7 @@ impl Runner<'_> {
                         {
                             if t.column(&c.column).is_none() && live_has(&c.column) {
                                 t.columns.push(c.clone());
+                                checked_later.push(format!("{}.{}", table.name, c.column));
                             }
                             if t.column(&c.column).is_some() {
                                 let fresh: Vec<_> = ixs
@@ -3200,7 +3208,8 @@ impl Runner<'_> {
                             }
                         }
                     }
-                    let diff = drift(self.pool, &one, self.place()).await?;
+                    let mut diff = drift(self.pool, &one, self.place()).await?;
+                    diff.retain(|m| !checked_later.contains(&m.object));
                     if !diff.is_empty() {
                         let list: Vec<String> = diff.iter().map(ToString::to_string).collect();
                         return Err(refused(
@@ -3253,15 +3262,53 @@ impl Runner<'_> {
                 }
                 let obj = format!("{table}.{name}");
                 let mine: Vec<&str> = indexes.iter().map(|i| i.name.as_str()).collect();
-                let diff: Vec<String> = drift(self.pool, &one, self.place())
-                    .await?
-                    .iter()
-                    .filter(|m| {
-                        ((has_col || in_state) && m.object == obj)
-                            || mine.contains(&m.object.as_str())
-                    })
-                    .map(ToString::to_string)
-                    .collect();
+                let differs = |found: Vec<super::probe::Mismatch>| -> Vec<String> {
+                    found
+                        .iter()
+                        .filter(|m| {
+                            ((has_col || in_state) && m.object == obj)
+                                || mine.contains(&m.object.as_str())
+                        })
+                        .map(ToString::to_string)
+                        .collect()
+                };
+                let diff = differs(drift(self.pool, &one, self.place()).await?);
+                let last = end.tables.get(table.as_str()).and_then(|t| t.column(name));
+                if !diff.is_empty()
+                    && has_col
+                    && !in_state
+                    && last.is_some_and(|c| c != &column.column)
+                {
+                    // Live as this file leaves it (made by another engine): adopt
+                    // that, and the file's later ops on the column run nothing.
+                    let last = last.expect("checked").clone();
+                    let mut as_left = one.clone();
+                    if let Some(t) = as_left.tables.get_mut(table.as_str()) {
+                        let t = std::sync::Arc::make_mut(t);
+                        if let Some(c) = t.columns.iter_mut().find(|c| c.column == *name) {
+                            *c = last.clone();
+                        }
+                    }
+                    if differs(drift(self.pool, &as_left, self.place()).await?).is_empty() {
+                        let mut adopted = column.clone();
+                        adopted.column = last;
+                        replace.push((
+                            i,
+                            vec![Op::AdoptColumn {
+                                table: table.clone(),
+                                column: adopted,
+                                indexes: indexes.clone(),
+                            }],
+                        ));
+                        for (j, later) in f.file.operations.iter().enumerate().skip(i + 1) {
+                            if only_touches(&later.op, table, name) {
+                                replace.push((j, Vec::new()));
+                            }
+                        }
+                        before = after;
+                        continue;
+                    }
+                }
                 if !diff.is_empty() {
                     return Err(refused(
                         Code::Drift,
@@ -3314,6 +3361,7 @@ impl Runner<'_> {
             before = after;
         }
         // An op made of several (a column and its indexes) takes its place.
+        replace.sort_by_key(|(i, _)| *i);
         for (i, made) in replace.into_iter().rev() {
             from.splice(i..=i, std::iter::repeat_n(i, made.len()));
             let env = file.operations.remove(i);
@@ -5350,3 +5398,20 @@ pub(crate) fn fk_order<'s>(
 #[cfg(test)]
 #[path = "run_live_tests.rs"]
 pub(crate) mod live_tests;
+
+/// Whether `op` changes only `table.column`: an `alter_column` of it, or a
+/// data step that writes nothing else.
+fn only_touches(op: &Op, table: &str, column: &str) -> bool {
+    let own = format!("{table}.{column}");
+    match op {
+        Op::AlterColumn {
+            table: t,
+            column: c,
+            ..
+        } => t == table && c == column,
+        Op::DataSql { tables, .. } => {
+            !tables.write.is_empty() && tables.write.iter().all(|w| *w == own)
+        }
+        _ => false,
+    }
+}

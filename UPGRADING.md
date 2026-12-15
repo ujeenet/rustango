@@ -156,6 +156,8 @@ untouched.
 ## Unreleased
 
 - **`Org` has a `login_generation` column** (default 0). Run `makemigrations` and `migrate`; engine v2 runs the new system step `rustango_tenancy_org_login_generation`. `Org` struct literals need the field.
+- **`User` and `AdminUser` have a `joined_at` column.** Engine v2 runs the new system steps `rustango_auth_joined` and `rustango_admin_joined`: they set `joined_at = created_at` on existing rows, so every link that signs in today still does. The SSO stale-link check now reads `joined_at`. `User::joined_at` / `AdminUser::joined_at` are the column (for filters); the value is `joined()`. `Account` has a new public field.
+- Engine v1 projects: `makemigrations` adds `joined_at` with a `now()` default, which stamps existing rows on PostgreSQL and MySQL. Set `StaleLinks::Warn` until you have run `UPDATE rustango_users SET joined_at = created_at` (and the same on `rustango_admin_users`) after `migrate`.
 - `TenantPools::tenant_role_secret(s)` (Postgres only) are gone: use `TenantPools::login_secrets(LoginDeriver::new(current, previous))`, on any backend. A schema role refused at login is `LoginError::LoginRefused` or `LoginError::SecretMismatch`, no longer `Validation`.
 - The login methods on `Dialect` (`create_login_sql`, `drop_login_sql`, `login_exists_sql`, `alter_login_password_sql`, `discard_old_password_sql`, `tenant_rights_sql`, `grant_database_sql`, `grant_in_database_sql`) are gone; `ServerAdmin` and `tenancy::logins` write login SQL now.
 - A schema tenant role or PUBLIC that can create objects is `TenancyError::Login(LoginError::CanCreate { .. })`, no longer `Validation`.

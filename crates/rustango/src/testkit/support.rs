@@ -498,7 +498,9 @@ pub mod sso_check {
     #[cfg(all(feature = "tenancy", feature = "admin-sso"))]
     pub use crate::auth::sso::check::{shared_providers, shared_risks, SharedProviders};
     #[cfg(feature = "tenancy")]
-    pub use crate::auth::sso::check::{tenant_providers, tenant_risks, Refusal, Stranded};
+    pub use crate::auth::sso::check::{
+        tenant_providers, tenant_risks, tenant_stale_links, Refusal, Stranded,
+    };
     pub use crate::auth::sso::check::{Risk, Risky};
     #[cfg(all(feature = "tenancy", feature = "admin-sso"))]
     pub use crate::tenancy::sso::SharedSsoProvider;

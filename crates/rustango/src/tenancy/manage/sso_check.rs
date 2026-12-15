@@ -142,6 +142,13 @@ async fn one_tenant<DB: TenantDb>(
         },
         Err(e) => TenantFindings::failed(&org.slug, e),
     };
+    match check::tenant_stale_links(&tenant).await {
+        Ok(0) => {}
+        Ok(n) => out
+            .warnings
+            .push(check::stale_warning(&format!("tenant `{}`", org.slug), n)),
+        Err(e) => out.warnings.push(check::tenant_error(&org.slug, e)),
+    }
     match check::tenant_risks(&tenant).await {
         Ok(found) => {
             let whose = format!("tenant `{}`: provider", org.slug);

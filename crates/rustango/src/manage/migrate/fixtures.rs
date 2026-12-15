@@ -880,6 +880,19 @@ pub(crate) async fn loaddata_cmd<W: Write>(
                 }
             }
         }
+        // A dump from before `joined_at` existed: copy `created_at`, as the upgrade did.
+        for (_, col, from) in crate::migrate::v2::system::BACKFILLED
+            .iter()
+            .filter(|b| b.0 == schema.table && schema.scalar_fields().any(|f| f.column == b.1))
+        {
+            if columns.contains(col) {
+                continue;
+            }
+            if let Some(i) = columns.iter().position(|c| c == from) {
+                columns.push(col);
+                values.push(values[i].clone());
+            }
+        }
         let mut row_links = Vec::new();
         for rel in schema.m2m.iter().filter(|r| r.auto_create) {
             match fields_obj.get(rel.name) {
