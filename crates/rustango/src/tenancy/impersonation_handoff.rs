@@ -48,6 +48,10 @@ pub use super::session::{PasswordFingerprint, SessionSecret};
 /// Signature domain of this token kind: it never verifies as another kind.
 const HANDOFF_DOMAIN_TAG: &[u8] = b"rustango-impersonation-handoff-v1";
 
+/// Signature domain of an SSO app code ([`super::sso_handoff`]).
+#[cfg(feature = "sso")]
+pub(crate) const APP_CODE_TAG: &[u8] = b"rustango-sso-app-code-v1";
+
 /// Token lifetime, 60 seconds. Click, redirect, redeem: nothing real
 /// takes longer, and a wider window only helps an attacker.
 pub const HANDOFF_TTL_SECS: i64 = 60;
@@ -71,9 +75,27 @@ pub enum HandoffError {
     /// The `jti` has already been redeemed.
     #[error("handoff token already used")]
     AlreadyUsed,
-    /// The JTI store could not record the redemption. Answer 503.
+    /// The JTI store, or the database a redeem reads, failed. Answer 503.
     #[error("handoff token store unavailable")]
     StoreUnavailable,
+    /// Redeemed from another browser than the one it was issued to.
+    #[error("handoff token bound to another browser")]
+    WrongBrowser,
+    /// Redeemed for another sign-in page than the one it was issued on.
+    #[error("handoff token issued for another sign-in page")]
+    WrongPage,
+    /// The provider is no longer offered on the page.
+    #[error("handoff token's provider is no longer offered")]
+    ProviderGone,
+    /// The user is gone, inactive, or signed out everywhere since.
+    #[error("handoff token's user can no longer sign in")]
+    UserGone,
+    /// The redirect target is not a local path under the tenant.
+    #[error("handoff redirect target is not a local path")]
+    UnsafePath,
+    /// Cookies are not `Secure` outside the dev tier.
+    #[error("handoff needs Secure cookies outside the dev tier")]
+    InsecureCookies,
 }
 
 impl From<SessionError> for HandoffError {
@@ -139,13 +161,7 @@ impl HandoffPayload {
         pwf: PasswordFingerprint,
     ) -> Self {
         let now = chrono::Utc::now().timestamp();
-        // From the OS CSPRNG. A guessable jti would let someone who saw
-        // one handoff URL predict the next and slip past the
-        // single-use check.
-        use rand::{rngs::OsRng, RngCore};
-        let mut bytes = [0u8; 16];
-        OsRng.fill_bytes(&mut bytes[..]);
-        let jti = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        let jti = random_id::<16>();
         Self {
             op: op_id,
             slug: tenant.slug.clone(),
@@ -156,6 +172,16 @@ impl HandoffPayload {
             iat: now,
         }
     }
+}
+
+/// `N` random bytes from the OS CSPRNG, base64url. A guessable id would let
+/// someone who saw one handoff URL predict the next and slip past the
+/// single-use check.
+pub(crate) fn random_id<const N: usize>() -> String {
+    use rand::{rngs::OsRng, RngCore};
+    let mut bytes = [0u8; N];
+    OsRng.fill_bytes(&mut bytes[..]);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
 impl crate::auth::signed_cookie::Expiring for HandoffPayload {

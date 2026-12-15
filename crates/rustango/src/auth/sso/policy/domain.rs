@@ -202,6 +202,57 @@ impl fmt::Display for TokenList {
     }
 }
 
+/// The sign-in pages a provider row is offered on, by name: `tenant_admin`,
+/// `member`, `admin` or a name an app picks. No list: every page.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Surfaces(Option<TokenList>);
+
+impl Surfaces {
+    /// Every surface.
+    #[must_use]
+    pub fn all() -> Self {
+        Self(None)
+    }
+
+    /// No surface: a row whose list cannot be read is offered nowhere.
+    #[must_use]
+    pub fn none() -> Self {
+        Self(Some(TokenList::default()))
+    }
+
+    /// A stored column: blank or NULL is every surface.
+    ///
+    /// # Errors
+    /// A name with characters other than letters, digits, `-`, `_` and `.`.
+    pub fn parse_opt(s: Option<&str>) -> Result<Self, PolicyError> {
+        TokenList::parse_opt(s).map(Self)
+    }
+
+    /// Whether the row is offered on `surface` (ASCII case ignored).
+    #[must_use]
+    pub fn serves(&self, surface: &str) -> bool {
+        self.0.as_ref().is_none_or(|l| l.contains(surface))
+    }
+
+    /// The surfaces both lists serve: a layer can only narrow.
+    #[must_use]
+    pub fn narrow(&self, other: &Self) -> Self {
+        match (&self.0, &other.0) {
+            (None, o) => Self(o.clone()),
+            (s, None) => Self(s.clone()),
+            (Some(a), Some(b)) => Self(Some(TokenList(
+                a.0.iter().filter(|t| b.contains(t)).cloned().collect(),
+            ))),
+        }
+    }
+
+    /// The names, or `None` for every surface.
+    #[must_use]
+    pub fn names(&self) -> Option<&[String]> {
+        self.0.as_ref().map(|l| l.0.as_slice())
+    }
+}
+
 /// An email address, ASCII-lowercased, with exactly one `@`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmailAddr(String);
@@ -259,6 +310,24 @@ impl From<crate::sql::UnsavedRow> for PolicyError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No list serves every page; a list serves its names, any ASCII case;
+    /// narrowing keeps only what both serve.
+    #[test]
+    fn surfaces_serve_and_narrow() {
+        let all = Surfaces::parse_opt(None).unwrap();
+        assert_eq!(all, Surfaces::parse_opt(Some("  ")).unwrap());
+        assert!(all.serves("member") && all.serves("anything"));
+        let staff = Surfaces::parse_opt(Some("Staff, member")).unwrap();
+        assert!(staff.serves("staff") && staff.serves("MEMBER") && !staff.serves("portal"));
+        assert_eq!(staff.names().unwrap(), ["staff", "member"]);
+        let member = Surfaces::parse_opt(Some("member\nportal")).unwrap();
+        assert_eq!(staff.narrow(&member).names().unwrap(), ["member"]);
+        assert_eq!(all.narrow(&member), member);
+        assert_eq!(member.narrow(&all), member);
+        assert!(!Surfaces::none().serves("member"));
+        assert!(Surfaces::parse_opt(Some("not a name!")).is_err());
+    }
 
     fn rule(s: &str) -> DomainRule {
         s.parse().unwrap()

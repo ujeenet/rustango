@@ -49,6 +49,7 @@ pub(super) struct SharedSsoForm {
     auto_deactivate_after_days: String,
     session_ttl_secs: String,
     superuser_session_ttl_secs: String,
+    surfaces: String,
 }
 
 fn on(b: bool) -> String {
@@ -111,6 +112,7 @@ impl SharedSsoForm {
             auto_deactivate_after_days: num(row.auto_deactivate_after_days.map(i64::from)),
             session_ttl_secs: num(row.session_ttl_secs),
             superuser_session_ttl_secs: num(row.superuser_session_ttl_secs),
+            surfaces: row.surfaces.clone().unwrap_or_default(),
         }
     }
 
@@ -174,6 +176,7 @@ impl SharedSsoForm {
         let blocked = list("blocked_email_domains", &self.blocked_email_domains, 2000)?;
         let tenants = list("allowed_idp_tenants", &self.allowed_idp_tenants, 1000)?;
         let hosted = list("allowed_hosted_domains", &self.allowed_hosted_domains, 1000)?;
+        let surfaces = list("surfaces", &self.surfaces, 255)?;
         let claims = match self.required_claims.trim() {
             "" => serde_json::json!({}),
             s => serde_json::from_str(s).map_err(|e| format!("required claims: {e}"))?,
@@ -213,6 +216,7 @@ impl SharedSsoForm {
         row.auto_deactivate_after_days = days;
         row.session_ttl_secs = ttl;
         row.superuser_session_ttl_secs = su_ttl;
+        row.surfaces = surfaces;
         Ok(())
     }
 }
@@ -476,6 +480,7 @@ fn detail(
         ("blocked_email_domains", &row.blocked_email_domains),
         ("allowed_idp_tenants", &row.allowed_idp_tenants),
         ("allowed_hosted_domains", &row.allowed_hosted_domains),
+        ("surfaces", &row.surfaces),
     ] {
         d.insert(k.into(), serde_json::json!(v));
     }

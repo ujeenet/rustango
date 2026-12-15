@@ -155,6 +155,8 @@ untouched.
 
 ## Unreleased
 
+- **SSO provider rows have a `surfaces` column** (`SsoProvider`, `SharedSsoProvider`, `SsoSharedOverride`). Run `makemigrations` and `migrate`; engine v2 runs the system steps `rustango_sso_provider_surfaces`, `rustango_sso_policy_surfaces` and `rustango_tenancy_sso_registry_surfaces`. Until then every row is offered on every page. Struct literals need the field (`..::new(..)` covers it); `ResolvedProvider` gains `label`, `sort_order` and `surfaces`, `SharedOverride` gains `surfaces`, `OAuth2Flow` gains `surface`, `HandoffError` gains variants.
+- **`tenancy::sso` is gated on `tenancy` + `sso`, not `admin-sso`.** A build with `tenancy` and `sso` but no `admin-sso` now has the `SharedSsoProvider` model, so its registry gets the `rustango_shared_sso_providers` table on the next `migrate-registry` (engine v2: the `rustango_tenancy_sso_registry` step); boot waits for it.
 - **`Org` has a `login_generation` column** (default 0). Run `makemigrations` and `migrate`; engine v2 runs the new system step `rustango_tenancy_org_login_generation`. `Org` struct literals need the field.
 - `TenantPools::tenant_role_secret(s)` (Postgres only) are gone: use `TenantPools::login_secrets(LoginDeriver::new(current, previous))`, on any backend. A schema role refused at login is `LoginError::LoginRefused` or `LoginError::SecretMismatch`, no longer `Validation`.
 - The login methods on `Dialect` (`create_login_sql`, `drop_login_sql`, `login_exists_sql`, `alter_login_password_sql`, `discard_old_password_sql`, `tenant_rights_sql`, `grant_database_sql`, `grant_in_database_sql`) are gone; `ServerAdmin` and `tenancy::logins` write login SQL now.

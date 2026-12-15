@@ -63,6 +63,7 @@ fn sso_form_ctx() -> Value {
         "blocked_email_domains",
         "allowed_idp_tenants",
         "allowed_hosted_domains",
+        "surfaces",
         "required_claims",
         "sso_only",
         "auto_deactivate_after_days",
@@ -72,7 +73,7 @@ fn sso_form_ctx() -> Value {
     let f = json!({"slug": "corp", "label": "Corp", "kind": "oidc", "issuer_url": "https://idp.example.com",
         "client_id": "cid", "scopes": "openid", "sort_order": "1", "enabled": "on",
         "allow_email_link": "on", "allowed_email_domains": "a.com", "blocked_email_domains": "",
-        "allowed_idp_tenants": "", "allowed_hosted_domains": "", "required_claims": "",
+        "allowed_idp_tenants": "", "allowed_hosted_domains": "", "surfaces": "staff", "required_claims": "",
         "sso_only": "on", "auto_deactivate_after_days": "30", "session_ttl_secs": "3600",
         "superuser_session_ttl_secs": "600"});
     merge(

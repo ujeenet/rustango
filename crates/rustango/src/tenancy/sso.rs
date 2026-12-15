@@ -14,35 +14,46 @@
 //! and decrypted only at login. `{login}/sso/{slug}` starts the handshake
 //! for one provider.
 
+use crate::auth::sso::link::{LinkSource, ProviderKey};
+use crate::auth::sso::policy::{
+    EffectivePolicy, PolicyError, SharedOverride, Surfaces, TenantSettings,
+};
+use crate::auth::sso::provider::{load_rows, lookup_row, resolve_row, Lookup, ResolvedProvider};
+use crate::auth::sso::{ProviderButton, SsoError, SsoProvider};
+use crate::query::QuerySet;
+use crate::sql::Pool;
+
+// The tenant admin's own SSO login.
+#[cfg(feature = "admin-sso")]
+use crate::auth::sso::link::signal_refused;
+#[cfg(feature = "admin-sso")]
+use crate::auth::sso::policy::{
+    admit, refuse, AdmitRequest, Denied, Identity, RefusalContext, Surface,
+};
+#[cfg(feature = "admin-sso")]
+use crate::auth::sso::{
+    build_provider_for, open_flow, seal_flow, FlowPurpose, FlowScope, SSO_FLOW_COOKIE,
+};
+#[cfg(feature = "admin-sso")]
+use crate::orm::signals::auth::{
+    meta_from_parts, send_user_logged_in, AuthFailureReason, UserLoggedInContext,
+};
+#[cfg(feature = "admin-sso")]
 use axum::{
     http::{header, request::Parts, HeaderValue},
     response::{IntoResponse, Redirect, Response},
 };
 
-use crate::admin::sso::{
-    open_flow, seal_flow, FlowPurpose, FlowScope, ProviderButton, SsoError, SSO_FLOW_COOKIE,
-};
-use crate::admin::sso_provider::SsoProvider;
-use crate::auth::sso::build_provider_for;
-use crate::auth::sso::link::{signal_refused, LinkSource, ProviderKey};
-use crate::auth::sso::policy::{
-    admit, refuse, AdmitRequest, Denied, EffectivePolicy, Identity, PolicyError, RefusalContext,
-    SharedOverride, Surface, TenantSettings,
-};
-use crate::auth::sso::provider::{load_rows, lookup_row, resolve_row, Lookup, ResolvedProvider};
-use crate::orm::signals::auth::{
-    meta_from_parts, send_user_logged_in, AuthFailureReason, UserLoggedInContext,
-};
-use crate::query::QuerySet;
-use crate::sql::Pool;
-
 /// The auth-signal `source` for a tenant console SSO sign-in.
+#[cfg(feature = "admin-sso")]
 const SIGNAL_SOURCE: &str = "tenant_admin_sso";
 
 /// The `?sso_error=` of every refused sign-in: the rule stays server-side.
+#[cfg(feature = "admin-sso")]
 pub(crate) const REFUSED: &str = "nouser";
 
 /// IdP callback params (`?code=…&state=…` or `?error=…`).
+#[cfg(feature = "admin-sso")]
 #[derive(serde::Deserialize, Default)]
 struct CallbackParams {
     code: Option<String>,
@@ -51,14 +62,19 @@ struct CallbackParams {
 }
 
 /// SSO start params: where to land after sign-in, sealed into the flow.
+#[cfg(feature = "admin-sso")]
 #[derive(serde::Deserialize, Default)]
 struct BeginParams {
     next: Option<String>,
 }
 
+#[cfg(feature = "admin-sso")]
 use super::member_auth;
+#[cfg(feature = "admin-sso")]
 use super::routes::RouteConfig;
+#[cfg(feature = "admin-sso")]
 use super::tenant_console::{self, SessionSecret, TenantSessionPayload};
+#[cfg(feature = "admin-sso")]
 use crate::core::tenant::Org;
 
 /// A registry-wide SSO provider offered to **every** tenant — the shared
@@ -259,6 +275,12 @@ pub struct SharedSsoProvider {
     )]
     #[rustango(verbose_name = "Superuser session length (seconds)")]
     pub superuser_session_ttl_secs: Option<i64>,
+    #[rustango(max_length = 255)]
+    #[rustango(
+        help_text = "Sign-in pages that offer this provider, comma separated: `tenant_admin` (the tenant admin login), `member` (the member login) or a name your app uses. A tenant's override can narrow it. Empty: every page."
+    )]
+    #[rustango(verbose_name = "Sign-in pages")]
+    pub surfaces: Option<String>,
     #[rustango(auto_now_add)]
     #[rustango(help_text = "When the row was created. Set by the database.")]
     #[rustango(verbose_name = "Created at")]
@@ -310,6 +332,7 @@ impl SharedSsoProvider {
             auto_deactivate_after_days: None,
             session_ttl_secs: None,
             superuser_session_ttl_secs: None,
+            surfaces: None,
             created_at: crate::sql::Auto::Unset,
             updated_at: crate::sql::Auto::Unset,
         }
@@ -345,52 +368,174 @@ crate::auth::object_permissions::register_framework_object_permission!(
     crate::auth::object_permissions::superuser_only
 );
 
-/// Enabled providers for this tenant's login page: the tenant's own
-/// [`SsoProvider`] rows merged with the registry-wide [`SharedSsoProvider`]
-/// set, **tenant-wins** on a slug clash, sorted by `sort_order`. Each button
-/// links to `{login_url}/sso/{slug}`. DB errors degrade to an empty list.
+/// One provider resolved for a tenant sign-in: the row, its link key, the
+/// pages it is offered on and the policy the sign-in runs under (the
+/// provider, a tenant override of a shared provider, the tenant settings).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct TenantProvider {
+    /// The row, with its decrypted secret: server side only.
+    pub resolved: ResolvedProvider,
+    pub key: ProviderKey,
+    /// The pages it is offered on, after a tenant override.
+    pub surfaces: Surfaces,
+    /// Before a surface's default sign-up mode: see
+    /// [`EffectivePolicy::default_signup`].
+    pub policy: EffectivePolicy,
+    /// A shared row the tenant has an override row for.
+    pub(crate) overridden: bool,
+}
+
+/// Enabled providers for this tenant: its own [`SsoProvider`] rows merged
+/// with the registry-wide [`SharedSsoProvider`] rows, sorted by
+/// `sort_order`. The tenant's row wins on a slug clash, a disabled one too,
+/// so a tenant can hide a shared provider. With `surface`, only providers
+/// offered there, after the tenant's [`SsoSharedOverride`] narrowed a shared
+/// row's pages. `registry_pool = None`: the tenant's own rows only. Each
+/// button links to `{login_base}/sso/{slug}`.
+///
+/// [`SsoSharedOverride`]: crate::auth::sso::policy::SsoSharedOverride
+///
+/// # Errors
+/// A provider table could not be read: no partial list, so a tenant row
+/// that hides a shared one is never skipped.
+pub async fn list_providers(
+    tenant_pool: &Pool,
+    registry_pool: Option<&Pool>,
+    surface: Option<&str>,
+    login_base: &str,
+) -> Result<Vec<ProviderButton>, crate::sql::ExecError> {
+    let login_base = login_base.trim_end_matches('/');
+    let tenant = load_rows(QuerySet::<SsoProvider>::new(), tenant_pool).await?;
+    let shared = match registry_pool {
+        Some(r) => load_rows(QuerySet::<SharedSsoProvider>::new(), r).await?,
+        None => Vec::new(),
+    };
+    let tenant = tenant.into_iter().map(|r| (r, LinkSource::Tenant));
+    let shared = shared.into_iter().map(|r| (r, LinkSource::Shared));
+    let mut out = Vec::new();
+    for (row, source) in merge(tenant, shared, |(r, _)| (&r.slug, r.sort_order, r.enabled)) {
+        if let Some(surface) = surface {
+            if !offered_on(tenant_pool, &row, source, surface).await {
+                continue;
+            }
+        }
+        let url = format!("{login_base}/sso/{}", row.slug);
+        out.push(ProviderButton::new(row.slug, row.label, url));
+    }
+    Ok(out)
+}
+
+/// Whether a merged row is offered on `surface`. A shared row's pages are
+/// narrowed by the tenant's override; one that cannot be read hides it.
+async fn offered_on(
+    tenant_pool: &Pool,
+    row: &crate::auth::sso::provider::ProviderRow,
+    source: LinkSource,
+    surface: &str,
+) -> bool {
+    if !row.surfaces.serves(surface) {
+        return false;
+    }
+    if source != LinkSource::Shared {
+        return true;
+    }
+    let key = ProviderKey::for_row(source, row.id, &row.kind, row.issuer_url.as_deref());
+    match SharedOverride::peek(tenant_pool, &key, &row.slug).await {
+        Ok(Some(ov)) => ov.surfaces.serves(surface),
+        Ok(None) => true,
+        Err(e) => {
+            tracing::error!(target: "rustango::tenancy::sso", slug = %row.slug, "shared override unreadable, provider hidden: {e}");
+            false
+        }
+    }
+}
+
+/// Resolve one provider for a tenant sign-in: the tenant's own row first,
+/// then the shared set (as [`list_providers`] merges them), with the policy
+/// it runs under. `Ok(None)`: no enabled row, the tenant's row is disabled,
+/// or the provider is not offered on `surface`. Binds an unbound tenant
+/// override of a shared row, as a sign-in does.
+///
+/// # Errors
+/// [`SsoError::Config`] on a DB error, [`SsoError::Secret`] when the stored
+/// secret cannot be decrypted.
+pub async fn resolve_provider(
+    tenant_pool: &Pool,
+    registry_pool: Option<&Pool>,
+    slug: &str,
+    surface: Option<&str>,
+    redirect_uri: String,
+) -> Result<Option<TenantProvider>, SsoError> {
+    let Some((resolved, key)) =
+        resolve_by_slug(tenant_pool, registry_pool, slug, redirect_uri).await?
+    else {
+        return Ok(None);
+    };
+    let ov = match key.source() {
+        LinkSource::Shared => Some(SharedOverride::load(tenant_pool, &key, slug).await),
+        _ => None,
+    };
+    let overridden = matches!(ov, Some(Ok(Some(_))));
+    let surfaces = match &ov {
+        Some(Ok(Some(o))) => resolved.surfaces.narrow(&o.surfaces),
+        _ => resolved.surfaces.clone(),
+    };
+    if surface.is_some_and(|s| !surfaces.serves(s)) {
+        return Ok(None);
+    }
+    let settings = TenantSettings::load(tenant_pool).await;
+    let policy = tenant_policy(&resolved, ov, &settings);
+    Ok(Some(TenantProvider {
+        resolved,
+        key,
+        surfaces,
+        policy,
+        overridden,
+    }))
+}
+
+/// Enabled providers for this tenant's admin login page ([`list_providers`]
+/// on the `tenant_admin` surface). Each button links to
+/// `{login_url}/sso/{slug}`. DB errors degrade to an empty list.
+#[cfg(feature = "admin-sso")]
 pub(crate) async fn list_enabled(
     tenant_pool: &Pool,
     registry_pool: &Pool,
     routes: &RouteConfig,
 ) -> Vec<ProviderButton> {
-    let tenant_rows = load_rows(QuerySet::<SsoProvider>::new(), tenant_pool)
-        .await
-        .unwrap_or_default();
-    let shared_rows = load_rows(QuerySet::<SharedSsoProvider>::new(), registry_pool)
-        .await
-        .unwrap_or_default();
-    merge_provider_buttons(
+    let surface = Surface::TenantAdmin.as_str();
+    list_providers(
+        tenant_pool,
+        Some(registry_pool),
+        Some(surface),
         &routes.login_url,
-        tenant_rows
-            .into_iter()
-            .map(|r| (r.slug, r.label, r.sort_order, r.enabled)),
-        shared_rows
-            .into_iter()
-            .map(|r| (r.slug, r.label, r.sort_order, r.enabled)),
     )
+    .await
+    .unwrap_or_else(|e| {
+        tracing::error!(target: "rustango::tenancy::sso", "provider list: {e}");
+        Vec::new()
+    })
 }
 
-/// Pure merge: tenant providers first (they **win** on a slug clash, a
-/// disabled one too), then the registry-wide shared set; disabled rows
-/// dropped; result sorted by `sort_order`. Each `(slug, label, sort_order, enabled)`.
-fn merge_provider_buttons(
-    login_base: &str,
-    tenant: impl IntoIterator<Item = (String, String, i32, bool)>,
-    shared: impl IntoIterator<Item = (String, String, i32, bool)>,
-) -> Vec<ProviderButton> {
+/// Pure merge: tenant rows first (they **win** on a slug clash, a disabled
+/// one too), then the shared set; disabled rows dropped; sorted by
+/// `sort_order`, ties in input order. `key`: `(slug, sort_order, enabled)`.
+fn merge<T>(
+    tenant: impl IntoIterator<Item = T>,
+    shared: impl IntoIterator<Item = T>,
+    key: impl Fn(&T) -> (&str, i32, bool),
+) -> Vec<T> {
     let mut seen = std::collections::HashSet::new();
-    let mut out: Vec<(i32, ProviderButton)> = Vec::new();
-    for (slug, label, sort_order, enabled) in tenant.into_iter().chain(shared) {
-        if seen.insert(slug.clone()) && enabled {
-            out.push((
-                sort_order,
-                ProviderButton::new(slug.clone(), label, format!("{login_base}/sso/{slug}")),
-            ));
+    let mut out: Vec<T> = Vec::new();
+    for item in tenant.into_iter().chain(shared) {
+        let (slug, _, enabled) = key(&item);
+        if seen.insert(slug.to_owned()) && enabled {
+            out.push(item);
         }
     }
-    out.sort_by_key(|(o, _)| *o);
-    out.into_iter().map(|(_, b)| b).collect()
+    out.sort_by_key(|t| key(t).1);
+    out
 }
 
 /// Resolve one provider by `slug` — the tenant's own table first, then the
@@ -398,7 +543,7 @@ fn merge_provider_buttons(
 /// row matches, or the tenant's own row for the slug is disabled.
 async fn resolve_by_slug(
     tenant_pool: &Pool,
-    registry_pool: &Pool,
+    registry_pool: Option<&Pool>,
     slug: &str,
     redirect_uri: String,
 ) -> Result<Option<(ResolvedProvider, ProviderKey)>, SsoError> {
@@ -411,6 +556,9 @@ async fn resolve_by_slug(
         Lookup::Disabled => return Ok(None),
         Lookup::Missing => {}
     }
+    let Some(registry_pool) = registry_pool else {
+        return Ok(None);
+    };
     Ok(
         resolve_row::<SharedSsoProvider>(registry_pool, slug, redirect_uri)
             .await?
@@ -422,18 +570,17 @@ async fn resolve_by_slug(
 }
 
 /// The policy a tenant sign-in through `cfg` runs under: the provider, a
-/// tenant override of a shared provider, then the tenant's settings. An
-/// unreadable override or settings row refuses.
-pub(crate) async fn tenant_policy(
-    tenant_pool: &Pool,
+/// tenant override of a shared provider (`ov`, loaded for a shared row
+/// only), then the tenant's settings. An unreadable override or settings
+/// row refuses.
+fn tenant_policy(
     cfg: &ResolvedProvider,
-    key: &ProviderKey,
-    slug: &str,
+    ov: Option<Result<Option<SharedOverride>, PolicyError>>,
     settings: &Result<TenantSettings, PolicyError>,
 ) -> EffectivePolicy {
     let mut policy = cfg.effective_policy();
-    if key.source() == LinkSource::Shared {
-        policy = policy.shared_override(SharedOverride::load(tenant_pool, key, slug).await);
+    if let Some(ov) = ov {
+        policy = policy.shared_override(ov);
     }
     match settings {
         Ok(s) => policy.tenant(s),
@@ -441,6 +588,7 @@ pub(crate) async fn tenant_policy(
     }
 }
 
+#[cfg(feature = "admin-sso")]
 /// Derive the absolute per-provider callback URL for this tenant from the
 /// request — tenants are host-based, so the redirect_uri is per-host +
 /// per-slug: `{scheme}://{host}{login_url}/sso/{slug}/callback`. Scheme
@@ -460,11 +608,13 @@ fn derive_redirect(parts: &Parts, routes: &RouteConfig, slug: &str) -> Option<St
     ))
 }
 
+#[cfg(feature = "admin-sso")]
 /// The IdP callback path for `slug` under the tenant login path.
 pub(crate) fn callback_path(login_url: &str, slug: &str) -> String {
     format!("{login_url}/sso/{slug}/callback")
 }
 
+#[cfg(feature = "admin-sso")]
 /// The login page's text for `?sso_error=`: a fixed message for a known
 /// code only, and after a refusal the tenant's own access-denied note.
 pub(crate) async fn login_notice(
@@ -489,15 +639,18 @@ pub(crate) async fn login_notice(
     Some((notice, note))
 }
 
+#[cfg(feature = "admin-sso")]
 /// The tenant's `access_denied_message`, if set and readable.
 async fn denied_note(pool: &Pool) -> Option<String> {
     TenantSettings::load(pool).await.ok()?.access_denied_message
 }
 
+#[cfg(feature = "admin-sso")]
 /// Set on the login page's automatic redirect; while it lives the page
 /// shows instead, so a session that does not stick cannot loop.
 pub(crate) const AUTO_COOKIE: &str = "rustango_sso_auto";
 
+#[cfg(feature = "admin-sso")]
 /// The [`AUTO_COOKIE`] header value under `cookie_path`, for 60 seconds.
 pub(crate) fn auto_cookie(cookie_path: &str) -> String {
     format!(
@@ -506,6 +659,7 @@ pub(crate) fn auto_cookie(cookie_path: &str) -> String {
     )
 }
 
+#[cfg(feature = "admin-sso")]
 /// Where the login page sends a visitor straight away: the tenant's
 /// default provider, or the only one when the password form is hidden.
 /// Never with `?local=1`, after an SSO error or with a flash message, so a
@@ -533,10 +687,12 @@ pub(crate) fn auto_redirect(
     pick.map(|b| b.login_url.clone())
 }
 
+#[cfg(feature = "admin-sso")]
 fn login_error(routes: &RouteConfig, code: &str) -> Response {
     Redirect::to(&format!("{}?sso_error={code}", routes.login_url)).into_response()
 }
 
+#[cfg(feature = "admin-sso")]
 /// `"; Secure"` on the prod tier (HTTPS), empty in dev so local-HTTP SSO
 /// works — the framework's session-cookie posture (audit H2), same as
 /// the tenant login cookie.
@@ -548,6 +704,7 @@ fn secure_suffix() -> &'static str {
     }
 }
 
+#[cfg(feature = "admin-sso")]
 /// The tenant console's flow cookie under `cookie_path`: `__Host-` on the
 /// tenant's own host over HTTPS, the plain name under a path prefix.
 fn flow_cookie(cookie_path: &str) -> crate::auth::sso::FlowCookie<'_> {
@@ -558,12 +715,14 @@ fn flow_cookie(cookie_path: &str) -> crate::auth::sso::FlowCookie<'_> {
     )
 }
 
+#[cfg(feature = "admin-sso")]
 fn set_cookie(resp: &mut Response, value: &str) {
     if let Ok(v) = HeaderValue::from_str(value) {
         resp.headers_mut().append(header::SET_COOKIE, v);
     }
 }
 
+#[cfg(feature = "admin-sso")]
 /// `GET {login_url}/sso/{slug}` — start the tenant handshake for one
 /// provider (tenant-owned or shared).
 pub(super) async fn tenant_sso_begin(
@@ -585,7 +744,16 @@ pub(super) async fn tenant_sso_begin(
     let Some(redirect_uri) = derive_redirect(parts, routes, slug) else {
         return login_error(routes, "config");
     };
-    let (cfg, key) = match resolve_by_slug(tenant_pool, registry_pool, slug, redirect_uri).await {
+    let surface = Some(Surface::TenantAdmin.as_str());
+    let found = match resolve_provider(
+        tenant_pool,
+        Some(registry_pool),
+        slug,
+        surface,
+        redirect_uri,
+    )
+    .await
+    {
         Ok(Some(c)) => c,
         Ok(None) => return login_error(routes, "disabled"),
         Err(e) => {
@@ -593,7 +761,7 @@ pub(super) async fn tenant_sso_begin(
             return login_error(routes, "config");
         }
     };
-    let provider = match build_provider_for(&cfg.sso, key.source()).await {
+    let provider = match build_provider_for(&found.resolved.sso, found.key.source()).await {
         Ok(p) => p,
         Err(e) => {
             tracing::error!(target: "rustango::tenancy::sso", "begin build: {e}");
@@ -617,6 +785,7 @@ pub(super) async fn tenant_sso_begin(
     resp
 }
 
+#[cfg(feature = "admin-sso")]
 /// `GET {login_url}/sso/{slug}/callback` — finish the handshake, sign in
 /// the linked tenant user, mint the tenant session.
 pub(super) async fn tenant_sso_callback(
@@ -666,7 +835,16 @@ pub(super) async fn tenant_sso_callback(
     let Some(redirect_uri) = derive_redirect(parts, routes, slug) else {
         return login_error(routes, "config");
     };
-    let (cfg, key) = match resolve_by_slug(tenant_pool, registry_pool, slug, redirect_uri).await {
+    let surface = Some(Surface::TenantAdmin.as_str());
+    let found = match resolve_provider(
+        tenant_pool,
+        Some(registry_pool),
+        slug,
+        surface,
+        redirect_uri,
+    )
+    .await
+    {
         Ok(Some(c)) => c,
         Ok(None) => return login_error(routes, "disabled"),
         Err(e) => {
@@ -674,7 +852,8 @@ pub(super) async fn tenant_sso_callback(
             return login_error(routes, "config");
         }
     };
-    let provider = match build_provider_for(&cfg.sso, key.source()).await {
+    let key = &found.key;
+    let provider = match build_provider_for(&found.resolved.sso, key.source()).await {
         Ok(p) => p,
         Err(e) => {
             tracing::error!(target: "rustango::tenancy::sso", "callback build: {e}");
@@ -691,9 +870,8 @@ pub(super) async fn tenant_sso_callback(
     };
     let normalized = &identity.profile;
     let meta = || meta_from_parts(&parts.extensions, &parts.headers, Some(parts.uri.path()));
-    let settings = TenantSettings::load(tenant_pool).await;
-    let policy = tenant_policy(tenant_pool, &cfg, &key, slug, &settings).await;
-    let request = AdmitRequest::new(tenant_pool, Surface::TenantAdmin, &key, &policy, &identity)
+    let policy = found.policy;
+    let request = AdmitRequest::new(tenant_pool, Surface::TenantAdmin, key, &policy, &identity)
         .provider(slug);
     let uid = match admit(request, &member_auth::TenantAccounts(tenant_pool)).await {
         Ok(a) => a.user_id,
@@ -703,7 +881,7 @@ pub(super) async fn tenant_sso_callback(
                 surface: Surface::TenantAdmin,
                 signal_source: SIGNAL_SOURCE,
                 provider: slug,
-                key: &key,
+                key,
                 identity: &identity,
                 tenant: Some(org.slug.clone()),
                 extensions: &parts.extensions,
@@ -779,9 +957,24 @@ pub(super) async fn tenant_sso_callback(
     resp
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "admin-sso"))]
 mod tests {
-    use super::merge_provider_buttons;
+    use super::ProviderButton;
+
+    /// The merge as the tenant login page renders it.
+    fn merge_provider_buttons(
+        login_base: &str,
+        tenant: Vec<(String, String, i32, bool)>,
+        shared: Vec<(String, String, i32, bool)>,
+    ) -> Vec<ProviderButton> {
+        super::merge(tenant, shared, |r| (r.0.as_str(), r.2, r.3))
+            .into_iter()
+            .map(|(slug, label, _, _)| {
+                let url = format!("{login_base}/sso/{slug}");
+                ProviderButton::new(slug, label, url)
+            })
+            .collect()
+    }
 
     fn row(slug: &str, label: &str, sort: i32, enabled: bool) -> (String, String, i32, bool) {
         (slug.into(), label.into(), sort, enabled)
@@ -888,11 +1081,8 @@ mod tests {
 
     #[test]
     fn shared_only_when_no_tenant_providers() {
-        let buttons = merge_provider_buttons(
-            "/admin/login",
-            std::iter::empty(),
-            vec![row("okta", "Okta", 0, true)],
-        );
+        let buttons =
+            merge_provider_buttons("/admin/login", vec![], vec![row("okta", "Okta", 0, true)]);
         assert_eq!(buttons.len(), 1);
         assert_eq!(buttons[0].login_url, "/admin/login/sso/okta");
     }

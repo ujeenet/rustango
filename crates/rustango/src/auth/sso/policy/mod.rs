@@ -17,7 +17,7 @@ pub mod models;
 pub mod signup;
 pub mod tenant;
 
-pub use domain::{DomainList, DomainRule, EmailAddr, PolicyError, TokenList};
+pub use domain::{DomainList, DomainRule, EmailAddr, PolicyError, Surfaces, TokenList};
 pub use identity::{IdToken, Identity, RequiredClaims};
 pub use models::{SsoInvite, SsoLandingRule, SsoSharedOverride, SsoTenantPolicy};
 pub use signup::{InviteTarget, RoleMap, RoleNames, SignupColumns, SignupPolicy};
@@ -482,6 +482,13 @@ impl EffectivePolicy {
         });
         self.restrict_roles();
         self.tighten(Ok(layer))
+    }
+
+    /// No email linking: a sign-in finds its account by IdP subject only.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn without_email_link(mut self) -> Self {
+        self.allow_email_link = false;
+        self
     }
 
     /// The tenant-wide settings: the sign-up rate limit.
@@ -1029,6 +1036,7 @@ pub(crate) const LIST_COLUMNS: &[(&str, bool)] = &[
     ("blocked_email_domains", true),
     ("allowed_idp_tenants", false),
     ("allowed_hosted_domains", true),
+    ("surfaces", false),
 ];
 
 /// The canonical spelling of a list column's value; blank is `None`.

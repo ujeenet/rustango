@@ -62,6 +62,8 @@ pub struct SharedOverride {
     pub email_link_off: bool,
     /// Email linking never links a role holder here.
     pub email_link_staff_off: bool,
+    /// The sign-in pages the shared provider is offered on here.
+    pub surfaces: super::Surfaces,
 }
 
 impl SharedOverride {
@@ -104,6 +106,8 @@ impl SharedOverride {
             // Only `false` counts: an override never turns linking on.
             email_link_off: row.allow_email_link == Some(false),
             email_link_staff_off: row.allow_email_link_staff == Some(false),
+            surfaces: super::Surfaces::parse_opt(row.surfaces.as_deref())
+                .map_err(named("surfaces"))?,
         })
     }
 
@@ -120,19 +124,42 @@ impl SharedOverride {
         key: &ProviderKey,
         slug: &str,
     ) -> Result<Option<Self>, PolicyError> {
+        Self::find(pool, key, slug, true).await
+    }
+
+    /// [`Self::load`] without binding an unbound override, for read-only
+    /// uses such as listing the providers a sign-in page offers.
+    ///
+    /// # Errors
+    /// The read failed, or the row does not parse or is ambiguous.
+    pub async fn peek(
+        pool: &Pool,
+        key: &ProviderKey,
+        slug: &str,
+    ) -> Result<Option<Self>, PolicyError> {
+        Self::find(pool, key, slug, false).await
+    }
+
+    async fn find(
+        pool: &Pool,
+        key: &ProviderKey,
+        slug: &str,
+        bind: bool,
+    ) -> Result<Option<Self>, PolicyError> {
         let table = SsoSharedOverride::SCHEMA.table;
         let fail = |e: crate::sql::ExecError| PolicyError(format!("{table}: {e}"));
         let id = key.provider_id();
-        let bound = match QuerySet::<SsoSharedOverride>::new()
-            .filter("shared_provider_id", id)
-            .fetch(pool)
-            .await
+        let bound = match fetch_overrides(
+            QuerySet::<SsoSharedOverride>::new().filter("shared_provider_id", id),
+            pool,
+        )
+        .await
         {
             Ok(rows) => rows,
             Err(e) => {
                 return match crate::migrate::try_table_exists_here(pool, table).await {
                     Ok(false) => Ok(None),
-                    _ => Err(fail(e)),
+                    _ => Err(e),
                 }
             }
         };
@@ -142,19 +169,20 @@ impl SharedOverride {
                     "{table}: the override of `{slug}` was made for another issuer; make it again"
                 )));
             }
-            return Self::parse(row).map(Some);
+            return Self::parse(&with_later_columns(pool, row.clone()).await?).map(Some);
         }
         // Not bound yet: the one unbound override named `slug`.
-        let unbound: Vec<SsoSharedOverride> = QuerySet::<SsoSharedOverride>::new()
-            .filter("shared_slug", slug.to_owned())
-            .filter("shared_provider_id__isnull", true)
-            .fetch(pool)
-            .await
-            .map_err(fail)?
-            .into_iter()
-            // `=` may compare case-blind (MySQL): match exactly.
-            .filter(|r| r.shared_slug == slug)
-            .collect();
+        let unbound: Vec<SsoSharedOverride> = fetch_overrides(
+            QuerySet::<SsoSharedOverride>::new()
+                .filter("shared_slug", slug.to_owned())
+                .filter("shared_provider_id__isnull", true),
+            pool,
+        )
+        .await?
+        .into_iter()
+        // `=` may compare case-blind (MySQL): match exactly.
+        .filter(|r| r.shared_slug == slug)
+        .collect();
         let row = match unbound.as_slice() {
             [] => return Ok(None),
             [row] => row,
@@ -164,8 +192,8 @@ impl SharedOverride {
                 )))
             }
         };
-        let parsed = Self::parse(row)?;
-        {
+        let parsed = Self::parse(&with_later_columns(pool, row.clone()).await?)?;
+        if bind {
             use crate::sql::UpdaterPool as _;
             let row_id = row.id.require()?;
             // Only while still unbound: a concurrent first use binds it the same way.
@@ -181,6 +209,71 @@ impl SharedOverride {
         }
         Ok(Some(parsed))
     }
+}
+
+/// Override columns added after the table shipped. They are read apart, so
+/// a tenant not yet migrated keeps its overrides (none of these set).
+const LATER_COLUMNS: &[&str] = &["surfaces"];
+
+/// The overrides `qs` selects, without [`LATER_COLUMNS`].
+async fn fetch_overrides(
+    qs: QuerySet<SsoSharedOverride>,
+    pool: &Pool,
+) -> Result<Vec<SsoSharedOverride>, PolicyError> {
+    use crate::auth::sso::provider::{flag, int, json_of, text};
+    let table = SsoSharedOverride::SCHEMA.table;
+    let rows = qs
+        .defer(LATER_COLUMNS)
+        .fetch(pool)
+        .await
+        .map_err(|e| PolicyError(format!("{table}: {e}")))?;
+    let opt_int =
+        |r: &std::collections::HashMap<String, crate::core::SqlValue>, c: &str| match r.get(c) {
+            None | Some(crate::core::SqlValue::Null) => None,
+            v => Some(int(v)),
+        };
+    let mut out = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let claims = match r.get("required_claims") {
+            None | Some(crate::core::SqlValue::Null) => serde_json::json!({}),
+            // A claim rule that does not read refuses: never dropped.
+            _ => json_of(r, "required_claims")?,
+        };
+        let mut o = SsoSharedOverride::new(text(r.get("shared_slug")).unwrap_or_default());
+        o.id = crate::sql::Auto::Set(int(r.get("id")));
+        o.shared_provider_id = opt_int(r, "shared_provider_id");
+        o.shared_issuer = text(r.get("shared_issuer"));
+        o.allowed_email_domains = text(r.get("allowed_email_domains"));
+        o.blocked_email_domains = text(r.get("blocked_email_domains"));
+        o.allowed_idp_tenants = text(r.get("allowed_idp_tenants"));
+        o.allowed_hosted_domains = text(r.get("allowed_hosted_domains"));
+        o.required_claims = claims;
+        o.signup_mode = text(r.get("signup_mode"));
+        o.allow_email_link = flag(r, "allow_email_link");
+        o.allow_email_link_staff = flag(r, "allow_email_link_staff");
+        o.sso_only = flag(r, "sso_only");
+        o.session_ttl_secs = opt_int(r, "session_ttl_secs");
+        o.superuser_session_ttl_secs = opt_int(r, "superuser_session_ttl_secs");
+        o.allowed_roles = text(r.get("allowed_roles"));
+        out.push(o);
+    }
+    Ok(out)
+}
+
+/// `row` with its [`LATER_COLUMNS`]: unset while not migrated yet; a read
+/// error refuses.
+async fn with_later_columns(
+    pool: &Pool,
+    mut row: SsoSharedOverride,
+) -> Result<SsoSharedOverride, PolicyError> {
+    let id = row.id.require()?;
+    if let Some(r) =
+        crate::auth::sso::provider::read_columns::<SsoSharedOverride>(pool, id, LATER_COLUMNS)
+            .await?
+    {
+        row.surfaces = crate::auth::sso::provider::text(r.get("surfaces"));
+    }
+    Ok(row)
 }
 
 /// Admin hook: an override whose slug changes binds again on its next use.

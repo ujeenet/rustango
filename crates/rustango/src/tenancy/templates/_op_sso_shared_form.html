@@ -111,6 +111,14 @@
       </td>
     </tr>
     <tr>
+      <th><label for="sso_surfaces">{{ label.surfaces }}</label></th>
+      <td>
+        <input type="text" id="sso_surfaces" name="surfaces" maxlength="255"
+               value="{{ f.surfaces }}">
+        <div class="field-helper">{{ help.surfaces | help_html | safe }}</div>
+      </td>
+    </tr>
+    <tr>
       <th><label for="sso_required_claims">{{ label.required_claims }}</label></th>
       <td>
         <textarea id="sso_required_claims" name="required_claims" rows="2"

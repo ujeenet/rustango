@@ -147,8 +147,14 @@ async fn sso_begin(
         return login_error(&state, "config");
     };
     let cfg = match super::sso_provider::resolve_by_slug(&state.pool, &slug, redirect_uri).await {
-        Ok(Some(c)) => c,
-        Ok(None) => return login_error(&state, "disabled"),
+        // Only a row offered on the bare admin login.
+        Ok(Some(c))
+            if c.surfaces
+                .serves(crate::auth::sso::policy::Surface::BareAdmin.as_str()) =>
+        {
+            c
+        }
+        Ok(_) => return login_error(&state, "disabled"),
         Err(e) => {
             tracing::error!(target: "rustango::admin::sso", "begin resolve: {e}");
             return login_error(&state, "config");
@@ -222,8 +228,14 @@ async fn sso_callback(
         return login_error(&state, "config");
     };
     let cfg = match super::sso_provider::resolve_by_slug(&state.pool, &slug, redirect_uri).await {
-        Ok(Some(c)) => c,
-        Ok(None) => return login_error(&state, "disabled"),
+        // Only a row offered on the bare admin login.
+        Ok(Some(c))
+            if c.surfaces
+                .serves(crate::auth::sso::policy::Surface::BareAdmin.as_str()) =>
+        {
+            c
+        }
+        Ok(_) => return login_error(&state, "disabled"),
         Err(e) => {
             tracing::error!(target: "rustango::admin::sso", "callback resolve: {e}");
             return login_error(&state, "config");

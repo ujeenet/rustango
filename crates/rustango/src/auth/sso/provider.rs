@@ -286,6 +286,14 @@ pub struct SsoProvider {
     #[rustango(verbose_name = "Superuser session length (seconds)")]
     pub superuser_session_ttl_secs: Option<i64>,
 
+    /// The sign-in pages this provider is offered on. Empty: every page.
+    #[rustango(max_length = 255)]
+    #[rustango(
+        help_text = "Sign-in pages that offer this provider, comma separated: `tenant_admin` (the tenant admin login), `member` (the member login), `admin` (the bare admin login) or a name your app uses. Empty: every page."
+    )]
+    #[rustango(verbose_name = "Sign-in pages")]
+    pub surfaces: Option<String>,
+
     /// Set on INSERT via `DEFAULT NOW()`.
     #[rustango(auto_now_add)]
     #[rustango(verbose_name = "Created at")]
@@ -340,6 +348,7 @@ impl SsoProvider {
             auto_deactivate_after_days: None,
             session_ttl_secs: None,
             superuser_session_ttl_secs: None,
+            surfaces: None,
             created_at: Auto::Unset,
             updated_at: Auto::Unset,
         }
@@ -376,6 +385,7 @@ const DEFERRED: &[&str] = &[
     "auto_deactivate_after_days",
     "session_ttl_secs",
     "superuser_session_ttl_secs",
+    "surfaces",
 ];
 
 /// The password and session columns.
@@ -446,7 +456,7 @@ pub(crate) async fn columns_present(
 /// Row `id`'s `cols`. `None` when none of them exist yet: the defaults
 /// apply (with a warning). Some but not all of them, an unreadable catalog,
 /// or any other read error, is an error, and sign-in through the row refuses.
-async fn read_columns<T: Model>(
+pub(crate) async fn read_columns<T: Model>(
     pool: &Pool,
     id: i64,
     cols: &'static [&'static str],
@@ -557,7 +567,7 @@ fn columns_after_read_error(
 }
 
 /// A stored flag: a bool, or an integer on backends without one. NULL is no value.
-fn flag(r: &std::collections::HashMap<String, SqlValue>, c: &str) -> Option<bool> {
+pub(crate) fn flag(r: &std::collections::HashMap<String, SqlValue>, c: &str) -> Option<bool> {
     match r.get(c) {
         Some(SqlValue::Bool(b)) => Some(*b),
         Some(SqlValue::I64(n)) => Some(*n != 0),
@@ -568,7 +578,7 @@ fn flag(r: &std::collections::HashMap<String, SqlValue>, c: &str) -> Option<bool
 }
 
 /// A stored JSON column, as JSON or as its text.
-fn json_of(
+pub(crate) fn json_of(
     r: &std::collections::HashMap<String, SqlValue>,
     c: &str,
 ) -> Result<serde_json::Value, super::policy::PolicyError> {
@@ -642,16 +652,18 @@ pub(crate) struct ProviderRow {
     pub enabled: bool,
     pub sort_order: i32,
     pub scopes: Option<String>,
+    /// The sign-in pages the row is offered on.
+    pub surfaces: super::policy::Surfaces,
 }
 
-pub(super) fn text(v: Option<&SqlValue>) -> Option<String> {
+pub(crate) fn text(v: Option<&SqlValue>) -> Option<String> {
     match v {
         Some(SqlValue::String(s)) => Some(s.clone()),
         _ => None,
     }
 }
 
-pub(super) fn int(v: Option<&SqlValue>) -> i64 {
+pub(crate) fn int(v: Option<&SqlValue>) -> i64 {
     match v {
         Some(SqlValue::I64(n)) => *n,
         Some(SqlValue::I32(n)) => i64::from(*n),
@@ -670,10 +682,12 @@ pub(crate) async fn load_rows<T: Model>(
     if !crate::migrate::try_table_exists_here(pool, T::SCHEMA.table).await? {
         return Ok(Vec::new());
     }
+    let surfaces = read_surfaces(qs.clone(), pool).await;
     let rows = qs.defer(DEFERRED).fetch(pool).await?;
     Ok(rows
         .iter()
         .map(|r| ProviderRow {
+            surfaces: surfaces_of(&surfaces, int(r.get("id")), T::SCHEMA.table),
             id: int(r.get("id")),
             slug: text(r.get("slug")).unwrap_or_default(),
             label: text(r.get("label")).unwrap_or_default(),
@@ -688,6 +702,52 @@ pub(crate) async fn load_rows<T: Model>(
         .collect())
 }
 
+/// Each row's `surfaces` text by id. `Ok(None)`: the column is not
+/// migrated yet, so every row is offered everywhere.
+async fn read_surfaces<T: Model>(
+    qs: QuerySet<T>,
+    pool: &Pool,
+) -> Result<Option<std::collections::HashMap<i64, Option<String>>>, String> {
+    let err = match qs.only(&["id", "surfaces"]).fetch(pool).await {
+        // SQLite can answer for a column it lacks: the catalog decides.
+        Ok(rows) if rows.iter().all(|r| r.contains_key("surfaces")) => {
+            return Ok(Some(
+                rows.iter()
+                    .map(|r| (int(r.get("id")), text(r.get("surfaces"))))
+                    .collect(),
+            ))
+        }
+        Ok(_) => "the read returned no surfaces column".to_owned(),
+        Err(e) => e.to_string(),
+    };
+    match columns_present(pool, T::SCHEMA.table, &["surfaces"]).await {
+        Ok(Columns::None) => Ok(None),
+        Ok(_) => Err(err),
+        Err(e) => Err(format!("{err}; {e}")),
+    }
+}
+
+/// Row `id`'s surfaces from [`read_surfaces`]. A list that cannot be read
+/// or parsed offers the row nowhere.
+fn surfaces_of(
+    read: &Result<Option<std::collections::HashMap<i64, Option<String>>>, String>,
+    id: i64,
+    table: &str,
+) -> super::policy::Surfaces {
+    use super::policy::Surfaces;
+    let parsed = match read {
+        Ok(None) => return Surfaces::all(),
+        Ok(Some(map)) => {
+            Surfaces::parse_opt(map.get(&id).and_then(|v| v.as_deref())).map_err(|e| e.to_string())
+        }
+        Err(e) => Err(e.clone()),
+    };
+    parsed.unwrap_or_else(|e| {
+        tracing::error!(target: "rustango::sso", table, id, "SSO surfaces unreadable, provider hidden: {e}");
+        Surfaces::none()
+    })
+}
+
 /// A resolved provider plus what the link step needs.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -695,6 +755,10 @@ pub struct ResolvedProvider {
     pub sso: ResolvedSso,
     /// Provider row id.
     pub id: i64,
+    /// The row's button label.
+    pub label: String,
+    /// The row's button order.
+    pub sort_order: i32,
     /// The row's `allow_email_link`; `false` when it can't be read.
     pub allow_email_link: bool,
     /// The row's sign-in rules; an error refuses every sign-in.
@@ -703,6 +767,8 @@ pub struct ResolvedProvider {
     pub signup: Result<super::policy::SignupPolicy, super::policy::PolicyError>,
     /// The row's password and session rules; an error refuses every sign-in.
     pub lifecycle: Result<super::policy::Lifecycle, super::policy::PolicyError>,
+    /// The sign-in pages the row is offered on.
+    pub surfaces: super::policy::Surfaces,
 }
 
 impl ResolvedProvider {
@@ -781,6 +847,9 @@ pub(crate) async fn lookup_row<T: Model>(
     };
     let (policy, signup, lifecycle) = read_rules::<T>(pool, r.id).await;
     Ok(Lookup::Enabled(Box::new(ResolvedProvider {
+        surfaces: r.surfaces,
+        label: r.label,
+        sort_order: r.sort_order,
         policy,
         signup,
         lifecycle,
@@ -799,13 +868,14 @@ pub(crate) async fn lookup_row<T: Model>(
 
 /// Enabled providers for the bare admin login page, sorted by `sort_order`.
 /// `login_base` is the login path (e.g. `/admin/login`); each button links
-/// to `{login_base}/sso/{slug}`. A DB error yields an empty list (the login
-/// page still renders the password form).
+/// to `{login_base}/sso/{slug}`. Only rows offered on the `admin` surface.
+/// A DB error yields an empty list (the login page still renders the password form).
 pub async fn list_enabled(pool: &Pool, login_base: &str) -> Vec<ProviderButton> {
     let mut rows = load_rows(QuerySet::<SsoProvider>::new(), pool)
         .await
         .unwrap_or_default();
-    rows.retain(|r| r.enabled);
+    let surface = super::policy::Surface::BareAdmin.as_str();
+    rows.retain(|r| r.enabled && r.surfaces.serves(surface));
     rows.sort_by_key(|r| r.sort_order);
     rows.into_iter()
         .map(|r| {
