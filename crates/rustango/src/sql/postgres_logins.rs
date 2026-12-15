@@ -5,8 +5,9 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use super::logins::{
-    placeholders, privilege_words, AdminQuery, AdminStmt, Allowed, At, Grant, GrantTarget, Grantee,
-    Held, LoginEmitter, NoSchemaScope, Object, Planned, Privileges, ServerCaps,
+    placeholders, privilege_words, ActFor, AdminQuery, AdminStmt, Allowed, At, Defined, Grant,
+    GrantTarget, Grantee, Held, LoginEmitter, NoSchemaScope, Object, Planned, Privileges, Rebuild,
+    ServerCaps,
 };
 use super::postgres::escape_string_literal;
 use super::server::{DatabaseName, DbIdent, Login, LoginPassword, Rights, ServerAccount};
@@ -28,6 +29,15 @@ const USER_SCHEMA: &str =
 
 fn q(name: &str) -> String {
     Postgres.quote_ident(name)
+}
+
+/// `16` of `16.4 (Debian …)`; 0 when unreadable.
+fn pg_major(version: &str) -> u32 {
+    version
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .and_then(|m| m.parse().ok())
+        .unwrap_or(0)
 }
 
 /// What `rights` give on what the running login makes later in schema `s`
@@ -744,7 +754,9 @@ impl LoginEmitter for Postgres {
         )
     }
 
-    /// Extension members are left out: their owner is the extension's.
+    /// Extension members are left out: their owner is the extension's. So
+    /// are sequences a column owns and multiranges: they follow their
+    /// table or range. Names quoted, kinds as `ALTER <kind>` spells them.
     fn foreign_owners_sql(&self, logins: &[Login]) -> Option<CompiledStatement> {
         let n = logins.len();
         let ext = |class: &str, oid: &str| {
@@ -754,32 +766,43 @@ impl LoginEmitter for Postgres {
             )
         };
         let owner = |col: &str| format!("pg_catalog.pg_get_userbyid({col})::text");
+        let qn = |a: &str, b: &str| {
+            format!("pg_catalog.quote_ident({a}) || '.' || pg_catalog.quote_ident({b})")
+        };
         Some(CompiledStatement::with_text(
             format!(
-                "SELECT 'schema', n.nspname::text, {} FROM pg_catalog.pg_namespace n \
+                "SELECT 'schema', pg_catalog.quote_ident(n.nspname), {} \
+                   FROM pg_catalog.pg_namespace n \
                    WHERE {USER_SCHEMA} AND n.nspname <> 'public'{} \
-                 UNION ALL SELECT 'relation', n.nspname || '.' || c.relname, {} \
+                 UNION ALL SELECT CASE c.relkind WHEN 'v' THEN 'view' \
+                     WHEN 'm' THEN 'materialized view' WHEN 'S' THEN 'sequence' \
+                     WHEN 'f' THEN 'foreign table' ELSE 'table' END, {}, {} \
                    FROM pg_catalog.pg_class c \
                    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
                    WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND {USER_SCHEMA} \
-                     AND {}{} \
+                     AND {} AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend a \
+                       WHERE a.classid = 'pg_catalog.pg_class'::regclass AND a.objid = c.oid \
+                         AND a.refclassid = 'pg_catalog.pg_class'::regclass \
+                         AND a.deptype IN ('a', 'i')){} \
                  UNION ALL SELECT 'routine', p.oid::regprocedure::text, {} \
                    FROM pg_catalog.pg_proc p \
                    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
                    WHERE {USER_SCHEMA} AND {}{} \
-                 UNION ALL SELECT 'type', n.nspname || '.' || t.typname, {} \
+                 UNION ALL SELECT CASE t.typtype WHEN 'd' THEN 'domain' ELSE 'type' END, {}, {} \
                    FROM pg_catalog.pg_type t \
                    JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
-                   WHERE {USER_SCHEMA} AND t.typtype IN ('d', 'e', 'r', 'm') AND {}{} \
+                   WHERE {USER_SCHEMA} AND t.typtype IN ('d', 'e', 'r') AND {}{} \
                  ORDER BY 1, 2",
                 owner("n.nspowner"),
                 not_in(&owner("n.nspowner"), n, 1),
+                qn("n.nspname", "c.relname"),
                 owner("c.relowner"),
                 ext("pg_catalog.pg_class", "c.oid"),
                 not_in(&owner("c.relowner"), n, n + 1),
                 owner("p.proowner"),
                 ext("pg_catalog.pg_proc", "p.oid"),
                 not_in(&owner("p.proowner"), n, 2 * n + 1),
+                qn("n.nspname", "t.typname"),
                 owner("t.typowner"),
                 ext("pg_catalog.pg_type", "t.oid"),
                 not_in(&owner("t.typowner"), n, 3 * n + 1),
@@ -850,70 +873,32 @@ impl LoginEmitter for Postgres {
         ))
     }
 
-    /// A table's `ALTER … OWNER` takes its serial and identity sequences.
-    fn owned_here_sql(&self, login: &Login) -> Option<CompiledStatement> {
-        let ext = |class: &str, oid: &str| {
-            format!(
-                "NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend e WHERE e.classid = \
-                 '{class}'::regclass AND e.objid = {oid} AND e.deptype = 'e')"
-            )
+    /// PG 16 splits membership into INHERIT and SET; an owner change needs
+    /// both on the old owner and SET on the new one.
+    fn act_for_sql(&self, caps: &ServerCaps, role: &Login, inherit: bool) -> Option<ActFor> {
+        let pg16 = pg_major(&caps.version) >= 16;
+        let r = q(role.name().as_str());
+        let held = match (inherit, pg16) {
+            (true, true) => "pg_has_role(current_user, $1, 'USAGE') \
+                             AND pg_has_role(current_user, $1, 'SET')",
+            (true, false) => "pg_has_role(current_user, $1, 'USAGE')",
+            (false, true) => "pg_has_role(current_user, $1, 'SET')",
+            (false, false) => "pg_has_role(current_user, $1, 'MEMBER')",
         };
-        Some(CompiledStatement::with_text(
-            format!(
-                "WITH r AS (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1) \
-                 SELECT 'schema', pg_catalog.quote_ident(n.nspname), ''::text \
-                   FROM pg_catalog.pg_namespace n \
-                   WHERE n.nspowner = (SELECT oid FROM r) AND {USER_SCHEMA} \
-                     AND {} \
-                 UNION ALL SELECT CASE c.relkind WHEN 'v' THEN 'view' \
-                     WHEN 'm' THEN 'materialized view' WHEN 'S' THEN 'sequence' \
-                     WHEN 'f' THEN 'foreign table' ELSE 'table' END, \
-                   pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname), '' \
-                   FROM pg_catalog.pg_class c \
-                   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                   WHERE c.relowner = (SELECT oid FROM r) AND {USER_SCHEMA} \
-                     AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND {} \
-                     AND NOT (c.relkind = 'S' AND EXISTS (SELECT 1 FROM pg_catalog.pg_depend a \
-                       WHERE a.classid = 'pg_catalog.pg_class'::regclass AND a.objid = c.oid \
-                         AND a.deptype IN ('a', 'i'))) \
-                 UNION ALL SELECT 'routine', pg_catalog.quote_ident(n.nspname) || '.' \
-                     || pg_catalog.quote_ident(p.proname) || '(' \
-                     || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')', '' \
-                   FROM pg_catalog.pg_proc p \
-                   JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
-                   WHERE p.proowner = (SELECT oid FROM r) AND {USER_SCHEMA} AND {} \
-                 UNION ALL SELECT CASE t.typtype WHEN 'd' THEN 'domain' ELSE 'type' END, \
-                   pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(t.typname), '' \
-                   FROM pg_catalog.pg_type t \
-                   JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
-                   WHERE t.typowner = (SELECT oid FROM r) AND {USER_SCHEMA} \
-                     AND t.typtype IN ('d', 'e', 'r', 'm') AND {} \
-                 ORDER BY 1, 2",
-                ext("pg_catalog.pg_namespace", "n.oid"),
-                ext("pg_catalog.pg_class", "c.oid"),
-                ext("pg_catalog.pg_proc", "p.oid"),
-                ext("pg_catalog.pg_type", "t.oid"),
+        let grant = if pg16 {
+            let inherit = if inherit { "TRUE" } else { "FALSE" };
+            format!("GRANT {r} TO CURRENT_USER WITH INHERIT {inherit}, SET TRUE")
+        } else {
+            format!("GRANT {r} TO CURRENT_USER")
+        };
+        Some(ActFor {
+            held: CompiledStatement::with_text(
+                format!("SELECT CASE WHEN {held} THEN 'yes' ELSE 'no' END"),
+                [role.name().as_str().to_owned()],
             ),
-            [login.name().as_str().to_owned()],
-        ))
-    }
-
-    /// `object` as [`Self::owned_here_sql`] quotes it.
-    fn alter_owner_sql(&self, kind: &str, object: &str) -> Option<String> {
-        let what = match kind {
-            "schema" => "SCHEMA",
-            "table" => "TABLE",
-            "view" => "VIEW",
-            "materialized view" => "MATERIALIZED VIEW",
-            "sequence" => "SEQUENCE",
-            "foreign table" => "FOREIGN TABLE",
-            "routine" => "ROUTINE",
-            "type" => "TYPE",
-            "domain" => "DOMAIN",
-            "database" => return Some(format!("ALTER DATABASE {} OWNER TO CURRENT_USER", q(object))),
-            _ => return None,
-        };
-        Some(format!("ALTER {what} {object} OWNER TO CURRENT_USER"))
+            grant,
+            revoke: format!("REVOKE {r} FROM CURRENT_USER"),
+        })
     }
 
     fn connect_grant_sql(&self, db: &DbIdent, to: &ServerAccount) -> Option<String> {
@@ -933,6 +918,43 @@ impl LoginEmitter for Postgres {
             ),
             names.iter().map(|n| (*n).to_owned()),
         ))
+    }
+
+    fn reown_sql(&self, kind: &str, object: &str, to: Option<&Login>) -> Option<String> {
+        let what = owned_kind(kind)?;
+        let to = to.map_or_else(|| "CURRENT_USER".to_owned(), |l| q(l.name().as_str()));
+        Some(format!("ALTER {what} {object} OWNER TO {to}"))
+    }
+
+    fn reown_database_sql(&self, db: &DbIdent) -> Option<String> {
+        Some(format!("ALTER DATABASE {} OWNER TO CURRENT_USER", q(db.as_str())))
+    }
+
+    /// An owner change moves a `SECURITY DEFINER` routine: no rebuild.
+    fn definer_source_sql(
+        &self,
+        _db: &DbIdent,
+        _kind: Defined,
+        _name: &str,
+    ) -> Option<CompiledStatement> {
+        None
+    }
+
+    fn rebuild_definer_sql(
+        &self,
+        _kind: Defined,
+        _name: &str,
+        _row: &[Option<String>; 4],
+    ) -> Option<Rebuild> {
+        None
+    }
+
+    fn probe_table_sql(&self, name: &str) -> [String; 2] {
+        let t = q(name);
+        [
+            format!("CREATE TABLE {t} (id integer)"),
+            format!("DROP TABLE {t}"),
+        ]
     }
 
     fn table_grant_sql(
@@ -972,4 +994,21 @@ impl LoginEmitter for Postgres {
             q(&from.user)
         )]
     }
+}
+
+/// The `ALTER` keyword for an owned-object kind a `foreign_owners_sql`
+/// row names; `None` for a kind that follows another object.
+fn owned_kind(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "schema" => "SCHEMA",
+        "table" => "TABLE",
+        "view" => "VIEW",
+        "materialized view" => "MATERIALIZED VIEW",
+        "sequence" => "SEQUENCE",
+        "foreign table" => "FOREIGN TABLE",
+        "routine" => "ROUTINE",
+        "domain" => "DOMAIN",
+        "type" => "TYPE",
+        _ => return None,
+    })
 }

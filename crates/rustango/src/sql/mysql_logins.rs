@@ -5,9 +5,10 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use super::logins::{
-    has_delete_history, parse_grantee, placeholders, privilege_words, version_at_least, AdminQuery,
-    AdminStmt, Allowed, At, Grant, GrantTarget, Grantee, Held, LoginEmitter, NoSchemaScope, Object,
-    Planned, Privileges, ServerCaps, MARIADB_DB_PRIVILEGES, MYSQL_DB_PRIVILEGES,
+    has_delete_history, parse_grantee, placeholders, privilege_words, version_at_least, ActFor,
+    AdminQuery, AdminStmt, Allowed, At, Defined, Grant, GrantTarget, Grantee, Held, LoginEmitter,
+    NoSchemaScope, Object, Planned, Privileges, Rebuild, ServerCaps, MARIADB_DB_PRIVILEGES,
+    MYSQL_DB_PRIVILEGES,
 };
 use super::server::{DatabaseName, DbIdent, Login, LoginPassword, Rights, ServerAccount};
 use super::{CompiledStatement, Dialect as _, MySql};
@@ -37,6 +38,90 @@ fn definer_text(login: &Login) -> String {
     format!("{}@{}", login.name(), login.host())
 }
 
+/// One token of a `CREATE` header: its byte span and whether it is a word.
+fn header_tokens(text: &str) -> Vec<(usize, usize, bool)> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let word = c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
+        if matches!(c, b'`' | b'\'' | b'"') {
+            // A quoted name or string; a doubled quote stays inside it.
+            i += 1;
+            while i < b.len() {
+                if b[i] == b'\\' && c != b'`' {
+                    i += 2;
+                    continue;
+                }
+                if b[i] == c {
+                    if b.get(i + 1) == Some(&c) {
+                        i += 2;
+                        continue;
+                    }
+                    break;
+                }
+                i += 1;
+            }
+            i = (i + 1).min(b.len());
+        } else if word {
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'$') {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+        out.push((start, i, word));
+    }
+    out
+}
+
+/// `create` without its `DEFINER = …` clause. Only the header, up to the
+/// object kind, is read, so a body that names a definer is never touched.
+/// `None` when no kind keyword ends the header.
+pub(crate) fn strip_definer(create: &str) -> Option<String> {
+    const KINDS: [&str; 5] = ["VIEW", "PROCEDURE", "FUNCTION", "TRIGGER", "EVENT"];
+    let tokens = header_tokens(create);
+    let is = |k: usize, w: &str| {
+        tokens
+            .get(k)
+            .is_some_and(|&(s, e, _)| create[s..e].eq_ignore_ascii_case(w))
+    };
+    let mut cut = None;
+    for k in 0..tokens.len() {
+        if tokens[k].2 && KINDS.iter().any(|w| is(k, w)) {
+            let Some((from, to)) = cut else {
+                return Some(create.to_owned());
+            };
+            let tail = create[to..].trim_start();
+            return Some(format!("{}{tail}", &create[..from]));
+        }
+        if cut.is_none() && is(k, "DEFINER") && is(k + 1, "=") {
+            // `user@host`, either part quoted or not, or `CURRENT_USER[()]`.
+            let mut end = k + 2;
+            if is(end, "CURRENT_USER") {
+                end += 1;
+                if is(end, "(") && is(end + 1, ")") {
+                    end += 2;
+                }
+            } else {
+                end += 1;
+                if is(end, "@") {
+                    end += 2;
+                }
+            }
+            let to = tokens.get(end - 1)?.1;
+            cut = Some((tokens[k].0, to));
+        }
+    }
+    None
+}
+
 /// What `ALL` on the own database holds.
 fn own_db_privileges(caps: &ServerCaps) -> Vec<&'static str> {
     let extra: &[&'static str] = if has_delete_history(&caps.version) {
@@ -56,12 +141,13 @@ fn target_db(target: &GrantTarget) -> Result<&str, NoSchemaScope> {
     }
 }
 
-/// Every object kind that runs as a definer, as `(kind, name, schema column)`.
+/// Every object kind that runs as a definer, as `(kind expression, view,
+/// name column, schema column)`. Routines say `procedure` or `function`.
 const DEFINED: [(&str, &str, &str, &str); 4] = [
-    ("view", "VIEWS", "TABLE_NAME", "TABLE_SCHEMA"),
-    ("routine", "ROUTINES", "ROUTINE_NAME", "ROUTINE_SCHEMA"),
-    ("trigger", "TRIGGERS", "TRIGGER_NAME", "TRIGGER_SCHEMA"),
-    ("event", "EVENTS", "EVENT_NAME", "EVENT_SCHEMA"),
+    ("'view'", "VIEWS", "TABLE_NAME", "TABLE_SCHEMA"),
+    ("LOWER(ROUTINE_TYPE)", "ROUTINES", "ROUTINE_NAME", "ROUTINE_SCHEMA"),
+    ("'trigger'", "TRIGGERS", "TRIGGER_NAME", "TRIGGER_SCHEMA"),
+    ("'event'", "EVENTS", "EVENT_NAME", "EVENT_SCHEMA"),
 ];
 
 impl LoginEmitter for MySql {
@@ -532,7 +618,7 @@ impl LoginEmitter for MySql {
                     )
                 };
                 format!(
-                    "SELECT '{kind}', CAST({name} AS CHAR), CAST(DEFINER AS CHAR) \
+                    "SELECT CAST({kind} AS CHAR), CAST({name} AS CHAR), CAST(DEFINER AS CHAR) \
                      FROM information_schema.{view} WHERE {schema} = ?{others}"
                 )
             })
@@ -552,7 +638,7 @@ impl LoginEmitter for MySql {
             .iter()
             .map(|(kind, view, name, schema)| {
                 format!(
-                    "SELECT '{kind}', CAST(CONCAT({schema}, '.', {name}) AS CHAR), \
+                    "SELECT CAST({kind} AS CHAR), CAST(CONCAT({schema}, '.', {name}) AS CHAR), \
                      CAST(DEFINER AS CHAR) FROM information_schema.{view} WHERE DEFINER = ?"
                 )
             })
@@ -591,14 +677,6 @@ impl LoginEmitter for MySql {
         None
     }
 
-    fn owned_here_sql(&self, _login: &Login) -> Option<CompiledStatement> {
-        None
-    }
-
-    fn alter_owner_sql(&self, _kind: &str, _object: &str) -> Option<String> {
-        None
-    }
-
     /// Database grants give the right to connect.
     fn connect_grant_sql(&self, _db: &DbIdent, _to: &ServerAccount) -> Option<String> {
         None
@@ -606,6 +684,123 @@ impl LoginEmitter for MySql {
 
     fn schemas_named_sql(&self, _names: &[&str]) -> Option<CompiledStatement> {
         None
+    }
+
+    fn act_for_sql(&self, _caps: &ServerCaps, _role: &Login, _inherit: bool) -> Option<ActFor> {
+        None
+    }
+
+    fn reown_sql(&self, _kind: &str, _object: &str, _to: Option<&Login>) -> Option<String> {
+        None
+    }
+
+    fn reown_database_sql(&self, _db: &DbIdent) -> Option<String> {
+        None
+    }
+
+    /// `SHOW CREATE`, except triggers: prepared statements refuse `SHOW
+    /// CREATE TRIGGER`, so their parts come from `information_schema`.
+    fn definer_source_sql(
+        &self,
+        db: &DbIdent,
+        kind: Defined,
+        name: &str,
+    ) -> Option<CompiledStatement> {
+        let full = format!("{}.{}", self.quote_ident(db.as_str()), self.quote_ident(name));
+        let sql = match kind {
+            Defined::View => format!("SHOW CREATE VIEW {full}"),
+            Defined::Procedure => format!("SHOW CREATE PROCEDURE {full}"),
+            Defined::Function => format!("SHOW CREATE FUNCTION {full}"),
+            Defined::Event => format!("SHOW CREATE EVENT {full}"),
+            Defined::Trigger => {
+                return Some(CompiledStatement::with_text(
+                    "SELECT CAST(EVENT_OBJECT_TABLE AS CHAR), CAST(SQL_MODE AS CHAR), \
+                       CAST(CONCAT(ACTION_TIMING, ' ', EVENT_MANIPULATION) AS CHAR), \
+                       CAST(ACTION_STATEMENT AS CHAR) \
+                     FROM information_schema.TRIGGERS \
+                     WHERE TRIGGER_SCHEMA = ? AND TRIGGER_NAME = ?",
+                    [db.as_str().to_owned(), name.to_owned()],
+                ));
+            }
+            Defined::Routine => return None,
+        };
+        Some(CompiledStatement::with_text(sql, std::iter::empty::<String>()))
+    }
+
+    /// The `DEFINER` clause is cut from the header, so the session that
+    /// runs these becomes the definer. Triggers swap under `LOCK TABLES`,
+    /// so no write skips them.
+    fn rebuild_definer_sql(
+        &self,
+        kind: Defined,
+        name: &str,
+        row: &[Option<String>; 4],
+    ) -> Option<Rebuild> {
+        let col = |i: usize| row[i].as_deref();
+        let mode = |i: usize| {
+            col(i).map(|m| format!("SET SESSION sql_mode = {}", self.quote_literal(m)))
+        };
+        let n = self.quote_ident(name);
+        let (original, mut stmts) = match kind {
+            Defined::View => {
+                let original = col(1)?.to_owned();
+                let create = strip_definer(&original)?;
+                let rest = create.get(6..).filter(|_| {
+                    create
+                        .get(..6)
+                        .is_some_and(|c| c.eq_ignore_ascii_case("CREATE"))
+                })?;
+                (original, vec![format!("CREATE OR REPLACE{rest}")])
+            }
+            Defined::Procedure | Defined::Function | Defined::Event => {
+                let (at, what) = match kind {
+                    Defined::Procedure => (2, "PROCEDURE"),
+                    Defined::Function => (2, "FUNCTION"),
+                    _ => (3, "EVENT"),
+                };
+                let original = col(at)?.to_owned();
+                let create = strip_definer(&original)?;
+                let mut out: Vec<String> = mode(1).into_iter().collect();
+                if kind == Defined::Event {
+                    out.extend(
+                        col(2).map(|tz| format!("SET SESSION time_zone = {}", self.quote_literal(tz))),
+                    );
+                }
+                out.push(format!("DROP {what} IF EXISTS {n}"));
+                out.push(create);
+                (original, out)
+            }
+            Defined::Trigger => {
+                let table = self.quote_ident(col(0)?);
+                let original = format!(
+                    "CREATE TRIGGER {n} {} ON {table} FOR EACH ROW {}",
+                    col(2)?,
+                    col(3)?
+                );
+                let mut out: Vec<String> = mode(1).into_iter().collect();
+                out.extend([
+                    format!("LOCK TABLES {table} WRITE"),
+                    format!("DROP TRIGGER IF EXISTS {n}"),
+                    original.clone(),
+                    "UNLOCK TABLES".to_owned(),
+                ]);
+                (original, out)
+            }
+            Defined::Routine => return None,
+        };
+        // Back to the server's mode for anything after.
+        if stmts.first().is_some_and(|s| s.starts_with("SET SESSION")) {
+            stmts.push("SET SESSION sql_mode = DEFAULT, time_zone = DEFAULT".to_owned());
+        }
+        Some(Rebuild { original, stmts })
+    }
+
+    fn probe_table_sql(&self, name: &str) -> [String; 2] {
+        let t = self.quote_ident(name);
+        [
+            format!("CREATE TABLE {t} (id INT)"),
+            format!("DROP TABLE {t}"),
+        ]
     }
 
     /// One statement per table: MySQL grants on one table at a time.

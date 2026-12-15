@@ -6,6 +6,7 @@ mod admin;
 mod auth;
 mod derive;
 mod error;
+pub(crate) mod fleet;
 mod migrator;
 mod plan;
 mod pool;
@@ -13,7 +14,8 @@ mod url;
 
 #[cfg_attr(not(feature = "postgres"), allow(unused_imports))] // schema mode only, for now
 pub(crate) use admin::{
-    can_create, readiness, DropData, Fleet, Grantor, LoginAdmin, OwnLogin, ProbeAt, Readiness,
+    can_create, readiness, Discarded, DropData, Fleet, Grantor, LoginAdmin, LoginReport, OwnLogin,
+    ProbeAt, Readiness, Rotated,
 };
 #[allow(unused_imports)] // used by the login service next
 pub(crate) use auth::{LoginSupport, TenantAuth};

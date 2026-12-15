@@ -11,6 +11,7 @@ use crate::sql::FetcherPool;
 
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::tenancy::error::TenancyError;
+use crate::tenancy::logins::fleet;
 use crate::tenancy::manage::args::{flag_error, next_value, reject_leading_flag};
 use crate::tenancy::manage_interactive;
 use crate::tenancy::pools::TenantPools;
@@ -705,35 +706,6 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
     Ok(())
 }
 
-// ---------- rotate-tenant-password ----------
-
-pub(super) async fn rotate_tenant_password<W: Write + Send, DB: TenantDb>(
-    pools: &TenantPools<DB>,
-    args: &[String],
-    w: &mut W,
-) -> Result<(), TenancyError> {
-    const HELP: &str = "rotate-tenant-password <slug>\n  \
-        A new password for the login rustango made for the tenant on a saved\n  \
-        server: altered on the server, then sealed and stored, then pools reopen.";
-    reject_leading_flag(args, "rotate-tenant-password", "slug", HELP)?;
-    let slug = match args {
-        [slug] => slug.clone(),
-        _ => return Err(TenancyError::Validation(HELP.to_owned())),
-    };
-    let progress = OperationProgress::new(w);
-    let rotated = crate::tenancy::server_tenant::rotate_password_recorded(
-        pools,
-        &slug,
-        Some(&progress),
-        Some("cli"),
-    )
-    .await;
-    let w = progress.into_inner();
-    rotated.map_err(|e| TenancyError::Validation(format!("rotate-tenant-password: {e}")))?;
-    writeln!(w, "rotated the database password of tenant `{slug}`")?;
-    Ok(())
-}
-
 /// Prints each step of a purge or rotation as it ends, as the console's
 /// run page shows it. Never prints a password: events carry none.
 struct OperationProgress<'w, W> {
@@ -812,45 +784,289 @@ fn truncate(s: &str, n: usize) -> String {
     }
 }
 
-/// `ensure-tenant-roles`: create or refresh every schema tenant's login role
-/// and grants, as a deploy step before the first request would.
-#[cfg(feature = "postgres")]
-pub(crate) async fn ensure_tenant_roles<W: Write + Send>(
-    pools: &TenantPools<sqlx::Postgres>,
+// ---------- ensure-tenant-roles ----------
+
+const ENSURE_ROLES_USAGE: &str = "ensure-tenant-roles [--tenant <slug>] \
+    [--check | --adopt | --rotate | --rotate-generation | --discard-old]";
+
+/// What one `ensure-tenant-roles` run does to each tenant's login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RolesAction {
+    /// Create or bring each own login to its plan.
+    Ensure,
+    /// Read-only; fails while a tenant is not isolated.
+    Check,
+    /// Move one tenant to its own derived login.
+    Adopt,
+    /// Every own login onto the current secret's password.
+    Rotate,
+    /// One tenant's `login_generation` raised.
+    RotateGeneration,
+    /// Forget the passwords `--rotate` kept (MySQL).
+    DiscardOld,
+}
+
+fn parse_roles_args(args: &[String]) -> Result<(RolesAction, Option<String>), TenancyError> {
+    const ACTIONS: [(&str, RolesAction); 5] = [
+        ("--check", RolesAction::Check),
+        ("--adopt", RolesAction::Adopt),
+        ("--rotate", RolesAction::Rotate),
+        ("--rotate-generation", RolesAction::RotateGeneration),
+        ("--discard-old", RolesAction::DiscardOld),
+    ];
+    let parsed = super::args::parse(
+        args,
+        &super::args::Spec {
+            verb: "ensure-tenant-roles",
+            usage: ENSURE_ROLES_USAGE,
+            switches: &[
+                "--check",
+                "--adopt",
+                "--rotate",
+                "--rotate-generation",
+                "--discard-old",
+            ],
+            valued: &["--tenant"],
+            max_positionals: 0,
+        },
+    )?;
+    let picked: Vec<RolesAction> = ACTIONS
+        .iter()
+        .filter(|(flag, _)| parsed.has(flag))
+        .map(|(_, a)| *a)
+        .collect();
+    let action = match picked.as_slice() {
+        [] => RolesAction::Ensure,
+        [one] => *one,
+        _ => {
+            return Err(TenancyError::Validation(format!(
+                "pick one action: {ENSURE_ROLES_USAGE}"
+            )))
+        }
+    };
+    let tenant = parsed.value("--tenant")?.map(str::to_owned);
+    if tenant.is_none() && matches!(action, RolesAction::Adopt | RolesAction::RotateGeneration) {
+        return Err(TenancyError::Validation(
+            "--adopt and --rotate-generation change one tenant: add --tenant <slug>".into(),
+        ));
+    }
+    Ok((action, tenant))
+}
+
+/// `ensure-tenant-roles`: each tenant's own login, on every backend. Schema
+/// tenants get their role; database tenants on a derived login get it
+/// ensured through their saved server; shared logins are listed, never changed.
+pub(crate) async fn ensure_tenant_roles<W: Write + Send, DB: TenantDb>(
+    pools: &TenantPools<DB>,
     args: &[String],
     writer: &mut W,
 ) -> Result<(), TenancyError> {
-    super::args::no_args(args, "ensure-tenant-roles")?;
-    if !pools.pool_config().schema_tenant_roles {
-        return Err(TenancyError::Validation(
-            "TenantPoolsConfig::schema_tenant_roles is off; schema tenants share the registry login"
-                .into(),
-        ));
-    }
-    crate::tenancy::pools::check_can_create_roles(pools.pg_registry("registry")?).await?;
-    let orgs: Vec<Org> = Org::objects()
-        .where_(Org::storage_mode.eq(StorageMode::Schema))
-        .fetch_on(pools.registry())
-        .await?;
-    // What a role holds on another tenant's schema is taken back.
-    let fleet = pools.schema_tenant_schemas().await?;
-    for org in &orgs {
-        let schema = org.effective_schema();
-        let generation = crate::tenancy::logins::LoginGeneration::of(org)?;
-        if let Some(role) = pools
-            .ensure_tenant_role_beside(generation, schema, &fleet)
-            .await?
-        {
-            writeln!(writer, "  {}: schema `{schema}` -> role `{role}`", org.slug)?;
+    let (action, tenant) = parse_roles_args(args)?;
+    let mut orgs: Vec<Org> = Org::objects().fetch(&pools.registry_pool()).await?;
+    if let Some(slug) = &tenant {
+        orgs.retain(|o| &o.slug == slug);
+        if orgs.is_empty() {
+            return Err(TenancyError::Validation(format!("no tenant with slug `{slug}`")));
         }
-        // Pools built as the registry login, or with an old password, reconnect.
-        pools.invalidate(&org.slug).await;
+    }
+    let schema: Vec<&Org> = orgs
+        .iter()
+        .filter(|o| o.storage_mode == StorageMode::Schema)
+        .collect();
+    let mut not_isolated = Vec::new();
+    if !schema.is_empty() {
+        schema_roles(pools, action, &schema, writer, &mut not_isolated).await?;
+    }
+    let database = orgs.iter().filter(|o| o.storage_mode == StorageMode::Database);
+    let mut count = 0;
+    for org in database {
+        count += 1;
+        let slug = &org.slug;
+        match action {
+            RolesAction::Ensure => {
+                let status = fleet::ensure(pools, org).await?;
+                writeln!(writer, "  {slug}: {status}")?;
+            }
+            // Read-only: one tenant that cannot be read never hides the rest.
+            RolesAction::Check => match fleet::check(pools, org).await {
+                Ok(status) => {
+                    writeln!(writer, "  {slug}: {status}")?;
+                    if !status.isolated() {
+                        not_isolated.push(slug.clone());
+                    }
+                }
+                Err(e) => {
+                    writeln!(writer, "  {slug}: not checked: {e}")?;
+                    not_isolated.push(slug.clone());
+                }
+            },
+            RolesAction::Rotate => {
+                if let Some(r) = fleet::rotate(pools, org).await? {
+                    writeln!(writer, "  {slug}: {}", rotated_text(r))?;
+                }
+            }
+            RolesAction::DiscardOld => {
+                if let Some(d) = fleet::discard_old(pools, org).await? {
+                    writeln!(writer, "  {slug}: {}", discarded_text(d))?;
+                }
+            }
+            RolesAction::Adopt => {
+                let progress = OperationProgress::new(writer);
+                let moved = fleet::adopt(pools, org, Some(&progress)).await;
+                let w = progress.into_inner();
+                let moved = moved?;
+                writeln!(w, "  {slug}: now logs in as its own login")?;
+                for object in moved {
+                    writeln!(w, "    handed over: {object}")?;
+                }
+            }
+            RolesAction::RotateGeneration => {
+                let progress = OperationProgress::new(writer);
+                let done = fleet::rotate_generation(pools, org, Some(&progress)).await;
+                let w = progress.into_inner();
+                done?;
+                writeln!(w, "  {slug}: login_generation raised; new password set")?;
+            }
+        }
     }
     writeln!(
         writer,
-        "ensure-tenant-roles: {} schema tenant(s)",
-        orgs.len()
+        "ensure-tenant-roles: {} schema tenant(s), {count} database tenant(s)",
+        schema.len()
     )?;
+    if action == RolesAction::Check && !not_isolated.is_empty() {
+        return Err(TenancyError::Validation(format!(
+            "ensure-tenant-roles --check: not isolated: {}",
+            not_isolated.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+fn rotated_text(r: crate::tenancy::logins::Rotated) -> &'static str {
+    match r {
+        crate::tenancy::logins::Rotated::Retained => {
+            "new password set; the old one works until `--discard-old`"
+        }
+        _ => "new password set; the old one stopped working",
+    }
+}
+
+fn discarded_text(d: crate::tenancy::logins::Discarded) -> &'static str {
+    match d {
+        crate::tenancy::logins::Discarded::Done => "old password discarded",
+        _ => "keeps one password only",
+    }
+}
+
+/// The schema tenants' part: Postgres registries only, where schema mode lives.
+#[cfg(feature = "postgres")]
+async fn schema_roles<W: Write + Send, DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    action: RolesAction,
+    orgs: &[&Org],
+    writer: &mut W,
+    not_isolated: &mut Vec<String>,
+) -> Result<(), TenancyError> {
+    use crate::tenancy::logins::{fleet::Status, LoginAdmin, LoginError, LoginGeneration};
+    let Some(pg) = (pools as &dyn std::any::Any).downcast_ref::<TenantPools<sqlx::Postgres>>()
+    else {
+        return Ok(());
+    };
+    if !pg.pool_config().schema_tenant_roles {
+        for org in orgs {
+            writeln!(writer, "  {}: {}", org.slug, Status::Registry)?;
+            not_isolated.push(org.slug.clone());
+        }
+        return Ok(());
+    }
+    let registry = pg.registry_pool();
+    match action {
+        RolesAction::Ensure => {
+            crate::tenancy::pools::check_can_create_roles(pg.pg_registry("registry")?).await?;
+            // What a role holds on another tenant's schema is taken back.
+            let fleet = pg.schema_tenant_schemas().await?;
+            for org in orgs {
+                let schema = org.effective_schema();
+                let generation = LoginGeneration::of(org)?;
+                if let Some(role) = pg
+                    .ensure_tenant_role_beside(generation, schema, &fleet)
+                    .await?
+                {
+                    writeln!(writer, "  {}: schema `{schema}` -> role `{role}`", org.slug)?;
+                }
+                // Pools built as the registry login, or with an old password, reconnect.
+                pg.invalidate(&org.slug).await;
+            }
+        }
+        RolesAction::Check => {
+            for org in orgs {
+                let status = match pg.check_tenant_role(org).await? {
+                    Some((login, r)) if r.isolated() => Status::Isolated { login },
+                    Some((login, report)) => Status::Drift { login, report },
+                    None => Status::Registry,
+                };
+                writeln!(writer, "  {}: {status}", org.slug)?;
+                if !status.isolated() {
+                    not_isolated.push(org.slug.clone());
+                }
+            }
+        }
+        RolesAction::Rotate | RolesAction::DiscardOld | RolesAction::RotateGeneration => {
+            for org in orgs {
+                let generation = LoginGeneration::of(org)?;
+                let schema = org.effective_schema();
+                let Some(role) = pg.tenant_role(generation, schema).await? else {
+                    continue;
+                };
+                let admin = LoginAdmin::over(&org.slug, &registry).await?;
+                let done = match action {
+                    RolesAction::Rotate => admin
+                        .rotate(&role)
+                        .await
+                        .map(|r| writeln!(writer, "  {}: {}", org.slug, rotated_text(r)))
+                        .map_err(TenancyError::from),
+                    RolesAction::DiscardOld => fleet::refuse_previous(&role)
+                        .map(|()| Ok(()))
+                        .map_err(TenancyError::from),
+                    _ => async {
+                        let next = generation.next(org)?;
+                        let Some(new) = pg.tenant_role(next, schema).await? else {
+                            return Ok(Ok(()));
+                        };
+                        let progress = OperationProgress::new(&mut *writer);
+                        let done =
+                            fleet::bump(pg, org, &admin, (&role, &new, next), None, Some(&progress))
+                                .await;
+                        let w = progress.into_inner();
+                        done?;
+                        Ok(writeln!(w, "  {}: login_generation raised", org.slug))
+                    }
+                    .await,
+                };
+                admin.close().await;
+                done??;
+            }
+        }
+        RolesAction::Adopt => {
+            return Err(LoginError::AlreadyDerived {
+                slug: orgs[0].slug.clone(),
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Without Postgres there is no schema mode.
+#[cfg(not(feature = "postgres"))]
+async fn schema_roles<W: Write + Send, DB: TenantDb>(
+    _pools: &TenantPools<DB>,
+    _action: RolesAction,
+    _orgs: &[&Org],
+    _writer: &mut W,
+    _not_isolated: &mut Vec<String>,
+) -> Result<(), TenancyError> {
     Ok(())
 }
 
@@ -860,6 +1076,32 @@ mod tests {
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// One action at a time; the ones that change one tenant name it.
+    #[test]
+    fn ensure_tenant_roles_takes_one_action() {
+        assert_eq!(
+            parse_roles_args(&args(&[])).unwrap(),
+            (RolesAction::Ensure, None)
+        );
+        assert_eq!(
+            parse_roles_args(&args(&["--check", "--tenant", "acme"])).unwrap(),
+            (RolesAction::Check, Some("acme".into()))
+        );
+        assert_eq!(
+            parse_roles_args(&args(&["--discard-old"])).unwrap().0,
+            RolesAction::DiscardOld
+        );
+        for bad in [
+            &["--check", "--rotate"][..],
+            &["--adopt"],
+            &["--rotate-generation"],
+            &["--rotate-password"],
+            &["acme"],
+        ] {
+            assert!(parse_roles_args(&args(bad)).is_err(), "{bad:?}");
+        }
     }
 
     /// No `--mode` on a backend without schemas means database mode, and

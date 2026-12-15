@@ -335,6 +335,60 @@ impl Default for Planned {
     }
 }
 
+/// An object that runs as its definer (MySQL) or owner (Postgres), as
+/// [`LoginEmitter::foreign_definers_sql`] rows name its kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub(crate) enum Defined {
+    View,
+    Procedure,
+    Function,
+    Trigger,
+    Event,
+    /// A Postgres routine: an owner change moves it, never a rebuild.
+    Routine,
+}
+
+impl Defined {
+    pub(crate) fn parse(kind: &str) -> Option<Self> {
+        Some(match kind {
+            "view" => Self::View,
+            "procedure" => Self::Procedure,
+            "function" => Self::Function,
+            "trigger" => Self::Trigger,
+            "event" => Self::Event,
+            "routine" => Self::Routine,
+            _ => return None,
+        })
+    }
+
+    /// MySQL refuses these from a login without SUPER while binary
+    /// logging is on and function creators are not trusted (1419).
+    pub(crate) fn needs_trusted_creator(self) -> bool {
+        matches!(self, Self::Trigger | Self::Function)
+    }
+}
+
+/// How the running login comes to act for a role's objects.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub(crate) struct ActFor {
+    /// One row, `yes` or `no`: whether it already may.
+    pub(crate) held: CompiledStatement,
+    pub(crate) grant: String,
+    pub(crate) revoke: String,
+}
+
+/// A defined object recreated as the running login.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub(crate) struct Rebuild {
+    /// The object's CREATE text as read, kept before anything is dropped.
+    pub(crate) original: String,
+    /// Run in order on one connection of the new definer.
+    pub(crate) stmts: Vec<String>,
+}
+
 /// A grant the backend cannot express.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("MySQL has no schema tenants: a schema scope has no MySQL grant")]
@@ -524,20 +578,50 @@ pub(crate) trait LoginEmitter: Send + Sync {
     /// included), to the running login: for a login of one tenant only.
     fn reassign_owned_sql(&self, login: &Login) -> Option<String>;
 
-    /// Rows of `(kind, object, '')`, `object` quoted: what `login` owns in
-    /// the current database that [`Self::alter_owner_sql`] moves, extension
-    /// members and sequences a table owns left out.
-    fn owned_here_sql(&self, login: &Login) -> Option<CompiledStatement>;
-
-    /// Give one [`Self::owned_here_sql`] row (or `database`) to the running login.
-    fn alter_owner_sql(&self, kind: &str, object: &str) -> Option<String>;
-
     /// `CONNECT` on `db` for `to`; `None` where a database grant gives it.
     fn connect_grant_sql(&self, db: &DbIdent, to: &ServerAccount) -> Option<String>;
 
     /// Rows of `(name,)`: which of `names` exist as schemas in the current
     /// database; `None` where schemas are databases.
     fn schemas_named_sql(&self, names: &[&str]) -> Option<CompiledStatement>;
+
+    // ---- adopt ----
+
+    /// How the running login comes to act for `role`'s objects: with
+    /// `inherit`, using its rights (grants and owner changes on its
+    /// objects); without, only SET to it (an owner change to it). `None`
+    /// where objects have no owner.
+    fn act_for_sql(&self, caps: &ServerCaps, role: &Login, inherit: bool) -> Option<ActFor>;
+
+    /// Give an object a [`Self::foreign_owners_sql`] row names to `to`, or
+    /// to the running login for `None`; `None` for a kind that follows another object.
+    fn reown_sql(&self, kind: &str, object: &str, to: Option<&Login>) -> Option<String>;
+
+    /// Give database `db` to the running login; `None` where databases
+    /// have no owner.
+    fn reown_database_sql(&self, db: &DbIdent) -> Option<String>;
+
+    /// Up to four text columns: what [`Self::rebuild_definer_sql`] reads
+    /// to recreate `name` in `db`. `None` where an owner change moves it.
+    fn definer_source_sql(
+        &self,
+        db: &DbIdent,
+        kind: Defined,
+        name: &str,
+    ) -> Option<CompiledStatement>;
+
+    /// The statements that recreate `name` as the running login from a
+    /// [`Self::definer_source_sql`] row, run in its database; `None` for
+    /// a text whose header does not parse.
+    fn rebuild_definer_sql(
+        &self,
+        kind: Defined,
+        name: &str,
+        row: &[Option<String>; 4],
+    ) -> Option<Rebuild>;
+
+    /// Create, then drop, table `name`: a login that migrates may.
+    fn probe_table_sql(&self, name: &str) -> [String; 2];
 
     // ---- table rights (the migration ledger) ----
 

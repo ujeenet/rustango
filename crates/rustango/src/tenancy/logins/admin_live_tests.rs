@@ -151,7 +151,9 @@ impl Run {
     }
 
     async fn exec(&self, pool: &Pool, sql: &str) {
-        raw_execute_pool(sql, Vec::new(), pool)
+        // Unprepared: MySQL refuses CREATE PROCEDURE/EVENT/TRIGGER prepared.
+        let mut conn = pool.acquire().await.expect("acquire");
+        conn.execute_unprepared(sql)
             .await
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
@@ -672,6 +674,301 @@ async fn over_leaves_the_pool_open(var: &str, backend: &str) {
     r.raw.close().await;
 }
 
+/// `check` reads the plan and logs in; a login that migrates must also
+/// create and drop a table, which a revoked CREATE fails.
+async fn check_probes_create(var: &str, backend: &str) {
+    let Some(r) = Run::new(var, backend).await else {
+        return;
+    };
+    let a = r.admin().await;
+    let none = &Fleet::new(&r.plan, []);
+    a.ensure(&r.login, &r.plan, Grantor::Admin, ProbeAt::Url(&r.url), none)
+        .await
+        .expect("ensure");
+    let report = a
+        .check(&r.login, &r.plan, ProbeAt::Url(&r.url))
+        .await
+        .expect("check");
+    // `reach` also lists other databases open to PUBLIC on a shared server.
+    assert!(
+        report.extra.is_empty() && report.missing.is_empty(),
+        "{report:?}"
+    );
+    let revoke = if r.kind == DialectKind::Mysql {
+        format!(
+            "REVOKE CREATE ON {}.* FROM {}",
+            r.raw.dialect().quote_ident(&r.db.replace('_', "\\_")),
+            r.grantee()
+        )
+    } else {
+        format!("REVOKE CREATE ON SCHEMA public FROM {}", r.grantee())
+    };
+    let inside = Pool::connect_admin(&r.admin_url, Some(&r.db), T)
+        .await
+        .unwrap();
+    r.exec(if r.kind == DialectKind::Mysql { &r.raw } else { &inside }, &revoke)
+        .await;
+    inside.close().await;
+    let report = a
+        .check(&r.login, &r.plan, ProbeAt::Url(&r.url))
+        .await
+        .expect("check");
+    assert!(
+        report.missing.iter().any(|m| m == &format!("CREATE in {}", r.db)),
+        "{report:?}"
+    );
+    a.close().await;
+    r.raw.close().await;
+}
+
+/// MySQL: objects that run as another login are recreated on a session of
+/// the tenant login, which becomes their definer; triggers and functions
+/// are refused first while binary logging does not trust their creator.
+async fn definers_are_rebuilt_as_the_tenant(var: &str, backend: &str) {
+    let Some(r) = Run::new(var, backend).await else {
+        return;
+    };
+    if r.kind != DialectKind::Mysql {
+        return;
+    }
+    // The previous login defined them, as an adopted tenant's did. An admin
+    // definer holds SYSTEM_USER, which no tenant login may drop.
+    let old = format!("{}_old", r.db.replace('-', "_"));
+    let _old_cleanup = Cleanup {
+        admin_url: r.admin_url.clone(),
+        databases: Vec::new(),
+        schema: None,
+        login: Login::new(crate::sql::server::LoginName::new(&old).unwrap()),
+    };
+    let d = r.raw.dialect();
+    for sql in [
+        format!("CREATE USER {}@'%' IDENTIFIED BY 'old-pw-1'", d.quote_ident(&old)),
+        format!("GRANT ALL ON {}.* TO {}@'%'", d.quote_ident(&r.db), d.quote_ident(&old)),
+    ] {
+        r.exec(&r.raw, &sql).await;
+    }
+    let as_old = Pool::connect(r.url.with_userinfo(&old, Some("old-pw-1")).expose())
+        .await
+        .expect("old login");
+    let a = r.admin().await;
+    a.ensure(
+        &r.login,
+        &r.plan,
+        Grantor::Admin,
+        ProbeAt::Url(&r.url),
+        &Fleet::new(&r.plan, []),
+    )
+    .await
+    .expect("ensure");
+    let inside = Pool::connect_admin(&r.admin_url, Some(&r.db), T)
+        .await
+        .unwrap();
+    for sql in [
+        "CREATE TABLE t (id INT PRIMARY KEY)",
+        "INSERT INTO t VALUES (1)",
+        "CREATE DEFINER = CURRENT_USER SQL SECURITY DEFINER VIEW v AS SELECT id FROM t",
+        "CREATE DEFINER = CURRENT_USER PROCEDURE p() SELECT count(*) FROM t",
+        "CREATE DEFINER = CURRENT_USER EVENT e ON SCHEDULE EVERY 1 DAY DISABLE DO DELETE FROM t",
+    ] {
+        r.exec(&as_old, sql).await;
+    }
+    let db = DbIdent::new(&r.db, r.kind).unwrap();
+    let keep = [r.login.login().clone()];
+    let plan = a.definer_plan(&db, &keep).await.expect("plan");
+    let mut names: Vec<&str> = plan.iter().map(|d| d.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["e", "p", "v"]);
+    assert!(
+        plan.iter().all(|d| d.rebuild.original.contains("DEFINER")),
+        "the record keeps the original: {plan:?}"
+    );
+    let session = r.as_tenant(r.login.current()).await.expect("tenant");
+    a.rebuild_definers(&session, &db, &keep, &plan)
+        .await
+        .expect("rebuild");
+    assert!(a.definer_plan(&db, &keep).await.unwrap().is_empty());
+    let definers: Vec<(String,)> = raw_query_pool(
+        "SELECT CAST(DEFINER AS CHAR) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? \
+         UNION ALL SELECT CAST(DEFINER AS CHAR) FROM information_schema.ROUTINES \
+           WHERE ROUTINE_SCHEMA = ? \
+         UNION ALL SELECT CAST(DEFINER AS CHAR) FROM information_schema.EVENTS \
+           WHERE EVENT_SCHEMA = ?",
+        vec![r.db.clone().into(), r.db.clone().into(), r.db.clone().into()],
+        &r.raw,
+    )
+    .await
+    .unwrap();
+    let mine = format!("{}@%", r.login.name());
+    assert_eq!(definers.len(), 3);
+    assert!(definers.iter().all(|(d,)| *d == mine), "{definers:?}");
+    let seen: Vec<(i64,)> = raw_query_pool("SELECT count(*) FROM v", Vec::new(), &session)
+        .await
+        .expect("the view runs as the tenant");
+    assert_eq!(seen[0].0, 1);
+
+    // Untrusted binary logging lets only the admin create a trigger.
+    let untrusted = a.caps.log_bin && !a.caps.log_bin_trust_function_creators;
+    r.exec(
+        if untrusted { &inside } else { &as_old },
+        "CREATE DEFINER = CURRENT_USER TRIGGER tr BEFORE INSERT ON t FOR EACH ROW SET NEW.id = NEW.id",
+    )
+    .await;
+    let with_trigger = a.definer_plan(&db, &keep).await;
+    if untrusted {
+        assert!(
+            matches!(with_trigger, Err(LoginError::UntrustedFunctionCreators)),
+            "{with_trigger:?}"
+        );
+    } else {
+        let plan = with_trigger.expect("plan");
+        assert!(plan[0].rebuild.stmts.iter().any(|s| s.starts_with("LOCK TABLES")));
+        a.rebuild_definers(&session, &db, &keep, &plan)
+            .await
+            .expect("trigger rebuilt");
+    }
+    session.close().await;
+    as_old.close().await;
+    inside.close().await;
+    a.close().await;
+    r.raw.close().await;
+}
+
+/// Postgres: what the old login owns in the tenant database, and the
+/// database itself, move after the switch; the admin keeps no membership.
+async fn reown_hands_objects_over(var: &str, backend: &str) {
+    let Some(r) = Run::new(var, backend).await else {
+        return;
+    };
+    if r.kind != DialectKind::Postgres {
+        return;
+    }
+    let old = format!("{}_old", r.db.replace('-', "_"));
+    let _old_cleanup = Cleanup {
+        admin_url: r.admin_url.clone(),
+        databases: Vec::new(),
+        schema: None,
+        login: Login::new(crate::sql::server::LoginName::new(&old).unwrap()),
+    };
+    let a = r.admin().await;
+    a.ensure(
+        &r.login,
+        &r.plan,
+        Grantor::Admin,
+        ProbeAt::Url(&r.url),
+        &Fleet::new(&r.plan, []),
+    )
+    .await
+    .expect("ensure");
+    let q = |n: &str| r.raw.dialect().quote_ident(n);
+    r.exec(&r.raw, &format!("CREATE ROLE {}", q(&old))).await;
+    let inside = Pool::connect_admin(&r.admin_url, Some(&r.db), T)
+        .await
+        .unwrap();
+    let mut conn = inside.acquire().await.unwrap();
+    for sql in [
+        format!("GRANT ALL ON SCHEMA public TO {}", q(&old)),
+        format!("SET ROLE {}", q(&old)),
+        "CREATE TABLE t (id serial PRIMARY KEY)".to_owned(),
+        "CREATE VIEW v AS SELECT id FROM t".to_owned(),
+        "CREATE SEQUENCE s".to_owned(),
+        "RESET ROLE".to_owned(),
+        format!("ALTER DATABASE {} OWNER TO {}", q(&r.db), q(&old)),
+    ] {
+        crate::sql::raw_execute_on(&sql, Vec::new(), &mut conn)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    drop(conn);
+    let old_login = Login::new(crate::sql::server::LoginName::new(&old).unwrap());
+    let db = DbIdent::new(&r.db, r.kind).unwrap();
+    let moved = a
+        .reown(&db, &old_login, r.login.login())
+        .await
+        .expect("reown");
+    for what in ["table public.t", "view public.v", "sequence public.s"] {
+        assert!(moved.iter().any(|m| m == what), "{what}: {moved:?}");
+    }
+    assert!(moved.iter().any(|m| m.starts_with("database ")), "{moved:?}");
+    let owners: Vec<(String,)> = raw_query_pool(
+        "SELECT DISTINCT pg_get_userbyid(relowner)::text FROM pg_class c \
+         JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public'",
+        Vec::new(),
+        &inside,
+    )
+    .await
+    .unwrap();
+    assert_eq!(owners, [(r.login.name().to_owned(),)]);
+    let held = a
+        .emitter
+        .act_for_sql(&a.caps, &old_login, true)
+        .unwrap()
+        .held;
+    let held: Vec<(String,)> = raw_query_pool(&held.sql, held.params().to_vec(), &r.raw)
+        .await
+        .unwrap();
+    // The live admin is a superuser: it always may, and was granted nothing.
+    assert_eq!(held[0].0, "yes");
+    // So the old role's cleanup finds nothing left in the database.
+    r.exec(&inside, &format!("REVOKE ALL ON SCHEMA public FROM {}", q(&old)))
+        .await;
+    inside.close().await;
+    a.close().await;
+    r.raw.close().await;
+}
+
+/// PG 16+: an admin that did not make the old role may not act for it,
+/// and is told what a superuser grants.
+async fn a_role_the_admin_may_not_act_for(var: &str, backend: &str) {
+    let Some(admin_url) = crate::testkit::matrix::live_url(var, backend) else {
+        return;
+    };
+    let root = Pool::connect(&admin_url).await.expect("root");
+    let version: Vec<(i32,)> = match root.dialect().kind() {
+        DialectKind::Postgres => raw_query_pool(
+            "SELECT current_setting('server_version_num')::int",
+            Vec::new(),
+            &root,
+        )
+        .await
+        .unwrap(),
+        _ => Vec::new(),
+    };
+    if version.first().is_none_or(|(v,)| *v < 160_000) {
+        root.close().await;
+        return;
+    }
+    let tag = unique("rgo_la_act").replace('-', "_");
+    let (adm, old) = (format!("{tag}_adm"), format!("{tag}_old"));
+    let role = |name: &str| Login::new(crate::sql::server::LoginName::new(name).unwrap());
+    let _cleanup = [&adm, &old].map(|n| Cleanup {
+        admin_url: admin_url.clone(),
+        databases: Vec::new(),
+        schema: None,
+        login: role(n),
+    });
+    let q = |n: &str| root.dialect().quote_ident(n);
+    for sql in [
+        format!("CREATE ROLE {} LOGIN CREATEROLE PASSWORD 'pw'", q(&adm)),
+        format!("CREATE ROLE {}", q(&old)),
+    ] {
+        raw_execute_pool(&sql, Vec::new(), &root).await.unwrap();
+    }
+    let as_adm = TenantUrl::new(admin_url.clone())
+        .unwrap()
+        .with_userinfo(&adm, Some("pw"));
+    let admin = ServerAdmin::connect(as_adm.expose(), T).await.expect("adm");
+    let a = LoginAdmin::new("acme", admin).expect("a server");
+    let refused = a.act_for(&role(&old), true).await;
+    assert!(
+        matches!(&refused, Err(LoginError::CannotSetRole { role }) if role.as_str() == old),
+        "{refused:?}"
+    );
+    let text = refused.unwrap_err().to_string();
+    assert!(text.contains("WITH INHERIT TRUE, SET TRUE"), "{text}");
+    a.close().await;
+    root.close().await;
+}
+
 macro_rules! per_backend {
     ($($name:ident),* $(,)?) => {
         $(
@@ -700,4 +997,8 @@ per_backend!(
     schema_mode_over_ensure_drop,
     schema_mode_as_a_createrole_registry,
     over_leaves_the_pool_open,
+    check_probes_create,
+    definers_are_rebuilt_as_the_tenant,
+    reown_hands_objects_over,
+    a_role_the_admin_may_not_act_for,
 );

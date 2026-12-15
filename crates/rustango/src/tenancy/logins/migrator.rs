@@ -150,12 +150,16 @@ async fn take_over(
         }
         AppLogin::Shared(_) => {
             let mut stmts: Vec<String> = Vec::new();
-            if let Some(q) = e.owned_here_sql(login) {
-                let owned: Vec<(String, String, String)> = query(pool, &q).await?;
-                stmts.extend(owned.iter().filter_map(|(k, o, _)| e.alter_owner_sql(k, o)));
+            if let Some(q) = e.foreign_owners_sql(&[]) {
+                let rows: Vec<(String, String, String)> = query(pool, &q).await?;
+                stmts.extend(
+                    rows.iter()
+                        .filter(|(_, _, owner)| owner == login.name().as_str())
+                        .filter_map(|(k, o, _)| e.reown_sql(k, o, None)),
+                );
             }
             if owned == "true" {
-                stmts.extend(e.alter_owner_sql("database", &db));
+                stmts.extend(e.reown_database_sql(&DbIdent::new(&db, pool.dialect().kind())?));
             }
             for (n, sql) in stmts.iter().enumerate() {
                 if exec(pool, sql, LoginStep::Grant).await.is_err() {

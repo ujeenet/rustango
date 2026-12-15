@@ -182,42 +182,33 @@ prints it. Copy it then. A lost or expired link:
 `cargo run -- set-password-link acme admin@example.com`. Details:
 [First admin](operator-console.md#first-admin).
 
-## 5. Rotate a tenant's password
+## 5. A tenant's own login
 
-Console: the tenant's page, **Rotate database password**. CLI:
+`ensure-tenant-roles` manages each tenant's own login. Its password is
+derived from `RUSTANGO_TENANT_ROLE_SECRET` and the tenant's
+`login_generation`, never stored by hand.
 
 ```bash
-cargo run -- rotate-tenant-password acme
+cargo run -- ensure-tenant-roles --check                    # read-only; non-zero while a tenant is shared
+cargo run -- ensure-tenant-roles --adopt --tenant acme      # move acme to its own login
+cargo run -- ensure-tenant-roles --rotate-generation --tenant acme
 ```
 
-Both run as a recorded run with these steps:
+- `--adopt` moves a tenant made before 0.96, or one on a shared login, to its
+  own login without downtime: the new login is made and granted, MySQL views,
+  routines, triggers and events are recreated under it, the URL is switched
+  (compare-and-set), and after other pods have read it the old login's objects
+  and grants are handed over. A login made before 0.96 is dropped; a shared
+  one keeps everything it has elsewhere. An `env://` reference or a
+  `url_template` URL is refused: change it there.
+- `--rotate-generation` gives one tenant a new password. On MySQL 8.0.14+ the
+  old one stays valid for two poll intervals; on PostgreSQL and MariaDB other
+  pods may fail new connections for up to one poll interval.
+- A new secret for every tenant: set the new value and keep the old one in
+  `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS`, roll every pod, run `--rotate`,
+  then unset `_PREVIOUS`, roll again and run `--discard-old`.
 
-1. `check`: the tenant has a record, its URL still names that database and
-   login, the URL is stored literal or sealed (an `env://` or vault reference
-   is refused: change the password in that store), and the admin may alter
-   the login.
-2. `alter_password`: a new random password on the server.
-3. `store_password`: the new URL, sealed, is written only while the stored
-   URL is still the one read (compare-and-set). If that fails, `revert` puts
-   the old password back, but only while the stored URL still holds it;
-   otherwise run `rotate-tenant-password` again.
-4. `invalidate_pools`: this process drops its pools for the tenant.
-5. `discard_old_password`: see the window below.
-
-**The window.** Other pods notice the new URL on their next `rustango_orgs`
-fingerprint poll (`RUSTANGO_HOST_GEN_CHECK_SECS`, default 5 s). Until then
-their *new* connections use the old password. Open connections are never cut.
-
-- On MySQL 8.0.14 and later the old password is kept valid with
-  `RETAIN CURRENT PASSWORD` for two poll intervals, then dropped with
-  `DISCARD OLD PASSWORD`. No connection fails. The admin's global
-  `CREATE USER` is enough for both. If the process stops during the wait,
-  the old password stays valid until the next rotation or purge.
-- On PostgreSQL and MariaDB there are no dual passwords: the old one stops at
-  once, so other pods may fail to open new connections for up to one poll
-  interval.
-
-A SQLite tenant has no password. A database rustango did not make is refused.
+A SQLite tenant has no login.
 
 ## 6. Purge a tenant
 
@@ -318,10 +309,9 @@ A dump of a tenant database does not hold its login: Postgres roles and MySQL
 users live outside any one database. To restore a tenant on another server:
 
 - Postgres: restore the roles first (`pg_dumpall --roles-only`), or create the
-  tenant's login, restore the database, grant it, and run
-  `rotate-tenant-password` so the stored URL and the login agree.
-- MySQL: create the user and its grant, restore the database, then
-  `rotate-tenant-password`.
+  tenant's login, restore the database, and run `ensure-tenant-roles
+  --tenant <slug>`, which grants it and sets its derived password.
+- MySQL: restore the database, then `ensure-tenant-roles --tenant <slug>`.
 
 Restore the registry together with its `rustango_tenant_databases` rows, and
 point the saved server at the new host with `edit-db-server`.

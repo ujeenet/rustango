@@ -1040,7 +1040,7 @@ impl<DB: TenantDb> TenantPools<DB> {
     }
 
     /// The deriver, its secrets read here on first use.
-    fn login_deriver(&self) -> Result<&super::logins::LoginDeriver, super::logins::LoginError> {
+    pub(crate) fn login_deriver(&self) -> Result<&super::logins::LoginDeriver, super::logins::LoginError> {
         self.secrets_for_logins
             .deriver
             .get_or_init(super::logins::LoginDeriver::from_env)
@@ -2747,6 +2747,30 @@ impl TenantPools<sqlx::Postgres> {
         self.ensure_role(schema, &role, schema, extensions, fleet)
             .await?;
         Ok(Some(role.name().to_owned()))
+    }
+
+    /// `org`'s role held to its plan, read-only; `None` with roles off.
+    /// (`ensure-tenant-roles --check`.)
+    pub(crate) async fn check_tenant_role(
+        &self,
+        org: &Org,
+    ) -> Result<Option<(String, super::logins::LoginReport)>, TenancyError> {
+        let generation = super::logins::LoginGeneration::of(org)?;
+        let schema = org.effective_schema();
+        let Some(role) = self.tenant_role(generation, schema).await? else {
+            return Ok(None);
+        };
+        let unchecked = TenantSearchPath::resolve(self.pg_registry(schema)?, schema).await?;
+        let scope = self.schema_scope(schema).await?;
+        let plan = self
+            .schema_plan(scope, schema, &unchecked.path.schemas[1..])
+            .await?;
+        let admin = LoginAdmin::over(&org.slug, &self.registry).await?;
+        let done = admin
+            .check(&role, &plan, ProbeAt::Beside(&self.registry))
+            .await;
+        admin.close().await;
+        Ok(Some((role.name().to_owned(), done?)))
     }
 
     /// Drop `schema`'s role, if one exists; for a schema that is gone.

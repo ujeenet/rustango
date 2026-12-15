@@ -92,11 +92,12 @@ pub enum RunKind {
     Migrate,
     /// Destroying a tenant's storage and row.
     Purge,
-    /// A new password for a server-made tenant's login. Pre-0.96 rows.
+    /// A new password for a server-made tenant's login. Runs before
+    /// 0.96.0 only; kept so their history still reads.
     RotatePassword,
-    /// A tenant moved onto its derived login.
+    /// A tenant moved to its own derived login.
     AdoptLogin,
-    /// A derived login given its current password.
+    /// A tenant's `login_generation` raised: a new password for its login.
     RotateLogin,
 }
 
@@ -144,7 +145,7 @@ impl RunKind {
             Self::Migrate => "Migrating",
             Self::Purge => "Purging",
             Self::RotatePassword => "Rotating the database password of",
-            Self::AdoptLogin => "Adopting the derived login of",
+            Self::AdoptLogin => "Moving to its own login",
             Self::RotateLogin => "Rotating the login of",
         }
     }
@@ -369,6 +370,13 @@ impl RunText {
             Some(l) => format!("{what}: database `{database}`, login `{l}`"),
             None => format!("{what}: database `{database}`"),
         })
+    }
+
+    /// An object's CREATE text, kept before adopt rebuilds it so a stopped
+    /// run can be finished by hand. Holds no password.
+    #[must_use]
+    pub(crate) fn definer_source(object: &str, original: &str) -> Self {
+        Self(format!("original SQL of `{object}`: {original}"))
     }
 
     /// A first admin's link that never went out. Validated names only.

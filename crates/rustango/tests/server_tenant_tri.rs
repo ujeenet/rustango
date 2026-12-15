@@ -1,6 +1,6 @@
-//! Backing test for `docs/tenant-databases.md` — purging and rotating a
-//! tenant whose database rustango made on a saved server, on every
-//! registry backend.
+//! Backing test for `docs/tenant-databases.md` — purging a tenant whose
+//! database rustango made on a saved server, and moving it to its own
+//! login, on every registry backend.
 //!
 //! The server arms create databases and logins, so `DATABASE_URL` and
 //! `MYSQL_TEST_URL` must be admin logins (MySQL: root).
@@ -61,9 +61,14 @@ macro_rules! typed {
 
 async fn setup(_: &Pool) {}
 
-/// Key set, and pods converge fast so a MySQL rotation waits two seconds.
+/// Keys set, and pods converge fast so an adopt waits two seconds.
 fn prepare() {
     std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    // 32 bytes, base64: the tenant logins' derivation secret.
+    std::env::set_var(
+        "RUSTANGO_TENANT_ROLE_SECRET",
+        "c2VydmVyLXRlbmFudC10cmktbG9naW4tc2VjcmV0LTAx",
+    );
     std::env::set_var("RUSTANGO_HOST_GEN_CHECK_SECS", "1");
 }
 
@@ -283,11 +288,17 @@ impl Env {
     }
 
     async fn run(&self, args: &[&str]) -> Result<String, TenancyError> {
+        let (res, out) = self.run_out(args).await;
+        res.map(|()| out)
+    }
+
+    /// The result and the output, which a failed command also writes.
+    async fn run_out(&self, args: &[&str]) -> (Result<(), TenancyError>, String) {
         let dir = self.dir("good");
         let args = rustango::testkit::routed_args(args);
         let mut out = Vec::new();
-        typed!(self.registry, p => rustango::tenancy::manage::run_with_writer(&p, &self.url, &dir, args, &mut out).await)
-            .map(|()| String::from_utf8_lossy(&out).into_owned())
+        let res = typed!(self.registry, p => rustango::tenancy::manage::run_with_writer(&p, &self.url, &dir, args, &mut out).await);
+        (res, String::from_utf8_lossy(&out).into_owned())
     }
 
     async fn purge(&self, slug: &str) -> Result<String, TenancyError> {
@@ -527,16 +538,6 @@ async fn a_moved_tenant_is_refused_before_anything_changes(pool: &Pool) {
         err.to_string().contains("no longer names the database"),
         "{err}"
     );
-    if env.server_backend() {
-        let err = env
-            .run(&["rotate-tenant-password", &a])
-            .await
-            .expect_err("moved");
-        assert!(
-            err.to_string().contains("no longer names the database"),
-            "{err}"
-        );
-    }
     let org = env.org(&a).await.expect("the row stays");
     assert!(org.active, "a refused purge deactivated it");
     assert_eq!(env.records(&a).await.len(), 1, "the record stays");
@@ -612,94 +613,226 @@ async fn a_brought_database_with_a_quote_in_its_name_still_purges(pool: &Pool) {
     assert!(left.is_err(), "the brought database survived the purge");
 }
 
-/// A new password is set, sealed and stored; the tenant connects with it
-/// and the old one stops working. Neither appears anywhere.
-async fn rotation_gives_the_login_a_new_password(pool: &Pool) {
+/// The password in `url`, which a run's trail must never hold.
+fn user_of(url: &str) -> String {
+    let rest = url.split_once("://").unwrap().1;
+    let userinfo = rest.rsplit_once('@').unwrap().0;
+    userinfo.split(':').next().unwrap().to_owned()
+}
+
+impl Env {
+    /// Drop a login `adopt` made, once its database is gone.
+    async fn drop_login(&self, name: &str) {
+        let sql = if self.backend() == BackendKind::MySql {
+            format!("DROP USER IF EXISTS '{name}'@'%'")
+        } else {
+            format!("DROP ROLE IF EXISTS \"{name}\"")
+        };
+        exec_text(&self.registry, &sql).await;
+    }
+
+    async fn login_exists(&self, name: &str) -> bool {
+        let sql = if self.backend() == BackendKind::MySql {
+            "SELECT count(*) FROM mysql.user WHERE User = ?"
+        } else {
+            "SELECT count(*) FROM pg_roles WHERE rolname = $1"
+        };
+        let n: Vec<(i64,)> =
+            rustango::sql::raw_query_pool(sql, vec![name.to_owned().into()], &self.registry)
+                .await
+                .unwrap();
+        n[0].0 > 0
+    }
+}
+
+/// Whether `url` opens its database and runs a query there.
+async fn usable(url: &str) -> bool {
+    match Pool::connect(url).await {
+        Ok(p) => {
+            let ok = rustango::sql::raw_execute_pool("SELECT 1", Vec::new(), &p)
+                .await
+                .is_ok();
+            p.close().await;
+            ok
+        }
+        Err(_) => false,
+    }
+}
+
+/// A tenant on the login made before 0.96 moves to its own derived login
+/// without a password in its trail; the old login is dropped, the record
+/// follows, `--check` passes, and a generation bump changes its password.
+async fn adopt_moves_a_stored_login_to_its_own(pool: &Pool) {
     let _g = env_lock().lock().await;
     prepare();
     let env = Env::new(pool).await;
-    let a = slug("rot");
+    let a = slug("adopt");
     env.clean(&[&a]).await;
     env.add_server_as("main", None).await;
     let old_url = env.server_tenant(&a).await;
-
-    let rotated = env.run(&["rotate-tenant-password", &a]).await;
     if !env.server_backend() {
-        let err = rotated.expect_err("SQLite has no password");
-        assert!(err.to_string().contains("no password"), "{err}");
+        let out = env
+            .run(&["ensure-tenant-roles", "--check", "--tenant", &a])
+            .await
+            .expect("a file is isolated");
+        assert!(out.contains("file isolation"), "{out}");
+        let err = env
+            .run(&["ensure-tenant-roles", "--adopt", "--tenant", &a])
+            .await
+            .expect_err("no login");
+        assert!(err.to_string().contains("SQLite tenants have no logins"), "{err}");
         return;
     }
-    let out = rotated.expect("rotate");
-    for step in [
-        "check",
-        "alter_password",
-        "store_password",
-        "invalidate_pools",
-    ] {
+    let err = env
+        .run(&["ensure-tenant-roles", "--check", "--tenant", &a])
+        .await
+        .expect_err("a stored login is not isolated");
+    assert!(err.to_string().contains(&format!("not isolated: {a}")), "{err}");
+
+    let out = env
+        .run(&["ensure-tenant-roles", "--adopt", "--tenant", &a])
+        .await
+        .expect("adopt");
+    for step in ["check", "ensure_login", "switch_login", "settle", "hand_over"] {
         assert!(out.contains(&format!("  {step} ... ok")), "{step}: {out}");
     }
     let org = env.org(&a).await.unwrap();
     assert!(org.database_url.as_deref().unwrap().starts_with("enc:v1:"));
     let new_url = env.resolved_url(&org).await;
-    assert_ne!(new_url, old_url);
-    Pool::connect(&new_url)
-        .await
-        .expect("new password works")
-        .close()
-        .await;
-    assert!(
-        Pool::connect(&old_url).await.is_err(),
-        "the old password still works"
-    );
-    let (run, steps) = env.last_run(&a, RunKind::RotatePassword).await;
-    assert_eq!(
-        RunState::parse(&run.state),
-        RunState::Succeeded,
-        "{steps:?}"
-    );
+    let derived = user_of(&new_url);
+    assert!(derived.starts_with("rgo_t_"), "{derived}");
+    assert_eq!(env.records(&a).await[0].login_name.as_deref(), Some(derived.as_str()));
+    assert!(usable(&new_url).await, "the derived login works");
+    assert!(!usable(&old_url).await, "the old login still works");
+    assert!(!env.login_exists(&user_of(&old_url)).await, "the stored login stays");
+    let (run, steps) = env.last_run(&a, RunKind::AdoptLogin).await;
+    assert_eq!(RunState::parse(&run.state), RunState::Succeeded, "{steps:?}");
     let trail = env.trail().await;
-    for pw in [
-        password_of(&old_url).unwrap(),
-        password_of(&new_url).unwrap(),
-    ] {
+    for pw in [password_of(&old_url).unwrap(), password_of(&new_url).unwrap()] {
+        assert!(!out.contains(&pw) && !trail.contains(&pw), "a password leaked");
+    }
+    // A shared PG server may leave other databases open to PUBLIC: that
+    // reach is reported, but the login itself holds its plan exactly.
+    let (res, out) = env
+        .run_out(&["ensure-tenant-roles", "--check", "--tenant", &a])
+        .await;
+    let line = format!("own login `{derived}`:");
+    assert!(out.contains(&line), "{out}");
+    if res.is_err() {
         assert!(
-            !out.contains(&pw) && !trail.contains(&pw),
-            "a password leaked"
+            out.contains(&format!("{line} reachable through"))
+                && !out.contains("holds beyond")
+                && !out.contains(" lacks "),
+            "{out}"
         );
     }
+
+    // A second adopt is refused; a generation bump changes the password.
+    let err = env
+        .run(&["ensure-tenant-roles", "--adopt", "--tenant", &a])
+        .await
+        .expect_err("already its own");
+    assert!(err.to_string().contains("already logs in"), "{err}");
+    let out = env
+        .run(&["ensure-tenant-roles", "--rotate-generation", "--tenant", &a])
+        .await
+        .expect("rotate generation");
+    assert!(out.contains("  store_generation ... ok"), "{out}");
+    let org = env.org(&a).await.unwrap();
+    assert_eq!(org.login_generation, 1);
+    let rotated = env.resolved_url(&org).await;
+    assert_ne!(password_of(&rotated), password_of(&new_url));
+    // The stored URL kept a password: the new one, never none.
+    let stored = {
+        use rustango::tenancy::SecretsResolver as _;
+        rustango::tenancy::SealedSecretsResolver
+            .resolve(org.database_url.as_deref().unwrap())
+            .await
+            .expect("unseal")
+    };
+    assert_eq!(password_of(&stored), password_of(&rotated));
+    assert!(usable(&rotated).await, "the new generation works");
+    assert!(!usable(&new_url).await, "the old generation still works");
+
     env.clean(&[&a]).await;
+    env.drop_login(&derived).await;
 }
 
-/// A database rustango did not make keeps its login's password.
-async fn rotation_refuses_a_brought_database(pool: &Pool) {
+/// A shared login is the operator's choice: adopt moves the tenant off it,
+/// takes its grants on the tenant back, and never drops it.
+async fn adopt_keeps_a_shared_login(pool: &Pool) {
     let _g = env_lock().lock().await;
     prepare();
     let env = Env::new(pool).await;
     if !env.server_backend() {
         return;
     }
-    let a = slug("rotb");
+    let a = slug("shared");
     env.clean(&[&a]).await;
+    env.add_server_as("main", None).await;
+    let shared = format!("st{}sh", std::process::id());
     let admin = env.admin().await;
     let made = admin
         .create_tenant_database(
             &db_name(&a),
-            &Login::new(tenant_login_name(&db_name(&a))),
+            &Login::new(rustango::sql::LoginName::new(&shared).unwrap()),
             &LoginPassword::generate(),
         )
         .await
         .expect("brought database");
     admin.close().await;
-    env.provision(&ProvisionRequest::database(&a, made.url()))
+    let old_url = made.url().to_owned();
+    env.provision(&ProvisionRequest::database(&a, old_url.clone()))
         .await;
-    let before = env.org(&a).await.unwrap().database_url;
-
     let err = env
-        .run(&["rotate-tenant-password", &a])
+        .run(&["ensure-tenant-roles", "--check"])
         .await
-        .expect_err("brought");
-    assert!(err.to_string().contains("not made by rustango"), "{err}");
+        .expect_err("shared");
+    assert!(err.to_string().contains(&a), "{err}");
+
+    let out = env
+        .run(&["ensure-tenant-roles", "--adopt", "--tenant", &a])
+        .await
+        .expect("adopt");
+    assert!(out.contains("now logs in as its own login"), "{out}");
+    let new_url = env.resolved_url(&env.org(&a).await.unwrap()).await;
+    assert!(usable(&new_url).await);
+    assert!(env.login_exists(&shared).await, "a shared login is never dropped");
+    assert!(!usable(&old_url).await, "the shared login keeps its grants here");
+
+    env.clean(&[&a]).await;
+    env.drop_login(&user_of(&new_url)).await;
+    env.drop_login(&shared).await;
+}
+
+/// Two tenants on one database would share a login: adopt refuses first.
+async fn adopt_refuses_a_second_tenant_on_the_database(pool: &Pool) {
+    let _g = env_lock().lock().await;
+    prepare();
+    let env = Env::new(pool).await;
+    if !env.server_backend() {
+        return;
+    }
+    let a = slug("same");
+    env.clean(&[&a]).await;
+    env.add_server_as("main", None).await;
+    let url = env.server_tenant(&a).await;
+    let before = env.org(&a).await.unwrap().database_url;
+    let mut twin = rustango::testkit::org_with(|o| {
+        o.slug = slug("twin");
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
+        o.backend_kind = env.backend();
+        o.database_url = Some(url.clone());
+    });
+    twin.insert(&env.registry).await.expect("twin");
+    let err = env
+        .run(&["ensure-tenant-roles", "--adopt", "--tenant", &a])
+        .await
+        .expect_err("refused");
+    assert!(err.to_string().contains("use the same database"), "{err}");
     assert_eq!(env.org(&a).await.unwrap().database_url, before);
+    assert!(usable(&url).await, "nothing changed");
+    twin.delete(&env.registry).await.expect("twin gone");
     env.clean(&[&a]).await;
 }
 
@@ -742,11 +875,6 @@ async fn a_replaced_admin_is_told_what_it_lacks(pool: &Pool) {
         .await
         .unwrap();
 
-    let err = env
-        .run(&["rotate-tenant-password", &a])
-        .await
-        .expect_err("no ADMIN OPTION");
-    assert!(err.to_string().contains("ADMIN OPTION"), "{err}");
     let err = env.purge(&a).await.expect_err("does not own it");
     assert!(err.to_string().contains("does not own database"), "{err}");
     assert!(env.org(&a).await.unwrap().active);
@@ -846,9 +974,9 @@ impl Console {
     }
 }
 
-/// The tenant page offers rotation for a server-made login; rotation and
-/// purge each run on the run page, step by step.
-async fn the_console_rotates_and_purges_through_the_run_page(pool: &Pool) {
+/// The tenant page offers no password rotation (logins rotate with
+/// `ensure-tenant-roles`); a purge runs on the run page, step by step.
+async fn the_console_purges_through_the_run_page(pool: &Pool) {
     let _g = env_lock().lock().await;
     prepare();
     let env = Env::new(pool).await;
@@ -859,17 +987,7 @@ async fn the_console_rotates_and_purges_through_the_run_page(pool: &Pool) {
     let c = Console::boot(&env).await;
 
     let page = c.get(&format!("/orgs/{a}/edit")).await;
-    assert_eq!(
-        page.contains("rotate-password"),
-        env.server_backend(),
-        "{page}"
-    );
-    if env.server_backend() {
-        let (run, page) = c.run(&env, &format!("/orgs/{a}/rotate-password"), "").await;
-        assert_eq!(RunState::parse(&run.state), RunState::Succeeded, "{page}");
-        assert!(page.contains("Rotating the database password of"), "{page}");
-        assert!(page.contains("store_password"), "{page}");
-    }
+    assert!(!page.contains("rotate-password"), "{page}");
     let (run, page) = c
         .run(
             &env,
@@ -970,9 +1088,10 @@ tri_dialect_test! {
         a_moved_tenant_is_refused_before_anything_changes,
         a_brought_database_is_dropped_off_postgres,
         a_brought_database_with_a_quote_in_its_name_still_purges,
-        rotation_gives_the_login_a_new_password,
-        rotation_refuses_a_brought_database,
+        adopt_moves_a_stored_login_to_its_own,
+        adopt_keeps_a_shared_login,
+        adopt_refuses_a_second_tenant_on_the_database,
         a_replaced_admin_is_told_what_it_lacks,
-        the_console_rotates_and_purges_through_the_run_page,
+        the_console_purges_through_the_run_page,
     ],
 }

@@ -33,6 +33,18 @@ pub enum OperationStep {
     DiscardOldPassword,
     /// Put the old password back after a failed store.
     Revert,
+    /// Create the tenant's derived login and grant its plan.
+    EnsureLogin,
+    /// Recreate objects that run as another login, under the derived one.
+    RebuildDefiners,
+    /// Store the URL (and record) on the derived login.
+    SwitchLogin,
+    /// Wait until every pod has read the switch.
+    Settle,
+    /// Hand the old login's objects over and take its grants back.
+    HandOver,
+    /// Store the raised `login_generation`.
+    StoreGeneration,
 }
 
 impl OperationStep {
@@ -53,6 +65,12 @@ impl OperationStep {
             Self::InvalidatePools => "invalidate_pools",
             Self::DiscardOldPassword => "discard_old_password",
             Self::Revert => "revert",
+            Self::EnsureLogin => "ensure_login",
+            Self::RebuildDefiners => "rebuild_definers",
+            Self::SwitchLogin => "switch_login",
+            Self::Settle => "settle",
+            Self::HandOver => "hand_over",
+            Self::StoreGeneration => "store_generation",
         }
     }
 }
