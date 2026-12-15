@@ -15,7 +15,7 @@
 //! Everything is dropped with the fixture. [`two_tenants_test!`](crate::two_tenants_test)
 //! runs one generic body on every arm that is compiled in and configured.
 //!
-//! ```ignore
+//! ```no_run
 //! use rustango::testkit::two_tenants::{Side, TwoTenants};
 //! use rustango::tenancy::TenantDb;
 //!
@@ -24,6 +24,7 @@
 //!     tt.assert_rows::<rustango::auth::User, String>(Side::B, "username", &[]).await;
 //! }
 //! rustango::two_tenants_test! { scenarios: [users_stay_home] }
+//! # fn main() {}
 //! ```
 
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -491,8 +492,12 @@ impl TwoTenants<crate::sql::sqlx::Postgres> {
 /// and Postgres schema mode. Arms take the suite's
 /// [`live_lock`](crate::testkit::matrix::live_lock).
 ///
-/// ```ignore
+/// ```no_run
+/// # use rustango::{tenancy::TenantDb, testkit::two_tenants::TwoTenants};
+/// # async fn rows_stay_home<DB: TenantDb>(_: &TwoTenants<DB>) {}
+/// # async fn users_stay_home<DB: TenantDb>(_: &TwoTenants<DB>) {}
 /// rustango::two_tenants_test! { scenarios: [rows_stay_home, users_stay_home] }
+/// # fn main() {}
 /// ```
 #[macro_export]
 macro_rules! two_tenants_test {

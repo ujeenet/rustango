@@ -54,7 +54,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A purge drops a tenant's login through the login service, refusing while it still owns objects elsewhere; a tenant on its derived login has its database dropped by the saved server's admin, and on MySQL every login's grants on the dropped siblings are revoked, so a reclaimed name inherits none.
 - A reclaimed interrupted create drops the login its record names, when it names one, not one derived from the database name.
 - A debug-build fleet `dbmigrate` needs about 1.25 MiB of stack, down from about 2.3 MiB: the CLI dispatchers and run steps build their futures on the heap.
-- A Postgres or MySQL `url_template` with no user logs in as each tenant's derived login (made by `ensure-tenant-roles`), not as the server's default user. `rotate-tenant-password` refuses a tenant on its derived login as `LoginError::DerivedRotation`.
+- A Postgres or MySQL `url_template` with no user logs in as each tenant's derived login (made by `ensure-tenant-roles`), not as the server's default user.
 - M2M `set` deletes only the links that go and inserts only new ones, so a kept link keeps its row; the same for `generic_m2m`. `add` and `set` stamp `auto_now*` and `default_uuid_v7` columns of a through model.
 - `truncate` empties a `schema = "…"` model's own table instead of refusing it, and a shared schema alias refuses it like any other write; `truncate_cascade` still refuses such a model.
 - Engine v1 `makemigrations` indexes each new foreign key that no index, unique column or primary key covers (`<table>_<column>_idx`), as engine v2 does. Existing foreign keys are left as they are.
@@ -81,7 +81,6 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - One permission-fault classifier (PostgreSQL 42501, MySQL 1044/1142/1143/1227/1410, SQLite PERM/READONLY/AUTH) serves tenant jobs, server admin, connect diagnosis and temp tables. A MySQL tenant login with no rights on the job tables is now `denied`, not `not_migrated` forever, and the log names the fix that fits (`ensure-tenant-roles` only for PostgreSQL schema roles).
 - A default-only `alter_column` to an expression default such as `CURRENT_TIMESTAMP(6)` applies on MySQL (it failed with a syntax error); only a literal default uses `ALTER COLUMN … SET DEFAULT`, so PostgreSQL, MySQL and SQLite end in the same state.
 - A `min`/`max` validation error reads as words ("value 3000 is not between 1450 and 2100") instead of showing `Some(..)`.
-
 - The admin home and list Add links follow the add permission and `add` hook, not the change permission.
 - A list past the count cap no longer fails on Postgres when its active FK facet value is past the shown ones.
 - A model on an auto-created m2m junction's table: engine v2 `make` wrote the bare junction in its place (inserts then failed on the missing columns) and engine v1 created the table twice. Both refuse it now and name the fix.

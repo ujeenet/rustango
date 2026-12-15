@@ -662,7 +662,8 @@ async fn check_purge<DB: TenantDb>(
                 "refusing to drop this tenant's database — tenant `{other}` uses it too"
             )));
         }
-        let target = PgDropTarget::connect(&opts, super::pools::tenant_session_tag(id)).await?;
+        let target =
+            PgDropTarget::connect(url, &opts, super::pools::tenant_session_tag(id)).await?;
         target.refuse_foreign_sessions().await?;
         // An idle alias holds no session and spells the host its own way.
         if let Ok(Some(me)) = DbIdentity::of_login(&org.slug, &login).await {
@@ -734,8 +735,8 @@ async fn check_brought<DB: TenantDb>(
     }
 }
 
-/// How long the drop of a brought MySQL database waits to connect.
-#[cfg(feature = "mysql")]
+/// How long the drop of a brought server database waits to connect.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
 const BROUGHT_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The refusals for a database rustango made: no other tenant names it,
@@ -1425,6 +1426,7 @@ struct PgDropTarget {
 #[cfg(feature = "postgres")]
 impl PgDropTarget {
     async fn connect(
+        url: &str,
         opts: &crate::sql::sqlx::postgres::PgConnectOptions,
         tag: String,
     ) -> Result<Self, TenancyError> {
@@ -1442,15 +1444,16 @@ impl PgDropTarget {
                 })?;
         // `DROP DATABASE` cannot run from inside the database being
         // dropped, so this connects to `postgres` on the same server.
-        let admin = crate::sql::sqlx::postgres::PgPoolOptions::new()
-            .max_connections(1)
-            .connect_with(
-                opts.clone()
-                    .database(crate::sql::server::PG_MAINTENANCE_DATABASE),
-            )
-            .await?;
+        let admin = crate::sql::Pool::connect_admin(url, None, BROUGHT_CONNECT_TIMEOUT)
+            .await
+            .map_err(|d| {
+                TenancyError::Validation(format!(
+                    "refusing to drop this tenant's database — {}",
+                    d.summary()
+                ))
+            })?;
         Ok(Self {
-            admin: admin.into(),
+            admin,
             database,
             tag,
         })

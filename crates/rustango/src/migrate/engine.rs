@@ -517,10 +517,7 @@ mod tests {
             "default.toml",
             "[migrate]\nengine = \"v2\"\n",
         );
-        let pool: crate::sql::Pool = crate::sql::sqlx::SqlitePool::connect("sqlite::memory:")
-            .await
-            .unwrap()
-            .into();
+        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
         let got = ProjectEngine::for_boot(&pool, &dir, None).await.unwrap();
         assert_eq!(got, ProjectEngine::V2 { files: Vec::new() });
         // Given settings win over the file.

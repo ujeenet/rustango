@@ -430,7 +430,7 @@ mod tests {
                 // Doc comments describe pages; only string literals ship.
                 let code: String = code
                     .lines()
-                    .filter(|l| !l.trim_start().starts_with("//"))
+                    .filter(|l| l.trim_start().get(..2) != Some("//"))
                     .collect::<Vec<_>>()
                     .join("\n");
                 checked += 1;

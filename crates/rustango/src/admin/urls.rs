@@ -675,8 +675,11 @@ impl Builder {
     /// so it can override any `--rg-*` token or rule. Process-wide, like
     /// `[theme] css`; the last call wins.
     ///
-    /// ```ignore
-    /// admin::Builder::new(pool).theme_css(include_str!("../static/theme.css"))
+    /// ```no_run
+    /// # fn demo(pool: rustango::sql::Pool) {
+    /// // Usually `include_str!("../static/theme.css")`.
+    /// let admin = rustango::admin::Builder::new(pool).theme_css(":root { --rg-radius: 4px; }");
+    /// # }
     /// ```
     ///
     /// # Panics

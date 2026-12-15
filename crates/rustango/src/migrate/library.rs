@@ -8,16 +8,20 @@
 //! every load checks the files against it, and `adopt` leaves its tables
 //! to the library.
 //!
-//! ```ignore
-//! // In the library crate:
-//! pub const MIGRATIONS_V2: &[(&str, &str)] =
-//!     rustango::embed_migrations!("migrations_v2/blog/migrations");
+//! ```no_run
+//! // In the library crate (the files are usually
+//! // `rustango::embed_migrations!("migrations_v2/blog/migrations")`):
+//! pub const MIGRATIONS_V2: &[(&str, &str)] = &[];
 //! rustango::register_library!(MIGRATIONS_V2);
 //!
 //! // Its `manage blog sync` command:
-//! let lib = rustango::migrate::library::Library::new(
-//!     env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"), MIGRATIONS_V2)?;
-//! lib.sync(std::path::Path::new("migrations"))?;
+//! fn sync() -> Result<(), rustango::migrate::library::LibraryError> {
+//!     let lib = rustango::migrate::library::Library::new(
+//!         env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"), MIGRATIONS_V2)?;
+//!     lib.sync(std::path::Path::new("migrations"))?;
+//!     Ok(())
+//! }
+//! # fn main() {}
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};

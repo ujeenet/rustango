@@ -201,15 +201,39 @@ pub struct ProbeStats {
 /// pool. A tenant created or reactivated later gets workers without a
 /// restart, and a removed or parked one stops.
 ///
-/// ```ignore
-/// use rustango::jobs::{JobRegistry as _, JobSink as _, TenantJobs};
+/// ```no_run
+/// use std::num::NonZeroUsize;
 ///
+/// use rustango::jobs::{Job, JobError, JobRegistry as _, JobSink as _, TenantJobs};
+/// use rustango::tenancy::extractors::TenantScope;
+///
+/// #[derive(serde::Serialize, serde::Deserialize)]
+/// struct WelcomeEmail {
+///     to: String,
+/// }
+///
+/// impl Job for WelcomeEmail {
+///     const NAME: &'static str = "welcome_email";
+///     async fn run(&self) -> Result<(), JobError> {
+///         Ok(())
+///     }
+/// }
+///
+/// # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
 /// let jobs = TenantJobs::new().workers(NonZeroUsize::new(8).unwrap());
 /// jobs.register::<WelcomeEmail>().await;
-/// Cli::new().tenancy().tenant_jobs(jobs.clone()) /* … */ .run().await?;
+/// rustango::manage::Cli::new()
+///     .tenancy()
+///     .tenant_jobs(jobs.clone())
+///     .run()
+///     .await?;
+/// # Ok(())
+/// # }
 ///
 /// // In a handler (`Extension(jobs): Extension<TenantJobs>`):
-/// jobs.on(&t).dispatch(&WelcomeEmail { to }).await?;
+/// async fn signup(jobs: TenantJobs, t: TenantScope, to: String) -> Result<(), JobError> {
+///     jobs.on(&t).dispatch(&WelcomeEmail { to }).await
+/// }
 /// ```
 ///
 /// An idle tenant is probed with one plain read, on its cached pool or on
