@@ -782,7 +782,10 @@ async fn check_probes_create(var: &str, backend: &str) {
         )
     } else {
         // PG 14 and older also grant it to PUBLIC, which the login inherits.
-        format!("REVOKE CREATE ON SCHEMA public FROM {}, PUBLIC", r.grantee())
+        format!(
+            "REVOKE CREATE ON SCHEMA public FROM {}, PUBLIC",
+            r.grantee()
+        )
     };
     let inside = Pool::connect_admin(&r.admin_url, Some(&r.db), T)
         .await

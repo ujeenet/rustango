@@ -1016,7 +1016,9 @@ impl LoginAdmin {
                     let schema = plan.scope().schema_parts().map(|(_, s)| s);
                     on.lock_down_ledgers(schema, login.name().as_str()).await?;
                 }
-                Harden::RevokePublicWrites => revoke_public_writes(self.emitter, &self.caps, on).await?,
+                Harden::RevokePublicWrites => {
+                    revoke_public_writes(self.emitter, &self.caps, on).await?
+                }
                 Harden::RefuseWritable => {
                     let account = login.account();
                     let public = writable(self.emitter, on, Grantee::Public).await?;

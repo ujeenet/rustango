@@ -2201,7 +2201,9 @@ async fn a_tenant_fk_to_the_registry_is_refused_in_db_mode_postgres() {
 #[tokio::test]
 async fn a_tenant_fk_to_the_registry_is_refused_in_db_mode_mysql() {
     let _g = serial().lock().await;
-    let Some(admin) = engine_mysql_url("a_tenant_fk_to_the_registry_is_refused_in_db_mode_mysql").await else {
+    let Some(admin) =
+        engine_mysql_url("a_tenant_fk_to_the_registry_is_refused_in_db_mode_mysql").await
+    else {
         return;
     };
     let (r, a) = (
@@ -2695,7 +2697,8 @@ async fn registry_models_stay_in_the_registry_db_mode_postgres() {
 #[tokio::test]
 async fn registry_models_stay_in_the_registry_db_mode_mysql() {
     let _g = serial().lock().await;
-    let Some(admin) = engine_mysql_url("registry_models_stay_in_the_registry_db_mode_mysql").await else {
+    let Some(admin) = engine_mysql_url("registry_models_stay_in_the_registry_db_mode_mysql").await
+    else {
         return;
     };
     let (r, a, b) = (
@@ -4333,7 +4336,9 @@ fn dbmigrate_routes_through_the_fleet_in_db_mode_postgres() {
 fn dbmigrate_routes_through_the_fleet_in_db_mode_mysql() {
     on_main_stack(|| async {
         let _g = serial().lock().await;
-        let Some(admin) = engine_mysql_url("dbmigrate_routes_through_the_fleet_in_db_mode_mysql").await else {
+        let Some(admin) =
+            engine_mysql_url("dbmigrate_routes_through_the_fleet_in_db_mode_mysql").await
+        else {
             return;
         };
         let (r, a, b) = (
@@ -6079,7 +6084,9 @@ async fn mariadb_is_refused_before_the_grant_check() {
 async fn engine_mysql_url(test: &str) -> Option<String> {
     let url = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql")?;
     let pool = Pool::connect(&url).await.unwrap();
-    let unmet = crate::testkit::matrix::Needs::EngineV2.unmet(&pool, test).await;
+    let unmet = crate::testkit::matrix::Needs::EngineV2
+        .unmet(&pool, test)
+        .await;
     pool.close().await;
     (!unmet).then_some(url)
 }
@@ -6260,7 +6267,8 @@ async fn a_placed_table_goes_to_the_tenants_sibling_postgres() {
 #[tokio::test]
 async fn a_placed_table_goes_to_the_tenants_sibling_mysql() {
     let _g = serial().lock().await;
-    let Some(admin) = engine_mysql_url("a_placed_table_goes_to_the_tenants_sibling_mysql").await else {
+    let Some(admin) = engine_mysql_url("a_placed_table_goes_to_the_tenants_sibling_mysql").await
+    else {
         return;
     };
     a_placed_table_goes_to_the_tenants_sibling::<sqlx::MySql>(
@@ -6433,7 +6441,8 @@ async fn a_tenant_login_gets_rows_in_its_sibling_postgres() {
 #[tokio::test]
 async fn a_tenant_login_gets_rows_in_its_sibling_mysql() {
     let _g = serial().lock().await;
-    let Some(admin) = engine_mysql_url("a_tenant_login_gets_rows_in_its_sibling_mysql").await else {
+    let Some(admin) = engine_mysql_url("a_tenant_login_gets_rows_in_its_sibling_mysql").await
+    else {
         return;
     };
     a_tenant_login_gets_rows_in_its_sibling::<sqlx::MySql>(
