@@ -120,6 +120,12 @@ struct Env {
 impl Env {
     async fn new(backend: &Pool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
+        // Server tenants log in as logins derived from this secret.
+        std::env::set_var(
+            "RUSTANGO_TENANT_ROLE_SECRET",
+            "c2VydmVyLXRlbmFudC10cmktbG9naW4tc2VjcmV0LTAx",
+        );
+
         #[cfg_attr(not(any(feature = "postgres", feature = "mysql")), allow(unused_mut))]
         let mut guards: Vec<Box<dyn std::any::Any>> = Vec::new();
         let url = match backend {
@@ -233,8 +239,24 @@ impl Env {
                     Err(e) => panic!("clean {s}: {e}"),
                 }
             }
+            if let Some(derived) = self.derived_login(s) {
+                admin.drop_login(&derived).await.expect("drop the derived login");
+            }
         }
         admin.close().await;
+    }
+
+    /// The derived login a `--server` tenant `slug` logs in as; none on SQLite.
+    fn derived_login(&self, slug: &str) -> Option<Login> {
+        use rustango::tenancy::logins::{LoginDeriver, LoginGeneration, LoginScope, TenantUrl};
+        if !self.server_backend() {
+            return None;
+        }
+        let url = TenantUrl::new(self.url.clone()).unwrap();
+        let db = rustango::sql::server::DbIdent::new(slug, self.registry.dialect().kind()).unwrap();
+        let scope = LoginScope::database(url.server().unwrap(), db);
+        let login = LoginDeriver::from_env().unwrap().login_for(&scope, LoginGeneration::ZERO);
+        Some(login.login().clone())
     }
 
     /// A database for `--database-url`, made outside the engine.
@@ -282,8 +304,16 @@ impl Env {
                 .await
                 .expect("drop again");
         }
+        // The derived login is gone too: making it again works.
+        let derived_free = match self.derived_login(slug) {
+            Some(d) => {
+                let other = DatabaseName::new(format!("{slug}-none").as_str()).unwrap();
+                admin.names_free(&other, &d).await.is_ok()
+            }
+            None => true,
+        };
         admin.close().await;
-        ok
+        ok && derived_free
     }
 
     async fn org(&self, slug: &str) -> Option<Org> {
@@ -482,15 +512,15 @@ async fn assert_provisioned(env: &Env, slug: &str) -> String {
     );
     assert_eq!(r.org_id, org.id.get().copied());
     if env.server_backend() {
+        // Its derived login's password is filled in by the pools, never stored.
+        let login = env.derived_login(slug).unwrap();
         assert!(
-            stored.starts_with("enc:v1:"),
-            "stored in plain: {}",
-            &stored[..10]
+            stored.contains(&format!("://{}@", login.name())),
+            "stored with a password"
         );
-        let login = tenant_login_name(&db_name(slug));
-        assert_eq!(r.login_name.as_deref(), Some(login.as_str()));
+        assert_eq!(r.login_name.as_deref(), Some(login.name().as_str()));
         assert!(
-            url.contains(&format!("://{login}:")),
+            url.contains(&format!("://{}:", login.name())),
             "connects as its own login"
         );
     } else {
@@ -1431,8 +1461,8 @@ async fn the_api_creates_on_a_saved_server(pool: &Pool) {
     assert!(err.to_string().contains("ghost"), "{err}");
 }
 
-/// The new login signs in before anything is registered; a login the
-/// server will not admit is rolled back. MySQL: a more specific account of
+/// The new login signs in as it is made, before anything is registered; a
+/// login the server will not admit is rolled back. MySQL: a more specific account of
 /// the same name shadows it.
 async fn a_login_that_cannot_sign_in_is_rolled_back(pool: &Pool) {
     let _g = env_lock().lock().await;
@@ -1467,7 +1497,8 @@ async fn a_login_that_cannot_sign_in_is_rolled_back(pool: &Pool) {
     )
     .await
     .unwrap();
-    let shadow = format!("'{a}'@'{}'", rows[0].0);
+    let login = env.derived_login(&a).unwrap();
+    let shadow = format!("'{}'@'{}'", login.name(), rows[0].0);
     exec_text(&env.registry, &format!("DROP USER IF EXISTS {shadow}")).await;
     exec_text(
         &env.registry,
@@ -1491,7 +1522,8 @@ async fn a_login_that_cannot_sign_in_is_rolled_back(pool: &Pool) {
     );
     assert!(env.nothing_left(&a).await, "the database or login survived");
     let steps = env.steps(&a).await;
-    assert!(steps.iter().any(|s| s == "check_login:failed"), "{steps:?}");
+    // The login service tries the login as it makes it.
+    assert!(steps.iter().any(|s| s == "create_login:failed"), "{steps:?}");
     assert!(steps.iter().any(|s| s == "rollback:ok"), "{steps:?}");
 }
 

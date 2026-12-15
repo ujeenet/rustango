@@ -141,9 +141,21 @@ impl<'a> OpReporter<'a> {
     }
 
     async fn emit(&self, step: OperationStep, status: StepStatus, text: &RunText) {
+        if let Err(e) = self.emit_kept(step, status, text).await {
+            let run_id = self.store.as_ref().map(|s| s.run_id);
+            tracing::warn!(target: "rustango::tenancy::operation", ?run_id, error = %e, "could not record a step; the run continues");
+        }
+    }
+
+    async fn emit_kept(
+        &self,
+        step: OperationStep,
+        status: StepStatus,
+        text: &RunText,
+    ) -> Result<(), TenancyError> {
         if let Some(s) = &self.store {
             let seq = s.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if let Err(e) = store::append_event_text(
+            store::append_event_text(
                 s.registry,
                 s.run_id,
                 seq,
@@ -151,14 +163,17 @@ impl<'a> OpReporter<'a> {
                 status.as_str(),
                 text,
             )
-            .await
-            {
-                tracing::warn!(target: "rustango::tenancy::operation", run_id = s.run_id, error = %e, "could not record a step; the run continues");
-            }
+            .await?;
         }
         if let Some(o) = self.observer {
             o.on_event(OperationEvent { step, status });
         }
+        Ok(())
+    }
+
+    /// [`Self::done`], refused unless the run holds it: a re-run reads it back.
+    pub(crate) async fn kept(&self, step: OperationStep, text: RunText) -> Result<(), TenancyError> {
+        self.emit_kept(step, StepStatus::Ok, &text).await
     }
 
     pub(crate) async fn started(&self, step: OperationStep) {

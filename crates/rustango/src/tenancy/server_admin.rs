@@ -231,6 +231,15 @@ pub struct Created {
 }
 
 impl Created {
+    /// A server database whose login the login service made.
+    pub(crate) fn on_server(database: DatabaseName, login: Login, url: String) -> Self {
+        Self {
+            database,
+            login: Some(login),
+            url,
+        }
+    }
+
     /// The tenant's connection URL, as its own login. Holds the password.
     #[must_use]
     pub fn url(&self) -> &str {
@@ -778,6 +787,46 @@ impl ServerAdmin {
             login: Some(login.clone()),
             url: tenant,
         })
+    }
+
+    /// Create database `name` alone, refusing one that exists; its login
+    /// comes from the login service.
+    ///
+    /// # Errors
+    /// [`TenantDbError::DatabaseExists`], [`TenantDbError::Unsupported`] for
+    /// SQLite or a borrowed pool, or the step's error.
+    pub(crate) async fn create_database_alone(&self, name: &DatabaseName) -> Result<(), TenantDbError> {
+        let pool = match &self.target {
+            Target::Server {
+                pool,
+                origin: Origin::Url { .. },
+                ..
+            } => pool,
+            Target::Server { .. } => return Err(TenantDbError::Unsupported(BORROWED)),
+            Target::Sqlite { .. } => {
+                return Err(TenantDbError::Unsupported("a SQLite tenant has no login"))
+            }
+        };
+        let sql = pool
+            .dialect()
+            .create_database_sql(name, self.collation.as_ref())
+            .ok_or(TenantDbError::Unsupported(
+                "this backend has no databases to create",
+            ))?;
+        step(pool, &sql, "create a database")
+            .await
+            .map_err(|e| exists_as(e, || TenantDbError::DatabaseExists(name.clone())))
+    }
+
+    /// The admin URL a server admin logged in with.
+    pub(crate) fn admin_url(&self) -> Option<&str> {
+        match &self.target {
+            Target::Server {
+                origin: Origin::Url { url, .. },
+                ..
+            } => Some(url),
+            _ => None,
+        }
     }
 
     /// Drop `name` and then `login`; each is skipped when absent.

@@ -362,6 +362,18 @@ impl Defined {
         })
     }
 
+    /// The name [`Self::parse`] reads back.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::View => "view",
+            Self::Procedure => "procedure",
+            Self::Function => "function",
+            Self::Trigger => "trigger",
+            Self::Event => "event",
+            Self::Routine => "routine",
+        }
+    }
+
     /// MySQL refuses these from a login without SUPER while binary
     /// logging is on and function creators are not trusted (1419).
     pub(crate) fn needs_trusted_creator(self) -> bool {
@@ -387,6 +399,24 @@ pub(crate) struct Rebuild {
     pub(crate) original: String,
     /// Run in order on one connection of the new definer.
     pub(crate) stmts: Vec<String>,
+    /// Run on that connection after a failed step: locks and modes off.
+    pub(crate) cleanup: Vec<String>,
+    /// Recreate the object as it was, definer included, by the admin.
+    pub(crate) restore: Vec<String>,
+}
+
+/// The text columns [`LoginEmitter::definer_source_sql`] returns.
+pub(crate) type SourceRow = [Option<String>; SOURCE_COLUMNS];
+
+/// Up to six columns per object.
+pub(crate) const SOURCE_COLUMNS: usize = 6;
+
+/// A [`LoginEmitter::definer_source_sql`] read: `columns` wide, at most
+/// [`SOURCE_COLUMNS`]; missing columns read as `NULL`.
+#[derive(Debug, Clone)]
+pub(crate) struct Source {
+    pub(crate) stmt: CompiledStatement,
+    pub(crate) columns: usize,
 }
 
 /// A grant the backend cannot express.
@@ -601,14 +631,9 @@ pub(crate) trait LoginEmitter: Send + Sync {
     /// have no owner.
     fn reown_database_sql(&self, db: &DbIdent) -> Option<String>;
 
-    /// Up to four text columns: what [`Self::rebuild_definer_sql`] reads
+    /// Up to six text columns: what [`Self::rebuild_definer_sql`] reads
     /// to recreate `name` in `db`. `None` where an owner change moves it.
-    fn definer_source_sql(
-        &self,
-        db: &DbIdent,
-        kind: Defined,
-        name: &str,
-    ) -> Option<CompiledStatement>;
+    fn definer_source_sql(&self, db: &DbIdent, kind: Defined, name: &str) -> Option<Source>;
 
     /// The statements that recreate `name` as the running login from a
     /// [`Self::definer_source_sql`] row, run in its database; `None` for
@@ -617,7 +642,7 @@ pub(crate) trait LoginEmitter: Send + Sync {
         &self,
         kind: Defined,
         name: &str,
-        row: &[Option<String>; 4],
+        row: &SourceRow,
     ) -> Option<Rebuild>;
 
     /// Create, then drop, table `name`: a login that migrates may.

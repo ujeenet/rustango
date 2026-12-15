@@ -12,7 +12,7 @@ use crate::core::tenant::Org;
 use crate::sql::connect_diagnosis::{classify, ConnectFault};
 use crate::sql::logins::{
     AdminStmt, Allowed, At, Defined, Grant, GrantTarget, Grantee, Held, LoginEmitter, Object,
-    Planned, Privileges, Rebuild, ServerCaps,
+    Planned, Privileges, Rebuild, ServerCaps, SourceRow, SOURCE_COLUMNS,
 };
 use crate::sql::server::{DbIdent, Login, LoginScope, Rights, ServerAccount};
 use crate::sql::{
@@ -34,15 +34,43 @@ const LOCK_POLL: Duration = Duration::from_millis(250);
 /// One catalog row: `(kind, object, privilege)`.
 type Row = (String, String, String);
 
-/// A `definer_source_sql` row: up to four text columns.
-type SourceRow = (Option<String>, Option<String>, Option<String>, Option<String>);
+/// A `definer_source_sql` row, four or six text columns wide.
+type Four = (Option<String>, Option<String>, Option<String>, Option<String>);
+type Six = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 /// One object [`LoginAdmin::definer_plan`] found, and how it is recreated.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub(crate) struct DefinerRebuild {
+    pub(crate) kind: Defined,
     pub(crate) name: String,
     pub(crate) rebuild: Rebuild,
+}
+
+/// What a run keeps of one object before it is rebuilt: enough to put it
+/// back as it was, by the admin, should a run stop half way.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SavedDefiner {
+    pub(crate) kind: String,
+    pub(crate) name: String,
+    pub(crate) restore: Vec<String>,
+}
+
+impl From<&DefinerRebuild> for SavedDefiner {
+    fn from(d: &DefinerRebuild) -> Self {
+        Self {
+            kind: d.kind.as_str().to_owned(),
+            name: d.name.clone(),
+            restore: d.rebuild.restore.clone(),
+        }
+    }
 }
 
 /// Who makes the grants inside a tenant database: the admin, or the
@@ -1453,6 +1481,63 @@ impl LoginAdmin {
         left
     }
 
+    /// Ensure `login` next to `old`, the login the tenant uses now. The
+    /// admin acts for `old` to grant on its objects, and `old` holds its
+    /// own CONNECT on `db`, as the plan takes it from PUBLIC; the hand-over
+    /// takes it back.
+    ///
+    /// # Errors
+    /// As [`Self::ensure`], [`LoginError::CannotSetRole`], or
+    /// [`LoginError::MissingRights`] when the new login still lacks some.
+    pub(crate) async fn ensure_beside(
+        &self,
+        login: &TenantLogin,
+        plan: &GrantPlan,
+        url: &TenantUrl,
+        fleet: &Fleet,
+        old: Option<(&Login, &DbIdent)>,
+    ) -> Result<(), LoginError> {
+        let mut revokes = Vec::new();
+        let done = async {
+            if let Some((old, db)) = old {
+                self.keep_connected(old, db).await?;
+                revokes.extend(self.act_for(old, true).await?);
+            }
+            self.ensure(login, plan, Grantor::Admin, ProbeAt::Url(url), fleet)
+                .await?;
+            self.bridge(login.login(), plan).await?;
+            let report = self.check(login, plan, ProbeAt::Url(url)).await?;
+            if !report.missing.is_empty() {
+                return Err(LoginError::MissingRights {
+                    login: login.login().name().clone(),
+                    missing: report.missing,
+                    fix_sql: Vec::new(),
+                });
+            }
+            Ok(())
+        }
+        .await;
+        let left = self.stop_acting(revokes).await;
+        done?;
+        if left.is_empty() {
+            Ok(())
+        } else {
+            Err(LoginError::Step {
+                step: LoginStep::Revoke,
+                code: None,
+            })
+        }
+    }
+
+    /// Grant `old` CONNECT on `db` in its own name, where the backend has a
+    /// database CONNECT that PUBLIC may hold.
+    pub(crate) async fn keep_connected(&self, old: &Login, db: &DbIdent) -> Result<(), LoginError> {
+        match self.emitter.connect_grant_sql(db, &old.account()) {
+            Some(sql) => exec(&self.pool, &sql, LoginStep::Grant).await,
+            None => Ok(()),
+        }
+    }
+
     /// Every object in `db` that runs as a login other than `keep`, with
     /// how to recreate it: read before anything changes.
     ///
@@ -1484,22 +1569,37 @@ impl LoginAdmin {
             }
             let mut out = Vec::new();
             for (kind, name) in found {
-                let Some(stmt) = e.definer_source_sql(db, kind, &name) else {
+                let Some(source) = e.definer_source_sql(db, kind, &name) else {
                     continue;
                 };
-                let rows: Vec<SourceRow> = query(on, &stmt, LoginStep::ReadCatalog).await?;
+                let row: Option<SourceRow> = if source.columns > 4 {
+                    let rows: Vec<Six> = query(on, &source.stmt, LoginStep::ReadCatalog).await?;
+                    rows.into_iter().next().map(|(a, b, c, d, e, f)| [a, b, c, d, e, f])
+                } else {
+                    let rows: Vec<Four> = query(on, &source.stmt, LoginStep::ReadCatalog).await?;
+                    rows.into_iter().next().map(|(a, b, c, d)| {
+                        let mut row: SourceRow = Default::default();
+                        for (i, v) in [a, b, c, d].into_iter().enumerate().take(SOURCE_COLUMNS) {
+                            row[i] = v;
+                        }
+                        row
+                    })
+                };
                 // Gone since the list was read: nothing to rebuild.
-                let Some((a, b, c, d)) = rows.into_iter().next() else {
+                let Some(row) = row else {
                     continue;
                 };
-                let row = [a, b, c, d];
                 let rebuild = e.rebuild_definer_sql(kind, &name, &row).ok_or_else(|| {
                     LoginError::DefinerRebuild {
                         object: name.clone(),
                         original_sql: row.iter().flatten().cloned().collect::<Vec<_>>().join(" "),
                     }
                 })?;
-                out.push(DefinerRebuild { name, rebuild });
+                out.push(DefinerRebuild {
+                    kind,
+                    name,
+                    rebuild,
+                });
             }
             Ok(out)
         }
@@ -1531,10 +1631,24 @@ impl LoginAdmin {
             // A lock or session mode left by a failed step dies with it.
             conn.close_on_drop();
             // MySQL refuses CREATE TRIGGER/EVENT and LOCK TABLES prepared.
+            let mut ran = true;
             for sql in &d.rebuild.stmts {
                 if conn.execute_unprepared(sql).await.is_err() {
-                    return Err(failed(d));
+                    ran = false;
+                    break;
                 }
+            }
+            if !ran {
+                // The table lock goes first: the admin's create waits on it.
+                for sql in &d.rebuild.cleanup {
+                    let _ = conn.execute_unprepared(sql).await;
+                }
+                drop(conn);
+                // Dropped but not made again: put the original straight back.
+                if let Err(e) = self.restore_missing(db, &[SavedDefiner::from(d)]).await {
+                    tracing::error!(target: "rustango::tenancy::logins", object = %d.name, error = %e, "a definer object could not be put back; its original SQL is in the run record");
+                }
+                return Err(failed(d));
             }
         }
         let q = self.emitter.foreign_definers_sql(db, keep);
@@ -1553,6 +1667,51 @@ impl LoginAdmin {
             Some(d) => Err(failed(d)),
             None => Ok(()),
         }
+    }
+
+    /// Put back, as the admin, each of `saved` that `db` no longer has.
+    /// Returns the names put back.
+    ///
+    /// # Errors
+    /// [`LoginError::DefinerRebuild`] for one that could not be.
+    pub(crate) async fn restore_missing(
+        &self,
+        db: &DbIdent,
+        saved: &[SavedDefiner],
+    ) -> Result<Vec<String>, LoginError> {
+        if saved.is_empty() {
+            return Ok(Vec::new());
+        }
+        let q = self.emitter.foreign_definers_sql(db, &[]);
+        let mut inside = Inside::new();
+        let done = async {
+            let on = match &q.at {
+                At::Server => &self.pool,
+                At::Database(db) => self.inside(&mut inside, db).await?,
+            };
+            let present: Vec<Row> = query(on, &q.stmt, LoginStep::ReadCatalog).await?;
+            let mut back = Vec::new();
+            for s in saved {
+                if present.iter().any(|(k, n, _)| *k == s.kind && *n == s.name) {
+                    continue;
+                }
+                let lost = || LoginError::DefinerRebuild {
+                    object: s.name.clone(),
+                    original_sql: s.restore.join(";\n"),
+                };
+                let pool = self.inside(&mut inside, db).await?;
+                let mut conn = pool.acquire().await.map_err(|_| lost())?;
+                conn.close_on_drop();
+                for sql in &s.restore {
+                    conn.execute_unprepared(sql).await.map_err(|_| lost())?;
+                }
+                back.push(s.name.clone());
+            }
+            Ok(back)
+        }
+        .await;
+        close_all(inside).await;
+        done
     }
 
     /// Give what `old` owns in `db` to `new`, and `db` itself to the

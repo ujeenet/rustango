@@ -540,24 +540,32 @@ async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
     let Some(admin_url) = crate::testkit::matrix::live_url(var, backend) else {
         return;
     };
-    let root = Pool::connect(&admin_url).await.expect("registry");
-    if root.dialect().kind() != DialectKind::Postgres {
-        root.close().await;
+    let server = Pool::connect(&admin_url).await.expect("server");
+    if server.dialect().kind() != DialectKind::Postgres {
+        server.close().await;
         return;
     }
-    let db: Vec<(String,)> = raw_query_pool("SELECT current_database()::text", Vec::new(), &root)
-        .await
-        .unwrap();
-    let db = db[0].0.clone();
     let tag = unique("rgo_la_cr").replace('-', "_");
     let (reg, other, schema) = (format!("{tag}_reg"), format!("{tag}_oth"), format!("{tag}_s"));
+    // Its own registry database, hardened as `ensure` asks: a CREATEROLE
+    // registry cannot take TEMPORARY from PUBLIC on a database it does not own.
+    let db = format!("{tag}_db");
     let role = |name: &str| Login::new(crate::sql::server::LoginName::new(name).unwrap());
     let _reg_cleanup = Cleanup {
         admin_url: admin_url.clone(),
-        databases: Vec::new(),
+        databases: vec![db.clone()],
         schema: None,
         login: role(&reg),
     };
+    let q = |n: &str| server.dialect().quote_ident(n);
+    for sql in [
+        format!("CREATE DATABASE {}", q(&db)),
+        format!("REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC", q(&db)),
+    ] {
+        raw_execute_pool(&sql, Vec::new(), &server).await.unwrap();
+    }
+    server.close().await;
+    let root = Pool::connect_admin(&admin_url, Some(&db), T).await.expect("registry");
     let _other_cleanup = Cleanup {
         admin_url: admin_url.clone(),
         databases: Vec::new(),
@@ -989,6 +997,187 @@ macro_rules! per_backend {
     };
 }
 
+/// A second login on the run's database, with `ALL` on it on MySQL; on
+/// Postgres it reaches the database through PUBLIC only.
+async fn old_login(r: &Run, tag: &str) -> (Login, Cleanup, String) {
+    let name = format!("{}_{tag}", r.db.replace('-', "_"));
+    let login = Login::new(crate::sql::server::LoginName::new(&name).unwrap());
+    let cleanup = Cleanup {
+        admin_url: r.admin_url.clone(),
+        databases: Vec::new(),
+        schema: None,
+        login: login.clone(),
+    };
+    let d = r.raw.dialect();
+    let sqls = if r.kind == DialectKind::Mysql {
+        vec![
+            format!("CREATE USER {}@'%' IDENTIFIED BY 'old-pw-1'", d.quote_ident(&name)),
+            format!("GRANT ALL ON {}.* TO {}@'%'", d.quote_ident(&r.db), d.quote_ident(&name)),
+        ]
+    } else {
+        vec![format!("CREATE ROLE {} LOGIN PASSWORD 'old-pw-1'", d.quote_ident(&name))]
+    };
+    for sql in sqls {
+        r.exec(&r.raw, &sql).await;
+    }
+    let url = r.url.with_userinfo(&name, Some("old-pw-1")).expose().to_owned();
+    (login, cleanup, url)
+}
+
+async fn logs_in(url: &str) -> bool {
+    match Pool::connect(url).await {
+        Ok(p) => {
+            // Run, not decoded: `SELECT 1` is INT4 on Postgres.
+            let ok = raw_execute_pool("SELECT 1", Vec::new(), &p).await.is_ok();
+            p.close().await;
+            ok
+        }
+        Err(_) => false,
+    }
+}
+
+/// The old login keeps its way in while the new one is made: ensure takes
+/// CONNECT from PUBLIC, so the old login holds its own until the hand-over
+/// takes it back.
+async fn ensure_beside_keeps_the_old_login_connected(var: &str, backend: &str) {
+    let Some(r) = Run::new(var, backend).await else {
+        return;
+    };
+    let (old, _old_cleanup, old_url) = old_login(&r, "kc").await;
+    assert!(logs_in(&old_url).await, "the old login starts connected");
+    let a = r.admin().await;
+    let db = DbIdent::new(&r.db, r.kind).unwrap();
+    a.ensure_beside(&r.login, &r.plan, &r.url, &Fleet::new(&r.plan, []), Some((&old, &db)))
+        .await
+        .expect("ensure beside");
+    assert!(logs_in(&old_url).await, "the old login was cut off before the switch");
+    a.revoke_own(&old, &r.plan).await.expect("hand over");
+    assert!(!logs_in(&old_url).await, "the old login keeps its way in");
+    a.close().await;
+    r.raw.close().await;
+}
+
+/// MySQL: a rebuild whose CREATE fails after its DROP puts the object
+/// back as it was, at once; a later run puts back what is still missing.
+async fn a_failed_rebuild_puts_the_object_back(var: &str, backend: &str) {
+    let Some(r) = Run::new(var, backend).await else {
+        return;
+    };
+    if r.kind != DialectKind::Mysql {
+        return;
+    }
+    let (old, _old_cleanup, old_url) = old_login(&r, "rb").await;
+    let a = r.admin().await;
+    a.ensure(&r.login, &r.plan, Grantor::Admin, ProbeAt::Url(&r.url), &Fleet::new(&r.plan, []))
+        .await
+        .expect("ensure");
+    let as_old = Pool::connect(&old_url).await.expect("old login");
+    for sql in [
+        "CREATE TABLE t (id INT PRIMARY KEY)",
+        "CREATE DEFINER = CURRENT_USER PROCEDURE p() SELECT count(*) FROM t",
+    ] {
+        r.exec(&as_old, sql).await;
+    }
+    as_old.close().await;
+    let db = DbIdent::new(&r.db, r.kind).unwrap();
+    let keep = [r.login.login().clone()];
+    let plan = a.definer_plan(&db, &keep).await.expect("plan");
+    assert_eq!(plan.len(), 1, "{plan:?}");
+    // DROP PROCEDURE needs ALTER ROUTINE, CREATE PROCEDURE needs CREATE ROUTINE.
+    let revoke = format!(
+        "REVOKE CREATE ROUTINE ON {}.* FROM {}",
+        r.raw.dialect().quote_ident(&r.db.replace('_', "\\_")),
+        r.grantee()
+    );
+    r.exec(&r.raw, &revoke).await;
+    let session = r.as_tenant(r.login.current()).await.expect("tenant");
+    let failed = a.rebuild_definers(&session, &db, &keep, &plan).await;
+    session.close().await;
+    assert!(
+        matches!(&failed, Err(LoginError::DefinerRebuild { object, .. }) if object == "p"),
+        "{failed:?}"
+    );
+    let definer = |pool: &Pool| {
+        let (db, pool) = (r.db.clone(), pool.clone());
+        async move {
+            raw_query_pool::<(String,)>(
+                "SELECT CAST(DEFINER AS CHAR) FROM information_schema.ROUTINES \
+                 WHERE ROUTINE_SCHEMA = ? AND ROUTINE_NAME = 'p'",
+                vec![db.into()],
+                &pool,
+            )
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(
+        definer(&r.raw).await,
+        [(format!("{}@%", old.name()),)],
+        "the procedure was lost"
+    );
+    // A run that stopped before putting it back: the next one does.
+    let inside = Pool::connect_admin(&r.admin_url, Some(&r.db), T).await.unwrap();
+    r.exec(&inside, "DROP PROCEDURE p").await;
+    inside.close().await;
+    let saved = [SavedDefiner::from(&plan[0])];
+    assert_eq!(a.restore_missing(&db, &saved).await.unwrap(), ["p"]);
+    assert!(a.restore_missing(&db, &saved).await.unwrap().is_empty());
+    assert_eq!(definer(&r.raw).await.len(), 1);
+    a.close().await;
+    r.raw.close().await;
+}
+
+/// MySQL: a rebuilt trigger keeps its place among the table's others.
+async fn trigger_order_survives_a_rebuild(var: &str, backend: &str) {
+    let Some(r) = Run::new(var, backend).await else {
+        return;
+    };
+    if r.kind != DialectKind::Mysql {
+        return;
+    }
+    let a = r.admin().await;
+    let inside = Pool::connect_admin(&r.admin_url, Some(&r.db), T).await.unwrap();
+    for sql in [
+        "CREATE TABLE t (id INT PRIMARY KEY, n INT)",
+        "CREATE TRIGGER a1 BEFORE INSERT ON t FOR EACH ROW SET NEW.n = 1",
+        "CREATE TRIGGER a2 BEFORE INSERT ON t FOR EACH ROW SET NEW.n = NEW.n * 10",
+    ] {
+        r.exec(&inside, sql).await;
+    }
+    let db = DbIdent::new(&r.db, r.kind).unwrap();
+    let source = a.emitter.definer_source_sql(&db, Defined::Trigger, "a1").unwrap();
+    let rows: Vec<Six> = raw_query_pool(&source.stmt.sql, source.stmt.params().to_vec(), &r.raw)
+        .await
+        .unwrap();
+    let (c0, c1, c2, c3, c4, c5) = rows.into_iter().next().unwrap();
+    let rebuild = a
+        .emitter
+        .rebuild_definer_sql(Defined::Trigger, "a1", &[c0, c1, c2, c3, c4, c5])
+        .unwrap();
+    let mut conn = inside.acquire().await.unwrap();
+    for sql in &rebuild.stmts {
+        conn.execute_unprepared(sql).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    drop(conn);
+    let order: Vec<(String, i64)> = raw_query_pool(
+        "SELECT CAST(TRIGGER_NAME AS CHAR), CAST(ACTION_ORDER AS SIGNED) \
+         FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ? ORDER BY ACTION_ORDER",
+        vec![r.db.clone().into()],
+        &r.raw,
+    )
+    .await
+    .unwrap();
+    assert_eq!(order, [("a1".to_owned(), 1), ("a2".to_owned(), 2)]);
+    r.exec(&inside, "INSERT INTO t (id) VALUES (1)").await;
+    let n: Vec<(i64,)> = raw_query_pool("SELECT CAST(n AS SIGNED) FROM t", Vec::new(), &inside)
+        .await
+        .unwrap();
+    assert_eq!(n[0].0, 10);
+    inside.close().await;
+    a.close().await;
+    r.raw.close().await;
+}
+
 per_backend!(
     lifecycle,
     the_lock_is_pinned,
@@ -1001,4 +1190,7 @@ per_backend!(
     definers_are_rebuilt_as_the_tenant,
     reown_hands_objects_over,
     a_role_the_admin_may_not_act_for,
+    ensure_beside_keeps_the_old_login_connected,
+    a_failed_rebuild_puts_the_object_back,
+    trigger_order_survives_a_rebuild,
 );

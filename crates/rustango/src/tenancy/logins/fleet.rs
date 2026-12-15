@@ -11,7 +11,9 @@ use crate::tenancy::operation::{OpReporter, OperationObserver, OperationStep as 
 use crate::tenancy::provision_store::{self as store, RunKind, RunText};
 use crate::tenancy::{TenancyError, TenantDb, TenantPools};
 
-use super::admin::{DropData, Fleet, Grantor, LoginAdmin, LoginReport, OwnLogin, ProbeAt};
+use super::admin::{
+    DropData, Fleet, Grantor, LoginAdmin, LoginReport, OwnLogin, ProbeAt, SavedDefiner,
+};
 use super::auth::{AuthSource, LoginSupport};
 use super::{
     GrantPlan, LoginError, LoginGeneration, Migrates, PoolLogin, TenantAuth, TenantLogin, TenantUrl,
@@ -223,6 +225,46 @@ async fn admin_for<DB: TenantDb>(
 ) -> Result<LoginAdmin, TenancyError> {
     let url = t.url.as_ref().map(TenantUrl::expose);
     LoginAdmin::for_tenant(&pools.registry_pool(), org, &t.auth, url).await
+}
+
+/// A new `--server` database's derived login at generation 0, its scope,
+/// and the admin URL inside the database, where the login is probed.
+///
+/// # Errors
+/// A URL with no host, a name no database may have, or no secret.
+pub(crate) fn new_tenant_login(
+    admin_url: &str,
+    db: &crate::sql::DatabaseName,
+    backend: crate::sql::DialectKind,
+) -> Result<(TenantLogin, LoginScope, TenantUrl), LoginError> {
+    let admin = TenantUrl::new(admin_url.to_owned())?;
+    let server = admin.server().ok_or(super::UrlProblem::NoHost)?;
+    let scope = LoginScope::database(server, DbIdent::new(db.as_str(), backend)?);
+    let login = super::LoginDeriver::from_env()?.login_for(&scope, LoginGeneration::ZERO);
+    Ok((login, scope, admin.with_database(db.as_str())))
+}
+
+/// Create a new tenant's derived login and bring it to its plan, as
+/// `admin`, which is closed after.
+///
+/// # Errors
+/// As [`LoginAdmin::ensure`].
+pub(crate) async fn create_tenant_login(
+    admin: crate::tenancy::server_admin::ServerAdmin,
+    slug: &str,
+    login: &TenantLogin,
+    scope: &LoginScope,
+    url: &TenantUrl,
+) -> Result<(), LoginError> {
+    let admin = LoginAdmin::new(slug, admin)?;
+    let auth = TenantAuth::Derived(scope.clone());
+    let plan = GrantPlan::for_tenant(&auth, &[], &[], Migrates::TenantLogin)
+        .expect("a derived login has a plan");
+    let done = admin
+        .ensure(login, &plan, Grantor::Admin, ProbeAt::Url(url), &Fleet::new(&plan, []))
+        .await;
+    admin.close().await;
+    done.map(drop)
 }
 
 /// Check database tenant `org`'s login, read-only.
@@ -470,7 +512,8 @@ async fn bump_reported<DB: TenantDb>(
 /// Move database tenant `org` from a shared or stored login to its own
 /// derived one, without downtime: the old login keeps working until every
 /// pod has switched. Rebuilds objects that run as another login and hands
-/// the old login's objects over after the switch.
+/// the old login's objects over after the switch. A re-run first puts back
+/// what a stopped run dropped, and after a switch finishes its hand-over.
 ///
 /// # Errors
 /// Each refusal before anything changes ([`LoginError::UrlIsReference`],
@@ -483,10 +526,97 @@ pub(crate) async fn adopt<DB: TenantDb>(
 ) -> Result<Vec<String>, TenancyError> {
     let registry = pools.registry_pool();
     let run = store::open_operation_run(&registry, RunKind::AdoptLogin, org, Some("cli")).await?;
-    let rep = OpReporter::new(observer).persisting(&registry, run.id.require()?, &org.slug);
-    let done = adopt_reported(pools, org, &rep).await;
+    let id = run.id.require()?;
+    let rep = OpReporter::new(observer).persisting(&registry, id, &org.slug);
+    let done = adopt_reported(pools, org, id, &rep).await;
     rep.finish(done.as_ref().err()).await;
     done
+}
+
+/// Tags of what an adopt keeps in its run for a re-run.
+const FROM_TAG: &str = "adopting from";
+const DEFINER_TAG: &str = "definer source";
+
+/// The login an adopt moves a tenant off, kept in its run so a re-run can
+/// hand it over after the switch.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "auth", content = "login", rename_all = "lowercase")]
+enum Previous {
+    /// A pre-0.96 slug login: dropped at the hand-over.
+    Stored(String),
+    /// The operator's login: its grants here are taken back, never dropped.
+    Shared(String),
+}
+
+impl Previous {
+    fn of(auth: &TenantAuth) -> Option<Self> {
+        match auth {
+            TenantAuth::Stored { login } => Some(Self::Stored(login.as_str().to_owned())),
+            TenantAuth::Shared { user: Some(u) } => Some(Self::Shared(u.clone())),
+            _ => None,
+        }
+    }
+
+    fn login(&self) -> Result<Login, LoginError> {
+        let (Self::Stored(n) | Self::Shared(n)) = self;
+        Ok(Login::new(LoginName::new(n)?))
+    }
+}
+
+/// What unfinished adopt runs of a tenant kept: the login it moves off and
+/// the objects they rebuilt.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Pending {
+    from: Option<Previous>,
+    definers: Vec<SavedDefiner>,
+}
+
+impl Pending {
+    /// Read one event's message; anything else is skipped.
+    fn read(&mut self, message: &str) {
+        let body = |tag: &str| message.strip_prefix(tag)?.strip_prefix(' ');
+        if let Some(from) = body(FROM_TAG).and_then(|j| serde_json::from_str(j).ok()) {
+            self.from = Some(from);
+        } else if let Some(d) = body(DEFINER_TAG).and_then(|j| serde_json::from_str(j).ok()) {
+            self.definers.push(d);
+        }
+    }
+}
+
+fn record<T: serde::Serialize>(tag: &'static str, value: &T) -> RunText {
+    let json = serde_json::to_string(value).unwrap_or_default();
+    RunText::adopt_record(tag, &json)
+}
+
+/// The adopt runs of `org` before run `before` and since its last
+/// successful one, read back.
+async fn pending(registry: &Pool, org: &Org, before: i64) -> Result<Pending, TenancyError> {
+    use crate::tenancy::provision_store::{ProvisioningEvent, ProvisioningRun, RunState};
+    let runs: Vec<ProvisioningRun> = ProvisioningRun::objects()
+        .where_(ProvisioningRun::org_id.eq(org.id.get().copied()))
+        .where_(ProvisioningRun::kind.eq(RunKind::AdoptLogin.as_str().to_owned()))
+        .where_(ProvisioningRun::id.lt(before))
+        .order_by(&[("id", true)])
+        .fetch(registry)
+        .await?;
+    let ids: Vec<i64> = runs
+        .iter()
+        .take_while(|r| RunState::parse(&r.state) != RunState::Succeeded)
+        .filter_map(|r| r.id.get().copied())
+        .collect();
+    let mut out = Pending::default();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let events: Vec<ProvisioningEvent> = ProvisioningEvent::objects()
+        .where_(ProvisioningEvent::run_id.is_in(ids))
+        .order_by(&[("id", false)])
+        .fetch(registry)
+        .await?;
+    for e in &events {
+        out.read(&e.message);
+    }
+    Ok(out)
 }
 
 /// What adopt checked before changing anything.
@@ -496,7 +626,7 @@ struct Adoption {
     url: TenantUrl,
     scope: LoginScope,
     login: TenantLogin,
-    old: Option<Login>,
+    from: Option<Previous>,
     plan: GrantPlan,
     fleet: Fleet,
 }
@@ -504,15 +634,15 @@ struct Adoption {
 async fn adoption<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
+    t: DbTenant,
 ) -> Result<Adoption, TenancyError> {
     let slug = org.slug.clone();
-    let t = database_tenant(pools, org).await?;
-    let old = match &t.auth {
-        TenantAuth::Stored { login } => Some(Login::new(login.clone())),
-        TenantAuth::Shared { user } => user.as_deref().and_then(|u| LoginName::new(u).ok()).map(Login::new),
+    match &t.auth {
+        TenantAuth::Stored { .. } | TenantAuth::Shared { .. } => {}
         TenantAuth::Derived(_) => return Err(LoginError::AlreadyDerived { slug }.into()),
         _ => return Err(LoginError::FileOnly.into()),
-    };
+    }
+    let from = Previous::of(&t.auth);
     let raw = org
         .database_url
         .clone()
@@ -534,7 +664,7 @@ async fn adoption<DB: TenantDb>(
         url,
         scope,
         login,
-        old,
+        from,
         plan,
         fleet,
     })
@@ -543,20 +673,90 @@ async fn adoption<DB: TenantDb>(
 async fn adopt_reported<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
+    run: i64,
     rep: &OpReporter<'_>,
 ) -> Result<Vec<String>, TenancyError> {
     rep.started(Step::Check).await;
-    let a = match adoption(pools, org).await {
+    let ready = async {
+        let pending = pending(&pools.registry_pool(), org, run).await?;
+        let t = database_tenant(pools, org).await?;
+        let admin = admin_for(pools, org, &t).await?;
+        Ok::<_, TenancyError>((pending, t, admin))
+    }
+    .await;
+    let (pending, t, admin) = match ready {
+        Ok(r) => r,
+        Err(e) => return rep.fail(Step::Check, e).await,
+    };
+    let done = adopt_on(pools, org, pending, t, &admin, rep).await;
+    admin.close().await;
+    done
+}
+
+async fn adopt_on<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    org: &Org,
+    pending: Pending,
+    t: DbTenant,
+    admin: &LoginAdmin,
+    rep: &OpReporter<'_>,
+) -> Result<Vec<String>, TenancyError> {
+    // What a stopped run dropped comes back before anything else.
+    if let Some(db) = t.scope.as_ref().and_then(LoginScope::db) {
+        match admin.restore_missing(db, &pending.definers).await {
+            Ok(back) => {
+                for name in back {
+                    rep.done(Step::Check, RunText::adopt_record("put back", &format!("`{name}`")))
+                        .await;
+                }
+            }
+            Err(e) => return rep.fail(Step::Check, e.into()).await,
+        }
+    }
+    if let (TenantAuth::Derived(scope), Some(login), Some(from)) = (&t.auth, &t.login, &pending.from)
+    {
+        return resume_hand_over(admin, org, scope, login, from, rep).await;
+    }
+    let a = match adoption(pools, org, t).await {
         Ok(a) => a,
         Err(e) => return rep.fail(Step::Check, e).await,
     };
-    let admin = match admin_for(pools, org, &a.t).await {
-        Ok(admin) => admin,
+    adopt_with(pools, org, &a, admin, rep).await
+}
+
+/// A run stopped after the switch: the tenant is on its own login, so only
+/// the hand-over of the login it left is still to do.
+async fn resume_hand_over(
+    admin: &LoginAdmin,
+    org: &Org,
+    scope: &LoginScope,
+    login: &TenantLogin,
+    from: &Previous,
+    rep: &OpReporter<'_>,
+) -> Result<Vec<String>, TenancyError> {
+    let ready = async {
+        let plan = database_plan(&org.slug, scope)?;
+        rep.kept(Step::Check, record(FROM_TAG, from)).await?;
+        Ok::<_, TenancyError>(plan)
+    }
+    .await;
+    let plan = match ready {
+        Ok(p) => p,
         Err(e) => return rep.fail(Step::Check, e).await,
     };
-    let done = adopt_with(pools, org, &a, &admin, rep).await;
-    admin.close().await;
-    done
+    rep.ok(Step::Check).await;
+    for step in [Step::EnsureLogin, Step::RebuildDefiners, Step::SwitchLogin, Step::Settle] {
+        rep.skipped(step, "done by an earlier run").await;
+    }
+    let db = scope.db().expect("a database scope");
+    rep.started(Step::HandOver).await;
+    match hand_over(admin, from, login.login(), &plan, db).await {
+        Ok(moved) => {
+            rep.ok(Step::HandOver).await;
+            Ok(moved)
+        }
+        Err(e) => rep.fail(Step::HandOver, e.into()).await,
+    }
 }
 
 async fn adopt_with<DB: TenantDb>(
@@ -573,21 +773,34 @@ async fn adopt_with<DB: TenantDb>(
         Ok(d) => d,
         Err(e) => return rep.fail(Step::Check, e.into()).await,
     };
+    // A re-run after the switch reads the login it moved off back.
+    if let Some(from) = &a.from {
+        if let Err(e) = rep.kept(Step::Check, record(FROM_TAG, from)).await {
+            return rep.fail(Step::Check, e).await;
+        }
+    }
     rep.ok(Step::Check).await;
 
     rep.started(Step::EnsureLogin).await;
-    if let Err(e) = ensure_beside(admin, a).await {
+    let old = match a.from.as_ref().map(Previous::login).transpose() {
+        Ok(old) => old,
+        Err(e) => return rep.fail(Step::EnsureLogin, e.into()).await,
+    };
+    let beside = admin
+        .ensure_beside(&a.login, &a.plan, &a.url, &a.fleet, old.as_ref().map(|o| (o, &db)))
+        .await;
+    if let Err(e) = beside {
         return rep.fail(Step::EnsureLogin, e.into()).await;
     }
     rep.ok(Step::EnsureLogin).await;
 
     rep.started(Step::RebuildDefiners).await;
+    // Kept before any drop: a re-run puts back what a stopped one dropped.
     for d in &definers {
-        rep.done(
-            Step::RebuildDefiners,
-            RunText::definer_source(&d.name, &d.rebuild.original),
-        )
-        .await;
+        let saved = SavedDefiner::from(d);
+        if let Err(e) = rep.kept(Step::RebuildDefiners, record(DEFINER_TAG, &saved)).await {
+            return rep.fail(Step::RebuildDefiners, e).await;
+        }
     }
     if !definers.is_empty() {
         let session = match Pool::connect_diagnosed(
@@ -624,67 +837,32 @@ async fn adopt_with<DB: TenantDb>(
     rep.ok(Step::Settle).await;
 
     rep.started(Step::HandOver).await;
-    let moved = match hand_over(admin, a, &db).await {
-        Ok(m) => m,
-        Err(e) => return rep.fail(Step::HandOver, e.into()).await,
+    let Some(from) = &a.from else {
+        rep.ok(Step::HandOver).await;
+        return Ok(Vec::new());
     };
-    rep.ok(Step::HandOver).await;
-    Ok(moved)
-}
-
-/// Ensure the new login while the admin acts for the old one, so it may
-/// grant on the old login's objects.
-async fn ensure_beside(admin: &LoginAdmin, a: &Adoption) -> Result<(), LoginError> {
-    let mut revokes = Vec::new();
-    let done = async {
-        if let Some(old) = &a.old {
-            revokes.extend(admin.act_for(old, true).await?);
+    match hand_over(admin, from, a.login.login(), &a.plan, &db).await {
+        Ok(moved) => {
+            rep.ok(Step::HandOver).await;
+            Ok(moved)
         }
-        admin
-            .ensure(
-                &a.login,
-                &a.plan,
-                Grantor::Admin,
-                ProbeAt::Url(&a.url),
-                &a.fleet,
-            )
-            .await?;
-        admin.bridge(a.login.login(), &a.plan).await?;
-        let report = admin.check(&a.login, &a.plan, ProbeAt::Url(&a.url)).await?;
-        if !report.missing.is_empty() {
-            return Err(LoginError::MissingRights {
-                login: a.login.login().name().clone(),
-                missing: report.missing,
-                fix_sql: Vec::new(),
-            });
-        }
-        Ok(())
-    }
-    .await;
-    let left = admin.stop_acting(revokes).await;
-    done?;
-    if left.is_empty() {
-        Ok(())
-    } else {
-        Err(LoginError::Step {
-            step: super::LoginStep::Revoke,
-            code: None,
-        })
+        Err(e) => rep.fail(Step::HandOver, e.into()).await,
     }
 }
 
 /// The URL on the derived login, and for a stored login its record, in one
 /// write that holds only while both are unchanged. Its password is written
-/// sealed, for pods still on an older binary.
+/// sealed for pods on an older binary, or left out where it cannot be:
+/// pods fill a derived login's password in.
 async fn switch<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     a: &Adoption,
 ) -> Result<(), TenancyError> {
     let next = a.url.with_login(&a.login);
-    let sealed = crate::tenancy::secrets::stored_form(next.expose(), next.expose(), pools.secrets())
-        .await
-        .map_err(TenancyError::Validation)?;
+    let bare = a.url.with_userinfo(a.login.name(), None);
+    let sealed =
+        crate::tenancy::secrets::sealed_or_bare(next.expose(), bare.expose(), pools.secrets()).await;
     let registry = pools.registry_pool();
     let (id, raw, slug) = (org.id.require()?, a.raw.clone(), org.slug.clone());
     let stored = match &a.t.auth {
@@ -741,14 +919,24 @@ async fn switch<DB: TenantDb>(
 /// After every pod switched: the old login's objects to the new one, its
 /// grants on the tenant back, and a stored login dropped. A shared login
 /// keeps everything it has elsewhere.
-async fn hand_over(admin: &LoginAdmin, a: &Adoption, db: &DbIdent) -> Result<Vec<String>, LoginError> {
-    let Some(old) = &a.old else {
-        return Ok(Vec::new());
-    };
-    let moved = admin.reown(db, old, a.login.login()).await?;
-    match OwnLogin::of(&a.t.auth, |_| old.clone()) {
-        Some(own) => admin.drop(&own, DropData::Keep).await?,
-        None => admin.revoke_own(old, &a.plan).await?,
+async fn hand_over(
+    admin: &LoginAdmin,
+    from: &Previous,
+    new: &Login,
+    plan: &GrantPlan,
+    db: &DbIdent,
+) -> Result<Vec<String>, LoginError> {
+    let old = from.login()?;
+    let moved = admin.reown(db, &old, new).await?;
+    match from {
+        Previous::Stored(_) => {
+            let auth = TenantAuth::Stored {
+                login: old.name().clone(),
+            };
+            let own = OwnLogin::of(&auth, |_| old.clone()).expect("a stored login");
+            admin.drop(&own, DropData::Keep).await?;
+        }
+        Previous::Shared(_) => admin.revoke_own(&old, plan).await?,
     }
     Ok(moved)
 }
@@ -769,6 +957,37 @@ mod tests {
             DbIdent::new("acme", crate::sql::DialectKind::Postgres).unwrap(),
         );
         deriver.login_for(&scope, LoginGeneration::ZERO)
+    }
+
+    /// What a run keeps reads back, and nothing else does.
+    #[test]
+    fn an_adopt_reads_back_what_its_runs_kept() {
+        let from = Previous::Stored("acme".into());
+        let saved = SavedDefiner {
+            kind: "procedure".into(),
+            name: "p".into(),
+            restore: vec!["CREATE DEFINER=`acme`@`%` PROCEDURE `p`() SELECT 1".into()],
+        };
+        let mut pending = Pending::default();
+        for text in [
+            record(FROM_TAG, &from),
+            record(DEFINER_TAG, &saved),
+            RunText::adopt_record("put back", "`p`"),
+            RunText::fixed("adopting from nowhere"),
+        ] {
+            pending.read(text.as_str());
+        }
+        assert_eq!(
+            pending,
+            Pending {
+                from: Some(from),
+                definers: vec![saved],
+            }
+        );
+        assert_eq!(
+            Previous::Shared("app".into()).login().unwrap().name().as_str(),
+            "app"
+        );
     }
 
     /// Pods may still log in with the old password while `_PREVIOUS` is set.

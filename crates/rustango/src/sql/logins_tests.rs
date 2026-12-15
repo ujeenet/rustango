@@ -932,9 +932,8 @@ fn the_definer_clause_is_cut_from_the_header_only() {
 #[test]
 fn definer_rebuild_recipes() {
     let d = MySql;
-    let row = |a: &str, b: &str, c: &str, e: &str| {
-        [a, b, c, e].map(|s| (!s.is_empty()).then(|| s.to_owned()))
-    };
+    let wide = |cols: [&str; 6]| cols.map(|s| (!s.is_empty()).then(|| s.to_owned()));
+    let row = |a: &str, b: &str, c: &str, e: &str| wide([a, b, c, e, "", ""]);
     let view = d
         .rebuild_definer_sql(
             Defined::View,
@@ -944,6 +943,7 @@ fn definer_rebuild_recipes() {
         .unwrap();
     assert_eq!(view.stmts, ["CREATE OR REPLACE VIEW `v` AS select 1"]);
     assert!(view.original.contains("DEFINER"));
+    assert_eq!(view.restore, [view.original.clone()]);
     let p = d
         .rebuild_definer_sql(
             Defined::Procedure,
@@ -960,6 +960,16 @@ fn definer_rebuild_recipes() {
             "SET SESSION sql_mode = DEFAULT, time_zone = DEFAULT",
         ]
     );
+    // Put back as it was, definer and mode included.
+    assert_eq!(
+        p.restore,
+        [
+            "SET SESSION sql_mode = 'STRICT_TRANS_TABLES'",
+            "CREATE DEFINER=`r`@`%` PROCEDURE `p`() SELECT 1",
+            "SET SESSION sql_mode = DEFAULT, time_zone = DEFAULT",
+        ]
+    );
+    assert_eq!(p.cleanup, ["SET SESSION sql_mode = DEFAULT, time_zone = DEFAULT"]);
     let e = d
         .rebuild_definer_sql(
             Defined::Event,
@@ -985,6 +995,32 @@ fn definer_rebuild_recipes() {
             "UNLOCK TABLES",
         ]
     );
+    assert_eq!(tr.cleanup, ["UNLOCK TABLES"]);
+    // A trigger keeps its place among the table's others, and its definer
+    // when put back.
+    let second = d
+        .rebuild_definer_sql(
+            Defined::Trigger,
+            "tr2",
+            &wide(["t", "", "BEFORE INSERT", "SET NEW.id = 2", "old@%", "Ftr"]),
+        )
+        .unwrap();
+    assert_eq!(
+        second.stmts[2],
+        "CREATE TRIGGER `tr2` BEFORE INSERT ON `t` FOR EACH ROW FOLLOWS `tr` SET NEW.id = 2"
+    );
+    assert_eq!(
+        second.restore,
+        ["CREATE DEFINER = 'old'@'%' TRIGGER `tr2` BEFORE INSERT ON `t` FOR EACH ROW FOLLOWS `tr` SET NEW.id = 2"]
+    );
+    let first = d
+        .rebuild_definer_sql(
+            Defined::Trigger,
+            "tr",
+            &wide(["t", "", "BEFORE INSERT", "SET NEW.id = 1", "", "Ptr2"]),
+        )
+        .unwrap();
+    assert!(first.stmts[2].contains("FOR EACH ROW PRECEDES `tr2` SET"), "{:?}", first.stmts);
     assert!(d
         .rebuild_definer_sql(Defined::View, "v", &row("v", "garbage", "", ""))
         .is_none());
@@ -994,13 +1030,16 @@ fn definer_rebuild_recipes() {
     let my_db = DbIdent::new("acme", DialectKind::Mysql).unwrap();
     for kind in [Defined::View, Defined::Procedure, Defined::Function, Defined::Event] {
         let q = d.definer_source_sql(&my_db, kind, "x").unwrap();
-        assert!(q.sql.starts_with("SHOW CREATE") && q.sql.ends_with("`acme`.`x`"), "{}", q.sql);
+        let sql = &q.stmt.sql;
+        assert!(sql.starts_with("SHOW CREATE") && sql.ends_with("`acme`.`x`"), "{sql}");
+        assert_eq!(q.columns, if kind == Defined::View { 4 } else { 6 });
     }
-    assert!(d
-        .definer_source_sql(&my_db, Defined::Trigger, "x")
-        .unwrap()
-        .sql
-        .contains("information_schema.TRIGGERS"));
+    let tr = d.definer_source_sql(&my_db, Defined::Trigger, "x").unwrap();
+    assert!(tr.stmt.sql.contains("information_schema.TRIGGERS") && tr.stmt.sql.contains("ACTION_ORDER"));
+    assert_eq!(tr.columns, 6);
+    for k in [Defined::View, Defined::Procedure, Defined::Function, Defined::Trigger, Defined::Event, Defined::Routine] {
+        assert_eq!(Defined::parse(k.as_str()), Some(k));
+    }
     assert!(Defined::Trigger.needs_trusted_creator() && Defined::Function.needs_trusted_creator());
     assert!(!Defined::View.needs_trusted_creator());
 }

@@ -82,6 +82,11 @@ fn shared() -> String {
 }
 
 async fn env(test: &str) -> Option<Env> {
+    // Server tenants log in as logins derived from this secret.
+    std::env::set_var(
+        "RUSTANGO_TENANT_ROLE_SECRET",
+        "c2VydmVyLXRlbmFudC10cmktbG9naW4tc2VjcmV0LTAx",
+    );
     let admin_url = rustango::testkit::matrix::Backend::MySql.admin_url(test)?;
     let registry = scratch_db::ScratchDb::create(&admin_url, "rustango_sbl").await;
     let registry_url = registry.url().to_owned();
@@ -367,7 +372,7 @@ async fn a_server_tenant_login_uses_its_sibling_only() {
         .await
         .unwrap();
     let db = rustango::sql::DatabaseName::new(slug.clone()).unwrap();
-    let login = rustango::sql::Login::new(rustango::tenancy::server_admin::tenant_login_name(&db));
+    let login = tenant_login(&env, &db);
     let _ = admin.drop_tenant_database(&db, &login).await;
     env.drop_databases(&[dw.clone(), variant.clone()]).await;
 
@@ -575,6 +580,20 @@ async fn truncate_cascade_empties_the_siblings_child_rows() {
 
 /// The server admin and login of a server tenant named `slug`, with any
 /// database and login of an earlier run dropped.
+/// The derived login a `--server` tenant on `db` logs in as.
+fn tenant_login(env: &Env, db: &rustango::sql::DatabaseName) -> rustango::sql::Login {
+    use rustango::tenancy::logins::{LoginDeriver, LoginGeneration, LoginScope, TenantUrl};
+    let url = TenantUrl::new(env.admin_url.clone()).unwrap();
+    let id = rustango::sql::server::DbIdent::new(db.as_str(), rustango::sql::DialectKind::Mysql)
+        .unwrap();
+    let scope = LoginScope::database(url.server().unwrap(), id);
+    LoginDeriver::from_env()
+        .unwrap()
+        .login_for(&scope, LoginGeneration::ZERO)
+        .login()
+        .clone()
+}
+
 async fn fresh_server_tenant(
     env: &Env,
     slug: &str,
@@ -587,7 +606,7 @@ async fn fresh_server_tenant(
         .await
         .unwrap();
     let db = rustango::sql::DatabaseName::new(slug.to_owned()).unwrap();
-    let login = rustango::sql::Login::new(rustango::tenancy::server_admin::tenant_login_name(&db));
+    let login = tenant_login(env, &db);
     let _ = admin.drop_tenant_database(&db, &login).await;
     env.drop_databases(&[sibling(slug)]).await;
     (admin, db, login)

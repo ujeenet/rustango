@@ -936,7 +936,7 @@ impl LoginEmitter for Postgres {
         _db: &DbIdent,
         _kind: Defined,
         _name: &str,
-    ) -> Option<CompiledStatement> {
+    ) -> Option<super::logins::Source> {
         None
     }
 
@@ -944,7 +944,7 @@ impl LoginEmitter for Postgres {
         &self,
         _kind: Defined,
         _name: &str,
-        _row: &[Option<String>; 4],
+        _row: &super::logins::SourceRow,
     ) -> Option<Rebuild> {
         None
     }

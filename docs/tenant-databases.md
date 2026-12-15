@@ -201,6 +201,12 @@ cargo run -- ensure-tenant-roles --rotate-generation --tenant acme
   and grants are handed over. A login made before 0.96 is dropped; a shared
   one keeps everything it has elsewhere. An `env://` reference or a
   `url_template` URL is refused: change it there.
+- An adopt run's record keeps the full `CREATE` text of every object it
+  recreates, so treat run records like your schema. A run that stopped is
+  finished by running `--adopt` again: it first puts back any object it
+  dropped, and after the switch it only hands the old login over. Without
+  `RUSTANGO_SECRET_KEY` the switched URL is stored without a password; pods
+  fill in the derived one.
 - `--rotate-generation` gives one tenant a new password. On MySQL 8.0.14+ the
   old one stays valid for two poll intervals; on PostgreSQL and MariaDB other
   pods may fail new connections for up to one poll interval.

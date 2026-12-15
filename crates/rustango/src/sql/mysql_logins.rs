@@ -7,7 +7,7 @@
 use super::logins::{
     has_delete_history, parse_grantee, placeholders, privilege_words, version_at_least, ActFor,
     AdminQuery, AdminStmt, Allowed, At, Defined, Grant, GrantTarget, Grantee, Held, LoginEmitter,
-    NoSchemaScope, Object, Planned, Privileges, Rebuild, ServerCaps, MARIADB_DB_PRIVILEGES,
+    NoSchemaScope, Object, Planned, Privileges, Rebuild, ServerCaps, Source, SourceRow, MARIADB_DB_PRIVILEGES,
     MYSQL_DB_PRIVILEGES,
 };
 use super::server::{DatabaseName, DbIdent, Login, LoginPassword, Rights, ServerAccount};
@@ -699,13 +699,9 @@ impl LoginEmitter for MySql {
     }
 
     /// `SHOW CREATE`, except triggers: prepared statements refuse `SHOW
-    /// CREATE TRIGGER`, so their parts come from `information_schema`.
-    fn definer_source_sql(
-        &self,
-        db: &DbIdent,
-        kind: Defined,
-        name: &str,
-    ) -> Option<CompiledStatement> {
+    /// CREATE TRIGGER`, so their parts come from `information_schema`,
+    /// with the definer and the neighbour that keeps their order.
+    fn definer_source_sql(&self, db: &DbIdent, kind: Defined, name: &str) -> Option<Source> {
         let full = format!("{}.{}", self.quote_ident(db.as_str()), self.quote_ident(name));
         let sql = match kind {
             Defined::View => format!("SHOW CREATE VIEW {full}"),
@@ -713,35 +709,50 @@ impl LoginEmitter for MySql {
             Defined::Function => format!("SHOW CREATE FUNCTION {full}"),
             Defined::Event => format!("SHOW CREATE EVENT {full}"),
             Defined::Trigger => {
-                return Some(CompiledStatement::with_text(
-                    "SELECT CAST(EVENT_OBJECT_TABLE AS CHAR), CAST(SQL_MODE AS CHAR), \
-                       CAST(CONCAT(ACTION_TIMING, ' ', EVENT_MANIPULATION) AS CHAR), \
-                       CAST(ACTION_STATEMENT AS CHAR) \
-                     FROM information_schema.TRIGGERS \
-                     WHERE TRIGGER_SCHEMA = ? AND TRIGGER_NAME = ?",
+                let next = |mark: &str, step: &str| {
+                    format!(
+                        "(SELECT CONCAT('{mark}', o.TRIGGER_NAME) FROM information_schema.TRIGGERS o \
+                          WHERE o.TRIGGER_SCHEMA = t.TRIGGER_SCHEMA \
+                            AND o.EVENT_OBJECT_TABLE = t.EVENT_OBJECT_TABLE \
+                            AND o.ACTION_TIMING = t.ACTION_TIMING \
+                            AND o.EVENT_MANIPULATION = t.EVENT_MANIPULATION \
+                            AND o.ACTION_ORDER = t.ACTION_ORDER {step} 1)"
+                    )
+                };
+                let stmt = CompiledStatement::with_text(
+                    format!(
+                        "SELECT CAST(t.EVENT_OBJECT_TABLE AS CHAR), CAST(t.SQL_MODE AS CHAR), \
+                           CAST(CONCAT(t.ACTION_TIMING, ' ', t.EVENT_MANIPULATION) AS CHAR), \
+                           CAST(t.ACTION_STATEMENT AS CHAR), CAST(t.DEFINER AS CHAR), \
+                           CAST(COALESCE({}, {}) AS CHAR) \
+                         FROM information_schema.TRIGGERS t \
+                         WHERE t.TRIGGER_SCHEMA = ? AND t.TRIGGER_NAME = ?",
+                        next("F", "-"),
+                        next("P", "+")
+                    ),
                     [db.as_str().to_owned(), name.to_owned()],
-                ));
+                );
+                return Some(Source { stmt, columns: 6 });
             }
             Defined::Routine => return None,
         };
-        Some(CompiledStatement::with_text(sql, std::iter::empty::<String>()))
+        let columns = if kind == Defined::View { 4 } else { 6 };
+        Some(Source {
+            stmt: CompiledStatement::with_text(sql, std::iter::empty::<String>()),
+            columns,
+        })
     }
 
     /// The `DEFINER` clause is cut from the header, so the session that
     /// runs these becomes the definer. Triggers swap under `LOCK TABLES`,
-    /// so no write skips them.
-    fn rebuild_definer_sql(
-        &self,
-        kind: Defined,
-        name: &str,
-        row: &[Option<String>; 4],
-    ) -> Option<Rebuild> {
+    /// so no write skips them, and keep their place among their siblings.
+    fn rebuild_definer_sql(&self, kind: Defined, name: &str, row: &SourceRow) -> Option<Rebuild> {
         let col = |i: usize| row[i].as_deref();
         let mode = |i: usize| {
             col(i).map(|m| format!("SET SESSION sql_mode = {}", self.quote_literal(m)))
         };
         let n = self.quote_ident(name);
-        let (original, mut stmts) = match kind {
+        let (original, mut stmts, mut restore, mut cleanup) = match kind {
             Defined::View => {
                 let original = col(1)?.to_owned();
                 let create = strip_definer(&original)?;
@@ -750,7 +761,8 @@ impl LoginEmitter for MySql {
                         .get(..6)
                         .is_some_and(|c| c.eq_ignore_ascii_case("CREATE"))
                 })?;
-                (original, vec![format!("CREATE OR REPLACE{rest}")])
+                let stmts = vec![format!("CREATE OR REPLACE{rest}")];
+                (original.clone(), stmts, vec![original], Vec::new())
             }
             Defined::Procedure | Defined::Function | Defined::Event => {
                 let (at, what) = match kind {
@@ -760,39 +772,70 @@ impl LoginEmitter for MySql {
                 };
                 let original = col(at)?.to_owned();
                 let create = strip_definer(&original)?;
-                let mut out: Vec<String> = mode(1).into_iter().collect();
+                let mut set: Vec<String> = mode(1).into_iter().collect();
                 if kind == Defined::Event {
-                    out.extend(
+                    set.extend(
                         col(2).map(|tz| format!("SET SESSION time_zone = {}", self.quote_literal(tz))),
                     );
                 }
-                out.push(format!("DROP {what} IF EXISTS {n}"));
-                out.push(create);
-                (original, out)
+                let mut stmts = set.clone();
+                stmts.push(format!("DROP {what} IF EXISTS {n}"));
+                stmts.push(create);
+                let mut restore = set;
+                restore.push(original.clone());
+                (original, stmts, restore, Vec::new())
             }
             Defined::Trigger => {
                 let table = self.quote_ident(col(0)?);
-                let original = format!(
-                    "CREATE TRIGGER {n} {} ON {table} FOR EACH ROW {}",
+                let order = col(5)
+                    .and_then(|o| {
+                        let (word, other) = match (o.strip_prefix('F'), o.strip_prefix('P')) {
+                            (Some(other), _) => ("FOLLOWS", other),
+                            (_, Some(other)) => ("PRECEDES", other),
+                            _ => return None,
+                        };
+                        Some(format!(" {word} {}", self.quote_ident(other)))
+                    })
+                    .unwrap_or_default();
+                let tail = format!(
+                    "TRIGGER {n} {} ON {table} FOR EACH ROW{order} {}",
                     col(2)?,
                     col(3)?
                 );
-                let mut out: Vec<String> = mode(1).into_iter().collect();
-                out.extend([
+                let definer = col(4)
+                    .and_then(|d| d.rsplit_once('@'))
+                    .map(|(u, h)| {
+                        format!("DEFINER = {}@{} ", self.quote_literal(u), self.quote_literal(h))
+                    })
+                    .unwrap_or_default();
+                let original = format!("CREATE {definer}{tail}");
+                let set: Vec<String> = mode(1).into_iter().collect();
+                let mut stmts = set.clone();
+                stmts.extend([
                     format!("LOCK TABLES {table} WRITE"),
                     format!("DROP TRIGGER IF EXISTS {n}"),
-                    original.clone(),
+                    format!("CREATE {tail}"),
                     "UNLOCK TABLES".to_owned(),
                 ]);
-                (original, out)
+                let mut restore = set;
+                restore.push(original.clone());
+                (original, stmts, restore, vec!["UNLOCK TABLES".to_owned()])
             }
             Defined::Routine => return None,
         };
         // Back to the server's mode for anything after.
         if stmts.first().is_some_and(|s| s.starts_with("SET SESSION")) {
-            stmts.push("SET SESSION sql_mode = DEFAULT, time_zone = DEFAULT".to_owned());
+            let reset = "SET SESSION sql_mode = DEFAULT, time_zone = DEFAULT".to_owned();
+            stmts.push(reset.clone());
+            restore.push(reset.clone());
+            cleanup.push(reset);
         }
-        Some(Rebuild { original, stmts })
+        Some(Rebuild {
+            original,
+            stmts,
+            cleanup,
+            restore,
+        })
     }
 
     fn probe_table_sql(&self, name: &str) -> [String; 2] {

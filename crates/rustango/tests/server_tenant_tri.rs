@@ -222,8 +222,51 @@ impl Env {
                     Err(e) => panic!("clean {s}: {e}"),
                 }
             }
+            if let Some(derived) = self.derived_login(s) {
+                admin.drop_login(&derived).await.expect("drop the derived login");
+            }
         }
         admin.close().await;
+    }
+
+    /// The derived login `create-tenant --server` gives `slug`; none on SQLite.
+    fn derived_login(&self, slug: &str) -> Option<Login> {
+        use rustango::tenancy::logins::{LoginDeriver, LoginGeneration, LoginScope, TenantUrl};
+        if !self.server_backend() {
+            return None;
+        }
+        let url = TenantUrl::new(self.url.clone()).unwrap();
+        let db = rustango::sql::server::DbIdent::new(slug, self.registry.dialect().kind()).unwrap();
+        let scope = LoginScope::database(url.server().unwrap(), db);
+        let login = LoginDeriver::from_env().unwrap().login_for(&scope, LoginGeneration::ZERO);
+        Some(login.login().clone())
+    }
+
+    /// A tenant made the pre-0.96 way: a slug login with a random password
+    /// in its stored URL, and the record naming it. Returns that URL.
+    async fn stored_tenant(&self, slug: &str) -> String {
+        let admin = self.admin().await;
+        let name = db_name(slug);
+        let made = admin
+            .create_tenant_database(&name, &Login::new(tenant_login_name(&name)), &LoginPassword::generate())
+            .await
+            .expect("database");
+        admin.close().await;
+        let url = made.url().to_owned();
+        self.provision(&ProvisionRequest::database(slug, url.clone()))
+            .await;
+        let id = self.org(slug).await.unwrap().id.get().copied().unwrap();
+        exec_text(
+            &self.registry,
+            &format!(
+                "INSERT INTO rustango_tenant_databases \
+                 (org_slug, org_id, server_name, database_name, login_name, created, created_at) \
+                 VALUES ('{slug}', {id}, 'main', '{slug}', '{}', TRUE, CURRENT_TIMESTAMP)",
+                tenant_login_name(&name)
+            ),
+        )
+        .await;
+        url
     }
 
     async fn database_exists(&self, slug: &str) -> bool {
@@ -255,7 +298,11 @@ impl Env {
                 .expect("drop again");
         }
         admin.close().await;
-        ok
+        let derived_gone = match self.derived_login(slug) {
+            Some(l) => !self.login_exists(l.name().as_str()).await,
+            None => true,
+        };
+        ok && derived_gone
     }
 
     async fn org(&self, slug: &str) -> Option<Org> {
@@ -669,8 +716,8 @@ async fn adopt_moves_a_stored_login_to_its_own(pool: &Pool) {
     let a = slug("adopt");
     env.clean(&[&a]).await;
     env.add_server_as("main", None).await;
-    let old_url = env.server_tenant(&a).await;
     if !env.server_backend() {
+        env.server_tenant(&a).await;
         let out = env
             .run(&["ensure-tenant-roles", "--check", "--tenant", &a])
             .await
@@ -683,6 +730,7 @@ async fn adopt_moves_a_stored_login_to_its_own(pool: &Pool) {
         assert!(err.to_string().contains("SQLite tenants have no logins"), "{err}");
         return;
     }
+    let old_url = env.stored_tenant(&a).await;
     let err = env
         .run(&["ensure-tenant-roles", "--check", "--tenant", &a])
         .await
@@ -805,6 +853,94 @@ async fn adopt_keeps_a_shared_login(pool: &Pool) {
     env.drop_login(&shared).await;
 }
 
+/// A run stopped after the switch is finished by the next: it hands the
+/// old login over instead of refusing a tenant already on its own login.
+async fn adopt_resumes_a_stopped_hand_over(pool: &Pool) {
+    let _g = env_lock().lock().await;
+    prepare();
+    let env = Env::new(pool).await;
+    if !env.server_backend() {
+        return;
+    }
+    let a = slug("resume");
+    env.clean(&[&a]).await;
+    env.add_server_as("main", None).await;
+    let old_url = env.stored_tenant(&a).await;
+    let old = user_of(&old_url);
+    // What the old login holds outside the tenant stops its drop.
+    let (block, unblock) = if env.backend() == BackendKind::MySql {
+        (
+            vec![format!("CREATE DEFINER = '{old}'@'%' VIEW stray AS SELECT 1")],
+            "DROP VIEW stray".to_owned(),
+        )
+    } else {
+        (
+            vec![
+                "CREATE TABLE stray (id INT)".to_owned(),
+                format!("ALTER TABLE stray OWNER TO \"{old}\""),
+            ],
+            "DROP TABLE stray".to_owned(),
+        )
+    };
+    for sql in &block {
+        exec_text(&env.registry, sql).await;
+    }
+    let adopt = ["ensure-tenant-roles", "--adopt", "--tenant", &a];
+    env.run(&adopt).await.expect_err("stopped at the hand-over");
+    let (_, steps) = env.last_run(&a, RunKind::AdoptLogin).await;
+    assert!(steps.iter().any(|s| s == "switch_login:ok"), "{steps:?}");
+    assert!(steps.iter().any(|s| s == "hand_over:failed"), "{steps:?}");
+    assert!(env.login_exists(&old).await);
+
+    exec_text(&env.registry, &unblock).await;
+    let out = env.run(&adopt).await.expect("the hand-over resumes");
+    assert!(out.contains("  switch_login ... skipped"), "{out}");
+    assert!(out.contains("  hand_over ... ok"), "{out}");
+    assert!(!env.login_exists(&old).await, "the stored login stays");
+    let (run, steps) = env.last_run(&a, RunKind::AdoptLogin).await;
+    assert_eq!(RunState::parse(&run.state), RunState::Succeeded, "{steps:?}");
+    let err = env.run(&adopt).await.expect_err("finished");
+    assert!(err.to_string().contains("already logs in"), "{err}");
+    env.clean(&[&a]).await;
+}
+
+/// MySQL: an object a stopped run left missing is put back first, by the
+/// next run, from what the first one kept.
+async fn adopt_puts_back_what_a_stopped_run_dropped(pool: &Pool) {
+    let _g = env_lock().lock().await;
+    prepare();
+    let env = Env::new(pool).await;
+    if env.backend() != BackendKind::MySql {
+        return;
+    }
+    let a = slug("putback");
+    env.clean(&[&a]).await;
+    env.add_server_as("main", None).await;
+    env.stored_tenant(&a).await;
+    // Defined by the admin, which holds SYSTEM_USER: the tenant login may
+    // not drop it, so every run stops at the rebuild.
+    let inside = Pool::connect_admin(&env.url, Some(&a), T).await.unwrap();
+    exec_text(&inside, "CREATE DEFINER = CURRENT_USER PROCEDURE p() SELECT 1").await;
+    let adopt = ["ensure-tenant-roles", "--adopt", "--tenant", &a];
+    env.run(&adopt).await.expect_err("stopped at the rebuild");
+    let (_, steps) = env.last_run(&a, RunKind::AdoptLogin).await;
+    assert!(steps.iter().any(|s| s == "rebuild_definers:failed"), "{steps:?}");
+    // As if the run had stopped between the drop and the create.
+    exec_text(&inside, "DROP PROCEDURE p").await;
+    env.run(&adopt).await.expect_err("stops again");
+    let back: Vec<(i64,)> = rustango::sql::raw_query_pool(
+        "SELECT count(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ? AND ROUTINE_NAME = 'p'",
+        vec![a.clone().into()],
+        &env.registry,
+    )
+    .await
+    .unwrap();
+    assert_eq!(back[0].0, 1, "the dropped procedure was not put back");
+    assert!(env.trail().await.contains("put back `p`"));
+    inside.close().await;
+    env.clean(&[&a]).await;
+}
+
 /// Two tenants on one database would share a login: adopt refuses first.
 async fn adopt_refuses_a_second_tenant_on_the_database(pool: &Pool) {
     let _g = env_lock().lock().await;
@@ -816,7 +952,7 @@ async fn adopt_refuses_a_second_tenant_on_the_database(pool: &Pool) {
     let a = slug("same");
     env.clean(&[&a]).await;
     env.add_server_as("main", None).await;
-    let url = env.server_tenant(&a).await;
+    let url = env.stored_tenant(&a).await;
     let before = env.org(&a).await.unwrap().database_url;
     let mut twin = rustango::testkit::org_with(|o| {
         o.slug = slug("twin");
@@ -1091,6 +1227,8 @@ tri_dialect_test! {
         adopt_moves_a_stored_login_to_its_own,
         adopt_keeps_a_shared_login,
         adopt_refuses_a_second_tenant_on_the_database,
+        adopt_resumes_a_stopped_hand_over,
+        adopt_puts_back_what_a_stopped_run_dropped,
         a_replaced_admin_is_told_what_it_lacks,
         the_console_purges_through_the_run_page,
     ],

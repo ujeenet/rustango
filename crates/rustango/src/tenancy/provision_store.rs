@@ -372,11 +372,11 @@ impl RunText {
         })
     }
 
-    /// An object's CREATE text, kept before adopt rebuilds it so a stopped
-    /// run can be finished by hand. Holds no password.
+    /// What an adopt keeps for a re-run: `tag`, then JSON of names and
+    /// object SQL. Holds no password.
     #[must_use]
-    pub(crate) fn definer_source(object: &str, original: &str) -> Self {
-        Self(format!("original SQL of `{object}`: {original}"))
+    pub(crate) fn adopt_record(tag: &'static str, json: &str) -> Self {
+        Self(format!("{tag} {json}"))
     }
 
     /// A first admin's link that never went out. Validated names only.
