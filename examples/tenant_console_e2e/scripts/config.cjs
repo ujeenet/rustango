@@ -23,20 +23,41 @@ const server =
         password: process.env.TENANT_E2E_DB_PASSWORD ?? '',
       };
 
+const appName = 'tenant_e2e_app';
+const targetDir = path.resolve(process.env.CARGO_TARGET_DIR ?? path.join(workdir, 'target'));
+const registryUrl =
+  process.env.DATABASE_URL ||
+  (backend === 'sqlite' ? `sqlite://${path.join(workdir, 'registry.db')}?mode=rwc` : '');
+// Test-only sealing key (48 random bytes, base64).
+const secretKey = 'pL0dSx3m8v2QeV7c1nH5tK9yB4wZ6rJ0aF2gU8iO3sD7lM1qX5eC9vT4bN6hY0kR';
+
+/** The env the app runs with: its server and its CLI commands alike. */
+function appEnv() {
+  if (!registryUrl) throw new Error('DATABASE_URL (the registry) is required for ' + backend);
+  return {
+    ...process.env,
+    DATABASE_URL: registryUrl,
+    RUSTANGO_BIND: `127.0.0.1:${port}`,
+    RUSTANGO_APEX_DOMAIN: 'localhost',
+    RUSTANGO_SECRET_KEY: secretKey,
+    RUSTANGO_ENV: 'dev',
+    RUST_LOG: process.env.RUST_LOG ?? 'info,sqlx=warn',
+  };
+}
+
 module.exports = {
   backend,
   workdir,
   port,
-  appName: 'tenant_e2e_app',
-  appDir: path.join(workdir, 'tenant_e2e_app'),
-  targetDir: path.resolve(process.env.CARGO_TARGET_DIR ?? path.join(workdir, 'target')),
-  registryUrl:
-    process.env.DATABASE_URL ||
-    (backend === 'sqlite' ? `sqlite://${path.join(workdir, 'registry.db')}?mode=rwc` : ''),
+  appName,
+  appDir: path.join(workdir, appName),
+  appBin: path.join(targetDir, 'debug', appName),
+  appEnv,
+  targetDir,
+  registryUrl,
   server,
   operator: { username: 'e2e-operator', password: 'E2e-operator-pass-1234!' },
-  // Test-only sealing key (48 random bytes, base64).
-  secretKey: 'pL0dSx3m8v2QeV7c1nH5tK9yB4wZ6rJ0aF2gU8iO3sD7lM1qX5eC9vT4bN6hY0kR',
+  secretKey,
   apexBase: `http://localhost:${port}`,
   tenantBase: (slug) => `http://${slug}.localhost:${port}`,
   stateFile: path.join(workdir, 'journey.json'),
