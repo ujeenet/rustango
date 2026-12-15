@@ -29,9 +29,28 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A project file that changes a library's table is refused; `adopt` leaves a library's tables to its chain.
 - `jobs::TenantJobs` runs job workers for every active tenant under one budget per process: each tenant's jobs run on its own pool, new or reactivated tenants get workers without a restart, deactivated or parked ones pause. Start it with `Cli::tenant_jobs`, `server::Builder::tenant_jobs` or `TenantJobs::start`; dispatch with `jobs.on(&tenant)` or `jobs.for_org(&org, &pools)`.
 - `JobCtx::tenant` names the tenant and pool a tenant worker runs the job on, and `JobDeadLetter::tenant` the dead job's tenant.
+- `tenancy::logins`: the types for tenant logins on every backend: `LoginDeriver` (with `LoginScope` and `LoginGeneration`), `TenantLogin`, `TenantUrl` and `LoginError` (`TenancyError::Login`). A database scope hashes its server too, so same-named databases on two servers get two logins; `TenantUrl` refuses query keys that re-route the login (`user`, `dbname`, `host`, …).
+- `TenantPools::login_secrets(LoginDeriver)` on every backend; schema roles derive from their org's `login_generation`.
+- `Org.login_generation` (default 0) rotates one tenant's derived login password; the `rustango_orgs` fingerprint includes it, so other pods rebuild that tenant's pools. It is read-only in the admin and the operator console.
+- `ConnectFault::LoginNotAllowed`: the server lets the login in from nowhere here (PostgreSQL `28000`, MySQL `1130`).
+- `RunKind::AdoptLogin` and `RunKind::RotateLogin` for login runs; `rotate_password` rows still read as `RotatePassword`.
+- Database tenants whose URL names their `rgo_t_` login get its password filled in. Pools, `migrate-tenants`, background pools, decommission, `migrate-tenant-storage` and the console's connection test fall back to `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS`'s on a refused password; a missing login is `LoginError::NotEnsured`, a login other than the recorded one `LoginError::RecordMismatch`. The secret is read only for such tenants.
+- `ensure-tenant-roles` covers database tenants on every backend, with `--tenant`, `--check` (read-only; exits non-zero while a tenant is shared or not isolated; logs in as each login and, when it migrates, creates and drops a table), `--adopt` (moves a shared or pre-0.96 tenant to its own derived login without downtime, recreating MySQL views, routines, triggers and events under it and handing Postgres ownership over after the switch), `--rotate` / `--discard-old` (fleet secret rotation) and `--rotate-generation` (one tenant). Adopt and generation runs are recorded (`RunKind::AdoptLogin`, `RunKind::RotateLogin`). A stopped adopt is finished by running it again: objects it dropped are put back first, and after the switch only the hand-over runs. The old login keeps its own `CONNECT` until the hand-over, and MySQL triggers keep their order.
 
 ### Changed
 
+- `create-tenant --server` (and the console, API and webhook equivalents) creates the tenant's derived login through the login service, not a slug login with a random password, and stores its URL without a password.
+- Admin connections (`Pool::connect_admin`, so `ServerAdmin` and saved servers) log no statements, slow ones included: login SQL carries passwords.
+- While `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` is set, every tenant pool on a derived login (schema roles included) is rebuilt after `org_change_settles_within`, not only one on the previous secret after 30 s.
+- Schema tenants: a role or PUBLIC that can still create objects is refused as `LoginError::CanCreate` with the revokes to run, read and fixed through the login emitter.
+- Schema tenant roles are set up through the login service: no single transaction but the role's lock, `USAGE` on the schema granted last so a stopped run leaves nothing usable, the password set only when the role refuses it, and a role holding more than its plan refused with the revokes; every set-up, first pool included, takes back what a role holds on another tenant's schema; set-up runs on the connection holding the lock, so a one-connection registry pool works.
+- Login DDL, grants and catalog reads moved off `Dialect` into one backend emitter per server; `ServerAdmin` reads the server's settings once at connect, and MySQL grants spell `_` in a database name as `partial_revokes` reads it.
+- PostgreSQL `28000` (pg_hba.conf) is `ConnectFault::LoginNotAllowed`, no longer `AuthFailed`; only a wrong password falls back to the previous role secret.
+- Beside a separate migrator, a shared app login hands over only what it owns in the tenant's database, one object at a time; `REASSIGN OWNED` (which takes its other databases too) runs only for the tenant's derived login. The step runs through the login emitter.
+- A purge drops a tenant's login through the login service, refusing while it still owns objects elsewhere; a tenant on its derived login has its database dropped by the saved server's admin, and on MySQL every login's grants on the dropped siblings are revoked, so a reclaimed name inherits none.
+- A reclaimed interrupted create drops the login its record names, when it names one, not one derived from the database name.
+- A debug-build fleet `dbmigrate` needs about 1.25 MiB of stack, down from about 2.3 MiB: the CLI dispatchers and run steps build their futures on the heap.
+- A Postgres or MySQL `url_template` with no user logs in as each tenant's derived login (made by `ensure-tenant-roles`), not as the server's default user. `rotate-tenant-password` refuses a tenant on its derived login as `LoginError::DerivedRotation`.
 - M2M `set` deletes only the links that go and inserts only new ones, so a kept link keeps its row; the same for `generic_m2m`. `add` and `set` stamp `auto_now*` and `default_uuid_v7` columns of a through model.
 - `truncate` empties a `schema = "…"` model's own table instead of refusing it, and a shared schema alias refuses it like any other write; `truncate_cascade` still refuses such a model.
 - Engine v1 `makemigrations` indexes each new foreign key that no index, unique column or primary key covers (`<table>_<column>_idx`), as engine v2 does. Existing foreign keys are left as they are.
@@ -48,6 +67,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Past the count cap a list shows "10,000+ rows", a pager without a last page, and facets without counts (bools and choices from the schema, FK values from the target table); no GROUP BY runs over the big table.
 - `JobQueue` is split into `JobRegistry` (`register`, `register_with`) and `JobSink` (`dispatch`, `enqueue`, `dispatch_at`, `cancel`); `JobQueue` keeps `start`, `shutdown` and `pending_count`. The email and webhook job helpers take the narrower trait.
 - `register_with` closures receive the run's `JobCtx`: `|job: T, ctx: JobCtx|`.
+
+### Removed
+
+- `rotate-tenant-password`, `server_tenant::rotate_tenant_password` / `rotate_password_recorded` / `rotate_password_in_run`, `TenantProvisioner::rotate_password_in_run` and the console's "Rotate database password" button: tenant passwords are derived now; `ensure-tenant-roles --adopt` moves a tenant onto its derived login and `--rotate-generation` rotates it.
 
 ### Fixed
 

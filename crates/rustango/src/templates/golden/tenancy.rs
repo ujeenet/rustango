@@ -188,7 +188,7 @@ fn cases() -> Vec<(&'static str, Value)> {
             "op_orgs_edit.html",
             merge(
                 console_with(json!({"slug": "acme", "error": "e", "notice": "n",
-            "resume_run": "r1", "provisioning_enabled": true, "rotatable": true,
+            "resume_run": "r1", "provisioning_enabled": true,
             "managed": {"server_name": "main", "database_name": "acme_db", "login_name": "acme", "created": true},
             "locked_rows": [{"label": "Slug", "value": "acme"}],
             "editable_rows": [{"name": "display_name", "label": "Name", "input": "<input name=\"display_name\">",

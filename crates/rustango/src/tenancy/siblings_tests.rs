@@ -550,8 +550,18 @@ async fn prepare_refuses_a_login_without_sibling_rights_mysql() {
         user: user.clone(),
         host: Some("%".into()),
     };
-    exec(crate::sql::MySql.grant_sibling_sql(&sib.grant_target(), SiblingRights::Migrate, &to))
-        .await;
+    {
+        use crate::sql::logins::{At, Grant, GrantTarget, LoginEmitter as _, ServerCaps};
+        let caps = ServerCaps::read(&admin).await.unwrap().unwrap();
+        let on = GrantTarget::Sibling {
+            name: sib.clone(),
+            home: At::Server,
+        };
+        let grant = Grant::new(on, Rights::Migrate);
+        for g in crate::sql::MySql.grant_sql(&caps, &grant, &to).unwrap() {
+            exec(g.sql).await;
+        }
+    }
     let mut done = Prepared::default();
     prepare(
         &registry,

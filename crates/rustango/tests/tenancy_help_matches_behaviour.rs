@@ -220,7 +220,6 @@ fn tenant_verbs_carry_their_own_description() {
         ("test-tenant-connection", "writes no registry row"),
         ("drop-tenant", "Soft-delete"),
         ("purge-tenant", "HARD-delete"),
-        ("rotate-tenant-password", "New password"),
         ("edit-tenant", "Change routing"),
         ("reseal-tenant-secrets", "Re-seal stored tenant URLs"),
     ] {

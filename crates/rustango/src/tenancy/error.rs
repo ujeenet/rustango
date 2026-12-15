@@ -138,6 +138,10 @@ pub enum TenancyError {
     #[non_exhaustive]
     OpenHeaderResolver { header: String },
 
+    /// A tenant login could not be derived, parsed or managed.
+    #[error(transparent)]
+    Login(#[from] super::logins::LoginError),
+
     /// A role or grant change the anti-escalation rule refused.
     #[error(transparent)]
     GrantRefused(#[from] crate::auth::permissions::GrantRefusal),
@@ -209,6 +213,8 @@ impl TenancyError {
                         .to_owned(),
                 )
             }
+            // Login errors carry no driver text: a failed step keeps its code only.
+            Self::Login(_) => Some(self.to_string()),
             _ => None,
         }
     }

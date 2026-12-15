@@ -1231,7 +1231,9 @@ async fn provision_storage<DB: TenantDb>(
 
     rep.step(ProvisionStep::ProvisionStorage, Progress::Started)
         .await;
-    if let Err(e) = provision_schema(pools, schema).await {
+    // A new org row starts at generation 0.
+    let generation = super::logins::LoginGeneration::ZERO;
+    if let Err(e) = provision_schema(pools, schema, generation).await {
         return rep.fail(ProvisionStep::ProvisionStorage, e).await;
     }
     rep.step(ProvisionStep::ProvisionStorage, Progress::Ok)
@@ -2152,42 +2154,10 @@ pub fn tenant_url_on_registry_server(registry_url: &str, database: &str) -> Opti
     }
     Some(format!(
         "{scheme}://{authority}/{database}{}",
-        tls_query_suffix(query)
+        super::logins::tls_query_suffix(query)
     ))
 }
 
-/// `?<tls keys>` from `query`, or empty. Only TLS keys carry over: sqlx
-/// lets `dbname`/`host`/`user` in the query override the URL, so keeping
-/// them could point at the registry.
-pub(crate) fn tls_query_suffix(query: Option<&str>) -> String {
-    let tls: Vec<&str> = query
-        .unwrap_or("")
-        .split('&')
-        .filter(|chunk| {
-            let key = chunk.split_once('=').map_or(*chunk, |(k, _)| k);
-            TLS_QUERY_KEYS.contains(&crate::http::url_codec::url_decode(key).as_str())
-        })
-        .collect();
-    if tls.is_empty() {
-        String::new()
-    } else {
-        format!("?{}", tls.join("&"))
-    }
-}
-
-/// The TLS query keys sqlx 0.8 reads for Postgres and MySQL.
-const TLS_QUERY_KEYS: &[&str] = &[
-    "sslmode",
-    "ssl-mode",
-    "sslrootcert",
-    "ssl-root-cert",
-    "sslca",
-    "ssl-ca",
-    "sslcert",
-    "ssl-cert",
-    "sslkey",
-    "ssl-key",
-];
 
 /// The schema a schema-mode tenant lives in: whatever the request
 /// named, or the slug. `None` in database-mode, which has no schema.
@@ -2240,6 +2210,7 @@ fn new_org_row(
 pub(crate) async fn provision_schema<DB: TenantDb>(
     pools: &TenantPools<DB>,
     schema: &SchemaName,
+    generation: super::logins::LoginGeneration,
 ) -> Result<(), TenancyError> {
     #[cfg(feature = "postgres")]
     {
@@ -2261,7 +2232,10 @@ pub(crate) async fn provision_schema<DB: TenantDb>(
         .await?
         {
             // Before migrate creates tables, so default privileges cover them.
-            if let Err(e) = pg_pools.ensure_tenant_role(schema.as_str()).await {
+            if let Err(e) = pg_pools
+                .ensure_tenant_role(generation, schema.as_str())
+                .await
+            {
                 release_schema(pools, schema).await;
                 return Err(e);
             }
@@ -2275,7 +2249,7 @@ pub(crate) async fn provision_schema<DB: TenantDb>(
     }
     #[cfg(not(feature = "postgres"))]
     {
-        let _ = (pools, schema);
+        let _ = (pools, schema, generation);
         Err(TenancyError::Validation(
             "schema mode is not available on this server — choose the database storage mode".into(),
         ))
@@ -2425,11 +2399,37 @@ pub(crate) async fn dry_run(
     let (admin, _) = ServerDatabase::open(server, registry).await?;
     let name = crate::sql::DatabaseName::new(request.slug.as_str())
         .map_err(|e| TenancyError::Validation(e.to_string()))?;
-    let login = crate::sql::Login::new(super::server_admin::tenant_login_name(&name));
+    let login = match derived_login(&admin, &name) {
+        Ok(Some((l, _, _))) => l.login().clone(),
+        Ok(None) => crate::sql::Login::new(super::server_admin::tenant_login_name(&name)),
+        Err(e) => {
+            admin.close().await;
+            return Err(e.into());
+        }
+    };
     let free = admin.names_free(&name, &login).await;
     admin.close().await;
     free?;
     Ok(None)
+}
+
+/// The derived login a new database on `admin`'s server gets; `None` for
+/// a SQLite directory, whose tenants have no login.
+fn derived_login(
+    admin: &super::server_admin::ServerAdmin,
+    name: &crate::sql::DatabaseName,
+) -> Result<
+    Option<(
+        super::logins::TenantLogin,
+        crate::sql::server::LoginScope,
+        super::logins::TenantUrl,
+    )>,
+    super::logins::LoginError,
+> {
+    let (Some(url), Some(pool)) = (admin.admin_url(), admin.server_pool()) else {
+        return Ok(None);
+    };
+    super::logins::fleet::new_tenant_login(url, name, pool.dialect().kind()).map(Some)
 }
 
 /// The registry database's utf8mb4 collation, which tenant databases copy:
@@ -2569,7 +2569,11 @@ async fn reclaim(
             server.name
         )));
     }
-    let login = crate::sql::Login::new(super::server_admin::tenant_login_name(name));
+    // The login the record names; a SQLite registry records none, so the
+    // one this run would have made.
+    let login = record
+        .login()?
+        .unwrap_or_else(|| crate::sql::Login::new(super::server_admin::tenant_login_name(name)));
     if record.created {
         rep.step(ProvisionStep::Rollback, Progress::Started).await;
         if let Err(e) = admin.drop_tenant_database(name, &login).await {
@@ -2611,7 +2615,7 @@ fn login_refused(
 ) -> String {
     use crate::sql::connect_diagnosis::ConnectFault;
     let hint = match d.fault {
-        ConnectFault::AuthFailed => {
+        ConnectFault::AuthFailed | ConnectFault::LoginNotAllowed => {
             " Check that pg_hba.conf admits it (rules can name users), and on MySQL or \
              MariaDB that no more specific account of that name, or an anonymous \
              ''@'localhost' account, shadows it."
@@ -2702,7 +2706,15 @@ impl ServerDatabase {
                     .await;
             }
         };
-        let login = crate::sql::Login::new(super::server_admin::tenant_login_name(&name));
+        // A server tenant logs in as its derived login; a SQLite one has none.
+        let derived = match derived_login(admin, &name) {
+            Ok(d) => d,
+            Err(e) => return rep.fail(ProvisionStep::CreateLogin, e.into()).await,
+        };
+        let login = derived.as_ref().map_or_else(
+            || crate::sql::Login::new(super::server_admin::tenant_login_name(&name)),
+            |(l, _, _)| l.login().clone(),
+        );
         if let Err(e) = reclaim(admin, server, &name, registry, rep).await {
             return rep.fail(ProvisionStep::CreateDatabase, e).await;
         }
@@ -2712,8 +2724,7 @@ impl ServerDatabase {
             org_id: None,
             server_name: server.name.clone(),
             database_name: name.to_string(),
-            login_name: (BackendKind::of(registry) != BackendKind::Sqlite)
-                .then(|| login.name().to_string()),
+            login_name: derived.as_ref().map(|(l, _, _)| l.name().to_owned()),
             created: false,
             created_at: Auto::default(),
         };
@@ -2728,6 +2739,12 @@ impl ServerDatabase {
                 e.into()
             };
             return rep.fail(ProvisionStep::CreateDatabase, e).await;
+        }
+        if let Some((tenant, scope, url)) = &derived {
+            let created =
+                Self::create_derived(admin, server, slug, &name, tenant, scope, url, &mut record, registry, rep)
+                    .await?;
+            return Ok((created, record));
         }
         let password = crate::sql::LoginPassword::generate();
         let current = std::sync::Mutex::new(None::<ProvisionStep>);
@@ -2782,6 +2799,97 @@ impl ServerDatabase {
         Ok((created, record))
     }
 
+    /// The database alone, then its derived login through the login
+    /// service. A failure drops both; the record goes with them.
+    #[allow(clippy::too_many_arguments)]
+    async fn create_derived(
+        admin: &super::server_admin::ServerAdmin,
+        server: &super::DbServer,
+        slug: &str,
+        name: &crate::sql::DatabaseName,
+        tenant: &super::logins::TenantLogin,
+        scope: &crate::sql::server::LoginScope,
+        url: &super::logins::TenantUrl,
+        record: &mut super::TenantDatabase,
+        registry: &crate::sql::Pool,
+        rep: &Reporter<'_>,
+    ) -> Result<super::server_admin::Created, TenancyError> {
+        let forget = |record: super::TenantDatabase| async move {
+            if let Err(d) = record.delete(registry).await {
+                tracing::warn!(target: "rustango::tenancy::provision", error = %d, "could not delete the record of a failed create");
+            }
+        };
+        rep.step(ProvisionStep::CreateDatabase, Progress::Started).await;
+        // An existing login is refused, never taken over.
+        let made = async {
+            admin.names_free(name, tenant.login()).await?;
+            admin.create_database_alone(name).await
+        }
+        .await;
+        if let Err(e) = made {
+            forget(record.clone()).await;
+            return rep.fail(ProvisionStep::CreateDatabase, e.into()).await;
+        }
+        mark_created(record, registry).await;
+        rep.step(ProvisionStep::CreateDatabase, Progress::Ok).await;
+        rep.step(ProvisionStep::CreateLogin, Progress::Started).await;
+        let ensured = async {
+            let own = server.connect(ADMIN_TIMEOUT).await?;
+            super::logins::fleet::create_tenant_login(own, slug, tenant, scope, url)
+                .await
+                .map_err(TenancyError::from)
+        }
+        .await;
+        if let Err(e) = ensured {
+            // A login the server will not let sign in: say why, as a check would.
+            let e = match e {
+                TenancyError::Login(
+                    super::logins::LoginError::SecretMismatch { .. }
+                    | super::logins::LoginError::LoginRefused { .. }
+                    | super::logins::LoginError::ProbeFailed { .. },
+                ) => match crate::sql::Pool::connect_diagnosed(
+                    url.with_login(tenant).expose(),
+                    ADMIN_TIMEOUT,
+                )
+                .await
+                {
+                    Err(d) => TenancyError::Validation(login_refused(tenant.login().name(), name, &d)),
+                    Ok(pool) => {
+                        pool.close().await;
+                        e
+                    }
+                },
+                e => e,
+            };
+            rep.step(ProvisionStep::Rollback, Progress::Started).await;
+            match admin.drop_tenant_database(name, tenant.login()).await {
+                Ok(()) => {
+                    forget(record.clone()).await;
+                    let text = RunText::about_database(
+                        "dropped what the failed create made",
+                        name,
+                        Some(tenant.login().name()),
+                    );
+                    rep.step(ProvisionStep::Rollback, Progress::Done(text)).await;
+                }
+                // Marked created: a retry reclaims them.
+                Err(u) => {
+                    tracing::error!(target: "rustango::tenancy::provision", database = %name, error = %u, "could not drop what a failed create made");
+                }
+            }
+            return rep.fail(ProvisionStep::CreateLogin, e).await;
+        }
+        rep.step(ProvisionStep::CreateLogin, Progress::Ok).await;
+        // The login service granted the plan with the login.
+        rep.step(ProvisionStep::Grant, Progress::Started).await;
+        rep.step(ProvisionStep::Grant, Progress::Ok).await;
+        Ok(super::server_admin::Created::on_server(
+            name.clone(),
+            tenant.login().clone(),
+            url.with_login(tenant).expose().to_owned(),
+        ))
+    }
+
     /// Sign in as the new login. A server rule can refuse a login the
     /// create accepted, and the migrate step would then fail obscurely.
     pub(super) async fn check_login(&self, rep: &Reporter<'_>) -> Result<(), TenancyError> {
@@ -2819,8 +2927,15 @@ impl ServerDatabase {
         registry_url: &str,
     ) -> Result<String, TenancyError> {
         let strict = secrets.clone().require_sealed();
-        let vetted =
-            vet_database_url(self.created.url(), &strict, registry, Some(registry_url)).await?;
+        // A derived login's password is filled in by every pod: never stored.
+        let url = match &self.created.login {
+            Some(login) => super::logins::TenantUrl::new(self.created.url().to_owned())?
+                .with_userinfo(login.name().as_str(), None)
+                .expose()
+                .to_owned(),
+            None => self.created.url().to_owned(),
+        };
+        let vetted = vet_database_url(&url, &strict, registry, Some(registry_url)).await?;
         Ok(vetted.stored)
     }
 
@@ -2872,7 +2987,7 @@ impl ServerDatabase {
         crate::sql::tag_tenant_database(&pool);
         let grant = SiblingGrant {
             to: login.account(),
-            rights: crate::sql::server::SiblingRights::Migrate,
+            rights: crate::sql::server::Rights::Migrate,
         };
         let done = &mut self.siblings;
         let r = async {
@@ -3110,13 +3225,6 @@ pub trait TenantProvisioner: Send + Sync + super::__sealed::Sealed {
         Box::pin(async move { Err(unsupported_run(&self.registry(), run_id).await) })
     }
 
-    /// Rotate a server-made tenant's login password into an open run of
-    /// kind `rotate_password`. The default refuses and closes the run.
-    fn rotate_password_in_run<'a>(&'a self, run_id: i64, slug: &'a str) -> BoxFuture<'a, ()> {
-        let _ = slug;
-        Box::pin(async move { Err(unsupported_run(&self.registry(), run_id).await) })
-    }
-
     /// The registry's own connection URL, for deriving a tenant URL on
     /// the same server. **Never render it**: it carries credentials.
     /// Derive first, then redact for display.
@@ -3325,13 +3433,6 @@ impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
                 run_id,
             )
             .await
-        })
-    }
-
-    fn rotate_password_in_run<'a>(&'a self, run_id: i64, slug: &'a str) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            super::server_tenant::rotate_password_in_run(self.pools.as_ref(), slug, None, run_id)
-                .await
         })
     }
 

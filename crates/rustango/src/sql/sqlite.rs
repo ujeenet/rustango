@@ -115,6 +115,13 @@ pub static DIALECT: &Sqlite = &Sqlite;
 impl super::dialect::sealed::Sealed for Sqlite {}
 
 impl Dialect for Sqlite {
+    /// A SQLite tenant is a file: no logins to make.
+    #[cfg(feature = "tenancy")]
+    #[allow(private_interfaces)]
+    fn logins(&self) -> Option<&dyn super::logins::LoginEmitter> {
+        None
+    }
+
     fn temp_schema(&self) -> Option<&'static str> {
         Some("temp")
     }

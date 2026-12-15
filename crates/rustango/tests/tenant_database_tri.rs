@@ -295,11 +295,12 @@ async fn failed_grant_rolls_back(
     let pool = Pool::connect_admin(admin_url, None, T)
         .await
         .expect("admin pool");
-    let pw = LoginPassword::new("rb-pass").unwrap();
-    let sql = pool
-        .dialect()
-        .create_login_sql(&login_for(&lim), &pw)
-        .expect("server backend");
+    // The emitters are crate-private: the limited admin is plain DDL here.
+    let sql = if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
+        format!("CREATE ROLE \"{lim}\" LOGIN PASSWORD 'rb-pass'")
+    } else {
+        format!("CREATE USER `{lim}`@`%` IDENTIFIED BY 'rb-pass'")
+    };
     rustango::sql::raw_execute_pool(&sql, vec![], &pool)
         .await
         .expect("limited admin");

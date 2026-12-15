@@ -66,6 +66,7 @@ GEMINI.md
 
 # SQLite app demo runtime artifacts
 /var/
+crates/rustango/var/
 
 
 # Persisted session secrets (#69) — dev fallback when RUSTANGO_SESSION_SECRET unset

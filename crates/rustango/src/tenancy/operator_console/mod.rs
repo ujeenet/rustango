@@ -909,11 +909,6 @@ fn router_unlogged(
                 at("/orgs/{slug}/migrate"),
                 get(org_post_only_redirect).post(migrate::migrate_one),
             )
-            // A new password for a login rustango made on a saved server.
-            .route(
-                at("/orgs/{slug}/rotate-password"),
-                get(org_post_only_redirect).post(decommission::rotate_password),
-            )
             // The index has to come before the `{run_id}` route it
             // shares a prefix with, and be a distinct path: a run id is
             // numeric, so `/orgs/provision` cannot be confused for one.
@@ -1948,6 +1943,8 @@ const LOCKED_ORG_FIELDS: &[&str] = &[
     "backend_kind",
     "schema_name",
     "created_at",
+    // Raised only by `ensure-tenant-roles`: it picks the login's password.
+    "login_generation",
     "logo_path",
     "favicon_path",
 ];
@@ -2078,9 +2075,6 @@ async fn org_edit_form(
     } else {
         None
     };
-    // Only a login rustango made on a saved server can be rotated.
-    let rotatable = managed.as_ref().is_some_and(|r| r.login_name.is_some());
-    ctx.insert("rotatable", &rotatable);
     ctx.insert(
         "managed",
         &managed.map(|r| {

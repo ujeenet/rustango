@@ -68,6 +68,7 @@ pub(crate) struct Options {
     pub(crate) tenants_unknown: Vec<String>,
     /// A tenant run: the tenant's login role, which gets no write access
     /// to the ledger tables (8.1). PG only.
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     pub(crate) revoke_from: Option<String>,
     /// `--accept-failover <reason>`: a recorded MySQL DDL session ran on
     /// another server; resume probes without ending it, logged (14 item 16).
@@ -789,6 +790,7 @@ async fn run_system(
     };
     if !sys.dry_run {
         ledger.ensure(pool).await?;
+        #[cfg(feature = "tenancy")]
         if let Some(role) = &sys.revoke_from {
             ledger.revoke(pool, role).await?;
         }
@@ -818,7 +820,7 @@ async fn run_system(
             adopted_later: Vec::new(),
             op_tables: Vec::new(),
         };
-        runner.apply_project(&project).await?;
+        crate::migrate::boxed(|| runner.apply_project(&project)).await?;
     }
     Ok(done(ledger.rows(pool).await?)
         .into_iter()
@@ -851,7 +853,7 @@ pub(crate) async fn migrate_loaded(
     opts: &Options,
 ) -> Result<Report, RunError> {
     // Boxed: a fleet nests it deep, past a debug test thread's 2 MiB stack.
-    Box::pin(migrate_project(pool, placement, project, opts)).await
+    crate::migrate::boxed(|| migrate_project(pool, placement, project, opts)).await
 }
 
 /// [`migrate`] for `embed_migrations!` folders, one per app.
@@ -865,7 +867,7 @@ pub(crate) async fn migrate_embedded(
 ) -> Result<Report, RunError> {
     let project = super::load::load_embedded(folders)?;
     let placement = Placement::for_run(pool).await?;
-    Box::pin(migrate_project(pool, &placement, &project, opts)).await
+    crate::migrate::boxed(|| migrate_project(pool, &placement, &project, opts)).await
 }
 
 async fn migrate_project(
@@ -915,11 +917,11 @@ async fn migrate_project(
         .flat_map(|f| super::data::misses(&f.file, b, false))
         .collect();
     super::data::refuse_misses(&misses, "plan")?;
-    let mut warnings = step_changes(pool, &ledger, project, &rows, opts).await?;
+    let mut warnings = crate::migrate::boxed(|| step_changes(pool, &ledger, project, &rows, opts)).await?;
     warnings.extend(crate::migrate::library::stale_warnings(&project.libraries));
     // Before the system chain and the ledger: a refused switch leaves the
     // database as engine v1 can still migrate it.
-    refuse_behind(pool, placement, project, &done, &rows, opts).await?;
+    crate::migrate::boxed(|| refuse_behind(pool, placement, project, &done, &rows, opts)).await?;
     let leaked_before = super::step::leaked_bytes();
     let sweep = sweep_targets(project)?;
     let run_id = new_run_id();
@@ -927,7 +929,8 @@ async fn migrate_project(
     // A dry run writes nothing: no system chain, no ledger table.
     // A configured database's run holds none of the framework's tables.
     let own = opts.database.is_none();
-    let run = locked(
+    // Boxed, as the steps inside are: the fleet nests this per tenant.
+    let run = crate::migrate::boxed(|| locked(
         pool,
         !opts.dry_run && own,
         &opts.lock_scope,
@@ -948,12 +951,13 @@ async fn migrate_project(
                 // The framework's system apps first, on their own ledger (design
                 // item 23): the project's ledger never holds them.
                 let system = if own {
-                    run_system(pool, placement, &run_id, opts).await?
+                    crate::migrate::boxed(|| run_system(pool, placement, &run_id, opts)).await?
                 } else {
                     Vec::new()
                 };
                 if !opts.dry_run {
                     ledger.ensure(pool).await?;
+                    #[cfg(feature = "tenancy")]
                     if let Some(role) = &opts.revoke_from {
                         ledger.revoke(pool, role).await?;
                     }
@@ -978,7 +982,7 @@ async fn migrate_project(
                         adopted_later: Vec::new(),
                         op_tables: Vec::new(),
                     };
-                    let result = runner.apply_project(project).await;
+                    let result = crate::migrate::boxed(|| runner.apply_project(project)).await;
                     planned.append(&mut runner.planned);
                     warnings.append(&mut runner.warnings);
                     sweep = runner.sweep.take();
@@ -1002,8 +1006,11 @@ async fn migrate_project(
                 }
                 // MySQL: the tenant login can use the tables this run made.
                 #[cfg(feature = "tenancy")]
-                if let (false, Some(role)) = (opts.dry_run, &opts.revoke_from) {
-                    Ledger::grant_rows(pool, role, &[&ledger, &Ledger::system()]).await?;
+                if let (false, Some(role), crate::sql::DialectKind::Mysql) =
+                    (opts.dry_run, &opts.revoke_from, pool.dialect().kind())
+                {
+                    let mut conn = pool.acquire().await?;
+                    Ledger::grant_rows(&mut conn, role, &[&ledger, &Ledger::system()]).await?;
                 }
                 Ok((applied, planned, None, warnings, system))
             });
@@ -1017,7 +1024,7 @@ async fn migrate_project(
                 never = heartbeats(pool, &ledger, opts.heartbeat_every.unwrap_or(HEARTBEAT_EVERY)) => match never {},
             }
         },
-    );
+    ));
     // A boot waiter waits on the holder's heartbeat, never a flat lock timeout (6.11).
     let wait = async {
         match opts.stale_after {
@@ -1674,7 +1681,7 @@ async fn rollback(
         if !opts.dry_run && !rows.is_empty() {
             ledger.ensure(pool).await?;
         }
-        let work = async {
+        let work = crate::migrate::boxed(|| async {
             let mut runner = Runner {
                 pool,
                 placement: &placement,
@@ -1692,9 +1699,10 @@ async fn rollback(
                 adopted_later: Vec::new(),
                 op_tables: Vec::new(),
             };
-            let (done, stopped) = runner.downgrade(back, &project, &rows).await?;
+            let (done, stopped) =
+                crate::migrate::boxed(|| runner.downgrade(back, &project, &rows)).await?;
             Ok((done, runner.planned, stopped))
-        };
+        });
         if opts.dry_run {
             return work.await;
         }
@@ -2641,7 +2649,7 @@ impl Runner<'_> {
             !rows.contains_key(&(f.app.clone(), f.id.clone()))
         }) && !rows.keys().any(|k| project.replaced.contains_key(k));
         if self.opts.fast_fresh && fresh && self.opts.up_to.is_none() {
-            if let Some(applied) = self.fast_fresh(project, &order).await? {
+            if let Some(applied) = crate::migrate::boxed(|| self.fast_fresh(project, &order)).await? {
                 return Ok(applied);
             }
         }
@@ -2663,7 +2671,7 @@ impl Runner<'_> {
             }
             steps.push((Some(i), f));
         }
-        let fresh_files = self.fresh_skips(&steps, &rows, fresh).await?;
+        let fresh_files = crate::migrate::boxed(|| self.fresh_skips(&steps, &rows, fresh)).await?;
         let mut state = State::default();
         let mut memo = HashMemo::default();
         let mut applied = Vec::new();
@@ -2704,7 +2712,7 @@ impl Runner<'_> {
                 !rows.contains_key(&(f.app.clone(), f.id.clone()))
             });
             if rows.contains_key(&k0) && open {
-                fast_upto = self.fast_cut_off(project, &order, (&k0.0, &k0.1)).await?;
+                fast_upto = crate::migrate::boxed(|| self.fast_cut_off(project, &order, (&k0.0, &k0.1))).await?;
             }
         }
         // The state before a partial squash's kept files: its marker's base.
@@ -2735,7 +2743,7 @@ impl Runner<'_> {
                         // A newer state: nothing here runs past it (checked above).
                         ReadState::Known(RowState::Applied) | ReadState::Newer(_) => {}
                         ReadState::Known(RowState::RollingBack) if self.opts.resume_forward => {
-                            self.resume_forward(f, row, &state).await?;
+                            crate::migrate::boxed(|| self.resume_forward(f, row, &state)).await?;
                             applied.push(f.file.id.clone());
                         }
                         ReadState::Known(RowState::RollingBack) => {
@@ -2754,7 +2762,7 @@ impl Runner<'_> {
                             self.plan(&f.file.id, &units[from.min(units.len())..]);
                         }
                         ReadState::Known(RowState::Running | RowState::Failed) => {
-                            self.resume(f, row).await?;
+                            crate::migrate::boxed(|| self.resume(f, row)).await?;
                             applied.push(f.file.id.clone());
                         }
                     }
@@ -2769,16 +2777,16 @@ impl Runner<'_> {
                         self.plan(&f.file.id, &[]);
                     } else {
                         // Recorded over them as a marker; the state is theirs.
-                        self.adopt(f, base, &mut memo).await?;
+                        crate::migrate::boxed(|| self.adopt(f, base, &mut memo)).await?;
                     }
                     applied.push(f.file.id.clone());
                 }
                 None if f.file.kind == Kind::Checkpoint => {
-                    state = self.adopt(f, state, &mut memo).await?;
+                    state = crate::migrate::boxed(|| self.adopt(f, state, &mut memo)).await?;
                     applied.push(f.file.id.clone());
                 }
                 None if fast_upto.is_some() => {
-                    state = self.installed(f, state, &mut memo).await?;
+                    state = crate::migrate::boxed(|| self.installed(f, state, &mut memo)).await?;
                     applied.push(f.file.id.clone());
                 }
                 None => {
@@ -2788,7 +2796,7 @@ impl Runner<'_> {
                     } else {
                         std::borrow::Cow::Borrowed(f)
                     };
-                    state = self.forward(&f, state, &mut memo).await?;
+                    state = crate::migrate::boxed(|| self.forward(&f, state, &mut memo)).await?;
                     applied.push(f.file.id.clone());
                 }
             }
@@ -3354,7 +3362,7 @@ impl Runner<'_> {
                 false,
             )
             .await?;
-        self.finish(f, &units, 0).await?;
+        crate::migrate::boxed(|| self.finish(f, &units, 0)).await?;
         Ok(after)
     }
 
@@ -3500,7 +3508,7 @@ impl Runner<'_> {
             .iter()
             .map(|o| o.op.locks().map(str::to_owned))
             .collect();
-        let ran = self.run_units(k, units, from).await;
+        let ran = crate::migrate::boxed(|| self.run_units(k, units, from)).await;
         self.op_tables.clear();
         if let Err(e) = ran {
             if let RunError::Stopped(why) = &e {
@@ -3838,14 +3846,15 @@ impl Runner<'_> {
             }
             let n = i64::try_from(n).expect("unit index fits");
             match u.kind {
-                UnitKind::Tx => self.tx_unit(k, u, n).await?,
-                UnitKind::Rebuild => self.rebuild_unit(k, u, n).await?,
-                UnitKind::Data => self.data_unit(k, u, n).await?,
+                UnitKind::Tx => crate::migrate::boxed(|| self.tx_unit(k, u, n)).await?,
+                UnitKind::Rebuild => crate::migrate::boxed(|| self.rebuild_unit(k, u, n)).await?,
+                UnitKind::Data => crate::migrate::boxed(|| self.data_unit(k, u, n)).await?,
                 UnitKind::Autocommit => {
                     // MySQL units are one statement (6.1 rule 3): the session names it.
-                    let mut ddl =
+                    let mut ddl = crate::migrate::boxed(|| {
                         super::session::DdlConn::open(self.pool, &u.sql, self.lock_timeout())
-                            .await?;
+                    })
+                    .await?;
                     self.ledger
                         .start_unit(self.pool, k, self.run_id, n, ddl.session.as_ref())
                         .await?;
@@ -4616,7 +4625,7 @@ impl Runner<'_> {
                     None,
                 )
                 .await?;
-            self.finish(f, &units, 0).await?;
+            crate::migrate::boxed(|| self.finish(f, &units, 0)).await?;
             return Ok(after);
         }
         // Fresh: create the checkpoint's tables as it holds them, FK targets first.
@@ -4641,7 +4650,7 @@ impl Runner<'_> {
                 true,
             )
             .await?;
-        self.finish(f, &units, 0).await?;
+        crate::migrate::boxed(|| self.finish(f, &units, 0)).await?;
         Ok(after)
     }
 
@@ -4754,7 +4763,7 @@ impl Runner<'_> {
         self.ledger
             .event(self.pool, kind, k, Some(&f.checksum), self.run_id, None)
             .await?;
-        self.finish(f, &units, 0).await?;
+        crate::migrate::boxed(|| self.finish(f, &units, 0)).await?;
         Ok(after)
     }
 
@@ -4998,7 +5007,7 @@ impl Runner<'_> {
                 started_unit: None,
                 ..row.clone()
             };
-            match self.finish_rollback(&mine, &units, Some(0), &late).await {
+            match crate::migrate::boxed(|| self.finish_rollback(&mine, &units, Some(0), &late)).await {
                 Err(RunError::Stopped(why)) => return Ok((done, Some(why))),
                 r => r?,
             }
@@ -5088,7 +5097,7 @@ impl Runner<'_> {
                 ));
             }
         }
-        self.run_units(k, units, from).await?;
+        crate::migrate::boxed(|| self.run_units(k, units, from)).await?;
         self.forget(k, &row.checksum).await
     }
 

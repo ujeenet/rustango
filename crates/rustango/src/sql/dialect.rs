@@ -21,7 +21,7 @@ use crate::core::{
 };
 use crate::query::{DateKind, DateTimeKind};
 
-use super::server::{AdminRight, Collation, DatabaseName, Login, LoginPassword, ServerAccount};
+use super::server::{AdminRight, Collation, DatabaseName, ServerAccount};
 use super::{CompiledStatement, SqlError};
 
 /// Write `<col> ?| ARRAY[$1, $2, …]`, shared by both default
@@ -1566,50 +1566,6 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
-    /// One row, one count: whether `login` exists.
-    #[doc(hidden)]
-    fn login_exists_sql(&self, _login: &Login) -> Option<CompiledStatement> {
-        None
-    }
-
-    /// Create `login` with `password`. The password is escaped here.
-    #[doc(hidden)]
-    fn create_login_sql(&self, _login: &Login, _password: &LoginPassword) -> Option<String> {
-        None
-    }
-
-    /// Drop `login` if it exists.
-    #[doc(hidden)]
-    fn drop_login_sql(&self, _login: &Login) -> Option<String> {
-        None
-    }
-
-    /// Give `login` a new password. `retain_current` keeps the old one
-    /// valid too where the backend has dual passwords (MySQL 8.0.14+).
-    #[doc(hidden)]
-    fn alter_login_password_sql(
-        &self,
-        _login: &Login,
-        _password: &LoginPassword,
-        _retain_current: bool,
-    ) -> Option<String> {
-        None
-    }
-
-    /// Forget the password `alter_login_password_sql` retained.
-    #[doc(hidden)]
-    fn discard_old_password_sql(&self, _login: &Login) -> Option<String> {
-        None
-    }
-
-    /// One row: may the current login drop `db`, alter and drop `login`,
-    /// and end `login`'s sessions. `NULL` for an object that is absent.
-    /// `None` where the server-wide rights the probe reads are enough.
-    #[doc(hidden)]
-    fn tenant_rights_sql(&self, _db: &DatabaseName, _login: &Login) -> Option<CompiledStatement> {
-        None
-    }
-
     /// One row, two counts: sessions in database `db` whose application
     /// name is `tag`, and the others.
     #[doc(hidden)]
@@ -1636,19 +1592,6 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     #[doc(hidden)]
     fn database_allows_connections_sql(&self, _db: &str) -> Option<CompiledStatement> {
         None
-    }
-
-    /// Statements on the server connection that give `login` all rights
-    /// on `db` and keep other logins out of it.
-    #[doc(hidden)]
-    fn grant_database_sql(&self, _db: &DatabaseName, _login: &Login) -> Vec<String> {
-        Vec::new()
-    }
-
-    /// Statements run inside the new database itself, as the admin.
-    #[doc(hidden)]
-    fn grant_in_database_sql(&self, _login: &Login) -> Vec<String> {
-        Vec::new()
     }
 
     /// One row, one text column: the server version.
@@ -1715,6 +1658,13 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     fn admin_session_sql(&self) -> Option<&'static str> {
         None
     }
+
+    /// Login DDL and grants; `None` where the backend has no logins
+    /// (SQLite: each tenant is a file).
+    #[cfg(feature = "tenancy")]
+    #[doc(hidden)]
+    #[allow(private_interfaces)] // sealed: only this crate's emitters
+    fn logins(&self) -> Option<&dyn super::logins::LoginEmitter>;
 
     // ---- Compilation, always overridden ----
 

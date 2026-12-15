@@ -79,6 +79,9 @@ pub mod first_admin;
 pub mod impersonation_handoff;
 pub mod jwt_lifecycle;
 pub mod login;
+/// Tenant logins on every backend: derived names and passwords, how each
+/// tenant logs in, and the grants it gets.
+pub mod logins;
 pub mod manage;
 /// Member (end-user) social SSO — OpenID Connect / social OAuth login
 /// for a tenant's own user pool, with optional auto-provisioning.
@@ -108,10 +111,7 @@ pub mod org_edit;
 pub mod org_host;
 pub(crate) mod password;
 mod pools;
-#[cfg(feature = "postgres")]
-pub(crate) mod schema_role;
-#[cfg(feature = "postgres")]
-pub use schema_role::{ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV};
+pub use logins::{ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV};
 /// Reaching a tenant's database before anything is written to the
 /// registry, so a bad URL cannot leave a half-provisioned tenant.
 pub mod preflight;

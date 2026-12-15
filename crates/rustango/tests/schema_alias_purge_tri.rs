@@ -211,11 +211,12 @@ async fn pg_registry(
         .await
         .unwrap();
     let cfg = rustango::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(roles);
-    let pools = TenantPools::new(raw.clone())
-        .config(cfg)
-        .tenant_role_secret(rustango::auth::signed_cookie::SessionSecret::from_bytes(
-            vec![5; 32],
-        ));
+    let pools = TenantPools::new(raw.clone()).config(cfg).login_secrets(
+        rustango::tenancy::logins::LoginDeriver::new(
+            rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![5; 32]),
+            None,
+        ),
+    );
     manage(&pools, db.url(), &["migrate-registry"])
         .await
         .expect("migrate-registry");

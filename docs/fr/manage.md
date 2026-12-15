@@ -182,7 +182,6 @@ Les deux verbes de cache demandent la fonctionnalité `cache` ; sans elle, ils s
 | `create-tenant` / `edit-tenant` / `list-tenants` | Provisionner, éditer, lister |
 | `check-tenants` / `repair-tenant <slug> [--storage-mode <m>] [--backend <b>]` | Lister les lignes du registre dont le mode de stockage ou le backend est illisible / réécrire l'une de ces valeurs (ne déplace aucune donnée) |
 | `drop-tenant` / `purge-tenant` | Désactiver (réversible) / détruire (non) |
-| `rotate-tenant-password <slug>` | Nouveau mot de passe pour un login que rustango a créé sur un serveur enregistré |
 | `migrate-tenants` / `migrate-registry` | Moteur v1 : applique les migrations à tous les tenants, ou au registre. Sur le moteur v2, `dbmigrate apply` fait les deux |
 | `migrate-tenant-storage <slug> --to schema\|database` | Déplace un tenant d'un mode de stockage à l'autre |
 | `add-host` / `remove-host` / `list-hosts` / `set-host-enabled` | Routage par hôte |
@@ -190,7 +189,7 @@ Les deux verbes de cache demandent la fonctionnalité `cache` ; sans elle, ils s
 | `test-tenant-connection` | Vérifie que la base d'un tenant est joignable |
 | `reseal-tenant-secrets [--apply]` | Rescelle les URL de tenant, les mots de passe de serveur, les secrets TOTP des opérateurs, les secrets SSO et les colonnes `Cast<EncryptedString>` stockés avec la `RUSTANGO_SECRET_KEY` actuelle ; sans `--apply`, une simulation |
 | `prewarm-pools` | Ouvre les pools de tenants avant la première requête |
-| `ensure-tenant-roles` | Crée ou rafraîchit le rôle de connexion de chaque tenant en mode schéma, avec ses droits |
+| `ensure-tenant-roles [--tenant <slug>] [--check \| --adopt \| --rotate \| --rotate-generation \| --discard-old]` | Le login propre de chaque tenant : le créer, le vérifier, l'adopter ou le faire tourner |
 | `run-server` / `runserver` | Lance le serveur multi-tenant |
 | `init` / `init-tenancy` / `wizard` / `menu` / `actions` | Points d'entrée de configuration et interactifs |
 
@@ -1224,7 +1223,7 @@ utiliser ; voir [Notes MySQL](tenant-databases.md#notes-mysql).
 
 Avec `--server`, les droits d'administration du serveur sont vérifiés d'abord,
 puis une base portant exactement le nom du slug est créée avec son propre login
-(mot de passe aléatoire, autorisé sur cette base seulement) ; SQLite crée
+(mot de passe dérivé de `RUSTANGO_TENANT_ROLE_SECRET`, autorisé sur cette base seulement) ; SQLite crée
 `<dir>/<slug>.db`. Une base existante de ce nom est refusée, jamais réutilisée.
 Le nouveau login doit ensuite se connecter (une règle pg_hba ou un compte MySQL
 qui le masque échoue ici). Sur MySQL, la base copie la collation utf8mb4 du
@@ -1337,20 +1336,6 @@ Un serveur dont le cache contient encore un tenant en mode schema garde
 son pool jusqu'au rafraîchissement du cache ; une fois le schema supprimé, ses
 requêtes échouent, ou lisent `public` quand une extension (citext, par exemple)
 garde `public` dans son `search_path`.
-
-### `rotate-tenant-password <slug>`
-
-Donne un nouveau mot de passe aléatoire au login que rustango a créé pour le
-tenant sur un serveur enregistré : modifié sur le serveur, puis scellé et
-stocké à la place de l'ancienne URL, puis les pools du tenant se rouvrent. Les
-étapes s'affichent quand elles se terminent ; l'exécution est enregistrée comme
-`rotate_password`. Les autres pods récupèrent la nouvelle URL en un sondage
-d'empreinte ; voir [Bases de tenants sur un serveur enregistré](tenant-databases.md)
-pour cette fenêtre.
-
-```bash
-cargo run -- rotate-tenant-password acme
-```
 
 ### `list-tenants`
 
@@ -1646,6 +1631,22 @@ et `RUSTANGO_TENANT_ROLE_SECRET`. Voir
 ```bash
 cargo run -- ensure-tenant-roles
 ```
+
+Il couvre aussi les tenants en mode base de données : un tenant sur son login
+dérivé le voit créé et autorisé via son serveur enregistré ; un login partagé
+est listé, jamais changé. `--check` lit seulement et sort avec un code non nul
+tant qu'un tenant est partagé ou non isolé. `--adopt --tenant <slug>` passe un
+tenant sur son propre login, `--rotate-generation --tenant <slug>` lui donne un
+nouveau mot de passe, et `--rotate` / `--discard-old` suivent un nouveau
+`RUSTANGO_TENANT_ROLE_SECRET` : définissez-le avec l'ancienne valeur dans
+`RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS`, redémarrez chaque pod, lancez
+`--rotate`, retirez `_PREVIOUS`, redémarrez, lancez `--discard-old`. Les mots de
+passe sont dérivés, jamais stockés. Un tenant SQLite n'a pas de login. Un login
+partagé est le choix de l'opérateur : il est listé, jamais changé ni refusé.
+Sur MySQL, adopt demande `log_bin_trust_function_creators = ON` quand il
+recrée des déclencheurs ou des fonctions. Adopt et rotate sont des exécutions
+enregistrées ; un adopt garde le SQL d'origine des objets recréés. Voir
+[le login propre d'un tenant](tenant-databases.md#5-le-login-propre-dun-tenant).
 
 ### `prewarm-pools`
 

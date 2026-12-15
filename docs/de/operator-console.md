@@ -195,7 +195,7 @@ Im Datenbankmodus wählst du eine davon:
 - **Create a new database on a saved server**: Wähle den Server. Er nutzt den
   Admin-Login des Servers einmal; der Tenant bekommt seinen eigenen Login. Die
   Datenbank heißt exakt wie der Slug und bekommt einen eigenen Login mit
-  Zufallspasswort, der nur auf diese Datenbank Rechte hat. Der Lauf zeigt
+  aus dem Flotten-Secret abgeleitetem Passwort, der nur auf diese Datenbank Rechte hat. Der Lauf zeigt
   `create_database`, `create_login`, `grant` und `check_login` (der neue Login
   meldet sich an). Eine vorhandene Datenbank dieses Namens wird abgelehnt.
   Scheitert ein späterer Schritt, löscht der Schritt `rollback` des Laufs die
@@ -280,8 +280,7 @@ nicht auflösen lässt, solange eine Datenbank, die rustango dort angelegt hat,
 noch festgehalten ist, und bei einer Konsole ohne Tenant-Pools.
 
 Ein Tenant, dessen Datenbank auf einem gespeicherten Server angelegt wurde,
-bekommt auf seiner Seite **Rotate database password**. Das und **Purge** laufen
-als festgehaltene Läufe, live verfolgt wie ein Anlegen. Der ganze Ablauf steht
+bekommt auf seiner Seite **Purge**. Es läuft als festgehaltener Lauf, live verfolgt wie ein Anlegen. Der ganze Ablauf steht
 in [Tenant-Datenbanken auf einem gespeicherten Server](tenant-databases.md).
 
 Über die CLI: [`add-db-server` und Verwandte](manage.md#datenbankserver).

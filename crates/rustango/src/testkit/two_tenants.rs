@@ -443,7 +443,7 @@ impl TwoTenants<crate::sql::sqlx::Postgres> {
         let pools = TenantPools::new(
             <crate::sql::sqlx::Postgres as TenantDb>::connect_registry(db.url()).await?,
         )
-        .tenant_role_secret(secret)
+        .login_secrets(crate::tenancy::logins::LoginDeriver::new(secret, None))
         .config(crate::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(roles));
         let url = db.url().to_owned();
         Self::build(

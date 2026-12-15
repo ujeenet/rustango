@@ -320,6 +320,18 @@ pub(crate) async fn stored_form(
     Ok(reference.to_owned())
 }
 
+/// `with_password` sealed, when a key is set and `secrets` opens it back;
+/// else `bare`, the URL without its password. For a derived login, whose
+/// password pods fill in, so it is never stored in plain text.
+pub(crate) async fn sealed_or_bare(with_password: &str, bare: &str, secrets: &TenantSecrets) -> String {
+    if let Ok(sealed) = seal(with_password) {
+        if secrets.resolve(&sealed).await.ok().as_deref() == Some(with_password) {
+            return sealed;
+        }
+    }
+    bare.to_owned()
+}
+
 /// How a stored `database_url` may be shown: an `env://` name as is,
 /// anything else never.
 pub(crate) fn shown_reference(stored: &str) -> String {
@@ -372,6 +384,18 @@ mod tests {
 
     fn with_key() {
         crate::crypto::aead::set_test_key();
+    }
+
+    /// A derived login's URL is sealed where the resolver opens `enc:`,
+    /// else stored without its password, never in plain text.
+    #[tokio::test]
+    async fn a_derived_password_is_sealed_or_left_out() {
+        with_key();
+        let (with, bare) = ("postgres://rgo_t_x:pw@h/db", "postgres://rgo_t_x@h/db");
+        let sealed = sealed_or_bare(with, bare, &TenantSecrets::standard()).await;
+        assert!(sealed.starts_with("enc:v1:"), "{sealed}");
+        let literal = TenantSecrets::new(LiteralSecretsResolver);
+        assert_eq!(sealed_or_bare(with, bare, &literal).await, bare);
     }
 
     #[tokio::test]

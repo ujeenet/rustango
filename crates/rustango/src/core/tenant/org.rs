@@ -45,7 +45,7 @@ use crate::Model;
     display = "slug",
     scope = "registry",
     // Stamped on insert: the New form must not ask for it.
-    admin(readonly_fields = "created_at")
+    admin(readonly_fields = "created_at, login_generation")
 )]
 #[non_exhaustive]
 pub struct Org {
@@ -144,6 +144,14 @@ pub struct Org {
     #[rustango(verbose_name = "Created at")]
     pub created_at: chrono::DateTime<chrono::Utc>,
 
+    /// Bumped to rotate this tenant's login password alone; part of its derivation.
+    #[rustango(default = "0")]
+    #[rustango(
+        help_text = "Which password this tenant's own database login derives. `ensure-tenant-roles` raises it to rotate one tenant; never edit it by hand."
+    )]
+    #[rustango(verbose_name = "Login generation")]
+    pub login_generation: i32,
+
     // ----- Branding (v0.26+).
     //
     // Per-tenant branding for the admin UI. All optional — when unset
@@ -227,6 +235,7 @@ impl std::fmt::Debug for Org {
             .field("path_prefix", &self.path_prefix)
             .field("active", &self.active)
             .field("created_at", &self.created_at)
+            .field("login_generation", &self.login_generation)
             .field("brand_name", &self.brand_name)
             .field("brand_tagline", &self.brand_tagline)
             .field("logo_path", &self.logo_path)
@@ -262,6 +271,7 @@ impl Org {
             path_prefix: None,
             active: true,
             created_at: chrono::Utc::now(),
+            login_generation: 0,
             brand_name: None,
             brand_tagline: None,
             logo_path: None,
@@ -529,6 +539,15 @@ impl BackendKind {
         }
     }
 
+    /// The dialect this backend's SQL is written in.
+    pub(crate) fn dialect(self) -> &'static dyn crate::sql::Dialect {
+        match self {
+            Self::Postgres => &crate::sql::Postgres,
+            Self::MySql => &crate::sql::MySql,
+            Self::Sqlite => &crate::sql::Sqlite,
+        }
+    }
+
     /// The backend `pool` runs on.
     #[must_use]
     pub fn of(pool: &crate::sql::Pool) -> Self {
@@ -589,6 +608,7 @@ impl BackendKind {
 /// | tenant created | `count`, `max_id`, `active`, `active_id_sum` |
 /// | tenant suspended (`active = false`) | `active`, `active_id_sum` |
 /// | tenant hard-deleted | `count`, `active_id_sum` |
+/// | login generation bumped | `login_generation_sum` |
 ///
 /// **What it does not catch:** an in-place field edit that changes
 /// neither the row count nor the active set — rotating `database_url`,
@@ -610,6 +630,9 @@ pub(crate) struct OrgGeneration {
     /// are live, not just how many, so suspending one while
     /// reactivating another in the same interval still moves it.
     pub active_id_sum: i64,
+    /// Sum of `login_generation`, which only goes up: a one-tenant login
+    /// rotation reaches every pod's pools.
+    pub login_generation_sum: i64,
 }
 
 /// Read the [`OrgGeneration`] fingerprint — one aggregate query, four
@@ -641,6 +664,7 @@ pub(crate) async fn generation(
                 "on_id_sum".into(),
                 sum("id").filter(Org::active.eq(true)).into(),
             ),
+            ("gen_sum".into(), sum("login_generation").into()),
         ],
         aliases: Vec::new(),
         having: None,
@@ -652,14 +676,21 @@ pub(crate) async fn generation(
     // Every term is NULL-able on an empty table (`MAX` / `SUM` of no
     // rows), so each decodes as `Option` and folds to 0 — an empty
     // registry fingerprints stably rather than erroring.
-    let rows: Vec<(Option<i64>, Option<i64>, Option<i64>, Option<i64>)> =
-        fetch_aggregate_pool(&q, registry).await?;
-    let (n, n_on, max_id, on_id_sum) = rows.into_iter().next().unwrap_or((None, None, None, None));
+    type Row = (
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+    );
+    let rows: Vec<Row> = fetch_aggregate_pool(&q, registry).await?;
+    let (n, n_on, max_id, on_id_sum, gen_sum) = rows.into_iter().next().unwrap_or_default();
     Ok(OrgGeneration {
         count: n.unwrap_or(0),
         active: n_on.unwrap_or(0),
         max_id: max_id.unwrap_or(0),
         active_id_sum: on_id_sum.unwrap_or(0),
+        login_generation_sum: gen_sum.unwrap_or(0),
     })
 }
 
@@ -882,6 +913,21 @@ mod generation_tests {
             "a suspend must move the fingerprint, or other pods keep serving \
              a tenant that has been shut off"
         );
+    }
+
+    /// A one-tenant login rotation changes no count or id; other pods
+    /// must still drop the pool on the old password.
+    #[tokio::test]
+    async fn a_login_generation_bump_moves_the_fingerprint() {
+        let (pool, _dir) = registry().await;
+        add_org(&pool, "acme", "acme.app.test").await;
+        let before = generation(&pool).await.expect("generation");
+        let sq = pool.as_sqlite().expect("sqlite-only test");
+        sqlx::query("UPDATE rustango_orgs SET login_generation = 1 WHERE slug = 'acme'")
+            .execute(sq)
+            .await
+            .expect("bump");
+        assert_ne!(generation(&pool).await.expect("generation"), before);
     }
 
     /// Two opposite toggles in one interval must not cancel: suspend one
