@@ -480,7 +480,7 @@ mod store {
     use crate::auth::permissions::UserRole;
     use crate::auth::sso::link::{self, ProviderKey};
     use crate::auth::sso::policy::SsoInvite;
-    use crate::auth::sso::policy::{Denied, Refusal, UsernameClash, UsernameFrom};
+    use crate::auth::sso::policy::{AdmitRequest, Denied, Refusal, UsernameClash, UsernameFrom};
     use crate::auth::User;
     use crate::core::Model as _;
     use crate::core::{SqlValue, F};
@@ -871,18 +871,20 @@ mod store {
         pub(crate) user_id: i64,
         /// Role names no role row has: skipped, for the audit log.
         pub(crate) unknown_roles: Vec<String>,
+        /// The roles given.
+        pub(crate) granted: Vec<String>,
     }
 
     /// Create a user for `email` (verified), its link and its roles, and use
-    /// `invite` up, in one transaction. Never a superuser.
+    /// `invite` up, in one transaction. Never a superuser. The pre-sign-up
+    /// hook runs last in it and may refuse.
     pub(crate) async fn create_user(
-        pool: &Pool,
-        key: &ProviderKey,
-        identity: &Identity,
+        req: &AdmitRequest<'_>,
         email: &EmailAddr,
         policy: &SignupPolicy,
         invite: Option<&Invite>,
     ) -> Result<SignedUp, Denied> {
+        let (pool, key, identity) = (req.pool, req.key, req.identity);
         let base = base_username(policy.username_from, email, identity);
         if !valid_username(&base) {
             tracing::warn!(target: "rustango::sso", "sign-up: {base:?} is not a valid username");
@@ -960,12 +962,26 @@ mod store {
             let unknown_roles = grant_roles_tx(&mut tx, user_id, &roles)
                 .await
                 .map_err(|e| Denied::Storage(format!("roles: {e}")))?;
+            // Dropping `tx` on a refusal rolls back the user, link, invite and roles.
+            crate::auth::sso::hooks::run(crate::auth::sso::hooks::PreSignUp {
+                surface: req.surface,
+                tenant: req.tenant_slug(),
+                provider: req.provider,
+                email,
+                identity,
+                user_id,
+                pending: false,
+                tx: &mut tx,
+            })
+            .await?;
             tx.commit()
                 .await
                 .map_err(|e| Denied::Storage(format!("commit: {e}")))?;
+            roles.retain(|r| !unknown_roles.contains(r));
             return Ok(SignedUp {
                 user_id,
                 unknown_roles,
+                granted: roles,
             });
         }
         Err(Denied::Storage("no free username".into()))

@@ -694,7 +694,8 @@ pub(super) async fn tenant_sso_callback(
     let settings = TenantSettings::load(tenant_pool).await;
     let policy = tenant_policy(tenant_pool, &cfg, &key, slug, &settings).await;
     let request = AdmitRequest::new(tenant_pool, Surface::TenantAdmin, &key, &policy, &identity)
-        .provider(slug);
+        .provider(slug)
+        .tenant(&tenant);
     let uid = match admit(request, &member_auth::TenantAccounts(tenant_pool)).await {
         Ok(a) => a.user_id,
         Err(Denied::Refused(r)) => {

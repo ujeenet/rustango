@@ -263,6 +263,17 @@ async fn sso_callback(
         &identity,
     )
     .provider(&slug);
+    #[cfg(feature = "tenancy")]
+    let tenant = state
+        .config
+        .org
+        .as_ref()
+        .and_then(crate::core::tenant::TenantSlug::of);
+    #[cfg(feature = "tenancy")]
+    let request = match &tenant {
+        Some(t) => request.tenant(t),
+        None => request,
+    };
     let uid = match crate::auth::sso::policy::admit(request, &accounts).await {
         Ok(a) => a.user_id,
         Err(crate::auth::sso::policy::Denied::Refused(r)) => {

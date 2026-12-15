@@ -1789,6 +1789,7 @@ jobs:
           binary(=inserted_pk_readback_tri) |
           binary(=sso_link_tri) |
           binary(=sso_policy_tri) |
+          binary(=sso_hooks_tri) |
           binary(=sso_shared_console_tri) |
           binary(=tenant_purge_tri) |
           binary(=resolver_per_registry_tri) |

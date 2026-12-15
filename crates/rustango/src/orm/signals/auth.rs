@@ -241,7 +241,7 @@ fn registry() -> &'static RwLock<HashMap<SignalKind, Bag>> {
     REG.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-fn next_id() -> ReceiverId {
+pub(super) fn next_id() -> ReceiverId {
     static COUNTER: AtomicU64 = AtomicU64::new(1);
     ReceiverId(COUNTER.fetch_add(1, Ordering::Relaxed))
 }

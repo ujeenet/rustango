@@ -8,6 +8,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- SSO signals `sso_signed_up` and `sso_signed_in` (`orm::signals::sso`), sent after the sign-up's real commit, each receiver on its own task; `set_signal_claims` picks the claims they carry.
+- `auth::sso::hooks::set_pre_sign_up`: one hook that may veto an SSO sign-up inside its transaction; a veto, timeout or panic rolls it back as `Refusal::SignupHook`. `AdmitRequest::tenant` names the tenant.
 - `m2m(..., through = PostTag)` names a through model instead of a table: the model owns the table (an `id`, extra columns, its own queries), and the derive checks at compile time that its two ends cascade (to this model's key and to the `to` table), a unique key covers the link, and `add` can fill every other column; `make` / `check` check that the far end references the target's key.
 - `testkit::two_tenants::TwoTenants` and `two_tenants_test!`: two migrated tenants of one registry holding different data, in database mode on every backend and schema mode on PostgreSQL, for cross-tenant tests. `ScratchDb` moved into `testkit::matrix`.
 - `Tenant::for_test_pools` builds a test `Tenant` on every backend, not only Postgres; `TwoTenants::tenant` and `TwoTenants::host` use it. The tenant admin, auth flow, session, ViewSet and `TenantConn` suites now run on two tenants with their own databases.

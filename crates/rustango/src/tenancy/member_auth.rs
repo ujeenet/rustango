@@ -825,7 +825,7 @@ async fn sso_callback_in(
         Err(e) => resolved.effective_policy().tighten(Err(e)),
     }
     .default_signup(member_default_signup(config.auto_provision));
-    let outcome = admit_member(pool, &key, &policy, &identity, slug).await;
+    let outcome = admit_member(pool, &key, &policy, &identity, slug, &tenant).await;
     let member_id = match outcome {
         Ok(id) => id,
         Err(Denied::Refused(r)) => {
@@ -903,8 +903,11 @@ async fn admit_member(
     policy: &EffectivePolicy,
     identity: &Identity,
     slug: &str,
+    tenant: &crate::core::tenant::TenantSlug,
 ) -> Result<i64, Denied> {
-    let request = AdmitRequest::new(pool, Surface::Member, key, policy, identity).provider(slug);
+    let request = AdmitRequest::new(pool, Surface::Member, key, policy, identity)
+        .provider(slug)
+        .tenant(tenant);
     admit(request, &TenantAccounts(pool))
         .await
         .map(|a| a.user_id)

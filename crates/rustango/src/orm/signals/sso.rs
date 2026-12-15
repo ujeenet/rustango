@@ -1,0 +1,212 @@
+//! SSO signals: `sso_signed_up` and `sso_signed_in`.
+//!
+//! [`sso_signed_in`](connect_sso_signed_in) means the identity provider's
+//! sign-in was admitted by the SSO policy. It is not "a session was made":
+//! a later step (a code prompt, an access check) can still stop the login.
+//! `user_logged_in` stays the session event.
+//!
+//! Both are sent after the account's rows commit, also when the sign-in
+//! runs inside an `atomic` block (then after that block's commit; never on
+//! its rollback). Each receiver runs on its own task, so it cannot delay or
+//! undo the sign-in, and a panic in one does not stop the others.
+//!
+//! ```ignore
+//! use rustango::orm::signals::sso::{connect_sso_signed_up, SsoSignedUpContext};
+//!
+//! connect_sso_signed_up(|ctx: SsoSignedUpContext| async move {
+//!     if let Some(to) = ctx.verified_email {
+//!         send_welcome_mail(&ctx.pool, ctx.user_id, &to).await;
+//!     }
+//! });
+//! ```
+
+use std::future::Future;
+use std::sync::{Arc, OnceLock, RwLock};
+
+use serde_json::{Map, Value};
+
+use super::auth::{ReceiverFuture, ReceiverId};
+use crate::auth::sso::policy::Surface;
+use crate::sql::Pool;
+
+/// The roles a sign-up gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SignupRoles {
+    /// Granted now.
+    Granted(Vec<String>),
+    /// Granted once the sign-up is approved.
+    Held(Vec<String>),
+}
+
+/// What an `sso_signed_up` receiver gets: an SSO sign-in made this account.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct SsoSignedUpContext {
+    pub surface: Surface,
+    /// The tenant's slug; `None` outside a tenant.
+    pub tenant: Option<String>,
+    /// The provider's slug.
+    pub provider: String,
+    pub user_id: i64,
+    /// The invite the sign-up used.
+    pub invite_id: Option<i64>,
+    pub roles: SignupRoles,
+    /// The email the IdP vouched for.
+    pub verified_email: Option<String>,
+    /// The claims named by [`set_signal_claims`] that the IdP sent.
+    pub claims: Map<String, Value>,
+    /// The database the account lives in: the tenant's own pool.
+    pub pool: Pool,
+}
+
+/// What an `sso_signed_in` receiver gets: the SSO policy admitted a sign-in.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct SsoSignedInContext {
+    pub surface: Surface,
+    /// The tenant's slug; `None` outside a tenant.
+    pub tenant: Option<String>,
+    /// The provider's slug.
+    pub provider: String,
+    pub user_id: i64,
+    /// This sign-in made the account; `sso_signed_up` was sent too.
+    pub created: bool,
+    /// Roles this sign-in gave: the sign-up's, or the mapped ones synced.
+    pub roles_added: Vec<String>,
+    /// Mapped roles this sign-in took away.
+    pub roles_removed: Vec<String>,
+    /// The email the IdP vouched for.
+    pub verified_email: Option<String>,
+    /// The claims named by [`set_signal_claims`] that the IdP sent.
+    pub claims: Map<String, Value>,
+    /// The database the account lives in: the tenant's own pool.
+    pub pool: Pool,
+}
+
+type SignedUpReceiver = Arc<dyn Fn(SsoSignedUpContext) -> ReceiverFuture + Send + Sync>;
+type SignedInReceiver = Arc<dyn Fn(SsoSignedInContext) -> ReceiverFuture + Send + Sync>;
+
+fn signed_up() -> &'static RwLock<Vec<(ReceiverId, SignedUpReceiver)>> {
+    static REG: OnceLock<RwLock<Vec<(ReceiverId, SignedUpReceiver)>>> = OnceLock::new();
+    REG.get_or_init(RwLock::default)
+}
+
+fn signed_in() -> &'static RwLock<Vec<(ReceiverId, SignedInReceiver)>> {
+    static REG: OnceLock<RwLock<Vec<(ReceiverId, SignedInReceiver)>>> = OnceLock::new();
+    REG.get_or_init(RwLock::default)
+}
+
+fn claim_names() -> &'static RwLock<&'static [&'static str]> {
+    static NAMES: RwLock<&'static [&'static str]> = RwLock::new(&[]);
+    &NAMES
+}
+
+fn insert<R>(reg: &RwLock<Vec<(ReceiverId, R)>>, r: R) -> ReceiverId {
+    let id = super::auth::next_id();
+    reg.write().unwrap_or_else(|e| e.into_inner()).push((id, r));
+    id
+}
+
+fn remove<R>(reg: &RwLock<Vec<(ReceiverId, R)>>, id: ReceiverId) -> bool {
+    let mut bag = reg.write().unwrap_or_else(|e| e.into_inner());
+    let before = bag.len();
+    bag.retain(|(rid, _)| *rid != id);
+    bag.len() != before
+}
+
+fn snapshot<R: Clone>(reg: &RwLock<Vec<(ReceiverId, R)>>) -> Vec<R> {
+    let bag = reg.read().unwrap_or_else(|e| e.into_inner());
+    bag.iter().map(|(_, r)| r.clone()).collect()
+}
+
+/// Register an `sso_signed_up` receiver.
+pub fn connect_sso_signed_up<F, Fut>(receiver: F) -> ReceiverId
+where
+    F: Fn(SsoSignedUpContext) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let boxed: SignedUpReceiver = Arc::new(move |ctx| Box::pin(receiver(ctx)));
+    insert(signed_up(), boxed)
+}
+
+/// Remove an `sso_signed_up` receiver. `true` when one was removed.
+pub fn disconnect_sso_signed_up(id: ReceiverId) -> bool {
+    remove(signed_up(), id)
+}
+
+/// Register an `sso_signed_in` receiver.
+pub fn connect_sso_signed_in<F, Fut>(receiver: F) -> ReceiverId
+where
+    F: Fn(SsoSignedInContext) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let boxed: SignedInReceiver = Arc::new(move |ctx| Box::pin(receiver(ctx)));
+    insert(signed_in(), boxed)
+}
+
+/// Remove an `sso_signed_in` receiver. `true` when one was removed.
+pub fn disconnect_sso_signed_in(id: ReceiverId) -> bool {
+    remove(signed_in(), id)
+}
+
+/// Claim names copied into the contexts; default none. Tokens never are.
+pub fn set_signal_claims(names: &'static [&'static str]) {
+    *claim_names().write().unwrap_or_else(|e| e.into_inner()) = names;
+}
+
+/// Remove every SSO-signal receiver and the claim names; for tests.
+pub fn clear_all() {
+    signed_up()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    signed_in()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    set_signal_claims(&[]);
+}
+
+/// The allowed claims of `identity`. A Microsoft directory's count only
+/// once the policy pins its `tid`.
+pub(crate) fn allowed_claims(identity: &crate::auth::sso::policy::Identity) -> Map<String, Value> {
+    let names = *claim_names().read().unwrap_or_else(|e| e.into_inner());
+    names
+        .iter()
+        .filter_map(|n| {
+            identity
+                .directory_claim(n)
+                .map(|v| ((*n).to_owned(), v.clone()))
+        })
+        .collect()
+}
+
+/// Send both signals once `pool`'s writes commit, each receiver on its own
+/// task with the caller's context and `pool`'s schema names.
+pub(crate) fn send_after_commit(up: Option<SsoSignedUpContext>, inn: SsoSignedInContext) {
+    let on = inn.pool.clone();
+    let pool = on.clone();
+    crate::sql::after_commit_on(&on, move || {
+        if let Some(ctx) = up {
+            for r in snapshot(signed_up()) {
+                spawn(&pool, r(ctx.clone()));
+            }
+        }
+        for r in snapshot(signed_in()) {
+            spawn(&pool, r(inn.clone()));
+        }
+    });
+}
+
+fn spawn(pool: &Pool, fut: ReceiverFuture) {
+    let ctx = crate::core::task_context::TaskContext::capture();
+    #[cfg(feature = "tenancy")]
+    let fut = {
+        let pool = pool.clone();
+        async move { crate::sql::schema_alias::with_pool_schema_names(&pool, fut).await }
+    };
+    #[cfg(not(feature = "tenancy"))]
+    let _ = pool;
+    drop(tokio::spawn(ctx.install(fut)));
+}

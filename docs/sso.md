@@ -541,6 +541,70 @@ Keep usernames ASCII for the same answer everywhere.
 as refusing everyone, and warns about `signup_mode = open` with no
 `allowed_email_domains`, `allowed_hosted_domains` or `allowed_idp_tenants`.
 
+## Signals and the sign-up hook
+
+Two signals in `rustango::orm::signals::sso` (features `sso` and `signals`):
+
+- `sso_signed_up`: an SSO sign-in made an account. `SsoSignedUpContext`
+  has the surface, the tenant's slug, the provider's slug, the user id,
+  the invite id, the roles it got, the verified email and the claims you
+  allow.
+- `sso_signed_in`: the SSO policy admitted a sign-in, new account or not,
+  with the roles it added or removed. It means "the IdP sign-in passed",
+  not "a session was made": a later step can still stop the login.
+  `user_logged_in` stays the session event.
+
+Both are sent after the rows commit. Inside an `atomic` block (a request
+layer, your own block) they wait for that block's commit and are dropped
+on its rollback. Each receiver runs on its own task with the tenant's
+schema names, so it never delays or undoes the sign-in. `ctx.pool` is the
+database the account lives in. Contexts carry no tokens; claims are only
+the ones named in `set_signal_claims(&["department"])`.
+
+A welcome mail:
+
+```rust,ignore
+use rustango::orm::signals::sso::{connect_sso_signed_up, SignupRoles, SsoSignedUpContext};
+
+connect_sso_signed_up(|ctx: SsoSignedUpContext| async move {
+    let Some(to) = ctx.verified_email.clone() else { return };
+    let waiting = matches!(ctx.roles, SignupRoles::Held(_));
+    // Your mailer; a failure here never affects the sign-in.
+    if let Err(e) = send_welcome(&to, ctx.tenant.as_deref(), waiting).await {
+        tracing::warn!(user_id = ctx.user_id, "welcome mail not sent: {e}");
+    }
+});
+```
+
+**The pre-sign-up hook** may veto a sign-up. There is one per process; it
+is told the tenant's slug. It runs inside the sign-up's transaction, after
+the user, link, invite and roles are written and before the commit:
+
+```rust,ignore
+use rustango::auth::sso::hooks::{pre_sign_up_hook, set_pre_sign_up, SignUpVeto, DEFAULT_TIMEOUT};
+
+const BLOCKED: SignUpVeto = SignUpVeto::new("blocked_domain");
+
+set_pre_sign_up(
+    pre_sign_up_hook(|p| Box::pin(async move {
+        if p.email.as_str().ends_with("@example.net") {
+            return Err(BLOCKED);
+        }
+        Ok(())
+    })),
+    DEFAULT_TIMEOUT,
+)?;
+```
+
+A veto, a timeout (2 s by default) or a panic rolls the whole sign-up back
+and refuses it with rule `signup_hook`; the audit row names the token
+(`hook_timed_out`, `hook_panicked` or yours), and the user sees the usual
+refusal. Write only through `p.tx`: on SQLite the sign-up holds the write
+lock, so a write through the pool waits and the sign-up times out; on
+PostgreSQL and MySQL the pool does not see the new rows. The hook can still
+be rolled back after it returns, so mail, CRM and other outside calls
+belong in `sso_signed_up`. Under `panic = "abort"` a panic ends the process.
+
 ## Passwords, sessions and lifecycle
 
 The provider fields `sso_only`, `session_ttl_secs`,
