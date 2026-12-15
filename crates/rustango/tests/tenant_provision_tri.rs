@@ -19,6 +19,7 @@ use rustango::tenancy::server_admin::{tenant_login_name, ServerAdmin};
 use rustango::tenancy::{
     db_server, DbServerSpec, TenancyError, TenantDatabase, TenantPools, TlsMode,
 };
+use rustango::testkit::matrix::Needs;
 use rustango::tri_dialect_test;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -624,6 +625,9 @@ async fn body(resp: axum::response::Response) -> String {
 /// The console creates the database and its login, migrates as that
 /// login and activates; the password appears nowhere.
 async fn the_console_creates_a_tenant_on_a_saved_server(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "the_console_creates_a_tenant_on_a_saved_server").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
@@ -739,6 +743,9 @@ async fn the_console_creates_a_tenant_on_a_saved_server(pool: &Pool) {
 /// `create-tenant --server`: two tenants, each login shut out of the
 /// other's database.
 async fn the_cli_creates_tenants_on_a_saved_server(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "the_cli_creates_tenants_on_a_saved_server").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
@@ -797,6 +804,9 @@ async fn the_cli_creates_tenants_on_a_saved_server(pool: &Pool) {
 /// A migration failure drops the new database, login, record and row;
 /// a retry then starts clean.
 async fn a_failed_migration_drops_everything_it_made(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "a_failed_migration_drops_everything_it_made").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
@@ -856,6 +866,9 @@ async fn the_cli_fails_on_a_failed_migration_and_resumes(pool: &Pool) {
 /// A first admin that cannot be created rolls the run back like any other
 /// step; a good one is a superuser and nothing stores its handover.
 async fn a_failed_first_admin_drops_everything_it_made(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "a_failed_first_admin_drops_everything_it_made").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
@@ -913,6 +926,9 @@ async fn a_failed_first_admin_drops_everything_it_made(pool: &Pool) {
 
 /// A failed insert of the tenant row drops the new database and login.
 async fn a_failed_insert_drops_what_it_made(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "a_failed_insert_drops_what_it_made").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
@@ -940,6 +956,9 @@ async fn a_failed_insert_drops_what_it_made(pool: &Pool) {
 
 /// A database already named as the slug is refused and left alone.
 async fn an_existing_database_is_refused_and_kept(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "an_existing_database_is_refused_and_kept").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
@@ -1058,6 +1077,9 @@ async fn a_blocked_server_is_refused_before_any_ddl(pool: &Pool) {
 /// databases only) is told what is missing and what to run, the same way
 /// by the server Test, the form Test, the run and the CLI; nothing is made.
 async fn a_limited_admin_is_told_what_to_grant(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "a_limited_admin_is_told_what_to_grant").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
@@ -1405,6 +1427,9 @@ async fn a_registry_login_without_create_is_refused_for_schemas(pool: &Pool) {
 /// `api::create_tenant` takes the server path too; a backend other than
 /// the registry's is refused.
 async fn the_api_creates_on_a_saved_server(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "the_api_creates_on_a_saved_server").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
@@ -1465,6 +1490,9 @@ async fn the_api_creates_on_a_saved_server(pool: &Pool) {
 /// login the server will not admit is rolled back. MySQL: a more specific account of
 /// the same name shadows it.
 async fn a_login_that_cannot_sign_in_is_rolled_back(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "a_login_that_cannot_sign_in_is_rolled_back").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
@@ -1558,6 +1586,9 @@ async fn the_tenant_database_takes_the_registry_collation(pool: &Pool) {
 /// A failure at the login check or at activate drops everything the run
 /// made, and the error names what was undone.
 async fn late_failures_roll_back(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "late_failures_roll_back").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
@@ -1597,6 +1628,9 @@ async fn late_failures_roll_back(pool: &Pool) {
 /// A record an interrupted run left is reclaimed when it says the database
 /// is rustango's; a fresh one means a run is in progress and is refused.
 async fn an_interrupted_run_is_reclaimed(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "an_interrupted_run_is_reclaimed").await {
+        return;
+    }
     use rustango::sql::UpdaterPool as _;
     let _g = env_lock().lock().await;
     std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
@@ -1653,6 +1687,9 @@ async fn an_interrupted_run_is_reclaimed(pool: &Pool) {
 /// A reclaim drops the login its record names, never one derived from
 /// the database name: a tenant's login may have been renamed since.
 async fn a_reclaim_drops_the_recorded_login(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "a_reclaim_drops_the_recorded_login").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
@@ -1716,6 +1753,9 @@ async fn assert_app_migrated(url: &str) {
 
 /// The engine takes a project root and migrates every app dir in it.
 async fn the_engine_migrates_every_app_dir(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "the_engine_migrates_every_app_dir").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
@@ -1737,6 +1777,9 @@ async fn the_engine_migrates_every_app_dir(pool: &Pool) {
 
 /// `api::create_tenant` runs the engine: its run records every step.
 async fn the_api_runs_the_engine_steps(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "the_api_runs_the_engine_steps").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;
@@ -1765,6 +1808,9 @@ async fn the_api_runs_the_engine_steps(pool: &Pool) {
 
 /// Two creates of one slug at once: one tenant, one clear refusal.
 async fn concurrent_creates_make_one_tenant(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "concurrent_creates_make_one_tenant").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
     let env = Env::new(pool).await;

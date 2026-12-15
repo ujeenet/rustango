@@ -240,6 +240,13 @@ async fn drop_refuses_protected_names(admin: &ServerAdmin) {
 async fn probe_reports_rights(admin: &ServerAdmin, admin_url: Option<&str>) {
     let report = admin.probe().await.expect("probe");
     assert!(report.can_login);
+    if let Some(gate) = report.version_gate() {
+        // Before PostgreSQL 15 the server refuses tenant databases, and says so.
+        assert!(report.pg_major.is_some_and(|m| m < 15), "{report:?}");
+        assert_eq!(report.blocker(), Some(gate));
+        eprintln!("skipping the rest of `probe_reports_rights`: {gate}");
+        return;
+    }
     assert!(report.can_create_database, "{report:?}");
     assert!(report.can_create_user, "{report:?}");
     assert!(report.can_grant, "{report:?}");

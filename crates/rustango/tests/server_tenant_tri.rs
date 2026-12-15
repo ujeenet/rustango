@@ -19,6 +19,7 @@ use rustango::tenancy::server_admin::{tenant_login_name, ServerAdmin};
 use rustango::tenancy::{
     db_server, DbServerSpec, TenancyError, TenantDatabase, TenantPools, TlsMode,
 };
+use rustango::testkit::matrix::Needs;
 use rustango::tri_dialect_test;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -444,6 +445,9 @@ fn write_migrations(dir: &Path) {
 /// The server admin drops the database and the login, then the record
 /// and the row; the CLI prints every step and the run records them.
 async fn purge_drops_a_server_tenant_as_the_admin(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "purge_drops_a_server_tenant_as_the_admin").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     prepare();
     let env = Env::new(pool).await;
@@ -495,6 +499,9 @@ async fn purge_drops_a_server_tenant_as_the_admin(pool: &Pool) {
 
 /// The tenant's own sessions, opened by another pod's pools, are ended.
 async fn purge_ends_the_tenants_sessions_on_other_pods(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "purge_ends_the_tenants_sessions_on_other_pods").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     prepare();
     let env = Env::new(pool).await;
@@ -517,6 +524,9 @@ async fn purge_ends_the_tenants_sessions_on_other_pods(pool: &Pool) {
 /// the drop. MySQL drops a database with sessions in it, so only Postgres
 /// had the race; SQLite deletes the file whatever holds it open.
 async fn purge_wins_against_a_pod_that_reconnects(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "purge_wins_against_a_pod_that_reconnects").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     prepare();
     let env = Env::new(pool).await;
@@ -552,6 +562,9 @@ async fn purge_wins_against_a_pod_that_reconnects(pool: &Pool) {
 /// A tenant whose URL was moved off the recorded database is refused
 /// before anything changes, by purge and by rotation.
 async fn a_moved_tenant_is_refused_before_anything_changes(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "a_moved_tenant_is_refused_before_anything_changes").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     prepare();
     let env = Env::new(pool).await;
@@ -907,6 +920,10 @@ async fn adopt_resumes_a_stopped_hand_over(pool: &Pool) {
 /// MySQL: an object a stopped run left missing is put back first, by the
 /// next run, from what the first one kept.
 async fn adopt_puts_back_what_a_stopped_run_dropped(pool: &Pool) {
+    // Without SYSTEM_USER the tenant login may rebuild the admin's routine.
+    if Needs::SystemUser.unmet(pool, "adopt_puts_back_what_a_stopped_run_dropped").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     prepare();
     let env = Env::new(pool).await;
@@ -1113,6 +1130,9 @@ impl Console {
 /// The tenant page offers no password rotation (logins rotate with
 /// `ensure-tenant-roles`); a purge runs on the run page, step by step.
 async fn the_console_purges_through_the_run_page(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "the_console_purges_through_the_run_page").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     prepare();
     let env = Env::new(pool).await;
@@ -1143,6 +1163,9 @@ async fn the_console_purges_through_the_run_page(pool: &Pool) {
 /// One purge or rotation at a time per tenant; the record goes after the row,
 /// so a retry still finds it.
 async fn operations_wait_for_each_other_and_the_record_goes_last(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "operations_wait_for_each_other_and_the_record_goes_last").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     prepare();
     let env = Env::new(pool).await;
@@ -1180,6 +1203,9 @@ async fn operations_wait_for_each_other_and_the_record_goes_last(pool: &Pool) {
 
 /// Another tenant's URL that can't be read might name this database: refused.
 async fn an_unreadable_tenant_url_blocks_the_drop(pool: &Pool) {
+    if Needs::TenantDatabases.unmet(pool, "an_unreadable_tenant_url_blocks_the_drop").await {
+        return;
+    }
     let _g = env_lock().lock().await;
     prepare();
     let env = Env::new(pool).await;

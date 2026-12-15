@@ -366,6 +366,46 @@ fn hardening(kind: DialectKind, own: Rights) -> &'static [Harden] {
     }
 }
 
+/// Where `who` may create objects in `on`'s database.
+pub(super) async fn writable(
+    e: &dyn LoginEmitter,
+    on: &mut On<'_>,
+    who: Grantee<'_>,
+) -> Result<Vec<Held>, LoginError> {
+    let Some(q) = e.writable_by_sql(who) else {
+        return Ok(Vec::new());
+    };
+    let rows: Vec<Row> = on.query(&q, LoginStep::Harden).await?;
+    Ok(rows.into_iter().map(Held::from).collect())
+}
+
+/// PUBLIC's TEMP and schema CREATE taken back where `on`'s login may. A
+/// tenant beside this one may revoke the same grant at once: its `XX000`
+/// means it went first.
+pub(super) async fn revoke_public_writes(
+    e: &dyn LoginEmitter,
+    caps: &ServerCaps,
+    on: &mut On<'_>,
+) -> Result<(), LoginError> {
+    let mut tries = 0;
+    loop {
+        let mut done = Ok(());
+        for h in writable(e, on, Grantee::Public).await? {
+            for sql in e.revoke_held_sql(caps, &h, Grantee::Public) {
+                done = on.exec(&sql, LoginStep::Harden).await;
+                if done.is_err() {
+                    break;
+                }
+            }
+        }
+        tries += 1;
+        match done {
+            Err(LoginError::Step { code: Some(c), .. }) if c == "XX000" && tries < 3 => {}
+            other => return other,
+        }
+    }
+}
+
 /// Refuse when PUBLIC (`public`) or the login (`own`) may create objects.
 pub(crate) fn can_create(
     emitter: &dyn LoginEmitter,
@@ -922,8 +962,8 @@ impl LoginAdmin {
     /// [`LoginError::CanCreate`] with the owner's fix, or a failed step.
     pub(crate) async fn harden_public(&self) -> Result<(), LoginError> {
         let mut on = On::Pool(&self.pool);
-        Box::pin(self.revoke_public_writes(&mut on)).await?;
-        let public = self.writable(&mut on, Grantee::Public).await?;
+        Box::pin(revoke_public_writes(self.emitter, &self.caps, &mut on)).await?;
+        let public = writable(self.emitter, &mut on, Grantee::Public).await?;
         can_create(self.emitter, &self.caps, "every role", &public, &[], None)
     }
 
@@ -970,11 +1010,11 @@ impl LoginAdmin {
                     let schema = plan.scope().schema_parts().map(|(_, s)| s);
                     on.lock_down_ledgers(schema, login.name().as_str()).await?;
                 }
-                Harden::RevokePublicWrites => self.revoke_public_writes(on).await?,
+                Harden::RevokePublicWrites => revoke_public_writes(self.emitter, &self.caps, on).await?,
                 Harden::RefuseWritable => {
                     let account = login.account();
-                    let public = self.writable(on, Grantee::Public).await?;
-                    let own = self.writable(on, Grantee::Account(&account)).await?;
+                    let public = writable(self.emitter, on, Grantee::Public).await?;
+                    let own = writable(self.emitter, on, Grantee::Account(&account)).await?;
                     can_create(
                         self.emitter,
                         &self.caps,
@@ -987,40 +1027,6 @@ impl LoginAdmin {
             }
         }
         Ok(())
-    }
-
-    /// Where `who` may create objects in `on`'s database.
-    async fn writable(&self, on: &mut On<'_>, who: Grantee<'_>) -> Result<Vec<Held>, LoginError> {
-        let Some(q) = self.emitter.writable_by_sql(who) else {
-            return Ok(Vec::new());
-        };
-        let rows: Vec<Row> = on.query(&q, LoginStep::Harden).await?;
-        Ok(rows.into_iter().map(Held::from).collect())
-    }
-
-    /// PUBLIC's TEMP and schema CREATE taken back. A tenant beside this
-    /// one may revoke the same grant at once: its `XX000` means it went first.
-    async fn revoke_public_writes(&self, on: &mut On<'_>) -> Result<(), LoginError> {
-        let mut tries = 0;
-        loop {
-            let mut done = Ok(());
-            for h in self.writable(on, Grantee::Public).await? {
-                for sql in self
-                    .emitter
-                    .revoke_held_sql(&self.caps, &h, Grantee::Public)
-                {
-                    done = on.exec(&sql, LoginStep::Harden).await;
-                    if done.is_err() {
-                        break;
-                    }
-                }
-            }
-            tries += 1;
-            match done {
-                Err(LoginError::Step { code: Some(c), .. }) if c == "XX000" && tries < 3 => {}
-                other => return other,
-            }
-        }
     }
 
     /// Log in as `login` and run one query; with `create`, also create and
@@ -1816,7 +1822,7 @@ impl LoginAdmin {
 }
 
 /// The admin's pinned connection, holding one login's lock.
-struct Locked {
+pub(super) struct Locked {
     conn: PoolConn,
     emitter: &'static dyn LoginEmitter,
     login: Login,
@@ -1853,7 +1859,7 @@ impl Locked {
 
 /// Where a step runs: the connection holding the login's lock, or a pool
 /// apart from the admin's (inside a tenant database, or the owner's).
-enum On<'a> {
+pub(super) enum On<'a> {
     Locked(&'a mut Locked),
     Pool(&'a Pool),
 }

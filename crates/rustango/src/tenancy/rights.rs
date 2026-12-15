@@ -211,12 +211,8 @@ impl RightsReport {
                     .as_ref()
                     .map_or_else(|| "the login is refused".to_owned(), |d| d.summary()),
             );
-        } else if p.pg_major.is_some_and(|m| m < 15) {
-            r.gate = Some(
-                "PostgreSQL 15 or later is needed: before 15 every login may create tables \
-                 in the shared databases."
-                    .into(),
-            );
+        } else if let Some(gate) = p.version_gate() {
+            r.gate = Some(format!("{gate}."));
         }
         r
     }

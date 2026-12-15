@@ -586,6 +586,8 @@ async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
         format!("CREATE ROLE {} LOGIN CREATEROLE PASSWORD 'pw'", q(&reg)),
         format!("CREATE ROLE {}", q(&other)),
         format!("GRANT CREATE ON DATABASE {} TO {}", q(&db), q(&reg)),
+        // PG 14's default, on every version: only the owner may take it back.
+        "GRANT CREATE ON SCHEMA public TO PUBLIC".to_owned(),
     ] {
         raw_execute_pool(&sql, Vec::new(), &root).await.unwrap();
     }
@@ -613,15 +615,27 @@ async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
     let plan = GrantPlan::for_tenant(&TenantAuth::Schema(scope.clone()), &[], &[], Migrates::Registry)
         .unwrap();
     let a = LoginAdmin::over("acme", &registry).await.expect("over");
-    a.ensure(
-        &login,
-        &plan,
-        Grantor::Admin,
-        ProbeAt::Beside(&registry),
-        &Fleet::new(&plan, []),
-    )
-    .await
-    .expect("ensure beside a table it may not grant");
+    let fleet = Fleet::new(&plan, []);
+    let ensure = || {
+        a.ensure(
+            &login,
+            &plan,
+            Grantor::Admin,
+            ProbeAt::Beside(&registry),
+            &fleet,
+        )
+    };
+    let refused = ensure().await;
+    let Err(LoginError::CanCreate { fix_sql, .. }) = refused else {
+        panic!("PUBLIC's CREATE on public: {refused:?}");
+    };
+    assert_eq!(fix_sql, [r#"REVOKE CREATE ON SCHEMA "public" FROM PUBLIC"#]);
+    for sql in &fix_sql {
+        raw_execute_pool(sql, Vec::new(), &root).await.unwrap();
+    }
+    ensure()
+        .await
+        .expect("ensure beside a table it may not grant");
     assert_eq!(
         readiness(&registry, login.login(), &scope).await.unwrap(),
         Readiness::Ready
@@ -709,7 +723,8 @@ async fn check_probes_create(var: &str, backend: &str) {
             r.grantee()
         )
     } else {
-        format!("REVOKE CREATE ON SCHEMA public FROM {}", r.grantee())
+        // PG 14 and older also grant it to PUBLIC, which the login inherits.
+        format!("REVOKE CREATE ON SCHEMA public FROM {}, PUBLIC", r.grantee())
     };
     let inside = Pool::connect_admin(&r.admin_url, Some(&r.db), T)
         .await

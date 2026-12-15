@@ -173,6 +173,7 @@ impl LoginEmitter for Postgres {
             is_mariadb: false,
             dual_passwords: false,
             partial_revokes: false,
+            system_user: false,
             log_bin: false,
             log_bin_trust_function_creators: false,
         }

@@ -23,6 +23,9 @@ pub(crate) struct ServerCaps {
     pub(crate) dual_passwords: bool,
     /// MySQL `partial_revokes`: `_` and `\` in a grant's database are literal.
     pub(crate) partial_revokes: bool,
+    /// MySQL 8.0.16+ `SYSTEM_USER`: what such an account defined only its
+    /// peers may change. MariaDB has none.
+    pub(crate) system_user: bool,
     pub(crate) log_bin: bool,
     pub(crate) log_bin_trust_function_creators: bool,
 }
