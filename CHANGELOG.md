@@ -34,6 +34,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `tenancy::logins`: the types for tenant logins on every backend: `LoginDeriver` (with `LoginScope` and `LoginGeneration`), `TenantLogin`, `TenantUrl` and `LoginError` (`TenancyError::Login`). A database scope hashes its server too, so same-named databases on two servers get two logins; `TenantUrl` refuses query keys that re-route the login (`user`, `dbname`, `host`, …).
 - `TenantPools::login_secrets(LoginDeriver)` on every backend; schema roles derive from their org's `login_generation`.
 - `Org.login_generation` (default 0) rotates one tenant's derived login password; the `rustango_orgs` fingerprint includes it, so other pods rebuild that tenant's pools. It is read-only in the admin and the operator console.
+- `ConsoleAccess` (`TenantAdminBuilder::console_access`, `server::Builder::admin_console_access`): `AccessAdmin` (default), `SuperusersOnly` or `AnyActiveUser`. A password or SSO sign-in that lands on the tenant admin without access gets no session and a refusal on the login page (with the tenant's `access_denied_message`); one that lands on an app page keeps its session. `AuthFailureReason::NoAccess`, SSO audit rule `console_access`.
+- `check --deploy` warns when a tenant provider signs users up but no default role grants `auth.access_admin` and no role map or landing rule sends them elsewhere.
 - `ConnectFault::LoginNotAllowed`: the server lets the login in from nowhere here (PostgreSQL `28000`, MySQL `1130`).
 - `RunKind::AdoptLogin` and `RunKind::RotateLogin` for login runs; `rotate_password` rows still read as `RotatePassword`.
 - Database tenants whose URL names their `rgo_t_` login get its password filled in. Pools, `migrate-tenants`, background pools, decommission, `migrate-tenant-storage` and the console's connection test fall back to `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS`'s on a refused password; a missing login is `LoginError::NotEnsured`, a login other than the recorded one `LoginError::RecordMismatch`. The secret is read only for such tenants.
@@ -52,6 +54,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `tenancy::sso` is public and builds with `tenancy` + `sso` (no longer `admin-sso`), so member-only builds get the shared-provider registry table.
 - A shared provider offered on member pages links accounts by email only when the tenant has an override row for it.
 - The tenant admin login lists nothing when either provider table cannot be read, instead of the other side's rows alone.
+- `require_access_admin(bool)` and `admin_require_access_admin(bool)` are deprecated; they map to `ConsoleAccess::AccessAdmin` / `AnyActiveUser`.
 - `create-tenant --server` (and the console, API and webhook equivalents) creates the tenant's derived login through the login service, not a slug login with a random password, and stores its URL without a password.
 - Admin connections (`Pool::connect_admin`, so `ServerAdmin` and saved servers) log no statements, slow ones included: login SQL carries passwords.
 - While `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` is set, every tenant pool on a derived login (schema roles included) is rebuilt after `org_change_settles_within`, not only one on the previous secret after 30 s.

@@ -17,7 +17,9 @@ use rustango::tenancy::tenant_console::{
     encode, PasswordFingerprint, SessionSecret, TenantSessionPayload, COOKIE_NAME,
 };
 use rustango::tenancy::{
-    admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, SubdomainResolver, TenantPools,
+    admin::{ConsoleAccess, TenantAdminBuilder},
+    routes::RouteConfig,
+    ChainResolver, SubdomainResolver, TenantPools,
 };
 use rustango::Model;
 use tower::ServiceExt;
@@ -132,7 +134,7 @@ fn unique(prefix: &str) -> String {
 
 struct Env {
     admin: axum::Router,
-    /// The same admin with `require_access_admin(false)`.
+    /// The same admin with `ConsoleAccess::AnyActiveUser`.
     admin_open: axum::Router,
     tenant: rustango::sql::Pool,
     secret: SessionSecret,
@@ -212,7 +214,11 @@ async fn boot() -> Env {
             ChainResolver::new().push(SubdomainResolver::new("app.test")),
         )
         .routes(RouteConfig::legacy())
-        .require_access_admin(required)
+        .console_access(if required {
+            ConsoleAccess::AccessAdmin
+        } else {
+            ConsoleAccess::AnyActiveUser
+        })
         .with_session(secret.clone())
         .build()
     };
@@ -982,7 +988,7 @@ fn get_req(env: &Env, uri: &str, cookie: &str) -> Request<Body> {
 }
 
 /// A signed-in non-superuser without `auth.access_admin` gets a 403;
-/// with `require_access_admin(false)` they get in.
+/// with `ConsoleAccess::AnyActiveUser` they get in.
 #[tokio::test]
 async fn the_admin_needs_access_admin() {
     let env = boot().await;

@@ -927,7 +927,7 @@ To pull secrets from Vault, AWS Secrets Manager, or GCP Secret Manager, implemen
 These refuse the unsafe choice unless you opt out, so you do not have to remember them.
 
 - **`HeaderResolver` on prod.** With `RUSTANGO_ENV=prod`, a `HeaderResolver` with neither `.allow_only([..])` nor `.allow_any_tenant("reason")` stops the boot (`TenancyError::OpenHeaderResolver`). `ChainResolver::push` and `TenantAdminBuilder::build` panic for it too. A resolver that wraps another should forward `OrgResolver::check_boot`.
-- **Tenant admin login.** `TenantAdminBuilder::build()` compiles only after `.with_session(secret)` or `.without_auth("reason")`; the reason is logged at boot. A non-superuser enters only with `auth.access_admin`; opt out with `require_access_admin(false)`. See [admin](admin.md).
+- **Tenant admin login.** `TenantAdminBuilder::build()` compiles only after `.with_session(secret)` or `.without_auth("reason")`; the reason is logged at boot. A non-superuser enters only with `auth.access_admin` (`ConsoleAccess`); a sign-in that lands on the admin without it gets no session. See [admin](admin.md).
 - **ViewSet bodies.** A create or update reads only `application/json`; anything else is a 415. `accept_forms()` reads urlencoded again, and then you add a CSRF layer for cookie or Basic auth. See [ViewSets](viewsets.md).
 - **Grant tables.** `rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles` and `rustango_user_permissions`, and the four agent skill tables, are admin-only: a ViewSet or template view panics at mount on them.
 - **Grants.** A non-superuser changes only codenames they hold, never their own, and every change is audited. See [auth backends](auth-backends.md#who-is-granting).

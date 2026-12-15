@@ -1804,6 +1804,7 @@ jobs:
           binary(=password_hasher_chain_tri) |
           binary(=logout_revokes_sessions_tri) |
           binary(=tenant_admin_state_tri) |
+          binary(=console_access_tri) |
           binary(=operator_last_active_tri) |
           binary(=basic_auth_cache_tri) |
           binary(=two_tenants_tri) |

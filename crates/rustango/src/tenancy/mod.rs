@@ -55,6 +55,8 @@ pub mod __sealed {
 }
 
 pub mod admin;
+/// Who may enter the tenant console, and where its sessions are minted.
+pub(crate) mod console_access;
 // Agents + skills are an MCP-only concept (the grant unit for tool
 // authorization). Gated behind `mcp` so non-MCP tenancy projects don't
 // compile the models, register them for `makemigrations`, or carry their

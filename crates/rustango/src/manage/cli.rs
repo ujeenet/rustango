@@ -2977,7 +2977,9 @@ fn tenant_admin_settings<DB: crate::tenancy::TenantDb>(
         builder = builder.admin_read_only(s.admin.read_only_tables.iter().cloned());
     }
     if let Some(required) = s.admin.require_access_admin {
-        builder = builder.admin_require_access_admin(required);
+        builder = builder.admin_console_access(
+            crate::tenancy::admin::ConsoleAccess::from_required(required),
+        );
     }
     builder
 }

@@ -36,7 +36,7 @@ pub struct Builder<DB: TenantDb> {
     migrator: Option<(sqlx::Pool<DB>, String)>,
     pub(crate) show_only: Vec<String>,
     pub(crate) read_only: Vec<String>,
-    admin_require_access_admin: bool,
+    admin_console_access: crate::tenancy::admin::ConsoleAccess,
     admin_title: Option<String>,
     pub(crate) admin_subtitle: Option<String>,
     api: Option<ApiRouter>,
@@ -194,7 +194,7 @@ impl<DB: TenantDb> Builder<DB> {
             migrator: None,
             show_only: Vec::new(),
             read_only: Vec::new(),
-            admin_require_access_admin: true,
+            admin_console_access: crate::tenancy::admin::ConsoleAccess::AccessAdmin,
             admin_title: None,
             admin_subtitle: None,
             api: None,
@@ -686,12 +686,24 @@ impl<DB: TenantDb> Builder<DB> {
         self
     }
 
-    /// Whether a non-superuser needs `auth.access_admin` to enter the tenant
-    /// admin. Same as [`TenantAdminBuilder::require_access_admin`]; on by default.
+    /// Who may enter the tenant admin. Same as
+    /// [`TenantAdminBuilder::console_access`]; default `AccessAdmin`.
     #[must_use]
-    pub fn admin_require_access_admin(mut self, required: bool) -> Self {
-        self.admin_require_access_admin = required;
+    pub fn admin_console_access(mut self, rule: crate::tenancy::admin::ConsoleAccess) -> Self {
+        self.admin_console_access = rule;
         self
+    }
+
+    /// `true` is `ConsoleAccess::AccessAdmin`, `false` `ConsoleAccess::AnyActiveUser`.
+    #[deprecated(
+        since = "0.96.0",
+        note = "use `admin_console_access(ConsoleAccess::..)`"
+    )]
+    #[must_use]
+    pub fn admin_require_access_admin(self, required: bool) -> Self {
+        self.admin_console_access(crate::tenancy::admin::ConsoleAccess::from_required(
+            required,
+        ))
     }
 
     /// Make these tables read-only in the tenant admin: its write routes
@@ -1029,7 +1041,7 @@ impl<DB: TenantDb> Builder<DB> {
         )
         .routes(self.routes.clone())
         .link_apex(link_apex.clone())
-        .require_access_admin(self.admin_require_access_admin);
+        .console_access(self.admin_console_access);
         let brand_storage = self
             .brand_storage
             .unwrap_or_else(crate::tenancy::branding::default_brand_storage);
