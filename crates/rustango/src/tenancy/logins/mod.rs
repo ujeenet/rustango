@@ -17,6 +17,8 @@ pub(crate) use admin::{
 #[allow(unused_imports)] // used by the login service next
 pub(crate) use auth::{LoginSupport, TenantAuth};
 pub(crate) use pool::PoolLogin;
+#[cfg(feature = "postgres")]
+pub(crate) use pool::{refused_login, wrong_password};
 pub use derive::{
     LoginDeriver, LoginGeneration, LoginScope, SecretError, SecretProblem, TenantLogin,
     ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV,

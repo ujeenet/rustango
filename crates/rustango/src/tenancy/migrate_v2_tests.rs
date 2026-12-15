@@ -4279,58 +4279,87 @@ async fn dbmigrate_routes_in_db_mode<DB: TenantDb>(
     registry.close().await;
 }
 
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn dbmigrate_routes_through_the_fleet_in_db_mode_postgres() {
-    let _g = serial().lock().await;
-    let Some(admin) = crate::testkit::matrix::live_url("DATABASE_URL", "postgres") else {
-        return;
+/// The fleet run nests about 2 MiB deep in a debug build, a test thread's
+/// whole stack: run it on the 8 MiB `#[rustango::main]` gives the CLI.
+fn on_main_stack<F, Fut>(body: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()>,
+{
+    let run = move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(body());
     };
-    let (r, a, b) = (
-        Scratch::create(&admin, "clr").await,
-        Scratch::create(&admin, "cla").await,
-        Scratch::create(&admin, "clb").await,
-    );
-    dbmigrate_routes_in_db_mode::<sqlx::Postgres>(
-        r.url.clone(),
-        [a.url.clone(), b.url.clone()],
-        crate::core::tenant::BackendKind::Postgres,
-    )
-    .await;
+    let thread = std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(run)
+        .unwrap();
+    if let Err(panic) = thread.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+fn dbmigrate_routes_through_the_fleet_in_db_mode_postgres() {
+    on_main_stack(|| async {
+        let _g = serial().lock().await;
+        let Some(admin) = crate::testkit::matrix::live_url("DATABASE_URL", "postgres") else {
+            return;
+        };
+        let (r, a, b) = (
+            Scratch::create(&admin, "clr").await,
+            Scratch::create(&admin, "cla").await,
+            Scratch::create(&admin, "clb").await,
+        );
+        dbmigrate_routes_in_db_mode::<sqlx::Postgres>(
+            r.url.clone(),
+            [a.url.clone(), b.url.clone()],
+            crate::core::tenant::BackendKind::Postgres,
+        )
+        .await;
+    });
 }
 
 #[cfg(feature = "mysql")]
-#[tokio::test]
-async fn dbmigrate_routes_through_the_fleet_in_db_mode_mysql() {
-    let _g = serial().lock().await;
-    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
-        return;
-    };
-    let (r, a, b) = (
-        Scratch::create(&admin, "clr").await,
-        Scratch::create(&admin, "cla").await,
-        Scratch::create(&admin, "clb").await,
-    );
-    dbmigrate_routes_in_db_mode::<sqlx::MySql>(
-        r.url.clone(),
-        [a.url.clone(), b.url.clone()],
-        crate::core::tenant::BackendKind::MySql,
-    )
-    .await;
+#[test]
+fn dbmigrate_routes_through_the_fleet_in_db_mode_mysql() {
+    on_main_stack(|| async {
+        let _g = serial().lock().await;
+        let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+            return;
+        };
+        let (r, a, b) = (
+            Scratch::create(&admin, "clr").await,
+            Scratch::create(&admin, "cla").await,
+            Scratch::create(&admin, "clb").await,
+        );
+        dbmigrate_routes_in_db_mode::<sqlx::MySql>(
+            r.url.clone(),
+            [a.url.clone(), b.url.clone()],
+            crate::core::tenant::BackendKind::MySql,
+        )
+        .await;
+    });
 }
 
 #[cfg(feature = "sqlite")]
-#[tokio::test]
-async fn dbmigrate_routes_through_the_fleet_in_db_mode_sqlite() {
-    let _g = serial().lock().await;
-    let dir = tempfile::tempdir().unwrap();
-    let url = |n: &str| format!("sqlite:{}?mode=rwc", dir.path().join(n).display());
-    dbmigrate_routes_in_db_mode::<sqlx::Sqlite>(
-        url("registry.db"),
-        [url("a.db"), url("b.db")],
-        crate::core::tenant::BackendKind::Sqlite,
-    )
-    .await;
+#[test]
+fn dbmigrate_routes_through_the_fleet_in_db_mode_sqlite() {
+    on_main_stack(|| async {
+        let _g = serial().lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let url = |n: &str| format!("sqlite:{}?mode=rwc", dir.path().join(n).display());
+        dbmigrate_routes_in_db_mode::<sqlx::Sqlite>(
+            url("registry.db"),
+            [url("a.db"), url("b.db")],
+            crate::core::tenant::BackendKind::Sqlite,
+        )
+        .await;
+    });
 }
 
 /// `dbmigrate --help` from the tenancy CLI dials no registry.

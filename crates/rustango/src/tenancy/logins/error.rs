@@ -309,30 +309,6 @@ impl LoginError {
             code: driver_code(e),
         }
     }
-
-    /// A wrong password, as after a secret rotation. Not `28000`: pg_hba
-    /// or a role that may not log in, which no password fixes.
-    #[cfg(feature = "postgres")]
-    pub(crate) fn is_wrong_password(e: &crate::sql::sqlx::Error) -> bool {
-        use crate::sql::connect_diagnosis::{classify, ConnectFault};
-        classify("", e) == ConnectFault::AuthFailed
-    }
-
-    /// `e` from logging in as `login`, typed by its fault; other errors
-    /// pass through.
-    #[cfg(feature = "postgres")]
-    pub(crate) fn of_login(
-        login: &super::TenantLogin,
-        e: crate::sql::sqlx::Error,
-    ) -> crate::tenancy::TenancyError {
-        use crate::sql::connect_diagnosis::{classify, ConnectFault};
-        let name = login.login().name().clone();
-        match classify("", &e) {
-            ConnectFault::LoginNotAllowed => Self::LoginRefused { login: name }.into(),
-            ConnectFault::AuthFailed => Self::SecretMismatch { login: name }.into(),
-            _ => e.into(),
-        }
-    }
 }
 
 /// The SQLSTATE (MySQL: the error number) of a driver error.
@@ -520,14 +496,14 @@ mod login_failure_tests {
     #[test]
     fn only_28p01_is_a_bad_password() {
         let err = |code| sqlx::Error::Database(Box::new(Refused(code)));
-        assert!(LoginError::is_wrong_password(&err("28P01")));
-        assert!(!LoginError::is_wrong_password(&err("28000")));
+        assert!(super::super::wrong_password(&err("28P01")));
+        assert!(!super::super::wrong_password(&err("28000")));
         assert!(matches!(
-            LoginError::of_login(&role(7, "app"), err("28000")),
+            crate::tenancy::pools::role_refused(&role(7, "app"), err("28000")),
             TenancyError::Login(LoginError::LoginRefused { .. })
         ));
         assert!(matches!(
-            LoginError::of_login(&role(7, "app"), err("28P01")),
+            crate::tenancy::pools::role_refused(&role(7, "app"), err("28P01")),
             TenancyError::Login(LoginError::SecretMismatch { .. })
         ));
     }

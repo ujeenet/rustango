@@ -5,7 +5,9 @@ use super::*;
 use crate::auth::signed_cookie::SessionSecret;
 use crate::core::tenant::BackendKind;
 use crate::sql::{raw_query_pool, Pool};
-use crate::tenancy::logins::{Fleet, Grantor, LiveRun, LoginDeriver, LoginError, RUN_SECRET};
+use crate::tenancy::logins::{
+    Fleet, Grantor, LiveRun, LoginDeriver, LoginError, ProbeAt, RUN_SECRET,
+};
 
 fn secret(bytes: [u8; 32]) -> SessionSecret {
     SessionSecret::from_bytes(bytes.to_vec())
@@ -44,7 +46,7 @@ async fn the_previous_secret_logs_in_and_expires<DB: TenantDb>(var: &str, backen
         return;
     };
     let a = r.admin().await;
-    a.ensure(&r.login, &r.plan, Grantor::Admin, &r.url, &Fleet::new(&r.plan, []))
+    a.ensure(&r.login, &r.plan, Grantor::Admin, ProbeAt::Url(&r.url), &Fleet::new(&r.plan, []))
         .await
         .expect("ensure on the old secret");
     a.close().await;
@@ -86,7 +88,7 @@ async fn migrate_and_background_log_in_mid_rotation<DB: TenantDb>(var: &str, bac
         return;
     };
     let a = r.admin().await;
-    a.ensure(&r.login, &r.plan, Grantor::Admin, &r.url, &Fleet::new(&r.plan, []))
+    a.ensure(&r.login, &r.plan, Grantor::Admin, ProbeAt::Url(&r.url), &Fleet::new(&r.plan, []))
         .await
         .expect("ensure on the old secret");
     a.close().await;

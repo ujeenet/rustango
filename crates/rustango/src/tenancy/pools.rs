@@ -451,6 +451,20 @@ impl LoginSecrets {
     }
 }
 
+/// A schema role's refused connect, typed. The pool set the role up, so a
+/// refused password is a changed secret; other errors pass through.
+#[cfg(feature = "postgres")]
+pub(crate) fn role_refused(role: &TenantLogin, err: sqlx::Error) -> TenancyError {
+    let fault = crate::sql::connect_diagnosis::classify("", &err);
+    let secret_changed = || super::logins::LoginError::SecretMismatch {
+        login: role.login().name().clone(),
+    };
+    match super::logins::refused_login(role, fault, secret_changed) {
+        Some(refused) => refused.into(),
+        None => err.into(),
+    }
+}
+
 /// How long a pool logging in with a derived password lives while a
 /// previous secret is set: a rotation reaches every pod within it.
 fn rotation_ttl() -> std::time::Duration {
@@ -2461,9 +2475,7 @@ impl TenantPools<sqlx::Postgres> {
             Err(TenancyError::Driver(e)) => e,
             Err(e) => return Err(e),
         };
-        // TODO: use the shared tenant-pool helpers (`wrong_password`, `refused`)
-        // once they land, and drop these two from `LoginError`.
-        if super::logins::LoginError::is_wrong_password(&err) {
+        if super::logins::wrong_password(&err) {
             if let Some(previous) = role.on_previous() {
                 if let Ok(pool) = path
                     .connect(base, options(), Some(&previous), Apply::Startup)
@@ -2473,7 +2485,7 @@ impl TenantPools<sqlx::Postgres> {
                 }
             }
         }
-        Err(super::logins::LoginError::of_login(&role, err))
+        Err(role_refused(&role, err))
     }
 
     /// [`TenantPools::background_pool`] for a schema tenant: its cached

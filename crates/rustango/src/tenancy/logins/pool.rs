@@ -280,7 +280,6 @@ impl PoolLogin {
             slug: slug.to_owned(),
         };
         match fault {
-            ConnectFault::AuthFailed => Some(not_ensured()),
             // MySQL answers 1044 alike for a missing database and one the
             // login has no rights on; a derived login's database is its own.
             ConnectFault::NoSuchDatabase
@@ -288,12 +287,26 @@ impl PoolLogin {
             {
                 Some(not_ensured())
             }
-            // PG under trust/peer reports a missing role as 28000 too.
-            ConnectFault::LoginNotAllowed => Some(LoginError::LoginRefused {
-                login: login.login().name().clone(),
-            }),
-            _ => None,
+            fault => refused_login(login, fault, not_ensured),
         }
+    }
+}
+
+/// A connect refused to `login`, typed: `auth_failed` for a refused password
+/// (what that means depends on who set the login up), [`LoginError::LoginRefused`]
+/// when the server refuses the login itself. `None` for any other fault.
+pub(crate) fn refused_login(
+    login: &TenantLogin,
+    fault: ConnectFault,
+    auth_failed: impl FnOnce() -> LoginError,
+) -> Option<LoginError> {
+    match fault {
+        ConnectFault::AuthFailed => Some(auth_failed()),
+        // PG under trust/peer reports a missing role as 28000 too.
+        ConnectFault::LoginNotAllowed => Some(LoginError::LoginRefused {
+            login: login.login().name().clone(),
+        }),
+        _ => None,
     }
 }
 
