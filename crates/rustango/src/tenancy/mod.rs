@@ -89,6 +89,9 @@ pub mod manage;
 /// `SsoProvider` rows — builds with `tenancy + sso`, no admin required.
 #[cfg(all(feature = "tenancy", feature = "sso"))]
 pub mod member_auth;
+/// One central callback host for shared SSO providers.
+#[cfg(all(feature = "tenancy", feature = "sso"))]
+pub mod sso_central;
 /// One-time codes that hand a finished member SSO sign-in to an app's own
 /// frontend, bound to the tenant and the browser.
 #[cfg(all(feature = "tenancy", feature = "sso"))]
@@ -134,7 +137,7 @@ pub mod provision_store;
 pub mod provision_webhook;
 pub(crate) mod resolver;
 mod resolver_cache;
-#[cfg(feature = "mcp")]
+#[cfg(any(feature = "mcp", feature = "sso"))]
 pub(crate) use resolver::active_org_by_id;
 pub mod routes;
 mod schema_name;

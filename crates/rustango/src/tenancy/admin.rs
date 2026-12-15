@@ -647,6 +647,19 @@ async fn handle_request<DB: TenantDb>(
             let sso_prefix = format!("{}/sso/", routes.login_url);
             if let Some(rest) = path.strip_prefix(&sso_prefix) {
                 let registry_pool = pools.registry_pool();
+                if let Some(slug) = rest.strip_suffix("/handoff") {
+                    return super::sso::tenant_sso_handoff(
+                        &org,
+                        slug,
+                        &cfg.secret,
+                        &pool,
+                        &registry_pool,
+                        routes,
+                        cookie_path,
+                        &parts,
+                    )
+                    .await;
+                }
                 if let Some(slug) = rest.strip_suffix("/callback") {
                     return super::sso::tenant_sso_callback(
                         &org,

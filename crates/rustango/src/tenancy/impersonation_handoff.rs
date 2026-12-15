@@ -52,6 +52,18 @@ const HANDOFF_DOMAIN_TAG: &[u8] = b"rustango-impersonation-handoff-v1";
 #[cfg(feature = "sso")]
 pub(crate) const APP_CODE_TAG: &[u8] = b"rustango-sso-app-code-v1";
 
+/// Signature domain of a tenant's start of a central sign-in ([`super::sso_central`]).
+#[cfg(feature = "sso")]
+pub(crate) const START_TAG: &[u8] = b"rustango-sso-central-start-v1";
+
+/// Signature domain of the central host's flow cookie.
+#[cfg(feature = "sso")]
+pub(crate) const CENTRAL_FLOW_TAG: &[u8] = b"rustango-sso-central-flow-v1";
+
+/// Signature domain of the central host's hand-back to the tenant.
+#[cfg(feature = "sso")]
+pub(crate) const FINISH_TAG: &[u8] = b"rustango-sso-handoff-v1";
+
 /// Token lifetime, 60 seconds. Click, redirect, redeem: nothing real
 /// takes longer, and a wider window only helps an attacker.
 pub const HANDOFF_TTL_SECS: i64 = 60;

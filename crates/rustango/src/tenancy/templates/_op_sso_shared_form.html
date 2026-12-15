@@ -111,11 +111,18 @@
       </td>
     </tr>
     <tr>
-      <th><label for="sso_surfaces">{{ label.surfaces }}</label></th>
+      <th><label for="sso_pages">{{ label.pages }}</label></th>
       <td>
-        <input type="text" id="sso_surfaces" name="surfaces" maxlength="255"
-               value="{{ f.surfaces }}">
-        <div class="field-helper">{{ help.surfaces | help_html | safe }}</div>
+        <input type="text" id="sso_pages" name="pages" maxlength="255"
+               value="{{ f.pages }}">
+        <div class="field-helper">{{ help.pages | help_html | safe }}</div>
+      </td>
+    </tr>
+    <tr>
+      <th><label for="sso_central_callback">{{ label.central_callback }}</label></th>
+      <td>
+        <input type="checkbox" id="sso_central_callback" name="central_callback"{% if f.central_callback == "on" %} checked{% endif %}>
+        <div class="field-helper">{{ help.central_callback | help_html | safe }}</div>
       </td>
     </tr>
     <tr>

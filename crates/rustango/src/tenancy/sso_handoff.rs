@@ -112,7 +112,7 @@ impl SsoSignIn {
             uid,
             provider: self.provider.clone(),
             shared: self.key.source() == LinkSource::Shared,
-            page: self.surface.clone(),
+            page: self.page.as_str().to_owned(),
             next: self.next.clone(),
             ttl: self.session_ttl,
             bind: crate::crypto::internal::sha256_hex(browser.as_bytes()),
@@ -155,7 +155,7 @@ pub struct AppSignIn {
     /// The provider's slug.
     pub provider: String,
     /// The sign-in page the flow started on.
-    pub page: String,
+    pub page: crate::auth::sso::policy::LoginPage,
     /// The checked `?next` from the start URL.
     pub next: Option<String>,
     /// The longest session the provider allows, in seconds.
@@ -187,7 +187,7 @@ impl AppSignIn {
 pub async fn redeem_app_code(
     parts: &Parts,
     code: &str,
-    page: &str,
+    page: crate::auth::sso::policy::LoginPage,
 ) -> Result<AppSignIn, HandoffError> {
     use crate::tenancy::middleware::{request_org, request_pool, session_keys};
     let keys = session_keys(&parts.extensions).ok_or(HandoffError::WrongTenant)?;
@@ -203,7 +203,7 @@ pub async fn redeem_app_code(
     if !tenant.binds(&c.slug, c.org) {
         return Err(HandoffError::WrongTenant);
     }
-    if c.page != page {
+    if c.page != page.as_str() {
         return Err(HandoffError::WrongPage);
     }
     let sent = browser_cookie()
@@ -240,7 +240,7 @@ pub async fn redeem_app_code(
         user,
         tenant,
         provider: c.provider,
-        page: c.page,
+        page,
         next: c.next,
         session_ttl: c.ttl,
     })

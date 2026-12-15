@@ -48,7 +48,7 @@ struct Row {
     label: Option<&'static str>,
     sort: i32,
     disabled: bool,
-    surfaces: Option<&'static str>,
+    pages: Option<&'static str>,
     signup: Option<&'static str>,
     default_roles: Option<String>,
 }
@@ -61,7 +61,7 @@ async fn tenant_row(pool: &Pool, slug: &str, r: Row) {
     p.sort_order = r.sort;
     p.signup_mode = r.signup.map(str::to_owned);
     p.default_roles = r.default_roles;
-    p.surfaces = r.surfaces.map(str::to_owned);
+    p.pages = r.pages.map(str::to_owned);
     p.insert(pool).await.expect("insert tenant provider");
 }
 
@@ -73,7 +73,7 @@ async fn shared_row(pool: &Pool, slug: &str, r: Row) {
     p.sort_order = r.sort;
     p.signup_mode = r.signup.map(str::to_owned);
     p.default_roles = r.default_roles;
-    p.surfaces = r.surfaces.map(str::to_owned);
+    p.pages = r.pages.map(str::to_owned);
     p.insert(pool).await.expect("insert shared provider");
 }
 
@@ -83,7 +83,7 @@ struct Narrow {
     domains: Option<&'static str>,
     signup: Option<&'static str>,
     roles: Option<String>,
-    surfaces: Option<&'static str>,
+    pages: Option<&'static str>,
 }
 
 async fn override_row(pool: &Pool, slug: &str, n: Narrow) {
@@ -91,7 +91,7 @@ async fn override_row(pool: &Pool, slug: &str, n: Narrow) {
     o.allowed_email_domains = n.domains.map(str::to_owned);
     o.signup_mode = n.signup.map(str::to_owned);
     o.allowed_roles = n.roles;
-    o.surfaces = n.surfaces.map(str::to_owned);
+    o.pages = n.pages.map(str::to_owned);
     o.insert(pool).await.expect("insert override");
 }
 
@@ -145,15 +145,20 @@ fn person(sub: &str, email: &str) -> Identity {
     })
 }
 
+/// A sign-in page by name.
+fn page(name: &'static str) -> rustango::auth::sso::policy::LoginPage {
+    rustango::auth::sso::policy::LoginPage::new(name).unwrap()
+}
+
 /// A member sign-in through `slug` on `surface`, as the member routes run it
 /// (one pool stands in for the tenant and the registry).
 async fn sign_in(
     pool: &Pool,
     slug: &str,
-    surface: &str,
+    surface: &'static str,
     who: &Identity,
 ) -> Result<Admitted, Denied> {
-    let p = resolve_provider(pool, Some(pool), slug, Some(surface), String::new())
+    let p = resolve_provider(pool, Some(pool), slug, Some(page(surface)), String::new())
         .await
         .unwrap()
         .unwrap_or_else(|| panic!("{slug} on {surface}"));
@@ -258,9 +263,9 @@ async fn tenant_rows_win_and_the_list_is_sorted(pool: &Pool) {
 
 /// A row is offered only on the pages it names; a tenant override narrows a
 /// shared row's pages; an unreadable list hides the row.
-async fn surfaces_filter_the_list_and_resolve(pool: &Pool) {
+async fn pages_filter_the_list_and_resolve(pool: &Pool) {
     let on = |s| Row {
-        surfaces: Some(s),
+        pages: Some(s),
         ..Row::default()
     };
     tenant_row(pool, "staffonly", on("staff")).await;
@@ -273,14 +278,14 @@ async fn surfaces_filter_the_list_and_resolve(pool: &Pool) {
         pool,
         "narrowed",
         Narrow {
-            surfaces: Some("member"),
+            pages: Some("member"),
             ..Narrow::default()
         },
     )
     .await;
 
     let on_page = |surface: &'static str| async move {
-        let mut v: Vec<String> = list_providers(pool, Some(pool), Some(surface), "/auth")
+        let mut v: Vec<String> = list_providers(pool, Some(pool), Some(page(surface)), "/auth")
             .await
             .unwrap()
             .into_iter()
@@ -297,7 +302,7 @@ async fn surfaces_filter_the_list_and_resolve(pool: &Pool) {
     assert_eq!(on_page("tenant_admin").await, ["everywhere"]);
 
     let found = |slug: &'static str, surface: &'static str| async move {
-        resolve_provider(pool, Some(pool), slug, Some(surface), String::new())
+        resolve_provider(pool, Some(pool), slug, Some(page(surface)), String::new())
             .await
             .unwrap()
             .is_some()
@@ -354,7 +359,7 @@ async fn an_override_narrows_a_shared_provider(pool: &Pool) {
             domains: Some("client.org"),
             signup: Some("invite_only"),
             roles: Some(viewer.clone()),
-            surfaces: None,
+            pages: None,
         },
     )
     .await;
@@ -400,7 +405,7 @@ async fn an_override_narrows_a_shared_provider(pool: &Pool) {
         },
     )
     .await;
-    let p = resolve_provider(pool, Some(pool), "sh", Some("member"), String::new())
+    let p = resolve_provider(pool, Some(pool), "sh", Some(page("member")), String::new())
         .await
         .unwrap()
         .unwrap();
@@ -490,7 +495,7 @@ tri_dialect_test!(
     setup: setup,
     scenarios: [
         tenant_rows_win_and_the_list_is_sorted,
-        surfaces_filter_the_list_and_resolve,
+        pages_filter_the_list_and_resolve,
         an_override_narrows_a_shared_provider,
         signup_modes_grant_the_default_roles,
     ],

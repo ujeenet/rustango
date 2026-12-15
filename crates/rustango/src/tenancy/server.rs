@@ -125,6 +125,38 @@ fn pick_apex(env: Option<String>, setting: Option<String>) -> Option<String> {
     env.or(setting)
 }
 
+/// `[tenancy] sso_central_host`, as `Cli::with_settings` recorded it.
+#[cfg(feature = "sso")]
+static SSO_CENTRAL_FROM_SETTINGS: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Record `[tenancy] sso_central_host`; the first value wins.
+#[cfg(all(
+    feature = "sso",
+    any(test, all(feature = "config", feature = "manage"))
+))]
+pub(crate) fn set_sso_central_host_setting(host: &str) {
+    let mut slot = SSO_CENTRAL_FROM_SETTINGS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if slot.is_none() && !host.trim().is_empty() {
+        *slot = Some(host.trim().to_owned());
+    }
+}
+
+/// `RUSTANGO_SSO_CENTRAL_HOST`, else `[tenancy] sso_central_host`; env wins.
+#[cfg(feature = "sso")]
+pub(crate) fn configured_sso_central_host() -> Option<String> {
+    std::env::var("RUSTANGO_SSO_CENTRAL_HOST")
+        .ok()
+        .filter(|h| !h.trim().is_empty())
+        .or_else(|| {
+            SSO_CENTRAL_FROM_SETTINGS
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        })
+}
+
 /// The apex host, defaulting to `localhost`.
 pub(crate) fn apex_domain() -> String {
     configured_apex_domain().unwrap_or_else(|| "localhost".into())

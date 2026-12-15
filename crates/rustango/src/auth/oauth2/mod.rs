@@ -225,7 +225,7 @@ pub struct OAuth2Flow {
     pub next: Option<String>,
     /// The sign-in page the flow started on, set by the caller before sealing.
     #[serde(default)]
-    pub surface: Option<String>,
+    pub page: Option<String>,
 }
 
 with_setters!(OAuth2Flow {
@@ -234,7 +234,7 @@ with_setters!(OAuth2Flow {
     with_created_at => created_at: u64,
     with_nonce => nonce: Option<String>,
     with_next => next: Option<String>,
-    with_surface => surface: Option<String>,
+    with_page => page: Option<String>,
 });
 
 impl OAuth2Flow {
@@ -251,7 +251,7 @@ impl OAuth2Flow {
             created_at,
             nonce: None,
             next: None,
-            surface: None,
+            page: None,
         }
     }
 }
@@ -264,7 +264,7 @@ impl std::fmt::Debug for OAuth2Flow {
             .field("pkce_verifier", &"<redacted>")
             .field("created_at", &self.created_at)
             .field("next", &self.next)
-            .field("surface", &self.surface)
+            .field("page", &self.page)
             .finish()
     }
 }
@@ -614,7 +614,7 @@ impl OAuth2Provider {
             created_at: now,
             nonce,
             next: None,
-            surface: None,
+            page: None,
         };
         (url, flow)
     }
@@ -1738,7 +1738,7 @@ mod tests {
             created_at: 0,
             nonce: None,
             next: None,
-            surface: None,
+            page: None,
         };
         let err = p.complete(&flow, "code", "wrong-state").await.unwrap_err();
         assert!(matches!(err, OAuthError::StateMismatch));
@@ -1762,7 +1762,7 @@ mod tests {
             created_at: 1, // ~1970 — far older than MAX_FLOW_AGE_SECS
             nonce: None,
             next: None,
-            surface: None,
+            page: None,
         };
         // State matches, so we get past the CSRF check and hit the
         // freshness gate (no network).
@@ -1820,7 +1820,7 @@ mod tests {
             created_at: fresh(),
             nonce: None,
             next: None,
-            surface: None,
+            page: None,
         };
         let sealed = seal_flow(&flow, SCOPE, secret);
         let opened = open_flow(&sealed, SCOPE, secret).unwrap();
@@ -1838,7 +1838,7 @@ mod tests {
             created_at: fresh(),
             nonce: None,
             next: None,
-            surface: None,
+            page: None,
         };
         let mut sealed = seal_flow(&flow, SCOPE, secret);
         // Flip a payload character (before the `.`) — sig should mismatch.
@@ -1866,7 +1866,7 @@ mod tests {
             created_at: 1,
             nonce: None,
             next: None,
-            surface: None,
+            page: None,
         };
         let sealed = seal_flow(&flow, SCOPE, b"k");
         assert!(matches!(
@@ -1894,7 +1894,7 @@ mod tests {
             created_at: fresh(),
             nonce: None,
             next: None,
-            surface: None,
+            page: None,
         };
         let (old, heir) = (TenantSlug::new(1, "acme"), TenantSlug::new(2, "acme"));
         let sealed = seal_flow(
@@ -1917,7 +1917,7 @@ mod tests {
             created_at: fresh(),
             nonce: None,
             next: None,
-            surface: None,
+            page: None,
         };
         let sealed = seal_flow(&flow, SCOPE, b"k");
         for (tenant, provider) in [("acme", "okta"), ("globex", "google"), ("acmeg", "oogle")] {
@@ -1940,7 +1940,7 @@ mod tests {
             created_at: fresh(),
             nonce: None,
             next: None,
-            surface: None,
+            page: None,
         };
         let sealed = seal_flow(&flow, SCOPE, b"k");
         for purpose in [
@@ -1961,7 +1961,7 @@ mod tests {
             created_at: fresh(),
             nonce: None,
             next: None,
-            surface: None,
+            page: None,
         };
         let sealed = seal_flow(&flow, SCOPE, b"key-a");
         let err = open_flow(&sealed, SCOPE, b"key-b").unwrap_err();
@@ -2005,7 +2005,7 @@ mod tests {
             created_at: 7,
             nonce: None,
             next: None,
-            surface: None,
+            page: None,
         };
         let s = format!("{flow:?}");
         assert!(

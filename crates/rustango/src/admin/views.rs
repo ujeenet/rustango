@@ -2647,6 +2647,7 @@ fn claim_refusal(
     use crate::tenancy::org_host::ClaimError;
     match e {
         ClaimError::Taken(key) => format!("{key} is already used by another tenant."),
+        ClaimError::Reserved(key) => format!("{key} is the central SSO host."),
         ClaimError::Driver(e) => write_error(model, &e),
     }
 }

@@ -1052,6 +1052,10 @@ impl Cli {
         if let Some(apex) = s.tenancy.apex_domain.as_deref() {
             crate::tenancy::server::set_apex_domain_setting(apex);
         }
+        #[cfg(all(feature = "tenancy", feature = "sso"))]
+        if let Some(host) = s.tenancy.sso_central_host.as_deref() {
+            crate::tenancy::server::set_sso_central_host_setting(host);
+        }
 
         // `[tenancy.schema_aliases]`: checked against the models now, so a
         // bad rule stops boot rather than the first query.

@@ -125,7 +125,8 @@ These are the help texts the admin shows under each input.
 
 A tenant's own providers are `SsoProvider` rows. The operator console's
 shared providers (`SharedSsoProvider`) have the same fields and show the
-same texts.
+same texts, plus `central_callback`: send every tenant's sign-in through
+the central SSO host (see [One callback host](#apps-with-their-own-frontend)).
 
 | Field | What to enter |
 |---|---|
@@ -157,7 +158,7 @@ same texts.
 | `auto_deactivate_after_days` | After this many days without use, `sso-deactivate-idle` turns off the users this provider signed up who cannot use a password: SSO only here, or password login off for the tenant. Empty: never. |
 | `session_ttl_secs` | Longest session, in seconds, after a sign-in through this provider. Empty: the normal session length. |
 | `superuser_session_ttl_secs` | Longest session, in seconds, for a superuser who signs in through this provider. Empty: the normal session length. |
-| `surfaces` | Sign-in pages that offer this provider, comma separated: `tenant_admin` (the tenant admin login), `member` (the member login), `admin` (the bare admin login) or a name your app uses. Empty: every page. See [Sign-in pages](#sign-in-pages-surfaces). |
+| `pages` | Sign-in pages that offer this provider, comma separated: `tenant_admin` (the tenant admin login), `member` (the member login), `admin` (the bare admin login) or a name your app uses. Empty: every page. See [Sign-in pages](#sign-in-pages). |
 
 ### `SsoTenantPolicy`
 
@@ -211,7 +212,7 @@ value.
 | `session_ttl_secs` | A shorter longest session here, in seconds. Empty: the shared value. |
 | `superuser_session_ttl_secs` | A shorter longest superuser session here, in seconds. Empty: the shared value. |
 | `allowed_roles` | Roles the shared provider may grant here, comma separated. Empty: none. |
-| `surfaces` | Sign-in pages that offer the shared provider here, comma separated. Narrows the shared list. Empty: the shared value. |
+| `pages` | Sign-in pages that offer the shared provider here, comma separated. Narrows the shared list. Empty: the shared value. |
 
 ### `SsoInvite`
 
@@ -444,24 +445,26 @@ By default member SSO offers the tenant's own `SsoProvider` rows on the
 shared ones, and `on_sign_in` replaces the member cookie with your own last
 step: see [Apps with their own frontend](#apps-with-their-own-frontend).
 
-## Sign-in pages (surfaces)
+## Sign-in pages
 
-A provider row can say which sign-in pages offer it, in `surfaces`: a
+A provider row can say which sign-in pages offer it, in `pages`: a
 comma list of page names. Empty (the default, and every row made before
 the column existed) offers it everywhere. The framework's own pages are:
 
 | Name | Page |
 |---|---|
 | `tenant_admin` | The tenant admin login (`<login>/sso/<slug>`) |
-| `member` | `member_sso_router`, unless its `surfaces` says otherwise |
+| `member` | `member_sso_router`, unless its `page` says otherwise |
 | `admin` | The bare admin login |
 
 Any other name is yours: an app with a staff login and an end-user portal
-can use `staff` and `portal`. Names are letters, digits, `-`, `_` and `.`,
-compared ignoring ASCII case. A row whose list does not parse is offered
-nowhere (and logged).
+can use `staff` and `portal`. In code a page is a `LoginPage`
+(`LoginPage::TENANT_ADMIN`, `MEMBER`, `ADMIN`, or `LoginPage::new("staff")`);
+a name is a lowercase letter, then up to 31 lowercase letters, digits or
+`_`. The admin and console refuse other names on save; a stored list that
+does not parse is offered nowhere (and logged).
 
-A tenant's `SsoSharedOverride.surfaces` narrows a shared row's pages for
+A tenant's `SsoSharedOverride.pages` narrows a shared row's pages for
 that tenant: the provider is offered on a page only when both lists allow
 it. The tenant's own row still wins on a slug clash whatever its pages, so
 a tenant row `google` offered only on `staff` hides the shared `google` on
@@ -487,7 +490,8 @@ never a partial list.
 use rustango::tenancy::sso::list_providers;
 
 // In your handler: the tenant's pool, the registry pool, the page, the routes' base.
-let buttons = list_providers(tenant_pool, Some(registry_pool), Some("staff"), "/api/auth").await?;
+let staff = LoginPage::new("staff")?;
+let buttons = list_providers(tenant_pool, Some(registry_pool), Some(staff), "/api/auth").await?;
 // -> [{"slug":"google","label":"Sign in with Google","login_url":"/api/auth/sso/google"}, …]
 ```
 
@@ -498,20 +502,24 @@ side only), its link key, its pages after the override, and the
 override of a shared provider, the tenant settings). Pass `None` as the
 registry pool for the tenant's own rows only.
 
+The member routes below also serve this list: `GET <login_base>/providers`
+answers the router's page's providers as JSON (`Cache-Control: private,
+no-store`), so a frontend needs no handler of its own.
+
 **2. Mount the member routes with your own last step.**
 
 ```rust
 use rustango::tenancy::member_auth::{member_sso_router, MemberAuthConfig, OnSignIn};
 
 let hook = OnSignIn::new(|s| async move {
-    // `s.user`, `s.provider`, `s.surface`, `s.next`, `s.session_ttl`, `s.created`
+    // `s.user`, `s.provider`, `s.page`, `s.next`, `s.session_ttl`, `s.created`
     s.redirect_with_code("/login/sso-complete")
         .unwrap_or_else(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response())
 });
 let sso = member_sso_router(
     MemberAuthConfig::default()
         .with_login_base("/api/auth".into())                    // GET /api/auth/sso/<slug>[/callback]
-        .with_surfaces(vec!["staff".into(), "portal".into()]) // first is the default
+        .with_page(LoginPage::new("staff")?)                   // one page per router
         .with_shared_providers(true)                           // also the shared providers
         .with_on_sign_in(Some(hook))                           // instead of the member cookie
         .with_error_url(Some("/login".into())),               // failures: /login?sso_error=<code>
@@ -519,12 +527,12 @@ let sso = member_sso_router(
 ```
 
 The frontend renders one button per listed provider, linking to
-`/api/auth/sso/<slug>?surface=staff&next=/some/page`. The start redirects to
+`/api/auth/sso/<slug>?next=/some/page`. The start redirects to
 the IdP with the authorization code flow, PKCE, a `nonce` and a `state`
 sealed into a short-lived cookie bound to the tenant and provider; `next`
 is kept only when it is a path on this site (under the tenant's path
-prefix), anything else is dropped, and `surface` must be one of the
-router's `surfaces`. The callback checks the flow, exchanges the code,
+prefix), anything else is dropped. Each router serves one page; mount
+another router on another `login_base` for a second page. The callback checks the flow, exchanges the code,
 verifies the id_token, and runs the same sign-in and sign-up rules as every
 other page (`signup_mode`, `default_roles`, `role_map`, invites, domain and
 directory rules, and for a shared provider the tenant's override and its
@@ -551,7 +559,7 @@ redeems it and answers with your own tokens:
 use rustango::tenancy::sso_handoff::redeem_app_code;
 
 // POST /api/auth/sso/complete {"code": "..."}, same origin, cookies included.
-let signed_in = redeem_app_code(&parts, &code, "staff").await?;
+let signed_in = redeem_app_code(&parts, &code, LoginPage::new("staff")?).await?;
 // signed_in.user, .provider, .page, .next, .session_ttl
 // Send signed_in.clear_browser_cookie() with your answer.
 ```
@@ -570,11 +578,28 @@ when the tenant has an `SsoSharedOverride` row for it (the row then keeps the
 shared provider's setting). Without one, a sign-in finds its account by the
 identity provider's subject, or signs up.
 
+With `auth_routes::JwtAuth` you need no endpoint of your own: it serves
+`POST <prefix>/sso/redeem` with `{"code": "…"}` and answers the same login
+pair as `<prefix>/login`. It redeems for `Config::sso_page` (default
+`member`; `with_sso_page` for another). A refused code is `401`.
+
 **Callback URL per host.** The redirect URI is
 `https://<tenant host><login_base>/sso/<slug>/callback`, e.g.
 `https://acme.example.com/api/auth/sso/google/callback`, and under a path
 prefix `https://app.example.com/acme/api/auth/sso/google/callback`. Register
 one per tenant host at the IdP; for a shared provider that is one per tenant.
+
+**One callback host for a shared provider.** Set `[tenancy] sso_central_host`
+(or `RUSTANGO_SSO_CENTRAL_HOST`) to a host of its own, e.g. `sso.example.com`,
+and tick *Central callback* on the shared provider in the operator console.
+The IdP then lists one redirect URI, `https://sso.example.com/sso/<slug>/callback`.
+A sign-in begins on the tenant host as before, goes through the central host
+to the IdP and back, and the central host runs the tenant's sign-in rules and
+sends the browser to `<tenant host><login_base>/sso/<slug>/handoff` with a
+60-second token. The handoff accepts it once, only on the origin, page and
+browser the sign-in began on, then finishes as the per-host callback would.
+The server builder serves the central host itself; no tenant may claim it,
+and boot refuses it on the apex or without `Secure` cookies outside dev.
 
 ## Who may sign in
 

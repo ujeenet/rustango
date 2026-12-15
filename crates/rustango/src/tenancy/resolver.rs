@@ -741,7 +741,7 @@ where
 ///
 /// # Errors
 /// A registry failure, or the breaker open.
-#[cfg(feature = "mcp")]
+#[cfg(any(feature = "mcp", feature = "sso"))]
 pub(crate) async fn active_org_by_id(
     registry: &Pool,
     id: i64,

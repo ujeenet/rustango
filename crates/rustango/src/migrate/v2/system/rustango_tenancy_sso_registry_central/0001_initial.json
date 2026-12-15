@@ -1,5 +1,5 @@
 {
-  "app": "rustango_tenancy_sso_registry_surfaces",
+  "app": "rustango_tenancy_sso_registry_central",
   "depends_on": [
     "rustango_tenancy_sso_registry:0001_initial"
   ],
@@ -9,10 +9,10 @@
   "operations": [
     {
       "column": {
-        "column": "surfaces",
-        "max_length": 255,
-        "nullable": true,
-        "ty": "string"
+        "column": "central_callback",
+        "nullable": false,
+        "portable_default": "false",
+        "ty": "bool"
       },
       "op": "adopt_column",
       "table": "rustango_shared_sso_providers",

@@ -17,7 +17,9 @@ pub mod models;
 pub mod signup;
 pub mod tenant;
 
-pub use domain::{DomainList, DomainRule, EmailAddr, PolicyError, Surfaces, TokenList};
+pub use domain::{
+    DomainList, DomainRule, EmailAddr, LoginPage, LoginPages, PolicyError, TokenList,
+};
 pub use identity::{IdToken, Identity, RequiredClaims};
 pub use models::{SsoInvite, SsoLandingRule, SsoSharedOverride, SsoTenantPolicy};
 pub use signup::{InviteTarget, RoleMap, RoleNames, SignupColumns, SignupPolicy};
@@ -1036,7 +1038,7 @@ pub(crate) const LIST_COLUMNS: &[(&str, bool)] = &[
     ("blocked_email_domains", true),
     ("allowed_idp_tenants", false),
     ("allowed_hosted_domains", true),
-    ("surfaces", false),
+    ("pages", false),
 ];
 
 /// The canonical spelling of a list column's value; blank is `None`.
@@ -1051,6 +1053,8 @@ pub(crate) fn normalise_list(column: &str, raw: &str) -> Result<Option<String>, 
         .is_some_and(|(_, d)| *d);
     let out = if domains {
         DomainList::parse_opt(Some(raw)).map(|l| l.map(|l| l.to_string()))
+    } else if column == "pages" {
+        LoginPages::parse_names(Some(raw)).map(|p| p.names().map(|n| n.join(", ")))
     } else {
         TokenList::parse_opt(Some(raw)).map(|l| l.map(|l| l.to_string()))
     };

@@ -12,7 +12,7 @@ use axum::http::{header, Request, Response, StatusCode};
 use axum::response::IntoResponse as _;
 use axum::routing::post;
 use axum::Router;
-use rustango::auth::sso::policy::SsoSharedOverride;
+use rustango::auth::sso::policy::{LoginPage, SsoSharedOverride};
 use rustango::auth::sso::SsoProvider;
 use rustango::auth::User;
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
@@ -31,7 +31,7 @@ mod oidc_idp;
 use oidc_idp::Idp;
 
 /// The app's member routes and its redeem endpoint, on the fixture's pools.
-/// Pages `staff` and `portal`, shared providers on, failures to `/app/login`,
+/// Page `staff`, shared providers on, failures to `/app/login`,
 /// and a hook that hands the sign-in to the frontend.
 fn app<DB: TenantDb>(tt: &TwoTenants<DB>) -> Router {
     let secret = SessionSecret::from_bytes(b"sso-app-flow-tri-session-secret!".to_vec());
@@ -48,7 +48,7 @@ fn app<DB: TenantDb>(tt: &TwoTenants<DB>) -> Router {
     let sso = member_sso_router(
         MemberAuthConfig::default()
             .with_login_base("/api/auth".into())
-            .with_surfaces(vec!["staff".into(), "portal".into()])
+            .with_page(LoginPage::new("staff").unwrap())
             .with_shared_providers(true)
             .with_on_sign_in(Some(hook))
             .with_error_url(Some("/app/login".into())),
@@ -65,13 +65,21 @@ fn app<DB: TenantDb>(tt: &TwoTenants<DB>) -> Router {
     ))
 }
 
+/// The two page names the tests redeem on.
+fn page_named(name: &str) -> LoginPage {
+    match name {
+        "staff" => LoginPage::new("staff").unwrap(),
+        _ => LoginPage::new("portal").unwrap(),
+    }
+}
+
 /// `POST /app/redeem` with `code=…&page=…`: the user id, or the error's name.
 async fn redeem(req: Request<Body>) -> axum::response::Response {
     let (parts, body) = req.into_parts();
     let body = axum::body::to_bytes(body, 4096).await.unwrap();
     let form: std::collections::HashMap<String, String> =
         serde_urlencoded::from_bytes(&body).unwrap();
-    match redeem_app_code(&parts, &form["code"], &form["page"]).await {
+    match redeem_app_code(&parts, &form["code"], page_named(&form["page"])).await {
         Ok(s) => {
             let mut r = format!(
                 "{} {} {} {}",
@@ -97,7 +105,7 @@ async fn shared_provider<DB: TenantDb>(tt: &TwoTenants<DB>, idp: &Idp, signup: &
     p.issuer_url = Some(idp.issuer.clone());
     p.signup_mode = Some(signup.into());
     p.allow_email_link = link;
-    p.surfaces = Some("staff".into());
+    p.pages = Some("staff".into());
     p.insert(&tt.registry()).await.unwrap();
 }
 
@@ -221,7 +229,7 @@ async fn an_app_code_signs_in_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
     shared_provider(tt, &idp, "open", false).await;
     let (a, b) = (tt.host(Side::A), tt.host(Side::B));
     idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
-    let done = sign_in(&app, &idp, a, "/api/auth/sso/corp?surface=staff&next=/dash").await;
+    let done = sign_in(&app, &idp, a, "/api/auth/sso/corp?next=/dash").await;
     let code = code_of(&done.to);
     assert!(
         !done.browser.is_empty(),
@@ -337,7 +345,7 @@ async fn a_shared_provider_links_by_email_only_with_an_override<DB: TenantDb>(tt
     );
 }
 
-/// An override table without the later `surfaces` column still applies
+/// An override table without the later `pages` column still applies
 /// its rules: the tenant is not yet migrated, not open.
 async fn an_unmigrated_override_table_keeps_its_rules<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let idp = Idp::start().await;
@@ -350,7 +358,7 @@ async fn an_unmigrated_override_table_keeps_its_rules<DB: TenantDb>(tt: &TwoTena
     narrow.insert(&pool).await.unwrap();
     let ddl = tt.pools().ddl_pool(tt.org(Side::A)).await.unwrap();
     rustango::sql::raw_execute_pool(
-        "ALTER TABLE rustango_sso_shared_overrides DROP COLUMN surfaces",
+        "ALTER TABLE rustango_sso_shared_overrides DROP COLUMN pages",
         Vec::new(),
         &ddl,
     )

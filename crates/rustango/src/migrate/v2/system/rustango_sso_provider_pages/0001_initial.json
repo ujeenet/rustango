@@ -1,5 +1,5 @@
 {
-  "app": "rustango_sso_provider_surfaces",
+  "app": "rustango_sso_provider_pages",
   "depends_on": [
     "rustango_sso_provider:0001_initial"
   ],
@@ -9,7 +9,7 @@
   "operations": [
     {
       "column": {
-        "column": "surfaces",
+        "column": "pages",
         "max_length": 255,
         "nullable": true,
         "ty": "string"

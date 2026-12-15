@@ -63,7 +63,7 @@ pub struct SharedOverride {
     /// Email linking never links a role holder here.
     pub email_link_staff_off: bool,
     /// The sign-in pages the shared provider is offered on here.
-    pub surfaces: super::Surfaces,
+    pub pages: super::LoginPages,
 }
 
 impl SharedOverride {
@@ -106,8 +106,7 @@ impl SharedOverride {
             // Only `false` counts: an override never turns linking on.
             email_link_off: row.allow_email_link == Some(false),
             email_link_staff_off: row.allow_email_link_staff == Some(false),
-            surfaces: super::Surfaces::parse_opt(row.surfaces.as_deref())
-                .map_err(named("surfaces"))?,
+            pages: super::LoginPages::parse_opt(row.pages.as_deref()).map_err(named("pages"))?,
         })
     }
 
@@ -213,7 +212,7 @@ impl SharedOverride {
 
 /// Override columns added after the table shipped. They are read apart, so
 /// a tenant not yet migrated keeps its overrides (none of these set).
-const LATER_COLUMNS: &[&str] = &["surfaces"];
+const LATER_COLUMNS: &[&str] = &["pages"];
 
 /// The overrides `qs` selects, without [`LATER_COLUMNS`].
 async fn fetch_overrides(
@@ -271,7 +270,7 @@ async fn with_later_columns(
         crate::auth::sso::provider::read_columns::<SsoSharedOverride>(pool, id, LATER_COLUMNS)
             .await?
     {
-        row.surfaces = crate::auth::sso::provider::text(r.get("surfaces"));
+        row.pages = crate::auth::sso::provider::text(r.get("pages"));
     }
     Ok(row)
 }

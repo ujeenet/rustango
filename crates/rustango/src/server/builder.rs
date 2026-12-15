@@ -961,6 +961,14 @@ impl<DB: TenantDb> Builder<DB> {
             return Err(problem.into());
         }
         crate::tenancy::boot_checks(self.pools.as_ref()).await?;
+        // Checked before the dispatcher routes anything to it.
+        #[cfg(feature = "sso")]
+        let central_host = {
+            crate::tenancy::sso_central::check_boot(&self.apex)?;
+            crate::tenancy::sso_central::check_unclaimed(&DB::into_pool(self.registry.clone()))
+                .await?;
+            crate::tenancy::sso_central::sso_central_host()?
+        };
         crate::sql::schema_alias::check_table_schemas()?;
         if self.atomic_requests.is_some() {
             check_atomic_requests(self.pools.pool_config(), schema_tenants::<DB>())?;
@@ -1012,6 +1020,8 @@ impl<DB: TenantDb> Builder<DB> {
             operator_secret: operator_secret.clone(),
         });
         let link_apex = crate::tenancy::server::LinkApex::new(self.apex.clone());
+        #[cfg(feature = "sso")]
+        let central_apex = link_apex.clone();
         let mut tenant_admin_builder = TenantAdminBuilder::new(
             self.pools.clone(),
             self.registry_url.clone(),
@@ -1183,6 +1193,17 @@ impl<DB: TenantDb> Builder<DB> {
                 ),
             }
         }
+        #[cfg(all(feature = "sso", feature = "admin"))]
+        let central_name = central_host.as_ref().map(|c| c.host().to_owned());
+        #[cfg(feature = "sso")]
+        let central = central_host.map(|host| {
+            let r = crate::tenancy::sso_central::router()
+                .layer(Extension(ctx.clone()))
+                .layer(Extension(central_apex.clone()));
+            #[cfg(feature = "_http_layers")]
+            let r = limits(r, self.body_limit.clone(), self.request_timeout.clone());
+            (host, r)
+        });
         warn_if_prefix_tenants_share_the_console(&registry_pool).await;
         // Links are signed with the tenant admin's own secret and path.
         let handover = crate::tenancy::FirstAdminHandover::new(&session_secret_for_tenant)
@@ -1261,6 +1282,7 @@ impl<DB: TenantDb> Builder<DB> {
             }
         }));
         let shadow_checked: Arc<ShadowChecked> = Arc::default();
+        // The central SSO host: its own routes only, never a tenant.
 
         let app = Router::new().fallback_service(tower::service_fn({
             let operator = operator_admin.clone();
@@ -1268,7 +1290,11 @@ impl<DB: TenantDb> Builder<DB> {
             let prefixed = prefix_app.clone();
             let unresolved = unresolved.clone();
             let apex = self.apex.clone();
+            #[cfg(feature = "sso")]
+            let central = central.clone();
             move |req: axum::http::Request<axum::body::Body>| {
+                #[cfg(feature = "sso")]
+                let central = central.clone();
                 let mut operator = operator.clone();
                 let mut tenants = tenants.clone();
                 let mut prefixed = prefixed.clone();
@@ -1278,6 +1304,18 @@ impl<DB: TenantDb> Builder<DB> {
                 let resolver = dispatch_resolver.clone();
                 let shadow_checked = shadow_checked.clone();
                 async move {
+                    // Before any resolver: no header or host row reaches a tenant here.
+                    #[cfg(feature = "sso")]
+                    if let Some((host, router)) = &central {
+                        if host.serves(req.headers(), req.uri()) {
+                            let mut router = router.clone();
+                            return router.as_service().oneshot(global(req)).await.map_err(
+                                |e| -> std::convert::Infallible {
+                                    panic!("axum router service is Infallible: {e}")
+                                },
+                            );
+                        }
+                    }
                     if crate::tenancy::host_is_apex(req.headers(), req.uri(), &apex) {
                         let path = req.uri().path().to_owned();
                         let resp = operator.as_service().oneshot(global(req)).await;
@@ -1356,6 +1394,12 @@ impl<DB: TenantDb> Builder<DB> {
                     layer.exempt_probes()
                 } else {
                     layer
+                };
+                // The central SSO host is served here, so it is allowed.
+                #[cfg(feature = "sso")]
+                let layer = match &central_name {
+                    Some(host) => layer.with_host(host),
+                    None => layer,
                 };
                 app.allowed_hosts(layer)
             }

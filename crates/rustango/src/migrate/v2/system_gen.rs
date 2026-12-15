@@ -88,18 +88,23 @@ const GATED_COLUMNS: &[(&str, &str, &str)] = &[
     ("rustango_roles", "managed", "rustango_tenancy_role_managed"),
     (
         "rustango_shared_sso_providers",
-        "surfaces",
-        "rustango_tenancy_sso_registry_surfaces",
+        "pages",
+        "rustango_tenancy_sso_registry_pages",
+    ),
+    (
+        "rustango_shared_sso_providers",
+        "central_callback",
+        "rustango_tenancy_sso_registry_central",
     ),
     (
         "rustango_sso_providers",
-        "surfaces",
-        "rustango_sso_provider_surfaces",
+        "pages",
+        "rustango_sso_provider_pages",
     ),
     (
         "rustango_sso_shared_overrides",
-        "surfaces",
-        "rustango_sso_policy_surfaces",
+        "pages",
+        "rustango_sso_policy_pages",
     ),
     ("rustango_users", "email", "rustango_sso"),
 ];

@@ -189,7 +189,7 @@ pub struct SsoSharedOverride {
         help_text = "Sign-in pages that offer the shared provider here, comma separated. Narrows the shared list. Empty: the shared value."
     )]
     #[rustango(verbose_name = "Sign-in pages")]
-    pub surfaces: Option<String>,
+    pub pages: Option<String>,
 }
 
 impl SsoSharedOverride {
@@ -214,7 +214,7 @@ impl SsoSharedOverride {
             session_ttl_secs: None,
             superuser_session_ttl_secs: None,
             allowed_roles: None,
-            surfaces: None,
+            pages: None,
         }
     }
 }

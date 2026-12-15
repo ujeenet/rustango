@@ -202,25 +202,75 @@ impl fmt::Display for TokenList {
     }
 }
 
-/// The sign-in pages a provider row is offered on, by name: `tenant_admin`,
-/// `member`, `admin` or a name an app picks. No list: every page.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Surfaces(Option<TokenList>);
+/// One sign-in page a provider row can be offered on: `tenant_admin`,
+/// `member`, `admin` or a name an app picks, `[a-z][a-z0-9_]{0,31}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct LoginPage(&'static str);
 
-impl Surfaces {
-    /// Every surface.
+impl LoginPage {
+    /// The tenant admin login.
+    pub const TENANT_ADMIN: Self = Self("tenant_admin");
+    /// The member login ([`crate::tenancy::member_auth`]).
+    pub const MEMBER: Self = Self("member");
+    /// The bare (operator-less) admin login.
+    pub const ADMIN: Self = Self("admin");
+
+    /// A page an app names, e.g. `"portal"`.
+    ///
+    /// # Errors
+    /// A name outside `[a-z][a-z0-9_]{0,31}`.
+    pub fn new(name: &'static str) -> Result<Self, PolicyError> {
+        if Self::valid(name) {
+            Ok(Self(name))
+        } else {
+            Err(bad(format!(
+                "`{name}` is not a page name: a-z first, then a-z, 0-9 or `_`, at most 32"
+            )))
+        }
+    }
+
+    /// The page's name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+
+    fn valid(name: &str) -> bool {
+        let b = name.as_bytes();
+        (1..=32).contains(&b.len())
+            && b[0].is_ascii_lowercase()
+            && b.iter()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+    }
+}
+
+impl fmt::Display for LoginPage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+/// The sign-in pages a provider row is offered on, as stored: a comma list
+/// of [`LoginPage`] names. No list: every page.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LoginPages(Option<TokenList>);
+
+impl LoginPages {
+    /// Every page.
     #[must_use]
     pub fn all() -> Self {
         Self(None)
     }
 
-    /// No surface: a row whose list cannot be read is offered nowhere.
+    /// No page: a row whose list cannot be read is offered nowhere.
     #[must_use]
     pub fn none() -> Self {
         Self(Some(TokenList::default()))
     }
 
-    /// A stored column: blank or NULL is every surface.
+    /// A stored column: blank or NULL is every page. Reads any list an
+    /// earlier form saved; [`Self::parse_names`] checks what a form writes.
     ///
     /// # Errors
     /// A name with characters other than letters, digits, `-`, `_` and `.`.
@@ -228,13 +278,34 @@ impl Surfaces {
         TokenList::parse_opt(s).map(Self)
     }
 
-    /// Whether the row is offered on `surface` (ASCII case ignored).
-    #[must_use]
-    pub fn serves(&self, surface: &str) -> bool {
-        self.0.as_ref().is_none_or(|l| l.contains(surface))
+    /// A list a form writes: every name a valid [`LoginPage`] name.
+    ///
+    /// # Errors
+    /// A name [`LoginPage::new`] refuses.
+    pub fn parse_names(s: Option<&str>) -> Result<Self, PolicyError> {
+        let pages = Self::parse_opt(s)?;
+        for name in pages.names().unwrap_or_default() {
+            if !LoginPage::valid(name) {
+                return Err(bad(format!(
+                    "`{name}` is not a page name: a-z first, then a-z, 0-9 or `_`, at most 32"
+                )));
+            }
+        }
+        Ok(pages)
     }
 
-    /// The surfaces both lists serve: a layer can only narrow.
+    /// Whether the row is offered on `page`.
+    #[must_use]
+    pub fn serves(&self, page: LoginPage) -> bool {
+        self.serves_name(page.as_str())
+    }
+
+    /// [`Self::serves`] for a page named in a signed token.
+    pub(crate) fn serves_name(&self, page: &str) -> bool {
+        self.0.as_ref().is_none_or(|l| l.contains(page))
+    }
+
+    /// The pages both lists serve: a layer can only narrow.
     #[must_use]
     pub fn narrow(&self, other: &Self) -> Self {
         match (&self.0, &other.0) {
@@ -246,7 +317,7 @@ impl Surfaces {
         }
     }
 
-    /// The names, or `None` for every surface.
+    /// The names, or `None` for every page.
     #[must_use]
     pub fn names(&self) -> Option<&[String]> {
         self.0.as_ref().map(|l| l.0.as_slice())
@@ -314,19 +385,34 @@ mod tests {
     /// No list serves every page; a list serves its names, any ASCII case;
     /// narrowing keeps only what both serve.
     #[test]
-    fn surfaces_serve_and_narrow() {
-        let all = Surfaces::parse_opt(None).unwrap();
-        assert_eq!(all, Surfaces::parse_opt(Some("  ")).unwrap());
-        assert!(all.serves("member") && all.serves("anything"));
-        let staff = Surfaces::parse_opt(Some("Staff, member")).unwrap();
-        assert!(staff.serves("staff") && staff.serves("MEMBER") && !staff.serves("portal"));
+    fn login_pages_serve_and_narrow() {
+        let page = |n| LoginPage::new(n).unwrap();
+        let all = LoginPages::parse_opt(None).unwrap();
+        assert_eq!(all, LoginPages::parse_opt(Some("  ")).unwrap());
+        assert!(all.serves(LoginPage::MEMBER) && all.serves(page("anything")));
+        let staff = LoginPages::parse_opt(Some("Staff, member")).unwrap();
+        assert!(staff.serves(page("staff")) && staff.serves(LoginPage::MEMBER));
+        assert!(!staff.serves(page("portal")));
         assert_eq!(staff.names().unwrap(), ["staff", "member"]);
-        let member = Surfaces::parse_opt(Some("member\nportal")).unwrap();
+        let member = LoginPages::parse_opt(Some("member\nportal")).unwrap();
         assert_eq!(staff.narrow(&member).names().unwrap(), ["member"]);
         assert_eq!(all.narrow(&member), member);
         assert_eq!(member.narrow(&all), member);
-        assert!(!Surfaces::none().serves("member"));
-        assert!(Surfaces::parse_opt(Some("not a name!")).is_err());
+        assert!(!LoginPages::none().serves(LoginPage::MEMBER));
+        assert!(LoginPages::parse_opt(Some("not a name!")).is_err());
+    }
+
+    /// A stored name an earlier form allowed still reads; a form may only
+    /// write page names.
+    #[test]
+    fn page_names_are_checked_on_write_only() {
+        assert!(LoginPages::parse_opt(Some("my-page, a.b")).is_ok());
+        assert!(LoginPages::parse_names(Some("my-page")).is_err());
+        assert!(LoginPages::parse_names(Some("portal, tenant_admin")).is_ok());
+        for bad in ["", "Portal", "1st", "a-b", &*"x".repeat(33)] {
+            assert!(!LoginPage::valid(bad), "{bad}");
+        }
+        assert_eq!(LoginPage::new("portal").unwrap().as_str(), "portal");
     }
 
     fn rule(s: &str) -> DomainRule {

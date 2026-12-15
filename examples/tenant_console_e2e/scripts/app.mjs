@@ -36,7 +36,7 @@ function prepare() {
   run(
     path.join(cfg.targetDir, 'debug', 'cargo-rustango'),
     ['rustango', 'new', cfg.appName, '--template', 'tenant', '--backend', cfg.backend,
-      '--rustango-path', path.join(repo, 'crates', 'rustango')],
+      '--features', 'admin-sso', '--rustango-path', path.join(repo, 'crates', 'rustango')],
     { cwd: cfg.workdir },
   );
   // Seed with the workspace lock so the build reuses tested versions.

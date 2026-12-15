@@ -127,6 +127,18 @@ impl AllowedHostsLayer {
         }
     }
 
+    /// Also allow `host`, unless the list is empty (every host passes).
+    #[cfg(all(feature = "tenancy", feature = "sso"))]
+    #[must_use]
+    pub(crate) fn with_host(mut self, host: &str) -> Self {
+        if !self.patterns.is_empty() {
+            if let Some(p) = Pattern::parse(host) {
+                Arc::make_mut(&mut self.patterns).push(p);
+            }
+        }
+        self
+    }
+
     /// Let the built-in health endpoints through, as the server does
     /// when it mounts them.
     #[cfg_attr(not(all(feature = "manage", feature = "config")), allow(dead_code))]
