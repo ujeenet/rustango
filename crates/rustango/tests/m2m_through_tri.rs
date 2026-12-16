@@ -79,13 +79,16 @@ pub struct TrPick {
     pub role: String,
 }
 
-/// No FK to the post: on MySQL a concurrent `add` takes no lock that `set` waits on.
+/// Its FK constraints are not created (as on a table made outside
+/// migrations): on MySQL a concurrent `add` then takes no lock `set` waits on.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "tr_loose", app = "tr", unique_together = "post_id, tag_id")]
 pub struct TrLoose {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
+    #[rustango(fk = "tr_post", on = "id", on_delete = "cascade")]
     pub post_id: i64,
+    #[rustango(fk = "tr_tag", on = "id", on_delete = "cascade")]
     pub tag_id: i64,
 }
 
@@ -119,7 +122,12 @@ async fn setup(pool: &Pool) {
     assert_eq!(auto, ["tr_post_badge"], "through models own their tables");
     let changes = detect_changes(&SchemaSnapshot::default(), &models);
     let batch = render_changes_split_with_dialect(&changes, &models, pool.dialect()).unwrap();
-    for sql in batch.immediate.iter().chain(&batch.deferred_fks) {
+    // `tr_loose`'s FK constraints come last, as ALTERs: leave them out.
+    let enforced = batch
+        .deferred_fks
+        .iter()
+        .filter(|s| !s.contains("tr_loose"));
+    for sql in batch.immediate.iter().chain(enforced) {
         rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
             .await
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
