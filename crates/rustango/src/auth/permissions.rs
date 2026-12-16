@@ -80,6 +80,10 @@ use crate::core::{
 use crate::sql::Auto;
 use crate::Model;
 
+pub use crate::auth::grants::{
+    set_grant_source, GrantQuery, GrantSource, GrantSourceError, HolderKind, PermissionSource,
+    PermissionSourceError,
+};
 use crate::auth::grants::{Effective, Holder, RequestPerms};
 use crate::auth::user::User;
 use crate::tenancy::TenancyError;
@@ -774,7 +778,8 @@ pub(crate) async fn check_grants(
     if changes.is_empty() {
         return Ok(());
     }
-    let held = Effective::read(Holder::TenantUser(uid), &mut *tx).await?;
+    // The framework tables alone: an app source reads on a pool, not in this tx.
+    let held = Effective::read_tables(Holder::TenantUser(uid), &mut *tx).await?;
     if held.is_superuser() {
         return Ok(());
     }

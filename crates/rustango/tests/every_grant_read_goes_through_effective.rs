@@ -1,0 +1,118 @@
+//! Every permission check reads grants through the one reader
+//! (`auth::grants::Effective::read`), so an app's grant source answers for
+//! all of them. A direct query on a framework grant table outside the files
+//! below would read only the framework tables and skip the source.
+//!
+//! Each entry says why that file may touch the tables; an entry that no
+//! longer matches anything fails too, so the list cannot rot.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[path = "support/test_mods.rs"]
+mod test_mods;
+use test_mods::without_test_mods;
+
+/// What a direct grant-table read looks like in source.
+const PATTERNS: &[&str] = &[
+    "UserRole::objects",
+    "RolePermission::objects",
+    "UserPermission::objects",
+    "\"rustango_user_roles\"",
+    "\"rustango_role_permissions\"",
+    "\"rustango_user_permissions\"",
+];
+
+/// `(file under crates/, why it may touch the grant tables)`.
+const ALLOWED: &[(&str, &str)] = &[
+    (
+        "rustango/src/auth/permissions.rs",
+        "the writers, role listing and the anti-escalation check on the framework tables",
+    ),
+    (
+        "rustango/src/auth/sso/policy/signup.rs",
+        "SSO role sync writes memberships, refused under a replacing source",
+    ),
+    (
+        "rustango/src/tenancy/member_auth.rs",
+        "a framework role probe, skipped under a replacing source",
+    ),
+    (
+        "rustango/src/tenancy/manage/roles.rs",
+        "`manage roles` lists framework roles and their codenames",
+    ),
+    (
+        "rustango/src/migrate/v2/system_gen.rs",
+        "maps framework tables to their system migration app",
+    ),
+];
+
+fn crates_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("read dir") {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// `file under crates/` → the patterns it uses, test modules and test files left out.
+fn uses() -> BTreeMap<String, Vec<&'static str>> {
+    let root = crates_dir();
+    let mut files = Vec::new();
+    for krate in std::fs::read_dir(&root).expect("crates") {
+        let src = krate.expect("crate").path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    let mut out = BTreeMap::new();
+    for path in files {
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel.ends_with("_tests.rs") || rel.ends_with("/tests.rs") {
+            continue;
+        }
+        let code = without_test_mods(std::fs::read_to_string(&path).expect("read"));
+        let hits: Vec<&str> = PATTERNS
+            .iter()
+            .copied()
+            .filter(|p| code.contains(p))
+            .collect();
+        if !hits.is_empty() {
+            out.insert(rel, hits);
+        }
+    }
+    out
+}
+
+#[test]
+fn no_grant_table_is_read_around_the_one_reader() {
+    let uses = uses();
+    let stray: Vec<_> = uses
+        .iter()
+        .filter(|(f, _)| !ALLOWED.iter().any(|(a, _)| a == f))
+        .collect();
+    assert!(
+        stray.is_empty(),
+        "read grants through `has_perm` / `user_permissions` / `CallerPerms`, \
+         or add the file to ALLOWED with a reason: {stray:?}"
+    );
+    let stale: Vec<_> = ALLOWED
+        .iter()
+        .filter(|(a, _)| !uses.contains_key(*a))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "ALLOWED entries that match nothing: {stale:?}"
+    );
+}

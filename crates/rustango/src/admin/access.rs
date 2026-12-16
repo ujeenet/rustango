@@ -167,7 +167,7 @@ pub(crate) enum AccessRefused {
     /// The grant read failed: refused, never let in.
     #[cfg(feature = "tenancy")]
     #[error("admin access unreadable: {0}")]
-    Unavailable(#[source] crate::sql::ExecError),
+    Unavailable(#[source] crate::tenancy::TenancyError),
 }
 
 impl AccessRefused {
