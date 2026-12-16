@@ -101,7 +101,7 @@ test('a tenant user signs in through the central SSO host, once', async ({ page,
   } finally {
     await idp.close();
     // The tenant sits on the saved server's host; a later spec removes that server.
-    spawnSync(cfg.appBin, ['purge-tenant', slug, '--confirm', slug], {
+    spawnSync(cfg.appBin, ['purge-tenant', slug, '--confirm', slug, '--purge-database'], {
       cwd: cfg.appDir,
       env: cfg.appEnv(),
       encoding: 'utf8',
