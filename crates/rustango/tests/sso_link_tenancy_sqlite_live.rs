@@ -4710,3 +4710,88 @@ async fn check_deploy_names_sign_ups_the_console_refuses() {
     let out = env.check_deploy().await;
     assert!(!out.contains(warning), "{out}");
 }
+
+/// An SSO sign-in of a user with a confirmed TOTP device gets only the
+/// pending cookie; the code then mints the session.
+#[cfg(feature = "totp")]
+#[tokio::test]
+async fn an_sso_sign_in_asks_an_enrolled_user_for_the_code() {
+    use rustango::auth::totp::{generate_at, TotpConfig, TotpSecret};
+    let _g = SUITE.lock().await;
+    let env = boot().await;
+    rustango::testkit::migrate_framework(env.pool())
+        .await
+        .unwrap();
+    env.user("ann", "ann@example.com", false).await;
+    env.tenant_provider("corp", true).await;
+    env.idp.assert("sub-ann", "ann@example.com");
+    let host = "acme.app.test";
+    let req = |method: &str, uri: &str, cookie: &str, body: String| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, host)
+            .header(header::COOKIE, format!("rustango_csrf=t; {cookie}"))
+            .header("x-csrf-token", "t")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let cookie = |resp: &axum::response::Response, name: &str| {
+        set_cookies(resp)
+            .into_iter()
+            .find(|c| c.starts_with(&format!("{name}=")) && c.len() > name.len() + 1)
+    };
+    let code = |secret: &TotpSecret, steps: u64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        generate_at(secret, now + steps * 30, TotpConfig::default())
+    };
+    // No device yet: the IdP alone signs in; enrol from that session.
+    let first = handshake(&env.admin, host, "/__login", "corp").await;
+    let session = cookie(&first, COOKIE_NAME).expect("a session before enrolment");
+    let page = send(
+        &env.admin,
+        req("GET", "/__account/totp", &session, String::new()),
+    )
+    .await;
+    let body = axum::body::to_bytes(page.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body = String::from_utf8_lossy(&body);
+    let key = body
+        .split("<p class=\"key\"><code>")
+        .nth(1)
+        .and_then(|r| r.split("</code>").next())
+        .expect("a setup key");
+    let secret = TotpSecret::from_base32(key).unwrap();
+    let done = send(
+        &env.admin,
+        req(
+            "POST",
+            "/__account/totp",
+            &session,
+            format!("totp_code={}&_csrf=t", code(&secret, 0)),
+        ),
+    )
+    .await;
+    assert!(cookie(&done, COOKIE_NAME).is_some(), "{}", location(&done));
+
+    let again = handshake(&env.admin, host, "/__login", "corp").await;
+    assert!(!tenant_signed_in(&again), "SSO skipped the code");
+    assert_eq!(location(&again), "/__login/totp");
+    let pending = cookie(&again, "rustango_tenant_totp").expect("a pending cookie");
+    let ok = send(
+        &env.admin,
+        req(
+            "POST",
+            "/__login/totp",
+            &pending,
+            format!("totp_code={}&_csrf=t", code(&secret, 1)),
+        ),
+    )
+    .await;
+    assert!(tenant_signed_in(&ok), "{}", location(&ok));
+}

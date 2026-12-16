@@ -57,6 +57,12 @@ pub mod __sealed {
 pub mod admin;
 /// Who may enter the tenant console, and where its sessions are minted.
 pub(crate) mod console_access;
+/// The tenant console's two-factor steps: the code after sign-in, and enrolment.
+#[cfg(feature = "totp")]
+mod console_totp;
+/// Tenant users' TOTP devices.
+#[cfg(feature = "totp")]
+pub(crate) mod user_totp;
 // Agents + skills are an MCP-only concept (the grant unit for tool
 // authorization). Gated behind `mcp` so non-MCP tenancy projects don't
 // compile the models, register them for `makemigrations`, or carry their
@@ -237,6 +243,8 @@ pub use resolver::{
 };
 pub(crate) use schema_name::SchemaDrop;
 pub use schema_name::SchemaName;
+#[cfg(feature = "totp")]
+pub use user_totp::reset_user_totp;
 // The resolver's process-global test hooks are deliberately NOT public
 // API of `tenancy` — they live in `crate::testkit`, so the name says
 // what they are and they are not permanent semver surface a caller

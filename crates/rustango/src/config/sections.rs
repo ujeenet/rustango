@@ -1010,6 +1010,8 @@ pub struct RoutesSettings {
     pub brand_url: Option<String>,
     /// `/change-password` / `/__change-password`.
     pub change_password_url: Option<String>,
+    /// `/account/totp` / `/__account/totp`: a tenant user's two-factor page.
+    pub account_totp_url: Option<String>,
     /// `/_impersonation_handoff` or `/__impersonation_handoff`.
     pub impersonation_handoff_url: Option<String>,
 }
@@ -1023,6 +1025,7 @@ with_setters!(RoutesSettings {
     with_static_url => static_url: Option<String>,
     with_brand_url => brand_url: Option<String>,
     with_change_password_url => change_password_url: Option<String>,
+    with_account_totp_url => account_totp_url: Option<String>,
     with_impersonation_handoff_url => impersonation_handoff_url: Option<String>,
 });
 

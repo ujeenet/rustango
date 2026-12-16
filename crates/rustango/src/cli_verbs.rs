@@ -181,6 +181,7 @@ pub(crate) const TENANCY_VERBS: &[&str] = &[
     "create-superuser",
     "set-superuser",
     "revoke-passkey",
+    "reset-user-totp",
     "set-password-link",
     "reset-operator-password",
     "change-operator-password",

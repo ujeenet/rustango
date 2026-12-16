@@ -69,6 +69,10 @@ pub(crate) enum ConsoleRefused {
     /// The permission read failed: refused, never let in.
     #[error("console access unreadable: {0}")]
     Storage(#[source] super::TenancyError),
+    /// The user's second-factor device could not be read: refused.
+    #[cfg(feature = "totp")]
+    #[error("second-factor device unreadable: {0}")]
+    Device(#[source] crate::sql::ExecError),
 }
 
 /// Whether `user` may enter the console under `rule`, read on `pool`.
@@ -137,6 +141,24 @@ pub(crate) async fn refusal_text(
     NO_ACCESS.to_owned()
 }
 
+/// How a console sign-in proved who the user is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Via {
+    Password,
+    Sso,
+}
+
+impl Via {
+    /// The `user_logged_in` / `user_login_failed` source.
+    #[must_use]
+    pub(crate) const fn signal_source(self) -> &'static str {
+        match self {
+            Self::Password => "tenant_admin",
+            Self::Sso => "tenant_admin_sso",
+        }
+    }
+}
+
 /// A console sign-in whose credential (password or IdP) has been checked.
 pub(crate) struct ConsoleSignIn<'a> {
     pub(crate) org: &'a Org,
@@ -152,8 +174,7 @@ pub(crate) struct ConsoleSignIn<'a> {
     pub(crate) ttl_secs: i64,
     /// Where the browser goes: the checked `next` or landing rule.
     pub(crate) landing: String,
-    /// The `user_logged_in` source.
-    pub(crate) source: &'static str,
+    pub(crate) via: Via,
     pub(crate) request: AuthRequestMeta,
 }
 
@@ -163,11 +184,27 @@ pub(crate) async fn finish_tenant_admin(
     s: ConsoleSignIn<'_>,
     attempt: LoginAttempt,
 ) -> Result<Response, ConsoleRefused> {
+    // The code is asked before the access check, so a password alone never
+    // tells whether the account has console access.
+    #[cfg(feature = "totp")]
+    if let Some(prompt) = super::console_totp::prompt(&s)
+        .await
+        .map_err(ConsoleRefused::Device)?
+    {
+        attempt.prompted().await;
+        return Ok(prompt);
+    }
+    enter(s, attempt).await
+}
+
+/// Access, then mint: a sign-in that owes no code, or whose code was right.
+pub(crate) async fn enter(
+    s: ConsoleSignIn<'_>,
+    attempt: LoginAttempt,
+) -> Result<Response, ConsoleRefused> {
     let Some(&uid) = s.user.id.get() else {
         return Err(ConsoleRefused::NoAccess);
     };
-    // The second-factor prompt goes here, before the access check, so a
-    // password alone never tells whether the account has console access.
     // A cookie that serves only app pages needs no console access (the
     // request check still guards the console).
     if leads_to_console(s.routes, &s.landing) {
@@ -187,7 +224,7 @@ pub(crate) async fn finish_tenant_admin(
     );
     crate::orm::signals::auth::send_user_logged_in(
         crate::orm::signals::auth::UserLoggedInContext {
-            source: s.source,
+            source: s.via.signal_source(),
             user_id: uid,
             username: s.user.username.clone(),
             is_superuser: s.user.is_superuser,

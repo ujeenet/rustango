@@ -48,7 +48,7 @@ use axum::{
 
 /// The auth-signal `source` for a tenant console SSO sign-in.
 #[cfg(feature = "admin-sso")]
-const SIGNAL_SOURCE: &str = "tenant_admin_sso";
+const SIGNAL_SOURCE: &str = super::console_access::Via::Sso.signal_source();
 
 /// The `?sso_error=` of every refused sign-in: the rule stays server-side.
 pub(crate) const REFUSED: &str = "nouser";
@@ -1286,7 +1286,7 @@ async fn finish_admin_sso(
             ttl_secs: f.ttl,
             user: f.user,
             landing: f.landing,
-            source: SIGNAL_SOURCE,
+            via: super::console_access::Via::Sso,
             request: meta(),
         },
         attempt,
@@ -1312,8 +1312,8 @@ async fn finish_admin_sso(
             }
             login_error(f.routes, NO_ACCESS)
         }
-        Err(ConsoleRefused::Storage(e)) => {
-            tracing::error!(target: "rustango::tenancy::sso", tenant = %f.org.slug, "console access read: {e}");
+        Err(e) => {
+            tracing::error!(target: "rustango::tenancy::sso", tenant = %f.org.slug, "console sign-in: {e}");
             login_error(f.routes, REFUSED)
         }
     }

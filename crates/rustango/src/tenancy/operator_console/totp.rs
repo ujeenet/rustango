@@ -105,7 +105,13 @@ impl Gate {
             Ok(device) => device,
             // A table that does not exist holds no device, so an optional policy
             // signs in on the password; any other read error fails closed.
-            Err(e) if self.policy == Policy::Optional && table_is_missing(registry).await => {
+            Err(e)
+                if self.policy == Policy::Optional
+                    && crate::admin::totp_store::table_missing::<operator_totp::OperatorTotp>(
+                        registry,
+                    )
+                    .await =>
+            {
                 tracing::warn!(target: LOG, error = %e, "rustango_operator_totp is missing; run `migrate`");
                 None
             }
@@ -117,16 +123,6 @@ impl Gate {
             None => Owed::Nothing,
         })
     }
-}
-
-/// `rustango_operator_totp` provably absent; a failed probe is not "absent".
-async fn table_is_missing(registry: &crate::sql::Pool) -> bool {
-    use crate::core::Model as _;
-    matches!(
-        crate::migrate::try_table_exists_here(registry, operator_totp::OperatorTotp::SCHEMA.table)
-            .await,
-        Ok(false)
-    )
 }
 
 fn pending_cookie(value: &str, max_age: i64) -> HeaderValue {

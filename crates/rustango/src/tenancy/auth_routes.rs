@@ -612,6 +612,9 @@ pub struct LoginInput {
     #[serde(alias = "email")]
     pub username: String,
     pub password: String,
+    /// The authenticator code, for a user with two-factor sign-in on.
+    #[serde(default)]
+    pub totp_code: Option<String>,
 }
 
 /// Redacted: `{:?}` must not print the password.
@@ -620,6 +623,7 @@ impl std::fmt::Debug for LoginInput {
         f.debug_struct("LoginInput")
             .field("username", &self.username)
             .field("password", &"<redacted>")
+            .field("totp_code", &self.totp_code.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -750,6 +754,52 @@ async fn login_in(
         return Err(err(StatusCode::UNAUTHORIZED, "invalid credentials"));
     }
 
+    // An enrolled user owes a code too, counted with the form's code step.
+    #[cfg(feature = "totp")]
+    let attempt = {
+        use crate::tenancy::user_totp::{self, Owner};
+        let owner = Owner::new(&tenant, uid);
+        match user_totp::owed(t.pool(), owner).await {
+            Ok(None) => attempt,
+            Ok(Some(device)) => {
+                let code = body.totp_code.as_deref().unwrap_or("").trim();
+                if code.is_empty() {
+                    attempt.prompted().await;
+                    return Err(crate::http::api_errors::ApiError::new(
+                        StatusCode::UNAUTHORIZED,
+                        "totp_required",
+                        "a two-factor code is required",
+                    )
+                    .into_response());
+                }
+                if !user_totp::redeem(t.pool(), owner, &device, code)
+                    .await
+                    .unwrap_or(false)
+                {
+                    attempt
+                        .settle_code(
+                            Some(false),
+                            code,
+                            crate::auth::login_throttle::CodeStep::SignIn,
+                        )
+                        .await;
+                    send_user_login_failed(fire_failed(AuthFailureReason::InvalidCredentials))
+                        .await;
+                    return Err(crate::http::api_errors::ApiError::new(
+                        StatusCode::UNAUTHORIZED,
+                        "totp_invalid",
+                        "the two-factor code is wrong or was already used",
+                    )
+                    .into_response());
+                }
+                attempt
+            }
+            Err(e) => {
+                drop(attempt);
+                return Err(err(StatusCode::SERVICE_UNAVAILABLE, e));
+            }
+        }
+    };
     attempt.succeeded().await;
     user.password_hash = crate::auth::passwords::store_upgrade(
         t.pool(),
@@ -1386,9 +1436,11 @@ mod tests {
         let i = LoginInput {
             username: "alice".into(),
             password: "hunter2-pw".into(),
+            totp_code: Some("246810".into()),
         };
         let s = format!("{i:?}");
         assert!(s.contains("alice") && !s.contains("hunter2-pw"), "{s}");
+        assert!(!s.contains("246810"), "{s}");
     }
 
     #[test]

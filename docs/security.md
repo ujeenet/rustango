@@ -641,6 +641,8 @@ With the `totp` feature the bare admin has two-factor sign-in too. Each user enr
 
 The operator console has the same second factor, optional per operator or required for all; see [Two-factor sign-in](operator-console.md#two-factor-sign-in).
 
+Tenant users enroll at `/account/totp` on their tenant (`RouteConfig::account_totp_url`), reached from the change-password page. A confirmed device is then asked for after a password or SSO sign-in to the tenant console, and the JWT login needs `totp_code` (`401 {"error":"totp_required"}` without it). HTTP Basic refuses an enrolled user, since it cannot carry a code; API keys keep working, as a signed-in user made them. Member SSO asks for no code. Devices live in each tenant's `rustango_user_totp`, sealed under `RUSTANGO_SECRET_KEY` and bound to the org and user; `reset-user-totp <slug> <username>` removes a lost one and ends the user's sessions.
+
 **Recovery codes** (one-time backup codes for when a user loses their phone) aren't shipped yet. The common pattern is to store 8–10 hashed codes per user and burn one each time it's used.
 
 ---

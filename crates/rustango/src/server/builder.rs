@@ -694,11 +694,8 @@ impl<DB: TenantDb> Builder<DB> {
         self
     }
 
-    /// `true` is `ConsoleAccess::AccessAdmin`, `false` `ConsoleAccess::AnyActiveUser`.
-    #[deprecated(
-        since = "0.96.0",
-        note = "use `admin_console_access(ConsoleAccess::..)`"
-    )]
+    /// Shortcut for [`Self::admin_console_access`]: `true` is
+    /// `ConsoleAccess::AccessAdmin`, `false` `ConsoleAccess::AnyActiveUser`.
     #[must_use]
     pub fn admin_require_access_admin(self, required: bool) -> Self {
         self.admin_console_access(crate::tenancy::admin::ConsoleAccess::from_required(
