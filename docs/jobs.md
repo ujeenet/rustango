@@ -429,6 +429,42 @@ cargo run                 # starts the server AND the in-process workers
 cargo run -- make:job WelcomeEmail   # scaffold a new job type
 ```
 
+### `run-workers`: the same binary, no HTTP
+
+A binary that registers its queue with `Cli::jobs` (or `Cli::tenant_jobs` under
+tenancy) and its scheduler with `Cli::scheduler` can run just those:
+
+```bash
+cargo run -- run-workers
+```
+
+It takes no flags. It never migrates: it waits until the database (under
+tenancy the registry and every tenant) holds every migration of this binary,
+then starts the queue and the scheduler, and binds no port. That needs an engine
+v2 project; on engine v1, or to skip the wait, set `[migrate] boot = "off"`.
+`[migrate] database_url` is used for the wait like at boot. The `seed` and
+`before_serve` hooks do not run. It logs `workers running` every minute on
+`rustango::workers`.
+
+On SIGTERM it stops the scheduler, then the queue (running jobs finish within
+the queue's shutdown grace), then runs `on_shutdown`. With no queue and no
+scheduler registered it exits with an error. `runserver` starts the scheduler
+too unless it gets `--no-scheduler`, so give web pods the flag when workers run
+elsewhere:
+
+```rust
+Cli::new()
+    .jobs(|init| async move { /* build the queue */ })
+    .scheduler(|init| {
+        let s = Scheduler::new();
+        s.every("sweep", Duration::from_secs(300), || async { /* .. */ });
+        s
+    })
+```
+
+The scheduler's `every` ticks from each process's own start, so run one
+`run-workers` pod for it, or guard the task with `once_per_period`.
+
 ### A dedicated worker process (production)
 
 At scale you often want workers **separate** from the web tier — so a traffic

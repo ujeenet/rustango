@@ -155,6 +155,7 @@ untouched.
 
 ## Unreleased
 
+- `run-workers` is a new `manage` verb, so a `register_command!` named `run-workers` now fails at startup. It needs an engine v2 project unless `[migrate] boot = "off"`. `run-server` takes `--no-scheduler`.
 - **The prod tier refuses state kept in one process.** `runserver` and `server::Builder::serve` stop when the account lockout counts per process or in a `NullCache`: set `[cache] backend = "redis"` or call `cache::configure_shared` (a `DatabaseCache` works) before `run()`. `auth_routes::JwtAuth::new` and `TenantAdminBuilder::build` panic on an `InMemoryJtiStore`. A `console` or `memory` mailer given to `Cli` (or named in `[mail] backend`) stops the boot.
 - `Cli::tenant_jobs` and the new `Cli::jobs` are refused together. `Mailer` has a new default method, `is_process_local`.
 - **SSO provider rows have a `pages` column** (`SsoProvider`, `SharedSsoProvider`, `SsoSharedOverride`), and `SharedSsoProvider` a `central_callback` column. Run `makemigrations` and `migrate`; engine v2 runs the system steps `rustango_sso_provider_pages`, `rustango_sso_policy_pages`, `rustango_tenancy_sso_registry_pages` and `rustango_tenancy_sso_registry_central`. Until then every row is offered on every page. Struct literals need the fields (`..::new(..)` covers it); `ResolvedProvider` gains `label`, `sort_order` and `pages`, `SharedOverride` gains `pages`, `OAuth2Flow` gains `page`, `HandoffError` gains variants.

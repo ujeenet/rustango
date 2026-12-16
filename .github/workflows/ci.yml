@@ -1728,6 +1728,7 @@ jobs:
           binary(=jobs_worker_survives_tri) |
           binary(=jobs_tenant_tri) |
           binary(=cli_jobs_tri) |
+          binary(=cli_workers_tri) |
           binary(=migrate_v2_k8s_tri) |
           binary(=mysql_live) |
           binary(=explain_pool_tri) |

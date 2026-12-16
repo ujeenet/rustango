@@ -9,6 +9,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `Cli::jobs(|init| ..)` builds the app's job queue on the serving pool once boot has migrated it; `runserver` starts it, gives handlers `Extension<Arc<Q>>` and stops it after the drain, before `on_shutdown`. `JobsInit` hands over the pool, mailer, settings and tier; errors are `JobsInitError`.
 - `Cli::mailer`, else `[mail] backend`: one mailer per process, given to handlers as `Extension<BoxedMailer>` and to `Cli::jobs`. `env::Tier` names the deployment tier; `Mailer::is_process_local` says a mailer keeps mail in the process.
 
+- `manage run-workers` runs the job queues (`Cli::jobs`, `Cli::tenant_jobs`) and the scheduler without an HTTP server, single-database or tenancy. It waits for migrations and never applies them, logs a heartbeat on `rustango::workers`, and on SIGTERM stops the scheduler, then the queue, then runs `on_shutdown`. With nothing registered it fails with `WorkersError::NothingToRun`.
+- `Cli::scheduler(|init| ..)` registers a `Scheduler` that `runserver` and `run-workers` start after the queue and stop before it; `run-server --no-scheduler` leaves it off.
+
 ### Changed
 
 - The prod tier refuses to start with a per-process account lockout, an in-memory JWT revocation or impersonation store, or a `console`/`memory` mailer given to `Cli`; elsewhere they still run with a warning.

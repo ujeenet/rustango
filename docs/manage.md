@@ -189,6 +189,7 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 | `prewarm-pools` | Open tenant pools ahead of first request |
 | `ensure-tenant-roles [--tenant <slug>] [--check \| --adopt \| --rotate \| --rotate-generation \| --discard-old]` | Each tenant's own login: create, check, adopt or rotate it |
 | `run-server` / `runserver` | Run the multi-tenant server |
+| `run-workers` | Run the job queues and the scheduler without an HTTP server |
 | `init` / `init-tenancy` / `wizard` / `menu` / `actions` | Setup and interactive entry points |
 
 **First admin.** `create-tenant <slug> … --admin-email <e> [--admin-username <u>]`
@@ -1060,7 +1061,7 @@ cargo run                        # implicit
 cargo run -- runserver           # explicit
 ```
 
-`--bind <addr>` beats `RUSTANGO_BIND` and `[server] bind`; in a tenancy project `--apex <domain>` beats `RUSTANGO_APEX_DOMAIN` and `[tenancy] apex_domain`. Any other flag is refused. The server logs the address it listens on at INFO.
+`--bind <addr>` beats `RUSTANGO_BIND` and `[server] bind`; `--no-scheduler` leaves the scheduler from `Cli::scheduler` off; in a tenancy project `--apex <domain>` beats `RUSTANGO_APEX_DOMAIN` and `[tenancy] apex_domain`. Any other flag is refused. The server logs the address it listens on at INFO.
 
 On SIGTERM it stops accepting and gives open connections
 `[server] shutdown_timeout_secs` (default 20) to finish, then closes the rest.
@@ -1119,6 +1120,17 @@ Kubernetes](deploying-kubernetes.md) has the Job, the probes and the rollout ord
 | 75 | Stopped with work pending: SIGTERM, `--max-duration`, `max_batches_per_run`. | Run again; it resumes. |
 
 A Job reads them in its `podFailurePolicy`: see [Deploying on Kubernetes](deploying-kubernetes.md#exit-codes).
+
+### `run-workers`
+
+Runs what `Cli::jobs`, `Cli::tenant_jobs` and `Cli::scheduler` register, with no
+HTTP listener. It waits for migrations like `[migrate] boot = "wait"` (engine v2;
+`"off"` skips the wait), never applies them, and stops on SIGTERM. It takes no
+flags. See [Jobs](jobs.md#run-workers-the-same-binary-no-http).
+
+```bash
+cargo run -- run-workers
+```
 
 ### `create-tenant <slug> [options]`
 

@@ -19,6 +19,11 @@ pub(crate) type BuildQueue = Box<
         + Send,
 >;
 
+/// `Cli::scheduler`'s builder; `run-workers` and `runserver` start what it returns.
+#[cfg(all(feature = "jobs", feature = "scheduler"))]
+pub(crate) type BuildScheduler =
+    Box<dyn FnOnce(&crate::jobs::JobsInit) -> crate::scheduler::Scheduler + Send>;
+
 /// A started queue: its `Extension<Arc<Q>>` and its `shutdown`.
 #[cfg(feature = "jobs")]
 pub(crate) struct StartedQueue {
@@ -51,6 +56,8 @@ where
 pub(crate) struct AppServices {
     #[cfg(feature = "jobs")]
     pub(crate) queue: Option<BuildQueue>,
+    #[cfg(all(feature = "jobs", feature = "scheduler"))]
+    pub(crate) scheduler: Option<BuildScheduler>,
     #[cfg(feature = "email")]
     pub(crate) mailer: Option<crate::email::BoxedMailer>,
     #[cfg(feature = "config")]
@@ -59,19 +66,37 @@ pub(crate) struct AppServices {
 }
 
 impl AppServices {
+    /// Whether a queue or scheduler is set: what `run-workers` runs.
+    pub(crate) fn has_workers(&self) -> bool {
+        #[cfg(feature = "jobs")]
+        if self.queue.is_some() {
+            return true;
+        }
+        #[cfg(all(feature = "jobs", feature = "scheduler"))]
+        if self.scheduler.is_some() {
+            return true;
+        }
+        false
+    }
+
     /// Build and start the queue on `pool`; the returned services layer
     /// the app and stop it.
     pub(crate) async fn start(self, pool: crate::sql::Pool) -> Result<RunningServices, BoxError> {
         #[cfg(feature = "jobs")]
+        let init = {
+            let init = crate::jobs::JobsInit::new(pool, self.tier);
+            #[cfg(feature = "email")]
+            let init = init.with_mailer(self.mailer.clone());
+            #[cfg(feature = "config")]
+            let init = init.with_settings(self.settings);
+            init
+        };
+        // Built before the queue takes `init`, started after the queue is up.
+        #[cfg(all(feature = "jobs", feature = "scheduler"))]
+        let scheduler = self.scheduler.map(|build| build(&init));
+        #[cfg(feature = "jobs")]
         let started = match self.queue {
-            Some(build) => {
-                let init = crate::jobs::JobsInit::new(pool, self.tier);
-                #[cfg(feature = "email")]
-                let init = init.with_mailer(self.mailer.clone());
-                #[cfg(feature = "config")]
-                let init = init.with_settings(self.settings);
-                Some(build(init).await?)
-            }
+            Some(build) => Some(build(init).await?),
             None => None,
         };
         #[cfg(not(feature = "jobs"))]
@@ -87,11 +112,18 @@ impl AppServices {
             layers.push(q.layer);
             stop = Some(q.stop);
         }
+        #[cfg(all(feature = "jobs", feature = "scheduler"))]
+        let scheduler = scheduler.map(crate::scheduler::Scheduler::start);
         #[cfg(feature = "email")]
         if let Some(m) = self.mailer {
             layers.push(Box::new(move |r: Router| r.layer(axum::Extension(m))));
         }
-        Ok(RunningServices { layers, stop })
+        Ok(RunningServices {
+            layers,
+            stop,
+            #[cfg(all(feature = "jobs", feature = "scheduler"))]
+            scheduler,
+        })
     }
 }
 
@@ -99,6 +131,8 @@ impl AppServices {
 pub(crate) struct RunningServices {
     layers: Vec<Layer>,
     stop: Option<Stop>,
+    #[cfg(all(feature = "jobs", feature = "scheduler"))]
+    scheduler: Option<crate::scheduler::Handle>,
 }
 
 impl RunningServices {
@@ -109,8 +143,13 @@ impl RunningServices {
             .fold(app, |app, layer| layer(app))
     }
 
-    /// Stop the queue, if one runs.
+    /// Stop the scheduler, then the queue, if they run.
     pub(crate) async fn stop(self) {
+        #[cfg(all(feature = "jobs", feature = "scheduler"))]
+        if let Some(scheduler) = self.scheduler {
+            tracing::info!(target: "rustango::shutdown", "stopping the scheduler");
+            scheduler.shutdown().await;
+        }
         if let Some(stop) = self.stop {
             tracing::info!(target: "rustango::shutdown", "stopping the job queue");
             stop().await;

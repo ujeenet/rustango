@@ -7,6 +7,7 @@ use std::pin::Pin;
 use axum::Router;
 
 use super::command::{CommandContext, CommandError};
+use super::workers::{Role, WorkersError};
 use super::{boot_gate, command, serve_args};
 
 /// Boxed seed-hook future. Keeps the public method signature simple
@@ -348,6 +349,9 @@ pub struct Cli {
     /// See [`Cli::jobs`].
     #[cfg(feature = "jobs")]
     jobs: Option<super::app_services::BuildQueue>,
+    /// See [`Cli::scheduler`].
+    #[cfg(all(feature = "jobs", feature = "scheduler"))]
+    scheduler: Option<super::app_services::BuildScheduler>,
     /// See [`Cli::mailer`].
     #[cfg(feature = "email")]
     mailer: Option<crate::email::BoxedMailer>,
@@ -438,6 +442,8 @@ impl Cli {
             jobs: None,
             #[cfg(feature = "email")]
             mailer: None,
+            #[cfg(all(feature = "jobs", feature = "scheduler"))]
+            scheduler: None,
             #[cfg(feature = "tenancy")]
             secrets: None,
             #[cfg(feature = "tenancy")]
@@ -818,6 +824,28 @@ impl Cli {
         self
     }
 
+    /// Register the app's scheduler. `build` gets the same [`JobsInit`](crate::jobs::JobsInit)
+    /// as [`Cli::jobs`] and returns the unstarted [`Scheduler`](crate::scheduler::Scheduler);
+    /// `runserver` and `run-workers` start it after the queue and stop it
+    /// before the queue. `run-server --no-scheduler` leaves it off.
+    ///
+    /// ```ignore
+    /// Cli::new().scheduler(|_init| {
+    ///     let s = Scheduler::new();
+    ///     s.every("sweep", Duration::from_secs(300), || async { /* ... */ });
+    ///     s
+    /// })
+    /// ```
+    #[cfg(all(feature = "jobs", feature = "scheduler"))]
+    #[must_use]
+    pub fn scheduler<F>(mut self, build: F) -> Self
+    where
+        F: FnOnce(&crate::jobs::JobsInit) -> crate::scheduler::Scheduler + Send + 'static,
+    {
+        self.scheduler = Some(Box::new(build));
+        self
+    }
+
     /// The process's one mailer, so there is one SMTP pool: handlers take
     /// `Extension<BoxedMailer>` and [`Cli::jobs`] gets it from
     /// [`JobsInit::mailer`](crate::jobs::JobsInit::mailer). Without it a
@@ -874,6 +902,12 @@ impl Cli {
         {
             any |= queue.is_some();
         }
+        #[cfg(all(feature = "jobs", feature = "scheduler"))]
+        let scheduler = self.scheduler.take();
+        #[cfg(all(feature = "jobs", feature = "scheduler"))]
+        {
+            any |= scheduler.is_some();
+        }
         #[cfg(feature = "email")]
         let mailer = self.resolve_mailer(tier)?;
         #[cfg(feature = "email")]
@@ -883,6 +917,8 @@ impl Cli {
         Ok(any.then(|| super::app_services::AppServices {
             #[cfg(feature = "jobs")]
             queue,
+            #[cfg(all(feature = "jobs", feature = "scheduler"))]
+            scheduler,
             #[cfg(feature = "email")]
             mailer,
             #[cfg(feature = "config")]
@@ -1394,7 +1430,7 @@ impl Cli {
         let verb = args.first().map_or("", String::as_str);
         // A management verb's stdout is its output (`dumpdata > fx.json`),
         // so its logs go to stderr, also through `#[rustango::main]`'s subscriber.
-        if !crate::logging::is_server_verb(verb) {
+        if !crate::logging::is_long_running_verb(verb) {
             crate::logging::console_to_stderr();
         }
         #[cfg(feature = "config")]
@@ -1439,13 +1475,26 @@ impl Cli {
                 // hyphenated form fell through to `dispatch()` →
                 // `tenancy::manage::run_with_init`, which **silently
                 // skipped the `.seed()` hook**. Accept both forms.
-                v if crate::logging::is_server_verb(v) => {
-                    match self.take_serve_args(args.get(1..).unwrap_or_default())? {
+                v if crate::logging::is_long_running_verb(v) => {
+                    // One `serve` await for both verbs: two would double the future's size.
+                    let (role, rest) = (
+                        if v == "run-workers" {
+                            Role::Workers
+                        } else {
+                            Role::Server
+                        },
+                        args.get(1..).unwrap_or_default(),
+                    );
+                    let help = match role {
+                        Role::Server => self.take_serve_args(rest)?,
+                        Role::Workers => super::workers::parse_args(rest)?,
+                    };
+                    match help {
                         Some(help) => {
                             println!("{help}");
                             Ok(())
                         }
-                        None => self.runserver().await,
+                        None => self.serve(role).await,
                     }
                 }
                 _ => self.dispatch(args).await,
@@ -1503,7 +1552,17 @@ impl Cli {
     fn take_serve_args(&mut self, args: &[String]) -> Result<Option<String>, String> {
         match serve_args::parse(args, self.tenancy)? {
             serve_args::ServeArgs::Help(text) => Ok(Some(text)),
-            serve_args::ServeArgs::Serve { bind, apex } => {
+            serve_args::ServeArgs::Serve {
+                bind,
+                apex,
+                no_scheduler,
+            } => {
+                #[cfg(all(feature = "jobs", feature = "scheduler"))]
+                if no_scheduler {
+                    self.scheduler = None;
+                }
+                #[cfg(not(all(feature = "jobs", feature = "scheduler")))]
+                let _ = no_scheduler;
                 if let Some(bind) = bind {
                     self.bind = bind;
                 }
@@ -2159,7 +2218,9 @@ impl Cli {
         true
     }
 
-    async fn runserver(mut self) -> Result<(), Box<dyn std::error::Error>> {
+    /// `runserver`, or `run-workers`: the same boot, but the workers verb
+    /// waits for migrations, never migrates, and binds nothing.
+    async fn serve(mut self, role: Role) -> Result<(), Box<dyn std::error::Error>> {
         // Logging install lives in `run()` (the outermost dispatch
         // point) so the WorkerGuard outlives every runserver +
         // management-verb path uniformly.
@@ -2203,9 +2264,18 @@ impl Cli {
         }
         // Before migrating, so a refused mailer stops the boot early.
         let services = self.app_services(&crate::env::Tier::current())?;
+        if role == Role::Workers {
+            #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
+            let tenant = self.tenant_jobs.is_some();
+            #[cfg(not(all(feature = "tenancy", feature = "jobs-postgres")))]
+            let tenant = false;
+            if !tenant && !services.as_ref().is_some_and(|s| s.has_workers()) {
+                return Err(WorkersError::NothingToRun.into());
+            }
+        }
         #[cfg(feature = "tenancy")]
         if self.tenancy {
-            return self.runserver_tenancy(services).await;
+            return self.runserver_tenancy(services, role).await;
         }
         #[cfg(not(feature = "tenancy"))]
         if self.tenancy {
@@ -2219,7 +2289,7 @@ impl Cli {
         {
             let url = crate::env::database_url_or_advice()?;
             let pool = crate::sql::Pool::connect(&url).await?;
-            return self.serve_after_boot(pool, services).await;
+            return self.serve_after_boot(pool, services, role).await;
         }
         #[cfg(feature = "postgres")]
         {
@@ -2240,10 +2310,10 @@ impl Cli {
                 // necessary setup here rather than restructure the
                 // `#[cfg]` blocks at the top of the fn.
                 let pool = crate::sql::Pool::connect(&url).await?;
-                return self.serve_after_boot(pool, services).await;
+                return self.serve_after_boot(pool, services, role).await;
             }
             let pool = crate::sql::Pool::from(crate::sql::Pool::connect_postgres(&url).await?);
-            self.serve_after_boot(pool, services).await
+            self.serve_after_boot(pool, services, role).await
         } // end of #[cfg(feature = "postgres")] block for non-tenancy runserver
     }
 
@@ -2253,7 +2323,11 @@ impl Cli {
         mut self,
         pool: crate::sql::Pool,
         services: Option<super::app_services::AppServices>,
+        role: Role,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        if role == Role::Workers {
+            return self.workers_after_boot(pool, services).await;
+        }
         let drain = self.drain_timeout();
         let boot = self.boot_migrate()?;
         // Migrations, and wait mode's head check, on `[migrate] database_url`.
@@ -2365,6 +2439,55 @@ impl Cli {
         Ok(())
     }
 
+    /// `run-workers` on one database: wait for it to reach this binary's head
+    /// (never migrate), start the queue and scheduler, hold until a stop
+    /// signal, then stop them. The seed and `before_serve` hooks do not run.
+    fn workers_after_boot(
+        self,
+        pool: crate::sql::Pool,
+        services: Option<super::app_services::AppServices>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Box<dyn std::error::Error>>>>> {
+        Box::pin(self.workers_after_boot_inner(pool, services))
+    }
+
+    async fn workers_after_boot_inner(
+        mut self,
+        pool: crate::sql::Pool,
+        services: Option<super::app_services::AppServices>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let on_signal = crate::server::shutdown::StopOnSignal::listen();
+        if self.boot_migrate()? != BootMigrate::Skip {
+            let own = self.migrator_pool().await?;
+            let migrator = own.clone().unwrap_or_else(|| pool.clone());
+            let engine = crate::migrate::ProjectEngine::for_boot(
+                &migrator,
+                &self.migrations_dir,
+                self.declared_engine()?,
+            )
+            .await?;
+            if !matches!(engine, crate::migrate::ProjectEngine::V2 { .. }) {
+                return Err(WorkersError::NeedsEngineV2.into());
+            }
+            boot_wait_v2(&migrator, &self.migrations_dir, &on_signal.flag()).await?;
+            if let Some(own) = own {
+                own.close().await;
+            }
+        }
+        let running = match services {
+            Some(s) => Some(
+                s.start(pool)
+                    .await
+                    .map_err(|e| -> Box<dyn std::error::Error> { e })?,
+            ),
+            None => None,
+        };
+        tracing::info!(target: "rustango::workers", "workers started");
+        super::workers::hold_until_stopped(&on_signal.flag(), super::workers::HEARTBEAT).await;
+        stop_services(running).await;
+        run_shutdown_hook(self.on_shutdown.take()).await;
+        Ok(())
+    }
+
     /// After the boot hooks: refuse a per-process lockout on prod, build
     /// the app, then start its queue and hand it the queue and mailer.
     async fn boot_app(
@@ -2393,6 +2516,7 @@ impl Cli {
     async fn runserver_tenancy(
         self,
         services: Option<super::app_services::AppServices>,
+        role: Role,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let url =
             crate::env::database_url_from_env().map_err(|e| -> Box<dyn std::error::Error> {
@@ -2408,17 +2532,17 @@ impl Cli {
         match open_registry(&url, true).await? {
             #[cfg(feature = "postgres")]
             crate::sql::Pool::Postgres(_) => {
-                self.runserver_tenancy_on::<sqlx::Postgres>(url, services)
+                self.runserver_tenancy_on::<sqlx::Postgres>(url, services, role)
                     .await
             }
             #[cfg(feature = "mysql")]
             crate::sql::Pool::Mysql(_) => {
-                self.runserver_tenancy_on::<sqlx::MySql>(url, services)
+                self.runserver_tenancy_on::<sqlx::MySql>(url, services, role)
                     .await
             }
             #[cfg(feature = "sqlite")]
             crate::sql::Pool::Sqlite(_) => {
-                self.runserver_tenancy_on::<sqlx::Sqlite>(url, services)
+                self.runserver_tenancy_on::<sqlx::Sqlite>(url, services, role)
                     .await
             }
         }
@@ -2432,12 +2556,18 @@ impl Cli {
         mut self,
         registry_url: String,
         services: Option<super::app_services::AppServices>,
+        role: Role,
     ) -> Result<(), Box<dyn std::error::Error>> {
         // Taken before `self` is picked apart below, so the hook still
         // runs on this path too (#1409): the tenancy server drains via
         // its own `shutdown_signal`.
         let on_shutdown = self.on_shutdown.take();
         let boot = self.boot_migrate()?;
+        // Workers never migrate: they wait for the fleet, unless boot is off.
+        let boot = match (role, boot) {
+            (Role::Workers, BootMigrate::Run { .. }) => BootMigrate::Wait,
+            _ => boot,
+        };
         let declared = self.declared_engine()?;
         let (migrations_dir, fleet_opts) = (self.migrations_dir.clone(), self.boot_fleet_options());
         // The registry and schema-mode tenants migrate on `[migrate] database_url`.
@@ -2536,6 +2666,9 @@ impl Cli {
                 boot,
                 matches!(engine, crate::migrate::ProjectEngine::V2 { .. }),
             ) {
+                (BootMigrate::Wait, false) if role == Role::Workers => {
+                    return Err(WorkersError::NeedsEngineV2.into())
+                }
                 (BootMigrate::Wait, false) => return Err(wait_needs_v2().into()),
                 (_, false) => None,
                 (BootMigrate::Wait, true) => {
@@ -2548,6 +2681,12 @@ impl Cli {
                 )),
             }
         };
+        if role == Role::Workers {
+            let fleet = fleet_boot.map(|(dir, opts, _)| (dir, opts));
+            builder.run_workers(fleet).await?;
+            run_shutdown_hook(on_shutdown).await;
+            return Ok(());
+        }
         let hooks = (self.seed.take(), self.before_serve.take());
         serve_tenancy(builder, &self.bind, fleet_boot, hooks).await?;
         run_shutdown_hook(on_shutdown).await;
@@ -6013,7 +6152,7 @@ mod observability_without_admin_tests {
         for path in ["", "/"] {
             let err = Cli::new()
                 .nest_with(path, |_| Router::new())
-                .runserver()
+                .serve(Role::Server)
                 .await
                 .expect_err("a root nest must not serve");
             assert!(
@@ -6030,7 +6169,7 @@ mod observability_without_admin_tests {
         let _serial = serialized();
         let err = Cli::new()
             .tenant_jobs(crate::jobs::TenantJobs::new())
-            .runserver()
+            .serve(Role::Server)
             .await
             .expect_err("tenant jobs without tenancy must not serve");
         assert!(err.to_string().contains("needs .tenancy()"), "{err}");
@@ -6167,7 +6306,12 @@ mod observability_without_admin_tests {
     }
 }
 
-#[cfg(all(test, feature = "sqlite", feature = "manage"))]
+#[cfg(all(
+    test,
+    feature = "sqlite",
+    feature = "manage",
+    any(feature = "email", feature = "admin", feature = "jobs")
+))]
 mod app_services_tests {
     use super::*;
 
@@ -6221,7 +6365,7 @@ mod app_services_tests {
             .tenancy()
             .jobs(|_| async { Ok(crate::jobs::InMemoryJobQueue::new()) })
             .tenant_jobs(crate::jobs::TenantJobs::new())
-            .runserver()
+            .serve(Role::Server)
             .await
             .expect_err("two job workers must not serve");
         assert!(
@@ -6236,6 +6380,7 @@ mod app_services_tests {
     #[tokio::test]
     async fn one_mailer_reaches_the_queue_and_the_handlers() {
         use crate::email::{BoxedMailer, Email, InMemoryMailer};
+        #[allow(unused_imports)]
         use crate::jobs::{InMemoryJobQueue, Job, JobError, JobQueue, JobRegistry, JobSink};
         use axum::{body::Body, http::Request, Extension};
         use std::sync::{Arc, Mutex};

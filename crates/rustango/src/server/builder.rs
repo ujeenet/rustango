@@ -1571,24 +1571,7 @@ impl<DB: TenantDb> Builder<DB> {
             match mode {
                 FleetBoot::Migrate => self.migrate_fleet_v2(&dir).await?,
                 FleetBoot::Wait => {
-                    let stop = on_signal.flag();
-                    let (pools, url) = self.migrator_pools();
-                    crate::migrate::v2::run::wait_for_head(
-                        &stop,
-                        crate::migrate::v2::run::BOOT_WAIT_EVERY,
-                        || {
-                            crate::tenancy::migrate_v2::fleet_behind(
-                                pools.as_ref(),
-                                &dir,
-                                &url,
-                                &self.fleet,
-                            )
-                        },
-                    )
-                    .await
-                    .map_err(crate::tenancy::TenancyError::Migrate)?;
-                    // A tenant a later CLI run leaves behind is parked.
-                    self.pools.watch_maintenance();
+                    self.wait_for_fleet(&dir, &on_signal.flag()).await?;
                 }
             }
             let mut b = self;
@@ -1620,6 +1603,67 @@ impl<DB: TenantDb> Builder<DB> {
         let served = serving.await;
         jobs.shutdown().await;
         served??;
+        Ok(())
+    }
+
+    /// Hold until the registry and every tenant reach this binary's head,
+    /// which another process applies, then park a tenant a later run leaves behind.
+    #[cfg(feature = "manage")]
+    fn wait_for_fleet<'a>(
+        &'a self,
+        dir: &'a std::path::Path,
+        stop: &'a std::sync::atomic::AtomicBool,
+    ) -> BoxFut<'a, Result<(), crate::tenancy::TenancyError>> {
+        // Boxed: the boot future sits on a small test-thread stack.
+        Box::pin(async move {
+            let (pools, url) = self.migrator_pools();
+            crate::migrate::v2::run::wait_for_head(
+                stop,
+                crate::migrate::v2::run::BOOT_WAIT_EVERY,
+                || crate::tenancy::migrate_v2::fleet_behind(pools.as_ref(), dir, &url, &self.fleet),
+            )
+            .await
+            .map_err(crate::tenancy::TenancyError::Migrate)?;
+            self.pools.watch_maintenance();
+            Ok(())
+        })
+    }
+
+    /// `run-workers`: no listener. Wait for the fleet when `wait` names the
+    /// migrations dir, start the tenant workers and the app's queue, hold
+    /// until a stop signal, then stop them.
+    ///
+    /// # Errors
+    /// The boot checks, the wait, or a worker that cannot start.
+    #[cfg(feature = "manage")]
+    pub(crate) fn run_workers(
+        self,
+        wait: Option<(std::path::PathBuf, crate::tenancy::migrate_v2::FleetOptions)>,
+    ) -> BoxFut<'static, Result<(), Box<dyn std::error::Error>>> {
+        Box::pin(self.run_workers_inner(wait))
+    }
+
+    #[cfg(feature = "manage")]
+    async fn run_workers_inner(
+        mut self,
+        wait: Option<(std::path::PathBuf, crate::tenancy::migrate_v2::FleetOptions)>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let on_signal = crate::server::shutdown::StopOnSignal::listen();
+        let stop = on_signal.flag();
+        crate::tenancy::boot_checks(self.pools.as_ref()).await?;
+        if let Some((dir, fleet)) = wait {
+            self.fleet = fleet;
+            self.fleet.stop = Some(stop.clone());
+            self.wait_for_fleet(&dir, &stop).await?;
+        }
+        if let Some((registry, _)) = self.migrator.take() {
+            registry.close().await;
+        }
+        let jobs = self.pending_jobs();
+        let served = jobs.launch(Router::new()).await?.1;
+        tracing::info!(target: "rustango::workers", "workers started");
+        crate::manage::workers::hold_until_stopped(&stop, crate::manage::workers::HEARTBEAT).await;
+        served.shutdown().await;
         Ok(())
     }
 
@@ -1681,6 +1725,12 @@ impl<DB: TenantDb> PendingJobs<DB> {
     /// `app`'s handlers their `TenantJobs`, queue and mailer.
     async fn start(self, app: Router) -> Result<(Router, ServedJobs), Box<dyn std::error::Error>> {
         crate::auth::account_lockout::require_shared_on(&crate::env::Tier::current())?;
+        self.launch(app).await
+    }
+
+    /// [`Self::start`] without the lockout check, which only a server needs.
+    #[cfg_attr(not(feature = "manage"), allow(dead_code))]
+    async fn launch(self, app: Router) -> Result<(Router, ServedJobs), Box<dyn std::error::Error>> {
         #[allow(unused_mut)]
         let mut app = app;
         #[allow(unused_mut)]
@@ -1708,6 +1758,10 @@ impl<DB: TenantDb> PendingJobs<DB> {
         Ok((app, served))
     }
 }
+
+/// A boxed future, so a caller's frame holds a pointer, not the state machine.
+#[cfg(feature = "manage")]
+type BoxFut<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + 'a>>;
 
 /// Job workers a server runs; stopped after its drain.
 #[derive(Default)]
