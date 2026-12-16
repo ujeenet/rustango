@@ -676,6 +676,42 @@ async fn a_dispatch_in_a_block_wakes_the_worker_after_commit(pool: &Pool) {
     q.shutdown().await;
 }
 
+/// A dispatch whose innermost block is on another pool waits for the
+/// queue pool's block: that inner commit does not make the job visible.
+async fn a_dispatch_under_another_pools_block_wakes_after_its_own_commit(pool: &Pool) {
+    use rustango::testkit::matrix::Backend;
+    let backend = [Backend::Postgres, Backend::MySql, Backend::Sqlite]
+        .into_iter()
+        .find(|b| b.kind() == pool.dialect().kind())
+        .unwrap();
+    let other = backend.pool().await.expect("a second pool");
+    let q =
+        Arc::new(PgJobQueue::with_workers(pool.clone(), 1).poll_interval(Duration::from_secs(600)));
+    q.register::<Tick>().await;
+    q.start().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let tok = token(pool, "woken-outer");
+    let (q2, t2) = (q.clone(), tok.clone());
+    rustango::sql::atomic(pool, move |_tx| {
+        Box::pin(async move {
+            rustango::sql::atomic(&other.clone(), move |_| {
+                Box::pin(async move {
+                    q2.dispatch(&Tick { token: t2 }).await.expect("dispatch");
+                    Ok(())
+                })
+            })
+            .await?;
+            // The worker woken now would find nothing and sleep out the poll.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            Ok(())
+        })
+    })
+    .await
+    .expect("commit");
+    wait_for("the woken worker", || counts(&tok).1 == 1).await;
+    q.shutdown().await;
+}
+
 async fn a_heartbeat_keeps_a_long_job_leased(pool: &Pool) {
     let slow = token(pool, "heartbeat");
     let q = queue(pool, 2, Duration::from_millis(100)).await;
@@ -1826,6 +1862,7 @@ tri_dialect_test! {
     setup: setup,
     sqlite: file,
     scenarios: [
+        a_dispatch_under_another_pools_block_wakes_after_its_own_commit,
         ensure_table_does_not_wait_behind_a_reader,
         ensure_table_does_not_wait_behind_a_writer,
         a_wrong_typed_context_column_runs_as_system,

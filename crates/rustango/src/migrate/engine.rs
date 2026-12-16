@@ -138,25 +138,25 @@ impl ProjectEngine {
     /// As [`Self::detect`], [`MigrateError::SystemChainV2`], or
     /// [`MigrateError::Validation`] for an unreadable config or engine value.
     pub fn of_project(dir: &Path) -> Result<Self, MigrateError> {
-        Self::of_project_as(dir, DeclaredEngine::of_project(dir)?)
+        let files = project_files(dir)?;
+        // Files decide once there are any: the config is not read.
+        let declared = if undecided(&files) {
+            DeclaredEngine::of_project(dir)?
+        } else {
+            None
+        };
+        Ok(Self::of_project_files(&files, declared))
     }
 
-    /// [`Self::of_project`] with `declared` in place of the config's engine.
-    fn of_project_as(dir: &Path, declared: Option<DeclaredEngine>) -> Result<Self, MigrateError> {
-        refuse_v2_in_system(dir)?;
-        let mut files = Vec::new();
-        for folder in super::file::project_migration_dirs(dir) {
-            files.extend(read_folder(&folder)?);
-        }
-        let found = Self::of_files(&files);
-        // Files decide once there are any; adopt reads a declared-v2 v1 project as v1.
-        let fresh = !files.iter().any(|f| f.engine == FileEngine::V1);
-        Ok(match found {
-            Self::V1 if fresh && declared == Some(DeclaredEngine::V2) => {
+    /// The engine `files` run, or `declared` when none decides.
+    fn of_project_files(files: &[RawFile], declared: Option<DeclaredEngine>) -> Self {
+        // Adopt reads a declared-v2 v1 project as v1.
+        match Self::of_files(files) {
+            Self::V1 if undecided(files) && declared == Some(DeclaredEngine::V2) => {
                 Self::V2 { files: Vec::new() }
             }
             other => other,
-        })
+        }
     }
 
     /// Whether the project around the migrations dir `dir` is on engine v2,
@@ -253,11 +253,15 @@ impl ProjectEngine {
         dir: &Path,
         declared: Option<DeclaredEngine>,
     ) -> Result<Self, MigrateError> {
+        let files = project_files(dir)?;
         let declared = match declared {
             Some(d) => Some(d),
-            None => DeclaredEngine::of_project(dir)?,
+            None if undecided(&files) => DeclaredEngine::of_project(dir)?,
+            // The files decide: a config that does not load only skips the
+            // contradiction check below.
+            None => DeclaredEngine::of_project(dir).unwrap_or(None),
         };
-        let project = Self::of_project_as(dir, declared)?;
+        let project = Self::of_project_files(&files, declared);
         let missing = |why: String| MigrateError::MigrationsDirMissing {
             dir: dir.to_path_buf(),
             why,
@@ -284,14 +288,10 @@ impl ProjectEngine {
             }
         }
         match (declared, project) {
-            // `of_project_as` read a fresh project as v2, so v1 files are here.
+            // `of_project_files` read a fresh project as v2, so v1 files are here.
             (Some(DeclaredEngine::V2), Self::V1) => {
-                let v1: Vec<PathBuf> = super::file::project_migration_dirs(dir)
-                    .iter()
-                    .map(|d| read_folder(d))
-                    .collect::<Result<Vec<_>, _>>()?
+                let v1: Vec<PathBuf> = files
                     .into_iter()
-                    .flatten()
                     .filter(|f| f.engine == FileEngine::V1)
                     .map(|f| f.path)
                     .collect();
@@ -308,6 +308,22 @@ impl ProjectEngine {
             (_, p) => Ok(p),
         }
     }
+}
+
+/// The migration files of the project around the migrations dir `dir`,
+/// once its `system` folder holds no v2 file.
+fn project_files(dir: &Path) -> Result<Vec<RawFile>, MigrateError> {
+    refuse_v2_in_system(dir)?;
+    let mut files = Vec::new();
+    for folder in super::file::project_migration_dirs(dir) {
+        files.extend(read_folder(&folder)?);
+    }
+    Ok(files)
+}
+
+/// No file decides the engine: only the declared one can.
+fn undecided(files: &[RawFile]) -> bool {
+    files.iter().all(|f| f.engine == FileEngine::Unparsable)
 }
 
 /// The engine v2 command group, named by every engine v1 refusal.
@@ -523,5 +539,23 @@ mod tests {
         // Given settings win over the file.
         let got = ProjectEngine::for_boot(&pool, &dir, Some(DeclaredEngine::V1)).await;
         assert_eq!(got.unwrap(), ProjectEngine::V1);
+    }
+
+    /// A config that does not load fails only a project whose files cannot
+    /// decide the engine; with files it is not read (boot: not refused).
+    #[cfg(all(feature = "config", feature = "sqlite"))]
+    #[tokio::test]
+    async fn a_broken_config_fails_only_an_undecided_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+        write(&tmp.path().join("config"), "default.toml", "[migrate\n");
+        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        assert!(ProjectEngine::of_project(&dir).is_err());
+        assert!(ProjectEngine::for_boot(&pool, &dir, None).await.is_err());
+        write(&dir, "0001_a.json", V1);
+        assert_eq!(ProjectEngine::of_project(&dir).unwrap(), ProjectEngine::V1);
+        let got = ProjectEngine::for_boot(&pool, &dir, None).await.unwrap();
+        assert_eq!(got, ProjectEngine::V1);
     }
 }
