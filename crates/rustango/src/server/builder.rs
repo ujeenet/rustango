@@ -1650,7 +1650,7 @@ impl<DB: TenantDb> Builder<DB> {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let on_signal = crate::server::shutdown::StopOnSignal::listen();
         let stop = on_signal.flag();
-        crate::tenancy::boot_checks(self.pools.as_ref()).await?;
+        crate::tenancy::boot_checks_read_only(self.pools.as_ref()).await?;
         if let Some((dir, fleet)) = wait {
             self.fleet = fleet;
             self.fleet.stop = Some(stop.clone());
@@ -1660,10 +1660,8 @@ impl<DB: TenantDb> Builder<DB> {
             registry.close().await;
         }
         let jobs = self.pending_jobs();
-        let served = jobs.launch(Router::new()).await?.1;
-        tracing::info!(target: "rustango::workers", "workers started");
-        crate::manage::workers::hold_until_stopped(&stop, crate::manage::workers::HEARTBEAT).await;
-        served.shutdown().await;
+        let served = jobs.start(Router::new()).await?.1;
+        crate::manage::workers::run_until_stopped(&stop, served.shutdown()).await;
         Ok(())
     }
 
@@ -1692,14 +1690,16 @@ impl<DB: TenantDb> Builder<DB> {
         addr: &str,
         from: crate::server::shutdown::AddrFrom,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        // Before the fleet or the registry is touched: tenant logins count on it.
+        crate::auth::account_lockout::require_shared_on(&crate::env::Tier::current())?;
         let drain = self.drain_timeout;
         let apex = self.apex.clone();
         self.warn_email_gaps();
         let jobs = self.pending_jobs();
         let app = self.into_router().await?;
         let listener = crate::server::bind_announced(addr, Some(&apex), from).await?;
-        let (app, jobs) = jobs.start(app).await?;
         let app = tag_listener_port(app, &listener)?;
+        let (app, jobs) = jobs.start(app).await?;
         let served = crate::server::shutdown::serve_until_drained(listener, app, drain).await;
         jobs.shutdown().await;
         served?;
@@ -1721,16 +1721,8 @@ struct PendingJobs<DB: TenantDb> {
 }
 
 impl<DB: TenantDb> PendingJobs<DB> {
-    /// Refuse a per-process lockout on prod, start the workers, and hand
-    /// `app`'s handlers their `TenantJobs`, queue and mailer.
+    /// Start the workers and hand `app`'s handlers their `TenantJobs`, queue and mailer.
     async fn start(self, app: Router) -> Result<(Router, ServedJobs), Box<dyn std::error::Error>> {
-        crate::auth::account_lockout::require_shared_on(&crate::env::Tier::current())?;
-        self.launch(app).await
-    }
-
-    /// [`Self::start`] without the lockout check, which only a server needs.
-    #[cfg_attr(not(feature = "manage"), allow(dead_code))]
-    async fn launch(self, app: Router) -> Result<(Router, ServedJobs), Box<dyn std::error::Error>> {
         #[allow(unused_mut)]
         let mut app = app;
         #[allow(unused_mut)]
@@ -1774,13 +1766,14 @@ struct ServedJobs {
 
 impl ServedJobs {
     async fn shutdown(self) {
-        #[cfg(feature = "jobs-postgres")]
-        if let Some(workers) = self.tenants {
-            workers.shutdown().await;
-        }
+        // The scheduler feeds the queues: it stops first, then the app's queue, then the tenants'.
         #[cfg(feature = "manage")]
         if let Some(app) = self.app {
             app.stop().await;
+        }
+        #[cfg(feature = "jobs-postgres")]
+        if let Some(workers) = self.tenants {
+            workers.shutdown().await;
         }
     }
 }

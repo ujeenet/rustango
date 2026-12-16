@@ -1746,7 +1746,7 @@ replicas, each pod keeps its own copy:
   as the tenant admin's `impersonation_jti_store`.
 - **Mail and jobs.** `Cli::mailer` (else `[mail] backend`) is one mailer per
   process, given to handlers as `Extension<BoxedMailer>` and to `Cli::jobs`; the
-  prod tier refuses a `console` or `memory` one. `Cli::jobs` builds the app's
+  prod tier refuses a `console` or `memory` one. `Cli::jobs` (not with `Cli::tenancy`) builds the app's
   queue on the serving pool after boot migrates it ([jobs](jobs.md#a-job-that-reads-the-database)).
 - **i18n overrides.** Each process holds its own copy. Other replicas see an
   edit after they call `refresh_overrides` ([i18n](i18n.md)).
@@ -1773,7 +1773,7 @@ On SIGTERM the server:
 4. Waits for open connections up to `[server] shutdown_timeout_secs`
    (default 20; `server::Builder::drain_timeout` in code), then logs a warning
    and closes the rest.
-5. Stops the `Cli::jobs` queue and the `Cli::tenant_jobs` workers, then runs
+5. Stops the scheduler, the `Cli::jobs` queue and the `Cli::tenant_jobs` workers, in that order, then runs
    `Cli::on_shutdown`.
 
 Kubernetes takes a stopping pod out of its Service a moment after it sends

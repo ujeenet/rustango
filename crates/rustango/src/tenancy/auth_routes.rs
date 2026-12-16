@@ -313,16 +313,11 @@ impl JwtAuth {
             cfg.refresh_reuse_grace_secs >= 0,
             "auth_routes::Config::refresh_reuse_grace_secs must be >= 0",
         );
+        crate::auth::account_lockout::mark_login_mounted();
         let key = cfg.signing_key();
         let pwf_secret = key.clone();
         let jwt = cfg.build_jwt_with(key);
-        if let Err(e) = crate::weak_store::require_shared(
-            crate::weak_store::SecurityStore::JtiStore,
-            jwt.jti_store(),
-            &crate::env::Tier::current(),
-        ) {
-            panic!("auth_routes::JwtAuth::new: {e}");
-        }
+        crate::auth::jti_store::require_shared_store(jwt.jti_store(), "auth_routes::JwtAuth::new");
         Self(Arc::new(AuthState {
             jwt,
             pwf_secret,

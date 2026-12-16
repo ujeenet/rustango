@@ -619,6 +619,16 @@ inventory::submit! {
     }
 }
 
+/// Set once a router with a login route that counts on [`shared`] is built.
+#[cfg(feature = "admin")]
+static LOGIN_MOUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Record that this process mounts a login route that uses [`shared`].
+#[cfg(feature = "admin")]
+pub(crate) fn mark_login_mounted() {
+    LOGIN_MOUNTED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Refuse to serve logins on the prod tier when the [`shared`] lockout
 /// counts per process or stores nothing.
 #[cfg(feature = "admin")]
@@ -631,6 +641,19 @@ pub(crate) fn require_shared_on(
         shared().cache().as_ref(),
         tier,
     )
+}
+
+/// [`require_shared_on`], only when a login route has been mounted: an app
+/// with no login never counts a failed attempt.
+#[cfg(feature = "admin")]
+#[cfg_attr(not(feature = "manage"), allow(dead_code))]
+pub(crate) fn require_shared_if_mounted(
+    tier: &crate::env::Tier,
+) -> Result<(), crate::weak_store::WeakStore> {
+    if LOGIN_MOUNTED.load(std::sync::atomic::Ordering::Relaxed) {
+        require_shared_on(tier)?;
+    }
+    Ok(())
 }
 
 /// Install the process-wide [`shared`] lockout at boot, to back it with a

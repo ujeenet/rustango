@@ -83,4 +83,4 @@ pub use command::{CommandEntry, __command_future};
 #[cfg(feature = "manage")]
 pub use exit::exit_code;
 #[cfg(feature = "manage")]
-pub use workers::WorkersError;
+pub use workers::{JobsUnderTenancy, WorkersError};

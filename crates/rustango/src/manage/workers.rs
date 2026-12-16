@@ -14,11 +14,9 @@ pub(crate) enum Role {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum WorkersError {
-    /// No `Cli::jobs`, `Cli::tenant_jobs` or `Cli::scheduler` was registered.
-    #[error(
-        "run-workers: nothing to run; register `Cli::jobs`, `Cli::tenant_jobs` or `Cli::scheduler`"
-    )]
-    NothingToRun,
+    /// Nothing the build can run is registered; `register` names what it could.
+    #[error("run-workers: nothing to run; register {register}")]
+    NothingToRun { register: String },
     /// Workers wait for migrations, and only engine v2 has a ledger to wait on.
     #[error(
         "run-workers waits for migrations and needs an engine v2 project \
@@ -26,6 +24,29 @@ pub enum WorkersError {
     )]
     NeedsEngineV2,
 }
+
+/// The registrations `run-workers` can use in this build, as prose.
+pub(crate) fn registrable() -> String {
+    #[allow(unused_mut)]
+    let mut names: Vec<&str> = Vec::new();
+    #[cfg(feature = "jobs")]
+    names.push("`Cli::jobs`");
+    #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
+    names.push("`Cli::tenant_jobs`");
+    #[cfg(all(feature = "jobs", feature = "scheduler"))]
+    names.push("`Cli::scheduler`");
+    match names.as_slice() {
+        [] => "a job queue (this build has none: enable `jobs`)".to_owned(),
+        [one] => (*one).to_owned(),
+        [init @ .., last] => format!("{} or {last}", init.join(", ")),
+    }
+}
+
+/// `Cli::jobs` with `Cli::tenancy`: its queue would live in the registry, which workers never write.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+#[error("Cli::jobs would keep its job table in the tenant registry; use Cli::tenant_jobs, a queue per tenant")]
+pub struct JobsUnderTenancy;
 
 /// `run-workers` takes no flags; `Some` is the usage text to print.
 pub(super) fn parse_args(args: &[String]) -> Result<Option<String>, String> {
@@ -42,8 +63,19 @@ pub(super) fn parse_args(args: &[String]) -> Result<Option<String>, String> {
 /// How often a running worker process logs that it is alive.
 pub(crate) const HEARTBEAT: Duration = Duration::from_secs(60);
 
+/// What both `run-workers` paths do once the workers are up: log, hold
+/// until `stop`, then run `shutdown` (scheduler, then queues).
+pub(crate) async fn run_until_stopped(
+    stop: &AtomicBool,
+    shutdown: impl std::future::Future<Output = ()>,
+) {
+    tracing::info!(target: "rustango::workers", "workers started");
+    hold_until_stopped(stop, HEARTBEAT).await;
+    shutdown.await;
+}
+
 /// Block until `stop` is set, logging a heartbeat every `beat`.
-pub(crate) async fn hold_until_stopped(stop: &AtomicBool, beat: Duration) {
+async fn hold_until_stopped(stop: &AtomicBool, beat: Duration) {
     let started = Instant::now();
     let mut last = Instant::now();
     while !stop.load(Ordering::SeqCst) {

@@ -449,14 +449,11 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
                 "console access is AnyActiveUser: every active tenant user can enter the admin",
             );
         }
-        if let Some(Err(e)) = jti_store.as_deref().map(|s| {
-            crate::weak_store::require_shared(
-                crate::weak_store::SecurityStore::JtiStore,
+        if let Some(s) = jti_store.as_deref() {
+            crate::auth::jti_store::require_shared_store(
                 s,
-                &crate::env::Tier::current(),
-            )
-        }) {
-            panic!("TenantAdminBuilder::build: impersonation_jti_store: {e}");
+                "TenantAdminBuilder::build: impersonation_jti_store",
+            );
         }
         let session = session.map(|mut s| {
             if let Some(store) = jti_store {

@@ -99,6 +99,19 @@ async fn boot_wait_v2(
     .await
 }
 
+/// Whether `dir` is an engine v2 project. A missing dir or a declared
+/// engine that disagrees is refused here, never booted as v1.
+async fn project_is_v2(
+    pool: &crate::sql::Pool,
+    dir: &std::path::Path,
+    declared: Option<crate::migrate::DeclaredEngine>,
+) -> Result<bool, crate::migrate::MigrateError> {
+    Ok(matches!(
+        crate::migrate::ProjectEngine::for_boot(pool, dir, declared).await?,
+        crate::migrate::ProjectEngine::V2 { .. }
+    ))
+}
+
 /// Wait mode reads the v2 ledgers; an engine v1 project has none.
 fn wait_needs_v2() -> crate::migrate::MigrateError {
     crate::migrate::MigrateError::Validation(
@@ -231,6 +244,35 @@ async fn stop_services(running: Option<super::app_services::RunningServices>) {
     if let Some(running) = running {
         running.stop().await;
     }
+}
+
+/// Start the app's queue and scheduler, then hand `app`'s handlers the queue and mailer.
+async fn start_services(
+    app: Router,
+    pool: crate::sql::Pool,
+    services: Option<super::app_services::AppServices>,
+) -> Result<(Router, Option<super::app_services::RunningServices>), Box<dyn std::error::Error>> {
+    let Some(services) = services else {
+        return Ok((app, None));
+    };
+    let mut running = services
+        .start(pool)
+        .await
+        .map_err(|e| -> Box<dyn std::error::Error> { e })?;
+    Ok((running.layer(app), Some(running)))
+}
+
+/// After a server stopped: stop the app's services, then run `on_shutdown`
+/// unless the server failed.
+async fn finish_serve(
+    served: Result<(), Box<dyn std::error::Error>>,
+    running: Option<super::app_services::RunningServices>,
+    on_shutdown: Option<ShutdownFn>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    stop_services(running).await;
+    served?;
+    run_shutdown_hook(on_shutdown).await;
+    Ok(())
 }
 
 /// Which CSRF layer `runserver` mounts.
@@ -799,10 +841,10 @@ impl Cli {
     }
 
     /// Build the app's job queue on the serving pool once boot has migrated
-    /// it (the registry's with [`Cli::tenancy`]). `runserver` starts it,
+    /// it. `runserver` starts it,
     /// hands it to handlers as `Extension<Arc<Q>>`, and runs its
     /// `shutdown()` after the drain, before [`Cli::on_shutdown`]. Refused
-    /// together with [`Cli::tenant_jobs`].
+    /// with [`Cli::tenancy`] (a queue in the registry): use [`Cli::tenant_jobs`].
     ///
     /// ```ignore
     /// Cli::new().jobs(|init| async move {
@@ -2250,12 +2292,10 @@ impl Cli {
             )
             .into());
         }
-        // One queue per app: `tenant_jobs` runs every tenant's.
-        #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
-        if self.jobs.is_some() && self.tenant_jobs.is_some() {
-            return Err("Cli::jobs and Cli::tenant_jobs both start job workers; \
-                        use one: tenant_jobs runs each tenant's queue"
-                .into());
+        // A `Cli::jobs` queue would live in the registry, which workers never write.
+        #[cfg(all(feature = "tenancy", feature = "jobs"))]
+        if self.tenancy && self.jobs.is_some() {
+            return Err(super::workers::JobsUnderTenancy.into());
         }
         // Before the first login builds the lockout and throttle on it.
         #[cfg(all(feature = "config", feature = "cache"))]
@@ -2270,7 +2310,10 @@ impl Cli {
             #[cfg(not(all(feature = "tenancy", feature = "jobs-postgres")))]
             let tenant = false;
             if !tenant && !services.as_ref().is_some_and(|s| s.has_workers()) {
-                return Err(WorkersError::NothingToRun.into());
+                return Err(WorkersError::NothingToRun {
+                    register: super::workers::registrable(),
+                }
+                .into());
             }
         }
         #[cfg(feature = "tenancy")]
@@ -2329,6 +2372,10 @@ impl Cli {
             return self.workers_after_boot(pool, services).await;
         }
         let drain = self.drain_timeout();
+        // Before migrating: a login route that counts per process stops the boot early.
+        let app = self.assemble_app(pool.clone())?;
+        #[cfg(feature = "admin")]
+        crate::auth::account_lockout::require_shared_if_mounted(&crate::env::Tier::current())?;
         let boot = self.boot_migrate()?;
         // Migrations, and wait mode's head check, on `[migrate] database_url`.
         let own = if boot == BootMigrate::Skip {
@@ -2337,17 +2384,8 @@ impl Cli {
             self.migrator_pool().await?
         };
         let migrator = own.clone().unwrap_or_else(|| pool.clone());
-        // A missing dir or a declared engine is refused here, never booted as v1.
         let v2 = boot != BootMigrate::Skip
-            && matches!(
-                crate::migrate::ProjectEngine::for_boot(
-                    &migrator,
-                    &self.migrations_dir,
-                    self.declared_engine()?
-                )
-                .await?,
-                crate::migrate::ProjectEngine::V2 { .. }
-            );
+            && project_is_v2(&migrator, &self.migrations_dir, self.declared_engine()?).await?;
         if boot == BootMigrate::Wait && !v2 {
             return Err(wait_needs_v2().into());
         }
@@ -2363,7 +2401,7 @@ impl Cli {
             run_boot_hooks(self.seed.take(), self.before_serve.take(), &pool)
                 .await
                 .map_err(|e| -> Box<dyn std::error::Error> { e })?;
-            let (app, running) = self.boot_app(pool, services).await?;
+            let (app, running) = start_services(app, pool, services).await?;
             let served: Result<(), Box<dyn std::error::Error>> =
                 match crate::server::bind_announced(
                     &self.bind,
@@ -2379,10 +2417,7 @@ impl Cli {
                     }
                     Err(e) => Err(e.into()),
                 };
-            stop_services(running).await;
-            served?;
-            run_shutdown_hook(self.on_shutdown).await;
-            return Ok(());
+            return finish_serve(served, running, self.on_shutdown.take()).await;
         }
         let gate = boot_gate::BootGate::default();
         let listener = crate::server::bind_announced(
@@ -2417,7 +2452,7 @@ impl Cli {
             run_boot_hooks(self.seed.take(), self.before_serve.take(), &pool)
                 .await
                 .map_err(|e| -> Box<dyn std::error::Error> { e })?;
-            self.boot_app(pool.clone(), services).await
+            start_services(app, pool.clone(), services).await
         }
         .await;
         drop(on_signal);
@@ -2432,11 +2467,11 @@ impl Cli {
                 return Err(e);
             }
         };
-        let served = serving.await;
-        stop_services(running).await;
-        served??;
-        run_shutdown_hook(self.on_shutdown).await;
-        Ok(())
+        let served = serving
+            .await
+            .map_err(|e| -> Box<dyn std::error::Error> { e.into() })
+            .and_then(|r| r.map_err(Into::into));
+        finish_serve(served, running, self.on_shutdown.take()).await
     }
 
     /// `run-workers` on one database: wait for it to reach this binary's head
@@ -2459,13 +2494,7 @@ impl Cli {
         if self.boot_migrate()? != BootMigrate::Skip {
             let own = self.migrator_pool().await?;
             let migrator = own.clone().unwrap_or_else(|| pool.clone());
-            let engine = crate::migrate::ProjectEngine::for_boot(
-                &migrator,
-                &self.migrations_dir,
-                self.declared_engine()?,
-            )
-            .await?;
-            if !matches!(engine, crate::migrate::ProjectEngine::V2 { .. }) {
+            if !project_is_v2(&migrator, &self.migrations_dir, self.declared_engine()?).await? {
                 return Err(WorkersError::NeedsEngineV2.into());
             }
             boot_wait_v2(&migrator, &self.migrations_dir, &on_signal.flag()).await?;
@@ -2481,32 +2510,9 @@ impl Cli {
             ),
             None => None,
         };
-        tracing::info!(target: "rustango::workers", "workers started");
-        super::workers::hold_until_stopped(&on_signal.flag(), super::workers::HEARTBEAT).await;
-        stop_services(running).await;
+        super::workers::run_until_stopped(&on_signal.flag(), stop_services(running)).await;
         run_shutdown_hook(self.on_shutdown.take()).await;
         Ok(())
-    }
-
-    /// After the boot hooks: refuse a per-process lockout on prod, build
-    /// the app, then start its queue and hand it the queue and mailer.
-    async fn boot_app(
-        &mut self,
-        pool: crate::sql::Pool,
-        services: Option<super::app_services::AppServices>,
-    ) -> Result<(Router, Option<super::app_services::RunningServices>), Box<dyn std::error::Error>>
-    {
-        #[cfg(feature = "admin")]
-        crate::auth::account_lockout::require_shared_on(&crate::env::Tier::current())?;
-        let app = self.assemble_app(pool.clone())?;
-        let Some(services) = services else {
-            return Ok((app, None));
-        };
-        let mut running = services
-            .start(pool)
-            .await
-            .map_err(|e| -> Box<dyn std::error::Error> { e })?;
-        Ok((running.layer(app), Some(running)))
     }
 
     /// The tenancy server on the registry the database URL names. Its
@@ -2558,6 +2564,11 @@ impl Cli {
         services: Option<super::app_services::AppServices>,
         role: Role,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        // Tenant logins are always mounted; refuse before the fleet migrates.
+        #[cfg(feature = "admin")]
+        if role == Role::Server {
+            crate::auth::account_lockout::require_shared_on(&crate::env::Tier::current())?;
+        }
         // Taken before `self` is picked apart below, so the hook still
         // runs on this path too (#1409): the tenancy server drains via
         // its own `shutdown_signal`.
@@ -2652,6 +2663,15 @@ impl Cli {
         if let Some((pool, url)) = migrator {
             builder = builder.migrate_through(pool, url);
         }
+        // The one mailer also mails a new tenant's first admin: no second SMTP pool.
+        #[cfg(all(feature = "email", feature = "config"))]
+        if let Some((mailer, from)) = services.as_ref().and_then(|s| s.mailer.clone()).zip(
+            self.settings_for_layers
+                .as_ref()
+                .and_then(|s| s.mail.from_address.clone()),
+        ) {
+            builder = builder.first_admin_mailer(mailer, from);
+        }
         builder = builder.app_services(services);
         // A v2 project migrates its registry and fleet before it serves (8.3),
         // or waits for another process to; a v1 one never migrates on boot.
@@ -2659,12 +2679,9 @@ impl Cli {
         let fleet_boot = if boot == BootMigrate::Skip {
             None
         } else {
-            let engine =
-                crate::migrate::ProjectEngine::for_boot(&engine_pool, &migrations_dir, declared)
-                    .await?;
             match (
                 boot,
-                matches!(engine, crate::migrate::ProjectEngine::V2 { .. }),
+                project_is_v2(&engine_pool, &migrations_dir, declared).await?,
             ) {
                 (BootMigrate::Wait, false) if role == Role::Workers => {
                     return Err(WorkersError::NeedsEngineV2.into())
@@ -6340,38 +6357,41 @@ mod app_services_tests {
         assert!(Cli::new().app_services(&prod).unwrap().is_none());
     }
 
-    /// The process-local default lockout does not serve logins on prod.
+    /// A per-process lockout stops a prod boot that mounts a login route, and
+    /// only that one, before anything migrates.
     #[cfg(feature = "admin")]
     #[tokio::test]
-    async fn prod_refuses_a_per_process_lockout_at_boot() {
+    async fn prod_refuses_a_per_process_lockout_when_a_login_is_mounted() {
         let mut env = crate::error::test_env::lock();
         env.set("RUSTANGO_ENV", "prod");
-        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        let err = Cli::new()
-            .boot_app(pool.clone(), None)
-            .await
-            .err()
-            .expect("a per-process lockout must not boot on prod");
+        let prod = crate::env::Tier::current();
+        assert!(crate::auth::account_lockout::require_shared_if_mounted(&prod).is_ok());
+        crate::auth::account_lockout::mark_login_mounted();
+        let err = crate::auth::account_lockout::require_shared_if_mounted(&prod)
+            .expect_err("a per-process lockout must not boot on prod");
         assert!(err.to_string().contains("account lockout"), "{err}");
         env.set("RUSTANGO_ENV", "dev");
-        assert!(Cli::new().boot_app(pool, None).await.is_ok());
+        let dev = crate::env::Tier::current();
+        assert!(crate::auth::account_lockout::require_shared_if_mounted(&dev).is_ok());
     }
 
-    /// `Cli::jobs` together with `Cli::tenant_jobs` is refused.
-    #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
+    /// `Cli::jobs` under `Cli::tenancy` is refused, with a typed error.
+    #[cfg(all(feature = "tenancy", feature = "jobs"))]
     #[tokio::test]
-    async fn jobs_with_tenant_jobs_is_refused() {
-        let err = Cli::new()
-            .tenancy()
-            .jobs(|_| async { Ok(crate::jobs::InMemoryJobQueue::new()) })
-            .tenant_jobs(crate::jobs::TenantJobs::new())
-            .serve(Role::Server)
-            .await
-            .expect_err("two job workers must not serve");
-        assert!(
-            err.to_string().contains("Cli::jobs and Cli::tenant_jobs"),
-            "{err}"
-        );
+    async fn jobs_under_tenancy_is_refused() {
+        for role in [Role::Server, Role::Workers] {
+            let err = Cli::new()
+                .tenancy()
+                .jobs(|_| async { Ok(crate::jobs::InMemoryJobQueue::new()) })
+                .serve(role)
+                .await
+                .expect_err("a queue in the registry must not start");
+            assert!(
+                err.downcast_ref::<super::workers::JobsUnderTenancy>()
+                    .is_some(),
+                "{err}"
+            );
+        }
     }
 
     /// The queue gets the one mailer the handlers get, its dispatch runs,

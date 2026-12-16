@@ -1,7 +1,7 @@
-//! `Cli::jobs` and `Cli::mailer` on a real `runserver`, single-database
-//! and tenancy, on each backend: handlers get the queue and the one
-//! mailer, a dispatch runs and mails, and SIGTERM stops the queue after
-//! the drain and before `on_shutdown`. The server runs as a child process,
+//! `Cli::jobs` (single-database) or `Cli::tenant_jobs` (tenancy) and
+//! `Cli::mailer` on a real `runserver`, on each backend: handlers get the
+//! queue and the one mailer, a dispatch runs and mails, and SIGTERM stops
+//! the queue after the drain and before `on_shutdown`. The server runs as a child process,
 //! so the signal reaches it alone.
 
 #![cfg(all(
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use axum::{routing::get, Extension, Router};
 use rustango::email::{BoxedMailer, Email, FileMailer};
 use rustango::jobs::{
-    DatabaseJobQueue, Job, JobCtx, JobError, JobQueue, JobRegistry, JobSink, JobsInit,
+    DatabaseJobQueue, Job, JobCtx, JobError, JobQueue, JobRegistry, JobSink, JobsInit, TenantJobs,
 };
 use rustango::manage::Cli;
 use serde::{Deserialize, Serialize};
@@ -110,6 +110,7 @@ async fn build(init: JobsInit, log: PathBuf) -> Result<Logged, rustango::jobs::J
 }
 
 /// The server the cases below start: `CHILD` is `single` or `tenancy`.
+/// Tenancy hands handlers `Extension<TenantJobs>`: `Cli::jobs` is refused there.
 #[tokio::test]
 #[ignore = "started by the cases below as a child process"]
 async fn child() {
@@ -120,7 +121,12 @@ async fn child() {
     let log = out.join("log");
     let mailer: BoxedMailer = Arc::new(FileMailer::new(out.join("mail")));
     let _ = GIVEN.set(mailer.clone());
+    let tenancy = mode == "tenancy";
     let routes = Router::new()
+        .route(
+            "/tenant-jobs",
+            get(|Extension(_): Extension<TenantJobs>| async { "present" }),
+        )
         .route(
             "/send",
             get(|Extension(q): Extension<Arc<Logged>>| async move {
@@ -136,7 +142,7 @@ async fn child() {
             "/same",
             get(|Extension(m): Extension<BoxedMailer>| async move {
                 let one = Arc::ptr_eq(&m, GIVEN.get().unwrap())
-                    && SEEN.get().is_some_and(|s| Arc::ptr_eq(&m, s));
+                    && SEEN.get().map_or(tenancy, |s| Arc::ptr_eq(&m, s));
                 if one {
                     "same"
                 } else {
@@ -148,12 +154,13 @@ async fn child() {
     let cli = Cli::new()
         .migrate_on_boot(false)
         .mailer(mailer)
-        .jobs(move |init| build(init, queue_log))
         .on_shutdown(move || async move { append(&log, "hook") });
-    let cli = if mode == "tenancy" {
-        cli.tenancy().unresolved_tenant(routes)
+    let cli = if tenancy {
+        cli.tenancy()
+            .tenant_jobs(TenantJobs::new())
+            .unresolved_tenant(routes)
     } else {
-        cli.api(routes)
+        cli.jobs(move |init| build(init, queue_log)).api(routes)
     };
     if let Err(e) = cli.run_with_args(vec!["runserver".into()]).await {
         eprintln!("{e}");
@@ -215,13 +222,18 @@ async fn serve_and_stop(url: &str, mode: &str) {
     })
     .await;
     assert_eq!(same, (200, "same".into()), "{}", stderr());
-    let sent = get_path(port, "/send").await;
-    assert_eq!(sent, Some((200, "queued".into())), "{}", stderr());
-    let mail = out.path().join("mail");
-    until("the job's mail", async || {
-        std::fs::read_dir(&mail).ok()?.next().map(|_| ())
-    })
-    .await;
+    if mode == "tenancy" {
+        let seen = get_path(port, "/tenant-jobs").await;
+        assert_eq!(seen, Some((200, "present".into())), "{}", stderr());
+    } else {
+        let sent = get_path(port, "/send").await;
+        assert_eq!(sent, Some((200, "queued".into())), "{}", stderr());
+        let mail = out.path().join("mail");
+        until("the job's mail", async || {
+            std::fs::read_dir(&mail).ok()?.next().map(|_| ())
+        })
+        .await;
+    }
     let killed = std::process::Command::new("kill")
         .args(["-TERM", &child.id().to_string()])
         .status()
@@ -230,10 +242,12 @@ async fn serve_and_stop(url: &str, mode: &str) {
     let status = until("the server to stop", async || child.try_wait().unwrap()).await;
     assert_eq!(status.code(), Some(0), "{}", stderr());
     let log = std::fs::read_to_string(out.path().join("log")).unwrap();
-    assert_eq!(
-        log, "queue-stopped\nhook\n",
-        "the queue stops before on_shutdown"
-    );
+    let want = if mode == "tenancy" {
+        "hook\n"
+    } else {
+        "queue-stopped\nhook\n"
+    };
+    assert_eq!(log, want, "the queue stops before on_shutdown");
 }
 
 /// A fresh database URL for `backend`, or `None` when it is not configured.

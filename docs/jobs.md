@@ -410,9 +410,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .await
 }
 ```
-With `Cli::tenancy()` the pool is the registry's. For work in each tenant's
-database use [`Cli::tenant_jobs`](#jobs-under-multi-tenancy); `runserver` refuses
-the two together. On the prod tier a `console` or `memory` mailer stops the boot.
+`Cli::jobs` is for a single-database app: with `Cli::tenancy()` it is refused
+(`JobsUnderTenancy`), because its job table would live in the registry, which
+workers never write. For work in each tenant's database use
+[`Cli::tenant_jobs`](#jobs-under-multi-tenancy). On the prod tier a `console` or `memory` mailer stops the boot.
 
 ---
 
@@ -431,8 +432,8 @@ cargo run -- make:job WelcomeEmail   # scaffold a new job type
 
 ### `run-workers`: the same binary, no HTTP
 
-A binary that registers its queue with `Cli::jobs` (or `Cli::tenant_jobs` under
-tenancy) and its scheduler with `Cli::scheduler` can run just those:
+A binary that registers its queue with `Cli::jobs` (or `Cli::tenant_jobs` with
+`Cli::tenancy()`) and its scheduler with `Cli::scheduler` can run just those:
 
 ```bash
 cargo run -- run-workers
@@ -444,9 +445,10 @@ then starts the queue and the scheduler, and binds no port. That needs an engine
 v2 project; on engine v1, or to skip the wait, set `[migrate] boot = "off"`.
 `[migrate] database_url` is used for the wait like at boot. The `seed` and
 `before_serve` hooks do not run. It logs `workers running` every minute on
-`rustango::workers`.
+`rustango::workers`. It writes nothing to the registry: the boot checks it runs
+are read-only.
 
-On SIGTERM it stops the scheduler, then the queue (running jobs finish within
+On SIGTERM it stops the scheduler, then the queue or queues (running jobs finish within
 the queue's shutdown grace), then runs `on_shutdown`. With no queue and no
 scheduler registered it exits with an error. `runserver` starts the scheduler
 too unless it gets `--no-scheduler`, so give web pods the flag when workers run
