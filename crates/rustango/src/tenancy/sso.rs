@@ -2,7 +2,7 @@
 //! (`admin-sso` feature).
 //!
 //! Reuses the shared handshake core in [`crate::admin::sso`]
-//! ([`build_provider`], flow sealing) and mints the tenant session
+//! ([`build_provider`](crate::auth::sso::build_provider), flow sealing) and mints the tenant session
 //! (`rustango_tenant_session`) for the tenant user linked to the IdP
 //! subject ([`crate::auth::sso::link`]). Sign-up follows the provider's `signup_mode` (default closed).
 //!
