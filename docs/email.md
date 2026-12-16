@@ -169,9 +169,11 @@ send_mail(
 
 ## Send from a handler
 
-The framework does not keep a mailer for you. You build one at boot with
-`from_settings` and give it to your routes as an axum `Extension`. A handler then
-takes it as an argument.
+With a `[mail] backend` set, or a mailer given to `Cli::mailer`, `runserver`
+builds one mailer per process and gives every handler `Extension<BoxedMailer>`;
+`Cli::jobs` gets the same one, so there is one SMTP pool. The prod tier refuses a
+`console` or `memory` mailer there. You can also build one with `from_settings`
+and give it to your routes yourself, as below. A handler takes it as an argument.
 
 This example adds a contact form to the app from [Getting started](getting-started.md).
 First the route, in a new file. Add `pub mod contact;` to `src/lib.rs`:

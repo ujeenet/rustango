@@ -1719,6 +1719,9 @@ replicas, each pod keeps its own copy:
   it at `runserver`) or `cache::configure_shared(cache)` at boot. Without one they
   count per process, so the real limit is the limit times the replica count, and
   boot logs a warning naming each such store. A store given its own cache keeps it.
+  On the prod tier the account lockout must be shared: `runserver` and
+  `server::Builder::serve` refuse to start when it counts per process or in a
+  `NullCache`. Install the cache before `run()`, not in a boot hook.
 - **Locks.** A `DistributedLock` on the in-memory cache locks one process only.
 - **Cache outages.** On a cache error these checks let the request through, logged.
   `.on_store_error(OnStoreError::Deny)` on `RateLimitLayer`, `CacheRateLimitLayer`,
@@ -1727,7 +1730,12 @@ replicas, each pod keeps its own copy:
   attacker who can break the cache then blocks those requests.
 - **JWT revocation.** Shared by default: `auth_routes` and the MCP router keep
   revoked tokens in the registry. An `InMemoryJtiStore` you install does not
-  tell other replicas.
+  tell other replicas, so the prod tier refuses it in `auth_routes::JwtAuth` and
+  as the tenant admin's `impersonation_jti_store`.
+- **Mail and jobs.** `Cli::mailer` (else `[mail] backend`) is one mailer per
+  process, given to handlers as `Extension<BoxedMailer>` and to `Cli::jobs`; the
+  prod tier refuses a `console` or `memory` one. `Cli::jobs` builds the app's
+  queue on the serving pool after boot migrates it ([jobs](jobs.md#a-job-that-reads-the-database)).
 - **i18n overrides.** Each process holds its own copy. Other replicas see an
   edit after they call `refresh_overrides` ([i18n](i18n.md)).
 - **MCP.** The notification bus and the cancel registry live in one process.
@@ -1753,6 +1761,8 @@ On SIGTERM the server:
 4. Waits for open connections up to `[server] shutdown_timeout_secs`
    (default 20; `server::Builder::drain_timeout` in code), then logs a warning
    and closes the rest.
+5. Stops the `Cli::jobs` queue and the `Cli::tenant_jobs` workers, then runs
+   `Cli::on_shutdown`.
 
 Kubernetes takes a stopping pod out of its Service a moment after it sends
 SIGTERM, so a few new connections still arrive and are refused. Add a short

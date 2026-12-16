@@ -300,8 +300,9 @@ struct AuthState {
 }
 
 impl JwtAuth {
-    /// Build from `cfg`. Panics on a signing key under 32 bytes, so a
-    /// misconfigured deployment refuses to start.
+    /// Build from `cfg`. Panics on a signing key under 32 bytes, or on the
+    /// prod tier with an in-memory `jti_store`, so a misconfigured
+    /// deployment refuses to start.
     #[must_use]
     pub fn new(cfg: Config) -> Self {
         assert!(
@@ -315,16 +316,12 @@ impl JwtAuth {
         let key = cfg.signing_key();
         let pwf_secret = key.clone();
         let jwt = cfg.build_jwt_with(key);
-        if jwt.jti_store_is_process_local() {
-            static WARNED: std::sync::Once = std::sync::Once::new();
-            WARNED.call_once(|| {
-                tracing::warn!(
-                    target: "rustango::tenancy",
-                    "JWT revocation uses an in-memory store: a logged-out token still works on \
-                     other replicas and after a restart; leave `auth_routes::Config::jti_store` \
-                     unset to keep revocations in the registry"
-                );
-            });
+        if let Err(e) = crate::weak_store::require_shared(
+            crate::weak_store::SecurityStore::JtiStore,
+            jwt.jti_store(),
+            &crate::env::Tier::current(),
+        ) {
+            panic!("auth_routes::JwtAuth::new: {e}");
         }
         Self(Arc::new(AuthState {
             jwt,
@@ -1703,6 +1700,27 @@ mod tests {
         > {
             Box::pin(async { Err(crate::auth::jti_store::JtiStoreError::new("write failed")) })
         }
+    }
+
+    /// On the prod tier an in-memory revocation store does not build.
+    #[test]
+    fn an_in_memory_jti_store_does_not_build_on_prod() {
+        let mut env = crate::error::test_env::lock();
+        let build = || {
+            std::panic::catch_unwind(|| {
+                JwtAuth::new(Config {
+                    session_secret: Some(vec![7; 32]),
+                    jti_store: Some(Arc::new(crate::auth::jti_store::InMemoryJtiStore::new())),
+                    ..Config::default()
+                })
+            })
+        };
+        env.set("RUSTANGO_ENV", "prod");
+        let err = build().err().expect("refused on prod");
+        let msg = err.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(msg.contains("JWT revocation store"), "{msg}");
+        env.set("RUSTANGO_ENV", "dev");
+        assert!(build().is_ok());
     }
 
     /// A logout the JTI store did not record answers 503, not 204: the

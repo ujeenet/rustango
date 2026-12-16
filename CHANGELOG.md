@@ -4,6 +4,15 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `Cli::jobs(|init| ..)` builds the app's job queue on the serving pool once boot has migrated it; `runserver` starts it, gives handlers `Extension<Arc<Q>>` and stops it after the drain, before `on_shutdown`. `JobsInit` hands over the pool, mailer, settings and tier; errors are `JobsInitError`.
+- `Cli::mailer`, else `[mail] backend`: one mailer per process, given to handlers as `Extension<BoxedMailer>` and to `Cli::jobs`. `env::Tier` names the deployment tier; `Mailer::is_process_local` says a mailer keeps mail in the process.
+
+### Changed
+
+- The prod tier refuses to start with a per-process account lockout, an in-memory JWT revocation or impersonation store, or a `console`/`memory` mailer given to `Cli`; elsewhere they still run with a warning.
+
 ### Fixed
 
 - m2m `set` on MySQL no longer fails with a duplicate key when a concurrent `add` commits the same link: its re-check is a locking read.

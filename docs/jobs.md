@@ -361,15 +361,58 @@ calls. See [Send it off the request](email.md#send-it-off-the-request).
 
 ### A job that reads the database
 
-In `main.rs` a job cannot hold the server's database pool. `Cli` opens that pool
-when the server starts, and that is after your queue is built. You have two
-options:
+`Cli::jobs` builds the queue once `runserver` has migrated the database, so a
+job can hold the server's pool. The builder gets a `JobsInit`: the pool, the
+app's one mailer (`Cli::mailer`, else `[mail] backend`), the settings and the
+tier. The `Cli` starts the queue, gives it to handlers as
+`Extension<Arc<DatabaseJobQueue>>`, and runs its `shutdown()` after the drain,
+before `on_shutdown`:
 
-- Put the data in the payload, as `WelcomeEmail` does with the address. The
-  handler can read the database: a route mounted with `nest_with` gets the pool,
-  as in [Getting started, Step 12b](getting-started.md#12b-mount-the-routes).
-- Run the job in a [worker process](#a-dedicated-worker-process-production). It
-  opens its own pool, and `register_with` can hold the pool next to the mailer.
+```rust
+// src/main.rs
+use myblog::blog::models::Post;
+use myblog::welcome_email::WelcomeEmail;
+use rustango::email::Email;
+use rustango::jobs::{DatabaseJobQueue, JobError, JobRegistry, JobsInitError};
+use rustango::sql::FetcherPool;
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    rustango::manage::Cli::new()
+        .with_settings_from_env() // [mail] backend builds the app's one mailer
+        // Runs once the database is migrated, with the server's pool.
+        .jobs(|init| async move {
+            DatabaseJobQueue::ensure_table(init.pool()).await?;
+            let queue = DatabaseJobQueue::with_workers(init.pool().clone(), 4);
+            let pool = init.pool().clone();
+            let mailer = init.mailer().cloned()
+                .ok_or_else(|| JobsInitError::other("set [mail] backend"))?;
+            queue
+                .register_with(move |job: WelcomeEmail, _ctx| {
+                    let (pool, mailer) = (pool.clone(), mailer.clone());
+                    async move {
+                        let posts = Post::objects()
+                            .fetch(&pool)
+                            .await
+                            .map_err(|e| JobError::Retryable(e.to_string()))?;
+                        Email::new()
+                            .to(job.to)
+                            .subject("Welcome")
+                            .body(format!("There are {} posts waiting for you.", posts.len()))
+                            .send(&*mailer)
+                            .await
+                            .map_err(|e| JobError::Retryable(e.to_string()))
+                    }
+                })
+                .await;
+            Ok(queue)
+        })
+        .run()
+        .await
+}
+```
+With `Cli::tenancy()` the pool is the registry's. For work in each tenant's
+database use [`Cli::tenant_jobs`](#jobs-under-multi-tenancy); `runserver` refuses
+the two together. On the prod tier a `console` or `memory` mailer stops the boot.
 
 ---
 

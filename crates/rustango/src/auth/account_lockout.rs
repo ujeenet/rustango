@@ -619,6 +619,20 @@ inventory::submit! {
     }
 }
 
+/// Refuse to serve logins on the prod tier when the [`shared`] lockout
+/// counts per process or stores nothing.
+#[cfg(feature = "admin")]
+#[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]
+pub(crate) fn require_shared_on(
+    tier: &crate::env::Tier,
+) -> Result<(), crate::weak_store::WeakStore> {
+    crate::weak_store::require_shared(
+        crate::weak_store::SecurityStore::AccountLockout,
+        shared().cache().as_ref(),
+        tier,
+    )
+}
+
 /// Install the process-wide [`shared`] lockout at boot, to back it with a
 /// shared cache or a different policy. It replaces the default and the
 /// one built from `[auth]` settings; `false` if an earlier call won.

@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use super::{BoxedCache, Cache, InMemoryCache};
+use crate::weak_store::weak_store_message;
+pub(crate) use crate::weak_store::{SecurityStore, Weakness};
 
 static SHARED: crate::boot_slot::BootSlot<Option<BoxedCache>> = crate::boot_slot::BootSlot::new();
 
@@ -72,94 +74,25 @@ pub enum OnStoreError {
     Deny,
 }
 
-/// A security store that may count per process.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SecurityStore {
-    AccountLockout,
-    LoginThrottle,
-    RateLimit,
-    HmacNonce,
-}
-
-impl SecurityStore {
-    const ALL: [Self; 4] = [
-        Self::AccountLockout,
-        Self::LoginThrottle,
-        Self::RateLimit,
-        Self::HmacNonce,
-    ];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::AccountLockout => "account lockout",
-            Self::LoginThrottle => "login per-IP and global limits",
-            Self::RateLimit => "rate limiter",
-            Self::HmacNonce => "HMAC nonce store",
-        }
-    }
-}
-
-/// Why a store's cache does not protect across replicas.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Weakness {
-    ProcessLocal,
-    StoresNothing,
-}
-
-impl Weakness {
-    pub(crate) fn of(cache: &dyn Cache) -> Option<Self> {
-        if cache.stores_nothing() {
-            Some(Self::StoresNothing)
-        } else if cache.is_process_local() {
-            Some(Self::ProcessLocal)
-        } else {
-            None
-        }
-    }
-
-    fn bit(self) -> u8 {
-        match self {
-            Self::ProcessLocal => 1,
-            Self::StoresNothing => 2,
-        }
-    }
-
-    fn all() -> [Self; 2] {
-        [Self::ProcessLocal, Self::StoresNothing]
-    }
-}
-
-/// The one wording every weak store is logged with.
-pub(crate) fn weak_store_message(store: SecurityStore, weakness: Weakness) -> String {
-    let name = store.name();
-    match weakness {
-        Weakness::ProcessLocal => format!(
-            "{name} counts in this process only, so each replica allows its own attempts; \
-             install a shared cache with `[cache] backend = \"redis\"` or \
-             `rustango::cache::configure_shared(cache)`"
-        ),
-        Weakness::StoresNothing => format!(
-            "{name} uses a cache that stores nothing (`NullCache`), so it never counts; \
-             use a Redis, database or in-memory cache"
-        ),
-    }
-}
-
-static NOTED: [AtomicU8; 4] = [const { AtomicU8::new(0) }; 4];
-static WARNED: [AtomicU8; 4] = [const { AtomicU8::new(0) }; 4];
+const STORES: usize = SecurityStore::ALL.len();
+static NOTED: [AtomicU8; STORES] = [const { AtomicU8::new(0) }; STORES];
+static WARNED: [AtomicU8; STORES] = [const { AtomicU8::new(0) }; STORES];
 static BOOTED: AtomicBool = AtomicBool::new(false);
 
 fn slot(store: SecurityStore) -> usize {
     store as usize
 }
 
+fn bit(w: Weakness) -> u8 {
+    match w {
+        Weakness::ProcessLocal => 1,
+        Weakness::StoresNothing => 2,
+    }
+}
+
 /// Record a weak store for the boot warning; logged now if boot already ran.
-#[cfg_attr(
-    not(any(feature = "admin", feature = "hmac-auth", feature = "_http_layers")),
-    allow(dead_code)
-)]
 pub(crate) fn note_weak_store(store: SecurityStore, weakness: Weakness) {
-    NOTED[slot(store)].fetch_or(weakness.bit(), Ordering::Relaxed);
+    NOTED[slot(store)].fetch_or(bit(weakness), Ordering::Relaxed);
     if BOOTED.load(Ordering::Relaxed) {
         emit(store, weakness);
     }
@@ -187,7 +120,7 @@ pub(crate) fn note_cache(store: SecurityStore, cache: &dyn Cache) {
 }
 
 fn emit(store: SecurityStore, weakness: Weakness) {
-    let first = WARNED[slot(store)].fetch_or(weakness.bit(), Ordering::Relaxed) & weakness.bit();
+    let first = WARNED[slot(store)].fetch_or(bit(weakness), Ordering::Relaxed) & bit(weakness);
     if first == 0 {
         tracing::warn!(
             target: "rustango::security_stores",
@@ -214,7 +147,7 @@ inventory::collect!(WeakStoreProbe);
 pub fn warn_weak_stores() {
     for probe in inventory::iter::<WeakStoreProbe> {
         if let Some(w) = (probe.weakness)() {
-            NOTED[slot(probe.store)].fetch_or(w.bit(), Ordering::Relaxed);
+            NOTED[slot(probe.store)].fetch_or(bit(w), Ordering::Relaxed);
         }
     }
     BOOTED.store(true, Ordering::Relaxed);
@@ -222,10 +155,10 @@ pub fn warn_weak_stores() {
     for store in SecurityStore::ALL {
         let mut noted = NOTED[slot(store)].load(Ordering::Relaxed);
         if unshared && noted & ON_SHARED != 0 {
-            noted |= Weakness::ProcessLocal.bit();
+            noted |= bit(Weakness::ProcessLocal);
         }
-        for w in Weakness::all() {
-            if noted & w.bit() != 0 {
+        for w in [Weakness::ProcessLocal, Weakness::StoresNothing] {
+            if noted & bit(w) != 0 {
                 emit(store, w);
             }
         }

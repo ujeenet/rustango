@@ -72,6 +72,9 @@ pub struct Builder<DB: TenantDb> {
     /// [`Self::tenant_jobs`]: started after boot, stopped after the drain.
     #[cfg(feature = "jobs-postgres")]
     tenant_jobs: Option<crate::jobs::TenantJobs>,
+    /// `Cli::jobs` and `Cli::mailer`: started on the registry after boot.
+    #[cfg(feature = "manage")]
+    app_services: Option<crate::manage::app_services::AppServices>,
     /// Mounts registered via [`Builder::with_static_files`].
     /// Nested at `serve` time as `Router::nest(prefix, static_router(files))`
     /// before the admin fallback so they take precedence over the
@@ -210,6 +213,8 @@ impl<DB: TenantDb> Builder<DB> {
             stale_run_after: crate::tenancy::provision_store::STALE_RUN_AFTER,
             #[cfg(feature = "jobs-postgres")]
             tenant_jobs: None,
+            #[cfg(feature = "manage")]
+            app_services: None,
             static_dirs: Vec::new(),
             observability: false,
             access_log: None,
@@ -633,6 +638,17 @@ impl<DB: TenantDb> Builder<DB> {
     #[must_use]
     pub(crate) fn migrate_through(mut self, registry: sqlx::Pool<DB>, url: String) -> Self {
         self.migrator = Some((registry, url));
+        self
+    }
+
+    /// `Cli::jobs` and `Cli::mailer`, started on the registry after boot.
+    #[cfg(feature = "manage")]
+    #[must_use]
+    pub(crate) fn app_services(
+        mut self,
+        services: Option<crate::manage::app_services::AppServices>,
+    ) -> Self {
+        self.app_services = services;
         self
     }
 
@@ -1499,6 +1515,8 @@ impl<DB: TenantDb> Builder<DB> {
         PendingJobs {
             #[cfg(feature = "jobs-postgres")]
             jobs: self.tenant_jobs.take(),
+            #[cfg(feature = "manage")]
+            app: self.app_services.take(),
             pools: Arc::clone(&self.pools),
         }
     }
@@ -1645,40 +1663,70 @@ impl<DB: TenantDb> Builder<DB> {
     }
 }
 
-/// [`Builder::tenant_jobs`] before the server starts them.
+/// [`Builder::tenant_jobs`] and the `Cli`'s queue before the server starts them.
 struct PendingJobs<DB: TenantDb> {
     #[cfg(feature = "jobs-postgres")]
     jobs: Option<crate::jobs::TenantJobs>,
-    #[cfg_attr(not(feature = "jobs-postgres"), allow(dead_code))]
+    #[cfg(feature = "manage")]
+    app: Option<crate::manage::app_services::AppServices>,
+    #[cfg_attr(
+        not(any(feature = "jobs-postgres", feature = "manage")),
+        allow(dead_code)
+    )]
     pools: Arc<TenantPools<DB>>,
 }
 
 impl<DB: TenantDb> PendingJobs<DB> {
-    /// Start the workers and hand `app`'s handlers their `TenantJobs`.
+    /// Refuse a per-process lockout on prod, start the workers, and hand
+    /// `app`'s handlers their `TenantJobs`, queue and mailer.
     async fn start(self, app: Router) -> Result<(Router, ServedJobs), Box<dyn std::error::Error>> {
+        crate::auth::account_lockout::require_shared_on(&crate::env::Tier::current())?;
+        #[allow(unused_mut)]
+        let mut app = app;
+        #[allow(unused_mut)]
+        let mut served = ServedJobs::default();
         #[cfg(feature = "jobs-postgres")]
         if let Some(jobs) = self.jobs {
-            let workers = jobs.start(self.pools).await?;
-            return Ok((app.layer(Extension(jobs)), ServedJobs(Some(workers))));
+            served.tenants = Some(jobs.start(Arc::clone(&self.pools)).await?);
+            app = app.layer(Extension(jobs));
         }
-        Ok((
-            app,
-            ServedJobs(
-                #[cfg(feature = "jobs-postgres")]
-                None,
-            ),
-        ))
+        #[cfg(feature = "manage")]
+        if let Some(services) = self.app {
+            let registry = self.pools.registry_pool();
+            match services.start(registry).await {
+                Ok(mut running) => {
+                    app = running.layer(app);
+                    served.app = Some(running);
+                }
+                Err(e) => {
+                    served.shutdown().await;
+                    let e: Box<dyn std::error::Error> = e;
+                    return Err(e);
+                }
+            }
+        }
+        Ok((app, served))
     }
 }
 
-/// Tenant job workers a server runs; stopped after its drain.
-struct ServedJobs(#[cfg(feature = "jobs-postgres")] Option<crate::jobs::TenantWorkers>);
+/// Job workers a server runs; stopped after its drain.
+#[derive(Default)]
+struct ServedJobs {
+    #[cfg(feature = "jobs-postgres")]
+    tenants: Option<crate::jobs::TenantWorkers>,
+    #[cfg(feature = "manage")]
+    app: Option<crate::manage::app_services::RunningServices>,
+}
 
 impl ServedJobs {
     async fn shutdown(self) {
         #[cfg(feature = "jobs-postgres")]
-        if let Some(workers) = self.0 {
+        if let Some(workers) = self.tenants {
             workers.shutdown().await;
+        }
+        #[cfg(feature = "manage")]
+        if let Some(app) = self.app {
+            app.stop().await;
         }
     }
 }
@@ -2421,6 +2469,22 @@ pub(crate) mod resolver_tests {
             ),
             "{err}"
         );
+    }
+
+    /// On the prod tier a per-process lockout serves no tenant logins.
+    #[tokio::test]
+    async fn a_per_process_lockout_does_not_serve_on_prod() {
+        let mut env = crate::error::test_env::lock();
+        env.set("RUSTANGO_ENV", "prod");
+        let (_tmp, sq, url) = registry().await;
+        let mut b = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost");
+        let err = b
+            .pending_jobs()
+            .start(Router::new())
+            .await
+            .err()
+            .expect("a per-process lockout must not serve on prod");
+        assert!(err.to_string().contains("account lockout"), "{err}");
     }
 
     /// One request through a Builder router; status and body.

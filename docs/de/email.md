@@ -168,9 +168,12 @@ send_mail(
 
 ## Aus einem Handler senden
 
-Das Framework hält keinen Mailer für dich bereit. Du baust ihn beim Boot mit
-`from_settings` und gibst ihn deinen Routen als axum-`Extension`. Ein Handler
-nimmt ihn dann als Argument.
+Mit gesetztem `[mail] backend` oder einem Mailer für `Cli::mailer` baut
+`runserver` einen Mailer pro Prozess und gibt jedem Handler
+`Extension<BoxedMailer>`; `Cli::jobs` bekommt denselben, es gibt also einen
+SMTP-Pool. Der Prod-Tier lehnt dort einen `console`- oder `memory`-Mailer ab. Du
+kannst ihn auch mit `from_settings` bauen und deinen Routen selbst geben, wie
+unten. Ein Handler nimmt ihn als Argument.
 
 Dieses Beispiel ergänzt die App aus [Erste Schritte](getting-started.md) um ein
 Kontaktformular. Zuerst die Route, in einer neuen Datei. Füge `pub mod contact;`

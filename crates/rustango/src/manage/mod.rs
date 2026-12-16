@@ -56,6 +56,8 @@
 //! ```
 
 #[cfg(feature = "manage")]
+pub(crate) mod app_services;
+#[cfg(feature = "manage")]
 pub(crate) mod boot_gate;
 // The migrate CLI dispatcher. `migrate::run` takes a `&crate::sql::Pool`
 // and routes each verb to its companion in `crate::migrate::runner`.

@@ -413,7 +413,8 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
     ///
     /// # Panics
     /// On the prod tier, when the resolver is an open
-    /// [`HeaderResolver`](crate::tenancy::HeaderResolver) (no allow list).
+    /// [`HeaderResolver`](crate::tenancy::HeaderResolver) (no allow list),
+    /// or the `impersonation_jti_store` is in-memory.
     #[must_use]
     pub fn build(self) -> Router {
         super::resolver::assert_boot_safe(&*self.resolver, "TenantAdminBuilder::build");
@@ -448,12 +449,14 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
                 "console access is AnyActiveUser: every active tenant user can enter the admin",
             );
         }
-        if jti_store.as_ref().is_some_and(|s| s.is_process_local()) {
-            warn!(
-                target: "rustango::tenancy::admin",
-                "impersonation_jti_store is process-local: an ended impersonation works \
-                 again on other replicas and after a restart",
-            );
+        if let Some(Err(e)) = jti_store.as_deref().map(|s| {
+            crate::weak_store::require_shared(
+                crate::weak_store::SecurityStore::JtiStore,
+                s,
+                &crate::env::Tier::current(),
+            )
+        }) {
+            panic!("TenantAdminBuilder::build: impersonation_jti_store: {e}");
         }
         let session = session.map(|mut s| {
             if let Some(store) = jti_store {
@@ -2790,6 +2793,27 @@ mod resolver_error_tests {
             .unwrap();
         let text = String::from_utf8_lossy(&body);
         assert!(!text.contains("registry-db"), "{text}");
+    }
+
+    /// On prod an in-memory impersonation store builds no tenant admin.
+    #[tokio::test]
+    async fn an_in_memory_impersonation_store_does_not_build_on_prod() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let mut env = crate::error::test_env::lock();
+        let registry = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(registry));
+        let build = || {
+            let r = crate::tenancy::HeaderResolver::default().allow_only(["acme"]);
+            let b = TenantAdminBuilder::new(pools.clone(), "", r)
+                .without_auth("test")
+                .impersonation_jti_store(Arc::new(crate::auth::jti_store::InMemoryJtiStore::new()));
+            catch_unwind(AssertUnwindSafe(|| b.build())).is_ok()
+        };
+        env.set("RUSTANGO_ENV", "prod");
+        let on_prod = build();
+        env.set("RUSTANGO_ENV", "dev");
+        assert!(!on_prod, "an in-memory impersonation store built on prod");
+        assert!(build());
     }
 
     /// An admin with no auth must say why.
