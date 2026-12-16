@@ -56,6 +56,9 @@ pub(crate) const REFUSED: &str = "nouser";
 #[cfg(feature = "admin-sso")]
 const NO_ACCESS: &str = "no_access";
 
+/// The `?sso_error=` of a sign-up that waits for approval.
+pub(crate) const PENDING: &str = "pending";
+
 /// IdP callback params (`?code=…&state=…` or `?error=…`).
 #[cfg(feature = "admin-sso")]
 #[derive(serde::Deserialize, Default)]
@@ -206,6 +209,13 @@ pub struct SharedSsoProvider {
     )]
     #[rustango(verbose_name = "Sign-up mode")]
     pub signup_mode: Option<String>,
+    /// `required`: a new account waits, inactive, until approved.
+    #[rustango(max_length = 16, choices = "none:No approval, required:Required")]
+    #[rustango(
+        help_text = "Security: `required` keeps an SSO sign-up inactive, with its roles held, until someone with `sso.approve_signup` approves it. Empty: no approval."
+    )]
+    #[rustango(verbose_name = "Sign-up approval")]
+    pub signup_approval: Option<String>,
     #[rustango(max_length = 1000)]
     #[rustango(
         help_text = "Tenant roles a new user gets, comma separated, e.g. `Viewer`. An invite with roles replaces them."
@@ -332,6 +342,7 @@ impl SharedSsoProvider {
             allowed_hosted_domains: None,
             required_claims: serde_json::json!({}),
             signup_mode: None,
+            signup_approval: None,
             default_roles: None,
             role_map: serde_json::json!({}),
             role_claims: None,
@@ -426,6 +437,8 @@ pub(crate) struct AdmitOn<'a> {
 
 /// Why [`admit_on`] let nobody in.
 pub(crate) enum NotAdmitted {
+    /// A new account waits for approval; not audited as a refusal.
+    Pending,
     /// A sign-in rule refused; already audited and signalled.
     Refused,
     /// Storage or another failure; logged.
@@ -445,6 +458,7 @@ pub(crate) async fn admit_on(a: AdmitOn<'_>) -> Result<Admitted, NotAdmitted> {
     }
     match admit(request, &super::member_auth::TenantAccounts(a.pool)).await {
         Ok(admitted) => Ok(admitted),
+        Err(Denied::Refused(Refusal::PendingApproval)) => Err(NotAdmitted::Pending),
         Err(Denied::Refused(r)) => {
             let ctx = RefusalContext {
                 pool: a.pool,
@@ -723,6 +737,7 @@ pub(crate) async fn login_notice(
         "denied" => "The sign-in was cancelled.",
         "expired" | "callback" | "handshake" => "The sign-in did not finish. Please try again.",
         "config" | "disabled" => "This sign-in option is not available right now.",
+        PENDING => "Your account is waiting for approval. You can sign in once it is approved.",
         _ => return None,
     };
     let note = if code == REFUSED || code == NO_ACCESS {
@@ -997,6 +1012,11 @@ pub(super) async fn tenant_sso_callback(
     .await;
     let uid = match admitted {
         Ok(a) => a.user_id,
+        // A finished sign-in that waits for approval: not a failed login.
+        Err(NotAdmitted::Pending) => {
+            attempt.prompted().await;
+            return login_error(routes, PENDING);
+        }
         Err(NotAdmitted::Refused) => {
             attempt.failed().await;
             return login_error(routes, REFUSED);
@@ -1122,6 +1142,7 @@ fn known_error(code: &str) -> &'static str {
         "config",
         "disabled",
         REFUSED,
+        PENDING,
     ]
     .into_iter()
     .find(|k| *k == code)

@@ -3,7 +3,9 @@
 
 use super::domain::PolicyError;
 use super::models::{SsoSharedOverride, SsoTenantPolicy};
-use super::{Lifecycle, PasswordLogin, RoleNames, SignInColumns, SignInPolicy, SignupMode};
+use super::{
+    Lifecycle, PasswordLogin, RoleNames, SignInColumns, SignInPolicy, SignupApproval, SignupMode,
+};
 use crate::auth::sso::link::ProviderKey;
 use crate::core::Model as _;
 use crate::query::QuerySet;
@@ -55,6 +57,8 @@ pub struct SharedOverride {
     /// One more layer of sign-in rules.
     pub sign_in: SignInPolicy,
     pub signup_mode: Option<SignupMode>,
+    /// `Required` makes sign-ups here wait; `None` keeps the shared value.
+    pub approval: SignupApproval,
     pub lifecycle: Lifecycle,
     /// The roles the shared provider may grant here.
     pub allowed_roles: RoleNames,
@@ -95,6 +99,8 @@ impl SharedOverride {
         Ok(Self {
             sign_in,
             signup_mode,
+            approval: SignupApproval::parse_opt(row.signup_approval.as_deref())
+                .map_err(named("signup_approval"))?,
             lifecycle: Lifecycle::parse(
                 row.sso_only.unwrap_or(false),
                 None,

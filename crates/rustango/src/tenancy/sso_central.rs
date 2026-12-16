@@ -224,6 +224,8 @@ pub(crate) enum Bounce {
     Config,
     Refused,
     Handshake,
+    /// A new account waits for approval.
+    Pending,
 }
 
 impl Bounce {
@@ -237,6 +239,7 @@ impl Bounce {
                 Self::Config => "config",
                 Self::Refused => super::sso::REFUSED,
                 Self::Handshake => "handshake",
+                Self::Pending => super::sso::PENDING,
             },
             Purpose::Member => self.member().code(),
         }
@@ -252,6 +255,7 @@ impl Bounce {
             Self::Config => F::Unavailable,
             Self::Refused => F::Refused,
             Self::Handshake => F::Upstream,
+            Self::Pending => F::Pending,
         }
     }
 }
@@ -811,6 +815,10 @@ async fn admit_central(
     .await;
     let admitted = match admitted {
         Ok(a) => a,
+        Err(super::sso::NotAdmitted::Pending) => {
+            attempt.prompted().await;
+            return Err(Bounce::Pending);
+        }
         Err(super::sso::NotAdmitted::Refused) => {
             attempt.failed().await;
             return Err(Bounce::Refused);

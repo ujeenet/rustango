@@ -146,6 +146,7 @@ the central SSO host (see [One callback host](#apps-with-their-own-frontend)).
 | `allowed_hosted_domains` | Google Workspace domains (the `hd` claim) allowed to sign in, comma separated, e.g. `client.org`. |
 | `required_claims` | JSON object of claims a sign-in must carry, each holding one of its values: `{"roles": ["App.User"]}`. `{}`: no claim is required. |
 | `signup_mode` | Security: who gets a new account at first sign-in: `closed` (no one), `invite_only` (an invite for the email), `allowlist` (an invite for the email or its domain) or `open` (anyone the sign-in rules let in). Empty: the sign-in page's default. |
+| `signup_approval` | `required`: a new account waits, inactive and without roles, until someone approves it on the pending sign-ups page. Empty or `none`: no approval. |
 | `default_roles` | Tenant roles a new user gets, comma separated, e.g. `Viewer`. An invite with roles replaces them. |
 | `role_map` | JSON object from an IdP group or app role to tenant roles: `{"Admins": "Editor"}` or `{"Admins": ["Editor", "Viewer"]}`. |
 | `role_claims` | Claims the role map reads, comma separated. Empty: `groups,roles`. |
@@ -206,6 +207,7 @@ value.
 | `allowed_hosted_domains` | Google Workspace domains allowed here, comma separated. Narrows the shared list. |
 | `required_claims` | More claims a sign-in must carry here, as JSON: `{"roles": ["App.User"]}`. |
 | `signup_mode` | Security: sign-up here. It can only be stricter than the shared provider's. Empty: the shared value. |
+| `signup_approval` | `required`: sign-ups here wait for approval even if the shared provider does not ask for it. It can only add approval, never remove it. |
 | `allow_email_link` | Off: no email linking here. Empty or on: the shared setting. |
 | `allow_email_link_staff` | Off: email linking never links a user with any role or permission here. Empty or on: the shared setting. |
 | `sso_only` | On: users of this provider may not sign in with a password here. |
@@ -707,6 +709,29 @@ Keep usernames ASCII for the same answer everywhere.
 `check --deploy` does not report a provider whose sign-up is not closed
 as refusing everyone, and warns about `signup_mode = open` with no
 `allowed_email_domains`, `allowed_hosted_domains` or `allowed_idp_tenants`.
+
+### Sign-up with approval
+
+With `signup_approval = required` on the provider (or on a tenant's
+`SsoSharedOverride`), the sign-up still makes the user, its link and the
+invite's use, but the user is inactive and gets no roles yet. The roles it
+would get are kept in an `SsoPendingSignup` row, and the user sees "Your
+account is waiting for approval". Until a decision, every sign-in of that
+user is refused with rule `pending_approval`, password included, and
+audited as `sso_signup_pending`, not as a failed login.
+
+The tenant admin lists the waiting sign-ups at
+`<admin>/__pending-signups`. It is open to superusers, operators and
+users with the permission `sso.approve_signup`; no one decides their own
+sign-up. **Approve** turns the user on and grants exactly the kept roles.
+**Reject** deletes the user and its links; the audit row stays and the
+sign-up still counts toward `signups_per_hour`. Two people deciding at the
+same time cannot both win: the second gets "already decided". From code,
+call `auth::sso::approval::decide_signup`.
+
+There is no built-in mail to approvers. Connect `sso_signed_up` and check
+`SignupRoles::Held` (see below); `sso_signup_decided` reports each decision.
+The `email` column is a copy taken at sign-up.
 
 ## Signals and the sign-up hook
 
