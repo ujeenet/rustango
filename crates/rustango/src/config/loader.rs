@@ -1093,10 +1093,14 @@ retention_days = 90
         assert!(msg.contains("`admin.primary_color` was removed"), "{msg}");
         assert!(!msg.contains("#000000"), "a value leaked: {msg}");
         write(&root, "default.toml", "");
-        let env = vec![("RUSTANGO__AUTH__JWT__ISSUER".to_owned(), "myapp".to_owned())];
+        let env = vec![(
+            "RUSTANGO__ADMIN__SESSION_TIMEOUT_MINUTES".to_owned(),
+            "30".to_owned(),
+        )];
         let err = load_with_root_and_env(&root, "any", env).unwrap_err();
         assert!(
-            err.to_string().contains("`auth.jwt.issuer` was removed"),
+            err.to_string()
+                .contains("`admin.session_timeout_minutes` was removed"),
             "{err}"
         );
         let _ = std::fs::remove_dir_all(&root);

@@ -814,11 +814,17 @@ pub struct JwtSettings {
     pub access_ttl_secs: Option<u64>,
     /// Refresh-token TTL in seconds. Default `604800` (7 days).
     pub refresh_ttl_secs: Option<u64>,
+    /// `iss` written into every token and required on verify. Unset: none.
+    pub issuer: Option<String>,
+    /// `aud` written into every token and required on verify. Unset: none.
+    pub audience: Option<String>,
 }
 
 with_setters!(JwtSettings {
     with_access_ttl_secs => access_ttl_secs: Option<u64>,
     with_refresh_ttl_secs => refresh_ttl_secs: Option<u64>,
+    with_issuer => issuer: Option<String>,
+    with_audience => audience: Option<String>,
 });
 
 /// Display strings for the operator console, and the plain admin's

@@ -1250,3 +1250,51 @@ fn file_allow_applies_and_restore_data_is_refused() {
     let e = raw(None, &drop).unwrap_err();
     assert!(e.msg.contains("restores"), "{e}");
 }
+
+/// Only a MySQL `CREATE TRIGGER` or `CREATE FUNCTION` needs `SUPER` under
+/// the binary log; procedures, views, events and quoted text do not.
+#[test]
+fn mysql_trigger_and_function_ops_are_found() {
+    let raw = |id: &str, sql: &str| {
+        json!({"op": "raw_sql", "v": 1, "id": id, "state": [],
+               "up": {"mysql": sql, "postgres": null, "sqlite": null}})
+    };
+    let found = |sql: &str| {
+        super::render::mysql_trigger_or_function_ops(&file(&json!([raw("x", sql)])))
+            .into_iter()
+            .map(|(_, kind)| kind)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        found("CREATE TRIGGER t BEFORE INSERT ON a FOR EACH ROW SET NEW.x = 1"),
+        ["trigger"]
+    );
+    assert_eq!(
+        found("/* c */ create definer = `root`@`%` trigger t BEFORE INSERT ON a FOR EACH ROW SET NEW.x = 1"),
+        ["trigger"]
+    );
+    assert_eq!(
+        found("CREATE DEFINER='a b'@'h' FUNCTION f() RETURNS INT DETERMINISTIC RETURN 1"),
+        ["function"]
+    );
+    assert_eq!(
+        found("-- c\nCREATE OR REPLACE FUNCTION f() RETURNS INT RETURN 1"),
+        ["function"]
+    );
+    for sql in [
+        "CREATE PROCEDURE p() SELECT 1",
+        "CREATE VIEW v AS SELECT 1",
+        "CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO SELECT 1",
+        "CREATE TABLE trigger_log (a INT)",
+        "CREATE INDEX function_ix ON a (b)",
+        "INSERT INTO t VALUES ('CREATE TRIGGER x')",
+        "UPDATE t SET a = 1",
+    ] {
+        assert!(found(sql).is_empty(), "{sql}");
+    }
+    // Another backend's SQL is not read.
+    let other = json!([{"op": "raw_sql", "v": 1, "id": "p", "state": [],
+        "up": {"postgres": "CREATE TRIGGER t BEFORE INSERT ON a EXECUTE FUNCTION f()",
+               "mysql": null, "sqlite": null}}]);
+    assert!(super::render::mysql_trigger_or_function_ops(&file(&other)).is_empty());
+}

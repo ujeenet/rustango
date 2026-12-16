@@ -287,7 +287,7 @@ impl RightsReport {
                     lines.map(|l| l.into_iter().map(|(l,)| l).collect());
                 for s in siblings {
                     let has = lines.as_ref().map(|lines| {
-                        let held = super::server_admin::mysql_privileges_on(lines, s.as_str());
+                        let held = crate::sql::server::mysql_privileges_on(lines, s.as_str());
                         rights
                             .privileges()
                             .iter()

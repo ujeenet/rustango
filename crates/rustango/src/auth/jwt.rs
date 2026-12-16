@@ -463,6 +463,37 @@ fn check_claims(claims: Claims, now: u64, validation: &Validation) -> Result<Cla
     Ok(claims)
 }
 
+/// The `iss` and `aud` a deployment's tokens carry: written when it issues
+/// one, required when it verifies one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TokenIdentity {
+    pub(crate) issuer: Option<String>,
+    pub(crate) audience: Option<String>,
+}
+
+impl TokenIdentity {
+    /// Write the configured `iss` and `aud` into `claims`, over any custom ones.
+    pub(crate) fn stamp(&self, claims: &mut Map<String, Value>) {
+        if let Some(iss) = &self.issuer {
+            claims.insert("iss".into(), Value::from(iss.as_str()));
+        }
+        if let Some(aud) = &self.audience {
+            claims.insert("aud".into(), Value::from(aud.as_str()));
+        }
+    }
+
+    /// [`verify`], then the configured `iss` and `aud`.
+    pub(crate) fn verify(&self, token: &str, secret: &[u8]) -> Result<Claims, JwtError> {
+        let claims = verify(token, secret)?;
+        let mut want = Validation::new();
+        want.issuer.clone_from(&self.issuer);
+        want.audiences.extend(self.audience.clone());
+        want.check_issuer(&claims)?;
+        want.check_audience(&claims)?;
+        Ok(claims)
+    }
+}
+
 /// Shape, key length, HS256 signature and header, nothing about time: the
 /// one verify step every HS256 token in the crate goes through.
 pub(crate) fn verify(token: &str, secret: &[u8]) -> Result<Claims, JwtError> {

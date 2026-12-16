@@ -68,8 +68,6 @@ pub(crate) const REMOVED: &[(&str, &str)] = &[
         "admin.session_timeout_minutes",
         "the admin has no idle timeout; remove it",
     ),
-    ("auth.jwt.issuer", "tokens carry no `iss`; remove it"),
-    ("auth.jwt.audience", "tokens carry no `aud`; remove it"),
 ];
 
 /// `[routes]` keys only a tenancy app reads: set on a single-database app,
@@ -190,6 +188,8 @@ pub(crate) const KEYS: &[Key] = &[
     key("server.routes", F),
     key("auth.jwt.access_ttl_secs", JWT),
     key("auth.jwt.refresh_ttl_secs", JWT),
+    key("auth.jwt.issuer", JWT),
+    key("auth.jwt.audience", JWT),
     key("auth.argon2_memory_kib", F),
     key("auth.argon2_iterations", F),
     key("auth.argon2_parallelism", F),

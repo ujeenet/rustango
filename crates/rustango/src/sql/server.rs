@@ -733,6 +733,143 @@ pub struct ServerAccount {
     pub host: Option<String>,
 }
 
+/// The MySQL database-level privileges `GRANT ALL ON db.*` hands out.
+pub(crate) const MYSQL_DB_PRIVILEGES: &[&str] = &[
+    "SELECT",
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "CREATE",
+    "DROP",
+    "REFERENCES",
+    "INDEX",
+    "ALTER",
+    "CREATE TEMPORARY TABLES",
+    "LOCK TABLES",
+    "EXECUTE",
+    "CREATE VIEW",
+    "SHOW VIEW",
+    "CREATE ROUTINE",
+    "ALTER ROUTINE",
+    "EVENT",
+    "TRIGGER",
+];
+
+/// MariaDB's `ALL` on a database also holds these (10.3.4+).
+pub(crate) const MARIADB_DB_PRIVILEGES: &[&str] = &["DELETE HISTORY"];
+
+/// What one `SHOW GRANTS` line grants on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GrantScope {
+    /// `ON *.*`.
+    Global,
+    /// `ON <pattern>.*`: the pattern unquoted, its `\_` / `\%` kept.
+    Database(String),
+}
+
+/// `(scope, privilege, grantable)` for each privilege of the server-wide
+/// and database-wide lines of `SHOW GRANTS`. Table, routine and role lines
+/// are skipped; `ALL` expands to every right probed. The lines can hold a
+/// password hash, so they are never shown.
+fn mysql_grants(lines: &[String]) -> Vec<(GrantScope, String, bool)> {
+    let mut out = Vec::new();
+    for line in lines {
+        let Some((privs, rest)) = line
+            .strip_prefix("GRANT ")
+            .and_then(|r| r.split_once(" ON "))
+        else {
+            continue;
+        };
+        let Some((scope, to)) = grant_scope(rest) else {
+            continue;
+        };
+        let grantable = to.contains(" WITH GRANT OPTION");
+        for p in privs.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            if p.eq_ignore_ascii_case("ALL") || p.eq_ignore_ascii_case("ALL PRIVILEGES") {
+                let all = MYSQL_DB_PRIVILEGES
+                    .iter()
+                    .chain(MARIADB_DB_PRIVILEGES)
+                    .chain(&["CREATE USER"]);
+                out.extend(all.map(|a| (scope.clone(), (*a).to_owned(), grantable)));
+            } else {
+                out.push((scope.clone(), p.to_owned(), grantable));
+            }
+        }
+    }
+    out
+}
+
+/// The scope a line's `ON …` names, and the rest from ` TO `.
+fn grant_scope(on: &str) -> Option<(GrantScope, &str)> {
+    if let Some(to) = on.strip_prefix("*.* TO ") {
+        return Some((GrantScope::Global, to));
+    }
+    // A backtick-quoted name, `` doubling a backtick inside it.
+    let body = on.strip_prefix('`')?;
+    let mut name = String::new();
+    let mut chars = body.char_indices();
+    while let Some((i, c)) = chars.next() {
+        if c != '`' {
+            name.push(c);
+            continue;
+        }
+        if body[i + 1..].starts_with('`') {
+            name.push('`');
+            chars.next();
+            continue;
+        }
+        let to = body[i + 1..].strip_prefix(".* TO ")?;
+        return Some((GrantScope::Database(name), to));
+    }
+    None
+}
+
+/// Whether a database grant's `pattern` covers database `name`: `_` and
+/// `%` are wildcards, `\` makes the next character literal.
+fn grant_pattern_covers(pattern: &[u8], name: &[u8]) -> bool {
+    match pattern.split_first() {
+        None => name.is_empty(),
+        Some((b'\\', rest)) => match rest.split_first() {
+            Some((c, r)) => name.first() == Some(c) && grant_pattern_covers(r, &name[1..]),
+            None => false,
+        },
+        Some((b'_', rest)) => !name.is_empty() && grant_pattern_covers(rest, &name[1..]),
+        Some((b'%', rest)) => (0..=name.len()).any(|i| grant_pattern_covers(rest, &name[i..])),
+        Some((c, rest)) => name.first() == Some(c) && grant_pattern_covers(rest, &name[1..]),
+    }
+}
+
+/// The global privileges in `SHOW GRANTS` lines, as (privilege,
+/// grantable).
+pub(crate) fn mysql_global_privileges(lines: &[String]) -> Vec<(String, bool)> {
+    mysql_grants(lines)
+        .into_iter()
+        .filter(|(scope, ..)| *scope == GrantScope::Global)
+        .map(|(_, p, g)| (p, g))
+        .collect()
+}
+
+/// The privileges `SHOW GRANTS` lines give on database `name`: the global
+/// ones and those of each database grant whose pattern covers it.
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+pub(crate) fn mysql_privileges_on(lines: &[String], name: &str) -> Vec<String> {
+    mysql_grants(lines)
+        .into_iter()
+        .filter(|(scope, ..)| match scope {
+            GrantScope::Global => true,
+            GrantScope::Database(p) => grant_pattern_covers(p.as_bytes(), name.as_bytes()),
+        })
+        .map(|(_, p, _)| p)
+        .collect()
+}
+
+/// Whether `SHOW GRANTS` lines give the server-wide `SUPER` (`ALL` holds it).
+pub(crate) fn mysql_holds_super(lines: &[String]) -> bool {
+    mysql_global_privileges(lines)
+        .iter()
+        .any(|(p, _)| p.eq_ignore_ascii_case("SUPER"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

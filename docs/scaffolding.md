@@ -262,7 +262,7 @@ The dev and staging files set a `[brand] tagline` of `dev` and `staging`. To cha
 
 ### Settings that do not take effect on their own
 
-Not every key is read by the framework. Keys that did nothing were removed in 0.62.0 (`[sso]`, `[auth.jwt] issuer` / `audience`, `[admin] primary_color` / `csrf_cookie_secure` / `session_timeout_minutes`); a file or `RUSTANGO__*` var that still sets one fails to load and names what to use instead.
+Not every key is read by the framework. Keys that did nothing were removed in 0.62.0 (`[sso]`, `[admin] primary_color` / `csrf_cookie_secure` / `session_timeout_minutes`); a file or `RUSTANGO__*` var that still sets one fails to load and names what to use instead.
 
 | Key | Status |
 |---|---|

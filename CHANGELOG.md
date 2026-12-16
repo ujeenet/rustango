@@ -4,6 +4,15 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `[auth.jwt] issuer` and `audience` (and `auth_routes::Config::issuer` / `audience`, `JwtLifecycle` / `JwtBackend` `with_issuer` / `with_audience`): every token carries them and a token with another `iss` or `aud` is refused.
+- `batteries` includes `email-smtp`, so `[mail] backend = "smtp"` works in a scaffolded app.
+
+### Fixed
+
+- Engine v2 refuses a pending MySQL `raw_sql` trigger or function (`MV2-E038`) before any statement when the binary log is on, `log_bin_trust_function_creators` is off and the login lacks `SUPER`, instead of failing midway with error 1419; the message gives the fix. Postgres and SQLite are unaffected.
+
 ## [0.96.0] — 2026-12-15
 
 ### Added

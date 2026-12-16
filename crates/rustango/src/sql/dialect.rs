@@ -1640,6 +1640,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
+    /// One row, two integers: whether the server writes a binary log, and
+    /// whether it lets a login without `SUPER` create triggers and
+    /// functions anyway (MySQL's `log_bin_trust_function_creators`).
+    #[doc(hidden)]
+    fn binlog_routine_trust_sql(&self) -> Option<&'static str> {
+        None
+    }
+
     /// What an admin runs to give `account` the `rights`; `database` is
     /// where [`AdminRight::CreateSchema`] applies. Empty where nothing helps.
     #[doc(hidden)]

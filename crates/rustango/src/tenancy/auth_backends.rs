@@ -767,6 +767,7 @@ pub struct JwtBackend {
     /// Revocation list consulted on every authentication: the request's
     /// registry by default, as [`JwtLifecycle`]'s, or [`JwtBackend::with_jti_store`].
     revocations: super::jwt_lifecycle::Revocations,
+    identity: crate::auth::jwt::TokenIdentity,
 }
 
 impl JwtBackend {
@@ -780,7 +781,22 @@ impl JwtBackend {
             revocations: super::jwt_lifecycle::Revocations::registry(
                 super::jwt_lifecycle::Holder::Backend,
             ),
+            identity: crate::auth::jwt::TokenIdentity::default(),
         }
+    }
+
+    /// Put `iss` in every token and refuse a token without it.
+    #[must_use]
+    pub fn with_issuer(mut self, issuer: impl Into<String>) -> Self {
+        self.identity.issuer = Some(issuer.into());
+        self
+    }
+
+    /// Put `aud` in every token and refuse a token not for it.
+    #[must_use]
+    pub fn with_audience(mut self, audience: impl Into<String>) -> Self {
+        self.identity.audience = Some(audience.into());
+        self
     }
 
     /// Swap the revocation store (#1402).
@@ -885,8 +901,9 @@ impl JwtBackend {
     }
 
     fn sign_payload(&self, payload: &serde_json::Value) -> String {
-        let claims =
-            crate::auth::jwt::Claims::from_map(payload.as_object().cloned().unwrap_or_default());
+        let mut map = payload.as_object().cloned().unwrap_or_default();
+        self.identity.stamp(&mut map);
+        let claims = crate::auth::jwt::Claims::from_map(map);
         // The one HS256 codec; `SessionSecret` holds >= 32 bytes.
         crate::auth::jwt::encode(&claims, self.secret.key()).expect("JwtBackend key is >= 32 bytes")
     }
@@ -908,7 +925,8 @@ impl JwtBackend {
         scope: super::jwt_lifecycle::UserTokenScope<'_>,
     ) -> Option<VerifiedClaims> {
         let payload = serde_json::Value::Object(
-            crate::auth::jwt::verify(token, self.secret.key())
+            self.identity
+                .verify(token, self.secret.key())
                 .ok()?
                 .into_map(),
         );
@@ -1668,6 +1686,28 @@ mod tests {
             let r = auth(token).await;
             assert!(matches!(r, Err(AuthError::InvalidToken)), "{r:?}");
         }
+    }
+
+    /// `with_issuer` / `with_audience` stamp the token and the backend refuses other ones.
+    #[test]
+    fn the_backend_requires_its_issuer_and_audience() {
+        let id = crate::core::UserId::new(5);
+        let scope = || super::super::jwt_lifecycle::UserTokenScope::Unscoped;
+        let strict = || test_backend().with_issuer("acme").with_audience("api");
+        let token = strict().issue(id);
+        assert!(strict().verify_claims(&token, scope()).is_some());
+        assert!(strict()
+            .with_audience("x")
+            .verify_claims(&token, scope())
+            .is_none());
+        assert!(strict()
+            .with_issuer("x")
+            .verify_claims(&token, scope())
+            .is_none());
+        assert!(test_backend().issue(id) != token);
+        assert!(strict()
+            .verify_claims(&test_backend().issue(id), scope())
+            .is_none());
     }
 
     /// An agent token is no user credential, even when its agent id is a user's.
