@@ -487,8 +487,14 @@ pub(crate) async fn read_columns<T: Model>(
                 return Err(PolicyError("the provider row vanished".into()));
             }
             let r = rows.swap_remove(0);
-            // SQLite can answer for columns it lacks: let the catalog decide.
-            if cols.iter().all(|c| r.contains_key(*c)) {
+            // SQLite reads a missing `"column"` as that string: the catalog decides there.
+            let sqlite = pool.dialect().kind() == crate::sql::DialectKind::Sqlite;
+            let trusted = !sqlite
+                || matches!(
+                    columns_present(pool, T::SCHEMA.table, cols).await,
+                    Ok(Columns::All)
+                );
+            if trusted && cols.iter().all(|c| r.contains_key(*c)) {
                 return Ok(Some(r));
             }
             "the read returned no policy columns".to_owned()

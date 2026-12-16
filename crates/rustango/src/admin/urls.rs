@@ -210,6 +210,8 @@ pub(crate) struct Config {
     /// Full URL of the self-serve change-password page; the sidebar links
     /// to it as is. `None` with session auth means `{admin_prefix}/account/password`.
     pub(crate) change_password_url: Option<String>,
+    /// The tenant console's pending sign-ups page, set only for users who may decide them.
+    pub(crate) pending_signups_url: Option<String>,
     /// POST target for the sidebar Logout button. `None` makes the
     /// chrome fall back to `{admin_prefix}/logout`, the bare admin's
     /// own route. The tenant admin sets its
@@ -481,6 +483,14 @@ impl Builder {
     #[must_use]
     pub fn change_password_url(mut self, url: impl Into<String>) -> Self {
         self.config.change_password_url = Some(url.into());
+        self
+    }
+
+    /// Link the pending sign-ups page from the sidebar.
+    #[cfg(all(feature = "tenancy", feature = "sso"))]
+    #[must_use]
+    pub(crate) fn pending_signups_url(mut self, url: String) -> Self {
+        self.config.pending_signups_url = Some(url);
         self
     }
 

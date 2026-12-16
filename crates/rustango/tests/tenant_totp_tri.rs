@@ -47,6 +47,7 @@ fn unique(prefix: &str) -> String {
 /// A tenant on its host, with its neighbour for cross-tenant checks.
 struct Site {
     db: Pool,
+    other_db: Pool,
     host: String,
     other_host: String,
     slug: rustango::core::tenant::TenantSlug,
@@ -106,6 +107,7 @@ fn resolver() -> ChainResolver {
 
 async fn site<DB: TenantDb>(tt: TwoTenants<DB>) -> Site {
     let db = tt.pool(Side::A).await.expect("tenant pool");
+    let other_db = tt.pool(Side::B).await.expect("tenant pool");
     let admin = TenantAdminBuilder::new(tt.pools().clone(), tt.registry_url(), resolver())
         .routes(RouteConfig::legacy())
         .with_session(SessionSecret::from_bytes(SECRET.to_vec()))
@@ -129,6 +131,7 @@ async fn site<DB: TenantDb>(tt: TwoTenants<DB>) -> Site {
         ));
     Site {
         db,
+        other_db,
         host: tt.host(Side::A).to_owned(),
         other_host: tt.host(Side::B).to_owned(),
         slug: tt.tenant_slug(Side::A),
@@ -202,11 +205,15 @@ impl Site {
     }
 
     async fn login(&self, user: &User) -> Reply {
+        self.login_on(&self.host, user).await
+    }
+
+    async fn login_on(&self, host: &str, user: &User) -> Reply {
         let form = format!(
             "username={}&password={PASSWORD}&_csrf=t&next=%2F__admin%2F",
             user.username
         );
-        self.send(&self.host, "POST", "/__login", form, "").await
+        self.send(host, "POST", "/__login", form, "").await
     }
 
     async fn code(&self, host: &str, pending: &str, code: &str) -> Reply {
@@ -232,13 +239,17 @@ impl Site {
     /// Sign in, set up a device on the account page and confirm it: the
     /// secret and the re-issued session. The session from before is dead.
     async fn enrol(&self, user: &User) -> (TotpSecret, String) {
+        self.enrol_on(&self.host, user).await
+    }
+
+    async fn enrol_on(&self, host: &str, user: &User) -> (TotpSecret, String) {
         let before = self
-            .login(user)
+            .login_on(host, user)
             .await
             .session
             .expect("a session before enrolment");
         let page = self
-            .send(&self.host, "GET", "/__account/totp", String::new(), &before)
+            .send(host, "GET", "/__account/totp", String::new(), &before)
             .await;
         assert_eq!(page.status, StatusCode::OK, "{}", page.body);
         let key = page
@@ -250,7 +261,7 @@ impl Site {
         let secret = TotpSecret::from_base32(key).expect("base32");
         let done = self
             .send(
-                &self.host,
+                host,
                 "POST",
                 "/__account/totp",
                 format!("totp_code={}&_csrf=t", code(&secret, 0)),
@@ -264,14 +275,14 @@ impl Site {
         );
         let after = done.session.expect("the enrolling session is re-issued");
         assert_eq!(
-            self.send(&self.host, "GET", "/__admin/", String::new(), &before)
+            self.send(host, "GET", "/__admin/", String::new(), &before)
                 .await
                 .status,
             StatusCode::SEE_OTHER,
             "a session from before the factor outlived it"
         );
         assert_eq!(
-            self.send(&self.host, "GET", "/__admin/", String::new(), &after)
+            self.send(host, "GET", "/__admin/", String::new(), &after)
                 .await
                 .status,
             StatusCode::OK
@@ -348,15 +359,20 @@ async fn the_password_sign_in_asks_for_the_code(pool: &Pool) {
     }
 }
 
-/// Tenant A's pending cookie opens nothing at tenant B.
+/// Tenant A's pending cookie opens nothing at tenant B, even for B's user
+/// with the same id and password, and B's right code.
 async fn a_pending_cookie_stays_on_its_tenant(pool: &Pool) {
     let _g = SUITE.lock().await;
     for site in sites(pool).await {
         let user = site.user().await;
-        let (secret, _) = site.enrol(&user).await;
+        site.enrol(&user).await;
+        let mut twin = user.clone();
+        twin.insert(&site.other_db).await.expect("seed B's user");
+        assert_eq!(twin.id.get(), user.id.get(), "B's user takes A's id");
+        let (b_secret, _) = site.enrol_on(&site.other_host, &twin).await;
         let pending = site.login(&user).await.pending.expect("pending");
         let at_b = site
-            .code(&site.other_host, &pending, &code(&secret, 1))
+            .code(&site.other_host, &pending, &code(&b_secret, 1))
             .await;
         assert_eq!(at_b.session, None, "A's pending step signed in at B");
         assert!(at_b.location.starts_with("/__login"), "{}", at_b.location);
@@ -473,9 +489,41 @@ async fn the_form_and_jwt_share_the_code_lock(pool: &Pool) {
     }
 }
 
+/// `authenticate_user` hands back an enrolled user only for a right code.
+async fn authenticate_user_owes_the_code(pool: &Pool) {
+    use rustango::tenancy::{authenticate_user, Authenticated};
+    let _g = SUITE.lock().await;
+    for site in sites(pool).await {
+        let user = site.user().await;
+        let plain = authenticate_user(&site.db, &site.slug, &user.username, PASSWORD)
+            .await
+            .expect("authenticate");
+        assert!(matches!(plain, Some(Authenticated::Done(_))), "{plain:?}");
+
+        let (secret, _) = site.enrol(&user).await;
+        let owed = || async {
+            match authenticate_user(&site.db, &site.slug, &user.username, PASSWORD)
+                .await
+                .expect("authenticate")
+            {
+                Some(Authenticated::NeedsCode(owed)) => owed,
+                other => panic!("an enrolled user passed on the password: {other:?}"),
+            }
+        };
+        let wrong = owed().await.verify(&site.db, "000000").await.unwrap();
+        assert!(wrong.is_none(), "a wrong code passed");
+        let right = code(&secret, 1);
+        let ok = owed().await.verify(&site.db, &right).await.unwrap();
+        assert_eq!(ok.map(|v| v.id.get().copied()), Some(user.id.get().copied()));
+        let again = owed().await.verify(&site.db, &right).await.unwrap();
+        assert!(again.is_none(), "a code passed twice");
+    }
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
+        authenticate_user_owes_the_code,
         the_password_sign_in_asks_for_the_code,
         a_pending_cookie_stays_on_its_tenant,
         the_code_step_rechecks_what_a_mint_checks,

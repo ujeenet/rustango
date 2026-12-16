@@ -4552,6 +4552,88 @@ async fn the_default_member_router_serves_a_sqlite_tenant() {
     );
 }
 
+/// An enrolled SSO user refused at the code step is audited and told as at
+/// the callback: the access rule runs after the code.
+#[cfg(feature = "totp")]
+#[tokio::test]
+async fn the_code_step_audits_an_sso_console_refusal() {
+    use rustango::auth::totp::{generate_at, TotpConfig, TotpSecret};
+    let _g = SUITE.lock().await;
+    let env = boot().await;
+    let schema = rustango::core::inventory::iter::<rustango::core::ModelEntry>
+        .into_iter()
+        .find(|e| e.schema.table == "rustango_user_totp")
+        .expect("the tenant TOTP model")
+        .schema;
+    rustango::testkit::create_tables(env.pool(), &[schema])
+        .await
+        .unwrap();
+    env.user("ann", "ann@example.com", false).await;
+    env.tenant_provider("corp", true).await;
+    env.idp.assert("sub-ann", "ann@example.com");
+    let host = "acme.app.test";
+    let req = |method: &str, uri: &str, cookie: &str, body: String| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, host)
+            .header(header::COOKIE, format!("rustango_csrf=t; {cookie}"))
+            .header("x-csrf-token", "t")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let code = |secret: &TotpSecret, steps: u64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        generate_at(secret, now + steps * 30, TotpConfig::default())
+    };
+    let session_of = |resp: &axum::response::Response| {
+        set_cookies(resp)
+            .into_iter()
+            .find(|c| c.starts_with(&format!("{COOKIE_NAME}=")))
+            .map(|c| c.split(';').next().unwrap().to_owned())
+    };
+    // Enrol through the account page, signed in where the console is open.
+    let resp = handshake(&env.admin, host, "/__login", "corp").await;
+    let session = session_of(&resp).expect("a session to enrol with");
+    let page = send(&env.admin, req("GET", "/__account/totp", &session, String::new())).await;
+    let html = String::from_utf8(
+        axum::body::to_bytes(page.into_body(), 1 << 20)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let key = html
+        .split("<p class=\"key\"><code>")
+        .nth(1)
+        .and_then(|r| r.split("</code>").next())
+        .expect("a setup key");
+    let secret = TotpSecret::from_base32(key).unwrap();
+    let body = format!("totp_code={}&_csrf=t", code(&secret, 0));
+    send(&env.admin, req("POST", "/__account/totp", &session, body)).await;
+
+    // Under the access rule: the code first, then the refusal.
+    let resp = handshake(&env.strict, host, "/__login", "corp").await;
+    assert_eq!(location(&resp), "/__login/totp");
+    let pending = set_cookies(&resp)
+        .into_iter()
+        .find(|c| c.starts_with("rustango_tenant_totp="))
+        .map(|c| c.split(';').next().unwrap().to_owned())
+        .expect("a pending cookie");
+    let body = format!("totp_code={}&_csrf=t", code(&secret, 1));
+    let resp = send(&env.strict, req("POST", "/__login/totp", &pending, body)).await;
+    assert!(!tenant_signed_in(&resp));
+    assert_eq!(location(&resp), "/__login?sso_error=no_access");
+    assert_eq!(
+        refused_rules(env.pool(), "corp", "sub-ann").await,
+        ["console_access"]
+    );
+}
+
 /// Under the default rule, a sign-in that lands on the console gets no
 /// session without `auth.access_admin`, on the host and under the prefix;
 /// the refusal is audited. A grant lets the same identity in.

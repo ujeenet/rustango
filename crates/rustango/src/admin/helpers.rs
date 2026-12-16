@@ -184,6 +184,8 @@ pub(crate) fn chrome_context_with_session(
             state.config.session_secret.as_ref()
                 .map(|_| format!("{}/account/password", state.config.admin_prefix))
         }),
+        // Set only for a user who may decide sign-ups.
+        "pending_signups_url": state.config.pending_signups_url.as_deref(),
         // Sidebar Logout POST target. Defaults to `{admin_prefix}/logout`
         // (the bare admin's own route); the tenant admin overrides it to
         // its RouteConfig logout_url (handled at the tenancy layer), so

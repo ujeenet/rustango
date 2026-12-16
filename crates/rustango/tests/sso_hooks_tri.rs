@@ -16,7 +16,7 @@ use rustango::auth::sso::{resolve_by_slug, LinkSource, SsoLink, SsoProvider};
 use rustango::auth::User;
 use rustango::core::tenant::TenantSlug;
 use rustango::core::SqlValue;
-use rustango::orm::signals::sso::{
+use rustango::auth::sso::signals::{
     self as sig, SignupRoles, SsoSignedInContext, SsoSignedUpContext,
 };
 use rustango::sql::{Auto, FetcherPool as _, Pool, UpdaterPool as _};
@@ -440,7 +440,7 @@ async fn the_hook_writes_through_its_transaction(pool: &Pool) {
 /// On SQLite a write through the pool waits on the sign-up's own lock: the
 /// hook times out and the sign-up is refused, not hung.
 async fn a_pool_write_in_the_hook_is_refused_on_sqlite(pool: &Pool) {
-    if pool.backend_name() != "sqlite" {
+    if pool.dialect().kind() != rustango::sql::DialectKind::Sqlite {
         return;
     }
     let t = tok();

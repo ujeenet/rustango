@@ -182,6 +182,7 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::tenancy::server_admin` | Mandanten-Datenbanken auf einem gespeicherten Server |
 | `rustango::tenancy::sso` | Mandanten-SSO |
 | `rustango::tenancy::sweep` | Aufbewahrungs-Sweeps |
+| `rustango::tenancy::totp` | Zwei-Faktor-Geräte der Tenant-Benutzer und Code-Schritt |
 | `rustango::viewset` | ViewSets mit offenen Schreibaktionen |
 
 Änderungen in der Konsole gehen zusätzlich an

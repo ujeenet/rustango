@@ -10,8 +10,9 @@
 //! its rollback). Each receiver runs on its own task, so it cannot delay or
 //! undo the sign-in, and a panic in one does not stop the others.
 //!
-//! ```ignore
-//! use rustango::orm::signals::sso::{connect_sso_signed_up, SsoSignedUpContext};
+//! ```no_run
+//! use rustango::auth::sso::signals::{connect_sso_signed_up, SsoSignedUpContext};
+//! # async fn send_welcome_mail(_: &rustango::sql::Pool, _: i64, _: &str) {}
 //!
 //! connect_sso_signed_up(|ctx: SsoSignedUpContext| async move {
 //!     if let Some(to) = ctx.verified_email {
@@ -25,7 +26,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use serde_json::{Map, Value};
 
-use super::auth::{ReceiverFuture, ReceiverId};
+use crate::orm::signals::auth::{ReceiverFuture, ReceiverId};
 use crate::auth::sso::policy::Surface;
 use crate::sql::Pool;
 
@@ -103,7 +104,7 @@ fn claim_names() -> &'static RwLock<&'static [&'static str]> {
 }
 
 fn insert<R>(reg: &RwLock<Vec<(ReceiverId, R)>>, r: R) -> ReceiverId {
-    let id = super::auth::next_id();
+    let id = crate::orm::signals::auth::next_id();
     reg.write().unwrap_or_else(|e| e.into_inner()).push((id, r));
     id
 }

@@ -452,6 +452,167 @@ async fn dashboard(CurrentMember(member): CurrentMember) -> impl axum::response:
 > propias filas `SsoProvider` del tenant — la fusión de `SharedSsoProvider` a nivel
 > de registro y un hook `provision` personalizado son seguimientos futuros.
 
+## Páginas de inicio de sesión
+
+Una fila de proveedor puede indicar en `pages` qué páginas de inicio de sesión
+lo ofrecen: una lista de nombres de página separados por comas. Vacía (el valor
+por defecto, y toda fila creada antes de la columna) lo ofrece en todas partes.
+Las páginas propias del framework son:
+
+| Nombre | Página |
+|---|---|
+| `tenant_admin` | El login del admin del tenant (`<login>/sso/<slug>`) |
+| `member` | `member_sso_router`, salvo que su `page` diga otra cosa |
+| `admin` | El login del admin básico |
+
+Cualquier otro nombre es suyo: una app con un login de staff y un portal de
+usuario final puede usar `staff` y `portal`. En código una página es una
+`LoginPage` (`LoginPage::TENANT_ADMIN`, `MEMBER`, `ADMIN` o
+`LoginPage::new("staff")`); un nombre es una letra minúscula y luego hasta 31
+letras minúsculas, dígitos o `_`. El admin y la consola rechazan otros nombres
+al guardar; una lista guardada que no se puede analizar no se ofrece en ningún
+sitio (y se registra en el log).
+
+`SsoSharedOverride.pages` de un tenant restringe las páginas de una fila
+compartida para ese tenant: el proveedor se ofrece en una página solo cuando
+ambas listas lo permiten. La fila propia del tenant sigue ganando en un choque
+de slug sean cuales sean sus páginas, así que una fila de tenant `google`
+ofrecida solo en `staff` oculta también el `google` compartido en `portal`.
+
+Un proveedor que no se ofrece en una página está «no encontrado» allí: no se
+lista, su URL de inicio lo rechaza y su callback también.
+
+## Apps con su propio frontend
+
+Una app que sirve su propio frontend de una sola página y guarda sus propios
+tokens (no la cookie de sesión del framework) puede usar los proveedores del
+tenant, sus filas propias y las compartidas, para iniciar sesión y registrarse,
+sin nada sobre proveedores en su configuración ni en el código del frontend.
+
+**1. Listar los proveedores.** `rustango::tenancy::sso::list_providers` da los
+proveedores activos de un tenant, combinados y ordenados como arriba,
+opcionalmente para una página, como `ProviderButton`s: `slug`, `label` y
+`login_url` (sin client id, secreto ni issuer). Si alguna de las tablas de
+proveedores no se puede leer es un error, nunca una lista parcial.
+
+```rust
+use rustango::tenancy::sso::list_providers;
+
+// In your handler: the tenant's pool, the registry pool, the page, the routes' base.
+let staff = LoginPage::new("staff")?;
+let buttons = list_providers(tenant_pool, Some(registry_pool), Some(staff), "/api/auth").await?;
+// -> [{"slug":"google","label":"Sign in with Google","login_url":"/api/auth/sso/google"}, …]
+```
+
+`resolve_provider(tenant_pool, Some(registry_pool), slug, Some(page), redirect_uri)`
+resuelve uno de ellos para un inicio de sesión: la fila (con su secreto
+descifrado, solo en el servidor), su clave de enlace, sus páginas tras el
+override y la `EffectivePolicy` bajo la que corre el inicio de sesión (las
+reglas del proveedor, el override del tenant de un proveedor compartido, los
+ajustes del tenant). Pase `None` como pool del registry solo para las filas
+propias del tenant.
+
+Las rutas de miembro de abajo también sirven esta lista: `GET <login_base>/providers`
+responde con los proveedores de la página del router en JSON (`Cache-Control: private,
+no-store`), así que un frontend no necesita un handler propio.
+
+**2. Montar las rutas de miembro con su propio último paso.**
+
+```rust
+use rustango::tenancy::member_auth::{member_sso_router, MemberAuthConfig, OnSignIn};
+
+let hook = OnSignIn::new(|s| async move {
+    // `s.user`, `s.provider`, `s.page`, `s.next`, `s.session_ttl`, `s.created`
+    s.redirect_with_code("/login/sso-complete")
+        .unwrap_or_else(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response())
+});
+let sso = member_sso_router(
+    MemberAuthConfig::default()
+        .with_login_base("/api/auth".into())                    // GET /api/auth/sso/<slug>[/callback]
+        .with_page(LoginPage::new("staff")?)                   // one page per router
+        .with_shared_providers(true)                           // also the shared providers
+        .with_on_sign_in(Some(hook))                           // instead of the member cookie
+        .with_error_url(Some("/login".into())),               // failures: /login?sso_error=<code>
+);
+```
+
+El frontend muestra un botón por proveedor listado, que enlaza a
+`/api/auth/sso/<slug>?next=/some/page`. El inicio redirige al IdP con el flujo
+de código de autorización, PKCE, un `nonce` y un `state` sellados en una cookie
+de vida corta ligada al tenant y al proveedor; `next` se conserva solo cuando es
+una ruta de este sitio (bajo el prefijo de ruta del tenant), cualquier otra cosa
+se descarta. Cada router sirve una página; monte otro router en otro
+`login_base` para una segunda página. El callback comprueba el flujo, canjea el
+código, verifica el id_token y aplica las mismas reglas de inicio de sesión y
+registro que cualquier otra página (`signup_mode`, `default_roles`, `role_map`,
+invitaciones, reglas de dominio y directorio, y para un proveedor compartido el
+override del tenant y su `allowed_roles`). Sin `signup_mode` en el proveedor, el
+registro sigue `auto_provision`. Solo entonces llama a su hook con el usuario
+activo. La respuesta que devuelva el hook va al navegador.
+
+`error_url` envía un inicio de sesión fallido a esa ruta con `?sso_error=` igual
+a `denied` (el IdP dijo que no), `refused` (una regla de inicio de sesión: cuál
+queda en el log del servidor y en el de auditoría), `expired`, `invalid`,
+`unknown_provider`, `unavailable`, `upstream` o `incomplete`. Sin él, las rutas
+responden con una pequeña página de error.
+
+**3. Entregar con un código de un solo uso.** `SsoSignIn::redirect_with_code(path)`
+responde `303` a `path#code=…` (bajo el prefijo de ruta del tenant) y pone la
+cookie `rustango_sso_browser` (`HttpOnly`, `SameSite=Lax`, `Path=/`, `__Host-`
+sobre HTTPS). El código va en el fragmento, así que el navegador nunca lo envía
+a un servidor; la respuesta también indica `Referrer-Policy: no-referrer` y
+`Cache-Control: no-store`. El frontend lee el fragmento, lo quita
+(`history.replaceState`) y envía el código a un endpoint suyo, que lo canjea y
+responde con sus propios tokens:
+
+```rust
+use rustango::tenancy::sso_handoff::redeem_app_code;
+
+// POST /api/auth/sso/complete {"code": "..."}, same origin, cookies included.
+let signed_in = redeem_app_code(&parts, &code, LoginPage::new("staff")?).await?;
+// signed_in.user, .provider, .page, .next, .session_ttl
+// Send signed_in.clear_browser_cookie() with your answer.
+```
+
+Un código va firmado, vive 60 segundos y se canjea una sola vez en cada réplica:
+su id queda registrado en la tabla de tokens gastados del registry. Solo se abre
+para su tenant (`WrongTenant`), la página que pase (`WrongPage`) y el navegador
+al que se emitió (`WrongBrowser`). Antes de gastarlo, el canje comprueba que el
+proveedor sigue ofrecido en esa página (`ProviderGone`); después recarga el
+usuario, y un usuario inactivo, una contraseña cambiada o un cierre de sesión
+global desde el inicio de sesión lo rechazan (`UserGone`). Fuera del nivel dev
+la cookie del navegador debe ser `Secure`: sin ella el hook recibe
+`InsecureCookies`.
+
+Un proveedor compartido enlaza una cuenta existente por correo en estas páginas
+solo cuando el tenant tiene una fila `SsoSharedOverride` para él (la fila toma
+entonces el ajuste del proveedor compartido). Sin ella, un inicio de sesión
+encuentra su cuenta por el subject del proveedor de identidad, o se registra.
+
+Con `auth_routes::JwtAuth` no necesita un endpoint propio: sirve
+`POST <prefix>/sso/redeem` con `{"code": "…"}` y responde el mismo par de login
+que `<prefix>/login`. Canjea para `Config::sso_page` (por defecto `member`;
+`with_sso_page` para otra). Un código rechazado es `401`.
+
+**URL de callback por host.** La URI de redirección es
+`https://<tenant host><login_base>/sso/<slug>/callback`, p. ej.
+`https://acme.example.com/api/auth/sso/google/callback`, y bajo un prefijo de
+ruta `https://app.example.com/acme/api/auth/sso/google/callback`. Registre una
+por host de tenant en el IdP; para un proveedor compartido eso es una por tenant.
+
+**Un host de callback para un proveedor compartido.** Ponga `[tenancy] sso_central_host`
+(o `RUSTANGO_SSO_CENTRAL_HOST`) en un host propio, p. ej. `sso.example.com`, y
+marque *Central callback* en el proveedor compartido en la consola de operador.
+El IdP lista entonces una sola URI de redirección, `https://sso.example.com/sso/<slug>/callback`.
+Un inicio de sesión empieza en el host del tenant como antes, pasa por el host
+central hasta el IdP y vuelve, y el host central aplica las reglas de inicio de
+sesión del tenant y envía el navegador a `<tenant host><login_base>/sso/<slug>/handoff`
+con un token de 60 segundos. El handoff lo acepta una vez, solo en el origen, la
+página y el navegador donde empezó el inicio de sesión, y luego termina como lo
+haría el callback por host. El builder del servidor sirve él mismo el host
+central; ningún tenant puede reclamarlo, y el arranque lo rechaza en el dominio
+raíz o sin cookies `Secure` fuera de dev.
+
 ## Quién puede iniciar sesión
 
 Cada proveedor (y cada proveedor compartido en la consola del operador)
@@ -553,6 +714,72 @@ colisionan). Con nombres de usuario ASCII la respuesta es igual en todas partes.
 `check --deploy` no marca como bloqueante a un proveedor con registro
 abierto, y avisa de `signup_mode = open` sin `allowed_email_domains`,
 `allowed_hosted_domains` ni `allowed_idp_tenants`.
+
+## Señales y el hook de registro
+
+Dos señales en `rustango::auth::sso::signals` (features `sso` y `signals`):
+
+- `sso_signed_up`: un inicio de sesión SSO creó una cuenta. `SsoSignedUpContext`
+  tiene la superficie, el slug del tenant, el slug del proveedor, el id del
+  usuario, el id de la invitación, los roles que obtuvo, el correo verificado y
+  los claims que usted permita.
+- `sso_signed_in`: la política SSO admitió un inicio de sesión, cuenta nueva o
+  no, con los roles que añadió o quitó. Significa «el inicio de sesión en el IdP
+  pasó», no «se creó una sesión»: un paso posterior aún puede detener el login.
+  `user_logged_in` sigue siendo el evento de sesión.
+
+Ambas se envían después del commit de las filas. Dentro de un bloque `atomic`
+(una capa de petición, un bloque suyo) esperan al commit de ese bloque y se
+descartan en su rollback. Cada receptor corre en su propia tarea con los nombres
+de esquema del tenant, así que nunca retrasa ni deshace el inicio de sesión.
+`ctx.pool` es la base de datos donde vive la cuenta. Los contextos no llevan
+tokens; los claims son solo los nombrados en `set_signal_claims(&["department"])`.
+
+Un correo de bienvenida:
+
+```rust,ignore
+use rustango::auth::sso::signals::{connect_sso_signed_up, SignupRoles, SsoSignedUpContext};
+
+connect_sso_signed_up(|ctx: SsoSignedUpContext| async move {
+    let Some(to) = ctx.verified_email.clone() else { return };
+    let waiting = matches!(ctx.roles, SignupRoles::Held(_));
+    // Your mailer; a failure here never affects the sign-in.
+    if let Err(e) = send_welcome(&to, ctx.tenant.as_deref(), waiting).await {
+        tracing::warn!(user_id = ctx.user_id, "welcome mail not sent: {e}");
+    }
+});
+```
+
+**El hook previo al registro** puede vetar un registro. Hay uno por proceso; se
+le indica el slug del tenant. Corre dentro de la transacción del registro,
+después de escribir el usuario, el enlace, la invitación y los roles, y antes
+del commit:
+
+```rust,ignore
+use rustango::auth::sso::hooks::{pre_sign_up_hook, set_pre_sign_up, SignUpVeto, DEFAULT_TIMEOUT};
+
+const BLOCKED: SignUpVeto = SignUpVeto::new("blocked_domain");
+
+set_pre_sign_up(
+    pre_sign_up_hook(|p| Box::pin(async move {
+        if p.email.as_str().ends_with("@example.net") {
+            return Err(BLOCKED);
+        }
+        Ok(())
+    })),
+    DEFAULT_TIMEOUT,
+)?;
+```
+
+Un veto, un timeout (2 s por defecto) o un panic revierte todo el registro y lo
+rechaza con la regla `signup_hook`; la fila de auditoría nombra el token
+(`hook_timed_out`, `hook_panicked` o el suyo), y el usuario ve el rechazo
+habitual. Escriba solo a través de `p.tx`: en SQLite el registro tiene el
+bloqueo de escritura, así que una escritura por el pool espera y el registro
+agota el tiempo; en PostgreSQL y MySQL el pool no ve las filas nuevas. El hook
+aún puede revertirse después de devolver, así que correo, CRM y otras llamadas
+externas van en `sso_signed_up`. Con `panic = "abort"` un panic termina el
+proceso.
 
 ## Contraseñas, sesiones y ciclo de vida
 

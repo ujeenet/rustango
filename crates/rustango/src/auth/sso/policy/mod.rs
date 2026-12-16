@@ -794,7 +794,7 @@ struct SignedUpWith {
 /// Queue `sso_signed_up` and `sso_signed_in` for after the commit.
 #[cfg(all(feature = "signals", feature = "sso"))]
 fn send_signals(req: &AdmitRequest<'_>, out: &Outcome) {
-    use crate::orm::signals::sso as sig;
+    use crate::auth::sso::signals as sig;
     let scoped = req.policy.scope(req.identity);
     let verified = req
         .policy

@@ -2597,6 +2597,13 @@ fn inner_admin_state(
     if !read_only.is_empty() {
         builder = builder.read_only(read_only.iter().cloned());
     }
+    // `None` perms: a superuser or an operator, who may decide sign-ups.
+    #[cfg(feature = "sso")]
+    if user_perms.as_ref().map_or(true, |p| {
+        p.contains(crate::auth::sso::approval::APPROVE_SIGNUP_CODENAME)
+    }) {
+        builder = builder.pending_signups_url(pending_signups_url(routes));
+    }
     if let Some(perms) = user_perms {
         builder = builder.with_user_perms(perms);
     }

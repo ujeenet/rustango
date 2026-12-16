@@ -345,6 +345,21 @@ async fn a_shared_provider_links_by_email_only_with_an_override<DB: TenantDb>(tt
     );
 }
 
+/// A tenant override that requires approval holds an open shared sign-up.
+async fn an_override_requiring_approval_holds_the_sign_up<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let idp = Idp::start().await;
+    let app = app(tt);
+    shared_provider(tt, &idp, "open", false).await;
+    let a = tt.host(Side::A);
+    let pool = tt.pool(Side::A).await.unwrap();
+    let mut held = SsoSharedOverride::new("corp");
+    held.signup_approval = Some("required".into());
+    held.insert(&pool).await.unwrap();
+    idp.sign_in_as("sub-fay", "fay@client.example", &serde_json::json!({}));
+    let done = sign_in(&app, &idp, a, "/api/auth/sso/corp").await;
+    assert_eq!(done.to, "/app/login?sso_error=pending");
+}
+
 /// An override table without the later `pages` column still applies
 /// its rules: the tenant is not yet migrated, not open.
 async fn an_unmigrated_override_table_keeps_its_rules<DB: TenantDb>(tt: &TwoTenants<DB>) {
@@ -383,5 +398,6 @@ rustango::two_tenants_test! {
         a_redeem_rechecks_the_user_and_the_provider,
         a_shared_provider_links_by_email_only_with_an_override,
         an_unmigrated_override_table_keeps_its_rules,
+        an_override_requiring_approval_holds_the_sign_up,
     ],
 }

@@ -28,6 +28,7 @@
     ("rustango_tenancy_provision_store_registry", "0001_initial", include_str!("rustango_tenancy_provision_store_registry/0001_initial.json")),
     ("rustango_tenancy_role_managed", "0001_initial", include_str!("rustango_tenancy_role_managed/0001_initial.json")),
     ("rustango_tenancy_siblings_registry", "0001_initial", include_str!("rustango_tenancy_siblings_registry/0001_initial.json")),
+    ("rustango_tenancy_sso_pending_signups", "0001_initial", include_str!("rustango_tenancy_sso_pending_signups/0001_initial.json")),
     ("rustango_tenancy_sso_registry", "0001_initial", include_str!("rustango_tenancy_sso_registry/0001_initial.json")),
     ("rustango_tenancy_sso_registry_central", "0001_initial", include_str!("rustango_tenancy_sso_registry_central/0001_initial.json")),
     ("rustango_tenancy_sso_registry_pages", "0001_initial", include_str!("rustango_tenancy_sso_registry_pages/0001_initial.json")),

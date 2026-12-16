@@ -2,7 +2,7 @@
 //! (`admin-sso` feature).
 //!
 //! Reuses the shared handshake core in [`crate::admin::sso`]
-//! ([`build_provider`], flow sealing) and mints the tenant session
+//! ([`build_provider`](crate::auth::sso::build_provider), flow sealing) and mints the tenant session
 //! (`rustango_tenant_session`) for the tenant user linked to the IdP
 //! subject ([`crate::auth::sso::link`]). Sign-up follows the provider's `signup_mode` (default closed).
 //!
@@ -46,7 +46,7 @@ use axum::{
 
 /// The auth-signal `source` for a tenant console SSO sign-in.
 #[cfg(feature = "admin-sso")]
-const SIGNAL_SOURCE: &str = super::console_access::Via::Sso.signal_source();
+const SIGNAL_SOURCE: &str = super::console_access::SSO_SIGNAL_SOURCE;
 
 /// The `?sso_error=` of every refused sign-in: the rule stays server-side.
 pub(crate) const REFUSED: &str = "nouser";
@@ -1073,7 +1073,8 @@ pub(super) async fn tenant_sso_callback(
             ttl: policy.session_ttl(super::admin::route_ttl(routes), user.is_superuser),
             landing,
             parts,
-            refusal: Some(&refusal),
+            provider: slug,
+            refusal: RefusalWho::Identity(&refusal),
         },
         attempt,
     )
@@ -1192,7 +1193,7 @@ async fn handoff_session(
         }
     };
     // Still the same shared row on this page.
-    match resolve_provider(
+    let key = match resolve_provider(
         tenant_pool,
         Some(registry_pool),
         slug,
@@ -1201,10 +1202,10 @@ async fn handoff_session(
     )
     .await
     {
-        Ok(Some(f)) if f.key.source() == LinkSource::Shared && f.resolved.id == handed.row => {}
+        Ok(Some(f)) if f.key.source() == LinkSource::Shared && f.resolved.id == handed.row => f.key,
         Ok(_) => return login_error(routes, "disabled"),
         Err(_) => return login_error(routes, "config"),
-    }
+    };
     let Some(uid) = handed.user.id.get().copied() else {
         return login_error(routes, REFUSED);
     };
@@ -1239,7 +1240,8 @@ async fn handoff_session(
             ttl: handed.ttl,
             landing,
             parts,
-            refusal: None,
+            provider: slug,
+            refusal: RefusalWho::Linked(&key),
         },
         attempt,
     )
@@ -1280,9 +1282,19 @@ struct AdminFinish<'a> {
     ttl: i64,
     landing: String,
     parts: &'a Parts,
-    /// Audits a console-access refusal with the IdP identity; `None` after
-    /// a central sign-in, which records it by username.
-    refusal: Option<&'a RefusalContext<'a>>,
+    /// The provider slug the sign-in came through.
+    provider: &'a str,
+    /// Who a console-access refusal is audited as.
+    refusal: RefusalWho<'a>,
+}
+
+#[cfg(feature = "admin-sso")]
+/// The identity a console-access refusal is audited as.
+enum RefusalWho<'a> {
+    /// The callback's own IdP identity.
+    Identity(&'a RefusalContext<'a>),
+    /// After the IdP step: the user's link through this provider.
+    Linked(&'a ProviderKey),
 }
 
 #[cfg(feature = "admin-sso")]
@@ -1310,7 +1322,9 @@ async fn finish_admin_sso(
             ttl_secs: f.ttl,
             user: f.user,
             landing: f.landing,
-            via: super::console_access::Via::Sso,
+            via: super::console_access::Via::Sso {
+                provider: f.provider.to_owned(),
+            },
             request: meta(),
         },
         attempt,
@@ -1318,29 +1332,78 @@ async fn finish_admin_sso(
     .await;
     match signed_in {
         Ok(resp) => resp,
-        Err(ConsoleRefused::NoAccess) => {
-            match f.refusal {
-                Some(ctx) => refuse(ctx, &Refusal::NoConsoleAccess).await,
-                None => {
-                    send_user_login_failed(
-                        UserLoginFailedContext::new(
-                            SIGNAL_SOURCE,
-                            Some(f.user.username.clone()),
-                            AuthFailureReason::NoAccess,
-                            meta(),
-                        )
-                        .with_tenant(Some(f.org.slug.clone())),
-                    )
-                    .await;
-                }
+        Err(ConsoleRefused::NoAccess) => match f.refusal {
+            RefusalWho::Identity(ctx) => {
+                refuse(ctx, &Refusal::NoConsoleAccess).await;
+                login_error(f.routes, NO_ACCESS)
             }
-            login_error(f.routes, NO_ACCESS)
-        }
+            RefusalWho::Linked(key) => {
+                refuse_console_linked(f.pool, f.org, f.user, f.provider, Some(key), f.parts, f.routes)
+                    .await
+            }
+        },
         Err(e) => {
             tracing::error!(target: "rustango::tenancy::sso", tenant = %f.org.slug, "console sign-in: {e}");
             login_error(f.routes, REFUSED)
         }
     }
+}
+
+#[cfg(feature = "admin-sso")]
+/// Refuse console access after the IdP step (central hand-back, code step),
+/// audited as the callback's refusal with the user's link through `key`.
+pub(super) async fn refuse_console_linked(
+    pool: &Pool,
+    org: &Org,
+    user: &crate::auth::User,
+    provider: &str,
+    key: Option<&ProviderKey>,
+    parts: &Parts,
+    routes: &RouteConfig,
+) -> Response {
+    let subject = match (key, user.id.get()) {
+        (Some(key), Some(&uid)) => crate::auth::sso::link::subject_of(pool, key, uid)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::error!(target: "rustango::tenancy::sso", tenant = %org.slug, "SSO link unreadable: {e}");
+                None
+            }),
+        _ => None,
+    };
+    match (key, subject) {
+        (Some(key), Some(subject)) => {
+            let identity = Identity::from_profile(crate::auth::oauth2::NormalizedUser::new(
+                provider, subject,
+            ));
+            let ctx = RefusalContext {
+                pool,
+                surface: Surface::TenantAdmin,
+                signal_source: SIGNAL_SOURCE,
+                provider,
+                key,
+                identity: &identity,
+                tenant: Some(org.slug.clone()),
+                extensions: &parts.extensions,
+                headers: &parts.headers,
+                path: parts.uri.path(),
+            };
+            refuse(&ctx, &Refusal::NoConsoleAccess).await;
+        }
+        // The provider or the link is gone since the IdP step: by username.
+        _ => {
+            send_user_login_failed(
+                UserLoginFailedContext::new(
+                    SIGNAL_SOURCE,
+                    Some(user.username.clone()),
+                    AuthFailureReason::NoAccess,
+                    meta_from_parts(&parts.extensions, &parts.headers, Some(parts.uri.path())),
+                )
+                .with_tenant(Some(org.slug.clone())),
+            )
+            .await;
+        }
+    }
+    login_error(routes, NO_ACCESS)
 }
 
 #[cfg(all(test, feature = "admin-sso"))]

@@ -392,9 +392,10 @@ pub(crate) async fn check_operator_password(
 ///   typically built via
 ///   [`super::TenantPools::scoped_pool`].
 ///
-/// Same return semantics as [`authenticate_operator`]: `Ok(None)`
-/// for unknown user, wrong password, or inactive row; `Ok(Some(_))`
-/// only on a successful match.
+/// `Ok(None)` for an unknown user, wrong password, or inactive row. A match
+/// is [`Authenticated`]: a user with a confirmed TOTP device comes back as
+/// [`Authenticated::NeedsCode`], which yields the user only for a valid code.
+/// `tenant` is the org the pool belongs to; devices are bound to it.
 ///
 /// `identifier` is matched by the active
 /// [`login_field`](super::login_field): a username, or an email ignoring case.
@@ -407,11 +408,82 @@ pub(crate) async fn check_operator_password(
 /// As [`authenticate_operator`].
 pub async fn authenticate_user(
     pool: &crate::sql::Pool,
+    tenant: &crate::core::tenant::TenantSlug,
     identifier: &str,
     password: &str,
-) -> Result<Option<PasswordVerified<User>>, TenancyError> {
+) -> Result<Option<Authenticated>, TenancyError> {
     let user = super::login::find_login_user(pool, super::login_field(), identifier).await?;
-    check_user_password(Some(pool), user, password).await
+    let Some(verified) = check_user_password(Some(pool), user, password).await? else {
+        return Ok(None);
+    };
+    #[cfg(feature = "totp")]
+    {
+        use super::user_totp::{owed, Owner};
+        let owner = Owner::new(tenant, verified.id.require()?);
+        if let Some(device) = owed(pool, owner).await? {
+            return Ok(Some(Authenticated::NeedsCode(CodeOwed {
+                verified,
+                owner,
+                device,
+            })));
+        }
+    }
+    #[cfg(not(feature = "totp"))]
+    let _ = tenant;
+    Ok(Some(Authenticated::Done(verified)))
+}
+
+/// A tenant user's password matched. Only [`Self::Done`] holds a user ready
+/// for a session; a code owed must be redeemed first.
+#[must_use = "a matched password is not a sign-in until every factor passed"]
+#[non_exhaustive]
+#[derive(Debug)]
+pub enum Authenticated {
+    /// No second factor owed: [`PasswordVerified::complete`] it.
+    Done(PasswordVerified<User>),
+    /// The user has a confirmed TOTP device.
+    #[cfg(feature = "totp")]
+    NeedsCode(CodeOwed),
+}
+
+/// A user whose password matched and who owes a TOTP code.
+#[cfg(feature = "totp")]
+#[must_use = "redeem a code with `verify` to get the user"]
+pub struct CodeOwed {
+    verified: PasswordVerified<User>,
+    owner: super::user_totp::Owner,
+    device: crate::admin::totp_store::Stored,
+}
+
+#[cfg(feature = "totp")]
+impl std::fmt::Debug for CodeOwed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CodeOwed")
+            .field("user_id", &self.verified.id)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "totp")]
+impl CodeOwed {
+    /// The user the code is for, to show on the code form.
+    #[must_use]
+    pub fn user(&self) -> &User {
+        &self.verified
+    }
+
+    /// The user, once `code` is accepted (each code works once); `None` otherwise.
+    ///
+    /// # Errors
+    /// A database error.
+    pub async fn verify(
+        self,
+        pool: &crate::sql::Pool,
+        code: &str,
+    ) -> Result<Option<PasswordVerified<User>>, TenancyError> {
+        let ok = super::user_totp::redeem(pool, self.owner, &self.device, code.trim()).await?;
+        Ok(ok.then_some(self.verified))
+    }
 }
 
 /// Whether the tenant's SSO rules let `user` use a password (always without `sso`).

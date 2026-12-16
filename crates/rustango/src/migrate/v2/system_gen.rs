@@ -50,9 +50,10 @@ pub(super) const APP_IDS: &[(&str, &str)] = &[
     ("rustango_sso_invites", "rustango_sso_policy_models"),
     ("rustango_sso_landing_rules", "rustango_sso_policy_models"),
     ("rustango_sso_links", "rustango_sso_link"),
+    // Apart from the columns: the table needs `tenancy`, the columns do not.
     (
         "rustango_sso_pending_signups",
-        "rustango_sso_signup_approval",
+        "rustango_tenancy_sso_pending_signups",
     ),
     ("rustango_sso_providers", "rustango_sso_provider"),
     (

@@ -13,6 +13,21 @@ use rustango::tenancy::auth::authenticate_user;
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
 
+fn slug() -> rustango::core::tenant::TenantSlug {
+    rustango::core::tenant::TenantSlug::new(1, "t")
+}
+
+/// The verified user, or a panic when a second factor is owed.
+fn done(
+    a: Option<rustango::tenancy::Authenticated>,
+) -> Option<rustango::tenancy::PasswordVerified<rustango::auth::User>> {
+    a.map(|a| match a {
+        rustango::tenancy::Authenticated::Done(v) => v,
+        #[allow(unreachable_patterns)]
+        other => panic!("a second factor is owed: {other:?}"),
+    })
+}
+
 async fn setup(pool: &Pool) {
     std::env::set_var("RUSTANGO_SECRET_KEY", "admin-create-users-tri-key");
     // Shared with other suites: create what is missing, never drop.
@@ -124,7 +139,7 @@ async fn create_user(pool: &Pool, name: &str, password: &str) -> (StatusCode, St
 }
 
 async fn logs_in(pool: &Pool, name: &str, password: &str) -> bool {
-    authenticate_user(pool, name, password)
+    authenticate_user(pool, &slug(), name, password)
         .await
         .unwrap()
         .is_some()
@@ -211,10 +226,12 @@ async fn a_login_upgrades_a_weak_hash(pool: &Pool) {
         .execute(pool)
         .await
         .unwrap();
-    let verified = authenticate_user(pool, &name, "pw-weak-hash")
-        .await
-        .unwrap()
-        .expect("right password");
+    let verified = done(
+        authenticate_user(pool, &slug(), &name, "pw-weak-hash")
+            .await
+            .unwrap(),
+    )
+    .expect("right password");
     assert_eq!(
         user_named(pool, &name).await.password_hash,
         WEAK,

@@ -183,6 +183,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::tenancy::server_admin` | Bases de datos de inquilino en un servidor guardado |
 | `rustango::tenancy::sso` | SSO de inquilino |
 | `rustango::tenancy::sweep` | Barridos de retención |
+| `rustango::tenancy::totp` | Dispositivos de dos factores de los usuarios del tenant y paso del código |
 | `rustango::viewset` | ViewSets montados con escrituras abiertas |
 
 Los cambios en la consola van también a

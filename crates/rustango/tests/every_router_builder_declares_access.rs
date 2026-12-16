@@ -231,6 +231,12 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
         "the member SSO sign-in flow itself",
     ),
     (
+        "tenancy/sso_central.rs",
+        "",
+        "router",
+        "the central SSO host's sign-in flow itself: start and the IdP callback",
+    ),
+    (
         "tenancy/operator_console/mod.rs",
         "OperatorConsole",
         "router",

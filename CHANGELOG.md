@@ -8,7 +8,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
-- SSO signals `sso_signed_up` and `sso_signed_in` (`orm::signals::sso`), sent after the sign-up's real commit, each receiver on its own task; `set_signal_claims` picks the claims they carry.
+- SSO signals `sso_signed_up` and `sso_signed_in` (`auth::sso::signals`), sent after the sign-up's real commit, each receiver on its own task; `set_signal_claims` picks the claims they carry.
 - `auth::sso::hooks::set_pre_sign_up`: one hook that may veto an SSO sign-up inside its transaction; a veto, timeout or panic rolls it back as `Refusal::SignupHook`. `AdmitRequest::tenant` names the tenant.
 - SSO sign-up with approval: `signup_approval = required` holds a new account inactive, without roles, until someone with `sso.approve_signup` approves or rejects it on the tenant admin's "Pending sign-ups" page; signal `sso_signup_decided`.
 - `m2m(..., through = PostTag)` names a through model instead of a table: the model owns the table (an `id`, extra columns, its own queries), and the derive checks at compile time that its two ends cascade (to this model's key and to the `to` table), a unique key covers the link, and `add` can fill every other column; `make` / `check` check that the far end references the target's key.
@@ -56,6 +56,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- `tenancy::authenticate_user` takes the `TenantSlug` and returns `Authenticated`: a user with a TOTP device comes back as `NeedsCode`, which yields the user only for a right code.
 - `tenancy::sso` is public and builds with `tenancy` + `sso` (no longer `admin-sso`), so member-only builds get the shared-provider registry table.
 - A shared provider offered on member pages links accounts by email only when the tenant has an override row for it.
 - The tenant admin login lists nothing when either provider table cannot be read, instead of the other side's rows alone.
@@ -97,6 +98,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- The tenant admin sidebar links "Pending sign-ups" for users who may decide them.
+- An SSO user refused console access at the code step, or after a central sign-in, gets the same SSO refusal audit and notice as at the callback.
 - The SSO stale-link check reads `joined_at`, not the app-set `created_at`: editing or importing `created_at` no longer drops a user's links. `loaddata` of a dump without `joined_at` copies `created_at`, as the upgrade does on both engines.
 - One permission-fault classifier (PostgreSQL 42501, MySQL 1044/1142/1143/1227/1410, SQLite PERM/READONLY/AUTH) serves tenant jobs, server admin, connect diagnosis and temp tables. A MySQL tenant login with no rights on the job tables is now `denied`, not `not_migrated` forever, and the log names the fix that fits (`ensure-tenant-roles` only for PostgreSQL schema roles).
 - A default-only `alter_column` to an expression default such as `CURRENT_TIMESTAMP(6)` applies on MySQL (it failed with a syntax error); only a literal default uses `ALTER COLUMN … SET DEFAULT`, so PostgreSQL, MySQL and SQLite end in the same state.
