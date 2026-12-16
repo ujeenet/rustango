@@ -508,6 +508,34 @@ async fn perms_stay_with_their_request(pool: &Pool) {
     }
 }
 
+/// The "Pending sign-ups" link shows only to someone signed in who may
+/// decide sign-ups: never on a console without auth.
+async fn the_pending_signups_link_needs_a_decider(pool: &Pool) {
+    let _guard = BUILDS.lock().await;
+    let link = "__pending-signups";
+    let open = tenant(pool, false).await;
+    let (status, body, _) = open.send("GET", "/__admin/", String::new(), "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.contains(link), "a console without auth links it");
+
+    let env = tenant(pool, true).await;
+    let sees = |cookie: String| {
+        let env = &env;
+        async move {
+            let (status, body, _) = env.send("GET", "/__admin/", String::new(), &cookie).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body.contains(link)
+        }
+    };
+    let boss = env.user(true).await;
+    let clerk = env.user(false).await;
+    let approver = env.holding(&["sso.approve_signup"]).await;
+    let with_sso = cfg!(feature = "sso");
+    assert_eq!(sees(env.login(&boss).await).await, with_sso, "superuser");
+    assert_eq!(sees(env.login(&approver).await).await, with_sso, "approver");
+    assert!(!sees(env.login(&clerk).await).await, "a user without the codename");
+}
+
 /// The edit form for `u` with `active` unticked.
 fn deactivate_form(u: &User) -> String {
     format!(
@@ -548,5 +576,6 @@ tri_dialect_test! {
         role_rename_is_judged,
         a_cascade_audits_its_grant_rows,
         managed_roles_are_superuser_only,
+        the_pending_signups_link_needs_a_decider,
     ],
 }

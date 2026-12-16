@@ -852,6 +852,11 @@ async fn adopt_moves_a_stored_login_to_its_own(pool: &Pool) {
     assert_eq!(org.login_generation, 1);
     let rotated = env.resolved_url(&org).await;
     assert_ne!(password_of(&rotated), password_of(&new_url));
+    let new_password = password_of(&rotated).expect("a password in the URL");
+    assert!(
+        !out.contains(&new_password),
+        "the CLI printed the new password"
+    );
     // The stored URL kept a password: the new one, never none.
     let stored = {
         use rustango::tenancy::SecretsResolver as _;

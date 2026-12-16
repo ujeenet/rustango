@@ -1029,6 +1029,15 @@ async fn handle_request<DB: TenantDb>(
         }
     }
 
+    // Someone signed in who may decide them: a superuser or an operator
+    // (no perms set), else the codename. A console without auth has no actor.
+    #[cfg(feature = "sso")]
+    let signups_link = actor.is_some()
+        && user_perms.as_ref().map_or(true, |p| {
+            p.contains(crate::auth::sso::approval::APPROVE_SIGNUP_CODENAME)
+        });
+    #[cfg(not(feature = "sso"))]
+    let signups_link = false;
     let admin_state = inner_admin_state(
         pool.clone(),
         show_only,
@@ -1041,6 +1050,7 @@ async fn handle_request<DB: TenantDb>(
         brand_storage,
         actor.as_ref().and_then(SessionActor::impersonated_by),
         routes,
+        signups_link,
     );
 
     // Strip the admin mount prefix so the inner router sees plain
@@ -2554,6 +2564,8 @@ fn inner_admin_state(
     brand_storage: &BoxedStorage,
     impersonated_by: Option<i64>,
     routes: &super::routes::RouteConfig,
+    // Link the pending sign-ups page.
+    #[cfg_attr(not(feature = "sso"), allow(unused_variables))] signups_link: bool,
 ) -> crate::admin::RequestState {
     let admin_url_prefix = routes.admin_url.as_str();
     let change_password_url = routes.change_password_url.as_str();
@@ -2597,11 +2609,8 @@ fn inner_admin_state(
     if !read_only.is_empty() {
         builder = builder.read_only(read_only.iter().cloned());
     }
-    // `None` perms: a superuser or an operator, who may decide sign-ups.
     #[cfg(feature = "sso")]
-    if user_perms.as_ref().map_or(true, |p| {
-        p.contains(crate::auth::sso::approval::APPROVE_SIGNUP_CODENAME)
-    }) {
+    if signups_link {
         builder = builder.pending_signups_url(pending_signups_url(routes));
     }
     if let Some(perms) = user_perms {
@@ -2993,6 +3002,7 @@ mod ungated_flag_tests {
             &storage,
             None,
             &crate::tenancy::RouteConfig::default(),
+            false,
         );
         let flagged = crate::admin::ungated_admin_built();
         crate::admin::reset_ungated_admin_built();

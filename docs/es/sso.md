@@ -355,8 +355,12 @@ registra un aviso y aun así inicia sesión.
 Con la funcionalidad `totp`, un usuario del bare admin con un dispositivo TOTP
 confirmado aún debe escribir un código tras el SSO. El admin muestra el
 formulario del código y guarda el inicio de sesión pendiente 5 minutos en una
-cookie firmada; el formulario envía a `<login>/sso-totp`. El admin de tenant no
-tiene paso TOTP.
+cookie firmada; el formulario envía a `<login>/sso-totp`. La consola del tenant
+también pide un código tras el SSO a un usuario del tenant inscrito
+(`<login>/totp`), y `POST <prefix>/sso/redeem` de `JwtAuth` responde
+`401 {"error":"totp_required"}` hasta que el cuerpo lleve `totp_code`; un código
+ausente o incorrecto no gasta el código de la app. El SSO de miembro no pide
+código: una app que llama a `redeem_app_code` por su cuenta lo pide, como `JwtAuth`.
 
 `manage check --deploy` avisa de un proveedor activado que rechazaría a todo
 usuario existente: sin filas `SsoLink`, y enlace por correo desactivado o solo

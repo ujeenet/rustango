@@ -189,18 +189,21 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
         writeln!(writer, "  target: {}", shown(&target_ref))?;
     }
 
+    // The source login resolves without connecting, so the dry run checks it too.
+    let source_login = match current {
+        StorageMode::Schema => None,
+        StorageMode::Database => Some(pools.pool_login(&org).await?),
+    };
     if parsed.dry_run {
         writeln!(writer, "  [dry-run] no changes — exit.")?;
         return Ok(());
     }
     // Connects, so after every refusal above.
-    let source_url = match current {
-        StorageMode::Schema => registry_url.to_owned(),
+    let source_url = match source_login {
+        None => registry_url.to_owned(),
         // Mid-rotation a derived login may still be on the previous secret.
-        StorageMode::Database => {
-            pools
-                .pool_login(&org)
-                .await?
+        Some(login) => {
+            login
                 .live_url(&org.slug, std::time::Duration::from_secs(10))
                 .await?
         }
