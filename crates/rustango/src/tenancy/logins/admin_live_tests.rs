@@ -883,10 +883,29 @@ async fn definers_are_rebuilt_as_the_tenant(var: &str, backend: &str) {
         plan.iter().all(|d| d.rebuild.original.contains("DEFINER")),
         "the record keeps the original: {plan:?}"
     );
-    let session = r.as_tenant(r.login.current()).await.expect("tenant");
+    // One connection, so a session the rebuild changed would come back here.
+    let session = inside
+        .connect_as(r.login.name(), r.login.current().expose(), T)
+        .await
+        .expect("tenant");
+    let vars = || async {
+        raw_query_pool::<(String, String)>(
+            "SELECT CAST(@@session.time_zone AS CHAR), CAST(@@session.sql_mode AS CHAR)",
+            Vec::new(),
+            &session,
+        )
+        .await
+        .unwrap()
+    };
+    let before = vars().await;
     a.rebuild_definers(&session, &db, &keep, &plan)
         .await
         .expect("rebuild");
+    assert_eq!(
+        vars().await,
+        before,
+        "the rebuild left its session in the pool"
+    );
     assert!(a.definer_plan(&db, &keep).await.unwrap().is_empty());
     let definers: Vec<(String,)> = raw_query_pool(
         "SELECT CAST(DEFINER AS CHAR) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? \
@@ -934,6 +953,7 @@ async fn definers_are_rebuilt_as_the_tenant(var: &str, backend: &str) {
         a.rebuild_definers(&session, &db, &keep, &plan)
             .await
             .expect("trigger rebuilt");
+        assert_eq!(vars().await, before, "the trigger rebuild left its session");
     }
     session.close().await;
     as_old.close().await;

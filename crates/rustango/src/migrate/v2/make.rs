@@ -2153,7 +2153,7 @@ fn diff(
     })
 }
 
-fn changes(o: &ColumnDef, c: &ColumnDef) -> Value {
+pub(crate) fn changes(o: &ColumnDef, c: &ColumnDef) -> Value {
     let mut m = serde_json::Map::new();
     for ((k, from), (_, to)) in alterable(o).into_iter().zip(alterable(c)) {
         if from != to {

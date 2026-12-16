@@ -1707,8 +1707,22 @@ fn render_changes_split_inner(
                          right fix for any table that has production data.",
                     ));
                 }
-                // MySQL with a binlog refuses `ADD COLUMN … DEFAULT (UUID())` (1674).
-                if dialect.kind() == DialectKind::Mysql && is_uuid_default(f) {
+                // Old rows copy another column, not the default (stale SSO links).
+                if let Some(from) = backfilled_from(table, f) {
+                    let at = if dialect.kind() == DialectKind::Mysql {
+                        at.placed_only()
+                    } else {
+                        at
+                    };
+                    out.immediate
+                        .extend(add_column_copied(table, f, from, dialect, at));
+                    // SQLite: the rebuild after the copy sets the default and NOT NULL.
+                    if let Some(rebuild) =
+                        super::rebuild::TableRebuild::needed(dialect, current, table)
+                    {
+                        out.set_rebuild(rebuild?)?;
+                    }
+                } else if dialect.kind() == DialectKind::Mysql && is_uuid_default(f) {
                     out.immediate.extend(add_column_backfilled(
                         table,
                         f,
@@ -3018,6 +3032,66 @@ fn add_column_backfilled(
             inline_comment(f, dialect),
         ),
     ]
+}
+
+/// The column a framework [`BACKFILLED`](super::v2::system::BACKFILLED)
+/// column copies on old rows, when `f` is its NOT NULL, defaulted form.
+fn backfilled_from(table: &str, f: &FieldSnapshot) -> Option<&'static str> {
+    super::v2::system::BACKFILLED
+        .iter()
+        .find(|(t, c, _)| *t == table && *c == f.column)
+        .filter(|_| !f.nullable && f.default.is_some())
+        .map(|(.., from)| *from)
+}
+
+/// `f` added bare, then its default (so writers mid-migration get it), then
+/// `from` copied into old rows, then NOT NULL. SQLite's last two are a rebuild.
+fn add_column_copied(
+    table: &str,
+    f: &FieldSnapshot,
+    from: &str,
+    dialect: &dyn crate::sql::Dialect,
+    at: At<'_>,
+) -> Vec<String> {
+    let bare = FieldSnapshot {
+        default: None,
+        nullable: true,
+        ..f.clone()
+    };
+    let t = at.quoted(dialect, table);
+    let c = dialect.quote_ident(&f.column);
+    let value = render_column_default(
+        f.default.as_deref().unwrap_or_default(),
+        &f.ty,
+        f.max_length,
+        dialect,
+    );
+    let copy = format!(
+        "UPDATE {t} SET {c} = {} WHERE {c} IS NULL",
+        dialect.quote_ident(from)
+    );
+    let mut out = vec![add_column_sql(table, &bare, dialect, at)];
+    if dialect.alters_by_rebuild() {
+        out.push(copy);
+        return out;
+    }
+    if dialect.modifies_whole_column() {
+        let modify = |null: &str| {
+            format!(
+                "ALTER TABLE {t} MODIFY COLUMN {c} {} DEFAULT {value}{null}{}",
+                sql_type_with_dialect(f, dialect),
+                inline_comment(f, dialect),
+            )
+        };
+        out.extend([modify(" NULL"), copy, modify(" NOT NULL")]);
+        return out;
+    }
+    out.extend([
+        format!("ALTER TABLE {t} ALTER COLUMN {c} SET DEFAULT {value}"),
+        copy,
+        format!("ALTER TABLE {t} ALTER COLUMN {c} SET NOT NULL"),
+    ]);
+    out
 }
 
 /// MySQL's inline ` COMMENT '…'` for `f`; a `MODIFY` without it drops the comment.

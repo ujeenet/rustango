@@ -583,11 +583,13 @@ impl AdminAccounts<'_> {
 }
 
 fn admin_account(u: &AdminUser) -> Option<Account> {
-    Some(
-        Account::new(u.id.get().copied()?, true, u.active)
-            .with_superuser(u.is_superuser)
-            .with_created_at(u.created_at),
-    )
+    let a = Account::new(u.id.get().copied()?, true, u.active)
+        .with_superuser(u.is_superuser)
+        .with_created_at(u.created_at);
+    Some(match u.joined() {
+        Some(at) => a.with_joined_at(at),
+        None => a,
+    })
 }
 
 impl AccountLookup for AdminAccounts<'_> {
@@ -640,16 +642,19 @@ mod redirect_tests {
 mod tests {
     use super::AdminUser;
 
-    /// The admin account carries its creation time, so stale links are noticed.
+    /// The admin account carries its creation and insert times, so stale links are noticed.
     #[test]
-    fn admin_account_carries_created_at() {
+    fn admin_account_carries_created_at_and_joined_at() {
         let at = chrono::Utc::now() - chrono::TimeDelta::days(3);
+        let joined = at - chrono::TimeDelta::days(1);
         let u = AdminUser {
             id: crate::sql::Auto::Set(7),
             created_at: at,
             ..crate::testkit::admin_user()
-        };
-        assert_eq!(super::admin_account(&u).unwrap().created_at, Some(at));
+        }
+        .with_joined_at(joined);
+        let a = super::admin_account(&u).unwrap();
+        assert_eq!((a.created_at, a.joined_at), (Some(at), Some(joined)));
     }
 }
 

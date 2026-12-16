@@ -11,7 +11,16 @@ use super::load::Loaded;
 use super::LoadError;
 
 /// `(app, file stem, text)` of every shipped system file.
-const FILES: &[(&str, &str, &str)] = include!("system/files.rs");
+pub(super) const FILES: &[(&str, &str, &str)] = include!("system/files.rs");
+
+/// Columns added to filled framework tables, backfilled from another column:
+/// `(table, column, from)`. Their app adds them nullable, sets the default (so
+/// old writers mid-migration get it), copies `from`, then sets NOT NULL.
+/// `loaddata` copies `from` too when a fixture lacks the column.
+pub(crate) const BACKFILLED: &[(&str, &str, &str)] = &[
+    ("rustango_admin_users", "joined_at", "created_at"),
+    ("rustango_users", "joined_at", "created_at"),
+];
 
 /// Whether `app` is one of the framework's shipped system apps.
 pub(crate) fn is_system_app(app: &str) -> bool {
