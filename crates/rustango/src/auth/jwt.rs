@@ -465,12 +465,14 @@ fn check_claims(claims: Claims, now: u64, validation: &Validation) -> Result<Cla
 
 /// The `iss` and `aud` a deployment's tokens carry: written when it issues
 /// one, required when it verifies one.
+#[cfg(feature = "tenancy")]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct TokenIdentity {
     pub(crate) issuer: Option<String>,
     pub(crate) audience: Option<String>,
 }
 
+#[cfg(feature = "tenancy")]
 impl TokenIdentity {
     /// Write the configured `iss` and `aud` into `claims`, over any custom ones.
     pub(crate) fn stamp(&self, claims: &mut Map<String, Value>) {
