@@ -144,7 +144,7 @@ Un template active un ensemble raisonnable ; `--features` ajoute les options qu'
 | `cache-redis` / `cache-page` | Backend de cache Redis / mise en cache de pages entières |
 | `jobs` / `jobs-postgres` | File de tâches en arrière-plan, en processus / adossée à la base et donc résistante aux redémarrages |
 | `scheduler` | Tâches d'arrière-plan à intervalle fixe |
-| `email-smtp` | Transport SMTP pour le framework e-mail |
+| `email-smtp` | Transport SMTP pour le framework e-mail (déjà dans `fullstack` et `tenant` ; pour `api`) |
 | `mcp` | Serveur Model Context Protocol pour les agents IA (modèle tenant uniquement) |
 | `http2` | Servir HTTP/2 en clair (h2c) à côté de HTTP/1 |
 | `static-files` / `security-headers` | Service de fichiers statiques avec noms d'assets hachés / en-têtes de sécurité et constructeur de CSP, sans l'admin |

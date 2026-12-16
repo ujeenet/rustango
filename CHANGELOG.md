@@ -7,6 +7,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Added
 
 - `[auth.jwt] issuer` and `audience` (and `auth_routes::Config::issuer` / `audience`, `JwtLifecycle` / `JwtBackend` `with_issuer` / `with_audience`): every token carries them and a token with another `iss` or `aud` is refused.
+- `GRANT ALL PRIVILEGES ON *.*` counts as `SUPER` for the engine v2 trigger/function check (`MV2-E038`), and every statement of a raw MySQL `up` is checked, not only the first.
+- `iss` and `aud` are reserved claim names; an empty `with_issuer` / `with_audience` is no value, as in `[auth.jwt]`.
 - `batteries` includes `email-smtp`, so `[mail] backend = "smtp"` works in a scaffolded app.
 
 ### Fixed

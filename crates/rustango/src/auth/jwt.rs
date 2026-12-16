@@ -474,6 +474,26 @@ pub(crate) struct TokenIdentity {
 
 #[cfg(feature = "tenancy")]
 impl TokenIdentity {
+    /// An empty issuer or audience is no value: it would stamp and demand `""`.
+    pub(crate) fn non_empty(v: impl Into<String>) -> Option<String> {
+        let v = v.into();
+        (!v.is_empty()).then_some(v)
+    }
+
+    /// Set `iss`; an empty one leaves it as it was.
+    pub(crate) fn set_issuer(&mut self, iss: impl Into<String>) {
+        if let Some(v) = Self::non_empty(iss) {
+            self.issuer = Some(v);
+        }
+    }
+
+    /// Set `aud`; an empty one leaves it as it was.
+    pub(crate) fn set_audience(&mut self, aud: impl Into<String>) {
+        if let Some(v) = Self::non_empty(aud) {
+            self.audience = Some(v);
+        }
+    }
+
     /// Write the configured `iss` and `aud` into `claims`, over any custom ones.
     pub(crate) fn stamp(&self, claims: &mut Map<String, Value>) {
         if let Some(iss) = &self.issuer {

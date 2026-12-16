@@ -144,7 +144,7 @@ A template turns on a sensible set; `--features` adds the opt-ins none of them r
 | `cache-redis` / `cache-page` | Redis cache backend / whole-page response caching |
 | `jobs` / `jobs-postgres` | Background job queue, in-process / database-backed so it survives restarts |
 | `scheduler` | Fixed-interval background tasks |
-| `email-smtp` | SMTP transport for the email framework |
+| `email-smtp` | SMTP transport for the email framework (already in `fullstack` and `tenant`; for `api`) |
 | `mcp` | Model Context Protocol server for AI agents (tenant template only) |
 | `http2` | Serve cleartext HTTP/2 (h2c) next to HTTP/1 |
 | `static-files` / `security-headers` | Static file serving with hashed asset names / security headers and the CSP builder, without the admin |

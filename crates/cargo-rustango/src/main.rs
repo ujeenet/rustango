@@ -345,7 +345,10 @@ pub const OPTIONAL_FEATURES: &[(&str, &str)] = &[
         "database-backed job queue, surviving restarts",
     ),
     ("scheduler", "fixed-interval background tasks"),
-    ("email-smtp", "SMTP transport for the email framework"),
+    (
+        "email-smtp",
+        "SMTP transport for the email framework (already in fullstack and tenant; for api)",
+    ),
     (
         "mcp",
         "Model Context Protocol server for AI agents (tenant only)",

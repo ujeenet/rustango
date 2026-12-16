@@ -788,14 +788,14 @@ impl JwtBackend {
     /// Put `iss` in every token and refuse a token without it.
     #[must_use]
     pub fn with_issuer(mut self, issuer: impl Into<String>) -> Self {
-        self.identity.issuer = Some(issuer.into());
+        self.identity.set_issuer(issuer);
         self
     }
 
     /// Put `aud` in every token and refuse a token not for it.
     #[must_use]
     pub fn with_audience(mut self, audience: impl Into<String>) -> Self {
-        self.identity.audience = Some(audience.into());
+        self.identity.set_audience(audience);
         self
     }
 
@@ -1708,6 +1708,20 @@ mod tests {
         assert!(strict()
             .verify_claims(&test_backend().issue(id), scope())
             .is_none());
+    }
+
+    /// An empty issuer or audience is no value: tokens stay plain.
+    #[test]
+    fn an_empty_issuer_or_audience_is_unset() {
+        let id = crate::core::UserId::new(5);
+        let scope = || super::super::jwt_lifecycle::UserTokenScope::Unscoped;
+        let blank = test_backend().with_issuer("").with_audience("");
+        assert!(test_backend()
+            .verify_claims(&blank.issue(id), scope())
+            .is_some());
+        assert!(blank
+            .verify_claims(&test_backend().issue(id), scope())
+            .is_some());
     }
 
     /// An agent token is no user credential, even when its agent id is a user's.

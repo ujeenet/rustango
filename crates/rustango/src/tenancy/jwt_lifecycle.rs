@@ -299,6 +299,8 @@ pub const RESERVED_CLAIM_NAMES: &[&str] = &[
     "iat",
     "jti",
     "typ",
+    "iss",
+    "aud",
     CLAIM_TENANT,
     CLAIM_ORG_ID,
     CLAIM_KIND,
@@ -584,14 +586,14 @@ impl JwtLifecycle {
     /// Put `iss` in every token and refuse a token without it.
     #[must_use]
     pub fn with_issuer(mut self, issuer: impl Into<String>) -> Self {
-        self.identity.issuer = Some(issuer.into());
+        self.identity.set_issuer(issuer);
         self
     }
 
     /// Put `aud` in every token and refuse a token not for it.
     #[must_use]
     pub fn with_audience(mut self, audience: impl Into<String>) -> Self {
-        self.identity.audience = Some(audience.into());
+        self.identity.set_audience(audience);
         self
     }
 
@@ -1404,7 +1406,9 @@ mod tests {
     #[tokio::test]
     async fn claims_a_verifier_trusts_are_reserved() {
         let j = jwt();
-        for name in ["iat", "tenant", "org_id", "kind", "pwf", "sat", "fam"] {
+        for name in [
+            "iat", "iss", "aud", "tenant", "org_id", "kind", "pwf", "sat", "fam",
+        ] {
             let custom = || map(serde_json::json!({ name: "x" }));
             let refused = |r: Result<(), JwtIssueError>| matches!(r, Err(JwtIssueError::ReservedClaim(n)) if n == name);
             assert!(
@@ -1712,5 +1716,17 @@ mod tests {
         let pair = a.issue_pair(uid(1));
         let next = a.refresh(&pair.refresh).await.expect("refreshes");
         assert!(a.verify_access(&next.access).await.is_some());
+    }
+
+    /// An empty issuer or audience is no value: tokens stay plain.
+    #[tokio::test]
+    async fn an_empty_issuer_or_audience_is_unset() {
+        let blank = jwt().with_issuer("").with_audience("");
+        let token = blank.issue_pair(uid(1)).access;
+        assert!(jwt().verify_access(&token).await.is_some());
+        assert!(blank
+            .verify_access(&jwt().issue_pair(uid(1)).access)
+            .await
+            .is_some());
     }
 }

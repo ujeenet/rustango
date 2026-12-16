@@ -88,7 +88,7 @@ pub struct Config {
     /// `tenant` claim the router always sets. Every refresh runs
     /// it again on the user's current row.
     ///
-    /// Returning a reserved name (`sub`, `exp`, `iat`, `jti`, `typ`, `kind`)
+    /// Returning a reserved name (`sub`, `exp`, `iat`, `jti`, `typ`, `iss`, `aud`, `kind`)
     /// fails the login with a 500 rather than silently dropping it;
     /// `tenant`, `org_id`, `pwf`, `sat` and `fam` are the router's own.
     pub extra_claims: Option<ClaimsHook>,
@@ -278,11 +278,19 @@ impl Config {
             self.refresh_ttl_secs = i64::try_from(v).unwrap_or(i64::MAX);
         }
         // An empty value is no value: it would stamp and demand `""`.
-        if let Some(v) = s.issuer.as_ref().filter(|v| !v.is_empty()) {
-            self.issuer = Some(v.clone());
+        if let Some(v) = s
+            .issuer
+            .as_deref()
+            .and_then(crate::auth::jwt::TokenIdentity::non_empty)
+        {
+            self.issuer = Some(v);
         }
-        if let Some(v) = s.audience.as_ref().filter(|v| !v.is_empty()) {
-            self.audience = Some(v.clone());
+        if let Some(v) = s
+            .audience
+            .as_deref()
+            .and_then(crate::auth::jwt::TokenIdentity::non_empty)
+        {
+            self.audience = Some(v);
         }
         self
     }

@@ -791,6 +791,10 @@ fn mysql_grants(lines: &[String]) -> Vec<(GrantScope, String, bool)> {
                     .chain(MARIADB_DB_PRIVILEGES)
                     .chain(&["CREATE USER"]);
                 out.extend(all.map(|a| (scope.clone(), (*a).to_owned(), grantable)));
+                // Server-wide `ALL` also holds SUPER (MariaDB root, 5.7 short form).
+                if scope == GrantScope::Global {
+                    out.push((scope.clone(), "SUPER".to_owned(), grantable));
+                }
             } else {
                 out.push((scope.clone(), p.to_owned(), grantable));
             }
@@ -874,6 +878,19 @@ pub(crate) fn mysql_holds_super(lines: &[String]) -> bool {
 mod tests {
     use super::*;
     use crate::sql::{Dialect, MySql, Postgres, Sqlite};
+
+    #[test]
+    fn global_all_privileges_holds_super() {
+        let g = |l: &str| vec![l.to_owned()];
+        assert!(mysql_holds_super(&g(
+            "GRANT ALL PRIVILEGES ON *.* TO `root`@`localhost` WITH GRANT OPTION"
+        )));
+        assert!(mysql_holds_super(&g("GRANT ALL ON *.* TO 'u'@'%'")));
+        assert!(!mysql_holds_super(&g(
+            "GRANT ALL PRIVILEGES ON `d`.* TO `u`@`%`"
+        )));
+        assert!(!mysql_holds_super(&g("GRANT SELECT ON *.* TO `u`@`%`")));
+    }
 
     fn db(s: &str) -> DatabaseName {
         DatabaseName::new(s).unwrap()

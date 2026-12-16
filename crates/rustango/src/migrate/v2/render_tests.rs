@@ -1281,6 +1281,15 @@ fn mysql_trigger_and_function_ops_are_found() {
         found("-- c\nCREATE OR REPLACE FUNCTION f() RETURNS INT RETURN 1"),
         ["function"]
     );
+    // Any statement of the text counts, not only the first.
+    assert_eq!(
+        found("DROP TRIGGER IF EXISTS t; CREATE TRIGGER t BEFORE INSERT ON a FOR EACH ROW SET NEW.x = 1"),
+        ["trigger"]
+    );
+    assert_eq!(
+        found("CREATE TABLE a (b INT); CREATE FUNCTION f() RETURNS INT RETURN 1"),
+        ["function"]
+    );
     for sql in [
         "CREATE PROCEDURE p() SELECT 1",
         "CREATE VIEW v AS SELECT 1",

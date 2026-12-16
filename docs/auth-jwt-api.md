@@ -110,7 +110,7 @@ server refuses to start. `Config` is `#[non_exhaustive]`: start from
 | `extra_claims` | `None` | hook that adds claims to both tokens at login and on every refresh |
 
 `extra_claims` gets a `ClaimsContext` (`user_id`, `username`, `is_superuser`,
-`tenant_slug`). Returning a reserved name (`sub`, `exp`, `iat`, `jti`, `typ`, `kind`)
+`tenant_slug`). Returning a reserved name (`sub`, `exp`, `iat`, `jti`, `typ`, `iss`, `aud`, `kind`)
 fails the login with `500`; `tenant`, `org_id`, `pwf`, `sat` and `fam` are the
 router's own. With the `config` feature, `Config::with_jwt_settings(&settings.auth.jwt)`
 reads `access_ttl_secs`, `refresh_ttl_secs`, `issuer` and `audience` from
@@ -350,7 +350,7 @@ expired token never costs a round trip.
 
 Embed `roles` / `scope` directly in the token so verification needs no DB
 lookup. The names the framework writes and trusts (`sub`, `exp`, `iat`, `jti`,
-`typ`, `tenant`, `org_id`, `kind`, `pwf`, `sat`, `fam`) are rejected with
+`typ`, `iss`, `aud`, `tenant`, `org_id`, `kind`, `pwf`, `sat`, `fam`) are rejected with
 `JwtIssueError::ReservedClaim`. Bind a token to a tenant with
 `issue_pair_for_tenant(user_id, &tenant, custom)` or `issue_access_for_tenant`:
 

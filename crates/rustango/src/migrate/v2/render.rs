@@ -408,9 +408,16 @@ fn dollar_tag(b: &[char], i: usize) -> Option<Vec<char>> {
 /// END` body of a `CREATE TRIGGER` (or a MySQL routine or event) belongs
 /// to it, as one inside a PG `$$` body does.
 pub(super) fn strip_comments(sql: &str, mysql: bool) -> (String, usize) {
+    let (code, stmts) = split_statements(sql, mysql);
+    (code, stmts.len())
+}
+
+/// `strip_comments`, with each statement's comment-free text, not a count.
+fn split_statements(sql: &str, mysql: bool) -> (String, Vec<String>) {
     let b: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len());
-    let mut stmts = 0;
+    let mut stmts: Vec<String> = Vec::new();
+    let mut start = 0;
     let mut tail = false;
     let mut i = 0;
     // The statement's first word, whether it creates a body that holds
@@ -529,12 +536,13 @@ pub(super) fn strip_comments(sql: &str, mysql: bool) -> (String, usize) {
             }
             ';' => {
                 if tail {
-                    stmts += 1;
+                    stmts.push(out[start..].to_owned());
                 }
                 tail = false;
                 first = None;
                 compound = false;
                 out.push(c);
+                start = out.len();
                 i += 1;
                 continue;
             }
@@ -545,7 +553,7 @@ pub(super) fn strip_comments(sql: &str, mysql: bool) -> (String, usize) {
         i += 1;
     }
     if tail {
-        stmts += 1;
+        stmts.push(out[start..].to_owned());
     }
     (out, stmts)
 }
@@ -553,7 +561,13 @@ pub(super) fn strip_comments(sql: &str, mysql: bool) -> (String, usize) {
 /// What a MySQL `CREATE` statement makes, when that is a trigger or a
 /// function: those two need `SUPER` while the binary log is on (error 1419).
 fn trigger_or_function(sql: &str) -> Option<&'static str> {
-    let (code, _) = strip_comments(sql, true);
+    split_statements(sql, true)
+        .1
+        .iter()
+        .find_map(|stmt| statement_trigger_or_function(stmt))
+}
+
+fn statement_trigger_or_function(code: &str) -> Option<&'static str> {
     let mut words: Vec<String> = Vec::new();
     let mut chars = code.chars().peekable();
     while let Some(c) = chars.next() {
