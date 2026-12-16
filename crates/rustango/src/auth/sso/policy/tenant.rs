@@ -254,6 +254,7 @@ async fn fetch_overrides(
         o.allowed_hosted_domains = text(r.get("allowed_hosted_domains"));
         o.required_claims = claims;
         o.signup_mode = text(r.get("signup_mode"));
+        o.signup_approval = text(r.get("signup_approval"));
         o.allow_email_link = flag(r, "allow_email_link");
         o.allow_email_link_staff = flag(r, "allow_email_link_staff");
         o.sso_only = flag(r, "sso_only");

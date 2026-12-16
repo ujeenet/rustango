@@ -440,7 +440,7 @@ async fn the_hook_writes_through_its_transaction(pool: &Pool) {
 /// On SQLite a write through the pool waits on the sign-up's own lock: the
 /// hook times out and the sign-up is refused, not hung.
 async fn a_pool_write_in_the_hook_is_refused_on_sqlite(pool: &Pool) {
-    if pool.backend_name() != "sqlite" {
+    if pool.dialect().kind() != rustango::sql::DialectKind::Sqlite {
         return;
     }
     let t = tok();

@@ -10,8 +10,9 @@
 //! its rollback). Each receiver runs on its own task, so it cannot delay or
 //! undo the sign-in, and a panic in one does not stop the others.
 //!
-//! ```ignore
+//! ```no_run
 //! use rustango::orm::signals::sso::{connect_sso_signed_up, SsoSignedUpContext};
+//! # async fn send_welcome_mail(_: &rustango::sql::Pool, _: i64, _: &str) {}
 //!
 //! connect_sso_signed_up(|ctx: SsoSignedUpContext| async move {
 //!     if let Some(to) = ctx.verified_email {

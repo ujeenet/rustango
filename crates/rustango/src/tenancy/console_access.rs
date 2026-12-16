@@ -142,19 +142,23 @@ pub(crate) async fn refusal_text(
 }
 
 /// How a console sign-in proved who the user is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Via {
     Password,
-    Sso,
+    /// The provider slug, so a later refusal is audited against its link.
+    Sso { provider: String },
 }
+
+/// The signal `source` of a console SSO sign-in.
+pub(crate) const SSO_SIGNAL_SOURCE: &str = "tenant_admin_sso";
 
 impl Via {
     /// The `user_logged_in` / `user_login_failed` source.
     #[must_use]
-    pub(crate) const fn signal_source(self) -> &'static str {
+    pub(crate) const fn signal_source(&self) -> &'static str {
         match self {
             Self::Password => "tenant_admin",
-            Self::Sso => "tenant_admin_sso",
+            Self::Sso { .. } => SSO_SIGNAL_SOURCE,
         }
     }
 }

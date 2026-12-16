@@ -97,11 +97,10 @@ pub mod manage;
 /// `SsoProvider` rows — builds with `tenancy + sso`, no admin required.
 #[cfg(all(feature = "tenancy", feature = "sso"))]
 pub mod member_auth;
-/// One central callback host for shared SSO providers.
+// The next two carry their docs inside: outer docs would make rustdoc
+// resolve the inner links from this module.
 #[cfg(all(feature = "tenancy", feature = "sso"))]
 pub mod sso_central;
-/// One-time codes that hand a finished member SSO sign-in to an app's own
-/// frontend, bound to the tenant and the browser.
 #[cfg(all(feature = "tenancy", feature = "sso"))]
 pub mod sso_handoff;
 // v0.45 (#253) — `manage_interactive` was promoted to the crate
@@ -152,9 +151,7 @@ mod schema_name;
 mod secrets;
 pub mod session;
 mod siblings;
-/// Per-tenant SSO providers: the tenant's own rows merged with the shared
-/// ones ([`sso::list_providers`], [`sso::resolve_provider`]), and with
-/// `admin-sso` the tenant admin's SSO login.
+// Documented inside, for the same reason.
 #[cfg(feature = "sso")]
 pub mod sso;
 pub mod sweep;
@@ -186,9 +183,11 @@ pub use agents::{
     AgentSkillPermission, AgentSkillResource, AgentSkillTool,
 };
 pub use auth::{
-    authenticate_operator, authenticate_user, validate_tenant_user_schema, Operator,
+    authenticate_operator, authenticate_user, validate_tenant_user_schema, Authenticated, Operator,
     PasswordVerified, TenantUserModel, REQUIRED_USER_COLUMNS,
 };
+#[cfg(feature = "totp")]
+pub use auth::CodeOwed;
 pub use auth_backends::{
     create_api_key, ensure_api_keys_table, set_api_key_secret, ApiKeyBackend, AuthBackend,
     AuthError, BoxedBackend, JwtBackend, ModelBackend,

@@ -178,6 +178,7 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::tenancy::server_admin` | Tenant databases made on a saved server |
 | `rustango::tenancy::sso` | Tenant SSO |
 | `rustango::tenancy::sweep` | Retention sweeps |
+| `rustango::tenancy::totp` | Tenant users' two-factor devices and code step |
 | `rustango::viewset` | ViewSets mounted with open write actions |
 
 Console changes also go to `rustango::tenancy::operator_console::action`,

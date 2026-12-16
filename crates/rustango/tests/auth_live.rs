@@ -10,7 +10,19 @@ use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::migrate as rmig;
 use rustango::sql::sqlx;
+use rustango::core::tenant::TenantSlug;
 use rustango::tenancy::{authenticate_operator, authenticate_user, manage, TenantPools};
+
+/// The verified user, or a panic when a second factor is owed.
+fn done(
+    a: Option<rustango::tenancy::Authenticated>,
+) -> Option<rustango::tenancy::PasswordVerified<rustango::auth::User>> {
+    a.map(|a| match a {
+        rustango::tenancy::Authenticated::Done(v) => v,
+        #[allow(unreachable_patterns)]
+        other => panic!("a second factor is owed: {other:?}"),
+    })
+}
 use tokio::sync::Mutex;
 
 /// Suite-wide lock. Every test in this file `rmig::drop_all` + `apply_all`
@@ -237,14 +249,21 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
     // Authenticate on the tenant's schema-scoped pool.
     let org = lookup_org(pools.registry().as_postgres().unwrap(), &slug).await;
     let scoped = pools.scoped_pool(&org).await.unwrap();
-    let auth = authenticate_user(&scoped, &user, "hunter2").await.unwrap();
+    let tenant = TenantSlug::of(&org).unwrap();
+    let auth = done(
+        authenticate_user(&scoped, &tenant, &user, "hunter2")
+            .await
+            .unwrap(),
+    );
     assert!(auth.is_some(), "right password should authenticate");
     let u = auth.unwrap();
     assert_eq!(u.username, user);
     assert!(u.is_superuser);
 
     // Wrong password rejects.
-    let auth = authenticate_user(&scoped, &user, "wrong").await.unwrap();
+    let auth = authenticate_user(&scoped, &tenant, &user, "wrong")
+        .await
+        .unwrap();
     assert!(auth.is_none());
 
     // The session cut-offs come back, so a login's `iat` can land after them (#1855).
@@ -260,10 +279,12 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
             .await
             .unwrap();
     }
-    let u = authenticate_user(&scoped, &user, "hunter2")
-        .await
-        .unwrap()
-        .unwrap();
+    let u = done(
+        authenticate_user(&scoped, &tenant, &user, "hunter2")
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(u.sessions_revoked_at, Some(at));
     assert_eq!(u.password_changed_at, Some(at));
 
@@ -325,7 +346,8 @@ async fn hard_wall_operator_credential_does_not_authenticate_against_tenant() {
     let scoped = pools.scoped_pool(&org).await.unwrap();
     // Operator's exact username + password — should NOT authenticate
     // as a tenant user (the hard wall).
-    let auth = authenticate_user(&scoped, &op_user, "secret")
+    let tenant = TenantSlug::of(&org).unwrap();
+    let auth = authenticate_user(&scoped, &tenant, &op_user, "secret")
         .await
         .unwrap();
     assert!(

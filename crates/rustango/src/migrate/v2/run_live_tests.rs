@@ -8532,6 +8532,10 @@ async fn upgrade_from_0_69_runs_no_ddl(b: B) {
 /// A v1 database made before `joined_at`: the v1 step that adds it copies
 /// `created_at` into old rows, so their SSO links stay; new rows get now.
 async fn a_v1_upgrade_copies_joined_at(b: B) {
+    // Both backfilled tables come from `tenancy` or `admin`.
+    if cfg!(not(any(feature = "tenancy", feature = "admin"))) {
+        return;
+    }
     let Some(db) = fresh(b).await else { return };
     let pool = &db.pool;
     let root = tempfile::tempdir().unwrap();

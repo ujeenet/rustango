@@ -16,6 +16,21 @@ use rustango::auth::password_hashers::{
 };
 use rustango::auth::user::User;
 use rustango::core::tenant::TenantSlug;
+
+fn slug() -> TenantSlug {
+    TenantSlug::new(1, "hasher-chain")
+}
+
+/// The verified user, or a panic when a second factor is owed.
+fn done(
+    a: Option<rustango::tenancy::Authenticated>,
+) -> Option<rustango::tenancy::PasswordVerified<rustango::auth::User>> {
+    a.map(|a| match a {
+        rustango::tenancy::Authenticated::Done(v) => v,
+        #[allow(unreachable_patterns)]
+        other => panic!("a second factor is owed: {other:?}"),
+    })
+}
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::auth_backends::{AuthBackend, ModelBackend};
 use rustango::tenancy::session::SessionSecret;
@@ -141,16 +156,18 @@ fn sets_cookie(res: &axum::response::Response, name: &str) -> bool {
 async fn a_tenant_login_moves_bcrypt_to_argon2id(pool: &Pool) {
     let bcrypt = bcrypt_hash();
     let user = seed_user(pool, bcrypt.clone()).await;
-    let verified = authenticate_user(pool, &user.username, PASS)
-        .await
-        .unwrap()
-        .expect("bcrypt password signs in");
+    let verified = done(
+        authenticate_user(pool, &slug(), &user.username, PASS)
+            .await
+            .unwrap(),
+    )
+    .expect("bcrypt password signs in");
     assert_eq!(user_hash(pool, &user).await, bcrypt);
     let done = verified.complete(pool).await;
     let stored = user_hash(pool, &user).await;
     assert_eq!(done.password_hash, stored);
     assert!(is_argon2id(&stored), "{stored}");
-    assert!(authenticate_user(pool, &user.username, PASS)
+    assert!(authenticate_user(pool, &slug(), &user.username, PASS)
         .await
         .unwrap()
         .is_some());
@@ -159,7 +176,7 @@ async fn a_tenant_login_moves_bcrypt_to_argon2id(pool: &Pool) {
 async fn a_wrong_password_leaves_the_bcrypt_hash(pool: &Pool) {
     let bcrypt = bcrypt_hash();
     let user = seed_user(pool, bcrypt.clone()).await;
-    let got = authenticate_user(pool, &user.username, "wrong-pass-123")
+    let got = authenticate_user(pool, &slug(), &user.username, "wrong-pass-123")
         .await
         .unwrap();
     assert!(got.is_none());
@@ -334,10 +351,12 @@ async fn a_schema_mode_tenant_login_moves_bcrypt_to_argon2id() {
     let scoped = pools.scoped_pool(&org).await.unwrap();
     let user = seed_user(&scoped, bcrypt_hash()).await;
 
-    let verified = authenticate_user(&scoped, &user.username, PASS)
-        .await
-        .unwrap()
-        .expect("bcrypt password signs in");
+    let verified = done(
+        authenticate_user(&scoped, &slug(), &user.username, PASS)
+            .await
+            .unwrap(),
+    )
+    .expect("bcrypt password signs in");
     let done = verified.complete(&scoped).await;
     let stored = user_hash(&scoped, &user).await;
     assert_eq!(done.password_hash, stored);

@@ -116,7 +116,7 @@ pub(super) async fn prompt(
     let pending = Pending {
         factor,
         iat: crate::auth::signed_cookie::issued_at(s.user.sessions_revoked_at),
-        via: s.via,
+        via: s.via.clone(),
     };
     let mut resp = Redirect::to(&code_url(s.routes)).into_response();
     resp.headers_mut().append(
@@ -183,7 +183,7 @@ async fn pending_user(p: &Page<'_>, parts: &Parts) -> Option<(Pending, User)> {
     if !holds {
         return None;
     }
-    if pending.via == Via::Password
+    if matches!(pending.via, Via::Password)
         && !super::auth::password_login_allowed(p.pool, Some(p.registry), &user).await
     {
         return None;
@@ -334,7 +334,7 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
                 .session_ttl
                 .unwrap_or_else(|| super::admin::route_ttl(p.routes)),
             landing,
-            via: pending.via,
+            via: pending.via.clone(),
             request: meta.clone(),
         },
         attempt,
@@ -342,18 +342,45 @@ async fn code_submit(p: &Page<'_>, parts: &Parts, body: Body) -> Response {
     .await;
     let resp = match signed_in {
         Ok(resp) => resp,
-        Err(ConsoleRefused::NoAccess) => {
-            send_user_login_failed(UserLoginFailedContext {
-                source: pending.via.signal_source(),
-                attempted_username: Some(user.username.clone()),
-                reason: AuthFailureReason::NoAccess,
-                request: meta,
-                tenant: Some(p.org.slug.clone()),
-            })
-            .await;
-            let text = super::console_access::refusal_text(p.pool).await;
-            flash::signed_redirect(p.secret, &p.routes.login_url, flash::Flash::Error(&text))
-        }
+        Err(ConsoleRefused::NoAccess) => match &pending.via {
+            // Audited as the SSO callback's refusal, against the user's link.
+            #[cfg(feature = "admin-sso")]
+            Via::Sso { provider } => {
+                let key = super::sso::resolve_provider(
+                    p.pool,
+                    Some(p.registry),
+                    provider,
+                    Some(crate::auth::sso::policy::LoginPage::TENANT_ADMIN),
+                    String::new(),
+                )
+                .await
+                .ok()
+                .flatten()
+                .map(|f| f.key);
+                super::sso::refuse_console_linked(
+                    p.pool,
+                    p.org,
+                    &user,
+                    provider,
+                    key.as_ref(),
+                    parts,
+                    p.routes,
+                )
+                .await
+            }
+            _ => {
+                send_user_login_failed(UserLoginFailedContext {
+                    source: pending.via.signal_source(),
+                    attempted_username: Some(user.username.clone()),
+                    reason: AuthFailureReason::NoAccess,
+                    request: meta,
+                    tenant: Some(p.org.slug.clone()),
+                })
+                .await;
+                let text = super::console_access::refusal_text(p.pool).await;
+                flash::signed_redirect(p.secret, &p.routes.login_url, flash::Flash::Error(&text))
+            }
+        },
         Err(e) => {
             warn!(target: LOG, slug = %p.org.slug, error = %e, "console sign-in");
             (StatusCode::INTERNAL_SERVER_ERROR, "login failed").into_response()

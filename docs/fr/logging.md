@@ -185,6 +185,7 @@ la racine `rustango::`, donc `RUST_LOG=rustango=warn` les atteint tous :
 | `rustango::tenancy::server_admin` | Bases de locataire créées sur un serveur enregistré |
 | `rustango::tenancy::sso` | SSO de locataire |
 | `rustango::tenancy::sweep` | Balayages de rétention |
+| `rustango::tenancy::totp` | Appareils à deux facteurs des utilisateurs du tenant et étape du code |
 | `rustango::viewset` | ViewSets montés avec des écritures ouvertes |
 
 Les modifications faites dans la console vont aussi vers

@@ -361,6 +361,32 @@ pub async fn linked_user(
     Ok(Some(link))
 }
 
+/// The subject `user_id` is linked by through `key`, to audit a refusal
+/// after the IdP step. The issuer is compared exactly, as in [`linked_user`].
+#[cfg(feature = "admin-sso")]
+pub(crate) async fn subject_of(
+    pool: &Pool,
+    key: &ProviderKey,
+    user_id: i64,
+) -> Result<Option<String>, ExecError> {
+    use crate::core::SqlValue;
+    let rows = SsoLink::objects()
+        .filter("provider_source", key.source.as_str())
+        .filter("provider_id", key.provider_id)
+        .filter("user_id", user_id)
+        .defer(LATER_COLUMNS)
+        .fetch(pool)
+        .await?;
+    Ok(rows
+        .iter()
+        .find_map(|r| match (r.get("issuer"), r.get("subject")) {
+            (Some(SqlValue::String(i)), Some(SqlValue::String(s))) if *i == key.issuer => {
+                Some(s.clone())
+            }
+            _ => None,
+        }))
+}
+
 /// Columns added after the table first shipped.
 const LATER_COLUMNS: &[&str] = &["provisioned", "last_used_at"];
 

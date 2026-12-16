@@ -116,6 +116,7 @@ const SHIPPED_APPS: &[&str] = &[
     "rustango_tenancy_provision_store_registry",
     "rustango_tenancy_role_managed",
     "rustango_tenancy_siblings_registry",
+    "rustango_tenancy_sso_pending_signups",
     "rustango_tenancy_sso_registry",
     "rustango_tenancy_sso_registry_central",
     "rustango_tenancy_sso_registry_pages",
@@ -193,7 +194,7 @@ const SHIPPED_CHECKSUMS: &[(&str, &str)] = &[
     ),
     (
         "rustango_sso_signup_approval",
-        "8ebad2c28315ac0ca52368317a1f0a36933f071b9401a523ce4128c1e31d06f8",
+        "7dc404058c49e314aa5a9f9a7e47c21c13f6ca29fafe71be925f947a76a81a3e",
     ),
     (
         "rustango_tenancy_agents",
@@ -238,6 +239,10 @@ const SHIPPED_CHECKSUMS: &[(&str, &str)] = &[
     (
         "rustango_tenancy_role_managed",
         "4f520256798370e92b24b93d2929988830b7ca02b61bee766cdbcb29ce1f536f",
+    ),
+    (
+        "rustango_tenancy_sso_pending_signups",
+        "d8bb6162facd72b47b392a5dc85a3e39d9fa3860baba32367f354723114faeab",
     ),
     (
         "rustango_tenancy_sso_registry",

@@ -20,6 +20,9 @@
         <a class="nav-item" href="{{ admin_prefix }}{{ audit_url }}"
            {% if active_table == '__audit' %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg>Activity</a>
         {% endif %}
+        {% if pending_signups_url %}
+        <a class="nav-item" href="{{ pending_signups_url }}"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>Pending sign-ups</a>
+        {% endif %}
         {# In-admin model reference: every registered model and field. #}
         <a class="nav-item" href="{{ admin_prefix }}/__docs"
            {% if active_table == '__docs' %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg>Model reference</a>

@@ -56,6 +56,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- `tenancy::authenticate_user` takes the `TenantSlug` and returns `Authenticated`: a user with a TOTP device comes back as `NeedsCode`, which yields the user only for a right code.
 - `tenancy::sso` is public and builds with `tenancy` + `sso` (no longer `admin-sso`), so member-only builds get the shared-provider registry table.
 - A shared provider offered on member pages links accounts by email only when the tenant has an override row for it.
 - The tenant admin login lists nothing when either provider table cannot be read, instead of the other side's rows alone.
@@ -97,6 +98,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- The tenant admin sidebar links "Pending sign-ups" for users who may decide them.
+- An SSO user refused console access at the code step, or after a central sign-in, gets the same SSO refusal audit and notice as at the callback.
 - The SSO stale-link check reads `joined_at`, not the app-set `created_at`: editing or importing `created_at` no longer drops a user's links. `loaddata` of a dump without `joined_at` copies `created_at`, as the upgrade does on both engines.
 - One permission-fault classifier (PostgreSQL 42501, MySQL 1044/1142/1143/1227/1410, SQLite PERM/READONLY/AUTH) serves tenant jobs, server admin, connect diagnosis and temp tables. A MySQL tenant login with no rights on the job tables is now `denied`, not `not_migrated` forever, and the log names the fix that fits (`ensure-tenant-roles` only for PostgreSQL schema roles).
 - A default-only `alter_column` to an expression default such as `CURRENT_TIMESTAMP(6)` applies on MySQL (it failed with a syntax error); only a literal default uses `ALTER COLUMN … SET DEFAULT`, so PostgreSQL, MySQL and SQLite end in the same state.
