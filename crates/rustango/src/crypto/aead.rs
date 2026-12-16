@@ -258,6 +258,7 @@ fn cipher_for(key: &[u8]) -> XChaCha20Poly1305 {
 }
 
 /// Encrypt `plaintext`, binding `aad` (empty for the cast).
+#[cfg_attr(not(any(feature = "casts", feature = "tenancy")), allow(dead_code))]
 pub(crate) fn encrypt(plaintext: &[u8], aad: &[u8]) -> Result<String, AeadError> {
     warn_blank_previous(std::env::var(PREVIOUS_KEY_VAR).ok().as_deref());
     encrypt_with(env_key().as_deref(), plaintext, aad)
