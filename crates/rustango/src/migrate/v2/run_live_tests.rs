@@ -6834,6 +6834,7 @@ per_backend!(
     a_view_is_not_read_as_a_table,
     a_hand_added_column_gets_its_missing_index,
     upgrade_from_0_69_runs_no_ddl,
+    a_v1_upgrade_copies_joined_at,
     cli_apply_stops_on_a_shutdown,
     a_targeted_apply_resumes_a_stopped_file,
     previews_a_batch_before_its_table_exists,
@@ -8420,14 +8421,8 @@ async fn every_database_and_database_targets(b: B) {
 /// The framework models are unchanged since 0.69.0, so today's v1 chain
 /// is that release's.
 async fn v069_database(pool: &Pool, root: &Path, dir: &Path, email: bool) {
-    rustango_v1_system_chain(root, email);
-    let sys = root.join("system").join("migrations");
-    let chain = crate::migrate::make::SystemChain::shipped(sys.clone());
-    super::super::super::runner::with_migrate_lock_held(pool, |held| async move {
-        super::super::super::runner::migrate_system_chain(held, pool, &chain, &sys, None).await
-    })
-    .await
-    .unwrap();
+    rustango_v1_system_chain(root, if email { &[] } else { &["email"] });
+    v1_system_migrate(pool, root).await;
     crate::migrate::ensure::ensure_bootstrap_tables(pool)
         .await
         .unwrap();
@@ -8439,11 +8434,22 @@ async fn v069_database(pool: &Pool, root: &Path, dir: &Path, email: bool) {
     crate::migrate::migrate(pool, dir).await.unwrap();
 }
 
-/// Today's tenant-scope v1 system chain under `root`, without the
-/// feature-gated `email` columns unless `email`.
-fn rustango_v1_system_chain(root: &Path, email: bool) {
+/// `migrate`'s v1 system chain under `root`, applied.
+async fn v1_system_migrate(pool: &Pool, root: &Path) {
+    let sys = root.join("system").join("migrations");
+    let chain = crate::migrate::make::SystemChain::shipped(sys.clone());
+    super::super::super::runner::with_migrate_lock_held(pool, |held| async move {
+        super::super::super::runner::migrate_system_chain(held, pool, &chain, &sys, None).await
+    })
+    .await
+    .unwrap();
+}
+
+/// Today's tenant-scope v1 system chain under `root`, without the user
+/// tables' `without` columns, as an older release made it.
+fn rustango_v1_system_chain(root: &Path, without: &[&str]) {
     crate::migrate::make_migrations_system(root, crate::core::ModelScope::Tenant, None).unwrap();
-    if email {
+    if without.is_empty() {
         return;
     }
     let sys = root.join("system").join("migrations");
@@ -8458,7 +8464,7 @@ fn rustango_v1_system_chain(root: &Path, email: bool) {
                 t["fields"]
                     .as_array_mut()
                     .unwrap()
-                    .retain(|f| f["column"] != "email");
+                    .retain(|f| !without.iter().any(|c| f["column"] == *c));
             }
         }
         std::fs::write(&p, v.to_string()).unwrap();
@@ -8520,6 +8526,75 @@ async fn upgrade_from_0_69_runs_no_ddl(b: B) {
         }
         let again = migrate(pool, &dir, &opts()).await.unwrap();
         assert!(again.system.is_empty() && again.applied.is_empty(), "{b:?}");
+    }
+}
+
+/// A v1 database made before `joined_at`: the v1 step that adds it copies
+/// `created_at` into old rows, so their SSO links stay; new rows get now.
+async fn a_v1_upgrade_copies_joined_at(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    rustango_v1_system_chain(root.path(), &["joined_at"]);
+    v1_system_migrate(pool, root.path()).await;
+    let mut tables = Vec::new();
+    for (t, ..) in super::super::system::BACKFILLED {
+        if crate::migrate::try_table_exists_here(pool, t)
+            .await
+            .unwrap()
+        {
+            tables.push(*t);
+        }
+    }
+    assert!(!tables.is_empty(), "{b:?}");
+    let insert = |t: &str, name: &str| {
+        format!(
+            "INSERT INTO {t} (username, password_hash, is_superuser, active, created_at) \
+             VALUES ('{name}', '', FALSE, TRUE, '2020-01-02 03:04:05')"
+        )
+    };
+    for t in &tables {
+        raw_execute_pool(&insert(t, "old"), Vec::new(), pool)
+            .await
+            .unwrap();
+    }
+    let made =
+        crate::migrate::make_migrations_system(root.path(), crate::core::ModelScope::Tenant, None)
+            .unwrap()
+            .expect("a step adds joined_at");
+    assert!(
+        made.forward.iter().any(|op| matches!(op,
+            crate::migrate::Operation::Schema(crate::migrate::SchemaChange::AddColumn { column, .. })
+                if column == "joined_at")),
+        "{b:?}: {made:?}"
+    );
+    v1_system_migrate(pool, root.path()).await;
+    let count = |sql: String| async move {
+        raw_query_pool::<(i64,)>(&sql, Vec::new(), pool)
+            .await
+            .unwrap()[0]
+            .0
+    };
+    for t in &tables {
+        raw_execute_pool(&insert(t, "new"), Vec::new(), pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            count(format!(
+                "SELECT COUNT(*) FROM {t} WHERE username = 'old' AND joined_at = created_at"
+            ))
+            .await,
+            1,
+            "{b:?} {t}: the old row's link would be dropped"
+        );
+        assert_eq!(
+            count(format!(
+                "SELECT COUNT(*) FROM {t} WHERE username = 'new' AND joined_at > created_at"
+            ))
+            .await,
+            1,
+            "{b:?} {t}: a new row gets the default"
+        );
     }
 }
 
