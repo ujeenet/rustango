@@ -81,7 +81,6 @@ pub(crate) const MAX_MESSAGE_BYTES: usize = 2048;
 
 /// Drop the old body's length, encoding, validators and range, for a
 /// layer that swaps the body.
-#[cfg(any(feature = "manage", feature = "tenancy", feature = "template_views"))]
 pub(crate) fn strip_body_headers(headers: &mut axum::http::HeaderMap) {
     use axum::http::header;
     for h in [

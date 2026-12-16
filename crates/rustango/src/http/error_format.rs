@@ -3,23 +3,21 @@
 //! panic, the timeout and the body limit.
 //!
 //! Such responses carry an internal tag. One layer, outermost on the
-//! `Cli` and tenancy routers, renders every tagged response in the
-//! chosen [`ErrorFormat`]. An untagged response, such as a handler's
-//! own bare `404`, passes through untouched. Pick the format with
-//! `Cli::error_format(ErrorFormat::ProblemDetails)` or
+//! `Cli`, `AppBuilder` and tenancy routers, renders every tagged response
+//! in the chosen [`ErrorFormat`]; on a router of your own, mount it with
+//! [`ErrorFormatRouterExt::error_format`]. An untagged response, such as
+//! a handler's own bare `404`, passes through untouched. Pick the format
+//! with `Cli::error_format(ErrorFormat::ProblemDetails)` or
 //! `[errors] format = "problem"`.
 
 use std::sync::Arc;
 
-use axum::http::Method;
-use axum::response::Response;
-#[cfg(any(feature = "manage", feature = "tenancy"))]
 use axum::{
     body::HttpBody as _,
     extract::{MatchedPath, Request},
-    http::{header, HeaderValue, StatusCode},
+    http::{header, HeaderValue, Method, StatusCode},
     middleware::Next,
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     Json, Router,
 };
 
@@ -28,14 +26,9 @@ use super::api_errors::ApiError;
 /// Tag on a response the framework answered: the renderer may replace
 /// its body with the app's format.
 #[derive(Debug, Clone)]
-pub(crate) struct FrameworkError(
-    // Read by the renderer, which only `Cli` and the tenancy builder mount.
-    #[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]
-    pub(crate)  ApiError,
-);
+pub(crate) struct FrameworkError(pub(crate) ApiError);
 
 /// Response mark: a route matched, so a `404` is the handler's own.
-#[cfg(any(feature = "manage", feature = "tenancy"))]
 #[derive(Clone)]
 struct Routed(Option<MatchedPath>);
 
@@ -60,7 +53,6 @@ impl ErrorFormat {
         Self::Custom(Arc::new(renderer))
     }
 
-    #[cfg(any(feature = "manage", feature = "tenancy"))]
     fn renderer(&self) -> &dyn ErrorRenderer {
         match self {
             Self::Rustango => &RustangoRenderer,
@@ -110,8 +102,10 @@ impl std::fmt::Display for UnknownErrorFormat {
 impl std::error::Error for UnknownErrorFormat {}
 
 /// Renders a framework error in the app's format. The status and the
-/// other headers stay the framework's; only the body and its
-/// `Content-Type` come from here. New methods get defaults.
+/// other headers stay the framework's; only the body, its `Content-Type`
+/// and `Vary` come from here. A renderer that picks its body from
+/// [`ErrorContext::accept`] must set `Vary: Accept`, or a cache may
+/// serve one client's format to another. New methods get defaults.
 pub trait ErrorRenderer: Send + Sync + 'static {
     /// The body for `err`. A 5xx message is already the fixed text
     /// unless error disclosure is on.
@@ -128,7 +122,6 @@ pub trait ErrorRenderer: Send + Sync + 'static {
 #[non_exhaustive]
 pub struct ErrorContext<'a> {
     method: &'a Method,
-    #[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]
     path: &'a str,
     matched_route: Option<&'a str>,
     request_id: Option<&'a str>,
@@ -161,20 +154,16 @@ impl ErrorContext<'_> {
     }
 }
 
-#[cfg(any(feature = "manage", feature = "tenancy"))]
 struct RustangoRenderer;
 
-#[cfg(any(feature = "manage", feature = "tenancy"))]
 impl ErrorRenderer for RustangoRenderer {
     fn render(&self, err: &ApiError, _cx: &ErrorContext<'_>) -> Response {
         Json(err.to_json()).into_response()
     }
 }
 
-#[cfg(any(feature = "manage", feature = "tenancy"))]
 struct ProblemRenderer;
 
-#[cfg(any(feature = "manage", feature = "tenancy"))]
 impl ErrorRenderer for ProblemRenderer {
     fn render(&self, err: &ApiError, cx: &ErrorContext<'_>) -> Response {
         // The path only: a query can carry tokens.
@@ -188,8 +177,23 @@ impl ErrorRenderer for ProblemRenderer {
     }
 }
 
+/// Mount the error renderer on a router of your own.
+pub trait ErrorFormatRouterExt {
+    /// Answer every framework error of this router in `format`: its own
+    /// `404` and `405`, rejections, panics, limits. Call it after every
+    /// route, nested ones included, and outside the layers that answer
+    /// errors.
+    #[must_use]
+    fn error_format(self, format: ErrorFormat) -> Self;
+}
+
+impl ErrorFormatRouterExt for Router {
+    fn error_format(self, format: ErrorFormat) -> Self {
+        render_errors(tag_framework_fallbacks(self), format)
+    }
+}
+
 /// Render every tagged response of `router` in `format`.
-#[cfg(any(feature = "manage", feature = "tenancy"))]
 pub(crate) fn render_errors(router: Router, format: ErrorFormat) -> Router {
     let format = Arc::new(format);
     router.layer(axum::middleware::from_fn(
@@ -200,7 +204,6 @@ pub(crate) fn render_errors(router: Router, format: ErrorFormat) -> Router {
     ))
 }
 
-#[cfg(any(feature = "manage", feature = "tenancy"))]
 async fn render(format: &ErrorFormat, req: Request, next: Next) -> Response {
     // A HEAD answer has no body to render.
     if req.method() == Method::HEAD {
@@ -245,19 +248,20 @@ async fn render(format: &ErrorFormat, req: Request, next: Next) -> Response {
     let renderer = format.renderer();
     let (rendered, body) = renderer.render(&err, &cx).into_parts();
     super::error_pages::strip_body_headers(&mut parts.headers);
-    for (name, value) in &rendered.headers {
-        parts.headers.insert(name, value.clone());
-    }
-    if !parts.headers.contains_key(header::CONTENT_TYPE) {
-        parts.headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static(renderer.content_type()),
-        );
+    // Only what the trait promises: the status and other headers stay ours.
+    let content_type = rendered
+        .headers
+        .get(header::CONTENT_TYPE)
+        .cloned()
+        .unwrap_or_else(|| HeaderValue::from_static(renderer.content_type()));
+    parts.headers.insert(header::CONTENT_TYPE, content_type);
+    for vary in rendered.headers.get_all(header::VARY) {
+        parts.headers.append(header::VARY, vary.clone());
     }
     Response::from_parts(parts, body)
 }
 
-#[cfg(all(feature = "_http_layers", any(feature = "manage", feature = "tenancy")))]
+#[cfg(feature = "_http_layers")]
 fn request_id_of(req: &Request) -> Option<String> {
     req.extensions()
         .get::<crate::middleware::request_id::RequestId>()
@@ -265,20 +269,16 @@ fn request_id_of(req: &Request) -> Option<String> {
         .filter(|id| !id.is_empty())
 }
 
-#[cfg(all(
-    not(feature = "_http_layers"),
-    any(feature = "manage", feature = "tenancy")
-))]
+#[cfg(not(feature = "_http_layers"))]
 fn request_id_of(_req: &Request) -> Option<String> {
     None
 }
 
-/// Tag `router`'s own 404 and 405: the default fallback's empty 404, and
-/// a wrong method on a route (its `Allow` header kept). Call it after
-/// every route is added, nested ones included. A fallback the app set
-/// that answers with a body is left alone.
-#[cfg(any(feature = "manage", feature = "tenancy"))]
+/// Tag `router`'s own 404 and 405: axum's default fallback, and a wrong
+/// method on a route (its `Allow` header kept). Call it after every route
+/// and fallback is added. A fallback the app set is left alone.
 pub(crate) fn tag_framework_fallbacks(router: Router) -> Router {
+    let default_fallback = has_default_fallback(&router);
     let router = router.method_not_allowed_fallback(method_not_allowed);
     // axum refuses a route layer on a router without routes.
     let router = if router.has_routes() {
@@ -286,18 +286,26 @@ pub(crate) fn tag_framework_fallbacks(router: Router) -> Router {
     } else {
         router
     };
-    router.layer(axum::middleware::map_response(tag_unmatched))
+    if default_fallback {
+        router.layer(axum::middleware::map_response(tag_unmatched))
+    } else {
+        router
+    }
 }
 
-#[cfg(any(feature = "manage", feature = "tenancy"))]
+/// Whether `router` still has axum's own fallback. axum shows this only
+/// in `Debug`; a test pins it.
+fn has_default_fallback(router: &Router) -> bool {
+    !format!("{router:?}").contains("default_fallback: false")
+}
+
 async fn method_not_allowed() -> Response {
     tagged(
         StatusCode::METHOD_NOT_ALLOWED.into_response(),
-        ApiError::from_status(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"),
+        ApiError::fixed(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"),
     )
 }
 
-#[cfg(any(feature = "manage", feature = "tenancy"))]
 async fn mark_routed(req: Request, next: Next) -> Response {
     let matched = req.extensions().get::<MatchedPath>().cloned();
     let mut res = next.run(req).await;
@@ -305,7 +313,6 @@ async fn mark_routed(req: Request, next: Next) -> Response {
     res
 }
 
-#[cfg(any(feature = "manage", feature = "tenancy"))]
 async fn tag_unmatched(res: Response) -> Response {
     let unmatched_empty = res.status() == StatusCode::NOT_FOUND
         && res.extensions().get::<Routed>().is_none()
@@ -315,7 +322,7 @@ async fn tag_unmatched(res: Response) -> Response {
     if !unmatched_empty {
         return res;
     }
-    tagged(res, ApiError::not_found("not found"))
+    tagged(res, ApiError::fixed(StatusCode::NOT_FOUND, "not found"))
 }
 
 /// The framework's `404` for a path nothing serves: empty until rendered.
@@ -335,7 +342,7 @@ pub(crate) fn tagged(mut res: Response, err: ApiError) -> Response {
     res
 }
 
-#[cfg(all(test, any(feature = "manage", feature = "tenancy")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use axum::body::{to_bytes, Body};
@@ -517,6 +524,120 @@ mod tests {
         assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
         let bytes = to_bytes(res.into_body(), 1 << 16).await.unwrap();
         assert_eq!(&bytes[..], b"405 DELETE /posts/{id} text/x-test");
+    }
+
+    /// The renderer sets only the body, `Content-Type` and `Vary`.
+    struct Noisy;
+    impl ErrorRenderer for Noisy {
+        fn render(&self, _err: &ApiError, _cx: &ErrorContext<'_>) -> Response {
+            let mut r = (StatusCode::IM_A_TEAPOT, "noisy").into_response();
+            let h = r.headers_mut();
+            h.insert(header::VARY, HeaderValue::from_static("Accept"));
+            h.insert(header::SET_COOKIE, HeaderValue::from_static("x=1"));
+            h.insert(header::RETRY_AFTER, HeaderValue::from_static("999"));
+            r
+        }
+    }
+
+    #[tokio::test]
+    async fn a_renderer_sets_only_content_type_and_vary() {
+        let routes = Router::new().route(
+            "/limited",
+            get(|| async {
+                let mut r = ApiError::rate_limited_response("slow down", 7);
+                r.headers_mut()
+                    .insert(header::VARY, HeaderValue::from_static("Origin"));
+                r
+            }),
+        );
+        let res = send(
+            routes.error_format(ErrorFormat::custom(Noisy)),
+            "GET",
+            "/limited",
+            None,
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(res.headers()[header::RETRY_AFTER], "7");
+        assert!(res.headers().get(header::SET_COOKIE).is_none());
+        assert_eq!(
+            res.headers()[header::CONTENT_TYPE],
+            "text/plain; charset=utf-8"
+        );
+        let vary: Vec<_> = res.headers().get_all(header::VARY).iter().collect();
+        assert_eq!(vary, ["Origin", "Accept"]);
+    }
+
+    /// An app fallback is the app's answer, a bare `404` too.
+    #[tokio::test]
+    async fn an_app_fallback_passes_through() {
+        let routes = Router::new()
+            .route("/a", get(|| async { "a" }))
+            .fallback(|| async { StatusCode::NOT_FOUND });
+        let res = send(
+            routes.error_format(ErrorFormat::ProblemDetails),
+            "GET",
+            "/zzz",
+            None,
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert!(res.headers().get(header::CONTENT_TYPE).is_none());
+        assert!(to_bytes(res.into_body(), 1 << 16).await.unwrap().is_empty());
+    }
+
+    /// axum shows its default fallback only in `Debug`; this pins it.
+    #[test]
+    fn the_default_fallback_is_seen() {
+        let r = Router::new().route("/a", get(|| async { "a" }));
+        assert!(has_default_fallback(&r));
+        assert!(!has_default_fallback(&r.clone().fallback(|| async { "x" })));
+        assert!(!has_default_fallback(&r.fallback_service(
+            Router::new().route("/b", get(|| async { "b" }))
+        )));
+    }
+
+    /// A NUL byte in a path segment is a `400` in the app's format.
+    #[cfg(any(feature = "admin", feature = "template_views"))]
+    #[tokio::test]
+    async fn the_public_extractors_answer_in_the_format() {
+        let routes = Router::new().route(
+            "/p/{id}",
+            get(|crate::http::Path(id): crate::http::Path<i64>| async move { id.to_string() }),
+        );
+        let app = routes.error_format(ErrorFormat::ProblemDetails);
+        for uri in ["/p/x", "/p/a%00b"] {
+            let res = send(app.clone(), "GET", uri, None).await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{uri}");
+            assert_eq!(
+                res.headers()[header::CONTENT_TYPE],
+                "application/problem+json",
+                "{uri}"
+            );
+        }
+    }
+
+    /// A framework constant 5xx message is kept; an app's is not.
+    #[tokio::test]
+    async fn a_framework_5xx_message_is_kept() {
+        let mut env = crate::error::test_env::lock();
+        env.remove("RUSTANGO_DISCLOSE_ERRORS");
+        let routes = Router::new()
+            .route(
+                "/down",
+                get(|| async {
+                    ApiError::fixed(StatusCode::SERVICE_UNAVAILABLE, "under maintenance")
+                }),
+            )
+            .route(
+                "/app",
+                get(|| async { ApiError::service_unavailable("db at 10.0.0.5 down") }),
+            );
+        let app = routes.error_format(ErrorFormat::Rustango);
+        let v = json(send(app.clone(), "GET", "/down", None).await).await;
+        assert_eq!(v["message"], "under maintenance");
+        let v = json(send(app, "GET", "/app", None).await).await;
+        assert_eq!(v["message"], "service unavailable");
     }
 
     #[test]

@@ -38,6 +38,8 @@ use serde_json::{json, Value};
 
 /// An API error. Every field is sent to the client, except a 5xx
 /// message, which the error renderer replaces unless disclosure is on.
+/// `Cli`, the tenancy builder and `AppBuilder` mount the renderer; on a
+/// router of your own, see [`ErrorFormatRouterExt`](super::error_format::ErrorFormatRouterExt).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ApiError {
@@ -45,6 +47,8 @@ pub struct ApiError {
     code: String,
     message: String,
     details: Option<Value>,
+    /// The message is a framework constant, safe to send on a 5xx too.
+    fixed: bool,
 }
 
 impl ApiError {
@@ -56,6 +60,17 @@ impl ApiError {
             code: code.into(),
             message: message.into(),
             details: None,
+            fixed: false,
+        }
+    }
+
+    /// A framework error whose constant message a client may see, 5xx
+    /// included.
+    #[must_use]
+    pub(crate) fn fixed(status: StatusCode, message: &'static str) -> Self {
+        Self {
+            fixed: true,
+            ..Self::from_status(status, message)
         }
     }
 
@@ -213,18 +228,23 @@ impl ApiError {
     /// sends while its cache is down.
     #[cfg(all(feature = "cache", any(feature = "hmac-auth", feature = "admin")))]
     pub(crate) fn store_unavailable_response() -> Response {
-        let mut resp =
-            Self::service_unavailable("temporarily unavailable, try again").into_response();
+        let mut resp = Self::fixed(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "temporarily unavailable, try again",
+        )
+        .into_response();
         resp.headers_mut()
             .insert(axum::http::header::RETRY_AFTER, 1u64.into());
         resp
     }
 
-    /// What a client may see: a 5xx message becomes fixed text unless
-    /// disclosure is on. `details` is kept; code puts it there on purpose.
-    #[cfg(any(feature = "manage", feature = "tenancy"))]
+    /// What a client may see: an app's 5xx message becomes fixed text
+    /// unless disclosure is on. `details` is kept; code puts it there on purpose.
     pub(crate) fn for_client(mut self) -> Self {
-        if self.status.is_server_error() && !crate::error::body::disclose_server_errors() {
+        if self.status.is_server_error()
+            && !self.fixed
+            && !crate::error::body::disclose_server_errors()
+        {
             self.message = self.status.canonical_reason().map_or_else(
                 || crate::error::body::OPAQUE_SERVER_ERROR.to_owned(),
                 str::to_ascii_lowercase,
@@ -235,12 +255,7 @@ impl ApiError {
 
     /// An extractor's rejection: its plain-text body as before, tagged.
     /// The tag's message is capped, since it can quote the request.
-    #[cfg(any(
-        feature = "admin",
-        feature = "template_views",
-        feature = "tenancy",
-        feature = "admin-sso"
-    ))]
+    #[cfg(any(feature = "admin", feature = "template_views"))]
     pub(crate) fn rejection(status: StatusCode, text: &str) -> Response {
         let cap = crate::http::error_pages::MAX_MESSAGE_BYTES;
         let short = match text.char_indices().find(|(i, _)| *i >= cap) {

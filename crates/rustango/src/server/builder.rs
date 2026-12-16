@@ -1153,7 +1153,10 @@ impl<DB: TenantDb> Builder<DB> {
         let tenant_app = crate::http::error_format::tag_framework_fallbacks(seeded(tenant_app));
         // A path-prefix tenant lives at `<apex>/<prefix>`: its admin paths
         // under the prefix, the rest to the same tenant app.
-        let prefixed = build_admin_routes(&tenant_admin, &self.routes.under_prefix("/{prefix}"));
+        let prefixed = crate::http::error_format::tag_framework_fallbacks(build_admin_routes(
+            &tenant_admin,
+            &self.routes.under_prefix("/{prefix}"),
+        ));
         #[cfg(feature = "_http_layers")]
         let prefixed = limits(
             prefixed,
@@ -1169,7 +1172,8 @@ impl<DB: TenantDb> Builder<DB> {
             ));
             // In front, not merged: a router with its own `/health` panicked at build.
             let r = match &health {
-                Some(h) => h.clone().fallback_service(r),
+                Some(h) => crate::http::error_format::tag_framework_fallbacks(h.clone())
+                    .fallback_service(r),
                 None => r,
             };
             #[cfg(feature = "_http_layers")]
@@ -1218,9 +1222,11 @@ impl<DB: TenantDb> Builder<DB> {
         let central_name = central_host.as_ref().map(|c| c.host().to_owned());
         #[cfg(feature = "sso")]
         let central = central_host.map(|host| {
-            let r = crate::tenancy::sso_central::router()
-                .layer(Extension(ctx.clone()))
-                .layer(Extension(central_apex.clone()));
+            let r = crate::http::error_format::tag_framework_fallbacks(
+                crate::tenancy::sso_central::router(),
+            )
+            .layer(Extension(ctx.clone()))
+            .layer(Extension(central_apex.clone()));
             #[cfg(feature = "_http_layers")]
             let r = limits(r, self.body_limit.clone(), self.request_timeout.clone());
             (host, r)
@@ -1276,30 +1282,31 @@ impl<DB: TenantDb> Builder<DB> {
         // The console's routes win on the apex: only a path it does not serve
         // reaches a path-prefix tenant, so only such a path is looked up.
         // Added after its layers, so they skip it.
-        let operator_admin = operator_admin.fallback_service(tower::service_fn({
-            let prefixed = prefix_app.clone();
-            let unresolved = unresolved.clone();
-            let resolver = dispatch_resolver.clone();
-            let registry = registry_pool.clone();
-            move |req: axum::http::Request<axum::body::Body>| {
-                let mut prefixed = prefixed.clone();
+        let operator_admin = crate::http::error_format::tag_framework_fallbacks(operator_admin)
+            .fallback_service(tower::service_fn({
+                let prefixed = prefix_app.clone();
                 let unresolved = unresolved.clone();
-                let (resolver, registry) = (resolver.clone(), registry.clone());
-                async move {
-                    let (req, resolution) = resolve(req, &resolver, &registry).await;
-                    let unresolved = unresolved.filter(|_| resolution == Resolution::None);
-                    let mut resp = if resolution == Resolution::PrefixTenant {
-                        prefixed.as_service().oneshot(req).await?
-                    } else if let Some(mut unresolved) = unresolved {
-                        unresolved.as_service().oneshot(global(req)).await?
-                    } else {
-                        crate::http::error_format::not_found_response()
-                    };
-                    resp.extensions_mut().insert(ConsoleUnmatched);
-                    Ok::<_, std::convert::Infallible>(resp)
+                let resolver = dispatch_resolver.clone();
+                let registry = registry_pool.clone();
+                move |req: axum::http::Request<axum::body::Body>| {
+                    let mut prefixed = prefixed.clone();
+                    let unresolved = unresolved.clone();
+                    let (resolver, registry) = (resolver.clone(), registry.clone());
+                    async move {
+                        let (req, resolution) = resolve(req, &resolver, &registry).await;
+                        let unresolved = unresolved.filter(|_| resolution == Resolution::None);
+                        let mut resp = if resolution == Resolution::PrefixTenant {
+                            prefixed.as_service().oneshot(req).await?
+                        } else if let Some(mut unresolved) = unresolved {
+                            unresolved.as_service().oneshot(global(req)).await?
+                        } else {
+                            crate::http::error_format::not_found_response()
+                        };
+                        resp.extensions_mut().insert(ConsoleUnmatched);
+                        Ok::<_, std::convert::Infallible>(resp)
+                    }
                 }
-            }
-        }));
+            }));
         let shadow_checked: Arc<ShadowChecked> = Arc::default();
         // The central SSO host: its own routes only, never a tenant.
 
@@ -2561,7 +2568,7 @@ pub(crate) mod resolver_tests {
     /// Off by default: no page; the 404 and 403 are in the error format.
     #[cfg(feature = "template_views")]
     #[tokio::test]
-    async fn without_error_pages_the_builder_is_unchanged() {
+    async fn without_error_pages_errors_use_the_error_format() {
         let _iso = crate::tenancy::isolated_resolver().await;
         let (_tmp, sq, url) = registry().await;
         let app = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")

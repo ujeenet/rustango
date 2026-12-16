@@ -130,7 +130,7 @@ Practical consequences:
   reaches the expensive inner layers.
 - **`security_headers` outermost** so the headers are stamped on *every*
   response, including ones short-circuited by an inner layer (a 429, a 403).
-- **`Cli` and the tenancy `Builder` render framework errors outermost**, just
+- **`Cli`, `AppBuilder` and the tenancy `Builder` render framework errors outermost**, just
   inside the request id: a 404, 405, 413, 429, 403, 504 or panic 500 from any
   layer is sent in the app's [error format](api-conventions.md#one-error-format).
   Your own layers' responses pass through unless they return `ApiError`.

@@ -23,6 +23,13 @@ pub mod problem_details;
 #[cfg(feature = "_axum")]
 pub mod error_format;
 
+/// `Json`, `Form`, `Query` and `Path` extractors whose rejections use the
+/// one error format. See [`extract`].
+#[cfg(any(feature = "admin", feature = "template_views"))]
+pub mod extract;
+#[cfg(any(feature = "admin", feature = "template_views"))]
+pub use extract::{Form, Json, Path, Query};
+
 /// HTTP content negotiation — pick the best response format from the
 /// client's `Accept` header. See [`content_negotiation::negotiate`].
 pub mod content_negotiation;

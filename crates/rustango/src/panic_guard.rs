@@ -72,7 +72,8 @@ pub fn catch_panics(router: axum::Router) -> axum::Router {
                     );
                     crate::http::error_format::tagged(
                         resp,
-                        crate::http::api_errors::ApiError::internal(
+                        crate::http::api_errors::ApiError::fixed(
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
                             crate::error::body::OPAQUE_SERVER_ERROR,
                         ),
                     )

@@ -235,7 +235,7 @@ impl WrittenCheck {
 }
 
 fn refused() -> Response {
-    (StatusCode::FORBIDDEN, "permission denied").into_response()
+    crate::http::api_errors::ApiError::forbidden("permission denied").into_response()
 }
 
 /// Missing or hidden is a 404, refused a 403.
@@ -2654,7 +2654,7 @@ async fn handle_create_get(
 async fn handle_create_post(
     State(state): State<Arc<FormViewState>>,
     parts: Parts,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
+    crate::http::Form(form): crate::http::Form,
 ) -> Response {
     let form = canonical_form(state.schema, form);
     let (mut columns, mut values, mut errors) = parse_request_form(
@@ -3043,7 +3043,7 @@ async fn handle_update_post(
     State(state): State<Arc<FormViewState>>,
     Path(pk): Path<String>,
     parts: Parts,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
+    crate::http::Form(form): crate::http::Form,
 ) -> Response {
     let form = canonical_form(state.schema, form);
     let Some(pk_field) = state.schema.primary_key() else {
@@ -4820,7 +4820,7 @@ where
 async fn handle_form_view_post<F>(
     State(state): State<Arc<StandaloneFormViewState<F>>>,
     parts: Parts,
-    crate::forms::NulFreeForm(payload): crate::forms::NulFreeForm,
+    crate::http::Form(payload): crate::http::Form,
 ) -> Response
 where
     F: crate::forms::Form,
@@ -5214,7 +5214,7 @@ mod tenant {
         State(state): State<Arc<TenantFormViewState>>,
         parts: Parts,
         t: TenantScope,
-        crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
+        crate::http::Form(form): crate::http::Form,
     ) -> Response {
         let form = super::canonical_form(state.schema, form);
         let (mut columns, mut values, mut errors) = super::parse_request_form(
@@ -5273,7 +5273,7 @@ mod tenant {
         Path(pk): Path<String>,
         parts: Parts,
         t: TenantScope,
-        crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
+        crate::http::Form(form): crate::http::Form,
     ) -> Response {
         let form = super::canonical_form(state.schema, form);
         let Some(pk_field) = state.schema.primary_key() else {

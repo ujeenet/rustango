@@ -549,7 +549,11 @@ fn too_large() -> Response<Body> {
 }
 
 fn unknown_tenant() -> Response<Body> {
-    let mut resp = ApiError::service_unavailable("tenant could not be resolved").into_response();
+    let mut resp = ApiError::fixed(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "tenant could not be resolved",
+    )
+    .into_response();
     resp.headers_mut().insert(
         axum::http::header::RETRY_AFTER,
         HeaderValue::from_static("1"),

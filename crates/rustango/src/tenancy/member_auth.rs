@@ -792,7 +792,7 @@ pub(crate) fn external_base(parts: &Parts) -> Option<String> {
 /// sign-in never disagree.
 fn sso_providers<T: Into<TenantScope>>(
     t: T,
-    crate::forms::NulFreePath(path): crate::forms::NulFreePath<ListPath>,
+    crate::http::Path(path): crate::http::Path<ListPath>,
     Extension(config): Extension<MemberAuthConfig>,
     req: Request,
 ) -> impl std::future::Future<Output = Response> + Send {
@@ -841,7 +841,7 @@ async fn sso_providers_in(
 /// the IdP, seal the flow into the transient flow cookie.
 fn sso_begin<T: Into<TenantScope>>(
     t: T,
-    crate::forms::NulFreePath(sso): crate::forms::NulFreePath<SsoPath>,
+    crate::http::Path(sso): crate::http::Path<SsoPath>,
     Extension(config): Extension<MemberAuthConfig>,
     req: Request,
 ) -> impl std::future::Future<Output = Response> + Send {
@@ -949,7 +949,7 @@ async fn member_provider(
 /// find-or-provision the member, mint the member session cookie.
 fn sso_callback<T: Into<TenantScope>>(
     t: T,
-    crate::forms::NulFreePath(sso): crate::forms::NulFreePath<SsoPath>,
+    crate::http::Path(sso): crate::http::Path<SsoPath>,
     Extension(config): Extension<MemberAuthConfig>,
     Query(params): Query<CallbackParams>,
     req: Request,
@@ -1175,7 +1175,7 @@ async fn finish_member(
 /// SSO host ran: check the hand-back, then the session or the app's hook.
 fn sso_handoff<T: Into<TenantScope>>(
     t: T,
-    crate::forms::NulFreePath(sso): crate::forms::NulFreePath<SsoPath>,
+    crate::http::Path(sso): crate::http::Path<SsoPath>,
     Extension(config): Extension<MemberAuthConfig>,
     req: Request,
 ) -> impl std::future::Future<Output = Response> + Send {

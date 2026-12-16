@@ -2421,7 +2421,7 @@ pub(crate) async fn create_submit(
     parts: axum::http::request::Parts,
     Path(table): Path<String>,
     state: AppState,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
+    crate::http::Form(form): crate::http::Form,
 ) -> Result<Response, AdminError> {
     let model = resolve_model(&state, &table)?;
     if !state.can_add(model.table) {
@@ -2945,7 +2945,7 @@ pub(crate) async fn update_submit(
     parts: axum::http::request::Parts,
     Path((table, pk_raw)): Path<(String, String)>,
     state: AppState,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
+    crate::http::Form(form): crate::http::Form,
 ) -> Result<Response, AdminError> {
     let model = resolve_model(&state, &table)?;
     if state.is_read_only(model.table) {

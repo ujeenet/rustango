@@ -6094,6 +6094,24 @@ mod error_format_tests {
                 }),
             )
             .merge(limited)
+            .merge(typed())
+    }
+
+    #[cfg(any(feature = "admin", feature = "template_views"))]
+    fn typed() -> Router {
+        Router::new().route(
+            "/typed",
+            axum::routing::post(
+                |crate::http::Json(v): crate::http::Json<serde_json::Value>| async move {
+                    v.to_string()
+                },
+            ),
+        )
+    }
+
+    #[cfg(not(any(feature = "admin", feature = "template_views")))]
+    fn typed() -> Router {
+        Router::new()
     }
 
     fn settings(format: Option<&str>) -> crate::config::Settings {
@@ -6129,7 +6147,8 @@ mod error_format_tests {
 
     /// `(status, path, request)` for each framework error path.
     fn cases() -> Vec<(u16, &'static str, axum::http::request::Builder, Body)> {
-        vec![
+        #[allow(unused_mut)]
+        let mut cases = vec![
             (
                 404,
                 "/nope",
@@ -6146,14 +6165,25 @@ mod error_format_tests {
                 Body::from(vec![b'x'; 64]),
             ),
             (422, "/invalid", Request::get("/invalid"), Body::empty()),
-        ]
+        ];
+        // A rejected body through the public extractor.
+        #[cfg(any(feature = "admin", feature = "template_views"))]
+        cases.push((
+            415,
+            "/typed",
+            Request::post("/typed").header(header::CONTENT_TYPE, "text/plain"),
+            Body::from("{}"),
+        ));
+        cases
     }
 
     #[tokio::test]
     async fn rustango_format_covers_every_path() {
         let _serial = serialized();
         let app = app(Cli::new(), None).await;
-        for (status, _, req, body) in cases() {
+        // The 413 and the 422 are this JSON already, renderer or not.
+        let cases = cases().into_iter().filter(|c| ![413, 422].contains(&c.0));
+        for (status, _, req, body) in cases {
             let (got, headers, text) = body_of(send(&app, req, body).await).await;
             assert_eq!(got.as_u16(), status, "{text}");
             assert_eq!(
@@ -6209,6 +6239,23 @@ mod error_format_tests {
         assert!(headers.contains_key(header::RETRY_AFTER));
         assert_eq!(headers[header::CONTENT_TYPE], "application/problem+json");
         assert!(text.contains("retry_after"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn the_rustango_429_keeps_retry_after() {
+        let _serial = serialized();
+        let app = app(Cli::new(), None).await;
+        let _ = send(&app, Request::get("/limited"), Body::empty()).await;
+        let (status, headers, text) =
+            body_of(send(&app, Request::get("/limited"), Body::empty()).await).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(headers.contains_key(header::RETRY_AFTER));
+        assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+        let v: serde_json::Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(
+            (v["error"].as_str(), v["status"].as_u64()),
+            (Some("rate_limited"), Some(429))
+        );
     }
 
     #[tokio::test]

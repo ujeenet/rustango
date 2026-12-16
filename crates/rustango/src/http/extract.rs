@@ -1,0 +1,180 @@
+//! Request extractors that answer a bad request in the app's error
+//! format: `Json`, `Form`, `Query` and `Path`, as axum's, but every
+//! rejection is a tagged [`ApiError`](super::api_errors::ApiError) the
+//! error renderer answers like any other framework error.
+//!
+//! A NUL byte in any key, value or segment is a `400` before it reaches
+//! a query (Postgres would answer it with a `500`).
+//!
+//! ```ignore
+//! use rustango::http::{Json, Path};
+//!
+//! async fn update(Path(id): Path<i64>, Json(body): Json<NewPost>) -> impl IntoResponse { /* … */ }
+//! ```
+
+use std::collections::HashMap;
+
+use axum::extract::{FromRequest, FromRequestParts, Request};
+use axum::http::request::Parts;
+use axum::http::{Method, StatusCode};
+use axum::response::Response;
+
+use super::api_errors::ApiError;
+use crate::query::list_params::{reject_nul_in, reject_nul_json};
+
+/// A form body (or, on `GET`, the query string): `axum::Form`, with
+/// every rejection in the app's error format.
+pub struct Form<T = HashMap<String, String>>(pub T);
+
+impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequest<S> for Form<T> {
+    type Rejection = Response;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let is_get = matches!(*req.method(), Method::GET | Method::HEAD);
+        let axum::extract::RawForm(bytes) = axum::extract::RawForm::from_request(req, state)
+            .await
+            .map_err(|r| ApiError::rejection(r.status(), &r.body_text()))?;
+        // A body of the wrong shape is a 422 (a query string a 400), as `axum::Form` answers it.
+        let status = if is_get {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::UNPROCESSABLE_ENTITY
+        };
+        decode_urlencoded(&bytes, status).map(Self)
+    }
+}
+
+/// The query string: `axum::extract::Query`, with every rejection in the
+/// app's error format.
+pub struct Query<T>(pub T);
+
+impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequestParts<S> for Query<T> {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let query = parts.uri.query().unwrap_or_default();
+        decode_urlencoded(query.as_bytes(), StatusCode::BAD_REQUEST).map(Self)
+    }
+}
+
+/// `application/x-www-form-urlencoded` bytes as `T`; a bad shape is `status`.
+fn decode_urlencoded<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    status: StatusCode,
+) -> Result<T, Response> {
+    // The raw pairs first: a typed form may drop or coerce a field.
+    let pairs: Vec<(String, String)> = serde_urlencoded::from_bytes(bytes)
+        .map_err(|e| ApiError::rejection(StatusCode::BAD_REQUEST, &e.to_string()))?;
+    reject_nul_in(pairs.iter().flat_map(|(k, v)| [k, v]))
+        .map_err(|e| ApiError::rejection(StatusCode::BAD_REQUEST, &e.to_string()))?;
+    serde_urlencoded::from_bytes(bytes).map_err(|e| ApiError::rejection(status, &e.to_string()))
+}
+
+/// `axum::extract::Path`, with every rejection in the app's error format.
+pub struct Path<T>(pub T);
+
+impl<T: serde::de::DeserializeOwned + Send, S: Send + Sync> FromRequestParts<S> for Path<T> {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let raw = axum::extract::RawPathParams::from_request_parts(parts, state)
+            .await
+            .map_err(|r| ApiError::rejection(r.status(), &r.body_text()))?;
+        reject_nul_in(raw.iter().map(|(_, v)| v))
+            .map_err(|e| ApiError::rejection(StatusCode::BAD_REQUEST, &e.to_string()))?;
+        let axum::extract::Path(value) = axum::extract::Path::<T>::from_request_parts(parts, state)
+            .await
+            .map_err(|r| ApiError::rejection(r.status(), &r.body_text()))?;
+        Ok(Self(value))
+    }
+}
+
+/// A JSON body: `axum::Json`, with every rejection in the app's error
+/// format.
+pub struct Json<T>(pub T);
+
+impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequest<S> for Json<T> {
+    type Rejection = Response;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let axum::Json(value) = axum::Json::<serde_json::Value>::from_request(req, state)
+            .await
+            .map_err(|r| ApiError::rejection(r.status(), &r.body_text()))?;
+        reject_nul_json(&value)
+            .map_err(|e| ApiError::rejection(StatusCode::BAD_REQUEST, &e.to_string()))?;
+        // A body of the wrong shape is a 422, as `axum::Json` answers it.
+        serde_json::from_value(value)
+            .map(Self)
+            .map_err(|e| ApiError::rejection(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::error_format::FrameworkError;
+    use axum::body::Body;
+    use axum::http::header::CONTENT_TYPE;
+
+    fn tag(res: &Response) -> &ApiError {
+        &res.extensions().get::<FrameworkError>().expect("tagged").0
+    }
+
+    fn post(content_type: &str, body: &str) -> Request {
+        axum::http::Request::post("/")
+            .header(CONTENT_TYPE, content_type)
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    }
+
+    async fn form(content_type: &str, body: &str) -> Response {
+        match Form::<HashMap<String, String>>::from_request(post(content_type, body), &()).await {
+            Ok(_) => panic!("accepted"),
+            Err(res) => res,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_wrong_content_type_is_a_tagged_415() {
+        let res = form("application/json", "{}").await;
+        assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(tag(&res).code(), "unsupported_media_type");
+    }
+
+    #[tokio::test]
+    async fn a_nul_byte_is_a_tagged_400() {
+        let res = form("application/x-www-form-urlencoded", "k=a%00b").await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(tag(&res).code(), "bad_request");
+    }
+
+    #[tokio::test]
+    async fn a_bad_json_body_is_tagged() {
+        #[derive(serde::Deserialize)]
+        struct Body {
+            #[allow(dead_code)]
+            n: i64,
+        }
+        let res =
+            match Json::<Body>::from_request(post("application/json", r#"{"n":"x"}"#), &()).await {
+                Ok(_) => panic!("accepted"),
+                Err(res) => res,
+            };
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(tag(&res).code(), "validation_failed");
+    }
+
+    #[tokio::test]
+    async fn a_bad_query_is_a_tagged_400() {
+        let req = axum::http::Request::get("/?n=x")
+            .body(Body::empty())
+            .unwrap();
+        let (mut parts, _) = req.into_parts();
+        let res = match Query::<HashMap<String, i64>>::from_request_parts(&mut parts, &()).await {
+            Ok(_) => panic!("accepted"),
+            Err(res) => res,
+        };
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(tag(&res).code(), "bad_request");
+    }
+}

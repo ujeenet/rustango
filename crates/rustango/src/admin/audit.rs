@@ -453,7 +453,7 @@ pub(crate) async fn audit_log_view(
 /// entry, so the trail records that it ran.
 pub(crate) async fn audit_cleanup_submit(
     state: AppState,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<HashMap<String, String>>,
+    crate::http::Form(form): crate::http::Form<HashMap<String, String>>,
 ) -> Result<Response, AdminError> {
     if !state.can_clean_audit() {
         return Err(audit_forbidden("delete"));

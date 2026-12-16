@@ -150,10 +150,7 @@ async fn handle(cfg: &RequestTimeoutLayer, req: Request<Body>, next: Next) -> Re
             let message = "request handler exceeded the configured timeout";
             crate::http::error_format::tagged(
                 (StatusCode::GATEWAY_TIMEOUT, message).into_response(),
-                crate::http::api_errors::ApiError::from_status(
-                    StatusCode::GATEWAY_TIMEOUT,
-                    message,
-                ),
+                crate::http::api_errors::ApiError::fixed(StatusCode::GATEWAY_TIMEOUT, message),
             )
         }
     }

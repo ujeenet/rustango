@@ -165,7 +165,8 @@ impl TenancyError {
     /// The 503 for [`Self::PoolBusy`], with `Retry-After`.
     pub(crate) fn pool_busy_response() -> axum::response::Response {
         use axum::response::IntoResponse as _;
-        let mut resp = crate::http::api_errors::ApiError::service_unavailable(
+        let mut resp = crate::http::api_errors::ApiError::fixed(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
             "tenant is starting up, try again",
         )
         .into_response();
@@ -177,7 +178,8 @@ impl TenancyError {
     /// The 503 a tenant in maintenance answers, with `Retry-After`.
     pub(crate) fn maintenance_response() -> axum::response::Response {
         use axum::response::IntoResponse as _;
-        let mut resp = crate::http::api_errors::ApiError::service_unavailable(
+        let mut resp = crate::http::api_errors::ApiError::fixed(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
             "this tenant is in maintenance: migrations must be run",
         )
         .into_response();
