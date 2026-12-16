@@ -436,8 +436,13 @@ pub(crate) enum NotAdmitted {
 /// every tenant callback shares, the central one too; a refusal is audited
 /// and signalled here.
 pub(crate) async fn admit_on(a: AdmitOn<'_>) -> Result<Admitted, NotAdmitted> {
-    let request =
+    // The sign-up hooks see the tenant.
+    let tenant = crate::core::tenant::TenantSlug::of(a.org);
+    let mut request =
         AdmitRequest::new(a.pool, a.surface, a.key, a.policy, a.identity).provider(a.slug);
+    if let Some(t) = &tenant {
+        request = request.tenant(t);
+    }
     match admit(request, &super::member_auth::TenantAccounts(a.pool)).await {
         Ok(admitted) => Ok(admitted),
         Err(Denied::Refused(r)) => {

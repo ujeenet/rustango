@@ -25,6 +25,8 @@ pub use models::{SsoInvite, SsoLandingRule, SsoSharedOverride, SsoTenantPolicy};
 pub use signup::{InviteTarget, RoleMap, RoleNames, SignupColumns, SignupPolicy};
 pub use tenant::{SharedOverride, TenantSettings};
 
+#[cfg(feature = "tenancy")]
+use crate::core::tenant::TenantSlug;
 use crate::sql::Pool;
 
 use super::link::{self, AccountLookup, EmailLookup, LinkRefusal, ProviderKey};
@@ -153,6 +155,10 @@ pub enum Refusal {
     IdTokenReplayed,
     /// The tenant console's access rule keeps the user out.
     NoConsoleAccess,
+    /// The pre-sign-up hook vetoed, timed out or panicked; `token` says which.
+    SignupHook {
+        token: &'static str,
+    },
 }
 
 impl Refusal {
@@ -180,6 +186,7 @@ impl Refusal {
             Self::SignupRate => "signup_rate",
             Self::IdTokenReplayed => "id_token_replayed",
             Self::NoConsoleAccess => "console_access",
+            Self::SignupHook { .. } => "signup_hook",
         }
     }
 
@@ -202,6 +209,7 @@ impl std::fmt::Display for Refusal {
             Self::DomainNotAllowed { domain } => write!(f, "domain_not_allowed ({domain})"),
             Self::DomainBlocked { rule } => write!(f, "domain_blocked ({rule})"),
             Self::Claim { name } => write!(f, "claim ({name})"),
+            Self::SignupHook { token } => write!(f, "signup_hook ({token})"),
             other => f.write_str(other.rule()),
         }
     }
@@ -628,6 +636,9 @@ pub struct AdmitRequest<'a> {
     pub identity: &'a Identity,
     /// The provider's slug: invites for one provider match only it.
     pub provider: &'a str,
+    /// The tenant signed in to; `None` outside a tenant.
+    #[cfg(feature = "tenancy")]
+    pub tenant: Option<&'a TenantSlug>,
 }
 
 impl<'a> AdmitRequest<'a> {
@@ -646,7 +657,25 @@ impl<'a> AdmitRequest<'a> {
             policy,
             identity,
             provider: "",
+            #[cfg(feature = "tenancy")]
+            tenant: None,
         }
+    }
+
+    /// Name the tenant, for the sign-up hook and the SSO signals.
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn tenant(mut self, tenant: &'a TenantSlug) -> Self {
+        self.tenant = Some(tenant);
+        self
+    }
+
+    /// The tenant's slug, if one was named.
+    pub(crate) fn tenant_slug(&self) -> Option<&'a str> {
+        #[cfg(feature = "tenancy")]
+        return self.tenant.map(|t| t.slug.as_str());
+        #[cfg(not(feature = "tenancy"))]
+        None
     }
 
     /// Name the provider, so invites for it apply.
@@ -676,6 +705,89 @@ pub async fn admit<A: AccountLookup>(
     req: AdmitRequest<'_>,
     accounts: &A,
 ) -> Result<Admitted, Denied> {
+    let out = decide(req, accounts).await?;
+    #[cfg(all(feature = "signals", feature = "sso"))]
+    send_signals(&req, &out);
+    Ok(out.admitted)
+}
+
+/// What [`decide`] did, for the SSO signals.
+struct Outcome {
+    admitted: Admitted,
+    synced: Synced,
+    /// Set when this sign-in made the account.
+    signup: Option<SignedUpWith>,
+}
+
+impl From<Admitted> for Outcome {
+    fn from(admitted: Admitted) -> Self {
+        Self {
+            admitted,
+            synced: Synced::default(),
+            signup: None,
+        }
+    }
+}
+
+/// The mapped roles a sign-in synced.
+#[derive(Default)]
+struct Synced {
+    added: Vec<String>,
+    removed: Vec<String>,
+}
+
+/// What a sign-up used and gave.
+struct SignedUpWith {
+    invite_id: Option<i64>,
+    roles: Vec<String>,
+}
+
+/// Queue `sso_signed_up` and `sso_signed_in` for after the commit.
+#[cfg(all(feature = "signals", feature = "sso"))]
+fn send_signals(req: &AdmitRequest<'_>, out: &Outcome) {
+    use crate::orm::signals::sso as sig;
+    let scoped = req.policy.scope(req.identity);
+    let verified = req
+        .policy
+        .link_email(&scoped)
+        .map(|e| e.as_str().to_owned());
+    let claims = sig::allowed_claims(&scoped);
+    let tenant = req.tenant_slug().map(str::to_owned);
+    let user_id = out.admitted.user_id;
+    let up = out.signup.as_ref().map(|s| sig::SsoSignedUpContext {
+        surface: req.surface,
+        tenant: tenant.clone(),
+        provider: req.provider.to_owned(),
+        user_id,
+        invite_id: s.invite_id,
+        roles: sig::SignupRoles::Granted(s.roles.clone()),
+        verified_email: verified.clone(),
+        claims: claims.clone(),
+        pool: req.pool.clone(),
+    });
+    let roles_added = match &out.signup {
+        Some(s) => s.roles.clone(),
+        None => out.synced.added.clone(),
+    };
+    sig::send_after_commit(
+        up,
+        sig::SsoSignedInContext {
+            surface: req.surface,
+            tenant,
+            provider: req.provider.to_owned(),
+            user_id,
+            created: out.admitted.created,
+            roles_added,
+            roles_removed: out.synced.removed.clone(),
+            verified_email: verified,
+            claims,
+            pool: req.pool.clone(),
+        },
+    );
+}
+
+/// [`admit`] without its signals.
+async fn decide<A: AccountLookup>(req: AdmitRequest<'_>, accounts: &A) -> Result<Outcome, Denied> {
     let AdmitRequest {
         pool,
         surface,
@@ -716,13 +828,19 @@ pub async fn admit<A: AccountLookup>(
                 if !a.active {
                     return Err(Refusal::Inactive.into());
                 }
-                if tenant_users {
-                    after_sign_in(&req, signup, a.user_id, signup.sync_roles_on_login).await?;
-                }
+                let synced = if tenant_users {
+                    after_sign_in(&req, signup, a.user_id, signup.sync_roles_on_login).await?
+                } else {
+                    Synced::default()
+                };
                 link::touch(pool, &found).await;
-                return Ok(Admitted {
-                    user_id: a.user_id,
-                    created: false,
+                return Ok(Outcome {
+                    synced,
+                    ..Admitted {
+                        user_id: a.user_id,
+                        created: false,
+                    }
+                    .into()
                 });
             }
             // Dropped as stale: sign in as if unlinked.
@@ -740,8 +858,12 @@ pub async fn admit<A: AccountLookup>(
     #[cfg(feature = "tenancy")]
     if tenant_users {
         if let Some(admitted) = relink(&req, accounts, signup, email).await? {
-            after_sign_in(&req, signup, admitted.user_id, signup.sync_roles_on_login).await?;
-            return Ok(admitted);
+            let synced =
+                after_sign_in(&req, signup, admitted.user_id, signup.sync_roles_on_login).await?;
+            return Ok(Outcome {
+                synced,
+                ..admitted.into()
+            });
         }
     }
     let found = match accounts
@@ -776,22 +898,29 @@ pub async fn admit<A: AccountLookup>(
                 Some(l) if l.user_id == found.user_id => Ok(Admitted {
                     user_id: found.user_id,
                     created: false,
-                }),
+                }
+                .into()),
                 _ => Err(Denied::Storage(e)),
             };
         }
     };
     let locked = serde_json::json!({"password_locked": tenant_users, "revoked": revoked});
     audit_success(&req, "sso_linked", found.user_id, locked).await;
-    if tenant_users {
-        after_sign_in(&req, signup, found.user_id, signup.sync_roles_on_login).await?;
-    }
+    let synced = if tenant_users {
+        after_sign_in(&req, signup, found.user_id, signup.sync_roles_on_login).await?
+    } else {
+        Synced::default()
+    };
     if let Ok(Some(l)) = link::linked_user(pool, key, subject).await {
         link::touch(pool, &l).await;
     }
-    Ok(Admitted {
-        user_id: found.user_id,
-        created: false,
+    Ok(Outcome {
+        synced,
+        ..Admitted {
+            user_id: found.user_id,
+            created: false,
+        }
+        .into()
     })
 }
 
@@ -826,7 +955,9 @@ async fn after_sign_in(
     signup: &SignupPolicy,
     user_id: i64,
     roles: bool,
-) -> Result<(), Denied> {
+) -> Result<Synced, Denied> {
+    #[cfg_attr(not(feature = "tenancy"), allow(unused_mut))]
+    let mut synced = Synced::default();
     #[cfg(feature = "tenancy")]
     {
         if roles {
@@ -836,6 +967,10 @@ async fn after_sign_in(
                 let diff = serde_json::json!({"added": sync.added, "removed": sync.removed});
                 audit_success(req, "sso_roles_synced", user_id, diff).await;
             }
+            synced = Synced {
+                added: sync.added,
+                removed: sync.removed,
+            };
         }
         if signup.sync_profile {
             // A profile refresh never fails the sign-in.
@@ -845,7 +980,7 @@ async fn after_sign_in(
             }
         }
     }
-    Ok(())
+    Ok(synced)
 }
 
 /// A re-link invite for `email` made for this very provider: link its user
@@ -912,7 +1047,7 @@ async fn sign_up(
     req: &AdmitRequest<'_>,
     signup: &SignupPolicy,
     email: &EmailAddr,
-) -> Result<Admitted, Denied> {
+) -> Result<Outcome, Denied> {
     let mode = req.policy.signup_mode(req.surface, signup);
     #[cfg(feature = "tenancy")]
     {
@@ -936,22 +1071,21 @@ async fn sign_up(
                 return Err(Refusal::SignupRate.into());
             }
         }
-        let made = signup::create_user(
-            req.pool,
-            req.key,
-            req.identity,
-            email,
-            signup,
-            invite.as_ref(),
-        )
-        .await?;
+        let made = signup::create_user(req, email, signup, invite.as_ref()).await?;
         signup::audit_unknown_roles(req.pool, req.provider, made.user_id, &made.unknown_roles)
             .await;
         let used = serde_json::json!({"invite": invite.as_ref().map(signup::Invite::id)});
         audit_success(req, "sso_signup", made.user_id, used).await;
-        Ok(Admitted {
-            user_id: made.user_id,
-            created: true,
+        Ok(Outcome {
+            signup: Some(SignedUpWith {
+                invite_id: invite.as_ref().map(signup::Invite::id),
+                roles: made.granted,
+            }),
+            ..Admitted {
+                user_id: made.user_id,
+                created: true,
+            }
+            .into()
         })
     }
     #[cfg(not(feature = "tenancy"))]

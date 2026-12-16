@@ -30,6 +30,8 @@
 pub(crate) mod check;
 /// Password rules and idle deactivation.
 #[cfg(any(feature = "tenancy", feature = "admin"))]
+#[cfg(feature = "tenancy")]
+pub mod hooks;
 pub mod lifecycle;
 pub mod link;
 pub mod policy;
