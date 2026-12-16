@@ -155,7 +155,7 @@ untouched.
 
 ## Unreleased
 
-- **Queued emails are sealed** (`EmailJob` is `PayloadCodec::Sealed`), so a database queue needs `RUSTANGO_SECRET_KEY` (32+ bytes on prod) to dispatch one. A plain email row an older release queued is never run by the new one: drain the email queue first, or keep an old worker up until it has; otherwise the row dead-letters after `MAX_ATTEMPTS`. `email` now turns on `_aead`.
+- **Queued emails are sealed** (`EmailJob` is `PayloadCodec::Sealed`), so a database queue needs `RUSTANGO_SECRET_KEY` (32+ bytes on prod) to dispatch one; on prod a queue with the email job registered refuses to start without it. A plain email row an older release queued is never run by the new one: drain the email queue first, or keep an old worker up until it has; otherwise the row dead-letters after `MAX_ATTEMPTS`. `email` now turns on `_aead`.
 - `Job` has a new associated const `PAYLOAD` (default `Plain`); `PayloadCodec` is new. After a key rotation run `reseal-jobs --apply` (tenancy: also part of `reseal-tenant-secrets`) before unsetting `RUSTANGO_SECRET_KEY_PREVIOUS`.
 
 - **SSO provider rows have a `pages` column** (`SsoProvider`, `SharedSsoProvider`, `SsoSharedOverride`), and `SharedSsoProvider` a `central_callback` column. Run `makemigrations` and `migrate`; engine v2 runs the system steps `rustango_sso_provider_pages`, `rustango_sso_policy_pages`, `rustango_tenancy_sso_registry_pages` and `rustango_tenancy_sso_registry_central`. Until then every row is offered on every page. Struct literals need the fields (`..::new(..)` covers it); `ResolvedProvider` gains `label`, `sort_order` and `pages`, `SharedOverride` gains `pages`, `OAuth2Flow` gains `page`, `HandoffError` gains variants.

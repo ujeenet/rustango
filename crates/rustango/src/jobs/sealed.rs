@@ -3,7 +3,7 @@
 //! turns a stored payload back into a job.
 //!
 //! Stored format, version 1 (`docs/stability.md`):
-//! `{"$rustango_sealed":1,"ct":"<base64 nonce ‖ ciphertext+tag>"}`.
+//! `{"$rustango_sealed":1,"kid":"<key id>","ct":"<base64 nonce ‖ ciphertext+tag>"}`.
 
 use serde_json::Value;
 
@@ -19,7 +19,23 @@ const PLAIN_ROW: &str =
     "sealed job has a plain payload; not run, left for a release that runs plain rows";
 const NEWER_FORMAT: &str = "sealed payload has an unknown format; left for a release that reads it";
 const NO_KEY: &str = "RUSTANGO_SECRET_KEY is not set, so the sealed payload cannot be opened";
+const OTHER_KEY: &str =
+    "sealed payload is under a key this worker does not have; left for a worker that has it";
 const UNDECODABLE: &str = "sealed payload does not decode as this job";
+
+/// Sealed job names registered in this process, for `check --deploy`.
+static REGISTERED: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Note a registered job when it is sealed.
+pub(crate) fn note_registered<T: Job>() {
+    if T::PAYLOAD == PayloadCodec::Sealed {
+        REGISTERED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(T::NAME);
+    }
+}
 
 /// What a sealed payload is bound to: its job kind, queue and tenant, so a
 /// row cannot move to another kind, queue or tenant and still open.
@@ -107,18 +123,52 @@ pub(crate) fn redacted() -> Value {
     serde_json::json!({ MARKER: 1 })
 }
 
-/// The envelope's ciphertext; `Err` names why `value` is not a v1 envelope.
-fn envelope(value: &Value) -> Result<&str, JobError> {
+/// The envelope's key id and ciphertext; `Err` names why `value` is not a
+/// v1 envelope.
+fn envelope(value: &Value) -> Result<(&str, &str), JobError> {
     let Some(version) = value.get(MARKER) else {
         return Err(JobError::Retryable(PLAIN_ROW.to_owned()));
     };
     if version.as_u64() != Some(VERSION) {
         return Err(JobError::Retryable(NEWER_FORMAT.to_owned()));
     }
-    value
-        .get("ct")
-        .and_then(Value::as_str)
+    let kid = value.get("kid").and_then(Value::as_str);
+    let ct = value.get("ct").and_then(Value::as_str);
+    kid.zip(ct)
         .ok_or_else(|| JobError::Fatal(FORGED.to_owned()))
+}
+
+/// The key an envelope's `kid` names, of the current and previous keys.
+#[cfg(feature = "_aead")]
+#[derive(Clone, Copy)]
+enum Named<'a> {
+    Current(&'a str),
+    Previous(&'a str),
+    /// Neither: another pod's key during a rotation, or none set.
+    Unknown,
+}
+
+#[cfg(feature = "_aead")]
+fn named<'a>(kid: &str, current: Option<&'a str>, previous: Option<&'a str>) -> Named<'a> {
+    use crate::crypto::aead::key_id;
+    match (current, previous) {
+        (Some(c), _) if !c.trim().is_empty() && key_id(c) == kid => Named::Current(c),
+        (_, Some(p)) if key_id(p) == kid => Named::Previous(p),
+        _ => Named::Unknown,
+    }
+}
+
+/// `ct` opened under the key `named` picked; `None` for an unknown key.
+#[cfg(feature = "_aead")]
+fn open_named(key: Named<'_>, ct: &str, aad: &Aad) -> Option<Result<Vec<u8>, ()>> {
+    use crate::crypto::aead::{decrypt_either, decrypt_with};
+    let opened = match key {
+        Named::Current(k) => decrypt_with(Some(k), ct, &aad.0),
+        // `decrypt_either` opens under a blank previous key too.
+        Named::Previous(k) => decrypt_either(None, Some(k), ct, &aad.0),
+        Named::Unknown => return None,
+    };
+    Some(opened.map_err(drop))
 }
 
 #[cfg(feature = "_aead")]
@@ -132,20 +182,22 @@ fn seal(value: &Value, aad: &Aad) -> Result<Value, JobError> {
         )));
     }
     let plain = serde_json::to_vec(value).map_err(|e| JobError::Queue(e.to_string()))?;
-    let ct = aead::encrypt(&plain, &aad.0).map_err(|e| match e {
+    let key = aead::env_key();
+    let ct = aead::encrypt_with(key.as_deref(), &plain, &aad.0).map_err(|e| match e {
         aead::AeadError::MissingKey => JobError::Queue(format!(
             "{} is not set, so a sealed job cannot be queued",
             aead::KEY_VAR
         )),
         _ => JobError::Queue("sealing the job payload failed".to_owned()),
     })?;
-    Ok(wrap(ct))
+    // `encrypt_with` refused a missing or blank key above.
+    Ok(wrap(&aead::key_id(key.as_deref().unwrap_or_default()), ct))
 }
 
-/// A v1 envelope around `ct`.
+/// A v1 envelope around `ct`, sealed under the key `kid` names.
 #[cfg(feature = "_aead")]
-fn wrap(ct: String) -> Value {
-    serde_json::json!({ MARKER: VERSION, "ct": ct })
+fn wrap(kid: &str, ct: String) -> Value {
+    serde_json::json!({ MARKER: VERSION, "kid": kid, "ct": ct })
 }
 
 /// A short key on the prod tier: sealing there is refused.
@@ -190,19 +242,21 @@ fn reseal_with(
     previous: Option<&str>,
 ) -> Resealed {
     use crate::crypto::aead;
-    let ct = match envelope(value) {
-        Ok(ct) => ct,
+    let (kid, ct) = match envelope(value) {
+        Ok(found) => found,
         Err(_) if value.get(MARKER).is_none() => return Resealed::Plain,
         Err(_) => return Resealed::Unreadable,
     };
-    if aead::decrypt_with(current, ct, &aad.0).is_ok() {
-        return Resealed::Current;
-    }
-    match aead::decrypt_either(None, previous, ct, &aad.0)
-        .and_then(|plain| aead::encrypt_with(current, &plain, &aad.0))
-    {
-        Ok(fresh) => Resealed::Previous(wrap(fresh)),
-        Err(_) => Resealed::Unreadable,
+    let key = named(kid, current, previous);
+    match (key, open_named(key, ct, aad)) {
+        (Named::Current(_), Some(Ok(_))) => Resealed::Current,
+        (Named::Previous(_), Some(Ok(plain))) => {
+            match (current, aead::encrypt_with(current, &plain, &aad.0)) {
+                (Some(c), Ok(fresh)) => Resealed::Previous(wrap(&aead::key_id(c), fresh)),
+                _ => Resealed::Unreadable,
+            }
+        }
+        _ => Resealed::Unreadable,
     }
 }
 
@@ -211,30 +265,73 @@ fn seal(_: &Value, _: &Aad) -> Result<Value, JobError> {
     unreachable!("require_sealable refuses a sealed job at compile time")
 }
 
+/// Open only under the key the envelope names. A key this worker lacks is
+/// a rotation in progress, not tampering, so the row waits for another worker.
 #[cfg(feature = "_aead")]
 fn open(value: &Value, aad: &Aad) -> Result<Value, JobError> {
     use crate::crypto::aead;
-    let ct = envelope(value)?;
-    let plain = aead::decrypt(ct, &aad.0).map_err(|e| match e {
-        // Not tampering: a worker without the key leaves it for one with it.
-        aead::AeadError::MissingKey => JobError::Retryable(NO_KEY.to_owned()),
-        _ => JobError::Fatal(FORGED.to_owned()),
-    })?;
+    let previous = std::env::var(aead::PREVIOUS_KEY_VAR).ok();
+    open_with(value, aad, aead::env_key().as_deref(), previous.as_deref())
+}
+
+#[cfg(feature = "_aead")]
+fn open_with(
+    value: &Value,
+    aad: &Aad,
+    current: Option<&str>,
+    previous: Option<&str>,
+) -> Result<Value, JobError> {
+    let (kid, ct) = envelope(value)?;
+    let key = named(kid, current, previous);
+    let Some(opened) = open_named(key, ct, aad) else {
+        let why = if current.is_none() && previous.is_none() {
+            NO_KEY
+        } else {
+            OTHER_KEY
+        };
+        return Err(JobError::Retryable(why.to_owned()));
+    };
+    let plain = opened.map_err(|()| JobError::Fatal(FORGED.to_owned()))?;
     serde_json::from_slice(&plain).map_err(|_| JobError::Fatal(FORGED.to_owned()))
 }
 
 #[cfg(not(feature = "_aead"))]
 fn open(value: &Value, _: &Aad) -> Result<Value, JobError> {
     envelope(value)?;
-    let _ = NO_KEY;
+    let _ = (NO_KEY, OTHER_KEY);
     unreachable!("require_sealable refuses a sealed job at compile time")
 }
 
-/// Why the workers cannot seal or open a registered sealed job: no key, or
-/// a short one on the prod tier, where dispatch refuses it.
+/// Why sealed jobs cannot be queued or run here: no key, or a short one on
+/// prod. `refuse` on the prod tier, where boot stops on it.
 #[cfg(feature = "jobs-postgres")]
-pub(crate) fn key_problem(registry: &super::HandlerRegistry) -> Option<String> {
-    let job = registry.sealed_job()?;
+pub(crate) struct KeyProblem {
+    pub(crate) message: String,
+    pub(crate) refuse: bool,
+}
+
+/// The [`KeyProblem`] of the first sealed job in `registry`.
+#[cfg(feature = "jobs-postgres")]
+pub(crate) fn key_problem(registry: &super::HandlerRegistry) -> Option<KeyProblem> {
+    let message = sealed_key_problem(registry.sealed_job()?)?;
+    Some(KeyProblem {
+        message,
+        refuse: crate::env::is_prod_tier(&crate::env::tier_from_env()),
+    })
+}
+
+/// For `check --deploy`: a sealed job registered in this process with no
+/// key, or a short one on prod.
+#[cfg(feature = "jobs-postgres")]
+pub(crate) fn deploy_key_problem() -> Option<String> {
+    let registered = REGISTERED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    sealed_key_problem(registered.first()?)
+}
+
+#[cfg(feature = "jobs-postgres")]
+fn sealed_key_problem(job: &str) -> Option<String> {
     #[cfg(feature = "_aead")]
     {
         use crate::crypto::aead::{key_status, KeyStatus, KEY_VAR, MIN_KEY_LEN};
@@ -244,7 +341,7 @@ pub(crate) fn key_problem(registry: &super::HandlerRegistry) -> Option<String> {
             )),
             KeyStatus::Short if short_key_on_prod() => Some(format!(
                 "job `{job}` is sealed but {KEY_VAR} is shorter than {MIN_KEY_LEN} bytes: \
-                     prod refuses to queue it"
+                 prod refuses to queue it"
             )),
             _ => None,
         }
@@ -449,13 +546,8 @@ mod tests {
     #[cfg(feature = "jobs-postgres")]
     #[test]
     fn reseal_moves_a_previous_key_row_to_the_current_key() {
-        use crate::crypto::aead::encrypt_with;
         let (old, new) = (Some("old-job-key"), Some("new-job-key"));
-        let plain = serde_json::to_vec(&Reset {
-            link: SECRET.into(),
-        })
-        .unwrap();
-        let stored = wrap(encrypt_with(old, &plain, &aad().0).unwrap());
+        let stored = sealed_under(old.unwrap(), &reset_bytes());
         let Resealed::Previous(fresh) = reseal_with(&stored, &aad(), new, old) else {
             panic!("not resealed");
         };
@@ -475,5 +567,66 @@ mod tests {
             reseal_with(&serde_json::json!({ "n": 1 }), &aad(), new, old),
             Resealed::Plain
         ));
+    }
+
+    /// `plain` sealed under `key` as a database queue stores it.
+    fn sealed_under(key: &str, plain: &[u8]) -> Value {
+        let ct = crate::crypto::aead::encrypt_with(Some(key), plain, &aad().0).unwrap();
+        wrap(&crate::crypto::aead::key_id(key), ct)
+    }
+
+    fn reset_bytes() -> Vec<u8> {
+        serde_json::to_vec(&Reset {
+            link: SECRET.into(),
+        })
+        .unwrap()
+    }
+
+    /// Mid-rotation a row sealed under the previous key still runs.
+    #[test]
+    fn a_previous_key_row_opens_before_reseal() {
+        let stored = sealed_under("old-job-key", &reset_bytes());
+        let opened = open_with(&stored, &aad(), Some("new-job-key"), Some("old-job-key"));
+        assert_eq!(opened.unwrap()["link"], SECRET);
+    }
+
+    /// A worker without the row's key leaves it for one that has it.
+    #[test]
+    fn a_row_under_a_key_this_worker_lacks_waits() {
+        let stored = sealed_under("k2-job-key", &reset_bytes());
+        let Err(JobError::Retryable(msg)) = open_with(&stored, &aad(), Some("k1-job-key"), None)
+        else {
+            panic!("not left for another worker");
+        };
+        assert_eq!(msg, OTHER_KEY);
+        let Err(JobError::Retryable(msg)) = open_with(&stored, &aad(), None, None) else {
+            panic!("ran without a key");
+        };
+        assert_eq!(msg, NO_KEY);
+    }
+
+    /// A known key id over a ciphertext that key did not seal is forged.
+    #[test]
+    fn a_matching_key_id_that_fails_is_fatal() {
+        let mut stored = sealed_under("k2-job-key", &reset_bytes());
+        stored["kid"] = Value::String(crate::crypto::aead::key_id("k1-job-key"));
+        let got = open_with(&stored, &aad(), Some("k1-job-key"), None);
+        assert!(matches!(got, Err(JobError::Fatal(m)) if m == FORGED));
+        let mut no_kid = sealed_under("k1-job-key", &reset_bytes());
+        no_kid.as_object_mut().unwrap().remove("kid");
+        let got = open_with(&no_kid, &aad(), Some("k1-job-key"), None);
+        assert!(matches!(got, Err(JobError::Fatal(m)) if m == FORGED));
+    }
+
+    /// The envelope names the key without containing it.
+    #[test]
+    fn the_key_id_never_holds_the_key() {
+        let stored = sealed_under("k1-job-key-secret", &reset_bytes());
+        let text = stored.to_string();
+        assert!(!text.contains("secret"), "{text}");
+        assert_eq!(
+            stored["kid"],
+            crate::crypto::aead::key_id("k1-job-key-secret")
+        );
     }
 }

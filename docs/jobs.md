@@ -646,14 +646,24 @@ impl Job for SendReset {
 }
 ```
 
-A sealed payload is stored as `{"$rustango_sealed":1,"ct":"…"}`, encrypted
-under `RUSTANGO_SECRET_KEY` and bound to the job's `NAME`, its queue name and,
-on tenant workers, the tenant's org id. The framework's email job is sealed.
+A sealed payload is stored as `{"$rustango_sealed":1,"kid":"…","ct":"…"}`,
+encrypted under `RUSTANGO_SECRET_KEY` and bound to the job's `NAME`, its queue
+name and, on tenant workers, the tenant's org id. `kid` is a one-way id of the
+key, never the key. The framework's email job is sealed.
 
 - Dispatch fails when the key is not set, or is shorter than 32 bytes on prod.
-  A queue started with a sealed job and such a key logs an error.
+  On prod, starting a queue with a sealed job and such a key fails
+  (`PgJobQueue::start` panics, `TenantJobs::start` returns an error); off prod
+  it logs an error. `check --deploy` reports it.
 - A row moved to another job kind, queue or tenant, or edited, fails with
   `Fatal("sealed payload failed authentication")` and is dead-lettered.
+- A row under a key the worker does not have (another pod mid-rotation) is
+  retried, not run, so a worker with that key can take it.
+- The row id is not bound, so someone who can write to the table can copy a
+  sealed row and have it run again. Sealing hides the payload; it does not
+  stop replays.
+- `PgJobQueue` rows are not bound to a tenant. For one queue per tenant use
+  `TenantJobs`.
 - A plain row for a sealed job (queued by an older release) is never run: it
   is retried, so a worker of that release can still take it, and after
   `MAX_ATTEMPTS` it is dead-lettered.

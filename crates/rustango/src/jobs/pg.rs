@@ -123,6 +123,13 @@ use crate::sql::{BootIndex, DialectKind, Pool};
 ///
 /// Cheap to clone; the state is all behind `Arc`. Workers start only
 /// when you call [`PgJobQueue::start`].
+///
+/// Rows are not bound to a tenant: for one queue per tenant use
+/// `TenantJobs` (`tenancy` feature).
+///
+/// # Panics
+/// `start` panics on the prod tier when a sealed job is registered and
+/// `RUSTANGO_SECRET_KEY` is missing or short.
 pub struct PgJobQueue {
     pool: Pool,
     core: QueueCore,
@@ -816,7 +823,9 @@ impl JobQueue for PgJobQueue {
             tracing::error!(target: "rustango::jobs::pg", error = %e, "job queue start");
         }
         if let Some(problem) = super::sealed::key_problem(&*self.core.registry.lock().await) {
-            tracing::error!(target: "rustango::jobs::pg", "{problem}");
+            // `start` cannot return an error, so prod stops at boot here.
+            assert!(!problem.refuse, "job queue start: {}", problem.message);
+            tracing::error!(target: "rustango::jobs::pg", "{}", problem.message);
         }
         let (mut run, stop) = Running::new();
         for n in 0..self.worker_count {
@@ -2002,7 +2011,7 @@ pub(crate) struct SealedRows {
     pub(crate) resealed: usize,
     /// Claimed by a worker between the read and the write; run again later.
     pub(crate) skipped: usize,
-    /// Neither key opens them; a worker dead-letters them.
+    /// Neither key opens them, or not JSON; a worker dead-letters them.
     pub(crate) unreadable: usize,
 }
 
@@ -2012,7 +2021,7 @@ impl SealedRows {
     pub(crate) fn summary(&self, apply: bool) -> String {
         let unreadable = match self.unreadable {
             0 => String::new(),
-            n => format!(", {n} neither key opens"),
+            n => format!(", {n} unreadable (neither key opens, or not JSON)"),
         };
         if apply {
             format!(
@@ -2038,6 +2047,10 @@ impl SealedRows {
 #[cfg(feature = "_aead")]
 const RESEAL_PAGE: usize = 500;
 
+/// Rows re-sealed per UPDATE: 3 binds each, under every backend's bind limit.
+#[cfg(feature = "_aead")]
+const RESEAL_BATCH: usize = 100;
+
 /// Count the sealed job payloads on `pool` by key and, with `apply`, seal
 /// again under the current key those only the previous key opens. `tenant`
 /// is the org id the tenant workers bind them to. A table not there is skipped.
@@ -2051,9 +2064,12 @@ pub(crate) async fn reseal_rows(
     apply: bool,
 ) -> Result<SealedRows, JobError> {
     use super::sealed::{reseal, Resealed};
-    use crate::core::SqlValue;
+    use crate::core::{FieldType, SqlValue};
     let mut out = SealedRows::default();
     let d = pool.dialect();
+    // Raw, as every query in this file: the job tables have no Model, and
+    // their columns are read at runtime.
+    let text = d.cast_type(FieldType::String).unwrap_or("TEXT");
     for table in ["rustango_jobs", "rustango_jobs_failed"] {
         let cols = match own_table(pool, table).await {
             Ok(cols) => cols,
@@ -2065,8 +2081,10 @@ pub(crate) async fn reseal_rows(
         } else {
             "NULL"
         };
+        // Text, as the workers read it: one row that is not JSON is counted, not fatal.
         let select = format!(
-            "SELECT id, name, payload, {queue} FROM {table} WHERE id > {} ORDER BY id LIMIT {RESEAL_PAGE}",
+            "SELECT id, name, CAST(payload AS {text}), {queue} FROM {table} \
+             WHERE id > {} ORDER BY id LIMIT {RESEAL_PAGE}",
             d.placeholder(1)
         );
         // A claimed row is left: its worker opens it under either key.
@@ -2075,42 +2093,71 @@ pub(crate) async fn reseal_rows(
         } else {
             ""
         };
-        let update = format!(
-            "UPDATE {table} SET payload = {} WHERE id = {}{unclaimed}",
-            d.placeholder(1),
-            d.placeholder(2)
-        );
         let mut after = 0i64;
         loop {
-            type Row = (i64, String, sqlx::types::Json<Value>, Option<String>);
+            type Row = (i64, String, Option<String>, Option<String>);
             let rows: Vec<Row> =
                 crate::sql::raw_query_pool(&select, vec![SqlValue::I64(after)], pool)
                     .await
                     .map_err(JobError::Store)?;
             let Some(last) = rows.last() else { break };
             after = last.0;
+            let mut fresh_rows = Vec::new();
             for (id, name, payload, queue) in rows {
-                match reseal(&payload.0, &Aad::new(&name, queue.as_deref(), tenant)) {
+                let Some(payload) = payload.and_then(|p| serde_json::from_str::<Value>(&p).ok())
+                else {
+                    out.unreadable += 1;
+                    continue;
+                };
+                match reseal(&payload, &Aad::new(&name, queue.as_deref(), tenant)) {
                     Resealed::Plain => {}
                     Resealed::Current => out.current += 1,
                     Resealed::Unreadable => out.unreadable += 1,
                     Resealed::Previous(fresh) => {
                         out.previous += 1;
-                        if !apply {
-                            continue;
-                        }
-                        let binds = vec![SqlValue::Json(fresh), SqlValue::I64(id)];
-                        match crate::sql::raw_execute_pool(&update, binds, pool).await {
-                            Ok(1) => out.resealed += 1,
-                            Ok(_) => out.skipped += 1,
-                            Err(e) => return Err(JobError::Store(e)),
-                        }
+                        fresh_rows.push((id, fresh));
                     }
                 }
+            }
+            if !apply {
+                continue;
+            }
+            for batch in fresh_rows.chunks(RESEAL_BATCH) {
+                let wrote = reseal_batch(pool, table, unclaimed, batch).await?;
+                out.resealed += wrote;
+                out.skipped += batch.len() - wrote;
             }
         }
     }
     Ok(out)
+}
+
+/// One UPDATE writing each row's re-sealed payload; returns the rows written.
+#[cfg(feature = "_aead")]
+async fn reseal_batch(
+    pool: &Pool,
+    table: &str,
+    unclaimed: &str,
+    rows: &[(i64, Value)],
+) -> Result<usize, JobError> {
+    use crate::core::SqlValue;
+    let d = pool.dialect();
+    let mut sql = format!("UPDATE {table} SET payload = CASE id");
+    let mut binds = Vec::with_capacity(rows.len() * 3);
+    for (i, (id, fresh)) in rows.iter().enumerate() {
+        let (when, then) = (d.placeholder(2 * i + 1), d.placeholder(2 * i + 2));
+        sql.push_str(&format!(" WHEN {when} THEN {then}"));
+        binds.push(SqlValue::I64(*id));
+        binds.push(SqlValue::Json(fresh.clone()));
+    }
+    let first = 2 * rows.len();
+    let ids: Vec<String> = (1..=rows.len()).map(|i| d.placeholder(first + i)).collect();
+    binds.extend(rows.iter().map(|(id, _)| SqlValue::I64(*id)));
+    sql.push_str(&format!(" END WHERE id IN ({}){unclaimed}", ids.join(", ")));
+    let wrote = crate::sql::raw_execute_pool(&sql, binds, pool)
+        .await
+        .map_err(JobError::Store)?;
+    Ok(usize::try_from(wrote).unwrap_or(usize::MAX).min(rows.len()))
 }
 
 /// For `check --deploy`: a warning while `RUSTANGO_SECRET_KEY_PREVIOUS` is

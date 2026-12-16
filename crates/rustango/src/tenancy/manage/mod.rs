@@ -1285,13 +1285,16 @@ async fn previous_key_job_audit<DB: TenantDb>(
             return;
         }
     };
-    let waiting: Vec<String> = found
-        .into_iter()
-        .filter_map(|(label, rows)| match rows {
-            Ok(r) if r.previous > 0 => Some(format!("{label} ({})", r.previous)),
-            _ => None,
-        })
-        .collect();
+    let mut waiting = Vec::new();
+    for (label, rows) in found {
+        match rows {
+            Ok(r) if r.previous > 0 => waiting.push(format!("{label} ({})", r.previous)),
+            Ok(_) => {}
+            Err(e) => out.warnings.push(format!(
+                "{label}: could not read the sealed job payloads: {e}"
+            )),
+        }
+    }
     if !waiting.is_empty() {
         out.warnings.push(format!(
             "sealed job payloads open only under {PREVIOUS_KEY_VAR}: {}; run \

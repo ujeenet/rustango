@@ -52,7 +52,7 @@
 pub mod pg;
 
 /// The sealed payload envelope a database queue stores.
-mod sealed;
+pub(crate) mod sealed;
 
 /// Job workers for every active tenant under one budget.
 #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
@@ -995,6 +995,7 @@ impl HandlerRegistry {
         Fut: Future<Output = Result<(), JobError>> + Send + 'static,
     {
         sealed::require_sealable::<T>();
+        sealed::note_registered::<T>();
         let run = Arc::new(run);
         let handler: HandlerFn = Arc::new(move |payload, ctx: JobCtx| {
             let run = run.clone();

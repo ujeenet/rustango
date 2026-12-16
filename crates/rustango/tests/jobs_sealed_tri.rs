@@ -381,10 +381,85 @@ async fn no_key_or_a_short_prod_key_refuses_dispatch(pool: &Pool) {
     assert_eq!(payloads(pool, "rustango_jobs").await.len(), 1);
 }
 
+/// Mid-rotation, before any reseal, a worker with both keys runs a row
+/// sealed under the previous key.
+async fn a_previous_key_row_runs_before_reseal(pool: &Pool) {
+    use_key(OLD_KEY, None);
+    PgJobQueue::with_workers(pool.clone(), 0)
+        .allow_unregistered_dispatch()
+        .dispatch(&reset("old"))
+        .await
+        .unwrap();
+    use_key(NEW_KEY, Some(OLD_KEY));
+    let q = queue(pool);
+    record_runs(&q).await;
+    q.start().await;
+    let done = wait_until(|| ran("old")).await;
+    q.shutdown().await;
+    assert!(done, "a previous-key row did not run");
+}
+
+/// A worker that lacks the row's key leaves it queued, neither run nor
+/// dead-lettered, and a worker with the key runs it.
+async fn a_worker_without_the_key_leaves_the_row(pool: &Pool) {
+    use_key(NEW_KEY, None);
+    PgJobQueue::with_workers(pool.clone(), 0)
+        .allow_unregistered_dispatch()
+        .dispatch(&reset("k2"))
+        .await
+        .unwrap();
+    use_key(OLD_KEY, None);
+    let k1 = queue(pool);
+    record_runs(&k1).await;
+    k1.on_dead_letter(|dl| async move { DEAD.lock().unwrap().push(dl) })
+        .await;
+    k1.start().await;
+    let read = || async {
+        let rows: Vec<(Option<String>,)> =
+            rustango::sql::raw_query_pool("SELECT last_error FROM rustango_jobs", vec![], pool)
+                .await
+                .unwrap();
+        rows
+    };
+    let started = Instant::now();
+    let mut seen = read().await;
+    while seen.first().is_some_and(|r| r.0.is_none()) && started.elapsed() < Duration::from_secs(8)
+    {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        seen = read().await;
+    }
+    k1.shutdown().await;
+    assert_eq!(seen.len(), 1, "the row left the queue: {seen:?}");
+    let error = seen[0].0.clone().expect("retried");
+    assert!(error.contains("does not have"), "{error}");
+    assert!(RAN.lock().unwrap().is_empty(), "ran without its key");
+    assert!(DEAD.lock().unwrap().is_empty(), "dead-lettered");
+    assert!(payloads(pool, "rustango_jobs_failed").await.is_empty());
+
+    let d = pool.dialect();
+    exec(
+        pool,
+        &format!("UPDATE rustango_jobs SET run_at = {}", d.placeholder(1)),
+        vec![SqlValue::DateTime(
+            chrono::Utc::now() - chrono::Duration::hours(1),
+        )],
+    )
+    .await;
+    use_key(NEW_KEY, None);
+    let k2 = queue(pool);
+    record_runs(&k2).await;
+    k2.start().await;
+    let done = wait_until(|| ran("k2")).await;
+    k2.shutdown().await;
+    assert!(done, "the worker with the key never ran it");
+}
+
 tri_dialect_test! {
     setup: setup,
     sqlite: file,
     scenarios: [
+        a_previous_key_row_runs_before_reseal,
+        a_worker_without_the_key_leaves_the_row,
         a_sealed_row_holds_no_plaintext_and_runs,
         a_moved_row_fails_authentication,
         a_plain_row_waits_for_an_older_release,
@@ -492,6 +567,71 @@ mod tenants {
         assert!(done, "the re-sealed tenant job never ran: {out}");
     }
 
+    async fn tenancy_manage<DB: TenantDb>(tt: &TwoTenants<DB>, args: &[&str]) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        let args = args.iter().map(|a| (*a).to_owned());
+        let res = rustango::tenancy::manage::run_with_writer(
+            tt.pools(),
+            tt.registry_url(),
+            dir.path(),
+            args,
+            &mut out,
+        )
+        .await;
+        let out = String::from_utf8(out).unwrap();
+        match res {
+            Ok(()) => out,
+            Err(e) => format!("{e}\n{out}"),
+        }
+    }
+
+    /// While a tenant's row needs the previous key, `check --deploy` names
+    /// that tenant, and a `reseal-jobs` dry run writes nothing.
+    async fn tenancy_check_warns_and_a_dry_run_writes_nothing<DB: TenantDb>(tt: &TwoTenants<DB>) {
+        use_key(OLD_KEY, None);
+        let jobs = tenant_jobs();
+        record_runs(&jobs).await;
+        let qa = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+        qa.dispatch(&reset("dry")).await.unwrap();
+        let a = tt.pool(Side::A).await.unwrap();
+        let before = payloads(&a, "rustango_jobs").await;
+        use_key(NEW_KEY, Some(OLD_KEY));
+        let check = tenancy_manage(tt, &["check", "--deploy"]).await;
+        let slug = tt.org(Side::A).slug.clone();
+        assert!(
+            check.contains("open only under RUSTANGO_SECRET_KEY_PREVIOUS") && check.contains(&slug),
+            "{check}"
+        );
+        let dry = tenancy_manage(tt, &["reseal-jobs"]).await;
+        assert!(
+            dry.contains("reseal-jobs: 1 under the previous key"),
+            "{dry}"
+        );
+        assert_eq!(
+            payloads(&a, "rustango_jobs").await,
+            before,
+            "a dry run wrote"
+        );
+    }
+
+    /// `reseal-tenant-secrets --apply` re-seals each tenant's job rows too.
+    async fn reseal_tenant_secrets_reseals_jobs<DB: TenantDb>(tt: &TwoTenants<DB>) {
+        use_key(OLD_KEY, None);
+        let jobs = tenant_jobs();
+        record_runs(&jobs).await;
+        let qb = jobs.for_org(tt.org(Side::B), tt.pools()).await.unwrap();
+        qb.dispatch(&reset("secrets")).await.unwrap();
+        use_key(NEW_KEY, Some(OLD_KEY));
+        let out = tenancy_manage(tt, &["reseal-tenant-secrets", "--apply"]).await;
+        assert!(out.contains("1 re-sealed"), "{out}");
+        use_key(NEW_KEY, None);
+        let workers = jobs.start(tt.pools().clone()).await.expect("start");
+        let done = wait_until(|| ran("secrets")).await;
+        workers.shutdown().await;
+        assert!(done, "the re-sealed tenant job never ran: {out}");
+    }
+
     macro_rules! arm {
         ($name:ident, $db:ty, $ctor:ident) => {
             #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -539,5 +679,7 @@ mod tenants {
     rows! {
         a_row_copied_to_another_tenant_fails,
         reseal_jobs_keeps_each_tenant_binding,
+        tenancy_check_warns_and_a_dry_run_writes_nothing,
+        reseal_tenant_secrets_reseals_jobs,
     }
 }

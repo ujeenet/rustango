@@ -934,8 +934,9 @@ pub(super) async fn reseal_jobs<W: Write + Send, DB: TenantDb>(
     Ok(())
 }
 
-/// The sealed job payloads of the registry, then of each tenant (bound to
-/// its org id), one tenant pool open at a time; `apply` re-seals.
+/// The sealed job payloads of the registry, then of each active tenant
+/// (bound to its org id), one tenant pool open at a time; `apply` re-seals.
+/// Tenant pools are background ones: no role is set up, no SQLite file made.
 #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
 pub(super) async fn job_payloads<DB: TenantDb>(
     pools: &TenantPools<DB>,
@@ -949,24 +950,24 @@ pub(super) async fn job_payloads<DB: TenantDb>(
             .await
             .map_err(|e| e.to_string()),
     )];
-    let mut orgs: Vec<Org> = Org::objects().fetch(&registry).await?;
+    let mut orgs = crate::tenancy::sweep::active_tenants(pools).await?;
     orgs.sort_by(|a, b| a.slug.cmp(&b.slug));
     for org in orgs {
-        let (Some(tenant), Ok((pool, own))) = (
-            crate::core::tenant::TenantSlug::of(&org),
-            pools.operator_pool_dyn(&org).await,
-        ) else {
-            out.push((org.slug, Err("cannot reach the tenant".to_owned())));
+        let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) else {
+            out.push((org.slug, Err("the org has no id".to_owned())));
             continue;
         };
-        let rows = reseal_rows(&pool, Some(tenant.org_id), apply)
+        let bg = match pools.background_pool(&org).await {
+            Ok(bg) => bg,
+            Err(e) => {
+                out.push((org.slug, Err(format!("cannot reach the tenant: {e}"))));
+                continue;
+            }
+        };
+        let rows = reseal_rows(bg.pool(), Some(tenant.org_id), apply)
             .await
             .map_err(|e| e.to_string());
-        if own {
-            pool.close().await;
-        } else {
-            pools.invalidate(&org.slug).await;
-        }
+        bg.close().await;
         out.push((org.slug, rows));
     }
     Ok(out)

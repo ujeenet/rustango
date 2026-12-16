@@ -800,3 +800,9 @@ required-features = ["sqlite", "tenancy"]
 name              = "sql_text"
 harness           = false
 required-features = ["sqlite"]
+
+# Seal and open per key, and the previous key mid-rotation.
+[[bench]]
+name              = "aead_key"
+harness           = false
+required-features = ["casts"]
