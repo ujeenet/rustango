@@ -710,6 +710,7 @@ impl<'a> AdmitRequest<'a> {
     }
 
     /// The tenant's slug, if one was named.
+    #[cfg(all(feature = "signals", feature = "sso"))]
     pub(crate) fn tenant_slug(&self) -> Option<&'a str> {
         #[cfg(feature = "tenancy")]
         return self.tenant.map(|t| t.slug.as_str());
@@ -755,6 +756,7 @@ pub async fn admit<A: AccountLookup>(
 }
 
 /// What [`decide`] did, for the SSO signals.
+#[cfg_attr(not(feature = "signals"), allow(dead_code))]
 struct Outcome {
     admitted: Admitted,
     synced: Synced,
@@ -774,12 +776,14 @@ impl From<Admitted> for Outcome {
 
 /// The mapped roles a sign-in synced.
 #[derive(Default)]
+#[cfg_attr(not(feature = "signals"), allow(dead_code))] // read by the SSO signals
 struct Synced {
     added: Vec<String>,
     removed: Vec<String>,
 }
 
 /// What a sign-up used and gave.
+#[cfg_attr(not(feature = "signals"), allow(dead_code))] // read by the SSO signals
 struct SignedUpWith {
     invite_id: Option<i64>,
     roles: Vec<String>,

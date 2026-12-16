@@ -24,14 +24,12 @@ use crate::query::QuerySet;
 use crate::sql::Pool;
 
 use crate::auth::sso::policy::{
-    admit, refuse, AdmitRequest, Admitted, Denied, Identity, RefusalContext, Surface,
+    admit, refuse, AdmitRequest, Admitted, Denied, Identity, Refusal, RefusalContext, Surface,
 };
 
 // The tenant admin's own SSO login.
 #[cfg(feature = "admin-sso")]
 use crate::auth::sso::link::signal_refused;
-#[cfg(feature = "admin-sso")]
-use crate::auth::sso::policy::Refusal;
 #[cfg(feature = "admin-sso")]
 use crate::auth::sso::{
     build_provider_for, open_flow, seal_flow, FlowPurpose, FlowScope, SSO_FLOW_COOKIE,
