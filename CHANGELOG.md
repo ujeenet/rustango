@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- Sealed job payloads: `const PAYLOAD: PayloadCodec = PayloadCodec::Sealed` stores a job's payload encrypted under `RUSTANGO_SECRET_KEY`, bound to its name, queue and tenant. Queued emails are sealed. `reseal-jobs` re-seals after a key rotation; `check --deploy` warns while rows need the old key.
+
 ### Fixed
 
 - m2m `set` on MySQL no longer fails with a duplicate key when a concurrent `add` commits the same link: its re-check is a locking read.

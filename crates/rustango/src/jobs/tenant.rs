@@ -12,7 +12,7 @@ use tokio::time::Instant;
 use super::pg::{self, QueueCore, TableShape, Worker};
 use super::{
     DeadLetterFn, Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobRegistry,
-    JobSink, Running, StopSignal,
+    JobSink, PayloadCodec, Running, StopSignal,
 };
 use crate::core::tenant::{Org, StorageMode, TenantSlug};
 use crate::sql::Pool;
@@ -421,6 +421,10 @@ impl TenantJobs {
             }
             *wake = Some(tx);
         }
+        if let Some(problem) = super::sealed::key_problem(&*self.shared.core.registry.lock().await)
+        {
+            tracing::error!(target: "rustango::jobs::tenant", "{problem}");
+        }
         // A tenant a migration run parks stops here too, in any binary.
         pools.watch_maintenance();
         let (stop, stop_rx) = watch::channel(false);
@@ -513,10 +517,18 @@ impl JobSink for TenantQueue {
     async fn enqueue<T: Job>(&self, payload: &T, opts: Dispatch) -> Result<Enqueued, JobError> {
         let shared = Arc::clone(&self.shared);
         let org_id = self.tenant.as_ref().map(|t| t.org_id);
+        // Its workers open it as their tenant's; bound to none it never would.
+        if T::PAYLOAD == PayloadCodec::Sealed && org_id.is_none() {
+            return Err(JobError::Queue(format!(
+                "job `{}` is sealed, and this queue's tenant was not resolved; \
+                 take the queue from a resolved tenant or `TenantJobs::for_org`",
+                T::NAME
+            )));
+        }
         let shape = self.shape();
         self.shared
             .core
-            .enqueue_on(&self.pool, &shape, payload, opts, move || {
+            .enqueue_on(&self.pool, &shape, payload, opts, org_id, move || {
                 if let Some(id) = org_id {
                     shared.wake(id);
                 }

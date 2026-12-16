@@ -2,8 +2,11 @@
 //!
 //! Shared by the `EncryptedString` cast and sealed tenant secrets, so the
 //! two cannot drift. Stored form: base64(`nonce(24) ‖ ciphertext+tag`).
-// `_aead` alone seals nothing; only `casts` and `tenancy` call it.
-#![cfg_attr(not(any(feature = "casts", feature = "tenancy")), allow(dead_code))]
+// `_aead` alone seals nothing; only `casts`, `tenancy` and `jobs` call it.
+#![cfg_attr(
+    not(any(feature = "casts", feature = "tenancy", feature = "jobs")),
+    allow(dead_code)
+)]
 
 use base64::Engine as _;
 use chacha20poly1305::aead::{Aead, Payload};
@@ -69,6 +72,8 @@ pub(crate) fn set_test_key() {
 }
 
 /// Why sealing or opening failed. Callers word their own message.
+// Sealed jobs read only the variant, never its text.
+#[cfg_attr(not(any(feature = "casts", feature = "tenancy")), allow(dead_code))]
 #[derive(Debug)]
 pub(crate) enum AeadError {
     MissingKey,
@@ -180,9 +185,23 @@ impl<'a> AeadKey<'a> {
         secret.map(Self).ok_or(AeadError::MissingKey)
     }
 
+    /// Derived once per secret and kept, so a busy job queue does not hash
+    /// the key per payload; a rotated secret derives anew.
     fn cipher(self) -> XChaCha20Poly1305 {
-        // SHA-256 of the secret, so any length works.
-        cipher_for(&Sha256::digest(self.0.as_bytes()))
+        static LAST: std::sync::Mutex<Option<(String, XChaCha20Poly1305)>> =
+            std::sync::Mutex::new(None);
+        let mut last = LAST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*last {
+            Some((secret, cipher)) if secret == self.0 => cipher.clone(),
+            _ => {
+                // SHA-256 of the secret, so any length works.
+                let cipher = cipher_for(&Sha256::digest(self.0.as_bytes()));
+                *last = Some((self.0.to_owned(), cipher.clone()));
+                cipher
+            }
+        }
     }
 }
 

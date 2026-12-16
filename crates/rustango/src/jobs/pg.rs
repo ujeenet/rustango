@@ -110,6 +110,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use tokio::sync::{Mutex, Notify};
 
+use super::sealed::{Aad, Stored};
 use super::{
     DeadLetterFn, Dispatch, Enqueued, HandlerRegistry, Job, JobCtx, JobDeadLetter, JobError, JobId,
     JobQueue, JobRegistry, JobSink, LeaseLoss, Next, Registered, Running, StopSignal, UniqueKey,
@@ -792,7 +793,7 @@ impl JobSink for PgJobQueue {
     async fn enqueue<T: Job>(&self, payload: &T, opts: Dispatch) -> Result<Enqueued, JobError> {
         let notify = self.notify.clone();
         self.core
-            .enqueue_on(&self.pool, &self.shape, payload, opts, move || {
+            .enqueue_on(&self.pool, &self.shape, payload, opts, None, move || {
                 notify.notify_one();
             })
             .await
@@ -813,6 +814,9 @@ impl JobQueue for PgJobQueue {
         // Before any dispatch inside a block can need it.
         if let Err(e) = self.shape.get(&self.pool).await {
             tracing::error!(target: "rustango::jobs::pg", error = %e, "job queue start");
+        }
+        if let Some(problem) = super::sealed::key_problem(&*self.core.registry.lock().await) {
+            tracing::error!(target: "rustango::jobs::pg", "{problem}");
         }
         let (mut run, stop) = Running::new();
         for n in 0..self.worker_count {
@@ -867,13 +871,15 @@ impl JobQueue for PgJobQueue {
 
 impl QueueCore {
     /// Insert `payload` on `pool`; `wake` runs once it is visible, after
-    /// the commit inside a block. The stored context names `pool`'s tenant.
+    /// the commit inside a block. The stored context names `pool`'s tenant;
+    /// a sealed payload is bound to `tenant`, the org id its workers run as.
     pub(crate) async fn enqueue_on<T: Job>(
         &self,
         pool: &Pool,
         shape: &TableShape,
         payload: &T,
         opts: Dispatch,
+        tenant: Option<i64>,
         wake: impl FnOnce() + Send + 'static,
     ) -> Result<Enqueued, JobError> {
         use crate::core::SqlValue;
@@ -888,6 +894,10 @@ impl QueueCore {
             })?;
         }
         let value = serde_json::to_value(payload).map_err(|e| JobError::Queue(e.to_string()))?;
+        // The queue a worker claims it from: `QueueFilter::of` below refuses a mismatch.
+        let value = super::sealed::store::<T>(value, || {
+            Aad::new(T::NAME, self.queue_name.as_deref(), tenant)
+        })?;
         let max_attempts = i32::try_from(super::max_attempts(payload)).unwrap_or(i32::MAX);
         let dialect = pool.dialect();
         // Whole µs, as every backend stores it, so the id returned here is
@@ -1585,7 +1595,11 @@ async fn run_one(
         ctx.with_tenant(tenant.map(|t| super::tenant::JobTenant::new(t.clone(), pool.clone())));
     // The stored context outside, the running pool's scope inside: stored
     // alias names never override the tenant the job runs on.
-    let handler = run_scope(pool, tenant, (entry.handler)(job.payload.clone(), ctx));
+    let stored = Stored::Row {
+        value: job.payload.clone(),
+        aad: Aad::new(&job.name, worker.queue_name.as_deref(), org_id(tenant)),
+    };
+    let handler = run_scope(pool, tenant, (entry.handler)(stored, ctx));
     let run = job.context.clone().install(handler);
     let (outcome, held) = run_with_heartbeat(pool, worker, job.id, loss, run).await;
     if !held {
@@ -1612,6 +1626,14 @@ async fn run_one(
 type RunTenant = crate::core::tenant::TenantSlug;
 #[cfg(not(feature = "tenancy"))]
 type RunTenant = std::convert::Infallible;
+
+/// The org id a sealed payload of this run is bound to.
+fn org_id(tenant: Option<&RunTenant>) -> Option<i64> {
+    #[cfg(feature = "tenancy")]
+    return tenant.map(|t| t.org_id);
+    #[cfg(not(feature = "tenancy"))]
+    tenant.map(|t| match *t {})
+}
 
 /// The innermost scope of a run on `pool`: its tenant's (audit and alias
 /// names), else a tagged pool's alias names, else none.
@@ -1967,6 +1989,151 @@ async fn spend_attempts(pool: &Pool, worker: &Worker, id: i64, error: &str) {
         worker,
         crate::sql::raw_execute_pool(&sql, binds, pool).await,
     );
+}
+
+/// Sealed payloads in `rustango_jobs` and `rustango_jobs_failed`, by the
+/// key that opens them.
+#[cfg(feature = "_aead")]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SealedRows {
+    pub(crate) current: usize,
+    /// Open only under `RUSTANGO_SECRET_KEY_PREVIOUS`.
+    pub(crate) previous: usize,
+    pub(crate) resealed: usize,
+    /// Claimed by a worker between the read and the write; run again later.
+    pub(crate) skipped: usize,
+    /// Neither key opens them; a worker dead-letters them.
+    pub(crate) unreadable: usize,
+}
+
+#[cfg(feature = "_aead")]
+impl SealedRows {
+    /// One line for `reseal-jobs` and `reseal-tenant-secrets`.
+    pub(crate) fn summary(&self, apply: bool) -> String {
+        let unreadable = match self.unreadable {
+            0 => String::new(),
+            n => format!(", {n} neither key opens"),
+        };
+        if apply {
+            format!(
+                "{} re-sealed, {} skipped (claimed meanwhile){unreadable}",
+                self.resealed, self.skipped
+            )
+        } else {
+            format!("{} under the previous key{unreadable}", self.previous)
+        }
+    }
+
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+    pub(crate) fn add(&mut self, other: Self) {
+        self.current += other.current;
+        self.previous += other.previous;
+        self.resealed += other.resealed;
+        self.skipped += other.skipped;
+        self.unreadable += other.unreadable;
+    }
+}
+
+/// Rows read per page while re-sealing.
+#[cfg(feature = "_aead")]
+const RESEAL_PAGE: usize = 500;
+
+/// Count the sealed job payloads on `pool` by key and, with `apply`, seal
+/// again under the current key those only the previous key opens. `tenant`
+/// is the org id the tenant workers bind them to. A table not there is skipped.
+///
+/// # Errors
+/// [`JobError::Store`] when a read or write fails.
+#[cfg(feature = "_aead")]
+pub(crate) async fn reseal_rows(
+    pool: &Pool,
+    tenant: Option<i64>,
+    apply: bool,
+) -> Result<SealedRows, JobError> {
+    use super::sealed::{reseal, Resealed};
+    use crate::core::SqlValue;
+    let mut out = SealedRows::default();
+    let d = pool.dialect();
+    for table in ["rustango_jobs", "rustango_jobs_failed"] {
+        let cols = match own_table(pool, table).await {
+            Ok(cols) => cols,
+            Err(JobError::TableMissing { .. }) => continue,
+            Err(e) => return Err(e),
+        };
+        let queue = if cols.contains_key("queue_name") {
+            "queue_name"
+        } else {
+            "NULL"
+        };
+        let select = format!(
+            "SELECT id, name, payload, {queue} FROM {table} WHERE id > {} ORDER BY id LIMIT {RESEAL_PAGE}",
+            d.placeholder(1)
+        );
+        // A claimed row is left: its worker opens it under either key.
+        let unclaimed = if table == "rustango_jobs" {
+            " AND locked_at IS NULL"
+        } else {
+            ""
+        };
+        let update = format!(
+            "UPDATE {table} SET payload = {} WHERE id = {}{unclaimed}",
+            d.placeholder(1),
+            d.placeholder(2)
+        );
+        let mut after = 0i64;
+        loop {
+            type Row = (i64, String, sqlx::types::Json<Value>, Option<String>);
+            let rows: Vec<Row> =
+                crate::sql::raw_query_pool(&select, vec![SqlValue::I64(after)], pool)
+                    .await
+                    .map_err(JobError::Store)?;
+            let Some(last) = rows.last() else { break };
+            after = last.0;
+            for (id, name, payload, queue) in rows {
+                match reseal(&payload.0, &Aad::new(&name, queue.as_deref(), tenant)) {
+                    Resealed::Plain => {}
+                    Resealed::Current => out.current += 1,
+                    Resealed::Unreadable => out.unreadable += 1,
+                    Resealed::Previous(fresh) => {
+                        out.previous += 1;
+                        if !apply {
+                            continue;
+                        }
+                        let binds = vec![SqlValue::Json(fresh), SqlValue::I64(id)];
+                        match crate::sql::raw_execute_pool(&update, binds, pool).await {
+                            Ok(1) => out.resealed += 1,
+                            Ok(_) => out.skipped += 1,
+                            Err(e) => return Err(JobError::Store(e)),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// For `check --deploy`: a warning while `RUSTANGO_SECRET_KEY_PREVIOUS` is
+/// set and sealed job payloads on `pool` (`label`) still need it.
+#[cfg(feature = "_aead")]
+pub(crate) async fn previous_key_audit(
+    pool: &Pool,
+    tenant: Option<i64>,
+    label: &str,
+) -> Option<String> {
+    use crate::crypto::aead::PREVIOUS_KEY_VAR;
+    std::env::var_os(PREVIOUS_KEY_VAR)?;
+    match reseal_rows(pool, tenant, false).await {
+        Ok(rows) if rows.previous == 0 => None,
+        Ok(rows) => Some(format!(
+            "{label}: {} sealed job payload(s) open only under {PREVIOUS_KEY_VAR}; \
+             run `reseal-jobs --apply` before unsetting it",
+            rows.previous
+        )),
+        Err(e) => Some(format!(
+            "{label}: could not read the sealed job payloads: {e}"
+        )),
+    }
 }
 
 /// Best-effort hostname with no extra dependency: read the env var

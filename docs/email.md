@@ -350,6 +350,9 @@ down).
 you. `register_email_job` gives a job queue a handler that holds your mailer.
 `dispatch_email` puts an `Email` on the queue. It validates the email first, and
 only a `Transport` failure retries. Attachment bytes are queued as base64.
+On a database queue the email is sealed under `RUSTANGO_SECRET_KEY`, so
+`rustango_jobs` never holds its body or links in plain text; see
+[sealed payloads](jobs.md#the-persistent-queue-production).
 
 Here is the contact form from [Send from a handler](#send-from-a-handler), changed
 to queue the email. The route now holds the queue instead of the mailer:

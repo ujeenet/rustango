@@ -632,10 +632,42 @@ queue.start().await;
 queue.dispatch(&WelcomeEmail { to: "ada@example.com".into() }).await?;
 ```
 
-**Payloads are stored as plain text.** `rustango_jobs` and
-`rustango_jobs_failed` keep the payload as you passed it, and a queued email
-carries its body, password-reset links included. Keep secrets out of payloads
-(pass an id and load the secret in `run`), and limit who can read these tables.
+**Payloads are plain JSON unless the job is sealed.** `rustango_jobs` and
+`rustango_jobs_failed` keep a plain job's payload as you passed it. For a job
+that carries a secret, such as a reset link, seal it:
+
+```rust,ignore
+use rustango::jobs::{Job, JobError, PayloadCodec};
+
+impl Job for SendReset {
+    const NAME: &'static str = "send_reset";
+    const PAYLOAD: PayloadCodec = PayloadCodec::Sealed;
+    async fn run(&self) -> Result<(), JobError> { /* ... */ Ok(()) }
+}
+```
+
+A sealed payload is stored as `{"$rustango_sealed":1,"ct":"…"}`, encrypted
+under `RUSTANGO_SECRET_KEY` and bound to the job's `NAME`, its queue name and,
+on tenant workers, the tenant's org id. The framework's email job is sealed.
+
+- Dispatch fails when the key is not set, or is shorter than 32 bytes on prod.
+  A queue started with a sealed job and such a key logs an error.
+- A row moved to another job kind, queue or tenant, or edited, fails with
+  `Fatal("sealed payload failed authentication")` and is dead-lettered.
+- A plain row for a sealed job (queued by an older release) is never run: it
+  is retried, so a worker of that release can still take it, and after
+  `MAX_ATTEMPTS` it is dead-lettered.
+- `last_error` holds fixed text, never the payload, and `on_dead_letter` gets
+  `{"$rustango_sealed":1}`. Dead rows stay sealed.
+- The job name and unique key stay plain. The in-memory queue keeps payloads in
+  memory and does not seal them.
+- Sealing needs the `email` feature; a sealed job in a build without it does
+  not compile.
+
+After a key rotation, set the old key as `RUSTANGO_SECRET_KEY_PREVIOUS` so
+workers still open older rows, then run `manage reseal-jobs --apply` (tenancy:
+`reseal-jobs` or `reseal-tenant-secrets` covers the registry and every
+tenant). `check --deploy` warns while rows still need the old key.
 
 **Dispatch inside a transaction.** Inside an `atomic` block on the queue's own
 pool, `dispatch` joins the block: the job is rolled back with it, and no worker

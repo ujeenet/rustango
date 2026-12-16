@@ -255,6 +255,24 @@ pub(super) async fn reseal_tenant_secrets<W: Write + Send, DB: TenantDb>(
         failed += tally.failed;
         left_alone += tally.left_alone;
     }
+    // Sealed job payloads, bound to the tenant their workers run as.
+    #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
+    for (label, rows) in job_payloads(pools, apply).await? {
+        match rows {
+            Ok(rows) => {
+                todo += rows.previous;
+                done += rows.resealed;
+                skipped += rows.skipped;
+                if rows.previous + rows.unreadable > 0 {
+                    writeln!(w, "  jobs {label}: {}", rows.summary(apply))?;
+                }
+            }
+            Err(e) => {
+                failed += 1;
+                writeln!(w, "  jobs {label}: {e}")?;
+            }
+        }
+    }
     let left_alone = if left_alone > 0 {
         format!(", {left_alone} left alone")
     } else {
@@ -876,4 +894,80 @@ mod tests {
             );
         }
     }
+}
+
+/// `reseal-jobs` under tenancy: the job payloads of the registry and every
+/// tenant, nothing else.
+#[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
+pub(super) async fn reseal_jobs<W: Write + Send, DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    args: &[String],
+    w: &mut W,
+) -> Result<(), TenancyError> {
+    let apply =
+        crate::manage::migrate::jobs::reseal_apply_flag(args).map_err(TenancyError::Validation)?;
+    let mut total = crate::jobs::pg::SealedRows::default();
+    let mut failed = 0usize;
+    for (label, rows) in job_payloads(pools, apply).await? {
+        match rows {
+            Ok(rows) => {
+                writeln!(w, "  {label}: {}", rows.summary(apply))?;
+                total.add(rows);
+            }
+            Err(e) => {
+                failed += 1;
+                writeln!(w, "  {label}: {e}")?;
+            }
+        }
+    }
+    let dry = if apply {
+        ""
+    } else {
+        " (dry run; pass --apply)"
+    };
+    writeln!(w, "reseal-jobs: {}{dry}", total.summary(apply))?;
+    if failed > 0 {
+        return Err(TenancyError::Validation(format!(
+            "{failed} database(s) could not be read"
+        )));
+    }
+    Ok(())
+}
+
+/// The sealed job payloads of the registry, then of each tenant (bound to
+/// its org id), one tenant pool open at a time; `apply` re-seals.
+#[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
+pub(super) async fn job_payloads<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    apply: bool,
+) -> Result<Vec<(String, Result<crate::jobs::pg::SealedRows, String>)>, TenancyError> {
+    use crate::jobs::pg::reseal_rows;
+    let registry = pools.registry_pool();
+    let mut out = vec![(
+        "registry".to_owned(),
+        reseal_rows(&registry, None, apply)
+            .await
+            .map_err(|e| e.to_string()),
+    )];
+    let mut orgs: Vec<Org> = Org::objects().fetch(&registry).await?;
+    orgs.sort_by(|a, b| a.slug.cmp(&b.slug));
+    for org in orgs {
+        let (Some(tenant), Ok((pool, own))) = (
+            crate::core::tenant::TenantSlug::of(&org),
+            pools.operator_pool_dyn(&org).await,
+        ) else {
+            out.push((org.slug, Err("cannot reach the tenant".to_owned())));
+            continue;
+        };
+        let rows = reseal_rows(&pool, Some(tenant.org_id), apply)
+            .await
+            .map_err(|e| e.to_string());
+        if own {
+            pool.close().await;
+        } else {
+            pools.invalidate(&org.slug).await;
+        }
+        out.push((org.slug, rows));
+    }
+    Ok(out)
 }

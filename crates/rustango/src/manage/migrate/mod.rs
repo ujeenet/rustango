@@ -61,6 +61,8 @@ pub(crate) mod fixtures;
 mod flush;
 mod generate;
 mod info;
+#[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
+pub(crate) mod jobs;
 mod makemigrations;
 mod migrate;
 mod prune;
@@ -312,6 +314,10 @@ async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
             )))
         }
         "sendtestemail" => crate::migrate::boxed(|| sendtestemail_cmd(&args[1..], writer)).await,
+        #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
+        "reseal-jobs" => {
+            crate::migrate::boxed(|| jobs::reseal_jobs_cmd(pool, &args[1..], writer)).await
+        }
         // v0.38 — `inspectdb` is tri-dialect: PG + MySQL via
         // `information_schema`, SQLite via `PRAGMA table_info` +
         // `sqlite_master`. Dispatch happens inside `inspectdb_cmd`.
@@ -436,6 +442,14 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
             "      Idempotent CREATE TABLE IF NOT EXISTS for DatabaseCache."
         )?;
         writeln!(w, "      Default table: rustango_cache. Safe to re-run.\n")?;
+    }
+    #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
+    {
+        writeln!(w, "  reseal-jobs [--apply]")?;
+        writeln!(
+            w,
+            "      Re-seal sealed job payloads with the current key (dry run without --apply).\n"
+        )?;
     }
     writeln!(
         w,
