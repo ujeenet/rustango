@@ -1649,17 +1649,17 @@ Consulta el contenido JSON:
 ```rust
 use rustango::core::{Expr, Op, SqlValue, WhereExpr};
 use rustango::core::funcs::json_path;
-use rustango::core::F;
+use rustango::core::{JsonAs, F};
 
 let with_email = Event::objects()
     .where_(Event::data.json_contains(serde_json::json!({"email_set": true})))
     .fetch(&pool).await?;
 
-// Path extract — `json_path(F("data"), &["type"], true)` builds the
+// Path extract — `json_path(F("data"), &["type"], JsonAs::Text)` builds the
 // `data ->> 'type'` text-extract LHS; compare it via `where_raw`.
 let typed = Event::objects()
     .where_raw(WhereExpr::ExprCompare {
-        lhs: json_path(F("data"), &["type"], true),
+        lhs: json_path(F("data"), &["type"], JsonAs::Text),
         op: Op::Eq,
         rhs: Expr::Literal(SqlValue::String("user.created".into())),
     })

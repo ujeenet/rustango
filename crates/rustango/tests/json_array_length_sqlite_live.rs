@@ -7,7 +7,7 @@
 //! SQLite's `json_array_length`.
 
 use rustango::core::funcs::json_array_length;
-use rustango::core::{Expr, Op, SqlValue, WhereExpr, F};
+use rustango::core::{Expr, JsonAs, Op, SqlValue, WhereExpr, F};
 use rustango::query::QuerySet;
 use rustango::sql::{sqlx, Auto, FetcherPool, Pool};
 use rustango::Model;
@@ -64,11 +64,11 @@ async fn where_json_length_gt_filters_correctly() {
     use rustango::core::funcs::json_path;
 
     // `data` is the whole JSON object; `tags` is the array we care
-    // about. `json_path(data, &["tags"], false)` emits the path
+    // about. `json_path(data, &["tags"], JsonAs::Json)` emits the path
     // operator that returns the nested array as JSON, then
     // `json_array_length` counts its elements.
     let q = QuerySet::<Doc>::default().where_raw(WhereExpr::ExprCompare {
-        lhs: json_array_length(json_path(F("data"), &["tags"], false)),
+        lhs: json_array_length(json_path(F("data"), &["tags"], JsonAs::Json)),
         op: Op::Gt,
         rhs: Expr::Literal(SqlValue::I64(1)),
     });
@@ -89,7 +89,7 @@ async fn where_json_length_eq_zero_finds_empty_arrays() {
     use rustango::core::funcs::json_path;
 
     let q = QuerySet::<Doc>::default().where_raw(WhereExpr::ExprCompare {
-        lhs: json_array_length(json_path(F("data"), &["tags"], false)),
+        lhs: json_array_length(json_path(F("data"), &["tags"], JsonAs::Json)),
         op: Op::Eq,
         rhs: Expr::Literal(SqlValue::I64(0)),
     });

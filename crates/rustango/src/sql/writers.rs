@@ -3024,11 +3024,7 @@ fn write_expr(
                 .expect("Expr::Aggregate emitted outside any scope frame");
             write_aggregate_expr(b, agg, model)
         }
-        Expr::JsonPath {
-            source,
-            path,
-            as_text,
-        } => write_json_path(b, source, path, *as_text),
+        Expr::JsonPath { source, path, as_ } => write_json_path(b, source, path, *as_),
     }
 }
 
@@ -3089,20 +3085,31 @@ fn write_pg_utc_arg(b: &mut Sql<'_>, arg: &crate::core::Expr) -> Result<(), SqlE
 
 /// Emit a JSON-path traversal.
 ///
-/// Postgres chains `->` operators, ending in `->>` when `as_text`,
-/// and binds each key as a parameter.
+/// Postgres chains `->` operators, ending in `->>` for [`JsonAs::Text`].
+/// Keys are inlined, so an expression index on the same path matches.
 ///
 /// MySQL and SQLite use one `json_extract` call with a path string
 /// like `$."k1"."k2"[0]`. Both require a literal there, so the path is
 /// inlined. To keep that safe, keys must match `[A-Za-z0-9_]`;
 /// anything else returns `OpNotSupportedInDialect`.
+///
+/// [`JsonAs::Text`]: crate::core::JsonAs::Text
 fn write_json_path(
     b: &mut Sql<'_>,
     source: &crate::core::Expr,
     path: &[crate::core::JsonPathStep],
-    as_text: bool,
+    as_: crate::core::JsonAs,
 ) -> Result<(), SqlError> {
-    use crate::core::{JsonPathStep, SqlValue};
+    use crate::core::{JsonAs, JsonPathStep};
+    let as_text = match as_ {
+        JsonAs::Json => false,
+        JsonAs::Text => true,
+        _ => {
+            return Err(SqlError::TypedJsonPath {
+                reason: "String, Number and Bool only type a comparison; read with Text or Json",
+            })
+        }
+    };
     let kind = b.d.kind();
     if kind == DialectKind::Postgres {
         check_json_path(path, kind.name())?;
@@ -3114,9 +3121,11 @@ fn write_json_path(
             let op = if is_last && as_text { " ->> " } else { " -> " };
             b.sql.push_str(op);
             match step {
+                // A text literal, so a digit key stays a key. The safe set keeps `'` out.
                 JsonPathStep::Key(k) => {
-                    b.params.push(SqlValue::String(k.clone()));
-                    b.d.push_placeholder(&mut b.sql, b.params.len());
+                    b.sql.push('\'');
+                    b.sql.push_str(k);
+                    b.sql.push('\'');
                 }
                 JsonPathStep::Index(n) => {
                     // Inline the integer. Bound as a parameter, PG
@@ -3172,8 +3181,7 @@ fn write_json_path(
     Ok(())
 }
 
-/// Refuse an empty path or an unsafe key. MySQL and SQLite inline the
-/// key, so it must be safe; PG binds it but uses the same rule.
+/// Refuse an empty path or an unsafe key: every backend inlines the key.
 fn check_json_path(
     path: &[crate::core::JsonPathStep],
     dialect: &'static str,
@@ -3197,6 +3205,349 @@ fn check_json_path(
             }
         }
     }
+    Ok(())
+}
+
+/// `<typed JSON path> <op> <rhs>`. It matches only a value of the path's
+/// JSON type and is never NULL, so `NOT` is its exact complement. A
+/// missing key and a JSON null match only `IS NULL`. Keys are inlined and
+/// the source is written once per use, so bind order follows the text.
+fn write_typed_json_compare(
+    b: &mut Sql<'_>,
+    source: &crate::core::Expr,
+    path: &[crate::core::JsonPathStep],
+    as_: crate::core::JsonAs,
+    op: Op,
+    rhs: &crate::core::Expr,
+) -> Result<(), SqlError> {
+    use crate::core::{Expr, JsonAs, JsonPathStep};
+    check_json_path(path, b.d.name())?;
+    let bad = |reason| Err(SqlError::TypedJsonPath { reason });
+    let Expr::Literal(v) = rhs else {
+        return bad("the right side must be a literal");
+    };
+    let is_null = match (op, v) {
+        (Op::IsNull, SqlValue::Bool(n)) => Some(*n),
+        (Op::IsNull, _) => return Err(SqlError::IsNullRequiresBool),
+        (Op::Eq, SqlValue::Null) => Some(true),
+        (Op::Ne, SqlValue::Null) => Some(false),
+        _ => None,
+    };
+    if let Some(is_null) = is_null {
+        return write_json_type_test(b, source, path, None, !is_null);
+    }
+    let fits = |v: &SqlValue| match as_ {
+        JsonAs::Number => matches!(
+            v,
+            SqlValue::I16(_)
+                | SqlValue::I32(_)
+                | SqlValue::I64(_)
+                | SqlValue::F32(_)
+                | SqlValue::F64(_)
+                | SqlValue::Decimal(_)
+        ),
+        JsonAs::String => matches!(v, SqlValue::String(_)),
+        JsonAs::Bool => matches!(v, SqlValue::Bool(_)),
+        _ => false,
+    };
+    let values: Vec<&SqlValue> = match v {
+        SqlValue::List(items) => items.iter().collect(),
+        v => vec![v],
+    };
+    if !values.iter().all(|v| fits(v)) {
+        return bad("the value is not of the path's JSON type");
+    }
+    let like = matches!(
+        op,
+        Op::Like | Op::NotLike | Op::LikeEscaped | Op::ILike | Op::NotILike | Op::ILikeEscaped
+    );
+    let list = matches!(op, Op::In | Op::NotIn);
+    match op {
+        Op::Eq | Op::Ne if as_ == JsonAs::Bool => {}
+        Op::Eq | Op::Ne | Op::Lt | Op::Lte | Op::Gt | Op::Gte if as_ != JsonAs::Bool => {}
+        Op::In | Op::NotIn => {}
+        _ if like && as_ == JsonAs::String => {}
+        _ => return bad("this op does not fit the path's JSON type"),
+    }
+    if list != matches!(v, SqlValue::List(_)) {
+        return Err(SqlError::InRequiresList);
+    }
+    if list && values.is_empty() {
+        if op == Op::In {
+            write_empty_in(b, op);
+            return Ok(());
+        }
+        return write_json_type_test(b, source, path, Some(as_), false);
+    }
+    let kind = b.d.kind();
+    // PG `exact` is containment, which a GIN index on the column serves.
+    let keys_only = path.iter().all(|s| matches!(s, JsonPathStep::Key(_)));
+    if kind == DialectKind::Postgres && op == Op::Eq && keys_only {
+        b.sql.push('(');
+        write_expr(b, source, None)?;
+        b.sql.push_str(" IS NOT NULL AND ");
+        write_expr(b, source, None)?;
+        b.sql.push_str(" @> ");
+        for step in path {
+            if let JsonPathStep::Key(k) = step {
+                b.sql.push_str("jsonb_build_object('");
+                b.sql.push_str(k);
+                b.sql.push_str("', ");
+            }
+        }
+        write_pg_jsonb_value(b, as_, v.clone())?;
+        for _ in path {
+            b.sql.push(')');
+        }
+        b.sql.push(')');
+        return Ok(());
+    }
+    b.sql.push('(');
+    write_json_type_test(b, source, path, Some(as_), false)?;
+    b.sql.push_str(" AND ");
+    let start = b.sql.len();
+    write_typed_json_operand(b, source, path, as_)?;
+    if like {
+        let lhs = b.sql.split_off(start);
+        let SqlValue::String(_) = v else {
+            return bad("a LIKE pattern must be a string");
+        };
+        if matches!(op, Op::ILike | Op::NotILike | Op::ILikeEscaped) {
+            let p = b.bind(v.clone());
+            b.d.write_ilike_typed(&mut b.sql, &lhs, None, &p, op == Op::NotILike);
+            if op == Op::ILikeEscaped {
+                b.sql.push_str(LIKE_ESCAPE_CLAUSE);
+            }
+        } else {
+            write_like(
+                b,
+                &lhs,
+                None,
+                v.clone(),
+                op == Op::NotLike,
+                op == Op::LikeEscaped,
+            );
+        }
+        b.sql.push(')');
+        return Ok(());
+    }
+    b.sql.push_str(match op {
+        Op::Eq => " = ",
+        Op::Ne => " <> ",
+        Op::Lt => " < ",
+        Op::Lte => " <= ",
+        Op::Gt => " > ",
+        Op::Gte => " >= ",
+        Op::In => " IN (",
+        _ => " NOT IN (",
+    });
+    for (i, v) in values.into_iter().enumerate() {
+        if i > 0 {
+            b.sql.push_str(", ");
+        }
+        write_typed_json_value(b, as_, v.clone())?;
+    }
+    if list {
+        b.sql.push(')');
+    }
+    b.sql.push(')');
+    Ok(())
+}
+
+/// `<JSON type of the path> [NOT] IN (<names>)`, never NULL: a missing key,
+/// a SQL NULL column and (SQLite) invalid JSON read as JSON null. `None`
+/// tests for null.
+fn write_json_type_test(
+    b: &mut Sql<'_>,
+    source: &crate::core::Expr,
+    path: &[crate::core::JsonPathStep],
+    as_: Option<crate::core::JsonAs>,
+    negated: bool,
+) -> Result<(), SqlError> {
+    use crate::core::JsonAs;
+    let kind = b.d.kind();
+    let names: &[&str] = match (kind, as_) {
+        (DialectKind::Postgres, None) => &["null"],
+        (DialectKind::Postgres, Some(JsonAs::Number)) => &["number"],
+        (DialectKind::Postgres, Some(JsonAs::String)) => &["string"],
+        (DialectKind::Postgres, Some(_)) => &["boolean"],
+        (DialectKind::Mysql, None) => &["NULL"],
+        // MariaDB reports only INTEGER and DOUBLE.
+        (DialectKind::Mysql, Some(JsonAs::Number)) => {
+            &["INTEGER", "UNSIGNED INTEGER", "DECIMAL", "DOUBLE"]
+        }
+        (DialectKind::Mysql, Some(JsonAs::String)) => &["STRING"],
+        (DialectKind::Mysql, Some(_)) => &["BOOLEAN"],
+        (_, None) => &["null"],
+        (_, Some(JsonAs::Number)) => &["integer", "real"],
+        (_, Some(JsonAs::String)) => &["text"],
+        (_, Some(_)) => &["true", "false"],
+    };
+    b.sql.push_str("COALESCE(");
+    match kind {
+        DialectKind::Postgres => {
+            b.sql.push_str("jsonb_typeof(");
+            write_json_path(b, source, path, JsonAs::Json)?;
+            b.sql.push(')');
+        }
+        DialectKind::Mysql => {
+            b.sql.push_str("JSON_TYPE(");
+            write_json_path(b, source, path, JsonAs::Json)?;
+            b.sql.push(')');
+        }
+        _ => {
+            // `json_type` raises on invalid JSON; CASE is evaluated lazily.
+            let p = json_path_text(path, kind)?;
+            b.sql.push_str("CASE WHEN json_valid(");
+            write_expr(b, source, None)?;
+            b.sql.push_str(") THEN json_type(");
+            write_expr(b, source, None)?;
+            b.sql.push_str(", '");
+            b.sql.push_str(&p);
+            b.sql.push_str("') END");
+        }
+    }
+    b.sql.push_str(if kind == DialectKind::Mysql {
+        ", 'NULL')"
+    } else {
+        ", 'null')"
+    });
+    b.sql.push_str(if negated { " NOT IN (" } else { " IN (" });
+    for (i, n) in names.iter().enumerate() {
+        if i > 0 {
+            b.sql.push_str(", ");
+        }
+        b.sql.push('\'');
+        b.sql.push_str(n);
+        b.sql.push('\'');
+    }
+    b.sql.push(')');
+    Ok(())
+}
+
+/// The left side of a typed comparison. MySQL compares the JSON value
+/// itself (exact for integers); MariaDB's JSON is text, so it reads a DECIMAL.
+fn write_typed_json_operand(
+    b: &mut Sql<'_>,
+    source: &crate::core::Expr,
+    path: &[crate::core::JsonPathStep],
+    as_: crate::core::JsonAs,
+) -> Result<(), SqlError> {
+    use crate::core::JsonAs;
+    let kind = b.d.kind();
+    match kind {
+        DialectKind::Postgres => {
+            let read = if as_ == JsonAs::String {
+                JsonAs::Text
+            } else {
+                JsonAs::Json
+            };
+            write_json_path(b, source, path, read)
+        }
+        DialectKind::Mysql => {
+            let p = json_path_text(path, kind)?;
+            let (open, close) = match as_ {
+                JsonAs::String => ("JSON_UNQUOTE(JSON_EXTRACT(", "))"),
+                JsonAs::Number => ("", ""),
+                _ => ("JSON_EXTRACT(", ")"),
+            };
+            if as_ == JsonAs::Number {
+                super::mysql::ByServer {
+                    mysql: "JSON_EXTRACT(",
+                    mariadb: "CAST(JSON_VALUE(",
+                }
+                .write(&mut b.sql);
+            }
+            b.sql.push_str(open);
+            write_expr(b, source, None)?;
+            b.sql.push_str(", '");
+            b.sql.push_str(&p);
+            b.sql.push('\'');
+            b.sql.push_str(close);
+            if as_ == JsonAs::Number {
+                b.sql.push(')');
+                super::mysql::ByServer {
+                    mysql: "",
+                    mariadb: "AS DECIMAL(65,30))",
+                }
+                .write(&mut b.sql);
+            }
+            Ok(())
+        }
+        _ => write_json_path(b, source, path, JsonAs::Json),
+    }
+}
+
+/// One bound value on the right of a typed comparison.
+fn write_typed_json_value(
+    b: &mut Sql<'_>,
+    as_: crate::core::JsonAs,
+    v: SqlValue,
+) -> Result<(), SqlError> {
+    use crate::core::JsonAs;
+    match (b.d.kind(), as_) {
+        (DialectKind::Postgres, JsonAs::Number | JsonAs::Bool) => write_pg_jsonb_value(b, as_, v)?,
+        (DialectKind::Mysql, JsonAs::Number) => {
+            b.sql.push_str("CAST(");
+            b.write_bind(number_text(v)?);
+            b.sql.push_str(" AS DECIMAL(65,30))");
+        }
+        // JSON_UNQUOTE gives utf8mb4_bin; a `_ci` bind would make `=` case-blind.
+        (DialectKind::Mysql, JsonAs::String) => {
+            b.write_bind(v);
+            b.sql.push_str(" COLLATE utf8mb4_bin");
+        }
+        // MySQL compares JSON `true` with a JSON value; MariaDB with the text.
+        (DialectKind::Mysql, JsonAs::Bool) => {
+            let v = match v {
+                SqlValue::Bool(t) => SqlValue::Json(serde_json::Value::Bool(t)),
+                v => v,
+            };
+            b.write_bind(v);
+        }
+        _ => b.write_bind(v),
+    }
+    Ok(())
+}
+
+/// A number bound as its exact decimal text. One bind type for every number
+/// keeps a cached prepared statement from re-reading an `i64` as a double.
+fn number_text(v: SqlValue) -> Result<SqlValue, SqlError> {
+    let text = match v {
+        SqlValue::I16(n) => n.to_string(),
+        SqlValue::I32(n) => n.to_string(),
+        SqlValue::I64(n) => n.to_string(),
+        SqlValue::Decimal(d) => d.to_string(),
+        SqlValue::F32(f) if f.is_finite() => f.to_string(),
+        SqlValue::F64(f) if f.is_finite() => f.to_string(),
+        _ => {
+            return Err(SqlError::TypedJsonPath {
+                reason: "a JSON number must be finite",
+            })
+        }
+    };
+    Ok(SqlValue::String(text))
+}
+
+/// `to_jsonb(CAST(<bind> AS <type>))`, so `jsonb` compares by JSON value.
+fn write_pg_jsonb_value(
+    b: &mut Sql<'_>,
+    as_: crate::core::JsonAs,
+    v: SqlValue,
+) -> Result<(), SqlError> {
+    use crate::core::JsonAs;
+    let v = if as_ == JsonAs::Number {
+        number_text(v)?
+    } else {
+        v
+    };
+    b.sql.push_str("to_jsonb(CAST(");
+    b.write_bind(v);
+    b.sql.push_str(match as_ {
+        JsonAs::Number => " AS numeric))",
+        JsonAs::Bool => " AS boolean))",
+        _ => " AS text))",
+    });
     Ok(())
 }
 
@@ -3261,7 +3612,7 @@ fn write_sqlite_json_value_eq(
         Expr::JsonPath {
             source,
             path,
-            as_text: false,
+            as_: crate::core::JsonAs::Json,
         },
         Expr::Literal(SqlValue::Json(v)),
         Op::Eq | Op::Ne,
@@ -5514,6 +5865,11 @@ fn write_expr_compare(
 ) -> Result<(), SqlError> {
     use crate::core::{Expr, Op};
 
+    if let Expr::JsonPath { source, path, as_ } = lhs {
+        if as_.is_typed() {
+            return write_typed_json_compare(b, source, path, *as_, op, rhs);
+        }
+    }
     if let Expr::Literal(v) = rhs {
         if let Some(test) = null_test(op, v) {
             write_expr(b, lhs, None)?;
@@ -5686,7 +6042,7 @@ fn write_compare_rhs(
     rhs: &crate::core::Expr,
 ) -> Result<(), SqlError> {
     use crate::core::Expr;
-    let (Expr::JsonPath { as_text, .. }, Expr::Literal(v)) = (lhs, rhs) else {
+    let (Expr::JsonPath { as_, .. }, Expr::Literal(v)) = (lhs, rhs) else {
         // A relation lookup on a citext column needs its cast too.
         let cast = match lhs {
             Expr::Column(c) if !matches!(b.qualifier(), Some(Qualifier::Join(_))) => {
@@ -5699,6 +6055,7 @@ fn write_compare_rhs(
         };
         return write_expr(b, rhs, cast);
     };
+    let as_text = *as_ == crate::core::JsonAs::Text;
     let (open, close) = match (as_text, v) {
         _ if b.d.kind() != DialectKind::Sqlite => return write_expr(b, rhs, None),
         (false, SqlValue::Json(_)) => ("json_extract(", ", '$')"),

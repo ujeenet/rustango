@@ -3349,6 +3349,10 @@ fn resolve_one_pending(
         PendingFilter::Negated(inner) => {
             WhereExpr::Not(Box::new(resolve_one_pending(model, *inner)?))
         }
+        // A JSON key path needs no JOIN, so it works here too.
+        PendingFilter::RelationSpan { raw_key, value } if json_key_field(model, &raw_key) => {
+            json_key_filter(model, &raw_key, value)?
+        }
         // `lower_relation_spans` turns spans into `Expr` plus JOINs on
         // the SELECT path. One arriving here means update / delete /
         // aggregate, which cannot carry a JOIN. Resolve it first to
@@ -3379,6 +3383,116 @@ fn resolve_filter(model: &'static ModelSchema, raw: RawFilter) -> Result<Filter,
         column: field.column,
         op: raw.op,
         value: raw.value,
+    })
+}
+
+/// Whether `raw_key` starts with a JSON field of `model`, so its other
+/// segments are key-path steps rather than a relation span.
+fn json_key_field(model: &'static ModelSchema, raw_key: &str) -> bool {
+    raw_key.split_once("__").is_some_and(|(first, _)| {
+        model
+            .field(first)
+            .is_some_and(|f| f.ty == crate::core::FieldType::Json)
+    })
+}
+
+/// `data__a__b[__op]` on a JSON field. The middle segments are keys, the
+/// last is an op when it is a lookup suffix; the value's type picks the
+/// [`crate::core::JsonAs`]. A key that looks like a suffix needs `funcs::json_path`.
+fn json_key_filter(
+    model: &'static ModelSchema,
+    raw_key: &str,
+    value: SqlValue,
+) -> Result<WhereExpr, QueryError> {
+    let (name, rest) = raw_key.split_once("__").unwrap_or((raw_key, ""));
+    let field = model.field(name).ok_or_else(|| QueryError::UnknownField {
+        model: model.name,
+        field: name.to_owned(),
+    })?;
+    json_key_where(Expr::Column(field.column), name, rest, value)
+}
+
+/// The predicate for `<field>__<rest>` on the JSON `source`, shared with the
+/// ViewSet and ListView `filter_json_paths`.
+pub(crate) fn json_key_where(
+    source: Expr,
+    field: &str,
+    rest: &str,
+    value: SqlValue,
+) -> Result<WhereExpr, QueryError> {
+    use crate::core::{JsonAs, JsonPathStep};
+    let segs: Vec<&str> = rest.split("__").collect();
+    let unknown = || QueryError::UnknownLookup {
+        field: field.to_owned(),
+        suffix: rest.to_owned(),
+    };
+    let (keys, suffix) = match segs.split_last() {
+        Some((last, keys)) if !keys.is_empty() && is_lookup_suffix(last) => (keys, *last),
+        _ => (&segs[..], "exact"),
+    };
+    if keys.iter().any(|k| k.is_empty() || is_lookup_suffix(k)) {
+        return Err(unknown());
+    }
+    let (op, value) = match parse_lookup(&format!("{field}__{suffix}"), value)? {
+        ParsedLookup::Raw { op, value, .. } => (op, value),
+        _ => return Err(unknown()),
+    };
+    let scalar = |v: &SqlValue| match v {
+        SqlValue::I16(_)
+        | SqlValue::I32(_)
+        | SqlValue::I64(_)
+        | SqlValue::F32(_)
+        | SqlValue::F64(_)
+        | SqlValue::Decimal(_) => Some(JsonAs::Number),
+        SqlValue::String(_) => Some(JsonAs::String),
+        SqlValue::Bool(_) => Some(JsonAs::Bool),
+        _ => None,
+    };
+    let as_ = match (op, &value) {
+        (Op::IsNull, _) | (Op::Eq | Op::Ne, SqlValue::Null) => Some(JsonAs::Bool),
+        (Op::Eq | Op::Ne | Op::JsonContains, SqlValue::Json(_)) => Some(JsonAs::Json),
+        (Op::In | Op::NotIn, SqlValue::List(items)) => match items.split_first() {
+            None => Some(JsonAs::String),
+            Some((first, others)) => {
+                scalar(first).filter(|t| others.iter().all(|v| scalar(v) == Some(*t)))
+            }
+        },
+        (
+            Op::Eq
+            | Op::Ne
+            | Op::Gt
+            | Op::Gte
+            | Op::Lt
+            | Op::Lte
+            | Op::LikeEscaped
+            | Op::ILikeEscaped,
+            v,
+        ) => scalar(v),
+        _ => return Err(unknown()),
+    };
+    // A bool takes only `exact`, `ne`, `in` and `isnull`.
+    let as_ = as_.filter(|t| {
+        *t != JsonAs::Bool || matches!(op, Op::Eq | Op::Ne | Op::IsNull | Op::In | Op::NotIn)
+    });
+    let Some(as_) = as_ else {
+        return Err(QueryError::InvalidLookupValue {
+            field: field.to_owned(),
+            suffix: rest.to_owned(),
+            expected: "a number, string or bool (a list of one of them for `in`), or JSON for `exact` / `contains`",
+            actual: sql_value_shape_name(&value),
+        });
+    };
+    Ok(WhereExpr::ExprCompare {
+        lhs: Expr::JsonPath {
+            source: Box::new(source),
+            path: keys
+                .iter()
+                .map(|k| JsonPathStep::Key((*k).to_owned()))
+                .collect(),
+            as_,
+        },
+        op,
+        rhs: Expr::Literal(value),
     })
 }
 
@@ -3661,6 +3775,9 @@ fn convert_relation_span(
     joins: &mut Vec<crate::core::Join>,
 ) -> Result<PendingFilter, QueryError> {
     Ok(match pf {
+        PendingFilter::RelationSpan { raw_key, value } if json_key_field(model, &raw_key) => {
+            PendingFilter::Expr(json_key_filter(model, &raw_key, value)?)
+        }
         PendingFilter::RelationSpan { raw_key, value } => {
             let (jns, predicate) = resolve_span(model, &raw_key, value)?;
             for j in jns {

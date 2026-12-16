@@ -4,6 +4,14 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- JSON key-path lookups: `filter("data__user__age__gte", 18)`, typed by the value, with the same missing-key and null answers on every backend. `ViewSet::filter_json_paths` and `ListView::filter_json_paths` open listed paths to query strings, parsed to a declared type.
+
+### Changed
+
+- `Expr::JsonPath` and `funcs::json_path` take a `JsonAs` instead of `as_text: bool`; its `String`, `Number` and `Bool` reads type a comparison. On PostgreSQL the path keys are inlined, so an expression index on the same path matches.
+
 ### Fixed
 
 - m2m `set` on MySQL no longer fails with a duplicate key when a concurrent `add` commits the same link: its re-check is a locking read.

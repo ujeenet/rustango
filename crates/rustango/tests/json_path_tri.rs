@@ -24,7 +24,7 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use rustango::core::funcs::{json_path, json_path_indexed};
-use rustango::core::{Expr, JsonPathStep, Op, SqlValue, WhereExpr, F};
+use rustango::core::{Expr, JsonAs, JsonPathStep, Op, SqlValue, WhereExpr, F};
 use rustango::sql::{explain_pool, Auto, ExplainOptions, Pool};
 use rustango::{tri_dialect_test, Model};
 
@@ -82,11 +82,15 @@ async fn assert_expr_executes(pool: &Pool, e: Expr) {
 }
 
 async fn a_single_key_path_executes(pool: &Pool) {
-    assert_expr_executes(pool, json_path(F("data"), &["city"], true)).await;
+    assert_expr_executes(pool, json_path(F("data"), &["city"], JsonAs::Text)).await;
 }
 
 async fn a_nested_key_path_executes(pool: &Pool) {
-    assert_expr_executes(pool, json_path(F("data"), &["address", "city"], true)).await;
+    assert_expr_executes(
+        pool,
+        json_path(F("data"), &["address", "city"], JsonAs::Text),
+    )
+    .await;
 }
 
 /// Array indexing is where the three spellings diverge most — `->0`,
@@ -102,7 +106,7 @@ async fn an_array_indexed_path_executes(pool: &Pool) {
                 JsonPathStep::Index(0),
                 JsonPathStep::Key("name".into()),
             ],
-            true,
+            JsonAs::Text,
         ),
     )
     .await;
@@ -122,7 +126,7 @@ async fn count_text_eq(pool: &Pool, key: &str, s: &str) -> i64 {
     use rustango::sql::CounterPool as _;
     rustango::query::QuerySet::<Demo>::default()
         .where_raw(WhereExpr::ExprCompare {
-            lhs: json_path(F("data"), &[key], true),
+            lhs: json_path(F("data"), &[key], JsonAs::Text),
             op: Op::Eq,
             rhs: Expr::Literal(SqlValue::String(s.into())),
         })
@@ -216,7 +220,11 @@ async fn count_path(pool: &Pool, key: &str, as_text: bool, op: Op, v: SqlValue) 
     use rustango::sql::CounterPool as _;
     rustango::query::QuerySet::<Demo>::default()
         .where_raw(WhereExpr::ExprCompare {
-            lhs: json_path(F("data"), &[key], as_text),
+            lhs: json_path(
+                F("data"),
+                &[key],
+                if as_text { JsonAs::Text } else { JsonAs::Json },
+            ),
             op,
             rhs: Expr::Literal(v),
         })
@@ -509,6 +517,227 @@ async fn string_contains_lookup_on_a_json_column(pool: &Pool) {
     }
 }
 
+/// Rows for the key-path matrix, each labelled by `t`.
+async fn seed_key_paths(pool: &Pool) {
+    for data in [
+        serde_json::json!({"t": "int5", "a": {"b": 5}}),
+        serde_json::json!({"t": "dec5", "a": {"b": 5.0}}),
+        serde_json::json!({"t": "str5", "a": {"b": "5"}}),
+        serde_json::json!({"t": "null", "a": {"b": null}}),
+        serde_json::json!({"t": "missing", "a": {}}),
+        serde_json::json!({"t": "array", "a": {"b": [5, 6]}}),
+        serde_json::json!({"t": "true", "a": {"b": true}}),
+        serde_json::json!({"t": "hello", "a": {"b": "Hello"}}),
+        serde_json::json!({"t": "big", "a": {"b": 9_007_199_254_740_993_i64}}),
+        serde_json::json!({"t": "digit", "0": {"b": 1}}),
+        serde_json::json!({"t": "gt", "gt": {"b": 1}}),
+    ] {
+        Demo {
+            id: Auto::Unset,
+            data,
+        }
+        .insert(pool)
+        .await
+        .expect("seed");
+    }
+}
+
+/// The `t` labels of rows matching `key = v`, sorted; `exclude` negates.
+async fn labels(pool: &Pool, key: &str, v: SqlValue, exclude: bool) -> Vec<String> {
+    use rustango::sql::FetcherPool as _;
+    let qs = rustango::query::QuerySet::<Demo>::default();
+    let qs = if exclude {
+        qs.exclude(key, v)
+    } else {
+        qs.filter(key, v)
+    };
+    let rows: Vec<Demo> = qs
+        .fetch(pool)
+        .await
+        .unwrap_or_else(|e| panic!("{key}: {e}"));
+    let mut out: Vec<String> = rows
+        .iter()
+        .filter_map(|r| r.data.get("t").and_then(|t| t.as_str()).map(str::to_owned))
+        .collect();
+    out.sort();
+    out
+}
+
+/// `data__a__b[__op]`: typed by the value, missing / null / other types
+/// never match a comparison, and `exclude` is the exact complement.
+async fn key_path_lookups_match_the_null_table(pool: &Pool) {
+    seed_key_paths(pool).await;
+    let l = |k: &'static str, v: SqlValue| labels(pool, k, v, false);
+    let v = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        l("data__a__b", SqlValue::I64(5)).await,
+        v(&["dec5", "int5"])
+    );
+    assert_eq!(
+        l("data__a__b__exact", SqlValue::F64(5.0)).await,
+        v(&["dec5", "int5"])
+    );
+    assert_eq!(l("data__a__b__ne", SqlValue::I64(5)).await, v(&["big"]));
+    assert_eq!(
+        l("data__a__b__gt", SqlValue::I64(4)).await,
+        v(&["big", "dec5", "int5"])
+    );
+    assert_eq!(
+        l("data__a__b__lt", SqlValue::F64(5.5)).await,
+        v(&["dec5", "int5"])
+    );
+    assert_eq!(
+        l("data__a__b", SqlValue::I64(9_007_199_254_740_993)).await,
+        v(&["big"]),
+        "integers above 2^53 compare exactly"
+    );
+    assert_eq!(
+        l("data__a__b", SqlValue::I64(9_007_199_254_740_992)).await,
+        Vec::<String>::new()
+    );
+    let dec = SqlValue::Decimal("4.99".parse().unwrap());
+    assert_eq!(l("data__a__b__gte", dec).await, v(&["big", "dec5", "int5"]));
+    assert_eq!(
+        l(
+            "data__a__b__in",
+            SqlValue::List(vec![SqlValue::I64(5), SqlValue::I64(7)])
+        )
+        .await,
+        v(&["dec5", "int5"])
+    );
+    assert_eq!(
+        l("data__a__b", SqlValue::String("5".into())).await,
+        v(&["str5"])
+    );
+    assert_eq!(
+        l("data__a__b", SqlValue::String("hello".into())).await,
+        Vec::<String>::new(),
+        "exact is case-sensitive"
+    );
+    assert_eq!(
+        l("data__a__b__iexact", SqlValue::String("hello".into())).await,
+        v(&["hello"])
+    );
+    assert_eq!(
+        l("data__a__b__contains", SqlValue::String("ELL".into())).await,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        l("data__a__b__icontains", SqlValue::String("ELL".into())).await,
+        v(&["hello"])
+    );
+    assert_eq!(
+        l("data__a__b__startswith", SqlValue::String("He".into())).await,
+        v(&["hello"])
+    );
+    assert_eq!(
+        l("data__a__b__ne", SqlValue::String("5".into())).await,
+        v(&["hello"])
+    );
+    assert_eq!(l("data__a__b", SqlValue::Bool(true)).await, v(&["true"]));
+    assert_eq!(
+        l("data__a__b__ne", SqlValue::Bool(false)).await,
+        v(&["true"])
+    );
+    assert_eq!(
+        l("data__a__b__isnull", SqlValue::Bool(true)).await,
+        v(&["digit", "gt", "missing", "null"])
+    );
+    assert_eq!(
+        l("data__a__b__isnull", SqlValue::Bool(false)).await,
+        v(&["array", "big", "dec5", "hello", "int5", "str5", "true"])
+    );
+    assert_eq!(
+        l("data__a__b", SqlValue::Null).await,
+        v(&["digit", "gt", "missing", "null"])
+    );
+    // Digit segments are keys.
+    assert_eq!(l("data__0__b", SqlValue::I64(1)).await, v(&["digit"]));
+    // exclude() is the complement: rows without the key are kept.
+    let all = labels(pool, "data__t__isnull", SqlValue::Bool(false), false).await;
+    let five = l("data__a__b", SqlValue::I64(5)).await;
+    let not_five = labels(pool, "data__a__b", SqlValue::I64(5), true).await;
+    assert_eq!(not_five.len() + five.len(), all.len(), "{not_five:?}");
+    let not_hello = labels(
+        pool,
+        "data__a__b__icontains",
+        SqlValue::String("ell".into()),
+        true,
+    )
+    .await;
+    assert_eq!(not_hello.len() + 1, all.len(), "{not_hello:?}");
+}
+
+/// A key named like a lookup needs `funcs::json_path`; then it matches.
+async fn a_suffix_named_key_needs_json_path(pool: &Pool) {
+    use rustango::sql::CounterPool as _;
+    seed_key_paths(pool).await;
+    let err = rustango::query::QuerySet::<Demo>::default()
+        .filter("data__gt__b", SqlValue::I64(1))
+        .count(pool)
+        .await;
+    assert!(err.is_err(), "{err:?}");
+    let n = rustango::query::QuerySet::<Demo>::default()
+        .where_raw(WhereExpr::ExprCompare {
+            lhs: json_path(F("data"), &["gt", "b"], JsonAs::Number),
+            op: Op::Eq,
+            rhs: Expr::Literal(SqlValue::I64(1)),
+        })
+        .count(pool)
+        .await
+        .expect("count");
+    assert_eq!(n, 1);
+}
+
+/// Update and delete take key paths too (no JOIN needed).
+async fn key_path_lookups_work_on_update_and_delete(pool: &Pool) {
+    use rustango::sql::CounterPool as _;
+    seed_key_paths(pool).await;
+    let q = rustango::query::QuerySet::<Demo>::default()
+        .filter("data__a__b__gte", SqlValue::I64(5))
+        .compile_delete()
+        .expect("compile");
+    let gone = rustango::sql::delete_pool(&q, pool).await.expect("delete");
+    assert_eq!(gone, 3);
+    let left = rustango::query::QuerySet::<Demo>::default()
+        .count(pool)
+        .await
+        .expect("count");
+    assert_eq!(left, 9);
+}
+
+/// SQLite: invalid JSON text reads as a missing key instead of raising.
+async fn invalid_json_reads_as_missing_on_sqlite(pool: &Pool) {
+    if pool.dialect().kind() != rustango::sql::DialectKind::Sqlite {
+        return;
+    }
+    seed_key_paths(pool).await;
+    rustango::sql::raw_execute_pool(
+        "INSERT INTO json_path_tri_demo (data) VALUES ('not json')",
+        vec![],
+        pool,
+    )
+    .await
+    .expect("seed invalid");
+    use rustango::sql::CounterPool as _;
+    let count = |k: &'static str, v: SqlValue| async move {
+        rustango::query::QuerySet::<Demo>::default()
+            .filter(k, v)
+            .count(pool)
+            .await
+    };
+    assert_eq!(
+        count("data__a__b__gt", SqlValue::I64(4)).await.expect("gt"),
+        3
+    );
+    assert_eq!(
+        count("data__a__b__isnull", SqlValue::Bool(true))
+            .await
+            .expect("isnull"),
+        6
+    );
+}
+
 tri_dialect_test! {
     setup: seeded,
     scenarios: [
@@ -527,5 +756,9 @@ tri_dialect_test! {
         json_text_search_agrees_inside_a_value,
         json_containment_agrees_on_matching_shapes,
         string_contains_lookup_on_a_json_column,
+        key_path_lookups_match_the_null_table,
+        a_suffix_named_key_needs_json_path,
+        key_path_lookups_work_on_update_and_delete,
+        invalid_json_reads_as_missing_on_sqlite,
     ],
 }

@@ -26,6 +26,12 @@ pub enum SqlError {
     #[error("`Op::JsonHasAnyKey` / `Op::JsonHasAllKeys` require `SqlValue::List` of strings")]
     JsonKeysRequiresList,
 
+    /// A [`crate::core::JsonAs`] `String`, `Number` or `Bool` path used
+    /// outside a comparison, or compared with a value or op of another type.
+    #[error("typed JSON path: {reason}")]
+    #[non_exhaustive]
+    TypedJsonPath { reason: &'static str },
+
     /// `Op::JsonContains` / `Op::JsonContainedBy` require `SqlValue::Json`.
     #[error("`Op::JsonContains` / `Op::JsonContainedBy` require `SqlValue::Json`")]
     JsonOpRequiresJson,

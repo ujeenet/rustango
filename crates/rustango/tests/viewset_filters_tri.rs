@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use axum::http::{Request, StatusCode};
 use rustango::core::Model as _;
-use rustango::core::{Filter, ModelSchema, Op, SqlValue, WhereExpr};
+use rustango::core::{Filter, JsonAs, ModelSchema, Op, SqlValue, WhereExpr};
 use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
@@ -27,15 +27,22 @@ pub struct Item {
     pub category_id: Option<i64>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub price: i64,
+    pub meta: serde_json::Value,
 }
 
 async fn seed(pool: &Pool, name: &str, category_id: Option<i64>, at: &str, price: i64) {
+    let meta = match name {
+        "alpha" => serde_json::json!({"status": "open", "n": 3}),
+        "beta" => serde_json::json!({"status": "closed", "n": 10}),
+        _ => serde_json::json!({"n": "x"}),
+    };
     Item {
         id: Auto::default(),
         name: name.into(),
         category_id,
         created_at: at.parse().expect("instant"),
         price,
+        meta,
     }
     .insert(pool)
     .await
@@ -79,6 +86,22 @@ fn app(pool: &Pool) -> axum::Router {
         .filter_backend(price_min)
         .filter_backend_params(&["price__min"])
         .router("/priced", pool.clone()),
+    )
+    .merge(
+        ViewSet::for_model(Item::SCHEMA, &["id", "name"])
+            .allow_anonymous()
+            .filter_fields(&["meta"])
+            .filter_json_paths(&[
+                ("meta__status", JsonAs::String),
+                ("meta__n", JsonAs::Number),
+            ])
+            .router("/meta", pool.clone()),
+    )
+    .merge(
+        ViewSet::for_model(Item::SCHEMA, &["id", "name"])
+            .allow_anonymous()
+            .filter_json_paths(&[("meta__n", JsonAs::Number)])
+            .router("/paths", pool.clone()),
     )
 }
 
@@ -199,6 +222,35 @@ async fn a_nul_byte_in_a_filter_or_search_is_400(pool: &Pool) {
     }
 }
 
+/// `filter_json_paths` opens only the declared full paths, typed.
+async fn json_paths_filter_only_when_declared(pool: &Pool) {
+    for (uri, want) in [
+        ("/meta?meta__status=open", &["alpha"][..]),
+        ("/meta?meta__status__icontains=LOS", &["beta"]),
+        ("/meta?meta__n__gt=5", &["beta"]),
+        ("/meta?meta__n__in=3,10", &["alpha", "beta"]),
+        ("/meta?meta__n__lte=3.5", &["alpha"]),
+        ("/meta?meta__status__isnull=true", &["gamma"]),
+        // Not declared and `meta` is not a filter field here: ignored.
+        ("/paths?meta__status=open", &["alpha", "beta", "gamma"]),
+    ] {
+        let (status, names, body) = get(pool, uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert_eq!(names, want, "{uri}: {body}");
+    }
+    for uri in [
+        "/meta?meta__n=abc",
+        "/meta?meta__n__gt=abc",
+        "/meta?meta__n__contains=1",
+        // `filter_fields(["meta"])` opens no key path.
+        "/meta?meta__other=1",
+        "/meta?meta__status__sub=1",
+    ] {
+        let (status, _, body) = get(pool, uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+    }
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -209,6 +261,7 @@ tri_dialect_test! {
         a_backend_owns_unknown_lookups,
         a_typo_lookup_is_400_with_a_backend,
         a_like_lookup_on_a_number_is_400,
+        json_paths_filter_only_when_declared,
     ],
 }
 
@@ -221,4 +274,20 @@ fn a_nullable_cursor_column_is_refused_at_build_time() {
         &["id", "name", "category_id", "created_at", "price"],
     )
     .cursor_pagination("category_id");
+}
+
+/// A JSON path must start at a JSON field and avoid lookup names.
+#[test]
+fn a_bad_json_path_is_refused_at_build_time() {
+    use rustango::api::viewset::ViewSet;
+    for (path, as_) in [
+        ("name__x", JsonAs::String),
+        ("meta__gt", JsonAs::Number),
+        ("meta__a__b", JsonAs::Json),
+    ] {
+        let r = std::panic::catch_unwind(|| {
+            ViewSet::for_model(Item::SCHEMA, &["id"]).filter_json_paths(&[(path, as_)])
+        });
+        assert!(r.is_err(), "{path}");
+    }
 }

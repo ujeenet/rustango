@@ -68,7 +68,7 @@ const KNOWN_FAILING: &[(&str, &str, &str)] = &[
     ("orm.md", "6de0b562", "// Outer .order_by() / .limit() / .offset() / .select_for_update()"),
     ("orm.md", "7ceb5218", "let tag_ids: Vec<i64> = post.tags_m2m().all(&pool).await?;"),
     ("orm.md", "447a7d9d", "use rustango::orm::audit::{with_source, AuditSource};"),
-    ("orm.md", "861e148c", "use rustango::core::{Expr, Op, SqlValue, WhereExpr};"),
+    ("orm.md", "19ec2d6c", "use rustango::core::{Expr, Op, SqlValue, WhereExpr};"),
     ("orm.md", "a0231746", "use sqlx::sqlite::SqliteConnectOptions;"),
     ("orm.md", "aee99193", "use rustango::core::{Op, SqlValue};"),
     ("orm.md", "ceb8de63", "post.save_partial_typed((Post::title, Post::slug), &pool).await?;"),

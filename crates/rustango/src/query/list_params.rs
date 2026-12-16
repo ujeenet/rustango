@@ -438,3 +438,107 @@ mod tests {
         assert_eq!(clamp_page_size(20, 100, &p), 20);
     }
 }
+
+/// Why a `filter_json_paths` entry cannot be declared: the first segment
+/// is not a JSON field, a key is unsafe or looks like a lookup, or the
+/// type is not one a query string can hold.
+#[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
+pub(crate) fn check_json_filter_path(
+    schema: &'static ModelSchema,
+    path: &str,
+    as_: crate::core::JsonAs,
+) -> Result<(), String> {
+    use crate::core::{FieldType, JsonAs};
+    if !matches!(as_, JsonAs::String | JsonAs::Number | JsonAs::Bool) {
+        return Err(format!("`{path}`: declare JsonAs::String, Number or Bool"));
+    }
+    let Some((name, keys)) = path.split_once("__") else {
+        return Err(format!("`{path}`: expected `<json field>__<key>`"));
+    };
+    if schema.field(name).is_none_or(|f| f.ty != FieldType::Json) {
+        return Err(format!(
+            "`{path}`: `{}` has no JSON field `{name}`",
+            schema.name
+        ));
+    }
+    let safe = |k: &str| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if keys
+        .split("__")
+        .any(|k| !safe(k) || super::is_lookup_suffix(k))
+    {
+        return Err(format!(
+            "`{path}`: a key is outside [A-Za-z0-9_] or looks like a lookup"
+        ));
+    }
+    Ok(())
+}
+
+/// The predicate for a query key on a declared JSON path: the path itself
+/// (`exact`) or, with `lookups`, the path plus one `__lookup`. The text is
+/// parsed to the declared type. `None` when no declared path matches.
+#[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
+pub(crate) fn json_path_filter(
+    schema: &'static ModelSchema,
+    paths: &[(String, crate::core::JsonAs)],
+    key: &str,
+    raw: &str,
+    lookups: bool,
+) -> Option<Result<Option<crate::core::WhereExpr>, String>> {
+    use crate::core::{JsonAs, SqlValue};
+    let (path, as_, lookup) = paths.iter().find_map(|(p, as_)| {
+        let rest = key.strip_prefix(p.as_str())?;
+        match rest.strip_prefix("__") {
+            None if rest.is_empty() => Some((p, *as_, "exact")),
+            // One lookup, never a deeper key: the full path is the allow list.
+            Some(lk) if lookups && !lk.contains("__") && super::is_lookup_suffix(lk) => {
+                Some((p, *as_, lk))
+            }
+            _ => None,
+        }
+    })?;
+    if raw.is_empty() {
+        return Some(Ok(None));
+    }
+    let bad = |what: &str| -> Result<SqlValue, String> { Err(format!("filter `{key}`: {what}")) };
+    let one = |s: &str| -> Result<SqlValue, String> {
+        match as_ {
+            JsonAs::Number => s
+                .parse::<i64>()
+                .map(SqlValue::I64)
+                .or_else(|_| s.parse::<rust_decimal::Decimal>().map(SqlValue::Decimal))
+                .or_else(|_| bad("expects a number")),
+            JsonAs::Bool => match s.to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" => Ok(SqlValue::Bool(true)),
+                "false" | "0" | "no" => Ok(SqlValue::Bool(false)),
+                _ => bad("expects `true` or `false`"),
+            },
+            _ => Ok(SqlValue::String(s.to_owned())),
+        }
+    };
+    let value = match lookup {
+        "in" | "not_in" => split_in_list(raw)
+            .map_err(|e| e.to_string())
+            .and_then(|parts| parts.into_iter().map(one).collect::<Result<Vec<_>, _>>())
+            .map(SqlValue::List),
+        "isnull" => match raw.to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" => Ok(SqlValue::Bool(true)),
+            "false" | "0" | "no" => Ok(SqlValue::Bool(false)),
+            _ => bad("expects `true` or `false`"),
+        },
+        _ => one(raw),
+    };
+    let (name, keys) = path.split_once("__").unwrap_or((path, ""));
+    let Some(field) = schema.field(name) else {
+        return Some(Err(format!("filter `{key}`: unknown field")));
+    };
+    let rest = if lookup == "exact" {
+        keys.to_owned()
+    } else {
+        format!("{keys}__{lookup}")
+    };
+    Some(value.and_then(|v| {
+        super::json_key_where(crate::core::Expr::Column(field.column), name, &rest, v)
+            .map(Some)
+            .map_err(|e| format!("filter `{key}`: {e}"))
+    }))
+}
