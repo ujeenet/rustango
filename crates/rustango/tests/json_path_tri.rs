@@ -666,6 +666,50 @@ async fn key_path_lookups_match_the_null_table(pool: &Pool) {
     )
     .await;
     assert_eq!(not_hello.len() + 1, all.len(), "{not_hello:?}");
+    // Bool and string lists (MySQL chains `=` for JSON `IN`).
+    let bools = |xs: &[bool]| SqlValue::List(xs.iter().map(|b| SqlValue::Bool(*b)).collect());
+    assert_eq!(
+        l("data__a__b__in", bools(&[true, false])).await,
+        v(&["true"])
+    );
+    assert_eq!(l("data__a__b__not_in", bools(&[false])).await, v(&["true"]));
+    let strs =
+        |xs: &[&str]| SqlValue::List(xs.iter().map(|s| SqlValue::String((*s).into())).collect());
+    assert_eq!(
+        l("data__a__b__in", strs(&["5", "Hello", "nope"])).await,
+        v(&["hello", "str5"])
+    );
+    assert_eq!(l("data__a__b__not_in", strs(&["5"])).await, v(&["hello"]));
+    // An empty list: `in` matches nothing, `not_in` every row.
+    let empty = || SqlValue::List(vec![]);
+    assert_eq!(l("data__a__b__in", empty()).await, Vec::<String>::new());
+    assert_eq!(l("data__a__b__not_in", empty()).await, all);
+    assert!(labels(pool, "data__a__b__not_in", empty(), true)
+        .await
+        .is_empty());
+}
+
+/// JSON-valued `exact`, `ne` and `contains` never give NULL: `exclude` is
+/// the exact complement of `filter`, rows with a missing key included.
+async fn json_valued_lookups_have_an_exact_complement(pool: &Pool) {
+    seed_key_paths(pool).await;
+    let all = labels(pool, "data__t__isnull", SqlValue::Bool(false), false)
+        .await
+        .len();
+    for (key, val) in [
+        ("data__a__exact", serde_json::json!({"b": 5})),
+        ("data__a__ne", serde_json::json!({"b": 5})),
+        ("data__a__contains", serde_json::json!({"b": 5})),
+        ("data__a__b__exact", serde_json::json!([5, 6])),
+    ] {
+        let hit = labels(pool, key, SqlValue::Json(val.clone()), false).await;
+        let miss = labels(pool, key, SqlValue::Json(val), true).await;
+        assert_eq!(hit.len() + miss.len(), all, "{key}: {hit:?} + {miss:?}");
+    }
+    // "digit" and "gt" rows have no `a` key: `exclude` keeps them.
+    let val = SqlValue::Json(serde_json::json!({"b": 5}));
+    let miss = labels(pool, "data__a__contains", val, true).await;
+    assert!(miss.contains(&"digit".to_owned()), "{miss:?}");
 }
 
 /// A key named like a lookup needs `funcs::json_path`; then it matches.
@@ -675,8 +719,15 @@ async fn a_suffix_named_key_needs_json_path(pool: &Pool) {
     let err = rustango::query::QuerySet::<Demo>::default()
         .filter("data__gt__b", SqlValue::I64(1))
         .count(pool)
-        .await;
-    assert!(err.is_err(), "{err:?}");
+        .await
+        .expect_err("a lookup-named key is refused");
+    assert!(
+        matches!(
+            err,
+            rustango::sql::ExecError::Query(rustango::core::QueryError::UnknownLookup { .. })
+        ),
+        "{err:?}"
+    );
     let n = rustango::query::QuerySet::<Demo>::default()
         .where_raw(WhereExpr::ExprCompare {
             lhs: json_path(F("data"), &["gt", "b"], JsonAs::Number),
@@ -736,6 +787,27 @@ async fn invalid_json_reads_as_missing_on_sqlite(pool: &Pool) {
             .expect("isnull"),
         6
     );
+    // Nested in OR / NOT the guard still holds: no raise, invalid reads as missing.
+    let typed = |op, v| WhereExpr::ExprCompare {
+        lhs: json_path(F("data"), &["a", "b"], JsonAs::Number),
+        op,
+        rhs: Expr::Literal(v),
+    };
+    let or = rustango::query::QuerySet::<Demo>::default()
+        .where_raw(WhereExpr::Or(vec![
+            typed(Op::Gt, SqlValue::I64(4)),
+            typed(Op::Lt, SqlValue::I64(0)),
+        ]))
+        .count(pool)
+        .await
+        .expect("or");
+    assert_eq!(or, 3);
+    let not = rustango::query::QuerySet::<Demo>::default()
+        .where_raw(WhereExpr::Not(Box::new(typed(Op::Gt, SqlValue::I64(4)))))
+        .count(pool)
+        .await
+        .expect("not");
+    assert_eq!(not, 9, "every row but the three numbers above 4");
 }
 
 tri_dialect_test! {
@@ -757,6 +829,7 @@ tri_dialect_test! {
         json_containment_agrees_on_matching_shapes,
         string_contains_lookup_on_a_json_column,
         key_path_lookups_match_the_null_table,
+        json_valued_lookups_have_an_exact_complement,
         a_suffix_named_key_needs_json_path,
         key_path_lookups_work_on_update_and_delete,
         invalid_json_reads_as_missing_on_sqlite,

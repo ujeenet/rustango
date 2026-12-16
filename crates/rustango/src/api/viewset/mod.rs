@@ -3318,11 +3318,8 @@ fn build_lookup_filter(
         "endswith" => escaped_like("%", "", raw, false),
         "iendswith" => escaped_like("%", "", raw, true),
         "isnull" => {
-            let is_null = match raw.to_ascii_lowercase().as_str() {
-                "true" | "1" | "yes" => true,
-                "false" | "0" | "no" => false,
-                _ => return Err(FilterError::Invalid("expects `true` or `false`".into())),
-            };
+            let is_null = crate::query::list_params::parse_bool_param(raw)
+                .ok_or_else(|| FilterError::Invalid("expects `true` or `false`".into()))?;
             predicate(Op::IsNull, SqlValue::Bool(is_null))
         }
         _ => return Err(FilterError::UnknownLookup),

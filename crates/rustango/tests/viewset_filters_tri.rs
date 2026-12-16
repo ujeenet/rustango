@@ -280,14 +280,22 @@ fn a_nullable_cursor_column_is_refused_at_build_time() {
 #[test]
 fn a_bad_json_path_is_refused_at_build_time() {
     use rustango::api::viewset::ViewSet;
-    for (path, as_) in [
-        ("name__x", JsonAs::String),
-        ("meta__gt", JsonAs::Number),
-        ("meta__a__b", JsonAs::Json),
+    for (path, as_, want) in [
+        ("name__x", JsonAs::String, "has no JSON field"),
+        ("meta__gt", JsonAs::Number, "looks like a lookup"),
+        ("meta__a__b", JsonAs::Json, "declare JsonAs::String"),
     ] {
         let r = std::panic::catch_unwind(|| {
             ViewSet::for_model(Item::SCHEMA, &["id"]).filter_json_paths(&[(path, as_)])
         });
-        assert!(r.is_err(), "{path}");
+        let msg = match r {
+            Ok(_) => panic!("{path}: not refused"),
+            Err(p) => p
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                .unwrap_or_default(),
+        };
+        assert!(msg.contains(want), "{path}: {msg}");
     }
 }

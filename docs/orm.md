@@ -1707,12 +1707,12 @@ and `Text` read a value; `String`, `Number` and `Bool` only type a comparison.
 | `exact`, `ne`, `gt`, … | no | no | no |
 
 `ne` means the key holds a value of that type that differs. A key-path test
-is never NULL, so `exclude` returns exactly the rows `filter` does not.
+is never NULL (JSON-valued `exact`, `ne` and `contains` included), so `exclude` returns exactly the rows `filter` does not. An empty `not_in` list matches every row.
 
 Backend notes:
 
 - `exact` and `ne` on strings are case-sensitive everywhere; the `i*` lookups fold case on both sides.
-- MySQL stores a JSON decimal as a double, and SQLite reads every non-integer as a double; integers compare exactly on all backends. MariaDB compares as `DECIMAL(65,30)`, so a number above 10^35 saturates.
+- MySQL stores a JSON decimal as a double, and SQLite reads every non-integer as a double; integers compare exactly on all backends. MySQL and MariaDB compare the bound number as `DECIMAL(65,30)`; one with more than 35 integer or 30 fractional digits is refused with an error instead of matching rounded.
 - SQLite reads invalid JSON text as a missing key instead of raising.
 - String ranges (`gt` on a string) follow the column collation on PostgreSQL and byte order elsewhere.
 

@@ -3193,11 +3193,9 @@ fn check_json_path(
             dialect,
         });
     }
-    let key_safe =
-        |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     for step in path {
         if let JsonPathStep::Key(k) = step {
-            if !key_safe(k) {
+            if !crate::core::is_safe_json_key(k) {
                 return Err(SqlError::OpNotSupportedInDialect {
                     op: "JsonPath key contains characters outside the safe set [A-Za-z0-9_]",
                     dialect,
@@ -3236,20 +3234,7 @@ fn write_typed_json_compare(
     if let Some(is_null) = is_null {
         return write_json_type_test(b, source, path, None, !is_null);
     }
-    let fits = |v: &SqlValue| match as_ {
-        JsonAs::Number => matches!(
-            v,
-            SqlValue::I16(_)
-                | SqlValue::I32(_)
-                | SqlValue::I64(_)
-                | SqlValue::F32(_)
-                | SqlValue::F64(_)
-                | SqlValue::Decimal(_)
-        ),
-        JsonAs::String => matches!(v, SqlValue::String(_)),
-        JsonAs::Bool => matches!(v, SqlValue::Bool(_)),
-        _ => false,
-    };
+    let fits = |v: &SqlValue| JsonAs::of_value(v) == Some(as_);
     let values: Vec<&SqlValue> = match v {
         SqlValue::List(items) => items.iter().collect(),
         v => vec![v],
@@ -3273,11 +3258,8 @@ fn write_typed_json_compare(
         return Err(SqlError::InRequiresList);
     }
     if list && values.is_empty() {
-        if op == Op::In {
-            write_empty_in(b, op);
-            return Ok(());
-        }
-        return write_json_type_test(b, source, path, Some(as_), false);
+        write_empty_in(b, op);
+        return Ok(());
     }
     let kind = b.d.kind();
     // PG `exact` is containment, which a GIN index on the column serves.
@@ -3305,6 +3287,25 @@ fn write_typed_json_compare(
     b.sql.push('(');
     write_json_type_test(b, source, path, Some(as_), false)?;
     b.sql.push_str(" AND ");
+    // MySQL does not support `IN` on JSON values: chain `=` / `<>`.
+    if list && kind == DialectKind::Mysql {
+        let (cmp, join) = if op == Op::In {
+            (" = ", " OR ")
+        } else {
+            (" <> ", " AND ")
+        };
+        b.sql.push('(');
+        for (i, v) in values.into_iter().enumerate() {
+            if i > 0 {
+                b.sql.push_str(join);
+            }
+            write_typed_json_operand(b, source, path, as_)?;
+            b.sql.push_str(cmp);
+            write_typed_json_value(b, as_, v.clone())?;
+        }
+        b.sql.push_str("))");
+        return Ok(());
+    }
     let start = b.sql.len();
     write_typed_json_operand(b, source, path, as_)?;
     if like {
@@ -3474,7 +3475,15 @@ fn write_typed_json_operand(
             }
             Ok(())
         }
-        _ => write_json_path(b, source, path, JsonAs::Json),
+        // `json_extract` raises on invalid JSON and AND does not short-circuit.
+        _ => {
+            b.sql.push_str("CASE WHEN json_valid(");
+            write_expr(b, source, None)?;
+            b.sql.push_str(") THEN ");
+            write_json_path(b, source, path, JsonAs::Json)?;
+            b.sql.push_str(" END");
+            Ok(())
+        }
     }
 }
 
@@ -3489,7 +3498,9 @@ fn write_typed_json_value(
         (DialectKind::Postgres, JsonAs::Number | JsonAs::Bool) => write_pg_jsonb_value(b, as_, v)?,
         (DialectKind::Mysql, JsonAs::Number) => {
             b.sql.push_str("CAST(");
-            b.write_bind(number_text(v)?);
+            let text = number_text(v)?;
+            check_decimal_65_30(&text)?;
+            b.write_bind(text);
             b.sql.push_str(" AS DECIMAL(65,30))");
         }
         // JSON_UNQUOTE gives utf8mb4_bin; a `_ci` bind would make `=` case-blind.
@@ -3527,6 +3538,22 @@ fn number_text(v: SqlValue) -> Result<SqlValue, SqlError> {
         }
     };
     Ok(SqlValue::String(text))
+}
+
+/// Refuse a number `DECIMAL(65,30)` would round or saturate, which would
+/// match the wrong rows silently.
+fn check_decimal_65_30(text: &SqlValue) -> Result<(), SqlError> {
+    let SqlValue::String(t) = text else {
+        return Ok(());
+    };
+    let t = t.trim_start_matches('-');
+    let (int, frac) = t.split_once('.').unwrap_or((t, ""));
+    if int.trim_start_matches('0').len() > 35 || frac.len() > 30 {
+        return Err(SqlError::TypedJsonPath {
+            reason: "a number needs at most 35 integer and 30 fractional digits on MySQL",
+        });
+    }
+    Ok(())
 }
 
 /// `to_jsonb(CAST(<bind> AS <type>))`, so `jsonb` compares by JSON value.

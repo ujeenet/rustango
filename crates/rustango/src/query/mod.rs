@@ -3437,21 +3437,12 @@ pub(crate) fn json_key_where(
         ParsedLookup::Raw { op, value, .. } => (op, value),
         _ => return Err(unknown()),
     };
-    let scalar = |v: &SqlValue| match v {
-        SqlValue::I16(_)
-        | SqlValue::I32(_)
-        | SqlValue::I64(_)
-        | SqlValue::F32(_)
-        | SqlValue::F64(_)
-        | SqlValue::Decimal(_) => Some(JsonAs::Number),
-        SqlValue::String(_) => Some(JsonAs::String),
-        SqlValue::Bool(_) => Some(JsonAs::Bool),
-        _ => None,
-    };
+    let scalar = JsonAs::of_value;
     let as_ = match (op, &value) {
         (Op::IsNull, _) | (Op::Eq | Op::Ne, SqlValue::Null) => Some(JsonAs::Bool),
         (Op::Eq | Op::Ne | Op::JsonContains, SqlValue::Json(_)) => Some(JsonAs::Json),
         (Op::In | Op::NotIn, SqlValue::List(items)) => match items.split_first() {
+            // The writer ignores the type of an empty list.
             None => Some(JsonAs::String),
             Some((first, others)) => {
                 scalar(first).filter(|t| others.iter().all(|v| scalar(v) == Some(*t)))
@@ -3482,18 +3473,31 @@ pub(crate) fn json_key_where(
             actual: sql_value_shape_name(&value),
         });
     };
-    Ok(WhereExpr::ExprCompare {
-        lhs: Expr::JsonPath {
-            source: Box::new(source),
-            path: keys
-                .iter()
-                .map(|k| JsonPathStep::Key((*k).to_owned()))
-                .collect(),
-            as_,
-        },
+    let path = |as_| Expr::JsonPath {
+        source: Box::new(source.clone()),
+        path: keys
+            .iter()
+            .map(|k| JsonPathStep::Key((*k).to_owned()))
+            .collect(),
+        as_,
+    };
+    let compare = WhereExpr::ExprCompare {
+        lhs: path(as_),
         op,
         rhs: Expr::Literal(value),
-    })
+    };
+    if as_ != JsonAs::Json {
+        return Ok(compare);
+    }
+    // A missing key reads as NULL; guard it so `exclude` is the exact complement.
+    Ok(WhereExpr::And(vec![
+        WhereExpr::ExprCompare {
+            lhs: path(JsonAs::Json),
+            op: Op::Ne,
+            rhs: Expr::Literal(SqlValue::Null),
+        },
+        compare,
+    ]))
 }
 
 /// Resolve a relation-spanning lookup key into its FK-chain LEFT JOINs

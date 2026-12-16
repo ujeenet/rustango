@@ -439,6 +439,16 @@ mod tests {
     }
 }
 
+/// A query-string bool: `true`/`1`/`yes` or `false`/`0`/`no`, any case.
+#[must_use]
+pub(crate) fn parse_bool_param(raw: &str) -> Option<bool> {
+    match raw.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" => Some(true),
+        "false" | "0" | "no" => Some(false),
+        _ => None,
+    }
+}
+
 /// Why a `filter_json_paths` entry cannot be declared: the first segment
 /// is not a JSON field, a key is unsafe or looks like a lookup, or the
 /// type is not one a query string can hold.
@@ -461,10 +471,9 @@ pub(crate) fn check_json_filter_path(
             schema.name
         ));
     }
-    let safe = |k: &str| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if keys
         .split("__")
-        .any(|k| !safe(k) || super::is_lookup_suffix(k))
+        .any(|k| !crate::core::is_safe_json_key(k) || super::is_lookup_suffix(k))
     {
         return Err(format!(
             "`{path}`: a key is outside [A-Za-z0-9_] or looks like a lookup"
@@ -507,11 +516,9 @@ pub(crate) fn json_path_filter(
                 .map(SqlValue::I64)
                 .or_else(|_| s.parse::<rust_decimal::Decimal>().map(SqlValue::Decimal))
                 .or_else(|_| bad("expects a number")),
-            JsonAs::Bool => match s.to_ascii_lowercase().as_str() {
-                "true" | "1" | "yes" => Ok(SqlValue::Bool(true)),
-                "false" | "0" | "no" => Ok(SqlValue::Bool(false)),
-                _ => bad("expects `true` or `false`"),
-            },
+            JsonAs::Bool => parse_bool_param(s)
+                .map(SqlValue::Bool)
+                .ok_or_else(|| format!("filter `{key}`: expects `true` or `false`")),
             _ => Ok(SqlValue::String(s.to_owned())),
         }
     };
@@ -520,11 +527,9 @@ pub(crate) fn json_path_filter(
             .map_err(|e| e.to_string())
             .and_then(|parts| parts.into_iter().map(one).collect::<Result<Vec<_>, _>>())
             .map(SqlValue::List),
-        "isnull" => match raw.to_ascii_lowercase().as_str() {
-            "true" | "1" | "yes" => Ok(SqlValue::Bool(true)),
-            "false" | "0" | "no" => Ok(SqlValue::Bool(false)),
-            _ => bad("expects `true` or `false`"),
-        },
+        "isnull" => parse_bool_param(raw)
+            .map(SqlValue::Bool)
+            .ok_or_else(|| format!("filter `{key}`: expects `true` or `false`")),
         _ => one(raw),
     };
     let (name, keys) = path.split_once("__").unwrap_or((path, ""));
