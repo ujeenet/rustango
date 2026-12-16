@@ -423,7 +423,8 @@ async fn a_new_start_clears_older_flow_cookies<DB: TenantDb>(tt: &TwoTenants<DB>
         "the older flow cookie is not cleared: {set:?}"
     );
     assert!(
-        set.iter().any(|c| c.starts_with("rustango_sso_c_") && !c.starts_with(&format!("{old}="))),
+        set.iter()
+            .any(|c| c.starts_with("rustango_sso_c_") && !c.starts_with(&format!("{old}="))),
         "no new flow cookie: {set:?}"
     );
 }

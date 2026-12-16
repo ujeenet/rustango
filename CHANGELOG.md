@@ -4,6 +4,16 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+
+- m2m `set` on MySQL no longer fails with a duplicate key when a concurrent `add` commits the same link: its re-check is a locking read.
+- A job queued inside a block on another pool wakes its worker after its own pool's block commits.
+- `Builder::ledger` refuses a name only for engine v1's own tables; engine v2's longer table names are checked when its ledger is created.
+- A project whose migration files decide the engine no longer reads `config/` for it, so a config that does not load fails only a project with no files.
+- Adopt and a generation bump store a derived login's URL without its password, so a secret rotation no longer strands the tenant; `ensure-tenant-roles` and `--adopt` strip a password an earlier run stored.
+- A `--server` create and its dry run derive the login from `TenantPools::login_secrets`, not only the environment.
+- `ensure-tenant-roles` and `--adopt` refuse when another tenant cannot be read (its grants could not be taken back), and read every tenant once per run.
+
 ## [0.96.0] — 2026-12-15
 
 ### Added

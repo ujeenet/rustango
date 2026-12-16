@@ -525,15 +525,27 @@ async fn authenticate_user_owes_the_code(pool: &Pool) {
                 other => panic!("an enrolled user passed on the password: {other:?}"),
             }
         };
-        let wrong = owed().await.verify(&site.db, &ClientIp::default(), "000000").await.unwrap();
+        let wrong = owed()
+            .await
+            .verify(&site.db, &ClientIp::default(), "000000")
+            .await
+            .unwrap();
         assert!(wrong.is_none(), "a wrong code passed");
         let right = code(&secret, 1);
-        let ok = owed().await.verify(&site.db, &ClientIp::default(), &right).await.unwrap();
+        let ok = owed()
+            .await
+            .verify(&site.db, &ClientIp::default(), &right)
+            .await
+            .unwrap();
         assert_eq!(
             ok.map(|v| v.id.get().copied()),
             Some(user.id.get().copied())
         );
-        let again = owed().await.verify(&site.db, &ClientIp::default(), &right).await.unwrap();
+        let again = owed()
+            .await
+            .verify(&site.db, &ClientIp::default(), &right)
+            .await
+            .unwrap();
         assert!(again.is_none(), "a code passed twice");
     }
 }

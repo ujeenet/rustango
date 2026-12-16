@@ -937,7 +937,10 @@ async fn migrate_tenant_storage_dry_run_checks_the_source_login() {
     )
     .await;
     let out = String::from_utf8_lossy(&buf);
-    assert!(res.is_err(), "the dry run passed a source it cannot log in with: {out}");
+    assert!(
+        res.is_err(),
+        "the dry run passed a source it cannot log in with: {out}"
+    );
     assert!(!out.contains("[dry-run]"), "{out}");
 }
 

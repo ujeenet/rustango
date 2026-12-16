@@ -533,7 +533,10 @@ async fn the_pending_signups_link_needs_a_decider(pool: &Pool) {
     let with_sso = cfg!(feature = "sso");
     assert_eq!(sees(env.login(&boss).await).await, with_sso, "superuser");
     assert_eq!(sees(env.login(&approver).await).await, with_sso, "approver");
-    assert!(!sees(env.login(&clerk).await).await, "a user without the codename");
+    assert!(
+        !sees(env.login(&clerk).await).await,
+        "a user without the codename"
+    );
 }
 
 /// The edit form for `u` with `active` unticked.

@@ -652,6 +652,13 @@ async fn replace(
                 let mut q =
                     SelectQuery::new(junction).where_clause(WhereExpr::and_predicates(these));
                 q.projection = Some(vec![dst_col]);
+                // MySQL's snapshot from the `old` read hides a link a
+                // concurrent `add` committed: a locking read sees it.
+                q.lock_mode = Some(crate::core::LockMode {
+                    share: true,
+                    silent_on_sqlite: true,
+                    ..crate::core::LockMode::default()
+                });
                 if let Some(keys) = keys_on(&mut tx, &q, ty).await? {
                     landed.extend(keys.iter().map(key_of));
                 }

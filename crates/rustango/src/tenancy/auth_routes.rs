@@ -843,8 +843,7 @@ impl CodeRefusal {
                 "the two-factor code is wrong or was already used",
             ),
         };
-        crate::http::api_errors::ApiError::new(StatusCode::UNAUTHORIZED, code, text)
-            .into_response()
+        crate::http::api_errors::ApiError::new(StatusCode::UNAUTHORIZED, code, text).into_response()
     }
 }
 

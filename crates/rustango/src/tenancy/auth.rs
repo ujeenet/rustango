@@ -511,9 +511,7 @@ impl CodeOwed {
                     return Err(CodeError::Tenancy(e.into()));
                 }
             };
-        attempt
-            .settle_code(Some(ok), code, CodeStep::SignIn)
-            .await;
+        attempt.settle_code(Some(ok), code, CodeStep::SignIn).await;
         Ok(ok.then_some(self.verified))
     }
 }

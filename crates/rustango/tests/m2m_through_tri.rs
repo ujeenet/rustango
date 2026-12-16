@@ -35,7 +35,8 @@ pub struct TrBadge {
     app = "tr",
     m2m(name = "tags", to = "tr_tag", through = TrPostTag, src = "post_id", dst = "tag_id"),
     m2m(name = "picks", to = "tr_tag", through = TrPick, src = "post_id", dst = "tag_id"),
-    m2m(name = "badges", to = "tr_badge", through = "tr_post_badge", src = "post_id", dst = "badge_id")
+    m2m(name = "badges", to = "tr_badge", through = "tr_post_badge", src = "post_id", dst = "badge_id"),
+    m2m(name = "loose", to = "tr_tag", through = TrLoose, src = "post_id", dst = "tag_id")
 )]
 pub struct TrPost {
     #[rustango(primary_key)]
@@ -78,10 +79,24 @@ pub struct TrPick {
     pub role: String,
 }
 
+/// Its FK constraints are not created (as on a table made outside
+/// migrations): on MySQL a concurrent `add` then takes no lock `set` waits on.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "tr_loose", app = "tr", unique_together = "post_id, tag_id")]
+pub struct TrLoose {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(fk = "tr_post", on = "id", on_delete = "cascade")]
+    pub post_id: i64,
+    #[rustango(fk = "tr_tag", on = "id", on_delete = "cascade")]
+    pub tag_id: i64,
+}
+
 /// Engine v1's DDL for the four models, from an empty snapshot.
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::drop_table;
     for t in [
+        "tr_loose",
         "tr_post_badge",
         "tr_pick",
         "tr_post_tag",
@@ -97,6 +112,7 @@ async fn setup(pool: &Pool) {
         TrPostTag::SCHEMA,
         TrPick::SCHEMA,
         TrBadge::SCHEMA,
+        TrLoose::SCHEMA,
     ]);
     let auto: Vec<&str> = models
         .m2m_tables
@@ -106,7 +122,12 @@ async fn setup(pool: &Pool) {
     assert_eq!(auto, ["tr_post_badge"], "through models own their tables");
     let changes = detect_changes(&SchemaSnapshot::default(), &models);
     let batch = render_changes_split_with_dialect(&changes, &models, pool.dialect()).unwrap();
-    for sql in batch.immediate.iter().chain(&batch.deferred_fks) {
+    // `tr_loose`'s FK constraints come last, as ALTERs: leave them out.
+    let enforced = batch
+        .deferred_fks
+        .iter()
+        .filter(|s| !s.contains("tr_loose"));
+    for sql in batch.immediate.iter().chain(enforced) {
         rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
             .await
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
@@ -207,9 +228,46 @@ async fn set_removes_past_the_bind_limit(pool: &Pool) {
     assert_eq!(theirs, ids[..2], "another post keeps its links");
 }
 
+/// A link a concurrent `add` commits while `set` inserts it is skipped, not
+/// refused: on MySQL the re-check must read past the snapshot `set` took.
+async fn set_skips_a_link_a_concurrent_add_commits(pool: &Pool) {
+    let (post, tags) = post_and_tags(pool, 1).await;
+    let tag = tags[0];
+    let (held, is_held) = tokio::sync::oneshot::channel();
+    let (go, wait_go) = tokio::sync::oneshot::channel::<()>();
+    let adder = {
+        let (pool, post) = (pool.clone(), post.clone());
+        tokio::spawn(async move {
+            rustango::sql::atomic(&pool.clone(), move |_| {
+                Box::pin(async move {
+                    post.loose_m2m().add(tag, &pool).await?;
+                    held.send(()).unwrap();
+                    wait_go.await.unwrap();
+                    Ok(())
+                })
+            })
+            .await
+        })
+    };
+    is_held.await.unwrap();
+    // `set` reads the links, then waits on the add's uncommitted row.
+    let setter = {
+        let (pool, post) = (pool.clone(), post.clone());
+        tokio::spawn(async move { post.loose_m2m().set(&[tag], &pool).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    go.send(()).unwrap();
+    adder.await.unwrap().unwrap();
+    setter.await.unwrap().unwrap();
+    let got: Vec<i64> = post.loose_m2m().all(pool).await.unwrap();
+    assert_eq!(got, [tag]);
+}
+
 tri_dialect_test! {
     setup: setup,
+    sqlite: file,
     scenarios: [
+        set_skips_a_link_a_concurrent_add_commits,
         through_model_round_trip,
         set_refuses_what_another_key_rejects,
         set_removes_past_the_bind_limit,

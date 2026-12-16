@@ -657,7 +657,9 @@ pub async fn enrol_user_totp(
     use crate::tenancy::user_totp::{self, Owner};
     let owner = Owner::new(tenant, user_id);
     let secret = crate::auth::totp::TotpSecret::generate();
-    user_totp::start(pool, owner, &secret).await.expect("start enrolment");
+    user_totp::start(pool, owner, &secret)
+        .await
+        .expect("start enrolment");
     let pending = user_totp::pending(pool, owner)
         .await
         .expect("read the enrolment")

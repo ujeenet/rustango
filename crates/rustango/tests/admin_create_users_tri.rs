@@ -17,7 +17,6 @@ fn slug() -> rustango::core::tenant::TenantSlug {
     rustango::core::tenant::TenantSlug::new(1, "t")
 }
 
-
 async fn setup(pool: &Pool) {
     std::env::set_var("RUSTANGO_SECRET_KEY", "admin-create-users-tri-key");
     // Shared with other suites: create what is missing, never drop.

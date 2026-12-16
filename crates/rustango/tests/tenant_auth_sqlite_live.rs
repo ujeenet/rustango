@@ -31,7 +31,6 @@ async fn sqlite_pool() -> Pool {
     pool
 }
 
-
 async fn seed_user(pool: &Pool, username: &str, plaintext_password: &str, active: bool) {
     let hash = rustango::auth::passwords::hash(plaintext_password).expect("hash");
     // Insert through the model (sets created_at etc. from the struct)
