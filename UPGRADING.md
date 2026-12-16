@@ -156,6 +156,7 @@ untouched.
 ## Unreleased
 
 - `Refusal` has a new variant, `SignupHook { token }` (rule `signup_hook`). `AdmitRequest` has a `tenant` field (with `tenancy`); set it with `.tenant(&slug)` when you call `admit` yourself.
+- SSO sign-up with approval adds a `signup_approval` column to `rustango_sso_providers`, `rustango_sso_shared_overrides` and `rustango_shared_sso_providers`, and the table `rustango_sso_pending_signups`: run `migrate` (engine v2 runs `rustango_sso_signup_approval` and `rustango_tenancy_sso_signup_approval_registry`). Overrides refuse to load until the column exists. `Refusal::PendingApproval`, `SignupPolicy::approval`, `SharedOverride::approval` and the `signup_approval` fields are new; struct literals and exhaustive matches need them.
 - **`Org` has a `login_generation` column** (default 0). Run `makemigrations` and `migrate`; engine v2 runs the new system step `rustango_tenancy_org_login_generation`. `Org` struct literals need the field.
 - `TenantPools::tenant_role_secret(s)` (Postgres only) are gone: use `TenantPools::login_secrets(LoginDeriver::new(current, previous))`, on any backend. A schema role refused at login is `LoginError::LoginRefused` or `LoginError::SecretMismatch`, no longer `Validation`.
 - The login methods on `Dialect` (`create_login_sql`, `drop_login_sql`, `login_exists_sql`, `alter_login_password_sql`, `discard_old_password_sql`, `tenant_rights_sql`, `grant_database_sql`, `grant_in_database_sql`) are gone; `ServerAdmin` and `tenancy::logins` write login SQL now.

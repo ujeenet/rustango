@@ -50,6 +50,10 @@ pub(super) const APP_IDS: &[(&str, &str)] = &[
     ("rustango_sso_invites", "rustango_sso_policy_models"),
     ("rustango_sso_landing_rules", "rustango_sso_policy_models"),
     ("rustango_sso_links", "rustango_sso_link"),
+    (
+        "rustango_sso_pending_signups",
+        "rustango_sso_signup_approval",
+    ),
     ("rustango_sso_providers", "rustango_sso_provider"),
     (
         "rustango_sso_shared_overrides",
@@ -86,6 +90,21 @@ const GATED_COLUMNS: &[(&str, &str, &str)] = &[
         "rustango_tenancy_org_login_generation",
     ),
     ("rustango_roles", "managed", "rustango_tenancy_role_managed"),
+    (
+        "rustango_shared_sso_providers",
+        "signup_approval",
+        "rustango_tenancy_sso_signup_approval_registry",
+    ),
+    (
+        "rustango_sso_providers",
+        "signup_approval",
+        "rustango_sso_signup_approval",
+    ),
+    (
+        "rustango_sso_shared_overrides",
+        "signup_approval",
+        "rustango_sso_signup_approval",
+    ),
     ("rustango_users", "email", "rustango_sso"),
 ];
 

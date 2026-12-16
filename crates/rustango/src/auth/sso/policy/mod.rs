@@ -19,6 +19,8 @@ pub mod tenant;
 
 pub use domain::{DomainList, DomainRule, EmailAddr, PolicyError, TokenList};
 pub use identity::{IdToken, Identity, RequiredClaims};
+#[cfg(feature = "tenancy")]
+pub use models::SsoPendingSignup;
 pub use models::{SsoInvite, SsoLandingRule, SsoSharedOverride, SsoTenantPolicy};
 pub use signup::{InviteTarget, RoleMap, RoleNames, SignupColumns, SignupPolicy};
 pub use tenant::{SharedOverride, TenantSettings};
@@ -98,6 +100,29 @@ policy_enum!(
 );
 
 policy_enum!(
+    /// Whether a sign-up waits for approval. `Required` is the stricter.
+    #[derive(Default, PartialOrd, Ord)]
+    SignupApproval {
+        #[default]
+        None = "none",
+        Required = "required",
+    }
+);
+
+impl SignupApproval {
+    /// A stored column: NULL or blank is [`Self::None`].
+    ///
+    /// # Errors
+    /// Any other spelling.
+    pub fn parse_opt(s: Option<&str>) -> Result<Self, PolicyError> {
+        match s.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => s.parse(),
+            None => Ok(Self::None),
+        }
+    }
+}
+
+policy_enum!(
     /// What a taken username does on sign-up.
     #[derive(Default)]
     UsernameClash {
@@ -155,6 +180,8 @@ pub enum Refusal {
     SignupHook {
         token: &'static str,
     },
+    /// The account waits for approval. Shown only to the one who signed in.
+    PendingApproval,
 }
 
 impl Refusal {
@@ -182,6 +209,7 @@ impl Refusal {
             Self::SignupRate => "signup_rate",
             Self::IdTokenReplayed => "id_token_replayed",
             Self::SignupHook { .. } => "signup_hook",
+            Self::PendingApproval => "pending_approval",
         }
     }
 
@@ -191,7 +219,7 @@ impl Refusal {
     pub fn failure_reason(&self) -> crate::orm::signals::auth::AuthFailureReason {
         use crate::orm::signals::auth::AuthFailureReason as R;
         match self {
-            Self::Inactive => R::Inactive,
+            Self::Inactive | Self::PendingApproval => R::Inactive,
             _ => R::InvalidCredentials,
         }
     }
@@ -409,6 +437,8 @@ pub struct EffectivePolicy {
     default_signup: SignupMode,
     /// A tenant override's sign-up mode: the effective one is never looser.
     signup_cap: Option<SignupMode>,
+    /// A tenant override's approval: the effective one is never looser.
+    approval_floor: SignupApproval,
     lifecycle: Result<Lifecycle, PolicyError>,
     /// Roles this provider may grant here; `None`: any.
     roles_allowed: Option<RoleNames>,
@@ -437,6 +467,7 @@ impl EffectivePolicy {
             signup: Ok(SignupPolicy::default()),
             default_signup: SignupMode::Closed,
             signup_cap: None,
+            approval_floor: SignupApproval::None,
             lifecycle: Ok(Lifecycle::default()),
             roles_allowed: None,
             signups_per_hour: None,
@@ -481,6 +512,7 @@ impl EffectivePolicy {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
+        self.approval_floor = self.approval_floor.max(ov.approval);
         self.lifecycle = self.lifecycle.map(|l| l.tighten(ov.lifecycle));
         self.allow_email_link &= !ov.email_link_off;
         self.staff_link_off |= ov.email_link_staff_off;
@@ -545,6 +577,13 @@ impl EffectivePolicy {
     pub fn default_signup(mut self, mode: SignupMode) -> Self {
         self.default_signup = mode;
         self
+    }
+
+    /// Whether a sign-up waits for approval: the provider's, or stricter.
+    #[must_use]
+    pub fn signup_approval(&self) -> SignupApproval {
+        let own = self.signup().map_or(SignupApproval::None, |s| s.approval);
+        own.max(self.approval_floor)
     }
 
     /// Who may sign up on `surface`. The bare admin never signs anyone up.
@@ -695,6 +734,10 @@ pub async fn admit<A: AccountLookup>(
     let out = decide(req, accounts).await?;
     #[cfg(all(feature = "signals", feature = "sso"))]
     send_signals(&req, &out);
+    // The account is made but waits: no sign-in yet.
+    if out.signup.as_ref().is_some_and(|s| s.pending) {
+        return Err(Refusal::PendingApproval.into());
+    }
     Ok(out.admitted)
 }
 
@@ -727,6 +770,8 @@ struct Synced {
 struct SignedUpWith {
     invite_id: Option<i64>,
     roles: Vec<String>,
+    /// The roles are held until approval.
+    pending: bool,
 }
 
 /// Queue `sso_signed_up` and `sso_signed_in` for after the commit.
@@ -747,7 +792,11 @@ fn send_signals(req: &AdmitRequest<'_>, out: &Outcome) {
         provider: req.provider.to_owned(),
         user_id,
         invite_id: s.invite_id,
-        roles: sig::SignupRoles::Granted(s.roles.clone()),
+        roles: if s.pending {
+            sig::SignupRoles::Held(s.roles.clone())
+        } else {
+            sig::SignupRoles::Granted(s.roles.clone())
+        },
         verified_email: verified.clone(),
         claims: claims.clone(),
         pool: req.pool.clone(),
@@ -756,9 +805,10 @@ fn send_signals(req: &AdmitRequest<'_>, out: &Outcome) {
         Some(s) => s.roles.clone(),
         None => out.synced.added.clone(),
     };
+    let admitted = !out.signup.as_ref().is_some_and(|s| s.pending);
     sig::send_after_commit(
         up,
-        sig::SsoSignedInContext {
+        admitted.then(|| sig::SsoSignedInContext {
             surface: req.surface,
             tenant,
             provider: req.provider.to_owned(),
@@ -769,7 +819,7 @@ fn send_signals(req: &AdmitRequest<'_>, out: &Outcome) {
             verified_email: verified,
             claims,
             pool: req.pool.clone(),
-        },
+        }),
     );
 }
 
@@ -812,6 +862,11 @@ async fn decide<A: AccountLookup>(req: AdmitRequest<'_>, accounts: &A) -> Result
                     .await
                     .map_err(Denied::Storage)? =>
             {
+                // A waiting sign-up stays out whatever `active` says.
+                if tenant_users && pending(pool, a.user_id).await? {
+                    audit_waiting(&req, a.user_id).await;
+                    return Err(Refusal::PendingApproval.into());
+                }
                 if !a.active {
                     return Err(Refusal::Inactive.into());
                 }
@@ -871,7 +926,7 @@ async fn decide<A: AccountLookup>(req: AdmitRequest<'_>, accounts: &A) -> Result
     if found.superuser || (found.privileged && !staff_ok) {
         return Err(Refusal::Privileged.into());
     }
-    if !found.active {
+    if !found.active || (tenant_users && pending(pool, found.user_id).await?) {
         return Err(Refusal::Inactive.into());
     }
     let revoked = match link_by_email(pool, key, subject, found.user_id, tenant_users).await {
@@ -909,6 +964,15 @@ async fn decide<A: AccountLookup>(req: AdmitRequest<'_>, accounts: &A) -> Result
         }
         .into()
     })
+}
+
+/// Whether `user_id` waits for approval; never without tenant users.
+#[allow(unused_variables)]
+async fn pending(pool: &Pool, user_id: i64) -> Result<bool, Denied> {
+    #[cfg(feature = "tenancy")]
+    return signup::is_pending(pool, user_id).await;
+    #[cfg(not(feature = "tenancy"))]
+    Ok(false)
 }
 
 /// Link `subject` to an account its verified email matched. On the tenant
@@ -1014,7 +1078,7 @@ async fn relink(
     if account.superuser || (account.privileged && !signup.allow_email_link_staff) {
         return Err(Refusal::Privileged.into());
     }
-    if !account.active {
+    if !account.active || signup::is_pending(req.pool, user_id).await? {
         return Err(Refusal::Inactive.into());
     }
     let revoked =
@@ -1061,12 +1125,16 @@ async fn sign_up(
         let made = signup::create_user(req, email, signup, invite.as_ref()).await?;
         signup::audit_unknown_roles(req.pool, req.provider, made.user_id, &made.unknown_roles)
             .await;
-        let used = serde_json::json!({"invite": invite.as_ref().map(signup::Invite::id)});
+        let used = serde_json::json!({
+            "invite": invite.as_ref().map(signup::Invite::id),
+            "pending": made.pending,
+        });
         audit_success(req, "sso_signup", made.user_id, used).await;
         Ok(Outcome {
             signup: Some(SignedUpWith {
                 invite_id: invite.as_ref().map(signup::Invite::id),
                 roles: made.granted,
+                pending: made.pending,
             }),
             ..Admitted {
                 user_id: made.user_id,
@@ -1077,6 +1145,21 @@ async fn sign_up(
     }
     #[cfg(not(feature = "tenancy"))]
     Err(Refusal::SignupClosed.into())
+}
+
+/// Audit a sign-in by a user still waiting for approval, a few times per window.
+async fn audit_waiting(req: &AdmitRequest<'_>, user_id: i64) {
+    #[cfg(feature = "tenancy")]
+    {
+        let pk: String = format!("{}:{}", req.provider, req.identity.subject())
+            .chars()
+            .take(255)
+            .collect();
+        if recent_audit_rows(req.pool, "rustango_sso_links", &pk).await >= MAX_REFUSAL_ROWS {
+            return;
+        }
+    }
+    audit_success(req, "sso_signup_pending", user_id, serde_json::json!({})).await;
 }
 
 /// Record an SSO account change in the audit log, in the shape of a refusal row.
@@ -1961,6 +2044,29 @@ mod tests {
             check_provider_fields(&[("label", V::String("x".into()))], Some(&before), false)
                 .is_ok()
         );
+    }
+
+    /// An override can make sign-ups wait, never stop them waiting.
+    #[test]
+    fn an_override_only_tightens_approval() {
+        let waits = |own: SignupApproval, ov: SignupApproval| {
+            let mut signup = SignupPolicy::default();
+            signup.approval = own;
+            EffectivePolicy::new(Ok(SignInPolicy::default()), false)
+                .with_signup(Ok(signup))
+                .shared_override(Ok(Some(SharedOverride {
+                    approval: ov,
+                    ..SharedOverride::default()
+                })))
+                .signup_approval()
+        };
+        use SignupApproval::{None as No, Required as Req};
+        assert_eq!(waits(Req, No), Req, "an override loosened approval");
+        assert_eq!(waits(No, Req), Req);
+        assert_eq!(waits(No, No), No);
+        assert_eq!(SignupApproval::parse_opt(Some(" ")).unwrap(), No);
+        assert!(SignupApproval::parse_opt(Some("maybe")).is_err());
+        assert_eq!(Refusal::PendingApproval.rule(), "pending_approval");
     }
 
     #[test]

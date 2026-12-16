@@ -828,6 +828,11 @@ async fn sso_callback_in(
     let outcome = admit_member(pool, &key, &policy, &identity, slug, &tenant).await;
     let member_id = match outcome {
         Ok(id) => id,
+        // A finished sign-in that waits for approval: not a failed login.
+        Err(Denied::Refused(crate::auth::sso::policy::Refusal::PendingApproval)) => {
+            attempt.prompted().await;
+            return clear_flow(sso_error(SsoFailure::Pending, &mount));
+        }
         Err(Denied::Refused(r)) => {
             let ctx = RefusalContext {
                 pool,
@@ -1084,6 +1089,8 @@ enum SsoFailure {
     Refused,
     /// Our own read or write failed after the IdP answered.
     Incomplete,
+    /// The account waits for approval; told only to the one who signed in.
+    Pending,
 }
 
 impl SsoFailure {
@@ -1093,7 +1100,7 @@ impl SsoFailure {
             Self::UnknownProvider => StatusCode::NOT_FOUND,
             Self::Malformed | Self::Expired => StatusCode::BAD_REQUEST,
             Self::Upstream => StatusCode::BAD_GATEWAY,
-            Self::Denied | Self::Refused => StatusCode::FORBIDDEN,
+            Self::Denied | Self::Refused | Self::Pending => StatusCode::FORBIDDEN,
             Self::Incomplete => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -1110,6 +1117,16 @@ impl SsoFailure {
                 "You can't sign in with this account. Please contact your administrator."
             }
             Self::Incomplete => "Could not complete sign-in.",
+            Self::Pending => {
+                "Your account is waiting for approval. You can sign in once it is approved."
+            }
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Pending => "Waiting for approval",
+            _ => "Sign-in error",
         }
     }
 }
@@ -1118,12 +1135,13 @@ impl SsoFailure {
 fn sso_error(failure: SsoFailure, mount: &Mount) -> Response {
     let back = crate::text::html_escape(&mount.login_url());
     let message = crate::text::html_escape(failure.message());
+    let title = failure.title();
     // The inlined theme carries the request's nonce: strict CSP (#2144).
     let style = crate::styles::inline_style();
     let html = format!(
         "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <title>Sign-in error</title>{style}\
-         <body class=\"rg-standalone rg-error\"><main><h1>Sign-in error</h1><p class=\"message\">{message}</p>\
+         <title>{title}</title>{style}\
+         <body class=\"rg-standalone rg-error\"><main><h1>{title}</h1><p class=\"message\">{message}</p>\
          <p class=\"actions\"><a class=\"btn btn-primary\" href=\"{back}\">Back to sign-in</a></p></main></body>"
     );
     let mut resp = Response::builder()
@@ -1165,6 +1183,26 @@ mod tests {
     #[test]
     fn member_sso_does_not_auto_provision_by_default() {
         assert!(!MemberAuthConfig::default().auto_provision);
+    }
+
+    /// A sign-up waiting for approval gets its own page, not a refusal.
+    #[tokio::test]
+    async fn a_pending_signup_gets_the_waiting_page() {
+        let mount = Mount {
+            path: "/".into(),
+            login: "/login".into(),
+        };
+        let resp = sso_error(SsoFailure::Pending, &mount);
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        assert!(html.contains("<h1>Waiting for approval</h1>"), "{html}");
+        assert!(
+            html.contains("waiting for approval. You can sign in once"),
+            "{html}"
+        );
     }
 
     /// #2144: the SSO error page passes a strict CSP: no style attribute,

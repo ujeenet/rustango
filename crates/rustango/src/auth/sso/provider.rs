@@ -186,6 +186,13 @@ pub struct SsoProvider {
     )]
     #[rustango(verbose_name = "Sign-up mode")]
     pub signup_mode: Option<String>,
+    /// `required`: a new account waits, inactive, until approved.
+    #[rustango(max_length = 16, choices = "none:No approval, required:Required")]
+    #[rustango(
+        help_text = "Security: `required` keeps an SSO sign-up inactive, with its roles held, until someone with `sso.approve_signup` approves it. Empty: no approval."
+    )]
+    #[rustango(verbose_name = "Sign-up approval")]
+    pub signup_approval: Option<String>,
 
     /// Roles granted to a user created through this provider.
     #[rustango(max_length = 1000)]
@@ -328,6 +335,7 @@ impl SsoProvider {
             allowed_hosted_domains: None,
             required_claims: serde_json::json!({}),
             signup_mode: None,
+            signup_approval: None,
             default_roles: None,
             role_map: serde_json::json!({}),
             role_claims: None,
@@ -364,6 +372,7 @@ const DEFERRED: &[&str] = &[
     "allowed_hosted_domains",
     "required_claims",
     "signup_mode",
+    "signup_approval",
     "default_roles",
     "role_map",
     "role_claims",
@@ -377,6 +386,9 @@ const DEFERRED: &[&str] = &[
     "session_ttl_secs",
     "superuser_session_ttl_secs",
 ];
+
+/// Added after [`POLICY_COLUMNS`] shipped: read on its own, missing is `none`.
+const APPROVAL_COLUMNS: &[&str] = &["signup_approval"];
 
 /// The password and session columns.
 #[cfg(any(feature = "tenancy", feature = "admin"))]
@@ -486,6 +498,25 @@ pub(crate) async fn read_rules<T: Model>(pool: &Pool, id: i64) -> Rules {
             Ok(Lifecycle::default()),
         ),
         Err(e) => (Err(e.clone()), Err(e.clone()), Err(e)),
+    }
+}
+
+/// Row `id`'s sign-up approval; a column not yet migrated is `none`.
+async fn read_approval<T: Model>(
+    pool: &Pool,
+    id: i64,
+) -> Result<super::policy::SignupApproval, super::policy::PolicyError> {
+    use super::policy::{PolicyError, SignupApproval};
+    let Some(r) = read_columns::<T>(pool, id, APPROVAL_COLUMNS).await? else {
+        return Ok(SignupApproval::None);
+    };
+    match r.get("signup_approval") {
+        Some(SqlValue::Null) | None => Ok(SignupApproval::None),
+        Some(SqlValue::String(s)) => SignupApproval::parse_opt(Some(s))
+            .map_err(|e| PolicyError(format!("signup_approval: {e}"))),
+        other => Err(PolicyError(format!(
+            "signup_approval: unexpected value {other:?}"
+        ))),
     }
 }
 
@@ -780,6 +811,13 @@ pub(crate) async fn lookup_row<T: Model>(
         }
     };
     let (policy, signup, lifecycle) = read_rules::<T>(pool, r.id).await;
+    let signup = match signup {
+        Ok(mut s) => read_approval::<T>(pool, r.id).await.map(|a| {
+            s.approval = a;
+            s
+        }),
+        e => e,
+    };
     Ok(Lookup::Enabled(Box::new(ResolvedProvider {
         policy,
         signup,

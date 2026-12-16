@@ -155,6 +155,59 @@ pub fn set_signal_claims(names: &'static [&'static str]) {
     *claim_names().write().unwrap_or_else(|e| e.into_inner()) = names;
 }
 
+/// What an `sso_signup_decided` receiver gets: a waiting sign-up was
+/// approved or rejected. Sent after the decision commits.
+#[cfg(feature = "tenancy")]
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct SsoSignupDecidedContext {
+    /// The tenant's slug; `None` when the caller named none.
+    pub tenant: Option<String>,
+    pub user_id: i64,
+    pub decision: crate::auth::sso::approval::SignupDecision,
+    pub by: crate::auth::sso::approval::DecidedBy,
+    /// The tenant's database. After a rejection the user is gone.
+    pub pool: Pool,
+}
+
+#[cfg(feature = "tenancy")]
+type DecidedReceiver = Arc<dyn Fn(SsoSignupDecidedContext) -> ReceiverFuture + Send + Sync>;
+
+#[cfg(feature = "tenancy")]
+fn decided() -> &'static RwLock<Vec<(ReceiverId, DecidedReceiver)>> {
+    static REG: OnceLock<RwLock<Vec<(ReceiverId, DecidedReceiver)>>> = OnceLock::new();
+    REG.get_or_init(RwLock::default)
+}
+
+/// Register an `sso_signup_decided` receiver.
+#[cfg(feature = "tenancy")]
+pub fn connect_sso_signup_decided<F, Fut>(receiver: F) -> ReceiverId
+where
+    F: Fn(SsoSignupDecidedContext) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let boxed: DecidedReceiver = Arc::new(move |ctx| Box::pin(receiver(ctx)));
+    insert(decided(), boxed)
+}
+
+/// Remove an `sso_signup_decided` receiver. `true` when one was removed.
+#[cfg(feature = "tenancy")]
+pub fn disconnect_sso_signup_decided(id: ReceiverId) -> bool {
+    remove(decided(), id)
+}
+
+/// Send `sso_signup_decided` once `ctx.pool`'s writes commit.
+#[cfg(feature = "tenancy")]
+pub(crate) fn send_signup_decided(ctx: SsoSignupDecidedContext) {
+    let on = ctx.pool.clone();
+    let pool = on.clone();
+    crate::sql::after_commit_on(&on, move || {
+        for r in snapshot(decided()) {
+            spawn(&pool, r(ctx.clone()));
+        }
+    });
+}
+
 /// Remove every SSO-signal receiver and the claim names; for tests.
 pub fn clear_all() {
     signed_up()
@@ -165,6 +218,8 @@ pub fn clear_all() {
         .write()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
+    #[cfg(feature = "tenancy")]
+    decided().write().unwrap_or_else(|e| e.into_inner()).clear();
     set_signal_claims(&[]);
 }
 
@@ -184,8 +239,14 @@ pub(crate) fn allowed_claims(identity: &crate::auth::sso::policy::Identity) -> M
 
 /// Send both signals once `pool`'s writes commit, each receiver on its own
 /// task with the caller's context and `pool`'s schema names.
-pub(crate) fn send_after_commit(up: Option<SsoSignedUpContext>, inn: SsoSignedInContext) {
-    let on = inn.pool.clone();
+pub(crate) fn send_after_commit(up: Option<SsoSignedUpContext>, inn: Option<SsoSignedInContext>) {
+    let Some(on) = up
+        .as_ref()
+        .map(|c| c.pool.clone())
+        .or_else(|| inn.as_ref().map(|c| c.pool.clone()))
+    else {
+        return;
+    };
     let pool = on.clone();
     crate::sql::after_commit_on(&on, move || {
         if let Some(ctx) = up {
@@ -193,8 +254,10 @@ pub(crate) fn send_after_commit(up: Option<SsoSignedUpContext>, inn: SsoSignedIn
                 spawn(&pool, r(ctx.clone()));
             }
         }
-        for r in snapshot(signed_in()) {
-            spawn(&pool, r(inn.clone()));
+        if let Some(ctx) = inn {
+            for r in snapshot(signed_in()) {
+                spawn(&pool, r(ctx.clone()));
+            }
         }
     });
 }

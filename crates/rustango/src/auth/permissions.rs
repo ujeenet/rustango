@@ -1840,6 +1840,14 @@ pub async fn auto_create_permissions(pool: &crate::sql::Pool) -> Result<(), Tena
         "Can access framework admin",
     )
     .await?;
+    #[cfg(feature = "sso")]
+    seed_reserved_codename(
+        pool,
+        "rustango_sso_pending_signups",
+        crate::auth::sso::approval::APPROVE_SIGNUP_CODENAME,
+        "Can approve SSO sign-ups",
+    )
+    .await?;
     for (codename, name) in [
         (crate::orm::audit::VIEW_CODENAME, "Can view the audit log"),
         (

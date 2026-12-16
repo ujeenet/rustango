@@ -154,6 +154,13 @@ pub struct SsoSharedOverride {
     )]
     #[rustango(verbose_name = "Sign-up mode")]
     pub signup_mode: Option<String>,
+    /// `required`: sign-ups here wait for approval. Empty or `none`: the shared value.
+    #[rustango(max_length = 16, choices = "none:No approval, required:Required")]
+    #[rustango(
+        help_text = "Security: `required` makes sign-ups here wait for approval. It can only be stricter than the shared provider's. Empty: the shared value."
+    )]
+    #[rustango(verbose_name = "Sign-up approval")]
+    pub signup_approval: Option<String>,
     /// Off: no email linking here. On or empty: the shared value.
     #[rustango(help_text = "Off: no email linking here. Empty or on: the shared setting.")]
     #[rustango(verbose_name = "Allow email linking")]
@@ -201,6 +208,7 @@ impl SsoSharedOverride {
             allowed_hosted_domains: None,
             required_claims: serde_json::json!({}),
             signup_mode: None,
+            signup_approval: None,
             allow_email_link: None,
             allow_email_link_staff: None,
             sso_only: None,
@@ -401,3 +409,48 @@ crate::auth::object_permissions::register_framework_object_permission!(
     "view",
     crate::auth::object_permissions::superuser_only
 );
+
+/// An SSO sign-up waiting for approval. While the row exists its user cannot
+/// sign in, whatever `active` says; approving or rejecting deletes it.
+#[cfg(feature = "tenancy")]
+#[derive(crate::Model, Debug, Clone)]
+#[rustango(
+    table = "rustango_sso_pending_signups",
+    app = "sso",
+    access = "admin_only",
+    admin(
+        list_display = "user_id, email, provider_slug, requested_at",
+        search_fields = "email",
+        ordering = "requested_at",
+        readonly_fields = "user_id, email, provider_slug, held_roles, invite_id, requested_at",
+    )
+)]
+#[non_exhaustive]
+pub struct SsoPendingSignup {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(fk = "rustango_users", on = "id", on_delete = "cascade", unique)]
+    #[rustango(help_text = "The new user, inactive until approved.")]
+    #[rustango(verbose_name = "User")]
+    pub user_id: i64,
+    #[rustango(max_length = 64)]
+    #[rustango(help_text = "Slug of the provider the user signed up through.")]
+    #[rustango(verbose_name = "Provider slug")]
+    pub provider_slug: String,
+    /// The email at sign-up time, for the approver; the user's own may change.
+    #[rustango(max_length = 254)]
+    #[rustango(help_text = "The verified email the user signed up with.")]
+    #[rustango(verbose_name = "Email at sign-up")]
+    pub email: String,
+    #[rustango(max_length = 1000)]
+    #[rustango(help_text = "Roles granted on approval, comma separated.")]
+    #[rustango(verbose_name = "Held roles")]
+    pub held_roles: Option<String>,
+    #[rustango(help_text = "The invite the sign-up used.")]
+    #[rustango(verbose_name = "Invite")]
+    pub invite_id: Option<i64>,
+    #[rustango(auto_now_add)]
+    #[rustango(verbose_name = "Requested at")]
+    #[rustango(help_text = "When the user signed up. Set by the database.")]
+    pub requested_at: Auto<chrono::DateTime<chrono::Utc>>,
+}

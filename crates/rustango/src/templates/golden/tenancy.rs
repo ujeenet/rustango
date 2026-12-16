@@ -369,6 +369,35 @@ fn tenant_cases() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "tenant_login.html#pending",
+            merge(
+                bare.clone(),
+                json!({
+                    "login_url": "/__login", "password_form": false,
+                    "sso_notice": "Your account is waiting for approval. You can sign in once it is approved.",
+                    "sso_enabled": true, "sso_providers": [{"login_url": "/sso/x", "label": "Corp"}],
+                }),
+            ),
+        ),
+        (
+            "tenant_pending_signups.html",
+            merge(
+                base.clone(),
+                json!({
+                    "form_action": "/__admin/__pending-signups", "admin_url": "/__admin", "success": "s",
+                    "rows": [{"user_id": 7, "username": "ann", "email": "ann@client.org",
+                              "provider": "corp", "roles": "Viewer", "requested_at": "2026-12-15 10:00 UTC"}],
+                }),
+            ),
+        ),
+        (
+            "tenant_pending_signups.html#empty",
+            merge(
+                bare.clone(),
+                json!({"form_action": "/__admin/__pending-signups", "admin_url": "/__admin", "rows": []}),
+            ),
+        ),
+        (
             "tenant_change_password.html#dead",
             merge(
                 bare,

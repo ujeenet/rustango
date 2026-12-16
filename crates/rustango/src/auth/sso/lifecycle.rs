@@ -54,6 +54,15 @@ pub async fn password_login_allowed(
     let Some(&user_id) = user.id.get() else {
         return false;
     };
+    // A sign-up waiting for approval stays out whatever `active` says.
+    match super::policy::signup::is_pending(pool, user_id).await {
+        Ok(false) => {}
+        Ok(true) => return false,
+        Err(e) => {
+            tracing::error!(target: "rustango::sso", user_id, "pending sign-ups unreadable, password refused: {e}");
+            return false;
+        }
+    }
     let sources = [LinkSource::Tenant, LinkSource::Shared];
     match sso_only(pool, registry, user_id, &sources).await {
         Ok(only) => !only,

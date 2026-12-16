@@ -11,6 +11,7 @@
     ("rustango_sso_link", "0001_initial", include_str!("rustango_sso_link/0001_initial.json")),
     ("rustango_sso_policy_models", "0001_initial", include_str!("rustango_sso_policy_models/0001_initial.json")),
     ("rustango_sso_provider", "0001_initial", include_str!("rustango_sso_provider/0001_initial.json")),
+    ("rustango_sso_signup_approval", "0001_initial", include_str!("rustango_sso_signup_approval/0001_initial.json")),
     ("rustango_tenancy_agents", "0001_initial", include_str!("rustango_tenancy_agents/0001_initial.json")),
     ("rustango_tenancy_auth", "0001_initial", include_str!("rustango_tenancy_auth/0001_initial.json")),
     ("rustango_tenancy_auth_backends", "0001_initial", include_str!("rustango_tenancy_auth_backends/0001_initial.json")),
@@ -24,5 +25,6 @@
     ("rustango_tenancy_role_managed", "0001_initial", include_str!("rustango_tenancy_role_managed/0001_initial.json")),
     ("rustango_tenancy_siblings_registry", "0001_initial", include_str!("rustango_tenancy_siblings_registry/0001_initial.json")),
     ("rustango_tenancy_sso_registry", "0001_initial", include_str!("rustango_tenancy_sso_registry/0001_initial.json")),
+    ("rustango_tenancy_sso_signup_approval_registry", "0001_initial", include_str!("rustango_tenancy_sso_signup_approval_registry/0001_initial.json")),
     ("rustango_tenancy_used_jti_registry", "0001_initial", include_str!("rustango_tenancy_used_jti_registry/0001_initial.json")),
 ]

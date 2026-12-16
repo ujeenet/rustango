@@ -26,8 +26,8 @@ use crate::admin::sso_provider::SsoProvider;
 use crate::auth::sso::build_provider_for;
 use crate::auth::sso::link::{signal_refused, LinkSource, ProviderKey};
 use crate::auth::sso::policy::{
-    admit, refuse, AdmitRequest, Denied, EffectivePolicy, Identity, PolicyError, RefusalContext,
-    SharedOverride, Surface, TenantSettings,
+    admit, refuse, AdmitRequest, Denied, EffectivePolicy, Identity, PolicyError, Refusal,
+    RefusalContext, SharedOverride, Surface, TenantSettings,
 };
 use crate::auth::sso::provider::{load_rows, lookup_row, resolve_row, Lookup, ResolvedProvider};
 use crate::orm::signals::auth::{
@@ -41,6 +41,9 @@ const SIGNAL_SOURCE: &str = "tenant_admin_sso";
 
 /// The `?sso_error=` of every refused sign-in: the rule stays server-side.
 pub(crate) const REFUSED: &str = "nouser";
+
+/// The `?sso_error=` of a sign-up that waits for approval.
+pub(crate) const PENDING: &str = "pending";
 
 /// IdP callback params (`?code=…&state=…` or `?error=…`).
 #[derive(serde::Deserialize, Default)]
@@ -184,6 +187,13 @@ pub struct SharedSsoProvider {
     )]
     #[rustango(verbose_name = "Sign-up mode")]
     pub signup_mode: Option<String>,
+    /// `required`: a new account waits, inactive, until approved.
+    #[rustango(max_length = 16, choices = "none:No approval, required:Required")]
+    #[rustango(
+        help_text = "Security: `required` keeps an SSO sign-up inactive, with its roles held, until someone with `sso.approve_signup` approves it. Empty: no approval."
+    )]
+    #[rustango(verbose_name = "Sign-up approval")]
+    pub signup_approval: Option<String>,
     #[rustango(max_length = 1000)]
     #[rustango(
         help_text = "Tenant roles a new user gets, comma separated, e.g. `Viewer`. An invite with roles replaces them."
@@ -298,6 +308,7 @@ impl SharedSsoProvider {
             allowed_hosted_domains: None,
             required_claims: serde_json::json!({}),
             signup_mode: None,
+            signup_approval: None,
             default_roles: None,
             role_map: serde_json::json!({}),
             role_claims: None,
@@ -479,6 +490,7 @@ pub(crate) async fn login_notice(
         "denied" => "The sign-in was cancelled.",
         "expired" | "callback" | "handshake" => "The sign-in did not finish. Please try again.",
         "config" | "disabled" => "This sign-in option is not available right now.",
+        PENDING => "Your account is waiting for approval. You can sign in once it is approved.",
         _ => return None,
     };
     let note = if code == REFUSED {
@@ -698,6 +710,11 @@ pub(super) async fn tenant_sso_callback(
         .tenant(&tenant);
     let uid = match admit(request, &member_auth::TenantAccounts(tenant_pool)).await {
         Ok(a) => a.user_id,
+        // A finished sign-in that waits for approval: not a failed login.
+        Err(Denied::Refused(Refusal::PendingApproval)) => {
+            attempt.prompted().await;
+            return login_error(routes, PENDING);
+        }
         Err(Denied::Refused(r)) => {
             let ctx = RefusalContext {
                 pool: tenant_pool,

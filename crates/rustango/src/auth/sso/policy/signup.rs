@@ -8,7 +8,7 @@ use std::str::FromStr;
 use serde_json::Value;
 
 use super::domain::{DomainRule, EmailAddr, PolicyError};
-use super::{Identity, SignupMode, UsernameClash, UsernameFrom};
+use super::{Identity, SignupApproval, SignupMode, UsernameClash, UsernameFrom};
 
 /// Longest role name (`Role::name`).
 const MAX_ROLE_NAME: usize = 150;
@@ -210,6 +210,8 @@ pub struct SignupPolicy {
     pub sync_profile: bool,
     /// Email linking may also link role holders, never superusers.
     pub allow_email_link_staff: bool,
+    /// A new account waits for approval.
+    pub approval: SignupApproval,
 }
 
 impl SignupPolicy {
@@ -267,6 +269,7 @@ impl SignupPolicy {
                 .unwrap_or_default(),
             sync_profile: c.sync_profile,
             allow_email_link_staff: c.allow_email_link_staff,
+            approval: SignupApproval::None,
         })
     }
 }
@@ -479,8 +482,8 @@ mod store {
     use super::{EmailAddr, Identity, InviteTarget, RoleNames, SignupPolicy};
     use crate::auth::permissions::UserRole;
     use crate::auth::sso::link::{self, ProviderKey};
-    use crate::auth::sso::policy::SsoInvite;
     use crate::auth::sso::policy::{AdmitRequest, Denied, Refusal, UsernameClash, UsernameFrom};
+    use crate::auth::sso::policy::{SsoInvite, SsoPendingSignup};
     use crate::auth::User;
     use crate::core::Model as _;
     use crate::core::{SqlValue, F};
@@ -515,16 +518,37 @@ mod store {
         }
     }
 
-    /// Sign-ups in this tenant over the last hour: links made with their user.
+    /// Sign-ups in this tenant over the last hour: links made with their
+    /// user, plus sign-ups rejected (and so deleted) in that hour.
     pub(crate) async fn signups_last_hour(pool: &Pool) -> Result<i64, Denied> {
         use crate::sql::CounterPool as _;
         let since = chrono::Utc::now() - chrono::TimeDelta::hours(1);
-        link::SsoLink::objects()
+        let made = link::SsoLink::objects()
             .filter("provisioned", true)
             .filter("created_at__gte", since)
             .count(pool)
             .await
-            .map_err(|e| Denied::Storage(format!("sign-up count: {e}")))
+            .map_err(|e| Denied::Storage(format!("sign-up count: {e}")))?;
+        let rejected = match crate::orm::audit::AuditLog::objects()
+            .filter("entity_table", SsoPendingSignup::SCHEMA.table)
+            .filter("operation", crate::orm::audit::AuditOp::Delete.as_str())
+            .filter("occurred_at__gte", since)
+            .count(pool)
+            .await
+        {
+            Ok(n) => n,
+            // No audit table: nothing was rejected through it.
+            Err(e) => match crate::migrate::try_table_exists_here(
+                pool,
+                crate::orm::audit::AuditLog::SCHEMA.table,
+            )
+            .await
+            {
+                Ok(false) => 0,
+                _ => return Err(Denied::Storage(format!("rejected count: {e}"))),
+            },
+        };
+        Ok(made + rejected)
     }
 
     /// What a role sync changed.
@@ -871,8 +895,10 @@ mod store {
         pub(crate) user_id: i64,
         /// Role names no role row has: skipped, for the audit log.
         pub(crate) unknown_roles: Vec<String>,
-        /// The roles given.
+        /// The roles given, or held until approval.
         pub(crate) granted: Vec<String>,
+        /// The account waits for approval, inactive, its roles held.
+        pub(crate) pending: bool,
     }
 
     /// Create a user for `email` (verified), its link and its roles, and use
@@ -910,6 +936,7 @@ mod store {
             "avatar_url": identity.profile.avatar_url,
         });
         let password_hash = unusable_hash().await?;
+        let pending = req.policy.signup_approval() == super::SignupApproval::Required;
         let refuse_clash = policy.username_clash == UsernameClash::Refuse;
         for attempt in 0..3 {
             let username = if attempt == 0 && !username_taken(pool, &base).await? {
@@ -925,7 +952,7 @@ mod store {
                 password_hash: password_hash.clone(),
                 email: Some(email.as_str().to_owned()),
                 is_superuser: false,
-                active: true,
+                active: !pending,
                 created_at: chrono::Utc::now(),
                 data: data.clone(),
                 password_changed_at: None,
@@ -959,9 +986,14 @@ mod store {
                     return Err(Refusal::InviteUsedUp.into());
                 }
             }
-            let unknown_roles = grant_roles_tx(&mut tx, user_id, &roles)
-                .await
-                .map_err(|e| Denied::Storage(format!("roles: {e}")))?;
+            let unknown_roles = if pending {
+                hold_tx(&mut tx, req, user_id, email, &roles, invite).await?;
+                Vec::new()
+            } else {
+                grant_roles_tx(&mut tx, user_id, &roles)
+                    .await
+                    .map_err(|e| Denied::Storage(format!("roles: {e}")))?
+            };
             // Dropping `tx` on a refusal rolls back the user, link, invite and roles.
             crate::auth::sso::hooks::run(crate::auth::sso::hooks::PreSignUp {
                 surface: req.surface,
@@ -970,7 +1002,7 @@ mod store {
                 email,
                 identity,
                 user_id,
-                pending: false,
+                pending,
                 tx: &mut tx,
             })
             .await?;
@@ -982,9 +1014,63 @@ mod store {
                 user_id,
                 unknown_roles,
                 granted: roles,
+                pending,
             });
         }
         Err(Denied::Storage("no free username".into()))
+    }
+
+    /// The pending row of a sign-up that waits: its roles held, not granted.
+    async fn hold_tx(
+        tx: &mut PoolTx<'_>,
+        req: &AdmitRequest<'_>,
+        user_id: i64,
+        email: &EmailAddr,
+        roles: &[String],
+        invite: Option<&Invite>,
+    ) -> Result<(), Denied> {
+        let held = RoleNames(roles.to_vec());
+        let mut row = SsoPendingSignup {
+            id: crate::sql::Auto::Unset,
+            user_id,
+            provider_slug: req.provider.chars().take(64).collect(),
+            email: email.as_str().to_owned(),
+            held_roles: (!held.is_empty()).then(|| held.to_string()),
+            invite_id: invite.map(Invite::id),
+            requested_at: crate::sql::Auto::Unset,
+        };
+        row.insert_tx(tx)
+            .await
+            .map_err(|e| Denied::Storage(format!("pending sign-up: {e}")))
+    }
+
+    /// Whether `user_id` waits for approval. A table not yet migrated holds none.
+    pub(crate) async fn is_pending(pool: &Pool, user_id: i64) -> Result<bool, Denied> {
+        use crate::sql::ExistsPool as _;
+        match SsoPendingSignup::objects()
+            .filter("user_id", user_id)
+            .exists(pool)
+            .await
+        {
+            Ok(p) => Ok(p),
+            Err(e) => {
+                match crate::migrate::try_table_exists_here(pool, SsoPendingSignup::SCHEMA.table)
+                    .await
+                {
+                    Ok(false) => Ok(false),
+                    _ => Err(Denied::Storage(format!("pending sign-up: {e}"))),
+                }
+            }
+        }
+    }
+
+    /// Grant an approved sign-up's held roles; the names no role has are returned.
+    pub(crate) async fn grant_held_tx(
+        tx: &mut PoolTx<'_>,
+        user_id: i64,
+        names: &[String],
+    ) -> Result<Vec<String>, crate::tenancy::TenancyError> {
+        grant_roles_tx(tx, user_id, names).await
     }
 
     /// Give `user_id` the roles `names`; the names no role has are returned.

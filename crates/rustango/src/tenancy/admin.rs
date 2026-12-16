@@ -158,6 +158,10 @@ pub(crate) const TENANT_TEMPLATES: &[(&str, &str)] = &[
         "tenant_change_password.html",
         include_str!("templates/tenant_change_password.html"),
     ),
+    (
+        "tenant_pending_signups.html",
+        include_str!("templates/tenant_pending_signups.html"),
+    ),
 ];
 
 /// The tenant admin's login and change-password pages.
@@ -507,8 +511,14 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
 
 /// The 403 for a signed-in user without `auth.access_admin`.
 fn access_admin_refusal() -> Response {
-    let msg = "You are signed in, but your account has no access to the admin. \
-               Ask an administrator for the `auth.access_admin` permission.";
+    forbidden(
+        "You are signed in, but your account has no access to the admin. \
+         Ask an administrator for the `auth.access_admin` permission.",
+    )
+}
+
+/// A 403 with `msg` for both the HTML error page and API clients.
+fn forbidden(msg: &'static str) -> Response {
     (
         StatusCode::FORBIDDEN,
         crate::http::error_pages::Message::new(msg),
@@ -913,6 +923,22 @@ async fn handle_request<DB: TenantDb>(
         let codename = crate::auth::permissions::ACCESS_ADMIN_CODENAME;
         if require_access_admin && user_perms.as_ref().is_some_and(|p| !p.contains(codename)) {
             return access_admin_refusal();
+        }
+        #[cfg(feature = "sso")]
+        if path == pending_signups_url(routes) {
+            let query = parts.uri.query().map(str::to_owned);
+            return pending_signups(
+                &org,
+                cfg,
+                brand_storage,
+                routes,
+                &pool,
+                actor.as_ref(),
+                &parts.method,
+                query.as_deref(),
+                body,
+            )
+            .await;
         }
     }
 
@@ -1840,6 +1866,132 @@ fn change_password_form(
         ctx.insert("csrf_token", &token);
     }
     render_password_page(org, cfg, &ctx)
+}
+
+/// The console page that lists, approves and rejects waiting SSO sign-ups.
+#[cfg(feature = "sso")]
+pub(crate) fn pending_signups_url(routes: &super::routes::RouteConfig) -> String {
+    format!("{}/__pending-signups", routes.admin_url)
+}
+
+/// `{admin}/__pending-signups`: GET lists, POST decides one. The permission
+/// is checked here on every request, and again by `decide_signup`.
+#[cfg(feature = "sso")]
+#[allow(clippy::too_many_arguments)]
+async fn pending_signups(
+    org: &Org,
+    cfg: &TenantSessionConfig,
+    brand_storage: &BoxedStorage,
+    routes: &super::routes::RouteConfig,
+    pool: &crate::sql::Pool,
+    actor: Option<&SessionActor>,
+    method: &axum::http::Method,
+    query: Option<&str>,
+    body: Body,
+) -> Response {
+    use crate::auth::sso::approval::{self, DecideError, Decider, SignupDecision};
+    let url = pending_signups_url(routes);
+    let user = match actor {
+        Some(SessionActor::User { id, .. }) => super::member_auth::tenant_user(pool, *id).await,
+        _ => None,
+    };
+    let decider = match (actor, &user) {
+        (Some(SessionActor::Operator { id }), _) => Decider::Operator(*id),
+        (Some(SessionActor::User { .. }), Some(u)) => Decider::User(u),
+        _ => return access_admin_refusal(),
+    };
+    match approval::may_decide(pool, decider).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return forbidden("You need the `sso.approve_signup` permission to decide sign-ups.")
+        }
+        Err(e) => {
+            let body = crate::error::body::server_error_body("pending sign-ups", &e);
+            return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
+        }
+    }
+    if *method == axum::http::Method::POST {
+        #[derive(serde::Deserialize)]
+        struct DecideForm {
+            user_id: i64,
+            decision: String,
+        }
+        let Ok(bytes) = axum::body::to_bytes(body, 64 * 1024).await else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let Ok(form) = serde_urlencoded::from_bytes::<DecideForm>(&bytes) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let decision = match form.decision.as_str() {
+            "approve" => SignupDecision::Approve,
+            "reject" => SignupDecision::Reject,
+            _ => return StatusCode::BAD_REQUEST.into_response(),
+        };
+        let tenant = crate::core::tenant::TenantSlug::of(org);
+        let flash =
+            match approval::decide_signup(pool, tenant.as_ref(), decider, form.user_id, decision)
+                .await
+            {
+                Ok(()) if decision == SignupDecision::Approve => {
+                    flash::Flash::Ok("Sign-up approved.")
+                }
+                Ok(()) => flash::Flash::Ok("Sign-up rejected; the account is deleted."),
+                Err(DecideError::NotPending) => {
+                    flash::Flash::Error("That sign-up was already decided.")
+                }
+                Err(DecideError::Forbidden) => {
+                    return forbidden("No one decides their own sign-up.")
+                }
+                Err(e) => {
+                    let body = crate::error::body::server_error_body("decide sign-up", &e);
+                    return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
+                }
+            };
+        return flash::signed_redirect(&cfg.secret, &url, flash);
+    }
+    if *method != axum::http::Method::GET {
+        return (StatusCode::METHOD_NOT_ALLOWED, "method not allowed").into_response();
+    }
+    let rows = match approval::pending_signups(pool).await {
+        Ok(r) => r,
+        Err(e) => {
+            let body = crate::error::body::server_error_body("pending sign-ups", &e);
+            return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
+        }
+    };
+    let mut listed = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let username = super::member_auth::tenant_user(pool, r.user_id)
+            .await
+            .map(|u| u.username)
+            .unwrap_or_default();
+        listed.push(serde_json::json!({
+            "user_id": r.user_id,
+            "username": username,
+            "email": r.email,
+            "provider": r.provider_slug,
+            "roles": r.held_roles.clone().unwrap_or_default(),
+            "requested_at": r.requested_at.get().map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()),
+        }));
+    }
+    let messages = query
+        .map(|q| flash::read(&cfg.secret, &url, q))
+        .unwrap_or_default();
+    let mut ctx = password_page_ctx(org, brand_storage, routes);
+    ctx.insert("rows", &listed);
+    ctx.insert("error", &messages.error);
+    ctx.insert("success", &messages.ok);
+    ctx.insert("form_action", &url);
+    if let Some(token) = crate::admin::session::current_csrf_token() {
+        ctx.insert("csrf_token", &token);
+    }
+    match cfg.tera.render("tenant_pending_signups.html", &ctx) {
+        Ok(html) => axum::response::Html(html).into_response(),
+        Err(e) => {
+            tracing::error!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "tenant_pending_signups.html render failed");
+            (StatusCode::INTERNAL_SERVER_ERROR, "page unavailable").into_response()
+        }
+    }
 }
 
 /// What the change- and set-password pages share: the tenant's brand and routes.

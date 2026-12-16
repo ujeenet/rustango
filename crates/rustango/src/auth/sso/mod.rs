@@ -26,10 +26,12 @@
 //! [`seal_flow`]: crate::auth::oauth2::seal_flow
 //! [`open_flow`]: crate::auth::oauth2::open_flow
 
-#[cfg(any(feature = "tenancy", feature = "admin-sso"))]
-pub(crate) mod check;
 /// Password rules and idle deactivation.
 #[cfg(any(feature = "tenancy", feature = "admin"))]
+#[cfg(feature = "tenancy")]
+pub mod approval;
+#[cfg(any(feature = "tenancy", feature = "admin-sso"))]
+pub(crate) mod check;
 #[cfg(feature = "tenancy")]
 pub mod hooks;
 pub mod lifecycle;
