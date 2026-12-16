@@ -7,6 +7,7 @@
 use super::norm::{self, Tok};
 use super::render::{snapshot, TableRef};
 use super::state::ColumnDef;
+use super::typemap::{self, TypeFacts};
 use crate::core::SqlValue;
 use crate::sql::{raw_query_pool, DialectKind, Pool};
 
@@ -34,6 +35,32 @@ pub struct LiveColumn {
     pub comment: Option<String>,
     /// Identity, serial, AUTO_INCREMENT or a ROWID alias.
     pub auto: bool,
+    /// 1-based position in the primary key; `0` when not in it.
+    #[cfg_attr(not(feature = "dyn_models"), allow(dead_code))]
+    pub pk: u32,
+    /// What the type map reads.
+    #[cfg_attr(not(feature = "dyn_models"), allow(dead_code))]
+    pub facts: TypeFacts,
+}
+
+impl LiveColumn {
+    /// This column as the ORM sees it; `None` when it cannot carry it.
+    #[cfg_attr(not(feature = "dyn_models"), allow(dead_code))]
+    pub(crate) fn mapped(&self, kind: DialectKind) -> Option<typemap::Mapped> {
+        typemap::field_type_of(kind, &self.raw_type, &self.facts)
+    }
+}
+
+/// Number the primary index's columns in `columns`, in key order.
+fn mark_pk(columns: &mut [LiveColumn], indexes: &[LiveIndex]) {
+    let Some(pk) = indexes.iter().find(|ix| ix.primary) else {
+        return;
+    };
+    for (n, key) in (1..).zip(&pk.columns) {
+        if let Some(c) = columns.iter_mut().find(|c| &c.name == key) {
+            c.pk = n;
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,7 +223,7 @@ mod pg {
         let Some((comment,)) = head.into_iter().next() else {
             return Ok(None);
         };
-        let cols: Vec<(String, String, i64, Option<String>, Option<String>, i64, Option<String>, i64)> = raw_query_pool(
+        let cols: Vec<(String, String, i64, Option<String>, Option<String>, i64, Option<String>, i64, String, i64, i64, i64)> = raw_query_pool(
             &format!(
                 "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), \
                  CASE WHEN a.attnotnull THEN 0 ELSE 1 END::int8, \
@@ -204,18 +231,35 @@ mod pg {
                  CASE WHEN a.attgenerated <> '' THEN pg_get_expr(d.adbin, d.adrelid) END, \
                  CASE WHEN a.attgenerated = 's' THEN 1 ELSE 0 END::int8, \
                  col_description(a.attrelid, a.attnum), \
-                 CASE WHEN a.attidentity <> '' OR pg_get_expr(d.adbin, d.adrelid) LIKE 'nextval(%' THEN 1 ELSE 0 END::int8 \
+                 CASE WHEN a.attidentity <> '' OR pg_get_expr(d.adbin, d.adrelid) LIKE 'nextval(%' THEN 1 ELSE 0 END::int8, \
+                 {facts} \
                  FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
-                 WHERE a.attrelid = {oid} AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum"
+                 {join} \
+                 WHERE a.attrelid = {oid} AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum",
+                facts = typemap::PG_FACTS,
+                join = typemap::PG_FACTS_JOIN,
             ),
             t(table),
             pool,
         )
         .await?;
-        let columns = cols
+        let mut columns: Vec<LiveColumn> = cols
             .into_iter()
             .map(
-                |(name, raw_type, nullable, default, gen, stored, comment, auto)| LiveColumn {
+                |(
+                    name,
+                    raw_type,
+                    nullable,
+                    default,
+                    gen,
+                    stored,
+                    comment,
+                    auto,
+                    ty,
+                    typmod,
+                    dims,
+                    user,
+                )| LiveColumn {
                     name,
                     raw_type,
                     nullable: nullable == 1,
@@ -227,6 +271,8 @@ mod pg {
                     }),
                     comment,
                     auto: auto == 1,
+                    pk: 0,
+                    facts: typemap::pg_facts(ty, typmod, dims, user),
                 },
             )
             .collect();
@@ -327,6 +373,7 @@ mod pg {
                 },
             )
             .collect();
+        mark_pk(&mut columns, &indexes);
         Ok(Some(LiveTable {
             name: table.to_owned(),
             comment,
@@ -420,7 +467,7 @@ mod my {
             pool,
         )
         .await?;
-        let columns = cols
+        let mut columns: Vec<LiveColumn> = cols
             .into_iter()
             .map(
                 |(name, raw_type, data_type, nullable, default, extra, gen, comment)| {
@@ -432,6 +479,12 @@ mod my {
                         stored: up.contains("STORED"),
                     });
                     LiveColumn {
+                        facts: TypeFacts {
+                            name: data_type.to_ascii_lowercase(),
+                            typmod: -1,
+                            ..TypeFacts::default()
+                        },
+                        pk: 0,
                         name,
                         raw_type: if data_type == "json" {
                             data_type.clone()
@@ -548,6 +601,7 @@ mod my {
                 validated: true,
             });
         }
+        mark_pk(&mut columns, &indexes);
         Ok(Some(LiveTable {
             name: table.to_owned(),
             comment: Some(comment).filter(|c| !c.is_empty()),
@@ -594,6 +648,12 @@ mod lite {
                 });
                 let rowid = pk == 1 && pk_count == 1 && raw_type.eq_ignore_ascii_case("INTEGER");
                 LiveColumn {
+                    facts: TypeFacts {
+                        name: raw_type.clone(),
+                        typmod: -1,
+                        ..TypeFacts::default()
+                    },
+                    pk: u32::try_from(pk).unwrap_or(0),
                     name,
                     raw_type,
                     nullable: notnull == 0 && pk == 0,

@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- `inspectdb` maps column types with the same type map as reflected models: MySQL `enum` is `String`, `tinyint unsigned` is `i16`, PG domains and enums are refused with a TODO, and SQLite reads declared names (`BOOLEAN`, `DATETIME`, `UUID`, `JSON`) before affinity.
+
 ## [0.96.0] — 2026-12-16
 
 ### Added

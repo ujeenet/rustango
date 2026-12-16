@@ -3,7 +3,7 @@
 //! existing data.
 //!
 //! Introspection works on all three backends:
-//!   - **PostgreSQL**: `information_schema`. `--schema` picks the PG
+//!   - **PostgreSQL**: `pg_catalog`. `--schema` picks the PG
 //!     schema, default `public`.
 //!   - **MySQL 8+**: the same `information_schema` tables, where
 //!     `--schema` is the database name. Auto-increment comes from
@@ -47,6 +47,7 @@ use std::io::Write;
 use crate::sql::{DialectKind, Pool};
 
 use super::error::MigrateError;
+use super::v2::typemap::{field_type_of, Mapped, ReadOnly, TypeFacts};
 
 /// Parsed args for the `inspectdb` verb.
 #[derive(Debug)]
@@ -210,16 +211,11 @@ fn write_header<W: Write>(
 #[derive(Debug, Clone)]
 pub(super) struct ColumnRow {
     pub name: String,
-    /// The backend's own type token: `udt_name` on PG, `data_type`
-    /// (or `bool` / `<type> unsigned` from `column_type`) on MySQL, the
-    /// declared type on SQLite.
-    ///
-    /// SQLite returns the declaration verbatim, such as
-    /// `VARCHAR(80)`, so match it case-insensitively and strip the
-    /// parentheses.
-    pub udt_name: String,
+    /// PG `format_type`, MySQL `COLUMN_TYPE`, SQLite the declared type.
+    pub raw_type: String,
+    /// What the shared type map reads beside `raw_type`.
+    pub facts: TypeFacts,
     pub nullable: bool,
-    pub max_length: Option<i32>,
     /// The default as a SQL expression, PG casts included.
     pub default: Option<String>,
     /// `true` when the column auto-increments. Each backend signals
@@ -489,36 +485,43 @@ async fn list_columns_pg(
     schema: &str,
     table: &str,
 ) -> Result<Vec<ColumnRow>, MigrateError> {
+    use super::v2::typemap::{pg_facts, PG_FACTS, PG_FACTS_JOIN};
     use sqlx::Row as _;
-    let rows = sqlx::query(
-        r#"SELECT column_name, udt_name, is_nullable, character_maximum_length, column_default,
-                  COALESCE(is_identity, 'NO') AS is_identity
-           FROM information_schema.columns
-           WHERE table_schema = $1 AND table_name = $2
-           ORDER BY ordinal_position"#,
-    )
-    .bind(schema)
-    .bind(table)
-    .fetch_all(pool)
-    .await
-    .map_err(MigrateError::Driver)?;
+    // pg_catalog, as the v2 catalog reads it: the type map needs typname and typmod.
+    let sql = format!(
+        "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), {PG_FACTS}, \
+         NOT a.attnotnull, CASE WHEN a.attgenerated = '' THEN pg_get_expr(d.adbin, d.adrelid) END, \
+         a.attidentity <> '' \
+         FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum {PG_FACTS_JOIN} \
+         WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped \
+         ORDER BY a.attnum"
+    );
+    let rows = crate::sql::audited::query(sql)
+        .bind(schema)
+        .bind(table)
+        .fetch_all(pool)
+        .await
+        .map_err(MigrateError::Driver)?;
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
-        let name: String = r.try_get("column_name").unwrap_or_default();
-        let udt_name: String = r.try_get("udt_name").unwrap_or_default();
-        let nullable: String = r.try_get("is_nullable").unwrap_or_else(|_| "NO".into());
-        let max_length: Option<i32> = r.try_get("character_maximum_length").ok().flatten();
-        let default: Option<String> = r.try_get("column_default").ok().flatten();
-        let is_identity: String = r.try_get("is_identity").unwrap_or_else(|_| "NO".into());
-        let is_auto = is_identity == "YES"
+        let get_i = |i: usize| r.try_get::<i64, _>(i).unwrap_or_default();
+        let default: Option<String> = r.try_get(7).ok().flatten();
+        let is_auto = r.try_get::<bool, _>(8).unwrap_or(false)
             || default
                 .as_deref()
                 .is_some_and(|d| d.starts_with("nextval("));
         out.push(ColumnRow {
-            name,
-            udt_name,
-            nullable: nullable == "YES",
-            max_length,
+            name: r.try_get(0).unwrap_or_default(),
+            raw_type: r.try_get(1).unwrap_or_default(),
+            facts: pg_facts(
+                r.try_get(2).unwrap_or_default(),
+                get_i(3),
+                get_i(4),
+                get_i(5),
+            ),
+            nullable: r.try_get(6).unwrap_or(false),
             default,
             is_auto,
         });
@@ -692,7 +695,6 @@ async fn list_columns_my(
                   CAST({data_type} AS CHAR)      AS DATA_TYPE,
                   CAST(COLUMN_TYPE AS CHAR)    AS COLUMN_TYPE,
                   CAST(IS_NULLABLE AS CHAR)    AS IS_NULLABLE,
-                  CAST(CHARACTER_MAXIMUM_LENGTH AS SIGNED) AS CHARACTER_MAXIMUM_LENGTH,
                   CAST(COLUMN_DEFAULT AS CHAR) AS COLUMN_DEFAULT,
                   CAST(EXTRA AS CHAR)          AS EXTRA,
                   CAST(VERSION() LIKE '%MariaDB%' AS SIGNED) AS IS_MARIADB
@@ -712,12 +714,6 @@ async fn list_columns_my(
         let data_type: String = r.try_get("DATA_TYPE").unwrap_or_default();
         let column_type: String = r.try_get("COLUMN_TYPE").unwrap_or_default();
         let nullable: String = r.try_get("IS_NULLABLE").unwrap_or_else(|_| "NO".into());
-        // Cast to SIGNED: MariaDB reports it unsigned. Real lengths fit an i32.
-        let max_length: Option<i32> = r
-            .try_get::<Option<i64>, _>("CHARACTER_MAXIMUM_LENGTH")
-            .ok()
-            .flatten()
-            .map(|n| i32::try_from(n).unwrap_or(i32::MAX));
         let default: Option<String> = r.try_get("COLUMN_DEFAULT").ok().flatten();
         let extra: String = r.try_get("EXTRA").unwrap_or_default();
         let is_auto = extra.eq_ignore_ascii_case("auto_increment");
@@ -731,9 +727,13 @@ async fn list_columns_my(
         });
         out.push(ColumnRow {
             name,
-            udt_name: mysql_udt(&data_type, &column_type),
+            raw_type: column_type,
+            facts: TypeFacts {
+                name: data_type.to_ascii_lowercase(),
+                typmod: -1,
+                ..TypeFacts::default()
+            },
             nullable: nullable.eq_ignore_ascii_case("YES"),
-            max_length,
             default,
             is_auto,
         });
@@ -958,13 +958,15 @@ async fn list_columns_sqlite(
         let upper = declared_ty.to_ascii_uppercase();
         let is_int_pk = pk_flag > 0 && (upper == "INTEGER" || upper.starts_with("INT"));
         let is_auto = (is_int_pk && pk_flag == 1) || (has_autoincrement && pk_flag == 1);
-        // Strip `VARCHAR(80)` parens for max_length detection.
-        let (base_ty, max_length) = parse_sqlite_type(&declared_ty);
         out.push(ColumnRow {
             name,
-            udt_name: base_ty.to_owned(),
+            facts: TypeFacts {
+                name: declared_ty.clone(),
+                typmod: -1,
+                ..TypeFacts::default()
+            },
+            raw_type: declared_ty,
             nullable: notnull == 0 && pk_flag == 0,
-            max_length,
             default,
             is_auto,
         });
@@ -1061,81 +1063,54 @@ async fn view_definition_sqlite(
     Ok(def)
 }
 
-/// Parse a SQLite declared type like `VARCHAR(80)` → `("varchar", Some(80))`,
-/// `INTEGER` → `("INTEGER", None)`. Whitespace-tolerant.
-#[cfg(feature = "sqlite")]
-fn parse_sqlite_type(s: &str) -> (&str, Option<i32>) {
-    let s = s.trim();
-    if let Some(open) = s.find('(') {
-        if let Some(close) = s[open..].find(')') {
-            let inner = s[open + 1..open + close].trim();
-            // Take the first numeric token (handles `DECIMAL(10,2)` too).
-            let first = inner.split(',').next().unwrap_or(inner).trim();
-            if let Ok(n) = first.parse::<i32>() {
-                return (s[..open].trim(), Some(n));
-            }
-        }
-    }
-    (s, None)
-}
-
 // ====================================================================
 // Type mapping per backend
 // ====================================================================
 
-/// Map a Postgres `udt_name` to a `(rust_type, notes)` tuple.
-pub(super) fn pg_type_to_rust(udt_name: &str) -> (&'static str, Option<&'static str>) {
-    match udt_name {
-        "bool" => ("bool", None),
-        "int2" => ("i16", None),
-        "int4" => ("i32", None),
-        "int8" => ("i64", None),
-        "float4" => ("f32", None),
-        "float8" => ("f64", None),
-        "numeric" => (
-            "rust_decimal::Decimal",
-            Some("// TODO: numeric → Decimal requires the `rust_decimal` dep"),
+/// The Rust type and TODO note for a mapped column; unsupported is `String`.
+fn rust_type_for(m: Option<&Mapped>) -> (&'static str, Option<&'static str>) {
+    use crate::core::FieldType as F;
+    const UNSUPPORTED: &str = "// TODO: unsupported column type — falling back to String. \
+                               Map to a real Rust type before persisting.";
+    let Some(m) = m else {
+        return ("String", Some(UNSUPPORTED));
+    };
+    let note = match (m.read_only, m.ty) {
+        (Some(ReadOnly::NaiveTimestamp), _) => {
+            return (
+                "chrono::NaiveDateTime",
+                Some("// TODO: `timestamp` (no tz) — prefer `timestamptz` if the column is a real point-in-time"),
+            )
+        }
+        (Some(ReadOnly::PgJson), _) => Some(
+            "// TODO: `json` has no `=` or `@>`, and filters bind jsonb; ALTER the column TYPE jsonb",
         ),
-        "varchar" | "bpchar" | "text" | "citext" => ("String", None),
-        "uuid" => ("uuid::Uuid", None),
-        "jsonb" => ("serde_json::Value", None),
-        "json" => (
-            "serde_json::Value",
-            Some("// TODO: `json` has no `=` or `@>`, and filters bind jsonb; ALTER the column TYPE jsonb"),
+        _ if m.unsigned => Some(
+            "// TODO: unsigned column mapped to the next wider signed type; \
+             above i64::MAX a BIGINT UNSIGNED fails to decode",
         ),
-        "timestamptz" => ("chrono::DateTime<chrono::Utc>", None),
-        "timestamp" => (
-            "chrono::NaiveDateTime",
-            Some("// TODO: `timestamp` (no tz) — prefer `timestamptz` if the column is a real point-in-time"),
-        ),
-        "date" => ("chrono::NaiveDate", None),
-        "time" => ("chrono::NaiveTime", None),
-        "bytea" => (
-            "Vec<u8>",
-            Some("// TODO: `bytea` is not a first-class rustango FieldType yet"),
-        ),
-        _ => (
-            "String",
-            Some(
-                "// TODO: unknown PG type — falling back to String. \
-                 Map to a real Rust type before persisting.",
-            ),
-        ),
-    }
-}
-
-/// The MySQL type token [`mysql_type_to_rust`] maps: `bool` for
-/// `tinyint(1)`, `<type> unsigned` for an unsigned integer.
-#[cfg(any(feature = "mysql", test))]
-fn mysql_udt(data_type: &str, column_type: &str) -> String {
-    let column_type = column_type.to_ascii_lowercase();
-    if column_type.starts_with("tinyint(1)") {
-        "bool".to_owned()
-    } else if column_type.contains("unsigned") {
-        format!("{data_type} unsigned")
-    } else {
-        data_type.to_owned()
-    }
+        (_, F::Decimal) => Some("// TODO: decimal → Decimal requires the `rust_decimal` dep"),
+        _ => None,
+    };
+    let ty = match m.ty {
+        F::I16 => "i16",
+        F::I32 => "i32",
+        F::I64 => "i64",
+        F::F32 => "f32",
+        F::F64 => "f64",
+        F::Bool => "bool",
+        F::String => "String",
+        F::DateTime => "chrono::DateTime<chrono::Utc>",
+        F::Date => "chrono::NaiveDate",
+        F::Time => "chrono::NaiveTime",
+        F::Uuid => "uuid::Uuid",
+        F::Json => "serde_json::Value",
+        F::Decimal => "rust_decimal::Decimal",
+        F::Binary => "Vec<u8>",
+        // Arrays, ranges, hstore, vector, geometry: the `rustango::sql` wrappers.
+        _ => return ("String", Some(UNSUPPORTED)),
+    };
+    (ty, note)
 }
 
 /// A MySQL `COLUMN_DEFAULT` as SQL, read as the v2 catalog reads it, without
@@ -1188,104 +1163,6 @@ fn mariadb_default_sql(default: &str, data_type: &str) -> Option<String> {
         return Some(format!("({default})"));
     }
     Some(mysql_default_sql(default, data_type, ""))
-}
-
-/// Map a MySQL type token (see [`mysql_udt`]) to a `(rust_type, notes)` tuple.
-pub(super) fn mysql_type_to_rust(data_type: &str) -> (&'static str, Option<&'static str>) {
-    const UNSIGNED: &str = "// TODO: unsigned column mapped to a signed type; sqlx decodes \
-                            it only into an unsigned one, which rustango lacks";
-    let t = data_type.to_ascii_lowercase();
-    match t.as_str() {
-        "bool" | "boolean" => ("bool", None),
-        "tinyint" | "smallint" => ("i16", None),
-        "mediumint" | "int" | "integer" => ("i32", None),
-        "bigint" => ("i64", None),
-        "tinyint unsigned" | "smallint unsigned" => ("i32", Some(UNSIGNED)),
-        "mediumint unsigned" | "int unsigned" | "integer unsigned" | "bigint unsigned" => {
-            ("i64", Some(UNSIGNED))
-        }
-        "float" => ("f32", None),
-        "double" | "real" => ("f64", None),
-        "decimal" | "numeric" => (
-            "rust_decimal::Decimal",
-            Some("// TODO: decimal → Decimal requires the `rust_decimal` dep"),
-        ),
-        "varchar" | "char" | "text" | "longtext" | "mediumtext" | "tinytext" => ("String", None),
-        "json" => ("serde_json::Value", None),
-        "datetime" | "timestamp" => ("chrono::DateTime<chrono::Utc>", None),
-        "date" => ("chrono::NaiveDate", None),
-        "time" => ("chrono::NaiveTime", None),
-        "binary" | "varbinary" | "blob" | "longblob" | "mediumblob" | "tinyblob" => (
-            "Vec<u8>",
-            Some("// TODO: binary types are not first-class rustango FieldType yet"),
-        ),
-        // A deprecated unsigned `decimal` / `double` maps as the signed type.
-        _ if t.ends_with(" unsigned") => mysql_type_to_rust(t.trim_end_matches(" unsigned")),
-        _ => (
-            "String",
-            Some(
-                "// TODO: unknown MySQL type — falling back to String. \
-                 Map to a real Rust type before persisting.",
-            ),
-        ),
-    }
-}
-
-/// Map a SQLite declared type to a `(rust_type, notes)` pair. Match
-/// is case-insensitive with parens stripped. SQLite's type affinity
-/// makes declared types loose, so this follows common conventions.
-pub(super) fn sqlite_type_to_rust(declared: &str) -> (&'static str, Option<&'static str>) {
-    let upper = declared.trim().to_ascii_uppercase();
-    if upper.contains("INT") {
-        return ("i64", None);
-    }
-    if upper.contains("CHAR")
-        || upper.contains("CLOB")
-        || upper.contains("TEXT")
-        || upper.is_empty()
-    {
-        return ("String", None);
-    }
-    if upper.contains("BLOB") {
-        return (
-            "Vec<u8>",
-            Some("// TODO: BLOB columns are not first-class rustango FieldType yet"),
-        );
-    }
-    if upper.contains("REAL") || upper.contains("FLOA") || upper.contains("DOUB") {
-        return ("f64", None);
-    }
-    if upper.contains("BOOL") {
-        return ("bool", None);
-    }
-    if upper.contains("DATETIME") || upper.contains("TIMESTAMP") {
-        return ("chrono::DateTime<chrono::Utc>", None);
-    }
-    if upper == "DATE" {
-        return ("chrono::NaiveDate", None);
-    }
-    if upper.contains("DECIMAL") || upper.contains("NUMERIC") {
-        return (
-            "rust_decimal::Decimal",
-            Some("// TODO: decimal → Decimal requires the `rust_decimal` dep"),
-        );
-    }
-    (
-        "String",
-        Some(
-            "// TODO: unknown SQLite-declared type — falling back to String. \
-             Adjust if the column stores non-text data.",
-        ),
-    )
-}
-
-/// Backend-aware type dispatch used by the emit pass.
-fn dialect_type_to_rust(dialect: DialectKind, udt: &str) -> (&'static str, Option<&'static str>) {
-    match dialect {
-        DialectKind::Postgres => pg_type_to_rust(udt),
-        DialectKind::Mysql => mysql_type_to_rust(udt),
-        DialectKind::Sqlite => sqlite_type_to_rust(udt),
-    }
 }
 
 // ====================================================================
@@ -1486,7 +1363,8 @@ fn emit_field_as<W: Write>(
     fks: &[(String, String)],
     dialect: DialectKind,
 ) -> std::io::Result<()> {
-    let (rust_ty, todo_note) = dialect_type_to_rust(dialect, &col.udt_name);
+    let mapped = field_type_of(dialect, &col.raw_type, &col.facts);
+    let (rust_ty, todo_note) = rust_type_for(mapped.as_ref());
     let is_pk = pk_column == Some(col.name.as_str());
     let fk_target = fks
         .iter()
@@ -1503,11 +1381,8 @@ fn emit_field_as<W: Write>(
     if let Some(target) = fk_target {
         attrs.push(format!("fk = {}", rust_str(target)));
     }
-    if let Some(max) = col.max_length {
-        let lower = col.udt_name.to_ascii_lowercase();
-        if lower == "varchar" || lower == "bpchar" || lower == "char" {
-            attrs.push(format!("max_length = {max}"));
-        }
+    if let Some(max) = mapped.as_ref().and_then(|m| m.max_length) {
+        attrs.push(format!("max_length = {max}"));
     }
     if !col.is_auto {
         if let Some(default) = &col.default {
@@ -1659,67 +1534,76 @@ mod tests {
         assert!(format!("{err}").contains("--bogus"));
     }
 
+    fn rust(
+        d: DialectKind,
+        raw: &str,
+        name: &str,
+        typmod: i32,
+    ) -> (&'static str, Option<&'static str>) {
+        let facts = TypeFacts {
+            name: name.into(),
+            typmod,
+            ..TypeFacts::default()
+        };
+        rust_type_for(field_type_of(d, raw, &facts).as_ref())
+    }
+
     #[test]
-    fn pg_type_to_rust_covers_common_types() {
-        assert_eq!(pg_type_to_rust("int8").0, "i64");
-        assert_eq!(pg_type_to_rust("int4").0, "i32");
-        assert_eq!(pg_type_to_rust("varchar").0, "String");
-        assert_eq!(pg_type_to_rust("uuid").0, "uuid::Uuid");
+    fn pg_types_map_through_the_type_map() {
+        let pg = |raw: &str, name: &str| rust(DialectKind::Postgres, raw, name, -1).0;
+        assert_eq!(pg("bigint", "int8"), "i64");
+        assert_eq!(pg("integer", "int4"), "i32");
+        assert_eq!(pg("character varying", "varchar"), "String");
+        assert_eq!(pg("uuid", "uuid"), "uuid::Uuid");
         assert_eq!(
-            pg_type_to_rust("timestamptz").0,
+            pg("timestamp(3) with time zone", "timestamptz"),
             "chrono::DateTime<chrono::Utc>"
         );
-        assert_eq!(pg_type_to_rust("jsonb").0, "serde_json::Value");
-        assert_eq!(pg_type_to_rust("bool").0, "bool");
+        assert_eq!(
+            pg("timestamp without time zone", "timestamp"),
+            "chrono::NaiveDateTime"
+        );
+        assert_eq!(pg("jsonb", "jsonb"), "serde_json::Value");
+        assert_eq!(pg("boolean", "bool"), "bool");
     }
 
     /// Plain `json` decodes as Value but cannot be filtered like jsonb.
     #[test]
     fn pg_json_column_gets_a_jsonb_note() {
-        assert_eq!(pg_type_to_rust("jsonb").1, None);
-        let (ty, note) = pg_type_to_rust("json");
+        assert_eq!(rust(DialectKind::Postgres, "jsonb", "jsonb", -1).1, None);
+        let (ty, note) = rust(DialectKind::Postgres, "json", "json", -1);
         assert_eq!(ty, "serde_json::Value");
         assert!(note.is_some_and(|n| n.contains("jsonb")), "{note:?}");
     }
 
     #[test]
-    fn pg_type_to_rust_unknown_falls_back_to_string_with_note() {
-        let (ty, note) = pg_type_to_rust("hstore");
+    fn unsupported_type_falls_back_to_string_with_note() {
+        let (ty, note) = rust(DialectKind::Postgres, "inet", "inet", -1);
         assert_eq!(ty, "String");
         assert!(note.is_some_and(|n| n.contains("TODO")));
     }
 
-    #[test]
-    fn mysql_type_to_rust_covers_common_types() {
-        assert_eq!(mysql_type_to_rust("bigint").0, "i64");
-        assert_eq!(mysql_type_to_rust("INT").0, "i32");
-        assert_eq!(mysql_type_to_rust("VARCHAR").0, "String");
-        assert_eq!(mysql_type_to_rust("json").0, "serde_json::Value");
-        assert_eq!(
-            mysql_type_to_rust("DATETIME").0,
-            "chrono::DateTime<chrono::Utc>"
-        );
-        assert_eq!(mysql_type_to_rust("BOOLEAN").0, "bool");
-        assert_eq!(mysql_type_to_rust("tinyint").0, "i16");
-    }
-
-    /// Only `tinyint(1)` is a bool; unsigned ints widen.
+    /// Only `tinyint(1)` is a bool; unsigned ints widen with a note.
     #[test]
     fn mysql_column_type_picks_bool_and_unsigned() {
-        let ty = |d: &str, c: &str| mysql_type_to_rust(&mysql_udt(d, c));
-        assert_eq!(ty("tinyint", "tinyint(1)").0, "bool");
-        assert_eq!(ty("tinyint", "tinyint").0, "i16");
+        let my = |c: &str, d: &str| rust(DialectKind::Mysql, c, d, -1);
+        assert_eq!(my("bigint", "bigint").0, "i64");
+        assert_eq!(my("int", "int").0, "i32");
+        assert_eq!(my("varchar(20)", "varchar").0, "String");
+        assert_eq!(my("json", "json").0, "serde_json::Value");
         assert_eq!(
-            ty("int", "int unsigned"),
-            ("i64", ty("int", "int unsigned").1)
+            my("datetime(6)", "datetime").0,
+            "chrono::DateTime<chrono::Utc>"
         );
+        assert_eq!(my("tinyint(1)", "tinyint").0, "bool");
+        assert_eq!(my("tinyint", "tinyint").0, "i16");
+        assert_eq!(my("int unsigned", "int").0, "i64");
         assert!(
-            ty("int", "int unsigned").1.is_some(),
+            my("int unsigned", "int").1.is_some(),
             "unsigned carries a TODO"
         );
-        assert_eq!(ty("smallint", "smallint unsigned").0, "i32");
-        assert_eq!(ty("int", "int").0, "i32");
-        assert_eq!(ty("double", "double unsigned").0, "f64");
+        assert_eq!(my("smallint unsigned", "smallint").0, "i32");
+        assert_eq!(my("double unsigned", "double").0, "f64");
     }
 
     /// MySQL literals are quoted, expressions parenthesised.
@@ -1793,9 +1677,13 @@ mod tests {
         let mut buf: Vec<u8> = Vec::new();
         let col = ColumnRow {
             name: "meta".into(),
-            udt_name: "jsonb".into(),
+            raw_type: "jsonb".into(),
+            facts: TypeFacts {
+                name: "jsonb".into(),
+                typmod: -1,
+                ..TypeFacts::default()
+            },
             nullable: false,
-            max_length: None,
             default: Some(r#"'{"a":"\"}'::jsonb"#.into()),
             is_auto: false,
         };
@@ -1808,37 +1696,34 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_type_to_rust_handles_affinity_rules() {
-        assert_eq!(sqlite_type_to_rust("INTEGER").0, "i64");
-        assert_eq!(sqlite_type_to_rust("BIGINT").0, "i64");
-        assert_eq!(sqlite_type_to_rust("TEXT").0, "String");
-        assert_eq!(sqlite_type_to_rust("VARCHAR").0, "String");
-        assert_eq!(sqlite_type_to_rust("REAL").0, "f64");
-        assert_eq!(sqlite_type_to_rust("BLOB").0, "Vec<u8>");
-        assert_eq!(sqlite_type_to_rust("BOOLEAN").0, "bool");
+    fn sqlite_types_map_through_the_type_map() {
+        let lite = |t: &str| rust(DialectKind::Sqlite, t, t, -1).0;
+        assert_eq!(lite("INTEGER"), "i64");
+        assert_eq!(lite("BIGINT"), "i64");
+        assert_eq!(lite("TEXT"), "String");
+        assert_eq!(lite("VARCHAR(80)"), "String");
+        assert_eq!(lite("REAL"), "f64");
+        assert_eq!(lite("BLOB"), "Vec<u8>");
+        assert_eq!(lite("BOOLEAN"), "bool");
+        assert_eq!(lite("DATETIME"), "chrono::DateTime<chrono::Utc>");
+        // No declared type: no affinity the ORM can carry.
         assert_eq!(
-            sqlite_type_to_rust("DATETIME").0,
-            "chrono::DateTime<chrono::Utc>"
+            rust(DialectKind::Sqlite, "", "", -1),
+            rust(DialectKind::Postgres, "inet", "inet", -1)
         );
-        assert_eq!(sqlite_type_to_rust("").0, "String");
-    }
-
-    #[cfg(feature = "sqlite")]
-    #[test]
-    fn parse_sqlite_type_strips_parens_for_max_length() {
-        assert_eq!(parse_sqlite_type("VARCHAR(80)"), ("VARCHAR", Some(80)));
-        assert_eq!(parse_sqlite_type("INTEGER"), ("INTEGER", None));
-        assert_eq!(parse_sqlite_type("DECIMAL(10,2)"), ("DECIMAL", Some(10)));
-        assert_eq!(parse_sqlite_type(" CHAR (32) "), ("CHAR", Some(32)));
     }
 
     #[test]
     fn field_names_never_repeat() {
         let col = |name: &str| ColumnRow {
             name: name.into(),
-            udt_name: "text".into(),
+            raw_type: "text".into(),
+            facts: TypeFacts {
+                name: "text".into(),
+                typmod: -1,
+                ..TypeFacts::default()
+            },
             nullable: false,
-            max_length: None,
             default: None,
             is_auto: false,
         };
@@ -1902,25 +1787,37 @@ mod tests {
         let cols = [
             ColumnRow {
                 name: "id".into(),
-                udt_name: "int8".into(),
+                raw_type: "int8".into(),
+                facts: TypeFacts {
+                    name: "int8".into(),
+                    typmod: -1,
+                    ..TypeFacts::default()
+                },
                 nullable: false,
-                max_length: None,
                 default: Some("nextval('users_id_seq')".into()),
                 is_auto: true,
             },
             ColumnRow {
                 name: "name".into(),
-                udt_name: "varchar".into(),
+                raw_type: "varchar".into(),
+                facts: TypeFacts {
+                    name: "varchar".into(),
+                    typmod: 84,
+                    ..TypeFacts::default()
+                },
                 nullable: false,
-                max_length: Some(80),
                 default: None,
                 is_auto: false,
             },
             ColumnRow {
                 name: "bio".into(),
-                udt_name: "text".into(),
+                raw_type: "text".into(),
+                facts: TypeFacts {
+                    name: "text".into(),
+                    typmod: -1,
+                    ..TypeFacts::default()
+                },
                 nullable: true,
-                max_length: None,
                 default: None,
                 is_auto: false,
             },
@@ -1941,9 +1838,13 @@ mod tests {
         let mut buf: Vec<u8> = Vec::new();
         let col = ColumnRow {
             name: "author_id".into(),
-            udt_name: "int8".into(),
+            raw_type: "int8".into(),
+            facts: TypeFacts {
+                name: "int8".into(),
+                typmod: -1,
+                ..TypeFacts::default()
+            },
             nullable: false,
-            max_length: None,
             default: None,
             is_auto: false,
         };
@@ -1966,17 +1867,25 @@ mod tests {
         let cols = vec![
             ColumnRow {
                 name: "user_id".into(),
-                udt_name: "int8".into(),
+                raw_type: "int8".into(),
+                facts: TypeFacts {
+                    name: "int8".into(),
+                    typmod: -1,
+                    ..TypeFacts::default()
+                },
                 nullable: false,
-                max_length: None,
                 default: None,
                 is_auto: false,
             },
             ColumnRow {
                 name: "role_id".into(),
-                udt_name: "int8".into(),
+                raw_type: "int8".into(),
+                facts: TypeFacts {
+                    name: "int8".into(),
+                    typmod: -1,
+                    ..TypeFacts::default()
+                },
                 nullable: false,
-                max_length: None,
                 default: None,
                 is_auto: false,
             },
@@ -1996,9 +1905,13 @@ mod tests {
     fn doc_comments_escape_identifier_newlines() {
         let col = |name: &str| ColumnRow {
             name: name.into(),
-            udt_name: "int8".into(),
+            raw_type: "int8".into(),
+            facts: TypeFacts {
+                name: "int8".into(),
+                typmod: -1,
+                ..TypeFacts::default()
+            },
             nullable: false,
-            max_length: None,
             default: None,
             is_auto: false,
         };
@@ -2021,9 +1934,13 @@ mod tests {
         let mut buf: Vec<u8> = Vec::new();
         let col = ColumnRow {
             name: "status".into(),
-            udt_name: "varchar".into(),
+            raw_type: "varchar".into(),
+            facts: TypeFacts {
+                name: "varchar".into(),
+                typmod: 24,
+                ..TypeFacts::default()
+            },
             nullable: false,
-            max_length: Some(20),
             default: Some("'pending'::character varying".into()),
             is_auto: false,
         };
@@ -2044,9 +1961,13 @@ mod tests {
         let mut buf: Vec<u8> = Vec::new();
         let col = ColumnRow {
             name: "id".into(),
-            udt_name: "int8".into(),
+            raw_type: "int8".into(),
+            facts: TypeFacts {
+                name: "int8".into(),
+                typmod: -1,
+                ..TypeFacts::default()
+            },
             nullable: false,
-            max_length: None,
             default: Some("nextval('foo_id_seq')".into()),
             is_auto: true,
         };
