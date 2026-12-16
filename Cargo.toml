@@ -35,7 +35,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "signa
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "chrono", "uuid", "json", "rust_decimal"] }
 
 # Schema collection + collections
-inventory = "0.3"
+inventory = ">=0.3, <0.3.26"  # 0.3.26 emits target_os="qnx", flagged by rustc 1.94–1.96
 indexmap  = { version = "2", features = ["serde"] }
 
 # Serde
