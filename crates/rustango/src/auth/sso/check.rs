@@ -23,6 +23,10 @@ pub enum Refusal {
     OnlyPrivileged,
     /// Not a refusal: sign-up is open and no domain rule narrows it.
     OpenSignup,
+    /// It signs users up, and the console's default access rule refuses
+    /// them at sign-in: no default role grants `auth.access_admin`, no role
+    /// map, no landing rule.
+    ConsoleClosed,
 }
 
 /// A provider that refuses every existing user.
@@ -373,7 +377,69 @@ async fn refusing_tenant_users(
 #[cfg(feature = "tenancy")]
 pub async fn tenant_providers(tenant: &Pool) -> Result<Vec<Stranded>, ExecError> {
     let rows = candidates::<super::SsoProvider>(tenant, LinkSource::Tenant).await?;
-    refusing_tenant_users(rows, tenant).await
+    let mut out = console_closed(&rows, tenant).await?;
+    out.extend(refusing_tenant_users(rows, tenant).await?);
+    Ok(out)
+}
+
+/// The signing-up `rows` whose new users the console refuses at sign-in
+/// under the default rule. None while any landing rule may send them elsewhere.
+#[cfg(feature = "tenancy")]
+async fn console_closed(rows: &[Candidate], tenant: &Pool) -> Result<Vec<Stranded>, ExecError> {
+    use super::provider::text;
+    use crate::auth::permissions::{Role, RolePermission, ACCESS_ADMIN_CODENAME};
+    use crate::sql::FetcherPool as _;
+    let signs_up: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.signup >= super::policy::SignupMode::Allowlist)
+        .map(|r| r.slug.as_str())
+        .collect();
+    if signs_up.is_empty()
+        || !super::policy::landing::LandingRules::load(tenant, None)
+            .await
+            .is_empty()
+    {
+        return Ok(Vec::new());
+    }
+    let granting: Vec<String> =
+        if try_table_exists_here(tenant, RolePermission::SCHEMA.table).await? {
+            let ids: Vec<i64> = QuerySet::<RolePermission>::new()
+                .filter("codename", ACCESS_ADMIN_CODENAME)
+                .values_list_flat("role_id")
+                .fetch::<i64>(tenant)
+                .await?;
+            QuerySet::<Role>::new()
+                .fetch(tenant)
+                .await?
+                .into_iter()
+                .filter(|r| r.id.get().is_some_and(|id| ids.contains(id)))
+                .map(|r| r.name)
+                .collect()
+        } else {
+            Vec::new()
+        };
+    let cols = ["slug", "default_roles", "role_map"];
+    let found = QuerySet::<super::SsoProvider>::new()
+        .filter("enabled", true)
+        .only(&cols)
+        .fetch(tenant)
+        .await?;
+    Ok(found
+        .iter()
+        .filter_map(|r| {
+            let slug = text(r.get("slug"))?;
+            let roles =
+                super::policy::RoleNames::parse_opt(text(r.get("default_roles")).as_deref())
+                    .unwrap_or_default();
+            let closed = signs_up.contains(&slug.as_str())
+                && !claims_set(r.get("role_map"))
+                && !roles.names().iter().any(|n| granting.contains(n));
+            closed.then_some(Stranded {
+                slug,
+                why: Refusal::ConsoleClosed,
+            })
+        })
+        .collect())
 }
 
 /// The registry's enabled shared providers, read once for every tenant.
@@ -437,6 +503,11 @@ fn refusal_text(why: Refusal) -> &'static str {
         Refusal::OpenSignup => {
             "has signup_mode open and no allowed_email_domains, allowed_hosted_domains or \
              allowed_idp_tenants, so anyone the IdP signs in gets an account — add a domain rule"
+        }
+        Refusal::ConsoleClosed => {
+            "signs users up, but no default role grants auth.access_admin and there is no \
+             role_map or landing rule, so the console refuses them at sign-in — grant the \
+             permission to a default role, or add a landing rule to an app page"
         }
     }
 }

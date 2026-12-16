@@ -183,6 +183,13 @@ pub struct SsoSharedOverride {
     )]
     #[rustango(verbose_name = "Roles it may grant")]
     pub allowed_roles: Option<String>,
+    /// Sign-in pages the shared provider is offered on here; narrows its own list.
+    #[rustango(max_length = 255)]
+    #[rustango(
+        help_text = "Sign-in pages that offer the shared provider here, comma separated. Narrows the shared list. Empty: the shared value."
+    )]
+    #[rustango(verbose_name = "Sign-in pages")]
+    pub pages: Option<String>,
 }
 
 impl SsoSharedOverride {
@@ -207,6 +214,7 @@ impl SsoSharedOverride {
             session_ttl_secs: None,
             superuser_session_ttl_secs: None,
             allowed_roles: None,
+            pages: None,
         }
     }
 }

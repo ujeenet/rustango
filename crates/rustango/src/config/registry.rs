@@ -147,6 +147,12 @@ pub(crate) const KEYS: &[Key] = &[
         env: &["RUSTANGO_APEX_DOMAIN"],
     },
     key("tenancy.schema_aliases", F),
+    Key {
+        path: "tenancy.sso_central_host",
+        reader: F,
+        secret: false,
+        env: &["RUSTANGO_SSO_CENTRAL_HOST"],
+    },
     key("cache.backend", CACHE),
     secret("cache.redis_url", CACHE),
     key("cache.file_cache_dir", CACHE),

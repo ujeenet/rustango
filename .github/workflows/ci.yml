@@ -1790,6 +1790,9 @@ jobs:
           binary(=sso_link_tri) |
           binary(=sso_policy_tri) |
           binary(=sso_shared_console_tri) |
+          binary(=sso_shared_signin_tri) |
+          binary(=sso_app_flow_tri) |
+          binary(=sso_central_tri) |
           binary(=tenant_purge_tri) |
           binary(=resolver_per_registry_tri) |
           binary(=org_host_claims_tri) |
@@ -1801,6 +1804,7 @@ jobs:
           binary(=password_hasher_chain_tri) |
           binary(=logout_revokes_sessions_tri) |
           binary(=tenant_admin_state_tri) |
+          binary(=console_access_tri) |
           binary(=operator_last_active_tri) |
           binary(=basic_auth_cache_tri) |
           binary(=two_tenants_tri) |

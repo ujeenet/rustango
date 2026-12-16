@@ -1,0 +1,387 @@
+//! An app with its own frontend signs a tenant's users in through the member
+//! SSO routes and a stub OIDC identity provider, then redeems the one-time
+//! code: on two tenants, in database mode on every backend and schema mode
+//! on PostgreSQL.
+
+#![cfg(all(feature = "tenancy", feature = "sso", feature = "testkit"))]
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{header, Request, Response, StatusCode};
+use axum::response::IntoResponse as _;
+use axum::routing::post;
+use axum::Router;
+use rustango::auth::sso::policy::{LoginPage, SsoSharedOverride};
+use rustango::auth::sso::SsoProvider;
+use rustango::auth::User;
+use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
+use rustango::tenancy::extractors::TenantContext;
+use rustango::tenancy::member_auth::{member_sso_router, MemberAuthConfig, OnSignIn, SsoSignIn};
+use rustango::tenancy::session::SessionSecret;
+use rustango::tenancy::sso::SharedSsoProvider;
+use rustango::tenancy::sso_handoff::{redeem_app_code, BROWSER_COOKIE};
+use rustango::tenancy::{ChainResolver, SubdomainResolver, TenantDb};
+use rustango::testkit::two_tenants::{Side, TwoTenants};
+use tower::ServiceExt as _;
+
+#[path = "support/oidc_idp.rs"]
+mod oidc_idp;
+
+use oidc_idp::Idp;
+
+/// The app's member routes and its redeem endpoint, on the fixture's pools.
+/// Page `staff`, shared providers on, failures to `/app/login`,
+/// and a hook that hands the sign-in to the frontend.
+fn app<DB: TenantDb>(tt: &TwoTenants<DB>) -> Router {
+    let secret = SessionSecret::from_bytes(b"sso-app-flow-tri-session-secret!".to_vec());
+    let ctx = Arc::new(TenantContext::<DB>::new(
+        tt.pools().clone(),
+        ChainResolver::new().push(SubdomainResolver::new("localhost")),
+        secret.clone(),
+        secret,
+    ));
+    let hook = OnSignIn::new(|s: SsoSignIn| async move {
+        s.redirect_with_code("/app/sso-complete")
+            .unwrap_or_else(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response())
+    });
+    let sso = member_sso_router(
+        MemberAuthConfig::default()
+            .with_login_base("/api/auth".into())
+            .with_page(LoginPage::new("staff").unwrap())
+            .with_shared_providers(true)
+            .with_on_sign_in(Some(hook))
+            .with_error_url(Some("/app/login".into())),
+    );
+    let redeem = Router::new().route("/app/redeem", post(redeem));
+    sso.merge(redeem).layer(axum::middleware::from_fn(
+        move |mut req: Request<Body>, next: axum::middleware::Next| {
+            let ctx = ctx.clone();
+            async move {
+                req.extensions_mut().insert(ctx);
+                next.run(req).await
+            }
+        },
+    ))
+}
+
+/// The two page names the tests redeem on.
+fn page_named(name: &str) -> LoginPage {
+    match name {
+        "staff" => LoginPage::new("staff").unwrap(),
+        _ => LoginPage::new("portal").unwrap(),
+    }
+}
+
+/// `POST /app/redeem` with `code=…&page=…`: the user id, or the error's name.
+async fn redeem(req: Request<Body>) -> axum::response::Response {
+    let (parts, body) = req.into_parts();
+    let body = axum::body::to_bytes(body, 4096).await.unwrap();
+    let form: std::collections::HashMap<String, String> =
+        serde_urlencoded::from_bytes(&body).unwrap();
+    match redeem_app_code(&parts, &form["code"], page_named(&form["page"])).await {
+        Ok(s) => {
+            let mut r = format!(
+                "{} {} {} {}",
+                s.user.id.get().unwrap(),
+                s.provider,
+                s.page,
+                s.next.as_deref().unwrap_or_default()
+            )
+            .into_response();
+            for c in s.clear_browser_cookie() {
+                r.headers_mut()
+                    .append(header::SET_COOKIE, c.parse().unwrap());
+            }
+            r
+        }
+        Err(e) => (StatusCode::FORBIDDEN, format!("{e:?}")).into_response(),
+    }
+}
+
+/// A shared provider at the stub identity provider, on the `staff` page.
+async fn shared_provider<DB: TenantDb>(tt: &TwoTenants<DB>, idp: &Idp, signup: &str, link: bool) {
+    let mut p = SharedSsoProvider::new("corp", "oidc", "cid", "s3cret");
+    p.issuer_url = Some(idp.issuer.clone());
+    p.signup_mode = Some(signup.into());
+    p.allow_email_link = link;
+    p.pages = Some("staff".into());
+    p.insert(&tt.registry()).await.unwrap();
+}
+
+async fn send(app: &Router, req: Request<Body>) -> Response<Body> {
+    app.clone().oneshot(req).await.unwrap()
+}
+
+async fn get(app: &Router, host: &str, uri: &str, cookies: &str) -> Response<Body> {
+    let mut req = Request::builder().uri(uri).header(header::HOST, host);
+    if !cookies.is_empty() {
+        req = req.header(header::COOKIE, cookies);
+    }
+    send(app, req.body(Body::empty()).unwrap()).await
+}
+
+fn location(r: &Response<Body>) -> String {
+    r.headers()
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn header_of(r: &Response<Body>, name: header::HeaderName) -> String {
+    r.headers()
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// `name=value` of each cookie the response sets.
+fn cookies(r: &Response<Body>) -> Vec<String> {
+    r.headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .map(|v| v.split(';').next().unwrap_or("").to_owned())
+        .filter(|c| !c.ends_with('='))
+        .collect()
+}
+
+/// A finished sign-in: where the browser went and the cookie it now holds.
+struct Done {
+    to: String,
+    browser: String,
+}
+
+/// Start a sign-in on `host` and follow the identity provider back.
+async fn sign_in(app: &Router, idp: &Idp, host: &str, start: &str) -> Done {
+    let begin = get(app, host, start, "").await;
+    let to = location(&begin);
+    assert!(to.starts_with(&idp.issuer), "{start}: {to}");
+    idp.note_authorize(&to);
+    let state = to
+        .split(['?', '&'])
+        .find_map(|kv| kv.strip_prefix("state="))
+        .unwrap()
+        .to_owned();
+    let jar = cookies(&begin).join("; ");
+    let cb = get(
+        app,
+        host,
+        &format!("/api/auth/sso/corp/callback?code=c&state={state}"),
+        &jar,
+    )
+    .await;
+    assert_eq!(cb.status(), StatusCode::SEE_OTHER, "{}", location(&cb));
+    let to = location(&cb);
+    if to.contains("#code=") {
+        // M1: the code never reaches a server log, a referrer or a cache.
+        assert_eq!(header_of(&cb, header::REFERRER_POLICY), "no-referrer");
+        assert_eq!(header_of(&cb, header::CACHE_CONTROL), "no-store");
+    }
+    let browser = cookies(&cb)
+        .into_iter()
+        .find(|c| c.starts_with(BROWSER_COOKIE) || c.starts_with("__Host-"))
+        .unwrap_or_default();
+    Done { to, browser }
+}
+
+fn code_of(to: &str) -> String {
+    assert!(
+        to.starts_with("/app/sso-complete#code=") && !to.contains('?'),
+        "the code rides in the fragment only: {to}"
+    );
+    to.split_once("#code=").unwrap().1.to_owned()
+}
+
+/// Redeem on `host` with `cookie`: the body (user id …) or the error name.
+async fn redeem_on(app: &Router, host: &str, code: &str, page: &str, cookie: &str) -> String {
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/app/redeem")
+        .header(header::HOST, host)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    if !cookie.is_empty() {
+        req = req.header(header::COOKIE, cookie);
+    }
+    let body = format!("code={code}&page={page}");
+    let r = send(app, req.body(Body::from(body)).unwrap()).await;
+    let bytes = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+async fn user_id_by_email(pool: &Pool, email: &str) -> Option<i64> {
+    User::objects()
+        .filter("email", email.to_owned())
+        .fetch(pool)
+        .await
+        .unwrap()
+        .first()
+        .and_then(|u| u.id.get().copied())
+}
+
+/// The code opens one sign-in, once, for its tenant, page and browser; the
+/// spent id lands in the registry.
+async fn an_app_code_signs_in_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let idp = Idp::start().await;
+    let app = app(tt);
+    shared_provider(tt, &idp, "open", false).await;
+    let (a, b) = (tt.host(Side::A), tt.host(Side::B));
+    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    let done = sign_in(&app, &idp, a, "/api/auth/sso/corp?next=/dash").await;
+    let code = code_of(&done.to);
+    assert!(
+        !done.browser.is_empty(),
+        "the redirect sets the browser cookie"
+    );
+
+    // Wrong tries do not spend the code.
+    assert_eq!(redeem_on(&app, a, &code, "staff", "").await, "WrongBrowser");
+    let other = format!("{BROWSER_COOKIE}=another-browser");
+    assert_eq!(
+        redeem_on(&app, a, &code, "staff", &other).await,
+        "WrongBrowser"
+    );
+    assert_eq!(
+        redeem_on(&app, a, &code, "portal", &done.browser).await,
+        "WrongPage"
+    );
+    assert_eq!(
+        redeem_on(&app, b, &code, "staff", &done.browser).await,
+        "WrongTenant"
+    );
+
+    let pool_a = tt.pool(Side::A).await.unwrap();
+    let ann = user_id_by_email(&pool_a, "ann@client.example")
+        .await
+        .expect("signed up in tenant A");
+    assert_eq!(
+        redeem_on(&app, a, &code, "staff", &done.browser).await,
+        format!("{ann} corp staff /dash")
+    );
+    let pool_b = tt.pool(Side::B).await.unwrap();
+    assert_eq!(user_id_by_email(&pool_b, "ann@client.example").await, None);
+
+    // Single use on every replica: a second router on the same registry.
+    let replica = self::app(tt);
+    assert_eq!(
+        redeem_on(&replica, a, &code, "staff", &done.browser).await,
+        "AlreadyUsed"
+    );
+    let spent: Vec<String> = rustango::tenancy::used_jti::UsedJti::objects()
+        .values_list_flat("jti")
+        .fetch::<String>(&tt.registry())
+        .await
+        .unwrap();
+    assert!(spent.iter().any(|j| j.starts_with("sso-app:")), "{spent:?}");
+}
+
+/// A redeem reloads the user and rechecks the provider.
+async fn a_redeem_rechecks_the_user_and_the_provider<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let idp = Idp::start().await;
+    let app = app(tt);
+    shared_provider(tt, &idp, "open", false).await;
+    let a = tt.host(Side::A);
+    let pool = tt.pool(Side::A).await.unwrap();
+    idp.sign_in_as("sub-bob", "bob@client.example", &serde_json::json!({}));
+
+    let done = sign_in(&app, &idp, a, "/api/auth/sso/corp").await;
+    let bob = user_id_by_email(&pool, "bob@client.example").await.unwrap();
+    User::objects()
+        .filter("id", bob)
+        .update()
+        .set("active", false)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        redeem_on(&app, a, &code_of(&done.to), "staff", &done.browser).await,
+        "UserGone"
+    );
+    User::objects()
+        .filter("id", bob)
+        .update()
+        .set("active", true)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // A tenant row with the slug now hides the shared provider.
+    let done = sign_in(&app, &idp, a, "/api/auth/sso/corp").await;
+    let mut own = SsoProvider::new("corp", "oidc", "cid", "s3cret");
+    own.enabled = false;
+    own.insert(&pool).await.unwrap();
+    assert_eq!(
+        redeem_on(&app, a, &code_of(&done.to), "staff", &done.browser).await,
+        "ProviderGone"
+    );
+}
+
+/// A shared provider links an existing account by email only when the
+/// tenant has an override row for it.
+async fn a_shared_provider_links_by_email_only_with_an_override<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let idp = Idp::start().await;
+    let app = app(tt);
+    // Linking on, sign-up closed: only a link can sign this user in.
+    shared_provider(tt, &idp, "closed", true).await;
+    let a = tt.host(Side::A);
+    let pool = tt.pool(Side::A).await.unwrap();
+    let mut cid = rustango::testkit::user();
+    cid.username = "cid".into();
+    cid.email = Some("cid@client.example".into());
+    cid.insert(&pool).await.unwrap();
+    let cid = *cid.id.get().unwrap();
+    idp.sign_in_as("sub-cid", "cid@client.example", &serde_json::json!({}));
+
+    let done = sign_in(&app, &idp, a, "/api/auth/sso/corp").await;
+    assert_eq!(done.to, "/app/login?sso_error=refused");
+
+    SsoSharedOverride::new("corp").insert(&pool).await.unwrap();
+    let done = sign_in(&app, &idp, a, "/api/auth/sso/corp").await;
+    assert_eq!(
+        redeem_on(&app, a, &code_of(&done.to), "staff", &done.browser).await,
+        format!("{cid} corp staff ")
+    );
+}
+
+/// An override table without the later `pages` column still applies
+/// its rules: the tenant is not yet migrated, not open.
+async fn an_unmigrated_override_table_keeps_its_rules<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let idp = Idp::start().await;
+    let app = app(tt);
+    shared_provider(tt, &idp, "open", false).await;
+    let a = tt.host(Side::A);
+    let pool = tt.pool(Side::A).await.unwrap();
+    let mut narrow = SsoSharedOverride::new("corp");
+    narrow.allowed_email_domains = Some("client.example".into());
+    narrow.insert(&pool).await.unwrap();
+    let ddl = tt.pools().ddl_pool(tt.org(Side::A)).await.unwrap();
+    rustango::sql::raw_execute_pool(
+        "ALTER TABLE rustango_sso_shared_overrides DROP COLUMN pages",
+        Vec::new(),
+        &ddl,
+    )
+    .await
+    .expect("drop the column");
+
+    idp.sign_in_as("sub-dee", "dee@client.example", &serde_json::json!({}));
+    let done = sign_in(&app, &idp, a, "/api/auth/sso/corp").await;
+    let dee = user_id_by_email(&pool, "dee@client.example").await.unwrap();
+    assert_eq!(
+        redeem_on(&app, a, &code_of(&done.to), "staff", &done.browser).await,
+        format!("{dee} corp staff ")
+    );
+    idp.sign_in_as("sub-eve", "eve@elsewhere.example", &serde_json::json!({}));
+    let done = sign_in(&app, &idp, a, "/api/auth/sso/corp").await;
+    assert_eq!(done.to, "/app/login?sso_error=refused");
+}
+
+rustango::two_tenants_test! {
+    scenarios: [
+        an_app_code_signs_in_once,
+        a_redeem_rechecks_the_user_and_the_provider,
+        a_shared_provider_links_by_email_only_with_an_override,
+        an_unmigrated_override_table_keeps_its_rules,
+    ],
+}

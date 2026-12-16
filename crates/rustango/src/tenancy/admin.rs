@@ -54,6 +54,8 @@ use tower::ServiceExt;
 use tracing::warn;
 
 use super::branding;
+pub use super::console_access::ConsoleAccess;
+use super::console_access::{session_cookie, ConsoleRefused, ConsoleSignIn, Verdict};
 use super::operator_console::flash;
 use super::pools::TenantPools;
 use super::resolver::OrgResolver;
@@ -96,8 +98,8 @@ pub struct TenantAdminBuilder<DB: TenantDb, A = AuthUnset> {
     /// URL prefixes. Defaults to `RouteConfig::default()`.
     routes: Arc<super::routes::RouteConfig>,
     link_apex: super::server::LinkApex,
-    /// Non-superusers need `auth.access_admin` to enter.
-    require_access_admin: bool,
+    /// Who may enter, checked at sign-in and on each request.
+    console_access: ConsoleAccess,
     _phantom: PhantomData<DB>,
 }
 
@@ -131,6 +133,8 @@ struct TenantSessionConfig {
     jti: super::impersonation_handoff::JtiBlacklist,
     /// Where an ended impersonation goes back to.
     link_apex: super::server::LinkApex,
+    /// Who may enter, checked at sign-in and on each request.
+    console_access: ConsoleAccess,
 }
 
 /// The tenant login and change-password templates, by name.
@@ -194,7 +198,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB> {
             brand_storage: None,
             routes: Arc::new(super::routes::RouteConfig::default()),
             link_apex: super::server::LinkApex::default(),
-            require_access_admin: true,
+            console_access: ConsoleAccess::default(),
             _phantom: PhantomData,
         }
     }
@@ -209,14 +213,19 @@ impl<DB: TenantDb, A> TenantAdminBuilder<DB, A> {
         self
     }
 
-    /// Whether a signed-in non-superuser needs
-    /// [`ACCESS_ADMIN_CODENAME`](crate::auth::permissions::ACCESS_ADMIN_CODENAME)
-    /// to enter; without it they get a 403. On by default; `false` lets any
-    /// active user in, limited to their table permissions.
+    /// Who may enter the admin; default [`ConsoleAccess::AccessAdmin`]. Others
+    /// get a 403, and no session when their sign-in lands on the admin.
     #[must_use]
-    pub fn require_access_admin(mut self, required: bool) -> Self {
-        self.require_access_admin = required;
+    pub fn console_access(mut self, rule: ConsoleAccess) -> Self {
+        self.console_access = rule;
         self
+    }
+
+    /// `true` is [`ConsoleAccess::AccessAdmin`], `false` [`ConsoleAccess::AnyActiveUser`].
+    #[deprecated(since = "0.96.0", note = "use `console_access(ConsoleAccess::..)`")]
+    #[must_use]
+    pub fn require_access_admin(self, required: bool) -> Self {
+        self.console_access(ConsoleAccess::from_required(required))
     }
 
     /// Override the default URL prefixes. If your app also mounts the
@@ -344,6 +353,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB> {
                 super::used_jti::default_store(self.pools.registry_pool()),
             ),
             link_apex: super::server::LinkApex::default(),
+            console_access: ConsoleAccess::default(),
         };
         self.choose(AuthMode::Session(session))
     }
@@ -378,7 +388,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB> {
             brand_storage: self.brand_storage,
             routes: self.routes,
             link_apex: self.link_apex,
-            require_access_admin: self.require_access_admin,
+            console_access: self.console_access,
             _phantom: PhantomData,
         }
     }
@@ -419,11 +429,11 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
             }
         };
         let link_apex = self.link_apex;
-        let require_access_admin = self.require_access_admin;
-        if !require_access_admin && session.is_some() {
+        let console_access = self.console_access;
+        if console_access == ConsoleAccess::AnyActiveUser && session.is_some() {
             warn!(
                 target: "rustango::tenancy::admin",
-                "require_access_admin is off: every active tenant user can enter the admin",
+                "console access is AnyActiveUser: every active tenant user can enter the admin",
             );
         }
         if jti_store.as_ref().is_some_and(|s| s.is_process_local()) {
@@ -438,6 +448,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
                 s.jti = super::impersonation_handoff::JtiBlacklist::with_store(store);
             }
             s.link_apex = link_apex;
+            s.console_access = console_access;
             Arc::new(s)
         });
         let actions = Arc::new(self.actions);
@@ -490,7 +501,6 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
                     subtitle.as_deref().as_deref(),
                     &brand_storage,
                     &routes,
-                    require_access_admin,
                 ))
                 .await
             }
@@ -505,7 +515,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
     }
 }
 
-/// The 403 for a signed-in user without `auth.access_admin`.
+/// The 403 for a signed-in user the console's access rule keeps out.
 fn access_admin_refusal() -> Response {
     let msg = "You are signed in, but your account has no access to the admin. \
                Ask an administrator for the `auth.access_admin` permission.";
@@ -531,7 +541,6 @@ async fn handle_request<DB: TenantDb>(
     subtitle: Option<&str>,
     brand_storage: &BoxedStorage,
     routes: &super::routes::RouteConfig,
-    require_access_admin: bool,
 ) -> Response {
     // v0.38 — `registry_url` is unused now that schema-mode pool
     // construction lives on `TenantPools<Postgres>::scoped_pool`.
@@ -647,11 +656,26 @@ async fn handle_request<DB: TenantDb>(
             let sso_prefix = format!("{}/sso/", routes.login_url);
             if let Some(rest) = path.strip_prefix(&sso_prefix) {
                 let registry_pool = pools.registry_pool();
+                if let Some(slug) = rest.strip_suffix("/handoff") {
+                    return super::sso::tenant_sso_handoff(
+                        &org,
+                        slug,
+                        &cfg.secret,
+                        cfg.console_access,
+                        &pool,
+                        &registry_pool,
+                        routes,
+                        cookie_path,
+                        &parts,
+                    )
+                    .await;
+                }
                 if let Some(slug) = rest.strip_suffix("/callback") {
                     return super::sso::tenant_sso_callback(
                         &org,
                         slug,
                         &cfg.secret,
+                        cfg.console_access,
                         &pool,
                         &registry_pool,
                         routes,
@@ -909,10 +933,16 @@ async fn handle_request<DB: TenantDb>(
                 _ => (StatusCode::METHOD_NOT_ALLOWED, "method not allowed").into_response(),
             };
         }
-        // A non-superuser enters only with `auth.access_admin`.
-        let codename = crate::auth::permissions::ACCESS_ADMIN_CODENAME;
-        if require_access_admin && user_perms.as_ref().is_some_and(|p| !p.contains(codename)) {
-            return access_admin_refusal();
+        // `user_perms` is set only for a non-superuser tenant user.
+        if let Some(perms) = &user_perms {
+            let enters = match cfg.console_access.verdict(false) {
+                Verdict::Enter => true,
+                Verdict::Refuse => false,
+                Verdict::Needs(codename) => perms.contains(codename),
+            };
+            if !enters {
+                return access_admin_refusal();
+            }
         }
     }
 
@@ -1381,8 +1411,7 @@ async fn login_submit(
 ) -> Response {
     use crate::auth::login_throttle::LoginRefused;
     use crate::orm::signals::auth::{
-        meta_from_parts, send_user_logged_in, send_user_login_failed, AuthFailureReason,
-        UserLoggedInContext, UserLoginFailedContext,
+        meta_from_parts, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
     };
 
     let ip = crate::auth::login_throttle::ClientIp::from_parts(extensions, &headers);
@@ -1509,7 +1538,6 @@ async fn login_submit(
         return bad_creds();
     }
 
-    attempt.succeeded().await;
     user.password_hash = crate::auth::passwords::store_upgrade(
         tenant_pool,
         <super::auth::User as crate::core::Model>::SCHEMA,
@@ -1518,9 +1546,6 @@ async fn login_submit(
         upgrade,
     )
     .await;
-    let Some(tenant) = TenantSlug::of(org) else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
-    };
     // An explicit `next` wins; then the landing rules (role and `any`).
     #[cfg(feature = "sso")]
     let next = match next {
@@ -1528,60 +1553,43 @@ async fn login_submit(
         None => rule_landing(tenant_pool, org, uid, None, routes, cookie_path).await,
     };
     let landing = next.unwrap_or_else(|| tenant_home(cookie_path));
-    let mut resp = Redirect::to(&landing).into_response();
-    resp.headers_mut().append(
-        header::SET_COOKIE,
-        user_session_cookie(
-            &cfg.secret,
-            &tenant,
-            uid,
+    let Some(tenant) = TenantSlug::of(org) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
+    };
+    let signed_in = super::console_access::finish_tenant_admin(
+        ConsoleSignIn {
+            org,
+            tenant: &tenant,
+            secret: &cfg.secret,
+            pool: tenant_pool,
+            routes,
             cookie_path,
-            &user,
-            route_ttl(routes),
-        ),
-    );
-    send_user_logged_in(UserLoggedInContext {
-        source: "tenant_admin",
-        user_id: uid,
-        username: user.username.clone(),
-        is_superuser: user.is_superuser,
-        request: meta,
-        tenant: Some(org.slug.clone()),
-    })
+            rule: cfg.console_access,
+            user: &user,
+            ttl_secs: route_ttl(routes),
+            landing,
+            source: "tenant_admin",
+            request: meta.clone(),
+        },
+        attempt,
+    )
     .await;
-    resp
-}
-
-/// A new tenant session cookie for the saved `user`, bound to its current hash.
-fn user_session_cookie(
-    secret: &tenant_console::SessionSecret,
-    tenant: &TenantSlug,
-    uid: i64,
-    cookie_path: &str,
-    user: &super::auth::User,
-    ttl_secs: i64,
-) -> HeaderValue {
-    let mut payload = TenantSessionPayload::new(
-        crate::core::UserId::new(uid),
-        tenant,
-        ttl_secs,
-        super::session::PasswordFingerprint::of(secret, &user.password_hash),
-    );
-    payload.iat = crate::auth::signed_cookie::issued_at(user.sessions_revoked_at);
-    let cookie_value = tenant_console::encode(secret, &payload);
-    let cookie = Cookie::build((tenant_console::COOKIE_NAME, cookie_value))
-        .path(cookie_path.to_owned())
-        .http_only(true)
-        .same_site(SameSite::Lax)
-        // Secure in production; off in dev so plain-HTTP login works.
-        .secure(crate::auth::signed_cookie::secure_cookies())
-        .max_age(CookieDuration::seconds(ttl_secs))
-        .build();
-    HeaderValue::from_str(&cookie.to_string()).expect("cookie is ascii")
+    match signed_in {
+        Ok(resp) => resp,
+        Err(ConsoleRefused::NoAccess) => {
+            fire_failed(AuthFailureReason::NoAccess).await;
+            let text = super::console_access::refusal_text(tenant_pool).await;
+            flash::signed_redirect(&cfg.secret, &routes.login_url, flash::Flash::Error(&text))
+        }
+        Err(ConsoleRefused::Storage(e)) => {
+            warn!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "console access read");
+            (StatusCode::INTERNAL_SERVER_ERROR, "login failed").into_response()
+        }
+    }
 }
 
 /// The route's tenant session lifetime, in seconds.
-fn route_ttl(routes: &super::routes::RouteConfig) -> i64 {
+pub(super) fn route_ttl(routes: &super::routes::RouteConfig) -> i64 {
     i64::try_from(routes.tenant_session_ttl.as_secs()).unwrap_or(tenant_console::SESSION_TTL_SECS)
 }
 
@@ -2040,7 +2048,7 @@ async fn change_password_submit(
     resp.headers_mut().append(
         header::SET_COOKIE,
         // The same session, re-bound to the new hash: it keeps its expiry.
-        user_session_cookie(
+        session_cookie(
             secret,
             &tenant,
             user_id,
@@ -2518,7 +2526,6 @@ mod resolver_error_tests {
             None,
             &storage,
             &super::super::routes::RouteConfig::default(),
-            true,
         )
         .await;
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);

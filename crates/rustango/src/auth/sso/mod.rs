@@ -72,14 +72,14 @@ pub const SSO_FLOW_COOKIE: &str = "rustango_admin_sso_flow";
 #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FlowCookie<'a> {
-    name: &'static str,
+    name: &'a str,
     path: &'a str,
     secure: bool,
 }
 
 #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
 impl<'a> FlowCookie<'a> {
-    pub(crate) fn new(name: &'static str, path: &'a str, secure: bool) -> Self {
+    pub(crate) fn new(name: &'a str, path: &'a str, secure: bool) -> Self {
         Self { name, path, secure }
     }
 

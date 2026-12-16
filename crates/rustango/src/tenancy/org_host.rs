@@ -100,6 +100,8 @@ pub enum HostError {
     IsBaseHost(String),
     /// The apex: the operator console and path-prefix tenants live there.
     IsApex(String),
+    /// The central SSO host (`[tenancy] sso_central_host`).
+    IsCentralSso(String),
     /// No tenant by that slug. Separate from [`Self::NotFound`], which
     /// is about a hostname, so a mistyped slug says so.
     NoSuchOrg(String),
@@ -117,6 +119,12 @@ impl std::fmt::Display for HostError {
                 write!(f, "`{h}` is this tenant's base host and cannot be removed")
             }
             Self::IsApex(h) => write!(f, "`{h}` is the apex and cannot be a tenant host"),
+            Self::IsCentralSso(h) => {
+                write!(
+                    f,
+                    "`{h}` is the central SSO host and cannot be a tenant host"
+                )
+            }
             Self::NoSuchOrg(s) => write!(f, "no tenant named `{s}`"),
             Self::NotFound => write!(f, "no such host"),
             Self::Driver(e) => write!(f, "{e}"),
@@ -348,6 +356,9 @@ impl std::fmt::Display for ClaimKey {
 #[derive(Debug)]
 pub(crate) enum ClaimError {
     Taken(ClaimKey),
+    /// The central SSO host, which no tenant may hold.
+    #[cfg_attr(not(feature = "sso"), allow(dead_code))]
+    Reserved(ClaimKey),
     Driver(crate::sql::ExecError),
 }
 
@@ -366,6 +377,7 @@ impl ClaimError {
     fn into_host(self) -> HostError {
         match self {
             Self::Taken(k) => HostError::Taken(k.lock_name()),
+            Self::Reserved(k) => HostError::IsCentralSso(k.lock_name()),
             Self::Driver(e) => HostError::Driver(e),
         }
     }
@@ -375,6 +387,9 @@ impl ClaimError {
         match self {
             Self::Taken(k) => {
                 super::TenancyError::Validation(format!("{k} is already used by another tenant"))
+            }
+            Self::Reserved(k) => {
+                super::TenancyError::Validation(format!("{k} is the central SSO host"))
             }
             Self::Driver(e) => super::TenancyError::Exec(e),
         }
@@ -525,6 +540,13 @@ async fn lock_key(
     org_id: i64,
     base: bool,
 ) -> Result<(OrgHost, bool), ClaimError> {
+    // Every host claim passes here: no tenant may route the central SSO host.
+    #[cfg(feature = "sso")]
+    if let ClaimKey::Host(h) = key {
+        if super::sso_central::is_central_host(h) {
+            return Err(ClaimError::Reserved(key.clone()));
+        }
+    }
     match locked_row(tx, key).await? {
         // Promoting the tenant's own extra host: that row is the claim.
         Some(own) if base && own.org_id == org_id && matches!(key, ClaimKey::Host(_)) => {

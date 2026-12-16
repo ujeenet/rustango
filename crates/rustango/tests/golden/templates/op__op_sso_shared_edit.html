@@ -320,6 +320,21 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
       </td>
     </tr>
     <tr>
+      <th><label for="sso_pages">pages label</label></th>
+      <td>
+        <input type="text" id="sso_pages" name="pages" maxlength="255"
+               value="staff">
+        <div class="field-helper">About <code>pages</code></div>
+      </td>
+    </tr>
+    <tr>
+      <th><label for="sso_central_callback">central_callback label</label></th>
+      <td>
+        <input type="checkbox" id="sso_central_callback" name="central_callback" checked>
+        <div class="field-helper">About <code>central_callback</code></div>
+      </td>
+    </tr>
+    <tr>
       <th><label for="sso_required_claims">required_claims label</label></th>
       <td>
         <textarea id="sso_required_claims" name="required_claims" rows="2"

@@ -423,6 +423,10 @@ pub struct TenancySettings {
     /// Per-tenant names for `#[rustango(schema = "…")]`. Applied by
     /// `Cli::with_settings`; see [`SchemaAliasSettings`].
     pub schema_aliases: Option<SchemaAliasSettings>,
+    /// The one host every central-callback shared SSO provider returns to,
+    /// `host[:port]`; never the apex or a tenant's host. Applied by
+    /// `Cli::with_settings`; `RUSTANGO_SSO_CENTRAL_HOST` wins over it.
+    pub sso_central_host: Option<String>,
 }
 
 /// `[tenancy.schema_aliases]`: each tenant's database (Postgres schema
@@ -483,6 +487,7 @@ with_setters!(SchemaAliasSettings {
 with_setters!(TenancySettings {
     with_apex_domain => apex_domain: Option<String>,
     with_schema_aliases => schema_aliases: Option<SchemaAliasSettings>,
+    with_sso_central_host => sso_central_host: Option<String>,
 });
 
 /// Which cache backend to build. User-wired: the framework builds no

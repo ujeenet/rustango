@@ -92,6 +92,21 @@ pub struct Config {
     /// fails the login with a 500 rather than silently dropping it;
     /// `tenant`, `org_id`, `pwf`, `sat` and `fam` are the router's own.
     pub extra_claims: Option<ClaimsHook>,
+    /// The sign-in page `POST {prefix}/sso/redeem` takes one-time codes
+    /// from ([`crate::tenancy::sso_handoff`]). Default
+    /// [`LoginPage::MEMBER`](crate::auth::sso::policy::LoginPage::MEMBER).
+    #[cfg(feature = "sso")]
+    pub sso_page: crate::auth::sso::policy::LoginPage,
+}
+
+#[cfg(feature = "sso")]
+impl Config {
+    /// Set [`Self::sso_page`].
+    #[must_use]
+    pub fn with_sso_page(mut self, page: crate::auth::sso::policy::LoginPage) -> Self {
+        self.sso_page = page;
+        self
+    }
 }
 
 with_setters!(Config {
@@ -156,6 +171,8 @@ impl Default for Config {
             session_secret: None,
             jti_store: None,
             extra_claims: None,
+            #[cfg(feature = "sso")]
+            sso_page: crate::auth::sso::policy::LoginPage::MEMBER,
         }
     }
 }
@@ -278,6 +295,8 @@ struct AuthState {
     refresh_limit: Option<crate::middleware::rate_limit::RateLimitLayer>,
     extra_claims: Option<ClaimsHook>,
     prefix: String,
+    #[cfg(feature = "sso")]
+    sso_page: crate::auth::sso::policy::LoginPage,
 }
 
 impl JwtAuth {
@@ -321,6 +340,8 @@ impl JwtAuth {
             }),
             extra_claims: cfg.extra_claims,
             prefix: cfg.prefix,
+            #[cfg(feature = "sso")]
+            sso_page: cfg.sso_page,
         }))
     }
 
@@ -344,11 +365,14 @@ impl JwtAuth {
 
     fn routes<T: crate::tenancy::extractors::TenantArg<JwtAuth>>(&self) -> Router<()> {
         let p = &self.0.prefix;
-        Router::new()
+        let router = Router::new()
             .route(&format!("{p}/login"), post(login::<T>))
             .route(&format!("{p}/refresh"), post(refresh::<T>))
             .route(&format!("{p}/logout"), post(logout::<T>))
-            .route(&format!("{p}/me"), get(me::<T>))
+            .route(&format!("{p}/me"), get(me::<T>));
+        #[cfg(feature = "sso")]
+        let router = router.route(&format!("{p}/sso/redeem"), post(sso_redeem::<T>));
+        router
             .with_state(self.clone())
             // Tokens and the user's identity: no cache keeps them.
             .layer(axum::middleware::map_response(
@@ -765,6 +789,90 @@ async fn login_in(
             is_superuser: user.is_superuser,
         },
     }))
+}
+
+/// The body of `POST {prefix}/sso/redeem`.
+#[cfg(feature = "sso")]
+#[derive(Debug, Deserialize)]
+#[non_exhaustive]
+pub struct RedeemInput {
+    /// The one-time code from the sign-in redirect's `#code=` fragment.
+    pub code: String,
+}
+
+/// Trade a member SSO sign-in's one-time code for a login pair. The code
+/// is single use and bound to this tenant, the router's page and the
+/// browser that signed in (its cookie must come along).
+#[cfg(feature = "sso")]
+fn sso_redeem<T: Into<TenantScope>>(
+    State(auth): State<JwtAuth>,
+    t: T,
+    parts: axum::http::request::Parts,
+    Json(body): Json<RedeemInput>,
+) -> impl std::future::Future<Output = Response> + Send {
+    sso_redeem_in(auth, t.into(), parts, body)
+}
+
+#[cfg(feature = "sso")]
+async fn sso_redeem_in(
+    auth: JwtAuth,
+    t: TenantScope,
+    parts: axum::http::request::Parts,
+    body: RedeemInput,
+) -> Response {
+    use crate::tenancy::sso_handoff::{redeem_app_code, HandoffError};
+    let tenant = match bound_tenant(&auth, &t) {
+        Ok(tenant) => tenant,
+        Err(resp) => return resp,
+    };
+    let signed = match redeem_app_code(&parts, &body.code, auth.0.sso_page).await {
+        Ok(s) => s,
+        Err(HandoffError::StoreUnavailable) => {
+            return err(StatusCode::SERVICE_UNAVAILABLE, "try again later");
+        }
+        Err(e) => {
+            tracing::warn!(target: "rustango::tenancy", error = %e, "SSO code refused");
+            return err(StatusCode::UNAUTHORIZED, "invalid or expired code");
+        }
+    };
+    let Some(user_id) = signed.user.id.get().copied() else {
+        return err(StatusCode::UNAUTHORIZED, "invalid or expired code");
+    };
+    let pair = match issue_login_pair(&auth, &signed.user, user_id, &tenant) {
+        Ok(p) => p,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    crate::orm::signals::auth::send_user_logged_in(
+        crate::orm::signals::auth::UserLoggedInContext {
+            source: "jwt_sso",
+            user_id,
+            username: signed.user.username.clone(),
+            is_superuser: signed.user.is_superuser,
+            request: crate::orm::signals::auth::meta_from_parts(
+                &parts.extensions,
+                &parts.headers,
+                Some(parts.uri.path()),
+            ),
+            tenant: Some(t.org.slug.clone()),
+        },
+    )
+    .await;
+    let mut resp = Json(LoginOutput {
+        access: pair.access,
+        refresh: pair.refresh,
+        user: UserBrief {
+            user_id,
+            username: signed.user.username.clone(),
+            is_superuser: signed.user.is_superuser,
+        },
+    })
+    .into_response();
+    for c in signed.clear_browser_cookie() {
+        if let Ok(v) = axum::http::HeaderValue::from_str(&c) {
+            resp.headers_mut().append(axum::http::header::SET_COOKIE, v);
+        }
+    }
+    resp
 }
 
 #[derive(Debug, Deserialize)]

@@ -1052,6 +1052,10 @@ impl Cli {
         if let Some(apex) = s.tenancy.apex_domain.as_deref() {
             crate::tenancy::server::set_apex_domain_setting(apex);
         }
+        #[cfg(all(feature = "tenancy", feature = "sso"))]
+        if let Some(host) = s.tenancy.sso_central_host.as_deref() {
+            crate::tenancy::server::set_sso_central_host_setting(host);
+        }
 
         // `[tenancy.schema_aliases]`: checked against the models now, so a
         // bad rule stops boot rather than the first query.
@@ -2973,7 +2977,9 @@ fn tenant_admin_settings<DB: crate::tenancy::TenantDb>(
         builder = builder.admin_read_only(s.admin.read_only_tables.iter().cloned());
     }
     if let Some(required) = s.admin.require_access_admin {
-        builder = builder.admin_require_access_admin(required);
+        builder = builder.admin_console_access(
+            crate::tenancy::admin::ConsoleAccess::from_required(required),
+        );
     }
     builder
 }

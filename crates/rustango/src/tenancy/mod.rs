@@ -55,6 +55,8 @@ pub mod __sealed {
 }
 
 pub mod admin;
+/// Who may enter the tenant console, and where its sessions are minted.
+pub(crate) mod console_access;
 // Agents + skills are an MCP-only concept (the grant unit for tool
 // authorization). Gated behind `mcp` so non-MCP tenancy projects don't
 // compile the models, register them for `makemigrations`, or carry their
@@ -89,6 +91,13 @@ pub mod manage;
 /// `SsoProvider` rows — builds with `tenancy + sso`, no admin required.
 #[cfg(all(feature = "tenancy", feature = "sso"))]
 pub mod member_auth;
+/// One central callback host for shared SSO providers.
+#[cfg(all(feature = "tenancy", feature = "sso"))]
+pub mod sso_central;
+/// One-time codes that hand a finished member SSO sign-in to an app's own
+/// frontend, bound to the tenant and the browser.
+#[cfg(all(feature = "tenancy", feature = "sso"))]
+pub mod sso_handoff;
 // v0.45 (#253) — `manage_interactive` was promoted to the crate
 // root so the bare admin's `create-admin` verb (slice B) can reuse
 // the same TTY-gated prompt helpers. Re-export keeps existing
@@ -130,17 +139,18 @@ pub mod provision_store;
 pub mod provision_webhook;
 pub(crate) mod resolver;
 mod resolver_cache;
-#[cfg(feature = "mcp")]
+#[cfg(any(feature = "mcp", feature = "sso"))]
 pub(crate) use resolver::active_org_by_id;
 pub mod routes;
 mod schema_name;
 mod secrets;
 pub mod session;
 mod siblings;
-/// Per-`Org` SSO (OpenID Connect / social OAuth) login for the tenant
-/// admin — the `admin-sso` feature. Reuses `crate::admin::sso`.
-#[cfg(feature = "admin-sso")]
-pub(crate) mod sso;
+/// Per-tenant SSO providers: the tenant's own rows merged with the shared
+/// ones ([`sso::list_providers`], [`sso::resolve_provider`]), and with
+/// `admin-sso` the tenant admin's SSO login.
+#[cfg(feature = "sso")]
+pub mod sso;
 pub mod sweep;
 // The operator console is tri-dialect: it runs on whichever backend `TenantPools<DB>` was
 // built with, schema-mode dispatch only fires on PG (by language),
@@ -187,7 +197,9 @@ pub use login::{configure_login_field, find_login_user, login_field, login_key};
 #[cfg(feature = "sso")]
 pub use login::{email_gaps, EmailGaps};
 #[cfg(all(feature = "tenancy", feature = "sso"))]
-pub use member_auth::{member_sso_router, CurrentMember, MemberAuthConfig, MEMBER_COOKIE};
+pub use member_auth::{
+    member_sso_router, CurrentMember, MemberAuthConfig, OnSignIn, SsoSignIn, MEMBER_COOKIE,
+};
 pub use middleware::RouterAuthExt;
 pub use migrate::{
     migrate_one_tenant, migrate_tenants, Chain, MigrateOptions, TenantMigrationEvent,

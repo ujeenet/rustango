@@ -41,6 +41,10 @@ function appEnv() {
     RUSTANGO_APEX_DOMAIN: 'localhost',
     RUSTANGO_SECRET_KEY: secretKey,
     RUSTANGO_ENV: 'dev',
+    // Shared SSO's one callback host, and loopback egress for the stub IdP.
+    RUSTANGO_SSO_CENTRAL_HOST: `sso.localhost:${port}`,
+    RUSTANGO_OUTBOUND_ALLOW: '127.0.0.1',
+    RUSTANGO_TENANT_OUTBOUND_ALLOW: '127.0.0.1',
     RUST_LOG: process.env.RUST_LOG ?? 'info,sqlx=warn',
   };
 }
@@ -60,5 +64,6 @@ module.exports = {
   secretKey,
   apexBase: `http://localhost:${port}`,
   tenantBase: (slug) => `http://${slug}.localhost:${port}`,
+  centralHost: `sso.localhost:${port}`,
   stateFile: path.join(workdir, 'journey.json'),
 };

@@ -104,8 +104,8 @@ impl ProviderKey {
     }
 
     /// Which provider table the row came from.
-    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-    pub(crate) fn source(&self) -> LinkSource {
+    #[must_use]
+    pub fn source(&self) -> LinkSource {
         self.source
     }
 
