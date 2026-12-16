@@ -161,7 +161,7 @@ untouched.
   - a panic 500, the request-timeout 504 and the default CSRF 403: plain text → JSON;
   - the rejections of the form, path and JSON extractors of the admin, generated views and tenancy pages: plain text → JSON;
   - the auth gates (`login_required_or_401`, `user_passes_test_or_403`, `permission_required_or_403`, `superuser_required_or_403`): empty 401/403/500/503 → JSON;
-  - the generated views' access rules (401/403/503), their object-permission 403, the IP filter 403, the admin Basic-auth 401 (`WWW-Authenticate` kept) and the SSO invite page 403: plain text or empty → JSON. These are JSON even on a router without the renderer.
+  - the generated views' access rules (401/403/503), their object-permission 403, their 404 (a hidden object and a missing one send the same body) and 400s, the IP filter 403, the admin Basic-auth 401 (`WWW-Authenticate` kept) and the SSO invite page 403: plain text or empty → JSON. These are JSON even on a router without the renderer.
   - An app's 5xx `ApiError` message is replaced by fixed text (such as `internal server error`) unless `RUSTANGO_DISCLOSE_ERRORS` is on; `details` is kept. The framework's fixed 503/504 messages stay: maintenance still says `under maintenance`, the timeout `request handler exceeded the configured timeout`.
 
   Pick RFC 7807 with `[errors] format = "problem"`, `Cli::error_format` or `AppBuilder::error_format`; an unknown `format` value refuses boot. On your own router, `ErrorFormatRouterExt::error_format`. To get the format on bad bodies in your handlers, extract with `rustango::http::{Json, Form, Query, Path}`. `ProblemDetails` no longer needs `admin`. Responses your handlers build without `ApiError`, and your router's own `.fallback()`, are unchanged.

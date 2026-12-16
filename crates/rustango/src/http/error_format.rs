@@ -295,6 +295,7 @@ pub(crate) fn tag_framework_fallbacks(router: Router) -> Router {
 
 /// Whether `router` still has axum's own fallback. axum shows this only
 /// in `Debug`; a test pins it.
+// axum 0.8.9: `Router`'s `Debug` prints its `default_fallback` field.
 fn has_default_fallback(router: &Router) -> bool {
     !format!("{router:?}").contains("default_fallback: false")
 }

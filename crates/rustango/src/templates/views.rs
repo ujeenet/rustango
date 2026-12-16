@@ -100,7 +100,7 @@ macro_rules! pk_or_404 {
     ($pool:expr, $schema:expr, $field:expr, $raw:expr) => {
         match $crate::templates::views::stored_pk($pool, $schema, $field, $raw).await {
             Ok(Some(v)) => v,
-            Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
+            Ok(None) => return not_found(),
             Err(e) => return template_error(&format!("read key: {e}")),
         }
     };
@@ -238,12 +238,22 @@ fn refused() -> Response {
     crate::http::api_errors::ApiError::forbidden("permission denied").into_response()
 }
 
+/// Missing and hidden alike: one body, so a hidden row cannot be told apart.
+fn not_found() -> Response {
+    crate::http::api_errors::ApiError::not_found("not found").into_response()
+}
+
+/// A bad request, in the app's error format.
+fn bad_request(message: impl Into<String>) -> Response {
+    crate::http::api_errors::ApiError::bad_request(message).into_response()
+}
+
 /// Missing or hidden is a 404, refused a 403.
 #[cfg(feature = "admin")]
 fn verdict(v: Option<crate::auth::object_permissions::Verdict>) -> Result<(), Response> {
     use crate::auth::object_permissions::Verdict;
     match v {
-        None | Some(Verdict::Hidden) => Err((StatusCode::NOT_FOUND, "not found").into_response()),
+        None | Some(Verdict::Hidden) => Err(not_found()),
         Some(Verdict::Refused) => Err(refused()),
         Some(Verdict::Allowed) => Ok(()),
     }
@@ -260,7 +270,6 @@ async fn item_object(
     fields: &[&'static FieldSchema],
     action: Option<&'static str>,
 ) -> Result<Value, Response> {
-    let not_found = || (StatusCode::NOT_FOUND, "not found").into_response();
     let key = match stored_pk(pool, schema, lookup, raw).await {
         Ok(Some(v)) => v,
         Ok(None) => return Err(not_found()),
@@ -314,12 +323,10 @@ async fn hide_from_list(
                 where_clause.push_and(WhereExpr::Predicate(f));
                 Ok(())
             }
-            Ok(ViewHookRows::TooMany) => Err((
-                StatusCode::BAD_REQUEST,
+            Ok(ViewHookRows::TooMany) => Err(bad_request(
                 "this list matches more rows than its \"view\" hook can scan; narrow it \
                  with filters, register a queryset scope, or raise view_hook_scan_cap",
-            )
-                .into_response()),
+            )),
             Err(e) => Err(template_error(&format!("view hook rows: {e}"))),
         }
     }
@@ -899,7 +906,7 @@ impl ListView {
         let offset = crate::query::list_params::page_offset(page, page_size);
         crate::query::list_params::check_offset(offset, self.max_offset)
             .map(|offset| (page, page_size, offset))
-            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()).into_response())
+            .map_err(|e| bad_request(e.to_string()))
     }
 
     /// Add an `ORDER BY` clause. Call multiple times for tie-breakers.
@@ -1411,7 +1418,7 @@ async fn list_queries(
     // Search predicates are folded into where_clause by build_list_where.
     let mut where_clause =
         build_list_where(vs.schema, &vs.filter_fields, &vs.search_fields, params)
-            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()).into_response())?;
+            .map_err(|e| bad_request(e.to_string()))?;
     for scope in row_scope(vs.schema, parts) {
         where_clause.push_and(scope);
     }
@@ -1482,11 +1489,11 @@ async fn handle_list_action(
     let (parts, body) = req.into_parts();
     let form = match read_repeating_form(body).await {
         Ok(f) => f,
-        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => return bad_request(e),
     };
     let (action, raws) = match parse_bulk_action_form(&form) {
         Ok(v) => v,
-        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => return bad_request(e),
     };
     let Some(pk_field) = state.vs.schema.primary_key() else {
         return template_error(&format!(
@@ -1570,16 +1577,12 @@ async fn handle_list_action(
         }
         Ok(())
     } else {
-        return (
-            StatusCode::BAD_REQUEST,
-            format!("unknown action `{action}`"),
-        )
-            .into_response();
+        return bad_request(format!("unknown action `{action}`"));
     };
 
     match result {
         Ok(()) => axum::response::Redirect::to(&dispatch_path).into_response(),
-        Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
+        Err(msg) => bad_request(msg),
     }
 }
 
@@ -1952,7 +1955,7 @@ async fn delete_submit(vs: &DeleteView, pool: &Pool, parts: &Parts, pk: &str) ->
         }
     };
     match deleted {
-        Ok(0) => (StatusCode::NOT_FOUND, "not found").into_response(),
+        Ok(0) => not_found(),
         Ok(_) => {
             // Note: typically `{pk}` in a delete success_url
             // doesn't make sense — the row is gone. We support it
@@ -3068,7 +3071,7 @@ async fn handle_update_post(
     let key = pk_or_404!(&state.pool, state.schema, pk_field, &pk);
     let at = (&state.pool, &parts);
     match update_row(at, state.schema, columns, values, (pk_field, key)).await {
-        Ok(0) => (StatusCode::NOT_FOUND, "not found").into_response(),
+        Ok(0) => not_found(),
         Ok(_) => {
             let target = substitute_pk(&state.success_url, &pk);
             axum::response::Redirect::to(&target).into_response()
@@ -3870,7 +3873,7 @@ async fn coerce_selected_pks(
                 .map_err(|e| e.to_string())
         })
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| (StatusCode::BAD_REQUEST, e).into_response())?;
+        .map_err(bad_request)?;
     crate::sql::stored_keys(pool, schema, pk_field, keys)
         .await
         .map(|keys| keys.into_iter().flatten().collect())
@@ -4968,11 +4971,11 @@ mod tenant {
         let (parts, body) = req.into_parts();
         let form = match super::read_repeating_form(body).await {
             Ok(f) => f,
-            Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+            Err(e) => return bad_request(e),
         };
         let (action, raws) = match super::parse_bulk_action_form(&form) {
             Ok(v) => v,
-            Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+            Err(e) => return bad_request(e),
         };
         let Some(pk_field) = state.vs.schema.primary_key() else {
             return template_error(&format!(
@@ -5079,16 +5082,12 @@ mod tenant {
             }
             Ok(())
         } else {
-            return (
-                StatusCode::BAD_REQUEST,
-                format!("unknown action `{action}`"),
-            )
-                .into_response();
+            return bad_request(format!("unknown action `{action}`"));
         };
 
         match result {
             Ok(()) => axum::response::Redirect::to(&dispatch_path).into_response(),
-            Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
+            Err(msg) => bad_request(msg),
         }
     }
 
@@ -5298,7 +5297,7 @@ mod tenant {
         let key = pk_or_404!(t.pool(), state.schema, pk_field, &pk);
         let at = (t.pool(), &parts);
         match super::update_row(at, state.schema, columns, values, (pk_field, key)).await {
-            Ok(0) => (StatusCode::NOT_FOUND, "not found").into_response(),
+            Ok(0) => not_found(),
             Ok(_) => {
                 let target = super::substitute_pk(&state.success_url, &pk);
                 axum::response::Redirect::to(&target).into_response()
@@ -5327,6 +5326,30 @@ use tenant::{
 mod tests {
     use super::*;
     use crate::core::FieldType;
+
+    /// A hidden object answers byte for byte like a missing one, in the format.
+    #[cfg(feature = "admin")]
+    #[tokio::test]
+    async fn hidden_and_missing_are_the_same_404() {
+        use crate::auth::object_permissions::Verdict;
+        let body = |r: Response| async move {
+            assert_eq!(r.status(), StatusCode::NOT_FOUND);
+            let tag = r
+                .extensions()
+                .get::<crate::http::error_format::FrameworkError>()
+                .expect("tagged")
+                .0
+                .code()
+                .to_owned();
+            assert_eq!(tag, "not_found");
+            axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap()
+        };
+        let missing = body(verdict(None).unwrap_err()).await;
+        let hidden = body(verdict(Some(Verdict::Hidden)).unwrap_err()).await;
+        let bad_key = body(not_found()).await;
+        assert_eq!(missing, hidden);
+        assert_eq!(missing, bad_key);
+    }
 
     /// No template view serves a table only the admin or its own flow writes.
     #[cfg(feature = "admin")]
