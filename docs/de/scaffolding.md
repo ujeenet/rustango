@@ -147,7 +147,7 @@ Eine Vorlage schaltet einen sinnvollen Satz ein; `--features` ergänzt die Opt-i
 | `jwt-asym` / `jwt-jwks` | RS256-/ES256-JWTs / Prüfung gegen eine zwischengespeicherte JWKS-URL |
 | `cache-redis` / `cache-page` | Redis-Cache-Backend / Caching ganzer Seiten |
 | `jobs` / `jobs-postgres` | Hintergrund-Job-Queue, prozessintern / datenbankgestützt und damit neustartfest |
-| `scheduler` | Hintergrundaufgaben in festen Intervallen |
+| `scheduler` | Hintergrundaufgaben in festen Intervallen (in `fullstack` und `tenant` schon enthalten; für `api`) |
 | `email-smtp` | SMTP-Transport für das E-Mail-Framework (in `fullstack` und `tenant` schon enthalten; für `api`) |
 | `mcp` | Model-Context-Protocol-Server für KI-Agenten (nur Tenant-Template) |
 | `http2` | Klartext-HTTP/2 (h2c) neben HTTP/1 bereitstellen |

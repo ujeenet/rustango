@@ -143,7 +143,7 @@ Un template active un ensemble raisonnable ; `--features` ajoute les options qu'
 | `jwt-asym` / `jwt-jwks` | JWT RS256 / ES256 / vérification via une URL JWKS mise en cache |
 | `cache-redis` / `cache-page` | Backend de cache Redis / mise en cache de pages entières |
 | `jobs` / `jobs-postgres` | File de tâches en arrière-plan, en processus / adossée à la base et donc résistante aux redémarrages |
-| `scheduler` | Tâches d'arrière-plan à intervalle fixe |
+| `scheduler` | Tâches d'arrière-plan à intervalle fixe (déjà dans `fullstack` et `tenant` ; pour `api`) |
 | `email-smtp` | Transport SMTP pour le framework e-mail (déjà dans `fullstack` et `tenant` ; pour `api`) |
 | `mcp` | Serveur Model Context Protocol pour les agents IA (modèle tenant uniquement) |
 | `http2` | Servir HTTP/2 en clair (h2c) à côté de HTTP/1 |

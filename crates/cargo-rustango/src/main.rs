@@ -344,7 +344,10 @@ pub const OPTIONAL_FEATURES: &[(&str, &str)] = &[
         "jobs-postgres",
         "database-backed job queue, surviving restarts",
     ),
-    ("scheduler", "fixed-interval background tasks"),
+    (
+        "scheduler",
+        "fixed-interval background tasks (already in fullstack and tenant; for api)",
+    ),
     (
         "email-smtp",
         "SMTP transport for the email framework (already in fullstack and tenant; for api)",
