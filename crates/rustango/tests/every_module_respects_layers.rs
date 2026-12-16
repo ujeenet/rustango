@@ -218,6 +218,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("http::error_pages", L3),
     ("http::api_errors", L3),
     ("http::problem_details", L3),
+    ("http::error_format", L3),
     ("http::content_negotiation", L3),
     ("http::methods", L3),
     ("http::query_string", L3),

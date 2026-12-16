@@ -135,6 +135,8 @@ pub struct Builder<DB: TenantDb> {
     /// Wraps both Host branches, inside the security headers.
     #[cfg(feature = "template_views")]
     error_pages: Option<crate::http::error_pages::ErrorPagesLayer>,
+    /// Body format of framework errors, rendered outermost.
+    error_format: crate::http::error_format::ErrorFormat,
     /// Wraps the app's own routes in one transaction per write request.
     atomic_requests: Option<crate::middleware::atomic_request::AtomicRequests>,
     /// Framework auth routes merged with `api`, outside `atomic_requests`.
@@ -232,6 +234,7 @@ impl<DB: TenantDb> Builder<DB> {
             brand_storage: None,
             #[cfg(feature = "template_views")]
             error_pages: None,
+            error_format: crate::http::error_format::ErrorFormat::default(),
             atomic_requests: None,
             auth_routes: None,
             _phantom: PhantomData,
@@ -265,6 +268,15 @@ impl<DB: TenantDb> Builder<DB> {
     #[must_use]
     pub fn error_pages(mut self, layer: crate::http::error_pages::ErrorPagesLayer) -> Self {
         self.error_pages = Some(layer);
+        self
+    }
+
+    /// The body format of the errors the framework answers itself, on
+    /// every branch: unknown paths, wrong methods, rejected bodies, rate
+    /// limits, panics. Default [`ErrorFormat::Rustango`](crate::http::error_format::ErrorFormat::Rustango).
+    #[must_use]
+    pub fn error_format(mut self, format: crate::http::error_format::ErrorFormat) -> Self {
+        self.error_format = format;
         self
     }
 
@@ -1138,7 +1150,7 @@ impl<DB: TenantDb> Builder<DB> {
             Some(router) => router.layer(Extension(ctx.clone())).merge(admin_routes),
             None => admin_routes,
         };
-        let tenant_app = seeded(tenant_app);
+        let tenant_app = crate::http::error_format::tag_framework_fallbacks(seeded(tenant_app));
         // A path-prefix tenant lives at `<apex>/<prefix>`: its admin paths
         // under the prefix, the rest to the same tenant app.
         let prefixed = build_admin_routes(&tenant_admin, &self.routes.under_prefix("/{prefix}"));
@@ -1152,9 +1164,9 @@ impl<DB: TenantDb> Builder<DB> {
         let registry_pool = DB::into_pool(self.registry.clone());
         // Health too: a load balancer probes by IP, which resolves no tenant.
         let unresolved = self.unresolved.map(|r| {
-            let r = r.layer(Extension(crate::tenancy::TenantRegistry::new(
-                registry_pool.clone(),
-            )));
+            let r = crate::http::error_format::tag_framework_fallbacks(r).layer(Extension(
+                crate::tenancy::TenantRegistry::new(registry_pool.clone()),
+            ));
             // In front, not merged: a router with its own `/health` panicked at build.
             let r = match &health {
                 Some(h) => h.clone().fallback_service(r),
@@ -1281,9 +1293,7 @@ impl<DB: TenantDb> Builder<DB> {
                     } else if let Some(mut unresolved) = unresolved {
                         unresolved.as_service().oneshot(global(req)).await?
                     } else {
-                        axum::response::IntoResponse::into_response(
-                            axum::http::StatusCode::NOT_FOUND,
-                        )
+                        crate::http::error_format::not_found_response()
                     };
                     resp.extensions_mut().insert(ConsoleUnmatched);
                     Ok::<_, std::convert::Infallible>(resp)
@@ -1414,6 +1424,9 @@ impl<DB: TenantDb> Builder<DB> {
             }
             None => app,
         };
+
+        // Outside every layer that answers an error; inside the request id.
+        let app = crate::http::error_format::render_errors(app, self.error_format);
 
         // Observability goes on the OUTERMOST router, after both
         // branches are behind the Host dispatch, so tenant app, tenant
@@ -2215,6 +2228,61 @@ pub(crate) mod resolver_tests {
         assert_ne!(body, unresolved.1);
     }
 
+    /// Framework errors on every branch use the format; the app's own
+    /// 404 passes through.
+    #[tokio::test]
+    async fn every_branch_renders_framework_errors_in_the_format() {
+        let _iso = crate::tenancy::isolated_resolver().await;
+        let (_tmp, sq, url) = hosted_registry(true).await;
+        let api = Router::new()
+            .route("/page", axum::routing::get(|| async { "tenant" }))
+            .route(
+                "/own",
+                axum::routing::get(|| async { axum::http::StatusCode::NOT_FOUND }),
+            )
+            .route(
+                "/boom",
+                axum::routing::get(|| async {
+                    panic!("secret cause");
+                    #[allow(unreachable_code)]
+                    "never"
+                }),
+            );
+        let app = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
+            .api(api)
+            .error_format(crate::http::error_format::ErrorFormat::ProblemDetails)
+            .into_router()
+            .await
+            .unwrap();
+        let problem = |host: &'static str, path: &'static str, status: u16| {
+            let app = app.clone();
+            async move {
+                let (got, body) = get(&app, host, path).await;
+                assert_eq!(got, status, "{host}{path}: {body}");
+                let v: serde_json::Value = serde_json::from_str(&body).expect(&body);
+                assert_eq!(v["type"], "about:blank", "{host}{path}");
+                assert_eq!(v["status"], status, "{host}{path}");
+                assert!(!body.contains("secret"), "{body}");
+            }
+        };
+        // Tenant app, apex console fallback, panic guard.
+        problem("acme.localhost", "/nowhere?secret=1", 404).await;
+        problem("localhost", "/nowhere", 404).await;
+        problem("acme.localhost", "/boom", 500).await;
+        let req = axum::http::Request::post("/page")
+            .header("host", "acme.localhost")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), 405);
+        assert_eq!(res.headers()["allow"], "GET,HEAD");
+        assert_eq!(res.headers()["content-type"], "application/problem+json");
+        assert_eq!(
+            get(&app, "acme.localhost", "/own").await,
+            (404, String::new())
+        );
+    }
+
     /// An unresolved router with its own `/health` builds; health stays in front.
     #[tokio::test]
     async fn an_unresolved_router_with_its_own_health_builds() {
@@ -2490,7 +2558,7 @@ pub(crate) mod resolver_tests {
         assert!(page(&body) && !body.contains("hunter2"), "panic: {body}");
     }
 
-    /// Off by default: the same 404 and 403 keep their old bodies.
+    /// Off by default: no page; the 404 and 403 are in the error format.
     #[cfg(feature = "template_views")]
     #[tokio::test]
     async fn without_error_pages_the_builder_is_unchanged() {
@@ -2501,13 +2569,15 @@ pub(crate) mod resolver_tests {
             .into_router()
             .await
             .unwrap();
+        let code = |body: &str| {
+            let v: serde_json::Value = serde_json::from_str(body).expect(body);
+            v["error"].as_str().unwrap_or_default().to_owned()
+        };
         let (status, body) = send(&app, html("GET", "acme.localhost", "/nowhere")).await;
-        assert_eq!((status, body.as_str()), (404, ""));
+        assert_eq!((status, code(&body).as_str()), (404, "not_found"));
         let (status, body) = send(&app, html("POST", "acme.localhost", "/login")).await;
-        assert_eq!(
-            (status, body.as_str()),
-            (403, "CSRF token missing or mismatched")
-        );
+        assert_eq!((status, code(&body).as_str()), (403, "csrf_failed"));
+        assert!(body.contains("CSRF token missing or mismatched"), "{body}");
     }
 
     /// #1856 — handlers see the port the listener accepted on.

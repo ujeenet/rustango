@@ -4,6 +4,15 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- One error format for framework responses: `Cli::error_format` / `server::Builder::error_format` or `[errors] format` picks `Rustango` (default), RFC 7807 `ProblemDetails` or a custom `ErrorRenderer`. Unknown paths, wrong methods, rejected bodies, rate limits, CSRF, timeouts, panics and every `ApiError` use it; an app's own bare responses pass through.
+
+### Changed
+
+- `ApiError` fields are private; read them with `status()`, `code()`, `message()` and `details()`.
+- An unknown path and a wrong method now answer with an error body (`Allow` kept on the 405), not an empty one; a panic 500 is JSON.
+
 ### Fixed
 
 - m2m `set` on MySQL no longer fails with a duplicate key when a concurrent `add` commits the same link: its re-check is a locking read.

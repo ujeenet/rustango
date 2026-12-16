@@ -130,6 +130,10 @@ Practical consequences:
   reaches the expensive inner layers.
 - **`security_headers` outermost** so the headers are stamped on *every*
   response, including ones short-circuited by an inner layer (a 429, a 403).
+- **`Cli` and the tenancy `Builder` render framework errors outermost**, just
+  inside the request id: a 404, 405, 413, 429, 403, 504 or panic 500 from any
+  layer is sent in the app's [error format](api-conventions.md#one-error-format).
+  Your own layers' responses pass through unless they return `ApiError`.
 
 ---
 
@@ -206,8 +210,9 @@ key buckets count per tenant: the tenant the credential is bound to, else the
 request's. A request with tenancy mounted and no tenant resolved counts in one
 bucket set of its own. `.on_limited(|info, req| ..)` on `RateLimitLayer`
 and `CacheRateLimitLayer` shapes the `429` body; `Retry-After` and the
-`x-ratelimit-*` headers are added if you leave them out. The default body stays
-the framework error shape.
+`x-ratelimit-*` headers are added if you leave them out. The default body is a
+framework error, sent in the app's [error format](api-conventions.md#one-error-format);
+an `on_limited` body is sent as you built it.
 
 ```rust
 use rustango::middleware::rate_limit::{KeyBy, RateLimitLayer, RateLimitRouterExt};

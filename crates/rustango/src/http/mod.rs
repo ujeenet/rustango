@@ -15,8 +15,13 @@ pub mod api_errors;
 /// RFC 7807 "Problem Details for HTTP APIs" — standardized error
 /// responses with `application/problem+json`. Sister to
 /// [`api_errors`]. See [`problem_details::ProblemDetails`].
-#[cfg(feature = "admin")]
+#[cfg(feature = "_axum")]
 pub mod problem_details;
+
+/// One body format for the errors the framework answers itself. See
+/// [`error_format::ErrorFormat`].
+#[cfg(feature = "_axum")]
+pub mod error_format;
 
 /// HTTP content negotiation — pick the best response format from the
 /// client's `Accept` header. See [`content_negotiation::negotiate`].

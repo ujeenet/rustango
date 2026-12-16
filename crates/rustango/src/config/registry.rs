@@ -270,6 +270,7 @@ pub(crate) const KEYS: &[Key] = &[
     key("errors.enabled", F),
     key("errors.templates", F),
     key("errors.htmx_target", F),
+    key("errors.format", F),
 ];
 
 /// The row for `path`, or for the map it sits in (`storage.disks.x.y`).

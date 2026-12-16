@@ -202,9 +202,24 @@ async fn handler() -> Result<Json<Post>, ApiError> {
 
 Don't put `e.to_string()` into `ApiError::internal`: that sends the database error to the client. `ApiError::logged` logs a 5xx cause and sends a generic message (unless `RUSTANGO_DISCLOSE_ERRORS` allows it).
 
-`ApiError` implements `IntoResponse`, so returning it produces its JSON shape automatically: `{"error": <machine code>, "message": …, "status": …, "details": …}`.
+`ApiError` implements `IntoResponse`, so returning it produces its JSON shape automatically: `{"error": <machine code>, "message": …, "status": …, "details": …}`. Read its parts with `status()`, `code()`, `message()` and `details()`.
 
 The framework's own JSON errors use the same shape: ViewSets, tenant and `Principal` rejections, media, the admin's JSON endpoints, body limits, rate limits and maintenance mode. A `5xx` logs its cause and sends a generic `message`. See [ViewSets — error response shapes](viewsets.md#error-response-shapes).
+
+### One error format
+
+Every error the framework answers itself uses one format: an unknown path (404), a wrong method (405, with `Allow`), a rejected body (400/413/415/422), the rate limiter (429, with `Retry-After`), CSRF (403), ViewSet errors, the body limit (413), the request timeout (504), a panic (500), maintenance (503), and every `ApiError` a handler returns. Pick it once:
+
+```toml
+[errors]
+format = "problem"   # or in code: Cli::new().error_format(ErrorFormat::ProblemDetails)
+```
+
+- `ErrorFormat::Rustango` (default): the `ApiError` JSON above.
+- `ErrorFormat::ProblemDetails`: RFC 7807 `application/problem+json`, `type` = `about:blank`, `instance` = the request path (never the query).
+- `ErrorFormat::custom(renderer)`: your `ErrorRenderer`. It gets the `ApiError` and an `ErrorContext` with the method, matched route, request id and `Accept` header only, and returns the body. The status and other headers stay the framework's.
+
+A response your handler builds without `ApiError`, such as a bare `StatusCode::NOT_FOUND` or a plain-text 400, passes through untouched. A 5xx message is replaced by fixed text unless `RUSTANGO_DISCLOSE_ERRORS` is on; `details` is kept. With `[errors] enabled`, browsers and htmx still get the HTML error page.
 
 ---
 

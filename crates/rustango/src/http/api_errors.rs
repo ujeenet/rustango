@@ -36,14 +36,15 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 
-/// An API error. Every field is sent to the client.
+/// An API error. Every field is sent to the client, except a 5xx
+/// message, which the error renderer replaces unless disclosure is on.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ApiError {
-    pub status: StatusCode,
-    pub code: String,
-    pub message: String,
-    pub details: Option<Value>,
+    status: StatusCode,
+    code: String,
+    message: String,
+    details: Option<Value>,
 }
 
 impl ApiError {
@@ -56,6 +57,30 @@ impl ApiError {
             message: message.into(),
             details: None,
         }
+    }
+
+    /// The HTTP status.
+    #[must_use]
+    pub fn status(&self) -> StatusCode {
+        self.status
+    }
+
+    /// The machine-readable code, such as `"validation_failed"`.
+    #[must_use]
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    /// The human-readable message.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// The `details` payload, if any.
+    #[must_use]
+    pub fn details(&self) -> Option<&Value> {
+        self.details.as_ref()
     }
 
     /// Attach a `details` payload, such as a map of field errors.
@@ -195,6 +220,39 @@ impl ApiError {
         resp
     }
 
+    /// What a client may see: a 5xx message becomes fixed text unless
+    /// disclosure is on. `details` is kept; code puts it there on purpose.
+    #[cfg(any(feature = "manage", feature = "tenancy"))]
+    pub(crate) fn for_client(mut self) -> Self {
+        if self.status.is_server_error() && !crate::error::body::disclose_server_errors() {
+            self.message = self.status.canonical_reason().map_or_else(
+                || crate::error::body::OPAQUE_SERVER_ERROR.to_owned(),
+                str::to_ascii_lowercase,
+            );
+        }
+        self
+    }
+
+    /// An extractor's rejection: its plain-text body as before, tagged.
+    /// The tag's message is capped, since it can quote the request.
+    #[cfg(any(
+        feature = "admin",
+        feature = "template_views",
+        feature = "tenancy",
+        feature = "admin-sso"
+    ))]
+    pub(crate) fn rejection(status: StatusCode, text: &str) -> Response {
+        let cap = crate::http::error_pages::MAX_MESSAGE_BYTES;
+        let short = match text.char_indices().find(|(i, _)| *i >= cap) {
+            Some((i, _)) => &text[..i],
+            None => text,
+        };
+        crate::http::error_format::tagged(
+            (status, text.to_owned()).into_response(),
+            Self::from_status(status, short.trim()),
+        )
+    }
+
     /// Render the error as JSON, without building a response.
     #[must_use]
     pub fn to_json(&self) -> Value {
@@ -220,9 +278,13 @@ impl std::fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
+/// Tagged, so the error renderer can answer it in the app's format.
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.status, Json(self.to_json())).into_response()
+        let mut resp = (self.status, Json(self.to_json())).into_response();
+        resp.extensions_mut()
+            .insert(crate::http::error_format::FrameworkError(self));
+        resp
     }
 }
 
@@ -249,36 +311,39 @@ mod tests {
 
     #[test]
     fn presets_carry_correct_status() {
-        assert_eq!(ApiError::bad_request("x").status, StatusCode::BAD_REQUEST);
-        assert_eq!(ApiError::unauthorized("x").status, StatusCode::UNAUTHORIZED);
-        assert_eq!(ApiError::forbidden("x").status, StatusCode::FORBIDDEN);
-        assert_eq!(ApiError::not_found("x").status, StatusCode::NOT_FOUND);
-        assert_eq!(ApiError::conflict("x").status, StatusCode::CONFLICT);
+        assert_eq!(ApiError::bad_request("x").status(), StatusCode::BAD_REQUEST);
         assert_eq!(
-            ApiError::validation("x").status,
+            ApiError::unauthorized("x").status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(ApiError::forbidden("x").status(), StatusCode::FORBIDDEN);
+        assert_eq!(ApiError::not_found("x").status(), StatusCode::NOT_FOUND);
+        assert_eq!(ApiError::conflict("x").status(), StatusCode::CONFLICT);
+        assert_eq!(
+            ApiError::validation("x").status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
         assert_eq!(
-            ApiError::rate_limited("x").status,
+            ApiError::rate_limited("x").status(),
             StatusCode::TOO_MANY_REQUESTS
         );
         assert_eq!(
-            ApiError::internal("x").status,
+            ApiError::internal("x").status(),
             StatusCode::INTERNAL_SERVER_ERROR
         );
         assert_eq!(
-            ApiError::service_unavailable("x").status,
+            ApiError::service_unavailable("x").status(),
             StatusCode::SERVICE_UNAVAILABLE
         );
     }
 
     #[test]
     fn presets_use_canonical_codes() {
-        assert_eq!(ApiError::bad_request("x").code, "bad_request");
-        assert_eq!(ApiError::not_found("x").code, "not_found");
-        assert_eq!(ApiError::validation("x").code, "validation_failed");
-        assert_eq!(ApiError::rate_limited("x").code, "rate_limited");
-        assert_eq!(ApiError::internal("x").code, "internal_error");
+        assert_eq!(ApiError::bad_request("x").code(), "bad_request");
+        assert_eq!(ApiError::not_found("x").code(), "not_found");
+        assert_eq!(ApiError::validation("x").code(), "validation_failed");
+        assert_eq!(ApiError::rate_limited("x").code(), "rate_limited");
+        assert_eq!(ApiError::internal("x").code(), "internal_error");
     }
 
     #[test]
@@ -295,7 +360,7 @@ mod tests {
         let e = ApiError::validation("invalid")
             .with_field("title") // sets details
             .with_details(json!({"custom": true})); // overrides
-        assert!(e.details.unwrap().get("custom").is_some());
+        assert!(e.details().unwrap().get("custom").is_some());
     }
 
     /// A driver message names the schema; a 5xx must not send it (#1193).
@@ -308,13 +373,13 @@ mod tests {
                 "test",
                 "relation \"users\" missing",
             );
-            assert_eq!(e.code, "internal_error");
-            assert!(!e.message.contains("users"), "{e}");
+            assert_eq!(e.code(), "internal_error");
+            assert!(!e.message().contains("users"), "{e}");
         });
 
         let e = ApiError::logged(StatusCode::BAD_REQUEST, "test", "invalid cursor");
-        assert_eq!(e.code, "bad_request");
-        assert_eq!(e.message, "invalid cursor");
+        assert_eq!(e.code(), "bad_request");
+        assert_eq!(e.message(), "invalid cursor");
     }
 
     #[test]
@@ -322,6 +387,20 @@ mod tests {
         let r = ApiError::rate_limited_response("slow down", 7);
         assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(r.headers()[axum::http::header::RETRY_AFTER], "7");
+    }
+
+    /// A rejection can quote the request; its message is capped on a
+    /// char boundary.
+    #[cfg(any(feature = "admin", feature = "template_views", feature = "tenancy"))]
+    #[test]
+    fn a_rejection_message_is_capped() {
+        let r = ApiError::rejection(StatusCode::BAD_REQUEST, &"é".repeat(5000));
+        let tag = r
+            .extensions()
+            .get::<crate::http::error_format::FrameworkError>()
+            .expect("tagged");
+        assert!(tag.0.message().len() <= crate::http::error_pages::MAX_MESSAGE_BYTES);
+        assert!(tag.0.message().starts_with('é'));
     }
 
     #[test]
