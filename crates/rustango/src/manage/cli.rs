@@ -6393,7 +6393,7 @@ mod app_services_tests {
                 .await
                 .expect_err("a queue in the registry must not start");
             assert!(
-                err.downcast_ref::<super::workers::JobsUnderTenancy>()
+                err.downcast_ref::<crate::manage::workers::JobsUnderTenancy>()
                     .is_some(),
                 "{err}"
             );

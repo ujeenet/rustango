@@ -2524,13 +2524,11 @@ pub(crate) mod resolver_tests {
         let mut env = crate::error::test_env::lock();
         env.set("RUSTANGO_ENV", "prod");
         let (_tmp, sq, url) = registry().await;
-        let mut b = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost");
+        let b = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost");
         let err = b
-            .pending_jobs()
-            .start(Router::new())
+            .serve("127.0.0.1:0")
             .await
-            .err()
-            .expect("a per-process lockout must not serve on prod");
+            .expect_err("a per-process lockout must not serve on prod");
         assert!(err.to_string().contains("account lockout"), "{err}");
     }
 

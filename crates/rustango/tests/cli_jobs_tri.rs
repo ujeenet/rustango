@@ -140,7 +140,7 @@ async fn child() {
         )
         .route(
             "/same",
-            get(|Extension(m): Extension<BoxedMailer>| async move {
+            get(move |Extension(m): Extension<BoxedMailer>| async move {
                 let one = Arc::ptr_eq(&m, GIVEN.get().unwrap())
                     && SEEN.get().map_or(tenancy, |s| Arc::ptr_eq(&m, s));
                 if one {

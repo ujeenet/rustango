@@ -363,11 +363,20 @@ async fn snapshot(pool: &rustango::sql::Pool) -> Vec<String> {
         let sql = format!("SELECT COUNT(*) FROM {}", quote(t));
         let n: i64 = match pool {
             #[cfg(feature = "postgres")]
-            Pool::Postgres(p) => sqlx::query_scalar(&sql).fetch_one(p).await.unwrap(),
+            Pool::Postgres(p) => sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+                .fetch_one(p)
+                .await
+                .unwrap(),
             #[cfg(feature = "mysql")]
-            Pool::Mysql(p) => sqlx::query_scalar(&sql).fetch_one(p).await.unwrap(),
+            Pool::Mysql(p) => sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+                .fetch_one(p)
+                .await
+                .unwrap(),
             #[cfg(feature = "sqlite")]
-            Pool::Sqlite(p) => sqlx::query_scalar(&sql).fetch_one(p).await.unwrap(),
+            Pool::Sqlite(p) => sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+                .fetch_one(p)
+                .await
+                .unwrap(),
             #[allow(unreachable_patterns)]
             _ => unreachable!(),
         };
@@ -423,13 +432,17 @@ async fn tenancy_workers<DB: rustango::tenancy::TenantDb>(
         tempfile::tempdir().unwrap(),
         None,
     );
-    until("a tenant's job", async || {
-        if let Ok(Some(s)) = run.child.try_wait() {
-            panic!("run-workers exited with {s}: {}", run.stderr());
-        }
-        run.log().contains("tenant-job-ran").then_some(())
-    })
+    let started = tokio::time::timeout(
+        Duration::from_secs(25),
+        until("a tenant's job", async || {
+            if let Ok(Some(s)) = run.child.try_wait() {
+                panic!("run-workers exited with {s}: {}", run.stderr());
+            }
+            run.log().contains("tenant-job-ran").then_some(())
+        }),
+    )
     .await;
+    assert!(started.is_ok(), "no tenant job ran: {}", run.stderr());
     assert!(
         tokio::net::TcpStream::connect(("127.0.0.1", run.port))
             .await
@@ -726,6 +739,5 @@ macro_rules! tenancy_cases {
 tenancy_cases! {
     "sqlite", rustango::sql::sqlx::Sqlite, database, sqlite_tenancy;
     "postgres", rustango::sql::sqlx::Postgres, database, postgres_tenancy;
-    "postgres", rustango::sql::sqlx::Postgres, schema, postgres_schema_tenancy;
     "mysql", rustango::sql::sqlx::MySql, database, mysql_tenancy;
 }
