@@ -1,129 +1,50 @@
-{# Login form for the bare admin's session-auth layer (#253).
-   Reuses the shared theme tokens + admin styles so the form
-   matches the rest of the admin chrome. #}
-<!doctype html>
-<html lang="en" data-theme="auto">
-<head>
-<meta charset="utf-8">
-<title>{{ title }} — {{ admin_title }}</title>
-{% if brand_favicon_url %}<link rel="icon" href="{{ brand_favicon_url }}">
-{% else %}<link rel="icon" type="image/png" href="{{ static_url }}/icon.png">{% endif %}
-{% include "_theme_tokens.html" %}
-{% include "_admin_styles.html" %}
-<style nonce="{{ csp_nonce }}">
-  body.admin-login {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    min-height: 100vh;
-    background: var(--color-bg);
-  }
-  .login-card {
-    background: var(--color-surface);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
-    padding: var(--space-6);
-    width: min(100%, 380px);
-    box-shadow: var(--shadow-md);
-  }
-  .login-card h1 {
-    margin: 0 0 var(--space-4);
-    font-size: 1.4rem;
-  }
-  .login-card label {
-    display: block;
-    margin-top: var(--space-3);
-    font-size: 0.9rem;
-    color: var(--color-text-muted);
-  }
-  .login-card input[type="text"],
-  .login-card input[type="password"] {
-    width: 100%;
-    margin-top: var(--space-1);
-    padding: var(--space-2);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius);
-    background: var(--color-bg);
-    color: var(--color-text);
-    font: inherit;
-    box-sizing: border-box;
-  }
-  .login-card button {
-    margin-top: var(--space-4);
-    width: 100%;
-    padding: var(--space-2) var(--space-3);
-    background: var(--color-accent);
-    color: var(--color-on-accent);
-    border: 0;
-    border-radius: var(--radius);
-    font: inherit;
-    cursor: pointer;
-  }
-  .login-card button:hover { filter: brightness(1.05); }
-  .sso-divider {
-    display: flex; align-items: center; text-align: center;
-    color: var(--color-text-muted, #888); font-size: 0.85em;
-    margin: var(--space-4) 0 var(--space-3);
-  }
-  .sso-divider::before, .sso-divider::after {
-    content: ""; flex: 1; border-bottom: 1px solid var(--color-border, #ddd);
-  }
-  .sso-divider span { padding: 0 var(--space-2); }
-  .sso-button {
-    display: block; width: 100%; box-sizing: border-box; text-align: center;
-    padding: var(--space-2) var(--space-3);
-    border: 1px solid var(--color-border, #ccc); border-radius: var(--radius);
-    background: var(--color-surface, #fff); color: var(--color-text, #222);
-    font: inherit; text-decoration: none; cursor: pointer;
-  }
-  .sso-button:hover { background: var(--color-surface-hover, #f3f3f3); }
-  .login-card .error {
-    margin-top: var(--space-3);
-    padding: var(--space-2) var(--space-3);
-    background: color-mix(in srgb, var(--color-danger, #d33) 12%, transparent);
-    border: 1px solid var(--color-danger, #d33);
-    border-radius: var(--radius);
-    color: var(--color-danger, #d33);
-    font-size: 0.9rem;
-  }
-</style>
-</head>
-<body class="admin-login">
+{# Login form for the bare admin's session-auth layer. #}
+{% extends "_auth_base.html" %}
+{% block title %}{{ title }} — {{ admin_title }}{% endblock title %}
+{% block brand_name %}{{ admin_title }}{% endblock brand_name %}
+{% block main %}
+  <div>
+    <h1>{% if totp_step %}Two-factor check{% else %}Sign in{% endif %}</h1>
+    <p class="lead">{% if totp_step %}Enter the code from your authenticator app.{% else %}Sign in to {{ admin_title }}.{% endif %}</p>
+  </div>
+  {% if error %}<p class="error" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><span>{{ error }}</span></p>{% endif %}
   <form class="login-card" method="post" action="{{ action }}">
     {{ csrf_input | safe }}
     {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
-    <h1>{{ admin_title }}</h1>
-    {% if error %}<p class="error">{{ error }}</p>{% endif %}
     {% if totp_step %}
-    <label>
-      Authenticator code
-      <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code"
+    <div class="field">
+      <label for="totp_code">Authenticator code</label>
+      <input id="totp_code" class="otp" type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code"
              pattern="[0-9]*" maxlength="8" placeholder="123456" autofocus required>
-    </label>
+    </div>
     {% else %}
-    <label>
-      Username
-      <input type="text" name="username" autocomplete="username" autofocus required>
-    </label>
-    <label>
-      Password
-      <input type="password" name="password" autocomplete="current-password" required>
-    </label>
+    <div class="field">
+      <label for="username">Username</label>
+      <input id="username" type="text" name="username" autocomplete="username" autofocus required>
+    </div>
+    <div class="field">
+      <label for="password">Password</label>
+      <div class="pw-wrap">
+        <input id="password" type="password" name="password" autocomplete="current-password" required>
+        <button type="button" class="pw-toggle" data-rustango-pw-toggle aria-label="Show password" aria-pressed="false"><svg class="icon when-hidden" aria-hidden="true"><use href="#i-eye"/></svg><svg class="icon when-shown" aria-hidden="true"><use href="#i-eye-off"/></svg></button>
+      </div>
+    </div>
     {% endif %}
     {% if totp_enabled and not totp_step %}
-    <label>
-      Authenticator code <span class="hint">(if two-factor is enabled)</span>
-      <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code"
+    <div class="field">
+      <label for="totp_code">Authenticator code <span class="hint">(if two-factor is enabled)</span></label>
+      <input id="totp_code" class="otp" type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code"
              pattern="[0-9]*" maxlength="8" placeholder="123456">
-    </label>
+    </div>
     {% endif %}
-    <button type="submit">Sign in</button>
+    <button type="submit" class="btn btn-primary btn-block">Sign in</button>
   </form>
   {% if sso_enabled and not totp_step %}
-  <div class="sso-divider"><span>or</span></div>
+  <div class="sso-divider divider"><span>or</span></div>
+  <div class="sso-list">
   {% for p in sso_providers %}
-  <a class="sso-button" href="{{ p.login_url }}">{{ p.label }}</a>
+  <a class="sso-button btn btn-secondary" href="{{ p.login_url }}"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-key"/></svg>{{ p.label }}</a>
   {% endfor %}
+  </div>
   {% endif %}
-</body>
-</html>
+{% endblock main %}

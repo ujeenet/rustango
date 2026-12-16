@@ -193,10 +193,12 @@ where
             // The report would say nothing ran; the system steps did.
             Err(e) => {
                 let names: Vec<&str> = first.applied.iter().map(|m| m.name.as_str()).collect();
-                return Err(MigrateError::Validation(format!(
-                    "{e}; the system chain applied before it: {}",
-                    names.join(", ")
-                )));
+                return Err(e.with_context(|e| {
+                    format!(
+                        "{e}; the system chain applied before it: {}",
+                        names.join(", ")
+                    )
+                }));
             }
         };
         let second = Box::pin(run.system_pass(&BTreeSet::new())).await?;

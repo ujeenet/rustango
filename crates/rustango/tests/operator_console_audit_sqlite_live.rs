@@ -191,7 +191,9 @@ async fn the_newest_entry_is_first() {
     b.record("rustango_orgs", "second", "host_remove", ("n", "2"))
         .await;
 
-    let html = body_of(b.get("/audit").await).await;
+    let page = body_of(b.get("/audit").await).await;
+    // Only the rows: the lead says "newest first" too.
+    let html = &page[page.find("<tbody").expect("the table")..];
     let first_at = html.find("first").expect("both rows present");
     let second_at = html.find("second").expect("both rows present");
     assert!(

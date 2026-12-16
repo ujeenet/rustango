@@ -1,0 +1,8 @@
+{# The one theme: tokens and rules (linked, or inlined on a standalone page),
+   then the project's override, then the brand token, which only sets --rg-brand. #}
+{% if theme_inline | default(value='') %}<style nonce="{{ csp_nonce }}">{{ theme_inline | safe }}</style>
+{% else %}<link rel="stylesheet" href="{{ theme_url | default(value='/__static__/theme.css') }}">
+{% if theme_override_url | default(value='') %}<link rel="stylesheet" href="{{ theme_override_url }}">
+{% endif %}{% endif %}{% if brand_css | default(value='') %}<style nonce="{{ csp_nonce }}">:root { {{ brand_css | safe }} }</style>
+{% endif %}{% if tenant_brand_css | default(value='') %}<style nonce="{{ csp_nonce }}">:root { {{ tenant_brand_css | safe }} }</style>
+{% endif %}

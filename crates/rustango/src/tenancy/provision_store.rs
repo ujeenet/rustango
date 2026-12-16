@@ -92,16 +92,23 @@ pub enum RunKind {
     Migrate,
     /// Destroying a tenant's storage and row.
     Purge,
-    /// A new password for a server-made tenant's login.
+    /// A new password for a server-made tenant's login. Runs before
+    /// 0.96.0 only; kept so their history still reads.
     RotatePassword,
+    /// A tenant moved to its own derived login.
+    AdoptLogin,
+    /// A tenant's `login_generation` raised: a new password for its login.
+    RotateLogin,
 }
 
 impl RunKind {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::Provision,
         Self::Migrate,
         Self::Purge,
         Self::RotatePassword,
+        Self::AdoptLogin,
+        Self::RotateLogin,
     ];
 
     #[must_use]
@@ -111,6 +118,8 @@ impl RunKind {
             Self::Migrate => "migrate",
             Self::Purge => "purge",
             Self::RotatePassword => "rotate_password",
+            Self::AdoptLogin => "adopt_login",
+            Self::RotateLogin => "rotate_login",
         }
     }
 
@@ -122,6 +131,8 @@ impl RunKind {
             "migrate" => Self::Migrate,
             "purge" => Self::Purge,
             "rotate_password" => Self::RotatePassword,
+            "adopt_login" => Self::AdoptLogin,
+            "rotate_login" => Self::RotateLogin,
             _ => Self::Provision,
         }
     }
@@ -134,6 +145,8 @@ impl RunKind {
             Self::Migrate => "Migrating",
             Self::Purge => "Purging",
             Self::RotatePassword => "Rotating the database password of",
+            Self::AdoptLogin => "Moving to its own login",
+            Self::RotateLogin => "Rotating the login of",
         }
     }
 }
@@ -357,6 +370,13 @@ impl RunText {
             Some(l) => format!("{what}: database `{database}`, login `{l}`"),
             None => format!("{what}: database `{database}`"),
         })
+    }
+
+    /// What an adopt keeps for a re-run: `tag`, then JSON of names and
+    /// object SQL. Holds no password.
+    #[must_use]
+    pub(crate) fn adopt_record(tag: &'static str, json: &str) -> Self {
+        Self(format!("{tag} {json}"))
     }
 
     /// A first admin's link that never went out. Validated names only.
@@ -723,7 +743,7 @@ pub async fn open_operation_run(
     for other in earlier {
         let operation = matches!(
             RunKind::parse(&other.kind),
-            RunKind::Purge | RunKind::RotatePassword
+            RunKind::Purge | RunKind::RotatePassword | RunKind::AdoptLogin | RunKind::RotateLogin
         );
         if operation && !close_if_stale(registry, &other).await? {
             let why = RunText(format!(
@@ -1025,4 +1045,20 @@ pub async fn prune_runs(
         removed += 1;
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+mod run_kind_tests {
+    use super::RunKind;
+
+    /// Every kind reads back as itself; pre-0.96 rotation rows still parse.
+    #[test]
+    fn every_kind_round_trips() {
+        for k in RunKind::ALL {
+            assert_eq!(RunKind::parse(k.as_str()), k);
+        }
+        assert_eq!(RunKind::parse("rotate_password"), RunKind::RotatePassword);
+        assert_eq!(RunKind::parse("adopt_login"), RunKind::AdoptLogin);
+        assert_eq!(RunKind::parse("rotate_login"), RunKind::RotateLogin);
+    }
 }

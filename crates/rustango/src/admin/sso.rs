@@ -147,8 +147,9 @@ async fn sso_begin(
         return login_error(&state, "config");
     };
     let cfg = match super::sso_provider::resolve_by_slug(&state.pool, &slug, redirect_uri).await {
-        Ok(Some(c)) => c,
-        Ok(None) => return login_error(&state, "disabled"),
+        // Only a row offered on the bare admin login.
+        Ok(Some(c)) if c.pages.serves(crate::auth::sso::policy::LoginPage::ADMIN) => c,
+        Ok(_) => return login_error(&state, "disabled"),
         Err(e) => {
             tracing::error!(target: "rustango::admin::sso", "begin resolve: {e}");
             return login_error(&state, "config");
@@ -222,8 +223,9 @@ async fn sso_callback(
         return login_error(&state, "config");
     };
     let cfg = match super::sso_provider::resolve_by_slug(&state.pool, &slug, redirect_uri).await {
-        Ok(Some(c)) => c,
-        Ok(None) => return login_error(&state, "disabled"),
+        // Only a row offered on the bare admin login.
+        Ok(Some(c)) if c.pages.serves(crate::auth::sso::policy::LoginPage::ADMIN) => c,
+        Ok(_) => return login_error(&state, "disabled"),
         Err(e) => {
             tracing::error!(target: "rustango::admin::sso", "callback resolve: {e}");
             return login_error(&state, "config");
@@ -263,6 +265,17 @@ async fn sso_callback(
         &identity,
     )
     .provider(&slug);
+    #[cfg(feature = "tenancy")]
+    let tenant = state
+        .config
+        .org
+        .as_ref()
+        .and_then(crate::core::tenant::TenantSlug::of);
+    #[cfg(feature = "tenancy")]
+    let request = match &tenant {
+        Some(t) => request.tenant(t),
+        None => request,
+    };
     let uid = match crate::auth::sso::policy::admit(request, &accounts).await {
         Ok(a) => a.user_id,
         Err(crate::auth::sso::policy::Denied::Refused(r)) => {
@@ -570,11 +583,13 @@ impl AdminAccounts<'_> {
 }
 
 fn admin_account(u: &AdminUser) -> Option<Account> {
-    Some(
-        Account::new(u.id.get().copied()?, true, u.active)
-            .with_superuser(u.is_superuser)
-            .with_created_at(u.created_at),
-    )
+    let a = Account::new(u.id.get().copied()?, true, u.active)
+        .with_superuser(u.is_superuser)
+        .with_created_at(u.created_at);
+    Some(match u.joined() {
+        Some(at) => a.with_joined_at(at),
+        None => a,
+    })
 }
 
 impl AccountLookup for AdminAccounts<'_> {
@@ -627,16 +642,19 @@ mod redirect_tests {
 mod tests {
     use super::AdminUser;
 
-    /// The admin account carries its creation time, so stale links are noticed.
+    /// The admin account carries its creation and insert times, so stale links are noticed.
     #[test]
-    fn admin_account_carries_created_at() {
+    fn admin_account_carries_created_at_and_joined_at() {
         let at = chrono::Utc::now() - chrono::TimeDelta::days(3);
+        let joined = at - chrono::TimeDelta::days(1);
         let u = AdminUser {
             id: crate::sql::Auto::Set(7),
             created_at: at,
             ..crate::testkit::admin_user()
-        };
-        assert_eq!(super::admin_account(&u).unwrap().created_at, Some(at));
+        }
+        .with_joined_at(joined);
+        let a = super::admin_account(&u).unwrap();
+        assert_eq!((a.created_at, a.joined_at), (Some(at), Some(joined)));
     }
 }
 

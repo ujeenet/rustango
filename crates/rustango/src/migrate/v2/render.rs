@@ -828,6 +828,20 @@ fn index_snapshot(table: &str, i: &IndexDef) -> IndexSnapshot {
     .expect("an IndexSnapshot")
 }
 
+/// The in-place default clause when only the default changes; `None`
+/// for anything else, or when the dialect cannot take the text in place.
+fn default_only(d: &dyn Dialect, b: Backend, from: &ColumnDef, to: &ColumnDef) -> Option<String> {
+    let bare = |c: &ColumnDef| ColumnDef {
+        default: None,
+        portable_default: None,
+        ..c.clone()
+    };
+    if bare(from) != bare(to) || from == to {
+        return None;
+    }
+    d.alter_default_clause(to.rendered_default(b).as_deref(), to.nullable)
+}
+
 /// The column as `CREATE TABLE`/`ADD COLUMN` writes it: a raw default as
 /// written, a typed one in the dialect's own spelling (design item 21).
 fn col_def(d: &dyn Dialect, c: &ColumnDef) -> String {
@@ -2311,8 +2325,7 @@ impl Render<'_> {
         fill: Option<&str>,
     ) -> Result<Vec<Unit>, LoadError> {
         let d = self.d;
-        let not_null_no_default =
-            !column.nullable && !column.has_default() && column.generated_as.is_none();
+        let not_null_no_default = column.required() && column.generated_as.is_none();
         if fill.is_some() && !not_null_no_default {
             return Err(self.err(
                 Code::Fill,
@@ -2425,11 +2438,19 @@ impl Render<'_> {
         let at = self.at(table)?;
         match self.b {
             Backend::Mysql => Ok(vec![auto(
-                format!(
-                    "ALTER TABLE {} MODIFY COLUMN {}",
-                    at.quoted(d),
-                    col_def(d, to)
-                ),
+                match default_only(d, self.b, from, to) {
+                    // Metadata only; `MODIFY` would rebuild the table.
+                    Some(clause) => format!(
+                        "ALTER TABLE {} ALTER COLUMN {} {clause}",
+                        at.quoted(d),
+                        q(d, column)
+                    ),
+                    None => format!(
+                        "ALTER TABLE {} MODIFY COLUMN {}",
+                        at.quoted(d),
+                        col_def(d, to)
+                    ),
+                },
                 vec![Expect::Column {
                     table: at,
                     column: to.clone(),

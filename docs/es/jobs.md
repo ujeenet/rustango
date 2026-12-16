@@ -95,7 +95,7 @@ ejecución inicial más cuatro reintentos; `MAX_ATTEMPTS = 3` da dos reintentos.
 `0` cuenta como `1`: el trabajo se ejecuta una vez.
 
 Un handler que necesita estado que el payload no puede llevar, como un mailer,
-se registra con `queue.register_with(move |job: WelcomeEmail| async move { … })`.
+se registra con `queue.register_with(move |job: WelcomeEmail, _ctx| async move { … })`.
 Esa closure se ejecuta en lugar de `Job::run` y puede guardar valores que muevas a
 ella. Ambas colas incluidas lo admiten. El Paso 4 muestra uno completo.
 
@@ -111,7 +111,7 @@ trabajo, luego `start()` los workers** (los trabajos no se recogen hasta que lo
 hagas):
 
 ```rust
-use rustango::jobs::{InMemoryJobQueue, JobQueue};
+use rustango::jobs::{InMemoryJobQueue, JobQueue, JobRegistry};
 use std::sync::Arc;
 
 let queue = Arc::new(InMemoryJobQueue::with_workers(4));   // 4 worker tasks
@@ -170,7 +170,7 @@ for to in ["a@example.com", "b@example.com", "c@example.com"] {
 que un worker lo inicia:
 
 ```rust
-use rustango::jobs::{Dispatch, JobId, JobQueue, UniqueKey};
+use rustango::jobs::{Dispatch, JobId, JobSink, UniqueKey};
 
 let when = chrono::Utc::now() + chrono::Duration::days(7);
 let id = queue.dispatch_at(&DeleteAccount { user_id: 42 }, when).await?;
@@ -221,7 +221,7 @@ use std::sync::Arc;
 
 use axum::{http::StatusCode, routing::post, Extension, Json, Router};
 use rustango::email::{BoxedMailer, Email};
-use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobQueue};
+use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobRegistry, JobSink};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -241,9 +241,9 @@ impl Job for WelcomeEmail {
 
 /// Register the job with a handler that holds the mailer. Call it once at
 /// boot, before `start()`.
-pub async fn register<Q: JobQueue>(queue: &Q, mailer: BoxedMailer) {
+pub async fn register<Q: JobRegistry>(queue: &Q, mailer: BoxedMailer) {
     queue
-        .register_with(move |job: WelcomeEmail| {
+        .register_with(move |job: WelcomeEmail, _ctx| {
             // The closure runs once per job, so each run takes its own copy.
             let mailer = mailer.clone();
             async move {
@@ -418,7 +418,7 @@ use std::sync::Arc;
 use myblog::blog::models::Post;
 use myblog::welcome_email::WelcomeEmail;
 use rustango::email::Email;
-use rustango::jobs::{DatabaseJobQueue, JobError, JobQueue};
+use rustango::jobs::{DatabaseJobQueue, JobError, JobQueue, JobRegistry};
 use rustango::sql::{FetcherPool, Pool};
 
 #[rustango::main]
@@ -433,7 +433,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let queue = Arc::new(DatabaseJobQueue::with_workers(pool.clone(), 8));
     // Register the SAME job types the web process dispatches.
     queue
-        .register_with(move |job: WelcomeEmail| {
+        .register_with(move |job: WelcomeEmail, _ctx| {
             let pool = pool.clone();
             let mailer = mailer.clone();
             async move {
@@ -551,7 +551,8 @@ impl Job for ChargeCard {
 }
 ```
 
-Un handler pasado a `register_with` recibe solo el payload, no el contexto.
+Un handler pasado a `register_with` recibe el payload y el `JobCtx`:
+`register_with(|job: T, ctx: JobCtx| async move { … })`.
 
 ---
 
@@ -564,7 +565,7 @@ de `start`) para registrar, alertar o persistir el fallo:
 ```rust
 queue
     .on_dead_letter(|dl| async move {
-        // dl: JobDeadLetter { name, payload, attempts, error }
+        // dl: JobDeadLetter { name, payload, attempts, error, tenant }
         tracing::error!(job = dl.name, attempts = dl.attempts, error = %dl.error,
                         "job dead-lettered");
     })
@@ -593,7 +594,7 @@ calendario:
 DatabaseJobQueue::purge_failed_jobs(&pool, Duration::from_secs(30 * 86_400)).await?;
 ```
 
-`ensure_table` crea la tabla. Una cola se niega a despachar o ejecutar trabajos
+`migrate` crea ambas tablas, como `ensure_table`. Una cola se niega a despachar o ejecutar trabajos
 (`JobError::TableMissing`) hasta que existan ambas tablas, así que una migración
 escrita a mano también las necesita (tipos de Postgres; MySQL usa `JSON` /
 `DATETIME(6)` / `VARCHAR(255)`, SQLite `TEXT`):
@@ -630,11 +631,12 @@ Es **tri-dialecto** (PostgreSQL, MySQL, SQLite). Las definiciones `Job` del paso
 
 ```rust
 use rustango::jobs::DatabaseJobQueue;   // = rustango::jobs::pg::PgJobQueue
-use rustango::jobs::JobQueue;
+use rustango::jobs::{JobQueue, JobRegistry, JobSink};
 use std::sync::Arc;
 use std::time::Duration;
 
-// 1. Create the jobs table once at boot (idempotent, tri-dialect).
+// 1. `manage migrate` creates the job tables (each tenant's under tenancy).
+//    For a pool migrate does not reach, or a worker that may start first:
 DatabaseJobQueue::ensure_table(&pool).await?;
 
 // 2. Build the queue over your pool + N workers, and start it.
@@ -704,86 +706,188 @@ dogfooding contra SQLite en `jobs_sqlite_live.rs`.
 
 ## Trabajos con multi-tenancy
 
-Un worker no es un request. Nada resolvió un tenant para él — ningún host,
-ninguna cabecera, ningún middleware se ejecutó — así que **un trabajo no lleva
-contexto de tenant**: `run(&self)` solo recibe el payload deserializado. El
-aislamiento viene **del pool sobre el que se construyó la cola**, y de ahí sale
-la regla:
-
-> Una cola por pool de tenant. Un id de tenant en el payload es enrutado, no
-> aislamiento.
-
-Esa única decisión es la que hace seguro cada modo:
-
-| Modo | Dónde vive `rustango_jobs` | Por qué un worker permanece acotado |
-|---|---|---|
-| `database` | dentro de la propia base de datos / archivo SQLite del tenant | las filas de otro tenant no están en la tabla que consulta el worker — las lecturas entre tenants no son expresables |
-| `schema` (PG) | en el esquema del tenant | `scoped_pool` devuelve un pool con `search_path` incorporado en sus **connect options**, no un `SET` por request — así cada checkout queda acotado durante toda la vida del pool, incluido un worker que viva días |
-
-Construye las colas en el arranque, una por tenant activo:
+Los trabajos de cada tenant viven en su propia `rustango_jobs` (su base de
+datos, o su esquema de Postgres) y se ejecutan en su propio pool.
+**`TenantJobs`** ejecuta los workers de cada tenant activo con un presupuesto
+por proceso. Un tenant creado o reactivado más tarde obtiene workers sin
+reiniciar, y los trabajos de un tenant desactivado esperan hasta que vuelva a
+estar activo.
 
 ```rust
-use rustango::core::Column as _;
-use rustango::jobs::{DatabaseJobQueue, JobQueue};
-use rustango::sql::FetcherPool as _;
-use rustango::core::tenant::Org;
-use rustango::tenancy::TenantPools;
-use std::sync::Arc;
-use std::time::Duration;
+use rustango::jobs::{JobRegistry as _, TenantJobs};
+use std::num::NonZeroUsize;
 
-let pools = Arc::new(TenantPools::new(registry));
-let registry_pool = pools.registry_pool();
+let jobs = TenantJobs::new()
+    .workers(NonZeroUsize::new(8).unwrap())   // jobs at once in this process
+    .per_tenant(NonZeroUsize::MIN);           // jobs at once per tenant, per process
+jobs.register::<WelcomeEmail>().await;
+rustango::email::jobs::register_email_job(&jobs, cfg).await;   // framework jobs too
 
-// The registry holds the tenant list; each `Org` names its own
-// database (or PG schema).
-let orgs: Vec<Org> = Org::objects()
-    .where_(Org::active.eq(true))
-    .fetch(&registry_pool)
+rustango::manage::Cli::new()
+    .tenancy()
+    .tenant_jobs(jobs)
+    // .api(..) and the rest of your chain
+    .run()
     .await?;
+```
 
-let mut queues = Vec::new();
-for org in orgs {
-    let pool = pools.scoped_pool(&org).await?;   // scoped for its lifetime
-    DatabaseJobQueue::ensure_table(&pool).await?;
+`tenant_jobs` arranca los workers cuando la flota está migrada, y los detiene
+después del drain del servidor, antes de `on_shutdown`.
+`server::Builder::tenant_jobs` hace lo mismo sin `Cli`. Un binario que solo
+ejecuta workers los arranca él mismo:
 
-    let queue = Arc::new(
-        DatabaseJobQueue::with_workers(pool, 2)
-            .poll_interval(Duration::from_secs(1)),
-    );
-    queue.register::<WelcomeEmail>().await;
-    queue.start().await;
-    queues.push((org.slug, queue));
+```rust
+let running = jobs.start(pools.clone()).await?;   // pools: Arc<TenantPools<_>>
+// ... until SIGTERM:
+running.shutdown().await;   // one grace period for every tenant
+```
+
+**Despacho.** Un handler toma `Extension<TenantJobs>` y despacha en su tenant:
+
+```rust
+use axum::{http::StatusCode, Extension, Json};
+use rustango::jobs::{JobSink as _, TenantJobs};
+use rustango::tenancy::extractors::TenantScope;
+
+async fn signup(
+    t: TenantScope,
+    Extension(jobs): Extension<TenantJobs>,
+    Json(form): Json<Signup>,
+) -> Result<StatusCode, AppError> {
+    jobs.on(&t).dispatch(&WelcomeEmail { to: form.email }).await?;
+    Ok(StatusCode::ACCEPTED)
 }
 ```
 
-El despacho va entonces a la cola *de ese tenant* — en un handler de request, a
-la que está indexada por el `Org` que el resolver ya produjo.
+`on` toma un `Tenant`, un `TenantScope` o el `JobTenant` de un trabajo en
+curso. El tenant es el que el resolver o el worker vinculó, nunca un campo que
+puedas editar. Dentro de un bloque `atomic` sobre el pool del tenant, el
+trabajo se une al bloque, y el worker despierta después del commit. El código
+que tiene un `Org`, como una tarea programada, usa
+`jobs.for_org(&org, &pools).await?`, que rechaza un `Org` no leído del registro.
 
-**Qué no hacer.** Una sola cola sobre el pool del registry con un campo
+**Dentro de un trabajo.** `ctx.tenant()` nombra el tenant y su pool. Captura
+el handle de `TenantJobs` para despachar un trabajo siguiente en el mismo
+tenant:
+
+```rust
+use rustango::core::Column as _;
+use rustango::jobs::{JobCtx, JobError, JobRegistry as _, JobSink as _};
+use rustango::sql::FetcherPool as _;
+
+let handle = jobs.clone();
+jobs.register_with(move |job: CloseInvoice, ctx: JobCtx| {
+    let jobs = handle.clone();
+    async move {
+        let t = ctx.tenant().ok_or_else(|| JobError::Fatal("not a tenant job".into()))?;
+        let lines = InvoiceLine::objects()
+            .where_(InvoiceLine::invoice_id.eq(job.invoice_id))
+            .fetch(t.pool())
+            .await
+            .map_err(|e| JobError::Retryable(e.to_string()))?;
+        jobs.on(t).dispatch(&SendReceipt { lines: lines.len() }).await
+    }
+})
+.await;
+```
+
+Las escrituras por `t.pool()` registran la fuente de auditoría del tenant y
+usan sus nombres de alias de esquema, como en `with_tenant`.
+`JobDeadLetter::tenant` nombra el tenant de un trabajo muerto. Ambos llevan el
+id del registro junto al slug, así que un tenant purgado y uno nuevo con el
+mismo slug se distinguen.
+
+### Cómo encuentran los workers a los tenants
+
+- Un tenant inactivo se sondea con una lectura simple, en su pool en caché o
+  en un pool pequeño propio (2 conexiones como máximo, cerrado tras el sondeo).
+  Un tenant con trabajo pasa a su pool en caché. Un sondeo nunca desaloja un
+  pool de peticiones ni crea un archivo SQLite.
+- La espera entre sondeos de un tenant inactivo se duplica de 1 s hasta
+  `idle_poll_max` (5 minutos por defecto), con ±10 % de jitter. Un trabajo
+  diferido se recoge cuando vence.
+- Un despacho por `on` o `for_org` en este proceso despierta a su tenant al
+  instante. Un tenant ocupado ejecuta una porción (8 trabajos o 250 ms) y luego
+  pasa al final de la fila.
+- La lista de orgs se vuelve a leer cuando este proceso escribe
+  `rustango_orgs`, cuando la huella del registro cambia (cada
+  `RUSTANGO_HOST_GEN_CHECK_SECS`, 5 s por defecto), y al menos cada 10 s (30 s
+  sin sondeo), así que una `database_url` o un esquema editado también llega a
+  los workers.
+
+| Trabajo despachado por | Recogido tras |
+|---|---|
+| este proceso (`on`, `for_org`) | al instante |
+| otro proceso, tenant ocupado | la porción en curso |
+| otro proceso, tenant inactivo | hasta `idle_poll_max` |
+| cualquiera, con `dispatch_at(when)` | `when` |
+
+`idle_poll_max` es el compromiso: una espera más corta encuentra antes los
+trabajos de otros procesos, a cambio de una lectura por tenant inactivo y por
+espera. Con 1.000 tenants y el valor por defecto, son unas 3 lecturas por
+segundo en total.
+
+### Tenants retirados o rotos
+
+- Un tenant desactivado, borrado o aparcado por una migración fallida se
+  detiene: sus trabajos en curso reciben la señal de parada y
+  `shutdown_grace`, luego se abortan y se devuelven en el pool en que corrían.
+  Sus trabajos en cola esperan y corren cuando vuelve a estar activo.
+- Un tenant sin tablas de trabajos se vuelve a comprobar con backoff (5 s a 5
+  minutos). Un tenant de esquema nunca usa las tablas de trabajos de `public`.
+- Un tenant cuyo login no puede usar sus tablas de trabajos, o cuyo rol de
+  esquema no tiene sus permisos, se registra con el arreglo,
+  `ensure-tenant-roles --tenant <slug>`. Los workers nunca crean un rol por su
+  cuenta.
+- Un tenant que no logra conectar espera con backoff de 1 s a 5 minutos. Cada
+  paso tarda 5 s como máximo, así que un tenant roto nunca frena a los demás.
+- Para retirar un tenant: desactívalo, espera 10 s (30 s sin sondeo de la
+  huella) más `shutdown_grace`, y luego purga su almacenamiento. Los workers
+  nunca vuelven a crear el almacenamiento de un tenant.
+
+### Dimensionamiento
+
+- `workers` (8 por defecto) limita los trabajos simultáneos en este proceso,
+  sumando todos los tenants. `per_tenant` (1 por defecto) limita un tenant por
+  proceso; con P procesos, un tenant ejecuta hasta P × `per_tenant` trabajos.
+- Un tenant que ejecuta trabajos ocupa su pool en caché: mantén
+  `max_cached_database_pools` (o `max_cached_scoped_pools`) al menos en
+  `workers` más los tenants que tus peticiones usan a la vez.
+- El sondeo de un tenant fuera de caché resuelve su URL, así que cachea un
+  resolver de secretos que llame a un vault.
+- Las filas bloqueadas más tiempo que `reclaim_stuck_after` (5 minutos por
+  defecto, al menos el timeout de adquisición del pool más tres heartbeats) se
+  desbloquean cuando se sondea su tenant. Los workers no escriben nada en el
+  registro.
+- Los sondeos corren en 4 plazas propias, aparte de `workers`: un tenant que
+  no responde nunca ocupa la plaza de un trabajo.
+- Un apagado tarda como mucho `shutdown_grace`, más medio segundo para
+  devolver los trabajos abortados.
+
+### Sin el supervisor
+
+Una `DatabaseJobQueue` sobre el pool de un tenant (`pools.scoped_pool(&org)`)
+sigue funcionando, solo para ese tenant. Conserva ese pool, así que una
+`database_url` editada o `TenantPools::invalidate` nunca la alcanza, y los
+tenants nuevos no reciben workers. Prefiere `TenantJobs`.
+
+**Qué no hacer.** Una sola cola sobre el pool del registro con un campo
 `org_id` en el payload pone los trabajos de todos los tenants en una tabla
-compartida, y deja a cada `run()` la tarea de acordarse de reacotar. Un solo
-reacotado olvidado es una escritura entre tenants. Si necesitas una cola
-compartida por razones operativas, resuelve el pool del tenant como lo
-*primero* que hace `run()` y no vuelvas a tocar el pool del registry después.
-
-**Límites conocidos.** El framework no hace el fan-out por ti: no hay
-supervisor de workers por tenant, ni `Job::run(&ctx)` con el tenant adjunto, ni
-un barrido `reclaim_stuck_jobs` consciente del tenant — iteras sobre los
-tenants tú mismo, como arriba (cada cola de tenant iniciada
-barre su propio pool, cada 5 minutos por defecto). Los tenants provisionados después del arranque
-no obtienen workers hasta que el proceso se reinicia. Es una carencia conocida.
+compartida, y deja que cada `run()` recuerde volver a acotar. Un solo
+re-acotado olvidado es una escritura entre tenants.
 
 **Contexto ambiental: solo fuente de auditoría, zona horaria y nombres de alias de esquema.**
 `InMemoryJobQueue` los captura en `dispatch` y el scheduler en `every()`, y
 ambos los reinstalan alrededor de la ejecución. `PgJobQueue` los guarda en
 `rustango_jobs.context`; `ensure_table` añade la columna a una tabla
 antigua. Sin la columna, los trabajos corren como `AuditSource::System`.
-Los nombres de alias son los nombres de base propios del tenant bajo [`[tenancy.schema_aliases]`](schema-aliases.md), así que las consultas de un trabajo los usan. Ninguna cola lleva sesión ni tenant.
+Los nombres de alias son los nombres de base propios del tenant bajo [`[tenancy.schema_aliases]`](schema-aliases.md), así que las consultas de un trabajo los usan. Una cola guarda los nombres del tenant a cuya tabla va el trabajo, y los nombres propios de un worker de tenant ganan sobre los guardados. Ninguna cola lleva sesión.
 
-Una fuente del admin del tenant nombra a un usuario de ese tenant, así que solo
-se registra en escrituras por el pool que `tenancy::with_tenant` (o
-`for_each_tenant`) entrega para ese tenant. Las demás escrituras, también las
-hechas por otro pool dentro, registran `system`:
+Una fuente puesta por el admin del tenant nombra a un usuario de ese tenant:
+solo se registra en las escrituras por el pool que `tenancy::with_tenant` (o
+`for_each_tenant`, o el `t.pool()` de un trabajo de tenant) entrega para ese
+tenant. Las demás escrituras, incluidas las de otro pool dentro, registran
+`system`:
 
 ```rust
 rustango::tenancy::with_tenant(&pools, &org, |pool| async move {
@@ -791,6 +895,9 @@ rustango::tenancy::with_tenant(&pools, &org, |pool| async move {
 })
 .await??;
 ```
+
+`with_tenant` entrega el pool en caché del tenant, o un pool pequeño propio que
+se cierra cuando la closure termina.
 
 ---
 
@@ -824,10 +931,27 @@ for (slug, err) in sweep.errors() {
 
 Un tenant roto — credencial rotada, base de datos inalcanzable — queda
 registrado en el informe en lugar de abortar la ejecución, de modo que no puede
-dejar sin barrer a los tenants que van después. Las orgs inactivas se omiten.
+dejar sin barrer a los tenants que van después. Cada tenant recibe su pool en
+caché, o un pool pequeño propio cerrado tras su paso, así que un barrido nunca
+desaloja un pool de peticiones. Las orgs inactivas se omiten.
 `purge_orphans` es el único barrido que sale de la base de datos (borra objetos
 de almacenamiento), así que tiene `purge_orphans_dry_run`: la misma consulta,
 sin borrar nada — vale la pena mirarlo antes de cablear el barrido real.
+
+`TenantJobs` desbloquea por sí mismo las filas atascadas, pero no purga
+`rustango_jobs_failed`. Purga según un horario, y desbloquea con tu propio
+umbral si no ejecutas workers de tenant:
+
+```rust
+use rustango::jobs::DatabaseJobQueue;
+use std::time::Duration;
+
+let sweep = for_each_tenant(&pools, |_org, pool| async move {
+    DatabaseJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(600)).await?;
+    DatabaseJobQueue::purge_failed_jobs(&pool, Duration::from_secs(30 * 86_400)).await
+})
+.await?;
+```
 
 Si proteges el barrido para que solo una réplica lo ejecute, **acota el lock por
 tenant**:
@@ -883,10 +1007,14 @@ handle.shutdown().await;
 | `TableMissing { table }` | falta una tabla de trabajos; ejecuta `ensure_table` |
 | `Store(ExecError)` | falló la lectura o escritura propia de la cola |
 
-**Métodos de `JobQueue`:** `register::<T>()` · `dispatch(&payload)` · `start()` ·
-`register_with::<T, _, _>(handler)` · `shutdown()` · `pending_count()` (trabajos
-esperando a ser recogidos). `Job::run_with` recibe un `JobCtx` (`id`, `attempt`,
-`stopping`). Ambas colas tienen `on_dead_letter` y
+**Traits de cola:** `JobRegistry` tiene `register::<T>()` y
+`register_with::<T, _, _>(handler)`. `JobSink` tiene `dispatch(&payload)`,
+`dispatch_at(&payload, when)`, `enqueue(&payload, Dispatch)` y `cancel(&id)`.
+`JobQueue` añade `start()`, `shutdown()` y `pending_count()` (trabajos
+esperando a ser recogidos). Importa el trait cuyo método llamas. `TenantJobs`
+es un `JobRegistry`, y `TenantJobs::on` devuelve un `JobSink`.
+`Job::run_with` recibe un `JobCtx` (`id`, `attempt`, `stopping`, y `tenant` en
+los workers de tenant). Ambas colas tienen `on_dead_letter` y
 `shutdown_grace`. `DatabaseJobQueue` añade `ensure_table`,
 `with_workers`, `new`, `poll_interval`, `heartbeat_interval`,
 `queue_name`, `reclaim_stuck_after`, `no_reclaim`,
@@ -906,4 +1034,4 @@ con `[jobs] concurrency` workers (4 por defecto).
   peticiones.
 - [Signals](orm.md) — hooks fire-and-forget que a menudo *despachan* un trabajo.
 - [Comandos de tenancy](manage.md#comandos-de-tenancy) — el provisionamiento de los
-  tenants sobre los que una cola por tenant hace fan-out.
+  tenants para los que `TenantJobs` ejecuta workers.

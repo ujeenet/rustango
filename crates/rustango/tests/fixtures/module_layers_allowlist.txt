@@ -27,3 +27,5 @@ auth::access -> tenancy::extractors: MountedTenantContext lives in the app layer
 auth::flows -> tenancy::extractors: Tenant/TenantScope extractors live in the app layer
 auth::flows -> tenancy: the Tenant extractor's backend bound is tenancy's TenantDb
 media -> tenancy: MediaPerms reads grants on the request's tenant pool, as require_perm does
+jobs -> tenancy: the tenant job runner fans out over TenantPools and scopes runs to a tenant
+jobs -> tenancy::extractors: TenantBound seals jobs to the Tenant/TenantScope extractors

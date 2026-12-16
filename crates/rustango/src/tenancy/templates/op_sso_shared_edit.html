@@ -1,7 +1,10 @@
 {% extends "op_layout.html" %}
 {% block title %}{{ f.slug }} — Shared SSO providers — {{ brand_name | default(value='Rustango Operator Console') }}{% endblock %}
+{% block crumbs %}
+<li><a href="{{ console_prefix }}/sso-shared">Shared SSO providers</a></li>
+<li aria-current="page">{{ f.slug }}</li>
+{% endblock crumbs %}
 {% block content %}
-<p class="breadcrumb"><a href="{{ console_prefix }}/sso-shared">Shared SSO providers</a><span class="sep">/</span>{{ f.slug }}</p>
 <h1>Shared provider <code>{{ f.slug }}</code></h1>
 {% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
 

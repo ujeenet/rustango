@@ -328,10 +328,7 @@ where
                     let names: Vec<&str> = all.iter().map(|m| m.name.as_str()).collect();
                     format!("; applied before it: {}", names.join(", "))
                 };
-                return Err(MigrateError::Validation(format!(
-                    "{}: {e}{before}",
-                    source.display()
-                )));
+                return Err(e.with_context(|e| format!("{}: {e}{before}", source.display())));
             }
         }
     }
@@ -1256,7 +1253,12 @@ async fn run_for_one_tenant(
                 )));
             }
             // Tables this run made, or made outside rustango, reach the tenant role.
-            if let Err(e) = pools.ensure_tenant_role(&schema).await {
+            let generation = super::logins::LoginGeneration::of(org);
+            let ensured = match generation {
+                Ok(g) => pools.ensure_tenant_role(g, &schema).await.map(drop),
+                Err(e) => Err(e.into()),
+            };
+            if let Err(e) = ensured {
                 pool.close().await;
                 return Err(e);
             }

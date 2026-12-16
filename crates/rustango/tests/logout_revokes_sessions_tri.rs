@@ -11,7 +11,6 @@ use axum::Router;
 use base64::Engine as _;
 use rustango::admin::AdminUser;
 use rustango::auth::user::User;
-use rustango::core::tenant::Org;
 use rustango::sql::{sqlx, FetcherPool as _, Pool};
 
 /// The console's pools type only needs some compiled backend; the registry pool picks the real one.
@@ -28,6 +27,7 @@ use rustango::tenancy::{
     admin::TenantAdminBuilder, routes::RouteConfig, tenant_console, ChainResolver, Operator,
     SubdomainResolver, TenantPools,
 };
+use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
 
@@ -399,9 +399,9 @@ const OP_COOKIE: &str = "rustango_op_session";
 struct Tenancy {
     admin: Router,
     console: Router,
-    /// Registry and tenant data: one database.
-    db: Pool,
-    /// The tenant admin's cached tenant pool.
+    /// The registry: operators and orgs, never tenant data.
+    registry: Pool,
+    /// The tenant admin's cached tenant pool: the tenant's users.
     tenant_pool: Pool,
     /// The console's own registry pool.
     console_pool: Pool,
@@ -412,100 +412,55 @@ struct Tenancy {
     bound: rustango::core::tenant::TenantSlug,
     host: String,
     _dir: tempfile::TempDir,
+    /// Keeps the fixture's databases alive.
+    _tt: Box<dyn std::any::Any + Send + Sync>,
 }
 
-/// Wire the tenant admin over `pools`; also returns its cached tenant pool.
-async fn wire<DB: TenantDb>(
-    pools: Arc<TenantPools<DB>>,
-    url: &str,
-    org: &Org,
-    secret: &SessionSecret,
-) -> (Router, Pool) {
-    let tenant_pool = pools.scoped_pool(org).await.expect("tenant pool");
+/// One database-mode tenant of a two-tenant fixture on `pool`'s backend,
+/// its admin and the console. The registry is never the tenant's database.
+async fn tenancy(pool: &Pool) -> Tenancy {
+    match pool {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(_) => tenancy_on::<sqlx::Postgres>().await,
+        #[cfg(feature = "mysql")]
+        Pool::Mysql(_) => tenancy_on::<sqlx::MySql>().await,
+        #[cfg(feature = "sqlite")]
+        Pool::Sqlite(_) => tenancy_on::<sqlx::Sqlite>().await,
+        #[allow(unreachable_patterns)]
+        _ => unreachable!("unknown backend"),
+    }
+}
+
+async fn tenancy_on<DB: TenantDb>() -> Tenancy {
+    let dir = tempfile::tempdir().unwrap();
+    let tt = TwoTenants::<DB>::database("logout_revokes_sessions_tri")
+        .await
+        .expect("two tenants")
+        .expect("the arm's backend is configured");
+    let registry = tt.registry();
+    #[cfg(feature = "totp")]
+    for p in [registry.clone(), tt.pool(Side::A).await.unwrap()] {
+        rustango::admin::totp_store::ensure_table(&p)
+            .await
+            .expect("totp table");
+    }
+    let url = tt.registry_url().to_owned();
+    let org = tt.org(Side::A).clone();
+    let slug = org.slug.clone();
+    let host = tt.host(Side::A).to_owned();
+    let bound = tt.tenant_slug(Side::A);
+
+    let secret = SessionSecret::from_bytes(b"tenant-admin-session-secret-32b!".to_vec());
+    let op_secret = SessionSecret::from_bytes(b"operator-console-secret-32bytes!".to_vec());
+    let tenant_pool = tt.pool(Side::A).await.expect("tenant pool");
     let admin = TenantAdminBuilder::new(
-        pools.clone(),
-        url,
-        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        tt.pools().clone(),
+        &url,
+        ChainResolver::new().push(SubdomainResolver::new("localhost")),
     )
     .routes(RouteConfig::legacy())
     .with_session(secret.clone())
     .build();
-    (admin, tenant_pool)
-}
-
-/// One database-mode tenant on `pool`'s backend, its admin and the console.
-async fn tenancy(pool: &Pool) -> Tenancy {
-    let dir = tempfile::tempdir().unwrap();
-    let (url, kind) = match pool {
-        #[cfg(feature = "postgres")]
-        Pool::Postgres(_) => (
-            rustango::testkit::matrix::Backend::Postgres.url().unwrap(),
-            "postgres",
-        ),
-        #[cfg(feature = "mysql")]
-        Pool::Mysql(_) => (
-            rustango::testkit::matrix::Backend::MySql.url().unwrap(),
-            "mysql",
-        ),
-        #[cfg(feature = "sqlite")]
-        Pool::Sqlite(_) => (
-            format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display()),
-            "sqlite",
-        ),
-        #[allow(unreachable_patterns)]
-        _ => unreachable!("unknown backend"),
-    };
-    let db = Pool::connect(&url).await.unwrap();
-    setup(&db).await;
-
-    let slug = unique("t");
-    let host = format!("{slug}.app.test");
-    let mut org = rustango::testkit::org_with(|o| {
-        o.slug = slug.clone();
-        o.storage_mode = rustango::core::tenant::StorageMode::Database;
-        o.backend_kind = kind.parse().unwrap();
-        o.database_url = Some(url.clone());
-        o.host_pattern = Some(host.clone());
-    });
-    org.insert(&db).await.expect("seed org");
-    let bound = rustango::core::tenant::TenantSlug::of(&org).expect("org id");
-
-    let secret = SessionSecret::from_bytes(b"tenant-admin-session-secret-32b!".to_vec());
-    let op_secret = SessionSecret::from_bytes(b"operator-console-secret-32bytes!".to_vec());
-    let (admin, tenant_pool) = match &db {
-        #[cfg(feature = "postgres")]
-        Pool::Postgres(p) => {
-            wire(
-                Arc::new(TenantPools::<sqlx::Postgres>::new(p.clone())),
-                &url,
-                &org,
-                &secret,
-            )
-            .await
-        }
-        #[cfg(feature = "mysql")]
-        Pool::Mysql(p) => {
-            wire(
-                Arc::new(TenantPools::<sqlx::MySql>::new(p.clone())),
-                &url,
-                &org,
-                &secret,
-            )
-            .await
-        }
-        #[cfg(feature = "sqlite")]
-        Pool::Sqlite(p) => {
-            wire(
-                Arc::new(TenantPools::<sqlx::Sqlite>::new(p.clone())),
-                &url,
-                &org,
-                &secret,
-            )
-            .await
-        }
-        #[allow(unreachable_patterns)]
-        _ => unreachable!("unknown backend"),
-    };
     // The console's own registry pool, so a test can break it alone.
     let console_pool = Pool::connect(&url).await.unwrap();
     // Its own registry pool on any backend, as `with_registry` allows.
@@ -524,7 +479,7 @@ async fn tenancy(pool: &Pool) -> Tenancy {
     Tenancy {
         admin,
         console,
-        db,
+        registry,
         tenant_pool,
         console_pool,
         secret,
@@ -533,6 +488,7 @@ async fn tenancy(pool: &Pool) -> Tenancy {
         bound,
         host,
         _dir: dir,
+        _tt: Box::new(tt),
     }
 }
 
@@ -562,14 +518,14 @@ impl Tenancy {
         user.username = unique("u");
         user.is_superuser = true;
         user.password_hash = rustango::auth::passwords::hash(TENANT_PASSWORD).unwrap();
-        user.insert(&self.db).await.expect("seed user");
+        user.insert(&self.tenant_pool).await.expect("seed user");
         user
     }
 
     async fn user_row(&self, user: &User) -> User {
         User::objects()
             .filter("id", user.id.get().copied().unwrap())
-            .fetch(&self.db)
+            .fetch(&self.tenant_pool)
             .await
             .unwrap()
             .remove(0)
@@ -578,7 +534,7 @@ impl Tenancy {
     async fn set_user_cutoff(&self, user: &User, at: Option<Ts>) {
         let mut row = self.user_row(user).await;
         row.sessions_revoked_at = at;
-        row.save(&self.db).await.expect("stamp cut-off");
+        row.save(&self.tenant_pool).await.expect("stamp cut-off");
     }
 
     async fn login(&self, user: &User) -> String {
@@ -613,14 +569,14 @@ impl Tenancy {
             unique("op"),
             rustango::auth::passwords::hash(OPERATOR_PASSWORD).unwrap(),
         );
-        op.insert(&self.db).await.expect("seed operator");
+        op.insert(&self.registry).await.expect("seed operator");
         op
     }
 
     async fn op_row(&self, op: &Operator) -> Operator {
         Operator::objects()
             .filter("id", op.id.get().copied().unwrap())
-            .fetch(&self.db)
+            .fetch(&self.registry)
             .await
             .unwrap()
             .remove(0)
@@ -629,7 +585,7 @@ impl Tenancy {
     async fn set_op_cutoff(&self, op: &Operator, at: Option<Ts>) {
         let mut row = self.op_row(op).await;
         row.sessions_revoked_at = at;
-        row.save(&self.db).await.expect("stamp cut-off");
+        row.save(&self.registry).await.expect("stamp cut-off");
     }
 
     async fn console_login(&self, op: &Operator) -> String {
@@ -731,7 +687,7 @@ async fn a_stale_tenant_admin_cookie_cannot_revoke(pool: &Pool) {
     let cookie = env.login(&user).await;
     let mut row = env.user_row(&user).await;
     row.password_hash = "$argon2id$changed".into();
-    row.save(&env.db).await.unwrap();
+    row.save(&env.tenant_pool).await.unwrap();
 
     assert!(env.tenant_logout(&cookie).await.is_redirection());
     assert_eq!(env.user_row(&user).await.sessions_revoked_at, None);
@@ -844,7 +800,7 @@ async fn a_stale_console_cookie_cannot_revoke(pool: &Pool) {
     let cookie = env.console_login(&op).await;
     let mut row = env.op_row(&op).await;
     row.password_hash = "$argon2id$changed".into();
-    row.save(&env.db).await.unwrap();
+    row.save(&env.registry).await.unwrap();
 
     assert!(env.console_logout(&cookie).await.is_redirection());
     assert_eq!(env.op_row(&op).await.sessions_revoked_at, None);
@@ -873,8 +829,12 @@ async fn deactivating_an_operator_ends_their_console_sessions(pool: &Pool) {
     assert_eq!(env.console_status(&cookie).await, StatusCode::OK);
 
     let mut row = env.op_row(&op).await;
-    set_active(&env.db, &mut row, false, None).await.unwrap();
-    set_active(&env.db, &mut row, true, None).await.unwrap();
+    set_active(&env.registry, &mut row, false, None)
+        .await
+        .unwrap();
+    set_active(&env.registry, &mut row, true, None)
+        .await
+        .unwrap();
     let cut = env.op_row(&op).await.sessions_revoked_at.expect("stamped");
     assert!(env.console_iat(&cookie) <= cut.timestamp());
     assert_eq!(env.console_status(&cookie).await, StatusCode::SEE_OTHER);

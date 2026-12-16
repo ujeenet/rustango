@@ -4621,6 +4621,7 @@ impl From<crate::tenancy::org_host::ClaimError> for ClaimFailed {
             ClaimError::Taken(key) => {
                 Self::Taken(format!("{key} is already used by another tenant"))
             }
+            ClaimError::Reserved(key) => Self::Taken(format!("{key} is the central SSO host")),
             ClaimError::Driver(e) => Self::Driver(e),
         }
     }

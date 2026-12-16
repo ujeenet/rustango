@@ -1,0 +1,23 @@
+{
+  "app": "rustango_tenancy_org_login_generation",
+  "depends_on": [
+    "rustango_tenancy_org_registry:0001_initial"
+  ],
+  "engine": 2,
+  "format": 1,
+  "id": "0001_initial",
+  "operations": [
+    {
+      "column": {
+        "column": "login_generation",
+        "default": "0",
+        "nullable": false,
+        "ty": "i32"
+      },
+      "op": "adopt_column",
+      "table": "rustango_orgs",
+      "v": 1
+    }
+  ],
+  "target": "registry"
+}

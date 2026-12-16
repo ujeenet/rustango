@@ -276,9 +276,6 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
             boxed(|| tenants::purge_tenant(pools, &args[1..], writer, facts.brand_storage.clone()))
                 .await
         }
-        "rotate-tenant-password" => {
-            boxed(|| tenants::rotate_tenant_password(pools, &args[1..], writer)).await
-        }
         "list-tenants" => {
             args::no_args(&args[1..], "list-tenants")?;
             boxed(|| tenants::list_tenants(pools, writer)).await
@@ -351,17 +348,8 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
             })
             .await
         }
-        #[cfg(feature = "postgres")]
         "ensure-tenant-roles" => {
-            let pg_pools = (pools as &dyn std::any::Any)
-                .downcast_ref::<TenantPools<sqlx::Postgres>>()
-                .ok_or_else(|| {
-                    TenancyError::Validation(
-                        "ensure-tenant-roles is for schema tenants, which need a Postgres registry"
-                            .into(),
-                    )
-                })?;
-            boxed(|| tenants::ensure_tenant_roles(pg_pools, &args[1..], writer)).await
+            boxed(|| tenants::ensure_tenant_roles(pools, &args[1..], writer)).await
         }
         #[cfg(not(feature = "postgres"))]
         "migrate-tenant-storage" => Err(TenancyError::Validation(
@@ -396,6 +384,10 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
         #[cfg(feature = "passkey")]
         "revoke-passkey" => {
             boxed(|| users::revoke_passkey_cmd(pools, registry_url, &args[1..], writer)).await
+        }
+        #[cfg(feature = "totp")]
+        "reset-user-totp" => {
+            boxed(|| users::reset_user_totp_cmd(pools, registry_url, &args[1..], writer)).await
         }
         "reset-password" => {
             boxed(|| users::reset_password_cmd(pools, registry_url, &args[1..], writer)).await
@@ -610,13 +602,7 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
     }
 }
 
-/// `make`'s future on the heap, built in this frame: in a debug build each
-/// arm of `dispatch_with` otherwise keeps a copy of its verb's whole future
-/// in the poll frame, which overflowed a 2 MiB thread.
-#[inline(never)]
-fn boxed<F: std::future::Future>(make: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
-    Box::pin(make())
-}
+use crate::migrate::boxed;
 
 /// Render the curated help text for `cargo run` (or
 /// equivalent). Covers every tenancy verb with a brief description +
@@ -699,11 +685,6 @@ pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), Tena
     writeln!(
         w,
         "                       HARD-delete: drops schema (or DB with --purge-database)."
-    )?;
-    writeln!(w, "  rotate-tenant-password <slug>")?;
-    writeln!(
-        w,
-        "                       New password for a login made on a saved server."
     )?;
     writeln!(
         w,
@@ -882,6 +863,12 @@ pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), Tena
         "  revoke-passkey <slug> <username> [--credential <id>]\n                       \
          Delete one passkey of a tenant user, or all of them."
     )?;
+    #[cfg(feature = "totp")]
+    writeln!(
+        w,
+        "  reset-user-totp <slug> <username>\n                       \
+         Remove a tenant user's two-factor device (lost phone)."
+    )?;
     writeln!(
         w,
         "  reset-password <slug> <username> [--password <p> | --generate]"
@@ -959,7 +946,15 @@ pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), Tena
     }
     writeln!(
         w,
-        "  ensure-tenant-roles  Create or refresh each schema tenant's login role and grants."
+        "  ensure-tenant-roles  [--tenant <slug>] [--check | --adopt | --rotate |"
+    )?;
+    writeln!(
+        w,
+        "                       --rotate-generation | --discard-old]"
+    )?;
+    writeln!(
+        w,
+        "                       Each tenant's own login: create, check, adopt or rotate it."
     )?;
     writeln!(
         w,

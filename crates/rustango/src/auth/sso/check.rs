@@ -23,6 +23,10 @@ pub enum Refusal {
     OnlyPrivileged,
     /// Not a refusal: sign-up is open and no domain rule narrows it.
     OpenSignup,
+    /// It signs users up, and the console's default access rule refuses
+    /// them at sign-in: no default role grants `auth.access_admin`, no role
+    /// map, no landing rule.
+    ConsoleClosed,
 }
 
 /// A provider that refuses every existing user.
@@ -373,7 +377,69 @@ async fn refusing_tenant_users(
 #[cfg(feature = "tenancy")]
 pub async fn tenant_providers(tenant: &Pool) -> Result<Vec<Stranded>, ExecError> {
     let rows = candidates::<super::SsoProvider>(tenant, LinkSource::Tenant).await?;
-    refusing_tenant_users(rows, tenant).await
+    let mut out = console_closed(&rows, tenant).await?;
+    out.extend(refusing_tenant_users(rows, tenant).await?);
+    Ok(out)
+}
+
+/// The signing-up `rows` whose new users the console refuses at sign-in
+/// under the default rule. None while any landing rule may send them elsewhere.
+#[cfg(feature = "tenancy")]
+async fn console_closed(rows: &[Candidate], tenant: &Pool) -> Result<Vec<Stranded>, ExecError> {
+    use super::provider::text;
+    use crate::auth::permissions::{Role, RolePermission, ACCESS_ADMIN_CODENAME};
+    use crate::sql::FetcherPool as _;
+    let signs_up: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.signup >= super::policy::SignupMode::Allowlist)
+        .map(|r| r.slug.as_str())
+        .collect();
+    if signs_up.is_empty()
+        || !super::policy::landing::LandingRules::load(tenant, None)
+            .await
+            .is_empty()
+    {
+        return Ok(Vec::new());
+    }
+    let granting: Vec<String> =
+        if try_table_exists_here(tenant, RolePermission::SCHEMA.table).await? {
+            let ids: Vec<i64> = QuerySet::<RolePermission>::new()
+                .filter("codename", ACCESS_ADMIN_CODENAME)
+                .values_list_flat("role_id")
+                .fetch::<i64>(tenant)
+                .await?;
+            QuerySet::<Role>::new()
+                .fetch(tenant)
+                .await?
+                .into_iter()
+                .filter(|r| r.id.get().is_some_and(|id| ids.contains(id)))
+                .map(|r| r.name)
+                .collect()
+        } else {
+            Vec::new()
+        };
+    let cols = ["slug", "default_roles", "role_map"];
+    let found = QuerySet::<super::SsoProvider>::new()
+        .filter("enabled", true)
+        .only(&cols)
+        .fetch(tenant)
+        .await?;
+    Ok(found
+        .iter()
+        .filter_map(|r| {
+            let slug = text(r.get("slug"))?;
+            let roles =
+                super::policy::RoleNames::parse_opt(text(r.get("default_roles")).as_deref())
+                    .unwrap_or_default();
+            let closed = signs_up.contains(&slug.as_str())
+                && !claims_set(r.get("role_map"))
+                && !roles.names().iter().any(|n| granting.contains(n));
+            closed.then_some(Stranded {
+                slug,
+                why: Refusal::ConsoleClosed,
+            })
+        })
+        .collect())
 }
 
 /// The registry's enabled shared providers, read once for every tenant.
@@ -422,6 +488,83 @@ pub async fn admin_providers(pool: &Pool) -> Result<Vec<String>, ExecError> {
     Ok(rows.into_iter().map(|c| c.slug).collect())
 }
 
+/// How many `sources` links on `pool` predate their user's `joined_at`: the
+/// next sign-in through each drops it. Missing tables count as empty.
+async fn stale_links<U: Model + crate::sql::DecodeModel + Send>(
+    pool: &Pool,
+    sources: &[LinkSource],
+    joined: fn(&U) -> Option<(i64, chrono::DateTime<chrono::Utc>)>,
+) -> Result<usize, ExecError> {
+    use crate::core::SqlValue;
+    use crate::sql::FetcherPool as _;
+    if !try_table_exists_here(pool, super::SsoLink::SCHEMA.table).await?
+        || !try_table_exists_here(pool, U::SCHEMA.table).await?
+    {
+        return Ok(0);
+    }
+    let names = sources.iter().map(|s| SqlValue::from(s.as_str())).collect();
+    let links = super::SsoLink::objects()
+        .filter("provider_source__in", SqlValue::List(names))
+        .fetch(pool)
+        .await?;
+    let ids: std::collections::BTreeSet<i64> = links.iter().map(|l| l.user_id).collect();
+    let ids: Vec<i64> = ids.into_iter().collect();
+    let mut since = std::collections::HashMap::new();
+    for chunk in ids.chunks(crate::query::list_params::MAX_IN_VALUES) {
+        let list = chunk.iter().copied().map(SqlValue::I64).collect();
+        let users = QuerySet::<U>::new()
+            .filter("id__in", SqlValue::List(list))
+            .fetch(pool)
+            .await?;
+        since.extend(users.iter().filter_map(joined));
+    }
+    Ok(links
+        .iter()
+        .filter(|l| {
+            l.created_at
+                .get()
+                .zip(since.get(&l.user_id))
+                .is_some_and(|(linked, at)| super::link::outlives(*at, *linked))
+        })
+        .count())
+}
+
+/// Tenant users' links older than the user's `joined_at`.
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "tenancy")]
+pub async fn tenant_stale_links(tenant: &Pool) -> Result<usize, ExecError> {
+    let sources = [LinkSource::Tenant, LinkSource::Shared, LinkSource::App];
+    stale_links::<crate::auth::User>(tenant, &sources, |u| {
+        Some((u.id.get().copied()?, u.joined()?))
+    })
+    .await
+}
+
+/// Admin users' links older than the account's `joined_at`.
+///
+/// # Errors
+/// Driver failures.
+#[cfg(feature = "admin-sso")]
+pub async fn admin_stale_links(pool: &Pool) -> Result<usize, ExecError> {
+    stale_links::<crate::admin::AdminUser>(pool, &[LinkSource::Admin], |u| {
+        Some((u.id.get().copied()?, u.joined()?))
+    })
+    .await
+}
+
+/// `check --deploy` line for `n` links older than their account; `whose`
+/// names the store, e.g. ``tenant `acme` `` or `admin`.
+#[must_use]
+pub(crate) fn stale_warning(whose: &str, n: usize) -> String {
+    format!(
+        "[sso] {whose}: {n} SSO link(s) are older than their account's joined_at, so the next \
+         sign-in through each drops it (an earlier user with the same id) — check them, or \
+         set StaleLinks::Warn while you do"
+    )
+}
+
 /// What to do about `why`, for the warning lines.
 #[cfg(feature = "tenancy")]
 fn refusal_text(why: Refusal) -> &'static str {
@@ -437,6 +580,11 @@ fn refusal_text(why: Refusal) -> &'static str {
         Refusal::OpenSignup => {
             "has signup_mode open and no allowed_email_domains, allowed_hosted_domains or \
              allowed_idp_tenants, so anyone the IdP signs in gets an account — add a domain rule"
+        }
+        Refusal::ConsoleClosed => {
+            "signs users up, but no default role grants auth.access_admin and there is no \
+             role_map or landing rule, so the console refuses them at sign-in — grant the \
+             permission to a default role, or add a landing rule to an app page"
         }
     }
 }

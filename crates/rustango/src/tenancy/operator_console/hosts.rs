@@ -204,6 +204,10 @@ fn explain(e: &HostError, slug: &str) -> String {
             "`{h}` is the apex, where this console and path-prefix tenants live. \
              Use a tenant hostname instead"
         ),
+        HostError::IsCentralSso(h) => format!(
+            "`{h}` is the central SSO host, which serves sign-ins for every tenant. \
+             Use a tenant hostname instead"
+        ),
         HostError::NoSuchOrg(s) => {
             format!("there is no tenant `{s}` — it may have been purged, or the link is stale")
         }

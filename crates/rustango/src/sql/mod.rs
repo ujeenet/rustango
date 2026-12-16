@@ -42,6 +42,7 @@ pub(crate) mod executor;
 mod foreign_key;
 mod geometry;
 mod hstore;
+mod literal;
 pub mod m2m;
 #[cfg(feature = "tenancy")]
 pub(crate) mod tenant_conn;
@@ -54,13 +55,19 @@ pub mod model_shortcuts;
 // tri-dialect *emission* test impossible to compile unless the binary
 // also linked all three drivers, which is the opposite of the point.
 // `postgres` was always ungated; these two now match it.
+#[cfg(feature = "tenancy")]
+pub(crate) mod logins;
 pub(crate) mod mysql;
+#[cfg(feature = "tenancy")]
+mod mysql_logins;
 mod pool;
 #[cfg(all(feature = "mysql", feature = "tenancy"))]
 pub(crate) use pool::mysql_connect_options;
 #[cfg(all(feature = "postgres", feature = "tenancy"))]
 pub(crate) use pool::pg_dial_host;
 pub(crate) mod postgres;
+#[cfg(feature = "tenancy")]
+mod postgres_logins;
 /// Per-task query counts, also at the old path `testkit::assertions::query_counter`.
 pub mod query_counter;
 mod range;
@@ -90,6 +97,7 @@ pub use connect_diagnosis::{ConnectDiagnosis, ConnectFault};
 pub(crate) use dialect::is_uuid_expr;
 #[cfg(any(feature = "cache", feature = "postgres"))]
 pub(crate) use dialect::quote_qualified;
+pub(crate) use dialect::BASE_TABLE;
 // Its callers outside `sql` (media listing, inspectdb) are feature-gated.
 #[allow(unused_imports)]
 pub(crate) use mysql::{ByServer, DATA_TYPE as MYSQL_DATA_TYPE};
@@ -100,12 +108,13 @@ pub(crate) use dialect::split_qualified;
 #[doc(hidden)]
 pub use dialect::ListBind;
 pub use dialect::{Dialect, DialectKind, TableTarget};
-pub(crate) use error::{driver_message, from_driver};
+pub(crate) use error::{driver_message, from_driver, is_permission_denied};
 pub use error::{is_mysql_dup_index_error, is_pg_dup_object_error, ExecError, SqlError};
 #[cfg(any(feature = "template_views", feature = "admin", feature = "tenancy"))]
 pub(crate) use error::{Refusal, STILL_REFERENCED};
 pub use geometry::{Point, SRID_WGS84};
 pub use hstore::HStore;
+pub(crate) use literal::is_plain_literal;
 pub use range::Range;
 pub use schema_alias::{
     compile_with_names, tenant_databases, tenant_databases_on, tenant_schema, tenant_schema_on,
@@ -119,6 +128,8 @@ pub use server::{
 pub use temp::{TempConn, TempHost, TempModel, TempTableError};
 pub use vector::Vector;
 // Always-on: tri-dialect entry points + traits that don't pin on PG.
+#[cfg(any(all(feature = "signals", feature = "sso"), feature = "jobs-postgres"))]
+pub(crate) use executor::after_commit_on;
 #[cfg(feature = "_axum")]
 pub(crate) use executor::atomic_request;
 #[cfg(any(feature = "jobs", all(feature = "admin", feature = "cache")))]
@@ -150,6 +161,7 @@ pub(crate) use executor::{
 pub(crate) use executor::{caught, in_block, refuse_ddl_in_block, Ddl};
 #[cfg(feature = "serializer")]
 pub(crate) use executor::{check_prefetch_related, prefetch_related_of};
+pub(crate) use executor::{ensure_indexes, index_names, BootIndex};
 // Only the ViewSet's serializer render path reads hidden parents as unloaded.
 #[cfg(all(feature = "serializer", any(feature = "admin", feature = "tenancy")))]
 pub(crate) use executor::select_rows_scoped_related;

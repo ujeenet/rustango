@@ -10,6 +10,7 @@ pub(crate) mod commute;
 pub(crate) mod data;
 #[cfg(feature = "_failpoints")]
 pub(crate) mod failpoint;
+pub(crate) mod fill;
 pub(crate) mod format;
 pub(crate) mod graph;
 pub(crate) mod history;
@@ -97,7 +98,8 @@ pub enum Code {
     OtherSchema,
     /// Merged branches that do not commute (4.5).
     Conflict,
-    /// A project file changing a framework table: the system chain owns them.
+    /// A project file changing a framework table (the system chain owns
+    /// them) or a table a library marker lists (its app owns them).
     FrameworkTable,
     /// A checkpoint field misused, or its state hash does not match.
     Checkpoint,

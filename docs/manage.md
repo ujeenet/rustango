@@ -171,6 +171,7 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 | `seed-permissions [--slug <s>]` | Seed the default permission rows |
 | `create-api-key` | Issue an API key |
 | `revoke-passkey <slug> <username> [--credential <id>]` | Delete one of a tenant user's passkeys, or all of them (`passkey` feature) |
+| `reset-user-totp <slug> <username>` | Remove a tenant user's two-factor device after a lost phone and end their sessions (`totp` feature). Audited with source `cli` |
 
 ### Tenants **T**
 
@@ -179,7 +180,6 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 | `create-tenant` / `edit-tenant` / `list-tenants` | Provision, edit, list |
 | `check-tenants` / `repair-tenant <slug> [--storage-mode <m>] [--backend <b>]` | List registry rows whose storage mode or backend cannot be read / rewrite one of those values (moves no data) |
 | `drop-tenant` / `purge-tenant` | Deactivate (reversible) / destroy (not) |
-| `rotate-tenant-password <slug>` | New password for a login rustango made on a saved server |
 | `migrate-tenants` / `migrate-registry` | Engine v1: apply migrations across tenants, or to the registry. On engine v2, `dbmigrate apply` does both |
 | `migrate-tenant-storage <slug> --to schema\|database` | Move a tenant between storage modes |
 | `add-host` / `remove-host` / `list-hosts` / `set-host-enabled` | Host routing |
@@ -187,7 +187,7 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 | `test-tenant-connection` | Verify a tenant's database is reachable |
 | `reseal-tenant-secrets [--apply]` | Re-seal stored tenant URLs, server passwords, operator TOTP, SSO secrets and `Cast<EncryptedString>` columns with the current `RUSTANGO_SECRET_KEY`; a dry run without `--apply` |
 | `prewarm-pools` | Open tenant pools ahead of first request |
-| `ensure-tenant-roles` | Create or refresh each schema tenant's login role and grants |
+| `ensure-tenant-roles [--tenant <slug>] [--check \| --adopt \| --rotate \| --rotate-generation \| --discard-old]` | Each tenant's own login: create, check, adopt or rotate it |
 | `run-server` / `runserver` | Run the multi-tenant server |
 | `init` / `init-tenancy` / `wizard` / `menu` / `actions` | Setup and interactive entry points |
 
@@ -854,7 +854,7 @@ Prints the **Rustango** framework version.
 
 ```bash
 $ cargo run -- version
-rustango 0.95.0
+rustango 0.96.0
 ```
 
 ### `about`
@@ -866,7 +866,7 @@ variables. Drop this into support tickets when something's wrong.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.95.0
+  version:        0.96.0
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local
@@ -1162,8 +1162,8 @@ prints the `GRANT` for each one it may not use; see
 [MySQL notes](tenant-databases.md#mysql-notes).
 
 With `--server`, the server's admin rights are checked first, then a
-database named exactly as the slug is created with its own login (random
-password, granted that database only); SQLite creates `<dir>/<slug>.db`.
+database named exactly as the slug is created with its own login (password
+derived from `RUSTANGO_TENANT_ROLE_SECRET`, granted that database only); SQLite creates `<dir>/<slug>.db`.
 An existing database of that name is refused, never reused. The new login
 must then sign in (a pg_hba rule or a shadowing MySQL account fails here). On
 MySQL the database copies the registry's utf8mb4 collation. The tenant URL
@@ -1268,19 +1268,6 @@ server whose tenant cache still holds a schema-mode tenant keeps
 its pool until the cache refreshes; once the schema is dropped, its queries
 fail, or read `public` when an extension (citext, say) keeps `public` on its
 `search_path`.
-
-### `rotate-tenant-password <slug>`
-
-Gives the login rustango made for the tenant on a saved server a new random
-password: altered on the server, then sealed and stored over the old URL,
-then the tenant's pools reopen. Steps print as they end; the run is recorded
-as `rotate_password`. Other pods pick the new URL up within one fingerprint
-poll; see [Tenant databases on a saved server](tenant-databases.md) for that
-window.
-
-```bash
-cargo run -- rotate-tenant-password acme
-```
 
 ### `list-tenants`
 
@@ -1563,6 +1550,21 @@ login and `RUSTANGO_TENANT_ROLE_SECRET`. See
 ```bash
 cargo run -- ensure-tenant-roles
 ```
+
+It also covers database tenants: one on its own derived login gets it created
+and granted through its saved server; a shared login is listed, never
+changed. `--check` only reads and exits non-zero while a tenant is shared or
+not isolated. `--adopt --tenant <slug>` moves a tenant to its own login,
+`--rotate-generation --tenant <slug>` gives it a new password, and `--rotate`
+/ `--discard-old` follow a new `RUSTANGO_TENANT_ROLE_SECRET`: set it with the
+old value in `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS`, roll every pod, run
+`--rotate`, unset `_PREVIOUS`, roll again, run `--discard-old`. Passwords are
+derived, never stored. A SQLite tenant has no login. A shared login is the
+operator's choice: it is listed, never changed or refused. On MySQL, adopt
+needs `log_bin_trust_function_creators = ON` when it recreates triggers or
+functions. Adopt and rotate are recorded runs; an adopt keeps the original
+SQL of the objects it recreates. See
+[a tenant's own login](tenant-databases.md#5-a-tenants-own-login).
 
 ### `prewarm-pools`
 

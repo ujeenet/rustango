@@ -25,7 +25,7 @@ fn merge(mut base: Value, extra: Value) -> Value {
 /// Chrome the console views add to every page.
 fn console() -> Value {
     json!({
-        "csp_nonce": "NONCE", "console_prefix": "/op", "console_home": "/op/",
+        "csp_nonce": "NONCE", "console_prefix": "/op", "theme_url": "/op/__static__/theme.css?v=0", "console_home": "/op/",
         "csrf_input": "<input type=\"hidden\" name=\"csrf_token\" value=\"TOKEN\">",
         "operator_username": "root", "section": "orgs", "nav_db_servers": true,
         "sso_console": true, "totp_console": true,
@@ -63,6 +63,8 @@ fn sso_form_ctx() -> Value {
         "blocked_email_domains",
         "allowed_idp_tenants",
         "allowed_hosted_domains",
+        "pages",
+        "central_callback",
         "required_claims",
         "sso_only",
         "auto_deactivate_after_days",
@@ -72,7 +74,7 @@ fn sso_form_ctx() -> Value {
     let f = json!({"slug": "corp", "label": "Corp", "kind": "oidc", "issuer_url": "https://idp.example.com",
         "client_id": "cid", "scopes": "openid", "sort_order": "1", "enabled": "on",
         "allow_email_link": "on", "allowed_email_domains": "a.com", "blocked_email_domains": "",
-        "allowed_idp_tenants": "", "allowed_hosted_domains": "", "required_claims": "",
+        "allowed_idp_tenants": "", "allowed_hosted_domains": "", "pages": "staff", "central_callback": "on", "required_claims": "",
         "sso_only": "on", "auto_deactivate_after_days": "30", "session_ttl_secs": "3600",
         "superuser_session_ttl_secs": "600"});
     merge(
@@ -188,7 +190,7 @@ fn cases() -> Vec<(&'static str, Value)> {
             "op_orgs_edit.html",
             merge(
                 console_with(json!({"slug": "acme", "error": "e", "notice": "n",
-            "resume_run": "r1", "provisioning_enabled": true, "rotatable": true,
+            "resume_run": "r1", "provisioning_enabled": true,
             "managed": {"server_name": "main", "database_name": "acme_db", "login_name": "acme", "created": true},
             "locked_rows": [{"label": "Slug", "value": "acme"}],
             "editable_rows": [{"name": "display_name", "label": "Name", "input": "<input name=\"display_name\">",
@@ -319,13 +321,13 @@ fn tenant_cases() -> Vec<(&'static str, Value)> {
     let base = json!({
         "theme_mode": "auto", "csp_nonce": "NONCE", "tenant_name": "Acme", "tenant_slug": "acme",
         "brand_name": "Acme", "brand_favicon_url": "/f.ico", "brand_css": ":root{--x:1}",
-        "brand_logo_url": "/l.png", "brand_tagline": "Hi", "static_url": "/__static__",
+        "brand_logo_url": "/l.png", "brand_tagline": "Hi", "static_url": "/__static__", "theme_url": "/__static__/theme.css?v=0",
         "csrf_token": "TOKEN", "error": "e", "next": "/", "password_min_length": 12,
     });
     // The second arms: no brand, error or CSRF token.
     let bare = json!({
         "theme_mode": "auto", "csp_nonce": "NONCE", "tenant_name": "Acme", "tenant_slug": "acme",
-        "static_url": "/__static__", "next": "/", "password_min_length": 12,
+        "static_url": "/__static__", "theme_url": "/__static__/theme.css?v=0", "next": "/", "password_min_length": 12,
     });
     vec![
         (
@@ -335,6 +337,16 @@ fn tenant_cases() -> Vec<(&'static str, Value)> {
                 json!({
                     "login_url": "/__login", "sso_notice": "n", "sso_denied_note": "d", "password_form": true,
                     "sso_enabled": true, "sso_providers": [{"login_url": "/sso/x", "label": "Corp"}],
+                }),
+            ),
+        ),
+        (
+            "tenant_login.html#no_access",
+            merge(
+                bare.clone(),
+                json!({
+                    "login_url": "/__login", "password_form": true, "csrf_token": "TOKEN",
+                    "error": crate::tenancy::console_access::NO_ACCESS,
                 }),
             ),
         ),
@@ -355,6 +367,37 @@ fn tenant_cases() -> Vec<(&'static str, Value)> {
                 json!({
                     "set_password": false, "form_action": "/__change-password", "success": "s", "done": false,
                     "dead": false, "login_url": "/login", "admin_url": "/__admin",
+                    "account_totp_url": "/__account/totp",
+                }),
+            ),
+        ),
+        (
+            "tenant_login_totp.html",
+            merge(
+                base.clone(),
+                json!({"code_url": "/__login/totp", "login_url": "/__login"}),
+            ),
+        ),
+        (
+            "tenant_totp.html",
+            merge(
+                base.clone(),
+                json!({
+                    "username": "alice", "enabled": false, "secret_base32": "JBSWY3DPEHPK3PXP",
+                    "otpauth_url": "otpauth://totp/Acme:alice?secret=JBSWY3DPEHPK3PXP",
+                    "account_totp_url": "/__account/totp", "disable_url": "/__account/totp/disable",
+                    "admin_url": "/__admin", "success": "s",
+                }),
+            ),
+        ),
+        (
+            "tenant_totp.html#enabled",
+            merge(
+                bare.clone(),
+                json!({
+                    "username": "alice", "enabled": true, "csrf_token": "TOKEN",
+                    "account_totp_url": "/__account/totp", "disable_url": "/__account/totp/disable",
+                    "admin_url": "/__admin",
                 }),
             ),
         ),
@@ -366,6 +409,35 @@ fn tenant_cases() -> Vec<(&'static str, Value)> {
                     "set_password": true, "form_action": "/__set-password", "done": true,
                     "login_url": "/login", "admin_url": "/__admin",
                 }),
+            ),
+        ),
+        (
+            "tenant_login.html#pending",
+            merge(
+                bare.clone(),
+                json!({
+                    "login_url": "/__login", "password_form": false,
+                    "sso_notice": "Your account is waiting for approval. You can sign in once it is approved.",
+                    "sso_enabled": true, "sso_providers": [{"login_url": "/sso/x", "label": "Corp"}],
+                }),
+            ),
+        ),
+        (
+            "tenant_pending_signups.html",
+            merge(
+                base.clone(),
+                json!({
+                    "form_action": "/__admin/__pending-signups", "admin_url": "/__admin", "success": "s",
+                    "rows": [{"user_id": 7, "username": "ann", "email": "ann@client.org",
+                              "provider": "corp", "roles": "Viewer", "requested_at": "2026-12-15 10:00 UTC"}],
+                }),
+            ),
+        ),
+        (
+            "tenant_pending_signups.html#empty",
+            merge(
+                bare.clone(),
+                json!({"form_action": "/__admin/__pending-signups", "admin_url": "/__admin", "rows": []}),
             ),
         ),
         (

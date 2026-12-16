@@ -1,4 +1,5 @@
 impl ::rustango::__rt::core::Model for Plan {
+    const TABLE: &'static str = "snap_plan";
     const SCHEMA: &'static ::rustango::__rt::core::ModelSchema = &{
         ::rustango::__rt::core::ModelSchema::from_parts(::rustango::__rt::core::ModelSchemaParts {
             name: "Plan",
@@ -126,6 +127,11 @@ impl ::rustango::__rt::core::Model for Plan {
         })
     };
 }
+const _: () = ::core::assert!(
+    ::rustango::__rt::core::str_eq(< Plan as ::rustango::__rt::core::Model > ::TABLE, <
+    Plan as ::rustango::__rt::core::Model > ::SCHEMA.table,),
+    "`Model::TABLE` must equal `SCHEMA.table`",
+);
 impl Plan {
     /// Start a new `QuerySet` over this model.
     #[must_use]

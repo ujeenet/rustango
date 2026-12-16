@@ -37,7 +37,7 @@ That is almost always what you want, and it is why the install command above is 
 It is worth knowing when you deliberately want an older release — to match a project already on it, or to reproduce a report. Pin the generator, not the project:
 
 ```sh
-cargo install cargo-rustango --version 0.95.0
+cargo install cargo-rustango --version 0.96.0
 ```
 
 Check which one you have with `cargo rustango --version`. Upgrading later is the same command with `--force`, and it only affects projects you generate afterwards — an existing project's pin is a line in its own `Cargo.toml`, which you edit yourself.
@@ -151,6 +151,8 @@ A template turns on a sensible set; `--features` adds the opt-ins none of them r
 | `test-client` | In-process HTTP test client, without the admin |
 | `testkit` / `test_utils` | Test-only schema builders, factories, and constructors |
 
+With `csrf`, the generated `main.rs` calls `.with_csrf()`, which covers every route: a Bearer or JSON client without a CSRF cookie gets `403`. Replace it with `.with_csrf_config(CsrfConfig::default().token_api_prefix("/api"))` (your API prefix) so those calls need no token. See [Security](security.md#protecting-against-csrf).
+
 `--features tenancy` alone picks `--template tenant`; with another template it is refused, because only the tenant `main.rs` serves tenancy. `cargo rustango new --help` prints this list. Backends are **not** valid here — pass `--backend` instead; naming one as a feature is refused, because it would pin that backend on for good, out of reach of the project's `[features]` switch.
 
 ### A shorter name: `rgo`
@@ -163,7 +165,7 @@ cargo rgo new shop --alias rgo
 
 ```toml
 [dependencies]
-rgo = { package = "rustango", version = "0.95", default-features = false, features = ["batteries"] }
+rgo = { package = "rustango", version = "0.96", default-features = false, features = ["batteries"] }
 
 [features]
 postgres = ["rgo/postgres"]

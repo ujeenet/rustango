@@ -1,0 +1,48 @@
+{% extends "_auth_base.html" %}
+{% block title %}Two-factor sign-in — {{ brand_name | default(value=tenant_name) }}{% endblock title %}
+{% block brand_name %}{{ brand_name | default(value=tenant_name) }}{% endblock brand_name %}
+{% block main %}
+  <div>
+    <h1>Two-factor sign-in</h1>
+    <p class="lead sub">For <strong>{{ username }}</strong> at <strong>{{ tenant_name | default(value=tenant_slug) }}</strong></p>
+  </div>
+  {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
+  {% if success %}<div class="flash success" role="status">{{ success }}</div>{% endif %}
+  {% if enabled %}
+  <p class="sub">Signing in asks for a code from your authenticator app after the password or SSO.</p>
+  <form class="card" method="post" action="{{ disable_url }}">
+    {% if csrf_token %}<input type="hidden" name="_csrf" value="{{ csrf_token }}">{% endif %}
+    <div class="field">
+      <label for="totp_code">Current code</label>
+      <input type="text" id="totp_code" name="totp_code" inputmode="numeric"
+             autocomplete="one-time-code" pattern="[0-9]*" maxlength="8" required>
+    </div>
+    <button type="submit" class="btn btn-secondary btn-block">Turn off</button>
+  </form>
+  {% elif secret_base32 %}
+  <p class="sub">Add this key to your authenticator app (or import the <code>otpauth</code> link),
+    then confirm with the 6-digit code it shows. Your other sessions end when you confirm.</p>
+  <div class="field">
+    <label>Setup key</label>
+    <p class="key"><code>{{ secret_base32 }}</code></p>
+  </div>
+  <div class="field">
+    <label>otpauth link</label>
+    <p class="uri"><code>{{ otpauth_url }}</code></p>
+  </div>
+  <form class="card" method="post" action="{{ account_totp_url }}">
+    {% if csrf_token %}<input type="hidden" name="_csrf" value="{{ csrf_token }}">{% endif %}
+    <div class="field">
+      <label for="totp_code">Code</label>
+      <input type="text" id="totp_code" name="totp_code" inputmode="numeric"
+             autocomplete="one-time-code" pattern="[0-9]*" maxlength="8" autofocus required>
+    </div>
+    <button type="submit" class="btn btn-primary btn-block">Turn on</button>
+  </form>
+  {% elif key_missing %}
+  <p class="sub">Two-factor sign-in needs <code>RUSTANGO_SECRET_KEY</code> on the server. Ask your administrator.</p>
+  {% endif %}
+  <div class="nav">
+    <a href="{{ admin_url | default(value='/__admin') }}/">&larr; Back to admin</a>
+  </div>
+{% endblock main %}

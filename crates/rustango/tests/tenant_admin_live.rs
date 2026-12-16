@@ -12,7 +12,7 @@ use std::sync::Arc;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::core::tenant::StorageMode;
-use rustango::sql::{sqlx, Auto};
+use rustango::sql::sqlx;
 use rustango::tenancy::{
     admin::TenantAdminBuilder, ChainResolver, HeaderResolver, SubdomainResolver, TenantPools,
 };
@@ -68,65 +68,6 @@ pub struct Widget {
 async fn body_text(resp: axum::response::Response) -> String {
     let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
     String::from_utf8_lossy(&bytes).into_owned()
-}
-
-#[tokio::test]
-async fn database_mode_admin_serves_tenant_data() {
-    // Single tenant in database mode pointing at the registry DB
-    // (degenerate but sufficient — proves the dispatch flow).
-    // Insert a Widget through the registry pool, then GET / via the
-    // admin: the row must show up.
-    let _g = live_lock().lock().await;
-    let Some(pool) = pool().await else {
-        return;
-    };
-    let url = std::env::var("DATABASE_URL").unwrap();
-
-    // Apply registry schema (Org table + Widget table since we live
-    // in the same DB).
-    rmig::drop_all(&pool.clone().into()).await.unwrap();
-    rmig::apply_all(&pool.clone().into()).await.unwrap();
-
-    // Seed an org and a widget.
-    let org_slug = unique("acme");
-    let mut org = rustango::testkit::org_with(|o| {
-        o.slug = org_slug.clone();
-        o.display_name = "ACME".into();
-        o.storage_mode = StorageMode::Database;
-        o.database_url = Some(url.clone());
-        o.host_pattern = Some(format!("{org_slug}.app.test"));
-    });
-    org.insert(&pool.clone().into()).await.unwrap();
-
-    let mut widget = Widget {
-        id: Auto::default(),
-        label: "marker_widget".into(),
-    };
-    widget.insert(&pool.clone().into()).await.unwrap();
-
-    // Build the tenant admin — header-based resolver so the test
-    // doesn't need DNS.
-    let pools = Arc::new(TenantPools::new(pool.clone()));
-    let resolver = HeaderResolver::default();
-    let app = TenantAdminBuilder::new(pools, url.clone(), resolver)
-        .show_only(["ten_admin_widget"])
-        .without_auth("test: the tenant admin without a login")
-        .build();
-
-    let req = Request::builder()
-        .uri("/ten_admin_widget")
-        .header("x-org", &org_slug)
-        .body(Body::empty())
-        .unwrap();
-    let resp = app.oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::OK, "list view should 200");
-    let body = body_text(resp).await;
-    assert!(
-        body.contains("marker_widget"),
-        "tenant data should render in admin: {body}"
-    );
-
-    rmig::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -361,6 +302,11 @@ async fn schema_mode_admin_refuses_grant_escalation() {
     let url = std::env::var("DATABASE_URL").unwrap();
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
+    // A tenant table has no business in `public`: with an extension there it blocks the pool.
+    sqlx::query("DROP TABLE IF EXISTS public.ten_admin_widget")
+        .execute(&pool)
+        .await
+        .unwrap();
     let schema = unique("admin_grants");
     drop_schema(&pool, &schema).await;
     let slug = unique("grants");

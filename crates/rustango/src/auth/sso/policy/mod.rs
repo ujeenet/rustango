@@ -17,12 +17,18 @@ pub mod models;
 pub mod signup;
 pub mod tenant;
 
-pub use domain::{DomainList, DomainRule, EmailAddr, PolicyError, TokenList};
+pub use domain::{
+    DomainList, DomainRule, EmailAddr, LoginPage, LoginPages, PolicyError, TokenList,
+};
 pub use identity::{IdToken, Identity, RequiredClaims};
+#[cfg(feature = "tenancy")]
+pub use models::SsoPendingSignup;
 pub use models::{SsoInvite, SsoLandingRule, SsoSharedOverride, SsoTenantPolicy};
 pub use signup::{InviteTarget, RoleMap, RoleNames, SignupColumns, SignupPolicy};
 pub use tenant::{SharedOverride, TenantSettings};
 
+#[cfg(feature = "tenancy")]
+use crate::core::tenant::TenantSlug;
 use crate::sql::Pool;
 
 use super::link::{self, AccountLookup, EmailLookup, LinkRefusal, ProviderKey};
@@ -96,6 +102,29 @@ policy_enum!(
 );
 
 policy_enum!(
+    /// Whether a sign-up waits for approval. `Required` is the stricter.
+    #[derive(Default, PartialOrd, Ord)]
+    SignupApproval {
+        #[default]
+        None = "none",
+        Required = "required",
+    }
+);
+
+impl SignupApproval {
+    /// A stored column: NULL or blank is [`Self::None`].
+    ///
+    /// # Errors
+    /// Any other spelling.
+    pub fn parse_opt(s: Option<&str>) -> Result<Self, PolicyError> {
+        match s.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => s.parse(),
+            None => Ok(Self::None),
+        }
+    }
+}
+
+policy_enum!(
     /// What a taken username does on sign-up.
     #[derive(Default)]
     UsernameClash {
@@ -149,6 +178,14 @@ pub enum Refusal {
     SignupRate,
     /// A signed id_token carried another sign-in's `nonce`.
     IdTokenReplayed,
+    /// The tenant console's access rule keeps the user out.
+    NoConsoleAccess,
+    /// The pre-sign-up hook vetoed, timed out or panicked; `token` says which.
+    SignupHook {
+        token: &'static str,
+    },
+    /// The account waits for approval. Shown only to the one who signed in.
+    PendingApproval,
 }
 
 impl Refusal {
@@ -175,6 +212,9 @@ impl Refusal {
             Self::Inactive => "inactive",
             Self::SignupRate => "signup_rate",
             Self::IdTokenReplayed => "id_token_replayed",
+            Self::NoConsoleAccess => "console_access",
+            Self::SignupHook { .. } => "signup_hook",
+            Self::PendingApproval => "pending_approval",
         }
     }
 
@@ -184,7 +224,8 @@ impl Refusal {
     pub fn failure_reason(&self) -> crate::orm::signals::auth::AuthFailureReason {
         use crate::orm::signals::auth::AuthFailureReason as R;
         match self {
-            Self::Inactive => R::Inactive,
+            Self::Inactive | Self::PendingApproval => R::Inactive,
+            Self::NoConsoleAccess => R::NoAccess,
             _ => R::InvalidCredentials,
         }
     }
@@ -196,6 +237,7 @@ impl std::fmt::Display for Refusal {
             Self::DomainNotAllowed { domain } => write!(f, "domain_not_allowed ({domain})"),
             Self::DomainBlocked { rule } => write!(f, "domain_blocked ({rule})"),
             Self::Claim { name } => write!(f, "claim ({name})"),
+            Self::SignupHook { token } => write!(f, "signup_hook ({token})"),
             other => f.write_str(other.rule()),
         }
     }
@@ -401,6 +443,8 @@ pub struct EffectivePolicy {
     default_signup: SignupMode,
     /// A tenant override's sign-up mode: the effective one is never looser.
     signup_cap: Option<SignupMode>,
+    /// A tenant override's approval: the effective one is never looser.
+    approval_floor: SignupApproval,
     lifecycle: Result<Lifecycle, PolicyError>,
     /// Roles this provider may grant here; `None`: any.
     roles_allowed: Option<RoleNames>,
@@ -429,6 +473,7 @@ impl EffectivePolicy {
             signup: Ok(SignupPolicy::default()),
             default_signup: SignupMode::Closed,
             signup_cap: None,
+            approval_floor: SignupApproval::None,
             lifecycle: Ok(Lifecycle::default()),
             roles_allowed: None,
             signups_per_hour: None,
@@ -473,6 +518,7 @@ impl EffectivePolicy {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
+        self.approval_floor = self.approval_floor.max(ov.approval);
         self.lifecycle = self.lifecycle.map(|l| l.tighten(ov.lifecycle));
         self.allow_email_link &= !ov.email_link_off;
         self.staff_link_off |= ov.email_link_staff_off;
@@ -482,6 +528,13 @@ impl EffectivePolicy {
         });
         self.restrict_roles();
         self.tighten(Ok(layer))
+    }
+
+    /// No email linking: a sign-in finds its account by IdP subject only.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn without_email_link(mut self) -> Self {
+        self.allow_email_link = false;
+        self
     }
 
     /// The tenant-wide settings: the sign-up rate limit.
@@ -537,6 +590,13 @@ impl EffectivePolicy {
     pub fn default_signup(mut self, mode: SignupMode) -> Self {
         self.default_signup = mode;
         self
+    }
+
+    /// Whether a sign-up waits for approval: the provider's, or stricter.
+    #[must_use]
+    pub fn signup_approval(&self) -> SignupApproval {
+        let own = self.signup().map_or(SignupApproval::None, |s| s.approval);
+        own.max(self.approval_floor)
     }
 
     /// Who may sign up on `surface`. The bare admin never signs anyone up.
@@ -615,6 +675,9 @@ pub struct AdmitRequest<'a> {
     pub identity: &'a Identity,
     /// The provider's slug: invites for one provider match only it.
     pub provider: &'a str,
+    /// The tenant signed in to; `None` outside a tenant.
+    #[cfg(feature = "tenancy")]
+    pub tenant: Option<&'a TenantSlug>,
 }
 
 impl<'a> AdmitRequest<'a> {
@@ -633,7 +696,26 @@ impl<'a> AdmitRequest<'a> {
             policy,
             identity,
             provider: "",
+            #[cfg(feature = "tenancy")]
+            tenant: None,
         }
+    }
+
+    /// Name the tenant, for the sign-up hook and the SSO signals.
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn tenant(mut self, tenant: &'a TenantSlug) -> Self {
+        self.tenant = Some(tenant);
+        self
+    }
+
+    /// The tenant's slug, if one was named.
+    #[cfg(all(feature = "signals", feature = "sso"))]
+    pub(crate) fn tenant_slug(&self) -> Option<&'a str> {
+        #[cfg(feature = "tenancy")]
+        return self.tenant.map(|t| t.slug.as_str());
+        #[cfg(not(feature = "tenancy"))]
+        None
     }
 
     /// Name the provider, so invites for it apply.
@@ -663,6 +745,103 @@ pub async fn admit<A: AccountLookup>(
     req: AdmitRequest<'_>,
     accounts: &A,
 ) -> Result<Admitted, Denied> {
+    let out = decide(req, accounts).await?;
+    #[cfg(all(feature = "signals", feature = "sso"))]
+    send_signals(&req, &out);
+    // The account is made but waits: no sign-in yet.
+    if out.signup.as_ref().is_some_and(|s| s.pending) {
+        return Err(Refusal::PendingApproval.into());
+    }
+    Ok(out.admitted)
+}
+
+/// What [`decide`] did, for the SSO signals.
+#[cfg_attr(not(feature = "signals"), allow(dead_code))]
+struct Outcome {
+    admitted: Admitted,
+    synced: Synced,
+    /// Set when this sign-in made the account.
+    signup: Option<SignedUpWith>,
+}
+
+impl From<Admitted> for Outcome {
+    fn from(admitted: Admitted) -> Self {
+        Self {
+            admitted,
+            synced: Synced::default(),
+            signup: None,
+        }
+    }
+}
+
+/// The mapped roles a sign-in synced.
+#[derive(Default)]
+#[cfg_attr(not(feature = "signals"), allow(dead_code))] // read by the SSO signals
+struct Synced {
+    added: Vec<String>,
+    removed: Vec<String>,
+}
+
+/// What a sign-up used and gave.
+#[cfg_attr(not(feature = "signals"), allow(dead_code))] // read by the SSO signals
+struct SignedUpWith {
+    invite_id: Option<i64>,
+    roles: Vec<String>,
+    /// The roles are held until approval.
+    pending: bool,
+}
+
+/// Queue `sso_signed_up` and `sso_signed_in` for after the commit.
+#[cfg(all(feature = "signals", feature = "sso"))]
+fn send_signals(req: &AdmitRequest<'_>, out: &Outcome) {
+    use crate::auth::sso::signals as sig;
+    let scoped = req.policy.scope(req.identity);
+    let verified = req
+        .policy
+        .link_email(&scoped)
+        .map(|e| e.as_str().to_owned());
+    let claims = sig::allowed_claims(&scoped);
+    let tenant = req.tenant_slug().map(str::to_owned);
+    let user_id = out.admitted.user_id;
+    let up = out.signup.as_ref().map(|s| sig::SsoSignedUpContext {
+        surface: req.surface,
+        tenant: tenant.clone(),
+        provider: req.provider.to_owned(),
+        user_id,
+        invite_id: s.invite_id,
+        roles: if s.pending {
+            sig::SignupRoles::Held(s.roles.clone())
+        } else {
+            sig::SignupRoles::Granted(s.roles.clone())
+        },
+        verified_email: verified.clone(),
+        claims: claims.clone(),
+        pool: req.pool.clone(),
+    });
+    let roles_added = match &out.signup {
+        Some(s) => s.roles.clone(),
+        None => out.synced.added.clone(),
+    };
+    let admitted = !out.signup.as_ref().is_some_and(|s| s.pending);
+    sig::send_after_commit(
+        up,
+        admitted.then(|| sig::SsoSignedInContext {
+            surface: req.surface,
+            tenant,
+            provider: req.provider.to_owned(),
+            user_id,
+            created: out.admitted.created,
+            roles_added,
+            roles_removed: out.synced.removed.clone(),
+            verified_email: verified,
+            claims,
+            pool: req.pool.clone(),
+        }),
+    );
+}
+
+/// [`admit`] without its signals.
+async fn decide<A: AccountLookup>(req: AdmitRequest<'_>, accounts: &A) -> Result<Outcome, Denied> {
     let AdmitRequest {
         pool,
         surface,
@@ -700,16 +879,27 @@ pub async fn admit<A: AccountLookup>(
                     .await
                     .map_err(Denied::Storage)? =>
             {
+                // A waiting sign-up stays out whatever `active` says.
+                if tenant_users && pending(pool, a.user_id).await? {
+                    audit_waiting(&req, a.user_id).await;
+                    return Err(Refusal::PendingApproval.into());
+                }
                 if !a.active {
                     return Err(Refusal::Inactive.into());
                 }
-                if tenant_users {
-                    after_sign_in(&req, signup, a.user_id, signup.sync_roles_on_login).await?;
-                }
+                let synced = if tenant_users {
+                    after_sign_in(&req, signup, a.user_id, signup.sync_roles_on_login).await?
+                } else {
+                    Synced::default()
+                };
                 link::touch(pool, &found).await;
-                return Ok(Admitted {
-                    user_id: a.user_id,
-                    created: false,
+                return Ok(Outcome {
+                    synced,
+                    ..Admitted {
+                        user_id: a.user_id,
+                        created: false,
+                    }
+                    .into()
                 });
             }
             // Dropped as stale: sign in as if unlinked.
@@ -727,8 +917,12 @@ pub async fn admit<A: AccountLookup>(
     #[cfg(feature = "tenancy")]
     if tenant_users {
         if let Some(admitted) = relink(&req, accounts, signup, email).await? {
-            after_sign_in(&req, signup, admitted.user_id, signup.sync_roles_on_login).await?;
-            return Ok(admitted);
+            let synced =
+                after_sign_in(&req, signup, admitted.user_id, signup.sync_roles_on_login).await?;
+            return Ok(Outcome {
+                synced,
+                ..admitted.into()
+            });
         }
     }
     let found = match accounts
@@ -749,7 +943,7 @@ pub async fn admit<A: AccountLookup>(
     if found.superuser || (found.privileged && !staff_ok) {
         return Err(Refusal::Privileged.into());
     }
-    if !found.active {
+    if !found.active || (tenant_users && pending(pool, found.user_id).await?) {
         return Err(Refusal::Inactive.into());
     }
     let revoked = match link_by_email(pool, key, subject, found.user_id, tenant_users).await {
@@ -763,23 +957,39 @@ pub async fn admit<A: AccountLookup>(
                 Some(l) if l.user_id == found.user_id => Ok(Admitted {
                     user_id: found.user_id,
                     created: false,
-                }),
+                }
+                .into()),
                 _ => Err(Denied::Storage(e)),
             };
         }
     };
     let locked = serde_json::json!({"password_locked": tenant_users, "revoked": revoked});
     audit_success(&req, "sso_linked", found.user_id, locked).await;
-    if tenant_users {
-        after_sign_in(&req, signup, found.user_id, signup.sync_roles_on_login).await?;
-    }
+    let synced = if tenant_users {
+        after_sign_in(&req, signup, found.user_id, signup.sync_roles_on_login).await?
+    } else {
+        Synced::default()
+    };
     if let Ok(Some(l)) = link::linked_user(pool, key, subject).await {
         link::touch(pool, &l).await;
     }
-    Ok(Admitted {
-        user_id: found.user_id,
-        created: false,
+    Ok(Outcome {
+        synced,
+        ..Admitted {
+            user_id: found.user_id,
+            created: false,
+        }
+        .into()
     })
+}
+
+/// Whether `user_id` waits for approval; never without tenant users.
+#[allow(unused_variables)]
+async fn pending(pool: &Pool, user_id: i64) -> Result<bool, Denied> {
+    #[cfg(feature = "tenancy")]
+    return signup::is_pending(pool, user_id).await;
+    #[cfg(not(feature = "tenancy"))]
+    Ok(false)
 }
 
 /// Link `subject` to an account its verified email matched. On the tenant
@@ -813,7 +1023,9 @@ async fn after_sign_in(
     signup: &SignupPolicy,
     user_id: i64,
     roles: bool,
-) -> Result<(), Denied> {
+) -> Result<Synced, Denied> {
+    #[cfg_attr(not(feature = "tenancy"), allow(unused_mut))]
+    let mut synced = Synced::default();
     #[cfg(feature = "tenancy")]
     {
         if roles {
@@ -823,6 +1035,10 @@ async fn after_sign_in(
                 let diff = serde_json::json!({"added": sync.added, "removed": sync.removed});
                 audit_success(req, "sso_roles_synced", user_id, diff).await;
             }
+            synced = Synced {
+                added: sync.added,
+                removed: sync.removed,
+            };
         }
         if signup.sync_profile {
             // A profile refresh never fails the sign-in.
@@ -832,7 +1048,7 @@ async fn after_sign_in(
             }
         }
     }
-    Ok(())
+    Ok(synced)
 }
 
 /// A re-link invite for `email` made for this very provider: link its user
@@ -879,7 +1095,7 @@ async fn relink(
     if account.superuser || (account.privileged && !signup.allow_email_link_staff) {
         return Err(Refusal::Privileged.into());
     }
-    if !account.active {
+    if !account.active || signup::is_pending(req.pool, user_id).await? {
         return Err(Refusal::Inactive.into());
     }
     let revoked =
@@ -899,7 +1115,7 @@ async fn sign_up(
     req: &AdmitRequest<'_>,
     signup: &SignupPolicy,
     email: &EmailAddr,
-) -> Result<Admitted, Denied> {
+) -> Result<Outcome, Denied> {
     let mode = req.policy.signup_mode(req.surface, signup);
     #[cfg(feature = "tenancy")]
     {
@@ -923,26 +1139,44 @@ async fn sign_up(
                 return Err(Refusal::SignupRate.into());
             }
         }
-        let made = signup::create_user(
-            req.pool,
-            req.key,
-            req.identity,
-            email,
-            signup,
-            invite.as_ref(),
-        )
-        .await?;
+        let made = signup::create_user(req, email, signup, invite.as_ref()).await?;
         signup::audit_unknown_roles(req.pool, req.provider, made.user_id, &made.unknown_roles)
             .await;
-        let used = serde_json::json!({"invite": invite.as_ref().map(signup::Invite::id)});
+        let used = serde_json::json!({
+            "invite": invite.as_ref().map(signup::Invite::id),
+            "pending": made.pending,
+        });
         audit_success(req, "sso_signup", made.user_id, used).await;
-        Ok(Admitted {
-            user_id: made.user_id,
-            created: true,
+        Ok(Outcome {
+            signup: Some(SignedUpWith {
+                invite_id: invite.as_ref().map(signup::Invite::id),
+                roles: made.granted,
+                pending: made.pending,
+            }),
+            ..Admitted {
+                user_id: made.user_id,
+                created: true,
+            }
+            .into()
         })
     }
     #[cfg(not(feature = "tenancy"))]
     Err(Refusal::SignupClosed.into())
+}
+
+/// Audit a sign-in by a user still waiting for approval, a few times per window.
+async fn audit_waiting(req: &AdmitRequest<'_>, user_id: i64) {
+    #[cfg(feature = "tenancy")]
+    {
+        let pk: String = format!("{}:{}", req.provider, req.identity.subject())
+            .chars()
+            .take(255)
+            .collect();
+        if recent_audit_rows(req.pool, "rustango_sso_links", &pk).await >= MAX_REFUSAL_ROWS {
+            return;
+        }
+    }
+    audit_success(req, "sso_signup_pending", user_id, serde_json::json!({})).await;
 }
 
 /// Record an SSO account change in the audit log, in the shape of a refusal row.
@@ -1029,6 +1263,7 @@ pub(crate) const LIST_COLUMNS: &[(&str, bool)] = &[
     ("blocked_email_domains", true),
     ("allowed_idp_tenants", false),
     ("allowed_hosted_domains", true),
+    ("pages", false),
 ];
 
 /// The canonical spelling of a list column's value; blank is `None`.
@@ -1043,6 +1278,8 @@ pub(crate) fn normalise_list(column: &str, raw: &str) -> Result<Option<String>, 
         .is_some_and(|(_, d)| *d);
     let out = if domains {
         DomainList::parse_opt(Some(raw)).map(|l| l.map(|l| l.to_string()))
+    } else if column == "pages" {
+        LoginPages::parse_names(Some(raw)).map(|p| p.names().map(|n| n.join(", ")))
     } else {
         TokenList::parse_opt(Some(raw)).map(|l| l.map(|l| l.to_string()))
     };
@@ -1827,6 +2064,29 @@ mod tests {
             check_provider_fields(&[("label", V::String("x".into()))], Some(&before), false)
                 .is_ok()
         );
+    }
+
+    /// An override can make sign-ups wait, never stop them waiting.
+    #[test]
+    fn an_override_only_tightens_approval() {
+        let waits = |own: SignupApproval, ov: SignupApproval| {
+            let mut signup = SignupPolicy::default();
+            signup.approval = own;
+            EffectivePolicy::new(Ok(SignInPolicy::default()), false)
+                .with_signup(Ok(signup))
+                .shared_override(Ok(Some(SharedOverride {
+                    approval: ov,
+                    ..SharedOverride::default()
+                })))
+                .signup_approval()
+        };
+        use SignupApproval::{None as No, Required as Req};
+        assert_eq!(waits(Req, No), Req, "an override loosened approval");
+        assert_eq!(waits(No, Req), Req);
+        assert_eq!(waits(No, No), No);
+        assert_eq!(SignupApproval::parse_opt(Some(" ")).unwrap(), No);
+        assert!(SignupApproval::parse_opt(Some("maybe")).is_err());
+        assert_eq!(Refusal::PendingApproval.rule(), "pending_approval");
     }
 
     #[test]

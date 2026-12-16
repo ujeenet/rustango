@@ -104,8 +104,8 @@ impl ProviderKey {
     }
 
     /// Which provider table the row came from.
-    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-    pub(crate) fn source(&self) -> LinkSource {
+    #[must_use]
+    pub fn source(&self) -> LinkSource {
         self.source
     }
 
@@ -361,6 +361,32 @@ pub async fn linked_user(
     Ok(Some(link))
 }
 
+/// The subject `user_id` is linked by through `key`, to audit a refusal
+/// after the IdP step. The issuer is compared exactly, as in [`linked_user`].
+#[cfg(all(feature = "admin-sso", feature = "tenancy"))]
+pub(crate) async fn subject_of(
+    pool: &Pool,
+    key: &ProviderKey,
+    user_id: i64,
+) -> Result<Option<String>, ExecError> {
+    use crate::core::SqlValue;
+    let rows = SsoLink::objects()
+        .filter("provider_source", key.source.as_str())
+        .filter("provider_id", key.provider_id)
+        .filter("user_id", user_id)
+        .defer(LATER_COLUMNS)
+        .fetch(pool)
+        .await?;
+    Ok(rows
+        .iter()
+        .find_map(|r| match (r.get("issuer"), r.get("subject")) {
+            (Some(SqlValue::String(i)), Some(SqlValue::String(s))) if *i == key.issuer => {
+                Some(s.clone())
+            }
+            _ => None,
+        }))
+}
+
 /// Columns added after the table first shipped.
 const LATER_COLUMNS: &[&str] = &["provisioned", "last_used_at"];
 
@@ -604,9 +630,12 @@ pub struct Account {
     /// A superuser: never linked by email, whatever else allows it.
     pub superuser: bool,
     pub active: bool,
-    /// When the account was made. A link older than its account may be an
-    /// earlier user's with the same id (a reset sequence, a restore); see [`StaleLinks`].
+    /// When the account was made, as the app tells it. Read only when
+    /// [`Self::joined_at`] is unset.
     pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// When the account row was inserted. A link older than it may be an
+    /// earlier user's with the same id (a reset sequence, a restore); see [`StaleLinks`].
+    pub joined_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl Account {
@@ -618,6 +647,7 @@ impl Account {
             superuser: false,
             active,
             created_at: None,
+            joined_at: None,
         }
     }
 
@@ -635,15 +665,35 @@ impl Account {
         self
     }
 
-    /// Whether `link` predates this account by more than clock skew. The
-    /// account time is the app's clock, the link's the database's: allow an hour.
-    fn outlived_by(&self, link: &SsoLink) -> bool {
-        const SKEW: chrono::TimeDelta = chrono::TimeDelta::hours(1);
-        match (self.created_at, link.created_at.get()) {
-            (Some(account), Some(linked)) => account > *linked + SKEW,
-            _ => false,
-        }
+    /// Set [`Self::joined_at`]: the stale-link check reads it over `created_at`.
+    #[must_use]
+    pub const fn with_joined_at(mut self, at: chrono::DateTime<chrono::Utc>) -> Self {
+        self.joined_at = Some(at);
+        self
     }
+
+    /// Whether `link` predates this account by more than clock skew. Either
+    /// time may come from the database clock or a replica's: allow an hour.
+    fn outlived_by(&self, link: &SsoLink) -> bool {
+        link.created_at
+            .get()
+            .is_some_and(|linked| self.since().is_some_and(|at| outlives(at, *linked)))
+    }
+
+    /// The time a link must not predate: `joined_at`, else `created_at`.
+    fn since(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.joined_at.or(self.created_at)
+    }
+}
+
+/// Whether an account inserted at `joined` is newer than a link made at
+/// `linked`, by more than an hour of clock skew.
+pub(crate) fn outlives(
+    joined: chrono::DateTime<chrono::Utc>,
+    linked: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    const SKEW: chrono::TimeDelta = chrono::TimeDelta::hours(1);
+    joined > linked + SKEW
 }
 
 /// What sign-in does with a link made before the account it points at.
@@ -652,8 +702,8 @@ impl Account {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum StaleLinks {
-    /// Log a warning and sign in through the link. For imported or
-    /// backfilled `created_at` values that postdate their links.
+    /// Log a warning and sign in through the link. For accounts imported
+    /// without their `joined_at`, so it postdates their links.
     Warn,
     /// Delete the link and sign in as if unlinked.
     #[default]
@@ -692,9 +742,9 @@ pub(crate) async fn stale(pool: &Pool, link: &SsoLink, account: &Account) -> Res
         user_id = account.user_id,
         link_id = ?link.id.get(),
         link_created = ?link.created_at.get(),
-        account_created = ?account.created_at,
+        account_joined = ?account.since(),
         ?policy,
-        "SSO link is older than its account: an earlier user with this id, or an imported created_at"
+        "SSO link is older than its account: an earlier user with this id"
     );
     if policy != StaleLinks::Drop {
         return Ok(false);
@@ -890,5 +940,31 @@ mod tests {
         assert_eq!(pick(&["jose@x.com"], "josé@x.com"), Err(()));
         assert_eq!(pick(&["a@x", "A@x"], "a@x"), Err(()));
         assert_eq!(pick(&[], "a@x"), Ok(None));
+    }
+
+    /// `joined_at` decides: an edited `created_at` keeps the link, a newer
+    /// insert (a reused id) does not; `created_at` only when it is unset.
+    #[test]
+    fn stale_reads_joined_at_over_created_at() {
+        use chrono::{TimeDelta, Utc};
+        let now = Utc::now();
+        let mut link = link_row(&ProviderKey::app("i").unwrap(), "s", 7, false);
+        link.created_at = Auto::Set(now - TimeDelta::days(30));
+        let edited = Account::new(7, false, true)
+            .with_created_at(now)
+            .with_joined_at(now - TimeDelta::days(60));
+        assert!(
+            !edited.outlived_by(&link),
+            "an edited created_at drops the link"
+        );
+        let reused = Account::new(7, false, true)
+            .with_created_at(now - TimeDelta::days(60))
+            .with_joined_at(now);
+        assert!(reused.outlived_by(&link), "a reused id keeps the link");
+        let legacy = Account::new(7, false, true).with_created_at(now);
+        assert!(
+            legacy.outlived_by(&link),
+            "no joined_at: created_at decides"
+        );
     }
 }

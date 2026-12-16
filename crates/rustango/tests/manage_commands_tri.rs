@@ -444,16 +444,29 @@ async fn unfinished_migration_is_refused_until_faked(backend: &Pool) {
             .0
     };
     let d = backend.dialect().name();
-    // The CLI adds what the system chain applied, so match the text.
-    let e = run(&["migrate"]).await.expect_err("op 2 fails").to_string();
+    // Typed through the CLI, though the system chain ran first.
+    let e = run(&["migrate"]).await.expect_err("op 2 fails");
     assert!(
-        e.contains("`0002_fill` failed after committing 1 of 2"),
-        "{d}: {e}"
+        matches!(
+            &e,
+            rustango::migrate::MigrateError::PartiallyApplied { migration, applied: 1, total: 2, .. }
+                if migration == "0002_fill"
+        ),
+        "{d}: {e:?}"
     );
     assert_eq!(rows().await, 1, "{d}");
-    let e = run(&["migrate"]).await.expect_err("refused").to_string();
+    let e = run(&["migrate"]).await.expect_err("refused");
     assert!(
-        e.contains("`0002_fill` stopped after 1 of 2 operations on an earlier run"),
+        matches!(
+            &e,
+            rustango::migrate::MigrateError::Unfinished { migration, applied: 1, total: 2, .. }
+                if migration == "0002_fill"
+        ),
+        "{d}: {e:?}"
+    );
+    assert!(
+        e.to_string()
+            .contains("`0002_fill` stopped after 1 of 2 operations on an earlier run"),
         "{d}: {e}"
     );
     assert_eq!(rows().await, 1, "op 1 ran again on {d}");

@@ -79,6 +79,15 @@ pub(super) async fn sso_link_audit(pool: &Pool, audit: &mut DeployAuditFindings)
             "[sso] could not check the admin SSO providers: {e}"
         )),
     }
+    match crate::auth::sso::check::admin_stale_links(pool).await {
+        Ok(0) => {}
+        Ok(n) => audit
+            .warnings
+            .push(crate::auth::sso::check::stale_warning("admin", n)),
+        Err(e) => audit
+            .warnings
+            .push(format!("[sso] could not check the admin SSO links: {e}")),
+    }
     match crate::auth::sso::check::admin_risks(pool).await {
         Ok(found) => audit.warnings.extend(
             found

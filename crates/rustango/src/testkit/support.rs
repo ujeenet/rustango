@@ -498,7 +498,9 @@ pub mod sso_check {
     #[cfg(all(feature = "tenancy", feature = "admin-sso"))]
     pub use crate::auth::sso::check::{shared_providers, shared_risks, SharedProviders};
     #[cfg(feature = "tenancy")]
-    pub use crate::auth::sso::check::{tenant_providers, tenant_risks, Refusal, Stranded};
+    pub use crate::auth::sso::check::{
+        tenant_providers, tenant_risks, tenant_stale_links, Refusal, Stranded,
+    };
     pub use crate::auth::sso::check::{Risk, Risky};
     #[cfg(all(feature = "tenancy", feature = "admin-sso"))]
     pub use crate::tenancy::sso::SharedSsoProvider;
@@ -537,6 +539,7 @@ mod org_tests {
             path_prefix: None,
             active: true,
             created_at: chrono::Utc::now(),
+            login_generation: 0,
             brand_name: None,
             brand_tagline: None,
             logo_path: None,
@@ -624,4 +627,49 @@ mod owner_tests {
         let shared: Vec<_> = by_table.iter().filter(|(_, m)| m.len() > 1).collect();
         assert!(shared.is_empty(), "{shared:?}");
     }
+}
+
+/// The user [`crate::tenancy::authenticate_user`] matched, ready for
+/// `complete`; panics when the user owes a second factor.
+#[cfg(feature = "tenancy")]
+#[must_use]
+pub fn password_verified(
+    found: Option<crate::tenancy::Authenticated>,
+) -> Option<crate::tenancy::PasswordVerified<crate::auth::User>> {
+    found.map(|a| match a {
+        crate::tenancy::Authenticated::Done(v) => v,
+        #[allow(unreachable_patterns)]
+        other => panic!("a second factor is owed: {other:?}"),
+    })
+}
+
+/// Give tenant user `user_id` a confirmed TOTP device, as the account page
+/// does: the secret. Its confirming code is spent; sign in with a later step.
+///
+/// # Panics
+/// When the device table is missing or a write fails.
+#[cfg(all(feature = "tenancy", feature = "totp"))]
+pub async fn enrol_user_totp(
+    pool: &crate::sql::Pool,
+    tenant: &crate::core::tenant::TenantSlug,
+    user_id: i64,
+) -> crate::auth::totp::TotpSecret {
+    use crate::tenancy::user_totp::{self, Owner};
+    let owner = Owner::new(tenant, user_id);
+    let secret = crate::auth::totp::TotpSecret::generate();
+    user_totp::start(pool, owner, &secret)
+        .await
+        .expect("start enrolment");
+    let pending = user_totp::pending(pool, owner)
+        .await
+        .expect("read the enrolment")
+        .expect("an enrolment in progress");
+    let code = crate::auth::totp::generate(&secret, crate::auth::totp::TotpConfig::default());
+    assert!(
+        user_totp::confirm(pool, owner, &pending, &code)
+            .await
+            .expect("confirm"),
+        "the confirming code was refused"
+    );
+    secret
 }

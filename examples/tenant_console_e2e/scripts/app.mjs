@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import cfg from './config.cjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-const bin = path.join(cfg.targetDir, 'debug', cfg.appName);
+const bin = cfg.appBin;
 
 // The generated project pins `stable`; build with the repo's toolchain instead.
 const toolchain = /channel\s*=\s*"([^"]+)"/.exec(
@@ -22,19 +22,6 @@ const cargoEnv = {
   CARGO_TARGET_DIR: cfg.targetDir,
   CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: 'fallback',
 };
-
-function appEnv() {
-  if (!cfg.registryUrl) throw new Error('DATABASE_URL (the registry) is required for ' + cfg.backend);
-  return {
-    ...process.env,
-    DATABASE_URL: cfg.registryUrl,
-    RUSTANGO_BIND: `127.0.0.1:${cfg.port}`,
-    RUSTANGO_APEX_DOMAIN: 'localhost',
-    RUSTANGO_SECRET_KEY: cfg.secretKey,
-    RUSTANGO_ENV: 'dev',
-    RUST_LOG: process.env.RUST_LOG ?? 'info,sqlx=warn',
-  };
-}
 
 function run(cmd, args, opts) {
   console.log(`[tenant-e2e] ${path.basename(cmd)} ${args.join(' ')}`);
@@ -49,7 +36,7 @@ function prepare() {
   run(
     path.join(cfg.targetDir, 'debug', 'cargo-rustango'),
     ['rustango', 'new', cfg.appName, '--template', 'tenant', '--backend', cfg.backend,
-      '--rustango-path', path.join(repo, 'crates', 'rustango')],
+      '--features', 'admin-sso', '--rustango-path', path.join(repo, 'crates', 'rustango')],
     { cwd: cfg.workdir },
   );
   // Seed with the workspace lock so the build reuses tested versions.
@@ -65,7 +52,7 @@ function prepare() {
     rmSync(cfg.server.dir, { recursive: true, force: true });
     mkdirSync(cfg.server.dir, { recursive: true });
   }
-  const env = appEnv();
+  const env = cfg.appEnv();
   // New projects run on migrations engine v2.
   run(bin, ['dbmigrate', 'make'], { cwd: cfg.appDir, env });
   run(bin, ['dbmigrate', 'apply'], { cwd: cfg.appDir, env });
@@ -82,7 +69,7 @@ function prepare() {
 
 function serve() {
   if (process.env.TENANT_E2E_SKIP_PREPARE !== '1') prepare();
-  const child = spawn(bin, ['runserver'], { cwd: cfg.appDir, env: appEnv(), stdio: 'inherit' });
+  const child = spawn(bin, ['runserver'], { cwd: cfg.appDir, env: cfg.appEnv(), stdio: 'inherit' });
   for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => child.kill(sig));
   child.on('exit', (code, signal) => process.exit(code ?? (signal ? 0 : 1)));
 }

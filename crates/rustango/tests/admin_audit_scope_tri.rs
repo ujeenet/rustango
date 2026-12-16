@@ -307,7 +307,7 @@ async fn superuser_get(pool: &Pool, uri: &str) -> (StatusCode, String) {
 
 /// The `entity_table` facet section of a rendered feed.
 fn table_facet(body: &str) -> &str {
-    let start = body.find("By entity_table").expect("entity_table facet");
+    let start = body.find("<h4>Model</h4>").expect("entity_table facet");
     let rest = &body[start..];
     &rest[..rest.find("</section>").unwrap_or(rest.len())]
 }

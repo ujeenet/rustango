@@ -4,6 +4,142 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.96.0] — 2026-12-16
+
+### Added
+
+- SSO signals `sso_signed_up` and `sso_signed_in` (`auth::sso::signals`), sent after the sign-up's real commit, each receiver on its own task; `set_signal_claims` picks the claims they carry.
+- `auth::sso::hooks::set_pre_sign_up`: one hook that may veto an SSO sign-up inside its transaction; a veto, timeout or panic rolls it back as `Refusal::SignupHook`. `AdmitRequest::tenant` names the tenant.
+- SSO sign-up with approval: `signup_approval = required` holds a new account inactive, without roles, until someone with `sso.approve_signup` approves or rejects it on the tenant admin's "Pending sign-ups" page; signal `sso_signup_decided`.
+- `m2m(..., through = PostTag)` names a through model instead of a table: the model owns the table (an `id`, extra columns, its own queries), and the derive checks at compile time that its two ends cascade (to this model's key and to the `to` table), a unique key covers the link, and `add` can fill every other column; `make` / `check` check that the far end references the target's key.
+- `testkit::two_tenants::TwoTenants` and `two_tenants_test!`: two migrated tenants of one registry holding different data, in database mode on every backend and schema mode on PostgreSQL, for cross-tenant tests. `ScratchDb` moved into `testkit::matrix`.
+- `Tenant::for_test_pools` builds a test `Tenant` on every backend, not only Postgres; `TwoTenants::tenant` and `TwoTenants::host` use it. The tenant admin, auth flow, session, ViewSet and `TenantConn` suites now run on two tenants with their own databases.
+- `ProjectEngine::of_project` and `migrate::project_root_of` are public, and `TenantScope::registry` / `TenantScope::session_secret` give the registry pool and session key on any backend, for library crates.
+- Admin redesign, first part: a dark sidebar with a "jump to model" filter, a top bar with breadcrumbs and the theme button, page headers with actions, and a split sign-in page. Self-hosted fonts (SIL OFL) and inline SVG icons; no CDN.
+- One token file (`styles/tokens.css`) holds every colour, light and dark, for the admin, tenant login, operator console and error pages; a test refuses a colour literal anywhere else.
+- `admin::Builder::primary_color` and `[brand] primary_color` tint the admin. A light brand colour gets dark text on it.
+- A toast confirms a create, save, delete or bulk action on the next page.
+- The sign-in page lists facts from config (sign-in methods, two-factor, cookie flags, audit log) and never the version; the home page shows the version after sign-in.
+- Changelist redesign: one sticky top bar with crumbs, title, row count, search and actions; sentence-case column labels, numbers on the right, bools as icons with a word, choices as badges, filter chips with a per-filter remove, a bulk bar, numbered pages with a row range, and phone cards.
+- One theme for every built-in page (admin, tenant login, operator console, error, welcome and debug pages): `styles/tokens.css` holds colour, font, size, spacing, radius, shadow and z-index tokens, `styles/theme.css` the rules; a test refuses `<style>` or `style=` anywhere else.
+- Default palette: dark blue buttons and sidebar, light blue and white surfaces; `[brand] primary_color` still overrides the accent.
+- `[theme] css`, `admin::Builder::theme_css` and `rustango::theme::set_css` load a project stylesheet after the theme on every built-in page.
+- Change form redesign: a six-column field grid sized by field type, human labels, an "Optional" marker, read-only values in a locked well, switches for bools, an error summary, a Details side panel, and a sticky save bar with Delete and an unsaved-changes hint. Inline formsets are cards with a row count and a trash toggle; the detail page gets the same side panel.
+- Admin home: project models first as tiles with View all / Add, the framework's own tables folded below (and folded in the sidebar), plus a "This instance" card. No per-table row counts.
+- Confirmations (delete, audit cleanup) open a `<dialog>` instead of the browser prompt.
+- A mounted admin answers `/admin/` with a 308 to `/admin`, keeping the query.
+- `admin::Builder::count_cap(n)` (default 10 000): list and audit totals read at most `n + 1` rows.
+- Library chains: a library crate ships engine v2 files, and its sync command writes them into `<app>/migrations/` with a `library.marker` file (`migrate::library::Library`, `register_library!`).
+- A library's folder is its own: `make`, `squash`, `rebase` and `merge` refuse it, and every load refuses files that differ from the marker. `make` and `check` refuse to create a linked library's tables until its sync command has run.
+- A project file that changes a library's table is refused; `adopt` leaves a library's tables to its chain.
+- `jobs::TenantJobs` runs job workers for every active tenant under one budget per process: each tenant's jobs run on its own pool, new or reactivated tenants get workers without a restart, deactivated or parked ones pause. Start it with `Cli::tenant_jobs`, `server::Builder::tenant_jobs` or `TenantJobs::start`; dispatch with `jobs.on(&tenant)` or `jobs.for_org(&org, &pools)`.
+- `JobCtx::tenant` names the tenant and pool a tenant worker runs the job on, and `JobDeadLetter::tenant` the dead job's tenant.
+- `tenancy::logins`: the types for tenant logins on every backend: `LoginDeriver` (with `LoginScope` and `LoginGeneration`), `TenantLogin`, `TenantUrl` and `LoginError` (`TenancyError::Login`). A database scope hashes its server too, so same-named databases on two servers get two logins; `TenantUrl` refuses query keys that re-route the login (`user`, `dbname`, `host`, …).
+- `TenantPools::login_secrets(LoginDeriver)` on every backend; schema roles derive from their org's `login_generation`.
+- `Org.login_generation` (default 0) rotates one tenant's derived login password; the `rustango_orgs` fingerprint includes it, so other pods rebuild that tenant's pools. It is read-only in the admin and the operator console.
+- `ConsoleAccess` (`TenantAdminBuilder::console_access`, `server::Builder::admin_console_access`): `AccessAdmin` (default), `SuperusersOnly` or `AnyActiveUser`. A password or SSO sign-in that lands on the tenant admin without access gets no session and a refusal on the login page (with the tenant's `access_denied_message`); one that lands on an app page keeps its session. `AuthFailureReason::NoAccess`, SSO audit rule `console_access`.
+- Two-factor sign-in for tenant users (`totp`): enrol at `RouteConfig::account_totp_url` (`/account/totp`, `[routes] account_totp_url`); password and SSO console sign-ins then ask for a code at `{login_url}/totp`, and the JWT login takes `totp_code`. Devices live in each tenant's `rustango_user_totp` (system app `rustango_tenancy_user_totp`), sealed under `RUSTANGO_SECRET_KEY`; `reset-user-totp` and `tenancy::reset_user_totp` remove one, and `reseal-tenant-secrets` covers them.
+- `check --deploy` warns when a tenant provider signs users up but no default role grants `auth.access_admin` and no role map or landing rule sends them elsewhere.
+- `ConnectFault::LoginNotAllowed`: the server lets the login in from nowhere here (PostgreSQL `28000`, MySQL `1130`).
+- `RunKind::AdoptLogin` and `RunKind::RotateLogin` for login runs; `rotate_password` rows still read as `RotatePassword`.
+- Database tenants whose URL names their `rgo_t_` login get its password filled in. Pools, `migrate-tenants`, background pools, decommission, `migrate-tenant-storage` and the console's connection test fall back to `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS`'s on a refused password; a missing login is `LoginError::NotEnsured`, a login other than the recorded one `LoginError::RecordMismatch`. The secret is read only for such tenants.
+- `ensure-tenant-roles` covers database tenants on every backend, with `--tenant`, `--check` (read-only; exits non-zero while a tenant is shared or not isolated; logs in as each login and, when it migrates, creates and drops a table), `--adopt` (moves a shared or pre-0.96 tenant to its own derived login without downtime, recreating MySQL views, routines, triggers and events under it and handing Postgres ownership over after the switch), `--rotate` / `--discard-old` (fleet secret rotation) and `--rotate-generation` (one tenant). Adopt and generation runs are recorded (`RunKind::AdoptLogin`, `RunKind::RotateLogin`). A stopped adopt is finished by running it again: objects it dropped are put back first, and after the switch only the hand-over runs. The old login keeps its own `CONNECT` until the hand-over, and MySQL triggers keep their order.
+- `User` and `AdminUser` have `joined_at`, set by the framework on insert and never rewritten by `save`; read it with `joined()`, keep it on trusted imports with `with_joined_at`. `Account::joined_at` / `with_joined_at` carry it, and `check --deploy` counts SSO links older than their account.
+- `PrivilegeReport::version_gate` names why a server's version refuses tenant databases (PostgreSQL before 15). `testkit::matrix::Needs` skips a live arm, printing why, on a server the framework refuses for it (engine v2 on MariaDB, tenant databases before PostgreSQL 15, no MySQL `SYSTEM_USER`).
+- SSO provider rows name the sign-in pages that offer them: `pages` on `SsoProvider` and `SharedSsoProvider` (empty: every page), narrowed per tenant by `SsoSharedOverride.pages`. A page is a `LoginPage`: `TENANT_ADMIN`, `MEMBER`, `ADMIN`, or `LoginPage::new("staff")` for an app's own. Engine v2 ships the columns as three new system apps.
+- `tenancy::sso::list_providers` (a tenant's merged providers as `ProviderButton`s, optionally for one page) and `resolve_provider` (one provider with its link key and effective policy).
+- `MemberAuthConfig` gains `page`, `shared_providers` (default off), `on_sign_in` (an `OnSignIn` hook that gets the signed-in `SsoSignIn` instead of the member cookie) and `error_url` (`?sso_error=<code>`, `SsoFailure` is public).
+- `SsoSignIn::redirect_with_code` and `tenancy::sso_handoff::redeem_app_code`: a signed one-time code for an app's own frontend, in the URL fragment, single use on every replica, bound to the tenant, page and browser; the redeem rechecks the provider and reloads the user.
+- `JwtAuth` serves `POST {prefix}/sso/redeem`: it trades that code for a login pair (`Config::sso_page`, default `member`).
+- `member_sso_router` serves `{login}/providers`, the page's providers as JSON for an app's own sign-in screen.
+- Central SSO callback: a shared provider with `central_callback` on sends every tenant's sign-in through one host (`[tenancy] sso_central_host` / `RUSTANGO_SSO_CENTRAL_HOST`), so the IdP lists one redirect URI. The host hands the browser back to the tenant's `{login}/sso/{slug}/handoff` with a single-use token bound to the tenant, origin, page and browser. No tenant may claim that host, and boot refuses it on the apex or without `Secure` cookies outside dev.
+
+### Changed
+
+- `tenancy::authenticate_user` takes the `TenantSlug` and returns `Authenticated`: a user with a TOTP device comes back as `NeedsCode`, which yields the user only for a right code; its wrong codes count toward the tenant login lock.
+- `tenancy::sso` is public and builds with `tenancy` + `sso` (no longer `admin-sso`), so member-only builds get the shared-provider registry table.
+- A shared provider offered on member pages links accounts by email only when the tenant has an override row for it.
+- The tenant admin login lists nothing when either provider table cannot be read, instead of the other side's rows alone.
+- HTTP Basic refuses a tenant user with a confirmed two-factor device: it cannot carry a code. Confirming a device ends the user's other sessions.
+- `require_access_admin(bool)` and `admin_require_access_admin(bool)` stay as shortcuts: `true` is `ConsoleAccess::AccessAdmin`, `false` `AnyActiveUser`.
+- `create-tenant --server` (and the console, API and webhook equivalents) creates the tenant's derived login through the login service, not a slug login with a random password, and stores its URL without a password.
+- Admin connections (`Pool::connect_admin`, so `ServerAdmin` and saved servers) log no statements, slow ones included: login SQL carries passwords.
+- While `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` is set, every tenant pool on a derived login (schema roles included) is rebuilt after `org_change_settles_within`, not only one on the previous secret after 30 s.
+- Beside a separate migrator, the migrator takes TEMP and `public` CREATE from PUBLIC in the tenant database where it may, before refusing a login that can still create (PostgreSQL 14 and older grant that CREATE to PUBLIC).
+- Schema tenants: a role or PUBLIC that can still create objects is refused as `LoginError::CanCreate` with the revokes to run, read and fixed through the login emitter.
+- Schema tenant roles are set up through the login service: no single transaction but the role's lock, `USAGE` on the schema granted last so a stopped run leaves nothing usable, the password set only when the role refuses it, and a role holding more than its plan refused with the revokes; every set-up, first pool included, takes back what a role holds on another tenant's schema; set-up runs on the connection holding the lock, so a one-connection registry pool works.
+- Login DDL, grants and catalog reads moved off `Dialect` into one backend emitter per server; `ServerAdmin` reads the server's settings once at connect, and MySQL grants spell `_` in a database name as `partial_revokes` reads it.
+- PostgreSQL `28000` (pg_hba.conf) is `ConnectFault::LoginNotAllowed`, no longer `AuthFailed`; only a wrong password falls back to the previous role secret.
+- Beside a separate migrator, a shared app login hands over only what it owns in the tenant's database, one object at a time; `REASSIGN OWNED` (which takes its other databases too) runs only for the tenant's derived login. The step runs through the login emitter.
+- A purge drops a tenant's login through the login service, refusing while it still owns objects elsewhere; a tenant on its derived login has its database dropped by the saved server's admin, and on MySQL every login's grants on the dropped siblings are revoked, so a reclaimed name inherits none.
+- A reclaimed interrupted create drops the login its record names, when it names one, not one derived from the database name.
+- A debug-build fleet `dbmigrate` needs about 1.25 MiB of stack, down from about 2.3 MiB: the CLI dispatchers and run steps build their futures on the heap.
+- A Postgres or MySQL `url_template` with no user logs in as each tenant's derived login (made by `ensure-tenant-roles`), not as the server's default user.
+- M2M `set` deletes only the links that go and inserts only new ones, so a kept link keeps its row; the same for `generic_m2m`. `add` and `set` stamp `auto_now*` and `default_uuid_v7` columns of a through model.
+- `truncate` empties a `schema = "…"` model's own table instead of refusing it, and a shared schema alias refuses it like any other write; `truncate_cascade` still refuses such a model.
+- Engine v1 `makemigrations` indexes each new foreign key that no index, unique column or primary key covers (`<table>_<column>_idx`), as engine v2 does. Existing foreign keys are left as they are.
+- `migrate` and `dbmigrate apply` create `rustango_jobs` and `rustango_jobs_failed` (on each tenant under tenancy) when the `jobs-postgres` feature is on, and bring an older job table up to date, so a queue needs no `ensure_table` at boot.
+- `dbmigrate make` lists the models it read, by app, and warns on an app with no registered model (the linker drops a model nothing references).
+- Migrations v2: `make --fill` on PostgreSQL and MySQL keeps the value as the new NOT NULL column's default until the contract file drops it, so code deployed before the change keeps inserting. A value that cannot be a default on every backend is refused (use `--no-split` for the one-step fill). A fill on a nullable or defaulted column stays one file: the fill is a temporary default, ended in the same file. `status` shows a pending contract file's expand age, `check --drift` notes the temporary default, and MySQL drops or sets a literal default without rebuilding the table.
+- Migrations v2 refuses PostgreSQL before 11 and MySQL before 8.0.16 (MySQL's floor was documented but not checked).
+- Migrations v2: ledger rows of a linked library or a framework app with no files in this build warn instead of blocking a run.
+- Migrations v2 `make` maps a JSON default `'{}'::jsonb` / `'[]'::jsonb` to `portable_default` when one raw string cannot serve every configured backend.
+- A project with no migration file yet that declares `[migrate] engine = "v2"` in its `config/` is an engine v2 project to every engine check, also before the CLI loads settings (`server::Builder::migrate`, `startapp`, menus).
+- The admin stylesheet is a file, `<static_url>/theme.css`, with its fonts under `<static_url>/fonts/`, served by the bare and the tenant admin.
+- Every admin page has `<meta name="viewport">`, so phones get the mobile layout.
+- The 403 and table-not-migrated admin pages share the new layout instead of unstyled HTML.
+- Past the count cap a list shows "10,000+ rows", a pager without a last page, and facets without counts (bools and choices from the schema, FK values from the target table); no GROUP BY runs over the big table.
+- `JobQueue` is split into `JobRegistry` (`register`, `register_with`) and `JobSink` (`dispatch`, `enqueue`, `dispatch_at`, `cancel`); `JobQueue` keeps `start`, `shutdown` and `pending_count`. The email and webhook job helpers take the narrower trait.
+- `register_with` closures receive the run's `JobCtx`: `|job: T, ctx: JobCtx|`.
+
+### Removed
+
+- `rotate-tenant-password`, `server_tenant::rotate_tenant_password` / `rotate_password_recorded` / `rotate_password_in_run`, `TenantProvisioner::rotate_password_in_run` and the console's "Rotate database password" button: tenant passwords are derived now; `ensure-tenant-roles --adopt` moves a tenant onto its derived login and `--rotate-generation` rotates it.
+
+### Fixed
+
+- m2m `set` on MySQL no longer fails with a duplicate key when a concurrent `add` commits the same link: its re-check is a locking read.
+- A job queued inside a block on another pool wakes its worker after its own pool's block commits.
+- `Builder::ledger` refuses a name only for engine v1's own tables; engine v2's longer table names are checked when its ledger is created.
+- A project whose migration files decide the engine no longer reads `config/` for it, so a config that does not load fails only a project with no files.
+- Adopt and a generation bump store a derived login's URL without its password, so a secret rotation no longer strands the tenant; `ensure-tenant-roles` and `--adopt` strip a password an earlier run stored.
+- A `--server` create and its dry run derive the login from `TenantPools::login_secrets`, not only the environment.
+- `ensure-tenant-roles` and `--adopt` refuse when another tenant cannot be read (its grants could not be taken back), and read every tenant once per run.
+- The tenant admin sidebar links "Pending sign-ups" for signed-in users who may decide them.
+- `migrate-tenant-storage --dry-run` checks the source login again, without connecting.
+- `JwtAuth`'s `POST /sso/redeem` asks an enrolled user for `totp_code` (`RedeemInput` has the field), through the tenant login's code lock; a missing or wrong code leaves the app code unspent.
+- The central SSO host's start clears older flow cookies and is refused while the client's SSO limit is spent.
+- An SSO user refused console access at the code step, or after a central sign-in, gets the same SSO refusal audit and notice as at the callback.
+- The SSO stale-link check reads `joined_at`, not the app-set `created_at`: editing or importing `created_at` no longer drops a user's links. `loaddata` of a dump without `joined_at` copies `created_at`, as the upgrade does on both engines.
+- One permission-fault classifier (PostgreSQL 42501, MySQL 1044/1142/1143/1227/1410, SQLite PERM/READONLY/AUTH) serves tenant jobs, server admin, connect diagnosis and temp tables. A MySQL tenant login with no rights on the job tables is now `denied`, not `not_migrated` forever, and the log names the fix that fits (`ensure-tenant-roles` only for PostgreSQL schema roles).
+- A default-only `alter_column` to an expression default such as `CURRENT_TIMESTAMP(6)` applies on MySQL (it failed with a syntax error); only a literal default uses `ALTER COLUMN … SET DEFAULT`, so PostgreSQL, MySQL and SQLite end in the same state.
+- A `min`/`max` validation error reads as words ("value 3000 is not between 1450 and 2100") instead of showing `Some(..)`.
+- The admin home and list Add links follow the add permission and `add` hook, not the change permission.
+- A list past the count cap no longer fails on Postgres when its active FK facet value is past the shown ones.
+- A model on an auto-created m2m junction's table: engine v2 `make` wrote the bare junction in its place (inserts then failed on the missing columns) and engine v1 created the table twice. Both refuse it now and name the fix.
+- Engine v1 no longer drops a junction with its rows when it becomes a model's table (or back); it refuses the change.
+- Migrations v2: `make --rebase --app <app>` of a database-alias app checks that alias's ledger, and only rows of the file's own app.
+- Migrations v2: drift checks compare PostgreSQL `timestamp(N)` / `time(N)` with or without time zone correctly, and see a case-only change to MySQL enum values.
+- Migrations v2: the MySQL catalog reader no longer reads a view as a table. It and `inspectdb` count MariaDB system-versioned tables as tables.
+- An audited `schema = "…"` model's `truncate` / `truncate_cascade` emptied the same-named table in the connection's own database.
+- Engine v1 records a rollback that fails part way and refuses to run it again (`MigrateError::RollbackUnfinished`); a failure inside a non-atomic migration's first operation is recorded too.
+- `manage migrate` returns `PartiallyApplied` / `Unfinished` typed after the system chain or another app folder applied, not as text.
+- Engine v2 `adopt` refuses a database with an engine v1 migration or rollback recorded as unfinished.
+- A ledger name whose marker or engine v2 tables would pass 63 bytes is refused instead of failing on MySQL and colliding on Postgres.
+- Creating a tenant refuses a sibling name that is an existing off-pattern tenant's database; its first run would have adopted it.
+- Boot-time `ensure_table` helpers (job queue, content types, audit, TOTP, passkeys and the rest) look up their indexes first and create only the missing ones, so a boot no longer queues behind an open write on PostgreSQL.
+- A fleet migrate no longer looks up the URL of each database tenant whose schema-alias names are all claimed.
+- Nine CSS variables the templates used were never defined (the login button text was black on the brand colour).
+- Required fields are no longer red before the user types.
+- `[brand] primary_color` on the error pages no longer needs the `tenancy` feature.
+- A PostgreSQL tenant purge refuses new connections to the database before it ends the tenant's sessions, so another pod reconnecting no longer makes the drop fail half-way.
+- Schema tenant roles can use tables a second login makes (the app beside a `[migrate]` login, as `ddl_pool` does), in the tenant schema and its sibling schemas, and role set-up and sibling grants no longer fail on a table another login owns. Ledgers stay read-only to the tenant role whichever login creates them.
+- `TenantDbError::Busy` and `TenantDbError::LeftClosed` (new): a drop whose own sessions kept the database busy, and one that could not let new sessions in again after failing.
+- `with_tenant` and `for_each_tenant` use the tenant's cached pool, or a small pool of their own closed after the step, so a sweep over more tenants than the cache holds no longer evicts busy tenants' request pools.
+- A MySQL job claim runs at READ COMMITTED, so workers polling a busy queue no longer hold up dispatch inserts with gap locks.
+- A job's stored schema-alias names no longer override those of the tenant it runs on; a queue stores the target pool's names.
+- Outside the server, `with_tenant`, `for_each_tenant` and tenant job workers ran on a tenant parked by a failed migration; they refuse it now in any binary.
+
 ## [0.95.0] — 2026-12-12
 
 The last release that breaks the API before 1.0.0; see UPGRADING.md. Thanks to [Aleksandr Pastukhanov](https://github.com/apastukhanov), who led migrations engine v2. **Upgrade step:** roles now have a `managed` flag, false on existing rows. Seeds and SSO role maps refuse an unmanaged role, so after `migrate` adopt each role they name with `manage adopt-role <tenant> <name>` (or tick Managed as a superuser).

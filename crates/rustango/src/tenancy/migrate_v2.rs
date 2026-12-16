@@ -9,7 +9,7 @@ use super::pools::TenantPools;
 use crate::core::tenant::{Org, StorageMode};
 use crate::migrate::places::Placement;
 use crate::migrate::v2::run::{self, Options, RunAs};
-use crate::migrate::LockScope;
+use crate::migrate::{boxed, LockScope};
 use crate::tenancy::TenantDb;
 
 /// One tenant's v2 run: how to reach it, its lock and its login role. No
@@ -33,12 +33,17 @@ enum Conn {
         path: super::pools::TenantSearchPath,
         timeout: std::time::Duration,
     },
-    /// The tenant database as the migrator login.
-    Migrator { url: String, login: MigratorLogin },
-    /// The tenant database as its own login, never through the app's cached
-    /// pool: the fleet's connections follow `--parallel` (8.3).
-    Direct {
+    /// The tenant database as the migrator login, beside the tenant's `app` login.
+    Migrator {
         url: String,
+        login: MigratorLogin,
+        app: super::logins::AppLogin,
+    },
+    /// The tenant database as its own login, never through the app's cached
+    /// pool: the fleet's connections follow `--parallel` (8.3). A derived
+    /// login falls back to the previous secret as the pools do.
+    Direct {
+        login: super::logins::PoolLogin,
         timeout: std::time::Duration,
     },
 }
@@ -68,18 +73,24 @@ impl Target {
     pub(crate) async fn open(&self) -> Result<Open, TenancyError> {
         let pool = match &self.conn {
             #[cfg(feature = "postgres")]
-            Conn::Schema { url, path, timeout } => {
-                schema_only_pool(url, path, *timeout).await?.into()
+            Conn::Schema { url, path, timeout } => boxed(|| schema_only_pool(url, path, *timeout))
+                .await?
+                .into(),
+            Conn::Migrator { url, login, .. } => {
+                boxed(|| connect_step(url, Some(login), None)).await?
             }
-            Conn::Migrator { url, login } => connect_step(url, Some(login), None).await?,
-            Conn::Direct { url, timeout } => connect_step(url, None, Some(*timeout)).await?,
+            Conn::Direct { login, timeout } => {
+                let (org, timeout) = (&self.org, *timeout);
+                boxed(|| {
+                    login.connect(&self.slug, move |url| async move {
+                        let url = super::pools::tag_org_url(org, &url);
+                        boxed(|| connect_step(&url, None, Some(timeout))).await
+                    })
+                })
+                .await?
+            }
         };
         Ok(Open { pool })
-    }
-
-    /// Whether the fleet logs in as the migrator, not the tenant.
-    fn as_migrator(&self) -> bool {
-        matches!(self.conn, Conn::Migrator { .. })
     }
 
     /// Rows in the tenant's siblings for its own login, when another login
@@ -93,7 +104,7 @@ impl Target {
                     user: role.clone(),
                     host: None,
                 },
-                rights: crate::sql::server::SiblingRights::Rows,
+                rights: crate::sql::server::Rights::Rows,
             })
     }
 }
@@ -214,7 +225,11 @@ async fn target_with<DB: TenantDb>(
             )
             .await?;
             // Named only: [`prepare`] sets it up for a tenant with work.
-            let role = pg.tenant_role(&schema).await?.map(|r| r.name);
+            let generation = super::logins::LoginGeneration::of(org)?;
+            let role = pg
+                .tenant_role(generation, &schema)
+                .await?
+                .map(|r| r.name().to_owned());
             return Ok(Some(Target {
                 slug: org.slug.clone(),
                 org: org.clone(),
@@ -233,9 +248,12 @@ async fn target_with<DB: TenantDb>(
         });
     }
     let _ = (registry_url, setup);
+    let login = pools.pool_login(org).await?;
     if let Some(m) = migrator {
-        let url = pools.resolved_database_url(org).await?;
+        // The migrator's own password replaces the tenant's in `connect_step`.
+        let url = login.url().to_owned();
         if let Some(tenant_login) = other_login(&url, m)? {
+            let app = super::logins::AppLogin::of(&login, &tenant_login)?;
             return Ok(Some(Target {
                 slug: org.slug.clone(),
                 org: org.clone(),
@@ -244,6 +262,7 @@ async fn target_with<DB: TenantDb>(
                 conn: Conn::Migrator {
                     url,
                     login: m.clone(),
+                    app,
                 },
             }));
         }
@@ -254,7 +273,7 @@ async fn target_with<DB: TenantDb>(
         scope: LockScope::Session,
         role: None,
         conn: Conn::Direct {
-            url: pools.tagged_database_url(org).await?,
+            login,
             timeout: pools.pool_config().database_pool_acquire_timeout,
         },
     }))
@@ -294,54 +313,26 @@ async fn connect_step(
     Ok(pool)
 }
 
-#[allow(clippy::unused_async)]
+/// Each backend in its own boxed future: one frame holding all three
+/// connects is large in debug builds.
 async fn open_step(
     url: &str,
     login: Option<&MigratorLogin>,
     timeout: Option<std::time::Duration>,
 ) -> Result<crate::sql::Pool, TenancyError> {
-    let _ = (login, timeout);
+    let _ = timeout;
     match crate::core::tenant::BackendKind::of_url(url) {
         #[cfg(feature = "mysql")]
         Some(crate::core::tenant::BackendKind::MySql) => {
-            let mut opts = crate::sql::mysql_connect_options(url)?;
-            if let Some(m) = login {
-                opts = opts.username(&m.user).password(&m.password);
-            }
-            let mut po = sqlx::mysql::MySqlPoolOptions::new().max_connections(2);
-            if let Some(t) = timeout {
-                po = po.acquire_timeout(t);
-            }
-            first_connect(sqlx::ConnectOptions::connect(&opts), timeout).await?;
-            Ok(po.connect_with(opts).await?.into())
+            boxed(|| open_mysql(url, login, timeout)).await
         }
         #[cfg(feature = "postgres")]
         Some(crate::core::tenant::BackendKind::Postgres) => {
-            let mut opts: sqlx::postgres::PgConnectOptions = url.parse()?;
-            let mut po = sqlx::postgres::PgPoolOptions::new().max_connections(2);
-            if let Some(m) = login {
-                opts = opts.username(&m.user).password(&m.password);
-                po = po.after_connect(|conn, _| {
-                    Box::pin(async move {
-                        use sqlx::Executor as _;
-                        conn.execute(sqlx::raw_sql(MIGRATOR_PATH)).await.map(drop)
-                    })
-                });
-            }
-            if let Some(t) = timeout {
-                po = po.acquire_timeout(t);
-            }
-            first_connect(sqlx::ConnectOptions::connect(&opts), timeout).await?;
-            Ok(po.connect_with(opts).await?.into())
+            boxed(|| open_postgres(url, login, timeout)).await
         }
         #[cfg(feature = "sqlite")]
         Some(crate::core::tenant::BackendKind::Sqlite) if login.is_none() => {
-            let url = super::pools::ensure_sqlite_creates(url);
-            let mut po = sqlx::sqlite::SqlitePoolOptions::new().max_connections(2);
-            if let Some(t) = timeout {
-                po = po.acquire_timeout(t);
-            }
-            Ok(po.connect(&url).await?.into())
+            boxed(|| open_sqlite(url, timeout)).await
         }
         _ if login.is_some() => Err(TenancyError::Validation(format!(
             "{} is set, but this tenant's backend has no logins",
@@ -352,6 +343,61 @@ async fn open_step(
             url.split(':').next().unwrap_or_default()
         ))),
     }
+}
+
+#[cfg(feature = "mysql")]
+async fn open_mysql(
+    url: &str,
+    login: Option<&MigratorLogin>,
+    timeout: Option<std::time::Duration>,
+) -> Result<crate::sql::Pool, TenancyError> {
+    let mut opts = crate::sql::mysql_connect_options(url)?;
+    if let Some(m) = login {
+        opts = opts.username(&m.user).password(&m.password);
+    }
+    let mut po = sqlx::mysql::MySqlPoolOptions::new().max_connections(2);
+    if let Some(t) = timeout {
+        po = po.acquire_timeout(t);
+    }
+    first_connect(sqlx::ConnectOptions::connect(&opts), timeout).await?;
+    Ok(po.connect_with(opts).await?.into())
+}
+
+#[cfg(feature = "postgres")]
+async fn open_postgres(
+    url: &str,
+    login: Option<&MigratorLogin>,
+    timeout: Option<std::time::Duration>,
+) -> Result<crate::sql::Pool, TenancyError> {
+    let mut opts: sqlx::postgres::PgConnectOptions = url.parse()?;
+    let mut po = sqlx::postgres::PgPoolOptions::new().max_connections(2);
+    if let Some(m) = login {
+        opts = opts.username(&m.user).password(&m.password);
+        po = po.after_connect(|conn, _| {
+            Box::pin(async move {
+                use sqlx::Executor as _;
+                conn.execute(sqlx::raw_sql(MIGRATOR_PATH)).await.map(drop)
+            })
+        });
+    }
+    if let Some(t) = timeout {
+        po = po.acquire_timeout(t);
+    }
+    first_connect(sqlx::ConnectOptions::connect(&opts), timeout).await?;
+    Ok(po.connect_with(opts).await?.into())
+}
+
+#[cfg(feature = "sqlite")]
+async fn open_sqlite(
+    url: &str,
+    timeout: Option<std::time::Duration>,
+) -> Result<crate::sql::Pool, TenancyError> {
+    let url = super::pools::ensure_sqlite_creates(url);
+    let mut po = sqlx::sqlite::SqlitePoolOptions::new().max_connections(2);
+    if let Some(t) = timeout {
+        po = po.acquire_timeout(t);
+    }
+    Ok(po.connect(&url).await?.into())
 }
 
 /// One connection opened and closed before the pool: sqlx's pool retries a
@@ -557,12 +603,14 @@ pub(crate) async fn run_fleet<DB: TenantDb>(
             run::STOPPED_WAITING.to_owned(),
         ))
     };
-    let locked = run::fleet_locked(&registry, || async {
-        if lock.took_lock() {
-            return Ok(Err(stopped()));
-        }
-        // Boxed: the fleet future is large in debug builds.
-        Ok(Box::pin(fleet_body(pools, &registry, dir, registry_url, fo)).await)
+    // Boxed: the fleet futures are large in debug builds.
+    let locked = boxed(|| {
+        run::fleet_locked(&registry, || async {
+            if lock.took_lock() {
+                return Ok(Err(stopped()));
+            }
+            Ok(boxed(|| fleet_body(pools, &registry, dir, registry_url, fo)).await)
+        })
     });
     let wait = async {
         match fo.stale_after {
@@ -572,7 +620,7 @@ pub(crate) async fn run_fleet<DB: TenantDb>(
                 r = crate::migrate::with_lock_timeout(std::time::Duration::MAX, locked) => {
                     r.map_err(TenancyError::from)
                 }
-                e = stale_fleet_holder(&registry, stale, lock.held()) => Err(e),
+                e = boxed(|| stale_fleet_holder(&registry, stale, lock.held())) => Err(e),
             },
         }
     };
@@ -795,16 +843,18 @@ async fn fleet_body<DB: TenantDb>(
     .await?;
     let run_id = report.run_id.clone();
     // Boxed: the fleet future is large in debug builds.
-    let work = Box::pin(fleet_work(
-        pools,
-        registry,
-        &project,
-        registry_url,
-        fo,
-        orgs,
-        unknown,
-        &mut report,
-    ));
+    let work = boxed(|| {
+        fleet_work(
+            pools,
+            registry,
+            &project,
+            registry_url,
+            fo,
+            orgs,
+            unknown,
+            &mut report,
+        )
+    });
     // Beats start once the record is open: before, a dead run's record keeps
     // its last beat, which its takeover reads.
     let result = beating(registry, fo.heartbeat_every, work).await;
@@ -908,7 +958,7 @@ async fn fleet_work<DB: TenantDb>(
     // Every tenant's names claimed before any tenant runs (the claims
     // table is the registry chain's, as are the schemas the taken set reads).
     let taken = super::siblings::Taken::build(registry).await?;
-    Box::pin(super::siblings::backfill(pools, &taken)).await?;
+    boxed(|| super::siblings::backfill(pools, &taken)).await?;
     let registry_applied = run::applied_ids(registry, &reg)
         .await
         .map_err(migrate_err)?;
@@ -956,13 +1006,14 @@ async fn fleet_rounds<DB: TenantDb>(
     // setup) keeps its contract files off.
     let mut round_base = 0;
     loop {
+        // Each step boxed: a debug fleet future would else nest past 2 MiB of stack.
         if !std::mem::replace(&mut planned, false) {
-            fleet.refuse_blockers(&surveyed).await?;
+            boxed(|| fleet.refuse_blockers(&surveyed)).await?;
         }
         let (current, work): (Vec<Surveyed>, Vec<Surveyed>) = std::mem::take(&mut surveyed)
             .into_iter()
             .partition(|s| s.current);
-        fleet.record_current(&current, report).await?;
+        boxed(|| fleet.record_current(&current, report)).await?;
         // Contract files only once every tenant reached its expand head.
         let gated = !fo.allow_mixed_heads
             && work.iter().any(|s| {
@@ -975,7 +1026,7 @@ async fn fleet_rounds<DB: TenantDb>(
         // Schemas and login roles are set up only now, for tenants with work.
         let mut ready = Vec::new();
         for s in work {
-            match setup(pools, s, registry_url, fo.migrator.as_ref()).await {
+            match boxed(|| setup(pools, s, registry_url, fo.migrator.as_ref())).await {
                 Ok(Some(t)) => ready.push(t),
                 Ok(None) => {}
                 Err(o) => {
@@ -1030,7 +1081,7 @@ async fn fleet_rounds<DB: TenantDb>(
                         .extend(canaries[n..].iter().chain(&rest).map(|t| t.slug.clone()));
                     break;
                 }
-                let out = fleet.migrate_one(t, expand).await?;
+                let out = boxed(|| fleet.migrate_one(t, expand)).await?;
                 let failed = out.error_class.is_some();
                 if failed {
                     bump(1);
@@ -1063,7 +1114,7 @@ async fn fleet_rounds<DB: TenantDb>(
                 if fo.max_failures.is_some_and(|m| failures.load(SeqCst) > m) {
                     return Ok(Err((t.slug.clone(), false)));
                 }
-                fleet.migrate_one(t, expand).await.map(Ok)
+                boxed(|| fleet.migrate_one(t, expand)).await.map(Ok)
             }))
             .buffered(fleet.parallel);
             while let Some(out) = stream.next().await {
@@ -1107,7 +1158,7 @@ async fn fleet_rounds<DB: TenantDb>(
             break;
         }
         // Tenants provisioned while the fleet ran: migrate them too, until none is new.
-        let fresh: Vec<Org> = fleet_orgs(registry, fo)
+        let fresh: Vec<Org> = boxed(|| fleet_orgs(registry, fo))
             .await?
             .0
             .into_iter()
@@ -1116,14 +1167,16 @@ async fn fleet_rounds<DB: TenantDb>(
         if fresh.is_empty() {
             break;
         }
-        let (s, unreachable) = survey_all(
-            pools,
-            &fresh,
-            registry_url,
-            fo.migrator.as_ref(),
-            fleet.project,
-            fleet.parallel,
-        )
+        let (s, unreachable) = boxed(|| {
+            survey_all(
+                pools,
+                &fresh,
+                registry_url,
+                fo.migrator.as_ref(),
+                fleet.project,
+                fleet.parallel,
+            )
+        })
         .await;
         round_base = failures.load(SeqCst);
         bump(unreachable.len());
@@ -1484,22 +1537,24 @@ async fn prepare<DB: TenantDb>(pools: &TenantPools<DB>, t: &Target) -> Result<()
         if let Some(pg) =
             (pools as &dyn std::any::Any).downcast_ref::<TenantPools<sqlx::Postgres>>()
         {
-            pg.ensure_tenant_role(schema).await?;
+            let generation = super::logins::LoginGeneration::of(&t.org)?;
+            pg.ensure_tenant_role(generation, schema).await?;
         }
     }
     let _ = (pools, t);
     Ok(())
 }
 
-/// PG database mode with a separate migrator: the migrator owns the
-/// tenant's objects and the tenant login keeps rows only (8.1).
-async fn secure_migrator(pool: &crate::sql::Pool, login: Option<&str>) -> Result<(), TenancyError> {
-    #[cfg(feature = "postgres")]
-    if let (crate::sql::Pool::Postgres(pg), Some(login)) = (pool, login) {
-        return super::schema_role::secure_database_login(pg, login).await;
-    }
-    let _ = (pool, login);
-    Ok(())
+/// Database mode with a separate migrator: the migrator owns the tenant's
+/// objects and the tenant login keeps rows only (8.1).
+async fn secure_migrator(pool: &crate::sql::Pool, target: &Target) -> Result<(), TenancyError> {
+    let Conn::Migrator { url, app, .. } = &target.conn else {
+        return Ok(());
+    };
+    let server = crate::sql::server::ServerHost::of_url(url)
+        .ok_or(super::logins::UrlProblem::NoHost)
+        .map_err(super::logins::LoginError::from)?;
+    Ok(super::logins::secure_beside_migrator(pool, app, &server).await?)
 }
 
 /// `target`'s ledgers read on a connection closed after. A migrator
@@ -1509,14 +1564,12 @@ async fn survey_target(
     target: Target,
     project: &crate::migrate::v2::load::Project,
 ) -> Result<Surveyed, (String, TenancyError)> {
-    let open = match target.open().await {
+    let open = match boxed(|| target.open()).await {
         Ok(o) => o,
         Err(e) => return Err((target.slug, e)),
     };
     let s = async {
-        if target.as_migrator() {
-            secure_migrator(&open.pool, target.role.as_deref()).await?;
-        }
+        secure_migrator(&open.pool, &target).await?;
         run::survey(&open.pool, project, &tenant_opts(&target))
             .await
             .map_err(migrate_err)
@@ -1692,7 +1745,7 @@ impl Fleet<'_> {
         cache_put(self.registry, &t.slug, "running", None, None, self.run_id).await?;
         let (ran, head) = match t.open().await {
             Ok(open) => {
-                let r = self.run_open(t, &open.pool, expand).await;
+                let r = boxed(|| self.run_open(t, &open.pool, expand)).await;
                 open.close().await;
                 r
             }
@@ -1767,7 +1820,7 @@ impl Fleet<'_> {
         pool: &crate::sql::Pool,
         expand: bool,
     ) -> (Result<Vec<String>, (&'static str, String)>, Option<String>) {
-        let ran = match self.prepared(t, pool).await {
+        let ran = match boxed(|| self.prepared(t, pool)).await {
             Err(e) => Err(e),
             Ok(placement) => {
                 let opts = self.opts(t, false, expand);

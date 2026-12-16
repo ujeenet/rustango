@@ -101,6 +101,11 @@ use crate::tenancy::TenancyError;
 /// [`crate::auth::decorators::permission_required`].
 pub const ACCESS_ADMIN_CODENAME: &str = "auth.access_admin";
 
+/// The permission that approves or rejects SSO sign-ups. Superusers always may.
+/// Here, not in `auth::sso`, because the seed below names it.
+#[cfg(feature = "sso")]
+pub const APPROVE_SIGNUP_CODENAME: &str = "sso.approve_signup";
+
 /// Logical "table" prefix used when seeding non-model-bound codenames
 /// into `rustango_permissions`. The auto-admin model-CRUD codenames
 /// use the model's actual table name; reserved cross-cutting
@@ -1838,6 +1843,14 @@ pub async fn auto_create_permissions(pool: &crate::sql::Pool) -> Result<(), Tena
         AUTH_NAMESPACE,
         ACCESS_ADMIN_CODENAME,
         "Can access framework admin",
+    )
+    .await?;
+    #[cfg(feature = "sso")]
+    seed_reserved_codename(
+        pool,
+        "rustango_sso_pending_signups",
+        APPROVE_SIGNUP_CODENAME,
+        "Can approve SSO sign-ups",
     )
     .await?;
     for (codename, name) in [

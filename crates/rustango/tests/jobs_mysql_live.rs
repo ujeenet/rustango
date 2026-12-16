@@ -19,7 +19,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use rustango::jobs::pg::PgJobQueue;
-use rustango::jobs::{Job, JobError, JobQueue};
+use rustango::jobs::{Job, JobError, JobQueue, JobRegistry, JobSink};
 use rustango::sql::Pool;
 use serde::{Deserialize, Serialize};
 
@@ -62,6 +62,16 @@ impl Job for MysqlDispatchInc {
     const NAME: &'static str = "mysql_live:dispatch_inc";
     async fn run(&self) -> Result<(), JobError> {
         RAN_DISPATCH.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct MysqlClaimNoop;
+
+impl Job for MysqlClaimNoop {
+    const NAME: &'static str = "mysql_live:claim_noop";
+    async fn run(&self) -> Result<(), JobError> {
         Ok(())
     }
 }
@@ -194,5 +204,78 @@ async fn pending_count_decreases_as_workers_run_on_mysql() {
         RAN_PENDING.load(Ordering::SeqCst),
         3,
         "all three jobs should have run"
+    );
+}
+
+/// A claim runs at READ COMMITTED, so it takes no gap locks: workers
+/// polling a queue whose rows are all locked never hold up a dispatch's
+/// insert. Sampled from `innodb_trx` while the claims loop.
+#[tokio::test]
+async fn claims_take_no_gap_locks_on_mysql() {
+    let _serial = serial_lock().lock().await;
+    let Some(pool) = mysql_pool().await else {
+        return;
+    };
+    #[allow(irrefutable_let_patterns)]
+    let Pool::Mysql(my) = &pool
+    else {
+        unreachable!()
+    };
+    let busy = chrono::Utc::now();
+    for _ in 0..3 {
+        sqlx::query(
+            "INSERT INTO rustango_jobs (name, payload, max_attempts, locked_at, locked_by) \
+             VALUES ('busy', '{}', 5, ?, 'elsewhere')",
+        )
+        .bind(busy)
+        .execute(my)
+        .await
+        .expect("a locked row");
+    }
+    let q = PgJobQueue::with_workers(pool.clone(), 4).poll_interval(Duration::from_millis(5));
+    q.register::<MysqlClaimNoop>().await;
+    q.start().await;
+    let mut levels = std::collections::BTreeSet::new();
+    let mut slowest = Duration::ZERO;
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(2) {
+        let seen: Vec<String> = sqlx::query_scalar(
+            "SELECT t.trx_isolation_level FROM information_schema.innodb_trx t \
+             JOIN information_schema.processlist p ON p.id = t.trx_mysql_thread_id \
+             WHERE p.db = DATABASE() AND p.id <> CONNECTION_ID()",
+        )
+        .fetch_all(my)
+        .await
+        .expect("innodb_trx");
+        levels.extend(seen);
+        // InnoDB refreshes `innodb_trx` only when it was last read 0.1 s ago.
+        tokio::time::sleep(Duration::from_millis(110)).await;
+        let t = std::time::Instant::now();
+        sqlx::query("INSERT INTO rustango_jobs (name, payload, max_attempts, run_at) VALUES ('later', '{}', 5, ?)")
+            .bind(chrono::Utc::now() + chrono::Duration::hours(1))
+            .execute(my)
+            .await
+            .expect("insert");
+        slowest = slowest.max(t.elapsed());
+        // A due row to claim: a claim that locks a row is one InnoDB lists.
+        sqlx::query(
+            "INSERT INTO rustango_jobs (name, payload, max_attempts, run_at) \
+             VALUES ('mysql_live:claim_noop', 'null', 5, ?)",
+        )
+        .bind(chrono::Utc::now() - chrono::Duration::seconds(1))
+        .execute(my)
+        .await
+        .expect("a due row");
+    }
+    q.shutdown().await;
+    assert!(!levels.is_empty(), "no claim was seen in flight");
+    assert_eq!(
+        levels.into_iter().collect::<Vec<_>>(),
+        ["READ COMMITTED"],
+        "a claim ran at another level"
+    );
+    assert!(
+        slowest < Duration::from_millis(200),
+        "an insert waited {slowest:?}"
     );
 }

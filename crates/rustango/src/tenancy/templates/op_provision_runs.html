@@ -1,7 +1,10 @@
 {% extends "op_layout.html" %}
 {% block title %}Provisioning runs — {{ brand_name | default(value='Rustango Operator Console') }}{% endblock %}
+{% block crumbs %}
+<li><a href="{{ console_prefix }}/orgs">Organizations</a></li>
+<li aria-current="page">Provisioning runs</li>
+{% endblock crumbs %}
 {% block content %}
-<p class="breadcrumb"><a href="{{ console_prefix }}/orgs">Organizations</a><span class="sep">/</span>Provisioning runs</p>
 <h1>Provisioning runs</h1>
 <p class="lead">Every attempt to stand up a tenant, newest first —
 including the ones that failed, which leave the tenant inactive until

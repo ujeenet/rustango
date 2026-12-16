@@ -236,16 +236,17 @@ fn schema_alias_refusals_are_typed() {
     ));
 }
 
-/// Truncate cannot name a table in another database: refused before any SQL.
+/// A cascading truncate cannot find what references a table in another
+/// database: refused before any SQL.
 #[tokio::test]
-async fn truncate_refuses_a_table_in_another_database() {
+async fn truncate_cascade_refuses_a_table_in_another_database() {
     let pool = memory().await;
-    let err = Far::truncate(&pool).await.unwrap_err();
+    let err = Far::truncate_cascade(&pool).await.unwrap_err();
     assert!(
         matches!(
             err,
             ExecError::QualifiedTableUnsupported {
-                operation: "truncate",
+                operation: "truncate_cascade",
                 ..
             }
         ),

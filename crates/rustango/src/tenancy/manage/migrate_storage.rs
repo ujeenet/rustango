@@ -123,12 +123,9 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
     }
     // Secret references (`env://…`) resolve to connect; only the
     // reference is printed and stored (#2384).
-    let (source_ref, source_url) = match current {
-        StorageMode::Schema => (registry_url.to_owned(), registry_url.to_owned()),
-        StorageMode::Database => (
-            org.database_url.clone().unwrap_or_default(),
-            pools.resolved_database_url(&org).await?,
-        ),
+    let source_ref = match current {
+        StorageMode::Schema => registry_url.to_owned(),
+        StorageMode::Database => org.database_url.clone().unwrap_or_default(),
     };
     let source_schema = match current {
         StorageMode::Schema => Some(SchemaName::existing(org.effective_schema())?),
@@ -192,10 +189,25 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
         writeln!(writer, "  target: {}", shown(&target_ref))?;
     }
 
+    // The source login resolves without connecting, so the dry run checks it too.
+    let source_login = match current {
+        StorageMode::Schema => None,
+        StorageMode::Database => Some(pools.pool_login(&org).await?),
+    };
     if parsed.dry_run {
         writeln!(writer, "  [dry-run] no changes — exit.")?;
         return Ok(());
     }
+    // Connects, so after every refusal above.
+    let source_url = match source_login {
+        None => registry_url.to_owned(),
+        // Mid-rotation a derived login may still be on the previous secret.
+        Some(login) => {
+            login
+                .live_url(&org.slug, std::time::Duration::from_secs(10))
+                .await?
+        }
+    };
     // Sealed like a created tenant's; after the dry-run, which stores nothing.
     let target_stored = match parsed.target {
         StorageMode::Database => Some(
@@ -280,13 +292,14 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
         .get()
         .copied()
         .ok_or_else(|| TenancyError::Validation("Org row has no PK".into()))?;
+    let generation = crate::tenancy::logins::LoginGeneration::of(&org)?;
     let slug = &parsed.slug;
     // Before going offline, so Ctrl-C reaches the code that comes back.
     let mut interrupt = Interrupt::listen()?;
     // Created now, refused like `create-tenant` if it exists: a racing
     // create must not end up sharing it. The restore replaces it.
     if let Some(schema) = &target_schema {
-        crate::tenancy::provision::provision_schema(pools, schema).await?;
+        crate::tenancy::provision::provision_schema(pools, schema, generation).await?;
     }
     // Every way out before the move owns the schema drops it again.
     let offline = async {
@@ -327,6 +340,7 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
         target_url: &target_url,
         target_stored,
         target_schema: target_schema.as_ref(),
+        generation,
         made: made.as_ref(),
     }
     .run(restore, &mut interrupt, writer)
@@ -449,6 +463,8 @@ struct MoveCtx<'a> {
     /// What `database_url` becomes: the reference, or the literal sealed.
     target_stored: Option<String>,
     target_schema: Option<&'a SchemaName>,
+    /// The org's `login_generation`, which its schema role derives from.
+    generation: crate::tenancy::logins::LoginGeneration,
     /// The record of a database rustango made for the tenant, deleted by the switch.
     made: Option<&'a TenantDatabase>,
 }
@@ -538,7 +554,9 @@ impl MoveCtx<'_> {
         self.smoke(writer).await?;
         // The restored tables belong to the registry login; the tenant role needs them.
         if let Some(s) = self.target_schema {
-            self.pools.ensure_tenant_role(s.as_str()).await?;
+            self.pools
+                .ensure_tenant_role(self.generation, s.as_str())
+                .await?;
         }
         Ok(())
     }
@@ -1671,6 +1689,7 @@ mod tests {
             target_url: &url,
             target_stored: None,
             target_schema: Some(&schema),
+            generation: crate::tenancy::logins::LoginGeneration::ZERO,
             made,
         };
         ctx(Some(&record)).switch().await.unwrap();

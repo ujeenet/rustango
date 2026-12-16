@@ -276,6 +276,8 @@ page renvoie 500 au lieu d'afficher le message.
 `{{ csrf_input | safe }}` a besoin du filtre : Tera échappe automatiquement les `.html`, donc
 sans lui le jeton est rendu comme du texte et chaque POST est rejeté.
 
+Un formulaire qui envoie un fichier est en `multipart/form-data`, et `{{ csrf_input | safe }}` seul y est refusé avec `403` : `_csrf` n'est lu que dans les corps urlencoded. Envoyez plutôt le jeton dans l'en-tête `X-CSRF-Token` (`fetch`, ou `hx-headers` avec HTMX) ; voir [Sécurité](security.md#se-protéger-contre-le-csrf).
+
 **Validation.** Les règles de schéma (type, `max_length`, NOT NULL…) sont appliquées
 automatiquement. Ajoutez les vôtres avec un validateur en closure — en cas d'`Err`, le formulaire
 est re-rendu avec les messages et un statut `422` au lieu d'être enregistré :

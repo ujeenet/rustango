@@ -660,3 +660,51 @@ async fn prune_reads_the_alias_ledger() {
     assert!(!l.reports_dir.join("0001_entries.json").exists());
     assert!(l.reports_dir.join("0002_squash.json").is_file());
 }
+
+/// `make --rebase --app <app>` of an alias app reads that alias's ledger:
+/// a leaf the alias ran is refused, the other one moves.
+#[tokio::test]
+async fn rebase_reads_the_alias_ledger() {
+    let _aliases = aliases().lock().await;
+    let l = lab().await;
+    write_migration(
+        &l.reports_dir,
+        add_column(
+            "reports",
+            "0002_reviewed",
+            "0001_entries",
+            "reviewed",
+            Some(R),
+        ),
+    );
+    cli(&l.pool, &l.dir, &["apply"]).await.unwrap();
+    write_migration(
+        &l.reports_dir,
+        add_column(
+            "reports",
+            "0002_flagged",
+            "0001_entries",
+            "flagged",
+            Some(R),
+        ),
+    );
+    let e = cli(
+        &l.pool,
+        &l.dir,
+        &["make", "--rebase", "0002_reviewed", "--app", "reports"],
+    )
+    .await
+    .expect_err("the alias ran it")
+    .to_string();
+    assert!(e.contains("a database already ran it"), "{e}");
+    assert!(l.reports_dir.join("0002_reviewed.json").is_file());
+    let out = cli(
+        &l.pool,
+        &l.dir,
+        &["make", "--rebase", "0002_flagged", "--app", "reports"],
+    )
+    .await
+    .unwrap();
+    assert!(out.starts_with("Moved 0002_flagged to "), "{out}");
+    assert!(!l.reports_dir.join("0002_flagged.json").exists());
+}

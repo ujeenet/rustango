@@ -1,0 +1,564 @@
+//! Two-factor sign-in for tenant users, on every backend (and PG schema
+//! mode): enrolment, the code step after the password, the JWT login's
+//! `totp_code`, and HTTP Basic, which cannot carry a code.
+
+#![cfg(all(feature = "tenancy", feature = "totp", feature = "testkit"))]
+
+use std::sync::Arc;
+
+use axum::body::{to_bytes, Body};
+use axum::http::{header, Request, StatusCode};
+use axum::Router;
+use rustango::auth::login_throttle::ClientIp;
+use rustango::auth::totp::{generate_at, TotpConfig, TotpSecret};
+use rustango::auth::user::User;
+use rustango::sql::{sqlx, Pool};
+use rustango::tenancy::auth_backends::{AuthBackend, ModelBackend};
+use rustango::tenancy::auth_routes::{Config, JwtAuth};
+use rustango::tenancy::extractors::TenantContext;
+use rustango::tenancy::session::SessionSecret;
+use rustango::tenancy::{
+    admin::TenantAdminBuilder, routes::RouteConfig, tenant_console, ChainResolver,
+    SubdomainResolver, TenantDb,
+};
+use rustango::testkit::two_tenants::{Side, TwoTenants};
+use rustango::tri_dialect_test;
+use tower::ServiceExt;
+
+const PASSWORD: &str = "tenant-totp-tri-pw";
+const KEY: &str = "tenant-totp-tri-secret-key-0123456789";
+const SECRET: &[u8] = b"tenant-totp-tri-session-secret-32";
+const PENDING: &str = "rustango_tenant_totp";
+
+/// The login throttle is process-global.
+static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn setup(_pool: &Pool) {
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+}
+
+fn unique(prefix: &str) -> String {
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    format!("{prefix}{n}")
+}
+
+/// A tenant on its host, with its neighbour for cross-tenant checks.
+struct Site {
+    db: Pool,
+    other_db: Pool,
+    host: String,
+    other_host: String,
+    slug: rustango::core::tenant::TenantSlug,
+    admin: Router,
+    jwt: Router,
+    _tt: Arc<dyn std::any::Any + Send + Sync>,
+}
+
+async fn sites(pool: &Pool) -> Vec<Site> {
+    match pool {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(_) => {
+            let mut out = Vec::new();
+            if let Some(tt) = TwoTenants::<sqlx::Postgres>::database("tenant_totp_tri")
+                .await
+                .expect("two tenants")
+            {
+                out.push(site(tt).await);
+            }
+            match TwoTenants::<sqlx::Postgres>::schema("tenant_totp_tri")
+                .await
+                .expect("schema tenants")
+            {
+                Some(tt) => out.push(site(tt).await),
+                None => eprintln!("tenant_totp_tri: no hstore, schema mode skipped"),
+            }
+            out
+        }
+        #[cfg(feature = "mysql")]
+        Pool::Mysql(_) => vec![
+            site(
+                TwoTenants::<sqlx::MySql>::database("tenant_totp_tri")
+                    .await
+                    .expect("two tenants")
+                    .expect("configured"),
+            )
+            .await,
+        ],
+        #[cfg(feature = "sqlite")]
+        Pool::Sqlite(_) => vec![
+            site(
+                TwoTenants::<sqlx::Sqlite>::database("tenant_totp_tri")
+                    .await
+                    .expect("two tenants")
+                    .expect("configured"),
+            )
+            .await,
+        ],
+        #[allow(unreachable_patterns)]
+        _ => unreachable!("unknown backend"),
+    }
+}
+
+fn resolver() -> ChainResolver {
+    ChainResolver::new().push(SubdomainResolver::new("localhost"))
+}
+
+async fn site<DB: TenantDb>(tt: TwoTenants<DB>) -> Site {
+    let db = tt.pool(Side::A).await.expect("tenant pool");
+    let other_db = tt.pool(Side::B).await.expect("tenant pool");
+    let admin = TenantAdminBuilder::new(tt.pools().clone(), tt.registry_url(), resolver())
+        .routes(RouteConfig::legacy())
+        .with_session(SessionSecret::from_bytes(SECRET.to_vec()))
+        .build();
+    let ctx = Arc::new(TenantContext::<DB>::new(
+        tt.pools().clone(),
+        resolver(),
+        SessionSecret::from_bytes(SECRET.to_vec()),
+        SessionSecret::from_bytes(SECRET.to_vec()),
+    ));
+    let jwt = JwtAuth::new(Config::default().with_session_secret(Some(SECRET.to_vec())))
+        .router()
+        .layer(axum::middleware::from_fn(
+            move |mut req: Request<Body>, next: axum::middleware::Next| {
+                let ctx = ctx.clone();
+                async move {
+                    req.extensions_mut().insert(ctx);
+                    next.run(req).await
+                }
+            },
+        ));
+    Site {
+        db,
+        other_db,
+        host: tt.host(Side::A).to_owned(),
+        other_host: tt.host(Side::B).to_owned(),
+        slug: tt.tenant_slug(Side::A),
+        admin,
+        jwt,
+        _tt: Arc::new(tt),
+    }
+}
+
+struct Reply {
+    status: StatusCode,
+    location: String,
+    session: Option<String>,
+    pending: Option<String>,
+    body: String,
+}
+
+/// `name=value` of the `name` cookie the response sets, unless it clears it.
+fn set_cookie(res: &axum::response::Response, name: &str) -> Option<String> {
+    res.headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter(|v| v.starts_with(&format!("{name}=")))
+        .map(|v| v.split(';').next().unwrap().to_owned())
+        .find(|v| v.len() > name.len() + 1)
+}
+
+impl Site {
+    async fn send(
+        &self,
+        host: &str,
+        method: &str,
+        path: &str,
+        body: String,
+        cookie: &str,
+    ) -> Reply {
+        let res = self
+            .admin
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header(header::HOST, host)
+                    .header(header::COOKIE, format!("rustango_csrf=t; {cookie}"))
+                    .header("x-csrf-token", "t")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = res.status();
+        let location = res
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let session = set_cookie(&res, tenant_console::COOKIE_NAME);
+        let pending = set_cookie(&res, PENDING);
+        let bytes = to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        Reply {
+            status,
+            location,
+            session,
+            pending,
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+        }
+    }
+
+    async fn login(&self, user: &User) -> Reply {
+        self.login_on(&self.host, user).await
+    }
+
+    async fn login_on(&self, host: &str, user: &User) -> Reply {
+        let form = format!(
+            "username={}&password={PASSWORD}&_csrf=t&next=%2F__admin%2F",
+            user.username
+        );
+        self.send(host, "POST", "/__login", form, "").await
+    }
+
+    async fn code(&self, host: &str, pending: &str, code: &str) -> Reply {
+        self.send(
+            host,
+            "POST",
+            "/__login/totp",
+            format!("totp_code={code}&_csrf=t"),
+            pending,
+        )
+        .await
+    }
+
+    async fn user(&self) -> User {
+        let mut user = rustango::testkit::user();
+        user.username = unique("u");
+        user.is_superuser = true;
+        user.password_hash = rustango::auth::passwords::hash(PASSWORD).unwrap();
+        user.insert(&self.db).await.expect("seed user");
+        user
+    }
+
+    /// Sign in, set up a device on the account page and confirm it: the
+    /// secret and the re-issued session. The session from before is dead.
+    async fn enrol(&self, user: &User) -> (TotpSecret, String) {
+        self.enrol_on(&self.host, user).await
+    }
+
+    async fn enrol_on(&self, host: &str, user: &User) -> (TotpSecret, String) {
+        let before = self
+            .login_on(host, user)
+            .await
+            .session
+            .expect("a session before enrolment");
+        let page = self
+            .send(host, "GET", "/__account/totp", String::new(), &before)
+            .await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        let key = page
+            .body
+            .split("<p class=\"key\"><code>")
+            .nth(1)
+            .and_then(|r| r.split("</code>").next())
+            .expect("a setup key on the page");
+        let secret = TotpSecret::from_base32(key).expect("base32");
+        let done = self
+            .send(
+                host,
+                "POST",
+                "/__account/totp",
+                format!("totp_code={}&_csrf=t", code(&secret, 0)),
+                &before,
+            )
+            .await;
+        assert!(
+            done.location.starts_with("/__account/totp"),
+            "{}",
+            done.location
+        );
+        let after = done.session.expect("the enrolling session is re-issued");
+        assert_eq!(
+            self.send(host, "GET", "/__admin/", String::new(), &before)
+                .await
+                .status,
+            StatusCode::SEE_OTHER,
+            "a session from before the factor outlived it"
+        );
+        assert_eq!(
+            self.send(host, "GET", "/__admin/", String::new(), &after)
+                .await
+                .status,
+            StatusCode::OK
+        );
+        (secret, after)
+    }
+
+    async fn jwt_login(&self, user: &User, code: Option<&str>) -> (StatusCode, serde_json::Value) {
+        let mut body = serde_json::json!({"username": user.username, "password": PASSWORD});
+        if let Some(c) = code {
+            body["totp_code"] = c.into();
+        }
+        let res = self
+            .jwt
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::HOST, &self.host)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = res.status();
+        let bytes = to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+}
+
+/// The code `steps` time steps from now; each sign-in needs a later step.
+fn code(secret: &TotpSecret, steps: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    generate_at(secret, now + steps * 30, TotpConfig::default())
+}
+
+/// A password sign-in of an enrolled user gets only the pending cookie; the
+/// code mints the session; the same code again is refused.
+async fn the_password_sign_in_asks_for_the_code(pool: &Pool) {
+    let _g = SUITE.lock().await;
+    for site in sites(pool).await {
+        let user = site.user().await;
+        let (secret, _) = site.enrol(&user).await;
+        let first = site.login(&user).await;
+        assert_eq!(first.session, None, "a session without the code");
+        assert_eq!(first.location, "/__login/totp");
+        let pending = first.pending.expect("a pending cookie");
+        // It opens no page.
+        let page = site
+            .send(&site.host, "GET", "/__admin/", String::new(), &pending)
+            .await;
+        assert_eq!(page.status, StatusCode::SEE_OTHER);
+        let form = site
+            .send(&site.host, "GET", "/__login/totp", String::new(), &pending)
+            .await;
+        assert_eq!(form.status, StatusCode::OK);
+        assert!(form.body.contains("totp_code"), "{}", form.body);
+
+        let wrong = site.code(&site.host, &pending, "000000").await;
+        assert_eq!(wrong.session, None);
+        let right = code(&secret, 1);
+        let ok = site.code(&site.host, &pending, &right).await;
+        assert_eq!(ok.location, "/__admin/");
+        assert!(ok.session.is_some(), "no session after the right code");
+
+        // The same code on a new sign-in: used once already.
+        let again = site.login(&user).await.pending.expect("pending");
+        assert_eq!(site.code(&site.host, &again, &right).await.session, None);
+    }
+}
+
+/// Tenant A's pending cookie opens nothing at tenant B, even for B's user
+/// with the same id and password, and B's right code.
+async fn a_pending_cookie_stays_on_its_tenant(pool: &Pool) {
+    let _g = SUITE.lock().await;
+    for site in sites(pool).await {
+        let user = site.user().await;
+        site.enrol(&user).await;
+        let mut twin = user.clone();
+        twin.insert(&site.other_db).await.expect("seed B's user");
+        assert_eq!(twin.id.get(), user.id.get(), "B's user takes A's id");
+        let (b_secret, _) = site.enrol_on(&site.other_host, &twin).await;
+        let pending = site.login(&user).await.pending.expect("pending");
+        let at_b = site
+            .code(&site.other_host, &pending, &code(&b_secret, 1))
+            .await;
+        assert_eq!(at_b.session, None, "A's pending step signed in at B");
+        assert!(at_b.location.starts_with("/__login"), "{}", at_b.location);
+    }
+}
+
+/// A device reset, or a logout everywhere, while the code is pending ends
+/// the step: the right code then mints nothing.
+async fn the_code_step_rechecks_what_a_mint_checks(pool: &Pool) {
+    let _g = SUITE.lock().await;
+    for site in sites(pool).await {
+        let user = site.user().await;
+        let (secret, _) = site.enrol(&user).await;
+        let pending = site.login(&user).await.pending.expect("pending");
+        assert_eq!(
+            rustango::tenancy::reset_user_totp(&site.db, &user)
+                .await
+                .unwrap(),
+            1
+        );
+        let after_reset = site.code(&site.host, &pending, &code(&secret, 1)).await;
+        assert_eq!(after_reset.session, None, "a reset device still signed in");
+
+        // Device kept, sessions ended: the pending step dates from before.
+        let user = site.user().await;
+        let (secret, session) = site.enrol(&user).await;
+        let pending = site.login(&user).await.pending.expect("pending");
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        let out = site
+            .send(&site.host, "POST", "/__logout", "_csrf=t".into(), &session)
+            .await;
+        assert_eq!(out.status, StatusCode::SEE_OTHER);
+        let after_logout = site.code(&site.host, &pending, &code(&secret, 1)).await;
+        assert_eq!(
+            after_logout.session, None,
+            "a logout did not end the pending step"
+        );
+    }
+}
+
+/// The JWT login of an enrolled user needs `totp_code`.
+async fn the_jwt_login_needs_the_code(pool: &Pool) {
+    let _g = SUITE.lock().await;
+    for site in sites(pool).await {
+        let user = site.user().await;
+        let (status, _) = site.jwt_login(&user, None).await;
+        assert_eq!(status, StatusCode::OK, "no device: the password is enough");
+        let (secret, _) = site.enrol(&user).await;
+        let (status, body) = site.jwt_login(&user, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"], "totp_required");
+        let (status, body) = site.jwt_login(&user, Some("000000")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"], "totp_invalid");
+        let (status, body) = site.jwt_login(&user, Some(&code(&secret, 1))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["access"].is_string());
+    }
+}
+
+/// Basic carries no code: an enrolled user's password alone is refused there.
+async fn basic_auth_refuses_an_enrolled_user(pool: &Pool) {
+    use base64::Engine as _;
+    let _g = SUITE.lock().await;
+    for site in sites(pool).await {
+        let user = site.user().await;
+        let basic = |site: &Site| {
+            let creds = base64::engine::general_purpose::STANDARD
+                .encode(format!("{}:{PASSWORD}", user.username));
+            Request::builder()
+                .header(header::AUTHORIZATION, format!("Basic {creds}"))
+                .extension(site.slug.clone())
+                .body(())
+                .unwrap()
+                .into_parts()
+                .0
+        };
+        let before = ModelBackend.authenticate(&basic(&site), &site.db).await;
+        assert!(matches!(before, Ok(Some(_))), "{before:?}");
+        site.enrol(&user).await;
+        let after = ModelBackend.authenticate(&basic(&site), &site.db).await;
+        assert!(
+            matches!(after, Ok(None)),
+            "Basic passed an enrolled user: {after:?}"
+        );
+    }
+}
+
+/// Wrong codes on the form, the JWT login and `CodeOwed::verify` count
+/// against one lock.
+async fn the_form_and_jwt_share_the_code_lock(pool: &Pool) {
+    use rustango::tenancy::{authenticate_user, Authenticated};
+    let _g = SUITE.lock().await;
+    for site in sites(pool).await {
+        let user = site.user().await;
+        let (secret, _) = site.enrol(&user).await;
+        let pending = site.login(&user).await.pending.expect("pending");
+        for _ in 0..2 {
+            assert_eq!(
+                site.code(&site.host, &pending, "000000").await.session,
+                None
+            );
+        }
+        let Some(Authenticated::NeedsCode(owed)) =
+            authenticate_user(&site.db, &site.slug, &user.username, PASSWORD)
+                .await
+                .unwrap()
+        else {
+            panic!("an enrolled user owes a code");
+        };
+        let wrong = owed
+            .verify(&site.db, &ClientIp::default(), "000000")
+            .await
+            .unwrap();
+        assert!(wrong.is_none());
+        for _ in 0..2 {
+            assert_eq!(
+                site.jwt_login(&user, Some("000000")).await.0,
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        let (status, _) = site.jwt_login(&user, Some(&code(&secret, 1))).await;
+        assert_eq!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "five wrong codes did not lock"
+        );
+    }
+}
+
+/// `authenticate_user` hands back an enrolled user only for a right code.
+async fn authenticate_user_owes_the_code(pool: &Pool) {
+    use rustango::tenancy::{authenticate_user, Authenticated};
+    let _g = SUITE.lock().await;
+    for site in sites(pool).await {
+        let user = site.user().await;
+        let plain = authenticate_user(&site.db, &site.slug, &user.username, PASSWORD)
+            .await
+            .expect("authenticate");
+        assert!(matches!(plain, Some(Authenticated::Done(_))), "{plain:?}");
+
+        let (secret, _) = site.enrol(&user).await;
+        let owed = || async {
+            match authenticate_user(&site.db, &site.slug, &user.username, PASSWORD)
+                .await
+                .expect("authenticate")
+            {
+                Some(Authenticated::NeedsCode(owed)) => owed,
+                other => panic!("an enrolled user passed on the password: {other:?}"),
+            }
+        };
+        let wrong = owed()
+            .await
+            .verify(&site.db, &ClientIp::default(), "000000")
+            .await
+            .unwrap();
+        assert!(wrong.is_none(), "a wrong code passed");
+        let right = code(&secret, 1);
+        let ok = owed()
+            .await
+            .verify(&site.db, &ClientIp::default(), &right)
+            .await
+            .unwrap();
+        assert_eq!(
+            ok.map(|v| v.id.get().copied()),
+            Some(user.id.get().copied())
+        );
+        let again = owed()
+            .await
+            .verify(&site.db, &ClientIp::default(), &right)
+            .await
+            .unwrap();
+        assert!(again.is_none(), "a code passed twice");
+    }
+}
+
+tri_dialect_test! {
+    setup: setup,
+    scenarios: [
+        authenticate_user_owes_the_code,
+        the_password_sign_in_asks_for_the_code,
+        a_pending_cookie_stays_on_its_tenant,
+        the_code_step_rechecks_what_a_mint_checks,
+        the_jwt_login_needs_the_code,
+        basic_auth_refuses_an_enrolled_user,
+        the_form_and_jwt_share_the_code_lock,
+    ],
+}

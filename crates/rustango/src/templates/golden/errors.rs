@@ -18,7 +18,7 @@ fn error_templates_match_golden_files() {
     let tera = crate::http::error_pages::layer::builtin_tera();
     let page = json!({
         "theme_mode": "auto", "code": 404, "title": "Not found",
-        "message": "No such page", "path": "/missing", "csp_nonce": "NONCE",
+        "message": "No such page", "path": "/missing", "csp_nonce": "NONCE", "theme_inline": "/* theme */",
         "brand_name": "Acme", "brand_logo_url": "/logo.png", "brand_css": ":root{--x:1}",
     });
     for case in CASES {

@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use crate::core::{
-    Assignment, CountQuery, DeleteQuery, FieldSchema, Filter, InsertQuery, ModelEntry, Op,
-    SearchClause, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
+    Assignment, DeleteQuery, FieldSchema, Filter, InsertQuery, Op, SearchClause, SelectQuery,
+    SqlValue, UpdateQuery, WhereExpr,
 };
 use axum::extract::{Path, Query};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -21,6 +21,7 @@ use super::helpers::{
     render_cell_json, render_secret_cell, resolve_model, resolve_model_and_pk, search_columns,
     url_filterable, FormLayout, ListQuery,
 };
+use super::notice::Notice;
 use super::queryset_hooks::{LinkedWrite, RowScope};
 use super::render;
 use super::templates::render_with_chrome;
@@ -31,7 +32,7 @@ use crate::auth::object_permissions::AdminWrite;
 /// path and emit an HTML-escaped scalar.
 ///
 /// Paths are dotted (`a.b.c`). A numeric segment indexes an array
-/// (`items.0`). Returns `<em>NULL</em>` when the path does not resolve.
+/// (`items.0`). Returns the empty-cell marker when the path does not resolve.
 fn render_json_path_cell(
     row: &serde_json::Value,
     field: &'static crate::core::FieldSchema,
@@ -39,7 +40,7 @@ fn render_json_path_cell(
 ) -> String {
     let mut node = match row.get(field.column).or_else(|| row.get(field.name)) {
         Some(v) => v,
-        None => return "<em>NULL</em>".to_owned(),
+        None => return render::NULL_HTML.to_owned(),
     };
     for seg in key.split('.') {
         if seg.is_empty() {
@@ -52,18 +53,13 @@ fn render_json_path_cell(
         };
         node = match next {
             Some(n) => n,
-            None => return "<em>NULL</em>".to_owned(),
+            None => return render::NULL_HTML.to_owned(),
         };
     }
     match node {
-        serde_json::Value::Null => "<em>NULL</em>".to_owned(),
+        serde_json::Value::Null => render::NULL_HTML.to_owned(),
         serde_json::Value::String(s) => render::escape(s),
-        serde_json::Value::Bool(true) => {
-            r#"<span class="rcms-bool yes" aria-label="true">☑</span>"#.to_owned()
-        }
-        serde_json::Value::Bool(false) => {
-            r#"<span class="rcms-bool no" aria-label="false">☐</span>"#.to_owned()
-        }
+        serde_json::Value::Bool(b) => render::bool_html(*b).to_owned(),
         serde_json::Value::Number(n) => n.to_string(),
         // Nested objects and arrays print as compact JSON. The full
         // structure is visible on the detail page.
@@ -91,7 +87,7 @@ fn render_gfk_cell(
         .and_then(serde_json::Value::as_i64)
         .unwrap_or_default();
     if ct_id == 0 && object_pk == 0 {
-        return "<em>NULL</em>".to_owned();
+        return render::NULL_HTML.to_owned();
     }
     let Some(ct) = ct_map.get(&ct_id) else {
         // CT stale, not seeded, or a table the user may not view.
@@ -143,47 +139,31 @@ async fn gfk_ct_map(
 
 // ============================================================== INDEX
 
-pub(crate) async fn index(state: AppState) -> Html<String> {
-    // Group registered models by app label. `resolved_app_label()`
-    // returns the `#[rustango(app = "...")]` override, or infers one
-    // from the module path. Models with no app label go to "Project".
-    let mut entries: Vec<&'static ModelEntry> = super::helpers::inventory_entries_dedup_by_table()
-        .into_iter()
-        .filter(|e| state.is_visible(e.schema.table))
-        .collect();
-    entries.sort_by_key(|e| e.schema.name);
+/// Whether the Add link shows: the add permission and the `add` hook.
+/// The home tiles and the list page share it.
+fn may_add(state: &AppState, parts: &axum::http::request::Parts, table: &str) -> bool {
+    state.can_add(table) && crate::auth::object_permissions::is_allowed(table, "add", parts, None)
+}
 
-    let mut by_app: indexmap::IndexMap<String, Vec<&'static ModelEntry>> =
-        indexmap::IndexMap::new();
-    for e in entries {
-        let label = e
-            .resolved_app_label()
-            .map_or_else(|| "Project".to_owned(), str::to_owned);
-        by_app.entry(label).or_default().push(e);
-    }
-    // Alphabetical, with "Project" last so named apps come first in
-    // the sidebar.
-    let mut groups: Vec<(String, Vec<&'static ModelEntry>)> = by_app.into_iter().collect();
-    groups.sort_by(|a, b| match (a.0.as_str(), b.0.as_str()) {
-        ("Project", _) => std::cmp::Ordering::Greater,
-        (_, "Project") => std::cmp::Ordering::Less,
-        _ => a.0.cmp(&b.0),
-    });
-
-    let groups_ctx: Vec<serde_json::Value> = groups
+pub(crate) async fn index(parts: axum::http::request::Parts, state: AppState) -> Html<String> {
+    // Project apps first; the framework's own tables come after, folded.
+    let groups_ctx: Vec<serde_json::Value> = super::helpers::app_groups(&state)
         .into_iter()
-        .map(|(label, items)| {
-            let models_ctx: Vec<serde_json::Value> = items
+        .map(|g| {
+            let models_ctx: Vec<serde_json::Value> = g
+                .models
                 .into_iter()
                 .map(|e| {
                     serde_json::json!({
                         "name": e.schema.name,
+                        "label": e.schema.display_label_plural(),
                         "table": e.schema.table,
+                        "can_add": may_add(&state, &parts, e.schema.table),
                         "field_count": e.schema.scalar_fields().count(),
                     })
                 })
                 .collect();
-            serde_json::json!({ "app": label, "models": models_ctx })
+            serde_json::json!({ "app": g.label, "framework": g.framework, "models": models_ctx })
         })
         .collect();
 
@@ -225,16 +205,26 @@ pub(crate) async fn index(state: AppState) -> Html<String> {
                 "pk": entry.entity_pk,
                 "operation": entry.operation,
                 "source": entry.source,
-                "occurred_at": entry.occurred_at.to_rfc3339(),
+                "occurred_at": entry.occurred_at.format("%Y-%m-%d %H:%M UTC").to_string(),
                 "url": action_url,
             })
         })
         .collect();
 
+    let framework_models: usize = groups_ctx
+        .iter()
+        .filter(|g| g["framework"] == true)
+        .filter_map(|g| g["models"].as_array().map(Vec::len))
+        .sum();
     let ctx = serde_json::json!({
         "groups": groups_ctx,
+        "framework_models": framework_models,
         "models": flat_models_ctx,
         "recent_actions": recent_actions_ctx,
+        // Signed-in pages only: the login page names no version.
+        "rustango_version": env!("CARGO_PKG_VERSION"),
+        "backend": state.pool.backend_name(),
+        "audit_on": state.audit_reader().is_some(),
     });
     Html(render_with_chrome(
         "index.html",
@@ -264,6 +254,8 @@ const RESERVED_PARAMS: &[&str] = &[
     "day",
     // `trashed=1` lists the soft-deleted rows (#1918).
     "trashed",
+    // The toast code a write's redirect carries.
+    super::notice::Notice::PARAM,
 ];
 
 /// Most keys one `IN` list binds: under every dialect's bind cap (#2049).
@@ -514,32 +506,37 @@ pub(crate) async fn table_view(
             params.get("count").map(String::as_str),
             Some("skip" | "0" | "false" | "no")
         );
-    let total: i64 = if count_skipped {
-        0
+    // Bounded: reads at most `count_cap + 1` rows, so a big table shows
+    // "N+ rows" and an open-ended pager instead of a full scan.
+    let row_total = if count_skipped {
+        None
     } else {
-        crate::sql::count_rows_pool(
-            &CountQuery {
-                model,
-                where_clause: where_clause.clone(),
-                // Same search the SELECT uses, so the pager total
-                // matches the visible rows.
-                search: search.clone(),
-                source: None,
-            },
-            &state.pool,
+        Some(
+            state
+                .count_cap()
+                .count(
+                    &state.pool,
+                    SelectQuery {
+                        where_clause: where_clause.clone(),
+                        // Same search the SELECT uses, so the total matches the rows.
+                        search: search.clone(),
+                        ..SelectQuery::new(model)
+                    },
+                )
+                .await?,
         )
-        .await?
     };
+    let total: i64 = row_total.map_or(0, super::row_total::RowTotal::shown);
+    // No exact total: "Page N" with prev/next from one extra row.
+    let open_pager = row_total
+        .and_then(super::row_total::RowTotal::exact)
+        .is_none();
     let joins = build_fk_joins(&state, model, &parts);
     let order_by = list_order_by(model, &admin_cfg);
     // With the count skipped, fetch one extra row to detect "has
     // more" without counting the table. The extra row is trimmed
     // before rendering.
-    let fetch_limit = if count_skipped {
-        page_size + 1
-    } else {
-        page_size
-    };
+    let fetch_limit = if open_pager { page_size + 1 } else { page_size };
     let scalar_fields: Vec<&'static FieldSchema> = model.scalar_fields().collect();
     let mut rows = crate::sql::select_rows_as_json(
         &SelectQuery {
@@ -555,7 +552,7 @@ pub(crate) async fn table_view(
         &state.pool,
     )
     .await?;
-    let mut has_next_skipped = if count_skipped && rows.len() as i64 > page_size {
+    let mut has_next_skipped = if open_pager && rows.len() as i64 > page_size {
         rows.truncate(page_size as usize);
         true
     } else {
@@ -591,7 +588,7 @@ pub(crate) async fn table_view(
 
     let fk_map = fk_map_for_rows(&state, &parts, model, &rows).await?;
 
-    let last_page = if count_skipped {
+    let last_page = if open_pager {
         // No total means no last page. The pager renders "Page N"
         // and uses `has_next_skipped` for prev/next.
         page
@@ -687,26 +684,30 @@ pub(crate) async fn table_view(
     let columns_ctx: Vec<serde_json::Value> = display_items
         .iter()
         .map(|item| {
-            let label = match item {
-                DisplayItem::Field(f) => {
-                    // `#[rustango(verbose_name = "...")]` wins over the
-                    // Rust identifier here.
-                    let caption = f.display_label();
-                    if f.primary_key {
-                        format!("{} <small>(pk)</small>", render::escape(caption))
-                    } else {
-                        render::escape(caption)
-                    }
-                }
-                DisplayItem::Computed(m) => {
-                    render::escape(if m.label.is_empty() { m.name } else { m.label })
-                }
-                DisplayItem::GenericFk(gr) => render::escape(gr.name),
-                DisplayItem::JsonPath(f, key) => {
-                    render::escape(&format!("{}.{}", f.display_label(), key))
-                }
+            // `#[rustango(verbose_name = "...")]` wins; else the name in sentence case.
+            let text = match item {
+                DisplayItem::Field(f) => render::caption(f),
+                DisplayItem::Computed(m) if !m.label.is_empty() => m.label.to_owned(),
+                DisplayItem::Computed(m) => render::humanize(m.name),
+                DisplayItem::GenericFk(gr) => render::humanize(gr.name),
+                // A dotted path is technical: shown as written.
+                DisplayItem::JsonPath(f, key) => format!("{}.{}", f.display_label(), key),
             };
-            serde_json::json!({ "label": label })
+            let label = match item {
+                DisplayItem::Field(f) if f.primary_key => {
+                    format!("{} <small>(pk)</small>", render::escape(&text))
+                }
+                _ => render::escape(&text),
+            };
+            // Numbers line up on the right; an FK or the key is an id, not a quantity.
+            let num = matches!(item, DisplayItem::Field(f) if !f.primary_key
+                && f.relation.is_none()
+                && f.choices.is_none()
+                && matches!(f.ty, crate::core::FieldType::I16 | crate::core::FieldType::I32
+                    | crate::core::FieldType::I64 | crate::core::FieldType::F32
+                    | crate::core::FieldType::F64 | crate::core::FieldType::Decimal));
+            let id = matches!(item, DisplayItem::Field(f) if f.primary_key);
+            serde_json::json!({ "label": label, "text": text, "num": num, "id": id })
         })
         .collect();
 
@@ -814,10 +815,6 @@ pub(crate) async fn table_view(
         })
         .collect();
 
-    let active_filters_ctx: Vec<serde_json::Value> = active_field_filters
-        .iter()
-        .map(|(k, v)| serde_json::json!({ "key": k, "value": v }))
-        .collect();
     // The whole filter state; every link below derives from it (#1916).
     let mut list_query = ListQuery::new(format!("{}/{}", state.config.admin_prefix, model.table));
     if let Some(qv) = q.as_deref() {
@@ -841,6 +838,49 @@ pub(crate) async fn table_view(
         list_query.push("trashed", "1");
     }
     let pager_suffix_str = list_query.suffix();
+    // Each active filter as a chip with a link that drops just it.
+    let active_filters_ctx: Vec<serde_json::Value> = active_field_filters
+        .iter()
+        .map(|(k, v)| {
+            let name = k.split("__").next().unwrap_or(k);
+            let field = model.field(name);
+            let label = field.map_or_else(|| render::humanize(name), render::caption);
+            let shown = field.map_or_else(|| v.clone(), |f| filter_value_label(f, v));
+            serde_json::json!({
+                "key": k,
+                "value": shown,
+                "label": label,
+                "remove_url": list_query.without(&[k.as_str(), "page"]).url(),
+            })
+        })
+        .collect();
+    // Custom list filters are chips too, titled by the filter.
+    let mut active_filters_ctx = active_filters_ctx;
+    for (name, value) in &active_custom_filters {
+        let title = crate::admin::list_filters::for_table(model.table)
+            .find(|cf| cf.parameter_name == *name)
+            .map_or_else(|| render::humanize(name), |cf| cf.title.to_owned());
+        active_filters_ctx.push(serde_json::json!({
+            "key": name,
+            "value": value,
+            "label": title,
+            "remove_url": list_query.without(&[name, "page"]).url(),
+        }));
+    }
+    let q_remove_url = list_query.without(&["q", "page"]).url();
+    // "Reset" in the filter rail keeps only the search and the trash view.
+    let mut reset = ListQuery::new(format!("{}/{}", state.config.admin_prefix, model.table));
+    for (k, v) in list_query
+        .pairs()
+        .iter()
+        .filter(|(k, _)| k == "q" || k == "trashed")
+    {
+        reset.push(k.clone(), v.clone());
+    }
+    let filters_reset_url = reset.url();
+    let pages_ctx = page_links(page, last_page, &list_query, open_pager);
+    let first_row = if total == 0 { 0 } else { offset + 1 };
+    let last_row = offset + rows.len() as i64;
     let hidden_params: Vec<serde_json::Value> = list_query
         .without(&["q"])
         .pairs()
@@ -855,6 +895,8 @@ pub(crate) async fn table_view(
     let show_all_facet = params.get("facet_show_all").map(String::as_str);
     // A `skip_count_for` table is too big for the facet and date-bucket scans too.
     let big_table = state.count_skipped_for_table(model.table);
+    // Past the count cap no GROUP BY runs over the table.
+    let over_cap = matches!(row_total, Some(super::row_total::RowTotal::AtLeast(_)));
     let facets_ctx: Vec<serde_json::Value> = if aggregates_withheld || big_table {
         Vec::new()
     } else {
@@ -869,6 +911,7 @@ pub(crate) async fn table_view(
             &active_field_filters,
             &list_query,
             show_all_facet,
+            !over_cap,
         )
         .await?
     };
@@ -880,7 +923,7 @@ pub(crate) async fn table_view(
         if admin_cfg.date_hierarchy.is_empty() || aggregates_withheld {
             None
         } else {
-            let source = (!big_table).then(|| SelectQuery {
+            let source = (!big_table && !over_cap).then(|| SelectQuery {
                 where_clause: where_clause.clone(),
                 search: search.clone(),
                 ..SelectQuery::new(model)
@@ -930,7 +973,7 @@ pub(crate) async fn table_view(
         .map(|name| {
             let label = match *name {
                 "delete_selected" => "Delete selected".to_owned(),
-                other => other.replace('_', " "),
+                other => render::humanize(other),
             };
             serde_json::json!({ "name": name, "label": label })
         })
@@ -948,9 +991,11 @@ pub(crate) async fn table_view(
         },
         "total": total,
         "plural": if total == 1 { "" } else { "s" },
+        // "24 rows", or "10,000+ rows" past the count cap.
+        "total_label": row_total.map(|t| t.label(("row", "rows"))).unwrap_or_default(),
+        "count_capped": over_cap,
         "read_only": read_only,
-        "can_add": state.can_add(model.table)
-            && crate::auth::object_permissions::is_allowed(model.table, "add", &parts, None),
+        "can_add": may_add(&state, &parts, model.table),
         "has_searchable": !search_columns.is_empty(),
         // An empty `search_help_text` hides the caption.
         "search_help_text": admin_cfg.search_help_text,
@@ -959,6 +1004,11 @@ pub(crate) async fn table_view(
         "actions_on_bottom": admin_cfg.actions_on_bottom,
         "q": q.unwrap_or_default(),
         "active_filters": active_filters_ctx,
+        "q_remove_url": q_remove_url,
+        "filters_reset_url": filters_reset_url,
+        "pages": pages_ctx,
+        "first_row": first_row,
+        "last_row": last_row,
         // The filter state minus `q`, as the search form's hidden inputs.
         "hidden_params": hidden_params,
         "facets": facets_ctx,
@@ -1015,6 +1065,7 @@ async fn compute_facets(
     active_field_filters: &[(String, String)],
     list_query: &ListQuery,
     show_all_facet: Option<&str>,
+    counted: bool,
 ) -> Result<Vec<serde_json::Value>, AdminError> {
     if admin_cfg.list_filter.is_empty() {
         return Ok(Vec::new());
@@ -1061,24 +1112,31 @@ async fn compute_facets(
             search: search.cloned(),
             ..SelectQuery::new(model)
         });
-        let (mut facet_rows, total_values) = fetch_capped_facet(
-            &state.pool,
-            source,
-            (field, is_bool),
-            cap,
-            active_source,
-            |r| active_field_filters.contains(&FieldLookup::param(field.name, &r.key, &r.raw)),
-        )
-        .await?;
         // An FK facet shows the target's display value: "Dr. Maeve O'Hara (3)", not "1 (3)".
-        let fk_target = field.relation.and_then(|rel| match rel {
-            crate::core::Relation::Fk { to, on } | crate::core::Relation::O2O { to, on } => {
-                let target = lookup_model(state, to)?;
-                Some((target, target.field_by_column(on)?, target.display_field()?))
-            }
-        });
+        let fk_target = fk_facet_target(state, field);
         let is_fk = fk_target.is_some();
-        if let Some((target, on_field, display_field)) = fk_target {
+        let (mut facet_rows, total_values) = if counted {
+            fetch_capped_facet(
+                &state.pool,
+                source,
+                (field, is_bool),
+                cap,
+                active_source,
+                |r| active_field_filters.contains(&FieldLookup::param(field.name, &r.key, &r.raw)),
+            )
+            .await?
+        } else {
+            let active = active_field_filters
+                .iter()
+                .find(|(k, _)| *k == FieldLookup::Eq.key(field.name))
+                .map(|(_, v)| v.as_str());
+            match uncounted_facet_rows(state, parts, field, fk_target, cap, active).await? {
+                Some(listed) => listed,
+                // Its values can't be listed without scanning the table.
+                None => continue,
+            }
+        };
+        if let Some((target, on_field, display_field)) = fk_target.filter(|_| counted) {
             let keys: Vec<SqlValue> = facet_rows
                 .iter()
                 .map(|r| r.key.clone())
@@ -1112,9 +1170,9 @@ async fn compute_facets(
             } else if let Some(d) = display_text.as_deref().filter(|s| !s.is_empty()) {
                 render::escape(d)
             } else {
-                render::escape(&raw)
+                render::escape(&filter_value_label(field, &raw))
             };
-            let count: i64 = *count;
+            let count: Option<i64> = *count;
             let param = FieldLookup::param(field.name, key, &raw);
             let is_active = active_field_filters.contains(&param);
             // Toggle URL: drop this filter when it is active, else
@@ -1176,6 +1234,11 @@ async fn compute_facets(
         };
         out.push(serde_json::json!({
             "field": field.name,
+            "title": render::caption(field),
+            // An uncounted FK facet knows only that more values exist.
+            "more_exact": counted || !is_fk,
+            // Past the count cap values are listed without counts.
+            "counted": counted,
             "is_fk": is_fk,
             "values": values,
             "more_count": more_count,
@@ -1184,6 +1247,91 @@ async fn compute_facets(
         }));
     }
     Ok(out)
+}
+
+/// The FK target, its key field and display field, when `field` is an FK
+/// whose target the admin knows and names.
+fn fk_facet_target(
+    state: &AppState,
+    field: &'static FieldSchema,
+) -> Option<(
+    &'static crate::core::ModelSchema,
+    &'static FieldSchema,
+    &'static FieldSchema,
+)> {
+    match field.relation? {
+        crate::core::Relation::Fk { to, on } | crate::core::Relation::O2O { to, on } => {
+            let target = lookup_model(state, to)?;
+            Some((target, target.field_by_column(on)?, target.display_field()?))
+        }
+    }
+}
+
+/// A facet's values without counts, for a list past the count cap. Bools
+/// and choices come from the schema, FK values from the target table; the
+/// listed table is never read. `None` when the values can't be listed.
+async fn uncounted_facet_rows(
+    state: &AppState,
+    parts: &axum::http::request::Parts,
+    field: &'static FieldSchema,
+    fk_target: Option<(
+        &'static crate::core::ModelSchema,
+        &'static FieldSchema,
+        &'static FieldSchema,
+    )>,
+    cap: usize,
+    active: Option<&str>,
+) -> Result<Option<(Vec<FacetRow>, usize)>, AdminError> {
+    let is_bool = field.ty == crate::core::FieldType::Bool;
+    let row = |key: SqlValue, display: Option<String>| FacetRow {
+        raw: facet_value_string(&key, is_bool),
+        key,
+        display,
+        count: None,
+    };
+    if is_bool {
+        let rows = vec![
+            row(SqlValue::Bool(true), None),
+            row(SqlValue::Bool(false), None),
+        ];
+        return Ok(Some((rows, 2)));
+    }
+    if let Some(choices) = field.choices {
+        let rows: Vec<FacetRow> = choices
+            .iter()
+            .map(|(value, _)| row(SqlValue::String((*value).to_owned()), None))
+            .collect();
+        let n = rows.len();
+        return Ok(Some((rows, n)));
+    }
+    let Some((target, on_field, display_field)) = fk_target else {
+        return Ok(None);
+    };
+    // One past the cap tells whether there are more.
+    let limit = i64::try_from(cap).unwrap_or(i64::MAX - 1).saturating_add(1);
+    let mut names = fk_first_names(state, parts, target, on_field, display_field, limit).await?;
+    let more = usize::from(names.len() > cap);
+    names.truncate(cap);
+    // The active value renders even past the cut.
+    if let Some(active) = active.filter(|a| names.iter().all(|(raw, _)| raw != a)) {
+        // Typed like the column: PG will not compare a bigint to text.
+        if let Ok(key) = crate::forms::parse_form_value(on_field, Some(active)) {
+            let found =
+                fk_display_names(state, parts, target, on_field, display_field, vec![key]).await?;
+            names.extend(found);
+        }
+    }
+    let rows: Vec<FacetRow> = names
+        .into_iter()
+        .map(|(raw, (display, _))| FacetRow {
+            key: SqlValue::String(raw.clone()),
+            raw,
+            display: Some(display),
+            count: None,
+        })
+        .collect();
+    let n = rows.len() + more;
+    Ok(Some((rows, n)))
 }
 
 use crate::auth::object_permissions::ViewHookRows;
@@ -1221,7 +1369,20 @@ pub(crate) struct FacetRow {
     key: SqlValue,
     pub(crate) raw: String,
     display: Option<String>,
-    pub(crate) count: i64,
+    /// `None` past the count cap: the value is listed, not counted.
+    pub(crate) count: Option<i64>,
+}
+
+impl FacetRow {
+    /// A value listed without a count, keyed by its text.
+    pub(crate) fn listed(raw: String) -> Self {
+        Self {
+            key: SqlValue::String(raw.clone()),
+            raw,
+            display: None,
+            count: None,
+        }
+    }
 }
 
 /// `field`'s most used values over `source`, at most `cap + 1`, and how
@@ -1313,7 +1474,7 @@ pub(crate) async fn fetch_facet_counts(
                 raw: facet_value_string(&key, is_bool),
                 key,
                 display: None,
-                count: sql_int(row.get("facet_count")),
+                count: Some(sql_int(row.get("facet_count"))),
             }
         })
         .collect())
@@ -1372,17 +1533,7 @@ async fn fk_display_names(
     keys: Vec<SqlValue>,
 ) -> Result<HashMap<String, (String, Option<String>)>, AdminError> {
     let scope = RowScope::of(target, parts);
-    // A target row its "view" hook denies keeps its raw key (#2231);
-    // the hook needs the whole row, not just the two columns.
-    let view_hooked = crate::auth::object_permissions::has_hook(target.table, "view");
-    let pk_field = target.primary_key();
-    let columns: Vec<&'static FieldSchema> = if view_hooked {
-        target.scalar_fields().collect()
-    } else {
-        let mut cols = vec![on_field, display_field];
-        cols.extend(pk_field.filter(|pk| !cols.iter().any(|c| c.column == pk.column)));
-        cols
-    };
+    let columns = fk_name_columns(target, on_field, display_field);
     let mut names = HashMap::new();
     for chunk in keys.chunks(MAX_IN_KEYS) {
         let rows = crate::sql::select_rows_as_json(
@@ -1391,19 +1542,82 @@ async fn fk_display_names(
             &state.pool,
         )
         .await?;
-        names.extend(rows.iter().filter_map(|row| {
-            if !crate::auth::object_permissions::is_allowed(target.table, "view", parts, Some(row))
-            {
-                return None;
-            }
-            let pk = pk_field.and_then(|f| render::read_value_as_string_json(row, f));
-            Some((
-                render::read_value_as_string_json(row, on_field)?,
-                (render::read_value_as_string_json(row, display_field)?, pk),
-            ))
-        }));
+        names.extend(fk_name_entries(
+            &rows,
+            parts,
+            target,
+            on_field,
+            display_field,
+        ));
     }
     Ok(names)
+}
+
+/// The first `limit` target rows by display value, as `(on value, (display, pk))`.
+/// Reads the target table only, inside its queryset and "view" hooks.
+async fn fk_first_names(
+    state: &AppState,
+    parts: &axum::http::request::Parts,
+    target: &'static crate::core::ModelSchema,
+    on_field: &'static FieldSchema,
+    display_field: &'static FieldSchema,
+    limit: i64,
+) -> Result<Vec<(String, (String, Option<String>))>, AdminError> {
+    let scope = RowScope::of(target, parts);
+    let order = vec![crate::core::OrderItem::column(display_field.column, false)];
+    let rows = crate::sql::select_rows_as_json(
+        &SelectQuery {
+            where_clause: scope.constrain(WhereExpr::And(Vec::new())),
+            order_by: target.with_pk_tiebreak(order),
+            limit: Some(limit),
+            ..SelectQuery::new(target)
+        },
+        &fk_name_columns(target, on_field, display_field),
+        &state.pool,
+    )
+    .await?;
+    Ok(fk_name_entries(&rows, parts, target, on_field, display_field).collect())
+}
+
+/// Columns an FK name lookup reads: the whole row when a "view" hook
+/// needs it (#2231), else the key, display and pk columns.
+fn fk_name_columns(
+    target: &'static crate::core::ModelSchema,
+    on_field: &'static FieldSchema,
+    display_field: &'static FieldSchema,
+) -> Vec<&'static FieldSchema> {
+    if crate::auth::object_permissions::has_hook(target.table, "view") {
+        return target.scalar_fields().collect();
+    }
+    let mut cols = vec![on_field, display_field];
+    cols.extend(
+        target
+            .primary_key()
+            .filter(|pk| !cols.iter().any(|c| c.column == pk.column)),
+    );
+    cols
+}
+
+/// `(on value, (display value, pk))` for each row the "view" hook admits;
+/// a denied target row keeps its raw key.
+fn fk_name_entries<'r>(
+    rows: &'r [serde_json::Value],
+    parts: &'r axum::http::request::Parts,
+    target: &'static crate::core::ModelSchema,
+    on_field: &'static FieldSchema,
+    display_field: &'static FieldSchema,
+) -> impl Iterator<Item = (String, (String, Option<String>))> + 'r {
+    let pk_field = target.primary_key();
+    rows.iter().filter_map(move |row| {
+        if !crate::auth::object_permissions::is_allowed(target.table, "view", parts, Some(row)) {
+            return None;
+        }
+        let pk = pk_field.and_then(|f| render::read_value_as_string_json(row, f));
+        Some((
+            render::read_value_as_string_json(row, on_field)?,
+            (render::read_value_as_string_json(row, display_field)?, pk),
+        ))
+    })
 }
 
 /// The URL form of a facet key, the shape `parse_form_value` reads back.
@@ -1457,6 +1671,7 @@ async fn compute_date_hierarchy(
     ) {
         return Ok(None);
     }
+    let field_title = render::caption(field);
 
     // ---------- Breadcrumb -------------------------------------------------
     let undated = list_query.without(&["year", "month", "day"]);
@@ -1513,6 +1728,7 @@ async fn compute_date_hierarchy(
     let (Some(level), Some(source)) = (DrillLevel::for_selection(sel), source) else {
         return Ok(Some(serde_json::json!({
             "field": field_name,
+            "title": field_title,
             "crumbs": crumbs,
             "buckets": Vec::<serde_json::Value>::new(),
         })));
@@ -1609,6 +1825,7 @@ async fn compute_date_hierarchy(
 
     Ok(Some(serde_json::json!({
         "field": field_name,
+        "title": field_title,
         "crumbs": crumbs,
         "buckets": buckets_ctx,
     })))
@@ -1725,6 +1942,55 @@ pub(crate) fn post_save_redirect(
     } else {
         format!("{admin_prefix}/{table}")
     }
+}
+
+/// A filter value as people read it: a choice's label, Yes / No for a
+/// bool, else the stored text.
+fn filter_value_label(field: &FieldSchema, raw: &str) -> String {
+    if let Some((_, label)) = field
+        .choices
+        .and_then(|c| c.iter().find(|(v, _)| *v == raw))
+    {
+        return (*label).to_owned();
+    }
+    if field.ty == crate::core::FieldType::Bool {
+        match raw {
+            "true" | "1" | "t" => return "Yes".to_owned(),
+            "false" | "0" | "f" => return "No".to_owned(),
+            _ => {}
+        }
+    }
+    raw.to_owned()
+}
+
+/// Numbered pager links around `page`: the first, the last, two on each
+/// side, and `gap` markers between. A count-skipped list has no last page.
+fn page_links(
+    page: i64,
+    last_page: i64,
+    q: &ListQuery,
+    count_skipped: bool,
+) -> Vec<serde_json::Value> {
+    if count_skipped || last_page <= 1 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut prev = 0;
+    for n in 1..=last_page {
+        if n != 1 && n != last_page && (n - page).abs() > 2 {
+            continue;
+        }
+        if n - prev > 1 {
+            out.push(serde_json::json!({ "gap": true }));
+        }
+        out.push(serde_json::json!({
+            "n": n,
+            "current": n == page,
+            "url": q.without(&["page"]).with("page", n.to_string()).url(),
+        }));
+        prev = n;
+    }
+    out
 }
 
 /// `year[&month[&day]]`, each level only under its parent.
@@ -1910,7 +2176,7 @@ pub(crate) async fn detail_view(
             } else {
                 render_cell_json(&row, f, &fk_map, &state.config.admin_prefix)
             };
-            serde_json::json!({ "label": f.display_label(), "value": value })
+            serde_json::json!({ "label": render::caption(f), "value": value })
         })
         .collect();
 
@@ -1918,7 +2184,7 @@ pub(crate) async fn detail_view(
     // shows the same derived columns as the list view.
     for cf in crate::admin::computed_fields::for_table(model.table) {
         cells_ctx.push(serde_json::json!({
-            "label": if cf.label.is_empty() { cf.name } else { cf.label },
+            "label": if cf.label.is_empty() { render::humanize(cf.name) } else { cf.label.to_owned() },
             "value": (cf.render)(&row),
         }));
     }
@@ -1935,7 +2201,7 @@ pub(crate) async fn detail_view(
     .await;
     for gfk in model.generic_relations {
         cells_ctx.push(serde_json::json!({
-            "label": gfk.name,
+            "label": render::humanize(gfk.name),
             "value": render_gfk_cell(&row, gfk, &gfk_cts, &state.config.admin_prefix),
         }));
     }
@@ -2037,6 +2303,7 @@ pub(crate) async fn detail_view(
         "pk": pk_text,
         "cells": cells_ctx,
         "read_only": state.is_read_only(model.table),
+        "audit_tracked": model.audit_track.is_some(),
         "audit_entries": audit_entries_ctx,
         "user_roles_panel": user_roles_ctx,
         "inline_panels": inline_panels_ctx,
@@ -2368,7 +2635,7 @@ pub(crate) async fn create_submit(
     )
     .await;
     let target = post_save_redirect(&state.config.admin_prefix, model.table, &pk_value, &form);
-    Ok(Redirect::to(&target).into_response())
+    Ok(Redirect::to(&Notice::Created.on(&target)).into_response())
 }
 
 /// The form error for a routing claim another tenant holds.
@@ -2380,6 +2647,7 @@ fn claim_refusal(
     use crate::tenancy::org_host::ClaimError;
     match e {
         ClaimError::Taken(key) => format!("{key} is already used by another tenant."),
+        ClaimError::Reserved(key) => format!("{key} is the central SSO host."),
         ClaimError::Driver(e) => write_error(model, &e),
     }
 }
@@ -3054,7 +3322,7 @@ pub(crate) async fn update_submit(
     }
 
     let target = post_save_redirect(&state.config.admin_prefix, model.table, &pk_raw, &form);
-    Ok(Redirect::to(&target).into_response())
+    Ok(Redirect::to(&Notice::Saved.on(&target)).into_response())
 }
 
 /// How a written row was made, which picks its re-check.
@@ -3320,7 +3588,7 @@ pub(crate) async fn delete_submit(
         },
     )
     .await;
-    Ok(Redirect::to(&list_url).into_response())
+    Ok(Redirect::to(&Notice::Deleted.on(&list_url)).into_response())
 }
 
 /// A 403 naming the table when `query`, a hard delete, would reach rows
@@ -3508,6 +3776,14 @@ pub(crate) async fn action_submit(
         format!("{}/{}", state.config.admin_prefix, model.table)
     };
     let back = || Ok(Redirect::to(&list_url).into_response());
+    let done = |deleted: bool| {
+        let notice = if deleted {
+            Notice::Deleted
+        } else {
+            Notice::ActionDone
+        };
+        Ok(Redirect::to(&notice.on(&list_url)).into_response())
+    };
     let Some(action) = action_name.filter(|s| !s.is_empty()) else {
         // No action picked: go back to the list.
         return back();
@@ -3694,7 +3970,7 @@ pub(crate) async fn action_submit(
             super::audit::emit_many_best_effort(&state, &entries, &action).await;
         }
         send_row_signals(&state, model.table, &row_pks, is_delete, false).await;
-        return back();
+        return done(is_delete);
     };
     #[cfg(feature = "tenancy")]
     let operators = match crate::tenancy::operators::AdminOperatorWrite::lock(
@@ -3760,7 +4036,7 @@ pub(crate) async fn action_submit(
     }
     send_row_signals(&state, model.table, &row_pks, is_delete, false).await;
 
-    back()
+    done(is_delete)
 }
 
 /// The rows of `pks` inside `scope`, locked in `tx` and judged there by the
@@ -4027,6 +4303,21 @@ mod tests {
         let mut m = HashMap::new();
         m.insert(field.to_owned(), "1".to_owned());
         m
+    }
+
+    #[test]
+    fn the_pager_shows_the_ends_and_two_pages_around_the_current_one() {
+        let q = ListQuery::new("/a/t".to_owned()).with("q", "x");
+        let shown: Vec<String> = page_links(6, 12, &q, false)
+            .iter()
+            .map(|p| p.get("n").map_or("…".to_owned(), ToString::to_string))
+            .collect();
+        assert_eq!(shown, ["1", "…", "4", "5", "6", "7", "8", "…", "12"]);
+        let six = &page_links(6, 12, &q, false)[4];
+        assert_eq!(six["current"], true);
+        assert_eq!(six["url"], "/a/t?q=x&page=6");
+        assert!(page_links(1, 1, &q, false).is_empty());
+        assert!(page_links(2, 2, &q, true).is_empty());
     }
 
     #[test]

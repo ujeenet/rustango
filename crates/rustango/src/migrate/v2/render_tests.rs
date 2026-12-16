@@ -295,6 +295,29 @@ pub(super) fn cases(b: Backend) -> Vec<Case> {
                  "column": col("created", "datetime", json!({"default": now(b)}))}
             ]),
         ),
+        // `make --fill`: a temporary default, dropped by the contract file.
+        case(
+            "add_column_fill_default",
+            json!([parent()]),
+            vec![SEED_PARENT],
+            json!([
+                {"op": "add_column", "v": 1, "table": "s3_parent",
+                 "column": col("motto", "string", json!({"max_length": 20, "nullable": false,
+                    "default": "'it''s'"}))},
+                {"op": "add_column", "v": 1, "table": "s3_parent",
+                 "column": col("active", "bool", json!({"nullable": false,
+                    "portable_default": "true"}))},
+                {"op": "add_column", "v": 1, "table": "s3_parent",
+                 "column": col("since", "date", json!({"nullable": false,
+                    "default": "'2024-02-29'"}))},
+                {"op": "alter_column", "v": 1, "table": "s3_parent", "column": "motto",
+                 "changes": {"default": {"from": "'it''s'", "to": null}}},
+                {"op": "alter_column", "v": 1, "table": "s3_parent", "column": "active",
+                 "changes": {"portable_default": {"from": "true", "to": null}}},
+                {"op": "alter_column", "v": 1, "table": "s3_parent", "column": "since",
+                 "changes": {"default": {"from": "'2024-02-29'", "to": null}}}
+            ]),
+        ),
         case(
             "drop_column",
             json!([s3_t(
@@ -355,6 +378,37 @@ pub(super) fn cases(b: Backend) -> Vec<Case> {
             vec![],
             json!([{"op": "alter_column", "v": 1, "table": "s3_t", "column": "status",
                     "changes": {"default": {"from": "'new'", "to": "'open'"}}}]),
+        ),
+        case(
+            "alter_column_default_expression",
+            json!([s3_t(
+                json!([col(
+                    "seen_at",
+                    "datetime",
+                    json!({"nullable": false, "default": "'2026-01-01 00:00:00.000000'"})
+                )]),
+                json!({})
+            )]),
+            vec![],
+            json!([{"op": "alter_column", "v": 1, "table": "s3_t", "column": "seen_at",
+            "changes": {"default": {"from": "'2026-01-01 00:00:00.000000'", "to": match b {
+                Backend::Sqlite => "CURRENT_TIMESTAMP",
+                _ => "CURRENT_TIMESTAMP(6)",
+            }}}}]),
+        ),
+        case(
+            "alter_column_default_drop",
+            json!([s3_t(
+                json!([col(
+                    "status",
+                    "string",
+                    json!({"max_length": 10, "nullable": false, "default": "'new'"})
+                )]),
+                json!({})
+            )]),
+            vec![],
+            json!([{"op": "alter_column", "v": 1, "table": "s3_t", "column": "status",
+                    "changes": {"default": {"from": "'new'", "to": null}}}]),
         ),
         case(
             "alter_column_decimal_size",
@@ -683,6 +737,40 @@ fn mysql_add_column_with_fill_is_three_units() {
     };
     assert!(nullable(fill[0]));
     assert!(!nullable(fill[2]));
+}
+
+/// MySQL: `DROP DEFAULT` leaves a nullable column with no default, so an
+/// insert that omits it fails (1364); it gets `DEFAULT NULL` instead.
+#[test]
+fn mysql_drops_a_nullable_column_s_default_to_null() {
+    let setup = json!([create(
+        "s3_t",
+        json!([
+            id(),
+            col("src", "string", json!({"max_length": 20, "default": "'x'"})),
+            col("n", "i32", json!({"nullable": false, "default": "1"}))
+        ]),
+        json!({})
+    )]);
+    let s0 = state_of(&setup);
+    let ops = json!([
+        {"op": "alter_column", "v": 1, "table": "s3_t", "column": "src",
+         "changes": {"default": {"from": "'x'", "to": null}}},
+        {"op": "alter_column", "v": 1, "table": "s3_t", "column": "n",
+         "changes": {"default": {"from": "1", "to": null}}}
+    ]);
+    let (units, _) = render(&s0, &ops, Backend::Mysql).unwrap();
+    let sql: Vec<&str> = units
+        .iter()
+        .flat_map(|u| u.sql.iter().map(String::as_str))
+        .collect();
+    assert_eq!(
+        sql,
+        [
+            "ALTER TABLE `s3_t` ALTER COLUMN `src` SET DEFAULT NULL",
+            "ALTER TABLE `s3_t` ALTER COLUMN `n` DROP DEFAULT"
+        ]
+    );
 }
 
 fn expect_err(state: &State, ops: &Value, b: Backend, code: Code) -> LoadError {

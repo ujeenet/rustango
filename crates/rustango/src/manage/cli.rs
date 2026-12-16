@@ -335,6 +335,9 @@ pub struct Cli {
     /// Set via [`Cli::with_tenant_pools`] (#1456).
     #[cfg(feature = "tenancy")]
     tenant_pools: Option<crate::tenancy::TenantPoolsConfig>,
+    /// See [`Cli::tenant_jobs`].
+    #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
+    tenant_jobs: Option<crate::jobs::TenantJobs>,
     /// `None` = `ChainSecretsResolver::standard()`. Set via [`Cli::with_secrets`].
     #[cfg(feature = "tenancy")]
     secrets: Option<std::sync::Arc<dyn crate::tenancy::SecretsResolver>>,
@@ -416,6 +419,8 @@ impl Cli {
             provisioning_dir: None,
             #[cfg(feature = "tenancy")]
             tenant_pools: None,
+            #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
+            tenant_jobs: None,
             #[cfg(feature = "tenancy")]
             secrets: None,
             #[cfg(feature = "tenancy")]
@@ -759,6 +764,17 @@ impl Cli {
         self
     }
 
+    /// Run `jobs`' workers for every active tenant beside the tenancy
+    /// server: started once the fleet is migrated, stopped after the drain
+    /// and before [`Cli::on_shutdown`]. Handlers take `Extension<TenantJobs>`.
+    /// Needs [`Cli::tenancy`]: `runserver` refuses it without.
+    #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
+    #[must_use]
+    pub fn tenant_jobs(mut self, jobs: crate::jobs::TenantJobs) -> Self {
+        self.tenant_jobs = Some(jobs);
+        self
+    }
+
     /// Store tenant logos and favicons in `storage` instead of the per-pod
     /// local dir; see [`crate::server::Builder::brand_storage`].
     #[cfg(feature = "tenancy")]
@@ -1036,6 +1052,10 @@ impl Cli {
         if let Some(apex) = s.tenancy.apex_domain.as_deref() {
             crate::tenancy::server::set_apex_domain_setting(apex);
         }
+        #[cfg(all(feature = "tenancy", feature = "sso"))]
+        if let Some(host) = s.tenancy.sso_central_host.as_deref() {
+            crate::tenancy::server::set_sso_central_host_setting(host);
+        }
 
         // `[tenancy.schema_aliases]`: checked against the models now, so a
         // bad rule stops boot rather than the first query.
@@ -1268,6 +1288,14 @@ impl Cli {
                 crate::error::display_chain(e)
             )
             .into());
+        }
+        // `[theme] css` restyles every built-in page; a bad path refuses boot.
+        #[cfg(feature = "config")]
+        if crate::logging::is_server_verb(verb) {
+            if let Some(s) = self.settings_for_layers.as_ref() {
+                crate::styles::apply_settings(s)
+                    .map_err(|e| -> Box<dyn std::error::Error> { e })?;
+            }
         }
         // v0.30.11 — install logging here (the outermost dispatch
         // point) so the WorkerGuard outlives BOTH the runserver
@@ -1771,6 +1799,7 @@ impl Cli {
         for (path, build) in std::mem::take(&mut self.nested) {
             let router = build(pool.clone()).map_err(|e| -> Box<dyn std::error::Error> { e })?;
             api = api.nest(&path, router);
+            api = with_trailing_slash_redirect(api, &path);
         }
         // `_http_layers`, not `admin`: the manage-only `api` template calls
         // `.with_welcome()` / `.with_health()` too (#2013).
@@ -2024,6 +2053,13 @@ impl Cli {
                         the serving pool is the registry's"
                     .into(),
             );
+        }
+        // Else the workers would never start, and dispatches never run.
+        #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
+        if !self.tenancy && self.tenant_jobs.is_some() {
+            return Err("Cli::tenant_jobs runs workers for every tenant and needs \
+                        .tenancy(); a single-database app starts a DatabaseJobQueue"
+                .into());
         }
         // axum panics on a root nest; `[admin] url_prefix = "/"` reaches here as "".
         if let Some((path, _)) = self
@@ -2303,6 +2339,10 @@ impl Cli {
         // #1456 — same reason as the dispatch path above.
         if let Some(cfg) = self.tenant_pools.clone() {
             builder = builder.tenant_pools(cfg);
+        }
+        #[cfg(feature = "jobs-postgres")]
+        if let Some(jobs) = self.tenant_jobs.take() {
+            builder = builder.tenant_jobs(jobs);
         }
         if let Some((pool, url)) = migrator {
             builder = builder.migrate_through(pool, url);
@@ -2881,6 +2921,9 @@ fn routes_from_settings(
     if let Some(v) = s.change_password_url.as_deref() {
         rc.change_password_url = v.to_owned();
     }
+    if let Some(v) = s.account_totp_url.as_deref() {
+        rc.account_totp_url = v.to_owned();
+    }
     if let Some(v) = s.impersonation_handoff_url.as_deref() {
         rc.impersonation_handoff_url = v.to_owned();
     }
@@ -2937,7 +2980,9 @@ fn tenant_admin_settings<DB: crate::tenancy::TenantDb>(
         builder = builder.admin_read_only(s.admin.read_only_tables.iter().cloned());
     }
     if let Some(required) = s.admin.require_access_admin {
-        builder = builder.admin_require_access_admin(required);
+        builder = builder.admin_console_access(
+            crate::tenancy::admin::ConsoleAccess::from_required(required),
+        );
     }
     builder
 }
@@ -2952,6 +2997,26 @@ fn admin_title_setting(s: &crate::config::Settings) -> Option<String> {
         .filter(set)
         .or(s.brand.name.as_ref().filter(set))
         .cloned()
+}
+
+/// `{path}/` answers 308 to `{path}`, query kept: a nested router does not
+/// match its own prefix with a trailing slash.
+fn with_trailing_slash_redirect(api: Router, path: &str) -> Router {
+    let target = path.trim_end_matches('/').to_owned();
+    if target.is_empty() {
+        return api;
+    }
+    let slash = format!("{target}/");
+    api.route(
+        &slash,
+        axum::routing::get(move |uri: axum::http::Uri| async move {
+            let to = match uri.query() {
+                Some(q) => format!("{target}?{q}"),
+                None => target.clone(),
+            };
+            axum::response::Redirect::permanent(&to)
+        }),
+    )
 }
 
 #[cfg(test)]
@@ -5782,6 +5847,19 @@ mod observability_without_admin_tests {
         }
     }
 
+    /// Tenant job workers on a single-database app would never start: refused.
+    #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
+    #[tokio::test]
+    async fn tenant_jobs_without_tenancy_is_refused() {
+        let _serial = serialized();
+        let err = Cli::new()
+            .tenant_jobs(crate::jobs::TenantJobs::new())
+            .runserver()
+            .await
+            .expect_err("tenant jobs without tenancy must not serve");
+        assert!(err.to_string().contains("needs .tenancy()"), "{err}");
+    }
+
     /// `nest_with` builds its router from the serving pool, at assembly.
     #[tokio::test]
     async fn nest_with_builds_from_the_serving_pool() {
@@ -5802,6 +5880,44 @@ mod observability_without_admin_tests {
             .expect("request");
         let body = axum::body::to_bytes(res.into_body(), 64).await.unwrap();
         assert_eq!(&body[..], b"sqlite");
+    }
+
+    /// `/admin/` redirects to the mount, keeping the query; `/admin` serves.
+    #[tokio::test]
+    async fn a_nested_mount_redirects_its_trailing_slash() {
+        let _serial = serialized();
+        let pool = crate::sql::Pool::connect("sqlite::memory:")
+            .await
+            .expect("sqlite");
+        let app = Cli::new()
+            .nest_with("/admin", |_| {
+                Router::new().route("/", axum::routing::get(|| async { "home" }))
+            })
+            .assemble_app(pool)
+            .expect("app");
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/admin/?q=1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("request");
+        assert_eq!(res.status(), axum::http::StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(res.headers()[axum::http::header::LOCATION], "/admin?q=1");
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/admin")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("request");
+        let body = axum::body::to_bytes(res.into_body(), 64).await.unwrap();
+        assert_eq!(&body[..], b"home");
     }
 
     /// The tenancy boot hooks see the registry the boot fleet migrated:

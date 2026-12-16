@@ -39,6 +39,46 @@ impl TenantFindings {
     }
 }
 
+/// Shared rows with `central_callback` on while no usable central host is
+/// set: every sign-in through them answers `config`.
+#[cfg(feature = "admin-sso")]
+async fn central_warnings(registry: &crate::sql::Pool) -> Vec<String> {
+    use crate::tenancy::sso::SharedSsoProvider;
+    if matches!(crate::tenancy::sso_central::sso_central_host(), Ok(Some(_))) {
+        return Vec::new();
+    }
+    let rows = crate::auth::sso::provider::load_rows(
+        crate::query::QuerySet::<SharedSsoProvider>::new(),
+        registry,
+    )
+    .await;
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(e) => {
+            return vec![format!(
+                "[sso] could not check the shared SSO providers: {e}"
+            )]
+        }
+    };
+    let mut out = Vec::new();
+    for row in rows {
+        let central = crate::tenancy::sso_central::uses_central(
+            registry,
+            crate::auth::sso::link::LinkSource::Shared,
+            row.id,
+        )
+        .await;
+        if central == Ok(true) {
+            out.push(format!(
+                "[sso] shared provider `{}` sends sign-ins to the central SSO host, but \
+                 [tenancy] sso_central_host is not set or not valid: its sign-ins fail",
+                row.slug
+            ));
+        }
+    }
+    out
+}
+
 /// Providers in each active tenant (own and shared) that refuse every existing user.
 pub(super) async fn findings<DB: TenantDb>(pools: &TenantPools<DB>) -> DeployAuditFindings {
     use crate::core::Column as _;
@@ -68,6 +108,8 @@ pub(super) async fn findings<DB: TenantDb>(pools: &TenantPools<DB>) -> DeployAud
             "[sso] could not check the shared SSO providers: {e}"
         )),
     }
+    #[cfg(feature = "admin-sso")]
+    out.warnings.extend(central_warnings(&registry).await);
     #[cfg(feature = "admin-sso")]
     let shared_rows: Shared = match check::SharedProviders::load(&registry).await {
         Ok(rows) => Some(rows),
@@ -142,6 +184,13 @@ async fn one_tenant<DB: TenantDb>(
         },
         Err(e) => TenantFindings::failed(&org.slug, e),
     };
+    match check::tenant_stale_links(&tenant).await {
+        Ok(0) => {}
+        Ok(n) => out
+            .warnings
+            .push(check::stale_warning(&format!("tenant `{}`", org.slug), n)),
+        Err(e) => out.warnings.push(check::tenant_error(&org.slug, e)),
+    }
     match check::tenant_risks(&tenant).await {
         Ok(found) => {
             let whose = format!("tenant `{}`: provider", org.slug);

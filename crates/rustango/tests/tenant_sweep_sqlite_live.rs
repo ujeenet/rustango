@@ -154,7 +154,9 @@ async fn one_broken_tenant_does_not_stop_the_sweep() {
 #[cfg(feature = "jobs")]
 mod job_source {
     use super::*;
-    use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobQueue as _};
+    use rustango::jobs::{
+        InMemoryJobQueue, Job, JobError, JobQueue as _, JobRegistry as _, JobSink as _,
+    };
     use rustango::orm::audit::{self, with_tenant_source, AuditSource};
     use rustango::tenancy::with_tenant;
     use rustango::Model;

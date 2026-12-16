@@ -304,6 +304,29 @@ let app = Router::new()
 
 **Exempter les endpoints collecteurs.** `CsrfConfig::exempt_prefix("/path")` (répétable) ignore l'application du CSRF pour les méthodes non sûres sur les requêtes dont le chemin commence par le préfixe donné. Ceci concerne les endpoints append-only, sans état d'authentification, atteints via `navigator.sendBeacon` — par exemple un collecteur d'analytics — qui ne peuvent pas définir un en-tête `X-CSRF-Token` et, lorsque la page est servie depuis un cache CDN qui supprime `Set-Cookie`, peuvent ne porter aucun cookie CSRF du tout. Gardez les préfixes étroits et n'exemptez jamais quoi que ce soit qui lit ou écrit un état d'authentification.
 
+**Formulaires multipart.** Le champ `_csrf` n'est lu que dans les corps `application/x-www-form-urlencoded`. Un formulaire `multipart/form-data` (un envoi de fichier) qui ne porte que `{{ csrf_input | safe }}` est refusé avec `403`. Envoyez plutôt le jeton dans l'en-tête `X-CSRF-Token`, lu depuis le cookie `rustango_csrf` (il n'est pas `HttpOnly`) :
+
+```js
+const token = document.cookie.match(/(?:^|; )rustango_csrf=([^;]+)/)?.[1];
+await fetch("/profiles/1/avatar", {
+  method: "POST",
+  headers: { "X-CSRF-Token": token },
+  body: new FormData(form),
+});
+```
+
+Avec HTMX, posez l'en-tête une fois pour toutes les requêtes : `<body hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>`. Avec `SessionLayer::with_csrf`, il n'y a pas de cookie : récupérez le jeton depuis votre propre route (le `GET /api/csrf` ci-dessus) et envoyez-le de la même façon.
+
+**API Bearer / JSON à côté de pages à cookie.** `Cli::with_csrf()` (ce que le `main.rs` du scaffold appelle avec `--features csrf`) couvre toutes les routes : un client Bearer ou JSON sans cookie CSRF reçoit `403`. Par défaut, seul le préfixe `/api/auth` de `JwtAuth` est exclu. Déclarez votre propre préfixe d'API avec `CsrfConfig::token_api_prefix` : un appel à cet endroit n'a pas besoin de jeton tant qu'il ne porte aucun cookie hormis `rustango_csrf` et qu'il a un en-tête `Authorization: Bearer` ou un corps JSON. `exempt_prefix` saute la vérification pour tout le préfixe, cookie ou non : ne l'utilisez que là où il n'y a pas d'auth par cookie.
+
+```rust
+use rustango::forms::csrf::CsrfConfig;
+
+let cli = Cli::new()
+    .api(urls::api())
+    .with_csrf_config(CsrfConfig::default().token_api_prefix("/api"));
+```
+
 Avec la fonctionnalité `mcp`, `Cli::with_csrf()` et `with_csrf_config()` exemptent eux-mêmes les endpoints MCP : `{prefix}`, `{prefix}/token` et `{prefix}/oauth/token` pour le `[mcp] prefix` (par défaut `/mcp`), rien d'autre en dessous. Les clients MCP n'envoient pas de cookie CSRF. Le routeur tenant y vérifie un jeton d'agent ; le `mcp::router(pool)` mono-base n'en vérifie aucun, placez donc votre propre authentification devant. Un préfixe `/` n'exempte rien et journalise un avertissement. L'exemption s'applique même sans routeur MCP monté, et le démarrage journalise un avertissement qui nomme les chemins : n'y placez aucune route authentifiée par cookie.
 
 Avec la fonctionnalité `tenancy`, `Cli::with_csrf()` et `with_csrf_config()` acceptent aussi les appels par jeton vers les endpoints [`JwtAuth`](auth-jwt-api.md) sous `/api/auth` : un tel appel n'a pas besoin de jeton CSRF tant qu'il ne porte aucun cookie sauf `rustango_csrf` et qu'il a un en-tête `Authorization: Bearer` ou un corps JSON, qu'un navigateur n'envoie vers un autre site qu'après un preflight CORS. Un appel avec un autre cookie, un formulaire, ou un corps sans type ou d'un autre type exige toujours le jeton. Pour un autre préfixe `JwtAuth`, ajoutez `CsrfConfig::token_api_prefix("/v2/auth")`.

@@ -5,9 +5,11 @@
    already HTML-escapes its inputs. #}
 {% if inline_panels and inline_panels | length > 0 %}
     {% for panel in inline_panels %}
-        <section class="admin-inline admin-inline-{{ panel.kind }}"
+        <section class="admin-inline admin-inline-{{ panel.kind }} card"
                  data-child-table="{{ panel.child_table }}">
-            <h2>{{ panel.label }}</h2>
+            <div class="card-head">
+                <h2>{{ panel.label }} <span class="count-badge">{{ panel.rows | length }}{% if panel.more_rows_filter %}+{% endif %}</span></h2>
+            </div>
             {% if panel.more_rows_filter %}
                 <p class="inline-more">
                     Showing the first {{ panel.rows | length }} rows.

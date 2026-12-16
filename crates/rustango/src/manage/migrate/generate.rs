@@ -1127,6 +1127,8 @@ use std::time::Duration;
 
 use {crate_root}::jobs::{{DatabaseJobQueue, JobQueue}};
 use {crate_root}::sql::Pool;
+// Uncomment with the `queue.register` line below:
+// use {crate_root}::jobs::JobRegistry as _;
 
 #[{crate_root}::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {{
@@ -1138,8 +1140,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {{
     }})?;
     let pool = Pool::connect(&url).await?;
 
-    // The queue is tri-dialect despite the `Database` name — the table
-    // DDL and the row-pickup strategy are chosen from the pool's dialect.
+    // `manage migrate` creates the job tables; this covers a worker that
+    // starts first, and only reads the catalog once they exist.
     DatabaseJobQueue::ensure_table(&pool).await?;
     // A worker killed mid-job (OOM, SIGKILL) never reaches its shutdown,
     // so its rows stay locked. This unlocks them at start and every minute.

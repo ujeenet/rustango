@@ -13,6 +13,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::sql::connect_diagnosis::{ConnectDiagnosis, ConnectFault};
+use crate::sql::logins::{
+    has_delete_history, version_at_least, At, Grant, GrantTarget, ServerCaps,
+    MARIADB_DB_PRIVILEGES, MYSQL_DB_PRIVILEGES,
+};
+use crate::sql::server::{DbIdent, LoginScope, Rights, ServerHost};
 use crate::sql::{Collation, DatabaseName, ExecError, Login, LoginName, LoginPassword, Pool};
 
 use super::TenancyError;
@@ -28,6 +33,20 @@ pub enum TenantDbError {
     LoginExists(LoginName),
     #[error("database `{0}` has open sessions — close them and drop again")]
     InUse(DatabaseName),
+    /// The tenant's own sessions kept the database busy after they were ended.
+    #[error("database `{0}` still had this tenant's sessions after they were ended — drop again")]
+    Busy(DatabaseName),
+    /// A drop failed after new sessions were refused, and letting them in
+    /// again failed too.
+    #[error(
+        "{cause}; letting new sessions in again also failed ({reopen}), so database \
+         `{database}` refuses connections until it is dropped or set to ALLOW_CONNECTIONS true"
+    )]
+    LeftClosed {
+        database: DatabaseName,
+        cause: Box<TenantDbError>,
+        reopen: Box<TenantDbError>,
+    },
     #[error("the admin login may not {step}: {detail}")]
     Denied { step: &'static str, detail: String },
     /// The admin's own database or login, or a name passed to
@@ -124,16 +143,22 @@ impl PrivilegeReport {
         super::rights::RightsReport::for_new_database(self)
     }
 
+    /// Why this server's version refuses tenant databases, if it does.
+    #[must_use]
+    pub fn version_gate(&self) -> Option<&'static str> {
+        self.pg_major.is_some_and(|m| m < 15).then_some(
+            "PostgreSQL 15 or later is needed: before 15 every login may create \
+             tables in the shared databases",
+        )
+    }
+
     /// The first reason tenant databases cannot be made here.
     #[must_use]
     pub fn blocker(&self) -> Option<&'static str> {
         if !self.can_login {
             Some("the admin login is refused")
-        } else if self.pg_major.is_some_and(|m| m < 15) {
-            Some(
-                "PostgreSQL 15 or later is needed: before 15 every login may create \
-                 tables in the shared databases",
-            )
+        } else if let Some(gate) = self.version_gate() {
+            Some(gate)
         } else if !self.rights_read {
             // Unknown rights do not block: the create itself will tell.
             None
@@ -153,10 +178,9 @@ impl PrivilegeReport {
     #[must_use]
     pub fn dual_passwords(&self) -> bool {
         self.backend == DialectKind::Mysql
-            && self
-                .server_version
-                .as_deref()
-                .is_some_and(|v| !crate::sql::mysql::is_mariadb(v) && mysql_at_least(v, (8, 0, 14)))
+            && self.server_version.as_deref().is_some_and(|v| {
+                !crate::sql::mysql::is_mariadb(v) && version_at_least(v, (8, 0, 14))
+            })
     }
 
     /// Logged in, rights read, none held.
@@ -213,6 +237,15 @@ pub struct Created {
 }
 
 impl Created {
+    /// A server database whose login the login service made.
+    pub(crate) fn on_server(database: DatabaseName, login: Login, url: String) -> Self {
+        Self {
+            database,
+            login: Some(login),
+            url,
+        }
+    }
+
     /// The tenant's connection URL, as its own login. Holds the password.
     #[must_use]
     pub fn url(&self) -> &str {
@@ -242,48 +275,26 @@ pub struct ServerAdmin {
 enum Target {
     Server {
         pool: Pool,
-        url: String,
-        timeout: Duration,
+        origin: Origin,
+        /// Read once at connect.
+        caps: ServerCaps,
     },
     Sqlite {
         dir: PathBuf,
     },
 }
 
-/// The MySQL database-level privileges `GRANT ALL ON db.*` hands out.
-const MYSQL_DB_PRIVILEGES: &[&str] = &[
-    "SELECT",
-    "INSERT",
-    "UPDATE",
-    "DELETE",
-    "CREATE",
-    "DROP",
-    "REFERENCES",
-    "INDEX",
-    "ALTER",
-    "CREATE TEMPORARY TABLES",
-    "LOCK TABLES",
-    "EXECUTE",
-    "CREATE VIEW",
-    "SHOW VIEW",
-    "CREATE ROUTINE",
-    "ALTER ROUTINE",
-    "EVENT",
-    "TRIGGER",
-];
-
-/// MariaDB's `ALL` on a database also holds these.
-const MARIADB_DB_PRIVILEGES: &[&str] = &["DELETE HISTORY"];
-
-/// MariaDB 10.3.4+ has `DELETE HISTORY`, which `ALL` on a database holds.
-/// Old servers report `5.5.5-10.x.y-MariaDB`.
-fn has_delete_history(version: &str) -> bool {
-    crate::sql::mysql::is_mariadb(version)
-        && mysql_at_least(
-            version.strip_prefix("5.5.5-").unwrap_or(version),
-            (10, 3, 4),
-        )
+/// Where a server admin's pool came from.
+enum Origin {
+    /// Opened from this URL, and closed with the admin.
+    Url { url: String, timeout: Duration },
+    /// Another pool's clone ([`ServerAdmin::over`]): never closed here,
+    /// and it opens no other database.
+    Borrowed,
 }
+
+/// What a borrowed admin cannot do.
+const BORROWED: &str = "an admin over an existing pool cannot open other databases";
 
 /// `user@host` (MySQL: the host follows the last `@`), or a bare user.
 pub(crate) fn split_account(account: &str, has_host: bool) -> crate::sql::ServerAccount {
@@ -413,22 +424,6 @@ pub(crate) fn mysql_privileges_on(lines: &[String], name: &str) -> Vec<String> {
         .collect()
 }
 
-/// `8.0.36-log` against `(8, 0, 14)`; an unreadable version is too old.
-fn mysql_at_least(version: &str, min: (u32, u32, u32)) -> bool {
-    let mut parts = version.split(['.', '-']).map(|p| {
-        p.chars()
-            .take_while(char::is_ascii_digit)
-            .collect::<String>()
-            .parse::<u32>()
-            .ok()
-    });
-    let mut next = || parts.next().flatten();
-    match (next(), next(), next()) {
-        (Some(a), Some(b), Some(c)) => (a, b, c) >= min,
-        _ => false,
-    }
-}
-
 /// What the admin may do to one tenant's database and login.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TenantRights {
@@ -454,22 +449,8 @@ fn pg_major(version: &str) -> Option<u32> {
 
 /// The user and database an admin URL names, URL-decoded.
 fn url_user_and_database(url: &str) -> (Option<String>, Option<String>) {
-    let (user, rest) = match crate::sql::connect_diagnosis::split_userinfo(url) {
-        Some((_, userinfo, rest)) => {
-            let user = userinfo.split(':').next().unwrap_or(userinfo);
-            (
-                Some(crate::http::url_codec::percent_decode_path(user)),
-                rest,
-            )
-        }
-        None => (None, url.split_once("://").map_or(url, |(_, r)| r)),
-    };
-    let path = rest.split('?').next().unwrap_or(rest);
-    let db = path
-        .split_once('/')
-        .map(|(_, d)| crate::http::url_codec::percent_decode_path(d))
-        .filter(|d| !d.is_empty());
-    (user.filter(|u| !u.is_empty()), db)
+    let parts = super::logins::url_parts(url);
+    (parts.user, parts.database)
 }
 
 impl ServerAdmin {
@@ -496,12 +477,18 @@ impl ServerAdmin {
         let pool = Pool::connect_admin(url, maintenance, timeout)
             .await
             .map_err(TenantDbError::Connect)?;
+        let caps = ServerCaps::read(&pool)
+            .await?
+            .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
         let (user, db) = url_user_and_database(url);
         Ok(Self {
             target: Target::Server {
                 pool,
-                url: url.to_owned(),
-                timeout,
+                origin: Origin::Url {
+                    url: url.to_owned(),
+                    timeout,
+                },
+                caps,
             },
             protected: user
                 .into_iter()
@@ -539,7 +526,7 @@ impl ServerAdmin {
         self
     }
 
-    fn is_protected(&self, name: &str) -> bool {
+    pub(crate) fn is_protected(&self, name: &str) -> bool {
         self.protected.iter().any(|p| p.eq_ignore_ascii_case(name))
     }
 
@@ -576,7 +563,12 @@ impl ServerAdmin {
                 admin.close().await;
                 report
             }
-            Err(TenantDbError::Connect(d)) if d.fault == ConnectFault::AuthFailed => {
+            Err(TenantDbError::Connect(d))
+                if matches!(
+                    d.fault,
+                    ConnectFault::AuthFailed | ConnectFault::LoginNotAllowed
+                ) =>
+            {
                 let backend = if url.starts_with("mysql") {
                     DialectKind::Mysql
                 } else {
@@ -698,16 +690,37 @@ impl ServerAdmin {
         F: FnMut(CreateStage) -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
-        let (pool, url, timeout) = match &self.target {
+        let (pool, url, timeout, caps) = match &self.target {
             Target::Sqlite { dir } => {
                 on_stage(CreateStage::Database).await;
                 return create_sqlite(dir, name);
             }
-            Target::Server { pool, url, timeout } => (pool, url, *timeout),
+            Target::Server {
+                pool,
+                origin: Origin::Url { url, timeout },
+                caps,
+            } => (pool, url, *timeout, caps),
+            Target::Server {
+                origin: Origin::Borrowed,
+                ..
+            } => return Err(TenantDbError::Unsupported(BORROWED)),
         };
         // Built first: nothing to undo when the admin URL cannot yield one.
         let tenant = tenant_url(url, login, password, name)?;
         let d = pool.dialect();
+        let logins = d
+            .logins()
+            .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
+        let server = ServerHost::of_url(url).ok_or(TenantDbError::Unsupported(
+            "the admin URL has no host to reuse",
+        ))?;
+        let own = Grant::new(
+            GrantTarget::Own(LoginScope::database(server, name.into())),
+            Rights::Migrate,
+        );
+        let grants = logins
+            .grant_sql(caps, &own, &login.account())
+            .map_err(|_| TenantDbError::Unsupported("this backend has no tenant databases"))?;
         let sql = d.create_database_sql(name, self.collation.as_ref()).ok_or(
             TenantDbError::Unsupported("this backend has no databases to create"),
         )?;
@@ -725,9 +738,7 @@ impl ServerAdmin {
             if existed == Some(true) {
                 return Err(taken());
             }
-            let sql = d
-                .create_login_sql(login, password)
-                .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
+            let sql = logins.create_login_sql(login, password);
             if let Err(e) = step(pool, &sql, "create a login").await {
                 let f = match &e {
                     TenantDbError::Exec(x) => fault(x),
@@ -740,15 +751,16 @@ impl ServerAdmin {
             }
             login_made = true;
             on_stage(CreateStage::Grant).await;
-            for sql in d.grant_database_sql(name, login) {
-                step(pool, &sql, "grant a login its database").await?;
+            let (on_server, inside): (Vec<_>, Vec<_>) =
+                grants.iter().partition(|g| g.at == At::Server);
+            for g in &on_server {
+                step(pool, &g.sql, "grant a login its database").await?;
             }
-            let inside = d.grant_in_database_sql(login);
             if !inside.is_empty() {
-                let db = connect_to(url, name, timeout).await?;
+                let db = connect_to(url, name.as_str(), timeout).await?;
                 let mut res = Ok(());
-                for sql in &inside {
-                    res = step(&db, sql, "grant a login its database").await;
+                for g in &inside {
+                    res = step(&db, &g.sql, "grant a login its database").await;
                     if res.is_err() {
                         break;
                     }
@@ -781,6 +793,49 @@ impl ServerAdmin {
             login: Some(login.clone()),
             url: tenant,
         })
+    }
+
+    /// Create database `name` alone, refusing one that exists; its login
+    /// comes from the login service.
+    ///
+    /// # Errors
+    /// [`TenantDbError::DatabaseExists`], [`TenantDbError::Unsupported`] for
+    /// SQLite or a borrowed pool, or the step's error.
+    pub(crate) async fn create_database_alone(
+        &self,
+        name: &DatabaseName,
+    ) -> Result<(), TenantDbError> {
+        let pool = match &self.target {
+            Target::Server {
+                pool,
+                origin: Origin::Url { .. },
+                ..
+            } => pool,
+            Target::Server { .. } => return Err(TenantDbError::Unsupported(BORROWED)),
+            Target::Sqlite { .. } => {
+                return Err(TenantDbError::Unsupported("a SQLite tenant has no login"))
+            }
+        };
+        let sql = pool
+            .dialect()
+            .create_database_sql(name, self.collation.as_ref())
+            .ok_or(TenantDbError::Unsupported(
+                "this backend has no databases to create",
+            ))?;
+        step(pool, &sql, "create a database")
+            .await
+            .map_err(|e| exists_as(e, || TenantDbError::DatabaseExists(name.clone())))
+    }
+
+    /// The admin URL a server admin logged in with.
+    pub(crate) fn admin_url(&self) -> Option<&str> {
+        match &self.target {
+            Target::Server {
+                origin: Origin::Url { url, .. },
+                ..
+            } => Some(url),
+            _ => None,
+        }
     }
 
     /// Drop `name` and then `login`; each is skipped when absent.
@@ -824,13 +879,12 @@ impl ServerAdmin {
             Target::Sqlite { dir } => return drop_sqlite(dir, name).await,
             Target::Server { pool, .. } => pool,
         };
-        let d = pool.dialect();
-        if let Some(stmt) = tag.and_then(|t| d.end_sessions_sql(name, t)) {
-            crate::sql::raw_query_stmt::<(i64,)>(stmt, pool)
-                .await
-                .map_err(|e| denied_or_exec(e, "end the tenant's sessions"))?;
-        }
-        drop_server(pool, name, None, false).await
+        let Some(tag) = tag else {
+            return drop_server(pool, name, None, false).await;
+        };
+        drop_closed(pool, &name.into(), tag)
+            .await
+            .map_err(|e| e.for_database(name))
     }
 
     /// Drop `login` if it exists. Nothing on SQLite.
@@ -845,8 +899,8 @@ impl ServerAdmin {
         if self.is_protected(login.name().as_str()) {
             return Err(TenantDbError::Protected(login.name().to_string()));
         }
-        match pool.dialect().drop_login_sql(login) {
-            Some(sql) => step(pool, &sql, "drop a login").await,
+        match pool.dialect().logins() {
+            Some(e) => step(pool, &e.drop_login_sql(login), "drop a login").await,
             None => Ok(()),
         }
     }
@@ -863,7 +917,7 @@ impl ServerAdmin {
         password: &LoginPassword,
         retain_current: bool,
     ) -> Result<(), TenantDbError> {
-        let Target::Server { pool, .. } = &self.target else {
+        let Target::Server { pool, caps, .. } = &self.target else {
             return Err(TenantDbError::Unsupported("a SQLite tenant has no login"));
         };
         if self.is_protected(login.name().as_str()) {
@@ -871,8 +925,9 @@ impl ServerAdmin {
         }
         let sql = pool
             .dialect()
-            .alter_login_password_sql(login, password, retain_current)
-            .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
+            .logins()
+            .ok_or(TenantDbError::Unsupported("this backend has no logins"))?
+            .alter_login_password_sql(caps, login, password, retain_current);
         const WHAT: &str = "change a login's password";
         match crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await {
             Ok(_) => Ok(()),
@@ -891,10 +946,11 @@ impl ServerAdmin {
     /// # Errors
     /// [`TenantDbError::Denied`], or the driver's error.
     pub async fn discard_old_password(&self, login: &Login) -> Result<(), TenantDbError> {
-        let Target::Server { pool, .. } = &self.target else {
+        let Target::Server { pool, caps, .. } = &self.target else {
             return Ok(());
         };
-        match pool.dialect().discard_old_password_sql(login) {
+        let discard = pool.dialect().logins();
+        match discard.and_then(|e| e.discard_old_password_sql(caps, login)) {
             Some(sql) => step(pool, &sql, "discard a login's old password").await,
             None => Ok(()),
         }
@@ -915,7 +971,8 @@ impl ServerAdmin {
         let (Target::Server { pool, .. }, Some(login)) = (&self.target, login) else {
             return Ok(all);
         };
-        let Some(stmt) = pool.dialect().tenant_rights_sql(name, login) else {
+        let rights = pool.dialect().logins();
+        let Some(stmt) = rights.and_then(|e| e.tenant_rights_sql(name, login)) else {
             return Ok(all);
         };
         let rows: Vec<(Option<bool>, Option<bool>, Option<bool>)> =
@@ -941,15 +998,7 @@ impl ServerAdmin {
         let Target::Server { pool, .. } = &self.target else {
             return Ok(Sessions::default());
         };
-        let Some(stmt) = pool.dialect().database_sessions_sql(name, tag) else {
-            return Ok(Sessions::default());
-        };
-        let rows: Vec<(i64, i64)> = crate::sql::raw_query_stmt(stmt, pool).await?;
-        Ok(rows
-            .into_iter()
-            .next()
-            .map(|(own, foreign)| Sessions { own, foreign })
-            .unwrap_or_default())
+        sessions_in(pool, name.as_str(), tag).await
     }
 
     /// Whether the server knows `collation`; `None` when it cannot tell.
@@ -1018,8 +1067,8 @@ impl ServerAdmin {
         name: &DatabaseName,
     ) -> Result<Option<Pool>, TenantDbError> {
         match &self.target {
-            Target::Server { url, timeout, .. } => connect_to(url, name, *timeout).await.map(Some),
             Target::Sqlite { .. } => Ok(None),
+            Target::Server { .. } => self.open_inside(name.as_str()).await.map(Some),
         }
     }
 
@@ -1031,21 +1080,76 @@ impl ServerAdmin {
         }
     }
 
-    /// Close the admin connection.
+    /// An admin pool inside database `db`, whose name may hold `_`.
+    ///
+    /// # Errors
+    /// [`TenantDbError::Unsupported`] for SQLite or a borrowed admin, or
+    /// [`TenantDbError::Connect`].
+    pub(crate) async fn connect_inside(&self, db: &DbIdent) -> Result<Pool, TenantDbError> {
+        self.open_inside(db.as_str()).await
+    }
+
+    /// The one way into a database as the admin.
+    async fn open_inside(&self, name: &str) -> Result<Pool, TenantDbError> {
+        match &self.target {
+            Target::Server {
+                origin: Origin::Url { url, timeout },
+                ..
+            } => connect_to(url, name, *timeout).await,
+            Target::Server {
+                origin: Origin::Borrowed,
+                ..
+            } => Err(TenantDbError::Unsupported(BORROWED)),
+            Target::Sqlite { .. } => {
+                Err(TenantDbError::Unsupported("a SQLite tenant has no login"))
+            }
+        }
+    }
+
+    /// An admin over `pool`, such as the registry's in schema mode: no new
+    /// pool on the request path, and [`Self::close`] leaves `pool` open.
+    ///
+    /// # Errors
+    /// [`TenantDbError::Unsupported`] for SQLite, or a failed caps read.
+    pub(crate) async fn over(pool: &Pool) -> Result<Self, TenantDbError> {
+        let caps = ServerCaps::read(pool)
+            .await?
+            .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
+        Ok(Self {
+            target: Target::Server {
+                pool: pool.clone(),
+                origin: Origin::Borrowed,
+                caps,
+            },
+            protected: Vec::new(),
+            collation: None,
+        })
+    }
+
+    /// The server's caps; `None` for a SQLite directory.
+    pub(crate) fn caps(&self) -> Option<&ServerCaps> {
+        match &self.target {
+            Target::Server { caps, .. } => Some(caps),
+            Target::Sqlite { .. } => None,
+        }
+    }
+
+    /// Close the admin connection; a borrowed pool stays open.
     pub async fn close(self) {
-        if let Target::Server { pool, .. } = self.target {
+        if let Target::Server {
+            pool,
+            origin: Origin::Url { .. },
+            ..
+        } = self.target
+        {
             pool.close().await;
         }
     }
 }
 
 /// The admin at `url`, inside database `name`.
-async fn connect_to(
-    url: &str,
-    name: &DatabaseName,
-    timeout: Duration,
-) -> Result<Pool, TenantDbError> {
-    Pool::connect_admin(url, Some(name.as_str()), timeout)
+async fn connect_to(url: &str, name: &str, timeout: Duration) -> Result<Pool, TenantDbError> {
+    Pool::connect_admin(url, Some(name), timeout)
         .await
         .map_err(TenantDbError::Connect)
 }
@@ -1068,9 +1172,152 @@ fn undo_login_after_failure(fault: Fault, existed_before: Option<bool>) -> bool 
 
 /// `Some(true)` when `login` exists; `None` when it cannot be checked.
 async fn login_exists(pool: &Pool, login: &Login) -> Option<bool> {
-    let stmt = pool.dialect().login_exists_sql(login)?;
+    let stmt = pool.dialect().logins()?.login_exists_sql(login);
     let rows: Vec<(i64,)> = crate::sql::raw_query_stmt(stmt, pool).await.ok()?;
     rows.first().map(|(n,)| *n > 0)
+}
+
+/// Sessions open in database `db`, split by the `tag` a tenant's pools
+/// use. Zero where the backend cannot tell.
+pub(crate) async fn sessions_in(
+    pool: &Pool,
+    db: &str,
+    tag: &str,
+) -> Result<Sessions, TenantDbError> {
+    let Some(stmt) = pool.dialect().database_sessions_sql(db, tag) else {
+        return Ok(Sessions::default());
+    };
+    let rows: Vec<(i64, i64)> = crate::sql::raw_query_stmt(stmt, pool).await?;
+    Ok(rows
+        .into_iter()
+        .next()
+        .map(|(own, foreign)| Sessions { own, foreign })
+        .unwrap_or_default())
+}
+
+/// Why [`drop_closed`] left the database in place.
+#[derive(Debug)]
+pub(crate) enum ClosedDropError {
+    /// A session not tagged as this tenant's pools is open.
+    Foreign,
+    /// The tenant's own sessions were still there when the wait ran out.
+    Busy,
+    Db(TenantDbError),
+    /// `cause`, and new sessions could not be let in again.
+    LeftClosed {
+        cause: Box<ClosedDropError>,
+        reopen: TenantDbError,
+    },
+}
+
+impl ClosedDropError {
+    /// As [`ServerAdmin::drop_database`] reports it for `name`.
+    fn for_database(self, name: &DatabaseName) -> TenantDbError {
+        match self {
+            Self::Foreign => TenantDbError::InUse(name.clone()),
+            Self::Busy => TenantDbError::Busy(name.clone()),
+            Self::Db(e) => e,
+            Self::LeftClosed { cause, reopen } => TenantDbError::LeftClosed {
+                database: name.clone(),
+                cause: Box::new(cause.for_database(name)),
+                reopen: Box::new(reopen),
+            },
+        }
+    }
+}
+
+/// Past the org-change settle time, when no pod serves the tenant any more.
+const DROP_GRACE: Duration = Duration::from_secs(5);
+const DROP_RETRY_EVERY: Duration = Duration::from_millis(250);
+
+/// Drop `db`, ending the sessions tagged `tag` (the tenant's pools on any
+/// pod) first. A foreign session refuses it before anything changes. Where
+/// the backend can (Postgres), new sessions are refused next, so no pod
+/// reconnects in between; on failure the database is set back as it was.
+/// Rerunnable, also after a crash half-way.
+pub(crate) async fn drop_closed(
+    pool: &Pool,
+    db: &crate::sql::server::BroughtDatabase,
+    tag: &str,
+) -> Result<(), ClosedDropError> {
+    let d = pool.dialect();
+    let open = sessions_in(pool, db.as_str(), tag)
+        .await
+        .map_err(ClosedDropError::Db)?;
+    if open.foreign > 0 {
+        return Err(ClosedDropError::Foreign);
+    }
+    // `Some(false)`: a run that crashed half-way refused sessions already.
+    let open_before = match d.database_allows_connections_sql(db.as_str()) {
+        Some(stmt) => {
+            let rows: Vec<(bool,)> = crate::sql::raw_query_stmt(stmt, pool)
+                .await
+                .map_err(|e| ClosedDropError::Db(e.into()))?;
+            match rows.first() {
+                // A run before this one dropped it.
+                None => return Ok(()),
+                Some((open,)) => Some(*open),
+            }
+        }
+        None => None,
+    };
+    let close = d.allow_connections_sql(db.as_str(), false);
+    if let (Some(true), Some(sql)) = (open_before, close) {
+        match step(pool, &sql, "refuse new sessions").await {
+            Ok(()) => {}
+            Err(TenantDbError::Exec(e)) if fault(&e) == Fault::Missing => return Ok(()),
+            Err(e) => return Err(ClosedDropError::Db(e)),
+        }
+    }
+    let Err(cause) = drop_ending_sessions(pool, db, tag).await else {
+        return Ok(());
+    };
+    let reopen = d.allow_connections_sql(db.as_str(), true);
+    let (Some(true), Some(sql)) = (open_before, reopen) else {
+        return Err(cause);
+    };
+    match step(pool, &sql, "let new sessions in again").await {
+        Ok(()) => Err(cause),
+        Err(reopen) => Err(ClosedDropError::LeftClosed {
+            cause: Box::new(cause),
+            reopen,
+        }),
+    }
+}
+
+/// End the tenant's sessions and drop, again while one is still exiting,
+/// for at most the org-change settle time plus [`DROP_GRACE`].
+async fn drop_ending_sessions(
+    pool: &Pool,
+    db: &crate::sql::server::BroughtDatabase,
+    tag: &str,
+) -> Result<(), ClosedDropError> {
+    let d = pool.dialect();
+    let deadline =
+        std::time::Instant::now() + super::resolver::org_change_settles_within() + DROP_GRACE;
+    loop {
+        let open = sessions_in(pool, db.as_str(), tag)
+            .await
+            .map_err(ClosedDropError::Db)?;
+        if open.foreign > 0 {
+            return Err(ClosedDropError::Foreign);
+        }
+        if let Some(stmt) = d.end_sessions_sql(db.as_str(), tag) {
+            crate::sql::raw_query_stmt::<(i64,)>(stmt, pool)
+                .await
+                .map_err(|e| ClosedDropError::Db(denied_or_exec(e, "end the tenant's sessions")))?;
+        }
+        match step(pool, &db.drop_sql(d), "drop a database").await {
+            Ok(()) => return Ok(()),
+            Err(TenantDbError::Exec(e)) if fault(&e) == Fault::InUse => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(ClosedDropError::Busy);
+                }
+                tokio::time::sleep(DROP_RETRY_EVERY).await;
+            }
+            Err(e) => return Err(ClosedDropError::Db(e)),
+        }
+    }
 }
 
 /// Database first: Postgres refuses to drop a role still granted one.
@@ -1092,7 +1339,7 @@ async fn drop_server(
                 other => other,
             })?;
     }
-    if let Some(sql) = login.and_then(|l| d.drop_login_sql(l)) {
+    if let Some(sql) = login.zip(d.logins()).map(|(l, e)| e.drop_login_sql(l)) {
         step(pool, &sql, "drop a login").await?;
     }
     Ok(())
@@ -1125,11 +1372,16 @@ enum Fault {
     Exists,
     Denied,
     InUse,
+    Missing,
     Other,
 }
 
-/// Classified on the SQLSTATE (Postgres) or error number (MySQL).
+/// Classified on the SQLSTATE (Postgres) or error number (MySQL); a denial
+/// is the shared classifier's.
 fn fault(e: &ExecError) -> Fault {
+    if e.is_permission_denied() {
+        return Fault::Denied;
+    }
     let ExecError::Driver(sqlx::Error::Database(db)) = e else {
         return Fault::Other;
     };
@@ -1138,9 +1390,6 @@ fn fault(e: &ExecError) -> Fault {
         return match my.number() {
             // 1007 database exists, 1396 CREATE USER failed (it exists).
             1007 | 1396 => Fault::Exists,
-            // access denied: to database, command, specific privilege,
-            // creating a user with GRANT.
-            1044 | 1142 | 1227 | 1410 => Fault::Denied,
             _ => Fault::Other,
         };
     }
@@ -1156,9 +1405,10 @@ fn pg_fault(code: Option<&str>, constraint: Option<&str>) -> Fault {
         (Some("23505"), Some("pg_database_datname_index" | "pg_authid_rolname_index")) => {
             Fault::Exists
         }
-        (Some("42501"), _) => Fault::Denied,
         // object_in_use
         (Some("55006"), _) => Fault::InUse,
+        // invalid_catalog_name: no such database
+        (Some("3D000"), _) => Fault::Missing,
         _ => Fault::Other,
     }
 }
@@ -1196,27 +1446,12 @@ fn tenant_url(
     password: &LoginPassword,
     db: &DatabaseName,
 ) -> Result<String, TenantDbError> {
-    let bad = || TenantDbError::Unsupported("the admin URL has no host to reuse");
-    let (scheme, rest) = match crate::sql::connect_diagnosis::split_userinfo(admin_url) {
-        Some((scheme, _, rest)) => (scheme, rest),
-        None => admin_url.split_once("://").ok_or_else(bad)?,
-    };
-    let (path, query) = match rest.split_once('?') {
-        Some((p, q)) => (p, Some(q)),
-        None => (rest, None),
-    };
-    let host = path
-        .split('/')
-        .next()
-        .filter(|h| !h.is_empty())
-        .ok_or_else(bad)?;
-    let enc = crate::http::url_codec::url_encode;
-    Ok(format!(
-        "{scheme}://{}:{}@{host}/{db}{}",
-        enc(login.name().as_str()),
-        enc(password.expose()),
-        super::provision::tls_query_suffix(query)
-    ))
+    let url = super::logins::TenantUrl::on_server(admin_url, db.as_str())
+        .map_err(|_| TenantDbError::Unsupported("the admin URL has no host to reuse"))?;
+    Ok(url
+        .with_userinfo(login.name().as_str(), Some(password.expose()))
+        .expose()
+        .to_owned())
 }
 
 fn sqlite_file(dir: &Path, db: &DatabaseName) -> PathBuf {
@@ -1328,6 +1563,8 @@ fn probe_dir(dir: &Path) -> PrivilegeReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "postgres")]
+    use crate::sql::Dialect as _;
 
     fn db(s: &str) -> DatabaseName {
         DatabaseName::new(s).unwrap()
@@ -1357,6 +1594,7 @@ mod tests {
         assert!(pg_fault(Some("23505"), Some("pg_authid_rolname_index")) == Fault::Exists);
         assert!(pg_fault(Some("23505"), Some("users_email_key")) == Fault::Other);
         assert!(pg_fault(Some("55006"), None) == Fault::InUse);
+        assert!(pg_fault(Some("3D000"), None) == Fault::Missing);
     }
 
     /// Only a login this call may have made is dropped after a failure.
@@ -1552,6 +1790,155 @@ mod tests {
         session.close().await;
         let gone = Pool::connect_admin(&url, Some(name.as_str()), Duration::from_secs(10)).await;
         assert!(gone.is_err(), "the database survived");
+    }
+
+    /// A scratch tenant database on `DATABASE_URL`, dropped by [`Self::done`]
+    /// or, after a panic, by the next run's [`Self::new`].
+    #[cfg(feature = "postgres")]
+    struct ScratchDrop {
+        url: String,
+        admin: ServerAdmin,
+        name: DatabaseName,
+        login: Login,
+        tenant_url: String,
+    }
+
+    #[cfg(feature = "postgres")]
+    impl ScratchDrop {
+        async fn new(tag: &str) -> Option<Self> {
+            let url = std::env::var("DATABASE_URL").ok()?;
+            let admin = ServerAdmin::connect(&url, Duration::from_secs(10))
+                .await
+                .unwrap();
+            let name = db(&format!("rt{}-{tag}", std::process::id()));
+            let login = Login::new(tenant_login_name(&name));
+            admin.drop_tenant_database(&name, &login).await.unwrap();
+            let created = admin
+                .create_tenant_database(&name, &login, &LoginPassword::generate())
+                .await
+                .unwrap();
+            let tenant_url = created.url().to_owned();
+            Some(Self {
+                url,
+                admin,
+                name,
+                login,
+                tenant_url,
+            })
+        }
+
+        fn pool(&self) -> &Pool {
+            let Target::Server { pool, .. } = &self.admin.target else {
+                unreachable!()
+            };
+            pool
+        }
+
+        async fn allows_connections(&self) -> bool {
+            let stmt = crate::sql::Postgres
+                .database_allows_connections_sql(self.name.as_str())
+                .unwrap();
+            let rows: Vec<(bool,)> = crate::sql::raw_query_stmt(stmt, self.pool()).await.unwrap();
+            rows[0].0
+        }
+
+        async fn set_allow(&self, allow: bool) {
+            let sql = crate::sql::Postgres
+                .allow_connections_sql(self.name.as_str(), allow)
+                .unwrap();
+            crate::sql::raw_execute_pool(&sql, Vec::new(), self.pool())
+                .await
+                .unwrap();
+        }
+
+        async fn done(self) {
+            self.set_allow(true).await;
+            let force = crate::sql::Postgres
+                .force_drop_database_sql(&self.name)
+                .unwrap();
+            crate::sql::raw_execute_pool(&force, Vec::new(), self.pool())
+                .await
+                .unwrap();
+            self.admin
+                .drop_tenant_database(&self.name, &self.login)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// A foreign session refuses the drop before anything changes: a
+    /// database a crashed run left closed stays closed.
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn a_closed_drop_refused_up_front_changes_nothing() {
+        let Some(t) = ScratchDrop::new("upfront").await else {
+            return;
+        };
+        let foreign = Pool::connect(&t.tenant_url).await.unwrap();
+        let one = crate::sql::raw_execute_pool("SELECT 1", Vec::new(), &foreign).await;
+        t.set_allow(false).await;
+        let refused = drop_closed(t.pool(), &(&t.name).into(), "rustango-tenant:0").await;
+        let open = t.allows_connections().await;
+        foreign.close().await;
+        t.done().await;
+        one.unwrap();
+        assert!(
+            matches!(refused, Err(ClosedDropError::Foreign)),
+            "{refused:?}"
+        );
+        assert!(!open, "the drop let sessions in");
+    }
+
+    /// A drop refused after new sessions were refused lets them in again.
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn a_closed_drop_refused_after_closing_lets_sessions_in_again() {
+        use crate::sql::sqlx::Connection as _;
+        let Some(t) = ScratchDrop::new("reopen").await else {
+            return;
+        };
+        // The ALTER waits on `pg_database` while a foreign session opens.
+        let mut hold = sqlx::PgConnection::connect(&t.url).await.unwrap();
+        sqlx::raw_sql("BEGIN; LOCK TABLE pg_catalog.pg_database IN SHARE MODE")
+            .execute(&mut hold)
+            .await
+            .unwrap();
+        let foreign_in = async {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                let waiting: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' \
+                     AND query ~* '^ALTER DATABASE' AND strpos(query, $1) > 0",
+                )
+                .bind(t.name.as_str())
+                .fetch_one(&mut hold)
+                .await
+                .unwrap();
+                if waiting > 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let foreign = Pool::connect(&t.tenant_url).await;
+            let _ = sqlx::raw_sql("COMMIT").execute(&mut hold).await;
+            foreign
+        };
+        let target = (&t.name).into();
+        let (refused, foreign) = tokio::join!(
+            drop_closed(t.pool(), &target, "rustango-tenant:0"),
+            foreign_in
+        );
+        let open = t.allows_connections().await;
+        if let Ok(f) = &foreign {
+            f.close().await;
+        }
+        t.done().await;
+        foreign.expect("a foreign session opened while the ALTER waited");
+        assert!(
+            matches!(refused, Err(ClosedDropError::Foreign)),
+            "{refused:?}"
+        );
+        assert!(open, "new sessions are still refused");
     }
 
     #[test]

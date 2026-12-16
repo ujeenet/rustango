@@ -75,7 +75,6 @@ const UNBACKED: &[(&str, usize)] = &[
     ("manage.md", 8),
     ("api-conventions.md", 5),
     ("query-method.md", 4),
-    ("sso.md", 2),
     ("operator-console.md", 1),
     // Prose and tables only: the case for Rustango, with no Rust examples to back.
     ("why-rustango.md", 0),
@@ -101,6 +100,8 @@ const UNBACKED: &[(&str, usize)] = &[
     ("roadmap.md", 0),
     // The schema-alias guide: one Rust model example, the rest is TOML, prose and links.
     ("schema-aliases.md", 1),
+    // Video links and short descriptions, no Rust examples.
+    ("videos.md", 0),
 ];
 
 fn repo_root() -> PathBuf {

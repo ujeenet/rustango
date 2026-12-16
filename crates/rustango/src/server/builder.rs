@@ -36,7 +36,7 @@ pub struct Builder<DB: TenantDb> {
     migrator: Option<(sqlx::Pool<DB>, String)>,
     pub(crate) show_only: Vec<String>,
     pub(crate) read_only: Vec<String>,
-    admin_require_access_admin: bool,
+    admin_console_access: crate::tenancy::admin::ConsoleAccess,
     admin_title: Option<String>,
     pub(crate) admin_subtitle: Option<String>,
     api: Option<ApiRouter>,
@@ -69,6 +69,9 @@ pub struct Builder<DB: TenantDb> {
     pub(crate) fleet: crate::tenancy::migrate_v2::FleetOptions,
     /// A `running` run silent this long is closed at boot.
     stale_run_after: std::time::Duration,
+    /// [`Self::tenant_jobs`]: started after boot, stopped after the drain.
+    #[cfg(feature = "jobs-postgres")]
+    tenant_jobs: Option<crate::jobs::TenantJobs>,
     /// Mounts registered via [`Builder::with_static_files`].
     /// Nested at `serve` time as `Router::nest(prefix, static_router(files))`
     /// before the admin fallback so they take precedence over the
@@ -191,7 +194,7 @@ impl<DB: TenantDb> Builder<DB> {
             migrator: None,
             show_only: Vec::new(),
             read_only: Vec::new(),
-            admin_require_access_admin: true,
+            admin_console_access: crate::tenancy::admin::ConsoleAccess::AccessAdmin,
             admin_title: None,
             admin_subtitle: None,
             api: None,
@@ -205,6 +208,8 @@ impl<DB: TenantDb> Builder<DB> {
             drain_timeout: crate::server::shutdown::DEFAULT_DRAIN_TIMEOUT,
             fleet: crate::tenancy::migrate_v2::FleetOptions::default(),
             stale_run_after: crate::tenancy::provision_store::STALE_RUN_AFTER,
+            #[cfg(feature = "jobs-postgres")]
+            tenant_jobs: None,
             static_dirs: Vec::new(),
             observability: false,
             access_log: None,
@@ -681,12 +686,21 @@ impl<DB: TenantDb> Builder<DB> {
         self
     }
 
-    /// Whether a non-superuser needs `auth.access_admin` to enter the tenant
-    /// admin. Same as [`TenantAdminBuilder::require_access_admin`]; on by default.
+    /// Who may enter the tenant admin. Same as
+    /// [`TenantAdminBuilder::console_access`]; default `AccessAdmin`.
     #[must_use]
-    pub fn admin_require_access_admin(mut self, required: bool) -> Self {
-        self.admin_require_access_admin = required;
+    pub fn admin_console_access(mut self, rule: crate::tenancy::admin::ConsoleAccess) -> Self {
+        self.admin_console_access = rule;
         self
+    }
+
+    /// Shortcut for [`Self::admin_console_access`]: `true` is
+    /// `ConsoleAccess::AccessAdmin`, `false` `ConsoleAccess::AnyActiveUser`.
+    #[must_use]
+    pub fn admin_require_access_admin(self, required: bool) -> Self {
+        self.admin_console_access(crate::tenancy::admin::ConsoleAccess::from_required(
+            required,
+        ))
     }
 
     /// Make these tables read-only in the tenant admin: its write routes
@@ -956,6 +970,14 @@ impl<DB: TenantDb> Builder<DB> {
             return Err(problem.into());
         }
         crate::tenancy::boot_checks(self.pools.as_ref()).await?;
+        // Checked before the dispatcher routes anything to it.
+        #[cfg(feature = "sso")]
+        let central_host = {
+            crate::tenancy::sso_central::check_boot(&self.apex)?;
+            crate::tenancy::sso_central::check_unclaimed(&DB::into_pool(self.registry.clone()))
+                .await?;
+            crate::tenancy::sso_central::sso_central_host()?
+        };
         crate::sql::schema_alias::check_table_schemas()?;
         if self.atomic_requests.is_some() {
             check_atomic_requests(self.pools.pool_config(), schema_tenants::<DB>())?;
@@ -1007,6 +1029,8 @@ impl<DB: TenantDb> Builder<DB> {
             operator_secret: operator_secret.clone(),
         });
         let link_apex = crate::tenancy::server::LinkApex::new(self.apex.clone());
+        #[cfg(feature = "sso")]
+        let central_apex = link_apex.clone();
         let mut tenant_admin_builder = TenantAdminBuilder::new(
             self.pools.clone(),
             self.registry_url.clone(),
@@ -1014,7 +1038,7 @@ impl<DB: TenantDb> Builder<DB> {
         )
         .routes(self.routes.clone())
         .link_apex(link_apex.clone())
-        .require_access_admin(self.admin_require_access_admin);
+        .console_access(self.admin_console_access);
         let brand_storage = self
             .brand_storage
             .unwrap_or_else(crate::tenancy::branding::default_brand_storage);
@@ -1178,6 +1202,17 @@ impl<DB: TenantDb> Builder<DB> {
                 ),
             }
         }
+        #[cfg(all(feature = "sso", feature = "admin"))]
+        let central_name = central_host.as_ref().map(|c| c.host().to_owned());
+        #[cfg(feature = "sso")]
+        let central = central_host.map(|host| {
+            let r = crate::tenancy::sso_central::router()
+                .layer(Extension(ctx.clone()))
+                .layer(Extension(central_apex.clone()));
+            #[cfg(feature = "_http_layers")]
+            let r = limits(r, self.body_limit.clone(), self.request_timeout.clone());
+            (host, r)
+        });
         warn_if_prefix_tenants_share_the_console(&registry_pool).await;
         // Links are signed with the tenant admin's own secret and path.
         let handover = crate::tenancy::FirstAdminHandover::new(&session_secret_for_tenant)
@@ -1256,6 +1291,7 @@ impl<DB: TenantDb> Builder<DB> {
             }
         }));
         let shadow_checked: Arc<ShadowChecked> = Arc::default();
+        // The central SSO host: its own routes only, never a tenant.
 
         let app = Router::new().fallback_service(tower::service_fn({
             let operator = operator_admin.clone();
@@ -1263,7 +1299,11 @@ impl<DB: TenantDb> Builder<DB> {
             let prefixed = prefix_app.clone();
             let unresolved = unresolved.clone();
             let apex = self.apex.clone();
+            #[cfg(feature = "sso")]
+            let central = central.clone();
             move |req: axum::http::Request<axum::body::Body>| {
+                #[cfg(feature = "sso")]
+                let central = central.clone();
                 let mut operator = operator.clone();
                 let mut tenants = tenants.clone();
                 let mut prefixed = prefixed.clone();
@@ -1273,6 +1313,18 @@ impl<DB: TenantDb> Builder<DB> {
                 let resolver = dispatch_resolver.clone();
                 let shadow_checked = shadow_checked.clone();
                 async move {
+                    // Before any resolver: no header or host row reaches a tenant here.
+                    #[cfg(feature = "sso")]
+                    if let Some((host, router)) = &central {
+                        if host.serves(req.headers(), req.uri()) {
+                            let mut router = router.clone();
+                            return router.as_service().oneshot(global(req)).await.map_err(
+                                |e| -> std::convert::Infallible {
+                                    panic!("axum router service is Infallible: {e}")
+                                },
+                            );
+                        }
+                    }
                     if crate::tenancy::host_is_apex(req.headers(), req.uri(), &apex) {
                         let path = req.uri().path().to_owned();
                         let resp = operator.as_service().oneshot(global(req)).await;
@@ -1352,6 +1404,12 @@ impl<DB: TenantDb> Builder<DB> {
                 } else {
                     layer
                 };
+                // The central SSO host is served here, so it is allowed.
+                #[cfg(feature = "sso")]
+                let layer = match &central_name {
+                    Some(host) => layer.with_host(host),
+                    None => layer,
+                };
                 app.allowed_hosts(layer)
             }
             None => app,
@@ -1424,6 +1482,25 @@ impl<DB: TenantDb> Builder<DB> {
     pub fn stale_run_after(mut self, after: std::time::Duration) -> Self {
         self.stale_run_after = after;
         self
+    }
+
+    /// Run `jobs`' workers for every active tenant once the fleet is
+    /// migrated, and stop them after the drain. Handlers reach them as
+    /// `Extension<TenantJobs>`.
+    #[cfg(feature = "jobs-postgres")]
+    #[must_use]
+    pub fn tenant_jobs(mut self, jobs: crate::jobs::TenantJobs) -> Self {
+        self.tenant_jobs = Some(jobs);
+        self
+    }
+
+    /// The tenant job workers to start once the router is built.
+    fn pending_jobs(&mut self) -> PendingJobs<DB> {
+        PendingJobs {
+            #[cfg(feature = "jobs-postgres")]
+            jobs: self.tenant_jobs.take(),
+            pools: Arc::clone(&self.pools),
+        }
     }
 
     /// `run-server --apex`, which beats the apex `from_env` read.
@@ -1506,18 +1583,25 @@ impl<DB: TenantDb> Builder<DB> {
                 .await
                 .map_err(|e| -> Box<dyn std::error::Error> { e })?;
             b.warn_email_gaps();
-            b.into_router().await
+            let jobs = b.pending_jobs();
+            let app = b.into_router().await?;
+            jobs.start(app).await
         }
         .await;
         drop(on_signal);
-        match booted {
-            Ok(app) => gate.open(app.layer(Extension(ListenerPort(port)))),
+        let jobs = match booted {
+            Ok((app, jobs)) => {
+                gate.open(app.layer(Extension(ListenerPort(port))));
+                jobs
+            }
             Err(e) => {
                 serving.abort();
                 return Err(e);
             }
-        }
-        serving.await??;
+        };
+        let served = serving.await;
+        jobs.shutdown().await;
+        served??;
         Ok(())
     }
 
@@ -1542,18 +1626,60 @@ impl<DB: TenantDb> Builder<DB> {
 
     /// [`Self::serve`], a bind failure worded for where `addr` came from.
     pub(crate) async fn serve_from(
-        self,
+        mut self,
         addr: &str,
         from: crate::server::shutdown::AddrFrom,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let drain = self.drain_timeout;
         let apex = self.apex.clone();
         self.warn_email_gaps();
+        let jobs = self.pending_jobs();
         let app = self.into_router().await?;
         let listener = crate::server::bind_announced(addr, Some(&apex), from).await?;
+        let (app, jobs) = jobs.start(app).await?;
         let app = tag_listener_port(app, &listener)?;
-        crate::server::shutdown::serve_until_drained(listener, app, drain).await?;
+        let served = crate::server::shutdown::serve_until_drained(listener, app, drain).await;
+        jobs.shutdown().await;
+        served?;
         Ok(())
+    }
+}
+
+/// [`Builder::tenant_jobs`] before the server starts them.
+struct PendingJobs<DB: TenantDb> {
+    #[cfg(feature = "jobs-postgres")]
+    jobs: Option<crate::jobs::TenantJobs>,
+    #[cfg_attr(not(feature = "jobs-postgres"), allow(dead_code))]
+    pools: Arc<TenantPools<DB>>,
+}
+
+impl<DB: TenantDb> PendingJobs<DB> {
+    /// Start the workers and hand `app`'s handlers their `TenantJobs`.
+    async fn start(self, app: Router) -> Result<(Router, ServedJobs), Box<dyn std::error::Error>> {
+        #[cfg(feature = "jobs-postgres")]
+        if let Some(jobs) = self.jobs {
+            let workers = jobs.start(self.pools).await?;
+            return Ok((app.layer(Extension(jobs)), ServedJobs(Some(workers))));
+        }
+        Ok((
+            app,
+            ServedJobs(
+                #[cfg(feature = "jobs-postgres")]
+                None,
+            ),
+        ))
+    }
+}
+
+/// Tenant job workers a server runs; stopped after its drain.
+struct ServedJobs(#[cfg(feature = "jobs-postgres")] Option<crate::jobs::TenantWorkers>);
+
+impl ServedJobs {
+    async fn shutdown(self) {
+        #[cfg(feature = "jobs-postgres")]
+        if let Some(workers) = self.0 {
+            workers.shutdown().await;
+        }
     }
 }
 

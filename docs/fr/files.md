@@ -275,6 +275,8 @@ Rustango l'active, donc ce code compile tel quel. Ajoutez quand même
 `"multipart"` aux features d'`axum` dans votre `Cargo.toml`, pour que votre code
 nomme ce qu'il utilise.
 
+**CSRF et envois de fichiers.** Avec la couche `csrf` active, un formulaire d'envoi multipart a besoin du jeton dans l'en-tête `X-CSRF-Token` : `{{ csrf_input | safe }}` seul est refusé avec `403`, car `_csrf` n'est lu que dans les corps urlencoded. Lisez le cookie `rustango_csrf` en JavaScript et envoyez-le avec `fetch`, ou posez `hx-headers` avec HTMX. Voir [Sécurité](security.md#se-protéger-contre-le-csrf).
+
 ### 3. Créer le stockage et monter la route
 
 Construisez le stockage une seule fois, à côté du routeur qui l'utilise. Ajoutez

@@ -1,5 +1,7 @@
 # ViewSets — CRUD REST APIs
 
+> **Watch the demo:** [A REST API in 9 minutes](https://www.youtube.com/watch?v=hYv0H3bJNDs): a model, a serializer and a ViewSet, a bulk create, filters, search, ordering and pages, partial updates, JSON errors, and writes behind a signed token.
+
 A ViewSet turns a model into a full REST resource — endpoints to **list,
 create, read, update and delete** records — from one declaration.
 
@@ -496,6 +498,8 @@ impl PostOut {
 Without the codename, a create, update or partial update that sends a
 `requires_perm` field is a `403`. Codenames are read only when a serializer uses
 the context.
+
+Both `requires_perm` and `context` need the `tenancy` feature, like the codenames above: without it the caller is `None`, so a `requires_perm` field is always hidden and a write that sends it is always `403`, even for a superuser.
 
 ### Input — requests are validated and filtered
 

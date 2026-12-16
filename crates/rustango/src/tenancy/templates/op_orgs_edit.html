@@ -1,14 +1,11 @@
 {% extends "op_layout.html" %}
 {% block title %}Edit {{ slug }} — {{ brand_name | default(value='Rustango Operator Console') }}{% endblock %}
+{% block crumbs %}
+<li><a href="{{ console_prefix }}/orgs">Organizations</a></li>
+<li><code>{{ slug }}</code></li>
+<li aria-current="page">edit</li>
+{% endblock crumbs %}
 {% block content %}
-
-<nav class="breadcrumb" aria-label="breadcrumb">
-  <a href="{{ console_prefix }}/orgs">Organizations</a>
-  <span class="sep">›</span>
-  <code>{{ slug }}</code>
-  <span class="sep">›</span>
-  edit
-</nav>
 
 <h1>Edit <code>{{ slug }}</code></h1>
 <p class="lead">
@@ -36,13 +33,6 @@
         data-confirm="Run migrations for {{ slug }}?">
     {{ csrf_input | default(value='') | safe }}
     <button type="submit" class="btn btn-secondary">Run migrations</button>
-  </form>
-  {% endif %}
-  {% if rotatable %}
-  <form method="post" action="{{ console_prefix }}/orgs/{{ slug }}/rotate-password" class="inline-form"
-        data-confirm="Give {{ slug }}'s database login a new password? Other pods reconnect within seconds.">
-    {{ csrf_input | default(value='') | safe }}
-    <button type="submit" class="btn btn-secondary" id="rotate-password">Rotate database password</button>
   </form>
   {% endif %}
 </div>

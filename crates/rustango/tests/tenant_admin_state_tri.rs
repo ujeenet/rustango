@@ -20,6 +20,7 @@ use rustango::tenancy::{
     admin::TenantAdminBuilder, routes::RouteConfig, tenant_console, ChainResolver,
     SubdomainResolver, TenantPools,
 };
+use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
 
@@ -51,16 +52,18 @@ fn unique(prefix: &str) -> String {
 
 struct Tenant {
     admin: Router,
+    /// Tenant A's pool, never the registry.
     db: Pool,
     host: String,
-    _dir: tempfile::TempDir,
+    /// Keeps the fixture's databases alive.
+    _tt: Box<dyn std::any::Any + Send + Sync>,
 }
 
 fn wire<DB: TenantDb>(pools: Arc<TenantPools<DB>>, url: &str, session: bool) -> Router {
     let b = TenantAdminBuilder::new(
         pools,
         url,
-        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        ChainResolver::new().push(SubdomainResolver::new("localhost")),
     )
     .routes(RouteConfig::legacy());
     if session {
@@ -74,67 +77,37 @@ fn wire<DB: TenantDb>(pools: Arc<TenantPools<DB>>, url: &str, session: bool) -> 
     }
 }
 
-/// One database-mode tenant on `pool`'s backend and its admin.
+/// Tenant A of a two-tenant fixture on `pool`'s backend, and its admin.
+/// The registry is never the tenant's database.
 async fn tenant(pool: &Pool, session: bool) -> Tenant {
-    let dir = tempfile::tempdir().unwrap();
-    let (url, kind) = match pool {
+    match pool {
         #[cfg(feature = "postgres")]
-        Pool::Postgres(_) => (
-            rustango::testkit::matrix::Backend::Postgres.url().unwrap(),
-            "postgres",
-        ),
+        Pool::Postgres(_) => tenant_on::<sqlx::Postgres>(session).await,
         #[cfg(feature = "mysql")]
-        Pool::Mysql(_) => (
-            rustango::testkit::matrix::Backend::MySql.url().unwrap(),
-            "mysql",
-        ),
+        Pool::Mysql(_) => tenant_on::<sqlx::MySql>(session).await,
         #[cfg(feature = "sqlite")]
-        Pool::Sqlite(_) => (
-            format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display()),
-            "sqlite",
-        ),
+        Pool::Sqlite(_) => tenant_on::<sqlx::Sqlite>(session).await,
         #[allow(unreachable_patterns)]
         _ => unreachable!("unknown backend"),
-    };
-    let db = Pool::connect(&url).await.unwrap();
-    setup(&db).await;
-    let slug = unique("st");
-    let host = format!("{slug}.app.test");
-    let mut org = rustango::testkit::org_with(|o| {
-        o.slug = slug;
-        o.storage_mode = rustango::core::tenant::StorageMode::Database;
-        o.backend_kind = kind.parse().unwrap();
-        o.database_url = Some(url.clone());
-        o.host_pattern = Some(host.clone());
-    });
-    org.insert(&db).await.expect("seed org");
-    let admin = match &db {
-        #[cfg(feature = "postgres")]
-        Pool::Postgres(p) => wire(
-            Arc::new(TenantPools::<sqlx::Postgres>::new(p.clone())),
-            &url,
-            session,
-        ),
-        #[cfg(feature = "mysql")]
-        Pool::Mysql(p) => wire(
-            Arc::new(TenantPools::<sqlx::MySql>::new(p.clone())),
-            &url,
-            session,
-        ),
-        #[cfg(feature = "sqlite")]
-        Pool::Sqlite(p) => wire(
-            Arc::new(TenantPools::<sqlx::Sqlite>::new(p.clone())),
-            &url,
-            session,
-        ),
-        #[allow(unreachable_patterns)]
-        _ => unreachable!("unknown backend"),
-    };
+    }
+}
+
+async fn tenant_on<DB: TenantDb>(session: bool) -> Tenant {
+    let tt = TwoTenants::<DB>::database("tenant_admin_state_tri")
+        .await
+        .expect("two tenants")
+        .expect("the arm's backend is configured");
+    let db = tt.pool(Side::A).await.expect("tenant pool");
+    #[cfg(feature = "totp")]
+    rustango::admin::totp_store::ensure_table(&db)
+        .await
+        .expect("totp table");
+    let admin = wire(tt.pools().clone(), tt.registry_url(), session);
     Tenant {
         admin,
         db,
-        host,
-        _dir: dir,
+        host: tt.host(Side::A).to_owned(),
+        _tt: Box::new(tt),
     }
 }
 
@@ -535,6 +508,37 @@ async fn perms_stay_with_their_request(pool: &Pool) {
     }
 }
 
+/// The "Pending sign-ups" link shows only to someone signed in who may
+/// decide sign-ups: never on a console without auth.
+async fn the_pending_signups_link_needs_a_decider(pool: &Pool) {
+    let _guard = BUILDS.lock().await;
+    let link = "__pending-signups";
+    let open = tenant(pool, false).await;
+    let (status, body, _) = open.send("GET", "/__admin/", String::new(), "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.contains(link), "a console without auth links it");
+
+    let env = tenant(pool, true).await;
+    let sees = |cookie: String| {
+        let env = &env;
+        async move {
+            let (status, body, _) = env.send("GET", "/__admin/", String::new(), &cookie).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body.contains(link)
+        }
+    };
+    let boss = env.user(true).await;
+    let clerk = env.user(false).await;
+    let approver = env.holding(&["sso.approve_signup"]).await;
+    let with_sso = cfg!(feature = "sso");
+    assert_eq!(sees(env.login(&boss).await).await, with_sso, "superuser");
+    assert_eq!(sees(env.login(&approver).await).await, with_sso, "approver");
+    assert!(
+        !sees(env.login(&clerk).await).await,
+        "a user without the codename"
+    );
+}
+
 /// The edit form for `u` with `active` unticked.
 fn deactivate_form(u: &User) -> String {
     format!(
@@ -575,5 +579,6 @@ tri_dialect_test! {
         role_rename_is_judged,
         a_cascade_audits_its_grant_rows,
         managed_roles_are_superuser_only,
+        the_pending_signups_link_needs_a_decider,
     ],
 }

@@ -1,7 +1,10 @@
 {% extends "op_layout.html" %}
 {% block title %}New tenant — {{ brand_name | default(value='Rustango Operator Console') }}{% endblock %}
+{% block crumbs %}
+<li><a href="{{ console_prefix }}/orgs">Organizations</a></li>
+<li aria-current="page">New tenant</li>
+{% endblock crumbs %}
 {% block content %}
-<p class="breadcrumb"><a href="{{ console_prefix }}/orgs">Organizations</a><span class="sep">/</span>New tenant</p>
 <h1>New tenant</h1>
 <p class="lead">Reaches the database, registers the tenant, runs its
 migrations, and only then makes it live. Nothing is written until the

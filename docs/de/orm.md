@@ -2,6 +2,8 @@
 
 Muster für das **Rustango**-ORM jenseits der Grundlagen. Wenn du schon einmal mit einem ORM gearbeitet hast, werden dir die Formen hier vertraut vorkommen. Die meisten Beispiele setzen voraus, dass du bereits ein `Post`-Model aus `Getting Started` hast.
 
+> **Demo-Video:** [ORM-Grundlagen in 10 Minuten](https://www.youtube.com/watch?v=a9NGnQnMP3U) (Englisch): Models mit Validierung, Index und UUID-Schlüssel, Migrationen, Abfragen, verknüpfte Zeilen und Prefetch, Aggregate, Updates und eine Transaktion.
+
 [![Typgeprüfte ORM-Abfragen: verkettete Filter, Sortierung, Limits und Aggregation — alles ohne rohes SQL](../img/orm.png)](../img/orm.png)
 
 > **Quelle:** `rustango::sql` (`QuerySet`, das `Q!`-Makro / der `query::Q`-Builder) und die
@@ -1610,7 +1612,7 @@ let has = post.tags_m2m().contains(42, &pool).await?;
 
 `all` liefert `i64`-IDs; für `String`- oder `Uuid`-Schlüssel verwende `all::<K>(&pool)`.
 
-Die Verknüpfungstabelle (`post_tags`) wird von `dbmigrate make` automatisch erstellt mit zusammengesetztem PK + zwei FKs `ON DELETE CASCADE`. Derzeit hat die Verknüpfungstabelle nur die zwei FK-Spalten — für zusätzliche Spalten (added_by, order, created_at) definierst du ein separates Model und traversierst manuell, bis "custom through model" landet.
+Die Verknüpfungstabelle (`post_tags`) wird von `dbmigrate make` automatisch erstellt mit zusammengesetztem PK + zwei FKs `ON DELETE CASCADE`. `set` löscht nur wegfallende Verknüpfungen und fügt nur neue ein. Für eine `id` oder zusätzliche Spalten an den Verknüpfungszeilen nenne ein Model: `through = PostTag` (siehe [Viele-zu-viele über ein Model](models.md#viele-zu-viele-über-ein-model)).
 
 ### Polymorphes Many-to-many
 

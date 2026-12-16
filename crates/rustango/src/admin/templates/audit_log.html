@@ -1,15 +1,17 @@
 {% extends "base.html" %}
 {% block title %}Activity — rustango admin{% endblock title %}
-{% block body %}
+{% block breadcrumbs %}
 <nav class="breadcrumb" aria-label="breadcrumb">
   <ol>
     <li><a href="{{ admin_home }}">{{ admin_title }}</a></li>
-    <li><strong>Activity</strong></li>
   </ol>
 </nav>
+{% endblock breadcrumbs %}
+{% block page_title %}
 <h1>Activity</h1>
-<p>{{ total }} audit entr{% if total == 1 %}y{% else %}ies{% endif %} across every model. Newest first.</p>
-
+<p class="meta">{{ total_label }} across every model. Newest first.</p>
+{% endblock page_title %}
+{% block body %}
 {% if active_filters | length > 0 %}
 <p class="active-filters">filtered by:
   {% for f in active_filters %}<code>{{ f.key }}={{ f.value }}</code> {% endfor %}
@@ -18,7 +20,7 @@
 {% endif %}
 
 {% if can_clean_audit %}
-<form method="post" action="{{ admin_prefix }}{{ audit_url }}/cleanup" class="audit-cleanup" data-confirm="Apply audit cleanup? This is irreversible.">
+<form method="post" action="{{ admin_prefix }}{{ audit_url }}/cleanup" class="audit-cleanup" data-confirm="Apply audit cleanup? This is irreversible." data-confirm-label="Apply cleanup">
   {{ csrf_input | safe }}
   <label>
     <input type="radio" name="mode" value="older_than" checked>
@@ -61,7 +63,21 @@
 </section>
 {% endif %}
 
-{% if last_page > 1 %}
+{% if count_capped %}
+<p class="pager">
+  {% if page > 1 %}
+    <a href="{{ admin_prefix }}{{ audit_url }}?page={{ page - 1 }}{{ pager_extras | safe }}">&larr; prev</a>
+  {% else %}
+    <span class="muted">&larr; prev</span>
+  {% endif %}
+  &middot; Page {{ page }} &middot;
+  {% if has_next %}
+    <a href="{{ admin_prefix }}{{ audit_url }}?page={{ page + 1 }}{{ pager_extras | safe }}">next &rarr;</a>
+  {% else %}
+    <span class="muted">next &rarr;</span>
+  {% endif %}
+</p>
+{% elif last_page > 1 %}
 <p class="pager">
   {% if page > 1 %}
     <a href="{{ admin_prefix }}{{ audit_url }}?page={{ page - 1 }}{{ pager_extras | safe }}">&larr; prev</a>
@@ -78,15 +94,15 @@
 {% endif %}
 </div>{# /list-main #}
 {% if facets and facets | length > 0 %}
-<aside class="list-rail">
+<aside class="list-rail filters" aria-label="Filters">
+  <div class="card-head"><h2>Filters</h2></div>
   {% for facet in facets %}
   <section class="facet">
-    <h4>By {{ facet.field }}</h4>
+    <h4>{{ facet.title | default(value=facet.field) }}</h4>
     <ul>
     {% for v in facet.values %}
       <li>
-        <a href="{{ v.toggle_url | safe }}"{% if v.active %} class="active"{% endif %}>{{ v.display | safe }}</a>
-        <span class="count">({{ v.count }})</span>
+        <a href="{{ v.toggle_url | safe }}"{% if v.active %} class="active" aria-current="true"{% endif %}>{{ v.display | safe }}{% if facet.counted %}<span class="count">{{ v.count }}</span>{% endif %}</a>
       </li>
     {% endfor %}
     {% if facet.more_count and facet.more_count > 0 %}

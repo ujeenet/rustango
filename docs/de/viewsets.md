@@ -1,5 +1,7 @@
 # ViewSets — CRUD-REST-APIs
 
+> **Demo-Video:** [Eine REST-API in 9 Minuten](https://www.youtube.com/watch?v=hYv0H3bJNDs) (Englisch): ein Model, ein Serializer und ein ViewSet, Massenanlage, Filter, Suche, Sortierung und Seiten, Teil-Updates, JSON-Fehler und Schreibzugriffe hinter einem signierten Token.
+
 Ein ViewSet verwandelt ein Model in eine vollständige REST-Ressource — Endpunkte zum **Auflisten,
 Erstellen, Lesen, Aktualisieren und Löschen** von Datensätzen — aus einer einzigen Deklaration. Du
 beschreibst das Model und den gewünschten Kontrakt; das Routing, die Paginierung und die
@@ -503,6 +505,8 @@ impl PostOut {
 Ohne den Codenamen ist ein Create, Update oder Partial Update, das ein
 `requires_perm`-Feld sendet, ein `403`. Codenamen werden nur gelesen, wenn ein
 Serializer den Kontext nutzt.
+
+`requires_perm` und `context` brauchen beide das Feature `tenancy`, wie die Codenamen oben: Ohne es ist der Aufrufer `None`, daher ist ein `requires_perm`-Feld immer verborgen und ein Schreibzugriff, der es sendet, immer `403`, auch für einen Superuser.
 
 ### Eingabe — Anfragen werden validiert und gefiltert
 

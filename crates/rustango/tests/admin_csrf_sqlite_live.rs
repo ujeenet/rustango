@@ -444,7 +444,7 @@ async fn a_form_over_2_mib_saves_under_a_raised_body_limit() {
     let (app, cookie, token) = signed_in().await;
     let app = app.body_limit(BodyLimitLayer::new(8 << 20));
     let big = "a".repeat(3 << 20);
-    for uri in ["/csrf_note", "/csrf_note/1"] {
+    for (uri, notice) in [("/csrf_note", "created"), ("/csrf_note/1", "saved")] {
         let resp = app
             .clone()
             .oneshot(
@@ -460,7 +460,7 @@ async fn a_form_over_2_mib_saves_under_a_raised_body_limit() {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{uri}");
         let to = resp.headers().get(header::LOCATION).unwrap();
-        assert_eq!(to, "/csrf_note/1", "{uri}");
+        assert_eq!(to, &format!("/csrf_note/1?_notice={notice}"), "{uri}");
     }
 }
 

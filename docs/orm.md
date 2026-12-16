@@ -2,6 +2,8 @@
 
 Patterns for the **Rustango** ORM beyond the basics. Most examples assume you already have a `Post` model from `Getting Started`.
 
+> **Watch the demo:** [ORM basics in 10 minutes](https://www.youtube.com/watch?v=a9NGnQnMP3U): models with validations, an index and a UUID key, migrations, queries, related rows and prefetch, aggregates, updates and a transaction.
+
 [![Type-checked ORM queries: chained filters, ordering, limits, and aggregation — all without raw SQL](img/orm.png)](img/orm.png)
 
 > **Source:** `rustango::sql` (`QuerySet`, the `Q!` macro / `query::Q` builder) and the
@@ -1618,7 +1620,7 @@ let has = post.tags_m2m().contains(42, &pool).await?;
 
 `all` returns `i64` ids; for `String` or `Uuid` keys use `all::<K>(&pool)`.
 
-Junction table (`post_tags`) is auto-created by `dbmigrate make` with composite PK + two FKs `ON DELETE CASCADE`. Currently the junction has only the two FK columns — for extra columns (added_by, order, created_at) you'll define a separate Model and traverse manually until "custom through model" ships.
+Junction table (`post_tags`) is auto-created by `dbmigrate make` with composite PK + two FKs `ON DELETE CASCADE`. `set` deletes only the links that go and inserts only new ones. For an `id` or extra columns on the link rows, name a model: `through = PostTag` (see [Many-to-many through a model](models.md#many-to-many-through-a-model)).
 
 ### Polymorphic many-to-many
 

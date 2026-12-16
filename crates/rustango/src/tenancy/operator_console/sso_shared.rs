@@ -49,6 +49,8 @@ pub(super) struct SharedSsoForm {
     auto_deactivate_after_days: String,
     session_ttl_secs: String,
     superuser_session_ttl_secs: String,
+    pages: String,
+    central_callback: String,
 }
 
 fn on(b: bool) -> String {
@@ -111,6 +113,8 @@ impl SharedSsoForm {
             auto_deactivate_after_days: num(row.auto_deactivate_after_days.map(i64::from)),
             session_ttl_secs: num(row.session_ttl_secs),
             superuser_session_ttl_secs: num(row.superuser_session_ttl_secs),
+            pages: row.pages.clone().unwrap_or_default(),
+            central_callback: on(row.central_callback),
         }
     }
 
@@ -174,6 +178,16 @@ impl SharedSsoForm {
         let blocked = list("blocked_email_domains", &self.blocked_email_domains, 2000)?;
         let tenants = list("allowed_idp_tenants", &self.allowed_idp_tenants, 1000)?;
         let hosted = list("allowed_hosted_domains", &self.allowed_hosted_domains, 1000)?;
+        let pages = list("pages", &self.pages, 255)?;
+        let central = self.central_callback == "on";
+        // Without the host the begin would answer `config` on every tenant.
+        if central && !matches!(crate::tenancy::sso_central::sso_central_host(), Ok(Some(_))) {
+            return Err(
+                "central callback needs a central SSO host: set [tenancy] sso_central_host \
+                 or RUSTANGO_SSO_CENTRAL_HOST"
+                    .into(),
+            );
+        }
         let claims = match self.required_claims.trim() {
             "" => serde_json::json!({}),
             s => serde_json::from_str(s).map_err(|e| format!("required claims: {e}"))?,
@@ -213,6 +227,8 @@ impl SharedSsoForm {
         row.auto_deactivate_after_days = days;
         row.session_ttl_secs = ttl;
         row.superuser_session_ttl_secs = su_ttl;
+        row.pages = pages;
+        row.central_callback = central;
         Ok(())
     }
 }
@@ -354,7 +370,24 @@ async fn render_list(
         Ok(r) => r,
         Err(e) => return server_error("operator_console", &e),
     };
-    let view: Vec<_> = rows.into_iter().map(|r| list_row(r, callbacks)).collect();
+    let central = crate::tenancy::sso_central::sso_central_host()
+        .ok()
+        .flatten();
+    let mut view = Vec::with_capacity(rows.len());
+    for r in rows {
+        let mut v = list_row(r, callbacks);
+        // A central row has one redirect URI, on the central host.
+        if let (Some(c), Some(id)) = (&central, v["id"].as_i64()) {
+            let source = crate::auth::sso::link::LinkSource::Shared;
+            if crate::tenancy::sso_central::uses_central(&state.registry, source, id).await
+                == Ok(true)
+            {
+                let slug = v["slug"].as_str().unwrap_or_default().to_owned();
+                v["callback"] = serde_json::json!({ "pattern": c.callback_uri(&slug) });
+            }
+        }
+        view.push(v);
+    }
     let mut ctx = base_ctx(state, op);
     ctx.insert("providers", &view);
     ctx.insert("creating", &true);
@@ -476,10 +509,15 @@ fn detail(
         ("blocked_email_domains", &row.blocked_email_domains),
         ("allowed_idp_tenants", &row.allowed_idp_tenants),
         ("allowed_hosted_domains", &row.allowed_hosted_domains),
+        ("pages", &row.pages),
     ] {
         d.insert(k.into(), serde_json::json!(v));
     }
     d.insert("required_claims".into(), row.required_claims.clone());
+    d.insert(
+        "central_callback".into(),
+        serde_json::json!(row.central_callback),
+    );
     if let Some(replaced) = secret_replaced {
         d.insert("issuer_url".into(), serde_json::json!(row.issuer_url));
         d.insert("client_id".into(), serde_json::json!(row.client_id));

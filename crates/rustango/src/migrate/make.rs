@@ -406,6 +406,7 @@ fn plan_scoped(
     let prev_snapshot = legacy_baseline(&prior_scoped, current, model_scope);
     let mut current = current.clone();
     current.keep_unmanaged(&prev_snapshot);
+    let covers = current.cover_fks(&prev_snapshot);
     let current = &current;
     let prev_name = prior_scoped.last().map(|m| m.name.clone());
     // Numbering looks at the whole directory, so a tenant `0002` and
@@ -438,7 +439,7 @@ fn plan_scoped(
     check_drops(&prev_snapshot, current, &changes, drops, scope_flag)?;
 
     let suffix = name_override.map_or_else(
-        || auto_name(&changes, prior_scoped.is_empty()),
+        || auto_name(&without_covers(&changes, &covers), prior_scoped.is_empty()),
         str::to_owned,
     );
     let name = format!("{next_index:04}_{suffix}");
@@ -627,7 +628,7 @@ pub(crate) fn plan_system_step(
         return Ok(None);
     }
     let migration_scope = migration_scope(scope);
-    super::snapshot::check_registry_junctions()?;
+    super::snapshot::check_table_owners()?;
     let current = SchemaSnapshot::from_registry_system_for_scope(scope);
     let prior_scoped: Vec<&Migration> = prior
         .iter()
@@ -916,6 +917,7 @@ fn plan_from(
     fold_in_framework_tables(&mut prev_snapshot, current);
     let mut current = current.clone();
     current.keep_unmanaged(&prev_snapshot);
+    let covers = current.cover_fks(&prev_snapshot);
     let current = &current;
     let prev_name = prior.last().map(|m| m.name.clone());
     let next_index = prior
@@ -943,7 +945,10 @@ fn plan_from(
     }
     check_drops(&prev_snapshot, current, &changes, drops, "")?;
 
-    let suffix = name_override.map_or_else(|| auto_name(&changes, prior.is_empty()), str::to_owned);
+    let suffix = name_override.map_or_else(
+        || auto_name(&without_covers(&changes, &covers), prior.is_empty()),
+        str::to_owned,
+    );
     let name = format!("{next_index:04}_{suffix}");
     let created_at = chrono::Utc::now().to_rfc3339();
 
@@ -1002,7 +1007,7 @@ pub(crate) fn models_ahead_of(prior: &[Migration], scoped: bool) -> Result<bool,
 /// before it deletes the files it regenerates.
 pub(crate) fn check_models() -> Result<(), MigrateError> {
     crate::sql::schema_alias::check_table_schemas()?;
-    super::snapshot::check_registry_junctions()?;
+    super::snapshot::check_table_owners()?;
     super::snapshot::check_registry_object_names()?;
     super::snapshot::check_relation_targets()
 }
@@ -1322,6 +1327,21 @@ fn empty_snapshot() -> SchemaSnapshot {
         indexes: vec![],
         checks: vec![],
         excludes: vec![],
+    }
+}
+
+/// `changes` without the FK covering indexes in `covers`, which never name
+/// the file; all of them when nothing else is left.
+fn without_covers(changes: &[SchemaChange], covers: &[String]) -> Vec<SchemaChange> {
+    let named: Vec<SchemaChange> = changes
+        .iter()
+        .filter(|c| !matches!(c, SchemaChange::CreateIndex { name, .. } if covers.contains(name)))
+        .cloned()
+        .collect();
+    if named.is_empty() {
+        changes.to_vec()
+    } else {
+        named
     }
 }
 
@@ -2493,5 +2513,135 @@ mod tests {
         assert!(app[1].name.starts_with("0003_"), "{}", app[1].name);
         assert_eq!(names(&dir).len(), 3);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `t(name)` with an FK column `col` to `to`.
+    fn with_fk(name: &str, col: &str, to: &str) -> TableSnapshot {
+        let mut table = t(name);
+        let mut f = table.fields[0].clone();
+        f.name = col.into();
+        f.column = col.into();
+        f.primary_key = false;
+        f.auto = false;
+        f.fk = Some(super::super::RelationSnapshot {
+            kind: "fk".into(),
+            to: to.into(),
+            on: "id".into(),
+            on_delete: None,
+        });
+        table.fields.push(f);
+        table
+    }
+
+    fn created_indexes(mig: &Migration) -> Vec<(String, String, Vec<String>)> {
+        mig.forward
+            .iter()
+            .filter_map(|op| match op {
+                Operation::Schema(SchemaChange::CreateIndex {
+                    name,
+                    table,
+                    columns,
+                    ..
+                }) => Some((name.clone(), table.clone(), columns.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A new FK gets an index on its column, as engine v2's make writes,
+    /// and the next run sees nothing to do; the file keeps its name.
+    #[test]
+    fn a_new_fk_gets_a_covering_index() {
+        let dir = tempdir();
+        let current = snap_with(vec![
+            t("fkx_parent"),
+            with_fk("fkx_child", "parent_id", "fkx_parent"),
+        ]);
+        let mig = make_migrations_from(&dir, &current, None)
+            .unwrap()
+            .expect("a migration");
+        assert_eq!(mig.name, "0001_initial");
+        assert_eq!(
+            created_indexes(&mig),
+            [(
+                "fkx_child_parent_id_idx".to_owned(),
+                "fkx_child".to_owned(),
+                vec!["parent_id".to_owned()]
+            )]
+        );
+        assert!(make_migrations_from(&dir, &current, None)
+            .unwrap()
+            .is_none());
+
+        // An FK added later: one AddColumn and its index, named for the column.
+        let mut child = with_fk("fkx_child", "parent_id", "fkx_parent");
+        child.fields.push(
+            with_fk("fkx_child", "other_id", "fkx_parent")
+                .fields
+                .remove(1),
+        );
+        let more = snap_with(vec![t("fkx_parent"), child]);
+        let mig = make_migrations_from(&dir, &more, None)
+            .unwrap()
+            .expect("a migration");
+        assert_eq!(mig.name, "0002_add_other_id_to_fkx_child");
+        assert_eq!(created_indexes(&mig).len(), 1, "{:?}", mig.forward);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An FK an index, unique column or primary key already leads needs
+    /// none; an FK the chain made without one gets none (no new file).
+    #[test]
+    fn covered_and_older_fks_get_no_index() {
+        let dir = tempdir();
+        let mut unique = with_fk("fkx_u", "parent_id", "fkx_parent");
+        unique.fields[1].unique = true;
+        let mut current = snap_with(vec![
+            t("fkx_parent"),
+            unique,
+            with_fk("fkx_i", "parent_id", "fkx_parent"),
+        ]);
+        current
+            .indexes
+            .push(crate::migrate::snapshot::IndexSnapshot::new(
+                "fkx_i_wide",
+                "fkx_i",
+                vec!["parent_id".into(), "id".into()],
+            ));
+        let mig = make_migrations_from(&dir, &current, None)
+            .unwrap()
+            .expect("a migration");
+        assert_eq!(
+            created_indexes(&mig)
+                .iter()
+                .map(|i| i.0.as_str())
+                .collect::<Vec<_>>(),
+            ["fkx_i_wide"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // A chain from before: its FK has no index, and stays that way.
+        let dir = tempdir();
+        let old = snap_with(vec![
+            t("fkx_parent"),
+            with_fk("fkx_old", "parent_id", "fkx_parent"),
+        ]);
+        let prior = Migration {
+            name: "0001_initial".into(),
+            created_at: String::new(),
+            prev: None,
+            atomic: true,
+            scope: super::super::MigrationScope::default(),
+            replaces: Vec::new(),
+            merges: Vec::new(),
+            snapshot: old.clone(),
+            forward: detect_changes(&SchemaSnapshot::default(), &old)
+                .into_iter()
+                .map(Operation::Schema)
+                .collect(),
+        };
+        file::write(&dir.join("0001_initial.json"), &prior).unwrap();
+        assert!(make_migrations_from(&dir, &old, None).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -616,8 +616,14 @@ pub(super) async fn test_connection(
                 .map_or_else(crate::tenancy::TenantSecrets::standard, |p| {
                     p.tenant_secrets()
                 });
-            let dry =
-                provision::dry_run(&state.registry, &secrets, &p.registry_url(), &request).await;
+            let dry = provision::dry_run(
+                &state.registry,
+                &secrets,
+                &|| login_deriver(&state),
+                &p.registry_url(),
+                &request,
+            )
+            .await;
             if let Err(e) = dry {
                 let msg = e.user_facing().unwrap_or_else(|| {
                     withheld(
@@ -653,7 +659,14 @@ pub(super) async fn test_connection(
             Ok(r) => r,
             Err(msg) => return probe_bad(&msg),
         };
-        provision::dry_run(&state.registry, &secrets, &registry_url, &request).await
+        provision::dry_run(
+            &state.registry,
+            &secrets,
+            &|| login_deriver(&state),
+            &registry_url,
+            &request,
+        )
+        .await
     } else {
         // No slug yet: only an explicit URL can be probed.
         let url = match field("database_source") {
@@ -739,24 +752,20 @@ pub(super) async fn test_tenant_connection(
         .into_response();
     }
 
-    let url = match pools.resolved_database_url(&org).await {
-        Ok(u) => u,
-        Err(e) => {
-            return probe_bad(&withheld(
-                "operator_console::test_tenant_connection",
-                &slug,
-                "Could not resolve the tenant's database URL",
-                &e,
-            ));
-        }
-    };
-    match preflight::check(&url, &Preflight::default()).await {
-        Ok(ok) => Probe::Ok {
+    // A derived login falls back to the previous secret, as its pools do.
+    match pools.probe_tenant(&org).await {
+        Ok(Ok(ok)) => Probe::Ok {
             endpoint: Some(ok.endpoint),
             message: "This role can create tables.",
         }
         .into_response(),
-        Err(d) => probe_bad(&d.to_string()),
+        Ok(Err(why)) => probe_bad(&why),
+        Err(e) => probe_bad(&withheld(
+            "operator_console::test_tenant_connection",
+            &slug,
+            "Could not resolve the tenant's database URL",
+            &e,
+        )),
     }
 }
 
@@ -777,6 +786,17 @@ enum Probe {
 impl IntoResponse for Probe {
     fn into_response(self) -> Response<Body> {
         axum::Json(self).into_response()
+    }
+}
+
+/// The deriver a create here makes its login with: the pools', else the environment's.
+fn login_deriver(
+    state: &ConsoleState,
+) -> Result<crate::tenancy::logins::LoginDeriver, crate::tenancy::logins::LoginError> {
+    match &state.pools {
+        Some(p) => p.tenant_login_deriver(),
+        None => crate::tenancy::logins::LoginDeriver::from_env()
+            .map_err(crate::tenancy::logins::LoginError::Secret),
     }
 }
 

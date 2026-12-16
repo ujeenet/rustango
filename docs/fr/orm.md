@@ -2,6 +2,8 @@
 
 Modèles d'utilisation de l'ORM **Rustango** au-delà des bases. Si vous avez déjà travaillé avec un ORM, les formes présentées ici vous sembleront familières. La plupart des exemples supposent que vous disposez déjà d'un modèle `Post` issu de `Getting Started`.
 
+> **Vidéo de démo :** [Les bases de l'ORM en 10 minutes](https://www.youtube.com/watch?v=a9NGnQnMP3U) (en anglais) : modèles avec validations, un index et une clé UUID, migrations, requêtes, lignes liées et prefetch, agrégats, mises à jour et une transaction.
+
 [![Requêtes ORM vérifiées par le typage : filtres chaînés, tri, limites et agrégation — le tout sans SQL brut](../img/orm.png)](../img/orm.png)
 
 > **Source :** `rustango::sql` (`QuerySet`, la macro `Q!` / le builder `query::Q`) et
@@ -1610,7 +1612,7 @@ let has = post.tags_m2m().contains(42, &pool).await?;
 
 `all` renvoie des ids `i64` ; pour des clés `String` ou `Uuid`, utilisez `all::<K>(&pool)`.
 
-La table de jonction (`post_tags`) est créée automatiquement par `dbmigrate make` avec une PK composite + deux FK `ON DELETE CASCADE`. Actuellement, la jonction n'a que les deux colonnes FK — pour des colonnes supplémentaires (added_by, order, created_at), vous définirez un modèle séparé et le parcourrez manuellement jusqu'à ce que le « modèle through personnalisé » arrive.
+La table de jonction (`post_tags`) est créée automatiquement par `dbmigrate make` avec une PK composite + deux FK `ON DELETE CASCADE`. `set` ne supprime que les liaisons qui partent et n'insère que les nouvelles. Pour un `id` ou des colonnes en plus sur les lignes de liaison, nommez un modèle : `through = PostTag` (voir [Plusieurs-à-plusieurs via un modèle](models.md#plusieurs-à-plusieurs-via-un-modèle)).
 
 ### Plusieurs-à-plusieurs polymorphe
 

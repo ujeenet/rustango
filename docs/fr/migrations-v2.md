@@ -233,6 +233,41 @@ Les bases configurées passent après la base par défaut, chacune avant toute b
 `depends_on` ; des bases qui dépendent l'une de l'autre sont refusées au chargement du projet. Avec `--database`, un
 fichier dont `depends_on` nomme un fichier encore en attente sur une autre base est refusé avant toute exécution.
 
+## Ajouter une colonne obligatoire
+
+`make --fill t.c=<valeur>` pour une nouvelle colonne NOT NULL écrit deux fichiers sur PostgreSQL et MySQL :
+
+- le fichier expand ajoute la colonne avec `<valeur>` comme valeur par défaut : les lignes existantes la reçoivent
+  et le code qui ne connaît pas encore la colonne continue d'insérer ;
+- le fichier contract retire cette valeur par défaut (un `alter_column` seul dans son fichier). Ensuite un insert
+  sans la colonne échoue : livrez-le seulement quand plus aucun ancien code ne tourne. Pour revenir en arrière,
+  revenez sur l'app avant cette étape, pas après.
+
+La valeur doit être un littéral du type de la colonne, lu de la même façon sur chaque backend configuré : un nombre,
+`true`/`false`, ou une chaîne, une date ou une heure entre apostrophes sans barre oblique inverse. Sur MySQL, une
+chaîne sans `max_length`, une valeur JSON ou `now()` sont refusées, car MySQL copierait toute la table pour
+l'ajouter. Une valeur que `make` ne peut pas garder comme défaut (une expression, une autre colonne) est refusée
+avec la correction : `--no-split` écrit à la place le `fill` en une étape, qui remplit chaque ligne sans laisser de
+défaut ; l'ancien code échoue alors à insérer dès le fichier expand. Le même refus arrive quand les autres
+changements du lancement ne peuvent pas se séparer en deux fichiers.
+
+Sur SQLite seul (`--backends sqlite`), `make` écrit le `fill` en une étape : retirer un défaut y reconstruit la
+table, et un projet SQLite tourne sur un seul nœud. Avec tenancy, un fichier contract attend la tête expand de
+chaque tenant : un tenant en retard ou en échec retient tous les fichiers contract.
+
+## Renommer une colonne sans interruption
+
+`rename_column` est un renommage natif dans le fichier contract : l'ancien code qui lit l'ancien nom échoue dès
+qu'il tourne. Pour que l'ancien et le nouveau code survivent tous les deux, suivez cinq étapes sur trois versions :
+
+1. Ajouter la nouvelle colonne nullable (`make`) et la remplir depuis l'ancienne par lots (une op `data_sql` avec
+   `batch`, ou une [étape de données Rust](migrations-v2-data-steps.md)).
+2. Livrer du code qui écrit les deux colonnes et lit encore l'ancienne.
+3. Quand ce code tourne partout, remplir à nouveau (lignes écrites par le plus ancien code), puis livrer du code qui
+   lit et écrit seulement la nouvelle colonne.
+4. Passer la nouvelle colonne en NOT NULL si besoin, dans un fichier contract.
+5. Retirer l'ancien champ du modèle et lancer `make` : la suppression va dans un fichier contract.
+
 ## Écrire un fichier à la main
 
 `make` écrit les opérations de schéma. Écrivez à la main les opérations de données et de SQL brut dans un nouveau fichier (le numéro suivant, `parents` réglé sur le
@@ -310,7 +345,8 @@ comme la clé primaire de chaque bout, les deux formant la clé primaire, une FK
 
 Le `default` d'une colonne est du texte SQL, écrit tel quel sur chaque backend. Pour une valeur que chaque backend écrit à sa façon,
 écrivez plutôt `portable_default` : `now`, `true`, `false`, `empty_object` ou `empty_array`. `make` l'écrit quand la valeur
-par défaut d'un modèle correspond à l'une d'elles.
+par défaut d'un modèle correspond à l'une d'elles. Une valeur par défaut JSON écrite `'{}'::jsonb` ou `'[]'::jsonb` y correspond quand plusieurs
+backends sont configurés.
 
 ## Tables du framework
 
@@ -330,6 +366,37 @@ rôles existants restent non gérés, et les seeds et les correspondances de rô
 l'exécution, marquez chaque rôle qu'ils nomment avec [`manage adopt-role <tenant> <name>`](manage.md#adopt-role-tenant-name)
 (ou cochez Managed en superuser dans l'admin). `status` liste les étapes système avec les autres.
 
+
+## Chaînes de bibliothèque
+
+Une bibliothèque peut livrer sa propre chaîne. Elle garde les fichiers comme un dossier d'app ordinaire dans son
+dépôt, les embarque et appelle `rustango::register_library!(FILES)`. Sa commande de synchronisation
+(`manage cms sync` pour rustango-cms) appelle `migrate::library::Library::sync`, qui écrit les fichiers dans
+`<project>/<app>/migrations/` avec un fichier `library.marker` (JSON, format 1 : crate, version, app, tables
+possédées, ids et sommes de contrôle des fichiers ; pas `*.json`, donc aucun lecteur de migrations ne le prend pour
+un fichier). Commitez les deux, et resynchronisez après chaque mise à jour de la crate. Les fichiers tournent comme
+des fichiers du projet, sur le ledger du projet.
+
+- **Le dossier appartient à la bibliothèque.** `make --app <app>`, `squash`, `make --rebase` et `make --merge` y sont
+  refusés (`MV2-E016`), avec le nom de la crate.
+- **Les fichiers doivent correspondre au marqueur.** Un fichier modifié est refusé (`MV2-E021`) ; un fichier manquant
+  ou en trop aussi (`MV2-E001`). `sync` refuse un fichier modifié à la main, un fichier que la bibliothèque ne livre
+  pas, et une version qui change un fichier déjà livré. `check` et `apply` avertissent quand le marqueur vient d'une
+  autre version que la crate liée.
+- **Projets sur le moteur v1.** Sur un projet avec des fichiers v1, `sync` écrit seulement le marqueur et liste les
+  tables de la bibliothèque que la chaîne v1 contient. `adopt` laisse alors ces tables hors du checkpoint du projet
+  et le relie par `depends_on` au fichier de la bibliothèque qui a chaque table en premier. Resynchronisez pour écrire
+  les fichiers ; le premier fichier adopte les tables (`adopt_table`, sans DDL). Les tables doivent être à la
+  dernière version v1 de la crate. Un projet sans fichier de migration reçoit les fichiers tout de suite.
+- **Un projet qui possède une table de la bibliothèque** (dans un checkpoint ou ses propres ops) est refusé
+  (`MV2-E034`). Gardez ces tables dans votre chaîne et laissez le dossier de la bibliothèque de côté.
+- **Retirer une bibliothèque.** Tant que la crate est liée, les lignes de son app sans fichier dans ce build donnent
+  seulement un avertissement. Une fois retirée, ses lignes comptent comme celles de toute app du projet : gardez les
+  fichiers, ou gardez la crate liée.
+- **Les fichiers registry** d'une bibliothèque tournent seulement sous tenancy ; un `apply` sur une seule base les
+  refuse.
+- **Les déploiements embarqués** (`migrate_embedded_v2`) embarquent `<app>/migrations` comme tout dossier d'app. Ils
+  ne vérifient aucun marqueur : lancez `check` en CI avant le build.
 
 ## Tables dans une autre base de données
 

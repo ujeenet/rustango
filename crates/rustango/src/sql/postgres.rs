@@ -15,7 +15,7 @@ use crate::core::{
     FieldType, InsertQuery, ModelSchema, Op, SelectQuery, UpdateQuery,
 };
 
-use super::server::{AdminRight, Collation, DatabaseName, Login, LoginPassword, ServerAccount};
+use super::server::{AdminRight, Collation, DatabaseName, ServerAccount};
 use super::writers::{
     write_aggregate, write_bulk_insert, write_bulk_update_pg, write_count, write_delete,
     write_insert, write_insert_select, write_select, write_update, Sql,
@@ -41,7 +41,8 @@ pub(crate) const SESSION_KEEPALIVE_SQL: &str = "SET tcp_keepalives_idle = 30; \
 
 /// A string literal whose meaning does not depend on
 /// `standard_conforming_strings`: `E'…'` once a `\` is present.
-fn escape_string_literal(text: &str) -> String {
+#[cfg(feature = "tenancy")]
+pub(super) fn escape_string_literal(text: &str) -> String {
     let quoted = text.replace('\'', "''");
     if text.contains('\\') {
         format!("E'{}'", quoted.replace('\\', "\\\\"))
@@ -96,6 +97,13 @@ impl Dialect for Postgres {
          JOIN pg_class c ON c.oid = a.attrelid \
          WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped \
          AND c.relnamespace = (SELECT n.oid FROM pg_namespace n WHERE n.nspname = current_schema())"
+    }
+
+    fn index_names_sql(&self) -> &'static str {
+        "SELECT i.relname::text FROM pg_index x \
+         JOIN pg_class i ON i.oid = x.indexrelid \
+         WHERE x.indrelid = to_regclass($1) \
+         AND i.relnamespace = (SELECT n.oid FROM pg_namespace n WHERE n.nspname = current_schema())"
     }
 
     fn default_schemas_sql(&self) -> Option<&'static str> {
@@ -192,109 +200,46 @@ impl Dialect for Postgres {
         ))
     }
 
-    fn login_exists_sql(&self, login: &Login) -> Option<CompiledStatement> {
-        Some(CompiledStatement::with_text(
-            format!(
-                "SELECT count(*) FROM pg_roles WHERE rolname = {}",
-                self.placeholder(1)
-            ),
-            [login.name().as_str().to_owned()],
-        ))
-    }
-
-    /// A SCRAM verifier where it can be built, so the server log never
-    /// holds the password; else the text in a mode-proof literal.
-    fn create_login_sql(&self, login: &Login, password: &LoginPassword) -> Option<String> {
-        Some(format!(
-            "CREATE ROLE {} LOGIN PASSWORD {}",
-            self.quote_ident(login.name().as_str()),
-            escape_string_literal(&password.pg_secret())
-        ))
-    }
-
-    fn drop_login_sql(&self, login: &Login) -> Option<String> {
-        Some(format!(
-            "DROP ROLE IF EXISTS {}",
-            self.quote_ident(login.name().as_str())
-        ))
-    }
-
-    /// No dual passwords: the old one stops working at once.
-    fn alter_login_password_sql(
-        &self,
-        login: &Login,
-        password: &LoginPassword,
-        _retain_current: bool,
-    ) -> Option<String> {
-        Some(format!(
-            "ALTER ROLE {} PASSWORD {}",
-            self.quote_ident(login.name().as_str()),
-            escape_string_literal(&password.pg_secret())
-        ))
-    }
-
-    /// PG 16+ lets a CREATEROLE login alter or drop only roles it holds
-    /// ADMIN OPTION on, so a replaced admin may not touch older logins.
-    /// Ending sessions needs membership or `pg_signal_backend`.
-    fn tenant_rights_sql(&self, db: &DatabaseName, login: &Login) -> Option<CompiledStatement> {
-        Some(CompiledStatement::with_text(
-            "SELECT \
-                  (SELECT me.rolsuper OR pg_has_role(current_user, d.datdba, 'USAGE') \
-                     FROM pg_database d WHERE d.datname = $1), \
-                  (SELECT CASE WHEN current_setting('server_version_num')::int >= 160000 \
-                     THEN pg_has_role(current_user, t.oid, 'MEMBER WITH ADMIN OPTION') \
-                     ELSE me.rolsuper OR me.rolcreaterole END \
-                     FROM pg_roles t WHERE t.rolname = $2), \
-                  me.rolsuper OR pg_has_role(current_user, 'pg_signal_backend', 'USAGE') \
-                     OR COALESCE((SELECT pg_has_role(current_user, t.oid, 'USAGE') \
-                     FROM pg_roles t WHERE t.rolname = $2), false) \
-                  FROM pg_roles me WHERE me.rolname = current_user"
-                .to_owned(),
-            [db.as_str().to_owned(), login.name().as_str().to_owned()],
-        ))
-    }
-
     /// `DROP DATABASE` ends an autovacuum worker itself, so it is neither.
-    fn database_sessions_sql(&self, db: &DatabaseName, tag: &str) -> Option<CompiledStatement> {
+    fn database_sessions_sql(&self, db: &str, tag: &str) -> Option<CompiledStatement> {
         Some(CompiledStatement::with_text(
             "SELECT count(*) FILTER (WHERE application_name = $2), \
                   count(*) FILTER (WHERE application_name IS DISTINCT FROM $2) \
                   FROM pg_stat_activity WHERE datname = $1 \
                   AND backend_type IS DISTINCT FROM 'autovacuum worker'"
                 .to_owned(),
-            [db.as_str().to_owned(), tag.to_owned()],
+            [db.to_owned(), tag.to_owned()],
         ))
     }
 
-    fn end_sessions_sql(&self, db: &DatabaseName, tag: &str) -> Option<CompiledStatement> {
+    fn end_sessions_sql(&self, db: &str, tag: &str) -> Option<CompiledStatement> {
         Some(CompiledStatement::with_text(
             "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity \
                   WHERE datname = $1 AND application_name = $2"
                 .to_owned(),
-            [db.as_str().to_owned(), tag.to_owned()],
+            [db.to_owned(), tag.to_owned()],
         ))
     }
 
-    /// PUBLIC has CONNECT on every new database; revoking it keeps the
-    /// other tenants' logins out.
-    fn grant_database_sql(&self, db: &DatabaseName, login: &Login) -> Vec<String> {
-        let (d, u) = (
-            self.quote_ident(db.as_str()),
-            self.quote_ident(login.name().as_str()),
-        );
-        vec![
-            format!("REVOKE ALL ON DATABASE {d} FROM PUBLIC"),
-            format!("GRANT ALL PRIVILEGES ON DATABASE {d} TO {u}"),
-        ]
+    /// Refuses everyone, superusers too; sessions already open stay.
+    fn allow_connections_sql(&self, db: &str, allow: bool) -> Option<String> {
+        Some(format!(
+            "ALTER DATABASE {} ALLOW_CONNECTIONS {allow}",
+            self.quote_ident(db)
+        ))
     }
 
-    /// PG 15+ gives `public` CREATE to the database owner only, which is
-    /// the admin, not the tenant login.
-    fn grant_in_database_sql(&self, login: &Login) -> Vec<String> {
-        vec![format!(
-            "GRANT ALL ON SCHEMA public TO {}",
-            self.quote_ident(login.name().as_str())
-        )]
+    fn database_allows_connections_sql(&self, db: &str) -> Option<CompiledStatement> {
+        Some(CompiledStatement::with_text(
+            "SELECT datallowconn FROM pg_catalog.pg_database WHERE datname = $1".to_owned(),
+            [db.to_owned()],
+        ))
+    }
+
+    #[cfg(feature = "tenancy")]
+    #[allow(private_interfaces)]
+    fn logins(&self) -> Option<&dyn super::logins::LoginEmitter> {
+        Some(self)
     }
 
     fn server_version_sql(&self) -> Option<&'static str> {
@@ -383,17 +328,11 @@ impl Dialect for Postgres {
 
     /// `CASCADE` finds the referencing tables itself; ids keep counting, as
     /// a `DELETE` leaves them on MySQL / SQLite.
-    fn truncate_sql(
-        &self,
-        table: &str,
-        mode: crate::sql::TruncateMode,
-        _referencing: &[TableTarget<'_>],
-    ) -> Vec<String> {
-        let quoted = self.quote_ident(table);
-        match mode {
-            crate::sql::TruncateMode::Plain => vec![format!("DELETE FROM {quoted}")],
-            crate::sql::TruncateMode::Cascade => vec![format!("TRUNCATE TABLE {quoted} CASCADE")],
-        }
+    fn truncate_cascade_sql(&self, table: &str, _referencing: &[TableTarget<'_>]) -> Vec<String> {
+        vec![format!(
+            "TRUNCATE TABLE {} CASCADE",
+            self.quote_ident(table)
+        )]
     }
 
     fn drop_foreign_key_sql(&self, table: TableTarget<'_>, name: &str) -> Option<String> {

@@ -236,6 +236,41 @@ auf ihre Dateien verweisen; Datenbanken, die voneinander abhängen, werden beim 
 `--database` wird eine Datei, deren `depends_on` eine auf einer anderen Datenbank noch offene Datei nennt, abgelehnt,
 bevor etwas läuft.
 
+## Eine Pflichtspalte hinzufügen
+
+`make --fill t.c=<wert>` für eine neue NOT-NULL-Spalte schreibt auf PostgreSQL und MySQL zwei Dateien:
+
+- die Expand-Datei fügt die Spalte mit `<wert>` als Default hinzu, so bekommen bestehende Zeilen den Wert und Code,
+  der die Spalte noch nicht kennt, kann weiter einfügen;
+- die Contract-Datei entfernt diesen Default (ein `alter_column` allein in seiner Datei). Danach schlägt ein
+  Insert ohne die Spalte fehl: liefern Sie sie erst aus, wenn kein alter Code mehr läuft. Für ein Zurück rollen Sie
+  die App vor diesem Schritt zurück, nicht danach.
+
+Der Wert muss ein Literal des Spaltentyps sein, das auf jedem konfigurierten Backend gleich gelesen wird: eine Zahl,
+`true`/`false` oder ein String, Datum oder eine Uhrzeit in Anführungszeichen ohne Backslash. Auf MySQL werden ein
+String ohne `max_length`, ein JSON-Wert und `now()` abgelehnt, weil MySQL dafür die ganze Tabelle kopieren würde.
+Einen Wert, den `make` nicht als Default halten kann (ein Ausdruck, eine andere Spalte), lehnt `make` mit dem Fix ab:
+`--no-split` schreibt stattdessen das einstufige `fill`, das jede Zeile setzt und keinen Default hinterlässt. Dann
+scheitert alter Code ab der Expand-Datei beim Einfügen. Dieselbe Ablehnung kommt, wenn sich die übrigen Änderungen
+des Laufs nicht auf zwei Dateien aufteilen lassen.
+
+Nur auf SQLite (`--backends sqlite`) schreibt `make` das einstufige `fill`: Ein Default-Drop baut dort die Tabelle
+neu, und ein SQLite-Projekt läuft auf einem Knoten. Unter Tenancy wartet eine Contract-Datei auf den Expand-Head
+jedes Tenants, ein hängender oder fehlgeschlagener Tenant hält also jede Contract-Datei zurück.
+
+## Eine Spalte ohne Ausfall umbenennen
+
+`rename_column` ist ein natives Umbenennen in der Contract-Datei: Alter Code, der den alten Namen liest, scheitert,
+sobald sie läuft. Damit alter und neuer Code beide überleben, nutzen Sie fünf Schritte über drei Releases:
+
+1. Die neue Spalte nullable hinzufügen (`make`) und in Batches aus der alten befüllen (ein `data_sql`-Op mit
+   `batch` oder ein [Rust-Datenschritt](migrations-v2-data-steps.md)).
+2. Code ausliefern, der beide Spalten schreibt und noch die alte liest.
+3. Läuft dieser Code überall, erneut befüllen (für Zeilen des ältesten Codes), dann Code ausliefern, der nur die
+   neue Spalte liest und schreibt.
+4. Die neue Spalte, falls nötig, in einer Contract-Datei NOT NULL machen.
+5. Das alte Feld aus dem Modell entfernen und `make` ausführen: Der Drop landet in einer Contract-Datei.
+
 ## Eine Datei von Hand schreiben
 
 `make` schreibt Schema-Operationen. Schreibe Daten- und Raw-SQL-Operationen von Hand in eine neue Datei (die nächste Nummer, `parents` auf das
@@ -313,7 +348,8 @@ wie der Primärschlüssel jedes Endes, beide zusammen der Primärschlüssel, je 
 
 Der `default` einer Spalte ist SQL-Text, auf jedem Backend unverändert geschrieben. Für einen Wert, den jedes Backend anders schreibt,
 nutze stattdessen `portable_default`: `now`, `true`, `false`, `empty_object` oder `empty_array`. `make` schreibt es, wenn ein
-Modell-Default auf einen davon abgebildet wird.
+Modell-Default auf einen davon abgebildet wird. Ein JSON-Modell-Default `'{}'::jsonb` oder `'[]'::jsonb` wird darauf abgebildet, wenn mehrere Backends
+konfiguriert sind.
 
 ## Framework-Tabellen
 
@@ -333,6 +369,35 @@ bleiben unmanaged, und Seeds und SSO-Rollenzuordnungen lehnen eine unmanaged Rol
 sie nennen, mit [`manage adopt-role <tenant> <name>`](manage.md#adopt-role-tenant-name) (oder hake als Superuser im Admin
 Managed an). `status` listet Systemschritte mit den übrigen auf.
 
+
+## Bibliotheks-Ketten
+
+Eine Bibliothek kann ihre eigene Kette mitliefern. Sie hält die Dateien als normalen App-Ordner in ihrem Repo,
+bettet sie ein und ruft `rustango::register_library!(FILES)` auf. Ihr Sync-Befehl (`manage cms sync` bei
+rustango-cms) ruft `migrate::library::Library::sync` auf und schreibt die Dateien nach
+`<project>/<app>/migrations/`, mit einer Datei `library.marker` (JSON, Format 1: Crate, Version, App, eigene
+Tabellen, Datei-IDs und Prüfsummen; nicht `*.json`, also hält kein Migrationsleser sie für eine Datei). Committe
+beides und synchronisiere nach jedem Update der Crate erneut. Die Dateien laufen als Projektdateien im
+Projekt-Ledger.
+
+- **Der Ordner gehört der Bibliothek.** `make --app <app>`, `squash`, `make --rebase` und `make --merge` darauf werden
+  abgelehnt (`MV2-E016`), mit dem Namen der Crate.
+- **Die Dateien müssen zur Markierung passen.** Eine geänderte Datei wird abgelehnt (`MV2-E021`), eine fehlende oder
+  zusätzliche ebenso (`MV2-E001`). `sync` lehnt eine von Hand geänderte Datei ab, eine Datei, die die Bibliothek nicht
+  liefert, und ein Release, das eine schon gelieferte Datei ändert. `check` und `apply` warnen, wenn die Markierung
+  von einem anderen Release stammt als die gelinkte Crate.
+- **Projekte auf Engine v1.** In einem Projekt mit v1-Dateien schreibt `sync` nur die Markierung und nennt die
+  Tabellen der Bibliothek, die die v1-Kette hat. `adopt` lässt diese Tabellen dann aus dem Projekt-Checkpoint und
+  verknüpft ihn per `depends_on` mit der Datei der Bibliothek, die jede Tabelle zuerst hat. Synchronisiere danach
+  erneut; die erste Datei übernimmt die Tabellen (`adopt_table`, kein DDL). Die Tabellen müssen auf dem letzten
+  v1-Release der Crate stehen. Ein Projekt ohne Migrationsdatei bekommt die Dateien sofort.
+- **Ein Projekt, das eine Bibliothekstabelle besitzt** (in einem Checkpoint oder eigenen Ops), wird abgelehnt
+  (`MV2-E034`). Behalte diese Tabellen in deiner Kette und lass den Ordner der Bibliothek weg.
+- **Eine Bibliothek entfernen.** Solange die Crate gelinkt ist, warnen Zeilen ihrer App ohne Dateien in diesem Build
+  nur. Ist sie weg, zählen ihre Zeilen wie die jeder Projekt-App: behalte die Dateien oder die gelinkte Crate.
+- **Registry-Dateien** einer Bibliothek laufen nur unter Tenancy; ein `apply` auf einer einzelnen Datenbank lehnt sie ab.
+- **Eingebettete Deploys** (`migrate_embedded_v2`) betten `<app>/migrations` wie jeden App-Ordner ein. Sie prüfen
+  keine Markierung, also lass `check` vor dem Build in der CI laufen.
 
 ## Tabellen in einer anderen Datenbank
 

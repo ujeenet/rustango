@@ -549,7 +549,7 @@ runserver = ["_axum"]
 
 [dependencies]
 # Proc-macros — separate by Rust language requirement.
-rustango-macros = { version = "=0.95.0", path = "../rustango-macros" }
+rustango-macros = { version = "=0.96.0", path = "../rustango-macros" }
 
 # Always-on: core ORM + query layer + SQL writer + migration runner.
 chrono       = { workspace = true }
@@ -759,6 +759,13 @@ required-features = ["sqlite", "admin", "runserver"]
 name              = "sqlite_tenant_demo"
 path              = "examples/sqlite_tenant_demo.rs"
 required-features = ["sqlite", "tenancy", "runtime"]
+
+# Seeded SQLite servers the docs screenshots are taken from
+# (`scripts/docs-screenshots.mjs`): the admin and the operator console.
+[[example]]
+name              = "docs_screens"
+path              = "examples/docs_screens/main.rs"
+required-features = ["sqlite", "tenancy", "admin", "runserver"]
 
 # Row copies on read paths; in-memory SQLite.
 [[bench]]

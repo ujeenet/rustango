@@ -181,7 +181,6 @@ Die beiden Cache-Verben brauchen das `cache`-Feature; ohne es fehlen sie in `--h
 | `create-tenant` / `edit-tenant` / `list-tenants` | Anlegen, bearbeiten, auflisten |
 | `check-tenants` / `repair-tenant <slug> [--storage-mode <m>] [--backend <b>]` | Registry-Zeilen auflisten, deren Speichermodus oder Backend nicht lesbar ist / einen dieser Werte neu schreiben (verschiebt keine Daten) |
 | `drop-tenant` / `purge-tenant` | Deaktivieren (umkehrbar) / zerstören (nicht) |
-| `rotate-tenant-password <slug>` | Neues Passwort für einen Login, den rustango auf einem gespeicherten Server angelegt hat |
 | `migrate-tenants` / `migrate-registry` | Engine v1: wendet Migrationen über alle Tenants oder auf die Registry an. Auf Engine v2 macht `dbmigrate apply` beides |
 | `migrate-tenant-storage <slug> --to schema\|database` | Verschiebt einen Tenant zwischen Speichermodi |
 | `add-host` / `remove-host` / `list-hosts` / `set-host-enabled` | Host-Routing |
@@ -189,7 +188,7 @@ Die beiden Cache-Verben brauchen das `cache`-Feature; ohne es fehlen sie in `--h
 | `test-tenant-connection` | Prüft, ob die Datenbank eines Tenants erreichbar ist |
 | `reseal-tenant-secrets [--apply]` | Versiegelt gespeicherte Tenant-URLs, Server-Passwörter, Operator-TOTP- und SSO-Secrets sowie `Cast<EncryptedString>`-Spalten neu mit dem aktuellen `RUSTANGO_SECRET_KEY`; ohne `--apply` ein Probelauf |
 | `prewarm-pools` | Öffnet Tenant-Pools vor dem ersten Request |
-| `ensure-tenant-roles` | Legt die Login-Rolle jedes Schema-Tenants an oder erneuert sie samt Rechten |
+| `ensure-tenant-roles [--tenant <slug>] [--check \| --adopt \| --rotate \| --rotate-generation \| --discard-old]` | Der eigene Login jedes Tenants: anlegen, prüfen, übernehmen oder rotieren |
 | `run-server` / `runserver` | Startet den Multi-Tenant-Server |
 | `init` / `init-tenancy` / `wizard` / `menu` / `actions` | Setup und interaktive Einstiegspunkte |
 
@@ -878,7 +877,7 @@ Gibt die Version des **Rustango**-Frameworks aus.
 
 ```bash
 $ cargo run -- version
-rustango 0.95.0
+rustango 0.96.0
 ```
 
 ### `about`
@@ -890,7 +889,7 @@ Umgebungsvariablen. Legen Sie dies in Support-Tickets, wenn etwas nicht stimmt.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.95.0
+  version:        0.96.0
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local
@@ -1198,7 +1197,7 @@ für jedes fehlende das `GRANT` aus; siehe
 
 Mit `--server` werden zuerst die Admin-Rechte des Servers geprüft, dann wird eine
 Datenbank angelegt, die exakt wie der Slug heißt, mit eigenem Login
-(Zufallspasswort, nur auf diese Datenbank berechtigt); SQLite legt
+(Passwort aus `RUSTANGO_TENANT_ROLE_SECRET` abgeleitet, nur auf diese Datenbank berechtigt); SQLite legt
 `<dir>/<slug>.db` an. Eine vorhandene Datenbank dieses Namens wird abgelehnt, nie
 wiederverwendet. Der neue Login muss sich dann anmelden (eine pg_hba-Regel oder
 ein überdeckendes MySQL-Konto scheitert hier). Auf MySQL übernimmt die Datenbank
@@ -1305,20 +1304,6 @@ Server, dessen Tenant-Cache noch einen Schema-Mode-Tenant hält, behält
 seinen Pool bis zur Cache-Auffrischung; nach dem Löschen des Schemas schlagen
 seine Abfragen fehl oder lesen `public`, wenn eine Extension (etwa citext)
 `public` in seinem `search_path` hält.
-
-### `rotate-tenant-password <slug>`
-
-Gibt dem Login, den rustango für den Tenant auf einem gespeicherten Server
-angelegt hat, ein neues Zufallspasswort: auf dem Server geändert, dann
-versiegelt über der alten URL gespeichert, dann öffnen sich die Pools des
-Tenants neu. Die Schritte werden ausgegeben, sobald sie enden; der Lauf wird als
-`rotate_password` festgehalten. Andere Pods übernehmen die neue URL innerhalb
-eines Fingerprint-Polls; zu diesem Zeitfenster siehe
-[Tenant-Datenbanken auf einem gespeicherten Server](tenant-databases.md).
-
-```bash
-cargo run -- rotate-tenant-password acme
-```
 
 ### `list-tenants`
 
@@ -1610,6 +1595,23 @@ seine Rolle ein. Es braucht `CREATEROLE` für den Registry-Login und
 ```bash
 cargo run -- ensure-tenant-roles
 ```
+
+Es deckt auch Datenbank-Tenants ab: Einer auf einem eigenen abgeleiteten Login
+bekommt ihn über seinen gespeicherten Server angelegt und berechtigt; ein
+geteilter Login wird aufgeführt, nie geändert. `--check` liest nur und endet
+mit einem Wert ungleich null, solange ein Tenant geteilt oder nicht isoliert
+ist. `--adopt --tenant <slug>` stellt einen Tenant auf einen eigenen Login um,
+`--rotate-generation --tenant <slug>` gibt ihm ein neues Passwort, und
+`--rotate` / `--discard-old` folgen einem neuen `RUSTANGO_TENANT_ROLE_SECRET`:
+Setze es mit dem alten Wert in `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS`, starte
+jeden Pod neu, führe `--rotate` aus, entferne `_PREVIOUS`, starte erneut, führe
+`--discard-old` aus. Passwörter werden abgeleitet, nie gespeichert. Ein
+SQLite-Tenant hat keinen Login. Ein geteilter Login ist die Entscheidung des
+Betreibers: Er wird aufgeführt, nie geändert oder abgelehnt. Auf MySQL braucht
+Adopt `log_bin_trust_function_creators = ON`, wenn es Trigger oder Funktionen
+neu anlegt. Adopt und Rotate sind festgehaltene Läufe; ein Adopt behält den
+ursprünglichen SQL-Text der neu angelegten Objekte. Siehe
+[der eigene Login eines Tenants](tenant-databases.md#5-der-eigene-login-eines-tenants).
 
 ### `prewarm-pools`
 

@@ -377,7 +377,10 @@ pub(crate) async fn render_for_parent_in(
             )
         });
 
-        let field_labels = display_fields.iter().map(|f| f.name.to_owned()).collect();
+        let field_labels = display_fields
+            .iter()
+            .map(|f| crate::admin::render::caption(f))
+            .collect();
         let child_cfg = admin_config_or_default(child_model);
         let rendered_rows: Vec<serde_json::Value> = rows
             .iter()
@@ -387,7 +390,7 @@ pub(crate) async fn render_for_parent_in(
                     .map(|f| {
                         let raw = row.get(f.name).cloned().unwrap_or(serde_json::Value::Null);
                         serde_json::json!({
-                            "label": f.display_label(),
+                            "label": crate::admin::render::caption(f),
                             "value": render_cell(&child_cfg, f, &raw),
                         })
                     })
@@ -539,7 +542,10 @@ pub(crate) async fn render_generic_for_parent_in(
             )
         });
 
-        let field_labels = display_fields.iter().map(|f| f.name.to_owned()).collect();
+        let field_labels = display_fields
+            .iter()
+            .map(|f| crate::admin::render::caption(f))
+            .collect();
         let child_cfg = admin_config_or_default(child_model);
         let rendered_rows: Vec<serde_json::Value> = rows
             .iter()
@@ -549,7 +555,7 @@ pub(crate) async fn render_generic_for_parent_in(
                     .map(|f| {
                         let raw = row.get(f.name).cloned().unwrap_or(serde_json::Value::Null);
                         serde_json::json!({
-                            "label": f.display_label(),
+                            "label": crate::admin::render::caption(f),
                             "value": render_cell(&child_cfg, f, &raw),
                         })
                     })
@@ -841,8 +847,10 @@ pub(crate) async fn render_form_for_parent_in(
             submitted,
         );
 
-        let mut field_labels: Vec<String> =
-            display_fields.iter().map(|f| f.name.to_owned()).collect();
+        let mut field_labels: Vec<String> = display_fields
+            .iter()
+            .map(|f| crate::admin::render::caption(f))
+            .collect();
         // Append a Delete column only when there's something to delete.
         if initial_forms > 0 {
             field_labels.push("Delete".to_owned());
@@ -926,7 +934,7 @@ fn form_panel_rows(
                     locked.contains(&f.name),
                 );
                 serde_json::json!({
-                    "label": f.display_label(),
+                    "label": crate::admin::render::caption(f),
                     "input_html": input_html,
                 })
             })
@@ -993,7 +1001,7 @@ fn form_panel_rows(
                     locked.contains(&f.name),
                 );
                 serde_json::json!({
-                    "label": f.display_label(),
+                    "label": crate::admin::render::caption(f),
                     "input_html": input_html,
                 })
             })
@@ -2459,8 +2467,10 @@ pub(crate) async fn render_form_generic_for_parent_in(
             submitted,
         );
 
-        let mut field_labels: Vec<String> =
-            display_fields.iter().map(|f| f.name.to_owned()).collect();
+        let mut field_labels: Vec<String> = display_fields
+            .iter()
+            .map(|f| crate::admin::render::caption(f))
+            .collect();
         // Append a Delete column only when there's something to delete.
         if initial_forms > 0 {
             field_labels.push("Delete".to_owned());

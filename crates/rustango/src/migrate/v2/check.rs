@@ -61,7 +61,14 @@ pub(crate) async fn check(
     for &b in backends {
         super::render::render_project(&project, b, super::render::Place::Logical)?;
     }
-    let mut out = Vec::new();
+    let mut out: Vec<Finding> = crate::migrate::library::stale_warnings(&project.libraries)
+        .into_iter()
+        .map(|msg| Finding {
+            severity: Severity::Warning,
+            at: "library".into(),
+            msg,
+        })
+        .collect();
     // Every default and fill the chain writes, with the column it is for,
     // and every hand-written check expression.
     let mut exprs: Vec<(String, ColumnDef, String)> = Vec::new();
@@ -212,17 +219,19 @@ pub(crate) async fn check(
         };
         if let Some(made) = super::make::make(dir, folder, models, &opts)? {
             let app = super::adopt::app_label(crate::migrate::file::project_root_of(dir), folder);
-            let flag = if app == "project" {
-                String::new()
-            } else {
-                format!(" --app {app}")
+            let fix = match project.libraries.iter().find(|m| m.app == app) {
+                Some(m) => format!(
+                    "the files are {} {}'s; run the sync command of the {} this binary links",
+                    m.crate_name, m.version, m.crate_name
+                ),
+                None if app == "project" => "run `manage dbmigrate make`".to_owned(),
+                None => format!("run `manage dbmigrate make --app {app}`"),
             };
             out.push(Finding {
                 severity: Severity::Error,
                 at: folder.display().to_string(),
                 msg: format!(
-                    "the models have changes no migration has ({}): run `manage dbmigrate \
-                     make{flag}`",
+                    "the models have changes no migration has ({}): {fix}",
                     made.lines.join("; ")
                 ),
             });

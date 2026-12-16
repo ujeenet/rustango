@@ -102,13 +102,13 @@ pub(crate) fn bulk_runs(cx: &ModelCtx) -> BulkRuns {
             .await),
                 quote!(#root::__rt::audit::truncate_with_audit(
                 pool,
-                <Self as #root::__rt::core::Model>::SCHEMA.table,
+                <Self as #root::__rt::core::Model>::SCHEMA,
                 #root::__rt::sql::TruncateMode::Plain,
             )
             .await),
                 quote!(#root::__rt::audit::truncate_with_audit(
                 pool,
-                <Self as #root::__rt::core::Model>::SCHEMA.table,
+                <Self as #root::__rt::core::Model>::SCHEMA,
                 #root::__rt::sql::TruncateMode::Cascade,
             )
             .await

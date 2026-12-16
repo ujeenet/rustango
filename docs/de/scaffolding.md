@@ -37,7 +37,7 @@ Das ist fast immer das, was du willst, und genau deshalb ist der Installationsbe
 Wissen solltest du es, wenn du bewusst ein älteres Release willst — um zu einem Projekt zu passen, das bereits darauf läuft, oder um einen Fehlerbericht zu reproduzieren. Pinne den Generator, nicht das Projekt:
 
 ```sh
-cargo install cargo-rustango --version 0.95.0
+cargo install cargo-rustango --version 0.96.0
 ```
 
 Welchen du hast, prüfst du mit `cargo rustango --version`. Später aktualisieren ist derselbe Befehl mit `--force`, und das wirkt sich nur auf Projekte aus, die du danach generierst — der Pin eines bestehenden Projekts ist eine Zeile in dessen eigener `Cargo.toml`, die du selbst änderst.
@@ -155,6 +155,8 @@ Eine Vorlage schaltet einen sinnvollen Satz ein; `--features` ergänzt die Opt-i
 | `test-client` | Prozessinterner HTTP-Testclient, ohne Admin |
 | `testkit` / `test_utils` | Nur-Test-Schema-Builder, Factories und Konstruktoren |
 
+Mit `csrf` ruft die generierte `main.rs` `.with_csrf()` auf, das jede Route abdeckt: Ein Bearer- oder JSON-Client ohne CSRF-Cookie bekommt `403`. Ersetze es durch `.with_csrf_config(CsrfConfig::default().token_api_prefix("/api"))` (dein API-Präfix), damit diese Aufrufe keinen Token brauchen. Siehe [Sicherheit](security.md#schutz-vor-csrf).
+
 `--features tenancy` allein wählt `--template tenant`; mit einer anderen Vorlage wird es abgelehnt, weil nur die `main.rs` der Tenant-Vorlage Tenancy bedient. `cargo rustango new --help` gibt diese Liste aus. Backends sind hier **nicht** gültig — nimm dafür `--backend`. Eines als Feature zu nennen wird abgelehnt, weil es dieses Backend dauerhaft festnageln würde, außer Reichweite des `[features]`-Schalters des Projekts.
 
 ### Ein kürzerer Name: `rgo`
@@ -167,7 +169,7 @@ cargo rgo new shop --alias rgo
 
 ```toml
 [dependencies]
-rgo = { package = "rustango", version = "0.95", default-features = false, features = ["batteries"] }
+rgo = { package = "rustango", version = "0.96", default-features = false, features = ["batteries"] }
 
 [features]
 postgres = ["rgo/postgres"]

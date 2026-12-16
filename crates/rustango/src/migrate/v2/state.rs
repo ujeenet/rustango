@@ -184,6 +184,11 @@ impl ColumnDef {
     pub(crate) fn has_default(&self) -> bool {
         self.default.is_some() || self.portable_default.is_some()
     }
+
+    /// NOT NULL with no default: an insert that leaves it out fails.
+    pub(crate) fn required(&self) -> bool {
+        !self.nullable && !self.has_default()
+    }
 }
 
 /// An index; a unique constraint is a unique index.

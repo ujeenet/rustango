@@ -114,6 +114,8 @@ impl<DB: TenantDb> TenantConnCell<DB> {
 /// ```
 pub struct Tenant<DB: TenantDb> {
     pub org: Org,
+    /// The tenant as resolved, apart from the caller-mutable `org`.
+    bound: Option<crate::core::tenant::TenantSlug>,
     conn: TenantConnCell<DB>,
     /// The tenant's pool, with the backend type erased. It is always
     /// tenant-scoped. In PG schema mode
@@ -123,17 +125,41 @@ pub struct Tenant<DB: TenantDb> {
     /// tenant's own pool. Either way a handler can run
     /// `Model::objects().fetch(&t.pool)`.
     pool: crate::sql::Pool,
-    /// The registry the tenant was resolved from.
-    registry: crate::sql::Pool,
+    origin: Origin,
     /// The `atomic` block's transaction [`Tenant::conn`] lent, held until
     /// the next call, [`Tenant::pool`] or the drop.
     lent: std::sync::Mutex<Option<crate::sql::TxGuard<'static>>>,
 }
 
+/// The registry a tenant was resolved from and its context's session key.
+#[derive(Clone)]
+struct Origin {
+    registry: crate::sql::Pool,
+    session_secret: SessionSecret,
+}
+
+impl Origin {
+    fn of(keys: crate::tenancy::middleware::SessionKeys<'_>) -> Self {
+        Self {
+            registry: keys.registry,
+            session_secret: keys.session.clone(),
+        }
+    }
+
+    /// A test tenant's: no context, so a key of its own.
+    #[cfg(any(test, feature = "test_utils"))]
+    fn for_test(registry: crate::sql::Pool) -> Self {
+        Self {
+            registry,
+            session_secret: SessionSecret::random(),
+        }
+    }
+}
+
 impl<DB: TenantDb> Tenant<DB> {
     /// The registry the tenant was resolved from.
     pub(crate) fn registry(&self) -> &crate::sql::Pool {
-        &self.registry
+        &self.origin.registry
     }
 
     /// Borrow the tenant's connection, taking one from the pool on
@@ -227,7 +253,7 @@ impl<DB: TenantDb> Tenant<DB> {
     /// No connection yet, taken from `pool` when asked: the SQLite /
     /// MySQL extractor's shape.
     #[cfg(any(feature = "sqlite", feature = "mysql"))]
-    fn deferred(org: Org, pool: sqlx::Pool<DB>, registry: crate::sql::Pool) -> Self {
+    fn deferred(org: Org, pool: sqlx::Pool<DB>, origin: Origin) -> Self {
         let erased = DB::into_pool(pool.clone());
         let id = crate::sql::PoolId::of(&erased);
         let source: ConnSource<DB> = Arc::new(move || {
@@ -235,9 +261,10 @@ impl<DB: TenantDb> Tenant<DB> {
             Box::pin(async move { Ok(TenantConn::database(pool.acquire().await?, id)) })
         });
         Self {
+            bound: crate::core::tenant::TenantSlug::of(&org),
             org,
             pool: erased,
-            registry,
+            origin,
             conn: TenantConnCell::new(source),
             lent: std::sync::Mutex::new(None),
         }
@@ -250,8 +277,8 @@ impl Tenant<sqlx::Sqlite> {
     /// as the extractor does, so its connection and `pool()` agree.
     #[must_use]
     pub fn for_test_sqlite(org: Org, pool: sqlx::SqlitePool) -> Self {
-        let registry = pool.clone().into();
-        Self::deferred(org, pool, registry)
+        let origin = Origin::for_test(pool.clone().into());
+        Self::deferred(org, pool, origin)
     }
 }
 
@@ -260,13 +287,13 @@ impl Tenant<sqlx::MySql> {
     /// **For tests only.** As [`Tenant::for_test_sqlite`], on MySQL.
     #[must_use]
     pub fn for_test_mysql(org: Org, pool: sqlx::MySqlPool) -> Self {
-        let registry = pool.clone().into();
-        Self::deferred(org, pool, registry)
+        let origin = Origin::for_test(pool.clone().into());
+        Self::deferred(org, pool, origin)
     }
 }
 
-#[cfg(all(feature = "postgres", any(test, feature = "test_utils")))]
-impl Tenant<sqlx::Postgres> {
+#[cfg(any(test, feature = "test_utils"))]
+impl<DB: TenantDb> Tenant<DB> {
     /// **For tests only.** `org`'s `Tenant` from `pools`, built as the
     /// extractor does, so its connection and `pool()` cannot disagree.
     ///
@@ -279,45 +306,41 @@ impl Tenant<sqlx::Postgres> {
     /// The pool lookup or acquire failing.
     pub async fn for_test_pools(
         org: Org,
-        pools: &Arc<TenantPools<sqlx::Postgres>>,
+        pools: &Arc<TenantPools<DB>>,
     ) -> Result<Self, TenancyError> {
-        Self::from_pools(org, pools).await
+        let pool = pools.scoped_pool(&org).await?;
+        let origin = Origin::for_test(pools.registry_pool());
+        Ok(Self::with_pool(org, pool, pools, origin))
     }
 }
 
-#[cfg(feature = "postgres")]
-impl Tenant<sqlx::Postgres> {
-    /// The held connection and the scoped pool, both from `org`'s pools.
-    #[cfg(any(test, feature = "test_utils"))]
-    async fn from_pools(
-        org: Org,
-        pools: &Arc<TenantPools<sqlx::Postgres>>,
-    ) -> Result<Self, TenancyError> {
-        let pool = pools.scoped_pool(&org).await?;
-        Ok(Self::with_pool(org, pool, pools))
-    }
-
+impl<DB: TenantDb> Tenant<DB> {
     /// `org`'s `Tenant` over `pool`, its scoped pool; the held connection
-    /// comes from `pools`.
+    /// comes from `pools`, the context `origin` names.
+    #[cfg_attr(
+        not(any(feature = "postgres", test, feature = "test_utils")),
+        allow(dead_code)
+    )]
     fn with_pool(
         org: Org,
         pool: crate::sql::Pool,
-        pools: &Arc<TenantPools<sqlx::Postgres>>,
+        pools: &Arc<TenantPools<DB>>,
+        origin: Origin,
     ) -> Self {
         // Taken on first use from the tenant's own held pool, in both
         // modes, never the registry's or the one `t.pool()` uses: a busy
         // tenant would block the others, or deadlock at max size.
-        let registry = pools.registry_pool();
         let (pools, held_org) = (Arc::clone(pools), org.clone());
-        let source: ConnSource<sqlx::Postgres> = Arc::new(move || {
+        let source: ConnSource<DB> = Arc::new(move || {
             let (pools, org) = (Arc::clone(&pools), held_org.clone());
             Box::pin(async move { pools.acquire(&org).await })
         });
         Self {
+            bound: crate::core::tenant::TenantSlug::of(&org),
             org,
             conn: TenantConnCell::new(source),
             pool,
-            registry,
+            origin,
             lent: std::sync::Mutex::new(None),
         }
     }
@@ -338,29 +361,55 @@ impl Tenant<sqlx::Postgres> {
 /// ```
 pub struct TenantScope {
     pub org: Org,
+    /// The tenant as resolved, apart from the caller-mutable `org`.
+    bound: Option<crate::core::tenant::TenantSlug>,
     pool: crate::sql::Pool,
-    registry: crate::sql::Pool,
+    origin: Origin,
+}
+
+impl<DB: TenantDb> Tenant<DB> {
+    /// The tenant as it was resolved, whatever `org` holds now.
+    #[cfg_attr(not(feature = "jobs-postgres"), allow(dead_code))]
+    pub(crate) fn bound(&self) -> Option<&crate::core::tenant::TenantSlug> {
+        self.bound.as_ref()
+    }
 }
 
 impl TenantScope {
+    /// The tenant as it was resolved, whatever `org` holds now.
+    #[cfg_attr(not(feature = "jobs-postgres"), allow(dead_code))]
+    pub(crate) fn bound(&self) -> Option<&crate::core::tenant::TenantSlug> {
+        self.bound.as_ref()
+    }
+
     /// The tenant's pool, as [`Tenant::pool`].
     #[must_use]
     pub fn pool(&self) -> &crate::sql::Pool {
         &self.pool
     }
 
-    /// The registry the tenant was resolved from.
-    pub(crate) fn registry(&self) -> &crate::sql::Pool {
-        &self.registry
+    /// The registry pool the tenant was resolved from, on any backend.
+    #[must_use]
+    pub fn registry(&self) -> &crate::sql::Pool {
+        &self.origin.registry
+    }
+
+    /// The key that signs this tenant context's session cookies and
+    /// member tokens.
+    #[must_use]
+    pub fn session_secret(&self) -> &SessionSecret {
+        &self.origin.session_secret
     }
 
     #[cfg(all(test, feature = "sqlite"))]
     pub(crate) fn for_test(org: Org, pool: crate::sql::Pool) -> Self {
-        let registry = pool.clone();
+        let origin = Origin::for_test(pool.clone());
+        let bound = crate::core::tenant::TenantSlug::of(&org);
         Self {
             org,
+            bound,
             pool,
-            registry,
+            origin,
         }
     }
 }
@@ -379,14 +428,16 @@ impl<DB: TenantDb> From<Tenant<DB>> for TenantScope {
     fn from(t: Tenant<DB>) -> Self {
         let Tenant {
             org,
+            bound,
             pool,
-            registry,
+            origin,
             ..
         } = t;
         Self {
             org,
+            bound,
             pool,
-            registry,
+            origin,
         }
     }
 }
@@ -718,11 +769,13 @@ where
             .pool_for(&parts.extensions, &org)
             .await
             .map_err(TenantRejection::from)?;
-        let registry = mounted.session_keys().registry;
+        let origin = Origin::of(mounted.session_keys());
+        let bound = crate::core::tenant::TenantSlug::of(&org);
         Ok(Self {
             org,
+            bound,
             pool,
-            registry,
+            origin,
         })
     }
 }
@@ -746,7 +799,8 @@ where
             .pool_for(&parts.extensions, &org)
             .await
             .map_err(TenantRejection::from)?;
-        Ok(Tenant::with_pool(org, pool, &ctx.pools))
+        let origin = Origin::of(mounted.session_keys());
+        Ok(Tenant::with_pool(org, pool, &ctx.pools, origin))
     }
 }
 
@@ -774,7 +828,11 @@ where
         .await
         .map_err(internal)?;
     let pool = typed::<DB>(pool).ok_or(TenantRejection::MissingContext)?;
-    Ok(Tenant::deferred(org, pool, mounted.session_keys().registry))
+    Ok(Tenant::deferred(
+        org,
+        pool,
+        Origin::of(mounted.session_keys()),
+    ))
 }
 
 /// The backend pool inside `pool`, if it is `DB`'s.

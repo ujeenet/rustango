@@ -86,6 +86,17 @@ impl TaskContext {
         self.source.as_ref().map(CapturedSource::source)
     }
 
+    /// This context for work that runs on `pool`: a tagged tenant or
+    /// registry pool's alias names replace the captured ones.
+    #[cfg(feature = "jobs-postgres")]
+    #[must_use]
+    pub(crate) fn on_pool(mut self, pool: &crate::sql::Pool) -> Self {
+        if let Some(names) = crate::sql::schema_alias::tagged_names(pool) {
+            self.names = Some(names);
+        }
+        self
+    }
+
     /// The stored form for a queue whose envelope is a row; `None`
     /// when nothing was set, so the column stays NULL.
     #[cfg(feature = "jobs-postgres")]

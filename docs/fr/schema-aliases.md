@@ -110,9 +110,10 @@ sont résolus une fois par nom de base et mis en cache.
 
 Limites :
 
-- **Pas de `truncate`.** `Model::truncate` et `truncate_cascade` renvoient
-  `ExecError::QualifiedTableUnsupported` au lieu de vider une table du même
-  nom dans la base de la connexion. Cela reste vrai avec une règle. Sur MySQL,
+- **Pas de `truncate_cascade`.** `Model::truncate` vide la table propre du
+  modèle (un nom partagé le refuse comme toute écriture) ; `truncate_cascade`
+  renvoie `ExecError::QualifiedTableUnsupported`, car il ne trouve pas les
+  tables qui pointent vers une table d'une autre base. Sur MySQL,
   `truncate_cascade` sur une table de tenant vide aussi ses tables enfants dans
   les bases sœurs.
 - Les tables de jonction M2M vivent dans la base propre du tenant.

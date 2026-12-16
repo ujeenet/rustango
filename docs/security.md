@@ -327,6 +327,29 @@ let api = Router::new()
 
 **Exempting collector endpoints.** `CsrfConfig::exempt_prefix("/path")` (repeatable) skips CSRF enforcement for unsafe methods on requests whose path starts with the given prefix. This is for append-only, no-auth-state endpoints hit via `navigator.sendBeacon` — e.g. an analytics collector — which can't set an `X-CSRF-Token` header and, when the page is served from a CDN cache that strips `Set-Cookie`, may carry no CSRF cookie at all. Keep prefixes narrow and never exempt anything that reads or writes auth state.
 
+**Multipart forms.** The `_csrf` field is read only from `application/x-www-form-urlencoded` bodies. A `multipart/form-data` form (an upload) that carries only `{{ csrf_input | safe }}` is refused with `403`. Send the token in the `X-CSRF-Token` header instead, read from the `rustango_csrf` cookie (it is not `HttpOnly`):
+
+```js
+const token = document.cookie.match(/(?:^|; )rustango_csrf=([^;]+)/)?.[1];
+await fetch("/profiles/1/avatar", {
+  method: "POST",
+  headers: { "X-CSRF-Token": token },
+  body: new FormData(form),
+});
+```
+
+With HTMX, set the header once for every request: `<body hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>`. Under `SessionLayer::with_csrf` there is no cookie: fetch the token from your own route (the `GET /api/csrf` above) and send it the same way.
+
+**Bearer / JSON APIs next to cookie pages.** `Cli::with_csrf()` (what the scaffold's `main.rs` calls with `--features csrf`) covers every route, so a Bearer or JSON client without a CSRF cookie gets `403`. By default only the `JwtAuth` prefix `/api/auth` is taken out. Declare your own API prefix with `CsrfConfig::token_api_prefix`: a call there needs no token while it carries no cookie except `rustango_csrf` and has an `Authorization: Bearer` header or a JSON body. `exempt_prefix` skips the check for the whole prefix, cookie or not, so use it only where there is no cookie auth.
+
+```rust
+use rustango::forms::csrf::CsrfConfig;
+
+let cli = Cli::new()
+    .api(urls::api())
+    .with_csrf_config(CsrfConfig::default().token_api_prefix("/api"));
+```
+
 With the `mcp` feature, `Cli::with_csrf()` and `with_csrf_config()` exempt the MCP endpoints themselves: `{prefix}`, `{prefix}/token` and `{prefix}/oauth/token` for the `[mcp] prefix` (default `/mcp`), nothing else under it. MCP clients send no CSRF cookie. The tenant router checks an agent token there; the single-database `mcp::router(pool)` checks none, so put your own auth in front of it. A prefix of `/` exempts nothing and logs a warning. The exemption applies whether or not an MCP router is mounted, and boot logs a warning naming the paths: keep cookie-auth routes off them.
 
 With the `tenancy` feature, `Cli::with_csrf()` and `with_csrf_config()` also take token calls to the [`JwtAuth`](auth-jwt-api.md) endpoints under `/api/auth`: a call there needs no CSRF token while it carries no cookie except `rustango_csrf` and has an `Authorization: Bearer` header or a JSON body, which a browser sends cross-site only after a CORS preflight. A call with any other cookie, a form post, or a body of no or another type still needs the token. For another `JwtAuth` prefix, add `CsrfConfig::token_api_prefix("/v2/auth")`.
@@ -618,6 +641,8 @@ With the `totp` feature the bare admin has two-factor sign-in too. Each user enr
 
 The operator console has the same second factor, optional per operator or required for all; see [Two-factor sign-in](operator-console.md#two-factor-sign-in).
 
+Tenant users enroll at `/account/totp` on their tenant (`RouteConfig::account_totp_url`), reached from the change-password page. A confirmed device is then asked for after a password or SSO sign-in to the tenant console, and the JWT login needs `totp_code` (`401 {"error":"totp_required"}` without it). HTTP Basic refuses an enrolled user, since it cannot carry a code; API keys keep working, as a signed-in user made them. Member SSO asks for no code. Devices live in each tenant's `rustango_user_totp`, sealed under `RUSTANGO_SECRET_KEY` and bound to the org and user; `reset-user-totp <slug> <username>` removes a lost one and ends the user's sessions.
+
 **Recovery codes** (one-time backup codes for when a user loses their phone) aren't shipped yet. The common pattern is to store 8–10 hashed codes per user and burn one each time it's used.
 
 ---
@@ -904,7 +929,7 @@ To pull secrets from Vault, AWS Secrets Manager, or GCP Secret Manager, implemen
 These refuse the unsafe choice unless you opt out, so you do not have to remember them.
 
 - **`HeaderResolver` on prod.** With `RUSTANGO_ENV=prod`, a `HeaderResolver` with neither `.allow_only([..])` nor `.allow_any_tenant("reason")` stops the boot (`TenancyError::OpenHeaderResolver`). `ChainResolver::push` and `TenantAdminBuilder::build` panic for it too. A resolver that wraps another should forward `OrgResolver::check_boot`.
-- **Tenant admin login.** `TenantAdminBuilder::build()` compiles only after `.with_session(secret)` or `.without_auth("reason")`; the reason is logged at boot. A non-superuser enters only with `auth.access_admin`; opt out with `require_access_admin(false)`. See [admin](admin.md).
+- **Tenant admin login.** `TenantAdminBuilder::build()` compiles only after `.with_session(secret)` or `.without_auth("reason")`; the reason is logged at boot. A non-superuser enters only with `auth.access_admin` (`ConsoleAccess`); a sign-in that lands on the admin without it gets no session. See [admin](admin.md).
 - **ViewSet bodies.** A create or update reads only `application/json`; anything else is a 415. `accept_forms()` reads urlencoded again, and then you add a CSRF layer for cookie or Basic auth. See [ViewSets](viewsets.md).
 - **Grant tables.** `rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles` and `rustango_user_permissions`, and the four agent skill tables, are admin-only: a ViewSet or template view panics at mount on them.
 - **Grants.** A non-superuser changes only codenames they hold, never their own, and every change is audited. See [auth backends](auth-backends.md#who-is-granting).
