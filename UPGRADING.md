@@ -155,7 +155,7 @@ untouched.
 
 ## Unreleased
 
-- **A table the user may not view answers 403, not 404**, in the tenant admin and under `admin::Builder::with_user_perms`, naming `{table}.view`. Tests or clients that expect 404 there should expect 403. Unserved tables and models with `permissions = false` still answer 404.
+- **A table a signed-in user may not view answers 403, not 404**, in the tenant admin and under `admin::Builder::with_user_perms` with session auth, naming `{table}.view`. Without a login it stays 404. Tests or clients that expect 404 there should expect 403. Unserved tables, admin-only tables other than the role and grant tables, and models with `permissions = false` still answer 404.
 - `ConsoleAccess` is now `rustango::admin::access::ConsoleAccess`; the `tenancy::admin` path still works.
 - **SSO provider rows have a `pages` column** (`SsoProvider`, `SharedSsoProvider`, `SsoSharedOverride`), and `SharedSsoProvider` a `central_callback` column. Run `makemigrations` and `migrate`; engine v2 runs the system steps `rustango_sso_provider_pages`, `rustango_sso_policy_pages`, `rustango_tenancy_sso_registry_pages` and `rustango_tenancy_sso_registry_central`. Until then every row is offered on every page. Struct literals need the fields (`..::new(..)` covers it); `ResolvedProvider` gains `label`, `sort_order` and `pages`, `SharedOverride` gains `pages`, `OAuth2Flow` gains `page`, `HandoffError` gains variants.
 - A sign-in page is a `LoginPage`, not a string: `MemberAuthConfig::with_page(LoginPage::new("staff")?)`, and `list_providers` / `resolve_provider` / `redeem_app_code` take one. `SsoSignIn.identity` is an `Option` (none after a central sign-in). `HostError::IsCentralSso` is new.

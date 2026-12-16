@@ -423,10 +423,22 @@ async fn a_hidden_table_names_the_missing_permission(pool: &Pool) {
             "{}: {body}",
             site.slug
         );
+        // A grant table follows codenames too.
+        let (status, body) = site
+            .get_body(&admin, "/__admin/rustango_roles", &cookie)
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{}: {body}", site.slug);
+        assert!(
+            body.contains("rustango_roles.view"),
+            "{}: {body}",
+            site.slug
+        );
         for unserved in [
             "/__admin/no_such_table",
             "/__admin/rustango_orgs",
             "/__admin/console_access_unpermitted",
+            // Admin-only, and not a grant table: not named either.
+            "/__admin/rustango_permissions",
         ] {
             let (status, body) = site.get_body(&admin, unserved, &cookie).await;
             assert_eq!(
@@ -458,8 +470,8 @@ async fn a_hidden_table_names_the_missing_permission(pool: &Pool) {
     }
 }
 
-/// The grant is read once per request: a staff user's index costs at most
-/// one statement more than a superuser's, however many models they may view.
+/// The grant is read once per request: a staff user's pages cost a fixed
+/// number of statements, however many models they may view.
 async fn the_grant_is_read_once_per_request(pool: &Pool) {
     use rustango::sql::query_counter::QueryCounter;
     for site in sites(pool).await {
@@ -483,10 +495,35 @@ async fn the_grant_is_read_once_per_request(pool: &Pool) {
         let one = count(cookie.clone()).await;
         site.grant(&staff, &["rustango_users.view", "rustango_roles.view"])
             .await;
-        let many = count(cookie).await;
-        // The superuser index reads what a staff index reads plus nothing
-        // per model; the grant read stays one statement.
-        assert!(one <= superuser + 1, "{}: {one} vs {superuser}", site.slug);
+        let many = count(cookie.clone()).await;
+        let pages = |path: String| {
+            let (site, admin, cookie) = (&site, &admin, cookie.clone());
+            async move {
+                QueryCounter::scope(async {
+                    assert_eq!(
+                        site.get(admin, &path, &cookie).await,
+                        StatusCode::OK,
+                        "{path}"
+                    );
+                    QueryCounter::current()
+                })
+                .await
+            }
+        };
+        let list = pages("/__admin/rustango_users".to_owned()).await;
+        let detail = pages(format!(
+            "/__admin/rustango_users/{}",
+            staff.id.get().unwrap()
+        ))
+        .await;
+        // Pinned: the index, a list and a detail page cost what they did.
+        assert_eq!(
+            (one, list, detail),
+            (2, 4, 5),
+            "{}: index, list, detail",
+            site.slug
+        );
+        assert_eq!(superuser, 2, "{}: superuser index", site.slug);
         assert_eq!(many, one, "{}: more viewable models, more reads", site.slug);
     }
 }

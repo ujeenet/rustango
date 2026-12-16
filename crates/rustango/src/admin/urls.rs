@@ -986,7 +986,9 @@ fn protected_routes(
     super::helpers::refuse_omitted_required_columns(&|t| {
         mount_view(t)
             && match &source {
-                StateSource::Fixed(state) => !state.config.read_only(t),
+                StateSource::Fixed(state) => {
+                    !state.config.read_only(t) && state.config.access.may_add(t)
+                }
                 #[cfg(feature = "tenancy")]
                 StateSource::PerRequest => true,
             }
@@ -1090,6 +1092,16 @@ pub(crate) struct AppState {
     pub(crate) grant: AdminGrant,
 }
 
+/// Whether codenames decide who sees `schema`: it has permissions, and is
+/// not admin-only unless it is a grant table.
+fn follows_codenames(schema: &crate::core::ModelSchema) -> bool {
+    let admin_only = crate::core::table_policy::table_access(schema.table)
+        == Some(crate::core::TableAccess::AdminOnly);
+    #[cfg(feature = "tenancy")]
+    let admin_only = admin_only && crate::auth::grants::is_grant_table(schema.table).is_none();
+    schema.permissions && !admin_only
+}
+
 impl Config {
     /// No login gate in front: no session auth and no tenancy layer.
     pub(crate) fn ungated(&self) -> bool {
@@ -1128,10 +1140,11 @@ impl AppState {
     }
 
     /// Why `table` is not visible: 403 naming `{table}.view` when the admin
-    /// serves it to an admitted user who lacks only that, else 404.
+    /// serves it, by codename, to a signed-in user who lacks only that; else 404.
     pub(crate) fn hidden(&self, table: &str) -> AdminError {
+        let admitted = self.grant.is_scoped() && super::session::current().is_some();
         match super::helpers::served_entry(table) {
-            Some(e) if self.grant.is_scoped() && e.schema.permissions && self.serves(table) => {
+            Some(e) if admitted && follows_codenames(e.schema) && self.serves(table) => {
                 AdminError::MissingPermission {
                     table: e.schema.table.to_owned(),
                     action: "view",

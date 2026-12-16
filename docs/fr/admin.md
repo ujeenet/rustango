@@ -467,7 +467,7 @@ d'un modèle enregistré :
 Pour un contrôle d'accès plus grossier basé sur des codenames,
 `Builder::with_user_perms([...])` conditionne chaque table sur
 `{table}.view` / `.add` / `.change` / `.delete` : l'absence de `view` masque
-le modèle et renvoie une 403 nommant `{table}.view` sur les accès directs, l'absence de `change` le
+le modèle et renvoie une 403 nommant `{table}.view` à un utilisateur connecté (404 sans connexion) sur les accès directs, l'absence de `change` le
 rend en lecture seule, et l'absence de `add` / `delete` retire ces boutons.
 
 ---

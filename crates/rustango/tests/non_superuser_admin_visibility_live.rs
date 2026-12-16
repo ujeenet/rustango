@@ -131,7 +131,7 @@ async fn auto_create_permissions_seeds_codenames_for_default_models() {
 /// End-to-end: a non-superuser whose only granted codename is
 /// `rustango_users.view` sees the User model in the sidebar / index
 /// AND can hit its list page; models they have no view perm for
-/// (e.g. `rustango_roles`) are hidden + 403 on direct access.
+/// (e.g. `rustango_roles`) are hidden + 404 on direct access.
 ///
 /// Catches #62 (default `permissions = true`): if a framework model
 /// somehow lacked the flag, no codename would exist for it, and a
@@ -242,8 +242,9 @@ async fn non_superuser_with_view_perm_sees_model_in_admin() {
         "GET /rustango_users should succeed for a user holding rustango_users.view"
     );
 
-    // Direct hit on a served table the user may not view → 403 naming
-    // the missing permission (NOT 500).
+    // Direct hit on a not-viewable table → 404 (NOT 500). The
+    // user shouldn't even know `rustango_roles` exists from this
+    // perspective.
     let res = app
         .oneshot(
             Request::builder()
@@ -255,9 +256,7 @@ async fn non_superuser_with_view_perm_sees_model_in_admin() {
         .unwrap();
     assert_eq!(
         res.status(),
-        StatusCode::FORBIDDEN,
-        "GET /rustango_roles should 403 for a user without rustango_roles.view"
+        StatusCode::NOT_FOUND,
+        "GET /rustango_roles should 404 for a user without rustango_roles.view"
     );
-    let body = to_bytes(res.into_body(), 1_000_000).await.unwrap();
-    assert!(String::from_utf8_lossy(&body).contains("rustango_roles.view"));
 }

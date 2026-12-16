@@ -442,7 +442,7 @@ Tres macros de registro más se enganchan al comportamiento de un modelo registr
 
 Para un control de acceso más grueso basado en codename, `Builder::with_user_perms([...])`
 condiciona cada tabla a `{table}.view` / `.add` / `.change` / `.delete`: la ausencia de
-`view` oculta el modelo y devuelve 403 con `{table}.view` en accesos directos, la ausencia de `change` lo
+`view` oculta el modelo y devuelve 403 con `{table}.view` a un usuario con sesión (404 sin sesión) en accesos directos, la ausencia de `change` lo
 renderiza de solo lectura, y la ausencia de `add` / `delete` elimina esos botones.
 
 ---

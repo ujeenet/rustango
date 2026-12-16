@@ -124,6 +124,15 @@ impl Default for AdminAccess {
 }
 
 impl AdminAccess {
+    /// Whether anyone this admin admits may add to `table`: fixed perms
+    /// decide, a rule admits superusers.
+    pub(crate) fn may_add(&self, table: &str) -> bool {
+        match self {
+            Self::Rule(_) => true,
+            Self::Fixed(held) => held.has(&format!("{table}.add")),
+        }
+    }
+
     /// The rule the login gate applies.
     pub(crate) fn rule(&self) -> ConsoleAccess {
         match self {

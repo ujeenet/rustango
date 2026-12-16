@@ -40,12 +40,11 @@ pub(crate) async fn console_access(
     let Some(&uid) = user.id.get().filter(|_| user.active) else {
         return Err(ConsoleRefused::NoAccess);
     };
-    // A rule that lets this user in reads no grants: a sign-in needs no codenames.
-    if rule.verdict(user.is_superuser) == crate::admin::access::Verdict::Enter {
-        return Ok(());
-    }
     let who = if user.is_superuser {
         SignedIn::Superuser
+    } else if rule.verdict(false) == crate::admin::access::Verdict::Enter {
+        // A sign-in needs no codenames: a rule that admits anyone reads none.
+        return Ok(());
     } else {
         SignedIn::Staff(crate::auth::grants::Holder::TenantUser(
             crate::core::UserId::new(uid),

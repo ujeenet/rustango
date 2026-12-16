@@ -6,7 +6,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
-- Both admins answer 403 naming `{table}.view` when a signed-in user may use the admin but not view a table it serves; unserved tables and models without permissions stay 404. `AdminError::MissingPermission` is new.
+- Both admins answer 403 naming `{table}.view` when a signed-in user may use the admin but not view a table it serves; unserved tables, admin-only tables other than the grant tables, and models without permissions stay 404. `AdminError::MissingPermission` is new.
 - `ConsoleAccess` lives at `admin::access` (still re-exported at `tenancy::admin`), with `ACCESS_ADMIN_CODENAME`. The admin's 403 page says which permission is missing, or that only superusers may enter.
 
 ### Security
