@@ -454,10 +454,39 @@ async fn a_worker_without_the_key_leaves_the_row(pool: &Pool) {
     assert!(done, "the worker with the key never ran it");
 }
 
+/// `reseal-jobs --apply` writes many rows per UPDATE, across batches, and
+/// leaves a claimed row for its worker.
+async fn reseal_jobs_batches_many_rows(pool: &Pool) {
+    use_key(OLD_KEY, None);
+    let q = PgJobQueue::with_workers(pool.clone(), 0).allow_unregistered_dispatch();
+    q.dispatch(&reset("claimed")).await.unwrap();
+    let d = pool.dialect();
+    exec(
+        pool,
+        &format!("UPDATE rustango_jobs SET locked_at = {}", d.placeholder(1)),
+        vec![SqlValue::DateTime(chrono::Utc::now())],
+    )
+    .await;
+    for i in 0..205 {
+        q.dispatch(&reset(&format!("batch-{i}"))).await.unwrap();
+    }
+    use_key(NEW_KEY, Some(OLD_KEY));
+    let dry = manage(pool, &["reseal-jobs"]).await.expect("dry run");
+    assert!(dry.contains("206 under the previous key"), "{dry}");
+    let applied = manage(pool, &["reseal-jobs", "--apply"])
+        .await
+        .expect("apply");
+    assert!(applied.contains("205 re-sealed, 1 skipped"), "{applied}");
+    let after = manage(pool, &["reseal-jobs"]).await.expect("dry run");
+    assert!(after.contains("1 under the previous key"), "{after}");
+    assert!(!after.contains("unreadable"), "{after}");
+}
+
 tri_dialect_test! {
     setup: setup,
     sqlite: file,
     scenarios: [
+        reseal_jobs_batches_many_rows,
         a_previous_key_row_runs_before_reseal,
         a_worker_without_the_key_leaves_the_row,
         a_sealed_row_holds_no_plaintext_and_runs,
