@@ -21,16 +21,6 @@ fn slug() -> TenantSlug {
     TenantSlug::new(1, "hasher-chain")
 }
 
-/// The verified user, or a panic when a second factor is owed.
-fn done(
-    a: Option<rustango::tenancy::Authenticated>,
-) -> Option<rustango::tenancy::PasswordVerified<rustango::auth::User>> {
-    a.map(|a| match a {
-        rustango::tenancy::Authenticated::Done(v) => v,
-        #[allow(unreachable_patterns)]
-        other => panic!("a second factor is owed: {other:?}"),
-    })
-}
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::auth_backends::{AuthBackend, ModelBackend};
 use rustango::tenancy::session::SessionSecret;
@@ -156,7 +146,7 @@ fn sets_cookie(res: &axum::response::Response, name: &str) -> bool {
 async fn a_tenant_login_moves_bcrypt_to_argon2id(pool: &Pool) {
     let bcrypt = bcrypt_hash();
     let user = seed_user(pool, bcrypt.clone()).await;
-    let verified = done(
+    let verified = rustango::testkit::password_verified(
         authenticate_user(pool, &slug(), &user.username, PASS)
             .await
             .unwrap(),
@@ -351,7 +341,7 @@ async fn a_schema_mode_tenant_login_moves_bcrypt_to_argon2id() {
     let scoped = pools.scoped_pool(&org).await.unwrap();
     let user = seed_user(&scoped, bcrypt_hash()).await;
 
-    let verified = done(
+    let verified = rustango::testkit::password_verified(
         authenticate_user(&scoped, &slug(), &user.username, PASS)
             .await
             .unwrap(),

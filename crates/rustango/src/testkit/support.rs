@@ -628,3 +628,17 @@ mod owner_tests {
         assert!(shared.is_empty(), "{shared:?}");
     }
 }
+
+/// The user [`crate::tenancy::authenticate_user`] matched, ready for
+/// `complete`; panics when the user owes a second factor.
+#[cfg(feature = "tenancy")]
+#[must_use]
+pub fn password_verified(
+    found: Option<crate::tenancy::Authenticated>,
+) -> Option<crate::tenancy::PasswordVerified<crate::auth::User>> {
+    found.map(|a| match a {
+        crate::tenancy::Authenticated::Done(v) => v,
+        #[allow(unreachable_patterns)]
+        other => panic!("a second factor is owed: {other:?}"),
+    })
+}

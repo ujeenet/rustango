@@ -904,6 +904,43 @@ async fn migrate_tenant_storage_refuses_a_schema_another_tenant_uses() {
     assert!(err.to_string().contains("already used"), "{err}");
 }
 
+/// A dry run checks the source login without connecting: a source URL
+/// that does not resolve is refused, not reported as fine.
+#[tokio::test]
+async fn migrate_tenant_storage_dry_run_checks_the_source_login() {
+    let _g = live_lock().lock().await;
+    let Some((db, pool)) = fresh_registry("rustango_mts_dry_login").await else {
+        eprintln!("skipping: DATABASE_URL not set");
+        return;
+    };
+    let mut lost = rustango::testkit::org_with(|o| {
+        o.slug = "lost".into();
+        o.display_name = "Lost".into();
+        o.database_url = Some("env://RUSTANGO_MTS_DRY_LOGIN_UNSET".into());
+    });
+    lost.insert(&pool.clone().into()).await.unwrap();
+
+    let pools = TenantPools::new(pool.clone());
+    let mut buf = Vec::<u8>::new();
+    let res = run_with_writer(
+        &pools,
+        db.url(),
+        &std::env::temp_dir(),
+        args(&[
+            "migrate-tenant-storage",
+            "lost",
+            "--to",
+            "schema",
+            "--dry-run",
+        ]),
+        &mut buf,
+    )
+    .await;
+    let out = String::from_utf8_lossy(&buf);
+    assert!(res.is_err(), "the dry run passed a source it cannot log in with: {out}");
+    assert!(!out.contains("[dry-run]"), "{out}");
+}
+
 /// The refusal `create-tenant` gives for a schema that already exists.
 const SCHEMA_EXISTS: &str = "already exists — choose another schema name";
 

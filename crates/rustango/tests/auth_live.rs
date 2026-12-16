@@ -13,16 +13,6 @@ use rustango::migrate as rmig;
 use rustango::sql::sqlx;
 use rustango::tenancy::{authenticate_operator, authenticate_user, manage, TenantPools};
 
-/// The verified user, or a panic when a second factor is owed.
-fn done(
-    a: Option<rustango::tenancy::Authenticated>,
-) -> Option<rustango::tenancy::PasswordVerified<rustango::auth::User>> {
-    a.map(|a| match a {
-        rustango::tenancy::Authenticated::Done(v) => v,
-        #[allow(unreachable_patterns)]
-        other => panic!("a second factor is owed: {other:?}"),
-    })
-}
 use tokio::sync::Mutex;
 
 /// Suite-wide lock. Every test in this file `rmig::drop_all` + `apply_all`
@@ -250,7 +240,7 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
     let org = lookup_org(pools.registry().as_postgres().unwrap(), &slug).await;
     let scoped = pools.scoped_pool(&org).await.unwrap();
     let tenant = TenantSlug::of(&org).unwrap();
-    let auth = done(
+    let auth = rustango::testkit::password_verified(
         authenticate_user(&scoped, &tenant, &user, "hunter2")
             .await
             .unwrap(),
@@ -279,7 +269,7 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
             .await
             .unwrap();
     }
-    let u = done(
+    let u = rustango::testkit::password_verified(
         authenticate_user(&scoped, &tenant, &user, "hunter2")
             .await
             .unwrap(),

@@ -220,11 +220,20 @@ impl NewUser<'_> {
 /// the fingerprint that ends the user's other sessions (#2093).
 /// Fingerprint a session from the hash `complete` returns, not this one.
 #[must_use = "call `complete` once every factor has passed"]
-#[derive(Debug)]
 pub struct PasswordVerified<T> {
     row: T,
     /// A current-cost hash of the same password, stored by `complete`.
     upgrade: Option<String>,
+}
+
+/// The upgrade is a fresh hash of the password: only whether there is one shows.
+impl<T: std::fmt::Debug> std::fmt::Debug for PasswordVerified<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PasswordVerified")
+            .field("row", &self.row)
+            .field("upgrades", &self.upgrade.is_some())
+            .finish()
+    }
 }
 
 impl<T> std::ops::Deref for PasswordVerified<T> {
@@ -423,6 +432,7 @@ pub async fn authenticate_user(
         if let Some(device) = owed(pool, owner).await? {
             return Ok(Some(Authenticated::NeedsCode(CodeOwed {
                 verified,
+                tenant: tenant.clone(),
                 owner,
                 device,
             })));
@@ -451,6 +461,7 @@ pub enum Authenticated {
 #[must_use = "redeem a code with `verify` to get the user"]
 pub struct CodeOwed {
     verified: PasswordVerified<User>,
+    tenant: crate::core::tenant::TenantSlug,
     owner: super::user_totp::Owner,
     device: crate::admin::totp_store::Stored,
 }
@@ -473,18 +484,63 @@ impl CodeOwed {
     }
 
     /// The user, once `code` is accepted (each code works once); `None` otherwise.
+    /// Wrong codes count toward the tenant login's lock, shared with the
+    /// built-in code form and JWT login; `ip` is the request's client.
     ///
     /// # Errors
-    /// A database error.
+    /// [`CodeError::Refused`] while the account or `ip` is locked out;
+    /// [`CodeError::Tenancy`] on a database error.
     pub async fn verify(
         self,
         pool: &crate::sql::Pool,
+        ip: &crate::auth::login_throttle::ClientIp,
         code: &str,
-    ) -> Result<Option<PasswordVerified<User>>, TenancyError> {
-        let ok = super::user_totp::redeem(pool, self.owner, &self.device, code.trim()).await?;
+    ) -> Result<Option<PasswordVerified<User>>, CodeError> {
+        use crate::auth::login_throttle::{shared, CodeStep, LoginScope};
+        let login = super::login_key(super::login_field(), &self.verified);
+        let attempt = shared()
+            .begin(&LoginScope::Tenant(self.tenant.clone()), ip, login)
+            .await
+            .map_err(CodeError::Refused)?;
+        let code = code.trim();
+        let ok = !code.is_empty()
+            && match super::user_totp::redeem(pool, self.owner, &self.device, code).await {
+                Ok(ok) => ok,
+                Err(e) => {
+                    drop(attempt);
+                    return Err(CodeError::Tenancy(e.into()));
+                }
+            };
+        attempt
+            .settle_code(Some(ok), code, CodeStep::SignIn)
+            .await;
         Ok(ok.then_some(self.verified))
     }
 }
+
+/// Why [`CodeOwed::verify`] checked no code.
+#[cfg(feature = "totp")]
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum CodeError {
+    /// Too many attempts, or no slot free: answer with its response.
+    Refused(crate::auth::login_throttle::LoginRefused),
+    /// The device could not be read or updated.
+    Tenancy(TenancyError),
+}
+
+#[cfg(feature = "totp")]
+impl std::fmt::Display for CodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(_) => f.write_str("too many sign-in attempts"),
+            Self::Tenancy(e) => e.fmt(f),
+        }
+    }
+}
+
+#[cfg(feature = "totp")]
+impl std::error::Error for CodeError {}
 
 /// Whether the tenant's SSO rules let `user` use a password (always without `sso`).
 pub(crate) async fn password_login_allowed(
@@ -635,6 +691,17 @@ pub fn parse_basic_auth(header_value: Option<&str>) -> Option<(String, String)> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn password_verified_debug_hides_the_upgrade_hash() {
+        let v = super::PasswordVerified {
+            row: 7,
+            upgrade: Some("$argon2id$v=19$fresh-hash".to_owned()),
+        };
+        let shown = format!("{v:?}");
+        assert!(!shown.contains("argon2id"), "{shown}");
+        assert!(shown.contains("upgrades: true"), "{shown}");
+    }
+
     use super::*;
 
     /// A tenancy build locks the tenant user's superuser grant and password.

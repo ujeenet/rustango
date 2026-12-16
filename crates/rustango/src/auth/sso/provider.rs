@@ -476,6 +476,8 @@ pub(crate) async fn read_columns<T: Model>(
     cols: &'static [&'static str],
 ) -> Result<Option<std::collections::HashMap<String, SqlValue>>, super::policy::PolicyError> {
     use super::policy::PolicyError;
+    // The catalog read, when one was made: SQLite asks it before trusting a row.
+    let mut catalog = None;
     let err = match QuerySet::<T>::new()
         .filter("id", id)
         .only(cols)
@@ -488,12 +490,14 @@ pub(crate) async fn read_columns<T: Model>(
             }
             let r = rows.swap_remove(0);
             // SQLite reads a missing `"column"` as that string: the catalog decides there.
-            let sqlite = pool.dialect().kind() == crate::sql::DialectKind::Sqlite;
-            let trusted = !sqlite
-                || matches!(
-                    columns_present(pool, T::SCHEMA.table, cols).await,
-                    Ok(Columns::All)
-                );
+            let trusted = if pool.dialect().kind() == crate::sql::DialectKind::Sqlite {
+                let present = columns_present(pool, T::SCHEMA.table, cols).await;
+                let all = matches!(present, Ok(Columns::All));
+                catalog = Some(present);
+                all
+            } else {
+                true
+            };
             if trusted && cols.iter().all(|c| r.contains_key(*c)) {
                 return Ok(Some(r));
             }
@@ -501,7 +505,10 @@ pub(crate) async fn read_columns<T: Model>(
         }
         Err(e) => e.to_string(),
     };
-    let present = columns_present(pool, T::SCHEMA.table, cols).await;
+    let present = match catalog {
+        Some(p) => p,
+        None => columns_present(pool, T::SCHEMA.table, cols).await,
+    };
     columns_after_read_error(present, T::SCHEMA.table, &err).map(|()| None)
 }
 

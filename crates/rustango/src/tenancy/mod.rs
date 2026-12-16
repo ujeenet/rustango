@@ -183,7 +183,7 @@ pub use agents::{
     AgentSkillPermission, AgentSkillResource, AgentSkillTool,
 };
 #[cfg(feature = "totp")]
-pub use auth::CodeOwed;
+pub use auth::{CodeError, CodeOwed};
 pub use auth::{
     authenticate_operator, authenticate_user, validate_tenant_user_schema, Authenticated, Operator,
     PasswordVerified, TenantUserModel, REQUIRED_USER_COLUMNS,

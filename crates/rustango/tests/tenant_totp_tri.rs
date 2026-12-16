@@ -9,6 +9,7 @@ use std::sync::Arc;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
+use rustango::auth::login_throttle::ClientIp;
 use rustango::auth::totp::{generate_at, TotpConfig, TotpSecret};
 use rustango::auth::user::User;
 use rustango::sql::{sqlx, Pool};
@@ -461,19 +462,33 @@ async fn basic_auth_refuses_an_enrolled_user(pool: &Pool) {
     }
 }
 
-/// Wrong codes on the form and on the JWT login count against one lock.
+/// Wrong codes on the form, the JWT login and `CodeOwed::verify` count
+/// against one lock.
 async fn the_form_and_jwt_share_the_code_lock(pool: &Pool) {
+    use rustango::tenancy::{authenticate_user, Authenticated};
     let _g = SUITE.lock().await;
     for site in sites(pool).await {
         let user = site.user().await;
         let (secret, _) = site.enrol(&user).await;
         let pending = site.login(&user).await.pending.expect("pending");
-        for _ in 0..3 {
+        for _ in 0..2 {
             assert_eq!(
                 site.code(&site.host, &pending, "000000").await.session,
                 None
             );
         }
+        let Some(Authenticated::NeedsCode(owed)) =
+            authenticate_user(&site.db, &site.slug, &user.username, PASSWORD)
+                .await
+                .unwrap()
+        else {
+            panic!("an enrolled user owes a code");
+        };
+        let wrong = owed
+            .verify(&site.db, &ClientIp::default(), "000000")
+            .await
+            .unwrap();
+        assert!(wrong.is_none());
         for _ in 0..2 {
             assert_eq!(
                 site.jwt_login(&user, Some("000000")).await.0,
@@ -510,15 +525,15 @@ async fn authenticate_user_owes_the_code(pool: &Pool) {
                 other => panic!("an enrolled user passed on the password: {other:?}"),
             }
         };
-        let wrong = owed().await.verify(&site.db, "000000").await.unwrap();
+        let wrong = owed().await.verify(&site.db, &ClientIp::default(), "000000").await.unwrap();
         assert!(wrong.is_none(), "a wrong code passed");
         let right = code(&secret, 1);
-        let ok = owed().await.verify(&site.db, &right).await.unwrap();
+        let ok = owed().await.verify(&site.db, &ClientIp::default(), &right).await.unwrap();
         assert_eq!(
             ok.map(|v| v.id.get().copied()),
             Some(user.id.get().copied())
         );
-        let again = owed().await.verify(&site.db, &right).await.unwrap();
+        let again = owed().await.verify(&site.db, &ClientIp::default(), &right).await.unwrap();
         assert!(again.is_none(), "a code passed twice");
     }
 }

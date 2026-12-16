@@ -31,16 +31,6 @@ async fn sqlite_pool() -> Pool {
     pool
 }
 
-/// The verified user, or a panic when a second factor is owed.
-fn done(
-    a: Option<rustango::tenancy::Authenticated>,
-) -> Option<rustango::tenancy::PasswordVerified<rustango::auth::User>> {
-    a.map(|a| match a {
-        rustango::tenancy::Authenticated::Done(v) => v,
-        #[allow(unreachable_patterns)]
-        other => panic!("a second factor is owed: {other:?}"),
-    })
-}
 
 async fn seed_user(pool: &Pool, username: &str, plaintext_password: &str, active: bool) {
     let hash = rustango::auth::passwords::hash(plaintext_password).expect("hash");
@@ -61,7 +51,7 @@ async fn authenticate_user_pool_returns_some_for_valid_credentials() {
     let user = rustango::tenancy::authenticate_user(&pool, &slug(), "valid_user", "secret123")
         .await
         .expect("authenticate_user");
-    let user = done(user).expect("user should authenticate");
+    let user = rustango::testkit::password_verified(user).expect("user should authenticate");
     assert_eq!(user.username, "valid_user");
     assert!(user.active);
 }
