@@ -52,34 +52,19 @@ impl Weakness {
     }
 }
 
-/// A backend that can say where it keeps its state.
+/// A backend that can say where it keeps its state. Each store's own
+/// module implements it, so this one depends on none of them.
 pub(crate) trait Backing {
     fn weakness(&self) -> Option<Weakness>;
-}
 
-#[cfg(feature = "cache")]
-impl Backing for dyn crate::cache::Cache + '_ {
-    fn weakness(&self) -> Option<Weakness> {
-        if self.stores_nothing() {
-            Some(Weakness::StoresNothing)
-        } else if self.is_process_local() {
-            Some(Weakness::ProcessLocal)
-        } else {
-            None
-        }
-    }
-}
-
-impl Backing for dyn crate::auth::jti_store::JtiStore + '_ {
-    fn weakness(&self) -> Option<Weakness> {
-        self.is_process_local().then_some(Weakness::ProcessLocal)
-    }
-}
-
-#[cfg(feature = "email")]
-impl Backing for dyn crate::email::Mailer + '_ {
-    fn weakness(&self) -> Option<Weakness> {
-        self.is_process_local().then_some(Weakness::ProcessLocal)
+    /// How a weak store is named off prod: one log line by default.
+    fn note_weak(&self, store: SecurityStore, weakness: Weakness) {
+        tracing::warn!(
+            target: "rustango::security_stores",
+            store = store.name(),
+            "{}",
+            weak_store_message(store, weakness)
+        );
     }
 }
 
@@ -155,19 +140,7 @@ pub(crate) fn require_shared<B: Backing + ?Sized>(
     if tier.is_prod() {
         return Err(WeakStore { store, weakness });
     }
-    match store {
-        // Console and in-memory mail are the dev defaults.
-        SecurityStore::Mailer => {}
-        #[cfg(feature = "cache")]
-        _ => crate::cache::note_weak_store(store, weakness),
-        #[cfg(not(feature = "cache"))]
-        _ => tracing::warn!(
-            target: "rustango::security_stores",
-            store = store.name(),
-            "{}",
-            weak_store_message(store, weakness)
-        ),
-    }
+    backing.note_weak(store, weakness);
     Ok(())
 }
 

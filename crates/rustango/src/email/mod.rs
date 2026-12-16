@@ -477,6 +477,16 @@ pub trait Mailer: Send + Sync + 'static {
     }
 }
 
+impl crate::weak_store::Backing for dyn Mailer + '_ {
+    fn weakness(&self) -> Option<crate::weak_store::Weakness> {
+        self.is_process_local()
+            .then_some(crate::weak_store::Weakness::ProcessLocal)
+    }
+
+    // Console and in-memory mail are the dev defaults.
+    fn note_weak(&self, _: crate::weak_store::SecurityStore, _: crate::weak_store::Weakness) {}
+}
+
 /// `Arc<dyn Mailer>` alias.
 pub type BoxedMailer = Arc<dyn Mailer>;
 

@@ -256,6 +256,12 @@ async fn case(backend: rustango::testkit::matrix::Backend, mode: &str) {
         backend.skip_arm(&format!("cli_jobs_{mode}"));
         return;
     };
+    // A tenancy server resolves hosts against an empty registry.
+    if mode == "tenancy" {
+        let pool = rustango::sql::Pool::connect(&url).await.unwrap();
+        rustango::testkit::matrix::fresh_table::<rustango::core::tenant::Org>(&pool).await;
+        pool.close().await;
+    }
     serve_and_stop(&url, mode).await;
 }
 

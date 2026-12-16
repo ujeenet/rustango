@@ -110,6 +110,7 @@ const LAYERS: &[(&str, Layer)] = &[
     // config, logging, private leaf helpers
     ("config", L0),
     ("env", L0),
+    ("weak_store", L0),
     ("logging", L0),
     ("text_file", L0),
     ("private_file", L0),

@@ -49,6 +49,22 @@ pub(crate) async fn with_test_shared<F: std::future::Future>(
     TEST_SHARED.scope(cache, f).await
 }
 
+impl crate::weak_store::Backing for dyn Cache + '_ {
+    fn weakness(&self) -> Option<Weakness> {
+        if self.stores_nothing() {
+            Some(Weakness::StoresNothing)
+        } else if self.is_process_local() {
+            Some(Weakness::ProcessLocal)
+        } else {
+            None
+        }
+    }
+
+    fn note_weak(&self, store: SecurityStore, weakness: Weakness) {
+        note_weak_store(store, weakness);
+    }
+}
+
 /// [`shared`] when every replica sees it: not process-local, and it stores.
 pub(crate) fn shared_store() -> Option<BoxedCache> {
     #[cfg(test)]
