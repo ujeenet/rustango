@@ -356,7 +356,12 @@ warning and still signs in.
 With the `totp` feature, a bare-admin user with a confirmed TOTP device
 must still enter a code after SSO. The admin shows the code form and
 keeps the pending sign-in in a signed cookie for 5 minutes; the form
-posts to `<login>/sso-totp`. The tenant admin has no TOTP step.
+posts to `<login>/sso-totp`. The tenant console asks an enrolled tenant user
+for a code after SSO too (`<login>/totp`), and `JwtAuth`'s
+`POST <prefix>/sso/redeem` answers `401 {"error":"totp_required"}` until the
+body carries `totp_code`; a missing or wrong code leaves the app code unspent.
+Member SSO asks for no code: an app that calls `redeem_app_code` itself asks
+for one, as `JwtAuth` does.
 
 `manage check --deploy` warns about an enabled provider that would refuse
 every existing user: no `SsoLink` rows, and email linking off or only

@@ -359,7 +359,12 @@ meldet trotzdem an.
 Mit dem Feature `totp` muss ein Bare-Admin-Benutzer mit bestätigtem
 TOTP-Gerät nach SSO noch einen Code eingeben. Der Admin zeigt das Code-Formular
 und hält die offene Anmeldung 5 Minuten in einem signierten Cookie; das
-Formular sendet an `<login>/sso-totp`. Der Tenant-Admin hat keinen TOTP-Schritt.
+Formular sendet an `<login>/sso-totp`. Die Tenant-Konsole fragt einen
+eingeschriebenen Tenant-Benutzer nach SSO ebenfalls nach einem Code
+(`<login>/totp`), und `POST <prefix>/sso/redeem` von `JwtAuth` antwortet mit
+`401 {"error":"totp_required"}`, bis der Body `totp_code` enthält; ein fehlender
+oder falscher Code verbraucht den App-Code nicht. Member-SSO fragt nach keinem
+Code: Eine App, die `redeem_app_code` selbst aufruft, fragt danach wie `JwtAuth`.
 
 `manage check --deploy` warnt vor einem aktivierten Anbieter, der jeden
 bestehenden Benutzer abweisen würde: keine `SsoLink`-Zeilen, und E-Mail-Verknüpfung

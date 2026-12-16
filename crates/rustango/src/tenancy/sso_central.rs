@@ -570,6 +570,12 @@ async fn central_start(
     let Some(origin) = hand_back_origin(&registry, &org, &start, &apex).await else {
         return dead_end(StatusCode::FORBIDDEN);
     };
+    let scope = crate::auth::sso::policy::org_throttle_scope(&org);
+    if let Err(refused) =
+        crate::auth::sso::policy::throttle_check(&scope, &parts.extensions, &parts.headers).await
+    {
+        return refused;
+    }
     // A member page offers shared rows only when the app opted in.
     if start.purpose == Purpose::Member && !start.shared {
         return bounce(&origin, &start, Bounce::Disabled);
@@ -610,6 +616,13 @@ async fn central_start(
         &CentralFlow { flow, start },
     );
     let mut resp = redirect(&authorize_url);
+    // One flow per browser: older starts' cookies go, so repeated starts
+    // cannot grow the Cookie header until the host refuses it.
+    for old in older_flow_cookies(&parts.headers, &cookie_name) {
+        for c in crate::auth::sso::FlowCookie::new(&old, "/", secure_cookies()).clear() {
+            append_cookie(&mut resp, &c);
+        }
+    }
     append_cookie(
         &mut resp,
         &crate::auth::sso::FlowCookie::new(&cookie_name, "/", secure_cookies())
@@ -618,9 +631,28 @@ async fn central_start(
     resp
 }
 
-/// One cookie per flow, so two sign-ins in one browser keep apart.
+/// The flow cookies the request carries other than `keep`, by bare name.
+fn older_flow_cookies(headers: &axum::http::HeaderMap, keep: &str) -> Vec<String> {
+    let mut out: Vec<String> = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('=').map(|(n, _)| n))
+        .map(|n| n.strip_prefix("__Host-").unwrap_or(n))
+        .filter(|n| n.starts_with(FLOW_COOKIE_PREFIX) && *n != keep)
+        .map(str::to_owned)
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+const FLOW_COOKIE_PREFIX: &str = "rustango_sso_c_";
+
+/// Named by the flow, so a callback can only open its own start's cookie.
 fn flow_cookie_name(state: &str) -> String {
-    format!("rustango_sso_c_{}", &sha256(state)[..16])
+    format!("{FLOW_COOKIE_PREFIX}{}", &sha256(state)[..16])
 }
 
 /// Step 3: `GET <central>/sso/{slug}/callback` — the one IdP callback.

@@ -189,6 +189,28 @@ pub async fn redeem_app_code(
     code: &str,
     page: crate::auth::sso::policy::LoginPage,
 ) -> Result<AppSignIn, HandoffError> {
+    open_app_code(parts, code, page, true).await
+}
+
+/// The user `code` signs in, every check of [`redeem_app_code`] but the
+/// spend: for a step that must pass before the code is used up.
+#[cfg(feature = "totp")]
+pub(crate) async fn peek_app_code(
+    parts: &Parts,
+    code: &str,
+    page: crate::auth::sso::policy::LoginPage,
+) -> Result<User, HandoffError> {
+    open_app_code(parts, code, page, false)
+        .await
+        .map(|s| s.user)
+}
+
+async fn open_app_code(
+    parts: &Parts,
+    code: &str,
+    page: crate::auth::sso::policy::LoginPage,
+    spend: bool,
+) -> Result<AppSignIn, HandoffError> {
     use crate::tenancy::middleware::{request_org, request_pool, session_keys};
     let keys = session_keys(&parts.extensions).ok_or(HandoffError::WrongTenant)?;
     let org = match request_org(parts, &parts.extensions).await {
@@ -228,9 +250,11 @@ pub async fn redeem_app_code(
         Ok(_) => return Err(HandoffError::ProviderGone),
         Err(_) => return Err(HandoffError::StoreUnavailable),
     }
-    JtiBlacklist::with_store(super::used_jti::default_store(keys.registry.clone()))
-        .mark_used(&format!("{JTI_PREFIX}{}", c.jti), c.exp)
-        .await?;
+    if spend {
+        JtiBlacklist::with_store(super::used_jti::default_store(keys.registry.clone()))
+            .mark_used(&format!("{JTI_PREFIX}{}", c.jti), c.exp)
+            .await?;
+    }
     let user = super::member_auth::find_tenant_user(&pool, c.uid)
         .await
         .map_err(|_| HandoffError::StoreUnavailable)?

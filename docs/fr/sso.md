@@ -367,8 +367,12 @@ contente de journaliser un avertissement et connecte quand même.
 Avec la fonctionnalité `totp`, un utilisateur du bare admin qui a un appareil
 TOTP confirmé doit encore saisir un code après le SSO. L'admin affiche le
 formulaire de code et garde la connexion en attente 5 minutes dans un cookie
-signé ; le formulaire poste vers `<login>/sso-totp`. L'admin tenant n'a pas
-d'étape TOTP.
+signé ; le formulaire poste vers `<login>/sso-totp`. La console tenant demande
+aussi un code après le SSO à un utilisateur tenant inscrit (`<login>/totp`), et
+`POST <prefix>/sso/redeem` de `JwtAuth` répond `401 {"error":"totp_required"}`
+tant que le corps ne porte pas `totp_code` ; un code absent ou faux ne consomme
+pas le code d'app. Le SSO membre ne demande pas de code : une app qui appelle
+`redeem_app_code` elle-même le demande, comme `JwtAuth`.
 
 `manage check --deploy` avertit pour un provider activé qui refuserait tout
 utilisateur existant : aucune ligne `SsoLink`, et liaison par email désactivée

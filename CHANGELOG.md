@@ -100,6 +100,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - The tenant admin sidebar links "Pending sign-ups" for signed-in users who may decide them.
 - `migrate-tenant-storage --dry-run` checks the source login again, without connecting.
+- `JwtAuth`'s `POST /sso/redeem` asks an enrolled user for `totp_code` (`RedeemInput` has the field), through the tenant login's code lock; a missing or wrong code leaves the app code unspent.
+- The central SSO host's start clears older flow cookies and is refused while the client's SSO limit is spent.
 - An SSO user refused console access at the code step, or after a central sign-in, gets the same SSO refusal audit and notice as at the callback.
 - The SSO stale-link check reads `joined_at`, not the app-set `created_at`: editing or importing `created_at` no longer drops a user's links. `loaddata` of a dump without `joined_at` copies `created_at`, as the upgrade does on both engines.
 - One permission-fault classifier (PostgreSQL 42501, MySQL 1044/1142/1143/1227/1410, SQLite PERM/READONLY/AUTH) serves tenant jobs, server admin, connect diagnosis and temp tables. A MySQL tenant login with no rights on the job tables is now `denied`, not `not_migrated` forever, and the log names the fix that fits (`ensure-tenant-roles` only for PostgreSQL schema roles).
