@@ -77,7 +77,7 @@ async fn send_welcome(_to: &str, _tenant: Option<&str>, _waiting: bool) -> Resul
 }
 
 fn welcome() {
-    use rustango::orm::signals::sso::{connect_sso_signed_up, SignupRoles, SsoSignedUpContext};
+    use rustango::auth::sso::signals::{connect_sso_signed_up, SignupRoles, SsoSignedUpContext};
 
     connect_sso_signed_up(|ctx: SsoSignedUpContext| async move {
         let Some(to) = ctx.verified_email.clone() else {

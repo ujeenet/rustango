@@ -737,7 +737,7 @@ l'inscription n'est pas fermée, et avertit pour `signup_mode = open` sans
 
 ## Signaux et le hook d'inscription
 
-Deux signaux dans `rustango::orm::signals::sso` (features `sso` et `signals`) :
+Deux signaux dans `rustango::auth::sso::signals` (features `sso` et `signals`) :
 
 - `sso_signed_up` : une connexion SSO a créé un compte. `SsoSignedUpContext`
   contient la surface, le slug du tenant, le slug du provider, l'id de
@@ -759,7 +759,7 @@ aucun jeton ; les claims sont uniquement ceux nommés dans
 Un e-mail de bienvenue :
 
 ```rust,ignore
-use rustango::orm::signals::sso::{connect_sso_signed_up, SignupRoles, SsoSignedUpContext};
+use rustango::auth::sso::signals::{connect_sso_signed_up, SignupRoles, SsoSignedUpContext};
 
 connect_sso_signed_up(|ctx: SsoSignedUpContext| async move {
     let Some(to) = ctx.verified_email.clone() else { return };

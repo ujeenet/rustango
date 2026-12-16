@@ -16,7 +16,7 @@ use rustango::auth::sso::{resolve_by_slug, LinkSource, SsoLink, SsoProvider};
 use rustango::auth::User;
 use rustango::core::tenant::TenantSlug;
 use rustango::core::SqlValue;
-use rustango::orm::signals::sso::{
+use rustango::auth::sso::signals::{
     self as sig, SignupRoles, SsoSignedInContext, SsoSignedUpContext,
 };
 use rustango::sql::{Auto, FetcherPool as _, Pool, UpdaterPool as _};

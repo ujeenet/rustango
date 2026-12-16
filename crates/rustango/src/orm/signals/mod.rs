@@ -68,8 +68,6 @@ pub mod migrate;
 #[cfg(all(feature = "_axum", feature = "_tower"))]
 pub mod request;
 pub mod setting;
-#[cfg(feature = "sso")]
-pub mod sso;
 
 /// The future a receiver returns. It is `'static` because the
 /// receiver is boxed and may run after the caller has returned.

@@ -38,6 +38,8 @@ pub mod lifecycle;
 pub mod link;
 pub mod policy;
 pub mod provider;
+/// `sso_signed_up`, `sso_signed_in` and `sso_signup_decided`.
+pub mod signals;
 pub use link::{LinkSource, ProviderKey, SsoLink, StaleLinks};
 pub use provider::{list_enabled, resolve_by_slug, ResolvedProvider, SsoProvider};
 

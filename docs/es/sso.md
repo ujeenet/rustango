@@ -717,7 +717,7 @@ abierto, y avisa de `signup_mode = open` sin `allowed_email_domains`,
 
 ## Señales y el hook de registro
 
-Dos señales en `rustango::orm::signals::sso` (features `sso` y `signals`):
+Dos señales en `rustango::auth::sso::signals` (features `sso` y `signals`):
 
 - `sso_signed_up`: un inicio de sesión SSO creó una cuenta. `SsoSignedUpContext`
   tiene la superficie, el slug del tenant, el slug del proveedor, el id del
@@ -738,7 +738,7 @@ tokens; los claims son solo los nombrados en `set_signal_claims(&["department"])
 Un correo de bienvenida:
 
 ```rust,ignore
-use rustango::orm::signals::sso::{connect_sso_signed_up, SignupRoles, SsoSignedUpContext};
+use rustango::auth::sso::signals::{connect_sso_signed_up, SignupRoles, SsoSignedUpContext};
 
 connect_sso_signed_up(|ctx: SsoSignedUpContext| async move {
     let Some(to) = ctx.verified_email.clone() else { return };

@@ -735,7 +735,7 @@ The `email` column is a copy taken at sign-up.
 
 ## Signals and the sign-up hook
 
-Two signals in `rustango::orm::signals::sso` (features `sso` and `signals`):
+Two signals in `rustango::auth::sso::signals` (features `sso` and `signals`):
 
 - `sso_signed_up`: an SSO sign-in made an account. `SsoSignedUpContext`
   has the surface, the tenant's slug, the provider's slug, the user id,
@@ -756,7 +756,7 @@ the ones named in `set_signal_claims(&["department"])`.
 A welcome mail:
 
 ```rust,ignore
-use rustango::orm::signals::sso::{connect_sso_signed_up, SignupRoles, SsoSignedUpContext};
+use rustango::auth::sso::signals::{connect_sso_signed_up, SignupRoles, SsoSignedUpContext};
 
 connect_sso_signed_up(|ctx: SsoSignedUpContext| async move {
     let Some(to) = ctx.verified_email.clone() else { return };

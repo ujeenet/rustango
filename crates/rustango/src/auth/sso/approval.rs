@@ -13,8 +13,7 @@ use crate::core::Model as _;
 use crate::sql::{FetcherTx as _, Pool};
 use crate::tenancy::TenancyError;
 
-/// The permission that approves or rejects sign-ups. Superusers always may.
-pub const APPROVE_SIGNUP_CODENAME: &str = "sso.approve_signup";
+pub use crate::auth::permissions::APPROVE_SIGNUP_CODENAME;
 
 /// What to do with a waiting sign-up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,8 +201,8 @@ pub async fn decide_signup(
     tx.commit().await?;
     audit(pool, &row, decision, by, &unknown).await;
     #[cfg(feature = "signals")]
-    crate::orm::signals::sso::send_signup_decided(
-        crate::orm::signals::sso::SsoSignupDecidedContext {
+    crate::auth::sso::signals::send_signup_decided(
+        crate::auth::sso::signals::SsoSignupDecidedContext {
             tenant: tenant.map(|t| t.slug.clone()),
             user_id,
             decision,
