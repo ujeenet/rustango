@@ -17,17 +17,6 @@ fn slug() -> rustango::core::tenant::TenantSlug {
     rustango::core::tenant::TenantSlug::new(1, "t")
 }
 
-/// The verified user, or a panic when a second factor is owed.
-fn done(
-    a: Option<rustango::tenancy::Authenticated>,
-) -> Option<rustango::tenancy::PasswordVerified<rustango::auth::User>> {
-    a.map(|a| match a {
-        rustango::tenancy::Authenticated::Done(v) => v,
-        #[allow(unreachable_patterns)]
-        other => panic!("a second factor is owed: {other:?}"),
-    })
-}
-
 async fn setup(pool: &Pool) {
     std::env::set_var("RUSTANGO_SECRET_KEY", "admin-create-users-tri-key");
     // Shared with other suites: create what is missing, never drop.
@@ -226,7 +215,7 @@ async fn a_login_upgrades_a_weak_hash(pool: &Pool) {
         .execute(pool)
         .await
         .unwrap();
-    let verified = done(
+    let verified = rustango::testkit::password_verified(
         authenticate_user(pool, &slug(), &name, "pw-weak-hash")
             .await
             .unwrap(),

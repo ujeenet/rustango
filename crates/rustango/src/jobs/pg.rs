@@ -945,11 +945,7 @@ impl QueueCore {
             // transaction, and the worker is woken only once it commits.
             match crate::sql::raw_insert_id(pool, &sql, binds.clone(), "id").await {
                 Ok(id) => {
-                    if crate::sql::in_block(pool) {
-                        crate::sql::on_commit(wake);
-                    } else {
-                        wake();
-                    }
+                    crate::sql::after_commit_on(pool, wake);
                     return Ok(Enqueued::Queued(JobId::of_row(id, Some(now))));
                 }
                 Err(e) => match unique {

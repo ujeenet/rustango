@@ -124,6 +124,11 @@ default = ["{default_backend}"]
 postgres = ["{krate}/postgres"]
 sqlite = ["{krate}/sqlite"]
 mysql = ["{krate}/mysql"]
+
+# `#[derive(Model)]` expands `inventory`, whose 0.3.26 names `target_os = "qnx"`,
+# a value older rustc (1.94, 1.96) does not know.
+[lints.rust]
+unexpected_cfgs = {{ level = "warn", check-cfg = ['cfg(target_os, values("qnx"))'] }}
 "#
     )
 }

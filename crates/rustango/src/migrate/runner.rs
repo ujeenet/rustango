@@ -388,28 +388,29 @@ fn validate_ledger_name(name: &str) {
         "Builder::ledger({name:?}) is not a valid SQL identifier — \
          must match [A-Za-z_][A-Za-z0-9_]* and be ≤ 63 bytes"
     );
-    if let Err(e) = refuse_long_ledger(name) {
+    if let Err(e) = refuse_long_v1_ledger(name) {
         panic!("Builder::ledger({name:?}): {e}");
     }
 }
 
-/// Refuse a ledger whose marker or engine v2 tables would pass the 63-byte
-/// identifier limit: MySQL refuses them, Postgres cuts them onto each other.
-fn refuse_long_ledger(ledger: &str) -> Result<(), MigrateError> {
-    let v2 = super::v2::ledger::Ledger::for_base(ledger);
-    let derived = [
-        Unfinished::table(ledger),
-        v2.table,
-        v2.events,
-        v2.progress,
-        v2.undo,
-    ];
-    match derived.into_iter().find(|n| n.len() > 63) {
+/// Refuse a ledger whose `tables` would pass the 63-byte identifier limit:
+/// MySQL refuses them, Postgres cuts them onto each other. Each engine
+/// checks only the tables it writes.
+pub(crate) fn refuse_long_ledger<S: AsRef<str>>(
+    ledger: &str,
+    tables: &[S],
+) -> Result<(), MigrateError> {
+    match tables.iter().map(AsRef::as_ref).find(|n| n.len() > 63) {
         Some(long) => Err(MigrateError::Validation(format!(
             "ledger `{ledger}` is too long: its table `{long}` would pass 63 bytes"
         ))),
         None => Ok(()),
     }
+}
+
+/// [`refuse_long_ledger`] for engine v1's own tables.
+fn refuse_long_v1_ledger(ledger: &str) -> Result<(), MigrateError> {
+    refuse_long_ledger(ledger, &[Unfinished::table(ledger)])
 }
 
 /// Postgres advisory-lock key used to serialize concurrent
@@ -1216,7 +1217,7 @@ pub async fn ensure_ledger_with_ledger(
 /// Every v1 ledger write starts here, so a database switched to engine v2
 /// is refused here.
 async fn create_ledger_locked(pool: &crate::sql::Pool, ledger: &str) -> Result<(), MigrateError> {
-    refuse_long_ledger(ledger)?;
+    refuse_long_v1_ledger(ledger)?;
     refuse_switched_db(pool, ledger).await?;
     // Was a three-arm match on the dialect name with a hand-written
     // type + DEFAULT each, whose SQLite arm carried a copy of #1464's
@@ -7306,17 +7307,24 @@ mod tests {
         assert_eq!(super::v2_ledger("app_ledger"), "app_ledger_v2");
     }
 
-    /// A ledger whose marker or v2 tables would pass 63 bytes is refused, by
-    /// a run and by the builder: MySQL refuses them, Postgres cuts them.
+    /// Each engine refuses a ledger only for its own tables: v1 for its
+    /// marker, v2 for `<ledger>_v2_progress`; MySQL refuses them, Postgres cuts them.
     #[test]
     fn a_ledger_too_long_for_its_tables_is_refused() {
-        let fits = "l".repeat(51);
-        let long = "l".repeat(52);
-        assert!(super::refuse_long_ledger(&fits).is_ok());
-        let e = super::refuse_long_ledger(&long).expect_err("too long");
+        let v1_fits = "l".repeat(52);
+        let v1_long = "l".repeat(53);
+        assert!(super::refuse_long_v1_ledger(&v1_fits).is_ok());
+        let e = super::refuse_long_v1_ledger(&v1_long).expect_err("too long");
         assert!(matches!(e, super::MigrateError::Validation(_)), "{e}");
-        let long: &'static str = Box::leak(long.into_boxed_str());
+        // A v1 builder takes a ledger only engine v2 could not name.
+        let fits: &'static str = Box::leak(v1_fits.clone().into_boxed_str());
+        let _ = super::Builder::new().ledger(fits);
+        let long: &'static str = Box::leak(v1_long.into_boxed_str());
         assert!(std::panic::catch_unwind(|| super::Builder::new().ledger(long)).is_err());
+        let v2 = |n: usize| super::super::v2::ledger::Ledger::for_base(&"l".repeat(n));
+        assert!(v2(51).refuse_long().is_ok());
+        let e = v2(52).refuse_long().expect_err("too long");
+        assert!(e.to_string().contains("_v2_progress"), "{e}");
     }
 
     /// A failure after a statement of the first op committed is partial: a

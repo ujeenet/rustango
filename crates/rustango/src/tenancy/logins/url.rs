@@ -197,6 +197,13 @@ impl TenantUrl {
         ))
     }
 
+    /// This URL as `Org.database_url` keeps it for derived login `user`: no
+    /// password, which every pod derives, so a secret rotation never strands it.
+    #[must_use]
+    pub(crate) fn stored_for(&self, user: &str) -> Self {
+        self.with_userinfo(user, None)
+    }
+
     /// This URL on database `db`.
     #[must_use]
     pub fn with_database(&self, db: &str) -> Self {

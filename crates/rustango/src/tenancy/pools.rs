@@ -1563,6 +1563,12 @@ pub trait TenantPoolInvalidator: Send + Sync + super::__sealed::Sealed {
     /// ```
     fn tenant_secrets(&self) -> TenantSecrets;
 
+    /// The deriver tenant logins use, as [`TenantPools::login_secrets`] set it.
+    #[doc(hidden)]
+    fn tenant_login_deriver(
+        &self,
+    ) -> Result<super::logins::LoginDeriver, super::logins::LoginError>;
+
     /// Take a tenant out of service — see
     /// [`crate::tenancy::decommission`].
     ///
@@ -1627,6 +1633,12 @@ impl<DB: TenantDb> TenantPoolInvalidator for TenantPools<DB> {
 
     fn tenant_secrets(&self) -> TenantSecrets {
         self.secrets.clone()
+    }
+
+    fn tenant_login_deriver(
+        &self,
+    ) -> Result<super::logins::LoginDeriver, super::logins::LoginError> {
+        self.login_deriver().cloned()
     }
 
     fn probe_tenant<'a>(

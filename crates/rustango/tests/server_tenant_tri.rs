@@ -791,7 +791,8 @@ async fn adopt_moves_a_stored_login_to_its_own(pool: &Pool) {
         assert!(out.contains(&format!("  {step} ... ok")), "{step}: {out}");
     }
     let org = env.org(&a).await.unwrap();
-    assert!(org.database_url.as_deref().unwrap().starts_with("enc:v1:"));
+    // Pods derive the password: the stored URL holds none.
+    assert_eq!(password_of(org.database_url.as_deref().unwrap()), None);
     let new_url = env.resolved_url(&org).await;
     let derived = user_of(&new_url);
     assert!(derived.starts_with("rgo_t_"), "{derived}");
@@ -852,15 +853,13 @@ async fn adopt_moves_a_stored_login_to_its_own(pool: &Pool) {
     assert_eq!(org.login_generation, 1);
     let rotated = env.resolved_url(&org).await;
     assert_ne!(password_of(&rotated), password_of(&new_url));
-    // The stored URL kept a password: the new one, never none.
-    let stored = {
-        use rustango::tenancy::SecretsResolver as _;
-        rustango::tenancy::SealedSecretsResolver
-            .resolve(org.database_url.as_deref().unwrap())
-            .await
-            .expect("unseal")
-    };
-    assert_eq!(password_of(&stored), password_of(&rotated));
+    let new_password = password_of(&rotated).expect("a password in the URL");
+    assert!(
+        !out.contains(&new_password),
+        "the CLI printed the new password"
+    );
+    // The stored URL keeps no password: it is derived at connect time.
+    assert_eq!(password_of(org.database_url.as_deref().unwrap()), None);
     assert!(usable(&rotated).await, "the new generation works");
     assert!(!usable(&new_url).await, "the old generation still works");
 
@@ -1321,6 +1320,135 @@ async fn an_unreadable_tenant_url_blocks_the_drop(pool: &Pool) {
     env.clean(&[&a]).await;
 }
 
+const ROTATED: [&str; 2] = [
+    "cm90YXRlZC1zZXJ2ZXItdGVuYW50LXNlY3JldC0wMDAy",
+    "cm90YXRlZC1zZXJ2ZXItdGVuYW50LXNlY3JldC0wMDAz",
+];
+
+/// Rotate the fleet secret to `next` and run `--rotate`; the previous
+/// secret is then dropped, as an operator does once every pod moved.
+async fn rotate_secret(env: &Env, slug: &str, previous: &str, next: &str) {
+    std::env::set_var("RUSTANGO_TENANT_ROLE_SECRET", next);
+    std::env::set_var("RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS", previous);
+    env.run(&["ensure-tenant-roles", "--rotate", "--tenant", slug])
+        .await
+        .expect("rotate");
+    std::env::remove_var("RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS");
+}
+
+/// An adopted tenant still connects after a secret rotation once the
+/// previous secret is gone: its stored URL holds no password to go stale.
+async fn an_adopted_tenant_survives_a_secret_rotation(pool: &Pool) {
+    let _g = env_lock().lock().await;
+    prepare();
+    let env = Env::new(pool).await;
+    if !env.server_backend() {
+        return;
+    }
+    let a = slug("rotsec");
+    env.clean(&[&a]).await;
+    env.add_server_as("main", None).await;
+    env.stored_tenant(&a).await;
+    env.run(&["ensure-tenant-roles", "--adopt", "--tenant", &a])
+        .await
+        .expect("adopt");
+    let first = std::env::var("RUSTANGO_TENANT_ROLE_SECRET").unwrap();
+    rotate_secret(&env, &a, &first, ROTATED[0]).await;
+    let org = env.org(&a).await.unwrap();
+    let url = typed!(env.registry, p => p.resolved_database_url(&org).await);
+    let url = url.expect("the stored URL holds no stale password");
+    assert!(usable(&url).await, "the rotated login works");
+    let derived = user_of(&url);
+    prepare();
+    env.clean(&[&a]).await;
+    env.drop_login(&derived).await;
+}
+
+/// A derived login's URL stored with its password is rewritten without it
+/// by `ensure-tenant-roles`, even once a rotation made that password stale.
+async fn ensure_strips_a_stored_derived_password(pool: &Pool) {
+    let _g = env_lock().lock().await;
+    prepare();
+    let env = Env::new(pool).await;
+    if !env.server_backend() {
+        return;
+    }
+    let a = slug("strip");
+    env.clean(&[&a]).await;
+    env.add_server_as("main", None).await;
+    env.stored_tenant(&a).await;
+    env.run(&["ensure-tenant-roles", "--adopt", "--tenant", &a])
+        .await
+        .expect("adopt");
+    // As an earlier adopt stored it: the URL with the current password.
+    let org = env.org(&a).await.unwrap();
+    let with_password = env.resolved_url(&org).await;
+    Org::objects()
+        .where_(Org::slug.eq(a.clone()))
+        .update()
+        .set("database_url", Some(with_password.clone()))
+        .execute(&env.registry)
+        .await
+        .unwrap();
+    rustango::tenancy::invalidate_org_cache();
+    let first = std::env::var("RUSTANGO_TENANT_ROLE_SECRET").unwrap();
+    rotate_secret(&env, &a, &first, ROTATED[1]).await;
+    let out = env
+        .run(&["ensure-tenant-roles", "--tenant", &a])
+        .await
+        .expect("ensure cures the stale password");
+    assert!(out.contains(&format!("{a}: own login")), "{out}");
+    let org = env.org(&a).await.unwrap();
+    assert_eq!(password_of(org.database_url.as_deref().unwrap()), None);
+    assert!(usable(&env.resolved_url(&org).await).await);
+    let derived = user_of(&with_password);
+    prepare();
+    env.clean(&[&a]).await;
+    env.drop_login(&derived).await;
+}
+
+/// Login secrets set in code, with no env var, make a server tenant's
+/// login: the create derives as every pod of those pools does.
+async fn a_create_uses_the_login_secrets_set_in_code(pool: &Pool) {
+    use rustango::auth::signed_cookie::SessionSecret;
+    use rustango::tenancy::logins::LoginDeriver;
+    let _g = env_lock().lock().await;
+    prepare();
+    let env = Env::new(pool).await;
+    if !env.server_backend() {
+        return;
+    }
+    let a = slug("insecret");
+    env.clean(&[&a]).await;
+    env.add_server_as("main", None).await;
+    std::env::remove_var("RUSTANGO_TENANT_ROLE_SECRET");
+    let deriver = LoginDeriver::new(SessionSecret::from_bytes(vec![42; 32]), None);
+    let dir = env.dir("good");
+    let request = rustango::testkit::routed(ProvisionRequest::on_server(&a, "main"));
+    let url = typed!(env.registry, p => {
+        let p = p.login_secrets(deriver.clone());
+        let made = provision::provision_tenant_recorded(
+            &p, &env.url, &dir, &request, None, None, None,
+        )
+        .await;
+        match made {
+            Ok(_) => {
+                let org = env.org(&a).await.expect("org");
+                p.resolved_database_url(&org).await.ok()
+            }
+            Err(_) => None,
+        }
+    });
+    prepare();
+    let url = url.expect("the create used the secrets in code");
+    assert!(
+        usable(&url).await,
+        "the login has the password the pools derive"
+    );
+    env.clean(&[&a]).await;
+    env.drop_login(&user_of(&url)).await;
+}
+
 tri_dialect_test! {
     setup: setup,
     sqlite: file,
@@ -1334,6 +1462,9 @@ tri_dialect_test! {
         a_brought_database_is_dropped_off_postgres,
         a_brought_database_with_a_quote_in_its_name_still_purges,
         adopt_moves_a_stored_login_to_its_own,
+        an_adopted_tenant_survives_a_secret_rotation,
+        ensure_strips_a_stored_derived_password,
+        a_create_uses_the_login_secrets_set_in_code,
         adopt_keeps_a_shared_login,
         adopt_refuses_a_second_tenant_on_the_database,
         adopt_resumes_a_stopped_hand_over,

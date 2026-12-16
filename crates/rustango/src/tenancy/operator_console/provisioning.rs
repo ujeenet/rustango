@@ -616,8 +616,14 @@ pub(super) async fn test_connection(
                 .map_or_else(crate::tenancy::TenantSecrets::standard, |p| {
                     p.tenant_secrets()
                 });
-            let dry =
-                provision::dry_run(&state.registry, &secrets, &p.registry_url(), &request).await;
+            let dry = provision::dry_run(
+                &state.registry,
+                &secrets,
+                &|| login_deriver(&state),
+                &p.registry_url(),
+                &request,
+            )
+            .await;
             if let Err(e) = dry {
                 let msg = e.user_facing().unwrap_or_else(|| {
                     withheld(
@@ -653,7 +659,14 @@ pub(super) async fn test_connection(
             Ok(r) => r,
             Err(msg) => return probe_bad(&msg),
         };
-        provision::dry_run(&state.registry, &secrets, &registry_url, &request).await
+        provision::dry_run(
+            &state.registry,
+            &secrets,
+            &|| login_deriver(&state),
+            &registry_url,
+            &request,
+        )
+        .await
     } else {
         // No slug yet: only an explicit URL can be probed.
         let url = match field("database_source") {
@@ -773,6 +786,17 @@ enum Probe {
 impl IntoResponse for Probe {
     fn into_response(self) -> Response<Body> {
         axum::Json(self).into_response()
+    }
+}
+
+/// The deriver a create here makes its login with: the pools', else the environment's.
+fn login_deriver(
+    state: &ConsoleState,
+) -> Result<crate::tenancy::logins::LoginDeriver, crate::tenancy::logins::LoginError> {
+    match &state.pools {
+        Some(p) => p.tenant_login_deriver(),
+        None => crate::tenancy::logins::LoginDeriver::from_env()
+            .map_err(crate::tenancy::logins::LoginError::Secret),
     }
 }
 

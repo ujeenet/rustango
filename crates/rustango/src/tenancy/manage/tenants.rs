@@ -883,12 +883,18 @@ pub(crate) async fn ensure_tenant_roles<W: Write + Send, DB: TenantDb>(
         .iter()
         .filter(|o| o.storage_mode == StorageMode::Database);
     let mut count = 0;
+    // One read of every tenant's scope, for the grants each takes back.
+    let scopes = match action {
+        RolesAction::Ensure | RolesAction::Adopt => Some(fleet::Scopes::read(pools).await?),
+        _ => None,
+    };
     for org in database {
         count += 1;
         let slug = &org.slug;
         match action {
             RolesAction::Ensure => {
-                let status = fleet::ensure(pools, org).await?;
+                let scopes = scopes.as_ref().expect("read for ensure");
+                let status = fleet::ensure(pools, org, scopes).await?;
                 writeln!(writer, "  {slug}: {status}")?;
             }
             // Read-only: one tenant that cannot be read never hides the rest.
@@ -916,7 +922,8 @@ pub(crate) async fn ensure_tenant_roles<W: Write + Send, DB: TenantDb>(
             }
             RolesAction::Adopt => {
                 let progress = OperationProgress::new(writer);
-                let moved = fleet::adopt(pools, org, Some(&progress)).await;
+                let scopes = scopes.as_ref().expect("read for adopt");
+                let moved = fleet::adopt(pools, org, scopes, Some(&progress)).await;
                 let w = progress.into_inner();
                 let moved = moved?;
                 writeln!(w, "  {slug}: now logs in as its own login")?;

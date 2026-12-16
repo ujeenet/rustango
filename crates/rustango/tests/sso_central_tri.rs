@@ -329,6 +329,106 @@ async fn a_hand_back_signs_in_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "a spent code");
 }
 
+/// An enrolled user's app code trades for a login pair only with the
+/// authenticator code; a missing or wrong one does not spend the app code.
+#[cfg(feature = "totp")]
+async fn a_redeem_needs_the_totp_code<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    use rustango::auth::totp::{generate_at, TotpConfig};
+    use rustango::sql::FetcherPool as _;
+    let idp = Idp::start().await;
+    let app = app(tt);
+    central_provider(tt, &idp).await;
+    let a = tt.host(Side::A);
+    idp.sign_in_as("sub-ann", "ann@client.example", &serde_json::json!({}));
+    let (at, handoff) = to_handoff(&app, &idp, a).await;
+    let r = get(&app, a, &handoff, &at.bind).await;
+    assert!(signed_in(&r), "{}", location(&r));
+    let (code, browser) = (code_of(&r), browser_of(&r));
+
+    let pool = tt.pool(Side::A).await.unwrap();
+    let ann = rustango::auth::User::objects()
+        .filter("email", "ann@client.example".to_owned())
+        .fetch(&pool)
+        .await
+        .unwrap()
+        .remove(0);
+    let secret =
+        rustango::testkit::enrol_user_totp(&pool, &tt.tenant_slug(Side::A), *ann.id.get().unwrap())
+            .await;
+
+    let redeem = |totp: Option<String>| {
+        let mut body = serde_json::json!({ "code": code });
+        if let Some(t) = totp {
+            body["totp_code"] = t.into();
+        }
+        Request::builder()
+            .method("POST")
+            .uri("/api/jwt/sso/redeem")
+            .header(header::HOST, a)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, browser.clone())
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let answer = |r: Response<Body>| async move {
+        let status = r.status();
+        let body = axum::body::to_bytes(r.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    };
+    let (status, body) = answer(send(&app, redeem(None)).await).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(body.contains("totp_required"), "{body}");
+    let (status, body) = answer(send(&app, redeem(Some("000000".into()))).await).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(body.contains("totp_invalid"), "{body}");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let right = generate_at(&secret, now + 30, TotpConfig::default());
+    let (status, body) = answer(send(&app, redeem(Some(right.clone()))).await).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("\"access\""), "{body}");
+    let (status, _) = answer(send(&app, redeem(Some(right))).await).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "a spent app code");
+}
+
+#[cfg(not(feature = "totp"))]
+async fn a_redeem_needs_the_totp_code<DB: TenantDb>(_: &TwoTenants<DB>) {}
+
+/// A new central start clears the flow cookies of older ones, so repeated
+/// starts cannot grow the browser's Cookie header.
+async fn a_new_start_clears_older_flow_cookies<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let idp = Idp::start().await;
+    let app = app(tt);
+    central_provider(tt, &idp).await;
+    let a = tt.host(Side::A);
+    let first = to_idp(&app, &idp, a, "/api/auth/sso/corp").await;
+    let old = first.flow.split('=').next().unwrap().to_owned();
+    // A second start from the same browser, carrying the first flow cookie.
+    let r = get(&app, a, "/api/auth/sso/corp", "").await;
+    let (_, start) = split_url(&location(&r));
+    let r = get(&app, CENTRAL, &start, &first.flow).await;
+    let set: Vec<String> = r
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(str::to_owned))
+        .collect();
+    assert!(
+        set.iter()
+            .any(|c| c.starts_with(&format!("{old}=;")) && c.contains("Max-Age=0")),
+        "the older flow cookie is not cleared: {set:?}"
+    );
+    assert!(
+        set.iter()
+            .any(|c| c.starts_with("rustango_sso_c_") && !c.starts_with(&format!("{old}="))),
+        "no new flow cookie: {set:?}"
+    );
+}
+
 /// The IdP's answer is taken once on every replica: a second callback for
 /// the same `state` bounces back with an error.
 async fn a_state_is_claimed_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
@@ -450,5 +550,7 @@ rustango::two_tenants_test! {
         a_deactivated_tenant_is_refused,
         the_central_host_is_reserved,
         the_providers_route_lists_its_page,
+        a_redeem_needs_the_totp_code,
+        a_new_start_clears_older_flow_cookies,
     ],
 }

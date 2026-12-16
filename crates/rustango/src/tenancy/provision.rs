@@ -959,7 +959,15 @@ async fn provision_on_server<DB: TenantDb>(
         Err(e) => return rep.fail(ProvisionStep::CheckConnection, e).await,
     };
 
-    let mut db = ServerDatabase::create(admin, server, &request.slug, &registry, rep).await?;
+    let mut db = ServerDatabase::create(
+        admin,
+        server,
+        &request.slug,
+        &registry,
+        &|| pools.login_deriver().cloned(),
+        rep,
+    )
+    .await?;
     if let Err(e) = db.check_login(rep).await {
         let undone = db.roll_back(pools, None, rep).await;
         return Err(with_undone(e, &undone));
@@ -2378,6 +2386,7 @@ impl RolledBack {
 pub(crate) async fn dry_run(
     registry: &crate::sql::Pool,
     secrets: &TenantSecrets,
+    deriver: &super::logins::fleet::Deriver<'_>,
     registry_url: &str,
     request: &ProvisionRequest,
 ) -> Result<Option<String>, TenancyError> {
@@ -2398,7 +2407,7 @@ pub(crate) async fn dry_run(
     let (admin, _) = ServerDatabase::open(server, registry).await?;
     let name = crate::sql::DatabaseName::new(request.slug.as_str())
         .map_err(|e| TenancyError::Validation(e.to_string()))?;
-    let login = match derived_login(&admin, &name) {
+    let login = match derived_login(&admin, &name, deriver) {
         Ok(Some((l, _, _))) => l.login().clone(),
         Ok(None) => crate::sql::Login::new(super::server_admin::tenant_login_name(&name)),
         Err(e) => {
@@ -2412,11 +2421,12 @@ pub(crate) async fn dry_run(
     Ok(None)
 }
 
-/// The derived login a new database on `admin`'s server gets; `None` for
-/// a SQLite directory, whose tenants have no login.
+/// The derived login a new database on `admin`'s server gets from
+/// `deriver`; `None` for a SQLite directory, whose tenants have no login.
 fn derived_login(
     admin: &super::server_admin::ServerAdmin,
     name: &crate::sql::DatabaseName,
+    deriver: &super::logins::fleet::Deriver<'_>,
 ) -> Result<
     Option<(
         super::logins::TenantLogin,
@@ -2428,7 +2438,7 @@ fn derived_login(
     let (Some(url), Some(pool)) = (admin.admin_url(), admin.server_pool()) else {
         return Ok(None);
     };
-    super::logins::fleet::new_tenant_login(url, name, pool.dialect().kind()).map(Some)
+    super::logins::fleet::new_tenant_login(url, name, pool.dialect().kind(), deriver).map(Some)
 }
 
 /// The registry database's utf8mb4 collation, which tenant databases copy:
@@ -2665,9 +2675,10 @@ impl ServerDatabase {
         server: &super::DbServer,
         slug: &str,
         registry: &crate::sql::Pool,
+        deriver: &super::logins::fleet::Deriver<'_>,
         rep: &Reporter<'_>,
     ) -> Result<Self, TenancyError> {
-        match Self::create_inner(&admin, server, slug, registry, rep).await {
+        match Self::create_inner(&admin, server, slug, registry, deriver, rep).await {
             Ok((created, record)) => Ok(Self {
                 admin,
                 created,
@@ -2686,6 +2697,7 @@ impl ServerDatabase {
         server: &super::DbServer,
         slug: &str,
         registry: &crate::sql::Pool,
+        deriver: &super::logins::fleet::Deriver<'_>,
         rep: &Reporter<'_>,
     ) -> Result<(super::server_admin::Created, super::TenantDatabase), TenancyError> {
         use super::server_admin::CreateStage;
@@ -2706,7 +2718,7 @@ impl ServerDatabase {
             }
         };
         // A server tenant logs in as its derived login; a SQLite one has none.
-        let derived = match derived_login(admin, &name) {
+        let derived = match derived_login(admin, &name, deriver) {
             Ok(d) => d,
             Err(e) => return rep.fail(ProvisionStep::CreateLogin, e.into()).await,
         };
@@ -2944,7 +2956,7 @@ impl ServerDatabase {
         // A derived login's password is filled in by every pod: never stored.
         let url = match &self.created.login {
             Some(login) => super::logins::TenantUrl::new(self.created.url().to_owned())?
-                .with_userinfo(login.name().as_str(), None)
+                .stored_for(login.name().as_str())
                 .expose()
                 .to_owned(),
             None => self.created.url().to_owned(),

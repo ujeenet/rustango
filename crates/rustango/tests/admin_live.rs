@@ -1792,20 +1792,14 @@ async fn list_display_attr_renders_only_named_columns() {
         .unwrap();
     let body = body_string(resp).await;
     let head = body.split("<tbody").next().expect("tbody marker present");
+    assert!(head.contains(">Name<"), "name column missing: {head}");
+    assert!(head.contains(">Color<"), "color column missing: {head}");
     assert!(
-        head.contains(r#"<th scope="col">Name</th>"#),
-        "name column missing: {head}"
-    );
-    assert!(
-        head.contains(r#"<th scope="col">Color</th>"#),
-        "color column missing: {head}"
-    );
-    assert!(
-        !head.contains(r#"<th scope="col">ID"#),
+        !head.contains(">ID"),
         "id should be hidden by list_display: {head}"
     );
     assert!(
-        !head.contains(r#"<th scope="col">Notes</th>"#),
+        !head.contains(">Notes<"),
         "notes should be hidden by list_display: {head}"
     );
 

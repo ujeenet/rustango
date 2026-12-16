@@ -197,36 +197,55 @@ fn database_plan(slug: &str, scope: &LoginScope) -> Result<GrantPlan, LoginError
     )
 }
 
-/// Every other database tenant's scope on the same server: the grants
-/// `ensure` takes back. Refuses another tenant on this one's database.
-async fn others<DB: TenantDb>(
-    pools: &TenantPools<DB>,
-    org: &Org,
-    scope: &LoginScope,
-) -> Result<Vec<LoginScope>, TenancyError> {
-    let orgs: Vec<Org> = Org::objects()
-        .where_(Org::storage_mode.eq(crate::core::tenant::StorageMode::Database))
-        .fetch(&pools.registry_pool())
-        .await?;
-    let mut out = Vec::new();
-    for other in orgs.iter().filter(|o| o.slug != org.slug) {
-        // One unreadable tenant never stops another's set-up.
-        let Ok(t) = database_tenant(pools, other).await else {
-            continue;
-        };
-        let Some(theirs) = t.scope else { continue };
-        if &theirs == scope {
-            return Err(LoginError::ScopeShared {
-                slug: org.slug.clone(),
-                other: other.slug.clone(),
-            }
-            .into());
+/// Every database tenant's scope, read once per run: the grants `ensure`
+/// takes back, and two tenants on one database.
+pub(crate) struct Scopes(Vec<(String, Option<LoginScope>)>);
+
+impl Scopes {
+    /// Each derived login's stored password is left out first, as `ensure` does.
+    ///
+    /// # Errors
+    /// A tenant that cannot be read: its grants could not be taken back.
+    pub(crate) async fn read<DB: TenantDb>(pools: &TenantPools<DB>) -> Result<Self, TenancyError> {
+        let orgs: Vec<Org> = Org::objects()
+            .where_(Org::storage_mode.eq(crate::core::tenant::StorageMode::Database))
+            .fetch(&pools.registry_pool())
+            .await?;
+        let mut out = Vec::with_capacity(orgs.len());
+        for org in orgs {
+            let read = async {
+                let org = strip_stored_password(pools, &org).await?;
+                database_tenant(pools, &org).await
+            };
+            let t = read.await.map_err(|e| {
+                TenancyError::Validation(format!(
+                    "tenant `{}` cannot be read, so no login can be kept off its database: {e}",
+                    org.slug
+                ))
+            })?;
+            out.push((org.slug, t.scope));
         }
-        if theirs.server() == scope.server() {
-            out.push(theirs);
-        }
+        Ok(Self(out))
     }
-    Ok(out)
+
+    /// The other tenants' scopes on `scope`'s server. Refuses another tenant
+    /// on this one's database.
+    fn others(&self, org: &Org, scope: &LoginScope) -> Result<Vec<LoginScope>, LoginError> {
+        let mut out = Vec::new();
+        for (slug, theirs) in self.0.iter().filter(|(s, _)| *s != org.slug) {
+            let Some(theirs) = theirs else { continue };
+            if theirs == scope {
+                return Err(LoginError::ScopeShared {
+                    slug: org.slug.clone(),
+                    other: slug.clone(),
+                });
+            }
+            if theirs.server() == scope.server() {
+                out.push(theirs.clone());
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// The fleet `ensure` revokes on: the other tenants' databases.
@@ -247,8 +266,12 @@ async fn admin_for<DB: TenantDb>(
     LoginAdmin::for_tenant(&pools.registry_pool(), org, &t.auth, url).await
 }
 
-/// A new `--server` database's derived login at generation 0, its scope,
-/// and the admin URL inside the database, where the login is probed.
+/// Where a create reads the derivation secrets: its pools', on first use.
+pub(crate) type Deriver<'a> = dyn Fn() -> Result<super::LoginDeriver, LoginError> + Sync + 'a;
+
+/// A new `--server` database's derived login at generation 0 from
+/// `deriver`, its scope, and the admin URL inside the database, where the
+/// login is probed.
 ///
 /// # Errors
 /// A URL with no host, a name no database may have, or no secret.
@@ -256,11 +279,12 @@ pub(crate) fn new_tenant_login(
     admin_url: &str,
     db: &crate::sql::DatabaseName,
     backend: crate::sql::DialectKind,
+    deriver: &Deriver<'_>,
 ) -> Result<(TenantLogin, LoginScope, TenantUrl), LoginError> {
     let admin = TenantUrl::new(admin_url.to_owned())?;
     let server = admin.server().ok_or(super::UrlProblem::NoHost)?;
     let scope = LoginScope::database(server, DbIdent::new(db.as_str(), backend)?);
-    let login = super::LoginDeriver::from_env()?.login_for(&scope, LoginGeneration::ZERO);
+    let login = deriver()?.login_for(&scope, LoginGeneration::ZERO);
     Ok((login, scope, admin.with_database(db.as_str())))
 }
 
@@ -329,13 +353,15 @@ fn status_of(login: &TenantLogin, report: LoginReport) -> Status {
 pub(crate) async fn ensure<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
+    scopes: &Scopes,
 ) -> Result<Status, TenancyError> {
+    let org = &strip_stored_password(pools, org).await?;
     let t = database_tenant(pools, org).await?;
     let (TenantAuth::Derived(scope), Some(login), Some(url)) = (&t.auth, &t.login, &t.url) else {
         return Ok(t.status());
     };
     let plan = database_plan(&org.slug, scope)?;
-    let fleet = fleet(&plan, others(pools, org, scope).await?);
+    let fleet = fleet(&plan, scopes.others(org, scope)?);
     let admin = admin_for(pools, org, &t).await?;
     let done = admin
         .ensure(login, &plan, Grantor::Admin, ProbeAt::Url(url), &fleet)
@@ -416,7 +442,7 @@ pub(crate) async fn rotate_generation<DB: TenantDb>(
     let next = generation.next(org)?;
     let new = pools.login_deriver()?.login_for(scope, next);
     let url = match &org.database_url {
-        Some(raw) => rewritten_url(pools, org, raw, &new).await?,
+        Some(raw) => rewritten_url(pools, org, raw).await?,
         None => None,
     };
     let admin = admin_for(pools, org, &t).await?;
@@ -425,32 +451,83 @@ pub(crate) async fn rotate_generation<DB: TenantDb>(
     done
 }
 
-/// The stored URL after a generation bump: its derived password replaced,
-/// never dropped, so a pod on the old binary keeps working. `None` when it
-/// holds no password.
+/// The stored URL after a generation bump: a password it held left out,
+/// as pods derive it. `None` when it holds none.
 async fn rewritten_url<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     raw: &str,
-    new: &TenantLogin,
 ) -> Result<Option<(String, String)>, TenancyError> {
-    let resolved = pools.resolve_secret(raw).await?;
-    let url = TenantUrl::new(resolved.clone())?;
-    if url.password().is_none() {
-        return Ok(None);
-    }
-    if !(raw == resolved || raw.starts_with("enc:")) {
-        return Err(LoginError::UrlIsReference {
+    match stored_password(pools, raw).await? {
+        StoredPassword::None => Ok(None),
+        StoredPassword::Literal(bare) => Ok(Some((raw.to_owned(), bare))),
+        StoredPassword::Reference => Err(LoginError::UrlIsReference {
             slug: org.slug.clone(),
         }
-        .into());
+        .into()),
     }
-    let next = url.with_login(new);
-    let sealed =
-        crate::tenancy::secrets::stored_form(next.expose(), next.expose(), pools.secrets())
-            .await
-            .map_err(TenancyError::Validation)?;
-    Ok(Some((raw.to_owned(), sealed)))
+}
+
+/// What a stored URL on a derived login holds besides its user.
+enum StoredPassword {
+    None,
+    /// A literal or sealed URL with a password: this, without it.
+    Literal(String),
+    /// A reference (`env://`, …) with a password, which rustango cannot rewrite.
+    Reference,
+}
+
+async fn stored_password<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    raw: &str,
+) -> Result<StoredPassword, TenancyError> {
+    let resolved = pools.resolve_secret(raw).await?;
+    let Ok(url) = TenantUrl::new(resolved.clone()) else {
+        return Ok(StoredPassword::None);
+    };
+    let (Some(user), Some(_)) = (url.user(), url.password()) else {
+        return Ok(StoredPassword::None);
+    };
+    if !(raw == resolved || raw.starts_with("enc:")) {
+        return Ok(StoredPassword::Reference);
+    }
+    Ok(StoredPassword::Literal(
+        url.stored_for(&user).expose().to_owned(),
+    ))
+}
+
+/// A derived login's URL stored with its password (as an earlier adopt or
+/// bump wrote it) rewritten without it: once the secret rotates, the
+/// parse refuses that password. A changed row is left alone.
+async fn strip_stored_password<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    org: &Org,
+) -> Result<Org, TenancyError> {
+    let Some(raw) = org.database_url.as_deref() else {
+        return Ok(org.clone());
+    };
+    let StoredPassword::Literal(bare) = stored_password(pools, raw).await? else {
+        return Ok(org.clone());
+    };
+    let derived = TenantUrl::new(bare.clone())
+        .ok()
+        .and_then(|u| u.user())
+        .is_some_and(|u| u.starts_with(crate::sql::server::TENANT_LOGIN_PREFIX));
+    if !derived {
+        return Ok(org.clone());
+    }
+    Org::objects()
+        .where_(Org::id.eq(org.id.require()?))
+        .where_(Org::database_url.eq(Some(raw.to_owned())))
+        .update()
+        .set("database_url", Some(bare.clone()))
+        .execute(&pools.registry_pool())
+        .await?;
+    crate::tenancy::invalidate_org_cache();
+    pools.invalidate(&org.slug).await;
+    let mut org = org.clone();
+    org.database_url = Some(bare);
+    Ok(org)
 }
 
 /// Alter the password, store the new generation (and URL) only while the
@@ -549,13 +626,15 @@ async fn bump_reported<DB: TenantDb>(
 pub(crate) async fn adopt<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
+    scopes: &Scopes,
     observer: Option<&dyn OperationObserver>,
 ) -> Result<Vec<String>, TenancyError> {
+    let org = &strip_stored_password(pools, org).await?;
     let registry = pools.registry_pool();
     let run = store::open_operation_run(&registry, RunKind::AdoptLogin, org, Some("cli")).await?;
     let id = run.id.require()?;
     let rep = OpReporter::new(observer).persisting(&registry, id, &org.slug);
-    let done = adopt_reported(pools, org, id, &rep).await;
+    let done = adopt_reported(pools, org, scopes, id, &rep).await;
     rep.finish(done.as_ref().err()).await;
     done
 }
@@ -661,6 +740,7 @@ struct Adoption {
 async fn adoption<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
+    scopes: &Scopes,
     t: DbTenant,
 ) -> Result<Adoption, TenancyError> {
     let slug = org.slug.clone();
@@ -681,7 +761,7 @@ async fn adoption<DB: TenantDb>(
         return Err(LoginError::UrlIsReference { slug }.into());
     }
     let plan = database_plan(&slug, &scope)?;
-    let fleet = fleet(&plan, others(pools, org, &scope).await?);
+    let fleet = fleet(&plan, scopes.others(org, &scope)?);
     let login = pools
         .login_deriver()?
         .login_for(&scope, LoginGeneration::of(org)?);
@@ -700,6 +780,7 @@ async fn adoption<DB: TenantDb>(
 async fn adopt_reported<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
+    scopes: &Scopes,
     run: i64,
     rep: &OpReporter<'_>,
 ) -> Result<Vec<String>, TenancyError> {
@@ -715,7 +796,7 @@ async fn adopt_reported<DB: TenantDb>(
         Ok(r) => r,
         Err(e) => return rep.fail(Step::Check, e).await,
     };
-    let done = adopt_on(pools, org, pending, t, &admin, rep).await;
+    let done = adopt_on(pools, org, scopes, pending, t, &admin, rep).await;
     admin.close().await;
     done
 }
@@ -723,6 +804,7 @@ async fn adopt_reported<DB: TenantDb>(
 async fn adopt_on<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
+    scopes: &Scopes,
     pending: Pending,
     t: DbTenant,
     admin: &LoginAdmin,
@@ -748,7 +830,7 @@ async fn adopt_on<DB: TenantDb>(
     {
         return resume_hand_over(admin, org, scope, login, from, rep).await;
     }
-    let a = match adoption(pools, org, t).await {
+    let a = match adoption(pools, org, scopes, t).await {
         Ok(a) => a,
         Err(e) => return rep.fail(Step::Check, e).await,
     };
@@ -898,19 +980,14 @@ async fn adopt_with<DB: TenantDb>(
 }
 
 /// The URL on the derived login, and for a stored login its record, in one
-/// write that holds only while both are unchanged. Its password is written
-/// sealed for pods on an older binary, or left out where it cannot be:
-/// pods fill a derived login's password in.
+/// write that holds only while both are unchanged. Its password is left
+/// out: pods derive it.
 async fn switch<DB: TenantDb>(
     pools: &TenantPools<DB>,
     org: &Org,
     a: &Adoption,
 ) -> Result<(), TenancyError> {
-    let next = a.url.with_login(&a.login);
-    let bare = a.url.with_userinfo(a.login.name(), None);
-    let sealed =
-        crate::tenancy::secrets::sealed_or_bare(next.expose(), bare.expose(), pools.secrets())
-            .await;
+    let bare = a.url.stored_for(a.login.name()).expose().to_owned();
     let registry = pools.registry_pool();
     let (id, raw, slug) = (org.id.require()?, a.raw.clone(), org.slug.clone());
     let stored = match &a.t.auth {
@@ -925,7 +1002,7 @@ async fn switch<DB: TenantDb>(
                 .where_(Org::id.eq(id))
                 .where_(Org::database_url.eq(Some(raw)))
                 .update()
-                .set("database_url", Some(sealed))
+                .set("database_url", Some(bare))
                 .execute(&pool)
                 .await?;
             if n != 1 {

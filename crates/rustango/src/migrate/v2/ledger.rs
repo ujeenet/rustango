@@ -210,6 +210,14 @@ impl Ledger {
         }
     }
 
+    /// Refuse names past the 63-byte identifier limit.
+    pub(crate) fn refuse_long(&self) -> Result<(), MigrateError> {
+        crate::migrate::runner::refuse_long_ledger(
+            &self.table,
+            &[&self.table, &self.events, &self.progress, &self.undo],
+        )
+    }
+
     /// The ledger `opts` names, else the default.
     /// The framework system chain's ledger (design item 23), one per database.
     pub(crate) fn system() -> Self {
@@ -1043,6 +1051,7 @@ impl Ledger {
     /// # Errors
     /// Driver failures.
     pub(crate) async fn ensure(&self, pool: &Pool) -> Result<(), MigrateError> {
+        self.refuse_long()?;
         refuse_unsupported(pool).await?;
         let d = pool.dialect();
         let mut created = false;
