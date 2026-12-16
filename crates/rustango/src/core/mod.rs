@@ -18,6 +18,7 @@ mod field_type;
 pub mod fts;
 pub mod funcs;
 mod identity;
+pub(crate) mod intern;
 pub mod joins;
 mod query;
 mod schema;

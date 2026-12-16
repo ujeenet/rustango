@@ -5,9 +5,7 @@
 //! dialect IR, one `dialect.compile_*` statement per call: never a
 //! `QuerySet`, a delete plan, relation spans or audit.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future::BoxFuture;
 use sha2::{Digest, Sha256};
@@ -793,17 +791,14 @@ impl From<crate::sql::SqlError> for HistError {
 /// Prefix of every interned schema's `name`: never a model's.
 pub(crate) const HIST_PREFIX: &str = "__hist:";
 
-static LEAKED: AtomicUsize = AtomicUsize::new(0);
+/// Historical schemas: bounded by the migration files, so no cap.
+static HIST: crate::core::intern::Interner =
+    crate::core::intern::Interner::new("migrations", usize::MAX);
 
 /// Bytes leaked by every historical schema interned so far in this process.
 #[must_use]
 pub fn leaked_bytes() -> usize {
-    LEAKED.load(Ordering::Relaxed)
-}
-
-fn leak_str(s: &str) -> &'static str {
-    LEAKED.fetch_add(s.len(), Ordering::Relaxed);
-    Box::leak(s.to_owned().into_boxed_str())
+    HIST.used()
 }
 
 /// DB-relevant form: Rust names stripped, collections sorted.
@@ -818,14 +813,10 @@ fn normalise(snap: &TableSnapshot) -> TableSnapshot {
     s
 }
 
-/// The intern key: sha256 over the app label and the normalised snapshot.
+/// The intern key: the app label and the normalised snapshot.
 fn snapshot_hash(app: &str, snap: &TableSnapshot) -> [u8; 32] {
     let json = serde_json::to_vec(&normalise(snap)).expect("a snapshot always serialises");
-    let mut h = Sha256::new();
-    h.update(app.as_bytes());
-    h.update([0]);
-    h.update(&json);
-    h.finalize().into()
+    crate::core::intern::key(&[app.as_bytes(), &json])
 }
 
 /// One table at one state point.
@@ -841,53 +832,46 @@ pub struct HistTable {
 
 impl HistTable {
     fn from_snapshot(app: &str, snap: &TableSnapshot) -> Result<Self, HistError> {
-        type Cache = HashMap<[u8; 32], &'static ModelSchema>;
-        static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+        use crate::core::intern::InternError;
         let hash = snapshot_hash(app, snap);
-        let mut cache = CACHE
-            .get_or_init(Mutex::default)
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let schema = if let Some(schema) = cache.get(&hash) {
-            *schema
-        } else {
-            let norm = normalise(snap);
-            let mut fields = Vec::with_capacity(norm.fields.len());
-            for f in &norm.fields {
-                let ty = field_type_from_name(&f.ty).ok_or_else(|| HistError::UnknownType {
-                    column: f.column.clone(),
-                    ty: f.ty.clone(),
-                })?;
-                let column = leak_str(&f.column);
-                // Physical names only: `name` is the column, relations dropped.
-                let mut fs = FieldSchema::new(column, column, ty);
-                fs.nullable = f.nullable;
-                fs.primary_key = f.primary_key;
-                fs.max_length = f.max_length;
-                fs.decimal = crate::migrate::snapshot::decimal_spec_from_name(&f.ty);
-                fs.default = f.default.as_deref().map(leak_str);
-                fs.auto = f.auto;
-                fs.unique = f.unique;
-                fs.case_insensitive = f.case_insensitive;
-                fs.generated_as = f.generated_as.as_deref().map(leak_str);
-                fields.push(fs);
-            }
-            LEAKED.fetch_add(
-                std::mem::size_of::<FieldSchema>() * fields.len()
-                    + std::mem::size_of::<ModelSchema>(),
-                Ordering::Relaxed,
-            );
-            let name = format!(
-                "{HIST_PREFIX}{app}.{}@{}",
-                norm.name,
-                crate::hex::hex_encode(&hash[..6])
-            );
-            let mut schema = ModelSchema::new(leak_str(&name), leak_str(&norm.name));
-            schema.fields = Box::leak(fields.into_boxed_slice());
-            let schema: &'static ModelSchema = Box::leak(Box::new(schema));
-            cache.insert(hash, schema);
-            schema
-        };
+        let schema = HIST
+            .get_or_build(hash, |leak| {
+                let norm = normalise(snap);
+                let mut fields = Vec::with_capacity(norm.fields.len());
+                for f in &norm.fields {
+                    let ty = field_type_from_name(&f.ty).ok_or_else(|| HistError::UnknownType {
+                        column: f.column.clone(),
+                        ty: f.ty.clone(),
+                    })?;
+                    let column = leak.str(&f.column);
+                    // Physical names only: `name` is the column, relations dropped.
+                    let mut fs = FieldSchema::new(column, column, ty);
+                    fs.nullable = f.nullable;
+                    fs.primary_key = f.primary_key;
+                    fs.max_length = f.max_length;
+                    fs.decimal = crate::migrate::snapshot::decimal_spec_from_name(&f.ty);
+                    fs.default = f.default.as_deref().map(|d| leak.str(d));
+                    fs.auto = f.auto;
+                    fs.unique = f.unique;
+                    fs.case_insensitive = f.case_insensitive;
+                    fs.generated_as = f.generated_as.as_deref().map(|g| leak.str(g));
+                    fields.push(fs);
+                }
+                let name = format!(
+                    "{HIST_PREFIX}{app}.{}@{}",
+                    norm.name,
+                    crate::hex::hex_encode(&hash[..6])
+                );
+                let mut schema = ModelSchema::new(leak.str(&name), leak.str(&norm.name));
+                schema.fields = leak.fields(fields);
+                Ok(schema)
+            })
+            .map_err(|e| match e {
+                InternError::Build(e) => e,
+                InternError::Full(full) => {
+                    unreachable!("{full}: the migrations interner has no cap")
+                }
+            })?;
         Ok(Self {
             schema,
             writes: Vec::new(),

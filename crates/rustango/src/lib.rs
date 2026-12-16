@@ -249,6 +249,9 @@ pub mod i18n;
 #[cfg(feature = "scheduler")]
 pub mod scheduler;
 
+#[cfg(feature = "dyn_models")]
+pub mod dynmodel;
+
 pub mod text;
 
 pub mod metrics;
