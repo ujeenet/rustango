@@ -44,6 +44,12 @@ pub enum AdminError {
         table: String,
         action: &'static str,
     },
+    /// The user may use this admin but lacks `{table}.{action}`.
+    /// Renders as a 403 naming that permission.
+    MissingPermission {
+        table: String,
+        action: &'static str,
+    },
     /// A hard delete would reach rows of `table` this user may not
     /// `action` (`delete`, or `change` for a set FK). Renders as a 403 naming the table.
     CascadeForbidden {
@@ -222,6 +228,17 @@ impl IntoResponse for AdminError {
                 ApiError::forbidden("permission denied")
                     .with_details(json!({ "table": table, "action": action })),
             ),
+            Self::MissingPermission { table, action } => {
+                let codename = format!("{table}.{action}");
+                page_message(
+                    &format!(
+                        "You need the `{codename}` permission. Ask an admin for a role that includes it."
+                    ),
+                    ApiError::forbidden("permission denied").with_details(
+                        json!({ "table": table, "action": action, "codename": codename }),
+                    ),
+                )
+            }
             Self::CascadeForbidden { table, action } => {
                 let msg = crate::auth::object_permissions::cascade::refusal_message(&table, action);
                 page_message(

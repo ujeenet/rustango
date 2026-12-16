@@ -4,9 +4,10 @@
   <div>
     <p class="err-code">Error 403</p>
     <h1>403 — Admin access required</h1>
-    <p class="lead">You are signed in as <strong>{{ username }}</strong>, but only superusers can use the admin.</p>
+    <p class="lead">You are signed in as <strong>{{ username }}</strong>.</p>
+    <p>{{ reason }}</p>
   </div>
-  <p class="meta muted">Ask your administrator to grant superuser status, or sign out below if this isn't the account you intended to use.</p>
+  <p class="meta muted">Sign out below if this isn't the account you intended to use.</p>
   <form method="post" action="{{ logout_path }}">
     {{ csrf_input | safe }}
     <button type="submit" class="btn btn-primary btn-block">Sign out</button>

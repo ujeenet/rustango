@@ -806,8 +806,13 @@ impl AuditPerm {
     /// no model uses table `audit`.
     #[must_use]
     pub fn granted_by(self, perms: &std::collections::HashSet<String>) -> bool {
-        perms.contains(self.codename())
-            || (perms.contains(self.legacy_codename())
+        self.held_by(|c| perms.contains(c))
+    }
+
+    /// [`Self::granted_by`] against any codename check.
+    pub(crate) fn held_by(self, has: impl Fn(&str) -> bool) -> bool {
+        has(self.codename())
+            || (has(self.legacy_codename())
                 && crate::core::ModelEntry::for_table("audit").is_none())
     }
 }

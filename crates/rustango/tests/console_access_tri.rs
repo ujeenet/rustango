@@ -357,11 +357,147 @@ async fn superusers_only_refuses_a_role_holder(pool: &Pool) {
     }
 }
 
+/// A served model the permission rows never name.
+#[derive(rustango::Model, Debug, Clone)]
+#[rustango(table = "console_access_unpermitted", permissions = false)]
+#[allow(dead_code)]
+pub struct Unpermitted {
+    #[rustango(primary_key)]
+    pub id: rustango::Auto<i64>,
+}
+
+impl Site {
+    /// A role granting `codenames`, given to `user`.
+    async fn grant(&self, user: &User, codenames: &[&str]) {
+        let role = create_role(&unique("g"), "", &self.db).await.unwrap();
+        for c in codenames {
+            grant_role_perm(Grantor::System, role, c, &self.db)
+                .await
+                .unwrap();
+        }
+        assert_role(self, user, role).await;
+    }
+
+    async fn get_body(&self, admin: &Router, path: &str, cookie: &str) -> (StatusCode, String) {
+        let res = admin
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("{}{path}", self.prefix))
+                    .header(header::HOST, &self.host)
+                    .header(header::COOKIE, cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = res.status();
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+}
+
+async fn assert_role(site: &Site, user: &User, role: RoleId) {
+    assign_role(Grantor::System, user.user_id().unwrap(), role, &site.db)
+        .await
+        .unwrap();
+}
+
+/// A served table the user may not view answers 403 naming `{table}.view`;
+/// a table the admin does not serve, or one without permissions, stays 404.
+async fn a_hidden_table_names_the_missing_permission(pool: &Pool) {
+    for site in sites(pool).await {
+        let admin = (site.admin_for)(ConsoleAccess::default());
+        let user = site.user(false).await;
+        site.role_with_access(&user).await;
+        let (_, cookie) = site.login(&admin, &user, Some(&site.admin_url())).await;
+        let cookie = cookie.expect("access holder signs in");
+        let (status, body) = site
+            .get_body(&admin, "/__admin/rustango_users", &cookie)
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{}: {body}", site.slug);
+        assert!(
+            body.contains("rustango_users.view"),
+            "{}: {body}",
+            site.slug
+        );
+        for unserved in [
+            "/__admin/no_such_table",
+            "/__admin/rustango_orgs",
+            "/__admin/console_access_unpermitted",
+        ] {
+            let (status, body) = site.get_body(&admin, unserved, &cookie).await;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "{}{unserved}: {body}",
+                site.slug
+            );
+            assert!(!body.contains(".view"), "{unserved}: {body}");
+        }
+        // A superuser sees the table.
+        let root = site.user(true).await;
+        let root_cookie = site
+            .login(&admin, &root, Some(&site.admin_url()))
+            .await
+            .1
+            .unwrap();
+        assert_eq!(
+            site.get(&admin, "/__admin/rustango_users", &root_cookie)
+                .await,
+            StatusCode::OK
+        );
+        // With the permission, the same user does too.
+        site.grant(&user, &["rustango_users.view"]).await;
+        assert_eq!(
+            site.get(&admin, "/__admin/rustango_users", &cookie).await,
+            StatusCode::OK
+        );
+    }
+}
+
+/// The grant is read once per request: a staff user's index costs at most
+/// one statement more than a superuser's, however many models they may view.
+async fn the_grant_is_read_once_per_request(pool: &Pool) {
+    use rustango::sql::query_counter::QueryCounter;
+    for site in sites(pool).await {
+        let admin = (site.admin_for)(ConsoleAccess::default());
+        let count = |cookie: String| {
+            let (site, admin) = (&site, &admin);
+            async move {
+                QueryCounter::scope(async {
+                    assert_eq!(site.get(admin, "/__admin/", &cookie).await, StatusCode::OK);
+                    QueryCounter::current()
+                })
+                .await
+            }
+        };
+        let root = site.user(true).await;
+        let root_cookie = site.login(&admin, &root, None).await.1.unwrap();
+        let superuser = count(root_cookie).await;
+        let staff = site.user(false).await;
+        site.role_with_access(&staff).await;
+        let cookie = site.login(&admin, &staff, None).await.1.unwrap();
+        let one = count(cookie.clone()).await;
+        site.grant(&staff, &["rustango_users.view", "rustango_roles.view"])
+            .await;
+        let many = count(cookie).await;
+        // The superuser index reads what a staff index reads plus nothing
+        // per model; the grant read stays one statement.
+        assert!(one <= superuser + 1, "{}: {one} vs {superuser}", site.slug);
+        assert_eq!(many, one, "{}: more viewable models, more reads", site.slug);
+    }
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
         the_login_refuses_only_where_the_console_opens,
         a_role_grant_enters_until_it_is_removed,
         superusers_only_refuses_a_role_holder,
+        a_hidden_table_names_the_missing_permission,
+        the_grant_is_read_once_per_request,
     ],
 }

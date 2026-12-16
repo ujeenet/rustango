@@ -3088,9 +3088,7 @@ pub(crate) async fn update_submit(
     // Inline grant rows are not judged one by one: only a trusted grantor writes them.
     #[cfg(feature = "tenancy")]
     if grantor(&state, &parts) != Some(crate::auth::permissions::Grantor::System)
-        && crate::auth::permissions::GRANT_TABLES
-            .iter()
-            .any(|t| inline_plan.writes(t))
+        && crate::auth::grants::all_grant_tables().any(|t| inline_plan.writes(t))
     {
         let why = crate::auth::permissions::GrantRefusal::Unidentified;
         return Ok(refused(why.to_string()).await);
@@ -4086,7 +4084,7 @@ fn grantor(
     parts: &axum::http::request::Parts,
 ) -> Option<crate::auth::permissions::Grantor> {
     use crate::auth::permissions::{Grantor, UserId};
-    if super::session::acting_superuser(state.config.user_perms.is_some()) {
+    if super::session::acting_superuser(&state.grant) {
         return Some(Grantor::System);
     }
     // A user id means `rustango_users` only on a tenant's admin.

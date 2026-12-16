@@ -99,8 +99,13 @@ impl Actor {
         #[cfg(not(feature = "tenancy"))]
         let routed: Option<&Routed> = None;
         // The admin router marks its requests: only its session counts there.
-        if let Some(scoped) = parts.extensions.get::<crate::admin::session::PermsScoped>() {
-            return Self::admin(parts, scoped.0, routed.map(|t| t.slug.as_str()));
+        if parts
+            .extensions
+            .get::<crate::admin::access::AdminRequest>()
+            .is_some()
+        {
+            let grant = parts.extensions.get::<crate::admin::access::AdminGrant>();
+            return Self::admin(parts, grant, routed.map(|t| t.slug.as_str()));
         }
         let actor = Self::api(parts);
         if bound_to(parts, actor.tenant(), routed) {
@@ -110,13 +115,22 @@ impl Actor {
         }
     }
 
-    /// An admin request: the session, under the admin's per-user perms rule.
-    fn admin(parts: &Parts, perms_scoped: bool, routed: Option<&str>) -> Self {
+    /// An admin request: the session, under the request's grant. No grant
+    /// is nobody; only the ungated router's own marker opens the admin.
+    fn admin(
+        parts: &Parts,
+        grant: Option<&crate::admin::access::AdminGrant>,
+        routed: Option<&str>,
+    ) -> Self {
+        use crate::admin::access::AdminGrant;
+        let Some(grant) = grant else {
+            return Self::Anonymous;
+        };
+        let perms_scoped = grant.is_scoped();
         let Some(s) = crate::admin::session::from_extensions(&parts.extensions) else {
-            return if perms_scoped {
-                Self::Anonymous
-            } else {
-                Self::OpenAdmin
+            return match grant {
+                AdminGrant::Ungated => Self::OpenAdmin,
+                AdminGrant::Full | AdminGrant::Scoped(_) => Self::Anonymous,
             };
         };
         match (s.impersonated_by, s.user_id) {
@@ -210,7 +224,8 @@ pub fn is_superuser(parts: &Parts) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::admin::session::{AdminSession, PermsScoped};
+    use crate::admin::access::{AdminGrant, AdminRequest};
+    use crate::admin::session::AdminSession;
 
     fn parts() -> Parts {
         axum::http::Request::builder()
@@ -226,6 +241,14 @@ mod tests {
         p
     }
 
+    /// An admin request carrying `grant`, as the router and gate leave it.
+    fn admin(e: &mut axum::http::Extensions, grant: Option<AdminGrant>) {
+        e.insert(AdminRequest);
+        if let Some(g) = grant {
+            e.insert(g);
+        }
+    }
+
     /// The marker the dispatcher, the tenant admin and ViewSets set.
     #[cfg(feature = "tenancy")]
     fn routed_to(slug: &str) -> crate::core::tenant::RequestTenant {
@@ -238,25 +261,38 @@ mod tests {
         assert!(!is_superuser(&parts()));
     }
 
-    /// The admin's rule: per-user perms win over a superuser session.
+    /// The admin's rule: a scoped grant wins over a superuser session.
     #[test]
-    fn an_admin_session_follows_the_perms_rule() {
-        let su = |scoped| {
+    fn an_admin_session_follows_the_grant() {
+        let su = |grant| {
             with(|e| {
-                e.insert(PermsScoped(scoped));
+                admin(e, Some(grant));
                 e.insert(AdminSession::new(3, "a", true));
             })
         };
-        assert!(is_superuser(&su(false)));
-        assert!(!is_superuser(&su(true)));
-        let open = with(|e| {
-            e.insert(PermsScoped(false));
-        });
+        assert!(is_superuser(&su(AdminGrant::Full)));
+        assert!(!is_superuser(&su(AdminGrant::none())));
+        let open = with(|e| admin(e, Some(AdminGrant::Ungated)));
         assert_eq!(Actor::of(&open), Actor::OpenAdmin);
-        let closed = with(|e| {
-            e.insert(PermsScoped(true));
-        });
+        let closed = with(|e| admin(e, Some(AdminGrant::none())));
         assert_eq!(Actor::of(&closed), Actor::Anonymous);
+    }
+
+    /// An admin request no gate resolved is nobody, with or without a
+    /// superuser session: never the open admin.
+    #[test]
+    fn an_admin_request_without_a_grant_fails_closed() {
+        let bare = with(|e| admin(e, None));
+        assert_eq!(Actor::of(&bare), Actor::Anonymous);
+        let su = with(|e| {
+            admin(e, None);
+            e.insert(AdminSession::new(3, "a", true));
+        });
+        assert_eq!(Actor::of(&su), Actor::Anonymous);
+        assert!(!is_superuser(&su));
+        // A full grant needs the session it was resolved for.
+        let full = with(|e| admin(e, Some(AdminGrant::Full)));
+        assert_eq!(Actor::of(&full), Actor::Anonymous);
     }
 
     /// Impersonation is superuser only in the tenant the request was routed to.
@@ -265,7 +301,7 @@ mod tests {
     fn impersonation_counts_only_for_the_routed_tenant() {
         let imp = |routed: Option<&str>| {
             with(|e| {
-                e.insert(PermsScoped(false));
+                admin(e, Some(AdminGrant::Full));
                 e.insert(AdminSession::impersonation(9));
                 if let Some(t) = routed {
                     e.insert(routed_to(t));

@@ -438,7 +438,7 @@ Drei weitere Registrierungsmakros hängen sich in das Verhalten eines registrier
 
 Für gröbere, codename-basierte Zugriffskontrolle sperrt `Builder::with_user_perms([...])`
 jede Tabelle auf `{table}.view` / `.add` / `.change` / `.delete`: fehlendes `view`
-verbirgt das Modell und liefert bei direkten Treffern 404, fehlendes `change` rendert es
+verbirgt das Modell und liefert bei direkten Treffern 403 mit `{table}.view`, fehlendes `change` rendert es
 schreibgeschützt, und fehlendes `add` / `delete` entfernt diese Schaltflächen.
 
 ---

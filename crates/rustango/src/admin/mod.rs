@@ -39,6 +39,7 @@
 //! - `forms`, `render`, `auth`: value parsing, HTML rendering, HTTP
 //!   Basic auth middleware.
 
+pub mod access;
 mod action;
 mod audit;
 mod auth;

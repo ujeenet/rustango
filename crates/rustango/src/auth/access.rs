@@ -320,7 +320,7 @@ impl Need<'_> {
 /// The request's permission cache; a unit without `tenancy`, where no
 /// codename is ever read.
 #[cfg(feature = "tenancy")]
-pub(crate) use crate::auth::permissions::RequestPerms;
+pub(crate) use crate::auth::grants::RequestPerms;
 #[cfg(not(feature = "tenancy"))]
 #[derive(Clone, Default)]
 pub(crate) struct RequestPerms;
@@ -355,7 +355,10 @@ pub(crate) async fn check_codenames(
         if caller.is_superuser {
             return Outcome::Allow;
         }
-        match perms.get(caller.id, pool).await {
+        match perms
+            .get(crate::auth::grants::Holder::TenantUser(caller.id), pool)
+            .await
+        {
             Ok(held) if need.met_by(|c| held.has(c)) => Outcome::Allow,
             Ok(_) => Outcome::Forbidden,
             // A failed read is an outage, not a missing permission.

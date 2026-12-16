@@ -18,6 +18,7 @@ use axum::routing::{get, post};
 pub(crate) const CREATE_SEGMENT: &str = "new";
 use axum::Router;
 
+use super::access::AdminGrant;
 use super::errors::AdminError;
 use super::views;
 
@@ -182,11 +183,8 @@ pub(crate) struct Config {
     /// action listed in `admin(actions = "...")` with no handler and
     /// no built-in is rejected at request time.
     pub(crate) actions: AdminActionRegistry,
-    /// Permission codenames for the current user. `None` means
-    /// superuser: every operation is allowed. `Some(set)` is the
-    /// effective set that `is_visible`, `is_read_only`, `can_add`
-    /// and `can_delete` check.
-    pub(crate) user_perms: Option<HashSet<String>>,
+    /// Who may enter and what they may do; see [`super::access::AdminAccess`].
+    pub(crate) access: super::access::AdminAccess,
     /// The database this admin serves, which decides the models it lists.
     pub(crate) database: AdminDatabase,
     /// The tenancy layer gates every route around this admin, so
@@ -267,6 +265,8 @@ impl Builder {
         config.admin_prefix = "/__admin".to_owned();
         config.audit_url = "/__audit".to_owned();
         config.static_url = "/__static__".to_owned();
+        config.access =
+            super::access::AdminAccess::Rule(super::access::ConsoleAccess::SuperusersOnly);
         // The process policy: `[security].secure_cookies`, else the prod tier.
         config.secure_cookies = crate::auth::signed_cookie::secure_cookies();
         let b = Self { pool, config };
@@ -732,17 +732,18 @@ impl Builder {
     /// `rustango::auth::permissions::user_permissions(uid, pool)`.
     ///
     /// * Tables where the user lacks `{table}.view` are hidden from the
-    ///   index and return 404 on direct hits.
+    ///   index and return 403 naming that permission on direct hits.
     /// * Tables where the user lacks `{table}.change` are rendered
     ///   read-only (the edit link opens the detail page; save returns 403).
     /// * `{table}.add` gates the create form and create submit.
     /// * `{table}.delete` gates delete submit and `delete_selected`.
     ///
-    /// Do **not** call this for a superuser. Leaving it unset means
-    /// `None`, which skips every permission check. Set, the user is not a
-    /// superuser even with a superuser session: superuser-only fields lock.
+    /// With session auth only superusers sign in, and are then held to
+    /// these codenames: superuser-only fields lock.
     pub fn with_user_perms<I: IntoIterator<Item = String>>(mut self, perms: I) -> Self {
-        self.config.user_perms = Some(perms.into_iter().collect());
+        self.config.access = super::access::AdminAccess::Fixed(Arc::new(
+            crate::auth::grants::Effective::fixed(perms),
+        ));
         self
     }
 
@@ -794,7 +795,7 @@ impl Builder {
     /// When a model it can add to has `fieldsets` that leave out a NOT NULL
     /// column with no default: its create form could never save.
     pub fn build(mut self) -> Router {
-        if self.config.session_secret.is_none() && !self.config.gated_upstream {
+        if self.config.ungated() {
             UNGATED_ADMIN_BUILT.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         // A path `static_url` is served by this router, so its links carry the mount.
@@ -827,9 +828,10 @@ impl Builder {
         let state = AppState {
             pool: self.pool,
             config: Arc::new(self.config),
+            grant: AdminGrant::none(),
         };
         let protected = protected_routes(&audit_path, StateSource::Fixed(state.clone()), &|t| {
-            state.is_visible(t)
+            state.serves(t)
         });
 
         // With session auth on, `/login` and `/logout` mount before
@@ -847,8 +849,7 @@ impl Builder {
                 },
                 logout_path: format!("{admin_prefix}/logout"),
                 static_url: state.config.static_url.clone(),
-                // The bare admin is superuser-only.
-                require_superuser: true,
+                access: state.config.access.rule(),
                 // Pool for the per-request password-fingerprint
                 // check that revokes sessions after a password
                 // change.
@@ -909,6 +910,7 @@ impl Builder {
         RequestState(AppState {
             pool: self.pool,
             config: Arc::new(self.config),
+            grant: AdminGrant::none(),
         })
     }
 }
@@ -936,17 +938,22 @@ impl axum::extract::FromRequestParts<StateSource> for AppState {
         parts: &mut axum::http::request::Parts,
         source: &StateSource,
     ) -> Result<Self, AdminError> {
-        #[cfg(not(feature = "tenancy"))]
-        let _ = parts;
-        match source {
-            StateSource::Fixed(state) => Ok(state.clone()),
+        let base = match source {
+            StateSource::Fixed(state) => state.clone(),
             #[cfg(feature = "tenancy")]
             StateSource::PerRequest => parts
                 .extensions
                 .get::<RequestState>()
                 .map(|s| s.0.clone())
-                .ok_or_else(|| AdminError::Internal("admin request carries no state".into())),
-        }
+                .ok_or_else(|| AdminError::Internal("admin request carries no state".into()))?,
+        };
+        // The gate or the router put it there; none is a misrouted request.
+        let grant = parts
+            .extensions
+            .get::<AdminGrant>()
+            .cloned()
+            .ok_or_else(|| AdminError::Internal("admin request carries no access grant".into()))?;
+        Ok(Self { grant, ..base })
     }
 }
 
@@ -979,7 +986,7 @@ fn protected_routes(
     super::helpers::refuse_omitted_required_columns(&|t| {
         mount_view(t)
             && match &source {
-                StateSource::Fixed(state) => state.can_add(t),
+                StateSource::Fixed(state) => !state.config.read_only(t),
                 #[cfg(feature = "tenancy")]
                 StateSource::PerRequest => true,
             }
@@ -1029,7 +1036,7 @@ fn protected_routes(
         ))
         .layer(axum::middleware::from_fn_with_state(
             source.clone(),
-            mark_perms_scoped,
+            mark_admin_request,
         ))
         .with_state(source)
 }
@@ -1045,15 +1052,30 @@ async fn mark_global(
     next.run(req).await
 }
 
-/// Tag the request with whether its state carries per-user perms.
-async fn mark_perms_scoped(
-    state: AppState,
+/// Mark an admin request, and give a fixed-pool admin's request its grant
+/// when the router owns it: fixed perms, or no login gate at all. A gated
+/// request keeps the grant its gate resolved.
+pub(crate) async fn mark_admin_request(
+    axum::extract::State(source): axum::extract::State<StateSource>,
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    req.extensions_mut().insert(super::session::PermsScoped(
-        state.config.user_perms.is_some(),
-    ));
+    let owned = match &source {
+        StateSource::Fixed(state) => match &state.config.access {
+            super::access::AdminAccess::Fixed(held) => Some(AdminGrant::Scoped(Arc::clone(held))),
+            super::access::AdminAccess::Rule(_) if state.config.ungated() => {
+                Some(AdminGrant::Ungated)
+            }
+            super::access::AdminAccess::Rule(_) => None,
+        },
+        // The tenancy layer resolved it.
+        #[cfg(feature = "tenancy")]
+        StateSource::PerRequest => None,
+    };
+    if let Some(grant) = owned {
+        req.extensions_mut().insert(grant);
+    }
+    req.extensions_mut().insert(super::access::AdminRequest);
     next.run(req).await
 }
 
@@ -1064,6 +1086,20 @@ async fn mark_perms_scoped(
 pub(crate) struct AppState {
     pub(crate) pool: Pool,
     pub(crate) config: Arc<Config>,
+    /// What this request may do, from its extensions.
+    pub(crate) grant: AdminGrant,
+}
+
+impl Config {
+    /// No login gate in front: no session auth and no tenancy layer.
+    pub(crate) fn ungated(&self) -> bool {
+        self.session_secret.is_none() && !self.gated_upstream
+    }
+
+    /// Read-only for everyone, whatever they hold.
+    pub(crate) fn read_only(&self, table: &str) -> bool {
+        self.read_only_all || self.read_only_tables.contains(table)
+    }
 }
 
 impl AppState {
@@ -1073,7 +1109,7 @@ impl AppState {
         model: &'static crate::core::ModelSchema,
         action: crate::auth::object_permissions::AdminWrite,
     ) -> crate::auth::object_permissions::LockedFields {
-        let superuser_only = if super::session::acting_superuser(self.config.user_perms.is_some()) {
+        let superuser_only = if super::session::acting_superuser(&self.grant) {
             Vec::new()
         } else {
             crate::auth::object_permissions::superuser_fields(model.table, action)
@@ -1084,9 +1120,31 @@ impl AppState {
         }
     }
 
-    /// Whether this admin serves `table` at all. Index, sidebar, routes,
-    /// custom views and docs all ask here, so they cannot disagree.
+    /// Whether this admin serves `table` to this request: served and
+    /// `{table}.view` held. Index, sidebar, routes, custom views and docs
+    /// all ask here, so they cannot disagree.
     pub(crate) fn is_visible(&self, table: &str) -> bool {
+        self.serves(table) && self.grant.has_on(table, "view")
+    }
+
+    /// Why `table` is not visible: 403 naming `{table}.view` when the admin
+    /// serves it to an admitted user who lacks only that, else 404.
+    pub(crate) fn hidden(&self, table: &str) -> AdminError {
+        match super::helpers::served_entry(table) {
+            Some(e) if self.grant.is_scoped() && e.schema.permissions && self.serves(table) => {
+                AdminError::MissingPermission {
+                    table: e.schema.table.to_owned(),
+                    action: "view",
+                }
+            }
+            _ => AdminError::TableNotFound {
+                table: table.to_owned(),
+            },
+        }
+    }
+
+    /// Whether this admin serves `table` at all, whoever asks.
+    pub(crate) fn serves(&self, table: &str) -> bool {
         use crate::core::Model as _;
         // Only tables this database holds (#2360, #2365).
         if super::helpers::served_entry(table)
@@ -1110,27 +1168,13 @@ impl AppState {
             .allowed_tables
             .as_ref()
             .is_none_or(|allowed| allowed.contains(table));
-        if !allowlist_ok {
-            return false;
-        }
-        // When a per-user perm set is present, require `{table}.view`.
-        if let Some(perms) = &self.config.user_perms {
-            return perms.contains(&format!("{table}.view"));
-        }
-        true
+        allowlist_ok
     }
 
-    /// `true` when the table's edit and update routes are blocked.
-    /// Checks the global and per-table read-only flags first, then
-    /// `{table}.change` when `user_perms` is set.
+    /// `true` when the table's edit and update routes are blocked: the
+    /// read-only flags, else `{table}.change` not held.
     pub(crate) fn is_read_only(&self, table: &str) -> bool {
-        if self.config.read_only_all || self.config.read_only_tables.contains(table) {
-            return true;
-        }
-        if let Some(perms) = &self.config.user_perms {
-            return !perms.contains(&format!("{table}.change"));
-        }
-        false
+        self.config.read_only(table) || !self.grant.has_on(table, "change")
     }
 
     /// See [`Builder::count_cap`].
@@ -1152,40 +1196,24 @@ impl AppState {
 
     /// `true` when the user may create rows in `table`.
     pub(crate) fn can_add(&self, table: &str) -> bool {
-        if self.config.read_only_all || self.config.read_only_tables.contains(table) {
-            return false;
-        }
-        if let Some(perms) = &self.config.user_perms {
-            return perms.contains(&format!("{table}.add"));
-        }
-        true
+        !self.config.read_only(table) && self.grant.has_on(table, "add")
     }
 
     /// `true` when the user may delete rows from `table`.
     pub(crate) fn can_delete(&self, table: &str) -> bool {
-        if self.config.read_only_all || self.config.read_only_tables.contains(table) {
-            return false;
-        }
-        if let Some(perms) = &self.config.user_perms {
-            return perms.contains(&format!("{table}.delete"));
-        }
-        true
+        !self.config.read_only(table) && self.grant.has_on(table, "delete")
     }
 
     /// `true` when the user holds `{table}.<perm>`: `view`, `change`,
     /// `add` and `delete` follow the flags above; any other codename
-    /// needs the perm itself. No perm set is a superuser, who holds all.
+    /// needs the perm itself. A full grant holds all.
     pub(crate) fn allows(&self, table: &str, perm: &str) -> bool {
         match perm {
             "view" => self.is_visible(table),
             "change" => !self.is_read_only(table),
             "add" => self.can_add(table),
             "delete" => self.can_delete(table),
-            other => self
-                .config
-                .user_perms
-                .as_ref()
-                .is_none_or(|perms| perms.contains(&format!("{table}.{other}"))),
+            other => self.grant.has_on(table, other),
         }
     }
 
@@ -1262,13 +1290,10 @@ fn mount_custom_views(
         let view_perm = view.perm;
         let mounted_handler = move |state: AppState, req: Request| async move {
             if !state.is_visible(table) {
-                return AdminError::TableNotFound {
-                    table: table.to_owned(),
-                }
-                .into_response();
+                return state.hidden(table).into_response();
             }
-            let allowed = (view_perm.is_none() && state.config.user_perms.is_none())
-                || state.allows(table, perm);
+            let allowed =
+                (view_perm.is_none() && !state.grant.is_scoped()) || state.allows(table, perm);
             if !allowed {
                 return AdminError::Forbidden {
                     table: table.to_owned(),
@@ -1331,6 +1356,7 @@ mod scope_filter_tests {
         AppState {
             pool: Pool::Postgres(lazy_pg_pool()),
             config: Arc::new(cfg),
+            grant: AdminGrant::Full,
         }
     }
 
@@ -1414,6 +1440,7 @@ mod scope_filter_tests {
         let state = AppState {
             pool: Pool::Postgres(lazy_pg_pool()),
             config: Arc::new(cfg),
+            grant: AdminGrant::Full,
         };
         assert!(state.is_visible("rustango_admin_users"));
         // Raw TOTP secrets never show in the generic admin.
@@ -1441,6 +1468,7 @@ mod scope_filter_tests {
         let state = AppState {
             pool: Pool::Postgres(lazy_pg_pool()),
             config: Arc::new(b.config),
+            grant: AdminGrant::Full,
         };
         assert!(state.count_skipped_for_table("audit_log"));
         assert!(state.count_skipped_for_table("events"));
@@ -1459,6 +1487,7 @@ mod scope_filter_tests {
         let state = AppState {
             pool: Pool::Postgres(lazy_pg_pool()),
             config: Arc::new(b.config),
+            grant: AdminGrant::Full,
         };
         assert!(state.count_skipped_for_table("audit_log"));
         assert!(state.count_skipped_for_table("events"));

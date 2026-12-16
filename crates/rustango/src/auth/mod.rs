@@ -80,6 +80,10 @@ pub mod decorators;
 #[cfg(feature = "auth_flows")]
 pub mod flows;
 
+/// Whose grants and what they hold: the one reader every check shares.
+#[cfg(feature = "admin")]
+pub(crate) mod grants;
+
 #[cfg(feature = "tenancy")]
 pub mod permissions;
 

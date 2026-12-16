@@ -313,7 +313,7 @@ pub(crate) fn app_groups(state: &AppState) -> Vec<AppGroup> {
     groups
 }
 
-/// Resolve `table` to a `ModelSchema` or emit `AdminError::TableNotFound`.
+/// Resolve `table` to a `ModelSchema`, or the 404 / 403 [`AppState::hidden`] picks.
 /// Folds the `lookup_model(...).ok_or(AdminError::TableNotFound { table })`
 /// pattern repeated across every CRUD handler (issue #562). Takes
 /// `table` by reference so the caller can keep ownership for further
@@ -326,9 +326,7 @@ pub(crate) fn resolve_model(
     state: &AppState,
     table: &str,
 ) -> Result<&'static ModelSchema, crate::admin::errors::AdminError> {
-    lookup_model(state, table).ok_or_else(|| crate::admin::errors::AdminError::TableNotFound {
-        table: table.to_owned(),
-    })
+    lookup_model(state, table).ok_or_else(|| state.hidden(table))
 }
 
 /// Resolve `table` to a `ModelSchema` and parse `pk_raw` against the

@@ -435,7 +435,8 @@ Three more registration macros hook into a model's admin pages:
 
 For coarser, codename-based access control, `Builder::with_user_perms([...])`
 gates each table on `{table}.view` / `.add` / `.change` / `.delete`: missing
-`view` hides the model and 404s direct hits, missing `change` renders it
+`view` hides the model and answers direct hits with a 403 naming `{table}.view`
+(the tenant admin does the same), missing `change` renders it
 read-only, and missing `add` / `delete` removes those buttons.
 
 ---

@@ -77,29 +77,17 @@ use crate::core::Model as _;
 use crate::core::{
     Assignment, DeleteQuery, Filter, InsertQuery, Op, SqlValue, UpdateQuery, WhereExpr,
 };
-use crate::sql::sqlx;
 use crate::sql::Auto;
 use crate::Model;
 
+use crate::auth::grants::{Effective, Holder, RequestPerms};
 use crate::auth::user::User;
 use crate::tenancy::TenancyError;
 
 // ------------------------------------------------------------------ Reserved codenames (issue #311)
 
-/// Reserved permission codename gating the framework's auto-admin
-/// surface (`/__admin/`, `/admin/`). Issue #311.
-///
-/// Granting this codename to a user (or to a role they belong to)
-/// lets them load the framework admin without `is_superuser = true`.
-/// Superusers bypass this check (and every other codename check) —
-/// the bypass is baked into [`has_perm`].
-///
-/// Downstream consuming crates (`rustango-cms`, etc.) declare their
-/// own admin codenames following the same convention:
-/// `auth.access_<crate>_admin`. They seed the row at their own
-/// migration time and check it with
-/// [`crate::auth::decorators::permission_required`].
-pub const ACCESS_ADMIN_CODENAME: &str = "auth.access_admin";
+/// The codename that lets a non-superuser into an admin; defined with the access rule.
+pub use crate::admin::access::ACCESS_ADMIN_CODENAME;
 
 /// The permission that approves or rejects SSO sign-ups. Superusers always may.
 /// Here, not in `auth::sso`, because the seed below names it.
@@ -434,7 +422,9 @@ pub async fn has_perm(
     codename: &str,
     pool: &crate::sql::Pool,
 ) -> Result<bool, TenancyError> {
-    Ok(Effective::read(uid, pool).await?.has(codename))
+    Ok(Effective::read(Holder::TenantUser(uid), pool)
+        .await?
+        .has(codename))
 }
 
 // ------------------------------------------------------------------ Role management (ORM-backed)
@@ -644,7 +634,7 @@ pub async fn has_any_perm(
     if codenames.is_empty() {
         return Ok(false);
     }
-    let held = Effective::read(uid, pool).await?;
+    let held = Effective::read(Holder::TenantUser(uid), pool).await?;
     Ok(codenames.iter().any(|c| held.has(c)))
 }
 
@@ -662,7 +652,7 @@ pub async fn has_all_perms(
     if codenames.is_empty() {
         return Ok(false);
     }
-    let held = Effective::read(uid, pool).await?;
+    let held = Effective::read(Holder::TenantUser(uid), pool).await?;
     Ok(codenames.iter().all(|c| held.has(c)))
 }
 
@@ -784,8 +774,8 @@ pub(crate) async fn check_grants(
     if changes.is_empty() {
         return Ok(());
     }
-    let held = Effective::read_on(uid, &mut *tx).await?;
-    if held.superuser {
+    let held = Effective::read(Holder::TenantUser(uid), &mut *tx).await?;
+    if held.is_superuser() {
         return Ok(());
     }
     for change in changes {
@@ -1327,7 +1317,7 @@ impl AdminGrantWrite {
             role_perms: Vec::new(),
             user_roles: Vec::new(),
         };
-        if !is_grant_table(model.table) {
+        if crate::auth::grants::is_grant_table(model.table).is_none() {
             return Ok(write);
         }
         write.model = Some(model);
@@ -1431,18 +1421,6 @@ fn managed(row: &serde_json::Value) -> bool {
     }
 }
 
-/// The tables that say who holds what.
-pub(crate) const GRANT_TABLES: [&str; 4] = [
-    Role::SCHEMA.table,
-    RolePermission::SCHEMA.table,
-    UserRole::SCHEMA.table,
-    UserPermission::SCHEMA.table,
-];
-
-fn is_grant_table(table: &str) -> bool {
-    GRANT_TABLES.contains(&table)
-}
-
 /// The rows `pks` of `model`, in one read.
 async fn grant_rows(
     tx: &mut crate::sql::PoolTx<'_>,
@@ -1515,168 +1493,10 @@ pub async fn user_permissions(
     uid: UserId,
     pool: &crate::sql::Pool,
 ) -> Result<Vec<String>, TenancyError> {
-    Ok(Effective::read(uid, pool).await?.codenames)
-}
-
-/// What [`has_perm`] answers for `uid`, for every codename at once.
-#[derive(Debug, Default)]
-pub(crate) struct Effective {
-    superuser: bool,
-    /// Sorted by the database's collation.
-    codenames: Vec<String>,
-}
-
-impl Effective {
-    /// One statement: the active user's row, its role grants and its
-    /// per-user rows. No user row means inactive or gone, so nothing held.
-    pub(crate) async fn read(uid: UserId, pool: &crate::sql::Pool) -> Result<Self, TenancyError> {
-        Ok(Self::read_on(uid, pool).await?)
-    }
-
-    /// [`Self::read`] on any executor, a write transaction included.
-    pub(crate) async fn read_on<'c, E: crate::sql::SqlExecutor<'c>>(
-        uid: UserId,
-        exec: E,
-    ) -> Result<Self, crate::sql::ExecError> {
-        use crate::core::SqlValue;
-        // Raw SQL because the ORM's `union_all` combines one model, and this reads three tables in one round trip.
-        let dialect = exec.dialect();
-        let users_t = dialect.quote_ident("rustango_users");
-        let user_perms_t = dialect.quote_ident("rustango_user_permissions");
-        let user_roles_t = dialect.quote_ident("rustango_user_roles");
-        let role_perms_t = dialect.quote_ident("rustango_role_permissions");
-        let [p1, p2, p3] = [1, 2, 3].map(|n| dialect.placeholder(n));
-        let true_lit = dialect.bool_literal(true);
-        let sql = format!(
-            "SELECT NULL AS codename, u.is_superuser AS flag FROM {users_t} u \
-             WHERE u.id = {p1} AND u.active = {true_lit} \
-             UNION ALL \
-             SELECT rp.codename, {true_lit} FROM {user_roles_t} ur \
-             JOIN {role_perms_t} rp ON rp.role_id = ur.role_id \
-             WHERE ur.user_id = {p2} \
-             UNION ALL \
-             SELECT codename, granted FROM {user_perms_t} WHERE user_id = {p3} \
-             ORDER BY codename"
-        );
-        let uid_v = SqlValue::I64(uid.get());
-        let binds = crate::sql::BindParams::check(dialect, vec![uid_v.clone(); 3])
-            .map_err(crate::sql::ExecError::from)?;
-        let rows = crate::sql::run_on(exec, &sql, binds, decode_effective_row).await?;
-        Ok(Self::resolve(rows))
-    }
-
-    /// `(codename, flag)` rows to what is held. Codenames compare here,
-    /// exactly: in SQL, MySQL's collation would fold case for a denial.
-    fn resolve(rows: Vec<(Option<String>, bool)>) -> Self {
-        let (mut active, mut superuser) = (false, false);
-        let (mut granted, mut denied) = (Vec::new(), std::collections::HashSet::new());
-        for (codename, flag) in rows {
-            match codename {
-                None => (active, superuser) = (true, flag),
-                Some(c) if flag => granted.push(c),
-                Some(c) => {
-                    denied.insert(c);
-                }
-            }
-        }
-        if !active {
-            return Self::default();
-        }
-        // A codename granted by a role and directly is listed once.
-        let mut seen = std::collections::HashSet::new();
-        let codenames = granted
-            .into_iter()
-            .filter(|c| !denied.contains(c) && seen.insert(c.clone()))
-            .collect();
-        Self {
-            superuser,
-            codenames,
-        }
-    }
-
-    /// Whether `codename` is held; a superuser holds every one.
-    pub(crate) fn has(&self, codename: &str) -> bool {
-        self.superuser || self.codenames.iter().any(|c| c == codename)
-    }
-
-    /// The flag and codenames, for a serializer's caller context.
-    #[cfg(feature = "serializer")]
-    pub(crate) fn parts(&self) -> (bool, &[String]) {
-        (self.superuser, &self.codenames)
-    }
-}
-
-/// `(codename, flag)`; MySQL and SQLite store the flag as an integer.
-fn decode_effective_row(
-    row: crate::sql::RowRef<'_>,
-) -> Result<(Option<String>, bool), sqlx::Error> {
-    use sqlx::Row as _;
-    Ok(match row {
-        #[cfg(feature = "postgres")]
-        crate::sql::RowRef::Postgres(r) => (r.try_get("codename")?, r.try_get("flag")?),
-        #[cfg(feature = "mysql")]
-        crate::sql::RowRef::Mysql(r) => (r.try_get("codename")?, r.try_get::<i64, _>("flag")? != 0),
-        #[cfg(feature = "sqlite")]
-        crate::sql::RowRef::Sqlite(r) => {
-            (r.try_get("codename")?, r.try_get::<i64, _>("flag")? != 0)
-        }
-    })
-}
-
-/// The caller's [`Effective`] permissions, read once per request: a
-/// request extension, so nothing outlives the request or crosses tenants.
-/// Keyed by user and pool, so a check on another database reads afresh.
-#[derive(Clone, Default)]
-pub(crate) struct RequestPerms(
-    std::sync::Arc<std::sync::Mutex<Vec<(UserId, crate::sql::PoolId, std::sync::Arc<Effective>)>>>,
-);
-
-impl RequestPerms {
-    /// The request's cache, put into `ext` when missing.
-    pub(crate) fn install(ext: &mut axum::http::Extensions) -> Self {
-        if let Some(cache) = ext.get::<Self>() {
-            return cache.clone();
-        }
-        let cache = Self::default();
-        ext.insert(cache.clone());
-        cache
-    }
-
-    /// The request's cache, or one for this check alone when no gate installed it.
-    pub(crate) fn of(ext: &axum::http::Extensions) -> Self {
-        ext.get::<Self>().cloned().unwrap_or_default()
-    }
-
-    /// `uid`'s permissions on `pool`, read on first use.
-    pub(crate) async fn get(
-        &self,
-        uid: UserId,
-        pool: &crate::sql::Pool,
-    ) -> Result<std::sync::Arc<Effective>, TenancyError> {
-        if let Some(held) = self.cached(uid, pool) {
-            return Ok(held);
-        }
-        let held = std::sync::Arc::new(Effective::read(uid, pool).await?);
-        self.lock()
-            .push((uid, crate::sql::PoolId::of(pool), held.clone()));
-        Ok(held)
-    }
-
-    fn cached(&self, uid: UserId, pool: &crate::sql::Pool) -> Option<std::sync::Arc<Effective>> {
-        self.lock()
-            .iter()
-            .find(|(u, p, _)| *u == uid && p.is(pool))
-            .map(|(_, _, held)| held.clone())
-    }
-
-    fn lock(
-        &self,
-    ) -> std::sync::MutexGuard<'_, Vec<(UserId, crate::sql::PoolId, std::sync::Arc<Effective>)>>
-    {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
+    Ok(Effective::read(Holder::TenantUser(uid), pool)
+        .await?
+        .codenames()
+        .to_vec())
 }
 
 /// The caller's codenames, read at most once per request and shared with
@@ -1706,7 +1526,11 @@ impl CallerPerms {
         uid: UserId,
         pool: &crate::sql::Pool,
     ) -> Result<Self, TenancyError> {
-        Ok(Self(RequestPerms::install(ext).get(uid, pool).await?))
+        Ok(Self(
+            RequestPerms::install(ext)
+                .get(Holder::TenantUser(uid), pool)
+                .await?,
+        ))
     }
 
     /// Whether `codename` is held; a superuser holds every one.
@@ -1730,7 +1554,7 @@ impl CallerPerms {
     /// Whether the caller is an active superuser.
     #[must_use]
     pub fn is_superuser(&self) -> bool {
-        self.0.superuser
+        self.0.is_superuser()
     }
 
     /// Whether `rule` passes.

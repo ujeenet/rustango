@@ -43,6 +43,7 @@ pub(crate) fn public_router(state: AppState) -> Router {
 /// visitor can't reach the password-change form. Mounted from
 /// [`crate::admin::Builder::build`] when `with_session_auth` is set.
 pub(crate) fn protected_router(state: AppState) -> Router {
+    let source = super::urls::StateSource::Fixed(state);
     let router = Router::new().route(
         "/account/password",
         get(change_password_form).post(change_password_submit),
@@ -58,7 +59,12 @@ pub(crate) fn protected_router(state: AppState) -> Router {
                 .layer(axum::middleware::map_response(no_store)),
         )
         .route("/account/totp/disable", post(totp_disable_submit));
-    router.with_state(state)
+    router
+        .layer(axum::middleware::from_fn_with_state(
+            source.clone(),
+            super::urls::mark_admin_request,
+        ))
+        .with_state(source)
 }
 
 /// The enroll page carries the setup key: keep it out of every cache and
@@ -573,7 +579,7 @@ async fn login_submit(
 
 // ============================================================ Change password (GET + POST)
 
-async fn change_password_form(State(state): State<AppState>) -> Html<String> {
+async fn change_password_form(state: AppState) -> Html<String> {
     Html(render_change_password_form(&state, None, None))
 }
 
@@ -585,7 +591,7 @@ struct ChangePasswordInput {
 }
 
 async fn change_password_submit(
-    State(state): State<AppState>,
+    state: AppState,
     ip: crate::auth::login_throttle::ClientIp,
     headers: axum::http::HeaderMap,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<ChangePasswordInput>,
@@ -833,7 +839,7 @@ fn enroll_otpauth(
 }
 
 #[cfg(feature = "totp")]
-async fn totp_enroll_form(State(state): State<AppState>) -> Response {
+async fn totp_enroll_form(state: AppState) -> Response {
     // An impersonation has no user row to act on.
     let Some((session, user_id)) =
         super::session::current().and_then(|s| s.user_id.map(|id| (s, id)))
@@ -932,7 +938,7 @@ async fn totp_reenroll(
 
 #[cfg(feature = "totp")]
 async fn totp_enroll_submit(
-    State(state): State<AppState>,
+    state: AppState,
     ip: crate::auth::login_throttle::ClientIp,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<TotpEnrollInput>,
 ) -> Response {
@@ -1061,7 +1067,7 @@ async fn totp_audit_as(
 /// `POST /account/totp/disable`: a current code turns the device off.
 #[cfg(feature = "totp")]
 async fn totp_disable_submit(
-    State(state): State<AppState>,
+    state: AppState,
     ip: crate::auth::login_throttle::ClientIp,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<TotpEnrollInput>,
 ) -> Response {
@@ -1216,9 +1222,8 @@ pub(crate) struct SessionGate {
     pub(crate) logout_path: String,
     /// Where the 403 page loads the stylesheet from.
     pub(crate) static_url: String,
-    /// When `true`, a non-superuser session gets a 403 page. On by
-    /// default for the bare admin.
-    pub(crate) require_superuser: bool,
+    /// Who may enter; the bare admin admits superusers only.
+    pub(crate) access: super::access::ConsoleAccess,
     /// Pool for the per-request password-fingerprint check that rejects
     /// cookies minted before a password change.
     pub(crate) pool: crate::sql::Pool,
@@ -1228,8 +1233,8 @@ pub(crate) struct SessionGate {
 /// The favicon is served outside this gate.
 ///
 /// A valid session is inserted as `Extension<AdminSession>` so handlers
-/// can read the current user. With `gate.require_superuser` set (the
-/// bare-admin default), a non-superuser session gets a 403 page.
+/// can read the current user, and the [`AdminGrant`](super::access::AdminGrant)
+/// `gate.access` resolved. A refused session gets a 403 page.
 pub(crate) async fn require_session(
     State(gate): State<SessionGate>,
     mut request: Request<Body>,
@@ -1260,11 +1265,27 @@ pub(crate) async fn require_session(
                     .into_response()
             }
         }
-        if gate.require_superuser && !session.is_superuser {
+        // Only superusers have a holder here yet; anyone else is refused.
+        let grant = if session.is_superuser {
+            super::access::resolve(
+                gate.access,
+                super::access::SignedIn::Superuser,
+                request.extensions_mut(),
+                &gate.pool,
+            )
+            .await
+        } else {
+            Err(super::access::AccessRefused::by_rule(gate.access))
+        };
+        let grant = match grant {
+            Ok(g) => g,
             // Render a 403 here instead of redirecting to /login. A
             // redirect would loop: login, 403, login again.
-            return forbidden_page(&session, &gate.logout_path, &gate.static_url);
-        }
+            Err(refused) => {
+                return forbidden_page(&session, &refused, &gate.logout_path, &gate.static_url)
+            }
+        };
+        request.extensions_mut().insert(grant);
         request.extensions_mut().insert(session.clone());
         // Audited writes record the signed-in user, not `system`.
         let source = session.actor();
@@ -1318,12 +1339,18 @@ impl SessionGate {
     }
 }
 
-/// 403 page for a non-superuser session. No sidebar: rendering the
-/// chrome needs this same gate to have passed. The body offers a sign-out.
-fn forbidden_page(session: &AdminSession, logout_path: &str, static_url: &str) -> Response {
+/// 403 page for a session the access rule refused. No sidebar: rendering
+/// the chrome needs this same gate to have passed. The body offers a sign-out.
+fn forbidden_page(
+    session: &AdminSession,
+    refused: &super::access::AccessRefused,
+    logout_path: &str,
+    static_url: &str,
+) -> Response {
     // `/logout` sits behind the CSRF layer.
     let mut ctx = serde_json::json!({
         "username": session.username,
+        "reason": refused.message(),
         "logout_path": logout_path,
         "static_url": static_url,
         "csrf_input": super::helpers::current_csrf_input(),
@@ -1459,6 +1486,7 @@ mod tests {
         AppState {
             pool,
             config: Arc::new(config),
+            grant: super::super::access::AdminGrant::none(),
         }
     }
 
@@ -1562,6 +1590,7 @@ mod outer_csrf_tests {
         let state = AppState {
             pool,
             config: Arc::new(config),
+            grant: super::super::access::AdminGrant::none(),
         };
         let app = public_router(state).layer(with_config(CsrfConfig {
             cookie_name: "outer_csrf".into(),
@@ -1628,7 +1657,10 @@ mod prefix_tests {
     #[tokio::test]
     async fn forbidden_page_signs_out_under_the_prefix() {
         let session = AdminSession::new(1, "u", false);
-        let res = forbidden_page(&session, "/adm/logout", "/adm/__static__");
+        let refused = super::super::access::AccessRefused::by_rule(
+            super::super::access::ConsoleAccess::SuperusersOnly,
+        );
+        let res = forbidden_page(&session, &refused, "/adm/logout", "/adm/__static__");
         let body = axum::body::to_bytes(res.into_body(), 1 << 20)
             .await
             .unwrap();
@@ -1641,7 +1673,14 @@ mod prefix_tests {
     async fn forbidden_page_style_carries_the_nonce() {
         let session = AdminSession::new(1, "u", false);
         let res = crate::middleware::csp_nonce::scoped("N0nce", async {
-            forbidden_page(&session, "/logout", "/__static__")
+            forbidden_page(
+                &session,
+                &super::super::access::AccessRefused::by_rule(
+                    super::super::access::ConsoleAccess::SuperusersOnly,
+                ),
+                "/logout",
+                "/__static__",
+            )
         })
         .await;
         let body = axum::body::to_bytes(res.into_body(), 1 << 20)

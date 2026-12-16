@@ -676,9 +676,13 @@ impl MediaAuthorizer for MediaPerms {
             Some(Err(_)) => return MediaDecision::Forbidden,
             None => self.pool.clone(),
         };
-        let perms = crate::auth::permissions::RequestPerms::of(&parts.extensions);
+        let perms = crate::auth::grants::RequestPerms::of(&parts.extensions);
         for cn in codenames {
-            match perms.get(auth.id(), &pool).await.map(|held| held.has(cn)) {
+            match perms
+                .get(crate::auth::grants::Holder::TenantUser(auth.id()), &pool)
+                .await
+                .map(|held| held.has(cn))
+            {
                 Ok(true) => {}
                 Ok(false) => return MediaDecision::Forbidden,
                 Err(e) => {
