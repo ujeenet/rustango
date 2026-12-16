@@ -178,6 +178,9 @@ pub enum AuthFailureReason {
     /// Lockout, rate limit or captcha. The exact rule is up to the
     /// surface.
     Locked,
+    /// The credential was right, but the account may not enter (the
+    /// tenant console's access rule).
+    NoAccess,
     /// Anything else. Framework code uses the variants above, so
     /// this one is rare.
     Other,
@@ -241,7 +244,7 @@ fn registry() -> &'static RwLock<HashMap<SignalKind, Bag>> {
     REG.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-fn next_id() -> ReceiverId {
+pub(crate) fn next_id() -> ReceiverId {
     static COUNTER: AtomicU64 = AtomicU64::new(1);
     ReceiverId(COUNTER.fetch_add(1, Ordering::Relaxed))
 }

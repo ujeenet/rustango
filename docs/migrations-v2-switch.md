@@ -6,7 +6,7 @@ Engine v2 is the recommended engine; see [why engine v2](migrations-v2.md#why-en
 
 ## Before you start
 
-- **Backend.** Engine v2 runs on PostgreSQL, SQLite and MySQL 8.0.16+. A MariaDB server is refused by every verb,
+- **Backend.** Engine v2 runs on PostgreSQL 11+, SQLite and MySQL 8.0.16+. A MariaDB server is refused by every verb,
   `adopt` included, before anything is written. A MariaDB project stays on engine v1.
 - **Every database at the v1 head.** Run `manage migrate` with the last engine v1 release you ran (under tenancy,
   `migrate-registry` and `migrate-tenants` too). It changes nothing on a database already at that head. It also

@@ -115,9 +115,9 @@ async fn list_renders_null_for_missing_key() {
     .await
     .expect("seed");
     let body = body_of(pool, "/jp_post").await;
-    // Missing key drilldown emits `<em>NULL</em>`.
+    // Missing key drilldown emits the empty-cell marker.
     assert!(
-        body.contains("<em>NULL</em>"),
+        body.contains(r#"<span class="null""#),
         "expected NULL fallback for missing key: {body}"
     );
 }

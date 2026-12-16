@@ -186,6 +186,7 @@ propre base vide.
 serveur. Dimensionnez vos pools dans ce budget, toutes répliques
 confondues, et rappelez-vous que les *poolers* comme PgBouncer changent
 le calcul.
+PgBouncer garde un pool serveur par utilisateur, et les tenants en mode schéma se connectent avec leurs propres rôles : plafonnez donc le total avec `max_db_connections`, pas seulement avec `default_pool_size`.
 
 ## Les options de connexion sont autre chose
 
@@ -201,6 +202,8 @@ sqlite://./dev.db?mode=rwc
 
 Elles sont transmises telles quelles au driver : tout ce qu'accepte son
 analyseur d'URL fonctionne.
+
+**Les connexions MySQL en `caching_sha2_password` (le défaut de MySQL 8) exigent TLS** : Rustango compile le driver sans échange de clés RSA, donc avec `ssl-mode=DISABLED` une connexion que le serveur n'a pas en cache (après un redémarrage ou un changement de mot de passe) est refusée. Gardez le défaut `PREFERRED`, ou `REQUIRED`. Les pools MySQL fixent la collation de connexion à `utf8mb4_unicode_ci` ; ajoutez `collation=…` à l'URL pour en choisir une autre.
 
 ## Pools de tenants
 

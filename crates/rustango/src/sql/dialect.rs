@@ -21,7 +21,7 @@ use crate::core::{
 };
 use crate::query::{DateKind, DateTimeKind};
 
-use super::server::{AdminRight, Collation, DatabaseName, Login, LoginPassword, ServerAccount};
+use super::server::{AdminRight, Collation, DatabaseName, ServerAccount};
 use super::{CompiledStatement, SqlError};
 
 /// Write `<col> ?| ARRAY[$1, $2, …]`, shared by both default
@@ -44,6 +44,10 @@ fn write_pg_array_keys(
     }
     sql.push(']');
 }
+
+/// `information_schema.tables` rows that are tables (PG, MySQL), MariaDB's
+/// system-versioned ones included; views and sequences are not.
+pub(crate) const BASE_TABLE: &str = "TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')";
 
 /// `true` for the canonical random-UUID DEFAULT (`auto_uuid`), which only
 /// Postgres has as a function (#1987).
@@ -386,6 +390,17 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     #[doc(hidden)]
     fn translate_default_expr(&self, expr: &str, _ty: &str, _max_length: Option<u32>) -> String {
         expr.to_owned()
+    }
+
+    /// The `ALTER COLUMN` tail that changes only a column's default, in
+    /// place; `None` when the column must be redefined (or rebuilt).
+    /// `default` is the rendered text, `None` for no default.
+    #[doc(hidden)]
+    fn alter_default_clause(&self, default: Option<&str>, _nullable: bool) -> Option<String> {
+        Some(match default {
+            Some(text) => format!("SET DEFAULT {text}"),
+            None => "DROP DEFAULT".to_owned(),
+        })
     }
 
     /// The `DEFAULT` expression meaning "the time of the write".
@@ -814,25 +829,13 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         ))
     }
 
-    /// Statements that truncate `table`. `Plain` is a `DELETE`, so each FK's
-    /// `ON DELETE` applies; `Cascade` also empties `referencing`, in any order.
+    /// Statements that empty `table` and `referencing`, in any order, for a
+    /// cascading truncate. A plain one is a `DELETE` from the writer.
     #[doc(hidden)]
-    fn truncate_sql(
-        &self,
-        table: &str,
-        mode: crate::sql::TruncateMode,
-        referencing: &[TableTarget<'_>],
-    ) -> Vec<String> {
-        match mode {
-            crate::sql::TruncateMode::Plain => {
-                vec![format!("DELETE FROM {}", self.quote_ident(table))]
-            }
-            crate::sql::TruncateMode::Cascade => {
-                let mut tables = vec![TableTarget::bare(table)];
-                tables.extend_from_slice(referencing);
-                self.clear_tables_sql(&tables)
-            }
-        }
+    fn truncate_cascade_sql(&self, table: &str, referencing: &[TableTarget<'_>]) -> Vec<String> {
+        let mut tables = vec![TableTarget::bare(table)];
+        tables.extend_from_slice(referencing);
+        self.clear_tables_sql(&tables)
     }
 
     /// Add a named UNIQUE on one column of an existing table. PG and MySQL
@@ -1047,6 +1050,11 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// outside the connection's own schema (PG: `current_schema()`).
     #[doc(hidden)]
     fn column_types_sql(&self) -> &'static str;
+
+    /// One text column, binding `(table)`: the names of the indexes on the
+    /// table [`Self::column_types_sql`] finds. A catalog read: takes no table lock.
+    #[doc(hidden)]
+    fn index_names_sql(&self) -> &'static str;
 
     /// One row, one text column: the schema (MySQL: database) unqualified
     /// names land in. `NULL` when the connection is on none.
@@ -1558,75 +1566,32 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
-    /// One row, one count: whether `login` exists.
+    /// One row, two counts: sessions in database `db` whose application
+    /// name is `tag`, and the others.
     #[doc(hidden)]
-    fn login_exists_sql(&self, _login: &Login) -> Option<CompiledStatement> {
+    fn database_sessions_sql(&self, _db: &str, _tag: &str) -> Option<CompiledStatement> {
         None
     }
 
-    /// Create `login` with `password`. The password is escaped here.
+    /// End the sessions in database `db` whose application name is `tag`.
+    /// One row, one count.
     #[doc(hidden)]
-    fn create_login_sql(&self, _login: &Login, _password: &LoginPassword) -> Option<String> {
+    fn end_sessions_sql(&self, _db: &str, _tag: &str) -> Option<CompiledStatement> {
         None
     }
 
-    /// Drop `login` if it exists.
+    /// Let new sessions into database `db`, or refuse them all, where the
+    /// backend can: a drop then has no reconnect to race.
     #[doc(hidden)]
-    fn drop_login_sql(&self, _login: &Login) -> Option<String> {
+    fn allow_connections_sql(&self, _db: &str, _allow: bool) -> Option<String> {
         None
     }
 
-    /// Give `login` a new password. `retain_current` keeps the old one
-    /// valid too where the backend has dual passwords (MySQL 8.0.14+).
+    /// Zero rows when database `db` is absent, else one: whether it lets
+    /// new sessions in. `None` where [`Self::allow_connections_sql`] is.
     #[doc(hidden)]
-    fn alter_login_password_sql(
-        &self,
-        _login: &Login,
-        _password: &LoginPassword,
-        _retain_current: bool,
-    ) -> Option<String> {
+    fn database_allows_connections_sql(&self, _db: &str) -> Option<CompiledStatement> {
         None
-    }
-
-    /// Forget the password `alter_login_password_sql` retained.
-    #[doc(hidden)]
-    fn discard_old_password_sql(&self, _login: &Login) -> Option<String> {
-        None
-    }
-
-    /// One row: may the current login drop `db`, alter and drop `login`,
-    /// and end `login`'s sessions. `NULL` for an object that is absent.
-    /// `None` where the server-wide rights the probe reads are enough.
-    #[doc(hidden)]
-    fn tenant_rights_sql(&self, _db: &DatabaseName, _login: &Login) -> Option<CompiledStatement> {
-        None
-    }
-
-    /// One row, two counts: sessions in `db` whose application name is
-    /// `tag`, and the others.
-    #[doc(hidden)]
-    fn database_sessions_sql(&self, _db: &DatabaseName, _tag: &str) -> Option<CompiledStatement> {
-        None
-    }
-
-    /// End the sessions in `db` whose application name is `tag`. One row,
-    /// one count.
-    #[doc(hidden)]
-    fn end_sessions_sql(&self, _db: &DatabaseName, _tag: &str) -> Option<CompiledStatement> {
-        None
-    }
-
-    /// Statements on the server connection that give `login` all rights
-    /// on `db` and keep other logins out of it.
-    #[doc(hidden)]
-    fn grant_database_sql(&self, _db: &DatabaseName, _login: &Login) -> Vec<String> {
-        Vec::new()
-    }
-
-    /// Statements run inside the new database itself, as the admin.
-    #[doc(hidden)]
-    fn grant_in_database_sql(&self, _login: &Login) -> Vec<String> {
-        Vec::new()
     }
 
     /// One row, one text column: the server version.
@@ -1693,6 +1658,13 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     fn admin_session_sql(&self) -> Option<&'static str> {
         None
     }
+
+    /// Login DDL and grants; `None` where the backend has no logins
+    /// (SQLite: each tenant is a file).
+    #[cfg(feature = "tenancy")]
+    #[doc(hidden)]
+    #[allow(private_interfaces)] // sealed: only this crate's emitters
+    fn logins(&self) -> Option<&dyn super::logins::LoginEmitter>;
 
     // ---- Compilation, always overridden ----
 
@@ -1793,6 +1765,26 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         &self,
         query: Cow<'_, BulkUpdateQuery>,
     ) -> Result<CompiledStatement, SqlError>;
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod base_table_tests {
+    /// The predicate keeps tables and system-versioned tables, never views.
+    #[tokio::test]
+    async fn keeps_tables_and_system_versioned_only() {
+        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let sql = format!(
+            "SELECT TABLE_TYPE FROM (SELECT 'BASE TABLE' AS TABLE_TYPE \
+             UNION ALL SELECT 'SYSTEM VERSIONED' UNION ALL SELECT 'VIEW' \
+             UNION ALL SELECT 'SEQUENCE') t WHERE {} ORDER BY 1",
+            super::BASE_TABLE
+        );
+        let kept: Vec<(String,)> = crate::sql::raw_query_pool(&sql, Vec::new(), &pool)
+            .await
+            .unwrap();
+        let kept: Vec<String> = kept.into_iter().map(|r| r.0).collect();
+        assert_eq!(kept, ["BASE TABLE", "SYSTEM VERSIONED"]);
+    }
 }
 
 #[cfg(test)]

@@ -245,10 +245,10 @@ let l = SecurityHeadersLayer::strict()
 ### Struct de config : définir les champs directement, se rabattre sur `Default`
 
 ```rust
-let mut e = Email::default()
-    .with_to(vec!["ada@example.com".into()])
-    .with_subject("Welcome".into())
-    .with_body("Hello".into());
+let mut e = Email::new()
+    .to("ada@example.com")
+    .subject("Welcome")
+    .body("Hello");
 e.html_body = Some("<p>Hello</p>".into()); // public fields stay assignable
 ```
 
@@ -295,7 +295,7 @@ quiconque s'en retire à connaître toute la liste.
 Pour réduire un binaire qui n'a pas besoin de tout, désactivez les valeurs par défaut et ne listez que ce que vous utilisez :
 
 ```toml
-rustango = { version = "0.95", default-features = false, features = ["postgres", "admin"] }
+rustango = { version = "0.96", default-features = false, features = ["postgres", "admin"] }
 ```
 
 ---

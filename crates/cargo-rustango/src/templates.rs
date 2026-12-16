@@ -124,6 +124,11 @@ default = ["{default_backend}"]
 postgres = ["{krate}/postgres"]
 sqlite = ["{krate}/sqlite"]
 mysql = ["{krate}/mysql"]
+
+# `#[derive(Model)]` expands `inventory`, whose 0.3.26 names `target_os = "qnx"`,
+# a value older rustc (1.94, 1.96) does not know.
+[lints.rust]
+unexpected_cfgs = {{ level = "warn", check-cfg = ['cfg(target_os, values("qnx"))'] }}
 "#
     )
 }
@@ -850,8 +855,11 @@ pub fn main_rs_for(template: Template, name: &str, features: &[String]) -> Strin
     let has = |f: &str| features.iter().any(|x| x == f);
     let mut extra = String::new();
     if has("csrf") {
-        extra
-            .push_str("        .with_csrf() // `--features csrf`: form POSTs must carry `_csrf`\n");
+        extra.push_str(
+            "        // `--features csrf`: form POSTs must carry `_csrf`. A Bearer/JSON API\n",
+        );
+        extra.push_str("        // needs `.with_csrf_config(CsrfConfig::default().token_api_prefix(\"/api\"))`.\n");
+        extra.push_str("        .with_csrf()\n");
     }
     main_rs(template, name).replacen(API_LINE, &format!("{API_LINE}{extra}"), 1)
 }

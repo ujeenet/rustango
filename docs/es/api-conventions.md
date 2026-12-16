@@ -245,10 +245,10 @@ let l = SecurityHeadersLayer::strict()
 ### Struct de configuración: establecer campos directamente, recurrir a `Default`
 
 ```rust
-let mut e = Email::default()
-    .with_to(vec!["ada@example.com".into()])
-    .with_subject("Welcome".into())
-    .with_body("Hello".into());
+let mut e = Email::new()
+    .to("ada@example.com")
+    .subject("Welcome")
+    .body("Hello");
 e.html_body = Some("<p>Hello</p>".into()); // public fields stay assignable
 ```
 
@@ -295,7 +295,7 @@ backend: `default-features = false, features = ["batteries", "sqlite"]`. La alte
 Para adelgazar un binario que no necesita todo, desactiva los valores por defecto y lista solo lo que uses:
 
 ```toml
-rustango = { version = "0.95", default-features = false, features = ["postgres", "admin"] }
+rustango = { version = "0.96", default-features = false, features = ["postgres", "admin"] }
 ```
 
 ---

@@ -190,7 +190,7 @@ pub(crate) async fn sibling_rights(
         crate::tenancy::rights::RightsReport::for_siblings(
             &pool,
             &siblings,
-            crate::sql::server::SiblingRights::Migrate,
+            crate::sql::server::Rights::Migrate,
         )
         .await
         .map_err(TenancyError::from)

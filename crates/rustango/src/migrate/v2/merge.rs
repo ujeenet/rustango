@@ -83,6 +83,7 @@ fn write(path: &Path, body: &Value) -> Result<(), LoadError> {
 /// # Errors
 /// Fewer than two leaves, a load error, or [`Code::Conflict`].
 pub(crate) fn merge(dir: &Path, folder: &Path) -> Result<PathBuf, LoadError> {
+    crate::migrate::library::refuse_marked(folder)?;
     let (files, next) = graph_files(folder)?;
     let all = leaves(&files);
     let Some((target, ls)) = all.iter().find(|(_, l)| l.len() > 1) else {
@@ -109,6 +110,27 @@ pub(crate) fn merge(dir: &Path, folder: &Path) -> Result<PathBuf, LoadError> {
     Ok(path)
 }
 
+/// Migration `id` of `folder`, as `rebase` finds it (its app and database
+/// say which ledger to check).
+///
+/// # Errors
+/// No such file, or one that does not load.
+pub(crate) fn leaf_file(folder: &Path, id: &str) -> Result<Loaded, LoadError> {
+    crate::migrate::library::refuse_marked(folder)?;
+    let (files, _) = graph_files(folder)?;
+    find_id(&files, folder, id).cloned()
+}
+
+fn find_id<'f>(files: &'f [Loaded], folder: &Path, id: &str) -> Result<&'f Loaded, LoadError> {
+    files.iter().find(|f| f.file.id == id).ok_or_else(|| {
+        err(
+            Code::Graph,
+            folder.display().to_string(),
+            format!("no migration `{id}` here"),
+        )
+    })
+}
+
 /// Move leaf `id` on top of the folder's other leaf: renumbered to the
 /// next index, its parents reset. Refused when `applied` says a database
 /// ran it or `shared` says it is on a remote branch, unless `force`.
@@ -123,15 +145,10 @@ pub(crate) fn rebase(
     shared: bool,
     force: bool,
 ) -> Result<PathBuf, LoadError> {
+    crate::migrate::library::refuse_marked(folder)?;
     let (files, next) = graph_files(folder)?;
     let all = leaves(&files);
-    let mine = files.iter().find(|f| f.file.id == id).ok_or_else(|| {
-        err(
-            Code::Graph,
-            folder.display().to_string(),
-            format!("no migration `{id}` here"),
-        )
-    })?;
+    let mine = find_id(&files, folder, id)?;
     let ls = all.get(&mine.file.target).cloned().unwrap_or_default();
     if !ls.iter().any(|l| l.file.id == id) || ls.len() != 2 {
         return Err(err(

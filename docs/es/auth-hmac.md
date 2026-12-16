@@ -115,10 +115,11 @@ firma con una clave desconocida y será un `401`:
 // keyId the resolver rejects  → 401
 ```
 
-> **Sin extractor de identidad.** La capa verifica la firma pero **no** inyecta
-> qué `keyId` firmó en la solicitud — no hay un extractor `HmacUser`. Si un
-> handler necesita la identidad del llamante, envuelve la capa o transpórtala tú
-> mismo. Los rechazos son respuestas de error JSON, no un error tipado sobre el
+> **Qué clave firmó.** Tras una firma válida, la capa deja un `auth::ApiKeyId`
+> (`hmac:<keyId>`, nunca el secreto) en las extensiones de la solicitud; léelo
+> para líneas de auditoría o un límite por clave (ver
+> [claves de API](auth-api-keys.md#autenticar-peticiones)). No hay extractor de
+> usuario: HMAC prueba el mensaje, no una sesión. Los rechazos son respuestas de error JSON, no un error tipado sobre el
 > que hagas match: `401` para una firma, fecha o clave incorrecta o ausente,
 > `413` para un cuerpo por encima del límite y, con `bind_tenants`, `403` para el
 > tenant equivocado (`503` cuando falla la búsqueda del tenant).

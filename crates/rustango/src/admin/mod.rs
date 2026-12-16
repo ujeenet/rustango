@@ -53,8 +53,10 @@ mod forms;
 mod helpers;
 pub mod inlines;
 pub mod list_filters;
+pub(crate) mod login_facts;
 mod login_view;
 mod manage_admin;
+mod notice;
 pub mod queryset_hooks;
 pub mod session;
 /// OpenID Connect and social-OAuth login for the admin. The core is
@@ -75,6 +77,7 @@ pub mod user;
 // `render_value_for_input` for its `/orgs/{slug}/edit` form. The
 // signatures stay internal to the crate.
 pub(crate) mod render;
+mod row_total;
 pub(crate) mod templates;
 pub(crate) mod urls;
 mod views;

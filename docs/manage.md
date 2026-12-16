@@ -119,7 +119,7 @@ project and name the `dbmigrate` verb to use.
 | `loaddata <fixture.json> [--fail-fast]` | Load JSON fixtures back in. A failed or partial load is not rolled back |
 | `flush [--yes] [--app <label>] [--model <name>]` | Wipe every model table; the flags limit the set. Unmanaged models and views are skipped. Postgres uses `TRUNCATE … RESTART IDENTITY` and fails if a table outside the filter references a target (an `ON DELETE CASCADE` link from it still empties it on MySQL / SQLite); MySQL / SQLite delete rows in one transaction, children first, and keep id counters. A tenancy project needs `--tenant <slug>` and clears only that tenant |
 | `prune [--model <name>] [--except <name>] [--pretend]` | Streaming bulk delete; `--pretend` reports without deleting |
-| `db:dump` / `db:restore` / `db:info` | Native dump / restore / inspect |
+| `db:dump` / `db:restore` / `db:info` | PostgreSQL dump (`pg_dump`) / restore (`psql`) / show the configured database |
 | `dbshell` | Exec the native client (`psql` / `mysql` / `sqlite3`). Needs only `DATABASE_URL`, not a working pool — it is handled before the pool is built, so it works when sqlx cannot connect |
 
 ### Scaffolders and generators
@@ -171,14 +171,15 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 | `seed-permissions [--slug <s>]` | Seed the default permission rows |
 | `create-api-key` | Issue an API key |
 | `revoke-passkey <slug> <username> [--credential <id>]` | Delete one of a tenant user's passkeys, or all of them (`passkey` feature) |
+| `reset-user-totp <slug> <username>` | Remove a tenant user's two-factor device after a lost phone and end their sessions (`totp` feature). Audited with source `cli` |
 
 ### Tenants **T**
 
 | Verb | What it does |
 |---|---|
 | `create-tenant` / `edit-tenant` / `list-tenants` | Provision, edit, list |
+| `check-tenants` / `repair-tenant <slug> [--storage-mode <m>] [--backend <b>]` | List registry rows whose storage mode or backend cannot be read / rewrite one of those values (moves no data) |
 | `drop-tenant` / `purge-tenant` | Deactivate (reversible) / destroy (not) |
-| `rotate-tenant-password <slug>` | New password for a login rustango made on a saved server |
 | `migrate-tenants` / `migrate-registry` | Engine v1: apply migrations across tenants, or to the registry. On engine v2, `dbmigrate apply` does both |
 | `migrate-tenant-storage <slug> --to schema\|database` | Move a tenant between storage modes |
 | `add-host` / `remove-host` / `list-hosts` / `set-host-enabled` | Host routing |
@@ -186,7 +187,7 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 | `test-tenant-connection` | Verify a tenant's database is reachable |
 | `reseal-tenant-secrets [--apply]` | Re-seal stored tenant URLs, server passwords, operator TOTP, SSO secrets and `Cast<EncryptedString>` columns with the current `RUSTANGO_SECRET_KEY`; a dry run without `--apply` |
 | `prewarm-pools` | Open tenant pools ahead of first request |
-| `ensure-tenant-roles` | Create or refresh each schema tenant's login role and grants |
+| `ensure-tenant-roles [--tenant <slug>] [--check \| --adopt \| --rotate \| --rotate-generation \| --discard-old]` | Each tenant's own login: create, check, adopt or rotate it |
 | `run-server` / `runserver` | Run the multi-tenant server |
 | `init` / `init-tenancy` / `wizard` / `menu` / `actions` | Setup and interactive entry points |
 
@@ -517,6 +518,9 @@ A row superseded by an applied squash shows `[X] <name> (replaced by a squash)`.
 
 ## Data migrations
 
+> **Engine v1.** `add-data-op` writes engine v1 files. On engine v2, a data change is a `data_sql` op or a
+> [Rust data step](migrations-v2-data-steps.md).
+
 ### `add-data-op`
 
 Adds a raw-SQL data step to a migration without editing JSON by hand.
@@ -807,7 +811,7 @@ cargo run -- db:info
 
 ### `db:dump [--out <path>] [--data-only|--schema-only] [--no-owner]`
 
-Backs up your database by running `pg_dump` against `DATABASE_URL`. By default the SQL goes to stdout (so you
+Backs up a **PostgreSQL** database by running `pg_dump` against `DATABASE_URL`; there is no MySQL or SQLite form, so use that database's own dump tool. By default the SQL goes to stdout (so you
 can pipe it); pass `--out <path>` (`-o`) to write a file instead.
 `--data-only` and `--schema-only` map straight to `pg_dump`'s flags, and
 `--no-owner` drops the OWNER lines. You need `pg_dump` installed and on
@@ -824,7 +828,7 @@ sent it to stdout, which put it on the first line of the `.sql` file.
 
 ### `db:restore <path> [--clean --yes]`
 
-Loads a dump file back into your database — the counterpart to
+Loads a dump file back into your PostgreSQL database — the counterpart to
 `db:dump`. It runs the file through `psql` against `DATABASE_URL` with
 `ON_ERROR_STOP=1` in one transaction, so it stops at the first error and
 loads nothing. Add `--clean --yes` to wipe the existing schema first (it
@@ -850,7 +854,7 @@ Prints the **Rustango** framework version.
 
 ```bash
 $ cargo run -- version
-rustango 0.95.0
+rustango 0.96.0
 ```
 
 ### `about`
@@ -862,7 +866,7 @@ variables. Drop this into support tickets when something's wrong.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.95.0
+  version:        0.96.0
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local
@@ -1001,19 +1005,18 @@ cargo run -- wizard
 ### `init-tenancy`
 
 **No-op — retained for compatibility.** The framework no longer ships
-hand-built bootstrap migrations. Its own tables (`rustango_orgs`,
-`rustango_operators`, `rustango_users`, roles/permissions, …) are
-generated into `system/migrations/` from the compiled models — the
-normal flow (models → `makemigrations` → `migrate`) — and applied
-by [`migrate`](#migrate) / [`migrate-registry`](#migrate-registry), which
-generate them on demand if the files are missing.
+hand-built bootstrap migrations. On engine v2 its own tables (`rustango_orgs`,
+`rustango_operators`, `rustango_users`, roles/permissions, …) ship inside the
+binary and `dbmigrate apply` runs them first. On engine v1 they are generated
+into `system/migrations/` from the compiled models and applied by
+[`migrate`](#migrate) / [`migrate-registry`](#migrate-registry).
 
 ```bash
 cargo run -- init-tenancy   # does nothing now; kept so old scripts don't break
 ```
 
 Older versions wrote `0001_rustango_*_initial.json` here; that hardcoded
-flow is gone. **To provision, just run `cargo run -- migrate`.** A custom
+flow is gone. **To provision, just run `cargo run -- dbmigrate apply`** (engine v1: `migrate`). A custom
 user model declared on `rustango_users` flows through the same generated
 `system/migrations/` — see
 [Custom user model](#custom-user-model-extra-columns-on-rustango_users).
@@ -1159,8 +1162,8 @@ prints the `GRANT` for each one it may not use; see
 [MySQL notes](tenant-databases.md#mysql-notes).
 
 With `--server`, the server's admin rights are checked first, then a
-database named exactly as the slug is created with its own login (random
-password, granted that database only); SQLite creates `<dir>/<slug>.db`.
+database named exactly as the slug is created with its own login (password
+derived from `RUSTANGO_TENANT_ROLE_SECRET`, granted that database only); SQLite creates `<dir>/<slug>.db`.
 An existing database of that name is refused, never reused. The new login
 must then sign in (a pg_hba rule or a shadowing MySQL account fails here). On
 MySQL the database copies the registry's utf8mb4 collation. The tenant URL
@@ -1265,19 +1268,6 @@ server whose tenant cache still holds a schema-mode tenant keeps
 its pool until the cache refreshes; once the schema is dropped, its queries
 fail, or read `public` when an extension (citext, say) keeps `public` on its
 `search_path`.
-
-### `rotate-tenant-password <slug>`
-
-Gives the login rustango made for the tenant on a saved server a new random
-password: altered on the server, then sealed and stored over the old URL,
-then the tenant's pools reopen. Steps print as they end; the run is recorded
-as `rotate_password`. Other pods pick the new URL up within one fingerprint
-poll; see [Tenant databases on a saved server](tenant-databases.md) for that
-window.
-
-```bash
-cargo run -- rotate-tenant-password acme
-```
 
 ### `list-tenants`
 
@@ -1552,14 +1542,29 @@ cli`, so the history covers both surfaces.
 ### `ensure-tenant-roles`
 
 Creates or refreshes the login role of every schema tenant and grants it its
-schema. Run it once after upgrading to 0.66.0, before traffic: otherwise each
-tenant's first request sets its role up. It needs `CREATEROLE` on the registry
+schema. Run it once before traffic when you upgrade a registry from a release
+before 0.66.0: otherwise each tenant's first request sets its role up. It needs `CREATEROLE` on the registry
 login and `RUSTANGO_TENANT_ROLE_SECRET`. See
 [schema mode](tenancy.md#schema-mode-postgres-only).
 
 ```bash
 cargo run -- ensure-tenant-roles
 ```
+
+It also covers database tenants: one on its own derived login gets it created
+and granted through its saved server; a shared login is listed, never
+changed. `--check` only reads and exits non-zero while a tenant is shared or
+not isolated. `--adopt --tenant <slug>` moves a tenant to its own login,
+`--rotate-generation --tenant <slug>` gives it a new password, and `--rotate`
+/ `--discard-old` follow a new `RUSTANGO_TENANT_ROLE_SECRET`: set it with the
+old value in `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS`, roll every pod, run
+`--rotate`, unset `_PREVIOUS`, roll again, run `--discard-old`. Passwords are
+derived, never stored. A SQLite tenant has no login. A shared login is the
+operator's choice: it is listed, never changed or refused. On MySQL, adopt
+needs `log_bin_trust_function_creators = ON` when it recreates triggers or
+functions. Adopt and rotate are recorded runs; an adopt keeps the original
+SQL of the objects it recreates. See
+[a tenant's own login](tenant-databases.md#5-a-tenants-own-login).
 
 ### `prewarm-pools`
 
@@ -1580,10 +1585,10 @@ The operator console has a button for this too, on the tenant list.
 ## Custom user model (extra columns on `rustango_users`)
 
 This is how you add your own fields to the user table. The built-in
-tenant `User` has nine fixed columns: `id`, `username`, `password_hash`, `is_superuser`,
+tenant `User` has ten fixed columns: `id`, `username`, `password_hash`, a unique nullable `email`, `is_superuser`,
 `active`, `created_at`, `password_changed_at`, `sessions_revoked_at`, plus a
 `data` JSONB column (a flexible JSON blob) for any extra per-user metadata.
-With the `sso` feature it also has a unique `email`. **For most apps that JSONB
+**For most apps that JSONB
 column is all you need** — no migration, no override, no surprises.
 
 When you want **typed, indexable** columns on `rustango_users` instead,
@@ -1691,7 +1696,7 @@ cargo run -- migrate              # creates rustango_users with your extras
   framework `User` and your `AppUser` makes `makemigrations` ambiguous —
   register `AppUser` alone. This is the main reason Option 2 is for fresh
   projects only; on an existing project, Option 1 avoids the problem.
-- Framework auth and admin code reads the nine core columns by name;
+- Framework auth and admin code reads the ten core columns by name;
   your extra columns are reachable only through
   `AppUser::objects().fetch(...)`.
 
@@ -1976,10 +1981,10 @@ cargo run -- purge-tenant acme           # hard (drops schema/db)
 
 ---
 
-## Tenant-pool tuning (v0.27.7+)
+## Tenant-pool tuning
 
-Database-mode tenants get their own connection pool (a `PgPool` — a set
-of reused database connections), cached by slug in
+Database-mode tenants get their own connection pool (a set
+of reused database connections, on any backend), cached by slug in
 [`TenantPools`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/src/tenancy/pools.rs). By default a
 pool is built **lazily, on the tenant's first request**, unless you turn
 on pre-warming. The settings live on `TenantPoolsConfig`:

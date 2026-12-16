@@ -441,8 +441,8 @@ pub(crate) struct M2MAttr {
     pub(crate) name: String,
     /// Target table (e.g. `"app_tags"`).
     pub(crate) to: String,
-    /// Junction table (e.g. `"post_tags"`).
-    pub(crate) through: String,
+    /// Junction table, or the model that owns it.
+    pub(crate) through: M2MThrough,
     /// Source FK column in the junction table (e.g. `"post_id"`).
     pub(crate) src: String,
     /// Destination FK column in the junction table (e.g. `"tag_id"`).
@@ -452,6 +452,24 @@ pub(crate) struct M2MAttr {
     /// the operator declares the through table as its own
     /// `#[derive(Model)]` struct with extra columns.
     pub(crate) auto_create: bool,
+}
+
+/// `through = "table"` (the migration writer may create it) or
+/// `through = Model` (that model owns the table).
+pub(crate) enum M2MThrough {
+    Table(String),
+    Model(syn::Path),
+}
+
+impl M2MThrough {
+    /// The table name as a const expression.
+    pub(crate) fn table_tokens(&self) -> proc_macro2::TokenStream {
+        let root = crate::rustango_root();
+        match self {
+            Self::Table(t) => quote::quote!(#t),
+            Self::Model(p) => quote::quote!(<#p as #root::__rt::core::Model>::TABLE),
+        }
+    }
 }
 
 /// Parsed form of one `#[rustango(generic_m2m(...))]` declaration —
@@ -2181,11 +2199,12 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                 let mut m2m = M2MAttr {
                     name: String::new(),
                     to: String::new(),
-                    through: String::new(),
+                    through: M2MThrough::Table(String::new()),
                     src: String::new(),
                     dst: String::new(),
                     auto_create: true,
                 };
+                let mut auto_create_set = false;
                 meta.parse_nested_meta(|inner| {
                     if inner.path.is_ident("name") {
                         let s: LitStr = inner.value()?.parse()?;
@@ -2198,8 +2217,12 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                         return Ok(());
                     }
                     if inner.path.is_ident("through") {
-                        let s: LitStr = inner.value()?.parse()?;
-                        m2m.through = s.value();
+                        let v = inner.value()?;
+                        m2m.through = if v.peek(LitStr) {
+                            M2MThrough::Table(v.parse::<LitStr>()?.value())
+                        } else {
+                            M2MThrough::Model(v.parse::<syn::Path>()?)
+                        };
                         return Ok(());
                     }
                     if inner.path.is_ident("src") {
@@ -2215,6 +2238,7 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                     if inner.path.is_ident("auto_create") {
                         let lit: syn::LitBool = inner.value()?.parse()?;
                         m2m.auto_create = lit.value;
+                        auto_create_set = true;
                         return Ok(());
                     }
                     Err(inner.error("unknown m2m attribute (supported: `name`, `to`, `through`, `src`, `dst`, `auto_create`)"))
@@ -2225,8 +2249,19 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                 if m2m.to.is_empty() {
                     return Err(meta.error("m2m requires `to = \"...\"`"));
                 }
-                if m2m.through.is_empty() {
-                    return Err(meta.error("m2m requires `through = \"...\"`"));
+                match &m2m.through {
+                    M2MThrough::Table(t) if t.is_empty() => {
+                        return Err(meta.error("m2m requires `through = \"...\"`"));
+                    }
+                    M2MThrough::Model(p) if auto_create_set => {
+                        return Err(syn::Error::new_spanned(
+                            p,
+                            "`through = Model`: that model owns the table, so drop `auto_create`",
+                        ));
+                    }
+                    // The model creates its own table.
+                    M2MThrough::Model(_) => m2m.auto_create = false,
+                    M2MThrough::Table(_) => {}
                 }
                 if m2m.src.is_empty() {
                     return Err(meta.error("m2m requires `src = \"...\"`"));

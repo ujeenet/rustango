@@ -2414,6 +2414,110 @@ async fn ledger_rows(pool: &Pool, ledger: &str) -> Vec<String> {
         .collect()
 }
 
+/// A non-atomic rollback that fails at its second op is recorded: the next
+/// rollback is refused instead of running the first op again.
+async fn stopped_rollback_is_refused(pool: &Pool) {
+    let (t, ledger) = ("mr_ur_t", "mr_ur_ledger");
+    let marker = format!("{ledger}_unfinished");
+    let dir = fresh(pool, &[t, &marker], ledger).await;
+    let data = |sql: &str, reverse: &str| {
+        Operation::Data(DataOp {
+            sql: sql.into(),
+            reverse_sql: Some(reverse.into()),
+            reversible: true,
+        })
+    };
+    let mig = |name: &str, prev: Option<&str>, atomic: bool, forward| Migration {
+        name: name.into(),
+        created_at: "2026-12-12T00:00:00Z".into(),
+        prev: prev.map(Into::into),
+        atomic,
+        scope: rustango::migrate::MigrationScope::default(),
+        replaces: Vec::new(),
+        merges: Vec::new(),
+        snapshot: Default::default(),
+        forward,
+    };
+    write(
+        dir.path(),
+        &mig(
+            "0001_t",
+            None,
+            true,
+            vec![data(
+                &format!("CREATE TABLE {t} (n INTEGER NOT NULL)"),
+                &format!("DROP TABLE {t}"),
+            )],
+        ),
+    );
+    // Rolled back newest first: the second insert's reverse runs, then the
+    // first one's fails.
+    write(
+        dir.path(),
+        &mig(
+            "0002_fill",
+            Some("0001_t"),
+            false,
+            vec![
+                data(
+                    &format!("INSERT INTO {t} (n) VALUES (1)"),
+                    "DELETE FROM mr_ur_missing",
+                ),
+                data(
+                    &format!("INSERT INTO {t} (n) VALUES (2)"),
+                    &format!("DELETE FROM {t} WHERE n = 2"),
+                ),
+            ],
+        ),
+    );
+    let runner = runner_on(ledger);
+    runner.migrate(pool, dir.path()).await.expect("migrate");
+    let d = pool.dialect().name();
+    let rows = || async {
+        rustango::sql::raw_query_pool::<(i64,)>(
+            &format!("SELECT COUNT(*) FROM {t}"),
+            Vec::new(),
+            pool,
+        )
+        .await
+        .unwrap()[0]
+            .0
+    };
+    let err = runner
+        .unapply(pool, dir.path(), "0002_fill")
+        .await
+        .expect_err("the second reverse fails");
+    assert!(
+        matches!(
+            err,
+            rustango::migrate::MigrateError::PartiallyApplied { applied: 1, .. }
+        ),
+        "{d}: {err:?}"
+    );
+    assert_eq!(rows().await, 1, "{d}");
+    let err = runner
+        .unapply(pool, dir.path(), "0002_fill")
+        .await
+        .expect_err("refused");
+    assert!(
+        matches!(
+            err,
+            rustango::migrate::MigrateError::RollbackUnfinished {
+                applied: 1,
+                total: 2,
+                ..
+            }
+        ),
+        "{d}: {err:?}"
+    );
+    assert!(ledger_rows(pool, ledger)
+        .await
+        .contains(&"0002_fill".to_owned()));
+    for x in [t, &marker, ledger] {
+        drop_table(pool, x).await;
+    }
+}
+
 /// An applied squash with its replaced files still on disk: `migrate
 /// <replaced>` and `unapply <replaced>` are refused and keep every row.
 async fn replaced_targets_are_refused(pool: &Pool) {
@@ -3073,6 +3177,7 @@ tri_dialect_test!(
         refused_downgrade_runs_nothing,
         refused_loose_downgrade_runs_nothing,
         downgrade_over_a_drop_needs_accept_data_loss,
+        stopped_rollback_is_refused,
         fake_initial_checks_the_columns,
         replaced_targets_are_refused,
         embedded_squash_reconciles,

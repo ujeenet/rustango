@@ -28,7 +28,7 @@ use crate::Model;
         list_display = "username, is_superuser, active, created_at",
         search_fields = "username",
         ordering = "username",
-        readonly_fields = "created_at, sessions_revoked_at",
+        readonly_fields = "created_at, joined_at, sessions_revoked_at",
         formfield_overrides = "password_hash: password",
     )
 )]
@@ -73,9 +73,19 @@ pub struct AdminUser {
     #[rustango(help_text = "Off: the account cannot sign in and its sessions end. The row stays.")]
     #[rustango(verbose_name = "Active")]
     pub active: bool,
-    #[rustango(help_text = "When the row was created. Set by the database.")]
+    #[rustango(
+        help_text = "When the account was made, as the app tells it. Imports and edits may change it."
+    )]
     #[rustango(verbose_name = "Created at")]
     pub created_at: chrono::DateTime<chrono::Utc>,
+    /// Set on insert and never rewritten by `save`: SSO drops a link older
+    /// than this, so editing `created_at` cannot strand an account's links.
+    #[rustango(auto_now_add)]
+    #[rustango(
+        help_text = "When the row was inserted. Set by the framework; SSO links older than it are dropped."
+    )]
+    #[rustango(verbose_name = "Joined at")]
+    pub(crate) joined_at: Auto<chrono::DateTime<chrono::Utc>>,
     /// Stamped on logout: sessions issued at or before it are refused, on
     /// every device (#1855).
     #[rustango(
@@ -85,7 +95,7 @@ pub struct AdminUser {
     pub sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-redacted_debug!(AdminUser { id, username, is_superuser, active, created_at, sessions_revoked_at; password_hash });
+redacted_debug!(AdminUser { id, username, is_superuser, active, created_at, joined_at, sessions_revoked_at; password_hash });
 
 // The admin form's password is hashed here, off the runtime.
 fn admin_hash_password<'a>(
@@ -138,8 +148,23 @@ impl AdminUser {
             is_superuser: false,
             active: true,
             created_at: chrono::Utc::now(),
+            joined_at: Auto::Unset,
             sessions_revoked_at: None,
         }
+    }
+
+    /// When the row was inserted; `None` until it is read back.
+    #[must_use]
+    pub fn joined(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.joined_at.get().copied()
+    }
+
+    /// Keep an imported account's original insert time, so its SSO links stay.
+    /// For trusted import code; `save` never rewrites it.
+    #[must_use]
+    pub fn with_joined_at(mut self, at: chrono::DateTime<chrono::Utc>) -> Self {
+        self.joined_at = Auto::Set(at);
+        self
     }
 
     /// Hash the password and build an `AdminUser` ready to insert.

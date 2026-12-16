@@ -1,4 +1,5 @@
 impl ::rustango::__rt::core::Model for RhPost {
+    const TABLE: &'static str = "snap_rh_post";
     const SCHEMA: &'static ::rustango::__rt::core::ModelSchema = &{
         ::rustango::__rt::core::ModelSchema::from_parts(::rustango::__rt::core::ModelSchemaParts {
             name: "RhPost",
@@ -105,6 +106,11 @@ impl ::rustango::__rt::core::Model for RhPost {
         RELS
     }
 }
+const _: () = ::core::assert!(
+    ::rustango::__rt::core::str_eq(< RhPost as ::rustango::__rt::core::Model > ::TABLE, <
+    RhPost as ::rustango::__rt::core::Model > ::SCHEMA.table,),
+    "`Model::TABLE` must equal `SCHEMA.table`",
+);
 impl RhPost {
     /// Start a new `QuerySet` over this model.
     #[must_use]

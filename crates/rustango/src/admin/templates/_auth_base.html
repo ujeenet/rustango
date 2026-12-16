@@ -1,0 +1,64 @@
+<!doctype html>
+{# Sign-in and account pages: the form on the left, a dark panel of
+   facts read from this server's configuration on the right. Shared by
+   the bare admin and the tenant admin. #}
+<html lang="en" data-theme="{{ theme_mode | default(value='auto') }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Sign in{% endblock title %}</title>
+{% if brand_favicon_url %}<link rel="icon" href="{{ brand_favicon_url }}">
+{% else %}<link rel="icon" type="image/png" href="{{ static_url | default(value='/__static__') }}/icon.png">{% endif %}
+<script nonce="{{ csp_nonce }}">
+(function(){try{var t=localStorage.getItem('rustango-theme');if(t==='light'||t==='dark'||t==='auto'){document.documentElement.dataset.theme=t;}}catch(e){}})();
+</script>
+{% include "_theme_head.html" %}
+</head>
+<body>
+{% include "_icons.html" %}
+<main class="split">
+  <section class="split-main">
+    <header class="split-top">
+      <span class="brand">
+        {% if brand_logo_url %}<img class="brand-logo" src="{{ brand_logo_url }}" alt="">
+        {% else %}<img class="brand-logo" src="{{ static_url | default(value='/__static__') }}/icon.png" alt="">{% endif %}
+        <span class="brand-name">{% block brand_name %}{{ brand_name | default(value='Rustango Admin') }}{% endblock brand_name %}</span>
+      </span>
+      {% include "_theme_toggle.html" %}
+    </header>
+    <div class="split-form{% block form_class %}{% endblock form_class %}">
+{% block main %}{% endblock main %}
+    </div>
+    <footer class="split-foot">{% block foot %}<span>{{ brand_tagline | default(value='') }}</span>{% endblock foot %}</footer>
+  </section>
+  <aside class="split-aside" aria-label="Sign-in facts">
+    <div class="aside-top"><span>Control plane</span>{% if brand_tagline %}<span class="acc">{{ brand_tagline }}</span>{% endif %}</div>
+    {% if login_facts and login_facts | length > 0 %}
+    <div class="plane">
+      <div class="plane-head"><span>{{ brand_name | default(value='admin') }}</span><span>auth/session</span></div>
+      <dl>
+        {% for f in login_facts %}
+        <div><dt>{{ f.label }}</dt><dd>{% if f.on is defined %}<span class="{% if f.on %}ok-dot{% else %}off-dot{% endif %}"></span>{% endif %}{{ f.value }}</dd></div>
+        {% endfor %}
+      </dl>
+    </div>
+    <p class="aside-note">Authorized users only. Each value above is read from this server's configuration.</p>
+    {% else %}
+    <p class="aside-note">Authorized users only.</p>
+    {% endif %}
+  </aside>
+</main>
+<script nonce="{{ csp_nonce }}">
+// Show / hide a password field.
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-rustango-pw-toggle]');
+  if (!btn) return;
+  const input = btn.parentElement.querySelector('input');
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+  btn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+});
+</script>
+</body>
+</html>

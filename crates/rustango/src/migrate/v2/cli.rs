@@ -240,7 +240,9 @@ pub(crate) async fn run<W: Write + Send, F: Fleet>(
         crate::cli_args::parse(rest, spec)?;
     }
     match (verb, route) {
-        ("make", _) if value(rest, "--rebase")?.is_some() => rebase(pool, dir, rest, w).await,
+        ("make", _) if value(rest, "--rebase")?.is_some() => {
+            crate::migrate::boxed(|| rebase(pool, dir, rest, w)).await
+        }
         ("make", _) if rest.iter().any(|a| a == "--merge") => {
             let path = super::merge::merge(dir, &app_folder(dir, rest)?).map_err(load)?;
             writeln!(w, "Wrote {}", path.display()).map_err(io)
@@ -249,25 +251,30 @@ pub(crate) async fn run<W: Write + Send, F: Fleet>(
         ("apply", Route::Single(pool)) => {
             // SIGTERM or Ctrl-C: the unit in flight finishes, then it stops (6.11).
             let on_signal = crate::server::shutdown::StopOnSignal::listen();
-            apply(pool, dir, rest, w, on_signal.flag()).await
+            crate::migrate::boxed(|| apply(pool, dir, rest, w, on_signal.flag())).await
         }
         ("down", Route::Single(pool)) => {
             // As `apply`: the unit in flight finishes, the row records `stopped`.
             let on_signal = crate::server::shutdown::StopOnSignal::listen();
-            down(pool, dir, rest, w, on_signal.flag()).await
+            crate::migrate::boxed(|| down(pool, dir, rest, w, on_signal.flag())).await
         }
-        ("status", Route::Single(pool)) => status(pool, dir, rest, w).await,
+        ("status", Route::Single(pool)) => {
+            crate::migrate::boxed(|| status(pool, dir, rest, w)).await
+        }
         ("check", Route::Single(pool)) if rest.iter().any(|a| a == "--drift") => {
-            drift(pool, dir, rest, w).await
+            crate::migrate::boxed(|| drift(pool, dir, rest, w)).await
         }
         // Boxed: the fleet futures are large in debug builds.
-        ("apply", Route::Fleet(f)) => Box::pin(f.apply(dir, rest, w)).await,
-        ("down", Route::Fleet(f)) => Box::pin(f.down(dir, rest, w)).await,
-        ("status", Route::Fleet(f)) => Box::pin(f.status(dir, rest, w)).await,
+        ("apply", Route::Fleet(f)) => crate::migrate::boxed(|| f.apply(dir, rest, w)).await,
+        ("down", Route::Fleet(f)) => crate::migrate::boxed(|| f.down(dir, rest, w)).await,
+        ("status", Route::Fleet(f)) => crate::migrate::boxed(|| f.status(dir, rest, w)).await,
         ("check", Route::Fleet(f)) if rest.iter().any(|a| a == "--drift") => {
-            f.drift(dir, rest, w).await
+            crate::migrate::boxed(|| f.drift(dir, rest, w)).await
         }
-        ("check", _) => check(pool, matches!(route, Route::Fleet(_)), dir, rest, w).await,
+        ("check", _) => {
+            crate::migrate::boxed(|| check(pool, matches!(route, Route::Fleet(_)), dir, rest, w))
+                .await
+        }
         ("sql", _) => {
             // `--dialect` reads nothing; the fleet's backends need the registry.
             let defaults = match route {
@@ -354,11 +361,29 @@ fn make<W: Write>(
         no_rename: args.iter().any(|a| a == "--no-rename"),
         no_split: args.iter().any(|a| a == "--no-split"),
         tenancy: tenancy || args.iter().any(|a| a == "--tenancy"),
+        adopt: args.iter().any(|a| a == "--adopt"),
     };
     crate::migrate::make::check_models()?;
     // Its snapshots hold every scope at once.
     crate::migrate::snapshot::check_unscoped_object_names()?;
-    let (folder, models): (PathBuf, _) = match value(args, "--app")? {
+    let app = value(args, "--app")?;
+    // An app with migrations but no model is most likely one the linker dropped.
+    let apps: Vec<String> = match app {
+        Some(app) => vec![app.to_owned()],
+        None => super::load::load_project(dir)
+            .map_err(load)?
+            .files
+            .iter()
+            .map(|f| f.file.app.clone())
+            .filter(|a| a != "project")
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+    };
+    for line in super::make::seen_report(&super::make::models_seen(app), &apps) {
+        writeln!(w, "{line}").map_err(io)?;
+    }
+    let (folder, models): (PathBuf, _) = match app {
         Some(app) => (
             crate::migrate::file::project_root_of(dir)
                 .join(app)
@@ -405,16 +430,11 @@ async fn prune_gate<F: Fleet>(
     let checkpoint = &super::squash::squash_checkpoint(&project, &folder, id)
         .map_err(load)?
         .file;
-    let app = checkpoint.app.clone();
     match route {
         Route::Single(pool) => {
-            // An alias app's checkpoint is recorded on its own database.
-            let db = checkpoint.database.as_deref().map(alias_pool).transpose()?;
-            let pool = db.as_ref().map_or(pool, |(_, p)| p);
-            let rows = super::ledger::Ledger::default_names().rows(pool).await?;
-            let state = rows
-                .iter()
-                .find(|r| r.app == app && r.id == id)
+            let state = own_row(pool, checkpoint, id)
+                .await?
+                .as_ref()
                 .map(super::ledger::Row::known_state)
                 .transpose()?;
             Ok(super::squash::PruneGate::Here {
@@ -423,6 +443,19 @@ async fn prune_gate<F: Fleet>(
         }
         Route::Fleet(f) => f.prune_gate(dir, &folder, id).await,
     }
+}
+
+/// `file`'s ledger row for `id` on the database it runs on: an alias
+/// app's rows are on its alias, never on `pool`.
+async fn own_row(
+    pool: &Pool,
+    file: &super::format::File,
+    id: &str,
+) -> Result<Option<super::ledger::Row>, MigrateError> {
+    let db = file.database.as_deref().map(alias_pool).transpose()?;
+    let pool = db.as_ref().map_or(pool, |(_, p)| p);
+    let rows = super::ledger::Ledger::default_names().rows(pool).await?;
+    Ok(rows.into_iter().find(|r| r.app == file.app && r.id == id))
 }
 
 /// `squash --prune` once its gate is known.
@@ -479,11 +512,8 @@ async fn rebase<W: Write>(
 ) -> Result<(), MigrateError> {
     let id = value(args, "--rebase")?.unwrap_or_default();
     let folder = app_folder(dir, args)?;
-    let applied = super::ledger::Ledger::default_names()
-        .rows(pool)
-        .await?
-        .iter()
-        .any(|r| r.id == id);
+    let mine = super::merge::leaf_file(&folder, id).map_err(load)?;
+    let applied = own_row(pool, &mine.file, id).await?.is_some();
     let shared = super::merge::on_remote_branch(&folder.join(format!("{id}.json")));
     let force = args.iter().any(|a| a == "--force");
     let path = super::merge::rebase(dir, &folder, id, applied, shared, force).map_err(load)?;
@@ -537,6 +567,8 @@ const MAKE: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
         "--tenancy",
         "--merge",
         "--force",
+        // Hidden: a library's first file over tables an older release made.
+        "--adopt",
     ],
     valued: &[
         "--app",
@@ -737,6 +769,27 @@ pub(crate) async fn apply<W: Write>(
     super::run::refuse_pending_alias_deps(pool, dir, &opts)
         .await
         .map_err(run_err)?;
+    if !opts.dry_run && target.is_none() {
+        let project = super::load::load_project(dir).map_err(load)?;
+        let ledger = super::ledger::Ledger::of(&opts);
+        for (c, _) in pending_contracts(
+            pool,
+            &project,
+            &ledger,
+            opts.chains(),
+            opts.database.as_deref(),
+        )
+        .await?
+        {
+            writeln!(
+                w,
+                "Contract file {} runs now: old code must be gone. To go back, roll the app \
+                 back before this step, not after.",
+                c.file.id
+            )
+            .map_err(io)?;
+        }
+    }
     let report = super::run::migrate(pool, dir, &opts)
         .await
         .map_err(run_err)?;
@@ -908,7 +961,16 @@ pub(crate) async fn status_lines(
     opts: &super::run::Options,
 ) -> Result<Vec<String>, MigrateError> {
     use super::ledger::{ReadState, RowState};
-    let rows = super::ledger::Ledger::of(opts).rows(pool).await?;
+    let ledger = super::ledger::Ledger::of(opts);
+    let rows = ledger.rows(pool).await?;
+    let contracts = pending_contracts(
+        pool,
+        project,
+        &ledger,
+        opts.chains(),
+        opts.database.as_deref(),
+    )
+    .await?;
     let mut out = Vec::new();
     for &chain in opts.chains() {
         for i in super::load::chain(project, chain, opts.database.as_deref()) {
@@ -933,7 +995,54 @@ pub(crate) async fn status_lines(
                 ) => format!(" (state `{raw}`, plan from rustango {})", r.engine_version),
                 _ => String::new(),
             };
+            let note = match contracts.iter().find(|(c, _)| std::ptr::eq(&c.file, f)) {
+                Some((_, Some(secs))) => format!(
+                    "{note} (contract; its expand file was applied {} day(s) ago)",
+                    secs / 86_400
+                ),
+                _ => note,
+            };
             out.push(format!("[{mark}] {}:{}{note}", f.app, f.id));
+        }
+    }
+    Ok(out)
+}
+
+/// The pending contract files of `chains`, each with the seconds since its
+/// last expand parent was applied (`None` while one is pending).
+///
+/// # Errors
+/// Reading the ledger.
+pub(crate) async fn pending_contracts<'p>(
+    pool: &Pool,
+    project: &'p super::load::Project,
+    ledger: &super::ledger::Ledger,
+    chains: &[Target],
+    db: Option<&str>,
+) -> Result<Vec<(&'p super::load::Loaded, Option<i64>)>, MigrateError> {
+    let ages = ledger.applied_ages(pool).await?;
+    let age = |app: &str, id: &str| {
+        ages.iter()
+            .find(|(a, i, _)| a == app && i == id)
+            .map(|(_, _, s)| s.unwrap_or(0))
+    };
+    let mut out = Vec::new();
+    for &chain in chains {
+        for i in super::load::chain(project, chain, db) {
+            let l = &project.files[i];
+            if l.file.phase != super::format::Phase::Contract
+                || age(&l.file.app, &l.file.id).is_some()
+            {
+                continue;
+            }
+            let since = l
+                .file
+                .parents
+                .iter()
+                .map(|p| age(&l.file.app, p))
+                .collect::<Option<Vec<i64>>>()
+                .and_then(|a| a.into_iter().min());
+            out.push((l, since));
         }
     }
     Ok(out)
@@ -946,10 +1055,10 @@ async fn check<W: Write>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), MigrateError> {
+    crate::migrate::make::check_models()?;
     if args.iter().any(|a| a == "--drift") {
         return drift(pool, dir, args, w).await;
     }
-    crate::migrate::make::check_models()?;
     // Its snapshots hold every scope at once.
     crate::migrate::snapshot::check_unscoped_object_names()?;
     // The project app, then each app with files of its own.
@@ -1015,13 +1124,28 @@ async fn drift<W: Write>(
         Some(other) => return Err(usage(format!("--target {other}: `registry` or `tenant`"))),
     };
     // Files that do not load are refused, as on every other verb.
-    super::load::load_project(dir).map_err(load)?;
+    let project = super::load::load_project(dir).map_err(load)?;
     let Some(found) = drift_lines(pool, target).await? else {
         writeln!(w, "{NOTHING_APPLIED}").map_err(io)?;
         return Ok(());
     };
     for m in &found {
         writeln!(w, "{m}").map_err(io)?;
+    }
+    // Not drift: the applied state has the default until the contract runs.
+    let ledger = super::ledger::Ledger::default_names();
+    for (c, _) in pending_contracts(pool, &project, &ledger, &[target], None).await? {
+        for e in &c.file.operations {
+            if let Some((table, column)) = super::make::drops_default(&e.op) {
+                writeln!(
+                    w,
+                    "note: `{table}.{column}` keeps a temporary default until contract file \
+                     {} runs",
+                    c.file.id
+                )
+                .map_err(io)?;
+            }
+        }
     }
     if !found.is_empty() {
         return Err(MigrateError::Validation(format!(

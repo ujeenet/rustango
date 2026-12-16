@@ -37,7 +37,7 @@ C'est presque toujours ce que vous voulez, et c'est pour cela que la commande d'
 Cela vaut la peine de le savoir lorsque vous voulez délibérément une version plus ancienne — pour coller à un projet qui y est déjà, ou pour reproduire un rapport. Épinglez le générateur, pas le projet :
 
 ```sh
-cargo install cargo-rustango --version 0.57.0
+cargo install cargo-rustango --version 0.96.0
 ```
 
 Vérifiez laquelle vous avez avec `cargo rustango --version`. Mettre à jour plus tard, c'est la même commande avec `--force`, et cela n'affecte que les projets que vous générez ensuite — l'épinglage d'un projet existant est une ligne dans son propre `Cargo.toml`, que vous modifiez vous-même.
@@ -48,13 +48,13 @@ Vérifiez laquelle vous avez avec `cargo rustango --version`. Mettre à jour plu
 
 ```sh
 cargo rustango new <name> [--template api|fullstack|tenant]
-                          [--backend postgres|sqlite|mysql]
+                          [--backend postgres|sqlite|mysql|mariadb]
                           [--features <liste>]
 ```
 
 - **`<name>`** — le nom du projet (et de la crate). Il doit s'agir d'un nom de crate Cargo valide (`[A-Za-z_][A-Za-z0-9_-]*`), et le répertoire cible ne doit pas déjà exister.
 - **`--template` / `-t`** — quel template utiliser pour l'échafaudage (par défaut : **fullstack**).
-- **`--backend` / `-b`** — sur quelle base de données le projet tourne (par défaut : **postgres**).
+- **`--backend` / `-b`** — sur quelle base de données le projet tourne (par défaut : **postgres**). `mariadb` compile avec le driver `mysql` et tourne sur un serveur de dev MariaDB ; un projet MariaDB reste sur le moteur de migrations v1 (`makemigrations`, `migrate`), car le moteur v2 demande MySQL 8.0.16+.
 - **`--features` / `-F`** — fonctionnalités **Rustango** supplémentaires, séparées par des virgules ou des espaces.
 - **`--alias rgo`** — nommer la dépendance `rgo` au lieu de `rustango` (voir [Un nom plus court](#un-nom-plus-court--rgo)).
 - **`--interactive` / `-i`** — choisir dans des menus à la place. Un `cargo rustango new` nu sur un terminal fait de même.
@@ -151,6 +151,8 @@ Un template active un ensemble raisonnable ; `--features` ajoute les options qu'
 | `test-client` | Client HTTP de test en processus, sans l'admin |
 | `testkit` / `test_utils` | Constructeurs de schéma, fabriques et constructeurs réservés aux tests |
 
+Avec `csrf`, le `main.rs` généré appelle `.with_csrf()`, qui couvre toutes les routes : un client Bearer ou JSON sans cookie CSRF reçoit `403`. Remplacez-le par `.with_csrf_config(CsrfConfig::default().token_api_prefix("/api"))` (votre préfixe d'API) pour que ces appels n'aient pas besoin de jeton. Voir [Sécurité](security.md#se-protéger-contre-le-csrf).
+
 `--features tenancy` seul choisit `--template tenant` ; avec un autre template il est refusé, car seul le `main.rs` du template tenant sert la multi-tenancy. `cargo rustango new --help` affiche cette liste. Les backends ne sont **pas** valides ici — passez par `--backend`. En nommer un comme fonctionnalité est refusé : cela figerait ce backend pour de bon, hors de portée de l'interrupteur `[features]` du projet.
 
 ### Un nom plus court : `rgo`
@@ -163,7 +165,7 @@ cargo rgo new shop --alias rgo
 
 ```toml
 [dependencies]
-rgo = { package = "rustango", version = "0.95", default-features = false, features = ["batteries"] }
+rgo = { package = "rustango", version = "0.96", default-features = false, features = ["batteries"] }
 
 [features]
 postgres = ["rgo/postgres"]

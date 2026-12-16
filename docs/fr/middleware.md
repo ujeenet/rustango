@@ -69,6 +69,7 @@ Il existe deux formes, et vous utiliserez les deux :
    | `forms::csrf::CsrfLayer` | Bloque les envois de formulaire falsifiés | [Protection CSRF](#protection-csrf) |
    | `i18n::middleware::LocaleMiddleware` | Choisit la langue de chaque requête | [Middleware sensible à la locale](#middleware-sensible-à-la-locale) |
    | `auth::hmac_auth::HmacAuthLayer` | Vérifie les requêtes signées | [Signature de requêtes HMAC](auth-hmac.md) |
+   | `auth::session_store::SessionLayer` | Charge et enregistre la session côté serveur | [Sessions](auth-sessions.md) |
    | `cache::page::CachePageLayer` | Met en cache des réponses GET entières | [Mettre en cache des pages entières](caching.md#mettre-en-cache-des-pages-entières) |
    | `middleware::tracing_layer::TracingLayer` | Enveloppe chaque requête dans un span `tracing` | [Spans de requête](logging.md#spans-de-requête-et-opentelemetry) |
    | `orm::signals::request::RequestSignalsLayer` | Déclenche `request_started` / `request_finished` | [Cycle de vie de la requête](orm.md#cycle-de-vie-de-la-requête) |
@@ -173,7 +174,7 @@ portée pour obtenir la méthode.
 | [Journal d'accès](logging.md#le-journal-daccès) (PII expurgées) | `AccessLogLayer` | `.access_log(..)` |
 | Spans `tracing` | `TracingLayer` | `.layer(..)` |
 | En-tête `Server-Timing` | `ServerTimingLayer` | `.server_timing(..)` |
-| IP client réelle (derrière des proxys) | `RealIpLayer` | `.real_ip(..)` |
+| IP client réelle (derrière des proxys) | `RealIpLayer` | `.real_ip(..)` ; lisez-la avec l'extracteur `ClientAddr` |
 | Signaux de requête (`request_started` / `request_finished`) | `RequestSignalsLayer` | `.layer(..)` |
 | **Contenu & réponse** | | |
 | Compression gzip/br | `CompressionLayer` | `.compression(..)` |

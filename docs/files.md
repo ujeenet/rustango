@@ -272,6 +272,8 @@ pub async fn upload_avatar(
 turns it on, so this builds as is. Add `"multipart"` to the `axum` features in
 your `Cargo.toml` too, so your code names what it uses.
 
+**CSRF and uploads.** With the `csrf` layer on, a multipart upload form needs the token in the `X-CSRF-Token` header: `{{ csrf_input | safe }}` alone is refused with `403`, because `_csrf` is read only from urlencoded bodies. Read the `rustango_csrf` cookie in JavaScript and send it with `fetch`, or set `hx-headers` with HTMX. See [Security](security.md#protecting-against-csrf).
+
 ### 3. Create the storage and mount the route
 
 Build the storage once, next to the router that uses it. Add this to
@@ -721,22 +723,6 @@ schema ships as a **system migration** and is created — per tenant, when the
 `media` feature is enabled — the same way as the rest of the framework's own
 tables, whenever you run `migrate` / provision a tenant. There is no lazy
 "create on first use" step; if the feature is off, the tables are never created.
-
-> **Upgrading from before 0.51.** Earlier versions created the media tables
-> lazily via an `ensure_table` DDL call rather than a migration. On the first
-> `migrate` (or tenant provision) after upgrading, the framework **auto-reconciles**:
-> because the tables already exist, the generated media migration is recorded in
-> the system-migration ledger *without* re-running its `CREATE TABLE`, and your
-> existing rows are left untouched. **No manual step is required** — the upgrade
-> that would otherwise fail with `relation already exists` / `table already exists`
-> now just works.
->
-> **Upgrade to 0.51.2 or later, not 0.51.1.** 0.51.0 moved the media tables onto
-> system migrations and 0.51.1 claimed this reconcile — cross-version testing
-> against real 0.46–0.50 databases showed neither worked, and **both are yanked**.
-> The reconcile guard demanded a migration be purely `CreateTable`, while a
-> generated initial migration is tables *and* indexes, so it bailed on every real
-> one. 0.51.2 is the release where this actually fires.
 
 ---
 

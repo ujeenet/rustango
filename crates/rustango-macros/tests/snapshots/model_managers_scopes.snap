@@ -1,4 +1,5 @@
 impl ::rustango::__rt::core::Model for Scoped {
+    const TABLE: &'static str = "snap_scoped";
     const SCHEMA: &'static ::rustango::__rt::core::ModelSchema = &{
         ::rustango::__rt::core::ModelSchema::from_parts(::rustango::__rt::core::ModelSchemaParts {
             name: "Scoped",
@@ -126,6 +127,11 @@ impl ::rustango::__rt::core::Model for Scoped {
         })
     };
 }
+const _: () = ::core::assert!(
+    ::rustango::__rt::core::str_eq(< Scoped as ::rustango::__rt::core::Model > ::TABLE, <
+    Scoped as ::rustango::__rt::core::Model > ::SCHEMA.table,),
+    "`Model::TABLE` must equal `SCHEMA.table`",
+);
 impl Scoped {
     /// Start a new `QuerySet` over this model.
     #[must_use]

@@ -171,6 +171,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::tenancy::decommission` | Baja y purga de inquilinos |
 | `rustango::tenancy::first_admin` | El primer admin de un inquilino nuevo y su enlace |
 | `rustango::tenancy::login` | Campo de inicio de sesión de los usuarios del inquilino y comprobaciones de email |
+| `rustango::tenancy::logins` | Logins de base de datos de los inquilinos: adopción, rotación, objetos definer |
 | `rustango::tenancy::migrate_run` | Migraciones por inquilino |
 | `rustango::tenancy::operation` | Purga y rotación de contraseña de inquilinos |
 | `rustango::tenancy::operator_console` | Consola de operador |
@@ -182,6 +183,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::tenancy::server_admin` | Bases de datos de inquilino en un servidor guardado |
 | `rustango::tenancy::sso` | SSO de inquilino |
 | `rustango::tenancy::sweep` | Barridos de retención |
+| `rustango::tenancy::totp` | Dispositivos de dos factores de los usuarios del tenant y paso del código |
 | `rustango::viewset` | ViewSets montados con escrituras abiertas |
 
 Los cambios en la consola van también a
@@ -209,9 +211,7 @@ filas de arriba y conservan su target cuando el código se mueve.
 | `compact` | Desarrollo — línea única más concisa, campos de span al final | `.with_format(Format::Compact)` |
 | `json` | Producción — un objeto por evento, para Loki / CloudWatch / Datadog | `.json()` |
 
-Los cuatro se renderizan de forma distinta, cosa que no siempre fue así: antes,
-`install()` no llamaba ni a `.pretty()` ni a `.compact()`, así que ambos valores
-producían la salida `full`.
+Los cuatro se renderizan de forma distinta.
 
 ### Color
 
@@ -485,9 +485,7 @@ incluidos los del ORM — los lleva en su contexto de span, sin que ningún
 subsistema sepa qué es un inquilino.
 
 **`Cli` la instala por ti**, en cada camino de servicio, junto con el access
-log. Antes, nada en el framework la montaba, así que un `tracing::info!` en un
-handler no tenía span que lo envolviera — ni inquilino, ni correlación — y por
-eso los logs de los handlers se leían como líneas sueltas y sin contexto.
+log.
 
 `[logging] access_log = false` desactiva **solo el access log**. El span de
 petición y la cabecera `X-Request-Id` siguen montados. Ese ajuste nombra el log,

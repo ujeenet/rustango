@@ -130,7 +130,9 @@ Tout est contrôlé par `#[serializer(...)]` sur chaque champ. L'ensemble comple
 | `skip` | `Default::default()` — à définir soi-même | oui | non |
 | `method = "fn"` | appelle `Self::fn(&model)` | oui | non |
 | `nested` | parcourt une FK → `Child::from_model(parent)` | oui | non |
-| `nested(strict)` | idem, mais panique si la FK n'a pas été chargée | oui | non |
+| `nested(strict)` | idem, mais `from_model` panique si la FK n'a pas été chargée (un ViewSet rend `null` à la place) | oui | non |
+| `requires_perm = "codename"` | sortie et entrée seulement pour un appelant qui détient le codename ; voir [ViewSets](viewsets.md) | selon l'appelant | selon l'appelant |
+| `method = "fn", context` | la méthode reçoit aussi l'appelant : `fn(&Model, &SerializerContext)` | oui | non |
 | `many = ChildSer` | initialise `Vec::new()` ; remplir via `set_<field>(&[Child])` | oui | non |
 | `slug = "name"` | clone `model.<source>.value()?.name` | oui | non |
 | `validate = "fn"` | validateur par champ exécuté par `validate(&self)` | s/o | s/o |
@@ -538,6 +540,14 @@ et un fichier existant n'est jamais écrasé. Enregistrer ensuite le module :
 `pub mod post_serializer;` dans `src/lib.rs` (ou `mod post_serializer;` dans
 `src/main.rs` quand le projet n'a pas de `lib.rs`). La commande affiche la ligne
 à ajouter.
+
+---
+
+## Permissions, contexte et prefetch
+
+Deux choses exigent la feature `tenancy`. `#[serializer(requires_perm = "codename")]` retire le champ de la sortie sauf si l'utilisateur connecté détient le codename, et une écriture qui l'envoie reçoit `403`. `#[serializer(method = "fn", context)]` reçoit un `SerializerContext` avec l'utilisateur et ses codenames. Les deux lisent l'utilisateur qu'un ViewSet prend dans la requête ; sans `tenancy`, il n'existe pas : un champ `requires_perm` est donc toujours masqué et une écriture qui l'envoie toujours en `403`, même pour un superuser. `context` ne voit pas non plus d'utilisateur. Utilisez-les avec un ViewSet sur `tenant_router` (voir [ViewSets](viewsets.md)).
+
+Un champ `nested` ou `many` lit des relations que la requête a déjà chargées : ajoutez `select_related` / `prefetch_related` sur le ViewSet (voir [ViewSets](viewsets.md)) ; une relation non chargée donne `null` ou une liste vide.
 
 ---
 

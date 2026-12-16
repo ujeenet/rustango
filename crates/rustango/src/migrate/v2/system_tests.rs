@@ -44,11 +44,54 @@ fn shipped_system_files_match_the_models() {
     }
 }
 
+/// A backfilled column ships as adopt (no default, nullable), default, copy,
+/// NOT NULL: SQLite refuses the default on ADD, PG/MySQL would stamp every
+/// old row, and a row an old writer inserts after the copy needs the default.
+#[cfg(all(feature = "tenancy", feature = "admin"))]
+#[test]
+fn backfilled_columns_add_bare_then_default_then_copy_then_not_null() {
+    for (app, table) in [
+        ("rustango_auth_joined", "rustango_users"),
+        ("rustango_admin_joined", "rustango_admin_users"),
+    ] {
+        let (_, _, text) = FILES.iter().find(|(a, _, _)| *a == app).expect(app);
+        let v: serde_json::Value = serde_json::from_str(text).unwrap();
+        let ops = v["operations"].as_array().unwrap();
+        let kinds: Vec<&str> = ops.iter().map(|o| o["op"].as_str().unwrap()).collect();
+        assert_eq!(
+            kinds,
+            ["adopt_column", "alter_column", "data_sql", "alter_column"],
+            "{app}"
+        );
+        let add = &ops[0]["column"];
+        assert_eq!(add["column"], "joined_at", "{app}");
+        assert_eq!(add["nullable"], true, "{app}: {add}");
+        assert!(
+            add.get("default").is_none() && add.get("portable_default").is_none(),
+            "{app}: the add carries a default: {add}"
+        );
+        assert_eq!(ops[1]["changes"]["portable_default"]["to"], "now", "{app}");
+        assert!(ops[1]["changes"].get("nullable").is_none(), "{app}");
+        let up = ops[2]["up"]["any"].as_str().unwrap();
+        assert!(
+            up.contains("{{c:created_at}}") && up.contains(table),
+            "{app}: {up}"
+        );
+        assert_eq!(
+            ops[3]["changes"],
+            serde_json::json!({"nullable": {"from": true, "to": false}}),
+            "{app}"
+        );
+    }
+}
+
 /// Deployed ledgers store these ids: a rename here is a new app.
 const SHIPPED_APPS: &[&str] = &[
+    "rustango_admin_joined",
     "rustango_admin_sso",
     "rustango_admin_user",
     "rustango_audit",
+    "rustango_auth_joined",
     "rustango_contenttypes",
     "rustango_contenttypes_natural_key",
     "rustango_media",
@@ -57,25 +100,38 @@ const SHIPPED_APPS: &[&str] = &[
     "rustango_sso",
     "rustango_sso_link",
     "rustango_sso_policy_models",
+    "rustango_sso_policy_pages",
     "rustango_sso_provider",
+    "rustango_sso_provider_pages",
+    "rustango_sso_signup_approval",
     "rustango_tenancy_agents",
     "rustango_tenancy_auth",
     "rustango_tenancy_auth_backends",
     "rustango_tenancy_auth_registry",
     "rustango_tenancy_db_server_registry",
     "rustango_tenancy_org_host_registry",
+    "rustango_tenancy_org_login_generation",
     "rustango_tenancy_org_registry",
     "rustango_tenancy_permissions",
     "rustango_tenancy_provision_store_registry",
     "rustango_tenancy_role_managed",
     "rustango_tenancy_siblings_registry",
+    "rustango_tenancy_sso_pending_signups",
     "rustango_tenancy_sso_registry",
+    "rustango_tenancy_sso_registry_central",
+    "rustango_tenancy_sso_registry_pages",
+    "rustango_tenancy_sso_signup_approval_registry",
     "rustango_tenancy_used_jti_registry",
+    "rustango_tenancy_user_totp",
 ];
 
 /// Checksums deployed ledgers hold for each `0001_initial`: a shipped file
 /// never changes; a model change ships a new file or app.
 const SHIPPED_CHECKSUMS: &[(&str, &str)] = &[
+    (
+        "rustango_admin_joined",
+        "f9df7f2c1c86bb3ce185675773a70a7ec9b7ca195f03106a09209c98db2df8f3",
+    ),
     (
         "rustango_admin_sso",
         "1964a19e3e3ca653651c14eeab056ee2b12ec8029caed592805f9209b841643f",
@@ -87,6 +143,10 @@ const SHIPPED_CHECKSUMS: &[(&str, &str)] = &[
     (
         "rustango_audit",
         "384a670612f8bee9aaafd08f97d833543a29df1094da417ba7dcf56b4bfa98f1",
+    ),
+    (
+        "rustango_auth_joined",
+        "46de3993ed07165de254f30e823b9c4a1304885e75a4e8689ac0ac3b290b55ed",
     ),
     (
         "rustango_contenttypes",
@@ -121,8 +181,20 @@ const SHIPPED_CHECKSUMS: &[(&str, &str)] = &[
         "022e6ed208a1ba587ed04a21f5aca3c31b1b504f99df66bebcbbc3433ff52a0f",
     ),
     (
+        "rustango_sso_policy_pages",
+        "94e12e5b09e2613a79eaea536776e617b2d6dbe1b234f042f5decd77bee6c156",
+    ),
+    (
         "rustango_sso_provider",
         "1db8da9e3f194f12c05d00106de707bf3e30f331d7fe7e0883619d126b8317e0",
+    ),
+    (
+        "rustango_sso_provider_pages",
+        "21c6e4dc8e98dde01d2e0b6101d20afb9fae2cc95dd34cf8f4c00685031fb5de",
+    ),
+    (
+        "rustango_sso_signup_approval",
+        "7dc404058c49e314aa5a9f9a7e47c21c13f6ca29fafe71be925f947a76a81a3e",
     ),
     (
         "rustango_tenancy_agents",
@@ -149,6 +221,10 @@ const SHIPPED_CHECKSUMS: &[(&str, &str)] = &[
         "32ed641d6f0cba923c7aef68eea87a115f4a5cbf7a44f6a85dc574f294447177",
     ),
     (
+        "rustango_tenancy_org_login_generation",
+        "d84f090d5f213d63bfaa4db061bb3d6b457a82fec55a3b5e5fbfea0f646be13b",
+    ),
+    (
         "rustango_tenancy_org_registry",
         "b938529d874b4d66bf3925d69b1521ffc2c434d94485510305afe29a3749b9d3",
     ),
@@ -165,12 +241,32 @@ const SHIPPED_CHECKSUMS: &[(&str, &str)] = &[
         "4f520256798370e92b24b93d2929988830b7ca02b61bee766cdbcb29ce1f536f",
     ),
     (
+        "rustango_tenancy_sso_pending_signups",
+        "d8bb6162facd72b47b392a5dc85a3e39d9fa3860baba32367f354723114faeab",
+    ),
+    (
         "rustango_tenancy_sso_registry",
         "9b913ceb13ba27e56439f1ad71b5f226aa6c185a3c55e97318c6f8087c194f79",
     ),
     (
+        "rustango_tenancy_sso_registry_central",
+        "90e9633012524bb4ab8ee18e7f07cdbe5843c5fda9fa71f4f091734c25dd35c4",
+    ),
+    (
+        "rustango_tenancy_sso_registry_pages",
+        "b33ef72315a03ee2ca4f560c2a6e5ccfbccb8905df04f5e38f3e1cdf4c992c5b",
+    ),
+    (
+        "rustango_tenancy_sso_signup_approval_registry",
+        "099977280a2085ae378c0ab06adc1fdf476e4ffc4c795e861973fab8e28451e6",
+    ),
+    (
         "rustango_tenancy_used_jti_registry",
         "1343371b5bc704ff224fa859083957bd7fdd3d02bd9d2bc8f5350ee9d216e69d",
+    ),
+    (
+        "rustango_tenancy_user_totp",
+        "672b92534eee8380eee9352a263da0804cc754c704d915aec6a637074e2b650f",
     ),
 ];
 
@@ -222,7 +318,7 @@ fn every_framework_table_has_a_system_app_id() {
         .into_iter()
         .map(|e| e.schema)
         .filter(|s| {
-            s.table.starts_with(super::super::make::FRAMEWORK_PREFIX) && s.managed && !s.is_view
+            crate::migrate::library::TableOwner::is_framework(s.table) && s.managed && !s.is_view
         })
         .map(|s| s.table)
         .filter(|t| super::gen::app_id(t).is_none())

@@ -1,5 +1,7 @@
 # The admin
 
+> **Watch the demo:** [The admin in 8 minutes](https://www.youtube.com/watch?v=JYdRTRmiBA0): two models with an admin block, migrations and demo data, sign-in, filters, a form error fixed and saved, a bulk action, and a staff admin with fewer permissions.
+
 **Rustango** generates a complete admin UI from your models — a ready-made
 back-office for your data, with **zero per-model boilerplate**. Add
 `#[derive(Model)]`, mount the admin once, and every model gets
@@ -167,6 +169,10 @@ headers do not sort, and `?sort=` is ignored.
 
 **Pagination.** `list_per_page` sets the page size; navigate with `?page=N`.
 A page past row 100 000 (list and audit log) answers 400; narrow it with search or filters.
+Totals are bounded: a list counts at most `count_cap` rows (default 10 000,
+`Builder::count_cap(n)`). Past it the header shows "10,000+ rows", the pager has
+no last page, and facets list values without counts (bools and choices from the
+schema, FK values from the target table).
 For very large tables, register them with `Builder::skip_count_for([...])` to
 skip the `SELECT COUNT(*)` (the pager then shows "Page N" without a grand
 total); a per-request `?count=skip` does the same ad hoc. Such a table also
@@ -497,6 +503,7 @@ so a later reactivation revives no old cookie.
 | `.title(s)` / `.subtitle(s)` | Sidebar header text. |
 | `.brand_logo_url(url)` | Logo rendered above the title. |
 | `.brand_name(s)` / `.brand_tagline(s)` | Per-tenant overrides of title/subtitle. |
+| `.primary_color("#2c6fb0")` | Brand colour: buttons, links and the active nav item. Text on it turns dark when white would be hard to read. |
 | `.tenant_brand_css(css)` | A pre-built `:root{…}` CSS-variable block, inlined for per-tenant palettes. |
 | `.from_settings(pool, &settings)` | Build branding + visibility from your config file's `[admin]` / `[brand]` sections; see below. |
 
@@ -527,16 +534,18 @@ read_only_tables = ["orders"]
 | `url_prefix` | `/__admin` | `[routes] admin_url` | Prefix of every admin link. Nest the router at the same path: `Builder::settings_prefix(&settings)` returns it, and the scaffold falls back to `/admin` |
 | `allowed_tables` | `[]`, every model | | Same as `show_only` |
 | `read_only_tables` | `[]` | | Same as `read_only` |
-| `require_access_admin` | `true` | | Tenant admin only: a non-superuser needs `auth.access_admin` to enter, else a 403. `false` lets every active user in, limited to their table permissions |
+| `require_access_admin` | `true` | | Tenant admin only: `true` is `ConsoleAccess::AccessAdmin` (a non-superuser needs `auth.access_admin`, else a 403), `false` is `AnyActiveUser` (every active user, limited to their table permissions) |
 
 A tenancy app (`Cli::tenancy()`) applies `title`, `subtitle`, `url_prefix`,
 `allowed_tables` and `read_only_tables` to the tenant admin too.
 
 `[brand]` also styles the built-in error pages, which `[errors]` turns on; see [Error pages](html-views.md#error-pages).
 
-`[brand] primary_color` does not tint this admin either; it is for the
-[operator console](operator-console.md#branding). The session cookie is
-`Secure` unless `[security] secure_cookies = false`.
+`[brand] primary_color` tints this admin, the operator console and the error
+pages. Through `Cli` and
+`Builder::from_settings` the session cookie is `Secure` unless
+`[security] secure_cookies = false`. A bare `Builder::new` is `Secure` only on
+the prod tier, so call `.secure_cookies(true)` there.
 
 The scaffold's `config/dev_settings.toml` sets `[brand] tagline = "dev"`,
 which shows here as the subtitle; see
@@ -548,6 +557,73 @@ from your app: put it at `assets/acme-logo.png`, add
 and set `logo_url = "/static/acme-logo.png"`. The admin and the static mount
 share a host, so a path works. A full URL to a CDN works too.
 `[brand] logo_path` is for the operator console only; this admin ignores it.
+
+### Colours, fonts and the theme
+
+All built-in pages share one theme: the admin, the tenant login, the operator
+console, the error pages, the welcome page and the debug pages. It is two files
+in `styles/`:
+
+- `tokens.css` holds every design token as a CSS custom property: colours
+  (`--rg-bg`, `--rg-fg`, `--rg-primary`, …, light and dark side by side through
+  `light-dark()`), fonts (`--rg-font-body`, `--rg-font-head`, `--rg-font-mono`),
+  type sizes (`--rg-fs-xs` … `--rg-fs-2xl`), spacing (`--rg-s1` … `--rg-s7`),
+  radius (`--rg-r1` … `--rg-r4`), shadows (`--rg-shadow-1` … `-3`) and stacking
+  (`--rg-z-*`).
+- `theme.css` holds the component rules and reads only those tokens.
+
+No other template or Rust string holds a `<style>` block, a `style="…"`
+attribute or a colour; a test fails if one does.
+
+**Your own theme.** Point `[theme] css` at a stylesheet, or call
+`Builder::theme_css(css)`, or `rustango::theme::set_css(css)` in code. It loads
+after the built-in theme on every page, so overriding a token restyles them all:
+
+```toml
+[theme]
+css = "static/theme.css"
+```
+
+```css
+/* static/theme.css */
+:root {
+  --rg-brand: #0f766e;
+  --rg-r2: 2px;
+  --rg-font-body: "Inter", system-ui, sans-serif;
+}
+```
+
+The file is read once at boot and served as `theme-override.css?v=<hash>` next
+to `theme.css`; pages that inline the theme (error pages, welcome) inline it
+too. A file that contains `</style` is refused. `[brand] primary_color` stays as
+the shortcut for `--rg-brand`; the hover, soft and dark shades derive from it.
+Template block overrides still work on top.
+
+The theme follows the system (`auto`) until the user picks light or dark with
+the button in the top bar; the choice is kept in `localStorage`. The tokens need
+a browser from 2024 or later (`light-dark()`, relative colours).
+
+`theme.css` is served under the static URL (`/__static__` by default) with its
+fonts: Instrument Sans, Red Hat Text and Spline Sans Mono, latin subset,
+self-hosted under the SIL Open Font License (`fonts/OFL.txt` sits next to
+them). Nothing loads from a CDN. Every font stack falls back to the system
+fonts. Links carry `?v=<hash>`, so the files are cached for a year and a new
+build gets new URLs. If you point `static_url` at another host, serve
+`theme.css`, `theme-override.css` and `fonts/` from there too.
+
+**Strict CSP.** The stylesheets and fonts are same-origin, so
+`default-src 'self'` covers them. The brand colour is an inline `<style>` and
+the scripts inline `<script>` tags, each with the request's nonce. No page uses
+a `style="…"` attribute or an inline event handler.
+
+After a create, save, delete or bulk action the next page shows a short
+confirmation that hides itself after five seconds. The redirect carries a fixed
+code (`?_notice=saved`), never text, so a crafted link can only show one of
+the stock messages.
+
+The sign-in page lists facts read from this server's configuration: sign-in
+methods, two-factor, the session cookie flags and the audit log. It never shows
+the version; the home page does, after sign-in.
 
 ### The tenant admin
 
@@ -562,9 +638,13 @@ a demo or trusted intranet, where any visitor can read and write the tenant.
 Without either, `build()` does not compile; the reason is logged at boot.
 `server::Builder` and `Cli` add the session for you.
 
-With a session, a non-superuser enters only with `auth.access_admin`
-(directly or through a role); without it they get a 403. Opt out with
-`.require_access_admin(false)` or `[admin] require_access_admin = false`.
+With a session, `.console_access(ConsoleAccess::..)` decides who enters:
+`AccessAdmin` (default: superusers and holders of `auth.access_admin`, directly
+or through a role), `SuperusersOnly` or `AnyActiveUser` (limited to table
+permissions; also `[admin] require_access_admin = false`). Others get a 403. A
+password or SSO sign-in that lands on the admin is refused at once, with no
+session; one that lands on an app page (`next` or a landing rule) keeps its
+session for `SessionUser`, and the admin still answers 403.
 In the roles, role permissions, user roles and user permissions tables a
 non-superuser grants or revokes only codenames they hold, assigns only roles
 whose codenames they all hold, and never changes their own roles or grants.
@@ -605,6 +685,7 @@ Every method on `admin::Builder` (each returns `Self` for chaining unless noted)
 | `show_only([tables])` | Whitelist which tables appear; others 404 and are hidden. |
 | `read_only([tables])` | Render those tables but forbid create/edit/delete. |
 | `read_only_all()` | Mark **every** table read-only. |
+| `count_cap(n)` | Most rows a list or the audit log counts (default 10 000); above it, "N+ rows". |
 | `skip_count_for([tables])` | Skip `COUNT(*)` on huge tables (pager shows "Page N"). |
 | `view_hook_scan_cap(rows)` | How many rows the list scans through `view` hooks before it withholds the rest. Default 10 000. |
 | `with_user_perms([codenames])` | Gate tables on `{table}.view/add/change/delete`. |
@@ -616,6 +697,7 @@ Every method on `admin::Builder` (each returns `Self` for chaining unless noted)
 | `brand_logo_url(url)` | Logo above the title. |
 | `brand_favicon_url(url)` | Favicon URL; unset keeps the bundled icon. |
 | `brand_name(s)` / `brand_tagline(s)` | Per-tenant brand overrides. |
+| `primary_color(hex)` | Brand colour; sets the `--rg-brand` token. |
 | `tenant_brand_css(css)` | Per-tenant CSS-variable block. |
 | `impersonated_by(operator_id)` | Render an impersonation banner (operator console). |
 | `tenant_mode()` | Hide registry-scoped models (set automatically for tenant admins). |

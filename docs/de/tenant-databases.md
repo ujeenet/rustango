@@ -3,13 +3,13 @@
 Ein Tenant im Datenbankmodus kann eine eigene Datenbank-URL mitbringen, oder
 rustango legt die Datenbank für ihn an. Diese Seite zeigt den zweiten Weg von
 Anfang bis Ende: Server speichern, testen, Tenants darauf anlegen, ihre
-Passwörter rotieren, sie löschen.
+ihre Logins verwalten, sie löschen.
 
 rustango legt für jeden Tenant eine Datenbank mit dem Slug als Namen an und
-einen eigenen Login mit Zufallspasswort, der nur auf diese Datenbank Rechte
-hat. Beides wird in `rustango_tenant_databases` festgehalten. Nur eine
-festgehaltene Datenbank wird von rustango je gelöscht oder bekommt ein neues
-Passwort.
+einen eigenen Login, der nur auf diese Datenbank Rechte hat. Beides wird in
+`rustango_tenant_databases` festgehalten. Das Passwort des Logins wird
+abgeleitet, nicht gespeichert (siehe [5](#5-der-eigene-login-eines-tenants)). Nur eine festgehaltene
+Datenbank wird von rustango je gelöscht.
 
 Wie die zwei Speichermodi, Pools und Routing zusammenpassen, steht unter
 [Multi-Tenancy](tenancy.md).
@@ -22,7 +22,7 @@ Wie die zwei Speichermodi, Pools und Routing zusammenpassen, steht unter
 - [2. Den Server speichern](#2-den-server-speichern)
 - [3. Ihn testen](#3-ihn-testen)
 - [4. Einen Tenant anlegen](#4-einen-tenant-anlegen)
-- [5. Das Passwort eines Tenants rotieren](#5-das-passwort-eines-tenants-rotieren)
+- [5. Der eigene Login eines Tenants](#5-der-eigene-login-eines-tenants)
 - [6. Einen Tenant löschen](#6-einen-tenant-löschen)
 - [Der geheime Schlüssel: Backup und Rotation](#der-geheime-schlüssel-backup-und-rotation)
 - [Backup und Wiederherstellung](#backup-und-wiederherstellung)
@@ -62,7 +62,7 @@ es beheben. Ein Anlegen wird abgelehnt, bevor irgendetwas entsteht.
 | Datenbank, neu auf einem gespeicherten Server | eine neue Datenbank mit dem Slug als Namen | der Admin-Login des Servers, einmalig | ja | Datenbanken anlegen, Logins anlegen, Rechte vergeben |
 | Datenbank, vorhandene URL | die Datenbank in der URL | der Login in der URL | der der URL | keine: nichts wird angelegt; der Login muss Tabellen anlegen dürfen |
 | Datenbank auf dem Server der Registry | eine vorhandene Datenbank dort | der der Registry (`DATABASE_URL`), geteilt | nein, nicht isoliert | keine: nichts wird angelegt |
-| Schema (nur PostgreSQL) | ein Schema in der Registry-Datenbank | der der Registry (`DATABASE_URL`), geteilt | nein | `CREATE` auf der Registry-Datenbank |
+| Schema (nur PostgreSQL) | ein Schema in der Registry-Datenbank | der der Registry (`DATABASE_URL`), zum Anlegen | ja, standardmäßig eine eigene Rolle (siehe [Tenancy](tenancy.md)) | `CREATE` auf der Registry-Datenbank und `CREATEROLE` |
 
 Um einem Login die Rechte zu geben, führe als Admin aus. MySQL / MariaDB, als
 `root`:
@@ -161,8 +161,8 @@ cargo run -- create-tenant acme --server main
 Der Lauf legt Datenbank, Login und Rechtevergabe an, meldet sich als neuer
 Login an, registriert den Tenant, führt seine Migrationen aus und aktiviert
 ihn. Ein Fehler, nachdem die Datenbank existiert, löscht, was der Lauf
-angelegt hat. Die URL des Tenants enthält das Passwort des neuen Logins und
-wird versiegelt gespeichert.
+angelegt hat. Die URL des Tenants enthält den neuen Login, aber kein Passwort: Jeder Pod
+leitet es ab (siehe [5](#5-der-eigene-login-eines-tenants)).
 
 Der `backend_kind` des Tenants ist das Backend der Registry, gespeichert als
 `postgres`, `mysql` oder `sqlite`. Ältere Zeilen mit `pg`, `postgresql`, `mariadb`
@@ -185,45 +185,72 @@ dann. Ein verlorener oder abgelaufener Link:
 `cargo run -- set-password-link acme admin@example.com`. Details:
 [Erster Admin](operator-console.md#erster-admin).
 
-## 5. Das Passwort eines Tenants rotieren
+## 5. Der eigene Login eines Tenants
 
-Konsole: die Seite des Tenants, **Rotate database password**. CLI:
+Ein Datenbank-Tenant meldet sich auf PostgreSQL und MySQL / MariaDB mit einem
+eigenen Login an. Sein Passwort wird nie eingetippt oder gespeichert. Jeder Pod
+leitet es aus `RUSTANGO_TENANT_ROLE_SECRET` (base64, 32+ Bytes:
+`openssl rand -base64 32`, auf jedem Prozess gleich) und dem
+`login_generation` des Tenants ab. Die URL des Tenants enthält den Login-Namen
+und kein Passwort. Ein SQLite-Tenant hat keinen Login: Seine Isolation ist
+seine Datei.
+
+`ensure-tenant-roles` verwaltet diese Logins. Wähle eine Aktion, oder keine,
+um jeden eigenen Login anzulegen und zu erneuern:
 
 ```bash
-cargo run -- rotate-tenant-password acme
+cargo run -- ensure-tenant-roles --check                    # nur lesen; nicht null, solange ein Tenant geteilt ist
+cargo run -- ensure-tenant-roles --adopt --tenant acme      # acme auf einen eigenen Login umstellen
+cargo run -- ensure-tenant-roles --rotate-generation --tenant acme
+cargo run -- ensure-tenant-roles --rotate                   # nach einem neuen Secret
+cargo run -- ensure-tenant-roles --discard-old              # nachdem _PREVIOUS entfernt ist
 ```
 
-Beide laufen als festgehaltener Lauf mit diesen Schritten:
+- `--check` ändert nichts. Es gibt eine Zeile pro Tenant aus und endet mit
+  einem Wert ungleich null, solange ein Tenant geteilt oder nicht isoliert ist.
+- `--adopt` stellt einen Tenant von vor 0.96 oder auf einem geteilten Login
+  ohne Ausfallzeit auf einen eigenen Login um: Der neue Login wird angelegt und
+  berechtigt, MySQL-Views, -Routinen, -Trigger und -Events werden unter ihm neu
+  angelegt, die URL wird umgeschaltet (Compare-and-Set), und nachdem andere
+  Pods sie gelesen haben, werden die Objekte und Rechte des alten Logins
+  übergeben. Ein Login von vor 0.96 wird gelöscht; ein geteilter behält alles,
+  was er anderswo hat. Eine `env://`-Referenz oder eine URL aus einem
+  `url_template` wird abgelehnt: Ändere sie dort. Braucht `--tenant`.
+- `--rotate-generation` gibt einem Tenant ein neues Passwort. Braucht
+  `--tenant`. Auf MySQL 8.0.14+ bleibt das alte Passwort zwei Poll-Intervalle
+  gültig; auf PostgreSQL und MariaDB können andere Pods neue Verbindungen bis
+  zu einem Poll-Intervall lang nicht aufbauen.
+- `--rotate` und `--discard-old` folgen einem neuen Flotten-Secret, unten.
 
-1. `check`: Der Tenant hat einen Eintrag, seine URL nennt noch diese
-   Datenbank und diesen Login, die URL ist im Klartext oder versiegelt
-   gespeichert (eine `env://`- oder Vault-Referenz wird abgelehnt: Ändere das
-   Passwort in diesem Speicher), und der Admin darf den Login ändern.
-2. `alter_password`: ein neues Zufallspasswort auf dem Server.
-3. `store_password`: Die neue URL wird versiegelt nur geschrieben, solange die
-   gespeicherte URL noch die gelesene ist (Compare-and-Set). Scheitert das,
-   setzt `revert` das alte Passwort zurück, aber nur, solange die gespeicherte
-   URL es noch enthält; sonst führe `rotate-tenant-password` erneut aus.
-4. `invalidate_pools`: Dieser Prozess verwirft seine Pools für den Tenant.
-5. `discard_old_password`: siehe das Zeitfenster unten.
+**Das Flotten-Secret rotieren.**
 
-**Das Zeitfenster.** Andere Pods bemerken die neue URL beim nächsten
-Fingerprint-Poll von `rustango_orgs` (`RUSTANGO_HOST_GEN_CHECK_SECS`,
-Standard 5 s). Bis dahin nutzen ihre *neuen* Verbindungen das alte Passwort.
-Offene Verbindungen werden nie getrennt.
+1. Setze den neuen Wert in `RUSTANGO_TENANT_ROLE_SECRET` und den alten in
+   `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS`, auf jedem Prozess. Starte jeden Pod
+   neu. Pools melden sich mit dem an, der funktioniert.
+2. Führe `ensure-tenant-roles --rotate` aus. Jeder eigene Login bekommt das
+   neue Passwort. Auf MySQL 8.0.14+ bleibt das alte erhalten.
+3. Entferne `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` und starte jeden Pod erneut.
+4. Führe `ensure-tenant-roles --discard-old` aus. Es wird abgelehnt, solange
+   das vorherige Secret noch gesetzt ist.
 
-- Auf MySQL 8.0.14 und neuer bleibt das alte Passwort mit
-  `RETAIN CURRENT PASSWORD` für zwei Poll-Intervalle gültig und wird dann mit
-  `DISCARD OLD PASSWORD` verworfen. Keine Verbindung schlägt fehl. Das
-  globale `CREATE USER` des Admins reicht für beides. Stoppt der Prozess
-  während des Wartens, bleibt das alte Passwort bis zur nächsten Rotation
-  oder Löschung gültig.
-- Auf PostgreSQL und MariaDB gibt es keine doppelten Passwörter: Das alte
-  hört sofort auf zu gelten, sodass andere Pods bis zu ein Poll-Intervall lang
-  keine neuen Verbindungen öffnen können.
+**Ein geteilter Login ist deine Entscheidung.** Ein Tenant auf einer URL mit
+Login und Passwort, oder auf einem `url_template` mit Benutzer, ist geteilt:
+rustango ändert ihn nie und verweigert seinetwegen nie den Start. `--check`
+führt ihn als `shared` auf. Stelle ihn mit `--adopt` um, wenn du Isolation
+willst.
 
-Ein SQLite-Tenant hat kein Passwort. Eine Datenbank, die rustango nicht
-angelegt hat, wird abgelehnt.
+**MySQL und `log_bin_trust_function_creators`.** Bei eingeschaltetem Binary
+Log (Standard in MySQL 8) darf ein Login ohne `SUPER` keine Trigger oder
+Funktionen anlegen. `--adopt` wird abgelehnt, wenn es eines neu anlegen muss,
+und `--check` meldet es. Führe `SET PERSIST log_bin_trust_function_creators =
+ON` aus (oder setze es in der Parameter-Gruppe) und dann `--adopt` erneut.
+
+**Laufprotokolle.** `--adopt` und `--rotate-generation` sind festgehaltene
+Läufe. Ein Adopt behält den ursprünglichen SQL-Text jeder neu angelegten View,
+Routine, jedes Triggers und Events sowie den Namen des alten Logins, sodass ein
+fehlgeschlagener Schritt mit dem Objektinhalt gemeldet wird und ein erneuter
+Lauf vom Protokoll aus fortfährt. Diese Inhalte bleiben mit dem Lauf in der
+Registry.
 
 ## 6. Einen Tenant löschen
 
@@ -332,11 +359,11 @@ und MySQL-Benutzer liegen außerhalb jeder einzelnen Datenbank. Um einen
 Tenant auf einem anderen Server wiederherzustellen:
 
 - Postgres: Stelle zuerst die Rollen wieder her (`pg_dumpall --roles-only`),
-  oder lege den Login des Tenants an, stelle die Datenbank wieder her, vergib
-  die Rechte und führe `rotate-tenant-password` aus, damit gespeicherte URL
-  und Login übereinstimmen.
-- MySQL: Lege den Benutzer und seine Rechte an, stelle die Datenbank wieder
-  her, dann `rotate-tenant-password`.
+  oder lege den Login des Tenants an, stelle die Datenbank wieder her und führe
+  `ensure-tenant-roles --tenant <slug>` aus, das ihm die Rechte gibt und sein
+  abgeleitetes Passwort setzt.
+- MySQL: Stelle die Datenbank wieder her, dann
+  `ensure-tenant-roles --tenant <slug>`.
 
 Stelle die Registry zusammen mit ihren Zeilen in `rustango_tenant_databases`
 wieder her und richte den gespeicherten Server mit `edit-db-server` auf den
@@ -381,6 +408,8 @@ neuen Host.
   `add-db-server`, `test-db-server` und die Konsole, und das Anlegen eines Tenants
   scheitert, sobald sich der neue Login anmeldet. MariaDB ist nicht betroffen.
 - Doppelte Passwörter brauchen MySQL 8.0.14+; MariaDB rotiert ohne sie.
+- Trigger und Funktionen brauchen `log_bin_trust_function_creators = ON`, wenn
+  das Binary Log an ist; siehe [5](#5-der-eigene-login-eines-tenants).
 - Mit `[tenancy.schema_aliases]` legen Tenant-Migrationen die Geschwister-
   Datenbanken mit dem eigenen Login des Tenants an und migrieren sie, er braucht
   also `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, `ALTER`,

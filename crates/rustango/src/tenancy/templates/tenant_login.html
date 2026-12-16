@@ -1,157 +1,39 @@
-<!doctype html>
-<html lang="en" data-theme="{{ theme_mode | default(value='auto') }}">
-<head>
-  <meta charset="utf-8">
-  <title>Sign in — {{ brand_name | default(value=tenant_name) }}</title>
-  {# v0.27.3 (#71) — favicon picks up the org's uploaded asset
-     when present; falls back to the embedded rustango icon. #}
-  {% if brand_favicon_url %}
-  <link rel="icon" href="{{ brand_favicon_url }}">
-  {% else %}
-  <link rel="icon" href="{{ static_url | default(value='/__static__') }}/rustango.png">
-  {% endif %}
-  {# No-flash theme application — same shape as op_layout.html. #}
-  <script nonce="{{ csp_nonce }}">
-  (function(){try{var t=localStorage.getItem('rustango-theme');if(t==='light'||t==='dark'||t==='auto'){document.documentElement.dataset.theme=t;}}catch(e){}})();
-  </script>
-  {% include "_theme_tokens.html" %}
-  {% if brand_css %}<style nonce="{{ csp_nonce }}">:root { {{ brand_css | safe }} }</style>{% endif %}
-  <style nonce="{{ csp_nonce }}">
-    body {
-      margin: 0;
-      font: 14px/1.45 var(--font-family-base);
-      background: var(--color-bg);
-      color: var(--color-fg);
-      display: flex;
-      min-height: 100vh;
-      align-items: center;
-      justify-content: center;
-    }
-    .card {
-      width: 340px;
-      padding: var(--space-5);
-      border: 1px solid var(--color-border);
-      border-radius: var(--radius-md);
-      background: var(--color-bg-surface);
-      box-shadow: var(--shadow-md);
-    }
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: var(--space-2);
-      margin-bottom: var(--space-2);
-    }
-    .brand img.brand-logo {
-      height: 36px;
-      width: auto;
-      max-width: 100%;
-      object-fit: contain;
-    }
-    .brand h1 {
-      color: var(--color-accent);
-      font-size: 1.4rem;
-      margin: 0;
-    }
-    p.sub {
-      color: var(--color-fg-muted);
-      margin: 0 0 var(--space-5) 0;
-    }
-    p.sub strong { color: var(--color-fg); }
-    label {
-      display: block;
-      font-size: var(--font-size-xs);
-      color: var(--color-fg-muted);
-      margin-top: var(--space-3);
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-    }
-    input[type=text], input[type=password] {
-      width: 100%;
-      padding: 0.5rem 0.6rem;
-      border: 1px solid var(--color-border);
-      border-radius: var(--radius-sm);
-      font: inherit;
-      margin-top: var(--space-1);
-      box-sizing: border-box;
-      background: var(--color-bg-input);
-      color: var(--color-fg);
-    }
-    input:focus { outline: 2px solid var(--color-accent); outline-offset: 1px; }
-    button {
-      margin-top: var(--space-5);
-      width: 100%;
-      padding: 0.6rem;
-      background: var(--color-accent);
-      color: var(--color-fg-on-accent);
-      border: 0;
-      border-radius: var(--radius-sm);
-      font: inherit;
-      font-weight: var(--font-weight-bold);
-      cursor: pointer;
-    }
-    button:hover { background: var(--color-accent-hover); }
-    .sso-divider {
-      display: flex; align-items: center; text-align: center;
-      color: var(--color-text-muted, #888); font-size: 0.85em; margin: 1rem 0 0.75rem;
-    }
-    .sso-divider::before, .sso-divider::after {
-      content: ""; flex: 1; border-bottom: 1px solid var(--color-border, #ddd);
-    }
-    .sso-divider span { padding: 0 0.6rem; }
-    .sso-button {
-      display: block; width: 100%; box-sizing: border-box; text-align: center;
-      padding: 0.6rem 0.8rem; border: 1px solid var(--color-border, #ccc);
-      border-radius: var(--radius, 6px); background: var(--color-surface, #fff);
-      color: var(--color-text, #222); font: inherit; text-decoration: none; cursor: pointer;
-    }
-    .sso-button:hover { background: var(--color-surface-hover, #f3f3f3); }
-    .sso-button + .sso-button { margin-top: var(--space-2, 0.5rem); }
-    .error {
-      color: var(--color-error-fg);
-      background: var(--color-error-bg);
-      padding: 0.5rem 0.75rem;
-      border-radius: var(--radius-sm);
-      margin: var(--space-3) 0 0 0;
-      font-size: 13px;
-    }
-    .tagline {
-      color: var(--color-fg-muted);
-      font-size: var(--font-size-sm);
-      margin-top: var(--space-1);
-    }
-  </style>
-</head>
-<body>
-  <form class="card" method="post" action="{{ login_url | default(value='/__login') }}">
-    <div class="brand">
-      {% if brand_logo_url %}
-      <img class="brand-logo" src="{{ brand_logo_url }}" alt="">
-      {% else %}
-      <img class="brand-logo" src="{{ static_url | default(value='/__static__') }}/rustango.png" alt="">
-      {% endif %}
-      <h1>{{ brand_name | default(value=tenant_name) }}</h1>
-    </div>
-    {% if brand_tagline %}<div class="tagline">{{ brand_tagline }}</div>{% endif %}
-    <p class="sub">Sign in to <strong>{{ tenant_name | default(value=tenant_slug) }}</strong></p>
-    {% if error %}<div class="error">{{ error }}</div>{% endif %}
-    {% if sso_notice %}<div class="error">{{ sso_notice }}{% if sso_denied_note %}<br>{{ sso_denied_note }}{% endif %}</div>{% endif %}
+{% extends "_auth_base.html" %}
+{% block title %}Sign in — {{ brand_name | default(value=tenant_name) }}{% endblock title %}
+{% block brand_name %}{{ brand_name | default(value=tenant_name) }}{% endblock brand_name %}
+{% block main %}
+  <div>
+    <h1>Sign in</h1>
+    <p class="lead sub">Sign in to <strong>{{ tenant_name | default(value=tenant_slug) }}</strong></p>
+  </div>
+  {% if error %}<div class="error" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><span>{{ error }}</span></div>{% endif %}
+  {% if sso_notice %}<div class="error" role="alert"><span>{{ sso_notice }}{% if sso_denied_note %}<br>{{ sso_denied_note }}{% endif %}</span></div>{% endif %}
+  <form class="card-form" method="post" action="{{ login_url | default(value='/__login') }}">
     {% if password_form | default(value=true) %}
-    <label for="username">{{ login_label | default(value="Username") }}</label>
-    <input type="{{ login_input_type | default(value="text") }}" id="username" name="username" autocomplete="{{ login_autocomplete | default(value="username") }}" autofocus required>
-    <label for="password">Password</label>
-    <input type="password" id="password" name="password" autocomplete="current-password" required>
+    <div class="field">
+      <label for="username">{{ login_label | default(value="Username") }}</label>
+      <input type="{{ login_input_type | default(value="text") }}" id="username" name="username" autocomplete="{{ login_autocomplete | default(value="username") }}" autofocus required>
+    </div>
+    <div class="field">
+      <label for="password">Password</label>
+      <div class="pw-wrap">
+        <input type="password" id="password" name="password" autocomplete="current-password" required>
+        <button type="button" class="pw-toggle" data-rustango-pw-toggle aria-label="Show password" aria-pressed="false"><svg class="icon when-hidden" aria-hidden="true"><use href="#i-eye"/></svg><svg class="icon when-shown" aria-hidden="true"><use href="#i-eye-off"/></svg></button>
+      </div>
+    </div>
     <input type="hidden" name="next" value="{{ next }}">
     {# Login CSRF: without this an attacker can sign the victim's
-       browser into an attacker-controlled account (#1607). #}
+       browser into an attacker-controlled account. #}
     {% if csrf_token %}<input type="hidden" name="_csrf" value="{{ csrf_token }}">{% endif %}
-    <button type="submit">Sign in</button>
-    {% endif %}
-    {% if sso_enabled %}
-    {% if password_form | default(value=true) %}<div class="sso-divider"><span>or</span></div>{% endif %}
-    {% for p in sso_providers %}
-    <a class="sso-button" href="{{ p.login_url }}">{{ p.label }}</a>
-    {% endfor %}
+    <button type="submit" class="btn btn-primary btn-block">Sign in</button>
     {% endif %}
   </form>
-</body>
-</html>
+  {% if sso_enabled %}
+  {% if password_form | default(value=true) %}<div class="sso-divider divider"><span>or</span></div>{% endif %}
+  <div class="sso-list">
+  {% for p in sso_providers %}
+  <a class="sso-button btn btn-secondary" href="{{ p.login_url }}"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-key"/></svg>{{ p.label }}</a>
+  {% endfor %}
+  </div>
+  {% endif %}
+{% endblock main %}

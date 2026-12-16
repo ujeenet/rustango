@@ -9,6 +9,10 @@ use rustango::tenancy::decommission::{decommission, Action, Report};
 use rustango::tenancy::{OrgHost, TenancyError, TenantPools};
 use rustango::tri_dialect_test;
 
+#[cfg(feature = "postgres")]
+#[path = "support/reconnecting_pod.rs"]
+mod reconnecting_pod;
+
 async fn setup(pool: &Pool) {
     // Shared registry tables: create what is missing, never drop them.
     rustango::testkit::migrate_framework(pool)
@@ -692,6 +696,40 @@ async fn database_purge_ends_the_tenants_own_sessions_on_other_pods() {
         !database_exists(&pool, &db).await,
         "the tenant database survived the purge"
     );
+}
+
+/// A pod that reconnects as soon as its session ends cannot slip in between
+/// the end of the tenant's sessions and the drop.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[allow(irrefutable_let_patterns)]
+async fn database_purge_wins_against_a_pod_that_reconnects() {
+    let _guard = rustango::testkit::matrix::live_lock().lock().await;
+    let Some(pool) = rustango::testkit::matrix::Backend::Postgres.pool().await else {
+        eprintln!("DATABASE_URL not set — skipping");
+        return;
+    };
+    setup(&pool).await;
+    let Pool::Postgres(pg) = &pool else {
+        unreachable!()
+    };
+    let (org, db) = org_with_database(&pool, "repod").await;
+    let pod =
+        reconnecting_pod::ReconnectingPod::start(TenantPools::new(pg.clone()), org.clone()).await;
+
+    let purged =
+        reconnecting_pod::race_the_drop(&registry_url(), &db, purge_on(&pool, &org.slug)).await;
+    pod.stop().await;
+    let left = database_exists(&pool, &db).await;
+    if left {
+        rustango::testkit::sql::query(&format!("DROP DATABASE \"{db}\" WITH (FORCE)"))
+            .execute(pg)
+            .await
+            .unwrap();
+        let _ = org.delete(&pool).await;
+    }
+    purged.expect("purge beside a reconnecting pod");
+    assert!(!left, "the tenant database survived the purge");
 }
 
 /// An autovacuum worker in the tenant database is no foreign session: the

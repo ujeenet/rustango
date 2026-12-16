@@ -11,44 +11,66 @@
 //!
 //! ## `#[derive(Form)]` usage
 //!
-//! ```ignore
-//! use rustango::forms::Form;
+//! The derive is `rustango::Form`; the trait it implements is
+//! [`forms::Form`](Form). A field is optional when its type is `Option<T>`.
 //!
-//! #[derive(Form)]
+//! ```
+//! use std::collections::HashMap;
+//!
+//! use rustango::forms::Form as _;
+//!
+//! #[derive(rustango::Form)]
 //! struct ContactForm {
 //!     #[form(max_length = 100)]
 //!     name: String,
 //!     #[form(max_length = 200)]
 //!     email: String,
-//!     #[form(required = false)]
 //!     message: Option<String>,
 //! }
 //!
-//! // In a handler:
-//! let form_data: HashMap<String, String> = /* axum Form extractor */;
-//! match ContactForm::parse(&form_data) {
-//!     Ok(form) => { /* use form.name, form.email, form.message */ }
-//!     Err(errors) => { /* render errors */ }
+//! // In a handler, `data` comes from axum's `Form<HashMap<String, String>>`.
+//! let mut data = HashMap::new();
+//! data.insert("name".to_owned(), "Ada".to_owned());
+//! data.insert("email".to_owned(), "ada@example.com".to_owned());
+//! match ContactForm::parse(&data) {
+//!     Ok(form) => assert!(form.message.is_none() && form.name == "Ada"),
+//!     Err(errors) => panic!("{errors}"),
 //! }
 //! ```
 //!
 //! ## `ModelForm` usage
 //!
-//! ```ignore
-//! use rustango::forms::ModelForm;
+//! ```no_run
+//! use std::collections::HashMap;
 //!
+//! use rustango::core::{Model as _, SqlValue};
+//! use rustango::forms::{ModelForm, ModelFormError};
+//! use rustango::sql::Pool;
+//!
+//! #[derive(rustango::Model)]
+//! #[rustango(table = "posts")]
+//! pub struct Post {
+//!     #[rustango(primary_key)]
+//!     pub id: rustango::Auto<i64>,
+//!     pub title: String,
+//! }
+//!
+//! # async fn demo(pool: Pool, form_data: HashMap<String, String>, post_id: i64) {
 //! // Insert
-//! let form = ModelForm::new(Post::SCHEMA, form_data);
+//! let form = ModelForm::new(Post::SCHEMA, form_data.clone());
 //! match form.save(&pool).await {
-//!     Ok(pk) => redirect(pk),
-//!     Err(ModelFormError::Validation(errors)) => render_with_errors(errors),
-//!     Err(ModelFormError::Database(e)) => server_error(e),
+//!     Ok(pk) => println!("created {pk:?}"),
+//!     Err(ModelFormError::Validation(errors)) => println!("{errors}"),
+//!     Err(ModelFormError::Database(e)) => eprintln!("{e}"),
+//!     Err(e) => eprintln!("{e}"),
 //! }
 //!
 //! // Update (provide the existing PK)
 //! let pk = SqlValue::I64(post_id);
 //! let form = ModelForm::for_update(Post::SCHEMA, form_data, pk);
-//! form.save(&pool).await?;
+//! let _ = form.save(&pool).await;
+//! # }
+//! # fn main() {}
 //! ```
 
 use std::collections::HashMap;
@@ -756,23 +778,11 @@ pub(crate) fn collect_insert_values_with(
         if out.iter().any(|(c, _)| *c == field.column) {
             continue;
         }
-        if let Some(v) = insert_stamp(field, now) {
+        if let Some(v) = field.insert_stamp(now) {
             out.push((field.column, v));
         }
     }
     Ok(out)
-}
-
-/// The value a schema-driven INSERT supplies for a server-assigned
-/// column: the clock for `auto_now*`, a fresh v7 for `default_uuid_v7` (#1725).
-fn insert_stamp(field: &FieldSchema, now: chrono::DateTime<chrono::Utc>) -> Option<SqlValue> {
-    if field.is_auto_timestamp() {
-        Some(SqlValue::DateTime(now))
-    } else if field.is_rust_side_uuid() {
-        Some(SqlValue::Uuid(uuid::Uuid::now_v7()))
-    } else {
-        None
-    }
 }
 
 /// Add the server-assigned timestamps to a schema-driven INSERT's
@@ -797,7 +807,7 @@ pub fn stamp_auto_timestamps(
         if columns.contains(&field.column) {
             continue;
         }
-        if let Some(v) = insert_stamp(field, now) {
+        if let Some(v) = field.insert_stamp(now) {
             columns.push(field.column);
             values.push(v);
         }

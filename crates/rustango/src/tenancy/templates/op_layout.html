@@ -73,43 +73,63 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
   // No-flash theme application — see _theme_toggle.html for the cycle UI.
   (function(){try{var t=localStorage.getItem('rustango-theme');if(t==='light'||t==='dark'||t==='auto'){document.documentElement.dataset.theme=t;}}catch(e){}})();
   </script>
-  {% include "_theme_tokens.html" %}
+  {% include "_theme_head.html" %}
   {% include "_op_styles.html" %}
-  {% if brand_css %}<style nonce="{{ csp_nonce }}">:root { {{ brand_css | safe }} }</style>{% endif %}
 </head>
-<body>
-  <div class="shell">
-    {#- The column stretches to the page; the sidebar inside it sticks. -#}
-    <div class="sidebar-col">
-    <aside class="sidebar">
-      <div class="brand">
-        {% if brand_logo_url %}<img class="brand-logo" src="{{ brand_logo_url }}" alt="">{% endif %}
-        <span class="brand-text">
-          <span class="brand-name">{{ brand_name | default(value='Rustango') }}</span>
-          {% if brand_tagline %}<span class="brand-tagline">{{ brand_tagline }}</span>{% endif %}
-        </span>
-      </div>
-      <nav>
-        <a href="{{ console_home | default(value='/') }}" class="{% if section == 'home' %}active{% endif %}">Home</a>
-        <a href="{{ console_prefix | default(value='') }}/operators" class="{% if section == 'operators' %}active{% endif %}">Operators</a>
-        <a href="{{ console_prefix | default(value='') }}/orgs" class="{% if section == 'orgs' %}active{% endif %}">Organizations</a>
-        {% if nav_db_servers %}<a href="{{ console_prefix | default(value='') }}/db-servers" class="{% if section == 'db_servers' %}active{% endif %}">Database servers</a>{% endif %}
-        {% if sso_console %}<a href="{{ console_prefix | default(value='') }}/sso-shared" class="{% if section == 'sso' %}active{% endif %}">Shared SSO</a>{% endif %}
-        <a href="{{ console_prefix | default(value='') }}/audit" class="{% if section == 'audit' %}active{% endif %}">Audit log</a>
-        <a href="{{ console_prefix | default(value='') }}/change-password" class="{% if section == 'change_password' %}active{% endif %}">Change password</a>
-        {% if totp_console %}<a href="{{ console_prefix | default(value='') }}/account/totp" class="{% if section == 'totp' %}active{% endif %}">Two-factor sign-in</a>{% endif %}
+<body class="rg-console">
+  {% include "_icons.html" %}
+  {#- The admin's shell, so the console reads as the same product. -#}
+  <div class="app layout" data-rustango-app>
+    <aside class="sidebar" aria-label="Console navigation">
+      <a class="brand" href="{{ console_home | default(value='/') }}">
+        {% if brand_logo_url %}<img class="brand-logo" src="{{ brand_logo_url }}" alt="">
+        {% else %}<img class="brand-logo" src="{{ console_prefix | default(value='') }}/__static__/rustango.png" alt="">{% endif %}
+        <span class="brand-name">{{ brand_name | default(value='Rustango') }}</span>
+        {% if brand_tagline %}<span class="env-badge" title="{{ brand_tagline }}">{{ brand_tagline }}</span>{% endif %}
+      </a>
+      <nav class="nav-group" aria-label="Console">
+        <a class="nav-item{% if section == 'home' %} active{% endif %}" href="{{ console_home | default(value='/') }}"{% if section == 'home' %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg>Home</a>
+        <a class="nav-item{% if section == 'operators' %} active{% endif %}" href="{{ console_prefix | default(value='') }}/operators"{% if section == 'operators' %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>Operators</a>
+        <a class="nav-item{% if section == 'orgs' %} active{% endif %}" href="{{ console_prefix | default(value='') }}/orgs"{% if section == 'orgs' %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>Organizations</a>
+        {% if nav_db_servers %}<a class="nav-item{% if section == 'db_servers' %} active{% endif %}" href="{{ console_prefix | default(value='') }}/db-servers"{% if section == 'db_servers' %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-database"/></svg>Database servers</a>{% endif %}
+        {% if sso_console %}<a class="nav-item{% if section == 'sso' %} active{% endif %}" href="{{ console_prefix | default(value='') }}/sso-shared"{% if section == 'sso' %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>Shared SSO</a>{% endif %}
+        <a class="nav-item{% if section == 'audit' %} active{% endif %}" href="{{ console_prefix | default(value='') }}/audit"{% if section == 'audit' %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg>Audit log</a>
       </nav>
-      <div class="who">Signed in as <strong>{{ operator_username }}</strong></div>
-      <form class="logout" method="post" action="{{ console_prefix | default(value='') }}/logout">
-        {{ csrf_input | default(value='') | safe }}
-        <button type="submit">Sign out</button>
-      </form>
+      <div class="sidebar-foot">
+        <div class="account">
+          <span class="avatar" aria-hidden="true"><svg class="icon icon-sm"><use href="#i-shield"/></svg></span>
+          <span class="who"><span class="sr-only">Signed in as </span><b>{{ operator_username }}</b><span>Operator</span></span>
+        </div>
+        <div class="account-actions">
+          <a class="{% if section == 'change_password' %}active{% endif %}" href="{{ console_prefix | default(value='') }}/change-password"{% if section == 'change_password' %} aria-current="page"{% endif %}><svg class="icon icon-sm" aria-hidden="true"><use href="#i-lock"/></svg>Change password</a>
+          {% if totp_console %}<a class="{% if section == 'totp' %}active{% endif %}" href="{{ console_prefix | default(value='') }}/account/totp"{% if section == 'totp' %} aria-current="page"{% endif %}><svg class="icon icon-sm" aria-hidden="true"><use href="#i-key"/></svg>Two-factor sign-in</a>{% endif %}
+          <form class="logout logout-form" method="post" action="{{ console_prefix | default(value='') }}/logout">
+            {{ csrf_input | default(value='') | safe }}
+            <button type="submit"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-logout"/></svg>Sign out</button>
+          </form>
+        </div>
+      </div>
     </aside>
-    </div>
-    <main>
+    <div class="nav-scrim" data-rustango-nav-close></div>
+    <div class="main">
+      <header class="topbar">
+        <button type="button" class="icon-btn menu-btn" data-rustango-nav-open aria-label="Open navigation"><svg class="icon"><use href="#i-menu"/></svg></button>
+        <div class="topbar-title">
+          <nav class="breadcrumb" aria-label="breadcrumb"><ol><li><a href="{{ console_home | default(value='/') }}">{{ brand_name | default(value='Operator console') }}</a></li><li>Operator console</li>{% block crumbs %}{% endblock crumbs %}</ol></nav>
+        </div>
+        <div class="topbar-right">{% include "_theme_toggle.html" %}</div>
+      </header>
+      <main class="content">
       {% block content %}{% endblock %}
-    </main>
+      </main>
+    </div>
   </div>
-  {% include "_theme_toggle.html" %}
+  <script nonce="{{ csp_nonce }}">
+  document.addEventListener('click', (e) => {
+    const app = document.querySelector('[data-rustango-app]');
+    if (e.target.closest('[data-rustango-nav-open]')) app.classList.add('nav-open');
+    if (e.target.closest('[data-rustango-nav-close]')) app.classList.remove('nav-open');
+  });
+  </script>
 </body>
 </html>

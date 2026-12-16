@@ -111,7 +111,7 @@ zum Beispiel `Config::default().with_access_ttl_secs(600)`. Die `Config`-Felder:
 | `refresh_reuse_grace_secs` | `10` | Fenster für Wiederholungen nach einer Rotation; `0` wertet jede Wiederverwendung als Diebstahl |
 | `refresh_per_minute` | `30` | Refreshes pro Benutzer und Minute in diesem Prozess; darüber ein 429; `0` schaltet das ab |
 | `session_secret` | `None` | expliziter Signierschlüssel statt `RUSTANGO_SESSION_SECRET` |
-| `jti_store` | `None` | Sperr-Store; `None` ist der In-Memory-Store |
+| `jti_store` | `None` | Sperr-Store; `None` ist ein `DbJtiStore` auf der Registry der Anfrage |
 | `extra_claims` | `None` | Hook, der beim Login und bei jedem Refresh Claims in beide Tokens schreibt |
 
 `extra_claims` bekommt einen `ClaimsContext` (`user_id`, `username`,
@@ -119,8 +119,7 @@ zum Beispiel `Config::default().with_access_ttl_secs(600)`. Die `Config`-Felder:
 `exp`, `iat`, `jti`, `typ`, `kind`), scheitert der Login mit `500`; `tenant`,
 `org_id`, `pwf`, `sat` und `fam` gehören dem Router. Mit dem Feature `config` liest
 `Config::with_jwt_settings(&settings.auth.jwt)` die Werte `access_ttl_secs` und
-`refresh_ttl_secs` aus `[auth.jwt]`; die Schlüssel `issuer` und `audience`
-dort wirken noch nicht.
+`refresh_ttl_secs` aus `[auth.jwt]`. Mehr Schlüssel hat dieser Abschnitt nicht.
 
 Die Endpunkte laufen im Tenant-Kontext, hängen Sie sie also in einer
 Tenancy-App ein. Für einen anderen Tenant-Datenbanktyp als den Standard nutzen
@@ -374,7 +373,7 @@ abgelehnt. An einen Tenant binden Sie einen Token mit
 ```rust
 let custom = serde_json::json!({ "roles": ["admin"], "plan": "pro" })
     .as_object().unwrap().clone();
-let pair = jwt.issue_pair_with(99, custom)?;
+let pair = jwt.issue_pair_with(UserId::new(99), custom)?;
 
 let claims = jwt.verify_access(&pair.access).await.unwrap();
 let roles: Vec<String> = claims.get_custom("roles").unwrap();   // ["admin"]
@@ -406,13 +405,8 @@ Benutzerdefinierte Claims überleben `refresh` (werden auf das neue Paar
   API-Gateway, ein anderer Dienst, dem du ein Token gibst. Drei Segmente, ein
   JOSE-Header `{"alg":"HS256","typ":"JWT"}`, signiert über `header.payload`.
 
-  Vor 0.57.5 waren es zwei
-  Segmente ohne Header, signiert nur über die Payload — lesbar von nichts außer
-  rustango und sogar von `rustango::auth::jwt::decode` abgelehnt. Wer dafür einen
-  eigenen Verifier geschrieben hat, kann ihn wegwerfen.
-
-  Seit 0.62.0 wird ein zweiteiliges Token abgewiesen, von `JwtLifecycle` wie
-  von `JwtBackend`.
+  Ein zweiteiliges Token (die Form vor 0.62, ohne Header) wird abgewiesen, von
+  `JwtLifecycle` wie `JwtBackend`.
 
 
 ---

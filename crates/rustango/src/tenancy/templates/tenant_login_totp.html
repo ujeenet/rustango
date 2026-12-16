@@ -1,0 +1,22 @@
+{% extends "_auth_base.html" %}
+{% block title %}Two-factor sign-in — {{ brand_name | default(value=tenant_name) }}{% endblock title %}
+{% block brand_name %}{{ brand_name | default(value=tenant_name) }}{% endblock brand_name %}
+{% block main %}
+  <div>
+    <h1>Two-factor sign-in</h1>
+    <p class="lead sub">Enter the code from your authenticator app.</p>
+  </div>
+  {% if error %}<div class="error" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><span>{{ error }}</span></div>{% endif %}
+  <form class="card-form" method="post" action="{{ code_url }}">
+    {% if csrf_token %}<input type="hidden" name="_csrf" value="{{ csrf_token }}">{% endif %}
+    <div class="field">
+      <label for="totp_code">Code</label>
+      <input type="text" id="totp_code" name="totp_code" inputmode="numeric"
+             autocomplete="one-time-code" pattern="[0-9]*" maxlength="8" autofocus required>
+    </div>
+    <button type="submit" class="btn btn-primary btn-block">Continue</button>
+  </form>
+  <div class="nav">
+    <a href="{{ login_url | default(value='/login') }}">&larr; Sign in again</a>
+  </div>
+{% endblock main %}

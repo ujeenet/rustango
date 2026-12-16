@@ -273,6 +273,8 @@ Rustango la activa, así que esto compila tal cual. Añade `"multipart"` a las
 features de `axum` en tu `Cargo.toml` de todos modos, para que tu código nombre lo
 que usa.
 
+**CSRF y subidas.** Con la capa `csrf` activa, un formulario de subida multipart necesita el token en la cabecera `X-CSRF-Token`: `{{ csrf_input | safe }}` solo se rechaza con `403`, porque `_csrf` solo se lee de cuerpos urlencoded. Lee la cookie `rustango_csrf` en JavaScript y envíala con `fetch`, o fija `hx-headers` con HTMX. Consulta [Seguridad](security.md#protección-contra-csrf).
+
 ### 3. Crea el almacenamiento y monta la ruta
 
 Crea el almacenamiento una vez, junto al router que lo usa. Añade esto a
@@ -703,24 +705,6 @@ esquema se envía como una **migración de sistema** y se crea — por inquilino
 característica `media` está activada — de la misma forma que el resto de las propias tablas del
 framework, cada vez que ejecutas `migrate` / aprovisionas un inquilino. No hay un paso perezoso de
 «crear en el primer uso»; si la característica está desactivada, las tablas nunca se crean.
-
-> **Actualización desde antes de 0.51.** Las versiones anteriores creaban las tablas de medios de
-> forma perezosa mediante una llamada DDL `ensure_table` en lugar de una migración. En el primer
-> `migrate` (o aprovisionamiento de inquilino) tras la actualización, el framework **reconcilia
-> automáticamente**:
-> como las tablas ya existen, la migración de medios generada se registra en
-> el libro mayor de migraciones de sistema *sin* volver a ejecutar su `CREATE TABLE`, y tus
-> filas existentes quedan intactas. **No se requiere ningún paso manual** — la actualización
-> que de otro modo fallaría con `relation already exists` / `table already exists`
-> ahora simplemente funciona.
->
-> **Actualiza a 0.51.2 o posterior, no a 0.51.1.** 0.51.0 pasó las tablas de medios a
-> migraciones de sistema y 0.51.1 prometió esta reconciliación — las pruebas entre
-> versiones contra bases de datos reales 0.46–0.50 mostraron que ninguna funcionaba, y
-> **ambas están retiradas (yanked)**. La guarda de reconciliación exigía que una migración
-> fuera solo `CreateTable`, mientras que una migración inicial generada son tablas *e*
-> índices, así que abandonaba en cada caso real. 0.51.2 es la versión en la que esto
-> funciona de verdad.
 
 ---
 

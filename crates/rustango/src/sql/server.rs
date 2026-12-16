@@ -60,21 +60,29 @@ const LOGIN_MAX_LEN: usize = 32;
 pub struct InvalidName(String);
 
 /// A database an operator named in a tenant URL, to drop on purge: any
-/// name but a system database's. Unlike [`DatabaseName`] it need not be a slug.
+/// name but a system database's. Unlike [`DatabaseName`] it need not be a
+/// slug; it is only ever quoted, so it never reaches a grant.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg(all(feature = "tenancy", feature = "mysql"))]
+#[cfg(feature = "tenancy")]
 pub(crate) struct BroughtDatabase(String);
 
-#[cfg(all(feature = "tenancy", feature = "mysql"))]
+#[cfg(feature = "tenancy")]
 impl BroughtDatabase {
-    pub(crate) fn new(name: &str) -> Result<Self, InvalidName> {
+    /// Refuses only `backend`'s own system databases: `sys` is a fine
+    /// Postgres database name.
+    pub(crate) fn new(name: &str, backend: super::DialectKind) -> Result<Self, InvalidName> {
         let lower = name.to_ascii_lowercase();
         if name.is_empty() {
             return Err(InvalidName(
                 "the tenant's database URL names no database".into(),
             ));
         }
-        if is_system_database(&lower) {
+        let system = match backend {
+            super::DialectKind::Postgres => PG_SYSTEM_DATABASES,
+            super::DialectKind::Mysql => MYSQL_SYSTEM_DATABASES,
+            _ => &[],
+        };
+        if system.contains(&lower.as_str()) {
             return Err(InvalidName(format!("`{name}` is a system database")));
         }
         Ok(Self(name.to_owned()))
@@ -83,6 +91,220 @@ impl BroughtDatabase {
     /// `DROP DATABASE IF EXISTS`, the name quoted by `dialect`.
     pub(crate) fn drop_sql(&self, dialect: &dyn super::Dialect) -> String {
         format!("DROP DATABASE IF EXISTS {}", dialect.quote_ident(&self.0))
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A tenant database name is always one a purge may drop.
+#[cfg(feature = "tenancy")]
+impl From<&DatabaseName> for BroughtDatabase {
+    fn from(name: &DatabaseName) -> Self {
+        Self(name.0.clone())
+    }
+}
+
+/// A database a tenant login is granted, as the URL names it. Unlike
+/// [`DatabaseName`] it may hold `_`; how a MySQL grant escapes that depends
+/// on the server, so the emitter decides.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg(feature = "tenancy")]
+#[non_exhaustive]
+pub struct DbIdent(String);
+
+#[cfg(feature = "tenancy")]
+impl DbIdent {
+    /// `BroughtDatabase`'s refusals, plus `%`, `\`, `'`, a backtick or
+    /// NUL, which a grant could misread: fail closed, rename it.
+    ///
+    /// # Errors
+    /// [`InvalidName`] naming the refusal.
+    pub fn new(name: &str, backend: super::DialectKind) -> Result<Self, InvalidName> {
+        BroughtDatabase::new(name, backend)?;
+        if name.contains(['%', '\\', '\'', '`', '\0']) {
+            return Err(InvalidName(format!(
+                "database `{}` holds `%`, `\\`, `'`, a backtick or NUL, which a grant could \
+                 misread: rename it",
+                name.escape_debug()
+            )));
+        }
+        Ok(Self(name.to_owned()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A tenant database name holds none of the refused characters.
+#[cfg(feature = "tenancy")]
+impl From<&DatabaseName> for DbIdent {
+    fn from(name: &DatabaseName) -> Self {
+        Self(name.0.clone())
+    }
+}
+
+/// The server a login lives on: `host:port` (or a socket path), lowercase,
+/// with the backend's default port filled in. Login names are per server.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg(feature = "tenancy")]
+#[non_exhaustive]
+pub struct ServerHost(String);
+
+#[cfg(feature = "tenancy")]
+impl ServerHost {
+    /// # Errors
+    /// [`InvalidName`] for an empty host or one holding NUL.
+    pub fn new(host: &str, port: u16) -> Result<Self, InvalidName> {
+        if host.is_empty() || host.contains('\0') {
+            return Err(InvalidName(
+                "a server host must be non-empty and hold no NUL".into(),
+            ));
+        }
+        Ok(Self(format!("{}:{port}", host.to_ascii_lowercase())))
+    }
+
+    /// A Postgres pool's server, as it dials it.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn of_pg(o: &sqlx::postgres::PgConnectOptions) -> Self {
+        Self(format!(
+            "{}:{}",
+            super::pg_dial_host(o).to_ascii_lowercase(),
+            o.get_port()
+        ))
+    }
+
+    /// A MySQL pool's server: its socket, else `host:port`.
+    #[cfg(feature = "mysql")]
+    pub(crate) fn of_mysql(o: &sqlx::mysql::MySqlConnectOptions) -> Self {
+        match o.get_socket() {
+            Some(socket) => Self(socket.to_string_lossy().into_owned()),
+            None => Self(format!(
+                "{}:{}",
+                o.get_host().to_ascii_lowercase(),
+                o.get_port()
+            )),
+        }
+    }
+
+    /// The server a URL connects to; `None` when unreadable or SQLite.
+    pub(crate) fn of_url(url: &str) -> Option<Self> {
+        use crate::core::tenant::BackendKind;
+        match BackendKind::of_url(url)? {
+            #[cfg(feature = "postgres")]
+            BackendKind::Postgres => url
+                .parse::<sqlx::postgres::PgConnectOptions>()
+                .ok()
+                .map(|o| Self::of_pg(&o)),
+            #[cfg(feature = "mysql")]
+            BackendKind::MySql => url
+                .parse::<sqlx::mysql::MySqlConnectOptions>()
+                .ok()
+                .map(|o| Self::of_mysql(&o)),
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Every tenant login's name starts with this; no other login may.
+#[cfg(feature = "tenancy")]
+pub(crate) const TENANT_LOGIN_PREFIX: &str = "rgo_t_";
+
+/// What a tenant login is derived for. Login names are global to the
+/// server, so a schema's scope names its database and a database's its server.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg(feature = "tenancy")]
+#[non_exhaustive]
+pub struct LoginScope(Scope);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg(feature = "tenancy")]
+enum Scope {
+    Schema { database: String, schema: String },
+    Database { server: ServerHost, db: DbIdent },
+}
+
+#[cfg(feature = "tenancy")]
+impl LoginScope {
+    /// A schema tenant: hashes `database\0schema`, as schema roles always have.
+    ///
+    /// # Errors
+    /// [`InvalidName`] for an empty name or one holding NUL, which could
+    /// make two scopes hash alike.
+    pub fn schema(database: &str, schema: &str) -> Result<Self, InvalidName> {
+        if [database, schema]
+            .iter()
+            .any(|n| n.is_empty() || n.contains('\0'))
+        {
+            return Err(InvalidName(
+                "a schema tenant's database and schema must be non-empty and hold no NUL".into(),
+            ));
+        }
+        Ok(Self(Scope::Schema {
+            database: database.to_owned(),
+            schema: schema.to_owned(),
+        }))
+    }
+
+    /// A database tenant: hashes `"\0database\0" + server + "\0" + name`.
+    /// No database name starts with NUL, so it never equals a schema scope.
+    #[must_use]
+    pub fn database(server: ServerHost, db: DbIdent) -> Self {
+        Self(Scope::Database { server, db })
+    }
+
+    /// `(database, schema)` of a schema scope.
+    #[must_use]
+    pub fn schema_parts(&self) -> Option<(&str, &str)> {
+        match &self.0 {
+            Scope::Schema { database, schema } => Some((database, schema)),
+            Scope::Database { .. } => None,
+        }
+    }
+
+    /// The database of a database scope.
+    #[must_use]
+    pub fn db(&self) -> Option<&DbIdent> {
+        match &self.0 {
+            Scope::Database { db, .. } => Some(db),
+            Scope::Schema { .. } => None,
+        }
+    }
+
+    /// The server of a database scope.
+    #[must_use]
+    pub fn server(&self) -> Option<&ServerHost> {
+        match &self.0 {
+            Scope::Database { server, .. } => Some(server),
+            Scope::Schema { .. } => None,
+        }
+    }
+
+    /// `rgo_t_` and 24 hex digits of the scope's SHA-256.
+    #[must_use]
+    pub fn login_name(&self) -> LoginName {
+        use sha2::{Digest, Sha256};
+        let input = match &self.0 {
+            Scope::Schema { database, schema } => format!("{database}\0{schema}"),
+            Scope::Database { server, db } => {
+                format!("\0database\0{}\0{}", server.as_str(), db.as_str())
+            }
+        };
+        let digest = Sha256::digest(input.as_bytes());
+        let name = format!(
+            "{TENANT_LOGIN_PREFIX}{}",
+            &crate::hex::hex_encode(&digest)[..24]
+        );
+        LoginName(name)
     }
 }
 
@@ -133,8 +355,8 @@ impl fmt::Display for DatabaseName {
 /// A sibling database (Postgres: schema) a schema-alias rule names:
 /// `[a-z0-9_]`, starting with a letter, at most 63 bytes, never a system
 /// or reserved name. Lowercase only, so `=` agrees on every MySQL
-/// `lower_case_table_names`. Unlike [`DatabaseName`] it may hold `_`, so a
-/// MySQL grant takes it only as a [`GrantTarget`].
+/// `lower_case_table_names`. Unlike [`DatabaseName`] it may hold `_`,
+/// which a MySQL grant's emitter escapes as the server reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct SiblingName(String);
 
@@ -214,12 +436,6 @@ impl SiblingName {
             [self.0.clone()],
         ))
     }
-
-    /// The name as a MySQL grant reads it.
-    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-    pub(crate) fn grant_target(&self) -> GrantTarget {
-        GrantTarget(self.0.replace('_', "\\_"))
-    }
 }
 
 impl fmt::Display for SiblingName {
@@ -228,24 +444,12 @@ impl fmt::Display for SiblingName {
     }
 }
 
-/// A sibling as MySQL's `GRANT … ON db.*` reads it: `_` (a wildcard there)
-/// escaped, so the grant covers that one database. Only a [`SiblingName`]
-/// builds one, and it holds no `%`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct GrantTarget(String);
-
-impl GrantTarget {
-    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-    pub(crate) fn as_pattern(&self) -> &str {
-        &self.0
-    }
-}
-
-/// What a login may do in a sibling. A grant hands out these privileges
-/// and a rights check asks for the same ones.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a login may do in a database, schema or sibling. A grant hands out
+/// these privileges and a rights check asks for the same ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-pub(crate) enum SiblingRights {
+#[non_exhaustive]
+pub enum Rights {
     /// Create it and migrate its tables: the login that runs migrations.
     Migrate,
     /// Read and write rows: a per-tenant sibling, when another login migrates.
@@ -254,7 +458,7 @@ pub(crate) enum SiblingRights {
     Read,
 }
 
-impl SiblingRights {
+impl Rights {
     #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     pub(crate) fn privileges(self) -> &'static [&'static str] {
         match self {
@@ -367,6 +571,7 @@ impl Login {
     }
 
     /// The account as a server names it.
+    #[cfg(feature = "tenancy")]
     pub(crate) fn account(&self) -> ServerAccount {
         ServerAccount {
             user: self.name.as_str().to_owned(),
@@ -410,9 +615,9 @@ impl LoginPassword {
 
     /// What Postgres' `PASSWORD` gets: a SCRAM-SHA-256 verifier for
     /// printable ASCII (SASLprep leaves it unchanged, so clients agree),
-    /// else the text. The verifier needs the `tenancy` build's crypto.
+    /// else the text. Only the login emitters send one.
+    #[cfg(feature = "tenancy")]
     pub(crate) fn pg_secret(&self) -> std::borrow::Cow<'_, str> {
-        #[cfg(feature = "tenancy")]
         if self.0.bytes().all(|b| (0x20..0x7f).contains(&b)) {
             use rand::RngCore as _;
             let mut salt = [0u8; 16];
@@ -537,10 +742,6 @@ mod tests {
         DatabaseName::new(s).unwrap()
     }
 
-    fn login(s: &str) -> Login {
-        Login::new(LoginName::new(s).unwrap())
-    }
-
     #[test]
     fn database_name_is_a_slug_and_not_a_system_database() {
         assert_eq!(db("acme-shop").as_str(), "acme-shop");
@@ -629,49 +830,6 @@ mod tests {
         assert!(s.exists_sql(&Sqlite).is_none());
     }
 
-    /// MySQL matches a `db.*` grant's name as LIKE does, `\` escaping.
-    fn like(pattern: &[u8], name: &[u8]) -> bool {
-        match pattern.split_first() {
-            None => name.is_empty(),
-            Some((b'\\', rest)) => match rest.split_first() {
-                Some((c, r)) => name.first() == Some(c) && like(r, &name[1..]),
-                None => false,
-            },
-            Some((b'_', rest)) => !name.is_empty() && like(rest, &name[1..]),
-            Some((b'%', rest)) => (0..=name.len()).any(|i| like(rest, &name[i..])),
-            Some((c, rest)) => name.first() == Some(c) && like(rest, &name[1..]),
-        }
-    }
-
-    /// The escaped grant reaches its sibling only, not a name that differs
-    /// at a `_` (another tenant's database), as an unescaped one would.
-    #[test]
-    fn a_sibling_grant_reaches_no_underscore_variant() {
-        let t = SiblingName::new("acme_dw").unwrap().grant_target();
-        let p = t.as_pattern().as_bytes();
-        assert!(like(p, b"acme_dw"));
-        for other in ["acmexdw", "acme1dw", "acme_d", "acme_dwx"] {
-            assert!(!like(p, other.as_bytes()), "{other}");
-        }
-        assert!(
-            like(b"acme_dw", b"acmexdw"),
-            "LIKE treats a bare `_` as a wildcard"
-        );
-        let acme = login("acme").account();
-        assert_eq!(
-            MySql.grant_sibling_sql(&t, SiblingRights::Rows, &acme),
-            r"GRANT SELECT, INSERT, UPDATE, DELETE ON `acme\_dw`.* TO `acme`@`%`"
-        );
-        assert_eq!(
-            MySql.grant_sibling_sql(&t, SiblingRights::Read, &acme),
-            r"GRANT SELECT ON `acme\_dw`.* TO `acme`@`%`"
-        );
-        assert_eq!(
-            MySql.grant_sibling_sql(&t, SiblingRights::Migrate, &acme),
-            r"GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES ON `acme\_dw`.* TO `acme`@`%`"
-        );
-    }
-
     #[test]
     fn login_name_rule() {
         assert!(LoginName::new("acme-shop").is_ok());
@@ -693,10 +851,8 @@ mod tests {
     }
 
     #[test]
-    fn postgres_emitters_quote_names_and_escape_the_password() {
+    fn postgres_database_ddl_quotes_names() {
         let d = Postgres;
-        // Non-ASCII, so sent as text even where SCRAM is available.
-        let pw = LoginPassword::new(r#"é'b\c"d"#).unwrap();
         assert_eq!(
             d.create_database_sql(&db("acme-shop"), None).unwrap(),
             r#"CREATE DATABASE "acme-shop""#
@@ -709,103 +865,31 @@ mod tests {
             d.force_drop_database_sql(&db("acme-shop")).unwrap(),
             r#"DROP DATABASE IF EXISTS "acme-shop" WITH (FORCE)"#
         );
-        // E'' reads `\` as an escape whatever `standard_conforming_strings` says.
-        assert_eq!(
-            d.create_login_sql(&login("acme-shop"), &pw).unwrap(),
-            r#"CREATE ROLE "acme-shop" LOGIN PASSWORD E'é''b\\c"d'"#
-        );
-        assert_eq!(
-            d.create_login_sql(&login("u"), &LoginPassword::new("é'y").unwrap())
-                .unwrap(),
-            r#"CREATE ROLE "u" LOGIN PASSWORD 'é''y'"#
-        );
-        let exists = d.login_exists_sql(&login("u")).unwrap();
-        assert_eq!(
-            exists.sql,
-            "SELECT count(*) FROM pg_roles WHERE rolname = $1"
-        );
-        assert_eq!(exists.params().len(), 1);
-        assert_eq!(
-            d.drop_login_sql(&login("u")).unwrap(),
-            r#"DROP ROLE IF EXISTS "u""#
-        );
-        assert_eq!(
-            d.grant_database_sql(&db("acme-shop"), &login("u")),
-            vec![
-                r#"REVOKE ALL ON DATABASE "acme-shop" FROM PUBLIC"#.to_owned(),
-                r#"GRANT ALL PRIVILEGES ON DATABASE "acme-shop" TO "u""#.to_owned(),
-            ]
-        );
-        assert_eq!(
-            d.grant_in_database_sql(&login("u")),
-            vec![r#"GRANT ALL ON SCHEMA public TO "u""#.to_owned()]
-        );
-        // No dual passwords on Postgres: retaining is ignored.
-        assert_eq!(
-            d.alter_login_password_sql(&login("u"), &LoginPassword::new("é'y").unwrap(), true)
-                .unwrap(),
-            r#"ALTER ROLE "u" PASSWORD 'é''y'"#
-        );
-        assert!(d.discard_old_password_sql(&login("u")).is_none());
-        let rights = d.tenant_rights_sql(&db("acme-shop"), &login("u")).unwrap();
-        assert!(rights.sql.contains("ADMIN OPTION") && rights.sql.contains("pg_signal_backend"));
-        assert_eq!(rights.params().len(), 2);
-        let sessions = d
-            .database_sessions_sql(&db("a"), "rustango-tenant:7")
-            .unwrap();
+        let sessions = d.database_sessions_sql("a", "rustango-tenant:7").unwrap();
         assert!(
             sessions.sql.contains("IS DISTINCT FROM $2"),
             "{}",
             sessions.sql
         );
-        let end = d.end_sessions_sql(&db("a"), "rustango-tenant:7").unwrap();
+        let end = d.end_sessions_sql("a", "rustango-tenant:7").unwrap();
         assert!(end.sql.contains("pg_terminate_backend") && end.sql.contains("= $2"));
+        assert_eq!(
+            d.allow_connections_sql("a\"b", false).unwrap(),
+            r#"ALTER DATABASE "a""b" ALLOW_CONNECTIONS false"#
+        );
     }
 
     #[test]
-    fn mysql_rotation_can_keep_the_old_password() {
+    fn mysql_has_no_session_control() {
         let d = MySql;
-        let u = login("u");
-        let pw = LoginPassword::new("a'b").unwrap();
-        assert_eq!(
-            d.alter_login_password_sql(&u, &pw, false).unwrap(),
-            "ALTER USER `u`@`%` IDENTIFIED BY 'a''b'"
-        );
-        assert_eq!(
-            d.alter_login_password_sql(&u, &pw, true).unwrap(),
-            "ALTER USER `u`@`%` IDENTIFIED BY 'a''b' RETAIN CURRENT PASSWORD"
-        );
-        assert_eq!(
-            d.discard_old_password_sql(&u).unwrap(),
-            "ALTER USER `u`@`%` DISCARD OLD PASSWORD"
-        );
-        assert!(d.tenant_rights_sql(&db("a"), &u).is_none());
-        assert!(d.end_sessions_sql(&db("a"), "t").is_none());
-    }
-
-    /// The new password never reaches the statement as text on Postgres.
-    #[cfg(feature = "tenancy")]
-    #[test]
-    fn postgres_rotation_sends_a_verifier() {
-        let sql = Postgres
-            .alter_login_password_sql(
-                &login("u"),
-                &LoginPassword::new("n3w-secret").unwrap(),
-                false,
-            )
-            .unwrap();
-        assert!(
-            sql.starts_with(r#"ALTER ROLE "u" PASSWORD 'SCRAM-SHA-256$4096:"#),
-            "{sql}"
-        );
-        assert!(!sql.contains("n3w-secret"), "{sql}");
+        assert!(d.end_sessions_sql("a", "t").is_none());
+        assert!(d.allow_connections_sql("a", false).is_none());
+        assert!(d.database_allows_connections_sql("a").is_none());
     }
 
     #[test]
-    fn mysql_emitters_quote_names_and_escape_the_password() {
+    fn mysql_database_ddl_quotes_names() {
         let d = MySql;
-        let pw = LoginPassword::new(r#"a'b\c"d"#).unwrap();
-        let u = login("u").with_host("10.0.%").unwrap();
         assert_eq!(
             d.create_database_sql(&db("acme-shop"), None).unwrap(),
             "CREATE DATABASE `acme-shop` CHARACTER SET utf8mb4"
@@ -823,32 +907,7 @@ mod tests {
         ] {
             assert!(Collation::new(bad).is_err(), "{bad}");
         }
-        assert_eq!(
-            d.create_login_sql(&u, &pw).unwrap(),
-            r#"CREATE USER `u`@`10.0.%` IDENTIFIED BY 'a''b\\c"d'"#
-        );
-        assert_eq!(
-            d.drop_login_sql(&u).unwrap(),
-            "DROP USER IF EXISTS `u`@`10.0.%`"
-        );
-        assert_eq!(
-            d.grant_database_sql(&db("acme-shop"), &u),
-            vec!["GRANT ALL PRIVILEGES ON `acme-shop`.* TO `u`@`10.0.%`".to_owned()]
-        );
-        assert!(d.grant_in_database_sql(&u).is_empty());
         assert!(d.force_drop_database_sql(&db("a")).is_none());
-        let exists = d.login_exists_sql(&u).unwrap();
-        assert_eq!(
-            exists.sql,
-            "SELECT count(*) FROM mysql.user WHERE User = ? AND Host = ?"
-        );
-        assert_eq!(exists.params().len(), 2);
-        // A backtick in a host is doubled, not a way out of the quotes.
-        let odd = login("u").with_host("a`b").unwrap();
-        assert_eq!(
-            d.drop_login_sql(&odd).unwrap(),
-            "DROP USER IF EXISTS `u`@`a``b`"
-        );
     }
 
     /// Expected value from Python's `hashlib.pbkdf2_hmac` + `hmac`.
@@ -864,30 +923,10 @@ mod tests {
         );
     }
 
-    /// Printable ASCII goes to the server as a verifier, never as text.
-    #[cfg(feature = "tenancy")]
-    #[test]
-    fn postgres_sends_a_scram_verifier_for_ascii() {
-        let sql = Postgres
-            .create_login_sql(&login("u"), &LoginPassword::new("s3cret'?").unwrap())
-            .unwrap();
-        assert!(
-            sql.starts_with(r#"CREATE ROLE "u" LOGIN PASSWORD 'SCRAM-SHA-256$4096:"#),
-            "{sql}"
-        );
-        assert!(!sql.contains("s3cret"), "{sql}");
-    }
-
     #[test]
     fn sqlite_has_no_server_ddl() {
         let d = Sqlite;
         assert!(d.create_database_sql(&db("a"), None).is_none());
-        assert!(d
-            .create_login_sql(&login("a"), &LoginPassword::new("x").unwrap())
-            .is_none());
-        assert!(d.grant_database_sql(&db("a"), &login("a")).is_empty());
-        let pw = LoginPassword::new("x").unwrap();
-        assert!(d.alter_login_password_sql(&login("a"), &pw, true).is_none());
-        assert!(d.database_sessions_sql(&db("a"), "t").is_none());
+        assert!(d.database_sessions_sql("a", "t").is_none());
     }
 }

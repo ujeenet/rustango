@@ -2,6 +2,8 @@
 
 Muster für das **Rustango**-ORM jenseits der Grundlagen. Wenn du schon einmal mit einem ORM gearbeitet hast, werden dir die Formen hier vertraut vorkommen. Die meisten Beispiele setzen voraus, dass du bereits ein `Post`-Model aus `Getting Started` hast.
 
+> **Demo-Video:** [ORM-Grundlagen in 10 Minuten](https://www.youtube.com/watch?v=a9NGnQnMP3U) (Englisch): Models mit Validierung, Index und UUID-Schlüssel, Migrationen, Abfragen, verknüpfte Zeilen und Prefetch, Aggregate, Updates und eine Transaktion.
+
 [![Typgeprüfte ORM-Abfragen: verkettete Filter, Sortierung, Limits und Aggregation — alles ohne rohes SQL](../img/orm.png)](../img/orm.png)
 
 > **Quelle:** `rustango::sql` (`QuerySet`, das `Q!`-Makro / der `query::Q`-Builder) und die
@@ -774,7 +776,7 @@ Order::objects()
 | `extract_year(x)` | `CAST(EXTRACT(YEAR FROM x) AS INTEGER)` | `YEAR(x)` | `CAST(strftime('%Y', x) AS INTEGER)` |
 | `extract_week(x)` | `EXTRACT(WEEK FROM x)` — ISO 8601, Bereich 1–53 | `WEEK(x, 3)` — ISO 8601 | ISO 8601, ab dem Donnerstag der Woche |
 | `extract_weekday(x)` | `CAST(EXTRACT(DOW FROM x) AS INTEGER)` | `(DAYOFWEEK(x) - 1)` | `CAST(strftime('%w', x) AS INTEGER)` |
-| `extract_quarter(x)` | `EXTRACT(QUARTER FROM x)` | `QUARTER(x)` | **nicht unterstützt** — Fehler |
+| `extract_quarter(x)` | `EXTRACT(QUARTER FROM x)` | `QUARTER(x)` | `((CAST(strftime('%m', x) AS INTEGER) + 2) / 3)` |
 | `trunc_date(x)` | `DATE(x)` | `DATE(x)` | `DATE(x)` |
 | `trunc_year(x)` | `DATE_TRUNC('year', x)` → Zeitstempel | `DATE_FORMAT(x, '%Y-01-01')` → **String** | `strftime('%Y-01-01', x)` → **String** |
 | `trunc_month(x)` | `DATE_TRUNC('month', x)` → Zeitstempel | `DATE_FORMAT(x, '%Y-%m-01')` → **String** | `strftime('%Y-%m-01', x)` → **String** |
@@ -785,7 +787,7 @@ Order::objects()
 - **`trunc_year/month`-Rückgabetyp divergiert**: Zeitstempel auf PG, Text auf MySQL/SQLite. Caste auf App-Seite beim Lesen, wenn du ein typisiertes `chrono::NaiveDate` brauchst — oder speichere den Bucket als schlichten Integer (`extract_year` + `extract_month`) und rekonstruiere im Code.
 - **`extract_weekday` ist auf 0 = Sonntag normalisiert** über alle drei Dialekte. MySQLs natives `DAYOFWEEK()` gibt 1=Sonntag zurück, also subtrahiert der Writer 1.
 - **`extract_week` und `__week` liefern die ISO-8601-Woche** (Montagsbeginn, 1–53) auf allen drei Dialekten: 2023-01-01 ist Woche 52.
-- **`extract_quarter` auf SQLite wirft einen Fehler** mit `OpNotSupportedInDialect` — SQLite hat kein natives Quartals-Token. Gate das Feature entweder hinter `cfg(not(sqlite))` oder berechne per `((extract_month - 1) / 3) + 1` im App-Code.
+- **`extract_quarter` auf SQLite**: SQLite hat kein natives Quartals-Token, daher berechnet der Writer es aus dem Monat: `((month + 2) / 3)`. Es funktioniert auf allen drei Dialekten.
 - **Zeitzonen-Behandlung**: PG `EXTRACT` operiert in der Zeitzone der Spalte; MySQL `YEAR()` operiert in der Sitzungs-Zeitzone (`SET time_zone = ...`); SQLite hat keine echte TZ-Unterstützung — behandle alles als UTC. Verwende `TIMESTAMPTZ` auf PG, `DATETIME` auf MySQL mit gesetzter Sitzungs-TZ, ISO-8601-Strings auf SQLite.
 
 ### CASE-WHEN-Ausdrücke
@@ -1520,7 +1522,7 @@ rustango::sql::delete_pool(&stale, &pool).await?;
 
 ## Einfügen oder aktualisieren (Upsert)
 
-Füge eine Zeile ein oder aktualisiere sie, wenn eine Zeile mit demselben Schlüssel bereits existiert — ein Upsert. Es emittiert das native `ON CONFLICT … DO UPDATE` der Datenbank.
+Füge eine Zeile ein oder aktualisiere sie, wenn eine Zeile mit demselben Schlüssel bereits existiert — ein Upsert. Es emittiert das native Upsert der Datenbank: `ON CONFLICT … DO UPDATE` auf PostgreSQL und SQLite, `ON DUPLICATE KEY UPDATE` auf MySQL.
 
 Das Einzelinstanz-`.upsert_on(executor)` kollidiert auf dem ersten `unique_together` des Models, sonst auf dem **Primärschlüssel**: mit einem `Auto::Unset`-PK weist der Server einen neuen Schlüssel zu (äquivalent zu `insert`); mit einem `Auto::Set`-PK wird die Zeile eingefügt, wenn abwesend, oder alle Nicht-PK-Spalten werden überschrieben, wenn vorhanden.
 
@@ -1610,7 +1612,7 @@ let has = post.tags_m2m().contains(42, &pool).await?;
 
 `all` liefert `i64`-IDs; für `String`- oder `Uuid`-Schlüssel verwende `all::<K>(&pool)`.
 
-Die Verknüpfungstabelle (`post_tags`) wird von `dbmigrate make` automatisch erstellt mit zusammengesetztem PK + zwei FKs `ON DELETE CASCADE`. Derzeit hat die Verknüpfungstabelle nur die zwei FK-Spalten — für zusätzliche Spalten (added_by, order, created_at) definierst du ein separates Model und traversierst manuell, bis "custom through model" landet.
+Die Verknüpfungstabelle (`post_tags`) wird von `dbmigrate make` automatisch erstellt mit zusammengesetztem PK + zwei FKs `ON DELETE CASCADE`. `set` löscht nur wegfallende Verknüpfungen und fügt nur neue ein. Für eine `id` oder zusätzliche Spalten an den Verknüpfungszeilen nenne ein Model: `through = PostTag` (siehe [Viele-zu-viele über ein Model](models.md#viele-zu-viele-über-ein-model)).
 
 ### Polymorphes Many-to-many
 
@@ -2025,7 +2027,7 @@ Eine schnelle Checkliste, um Abfragen schnell zu halten, während die Daten wach
 - **`bulk_insert_on` oder `bulk_upsert` für Batches** — ein einziger Roundtrip statt N.
 - **`upsert_on` für idempotente Importe** — `ON CONFLICT` ist schneller als SELECT-dann-INSERT.
 - **`transaction_pool` / `atomic` für zusammenhängende Schreibvorgänge** — reduziert Commit-Overhead und wahrt Konsistenz.
-- **Cache heiße Reads** mit `cache::get_or_set` — invalidiere im `connect_post_save<T>(...)`-Signalhandler.
+- **Cache heiße Reads** mit `cache::get_or_set` — invalidiere selbst nach dem Schreiben (kein ORM-Schreibvorgang löst `connect_post_save`-Handler aus; siehe [Signale](#signale)).
 
 ---
 

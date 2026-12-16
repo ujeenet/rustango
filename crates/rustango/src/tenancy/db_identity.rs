@@ -57,6 +57,29 @@ impl DbIdentity {
         }
     }
 
+    /// [`Self::of_url`] for a tenant's login: a derived one falls back to the
+    /// previous secret, and a refused one says what to run.
+    pub(crate) async fn of_login(
+        slug: &str,
+        login: &super::logins::PoolLogin,
+    ) -> Result<Option<Self>, String> {
+        if !matches!(
+            BackendKind::of_url(login.url()),
+            Some(BackendKind::Postgres | BackendKind::MySql)
+        ) {
+            return Self::of_url(login.url()).await;
+        }
+        let pool = login
+            .connect(slug, |url| async move {
+                crate::sql::Pool::connect_with_timeout(&url, PROBE_TIMEOUT).await
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        let id = Self::of_pool(&pool).await;
+        pool.close().await;
+        id
+    }
+
     pub(crate) async fn of_pool(pool: &crate::sql::Pool) -> Result<Option<Self>, String> {
         #[allow(unreachable_patterns)]
         match pool {

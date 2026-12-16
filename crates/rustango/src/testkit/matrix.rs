@@ -88,6 +88,18 @@ impl Backend {
         }
     }
 
+    /// The backend a tenant of `kind` runs on.
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn of_tenant(kind: crate::core::tenant::BackendKind) -> Self {
+        use crate::core::tenant::BackendKind;
+        match kind {
+            BackendKind::Postgres => Backend::Postgres,
+            BackendKind::MySql => Backend::MySql,
+            BackendKind::Sqlite => Backend::Sqlite,
+        }
+    }
+
     /// What [`crate::sql::Dialect::name`] calls this backend.
     #[must_use]
     pub fn dialect_name(self) -> &'static str {
@@ -341,6 +353,71 @@ pub fn skip_outside_ci(why: &str) {
         "{why} — CI must provide it"
     );
     eprintln!("skipping: {why}");
+}
+
+/// What a live arm needs from its server beyond the backend. The reason a
+/// server lacks it is the framework's own refusal, so lifting a gate runs
+/// the arm again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Needs {
+    /// Migrations engine v2, which refuses MariaDB and old servers.
+    EngineV2,
+    /// Provisioned tenant databases, refused before PostgreSQL 15.
+    #[cfg(feature = "tenancy")]
+    TenantDatabases,
+    /// MySQL's `SYSTEM_USER`, which MariaDB lacks.
+    #[cfg(feature = "tenancy")]
+    SystemUser,
+}
+
+impl Needs {
+    /// Why `pool`'s server cannot run an arm needing this; `None` if it can.
+    ///
+    /// # Panics
+    /// When the server cannot be read: a failed read never skips.
+    pub async fn refused(self, pool: &crate::sql::Pool) -> Option<String> {
+        match self {
+            Needs::EngineV2 => crate::migrate::v2::ledger::refuse_unsupported(pool)
+                .await
+                .err()
+                .map(|e| e.to_string()),
+            #[cfg(feature = "tenancy")]
+            Needs::TenantDatabases => {
+                if pool.dialect().logins().is_none() {
+                    return None;
+                }
+                let admin = crate::tenancy::server_admin::ServerAdmin::over(pool)
+                    .await
+                    .expect("admin over the pool");
+                let report = admin.probe().await.expect("probe");
+                admin.close().await;
+                report.version_gate().map(str::to_owned)
+            }
+            #[cfg(feature = "tenancy")]
+            Needs::SystemUser => match crate::sql::logins::ServerCaps::read(pool)
+                .await
+                .expect("server caps")
+            {
+                Some(caps) if pool.dialect().kind() == crate::sql::DialectKind::Mysql => {
+                    (!caps.system_user).then(|| format!("{} has no SYSTEM_USER", caps.version))
+                }
+                _ => None,
+            },
+        }
+    }
+
+    /// `true`, after printing why, when `test` cannot run on `pool`'s server.
+    ///
+    /// # Panics
+    /// As [`Self::refused`].
+    pub async fn unmet(self, pool: &crate::sql::Pool, test: &str) -> bool {
+        let Some(why) = self.refused(pool).await else {
+            return false;
+        };
+        eprintln!("skipping `{test}`: {why}");
+        true
+    }
 }
 
 /// `env::var(var)`, or a skip that fails in CI. For suites whose only
@@ -929,6 +1006,175 @@ impl From<IntoPoolOption<Pool>> for Option<Pool> {
 impl From<IntoPoolOption<Option<Pool>>> for Option<Pool> {
     fn from(w: IntoPoolOption<Option<Pool>>) -> Self {
         w.0
+    }
+}
+
+/// Why a test fixture ([`ScratchDb`], `two_tenants::TwoTenants`) could not be built.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum FixtureError {
+    /// A database could not be reached.
+    #[error(transparent)]
+    Connect(#[from] crate::sql::PoolError),
+    /// A setup statement failed.
+    #[error(transparent)]
+    Exec(#[from] crate::sql::ExecError),
+    /// Building the fixture's tables failed.
+    #[error(transparent)]
+    Migrate(#[from] crate::migrate::MigrateError),
+    /// Migrating or opening a tenant failed.
+    #[cfg(feature = "tenancy")]
+    #[error(transparent)]
+    Tenancy(#[from] crate::tenancy::TenancyError),
+    /// No temp dir for the fixture's files.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    /// The admin URL names no database to put the scratch one next to.
+    #[error("`{0}` names no database")]
+    NoDatabaseInUrl(String),
+}
+
+/// A database of one test's own on a PG or MySQL server, dropped with the
+/// guard, also when the test panics. Schema tenants' login roles go with it.
+#[derive(Debug)]
+pub struct ScratchDb {
+    name: String,
+    admin_url: String,
+    url: String,
+}
+
+impl ScratchDb {
+    /// Creates `<prefix>_<pid>_<nanos>` on the server behind `admin_url`.
+    ///
+    /// # Panics
+    /// When the server refuses; see [`Self::try_create`].
+    pub async fn create(admin_url: &str, prefix: &str) -> Self {
+        Self::try_create(admin_url, prefix)
+            .await
+            .unwrap_or_else(|e| panic!("create scratch database {prefix}: {e}"))
+    }
+
+    /// [`Self::create`], with the error returned.
+    ///
+    /// # Errors
+    /// The connect or `CREATE DATABASE` failure.
+    pub async fn try_create(admin_url: &str, prefix: &str) -> Result<Self, FixtureError> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        Self::try_named(
+            admin_url,
+            &format!("{prefix}_{}_{nanos}", std::process::id()),
+        )
+        .await
+    }
+
+    /// Creates `name` exactly, dropping a copy an earlier run left.
+    ///
+    /// # Panics
+    /// When the server refuses.
+    pub async fn named(admin_url: &str, name: &str) -> Self {
+        Self::try_named(admin_url, name)
+            .await
+            .unwrap_or_else(|e| panic!("create scratch database {name}: {e}"))
+    }
+
+    async fn try_named(admin_url: &str, name: &str) -> Result<Self, FixtureError> {
+        let (base, _) = admin_url
+            .rsplit_once('/')
+            .ok_or_else(|| FixtureError::NoDatabaseInUrl(admin_url.to_owned()))?;
+        let url = format!("{base}/{name}");
+        let admin = Pool::connect(admin_url).await?;
+        let quoted = admin.dialect().quote_ident(name);
+        for sql in [
+            format!("DROP DATABASE IF EXISTS {quoted}"),
+            format!("CREATE DATABASE {quoted}"),
+        ] {
+            let done = crate::sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
+            if let Err(e) = done {
+                admin.close().await;
+                return Err(e.into());
+            }
+        }
+        admin.close().await;
+        Ok(Self {
+            url,
+            name: name.to_owned(),
+            admin_url: admin_url.to_owned(),
+        })
+    }
+
+    /// Guards `name`, which the test has the code under test create: drops
+    /// a copy an earlier run left, but creates nothing.
+    ///
+    /// # Panics
+    /// When the server refuses.
+    pub async fn adopt(admin_url: &str, name: &str) -> Self {
+        let made = Self::named(admin_url, name).await;
+        let admin = Pool::connect(admin_url).await.expect("connect admin");
+        let sql = format!("DROP DATABASE {}", admin.dialect().quote_ident(name));
+        crate::sql::raw_execute_pool(&sql, Vec::new(), &admin)
+            .await
+            .expect("drop database");
+        admin.close().await;
+        made
+    }
+
+    /// The database's name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// A URL on the database, with the admin URL's credentials.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+impl Drop for ScratchDb {
+    fn drop(&mut self) {
+        let (admin_url, name, url) = (self.admin_url.clone(), self.name.clone(), self.url.clone());
+        // Own thread and runtime: this may run inside a test's runtime or its unwind.
+        let dropped = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?;
+            rt.block_on(async {
+                #[cfg(feature = "postgres")]
+                let roles = tenant_roles_in(&url).await;
+                #[cfg(not(feature = "postgres"))]
+                let roles: Vec<String> = {
+                    let _ = &url;
+                    Vec::new()
+                };
+                let admin = Pool::connect(&admin_url).await.map_err(|e| e.to_string())?;
+                let dialect = admin.dialect();
+                let force = if dialect.kind() == crate::sql::DialectKind::Postgres {
+                    " WITH (FORCE)"
+                } else {
+                    ""
+                };
+                let sql = format!(
+                    "DROP DATABASE IF EXISTS {}{force}",
+                    dialect.quote_ident(&name)
+                );
+                let res = crate::sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
+                // Roles are server-wide; once the database is gone nothing holds them.
+                for role in roles {
+                    let sql = format!("DROP ROLE IF EXISTS {}", dialect.quote_ident(&role));
+                    let _ = crate::sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
+                }
+                admin.close().await;
+                res.map(drop).map_err(|e| e.to_string())
+            })
+        })
+        .join();
+        if let Err(e) = dropped.unwrap_or_else(|_| Err("drop thread panicked".to_owned())) {
+            eprintln!("could not drop scratch database {}: {e}", self.name);
+        }
     }
 }
 

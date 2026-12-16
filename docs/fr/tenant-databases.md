@@ -2,13 +2,13 @@
 
 Un tenant en mode base de données peut apporter sa propre URL de base, ou
 rustango peut créer la base pour lui. Cette page décrit la seconde voie de bout
-en bout : enregistrer un serveur, le tester, y créer des tenants, faire tourner
-leurs mots de passe, les purger.
+en bout : enregistrer un serveur, le tester, y créer des tenants, gérer
+leurs logins, les purger.
 
 rustango crée pour chaque tenant une base portant le nom du slug et un login
-propre avec un mot de passe aléatoire, autorisé sur cette base seulement. Il
-enregistre les deux dans `rustango_tenant_databases`. rustango ne supprime ou
-ne change le mot de passe que d'une base enregistrée.
+propre, autorisé sur cette base seulement. Il enregistre les deux dans
+`rustango_tenant_databases`. Le mot de passe du login est dérivé, pas stocké
+(voir [5](#5-le-login-propre-dun-tenant)). rustango ne supprime qu'une base enregistrée.
 
 Comment les deux modes de stockage, les pools et le routage s'assemblent :
 voir [Multi-tenancy](tenancy.md).
@@ -21,7 +21,7 @@ voir [Multi-tenancy](tenancy.md).
 - [2. Enregistrer le serveur](#2-enregistrer-le-serveur)
 - [3. Le tester](#3-le-tester)
 - [4. Créer un tenant](#4-créer-un-tenant)
-- [5. Faire tourner le mot de passe d'un tenant](#5-faire-tourner-le-mot-de-passe-dun-tenant)
+- [5. Le login propre d'un tenant](#5-le-login-propre-dun-tenant)
 - [6. Purger un tenant](#6-purger-un-tenant)
 - [La clé secrète : sauvegarde et rotation](#la-clé-secrète--sauvegarde-et-rotation)
 - [Sauvegarde et restauration](#sauvegarde-et-restauration)
@@ -62,7 +62,7 @@ soit ne soit créé.
 | Base, nouvelle sur un serveur enregistré | une nouvelle base nommée comme le slug | le login d'administration du serveur, une fois | oui | créer des bases, créer des logins, accorder |
 | Base, URL existante | la base de l'URL | le login de l'URL | celui de l'URL | aucun : rien n'est créé ; le login doit pouvoir créer des tables |
 | Base sur le serveur du registre | une base existante sur ce serveur | celui du registre (`DATABASE_URL`), partagé | non, pas isolé | aucun : rien n'est créé |
-| Schéma (PostgreSQL uniquement) | un schéma dans la base du registre | celui du registre (`DATABASE_URL`), partagé | non | `CREATE` sur la base du registre |
+| Schéma (PostgreSQL uniquement) | un schéma dans la base du registre | celui du registre (`DATABASE_URL`), pour le créer | oui, un rôle propre par défaut (voir [tenancy](tenancy.md)) | `CREATE` sur la base du registre, et `CREATEROLE` |
 
 Pour donner ces droits à un login, exécutez en tant qu'administrateur. MySQL /
 MariaDB, en tant que `root` :
@@ -161,7 +161,8 @@ cargo run -- create-tenant acme --server main
 L'exécution crée la base, le login et l'autorisation, se connecte avec le
 nouveau login, enregistre le tenant, lance ses migrations et l'active. Un échec
 après la création de la base supprime ce que l'exécution a créé. L'URL du
-tenant contient le mot de passe du nouveau login et est stockée scellée.
+tenant contient le nouveau login, sans mot de passe : chaque pod le dérive
+(voir [5](#5-le-login-propre-dun-tenant)).
 
 Le `backend_kind` du tenant est le backend du registre, stocké en `postgres`,
 `mysql` ou `sqlite`. Les anciennes lignes qui disent `pg`, `postgresql`, `mariadb`
@@ -185,45 +186,72 @@ l'imprime. Copiez-le à ce moment-là. Lien perdu ou expiré :
 `cargo run -- set-password-link acme admin@example.com`. Détails :
 [Premier administrateur](operator-console.md#premier-administrateur).
 
-## 5. Faire tourner le mot de passe d'un tenant
+## 5. Le login propre d'un tenant
 
-Console : la page du tenant, **Rotate database password**. CLI :
+Un tenant en mode base de données se connecte avec un login propre sur
+PostgreSQL et MySQL / MariaDB. Son mot de passe n'est jamais saisi ni stocké.
+Chaque pod le dérive de `RUSTANGO_TENANT_ROLE_SECRET` (base64, 32 octets ou
+plus : `openssl rand -base64 32`, identique sur chaque processus) et du
+`login_generation` du tenant. L'URL du tenant contient le nom du login et aucun
+mot de passe. Un tenant SQLite n'a pas de login : son isolation, c'est son
+fichier.
+
+`ensure-tenant-roles` gère ces logins. Choisissez une action, ou aucune pour
+créer et rafraîchir chaque login propre :
 
 ```bash
-cargo run -- rotate-tenant-password acme
+cargo run -- ensure-tenant-roles --check                    # lecture seule ; code non nul tant qu'un tenant est partagé
+cargo run -- ensure-tenant-roles --adopt --tenant acme      # passer acme sur son propre login
+cargo run -- ensure-tenant-roles --rotate-generation --tenant acme
+cargo run -- ensure-tenant-roles --rotate                   # après un nouveau secret
+cargo run -- ensure-tenant-roles --discard-old              # après avoir retiré _PREVIOUS
 ```
 
-Les deux s'exécutent comme une exécution enregistrée avec ces étapes :
+- `--check` ne change rien. Il affiche une ligne par tenant et sort avec un
+  code non nul tant qu'un tenant est partagé ou non isolé.
+- `--adopt` fait passer sans interruption un tenant d'avant 0.96, ou sur un
+  login partagé, sur son propre login : le nouveau login est créé et autorisé,
+  les vues, routines, déclencheurs et événements MySQL sont recréés sous lui,
+  l'URL est basculée (compare-and-set), et une fois que les autres pods l'ont
+  lue, les objets et droits de l'ancien login sont transmis. Un login d'avant
+  0.96 est supprimé ; un login partagé garde tout ce qu'il a ailleurs. Une
+  référence `env://` ou une URL de `url_template` est refusée : changez-la
+  là-bas. Demande `--tenant`.
+- `--rotate-generation` donne un nouveau mot de passe à un tenant. Demande
+  `--tenant`. Sur MySQL 8.0.14+ l'ancien reste valide deux intervalles de
+  sondage ; sur PostgreSQL et MariaDB, d'autres pods peuvent échouer à ouvrir de
+  nouvelles connexions jusqu'à un intervalle de sondage.
+- `--rotate` et `--discard-old` suivent un nouveau secret de flotte, ci-dessous.
 
-1. `check` : le tenant a un enregistrement, son URL nomme toujours cette base
-   et ce login, l'URL est stockée en clair ou scellée (une référence `env://`
-   ou vers un coffre est refusée : changez le mot de passe dans ce coffre), et
-   l'administrateur peut modifier le login.
-2. `alter_password` : un nouveau mot de passe aléatoire sur le serveur.
-3. `store_password` : la nouvelle URL, scellée, n'est écrite que tant que l'URL
-   stockée est toujours celle qui a été lue (compare-and-set). Si cela échoue,
-   `revert` remet l'ancien mot de passe, mais seulement tant que l'URL stockée
-   le contient encore ; sinon relancez `rotate-tenant-password`.
-4. `invalidate_pools` : ce processus abandonne ses pools pour le tenant.
-5. `discard_old_password` : voir la fenêtre ci-dessous.
+**Faire tourner le secret de flotte.**
 
-**La fenêtre.** Les autres pods remarquent la nouvelle URL à leur prochain
-sondage de l'empreinte de `rustango_orgs` (`RUSTANGO_HOST_GEN_CHECK_SECS`, 5 s
-par défaut). D'ici là, leurs *nouvelles* connexions utilisent l'ancien mot de
-passe. Les connexions ouvertes ne sont jamais coupées.
+1. Mettez la nouvelle valeur dans `RUSTANGO_TENANT_ROLE_SECRET` et l'ancienne
+   dans `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS`, sur chaque processus.
+   Redémarrez chaque pod. Les pools se connectent avec celui qui marche.
+2. Lancez `ensure-tenant-roles --rotate`. Chaque login propre reçoit le
+   nouveau mot de passe. Sur MySQL 8.0.14+ l'ancien est conservé.
+3. Retirez `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` et redémarrez chaque pod.
+4. Lancez `ensure-tenant-roles --discard-old`. Il est refusé tant que le secret
+   précédent est encore défini.
 
-- Sur MySQL 8.0.14 et plus récent, l'ancien mot de passe reste valide avec
-  `RETAIN CURRENT PASSWORD` pendant deux intervalles de sondage, puis est
-  supprimé avec `DISCARD OLD PASSWORD`. Aucune connexion n'échoue. Le
-  `CREATE USER` global de l'administrateur suffit pour les deux. Si le
-  processus s'arrête pendant l'attente, l'ancien mot de passe reste valide
-  jusqu'à la prochaine rotation ou purge.
-- Sur PostgreSQL et MariaDB, il n'y a pas de double mot de passe : l'ancien
-  cesse immédiatement, donc les autres pods peuvent échouer à ouvrir de
-  nouvelles connexions pendant au plus un intervalle de sondage.
+**Un login partagé est votre choix.** Un tenant sur une URL qui porte un login
+et un mot de passe, ou sur un `url_template` avec un utilisateur, est partagé :
+rustango ne le change jamais et ne refuse jamais de démarrer à cause de lui.
+`--check` le liste comme `shared`. Passez-le sur `--adopt` quand vous voulez
+l'isolation.
 
-Un tenant SQLite n'a pas de mot de passe. Une base que rustango n'a pas créée
-est refusée.
+**MySQL et `log_bin_trust_function_creators`.** Avec le journal binaire activé
+(défaut de MySQL 8), un login sans `SUPER` ne peut pas créer de déclencheurs ni
+de fonctions. `--adopt` est refusé quand il doit en recréer un, et `--check` le
+signale. Lancez `SET PERSIST log_bin_trust_function_creators = ON` (ou réglez-le
+dans le groupe de paramètres), puis relancez `--adopt`.
+
+**Exécutions enregistrées.** `--adopt` et `--rotate-generation` sont des
+exécutions enregistrées. Un adopt garde le SQL d'origine de chaque vue,
+routine, déclencheur et événement qu'il recrée, et le nom de l'ancien login :
+une étape en échec est signalée avec le corps de l'objet, et une relance
+reprend depuis l'enregistrement. Ces corps restent dans le registre avec
+l'exécution.
 
 ## 6. Purger un tenant
 
@@ -329,10 +357,10 @@ les utilisateurs MySQL vivent en dehors de toute base. Pour restaurer un tenant
 sur un autre serveur :
 
 - Postgres : restaurez d'abord les rôles (`pg_dumpall --roles-only`), ou créez
-  le login du tenant, restaurez la base, accordez-lui les droits et lancez
-  `rotate-tenant-password` pour que l'URL stockée et le login concordent.
-- MySQL : créez l'utilisateur et son autorisation, restaurez la base, puis
-  `rotate-tenant-password`.
+  le login du tenant, restaurez la base et lancez
+  `ensure-tenant-roles --tenant <slug>`, qui lui accorde les droits et définit
+  son mot de passe dérivé.
+- MySQL : restaurez la base, puis `ensure-tenant-roles --tenant <slug>`.
 
 Restaurez le registre avec ses lignes `rustango_tenant_databases`, et pointez
 le serveur enregistré vers le nouvel hôte avec `edit-db-server`.

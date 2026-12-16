@@ -1566,10 +1566,15 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
     if env.basic(&next_ip(), &ann, PASS).await.status() != StatusCode::UNAUTHORIZED {
         through.push("basic");
     }
-    if rustango::tenancy::authenticate_user(&env.tenant, &ann, PASS)
-        .await
-        .unwrap()
-        .is_some()
+    if rustango::tenancy::authenticate_user(
+        &env.tenant,
+        &rustango::core::tenant::TenantSlug::new(env.org_id, env.slug.clone()),
+        &ann,
+        PASS,
+    )
+    .await
+    .unwrap()
+    .is_some()
     {
         through.push("authenticate_user");
     }

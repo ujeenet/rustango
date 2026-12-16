@@ -79,6 +79,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("orm", L1),
     ("api", L3),
     ("templates", L3),
+    // shared theme: tokens, fonts, CSS for every built-in page
+    ("styles", L3),
     // text
     ("text", L0),
     ("text::numberformat", L0),
@@ -297,6 +299,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("testkit::data", L4),
     ("testkit::factory", L4),
     ("testkit::db", L4),
+    ("testkit::two_tenants", L4),
 ];
 
 const ALLOWLIST: &str = "tests/fixtures/module_layers_allowlist.txt";

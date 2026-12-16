@@ -10,7 +10,8 @@ methodenadaptiven Extraktor, CSRF-/CORS-/Retry-Policy, Caching pro View, ViewSet
 den Testclient und OpenAPI.
 
 > **Quelle:** `rustango::http::query_string` (`query`, `QueryRouterExt`, `QUERY`) und
-> `rustango::http::params` (`Params`) — hinter dem `admin`-Feature. Verwandte Oberfläche:
+> `rustango::http::params` (`Params`). `query` und `QueryRouterExt` kommen mit `manage` (standardmäßig an);
+> `Params` und die ViewSet-`QUERY`-Aktion brauchen `admin`. Verwandte Oberfläche:
 > `api::viewset::ViewSet`, `cache::page::CachePageLayer::cache_query`,
 > `forms::csrf::CsrfConfig::with_require_csrf_on_query`, `middleware::cors::CorsLayer`,
 > `testkit::client` / `http::http_client`.

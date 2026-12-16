@@ -109,7 +109,7 @@ ejemplo `Config::default().with_access_ttl_secs(600)`. Los campos de
 | `refresh_reuse_grace_secs` | `10` | ventana de reintento tras una rotación; `0` trata toda reutilización como robo |
 | `refresh_per_minute` | `30` | renovaciones por usuario y minuto en este proceso; por encima un 429; `0` lo desactiva |
 | `session_secret` | `None` | clave de firma explícita en lugar de `RUSTANGO_SESSION_SECRET` |
-| `jti_store` | `None` | almacén de revocación; `None` es el de memoria |
+| `jti_store` | `None` | almacén de revocación; `None` es un `DbJtiStore` sobre el registro de la petición |
 | `extra_claims` | `None` | hook que añade claims a ambos tokens en el login y en cada refresco |
 
 `extra_claims` recibe un `ClaimsContext` (`user_id`, `username`,
@@ -117,8 +117,7 @@ ejemplo `Config::default().with_access_ttl_secs(600)`. Los campos de
 `iat`, `jti`, `typ`, `kind`) hace fallar el login con `500`; `tenant`, `org_id`,
 `pwf`, `sat` y `fam` son del router. Con la característica `config`,
 `Config::with_jwt_settings(&settings.auth.jwt)` lee `access_ttl_secs` y
-`refresh_ttl_secs` de `[auth.jwt]`; las claves `issuer` y `audience` de ahí aún
-no tienen efecto.
+`refresh_ttl_secs` de `[auth.jwt]`. Esa sección no tiene más claves.
 
 Los endpoints se ejecutan bajo el contexto del tenant, así que móntalos en una
 aplicación tenancy. Para un tipo de base de datos de tenant distinto del de por
@@ -367,7 +366,7 @@ escribe y en los que confía (`sub`, `exp`, `iat`, `jti`, `typ`, `tenant`,
 ```rust
 let custom = serde_json::json!({ "roles": ["admin"], "plan": "pro" })
     .as_object().unwrap().clone();
-let pair = jwt.issue_pair_with(99, custom)?;
+let pair = jwt.issue_pair_with(UserId::new(99), custom)?;
 
 let claims = jwt.verify_access(&pair.access).await.unwrap();
 let roles: Vec<String> = claims.get_custom("roles").unwrap();   // ["admin"]
@@ -399,13 +398,8 @@ menos que uses `refresh_with`.
   pasarela de API, otro servicio al que le entregues un token. Tres segmentos, una
   cabecera JOSE `{"alg":"HS256","typ":"JWT"}`, firmada sobre `header.payload`.
 
-  Antes de 0.57.5 eran dos
-  segmentos sin cabecera, firmados solo sobre el payload — legibles por nada más
-  que rustango, y rechazados incluso por `rustango::auth::jwt::decode`. Si escribiste un
-  verificador propio para sortearlo, puedes tirarlo.
-
-  Desde 0.62.0 se rechaza un token de dos segmentos, tanto en `JwtLifecycle`
-  como en `JwtBackend`.
+  Un token de dos segmentos (la forma anterior a 0.62, sin cabecera) se rechaza,
+  tanto en `JwtLifecycle` como en `JwtBackend`.
 
 
 ---

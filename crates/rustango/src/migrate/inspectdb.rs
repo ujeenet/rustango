@@ -462,16 +462,17 @@ async fn list_tables_pg(
     only: Option<&str>,
 ) -> Result<Vec<String>, MigrateError> {
     use sqlx::Row as _;
-    let sql = if only.is_some() {
-        r#"SELECT table_name FROM information_schema.tables
-           WHERE table_schema = $1 AND table_type = 'BASE TABLE' AND table_name = $2
-           ORDER BY table_name"#
+    let one = if only.is_some() {
+        " AND table_name = $2"
     } else {
-        r#"SELECT table_name FROM information_schema.tables
-           WHERE table_schema = $1 AND table_type = 'BASE TABLE'
-           ORDER BY table_name"#
+        ""
     };
-    let mut q = sqlx::query(sql).bind(schema);
+    let sql = format!(
+        "SELECT table_name FROM information_schema.tables \
+         WHERE table_schema = $1 AND {}{one} ORDER BY table_name",
+        crate::sql::BASE_TABLE
+    );
+    let mut q = crate::sql::audited::query(sql).bind(schema);
     if let Some(t) = only {
         q = q.bind(t);
     }
@@ -649,28 +650,17 @@ async fn list_tables_my(
     // reports `information_schema` strings as VARBINARY, and sqlx
     // refuses to decode those as `String`.
     let use_default = schema == "public" || schema.is_empty();
-    let sql = match (only, use_default) {
-        (Some(_), true) => {
-            r#"SELECT CAST(TABLE_NAME AS CHAR) AS TABLE_NAME FROM information_schema.tables
-               WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' AND TABLE_NAME = ?
-               ORDER BY TABLE_NAME"#
-        }
-        (Some(_), false) => {
-            r#"SELECT CAST(TABLE_NAME AS CHAR) AS TABLE_NAME FROM information_schema.tables
-               WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE' AND TABLE_NAME = ?
-               ORDER BY TABLE_NAME"#
-        }
-        (None, true) => {
-            r#"SELECT CAST(TABLE_NAME AS CHAR) AS TABLE_NAME FROM information_schema.tables
-               WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'
-               ORDER BY TABLE_NAME"#
-        }
-        (None, false) => {
-            r#"SELECT CAST(TABLE_NAME AS CHAR) AS TABLE_NAME FROM information_schema.tables
-               WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'
-               ORDER BY TABLE_NAME"#
-        }
+    let here = if use_default { "DATABASE()" } else { "?" };
+    let one = if only.is_some() {
+        " AND TABLE_NAME = ?"
+    } else {
+        ""
     };
+    let sql = format!(
+        "SELECT CAST(TABLE_NAME AS CHAR) AS TABLE_NAME FROM information_schema.tables \
+         WHERE TABLE_SCHEMA = {here} AND {}{one} ORDER BY TABLE_NAME",
+        crate::sql::BASE_TABLE
+    );
     let mut q = crate::sql::audited::query(sql);
     if !use_default {
         q = q.bind(schema);

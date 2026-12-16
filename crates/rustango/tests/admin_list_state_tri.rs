@@ -231,6 +231,29 @@ async fn seed_item(pool: &Pool, title: &str, flag: bool) -> Item {
 
 /// Every `href` (and `<option data-href>`) into the list in the page's
 /// main column, bare paths included. The sidebar's model link is skipped.
+/// The chips' remove links.
+fn chip_links(body: &str) -> Vec<String> {
+    body.split(r#"class="chip-x" href=""#)
+        .skip(1)
+        .filter_map(|s| s.split('"').next())
+        .map(|s| s.replace("&amp;", "&"))
+        .collect()
+}
+
+/// `body` without the chips row and the rail's "Reset": links that drop filters on purpose.
+fn strip_filter_resets(body: &str) -> String {
+    let mut out = body.to_owned();
+    if let Some(start) = out.find(r#"<div class="chips"#) {
+        let end = start + out[start..].find("</div>").expect("chips end") + "</div>".len();
+        out.replace_range(start..end, "");
+    }
+    while let Some(start) = out.find(r#"<a class="hint" href=""#) {
+        let end = start + out[start..].find("</a>").expect("reset end") + "</a>".len();
+        out.replace_range(start..end, "");
+    }
+    out
+}
+
 fn list_links(body: &str) -> Vec<String> {
     let main = body
         .split_once(r#"<main class="content">"#)
@@ -278,10 +301,23 @@ async fn links_keep_the_whole_filter_state(pool: &Pool) {
         "/adminls_item?rank=0&kind=low&year=2024&count=skip&q=it",
     )
     .await;
-    // The "filtered by" clear link is the one link meant to drop everything.
-    let clear = format!(r#"<a href="{PREFIX}/adminls_item">clear</a>"#);
+    // "Clear all" is the one link meant to drop everything.
+    let clear = format!(r#"<a class="clear" href="{PREFIX}/adminls_item">Clear all</a>"#);
     assert!(body.contains(&clear), "{body}");
-    let links = list_links(&body.replace(&clear, ""));
+    // Each chip drops its own filter and keeps the rest; the rail's
+    // "Reset" keeps only the search.
+    for (key, kept) in [
+        ("q=", "rank=0"),
+        ("rank=", "kind=low"),
+        ("kind=", "year=2024"),
+    ] {
+        let x = chip_links(&body)
+            .into_iter()
+            .find(|l| !l.contains(key))
+            .unwrap_or_else(|| panic!("no chip dropping {key}: {body}"));
+        assert!(x.contains(kept) && x.contains("count=skip"), "{x}");
+    }
+    let links = list_links(&strip_filter_resets(&body.replace(&clear, "")));
     assert!(!links.is_empty(), "{body}");
     let next = links
         .iter()
@@ -382,7 +418,7 @@ async fn facet_show_all_is_capped(pool: &Pool) {
     assert_eq!(shown.len(), 200, "{shown:?}");
     // Past the cap the active value stays, and the rest is counted, not linked.
     let body = get(pool, "/adminls_slug?rank=204&facet_show_all=rank").await;
-    assert!(body.contains(r#"class="active">204</a>"#), "{body}");
+    assert!(body.contains(r#"aria-current="true">204<span"#), "{body}");
     assert!(
         body.contains(r#"<li class="facet-more">+5 more&hellip;</li>"#),
         "{body}"
@@ -415,14 +451,17 @@ async fn edit_form_checks_a_true_bool(pool: &Pool) {
     );
 }
 
-/// A bool facet reads `true`/`false` and marks the active value, where
+/// A bool facet reads Yes/No and marks the active value, where
 /// SQLite and MySQL hand back `1`/`0`.
 async fn bool_facet_reads_true_and_toggles_off(pool: &Pool) {
     seed(pool, "on", true).await;
     seed(pool, "off", false).await;
     let body = get(pool, "/adminls_item?flag=true").await;
-    assert!(body.contains(r#"class="active">true</a>"#), "{body}");
-    assert!(body.contains(">false</a>"), "{body}");
+    assert!(
+        body.contains(r#"class="active" aria-current="true">Yes<span class="count">"#),
+        "{body}"
+    );
+    assert!(body.contains(r#">No<span class="count">"#), "{body}");
     let links = list_links(&body);
     assert!(!links.iter().any(|l| l.contains("flag=1")), "{links:?}");
 }
@@ -479,7 +518,7 @@ async fn soft_deleted_rows_leave_the_list(pool: &Pool) {
     assert!(res.status().is_redirection(), "{}", res.status());
     assert_eq!(
         res.headers()["location"],
-        format!("{PREFIX}/adminls_item?trashed=1")
+        format!("{PREFIX}/adminls_item?trashed=1&_notice=action")
     );
     let body = get(pool, "/adminls_item").await;
     assert!(
@@ -505,8 +544,15 @@ async fn facet_and_date_counts_follow_the_filters(pool: &Pool) {
         let at = body
             .find(link)
             .unwrap_or_else(|| panic!("no {link}: {body}"));
+        // The first number after the link's text: a facet or bucket count.
         let rest = &body[at..];
-        rest[rest.find('(').unwrap() + 1..rest.find(')').unwrap()].to_owned()
+        let text = &rest[rest.find('>').unwrap() + 1..];
+        let text = &text[text.find('<').unwrap()..];
+        let start = text.find(|c: char| c.is_ascii_digit()).unwrap();
+        text[start..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
     };
     assert_eq!(
         count_after("flag=true&rank=1\""),
@@ -551,10 +597,10 @@ async fn skip_count_tables_skip_facet_and_date_scans(pool: &Pool) {
         .await
     };
     let (counted, full) = list(false).await;
-    assert!(full.contains("By rank") && full.contains("date-hierarchy-buckets"));
+    assert!(full.contains("<h4>Rank</h4>") && full.contains("date-hierarchy-buckets"));
     let (skipped, body) = list(true).await;
     assert!(
-        !body.contains("By rank") && !body.contains("By flag"),
+        !body.contains("<h4>Rank</h4>") && !body.contains("<h4>Flag</h4>"),
         "{body}"
     );
     assert!(!body.contains("date-hierarchy-buckets"), "{body}");
@@ -576,7 +622,10 @@ async fn string_pk_redirect_is_encoded(pool: &Pool) {
     let res = app.oneshot(req.body(body).unwrap()).await.unwrap();
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let to = res.headers()["location"].to_str().unwrap().to_owned();
-    assert_eq!(to, format!("{PREFIX}/adminls_slug/a%0D%0Ab%2Fc"));
+    assert_eq!(
+        to,
+        format!("{PREFIX}/adminls_slug/a%0D%0Ab%2Fc?_notice=created")
+    );
     // The encoded segment routes back to the row (404 otherwise).
     get(pool, to.strip_prefix(PREFIX).unwrap()).await;
 }
@@ -699,7 +748,7 @@ async fn facet_reads_only_the_values_it_shows(pool: &Pool) {
     assert!(body.contains("owner-19"), "active FK value hidden: {body}");
     let body = get(pool, "/adminls_pet?name=pet-19").await;
     assert!(
-        body.contains(r#"class="active">pet-19<"#),
+        body.contains(r#"aria-current="true">pet-19<"#),
         "active value hidden: {body}"
     );
     assert!(body.contains("+5 more"), "{body}");
@@ -729,6 +778,50 @@ async fn fk_facet_past_the_cut_is_reachable(pool: &Pool) {
         .unwrap_or_else(|| panic!("no FK show-all link: {body}"));
     let all = get(pool, more.strip_prefix(PREFIX).unwrap()).await;
     assert!(all.contains("owner-19"), "{all}");
+}
+
+/// Past the count cap the active FK value past the cut is looked up typed,
+/// not as text (Postgres refuses `bigint = text`).
+async fn uncounted_fk_facet_reads_an_active_value_past_the_cut(pool: &Pool) {
+    let _g = OWNERS_LOCK.lock().await;
+    let mut last = 0;
+    for i in 0..20 {
+        let mut o = Owner {
+            id: Auto::default(),
+            name: format!("owner-{i:02}"),
+        };
+        o.insert(pool).await.expect("insert owner");
+        last = *o.id.get().expect("pk");
+        let mut p = Pet {
+            id: Auto::default(),
+            name: format!("pet-{i:02}"),
+            owner_id: last,
+        };
+        p.insert(pool).await.expect("insert pet");
+    }
+    // The filtered list itself must be past the cap.
+    for i in 0..6 {
+        let mut p = Pet {
+            id: Auto::default(),
+            name: format!("extra-{i}"),
+            owner_id: last,
+        };
+        p.insert(pool).await.expect("insert pet");
+    }
+    let app = rustango::admin::Builder::new(pool.clone())
+        .admin_prefix(PREFIX)
+        .count_cap(5)
+        .build();
+    let req = Request::builder()
+        .uri(format!("/adminls_pet?owner_id={last}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let body = String::from_utf8_lossy(&bytes);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("owner-19"), "active FK value hidden: {body}");
 }
 
 /// The capped facet counts NULL as one more value (#2344).
@@ -861,6 +954,7 @@ tri_dialect_test! {
         facet_reads_only_the_values_it_shows,
         capped_facet_counts_null_as_a_value,
         fk_facet_past_the_cut_is_reachable,
+        uncounted_fk_facet_reads_an_active_value_past_the_cut,
         noncanonical_active_value_is_listed_once,
         bulk_action_selection_is_capped,
         reserved_name_facets_filter,

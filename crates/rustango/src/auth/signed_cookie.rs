@@ -166,7 +166,7 @@ impl SessionSecret {
     }
 
     /// A fresh 32-byte key that lives only in this process.
-    fn random() -> Self {
+    pub(crate) fn random() -> Self {
         let mut buf = vec![0u8; 32];
         OsRng.fill_bytes(&mut buf);
         Self(buf)

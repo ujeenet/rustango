@@ -30,6 +30,7 @@ pub(crate) mod handwritten;
 pub(crate) mod inspectdb;
 #[doc(hidden)]
 pub mod invert;
+pub mod library;
 mod lock_wait;
 #[doc(hidden)]
 pub mod make;
@@ -114,7 +115,8 @@ pub(crate) use ensure::apply_idempotent;
 pub use error::MigrateError;
 pub use exit::MigrateExit;
 pub use file::{
-    discover_migration_dirs, list_dirs, CallbackOp, DataOp, Migration, MigrationScope, Operation,
+    discover_migration_dirs, list_dirs, project_root_of, CallbackOp, DataOp, Migration,
+    MigrationScope, Operation,
 };
 pub use handwritten::{append_data_op, make_data_migration, make_data_migration_in_scope};
 #[doc(hidden)]
@@ -157,8 +159,7 @@ pub(crate) use runner::LEDGER_TABLES;
 // Tests of `manage` read it in builds without tenancy.
 #[cfg(feature = "tenancy")]
 pub(crate) use runner::sqlite_side_files;
-#[cfg(any(test, feature = "tenancy"))]
-#[cfg_attr(not(feature = "tenancy"), allow(unused_imports))]
+// The v2 runner reads it in every build (unfinished v1 runs).
 pub(crate) use runner::SYSTEM_LEDGER_TABLE;
 #[doc(hidden)]
 pub use runner::{ensure_ledger_with_ledger, render_changes_between};
@@ -179,3 +180,11 @@ pub use runner::{
 #[doc(hidden)]
 pub use runner::{registered_models, sqlmigrate_one};
 pub use snapshot::{FieldSnapshot, IndexSnapshot, RelationSnapshot, SchemaSnapshot, TableSnapshot};
+
+/// `make`'s future on the heap, built in this frame: in a debug build each
+/// arm of a dispatcher, or each step of a run, otherwise keeps a copy of
+/// its whole future in the poll frame, and a fleet run overflows 2 MiB.
+#[inline(never)]
+pub(crate) fn boxed<F: std::future::Future>(make: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
+    Box::pin(make())
+}

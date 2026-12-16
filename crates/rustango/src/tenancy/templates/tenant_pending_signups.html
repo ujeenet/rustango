@@ -1,0 +1,40 @@
+{% extends "_auth_base.html" %}
+{% block title %}Pending sign-ups — {{ brand_name | default(value=tenant_name) }}{% endblock title %}
+{% block brand_name %}{{ brand_name | default(value=tenant_name) }}{% endblock brand_name %}
+{% block main %}
+  <div>
+    <h1>Pending sign-ups</h1>
+    <p class="lead sub">New SSO accounts waiting for approval in <strong>{{ tenant_name | default(value=tenant_slug) }}</strong></p>
+  </div>
+  {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
+  {% if success %}<div class="flash success" role="status">{{ success }}</div>{% endif %}
+  {% if rows | length == 0 %}
+    <p>No sign-ups are waiting.</p>
+  {% else %}
+  <table>
+    <thead><tr><th>User</th><th>Email</th><th>Provider</th><th>Roles</th><th>Requested</th><th></th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr>
+        <td>{{ r.username }}</td>
+        <td>{{ r.email }}</td>
+        <td>{{ r.provider }}</td>
+        <td>{{ r.roles }}</td>
+        <td>{{ r.requested_at }}</td>
+        <td>
+          <form method="post" action="{{ form_action }}">
+            {% if csrf_token %}<input type="hidden" name="_csrf" value="{{ csrf_token }}">{% endif %}
+            <input type="hidden" name="user_id" value="{{ r.user_id }}">
+            <button type="submit" name="decision" value="approve" class="btn btn-primary">Approve</button>
+            <button type="submit" name="decision" value="reject" class="btn">Reject</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  <div class="nav">
+    <a href="{{ admin_url | default(value='/__admin') }}/">&larr; Back to admin</a>
+  </div>
+{% endblock main %}

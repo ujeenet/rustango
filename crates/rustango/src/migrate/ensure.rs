@@ -254,7 +254,36 @@ pub(crate) async fn apply_changes_idempotent(
     changes: &[super::SchemaChange],
 ) -> Result<(), sqlx::Error> {
     let schema = creation_schema(pool).await?;
-    apply_changes_idempotent_in(pool, snapshot, changes, schema.as_deref()).await
+    let changes = without_existing_indexes(pool, changes).await?;
+    apply_changes_idempotent_in(pool, snapshot, &changes, schema.as_deref()).await
+}
+
+/// `changes` less each `CreateIndex` whose index is there: one catalog read
+/// per table, so a boot takes no lock for it ([`crate::sql::ensure_indexes`]).
+async fn without_existing_indexes(
+    pool: &Pool,
+    changes: &[super::SchemaChange],
+) -> Result<Vec<super::SchemaChange>, sqlx::Error> {
+    let mut have = std::collections::HashMap::new();
+    let mut out = Vec::with_capacity(changes.len());
+    for c in changes {
+        if let super::SchemaChange::CreateIndex { name, table, .. } = c {
+            if !have.contains_key(table) {
+                let names = crate::sql::index_names(pool, table)
+                    .await
+                    .map_err(|e| match e {
+                        crate::sql::ExecError::Driver(err) => err,
+                        other => sqlx::Error::Protocol(other.to_string()),
+                    })?;
+                have.insert(table.clone(), names);
+            }
+            if have[table].contains(name) {
+                continue;
+            }
+        }
+        out.push(c.clone());
+    }
+    Ok(out)
 }
 
 /// [`apply_changes_idempotent`] into `schema` rather than the current one.

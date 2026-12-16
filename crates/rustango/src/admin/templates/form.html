@@ -1,37 +1,50 @@
 {% extends "base.html" %}
 {% block title %}{{ title }} — rustango admin{% endblock title %}
-{% block body %}
+{% block breadcrumbs %}
 <nav class="breadcrumb" aria-label="breadcrumb">
   <ol>
     <li><a href="{{ admin_home }}">{{ admin_title }}</a></li>
     <li><a href="{{ admin_prefix }}/{{ model.table }}">{{ model.label_plural | default(value=model.name) }}</a></li>
     {% if edit_pk %}<li><a href="{{ admin_prefix }}/{{ model.table }}/{{ edit_pk_path }}">#{{ edit_pk }}</a></li>{% endif %}
-    <li><strong>{{ title }}</strong></li>
   </ol>
 </nav>
+{% endblock breadcrumbs %}
+{% block page_title %}
 <h1>{{ title }}</h1>
-{% if error %}
-<p class="error">{{ error }}</p>
+<p class="meta">{% if edit_pk %}<span class="mono">#{{ edit_pk }}</span><span class="sep" aria-hidden="true">&middot;</span>{% endif %}<code>{{ model.table }}</code></p>
+{% endblock page_title %}
+{% block topbar_actions %}
+{% if edit_pk %}
+  {% if audit_tracked and can_view_audit %}<a class="btn btn-ghost btn-sm" href="{{ admin_prefix }}{{ audit_url }}?entity_table={{ model.table }}&entity_pk={{ edit_pk_path }}"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>History</a>{% endif %}
+  <a class="btn btn-secondary btn-sm" href="{{ admin_prefix }}/{{ model.table }}/{{ edit_pk_path }}"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg>View</a>
 {% endif %}
-<form method="post" action="{{ action }}">
+{% endblock topbar_actions %}
+{% block body %}
+<form method="post" action="{{ action }}" class="change-form" id="change-form">
 {{ csrf_input | safe }}
+<div class="record-layout">
+<div class="record-main">
+{% if error %}
+<div class="error error-summary" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><div><strong>This {{ model.label | lower }} was not saved.</strong> {{ error }}</div></div>
+{% endif %}
 {% for set in fieldsets %}
   <fieldset class="form-fieldset">
     {% if set.title %}<legend>{{ set.title }}</legend>{% endif %}
-    <table>
+    <div class="form-grid">
     {% for row in set.rows %}
-      <tr>
-        <th><label for="{{ row.name }}">{{ row.label }}{{ row.extra | safe }}</label></th>
-        <td>
-          {{ row.input | safe }}
-          {# Help text as a muted caption under the input. `None` (no
-             `#[rustango(help_text = "…")]`) is falsy in Tera so
-             nothing renders. #}
-          {% if row.help_text %}<p class="help-text">{{ row.help_text | help_html | safe }}</p>{% endif %}
-        </td>
-      </tr>
+      <div class="field f-{{ row.span | default(value=6) }}{% if row.readonly %} is-readonly{% endif %}{% if row.bool %} is-bool{% endif %}">
+        <div class="field-head">
+          <label for="{{ row.name }}">{{ row.label }}</label>
+          {% if row.note %}<span class="field-note">{{ row.note }}</span>{% elif row.optional %}<span class="field-note">Optional</span>{% endif %}
+        </div>
+        {% if row.readonly %}<div class="readonly-well"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>{{ row.input | safe }}</div>{% else %}{{ row.input | safe }}{% endif %}
+        {# Help text as a muted caption under the input. `None` (no
+           `#[rustango(help_text = "…")]`) is falsy in Tera so
+           nothing renders. #}
+        {% if row.help_text %}<p class="help-text">{{ row.help_text | help_html | safe }}</p>{% endif %}
+      </div>
     {% endfor %}
-    </table>
+    </div>
   </fieldset>
 {% endfor %}
 {# Editable inline panels. Mirrors the read-only
@@ -39,9 +52,12 @@
    and each panel carries the FormSet management form. #}
 {% if inline_form_panels and inline_form_panels | length > 0 %}
   {% for panel in inline_form_panels %}
-    <section class="admin-inline-form admin-inline-form-{{ panel.kind }}"
+    <section class="admin-inline-form admin-inline-form-{{ panel.kind }} card"
              data-child-table="{{ panel.child_table }}">
-      <h2>{{ panel.label }}</h2>
+      <div class="card-head">
+        <h2>{{ panel.label }} <span class="count-badge">{{ panel.initial_forms }}</span></h2>
+        <span class="hint">Inline{% if panel.max_num %} &middot; max {{ panel.max_num }}{% endif %}</span>
+      </div>
       {% if panel.more_rows_filter %}
         <p class="inline-form-more">Showing the first {{ panel.initial_forms }} rows.
           <a href="{{ admin_prefix }}/{{ panel.child_table }}?{{ panel.more_rows_filter }}">Edit the others in the list</a>.</p>
@@ -54,7 +70,7 @@
         <table class="inline-form-table">
           <thead>
             <tr>
-              {% for label in panel.field_labels %}<th>{{ label }}</th>{% endfor %}
+              {% for label in panel.field_labels %}<th>{% if loop.last and label == "Delete" and panel.initial_forms > 0 %}<span class="sr-only">{{ label }}</span>{% else %}{{ label }}{% endif %}</th>{% endfor %}
             </tr>
           </thead>
           <tbody>
@@ -64,7 +80,7 @@
               {% else %}
               <tr>
                 {% for cell in row.cells %}<td>{{ cell.input_html | safe }}</td>{% endfor %}
-                {% if row.pk %}<td>{{ row.delete_input_html | safe }}{{ row.hidden_pk | safe }}</td>{% endif %}
+                {% if row.pk %}<td class="inline-delete-cell"><label class="inline-delete" title="Delete this row">{{ row.delete_input_html | safe }}<svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg><span class="sr-only">Delete</span></label>{{ row.hidden_pk | safe }}</td>{% endif %}
                 {% if not row.pk and panel.initial_forms > 0 %}<td></td>{% endif %}
               </tr>
               {% endif %}
@@ -104,12 +120,43 @@
     </section>
   {% endfor %}
 {% endif %}
-  <div class="action-row form-submit-row">
+</div>
+<aside class="record-side">
+  <section class="card side-card">
+    <div class="card-head"><h2>Details</h2></div>
+    <dl class="facts">
+      {% if edit_pk %}<dt>ID</dt><dd class="mono">{{ edit_pk }}</dd>{% endif %}
+      <dt>Table</dt><dd class="mono">{{ model.table }}</dd>
+      <dt>Audit</dt><dd>{% if audit_tracked %}<span class="badge b-success">Tracked</span>{% else %}<span class="badge b-neutral">Not tracked</span>{% endif %}</dd>
+    </dl>
+  </section>
+</aside>
+</div>
+  {# DOM order keeps Save the default for Enter; CSS orders them visually. #}
+  <div class="action-row form-submit-row savebar">
     <button type="submit" name="_save" class="btn btn-primary">Save</button>
     <button type="submit" name="_continue" class="btn btn-secondary">Save and continue editing</button>
-    <button type="submit" name="_addanother" class="btn btn-secondary">Save and add another</button>
+    <button type="submit" name="_addanother" class="btn btn-ghost">Save and add another</button>
+    <span class="savebar-start">
+      <span class="dirty-hint" data-rustango-dirty hidden><svg class="icon icon-sm" aria-hidden="true"><use href="#i-alert"/></svg>Unsaved changes</span>
+      {% if can_delete %}<button type="submit" form="delete-form" class="btn btn-danger"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>Delete</button>{% endif %}
+    </span>
   </div>
 </form>
+{% if can_delete %}
+<form id="delete-form" method="post" class="inline-form" action="{{ admin_prefix }}/{{ model.table }}/{{ edit_pk_path }}/delete" data-confirm="Delete this row?" data-confirm-label="Delete">{{ csrf_input | safe }}</form>
+{% endif %}
+<script nonce="{{ csp_nonce }}">
+(function() {
+  // Flag unsaved edits in the save bar.
+  var form = document.getElementById('change-form');
+  var hint = form && form.querySelector('[data-rustango-dirty]');
+  if (!hint) return;
+  var show = function() { hint.hidden = false; };
+  form.addEventListener('input', show);
+  form.addEventListener('change', show);
+})();
+</script>
 {% if prepopulated_active %}
 <script id="prepopulated-config" type="application/json">{{ prepopulated_fields | json_encode | safe }}</script>
 <script nonce="{{ csp_nonce }}">

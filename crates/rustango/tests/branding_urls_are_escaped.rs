@@ -29,6 +29,9 @@ const TEMPLATES: &[&str] = &[
     "src/tenancy/templates/op_login.html",
     "src/tenancy/templates/tenant_login.html",
     "src/tenancy/templates/tenant_change_password.html",
+    // The tenant sign-in pages extend these since the redesign.
+    "src/admin/templates/_auth_base.html",
+    "src/admin/templates/base.html",
 ];
 
 /// Branding variables whose value is a URL, i.e. attribute content.

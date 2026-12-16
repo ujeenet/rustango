@@ -14,7 +14,7 @@ d'intégration complet sans quitter le processus.
 > [glossaire](glossary.md).
 
 > **Source :** `rustango::testkit::client` (`TestClient`, `TestResponse`) — demande
-> la feature `admin`, car il enveloppe un `axum::Router`. `rustango::testkit::db`
+> la feature `admin` ou la petite `test-client`, car il enveloppe un `axum::Router`. `rustango::testkit::db`
 > (`with_rollback`) n'est derrière aucune feature. `rustango::testkit::assertions`
 > est toujours compilé, mais ses helpers de réponse (`assert_status_2xx`,
 > `assert_redirects`, `assert_cookie_set`, …) demandent une feature HTTP comme
@@ -158,6 +158,21 @@ async fn create_then_list() {
 
 C'est le test [ViewSets](viewsets.md) de ce guide — le même `TestClient`.
 
+### Un scénario, trois backends
+
+`tri_dialect_test!` déploie une liste de fonctions de scénario en un `#[tokio::test]` par backend. Chaque scénario est une `async fn(&Pool)` :
+
+```rust
+tri_dialect_test! {
+    model: Account,
+    scenarios: [credits_the_balance, refuses_a_negative_balance],
+}
+```
+
+Cela génère `tri_postgres::credits_the_balance`, `tri_mysql::credits_the_balance` et `tri_sqlite::credits_the_balance`, et ainsi de suite. Chaque test prend un verrou partagé, ouvre son backend, crée la table du modèle à partir de son schéma et appelle le scénario. `setup: path` à la place de `model:` exécute votre propre `async fn(&Pool)`, et `sqlite: file` donne à SQLite une base sur fichier.
+
+Les backends dépendent des features de **rustango**, pas de celles de votre app : un build de rustango sans `mysql` n'a aucun test MySQL, au lieu de tests qui sautent. Un backend compilé mais sans URL (`DATABASE_URL` pour PostgreSQL, `MYSQL_TEST_URL` pour MySQL) saute, et une URL définie mais injoignable fait échouer le test. SQLite tourne toujours, en mémoire. Utilisez `by_dialect!` dans un scénario pour une assertion qui diffère selon le backend ; elle ne compile pas s'il manque un bras. La macro demande la feature `testkit`.
+
 ---
 
 ## Tests de base de données avec rollback
@@ -227,8 +242,8 @@ couverture.
 | Variable | Suites | Ce dont elles ont besoin |
 |---|---:|---|
 | *(aucune)* | 236 | Rien — une SQLite en mémoire ou en fichier temporaire. Tournent toujours. |
-| `DATABASE_URL` | 229 | Un serveur PostgreSQL joignable. |
-| `MYSQL_TEST_URL` | 161 | Un serveur MySQL 8+ joignable. **Pas** `DATABASE_URL`. |
+| `DATABASE_URL` | 242 | Un serveur PostgreSQL joignable. |
+| `MYSQL_TEST_URL` | 175 | Un serveur MySQL 8+ joignable. **Pas** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 2 | Un Redis joignable. |
 
 Une suite qui lit deux variables est comptée sous les deux ; la colonne ne

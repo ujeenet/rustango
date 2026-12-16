@@ -64,6 +64,7 @@ There are two shapes, and you'll use both:
    | `forms::csrf::CsrfLayer` | Blocks forged form posts | [CSRF protection](#csrf-protection) |
    | `i18n::middleware::LocaleMiddleware` | Picks the language for each request | [Locale-aware middleware](#locale-aware-middleware) |
    | `auth::hmac_auth::HmacAuthLayer` | Checks signed requests | [HMAC request signing](auth-hmac.md) |
+   | `auth::session_store::SessionLayer` | Loads and saves the server-side session | [Sessions](auth-sessions.md) |
    | `cache::page::CachePageLayer` | Caches whole GET responses | [Caching whole pages](caching.md#caching-whole-pages) |
    | `middleware::tracing_layer::TracingLayer` | Wraps each request in a `tracing` span | [Request spans](logging.md#request-spans-and-opentelemetry) |
    | `orm::signals::request::RequestSignalsLayer` | Fires `request_started` / `request_finished` | [Request lifecycle](orm.md#request-lifecycle) |
@@ -166,7 +167,7 @@ to get the method.
 | [Access log](logging.md#the-access-log) (PII-redacted) | `AccessLogLayer` | `.access_log(..)` |
 | `tracing` spans | `TracingLayer` | `.layer(..)` |
 | `Server-Timing` header | `ServerTimingLayer` | `.server_timing(..)` |
-| Real client IP (behind proxies) | `RealIpLayer` | `.real_ip(..)`; read it with the `ClientIp` extractor |
+| Real client IP (behind proxies) | `RealIpLayer` | `.real_ip(..)`; read it with the `ClientAddr` extractor |
 | Request signals (`request_started` / `request_finished`) | `RequestSignalsLayer` | `.layer(..)` |
 | **Content & response** | | |
 | gzip/br compression | `CompressionLayer` | `.compression(..)` |

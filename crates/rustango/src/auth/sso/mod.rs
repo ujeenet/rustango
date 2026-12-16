@@ -26,14 +26,20 @@
 //! [`seal_flow`]: crate::auth::oauth2::seal_flow
 //! [`open_flow`]: crate::auth::oauth2::open_flow
 
+#[cfg(feature = "tenancy")]
+pub mod approval;
 #[cfg(any(feature = "tenancy", feature = "admin-sso"))]
 pub(crate) mod check;
+#[cfg(feature = "tenancy")]
+pub mod hooks;
 /// Password rules and idle deactivation.
 #[cfg(any(feature = "tenancy", feature = "admin"))]
 pub mod lifecycle;
 pub mod link;
 pub mod policy;
 pub mod provider;
+#[cfg(feature = "signals")]
+pub mod signals;
 pub use link::{LinkSource, ProviderKey, SsoLink, StaleLinks};
 pub use provider::{list_enabled, resolve_by_slug, ResolvedProvider, SsoProvider};
 
@@ -72,14 +78,14 @@ pub const SSO_FLOW_COOKIE: &str = "rustango_admin_sso_flow";
 #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FlowCookie<'a> {
-    name: &'static str,
+    name: &'a str,
     path: &'a str,
     secure: bool,
 }
 
 #[cfg(any(feature = "admin-sso", all(feature = "tenancy", feature = "sso")))]
 impl<'a> FlowCookie<'a> {
-    pub(crate) fn new(name: &'static str, path: &'a str, secure: bool) -> Self {
+    pub(crate) fn new(name: &'a str, path: &'a str, secure: bool) -> Self {
         Self { name, path, secure }
     }
 

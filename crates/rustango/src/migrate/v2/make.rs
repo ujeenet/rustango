@@ -15,10 +15,8 @@ use super::state::{
     ExternTable, FkDef, IndexDef, OnDelete, State, StateDoc, TableState, Target,
 };
 use super::{Code, LoadError};
+use crate::migrate::library::TableOwner;
 use crate::migrate::snapshot::{FieldSnapshot, SchemaSnapshot, TableSnapshot};
-
-/// The prefix of the framework's own tables: external to project chains.
-pub(crate) const FRAMEWORK_PREFIX: &str = "rustango_";
 
 fn err(code: Code, at: impl Into<String>, msg: impl Into<String>) -> LoadError {
     LoadError::new(code, at, msg)
@@ -47,6 +45,20 @@ pub(crate) struct MakeOptions {
     pub(crate) tenancy: bool,
     /// `--no-split`: contract ops stay in the one file (6.8).
     pub(crate) no_split: bool,
+    /// Hidden `--adopt`: new tables are `adopt_table`, every FK inline, as
+    /// a library's first file over tables an older release made.
+    pub(crate) adopt: bool,
+}
+
+impl MakeOptions {
+    /// The configured backends; PostgreSQL when none is.
+    fn configured_backends(&self) -> Vec<Backend> {
+        if self.backends.is_empty() {
+            vec![Backend::Postgres]
+        } else {
+            self.backends.clone()
+        }
+    }
 }
 
 /// A contract op (6.8): a drop, a rename or move, NOT NULL on an existing column, or
@@ -68,6 +80,41 @@ pub(crate) fn is_contract_op(op: &Op) -> bool {
         }
         _ => false,
     }
+}
+
+/// The `(table, column)` of an `alter_column` that removes the default and
+/// leaves NULL-ness alone.
+pub(crate) fn drops_default(op: &Op) -> Option<(&str, &str)> {
+    let Op::AlterColumn {
+        table,
+        column,
+        changes,
+        ..
+    } = op
+    else {
+        return None;
+    };
+    let gone = |from: bool, to: bool| from && !to;
+    let dropped = changes
+        .default
+        .as_ref()
+        .is_some_and(|d| gone(d.from.is_some(), d.to.is_some()))
+        || changes
+            .portable_default
+            .as_ref()
+            .is_some_and(|d| gone(d.from.is_some(), d.to.is_some()));
+    (dropped && changes.nullable.is_none()).then_some((table.as_str(), column.as_str()))
+}
+
+/// Drops the default of a column that stays NOT NULL: old code that leaves
+/// the column out starts failing, so it waits for the contract file.
+fn drops_required_default(op: &Op, new: &StateDoc) -> bool {
+    drops_default(op).is_some_and(|(table, column)| {
+        new.tables
+            .get(table)
+            .and_then(|t| t.column(column))
+            .is_some_and(ColumnDef::required)
+    })
 }
 
 /// The file `make` wrote (or would write), with one line per op.
@@ -155,6 +202,10 @@ pub(crate) fn make(
     models: &SchemaSnapshot,
     opts: &MakeOptions,
 ) -> Result<Option<Made>, LoadError> {
+    // `check` compares a library's models with its files: a dry run writes nothing.
+    if !opts.dry_run {
+        crate::migrate::library::refuse_marked(folder)?;
+    }
     let project = super::load::load_project(dir)?;
     let at = folder.display().to_string();
     let tenancy = opts.tenancy || project.order.contains_key(&Target::Registry);
@@ -410,11 +461,7 @@ fn make_target(
         .collect();
     let owned = owned_tables(&mine);
     let at = folder.display().to_string();
-    let backends = if opts.backends.is_empty() {
-        vec![Backend::Postgres]
-    } else {
-        opts.backends.clone()
-    };
+    let backends = opts.configured_backends();
     // Tables outside these models a junction may point at: every chain's
     // and the framework's.
     let mut known = State::default();
@@ -429,12 +476,27 @@ fn make_target(
         t.scope = target;
     }
     let others = other_apps(project, app, target);
-    // Another app's models are diffed into its own folder (`make --app`).
+    // Another app's models are diffed into its own folder (`make --app`); a
+    // library's tables, by its own chain.
     let apps: BTreeSet<&str> = project.files.iter().map(|f| f.file.app.as_str()).collect();
     new.tables.retain(|t, _| {
         let label = crate::core::ModelEntry::for_table(t).and_then(|e| e.resolved_app_label());
-        !others.contains_key(t) && !label.is_some_and(|l| l != app && apps.contains(l))
+        let library = matches!(
+            TableOwner::of(t, &project.libraries),
+            TableOwner::Library(m) if m.app != app
+        );
+        !others.contains_key(t) && !library && !label.is_some_and(|l| l != app && apps.contains(l))
     });
+    // Only tables this make would create: one a chain already holds stays there.
+    crate::migrate::library::refuse_unsynced(
+        new.tables
+            .keys()
+            .map(String::as_str)
+            .filter(|t| !old.tables.contains_key(*t)),
+        app,
+        project,
+        &at,
+    )?;
     refuse_unused_fills(&old, &owned, &new, &opts.fills, &at)?;
     // The differ starts from the chain with the table renames done.
     let (renamed, owned_now, rename_ops) = table_renames(&old, &owned, &new, opts, target, &at)?;
@@ -477,7 +539,10 @@ fn make_target(
         .collect();
     let contract: Vec<bool> = decoded
         .iter()
-        .map(|op| op.as_ref().is_some_and(is_contract_op))
+        .map(|op| {
+            op.as_ref()
+                .is_some_and(|o| is_contract_op(o) || drops_required_default(o, &plan.new))
+        })
         .collect();
     // An expand op moves ahead of the contract ops before it only when it
     // commutes with each of them (4.5).
@@ -543,6 +608,18 @@ fn make_target(
             files.push((path2, t2));
         }
     }
+    if files.is_empty() && !plan.fill_split.is_empty() {
+        return Err(err(
+            Code::Fill,
+            &at,
+            format!(
+                "`{}`: the fill default of a NOT NULL column waits for a contract file, and this \
+                 change cannot be split: pass `--no-split` to fill in one step (old code then \
+                 fails to insert), or make the other changes in their own migration",
+                plan.fill_split.join("`, `")
+            ),
+        ));
+    }
     if files.is_empty() {
         let text = file(&id, leaves, &plan.ops, any_contract, true)?;
         verify(&old, &owned, &plan.new, target, &path, &text)?;
@@ -593,6 +670,7 @@ pub(crate) fn make_data_rust(
     read: &[String],
     write: &[String],
 ) -> Result<Made, LoadError> {
+    crate::migrate::library::refuse_marked(folder)?;
     let project = super::load::load_project(dir)?;
     let root = crate::migrate::file::project_root_of(dir);
     let app = super::adopt::app_label(root, folder);
@@ -1060,7 +1138,7 @@ pub(crate) fn state_of(
     for t in snap
         .tables
         .iter()
-        .filter(|t| !t.name.starts_with(FRAMEWORK_PREFIX))
+        .filter(|t| !TableOwner::is_framework(&t.name))
     {
         let mut state = table_of(t, snap, backends, at)?;
         for f in &t.fields {
@@ -1068,22 +1146,42 @@ pub(crate) fn state_of(
             extern_end(&mut externs, &rel.to, &rel.on, &f.ty);
         }
         state.indexes.sort_by(|a, b| a.name.cmp(&b.name));
-        doc.tables.insert(state.name.clone(), state);
+        one_owner(&mut doc, state, at)?;
     }
     for m in &snap.m2m_tables {
         let state = junction_of(m, snap, known, &mut externs, at)?;
-        doc.tables.insert(state.name.clone(), state);
+        one_owner(&mut doc, state, at)?;
     }
     for state in generic_pivots(snap, known, &mut externs, at)? {
-        doc.tables.insert(state.name.clone(), state);
+        one_owner(&mut doc, state, at)?;
     }
     doc.externs = externs;
     Ok(doc)
 }
 
+/// Add `state`, refusing a second table of one name: a model and an m2m
+/// junction on one table would otherwise keep whichever came last.
+fn one_owner(doc: &mut StateDoc, state: TableState, at: &str) -> Result<(), LoadError> {
+    match doc.tables.entry(state.name.clone()) {
+        std::collections::btree_map::Entry::Vacant(slot) => {
+            slot.insert(state);
+            Ok(())
+        }
+        std::collections::btree_map::Entry::Occupied(_) => Err(err(
+            Code::State,
+            at,
+            format!(
+                "`{}` is both a model's table and an m2m junction; name the model in \
+                 `through = Model`",
+                state.name
+            ),
+        )),
+    }
+}
+
 /// A framework table an FK points at is extern (design item 20).
 fn extern_end(externs: &mut BTreeMap<String, ExternTable>, to: &str, on: &str, ty: &str) {
-    if !to.starts_with(FRAMEWORK_PREFIX) {
+    if !TableOwner::is_framework(to) {
         return;
     }
     let e = externs.entry(to.to_owned()).or_insert_with(|| ExternTable {
@@ -1417,13 +1515,22 @@ fn column_of(
     backends: &[Backend],
     at: &str,
 ) -> Result<ColumnDef, LoadError> {
-    let portable_default = f
+    let mut portable_default = f
         .default
         .as_deref()
         .and_then(|e| super::state::PortableDefault::of(e, &f.ty));
     let default = match f.default.as_deref() {
         None => None,
         Some(_) if portable_default.is_some() => None,
+        // `'{}'::jsonb` is PG's spelling of the portable empty object: typed
+        // only where one raw string cannot serve every backend.
+        Some(e)
+            if one_default(e, &f.ty, f.max_length, backends).is_err()
+                && jsonb_literal(e, &f.ty).is_some() =>
+        {
+            portable_default = jsonb_literal(e, &f.ty);
+            None
+        }
         Some(e) => Some(
             one_default(e, &f.ty, f.max_length, backends).map_err(|(a, b)| {
                 err(
@@ -1459,6 +1566,12 @@ fn column_of(
 }
 
 type Spelling = (Backend, String);
+
+/// `'{}'::jsonb` or `'[]'::jsonb` on a JSON column, as the typed default.
+fn jsonb_literal(expr: &str, ty: &str) -> Option<super::state::PortableDefault> {
+    let bare = expr.trim().strip_suffix("::jsonb")?;
+    super::state::PortableDefault::of(bare, ty)
+}
 
 /// The model default as SQL text for every backend, folded into one string
 /// (2.6). Spellings equal but for outer parens fold to the parenthesised
@@ -1504,6 +1617,9 @@ struct Plan {
     lines: Vec<String>,
     depends_on: Vec<String>,
     new: StateDoc,
+    /// `table.column` of each required column whose `--fill` became a
+    /// default the contract file drops: no one-file plan.
+    fill_split: Vec<String>,
 }
 
 /// An op without `v`: the file's [`super::format::stamp`] sets it.
@@ -1647,8 +1763,15 @@ fn diff(
     let mut add_indexes = Vec::new();
     let mut add_checks = Vec::new();
     let mut add_fks = Vec::new();
+    // Each `--fill` default's drop on a required column: last, alone, so it
+    // splits into contract; `fill_split` holds their `table.column`.
+    let mut fill_drops = Vec::new();
+    let mut fill_split = Vec::new();
     let mut lines: Vec<(usize, String)> = Vec::new();
     let mut depends_on = BTreeSet::new();
+    // SQLite drops a default by a rebuild, so a split buys it nothing.
+    let backends = opts.configured_backends();
+    let split_fills = !opts.no_split && backends.iter().any(|b| *b != Backend::Sqlite);
 
     for (name, e) in &new.externs {
         if old.externs.get(name.as_str()).map(|x| x.normalised()) != Some(e.normalised()) {
@@ -1735,21 +1858,32 @@ fn diff(
         old.tables.contains_key(t) || new.externs.contains_key(t)
     });
     for (t, _) in in_order {
+        // An adopted table's FKs exist already: a self-reference goes inline too.
+        let inline = |f: &FkDef| {
+            f.columns.len() == 1
+                && if f.to == t.name {
+                    opts.adopt
+                } else {
+                    exists.contains(&f.to) || new.externs.contains_key(&f.to)
+                }
+        };
         let mut fields = Vec::new();
         for c in &t.columns {
-            let fk = t.fks.iter().find(|f| {
-                f.columns.len() == 1
-                    && f.columns[0] == c.column
-                    && f.to != t.name
-                    && (exists.contains(&f.to) || new.externs.contains_key(&f.to))
-            });
+            let fk = t.fks.iter().find(|f| f.columns[0] == c.column && inline(f));
             fields.push(field_json(c, fk));
         }
         for f in &t.fks {
-            let inline = f.columns.len() == 1
-                && f.to != t.name
-                && (exists.contains(&f.to) || new.externs.contains_key(&f.to));
-            if !inline {
+            if !inline(f) {
+                if opts.adopt {
+                    return Err(err(
+                        Code::Unsupported,
+                        at,
+                        format!(
+                            "`--adopt`: FK `{}` of `{}` cannot be inline (composite or a cycle)",
+                            f.name, t.name
+                        ),
+                    ));
+                }
                 let (o, line) = fk_op(true, &t.name, f);
                 add_fks.push(o);
                 lines.push((11, line));
@@ -1774,14 +1908,20 @@ fn diff(
         if !t.checks.is_empty() {
             payload["checks"] = serde_json::to_value(&t.checks).expect("checks");
         }
-        creates.push(op("create_table", payload));
-        lines.push((5, format!("+ create_table {}", t.name)));
+        let kind = if opts.adopt {
+            "adopt_table"
+        } else {
+            "create_table"
+        };
+        creates.push(op(kind, payload));
+        lines.push((5, format!("+ {kind} {}", t.name)));
         exists.insert(t.name.clone());
     }
 
     // Tables in both.
     for (name, t) in &new.tables {
         let Some(b) = old_of(name) else { continue };
+        refuse_primary_key_move(b, t, opts, at)?;
         if b.schema != t.schema {
             moves.push(op(
                 "move_table",
@@ -1864,9 +2004,46 @@ fn diff(
                 None => {
                     let key = format!("{name}.{}", c.column);
                     let mut payload = json!({"table": name, "column": field_json(c, None)});
-                    if let Some(fill) = fills.get(&key) {
+                    let fill = fills.get(&key);
+                    // `fill` is only for a required column; any other takes the
+                    // fill as a temporary default, its own restored in this file.
+                    if let Some(fill) = fill.filter(|_| !c.required() || split_fills) {
+                        let lit =
+                            super::fill::FillLiteral::parse(fill, c, &backends).map_err(|why| {
+                                let fix = if c.required() {
+                                    format!(
+                                        "cannot stay as a default until the contract file: \
+                                         {why}. Give a literal, or `--no-split` to fill in one \
+                                         step (old code then fails to insert)"
+                                    )
+                                } else {
+                                    format!(
+                                        "cannot be a temporary default: {why}. Give a literal, \
+                                         or backfill the column in a `data_sql` step"
+                                    )
+                                };
+                                err(Code::Fill, at, format!("`--fill {key}={fill}` {fix}"))
+                            })?;
+                        let with = lit.on(c);
+                        payload["column"] = field_json(&with, None);
+                        let restore = op(
+                            "alter_column",
+                            json!({"table": name, "column": c.column, "changes": changes(&with, c)}),
+                        );
+                        if c.required() {
+                            fill_drops.push(restore);
+                            fill_split.push(key.clone());
+                            lines.push((
+                                12,
+                                format!("~ alter_column {key} (drop the fill default)"),
+                            ));
+                        } else if with != *c {
+                            alters.push(restore);
+                            lines.push((7, format!("~ alter_column {key} (end the fill default)")));
+                        }
+                    } else if let Some(fill) = fill {
                         payload["fill"] = json!(fill);
-                    } else if !c.nullable && !c.has_default() && c.generated_as.is_none() {
+                    } else if c.required() && c.generated_as.is_none() {
                         return Err(err(
                             Code::Fill,
                             at,
@@ -1945,7 +2122,7 @@ fn diff(
     }
     // Drop dependants first: tables that others pointed at go last.
     drop_tables.reverse();
-    let ops: Vec<Value> = [
+    let mut ops: Vec<Value> = [
         externs,
         drop_fks,
         drop_checks,
@@ -1965,8 +2142,10 @@ fn diff(
     .into_iter()
     .flatten()
     .collect();
+    ops.extend(fill_drops);
     lines.sort_by_key(|(k, _)| *k);
     Ok(Plan {
+        fill_split,
         ops,
         lines: lines.into_iter().map(|(_, l)| l).collect(),
         depends_on: depends_on.into_iter().collect(),
@@ -1974,7 +2153,7 @@ fn diff(
     })
 }
 
-fn changes(o: &ColumnDef, c: &ColumnDef) -> Value {
+pub(crate) fn changes(o: &ColumnDef, c: &ColumnDef) -> Value {
     let mut m = serde_json::Map::new();
     for ((k, from), (_, to)) in alterable(o).into_iter().zip(alterable(c)) {
         if from != to {
@@ -1999,6 +2178,40 @@ pub(crate) fn alterable(c: &ColumnDef) -> [(&'static str, Value); 11] {
         ("generated_as", json!(c.generated_as)),
         ("sealed", json!(c.sealed)),
     ]
+}
+
+/// A primary key the files and the models disagree on: replay cannot move
+/// one, so `make` refuses with the way out (an m2m junction becoming a
+/// through model is the usual case).
+fn refuse_primary_key_move(
+    b: &TableState,
+    t: &TableState,
+    opts: &MakeOptions,
+    at: &str,
+) -> Result<(), LoadError> {
+    let name = &t.name;
+    let renamed = |c: &str| -> String {
+        opts.renames
+            .iter()
+            .find(|r| &r.0 == name && r.2 == c)
+            .map_or_else(|| c.to_owned(), |r| r.1.clone())
+    };
+    let was: Vec<String> = b.primary_key().map(str::to_owned).collect();
+    let now: Vec<String> = t.primary_key().map(renamed).collect();
+    if was == now {
+        return Ok(());
+    }
+    Err(err(
+        Code::Unsupported,
+        at,
+        format!(
+            "`{name}`: the primary key moves from ({}) to ({}), which no v2 op does; \
+             to turn an m2m junction into a through model, follow \"Switching an \
+             existing junction to a through model\" in docs/models.md",
+            was.join(", "),
+            now.join(", ")
+        ),
+    ))
 }
 
 /// `create_<t>` for one new table, `initial` for a first file, else `changes`.
@@ -2036,6 +2249,57 @@ fn slug_of(plan: &Plan, first: bool) -> String {
         .collect();
     s.truncate(50);
     s
+}
+
+/// The project models `make` reads (`Some(app)`: that app's), by app label,
+/// picked as `SchemaSnapshot::from_registry{,_for_app}` picks them.
+pub(crate) fn models_seen(app: Option<&str>) -> BTreeMap<Option<&'static str>, Vec<&'static str>> {
+    use crate::core::ModelEntry;
+    let entries = inventory::iter::<ModelEntry>
+        .into_iter()
+        .filter(|e| app.is_none_or(|a| e.resolved_app_label() == Some(a)))
+        .filter(|e| e.schema.owns_table());
+    let mut seen: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for e in crate::migrate::snapshot::one_owner_per_table(entries) {
+        if !TableOwner::is_framework(e.schema.table) {
+            seen.entry(e.resolved_app_label())
+                .or_default()
+                .push(e.schema.name);
+        }
+    }
+    seen.values_mut().for_each(|models| models.sort_unstable());
+    seen
+}
+
+/// `make`'s lines on `seen`, and a warning for each of `apps` with no model:
+/// the linker drops a model nothing references, and `make` would see none.
+pub(crate) fn seen_report(
+    seen: &BTreeMap<Option<&str>, Vec<&str>>,
+    apps: &[String],
+) -> Vec<String> {
+    let total: usize = seen.values().map(Vec::len).sum();
+    let mut lines = vec![if total == 0 {
+        "Models seen: none".to_owned()
+    } else {
+        format!("Models seen ({total}):")
+    }];
+    for (app, models) in seen {
+        lines.push(format!(
+            "  {}: {}",
+            app.unwrap_or("(no app)"),
+            models.join(", ")
+        ));
+    }
+    for app in apps
+        .iter()
+        .filter(|a| !seen.contains_key(&Some(a.as_str())))
+    {
+        lines.push(format!(
+            "warning: app `{app}` has no registered models; the linker drops a model \
+             nothing in the binary references (e.g. add `let _ = std::any::type_name::<MyModel>();` to main)"
+        ));
+    }
+    lines
 }
 
 #[cfg(test)]

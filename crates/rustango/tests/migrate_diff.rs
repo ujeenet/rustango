@@ -1285,3 +1285,42 @@ fn colliding_fk_names_are_refused() {
     }];
     assert!(refused(render(&create_m2m, &m2m, &MySql)));
 }
+
+/// A junction that becomes a model's table (or back) would be dropped with
+/// its rows and created empty: refused instead.
+#[test]
+fn a_junction_switched_to_a_model_is_refused_not_dropped() {
+    let junction: SchemaSnapshot = serde_json::from_value(serde_json::json!({
+        "tables": [user_table(), post_table()],
+        "m2m_tables": [{"through": "diff_post_user", "src_table": "diff_post",
+            "src_col": "post_id", "dst_table": "diff_user", "dst_col": "user_id"}]
+    }))
+    .unwrap();
+    let mut model = junction.clone();
+    model.m2m_tables.clear();
+    model.tables.push(
+        serde_json::from_value(serde_json::json!({
+            "name": "diff_post_user",
+            "model": "DiffPostUser",
+            "fields": [
+                {"name": "id", "column": "id", "ty": "i64", "nullable": false, "primary_key": true},
+                {"name": "post_id", "column": "post_id", "ty": "i64", "nullable": false, "primary_key": false},
+                {"name": "user_id", "column": "user_id", "ty": "i64", "nullable": false, "primary_key": false}
+            ]
+        }))
+        .unwrap(),
+    );
+    let there = rustango::migrate::detect_unsupported_field_changes(&junction, &model);
+    assert!(
+        there
+            .iter()
+            .any(|e| e.contains("`diff_post_user` is now a model's table")),
+        "{there:?}"
+    );
+    let back = rustango::migrate::detect_unsupported_field_changes(&model, &junction);
+    assert!(
+        back.iter()
+            .any(|e| e.contains("`diff_post_user` is now an auto-created M2M junction")),
+        "{back:?}"
+    );
+}

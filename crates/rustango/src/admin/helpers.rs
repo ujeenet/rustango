@@ -133,10 +133,19 @@ pub(crate) fn chrome_context_with_session(
     let csrf_token = super::session::current_csrf_token().unwrap_or_default();
     let csrf_input = csrf_input_for(&csrf_token);
 
-    serde_json::json!({
+    let sidebar = sidebar_context(state, active_table);
+    let framework_open = sidebar.iter().any(|g| {
+        g["framework"] == true
+            && g["models"]
+                .as_array()
+                .is_some_and(|ms| ms.iter().any(|m| m["active"] == true))
+    });
+    let mut ctx = serde_json::json!({
         "csrf_token": csrf_token,
         "csrf_input": csrf_input,
-        "sidebar_groups": sidebar_context(state, active_table),
+        "sidebar_groups": sidebar,
+        // The framework tables stay folded unless the page is one of them.
+        "sidebar_framework_open": framework_open,
         "active_table": active_table.unwrap_or(""),
         "admin_title": admin_title,
         "admin_subtitle": state.config.subtitle.as_deref(),
@@ -146,6 +155,8 @@ pub(crate) fn chrome_context_with_session(
         "brand_favicon_url": state.config.brand_favicon_url.as_deref(),
         "theme_mode": state.config.theme_mode.as_deref().unwrap_or("auto"),
         "tenant_brand_css": state.config.tenant_brand_css.as_deref(),
+        // The toast a write's redirect asked for.
+        "notice": super::notice::current().map(super::notice::Notice::view),
         // v0.27.8 (#78) — impersonation banner. Templates render
         // an unmissable warning when this is non-null so the
         // operator can't accidentally mutate tenant data while
@@ -173,6 +184,8 @@ pub(crate) fn chrome_context_with_session(
             state.config.session_secret.as_ref()
                 .map(|_| format!("{}/account/password", state.config.admin_prefix))
         }),
+        // Set only for a user who may decide sign-ups.
+        "pending_signups_url": state.config.pending_signups_url.as_deref(),
         // Sidebar Logout POST target. Defaults to `{admin_prefix}/logout`
         // (the bare admin's own route); the tenant admin overrides it to
         // its RouteConfig logout_url (handled at the tenancy layer), so
@@ -198,13 +211,20 @@ pub(crate) fn chrome_context_with_session(
             (Some(s), _) => serde_json::json!({
                 "authenticated": true,
                 "username": s.username,
+                // The sidebar avatar's letter.
+                "initial": s.username.chars().next().map(|c| c.to_uppercase().to_string()),
                 "is_superuser": s.is_superuser,
                 "impersonated_by": s.impersonated_by,
             }),
             (None, true) => serde_json::json!({ "authenticated": true }),
             (None, false) => serde_json::Value::Null,
         },
-    })
+    });
+    crate::styles::insert_vars(
+        &mut ctx,
+        crate::styles::linked_vars(&state.config.static_url),
+    );
+    ctx
 }
 
 /// Build the sidebar context — every visible model the admin exposes,
@@ -218,31 +238,15 @@ pub(crate) fn sidebar_context(
     state: &AppState,
     active_table: Option<&str>,
 ) -> Vec<serde_json::Value> {
-    let mut entries: Vec<&'static ModelEntry> = inventory_entries_dedup_by_table()
+    let mut folded = false;
+    app_groups(state)
         .into_iter()
-        .filter(|e| state.is_visible(e.schema.table))
-        .collect();
-    entries.sort_by_key(|e| e.schema.name);
-
-    let mut by_app: indexmap::IndexMap<String, Vec<&'static ModelEntry>> =
-        indexmap::IndexMap::new();
-    for e in entries {
-        let label = e
-            .resolved_app_label()
-            .map_or_else(|| "Project".to_owned(), str::to_owned);
-        by_app.entry(label).or_default().push(e);
-    }
-    let mut groups: Vec<(String, Vec<&'static ModelEntry>)> = by_app.into_iter().collect();
-    groups.sort_by(|a, b| match (a.0.as_str(), b.0.as_str()) {
-        ("Project", _) => std::cmp::Ordering::Greater,
-        (_, "Project") => std::cmp::Ordering::Less,
-        _ => a.0.cmp(&b.0),
-    });
-
-    groups
-        .into_iter()
-        .map(|(label, items)| {
-            let models: Vec<serde_json::Value> = items
+        .map(|g| {
+            // Framework groups sort last; the first one opens the fold.
+            let fold_start = g.framework && !folded;
+            folded |= g.framework;
+            let models: Vec<serde_json::Value> = g
+                .models
                 .into_iter()
                 .map(|e| {
                     serde_json::json!({
@@ -252,9 +256,61 @@ pub(crate) fn sidebar_context(
                     })
                 })
                 .collect();
-            serde_json::json!({ "app": label, "models": models })
+            serde_json::json!({
+                "app": g.label,
+                "framework": g.framework,
+                "fold_start": fold_start,
+                "models": models,
+            })
         })
         .collect()
+}
+
+/// One app's visible models, for the sidebar and the home page.
+pub(crate) struct AppGroup {
+    pub(crate) label: String,
+    /// Models the framework ships (auth, audit, media…), shown folded.
+    pub(crate) framework: bool,
+    pub(crate) models: Vec<&'static ModelEntry>,
+}
+
+/// Visible models by app label, sorted by name: the project's apps first
+/// ("Project" last among them), then the framework's.
+pub(crate) fn app_groups(state: &AppState) -> Vec<AppGroup> {
+    let mut entries: Vec<&'static ModelEntry> = inventory_entries_dedup_by_table()
+        .into_iter()
+        .filter(|e| state.is_visible(e.schema.table))
+        .collect();
+    entries.sort_by_key(|e| e.schema.name);
+
+    let mut by_app: indexmap::IndexMap<(bool, String), Vec<&'static ModelEntry>> =
+        indexmap::IndexMap::new();
+    for e in entries {
+        let label = e
+            .resolved_app_label()
+            .map_or_else(|| "Project".to_owned(), str::to_owned);
+        let framework = e.module_path.starts_with("rustango::");
+        by_app.entry((framework, label)).or_default().push(e);
+    }
+    let mut groups: Vec<AppGroup> = by_app
+        .into_iter()
+        .map(|((framework, label), models)| AppGroup {
+            label,
+            framework,
+            models,
+        })
+        .collect();
+    groups.sort_by(|a, b| {
+        a.framework
+            .cmp(&b.framework)
+            .then_with(|| match (a.label.as_str(), b.label.as_str()) {
+                ("Project", "Project") => std::cmp::Ordering::Equal,
+                ("Project", _) => std::cmp::Ordering::Greater,
+                (_, "Project") => std::cmp::Ordering::Less,
+                _ => a.label.cmp(&b.label),
+            })
+    });
+    groups
 }
 
 /// Resolve `table` to a `ModelSchema` or emit `AdminError::TableNotFound`.
@@ -701,7 +757,7 @@ pub(crate) fn render_cell_json(
             Relation::Fk { to, .. } | Relation::O2O { to, .. } => to,
         };
         let Some(raw_value) = render::read_value_as_string_json(row, field) else {
-            return "<em>NULL</em>".to_owned();
+            return render::NULL_HTML.to_owned();
         };
         return match fk_map.get(to, &raw_value) {
             Some(FkName {
@@ -727,6 +783,26 @@ fn new_form_bool_value(f: &FieldSchema) -> &'static str {
         Some(d) if d == "true" || d == "1" => "true",
         Some(d) if f.nullable && (d == "false" || d == "0") => "false",
         _ => "",
+    }
+}
+
+/// Columns (of the form grid's six) a field's input spans: short values
+/// share a row, long text takes the full width.
+fn form_span(f: &FieldSchema) -> u8 {
+    use crate::core::FieldType as T;
+    if f.choices.is_some() || f.relation.is_some() {
+        return 3;
+    }
+    match f.ty {
+        T::String => match f.max_length {
+            Some(n) if n <= 24 => 2,
+            Some(n) if n <= 80 => 4,
+            _ => 6,
+        },
+        T::Uuid => 3,
+        T::I16 | T::I32 | T::I64 | T::F32 | T::F64 | T::Decimal | T::Bool => 2,
+        T::Date | T::DateTime | T::Time => 2,
+        _ => 6,
     }
 }
 
@@ -813,6 +889,21 @@ pub(crate) fn render_form_with_inlines_and_picker(
             ..*f
         };
         let is_readonly_field = locked.contains(f.name);
+        // The plain-text twin of `extra`, without "required": the form marks
+        // the optional fields instead.
+        let note = if f.primary_key {
+            "Primary key"
+        } else if is_readonly_field {
+            "Read-only"
+        } else if is_secret && pk_locked {
+            "Leave empty to keep"
+        } else if f.auto {
+            "Auto"
+        } else if gfk_ct_columns.contains(f.column) {
+            "Generic FK"
+        } else {
+            ""
+        };
         let extra = if f.primary_key {
             " <small>(pk)</small>"
         } else if is_readonly_field {
@@ -922,8 +1013,16 @@ pub(crate) fn render_form_with_inlines_and_picker(
         }
         serde_json::json!({
             "name": f.name,
-            "label": f.display_label(),
+            "label": render::caption(f),
             "extra": extra,
+            "note": note,
+            // A plain checkbox has no empty state, so it is never "optional".
+            "optional": note.is_empty()
+                && (f.nullable || shown.blank)
+                && !(f.ty == crate::core::FieldType::Bool && !f.nullable),
+            "readonly": lock_input,
+            "bool": f.ty == crate::core::FieldType::Bool && !f.nullable,
+            "span": form_span(f),
             "input": input_html,
             // `help_text` — short caption rendered under the input.
             // `None` means no caption; the template treats it as
@@ -990,6 +1089,8 @@ pub(crate) fn render_form_with_inlines_and_picker(
         "edit_pk_path": edit_pk.as_deref().map(url_encode),
         "edit_pk": edit_pk,
         "error": error_msg,
+        "can_delete": pk_locked && state.can_delete(model.table),
+        "audit_tracked": model.audit_track.is_some(),
         "fieldsets": fieldsets_ctx,
         "inline_form_panels": inline_form_panels_ctx,
         "prepopulated_fields": prepopulated_ctx,

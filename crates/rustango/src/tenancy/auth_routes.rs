@@ -92,6 +92,21 @@ pub struct Config {
     /// fails the login with a 500 rather than silently dropping it;
     /// `tenant`, `org_id`, `pwf`, `sat` and `fam` are the router's own.
     pub extra_claims: Option<ClaimsHook>,
+    /// The sign-in page `POST {prefix}/sso/redeem` takes one-time codes
+    /// from ([`crate::tenancy::sso_handoff`]). Default
+    /// [`LoginPage::MEMBER`](crate::auth::sso::policy::LoginPage::MEMBER).
+    #[cfg(feature = "sso")]
+    pub sso_page: crate::auth::sso::policy::LoginPage,
+}
+
+#[cfg(feature = "sso")]
+impl Config {
+    /// Set [`Self::sso_page`].
+    #[must_use]
+    pub fn with_sso_page(mut self, page: crate::auth::sso::policy::LoginPage) -> Self {
+        self.sso_page = page;
+        self
+    }
 }
 
 with_setters!(Config {
@@ -156,6 +171,8 @@ impl Default for Config {
             session_secret: None,
             jti_store: None,
             extra_claims: None,
+            #[cfg(feature = "sso")]
+            sso_page: crate::auth::sso::policy::LoginPage::MEMBER,
         }
     }
 }
@@ -278,6 +295,8 @@ struct AuthState {
     refresh_limit: Option<crate::middleware::rate_limit::RateLimitLayer>,
     extra_claims: Option<ClaimsHook>,
     prefix: String,
+    #[cfg(feature = "sso")]
+    sso_page: crate::auth::sso::policy::LoginPage,
 }
 
 impl JwtAuth {
@@ -321,6 +340,8 @@ impl JwtAuth {
             }),
             extra_claims: cfg.extra_claims,
             prefix: cfg.prefix,
+            #[cfg(feature = "sso")]
+            sso_page: cfg.sso_page,
         }))
     }
 
@@ -344,11 +365,14 @@ impl JwtAuth {
 
     fn routes<T: crate::tenancy::extractors::TenantArg<JwtAuth>>(&self) -> Router<()> {
         let p = &self.0.prefix;
-        Router::new()
+        let router = Router::new()
             .route(&format!("{p}/login"), post(login::<T>))
             .route(&format!("{p}/refresh"), post(refresh::<T>))
             .route(&format!("{p}/logout"), post(logout::<T>))
-            .route(&format!("{p}/me"), get(me::<T>))
+            .route(&format!("{p}/me"), get(me::<T>));
+        #[cfg(feature = "sso")]
+        let router = router.route(&format!("{p}/sso/redeem"), post(sso_redeem::<T>));
+        router
             .with_state(self.clone())
             // Tokens and the user's identity: no cache keeps them.
             .layer(axum::middleware::map_response(
@@ -588,6 +612,9 @@ pub struct LoginInput {
     #[serde(alias = "email")]
     pub username: String,
     pub password: String,
+    /// The authenticator code, for a user with two-factor sign-in on.
+    #[serde(default)]
+    pub totp_code: Option<String>,
 }
 
 /// Redacted: `{:?}` must not print the password.
@@ -596,6 +623,7 @@ impl std::fmt::Debug for LoginInput {
         f.debug_struct("LoginInput")
             .field("username", &self.username)
             .field("password", &"<redacted>")
+            .field("totp_code", &self.totp_code.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -726,6 +754,34 @@ async fn login_in(
         return Err(err(StatusCode::UNAUTHORIZED, "invalid credentials"));
     }
 
+    // An enrolled user owes a code too, counted with the form's code step.
+    #[cfg(feature = "totp")]
+    let attempt = {
+        use crate::tenancy::user_totp::{self, Owner};
+        let owner = Owner::new(&tenant, uid);
+        match user_totp::owed(t.pool(), owner).await {
+            Ok(None) => attempt,
+            Ok(Some(device)) => {
+                match owed_code(t.pool(), owner, &device, attempt, body.totp_code.as_deref()).await
+                {
+                    Ok(attempt) => attempt,
+                    Err(refused) => {
+                        if refused == CodeRefusal::Invalid {
+                            send_user_login_failed(fire_failed(
+                                AuthFailureReason::InvalidCredentials,
+                            ))
+                            .await;
+                        }
+                        return Err(refused.into_response());
+                    }
+                }
+            }
+            Err(e) => {
+                drop(attempt);
+                return Err(err(StatusCode::SERVICE_UNAVAILABLE, e));
+            }
+        }
+    };
     attempt.succeeded().await;
     user.password_hash = crate::auth::passwords::store_upgrade(
         t.pool(),
@@ -765,6 +821,204 @@ async fn login_in(
             is_superuser: user.is_superuser,
         },
     }))
+}
+
+/// Why a JWT sign-in's second factor did not pass.
+#[cfg(feature = "totp")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodeRefusal {
+    /// No code was sent.
+    Required,
+    /// Wrong, or already used.
+    Invalid,
+}
+
+#[cfg(feature = "totp")]
+impl CodeRefusal {
+    fn into_response(self) -> Response {
+        let (code, text) = match self {
+            Self::Required => ("totp_required", "a two-factor code is required"),
+            Self::Invalid => (
+                "totp_invalid",
+                "the two-factor code is wrong or was already used",
+            ),
+        };
+        crate::http::api_errors::ApiError::new(StatusCode::UNAUTHORIZED, code, text).into_response()
+    }
+}
+
+/// `device` is owed a code: the attempt back once `code` is right. A wrong
+/// one counts toward the tenant login lock the code form shares.
+#[cfg(feature = "totp")]
+async fn owed_code(
+    pool: &crate::sql::Pool,
+    owner: crate::tenancy::user_totp::Owner,
+    device: &crate::admin::totp_store::Stored,
+    attempt: crate::auth::login_throttle::LoginAttempt,
+    code: Option<&str>,
+) -> Result<crate::auth::login_throttle::LoginAttempt, CodeRefusal> {
+    let code = code.unwrap_or("").trim();
+    if code.is_empty() {
+        attempt.prompted().await;
+        return Err(CodeRefusal::Required);
+    }
+    if crate::tenancy::user_totp::redeem(pool, owner, device, code)
+        .await
+        .unwrap_or(false)
+    {
+        return Ok(attempt);
+    }
+    attempt
+        .settle_code(
+            Some(false),
+            code,
+            crate::auth::login_throttle::CodeStep::SignIn,
+        )
+        .await;
+    Err(CodeRefusal::Invalid)
+}
+
+/// The code step of an SSO redeem: `None` when no device is owed, else the
+/// attempt once `body.totp_code` passed. Reads the app code without spending it.
+#[cfg(all(feature = "sso", feature = "totp"))]
+async fn sso_code_step(
+    parts: &Parts,
+    body: &RedeemInput,
+    page: crate::auth::sso::policy::LoginPage,
+    t: &TenantScope,
+    tenant: &TenantSlug,
+) -> Result<Option<crate::auth::login_throttle::LoginAttempt>, Response> {
+    use crate::tenancy::sso_handoff::HandoffError;
+    use crate::tenancy::user_totp::{owed, Owner};
+    let user = match crate::tenancy::sso_handoff::peek_app_code(parts, &body.code, page).await {
+        Ok(user) => user,
+        Err(HandoffError::StoreUnavailable) => {
+            return Err(err(StatusCode::SERVICE_UNAVAILABLE, "try again later"))
+        }
+        Err(_) => return Err(err(StatusCode::UNAUTHORIZED, "invalid or expired code")),
+    };
+    let uid = user
+        .id
+        .require()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let owner = Owner::new(tenant, uid);
+    let device = match owed(t.pool(), owner).await {
+        Ok(None) => return Ok(None),
+        Ok(Some(device)) => device,
+        Err(e) => return Err(err(StatusCode::SERVICE_UNAVAILABLE, e)),
+    };
+    let ip = crate::auth::login_throttle::ClientIp::from_parts(&parts.extensions, &parts.headers);
+    let attempt = crate::auth::login_throttle::shared()
+        .begin(
+            &crate::auth::login_throttle::LoginScope::Tenant(tenant.clone()),
+            &ip,
+            crate::tenancy::login_key(crate::tenancy::login_field(), &user),
+        )
+        .await
+        .map_err(crate::auth::login_throttle::LoginRefused::into_response)?;
+    owed_code(t.pool(), owner, &device, attempt, body.totp_code.as_deref())
+        .await
+        .map(Some)
+        .map_err(CodeRefusal::into_response)
+}
+
+/// The body of `POST {prefix}/sso/redeem`.
+#[cfg(feature = "sso")]
+#[derive(Debug, Deserialize)]
+#[non_exhaustive]
+pub struct RedeemInput {
+    /// The one-time code from the sign-in redirect's `#code=` fragment.
+    pub code: String,
+    /// The authenticator code, for a user with two-factor sign-in on.
+    #[serde(default)]
+    pub totp_code: Option<String>,
+}
+
+/// Trade a member SSO sign-in's one-time code for a login pair. The code
+/// is single use and bound to this tenant, the router's page and the
+/// browser that signed in (its cookie must come along).
+#[cfg(feature = "sso")]
+fn sso_redeem<T: Into<TenantScope>>(
+    State(auth): State<JwtAuth>,
+    t: T,
+    parts: axum::http::request::Parts,
+    Json(body): Json<RedeemInput>,
+) -> impl std::future::Future<Output = Response> + Send {
+    sso_redeem_in(auth, t.into(), parts, body)
+}
+
+#[cfg(feature = "sso")]
+async fn sso_redeem_in(
+    auth: JwtAuth,
+    t: TenantScope,
+    parts: axum::http::request::Parts,
+    body: RedeemInput,
+) -> Response {
+    use crate::tenancy::sso_handoff::{redeem_app_code, HandoffError};
+    let tenant = match bound_tenant(&auth, &t) {
+        Ok(tenant) => tenant,
+        Err(resp) => return resp,
+    };
+    let refused = |e: HandoffError| match e {
+        HandoffError::StoreUnavailable => err(StatusCode::SERVICE_UNAVAILABLE, "try again later"),
+        e => {
+            tracing::warn!(target: "rustango::tenancy", error = %e, "SSO code refused");
+            err(StatusCode::UNAUTHORIZED, "invalid or expired code")
+        }
+    };
+    // A device owed a code is asked for one, as the password login does,
+    // before the app code is spent: a missing or wrong code keeps it.
+    #[cfg(feature = "totp")]
+    let attempt = match sso_code_step(&parts, &body, auth.0.sso_page, &t, &tenant).await {
+        Ok(attempt) => attempt,
+        Err(resp) => return resp,
+    };
+    let signed = match redeem_app_code(&parts, &body.code, auth.0.sso_page).await {
+        Ok(s) => s,
+        Err(e) => return refused(e),
+    };
+    #[cfg(feature = "totp")]
+    if let Some(attempt) = attempt {
+        attempt.succeeded().await;
+    }
+    let Some(user_id) = signed.user.id.get().copied() else {
+        return err(StatusCode::UNAUTHORIZED, "invalid or expired code");
+    };
+    let pair = match issue_login_pair(&auth, &signed.user, user_id, &tenant) {
+        Ok(p) => p,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    crate::orm::signals::auth::send_user_logged_in(
+        crate::orm::signals::auth::UserLoggedInContext {
+            source: "jwt_sso",
+            user_id,
+            username: signed.user.username.clone(),
+            is_superuser: signed.user.is_superuser,
+            request: crate::orm::signals::auth::meta_from_parts(
+                &parts.extensions,
+                &parts.headers,
+                Some(parts.uri.path()),
+            ),
+            tenant: Some(t.org.slug.clone()),
+        },
+    )
+    .await;
+    let mut resp = Json(LoginOutput {
+        access: pair.access,
+        refresh: pair.refresh,
+        user: UserBrief {
+            user_id,
+            username: signed.user.username.clone(),
+            is_superuser: signed.user.is_superuser,
+        },
+    })
+    .into_response();
+    for c in signed.clear_browser_cookie() {
+        if let Ok(v) = axum::http::HeaderValue::from_str(&c) {
+            resp.headers_mut().append(axum::http::header::SET_COOKIE, v);
+        }
+    }
+    resp
 }
 
 #[derive(Debug, Deserialize)]
@@ -1278,9 +1532,11 @@ mod tests {
         let i = LoginInput {
             username: "alice".into(),
             password: "hunter2-pw".into(),
+            totp_code: Some("246810".into()),
         };
         let s = format!("{i:?}");
         assert!(s.contains("alice") && !s.contains("hunter2-pw"), "{s}");
+        assert!(!s.contains("246810"), "{s}");
     }
 
     #[test]

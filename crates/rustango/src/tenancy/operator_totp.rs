@@ -62,8 +62,6 @@ impl std::fmt::Debug for OperatorTotp {
     }
 }
 
-const SEALED_V1: &str = "enc:v1:";
-
 /// Binds a sealed secret to its operator, so a row copied to another
 /// operator does not open.
 fn aad(operator_id: i64) -> Vec<u8> {
@@ -71,24 +69,17 @@ fn aad(operator_id: i64) -> Vec<u8> {
 }
 
 impl DeviceTable for OperatorTotp {
+    type Owner = i64;
     const OWNER: &'static str = "operator_id";
     const SECRET: &'static str = "secret";
     const PENDING: &'static str = "pending_secret";
 
     fn seal(owner: i64, secret: &TotpSecret) -> Result<String, ExecError> {
-        crate::crypto::aead::encrypt(secret.as_bytes(), &aad(owner))
-            .map(|b64| format!("{SEALED_V1}{b64}"))
-            .map_err(|_| {
-                ExecError::Driver(sqlx::Error::Configuration(
-                    "RUSTANGO_SECRET_KEY is not set; cannot seal a TOTP secret".into(),
-                ))
-            })
+        store::sealed::seal(&aad(owner), secret)
     }
 
     fn open(owner: i64, stored: &str) -> Option<TotpSecret> {
-        let b64 = stored.strip_prefix(SEALED_V1)?;
-        let bytes = crate::crypto::aead::decrypt(b64, &aad(owner)).ok()?;
-        TotpSecret::try_from(bytes).ok()
+        store::sealed::open(&aad(owner), stored)
     }
 
     fn upgrade(
@@ -101,12 +92,7 @@ impl DeviceTable for OperatorTotp {
 /// `stored` opened (the previous key too) and sealed again under the
 /// current key, for `reseal-tenant-secrets`.
 pub(crate) fn reseal(operator_id: i64, stored: &str) -> Result<String, String> {
-    let b64 = stored.strip_prefix(SEALED_V1).ok_or("not a sealed value")?;
-    let plain =
-        crate::crypto::aead::decrypt(b64, &aad(operator_id)).map_err(|e| format!("{e:?}"))?;
-    crate::crypto::aead::encrypt(&plain, &aad(operator_id))
-        .map(|b64| format!("{SEALED_V1}{b64}"))
-        .map_err(|e| format!("cannot seal: {e:?}"))
+    store::sealed::reseal(&aad(operator_id), stored)
 }
 
 /// Create `rustango_operator_totp` for the registry's backend. Idempotent.

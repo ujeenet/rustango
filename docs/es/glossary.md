@@ -120,7 +120,8 @@ un `User`. Lo escribes como un `struct` de Rust; Rustango lo convierte en una ta
 datos. Consulta la [guía del ORM](orm.md).
 
 **Migración (Migration)** — un cambio registrado en la forma de tu base de datos (añadir una tabla,
-una columna…). Generas una con `makemigrations` y la aplicas con `migrate`,
+una columna…). Generas una con `dbmigrate make` y la aplicas con `dbmigrate apply`
+(motor v1: `makemigrations` y `migrate`),
 para que cada entorno acabe con la misma estructura de base de datos.
 
 **Serializer** — el traductor entre las filas de tu base de datos y el JSON que tu API

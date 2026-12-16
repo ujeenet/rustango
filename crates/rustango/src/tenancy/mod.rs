@@ -55,6 +55,14 @@ pub mod __sealed {
 }
 
 pub mod admin;
+/// Who may enter the tenant console, and where its sessions are minted.
+pub(crate) mod console_access;
+/// The tenant console's two-factor steps: the code after sign-in, and enrolment.
+#[cfg(feature = "totp")]
+mod console_totp;
+/// Tenant users' TOTP devices.
+#[cfg(feature = "totp")]
+pub(crate) mod user_totp;
 // Agents + skills are an MCP-only concept (the grant unit for tool
 // authorization). Gated behind `mcp` so non-MCP tenancy projects don't
 // compile the models, register them for `makemigrations`, or carry their
@@ -79,6 +87,9 @@ pub mod first_admin;
 pub mod impersonation_handoff;
 pub mod jwt_lifecycle;
 pub mod login;
+/// Tenant logins on every backend: derived names and passwords, how each
+/// tenant logs in, and the grants it gets.
+pub mod logins;
 pub mod manage;
 /// Member (end-user) social SSO — OpenID Connect / social OAuth login
 /// for a tenant's own user pool, with optional auto-provisioning.
@@ -86,6 +97,12 @@ pub mod manage;
 /// `SsoProvider` rows — builds with `tenancy + sso`, no admin required.
 #[cfg(all(feature = "tenancy", feature = "sso"))]
 pub mod member_auth;
+// The next two carry their docs inside: outer docs would make rustdoc
+// resolve the inner links from this module.
+#[cfg(all(feature = "tenancy", feature = "sso"))]
+pub mod sso_central;
+#[cfg(all(feature = "tenancy", feature = "sso"))]
+pub mod sso_handoff;
 // v0.45 (#253) — `manage_interactive` was promoted to the crate
 // root so the bare admin's `create-admin` verb (slice B) can reuse
 // the same TTY-gated prompt helpers. Re-export keeps existing
@@ -108,10 +125,7 @@ pub mod org_edit;
 pub mod org_host;
 pub(crate) mod password;
 mod pools;
-#[cfg(feature = "postgres")]
-pub(crate) mod schema_role;
-#[cfg(feature = "postgres")]
-pub use schema_role::{ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV};
+pub use logins::{ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV};
 /// Reaching a tenant's database before anything is written to the
 /// registry, so a bad URL cannot leave a half-provisioned tenant.
 pub mod preflight;
@@ -128,19 +142,18 @@ pub mod provision_store;
 /// to compile signature machinery for it.
 #[cfg(feature = "webhook")]
 pub mod provision_webhook;
-mod resolver;
+pub(crate) mod resolver;
 mod resolver_cache;
-#[cfg(feature = "mcp")]
+#[cfg(any(feature = "mcp", feature = "sso"))]
 pub(crate) use resolver::active_org_by_id;
 pub mod routes;
 mod schema_name;
 mod secrets;
 pub mod session;
 mod siblings;
-/// Per-`Org` SSO (OpenID Connect / social OAuth) login for the tenant
-/// admin — the `admin-sso` feature. Reuses `crate::admin::sso`.
-#[cfg(feature = "admin-sso")]
-pub(crate) mod sso;
+// Documented inside, for the same reason.
+#[cfg(feature = "sso")]
+pub mod sso;
 pub mod sweep;
 // The operator console is tri-dialect: it runs on whichever backend `TenantPools<DB>` was
 // built with, schema-mode dispatch only fires on PG (by language),
@@ -170,9 +183,11 @@ pub use agents::{
     AgentSkillPermission, AgentSkillResource, AgentSkillTool,
 };
 pub use auth::{
-    authenticate_operator, authenticate_user, validate_tenant_user_schema, Operator,
+    authenticate_operator, authenticate_user, validate_tenant_user_schema, Authenticated, Operator,
     PasswordVerified, TenantUserModel, REQUIRED_USER_COLUMNS,
 };
+#[cfg(feature = "totp")]
+pub use auth::{CodeError, CodeOwed};
 pub use auth_backends::{
     create_api_key, ensure_api_keys_table, set_api_key_secret, ApiKeyBackend, AuthBackend,
     AuthError, BoxedBackend, JwtBackend, ModelBackend,
@@ -187,7 +202,9 @@ pub use login::{configure_login_field, find_login_user, login_field, login_key};
 #[cfg(feature = "sso")]
 pub use login::{email_gaps, EmailGaps};
 #[cfg(all(feature = "tenancy", feature = "sso"))]
-pub use member_auth::{member_sso_router, CurrentMember, MemberAuthConfig, MEMBER_COOKIE};
+pub use member_auth::{
+    member_sso_router, CurrentMember, MemberAuthConfig, OnSignIn, SsoSignIn, MEMBER_COOKIE,
+};
 pub use middleware::RouterAuthExt;
 pub use migrate::{
     migrate_one_tenant, migrate_tenants, Chain, MigrateOptions, TenantMigrationEvent,
@@ -225,6 +242,8 @@ pub use resolver::{
 };
 pub(crate) use schema_name::SchemaDrop;
 pub use schema_name::SchemaName;
+#[cfg(feature = "totp")]
+pub use user_totp::reset_user_totp;
 // The resolver's process-global test hooks are deliberately NOT public
 // API of `tenancy` — they live in `crate::testkit`, so the name says
 // what they are and they are not permanent semver surface a caller

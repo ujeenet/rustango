@@ -46,8 +46,8 @@ use changed::{M2mAction, M2mChangedContext};
 use super::error::ExecError;
 use super::{FlatScalar, Pool};
 use crate::core::{
-    BulkInsertQuery, CountQuery, DeleteQuery, FieldSchema, FieldType, Filter, InsertQuery,
-    ModelSchema, Op, QueryError, SelectQuery, SqlValue, WhereExpr,
+    BulkInsertQuery, ConflictClause, CountQuery, DeleteQuery, FieldSchema, FieldType, Filter,
+    InsertQuery, ModelSchema, Op, QueryError, SelectQuery, SqlValue, WhereExpr,
 };
 
 /// Manages the rows in a junction table for one source instance.
@@ -135,7 +135,7 @@ impl M2MManager {
     pub async fn add(&self, dst_id: impl Into<SqlValue>, pool: &Pool) -> Result<(), ExecError> {
         let dst = dst_key(dst_id, self.through, self.dst_col)?;
         let src = self.src_key()?;
-        let query = InsertQuery::new(
+        let query = link_insert(
             self.junction(),
             vec![self.src_col, self.dst_col],
             vec![src.clone(), dst.clone()],
@@ -189,10 +189,9 @@ impl M2MManager {
         Ok(())
     }
 
-    /// Replace the full set of linked destination PKs with `ids`.
-    /// Atomic: DELETE + multi-row INSERT inside one transaction so
-    /// concurrent readers never see the intermediate empty state.
-    /// Tri-dialect via per-backend `.begin()`.
+    /// Replace the full set of linked destination PKs with `ids`, in one
+    /// transaction. Only the links that go are deleted and only new ones
+    /// inserted, so a kept link keeps its row (`id`, extra columns).
     ///
     /// # Errors
     /// Driver failures.
@@ -203,7 +202,6 @@ impl M2MManager {
     ) -> Result<(), ExecError> {
         let src = self.src_key()?;
         let dsts = dst_keys(ids, self.through, self.dst_col)?;
-        let rows = dsts.iter().map(|d| vec![src.clone(), d.clone()]).collect();
         let locks = self.source_locks(&src);
         if locks.is_empty() {
             tracing::warn!(
@@ -218,8 +216,7 @@ impl M2MManager {
             vec![eq(self.src_col, src.clone())],
             self.dst_col,
             &dsts,
-            vec![self.src_col, self.dst_col],
-            rows,
+            self.link_key(),
             pool,
         )
         .await?
@@ -324,16 +321,8 @@ fn link_key(through: &'static str, ends: &[&'static str]) -> LinkKey {
         .into_iter()
         .flat_map(|e| e.schema.m2m.iter())
         .any(|r| r.auto_create && r.through == through);
-    let keyed = |s: &ModelSchema| {
-        s.fields
-            .iter()
-            .any(|f| (f.primary_key || f.unique) && ends.contains(&f.column))
-            || s.indexes.iter().any(|i| {
-                i.unique && i.where_clause.is_none() && i.columns.iter().all(|c| ends.contains(c))
-            })
-    };
     let registered = crate::core::ModelEntry::for_table(through).map(|e| e.schema);
-    if auto || registered.is_some_and(keyed) {
+    if auto || registered.is_some_and(|s| s.has_link_key(ends)) {
         LinkKey::Unique
     } else {
         LinkKey::Unkeyed
@@ -520,9 +509,37 @@ struct SetDiff {
     removed: Vec<SqlValue>,
 }
 
-/// Delete the rows `owner` matches and insert `rows` in one transaction, so
-/// readers never see the empty state in between. `Some` when the set of
-/// `dst_col` keys changed; `dsts` is the new set, deduplicated.
+/// An insert of one link plus the junction's server-assigned columns
+/// (`auto_now*`, `default_uuid_v7`), which no database default fills.
+fn link_insert(
+    junction: &'static ModelSchema,
+    mut columns: Vec<&'static str>,
+    mut values: Vec<SqlValue>,
+) -> InsertQuery {
+    let stamps = stamp_columns(junction, &mut columns);
+    let now = chrono::Utc::now();
+    values.extend(stamps.iter().filter_map(|f| f.insert_stamp(now)));
+    InsertQuery::new(junction, columns, values)
+}
+
+/// `junction`'s server-assigned fields missing from `columns`, appended to it.
+fn stamp_columns(
+    junction: &'static ModelSchema,
+    columns: &mut Vec<&'static str>,
+) -> Vec<&'static FieldSchema> {
+    let stamps: Vec<&'static FieldSchema> = junction
+        .fields
+        .iter()
+        .filter(|f| !columns.contains(&f.column))
+        .filter(|f| f.is_auto_timestamp() || f.is_rust_side_uuid())
+        .collect();
+    columns.extend(stamps.iter().map(|f| f.column));
+    stamps
+}
+
+/// Make the `dst_col` keys of the rows `owner` matches equal `dsts`, in one
+/// transaction: delete the links that go, insert the new ones, leave kept
+/// rows alone. `Some` when the set changed; `dsts` is deduplicated.
 #[allow(clippy::too_many_arguments)]
 async fn replace(
     locks: Vec<SelectQuery>,
@@ -530,20 +547,38 @@ async fn replace(
     owner: Vec<Filter>,
     dst_col: &'static str,
     dsts: &[SqlValue],
-    columns: Vec<&'static str>,
-    rows: Vec<Vec<SqlValue>>,
+    key: LinkKey,
     pool: &Pool,
 ) -> Result<Option<SetDiff>, ExecError> {
-    // A bad key fails before the DELETE runs, not after.
-    let ins = BulkInsertQuery::new(junction, columns, rows);
-    ins.validate()?;
+    let mut columns: Vec<&'static str> = owner.iter().map(|f| f.column).collect();
+    columns.push(dst_col);
+    let stamps = stamp_columns(junction, &mut columns);
+    let now = chrono::Utc::now();
+    let row = |d: &SqlValue| -> Vec<SqlValue> {
+        let mut r: Vec<SqlValue> = owner.iter().map(|f| f.value.clone()).collect();
+        r.push(d.clone());
+        r.extend(stamps.iter().filter_map(|f| f.insert_stamp(now)));
+        r
+    };
+    let insert = |keys: &[SqlValue], skip: bool| {
+        let mut q = BulkInsertQuery::new(junction, columns.clone(), keys.iter().map(row).collect());
+        // A link a concurrent `add` committed after the read is skipped, not an error.
+        if skip {
+            q.on_conflict = Some(ConflictClause::DoNothing);
+        }
+        q
+    };
+    let skip = matches!(key, LinkKey::Unique);
+    // A bad key fails before anything is written.
+    insert(dsts, false).validate()?;
     // SQLite has no row lock: take its write lock at BEGIN instead.
     let mut tx = crate::sql::write_tx(pool).await?;
     for lock in locks {
         let stmt = pool.render(|d| d.compile_select(&lock))?;
         super::executor::raw_execute_stmt_tx(&mut tx, stmt).await?;
     }
-    let mut old = SelectQuery::new(junction).where_clause(WhereExpr::and_predicates(owner.clone()));
+    let base = SelectQuery::new(junction).where_clause(WhereExpr::and_predicates(owner.clone()));
+    let mut old = base.clone();
     old.projection = Some(vec![dst_col]);
     // An unregistered junction's column type is unknown: read it as the new keys' type.
     let old = match dst_column_type(junction.table, dst_col) {
@@ -556,31 +591,90 @@ async fn replace(
             }
         }
     };
-    let del = DeleteQuery::new(junction, WhereExpr::and_predicates(owner));
-    let deleted = super::executor::delete_tx(&del, &mut tx).await?;
-    super::executor::bulk_insert_tx(&ins, &mut tx).await?;
-    tx.commit().await?;
-    // Old keys unreadable: the change is unknown, so report no diff.
+    // Old keys unreadable (an unregistered junction only): no diff, so
+    // replace every row and report the change as unknown.
     let Some(old) = old else {
+        let del = DeleteQuery::new(junction, WhereExpr::and_predicates(owner.clone()));
+        let deleted = super::executor::delete_tx(&del, &mut tx).await?;
+        if !dsts.is_empty() {
+            super::executor::bulk_insert_tx(&insert(dsts, skip), &mut tx).await?;
+        }
+        tx.commit().await?;
         let changed = !dsts.is_empty() || deleted > 0;
         return Ok(changed.then(SetDiff::default));
     };
-    let key = SqlValue::to_display_string;
-    let new: std::collections::HashSet<String> = dsts.iter().map(key).collect();
-    let was: std::collections::HashSet<String> = old.iter().map(key).collect();
+    let key_of = SqlValue::to_display_string;
+    let new: std::collections::HashSet<String> = dsts.iter().map(key_of).collect();
+    let was: std::collections::HashSet<String> = old.iter().map(key_of).collect();
     // A keyless junction can hold one link twice: report it once.
     let mut seen = std::collections::HashSet::new();
     let diff = SetDiff {
         added: dsts
             .iter()
-            .filter(|d| !was.contains(&key(d)))
+            .filter(|d| !was.contains(&key_of(d)))
             .cloned()
             .collect(),
         removed: old
             .into_iter()
-            .filter(|o| !new.contains(&key(o)) && seen.insert(key(o)))
+            .filter(|o| !new.contains(&key_of(o)) && seen.insert(key_of(o)))
             .collect(),
     };
+    if !diff.removed.is_empty() {
+        let batches =
+            super::executor::select_key_batches(pool, &base, false, diff.removed.clone())?;
+        for batch in batches {
+            let mut gone = owner.clone();
+            gone.push(Filter {
+                column: dst_col,
+                op: Op::In,
+                value: SqlValue::List(batch),
+            });
+            let del = DeleteQuery::new(junction, WhereExpr::and_predicates(gone));
+            super::executor::delete_tx(&del, &mut tx).await?;
+        }
+    }
+    if !diff.added.is_empty() {
+        super::executor::bulk_insert_tx(&insert(&diff.added, skip), &mut tx).await?;
+        // The skip also fires on a through model's other unique keys: insert
+        // what did not land again, without it, so that refusal is the error.
+        if skip && crate::core::ModelEntry::for_table(junction.table).is_some() {
+            let ty = dst_column_type(junction.table, dst_col);
+            let mut landed = std::collections::HashSet::new();
+            let batches =
+                super::executor::select_key_batches(pool, &base, false, diff.added.clone())?;
+            for batch in batches {
+                let mut these = owner.clone();
+                these.push(Filter {
+                    column: dst_col,
+                    op: Op::In,
+                    value: SqlValue::List(batch),
+                });
+                let mut q =
+                    SelectQuery::new(junction).where_clause(WhereExpr::and_predicates(these));
+                q.projection = Some(vec![dst_col]);
+                // MySQL's snapshot from the `old` read hides a link a
+                // concurrent `add` committed: a locking read sees it.
+                q.lock_mode = Some(crate::core::LockMode {
+                    share: true,
+                    silent_on_sqlite: true,
+                    ..crate::core::LockMode::default()
+                });
+                if let Some(keys) = keys_on(&mut tx, &q, ty).await? {
+                    landed.extend(keys.iter().map(key_of));
+                }
+            }
+            let missing: Vec<SqlValue> = diff
+                .added
+                .iter()
+                .filter(|d| !landed.contains(&key_of(d)))
+                .cloned()
+                .collect();
+            if !missing.is_empty() {
+                super::executor::bulk_insert_tx(&insert(&missing, false), &mut tx).await?;
+            }
+        }
+    }
+    tx.commit().await?;
     Ok((!diff.added.is_empty() || !diff.removed.is_empty()).then_some(diff))
 }
 
@@ -917,7 +1011,7 @@ impl GenericM2MManager {
         let dst = dst_key(dst_id, self.through, self.dst_col)?;
         let (mut link, ct) = self.owner_ct(pool).await?;
         link.push(eq(self.dst_col, dst.clone()));
-        let query = InsertQuery::new(
+        let query = link_insert(
             self.junction(),
             vec![self.pk_col, self.ct_col, self.dst_col],
             link.iter().map(|f| f.value.clone()).collect(),
@@ -969,8 +1063,8 @@ impl GenericM2MManager {
         Ok(())
     }
 
-    /// Replace the full linked set with `ids` — atomic DELETE + INSERT in
-    /// one transaction, scoped to this instance's content type.
+    /// Replace the full linked set with `ids` in one transaction, scoped to
+    /// this instance's content type; kept links keep their rows.
     ///
     /// # Errors
     /// Driver failures, or [`ExecError::ContentTypeNotRegistered`].
@@ -981,32 +1075,12 @@ impl GenericM2MManager {
     ) -> Result<(), ExecError> {
         let dsts = dst_keys(ids, self.through, self.dst_col)?;
         let (owner, ct) = self.owner_ct(pool).await?;
-        let rows = dsts
-            .iter()
-            .map(|d| {
-                owner
-                    .iter()
-                    .map(|f| f.value.clone())
-                    .chain([d.clone()])
-                    .collect()
-            })
-            .collect();
-        let columns = vec![self.pk_col, self.ct_col, self.dst_col];
+        let key = link_key(self.through, &[self.pk_col, self.ct_col, self.dst_col]);
         let junction = self.junction();
         let locks = source_lock(self.src_schema, &self.src_key()?)
             .into_iter()
             .collect();
-        let Some(diff) = replace(
-            locks,
-            junction,
-            owner,
-            self.dst_col,
-            &dsts,
-            columns,
-            rows,
-            pool,
-        )
-        .await?
+        let Some(diff) = replace(locks, junction, owner, self.dst_col, &dsts, key, pool).await?
         else {
             return Ok(());
         };

@@ -194,7 +194,7 @@ En mode base de données, choisissez une option :
 - **Create a new database on a saved server** : choisissez le serveur. Le
   login d'administration du serveur est utilisé une fois ; le tenant reçoit son
   propre login. La base porte exactement le nom du slug et reçoit un login
-  propre avec un mot de passe aléatoire, autorisé sur cette base seulement.
+  propre avec un mot de passe dérivé du secret de flotte, autorisé sur cette base seulement.
   L'exécution affiche `create_database`, `create_login`, `grant` et
   `check_login` (le nouveau login se connecte). Une base existante de ce nom
   est refusée. Si une étape ultérieure échoue, l'étape `rollback` de
@@ -279,9 +279,8 @@ pointe vers l'hôte et le port du serveur (SQLite : un fichier dans son
 répertoire) ou ne peut pas être résolue, tant qu'une base créée là par rustango
 est encore enregistrée, et sur une console construite sans pools de tenants.
 
-Un tenant dont la base a été créée sur un serveur enregistré obtient **Rotate
-database password** sur sa page. Cette action et **Purge** s'exécutent comme des
-exécutions enregistrées, suivies en direct comme une création. Le déroulement
+Un tenant dont la base a été créée sur un serveur enregistré obtient **Purge**
+sur sa page. Elle s'exécute comme une exécution enregistrée, suivie en direct comme une création. Le déroulement
 complet est dans [Bases de tenants sur un serveur enregistré](tenant-databases.md).
 
 Depuis la CLI : [`add-db-server` et compagnie](manage.md#serveurs-de-bases-de-données).

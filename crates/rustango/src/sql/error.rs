@@ -722,6 +722,12 @@ impl ExecError {
         db.code().as_deref() == Some("40P01")
     }
 
+    /// The login may not do this, on any backend (see [`is_permission_denied`]).
+    #[cfg(any(feature = "tenancy", feature = "jobs-postgres"))]
+    pub(crate) fn is_permission_denied(&self) -> bool {
+        matches!(self, Self::Driver(sqlx::Error::Database(db)) if is_permission_denied(db.as_ref()))
+    }
+
     /// A conflict a retry can win: a deadlock, a serialization failure
     /// (40001), a MySQL lock-wait timeout (1205), `SQLITE_BUSY`, or no free
     /// pool connection.
@@ -748,6 +754,35 @@ impl ExecError {
         }
         db.code().as_deref() == Some("40001")
     }
+}
+
+/// The one answer to "was this refused for want of rights": PG `42501`;
+/// MySQL 1044 / 1142 / 1143 / 1227 / 1410 (database, table, column,
+/// privilege, GRANT-created user); SQLite `PERM`, `READONLY` and `AUTH`.
+pub(crate) fn is_permission_denied(d: &dyn sqlx::error::DatabaseError) -> bool {
+    #[cfg(feature = "mysql")]
+    if let Some(my) = d.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
+        return permission_denied_mysql(my.number());
+    }
+    #[cfg(feature = "sqlite")]
+    if d.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some() {
+        return d
+            .code()
+            .and_then(|c| c.parse::<i32>().ok())
+            .is_some_and(permission_denied_sqlite);
+    }
+    d.code().as_deref() == Some("42501")
+}
+
+#[cfg(any(feature = "mysql", test))]
+const fn permission_denied_mysql(number: u16) -> bool {
+    matches!(number, 1044 | 1142 | 1143 | 1227 | 1410)
+}
+
+/// Any extended code of PERM (3), READONLY (8) or AUTH (23).
+#[cfg(any(feature = "sqlite", test))]
+const fn permission_denied_sqlite(code: i32) -> bool {
+    matches!(code & 0xff, 3 | 8 | 23)
 }
 
 // =====================================================================
@@ -1138,5 +1173,33 @@ mod driver_message_tests {
             driver_message(&sqlx::Error::RowNotFound),
             sqlx::Error::RowNotFound.to_string()
         );
+    }
+}
+
+#[cfg(test)]
+mod permission_denied_tests {
+    use super::{permission_denied_mysql, permission_denied_sqlite};
+
+    #[test]
+    fn mysql_denials_are_the_access_numbers() {
+        for n in [1044, 1142, 1143, 1227, 1410] {
+            assert!(permission_denied_mysql(n), "{n}");
+        }
+        // 1045 bad password, 1146 no such table, 1049 no such database.
+        for n in [1045, 1146, 1049, 1205] {
+            assert!(!permission_denied_mysql(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn sqlite_denials_include_extended_codes() {
+        // PERM, READONLY, READONLY_DBMOVED (1032), AUTH.
+        for c in [3, 8, 1032, 23] {
+            assert!(permission_denied_sqlite(c), "{c}");
+        }
+        // BUSY, CANTOPEN, CONSTRAINT_UNIQUE (2067).
+        for c in [5, 14, 2067] {
+            assert!(!permission_denied_sqlite(c), "{c}");
+        }
     }
 }

@@ -42,6 +42,13 @@ um und schaltet die Multi-Tenant-Befehle frei.
 > Diese verwenden `cargo run --bin manage -- <verb>`. Beide Formen akzeptieren
 > dieselben Verben.
 
+Zwei Hooks laufen nur für `runserver`, nach den Migrationen und bevor der
+Port gebunden wird; ein Fehler stoppt den Start. `.seed(|pool| ..)` fügt
+Demo-Zeilen ein (es läuft bei jedem Start, machen Sie es also idempotent), und
+`.before_serve(|pool| ..)` prüft, ob die App bedienen kann, etwa „der
+Master-Schlüssel öffnet jeden Tenant-Schlüssel“. Beide bekommen unter
+`.tenancy()` den Registry-Pool, sonst den Pool der App; `seed` läuft zuerst.
+
 Jeder Befehl gibt auf stdout aus und beendet sich bei Validierungs- oder
 E/A-Fehlern mit einem Exit-Code ungleich null. Führen Sie
 `cargo run -- --help` (oder `<verb> --help`) für die eingebaute
@@ -99,11 +106,11 @@ Engine-v2-Projekt ab und nennen das passende `dbmigrate`-Verb.
 |---|---|
 | `makemigrations [name]` / `--empty <name>` | Erzeugt eine Migration aus dem Model-Diff |
 | `migrate [target]` / `--dry-run` / `--squash` / `--fake` | Wendet ausstehende Migrationen an (`--squash` nur Single-Database, `--fake --all-tenants` nur Tenancy) |
-| `downgrade [N \| <target>] [--plan]` | Rollt die letzten N Migrationen zurück, oder die nach `<target>` (Tenant-Scope); `--plan` zeigt nur das SQL |
+| `downgrade [N \| <target>] [--plan] [--accept-data-loss]` | Rollt die letzten N Migrationen zurück, oder die nach `<target>` (Tenant-Scope); `--plan` zeigt nur das SQL; ein Drop wird nur mit `--accept-data-loss` zurückgerollt |
 | `showmigrations` / `status` | Listet Migrationen und ihren Anwendungsstand |
 | `sqlmigrate <name>` | Gibt das SQL einer Migration aus, ohne es auszuführen |
 | `forget-pending <name>` | Löscht eine noch nicht angewendete Migrations-JSON, auf der keine spätere aufbaut |
-| `add-data-op --sql <SQL> [--reverse-sql <SQL>]` | Hängt eine handgeschriebene Datenoperation an |
+| `add-data-op --sql <SQL> [--reverse-sql <SQL>] [--scope <s>]` | Hängt eine handgeschriebene Datenoperation an |
 | `inspectdb [--schema <s>] [--table <t>]` | Liest ein bestehendes Schema und erzeugt `#[derive(Model)]`-Quellcode |
 
 ### Daten
@@ -114,7 +121,7 @@ Engine-v2-Projekt ab und nennen das passende `dbmigrate`-Verb.
 | `loaddata <fixture.json> [--fail-fast]` | Lädt JSON-Fixtures wieder ein. Ein fehlgeschlagener oder teilweiser Ladevorgang wird nicht zurückgerollt |
 | `flush [--yes] [--app <label>] [--model <name>]` | Leert jede Model-Tabelle; die Flags grenzen die Menge ein. Nicht verwaltete Models und Views werden übersprungen. Postgres nutzt `TRUNCATE … RESTART IDENTITY` und schlägt fehl, wenn eine Tabelle außerhalb des Filters ein Ziel referenziert; MySQL / SQLite löschen die Zeilen in einer Transaktion, Kinder zuerst, und behalten die ID-Zähler. Ein Tenancy-Projekt braucht `--tenant <slug>` und leert nur diesen Tenant |
 | `prune [--model <name>] [--except <name>] [--pretend]` | Streamendes Massenlöschen; `--pretend` meldet nur, ohne zu löschen |
-| `db:dump` / `db:restore` / `db:info` | Natives Dump / Restore / Inspect |
+| `db:dump` / `db:restore` / `db:info` | PostgreSQL-Dump (`pg_dump`) / Restore (`psql`) / zeigt die konfigurierte Datenbank |
 | `dbshell` | Führt den nativen Client aus (`psql` / `mysql` / `sqlite3`). Braucht nur `DATABASE_URL`, keinen funktionierenden Pool — es wird vor dem Pool-Aufbau behandelt und funktioniert daher auch, wenn sqlx nicht verbinden kann |
 
 ### Scaffolder und Generatoren
@@ -172,8 +179,8 @@ Die beiden Cache-Verben brauchen das `cache`-Feature; ohne es fehlen sie in `--h
 | Verb | Was es tut |
 |---|---|
 | `create-tenant` / `edit-tenant` / `list-tenants` | Anlegen, bearbeiten, auflisten |
+| `check-tenants` / `repair-tenant <slug> [--storage-mode <m>] [--backend <b>]` | Registry-Zeilen auflisten, deren Speichermodus oder Backend nicht lesbar ist / einen dieser Werte neu schreiben (verschiebt keine Daten) |
 | `drop-tenant` / `purge-tenant` | Deaktivieren (umkehrbar) / zerstören (nicht) |
-| `rotate-tenant-password <slug>` | Neues Passwort für einen Login, den rustango auf einem gespeicherten Server angelegt hat |
 | `migrate-tenants` / `migrate-registry` | Engine v1: wendet Migrationen über alle Tenants oder auf die Registry an. Auf Engine v2 macht `dbmigrate apply` beides |
 | `migrate-tenant-storage <slug> --to schema\|database` | Verschiebt einen Tenant zwischen Speichermodi |
 | `add-host` / `remove-host` / `list-hosts` / `set-host-enabled` | Host-Routing |
@@ -181,6 +188,7 @@ Die beiden Cache-Verben brauchen das `cache`-Feature; ohne es fehlen sie in `--h
 | `test-tenant-connection` | Prüft, ob die Datenbank eines Tenants erreichbar ist |
 | `reseal-tenant-secrets [--apply]` | Versiegelt gespeicherte Tenant-URLs, Server-Passwörter, Operator-TOTP- und SSO-Secrets sowie `Cast<EncryptedString>`-Spalten neu mit dem aktuellen `RUSTANGO_SECRET_KEY`; ohne `--apply` ein Probelauf |
 | `prewarm-pools` | Öffnet Tenant-Pools vor dem ersten Request |
+| `ensure-tenant-roles [--tenant <slug>] [--check \| --adopt \| --rotate \| --rotate-generation \| --discard-old]` | Der eigene Login jedes Tenants: anlegen, prüfen, übernehmen oder rotieren |
 | `run-server` / `runserver` | Startet den Multi-Tenant-Server |
 | `init` / `init-tenancy` / `wizard` / `menu` / `actions` | Setup und interaktive Einstiegspunkte |
 
@@ -245,7 +253,9 @@ cargo run -- makemigrations rename_status_to_state   # custom suffix
 - `CreateM2MTable` / `DropM2MTable`
 
 **NICHT automatisch erkannt** (Umbenennen vs. Löschen+Hinzufügen ist mehrdeutig):
-- `RenameTable`, `RenameColumn` — verwenden Sie `--empty` und bearbeiten Sie das JSON.
+- `RenameTable`, `RenameColumn` — verwenden Sie `--empty` und bearbeiten Sie das JSON. Eine
+  Ausnahme: Ein geänderter M2M-`src_col` / `dst_col` mit demselben `through` wird als
+  `RenameColumn` geschrieben, damit die Verbindungstabelle ihre Zeilen behält.
 
 Eine gelöschte Spalte neben einer neuen Spalte desselben Typs in einer Tabelle
 sieht nach einem umbenannten Feld aus, und Löschen+Hinzufügen würde ihre Daten
@@ -519,6 +529,9 @@ Eine Zeile, die ein angewendeter Squash ersetzt, zeigt `[X] <name> (replaced by 
 ---
 
 ## Datenmigrationen
+
+> **Engine v1.** `add-data-op` schreibt Engine-v1-Dateien. Auf Engine v2 ist eine Datenänderung eine `data_sql`-Op oder ein
+> [Rust-Datenschritt](migrations-v2-data-steps.md).
 
 ### `add-data-op`
 
@@ -820,7 +833,7 @@ cargo run -- db:info
 
 ### `db:dump [--out <path>] [--data-only|--schema-only] [--no-owner]`
 
-Sichert Ihre Datenbank, indem `pg_dump` gegen `DATABASE_URL` ausgeführt wird.
+Sichert eine **PostgreSQL**-Datenbank, indem `pg_dump` gegen `DATABASE_URL` ausgeführt wird; es gibt keine MySQL- oder SQLite-Form, nutzen Sie dafür das Dump-Werkzeug der Datenbank.
 Standardmäßig geht das SQL nach stdout (damit Sie es
 pipen können); übergeben Sie `--out <path>` (`-o`), um stattdessen eine Datei
 zu schreiben. `--data-only` und `--schema-only` bilden direkt auf die Flags von
@@ -838,7 +851,7 @@ schickten sie auf stdout und landete so in der ersten Zeile der `.sql`-Datei.
 
 ### `db:restore <path> [--clean --yes]`
 
-Lädt eine Dump-Datei zurück in Ihre Datenbank — das Gegenstück zu `db:dump`. Es
+Lädt eine Dump-Datei zurück in Ihre PostgreSQL-Datenbank — das Gegenstück zu `db:dump`. Es
 lässt die Datei durch `psql` gegen `DATABASE_URL` mit `ON_ERROR_STOP=1` in
 einer Transaktion laufen, sodass es beim ersten Fehler stoppt und nichts lädt.
 Fügen Sie `--clean --yes` hinzu, um zuerst das bestehende Schema zu löschen (es
@@ -864,7 +877,7 @@ Gibt die Version des **Rustango**-Frameworks aus.
 
 ```bash
 $ cargo run -- version
-rustango 0.95.0
+rustango 0.96.0
 ```
 
 ### `about`
@@ -876,7 +889,7 @@ Umgebungsvariablen. Legen Sie dies in Support-Tickets, wenn etwas nicht stimmt.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.95.0
+  version:        0.96.0
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local
@@ -1021,10 +1034,10 @@ cargo run -- wizard
 **No-op — aus Kompatibilitätsgründen beibehalten.** Das Framework liefert keine
 handgebauten Bootstrap-Migrationen mehr. Seine eigenen Tabellen
 (`rustango_orgs`, `rustango_operators`, `rustango_users`, Rollen/Berechtigungen,
-…) werden aus den kompilierten Modellen in `system/migrations/` generiert — der
-normale Ablauf (Modelle → `makemigrations` → `migrate`) — und von
-[`migrate`](#migrate) / [`migrate-registry`](#migrate-registry) angewendet, die
-sie bei Bedarf generieren, falls die Dateien fehlen.
+…) liegen auf Engine v2 im Binary, und `dbmigrate apply` führt sie zuerst aus.
+Auf Engine v1 werden sie aus den kompilierten Modellen in `system/migrations/`
+generiert und von [`migrate`](#migrate) / [`migrate-registry`](#migrate-registry)
+angewendet.
 
 ```bash
 cargo run -- init-tenancy   # does nothing now; kept so old scripts don't break
@@ -1032,7 +1045,7 @@ cargo run -- init-tenancy   # does nothing now; kept so old scripts don't break
 
 Ältere Versionen schrieben hier `0001_rustango_*_initial.json`; dieser
 hartkodierte Fluss ist verschwunden. **Zum Bereitstellen führen Sie einfach
-`cargo run -- migrate` aus.** Ein eigenes Benutzermodell
+`cargo run -- dbmigrate apply` aus** (Engine v1: `migrate`). Ein eigenes Benutzermodell
 (auf `rustango_users` deklariert) fließt durch dieselben generierten
 `system/migrations/` — siehe
 [Eigenes Benutzermodell](#eigenes-benutzermodell-zusätzliche-spalten-auf-rustango_users).
@@ -1184,7 +1197,7 @@ für jedes fehlende das `GRANT` aus; siehe
 
 Mit `--server` werden zuerst die Admin-Rechte des Servers geprüft, dann wird eine
 Datenbank angelegt, die exakt wie der Slug heißt, mit eigenem Login
-(Zufallspasswort, nur auf diese Datenbank berechtigt); SQLite legt
+(Passwort aus `RUSTANGO_TENANT_ROLE_SECRET` abgeleitet, nur auf diese Datenbank berechtigt); SQLite legt
 `<dir>/<slug>.db` an. Eine vorhandene Datenbank dieses Namens wird abgelehnt, nie
 wiederverwendet. Der neue Login muss sich dann anmelden (eine pg_hba-Regel oder
 ein überdeckendes MySQL-Konto scheitert hier). Auf MySQL übernimmt die Datenbank
@@ -1291,20 +1304,6 @@ Server, dessen Tenant-Cache noch einen Schema-Mode-Tenant hält, behält
 seinen Pool bis zur Cache-Auffrischung; nach dem Löschen des Schemas schlagen
 seine Abfragen fehl oder lesen `public`, wenn eine Extension (etwa citext)
 `public` in seinem `search_path` hält.
-
-### `rotate-tenant-password <slug>`
-
-Gibt dem Login, den rustango für den Tenant auf einem gespeicherten Server
-angelegt hat, ein neues Zufallspasswort: auf dem Server geändert, dann
-versiegelt über der alten URL gespeichert, dann öffnen sich die Pools des
-Tenants neu. Die Schritte werden ausgegeben, sobald sie enden; der Lauf wird als
-`rotate_password` festgehalten. Andere Pods übernehmen die neue URL innerhalb
-eines Fingerprint-Polls; zu diesem Zeitfenster siehe
-[Tenant-Datenbanken auf einem gespeicherten Server](tenant-databases.md).
-
-```bash
-cargo run -- rotate-tenant-password acme
-```
 
 ### `list-tenants`
 
@@ -1584,6 +1583,36 @@ auftrat.
 Über die CLI angelegte Tenants werden ebenfalls aufgezeichnet, markiert mit
 `requested_by = cli`, sodass die Historie beide Oberflächen abdeckt.
 
+### `ensure-tenant-roles`
+
+Legt die Login-Rolle jedes Schema-Tenants an oder erneuert sie und gibt ihr sein
+Schema. Führen Sie es einmal vor dem Traffic aus, wenn Sie eine Registry von einem
+Release vor 0.66.0 aktualisieren: sonst richtet die erste Anfrage jedes Tenants
+seine Rolle ein. Es braucht `CREATEROLE` für den Registry-Login und
+`RUSTANGO_TENANT_ROLE_SECRET`. Siehe
+[Schema-Modus](tenancy.md#schema-modus-nur-postgres).
+
+```bash
+cargo run -- ensure-tenant-roles
+```
+
+Es deckt auch Datenbank-Tenants ab: Einer auf einem eigenen abgeleiteten Login
+bekommt ihn über seinen gespeicherten Server angelegt und berechtigt; ein
+geteilter Login wird aufgeführt, nie geändert. `--check` liest nur und endet
+mit einem Wert ungleich null, solange ein Tenant geteilt oder nicht isoliert
+ist. `--adopt --tenant <slug>` stellt einen Tenant auf einen eigenen Login um,
+`--rotate-generation --tenant <slug>` gibt ihm ein neues Passwort, und
+`--rotate` / `--discard-old` folgen einem neuen `RUSTANGO_TENANT_ROLE_SECRET`:
+Setze es mit dem alten Wert in `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS`, starte
+jeden Pod neu, führe `--rotate` aus, entferne `_PREVIOUS`, starte erneut, führe
+`--discard-old` aus. Passwörter werden abgeleitet, nie gespeichert. Ein
+SQLite-Tenant hat keinen Login. Ein geteilter Login ist die Entscheidung des
+Betreibers: Er wird aufgeführt, nie geändert oder abgelehnt. Auf MySQL braucht
+Adopt `log_bin_trust_function_creators = ON`, wenn es Trigger oder Funktionen
+neu anlegt. Adopt und Rotate sind festgehaltene Läufe; ein Adopt behält den
+ursprünglichen SQL-Text der neu angelegten Objekte. Siehe
+[der eigene Login eines Tenants](tenant-databases.md#5-der-eigene-login-eines-tenants).
+
 ### `prewarm-pools`
 
 Öffnet im Voraus eine Verbindung für jeden aktiven Tenant im
@@ -1604,11 +1633,10 @@ Die Operator-Konsole hat dafür ebenfalls einen Button, auf der Tenant-Liste.
 ## Eigenes Benutzermodell (zusätzliche Spalten auf `rustango_users`)
 
 So fügen Sie der Benutzertabelle Ihre eigenen Felder hinzu. Der eingebaute Tenant-`User` hat
-neun feste Spalten: `id`, `username`, `password_hash`, `is_superuser`,
+zehn feste Spalten: `id`, `username`, `password_hash`, eine eindeutige, nullbare `email`, `is_superuser`,
 `active`, `created_at`, `password_changed_at`, `sessions_revoked_at`, plus eine
 `data`-JSONB-Spalte (ein flexibler JSON-Blob) für beliebige zusätzliche
-Metadaten pro Benutzer. Mit dem Feature `sso` hat er außerdem eine eindeutige
-`email`. **Für die meisten Apps ist
+Metadaten pro Benutzer. **Für die meisten Apps ist
 diese JSONB-Spalte alles, was Sie brauchen** — keine Migration, kein Override,
 keine Überraschungen.
 
@@ -1720,7 +1748,7 @@ cargo run -- migrate              # creates rustango_users with your extras
   registrieren Sie `AppUser` allein. Das ist der Hauptgrund, warum Option 2 nur
   für frische Projekte ist; bei einem bestehenden Projekt vermeidet Option 1 das
   Problem.
-- Framework-Auth- und Admin-Code liest die neun Kernspalten namentlich; Ihre
+- Framework-Auth- und Admin-Code liest die zehn Kernspalten namentlich; Ihre
   zusätzlichen Spalten sind nur über `AppUser::objects().fetch(...)` erreichbar.
 
 `Builder::user_model::<AppUser>()` macht dasselbe für Code, der den
@@ -2014,10 +2042,10 @@ cargo run -- purge-tenant acme           # hard (drops schema/db)
 
 ---
 
-## Tenant-Pool-Feinabstimmung (v0.27.7+)
+## Tenant-Pool-Feinabstimmung
 
-Tenants im database-Modus erhalten ihren eigenen Verbindungspool (einen
-`PgPool` — eine Menge wiederverwendeter Datenbankverbindungen), zwischengespeichert
+Tenants im database-Modus erhalten ihren eigenen Verbindungspool (eine
+Menge wiederverwendeter Datenbankverbindungen, auf jedem Backend), zwischengespeichert
 nach Slug in [`TenantPools`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/src/tenancy/pools.rs).
 Standardmäßig wird ein Pool **faul, beim ersten Request des Tenants** gebaut, es
 sei denn, Sie schalten das Pre-Warming ein. Die Einstellungen leben auf

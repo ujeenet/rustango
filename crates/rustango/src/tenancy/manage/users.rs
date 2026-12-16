@@ -383,6 +383,72 @@ pub(super) async fn revoke_passkey_cmd<W: Write + Send, DB: TenantDb>(
     Ok(())
 }
 
+/// `reset-user-totp <slug> <username>`: end the user's sessions and drop
+/// their two-factor device, for a lost one. Audited with `source = cli`.
+#[cfg(feature = "totp")]
+pub(super) async fn reset_user_totp_cmd<W: Write + Send, DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    registry_url: &str,
+    args: &[String],
+    w: &mut W,
+) -> Result<(), TenancyError> {
+    use crate::auth::User;
+    use crate::orm::audit::{AuditOp, AuditSource, PendingEntry};
+    const USAGE: &str = "reset-user-totp <slug> <username>";
+    let parsed = parse(
+        args,
+        &Spec {
+            verb: "reset-user-totp",
+            usage: USAGE,
+            switches: &[],
+            valued: &[],
+            max_positionals: 2,
+        },
+    )?;
+    let slug = parsed.required(0, USAGE)?;
+    let username = parsed.required(1, USAGE)?;
+    let pool = scoped_tenant_pool(pools, registry_url, &slug).await?;
+    let fail = |e: crate::sql::ExecError| TenancyError::Validation(format!("reset-user-totp: {e}"));
+    let user = User::objects()
+        .where_(User::username.eq(username.clone()))
+        .fetch(&pool)
+        .await
+        .map_err(fail)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| {
+            TenancyError::Validation(format!(
+                "reset-user-totp: no user `{username}` in tenant `{slug}`"
+            ))
+        })?;
+    if crate::tenancy::reset_user_totp(&pool, &user)
+        .await
+        .map_err(fail)?
+        == 0
+    {
+        writeln!(
+            w,
+            "`{username}` in tenant `{slug}` has no two-factor device; their sessions are ended"
+        )?;
+        return Ok(());
+    }
+    let entry = PendingEntry::new(
+        "rustango_users",
+        user.id.require()?.to_string(),
+        AuditOp::Action,
+        AuditSource::Custom("cli".into()),
+        serde_json::json!({ "action": "totp_reset" }),
+    );
+    crate::orm::audit::emit_one(&pool, &entry)
+        .await
+        .map_err(fail)?;
+    writeln!(
+        w,
+        "two-factor device removed for `{username}` in tenant `{slug}`; their sessions are ended"
+    )?;
+    Ok(())
+}
+
 // ---------- reset-password (v0.27.6, #77 partial) ----------
 
 /// `reset-password <slug> <username> [--password <s>]` updates a

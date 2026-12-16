@@ -274,6 +274,8 @@ SQLite gleich zurück.
 `uploads` schaltet es ein, also baut der Code so. Trag `"multipart"` trotzdem in
 die `axum`-Features deiner `Cargo.toml` ein, damit dein Code nennt, was er nutzt.
 
+**CSRF und Uploads.** Bei aktivem `csrf`-Layer braucht ein Multipart-Upload-Formular den Token im Header `X-CSRF-Token`: `{{ csrf_input | safe }}` allein wird mit `403` abgelehnt, weil `_csrf` nur aus urlencoded-Bodies gelesen wird. Lies das Cookie `rustango_csrf` in JavaScript und sende es mit `fetch`, oder setze `hx-headers` mit HTMX. Siehe [Sicherheit](security.md#schutz-vor-csrf).
+
 ### 3. Storage anlegen und Route mounten
 
 Baue das Storage einmal, neben dem Router, der es nutzt. Füge das in
@@ -715,25 +717,6 @@ Schema wird als **System-Migration** ausgeliefert und angelegt — pro Tenant, w
 `media`-Feature aktiviert ist — auf dieselbe Weise wie die übrigen frameworkeigenen
 Tabellen, immer wenn du `migrate` ausführst / einen Tenant provisionierst. Es gibt keinen faulen
 Schritt „beim ersten Gebrauch anlegen"; ist das Feature aus, werden die Tabellen nie angelegt.
-
-> **Upgrade von vor 0.51.** Frühere Versionen legten die Medientabellen faul über einen
-> `ensure_table`-DDL-Aufruf statt über eine Migration an. Beim ersten
-> `migrate` (oder Tenant-Provisionierung) nach dem Upgrade **rekonziliert** das Framework
-> **automatisch**:
-> Weil die Tabellen bereits existieren, wird die generierte Medien-Migration im
-> System-Migrations-Ledger verzeichnet, *ohne* ihr `CREATE TABLE` erneut auszuführen, und deine
-> bestehenden Zeilen bleiben unberührt. **Kein manueller Schritt ist erforderlich** — das Upgrade,
-> das andernfalls mit `relation already exists` / `table already exists` fehlschlagen würde,
-> funktioniert jetzt einfach.
->
-> **Upgrade auf 0.51.2 oder neuer, nicht 0.51.1.** 0.51.0 verlegte die
-> Medientabellen auf System-Migrationen, und 0.51.1 versprach diese
-> Reconciliation — versionsübergreifende Tests gegen echte 0.46–0.50-Datenbanken
-> zeigten, dass keine von beiden funktionierte, und **beide sind gezogen
-> (yanked)**. Die Absicherung verlangte, dass eine Migration rein aus
-> `CreateTable` besteht, während eine generierte Initial-Migration Tabellen
-> *und* Indizes enthält, also brach sie bei jeder echten ab. 0.51.2 ist das
-> Release, in dem sie tatsächlich greift.
 
 ---
 

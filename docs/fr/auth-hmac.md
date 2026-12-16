@@ -115,10 +115,11 @@ signez avec une clé inconnue et c'est un `401` :
 // keyId rejeté par le resolver → 401
 ```
 
-> **Pas d'extracteur d'identité.** La couche vérifie la signature mais n'**injecte
-> pas** quel `keyId` a signé dans la requête — il n'y a pas d'extracteur
-> `HmacUser`. Si un handler a besoin de l'identité de l'appelant, enveloppez la
-> couche ou portez-la vous-même. Les rejets sont des réponses d'erreur JSON,
+> **Quelle clé a signé.** Après une signature valide, la couche place un
+> `auth::ApiKeyId` (`hmac:<keyId>`, jamais le secret) dans les extensions de la
+> requête ; lisez-le pour les lignes d'audit ou une limite par clé (voir
+> [clés d'API](auth-api-keys.md#authentifier-les-requêtes)). Il n'y a pas
+> d'extracteur d'utilisateur : HMAC prouve le message, pas une session. Les rejets sont des réponses d'erreur JSON,
 > pas une erreur typée que vous filtrez : `401` pour une signature, une date ou
 > une clé mauvaise ou absente, `413` pour un corps au-delà de la limite, et,
 > avec `bind_tenants`, `403` pour le mauvais tenant (`503` quand la recherche du

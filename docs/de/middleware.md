@@ -66,6 +66,7 @@ Es gibt zwei Formen, und du wirst beide verwenden:
    | `forms::csrf::CsrfLayer` | Blockiert gefälschte Formular-Posts | [CSRF-Schutz](#csrf-schutz) |
    | `i18n::middleware::LocaleMiddleware` | Wählt die Sprache für jeden Request | [Locale-bewusste Middleware](#locale-bewusste-middleware) |
    | `auth::hmac_auth::HmacAuthLayer` | Prüft signierte Requests | [HMAC-Request-Signierung](auth-hmac.md) |
+   | `auth::session_store::SessionLayer` | Lädt und speichert die serverseitige Sitzung | [Sitzungen](auth-sessions.md) |
    | `cache::page::CachePageLayer` | Cacht ganze GET-Antworten | [Ganze Seiten cachen](caching.md#ganze-seiten-cachen) |
    | `middleware::tracing_layer::TracingLayer` | Legt jeden Request in einen `tracing`-Span | [Request-Spans](logging.md#request-spans-und-opentelemetry) |
    | `orm::signals::request::RequestSignalsLayer` | Feuert `request_started` / `request_finished` | [Request-Lebenszyklus](orm.md#request-lebenszyklus) |
@@ -172,7 +173,7 @@ Methode zu erhalten.
 | [Access-Log](logging.md#das-access-log) (PII-redigiert) | `AccessLogLayer` | `.access_log(..)` |
 | `tracing`-Spans | `TracingLayer` | `.layer(..)` |
 | `Server-Timing`-Header | `ServerTimingLayer` | `.server_timing(..)` |
-| Echte Client-IP (hinter Proxys) | `RealIpLayer` | `.real_ip(..)` |
+| Echte Client-IP (hinter Proxys) | `RealIpLayer` | `.real_ip(..)`; lesen mit dem Extraktor `ClientAddr` |
 | Request-Signale (`request_started` / `request_finished`) | `RequestSignalsLayer` | `.layer(..)` |
 | **Inhalt & Response** | | |
 | gzip/br-Kompression | `CompressionLayer` | `.compression(..)` |

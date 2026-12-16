@@ -2,6 +2,8 @@
 
 Ce guide vous accompagne depuis un répertoire vide jusqu'à un blog déployé : des articles, une interface d'administration, une API JSON avec inscription et connexion (JWT), et des tests. De bout en bout.
 
+[![À voir d'abord : créer un projet Rustango (vidéo)](https://img.youtube.com/vi/0qRGwJnlBQs/hqdefault.jpg)](https://youtu.be/0qRGwJnlBQs)
+
 > **Durée :** ~45 minutes pour la visite complète, ~10 minutes si vous voulez juste la voir fonctionner.
 >
 > **Version exécutable :** chaque étape ci-dessous est reproduite dans un exemple testé et compilable disponible dans [`crates/rustango/examples/getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog). Si une étape vous semble incorrecte, comparez-la à cet exemple.
@@ -44,6 +46,8 @@ passez-le, l'étape tient debout toute seule. Là où un terme joue un vrai rôl
 ```bash
 rustc --version    # should print 1.94+
 ```
+
+Sur une toolchain plus ancienne, un `Cargo.lock` neuf peut choisir une version de dépendance qui demande un Rust plus récent. Définissez `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback` quand vous générez le fichier de verrouillage, et Cargo choisit les versions les plus récentes que votre toolchain sait compiler.
 
 ### Choisir une base de données
 
@@ -162,7 +166,7 @@ MySQL (`utf8mb4_0900_ai_ci`) ignore la casse et les accents : `.eq("/About")` tr
 `/about` et une colonne `unique` refuse `Hero` à côté de `hero`, contrairement à
 PostgreSQL et SQLite. `utf8mb4_0900_as_cs` compare comme eux. Évitez une collation
 `_bin` : le pilote ne peut pas lire ses colonnes texte en `String`.
-`manage check --deploy` signale les deux.
+`manage check --deploy` signale les deux. La collation de connexion propre au pool (`utf8mb4_unicode_ci`) ne s'applique qu'aux littéraux : c'est la collation d'une colonne qui décide de `=` et de `unique`.
 
 ---
 
@@ -180,7 +184,7 @@ Ceci ajoute globalement la sous-commande `cargo rustango ...`. Vérifiez qu'elle
 cargo rustango --help
 ```
 
-La version du générateur de squelette est celle que votre projet épingle : installer le plus récent vous donne le rustango le plus récent. Pour générer un projet sur une version plus ancienne, installez plutôt ce générateur-là (`cargo install cargo-rustango --version 0.95.0`) — voir [Échafaudage](scaffolding.md#la-version-du-générateur-est-celle-que-votre-projet-obtient).
+La version du générateur de squelette est celle que votre projet épingle : installer le plus récent vous donne le rustango le plus récent. Pour générer un projet sur une version plus ancienne, installez plutôt ce générateur-là (`cargo install cargo-rustango --version 0.96.0`) — voir [Échafaudage](scaffolding.md#la-version-du-générateur-est-celle-que-votre-projet-obtient).
 
 ---
 

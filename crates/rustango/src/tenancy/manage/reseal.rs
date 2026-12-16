@@ -118,68 +118,48 @@ pub(super) async fn reseal_tenant_secrets<W: Write + Send, DB: TenantDb>(
             }
         }
     }
-    // Operator TOTP secrets, bound to their operator: without them a
-    // rotation locks every enrolled operator out of the console.
+    // TOTP secrets, bound to their owner: without them a rotation locks
+    // every enrolled operator and tenant user out.
     #[cfg(feature = "totp")]
     {
         use crate::tenancy::operator_totp::{self, OperatorTotp};
-        let rows = OperatorTotp::objects()
-            .values_list(&["operator_id", "secret", "pending_secret"])
-            .fetch(&registry)
-            .await
-            .map_err(|e| e.to_string());
-        match rows {
-            // Created on the first enrollment: none yet, nothing to reseal.
-            Err(e) if missing_table(&e) => {}
-            Err(e) => {
-                failed += 1;
-                writeln!(w, "  operator totp: cannot open: {e}")?;
+        use crate::tenancy::user_totp::{self, Owner, UserTotp};
+        let mut tally = Tally::default();
+        let operators = |id, stored: &str| operator_totp::reseal(id, stored);
+        reseal_totp::<_, OperatorTotp>(
+            "operator totp",
+            &registry,
+            &operators,
+            apply,
+            w,
+            &mut tally,
+        )
+        .await?;
+        let mut orgs: Vec<Org> = Org::objects().fetch(&registry).await?;
+        orgs.sort_by(|a, b| a.slug.cmp(&b.slug));
+        for org in orgs {
+            let (Some(tenant), Ok((pool, own))) = (
+                crate::core::tenant::TenantSlug::of(&org),
+                pools.operator_pool_dyn(&org).await,
+            ) else {
+                tally.failed += 1;
+                writeln!(w, "  user totp {}: cannot reach the tenant", org.slug)?;
+                continue;
+            };
+            let users = |id, stored: &str| user_totp::reseal(Owner::new(&tenant, id), stored);
+            let label = format!("user totp {}", org.slug);
+            let run = reseal_totp::<_, UserTotp>(&label, &pool, &users, apply, w, &mut tally).await;
+            if own {
+                pool.close().await;
+            } else {
+                pools.invalidate(&org.slug).await;
             }
-            Ok(rows) => {
-                for row in rows {
-                    let Some((id, cells)) = totp_cells(&row) else {
-                        todo += 1;
-                        failed += 1;
-                        writeln!(w, "  operator totp: failed: a row of an unexpected shape")?;
-                        continue;
-                    };
-                    for (column, stored) in cells {
-                        todo += 1;
-                        let what = format!("operator totp {id}/{column}");
-                        if !apply {
-                            writeln!(w, "  {what}: would re-seal")?;
-                            continue;
-                        }
-                        let outcome = match operator_totp::reseal(id, stored) {
-                            Ok(sealed) => {
-                                let cell = SealedCell {
-                                    model: <OperatorTotp as crate::core::Model>::SCHEMA,
-                                    pk: ("operator_id", SqlValue::I64(id)),
-                                    column,
-                                    stored: stored.to_owned(),
-                                };
-                                cell.write(&registry, sealed).await
-                            }
-                            Err(e) => Err(format!("cannot open: {e}")),
-                        };
-                        match outcome {
-                            Ok(true) => {
-                                done += 1;
-                                writeln!(w, "  {what}: re-sealed")?;
-                            }
-                            Ok(false) => {
-                                skipped += 1;
-                                writeln!(w, "  {what}: skipped, changed meanwhile")?;
-                            }
-                            Err(e) => {
-                                failed += 1;
-                                writeln!(w, "  {what}: failed: {e}")?;
-                            }
-                        }
-                    }
-                }
-            }
+            run?;
         }
+        todo += tally.todo;
+        done += tally.done;
+        skipped += tally.skipped;
+        failed += tally.failed;
     }
     // SSO client secrets: the shared set, then each tenant's own, one
     // tenant pool open at a time.
@@ -366,8 +346,8 @@ fn single_key(
     }
 }
 
-/// Counts of the SSO and sealed-cast passes.
-#[cfg(feature = "casts")]
+/// Counts of the TOTP, SSO and sealed-cast passes.
+#[cfg(any(feature = "casts", feature = "totp"))]
 #[derive(Default)]
 struct Tally {
     todo: usize,
@@ -376,6 +356,7 @@ struct Tally {
     failed: usize,
     /// Cells neither key opens, or that are not text: reported, never failed,
     /// since no re-run can fix them.
+    #[cfg(feature = "casts")]
     left_alone: usize,
 }
 
@@ -540,16 +521,88 @@ fn missing_table(e: &str) -> bool {
     e.contains("does not exist") || e.contains("no such table") || e.contains("doesn't exist")
 }
 
-/// The operator id and sealed cells of one operator TOTP row; `None` for a
+/// Re-seal every TOTP device secret of `M` on `pool`; `reseal` opens one
+/// for its owner id and seals it again.
+#[cfg(feature = "totp")]
+async fn reseal_totp<W: Write + Send, M: crate::admin::totp_store::DeviceTable>(
+    label: &str,
+    pool: &crate::sql::Pool,
+    reseal: &(dyn Fn(i64, &str) -> Result<String, String> + Sync),
+    apply: bool,
+    w: &mut W,
+    tally: &mut Tally,
+) -> std::io::Result<()> {
+    let rows = crate::query::QuerySet::<M>::new()
+        .values_list(&[M::OWNER, M::SECRET, M::PENDING])
+        .fetch(pool)
+        .await
+        .map_err(|e| e.to_string());
+    let rows = match rows {
+        Ok(rows) => rows,
+        // Not created yet (or not migrated): nothing to reseal.
+        Err(e) if missing_table(&e) => return Ok(()),
+        Err(e) => {
+            tally.failed += 1;
+            return writeln!(w, "  {label}: cannot open: {e}");
+        }
+    };
+    for row in rows {
+        let Some((id, cells)) = totp_cells::<M>(&row) else {
+            tally.todo += 1;
+            tally.failed += 1;
+            writeln!(w, "  {label}: failed: a row of an unexpected shape")?;
+            continue;
+        };
+        for (column, stored) in cells {
+            tally.todo += 1;
+            let what = format!("{label} {id}/{column}");
+            if !apply {
+                writeln!(w, "  {what}: would re-seal")?;
+                continue;
+            }
+            let outcome = match reseal(id, stored) {
+                Ok(sealed) => {
+                    let cell = SealedCell {
+                        model: M::SCHEMA,
+                        pk: (M::OWNER, SqlValue::I64(id)),
+                        column,
+                        stored: stored.to_owned(),
+                    };
+                    cell.write(pool, sealed).await
+                }
+                Err(e) => Err(format!("cannot open: {e}")),
+            };
+            match outcome {
+                Ok(true) => {
+                    tally.done += 1;
+                    writeln!(w, "  {what}: re-sealed")?;
+                }
+                Ok(false) => {
+                    tally.skipped += 1;
+                    writeln!(w, "  {what}: skipped, changed meanwhile")?;
+                }
+                Err(e) => {
+                    tally.failed += 1;
+                    writeln!(w, "  {what}: failed: {e}")?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The owner id and sealed cells of one TOTP device row; `None` for a
 /// row of another shape, which must count as failed, not pass unseen.
 #[cfg(feature = "totp")]
-fn totp_cells(row: &[SqlValue]) -> Option<(i64, Vec<(&'static str, &str)>)> {
+fn totp_cells<M: crate::admin::totp_store::DeviceTable>(
+    row: &[SqlValue],
+) -> Option<(i64, Vec<(&'static str, &str)>)> {
     let [SqlValue::I64(id), SqlValue::String(secret), pending] = row else {
         return None;
     };
-    let mut cells = vec![("secret", secret.as_str())];
+    let mut cells = vec![(M::SECRET, secret.as_str())];
     match pending {
-        SqlValue::String(p) => cells.push(("pending_secret", p.as_str())),
+        SqlValue::String(p) => cells.push((M::PENDING, p.as_str())),
         SqlValue::Null => {}
         _ => return None,
     }
@@ -801,16 +854,26 @@ mod tests {
     fn an_odd_totp_row_is_refused() {
         let s = |v: &str| SqlValue::String(v.into());
         let ok = [SqlValue::I64(1), s("a"), SqlValue::Null];
-        assert_eq!(totp_cells(&ok), Some((1, vec![("secret", "a")])));
+        assert_eq!(
+            totp_cells::<crate::tenancy::operator_totp::OperatorTotp>(&ok),
+            Some((1, vec![("secret", "a")]))
+        );
         let both = [SqlValue::I64(1), s("a"), s("b")];
-        assert_eq!(totp_cells(&both).map(|(_, c)| c.len()), Some(2));
+        assert_eq!(
+            totp_cells::<crate::tenancy::operator_totp::OperatorTotp>(&both).map(|(_, c)| c.len()),
+            Some(2)
+        );
         for odd in [
             vec![SqlValue::I64(1), s("a")],
             vec![s("1"), s("a"), SqlValue::Null],
             vec![SqlValue::I64(1), SqlValue::Null, SqlValue::Null],
             vec![SqlValue::I64(1), s("a"), SqlValue::I64(2)],
         ] {
-            assert_eq!(totp_cells(&odd), None, "{odd:?}");
+            assert_eq!(
+                totp_cells::<crate::tenancy::operator_totp::OperatorTotp>(&odd),
+                None,
+                "{odd:?}"
+            );
         }
     }
 }

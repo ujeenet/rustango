@@ -74,7 +74,7 @@ Aus dieser einen Deklaration generiert das Derive:
 - Zeilenmethoden — **`save`**, **`find`**, **`delete`** und mehr (siehe
   [die generierte API](#die-generierte-api)).
 
-Der Tabellenname ist standardmäßig der Modellname, wenn du `table` weglässt;
+Der Tabellenname ist standardmäßig der Struct-Name in snake_case (`BlogPost` wird zu `blog_post`), wenn du `table` weglässt;
 Spaltennamen sind standardmäßig der snake_case-Feldname, sofern du nicht `column`
 setzt.
 
@@ -158,6 +158,38 @@ Verwende sie nur in PostgreSQL-Deployments:
 | `HStore` | `hstore` | flache String→String-Map (benötigt die Extension) |
 | `Vector` + `#[rustango(vector(dims = N))]` | `vector(N)` | pgvector-Embeddings |
 | `Point` + `#[rustango(geometry(srid = N))]` | `geometry(Point, N)` | PostGIS |
+
+### Eigene Spaltentypen (Casts)
+
+Ein Feld vom Typ `Cast<C>` hält den Wert, den du in Rust nutzt, und speichert ihn über die Umwandlung `C` als einfachen `TEXT`, daher läuft es auf jedem Backend. Es braucht das Feature `casts` (in `batteries`). Das eingebaute `EncryptedString` versiegelt den Wert mit `RUSTANGO_SECRET_KEY` (Rotation: siehe [Tenant-Datenbanken](tenant-databases.md)), und das Feld gilt als Zugangsdatum: Die Admin-Oberfläche maskiert es.
+
+```rust
+use rustango::orm::casts::{Cast, CastError, CastValue, EncryptedString};
+
+#[derive(Model)]
+#[rustango(table = "patient")]
+pub struct Patient {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(secret, max_length = 255)]
+    pub ssn: Cast<EncryptedString>,   // Geheimtext in der Spalte
+}
+
+let p = Patient { id: Auto::default(), ssn: Cast::new("123-45-6789".to_owned()) };
+let plain: &String = &p.ssn;          // `Cast` derefenziert zum Wert; `into_inner()` packt ihn aus
+```
+
+Für eine eigene Umwandlung implementierst du `CastValue` auf einem Marker-Typ: `to_db` kann nicht fehlschlagen, `from_db` kann einen `CastError` liefern (das Lesen scheitert dann mit `ColumnDecode`). Schreibe das Feld als `Cast<MyCast>` oder `Option<Cast<MyCast>>`; ein Typ-Alias wird abgelehnt.
+
+```rust
+pub enum Shout {}
+
+impl CastValue for Shout {
+    type Value = String;
+    fn to_db(v: &String) -> String { v.to_uppercase() }
+    fn from_db(s: &str) -> Result<String, CastError> { Ok(s.to_owned()) }
+}
+```
 
 ---
 
@@ -304,6 +336,55 @@ Eins-zu-eins verwendet `#[rustango(o2o = "parent_table")]`; viele-zu-viele ist e
 siehe [ORM-Kochbuch → Viele-zu-viele](orm.md#many-to-many). Lade verwandte Zeilen eager
 mit `select_related` (ebenfalls im ORM-Leitfaden).
 
+### Viele-zu-viele über ein Model
+
+Brauchen die Verknüpfungszeilen eine `id`, zusätzliche Spalten oder eigene
+Abfragen, nenne in `through` ein Model statt einer Tabelle. Dieses Model
+besitzt die Tabelle; `dbmigrate make` legt keine eigene Zwischentabelle an.
+
+```rust
+#[derive(Model, Clone)]
+#[rustango(table = "shop_book", m2m(name = "tags", to = "shop_tag",
+    through = BookTag, src = "book_id", dst = "tag_id"))]
+pub struct Book { #[rustango(primary_key)] pub id: Auto<i64> }
+
+#[derive(Model, Clone)]
+#[rustango(table = "shop_book_tag", unique_together = "book_id, tag_id")]
+pub struct BookTag {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(on_delete = "cascade")]
+    pub book_id: ForeignKey<Book>,
+    #[rustango(on_delete = "cascade")]
+    pub tag_id: ForeignKey<Tag>,
+    #[rustango(max_length = 20, default = "'member'")]
+    pub role: String,
+    #[rustango(auto_now_add)]
+    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+}
+```
+
+Das Derive prüft das Through-Model beim Kompilieren: `src` ist ein
+`ForeignKey` auf den Primärschlüssel dieses Models (eine Ganzzahlspalte
+mindestens so breit), `dst` ein `ForeignKey` auf die `to`-Tabelle, beide mit
+`on_delete = "cascade"`; ein eindeutiger Schlüssel deckt die Verknüpfung ab
+(`unique_together`); jede weitere Spalte hat einen Default, ist `Option<..>`,
+`Auto<..>` oder `auto_now(_add)`; kein `soft_delete` und keine globalen
+Scopes; `dst` ist ein Ganzzahl-, `String`- oder `Uuid`-Schlüssel. Dass `dst` auf den
+Primärschlüssel des Ziel-Models zeigt, prüfen `dbmigrate make` und `check`.
+
+`book.tags_m2m()` funktioniert wie bei einer einfachen Zwischentabelle. `set`
+löscht nur wegfallende Verknüpfungen und fügt nur neue ein; eine bleibende
+Verknüpfung behält `id` und Zusatzspalten. Zusatzwerte setzt du am Model
+selbst (`BookTag { .. }.insert(&pool)`). Ein String-`through` auf eine
+Tabelle, die ein Model besitzt, lehnen `dbmigrate make` und `check` ab.
+
+Eine bereits angelegte Zwischentabelle hat den Primärschlüssel
+`(book_id, tag_id)`; beide Engines lehnen den Wechsel zu einem Model mit `id`
+ab, statt die Tabelle zu löschen. Das Verschieben des Schlüssels per Hand
+(`raw_sql`, je Datenbank) beschreibt der englische Abschnitt
+[Switching an existing junction to a through model](https://github.com/ujeenet/rustango/blob/main/docs/models.md#switching-an-existing-junction-to-a-through-model).
+
 ---
 
 ## Übliche Feldattribute
@@ -419,7 +500,7 @@ Auf dem **Modell** deklariert:
 
 | Attribut | Beispiel | Wirkung |
 |---|---|---|
-| `table = "…"` | `table = "posts"` | Tabellenname (standardmäßig der Struct-Name) |
+| `table = "…"` | `table = "posts"` | Tabellenname (standardmäßig der Struct-Name in snake_case) |
 | `display = "…"` | `display = "title"` | das Feld, das angezeigt wird, wenn eine Zeile referenziert wird (FK-Labels, Admin) |
 | `app = "…"` | `app = "blog"` | gruppiert das Modell unter einer App |
 | `default_order = "…"` | `default_order = "-created_at"` | Standardsortierung für Abfragen |
@@ -466,8 +547,8 @@ Das bringt Leute durcheinander, daher ist es die klare Aussage wert:
 
 Für den Standard-`Auto<i64>`-PK macht `save` automatisch das Richtige. Für einen
 **anwendungsseitig zugewiesenen PK** (ein `String`/`Uuid`, den du selbst setzt) gibt es
-keinen `Unset`-Zustand — daher würde `save` eine (möglicherweise nicht existierende)
-Zeile UPDATEn. Verwende **`insert`**, um eine brandneue Zeile mit einem
+keinen `Unset`-Zustand — daher führt `save` immer ein UPDATE aus, und ein PK ohne Zeile schlägt mit
+`RowNotFound` fehl. Verwende **`insert`**, um eine brandneue Zeile mit einem
 benutzerdefinierten PK einzufügen (im begleitenden Test verifiziert).
 
 ---

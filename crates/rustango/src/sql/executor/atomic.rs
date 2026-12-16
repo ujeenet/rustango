@@ -1610,6 +1610,27 @@ where
              `atomic(&pool, |tx| async move {{ ... on_commit(...) ... }})`."
         );
     });
+    queue_on(&block, f);
+}
+
+/// Run `f` once the open [`atomic`] block on `pool` commits, or now when
+/// none is open: a write joined to that block is not committed before.
+#[cfg(any(all(feature = "signals", feature = "sso"), feature = "jobs-postgres"))]
+pub(crate) fn after_commit_on<F>(pool: &Pool, f: F)
+where
+    F: FnOnce() + Send + 'static,
+{
+    match block_on(pool) {
+        Some(block) => queue_on(&block, f),
+        None => f(),
+    }
+}
+
+/// [`on_commit`] on `block`: at once when it has committed.
+fn queue_on<F>(block: &Block, f: F)
+where
+    F: FnOnce() + Send + 'static,
+{
     if block.committed.load(Ordering::SeqCst) {
         f();
     } else {

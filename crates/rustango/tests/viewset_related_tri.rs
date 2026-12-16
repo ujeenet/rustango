@@ -61,7 +61,7 @@ pub struct Tag {
     m2m(
         name = "tags",
         to = "vrel_tag",
-        through = "vrel_post_tag",
+        through = PostTag,
         src = "post_id",
         dst = "tag_id"
     ),
@@ -76,11 +76,13 @@ pub struct Post {
 }
 
 #[derive(rustango::Model, Debug, Clone)]
-#[rustango(table = "vrel_post_tag")]
+#[rustango(table = "vrel_post_tag", unique_together = "post_id, tag_id")]
 pub struct PostTag {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
+    #[rustango(fk = "vrel_post", on = "id", on_delete = "cascade")]
     pub post_id: i64,
+    #[rustango(fk = "vrel_tag", on = "id", on_delete = "cascade")]
     pub tag_id: i64,
 }
 
@@ -593,15 +595,9 @@ tri_dialect_test!(
 
 // ------------------------------------------------- under tenant dispatch
 
-#[cfg(any(feature = "postgres", feature = "mysql"))]
-#[path = "support/scratch_db.rs"]
-mod scratch_db;
-
 /// Tenant `t`'s rows: post 1 with its own author, country, tag and two
 /// comments, all named after `t`; and user 1.
-#[cfg(any(feature = "postgres", feature = "mysql"))]
 async fn seed_tenant(pool: &Pool, t: &str) {
-    setup(pool).await;
     Country {
         id: 1,
         name: format!("{t}-country"),
@@ -660,7 +656,6 @@ async fn seed_tenant(pool: &Pool, t: &str) {
 }
 
 /// `GET /posts/1` on `org`'s host as its user 1.
-#[cfg(any(feature = "postgres", feature = "mysql"))]
 async fn tenant_get(app: &axum::Router, org: &rustango::core::tenant::Org) -> Value {
     let mut req = Request::builder()
         .uri("/posts/1")
@@ -686,7 +681,6 @@ async fn tenant_get(app: &axum::Router, org: &rustango::core::tenant::Org) -> Va
 /// Tenants `a` and `b` both have post 1 and user 1; only `a`'s user 1 holds
 /// the codename. Each host shows its own tenant's post, author, tags and
 /// comments, and the `requires_perm` field follows that tenant's grants.
-#[cfg(any(feature = "postgres", feature = "mysql"))]
 async fn each_host_loads_its_own_relations<DB: rustango::tenancy::TenantDb>(
     pools: std::sync::Arc<rustango::tenancy::TenantPools<DB>>,
     a: &rustango::core::tenant::Org,
@@ -760,102 +754,32 @@ async fn each_host_loads_its_own_relations<DB: rustango::tenancy::TenantDb>(
     }
 }
 
-/// Two Postgres schema tenants behind one router.
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn pg_schema_tenants_load_only_their_own_relations() {
-    use rustango::testkit::matrix::Backend;
-    let Some(admin) =
-        Backend::Postgres.admin_url("pg_schema_tenants_load_only_their_own_relations")
-    else {
-        return;
-    };
-    rustango::testkit::reset_org_cache();
-    let db = scratch_db::ScratchDb::create(&admin, "rustango_vrel").await;
-    let raw = rustango::sql::sqlx::PgPool::connect(db.url())
-        .await
-        .unwrap();
-    let reg = Pool::from(raw.clone());
-    let pools =
-        std::sync::Arc::new(rustango::tenancy::TenantPools::new(raw.clone()).config(
-            rustango::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(false),
-        ));
-    migrate_registry(&*pools, db.url()).await;
-    let mut orgs = Vec::new();
-    for t in ['a', 'b'] {
-        let schema = format!("vrel{}{t}", std::process::id());
-        rustango::sql::raw_execute_pool(&format!("CREATE SCHEMA \"{schema}\""), vec![], &reg)
-            .await
-            .unwrap();
-        let mut o = rustango::core::tenant::Org::new(format!("vrel{t}"));
-        o.storage_mode = "schema".parse().unwrap();
-        o.backend_kind = "postgres".parse().unwrap();
-        o.schema_name = Some(schema);
-        o.insert(&reg).await.unwrap();
-        orgs.push(o);
-    }
-    each_host_loads_its_own_relations(pools, &orgs[0], &orgs[1]).await;
-    raw.close().await;
-}
-
-/// Two MySQL database tenants behind one router.
-#[cfg(feature = "mysql")]
-#[tokio::test]
-async fn mysql_database_tenants_load_only_their_own_relations() {
-    use rustango::testkit::matrix::Backend;
-    let Some(admin) =
-        Backend::MySql.admin_url("mysql_database_tenants_load_only_their_own_relations")
-    else {
-        return;
-    };
-    rustango::testkit::reset_org_cache();
-    let db = scratch_db::ScratchDb::create(&admin, "rustango_vrel").await;
-    let raw = rustango::sql::sqlx::MySqlPool::connect(db.url())
-        .await
-        .unwrap();
-    let reg = Pool::from(raw.clone());
-    let pools = std::sync::Arc::new(rustango::tenancy::TenantPools::new(raw.clone()));
-    migrate_registry(&*pools, db.url()).await;
-    let mut orgs = Vec::new();
-    let mut dbs = Vec::new();
-    for t in ['a', 'b'] {
-        let tenant = scratch_db::ScratchDb::create(&admin, &format!("vrel_{t}")).await;
-        let mut o = rustango::core::tenant::Org::new(format!("vrel{t}"));
-        o.storage_mode = "database".parse().unwrap();
-        o.backend_kind = "mysql".parse().unwrap();
-        o.database_url = Some(on_db(&admin, tenant.name()));
-        o.insert(&reg).await.unwrap();
-        orgs.push(o);
-        dbs.push(tenant);
-    }
-    each_host_loads_its_own_relations(pools, &orgs[0], &orgs[1]).await;
-    raw.close().await;
-}
-
-/// `url` pointed at database `db`.
-#[cfg(feature = "mysql")]
-fn on_db(url: &str, db: &str) -> String {
-    let (base, rest) = url.rsplit_once('/').unwrap();
-    let query = rest.split_once('?').map(|(_, q)| format!("?{q}"));
-    format!("{base}/{db}{}", query.unwrap_or_default())
-}
-
-#[cfg(any(feature = "postgres", feature = "mysql"))]
-async fn migrate_registry<DB: rustango::tenancy::TenantDb>(
-    pools: &rustango::tenancy::TenantPools<DB>,
-    url: &str,
+/// Two tenants behind one router, in every mode and on every backend.
+async fn tenants_load_only_their_own_relations<DB: rustango::tenancy::TenantDb>(
+    tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
 ) {
-    let migrations = tempfile::tempdir().unwrap();
-    let mut buf: Vec<u8> = Vec::new();
-    rustango::tenancy::manage::run_with_writer(
-        pools,
-        url,
-        migrations.path(),
-        vec!["migrate-registry".to_owned()],
-        &mut buf,
-    )
+    use rustango::testkit::two_tenants::Side;
+    tt.create_tables(&[
+        Country::SCHEMA,
+        Author::SCHEMA,
+        Tag::SCHEMA,
+        Post::SCHEMA,
+        PostTag::SCHEMA,
+        Comment::SCHEMA,
+        Memo::SCHEMA,
+    ])
     .await
-    .expect("migrate-registry");
+    .expect("tenant tables");
+    each_host_loads_its_own_relations(
+        std::sync::Arc::clone(tt.pools()),
+        tt.org(Side::A),
+        tt.org(Side::B),
+    )
+    .await;
+}
+
+rustango::two_tenants_test! {
+    scenarios: [tenants_load_only_their_own_relations],
 }
 
 /// The mount message of `build`, which must panic.

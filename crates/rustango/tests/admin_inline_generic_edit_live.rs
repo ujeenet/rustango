@@ -552,7 +552,10 @@ async fn generic_inline_past_the_cap_saves_and_links_the_rest() {
         .replace("&#x2F;", "/");
     assert_eq!(href, format!("/gigc_note?kind={ct}&target_pk={pk}"));
     let list = get_html(&app, &href).await;
-    assert!(list.contains("&mdash; 1001 rows"), "link filters the list");
+    assert!(
+        list.contains("<span>1,001 rows</span>"),
+        "link filters the list"
+    );
 
     let (id0, id1) = (ids[0].to_string(), ids[1].to_string());
     let form: HashMap<&str, &str> = HashMap::from([

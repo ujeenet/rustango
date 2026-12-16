@@ -1,5 +1,7 @@
 # ViewSets — API REST CRUD
 
+> **Vidéo de démo :** [Une API REST en 9 minutes](https://www.youtube.com/watch?v=hYv0H3bJNDs) (en anglais) : un modèle, un serializer et un ViewSet, une création en lot, filtres, recherche, tri et pages, mises à jour partielles, erreurs JSON, et écritures protégées par un jeton signé.
+
 Un ViewSet transforme un modèle en une ressource REST complète — des endpoints pour **lister,
 créer, lire, mettre à jour et supprimer** des enregistrements — à partir d'une seule déclaration. Vous
 décrivez le modèle et le contrat souhaité ; le routage, la pagination et la
@@ -503,6 +505,8 @@ impl PostOut {
 Sans le codename, un create, update ou partial update qui envoie un champ
 `requires_perm` reçoit un `403`. Les codenames ne sont lus que si un sérialiseur
 utilise le contexte.
+
+`requires_perm` et `context` exigent tous deux la feature `tenancy`, comme les codenames ci-dessus : sans elle, l'appelant est `None`, donc un champ `requires_perm` est toujours masqué et une écriture qui l'envoie toujours en `403`, même pour un superuser.
 
 ### Entrée — les requêtes sont validées et filtrées
 
@@ -1147,8 +1151,8 @@ lignes `.merge(...)`. Il prend le pool : montez-le depuis `main.rs` avec
 - **Le builder + `router` / `tenant_router`** est **tri-dialecte** — PostgreSQL,
   SQLite et MySQL — et c'est le chemin recommandé.
 - **Le `router(prefix, pool)` de la macro derive** prend `impl Into<rustango::sql::Pool>` — un `PgPool`, `MySqlPool`, `SqlitePool` ou l'énumération `Pool`. Il n'est pas réservé à Postgres.
-- **L'entrée + sortie du sérialiseur** fonctionne désormais sur **les trois backends** (le
-  rendu par ligne est tri-dialecte ; l'ancienne barrière PG-uniquement a disparu).
+- **L'entrée + sortie du sérialiseur** fonctionne sur **les trois backends** (le
+  rendu par ligne est tri-dialecte).
 - Le filtrage, la recherche, le tri, les trois modes de pagination, les permissions,
   le throttling et la création en masse fonctionnent tous à travers les backends pris en charge sur le
   chemin builder.

@@ -21,11 +21,45 @@ Dos convenciones que conviene conocer:
 - **Las entradas dicen por qué, no solo qué.** Una entrada que cambia el comportamiento explica lo que ocurría antes, porque eso es lo que te dice si te afecta.
 - **Las entradas antiguas nombran un issue.** El número entre paréntesis enlaza la discusión que produjo el cambio, que suele tener más detalle del que cabe en la entrada.
 
+## Versiones
+
+La más reciente primero. Cada entrada enlaza [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) para los pasos y la página de release de GitHub para las notas completas.
+
+### 0.95.0 (2026-12-12)
+
+La última versión que rompe la API antes de la 1.0.0. Gracias a Aleksandr Pastukhanov, que lideró el motor de migraciones v2. [Actualización](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0950) · [Página del release](https://github.com/ujeenet/rustango/releases/tag/v0.95.0)
+
+- Paso de actualización: los roles tienen un indicador `managed`, en false en las filas existentes. Tras `migrate`, ejecuta `manage adopt-role <tenant> <name>` por cada rol que nombren tus seeds o tus mapas de roles SSO.
+- El motor v2 es el motor de migraciones por defecto. El motor v1 queda congelado para 1.x: solo correcciones de errores, y los proyectos MariaDB se quedan en él.
+- Alias de esquema: `#[rustango(schema = "...")]` pone un modelo en una tabla de otra base o de otro esquema, resuelto por tenant mediante `[tenancy.schema_aliases]`.
+- Una sola regla de permisos: quien no es superusuario solo concede codenames que tiene. Los cambios de permisos se auditan, y las funciones de concesión toman un `Grantor`.
+- Valores seguros por defecto: el admin del tenant exige `auth.access_admin`, los routers MCP exigen una elección de autenticación explícita, y las tablas de permisos son `admin_only`.
+
+### 0.90.0 (2026-12-05)
+
+[Actualización](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0900) · [Página del release](https://github.com/ujeenet/rustango/releases/tag/v0.90.0)
+
+- sqlx 0.9, Tera 2 y reqwest 0.13. La versión mínima de Rust es 1.94.
+- El conjunto de features por defecto es más delgado. `batteries` conserva el conjunto completo anterior.
+- El código de tenancy es genérico sobre un solo trait sellado `TenantDb` (Postgres, MySQL, SQLite).
+- `ExecError::is_not_found()` y `ExecError::db_code()` reemplazan el match sobre errores del driver.
+- `manage check --templates` informa errores de sintaxis de plantillas con archivo y línea, sin base de datos.
+
+### 0.80.0 (2026-12-04)
+
+[Actualización](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0800) · [Página del release](https://github.com/ujeenet/rustango/releases/tag/v0.80.0)
+
+- Los módulos raíz pasaron a grupos (`testkit`, `text`, `crypto`, `middleware`, `http`, `templates`, `api`, `orm`, `auth`). Las rutas antiguas están obsoletas.
+- Se eliminan todos los elementos obsoletos de versiones anteriores.
+- Los enums públicos y los structs de solo salida son `#[non_exhaustive]`.
+- La API de permisos toma ids tipados, `UserId` y `RoleId`.
+- Las revocaciones JWT van por defecto a un almacén de base compartido, así que un cierre de sesión llega a cada réplica.
+
 ## Versionado
 
-El proyecto sigue [SemVer](https://semver.org/) de forma laxa, con una salvedad que importa antes de 1.0: **nada anterior a 1.0 lleva garantía de estabilidad.** Una versión menor puede cambiar una API.
+El proyecto sigue [SemVer](https://semver.org/) desde la 1.0.0. Lo que eso promete, y lo que deja fuera, está en [Estabilidad](stability.md): los parches solo corrigen errores, las menores añaden funciones y marcan obsoletos, los cambios incompatibles esperan a una mayor.
 
-En la práctica el proyecto lo evita, y un cambio incompatible recibe una entrada `Changed` que dice qué hacer. Pero la garantía todavía no está ahí, así que fija una versión que hayas probado en lugar de un rango.
+Antes de la 1.0.0 (las versiones 0.x), una versión menor aún puede cambiar una API. La 0.95.0 es la última versión pensada para romper la API, y cada ruptura de las versiones 0.9x está en [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) con su solución. Fija una versión que hayas probado en lugar de un rango.
 
 Se retiraron dos versiones. `0.51.0` y `0.51.1` prometían una reconciliación de migraciones que nunca se disparó contra una base de datos real; actualiza directamente a `0.51.2` o posterior, que corrige ambas. Consulta [Migraciones](migrations.md) para saber qué hacer si estás en una de ellas.
 

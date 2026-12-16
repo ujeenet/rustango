@@ -112,10 +112,11 @@ with an unknown key and it's a `401`:
 // keyId the resolver rejects  → 401
 ```
 
-> **No identity extractor.** The layer verifies the signature but does **not**
-> inject which `keyId` signed into the request — there's no `HmacUser` extractor.
-> If a handler needs the caller identity, wrap the layer or carry it yourself.
-> Rejections are JSON error responses, not a typed error you match on: `401`
+> **Which key signed.** After a good signature the layer leaves an
+> `auth::ApiKeyId` (`hmac:<keyId>`, never the secret) in the request extensions;
+> read it for audit lines or a per-key rate limit (see
+> [API keys](auth-api-keys.md#authenticating-requests)). There is no user
+> extractor: HMAC proves the message, not a user session. Rejections are JSON error responses, not a typed error you match on: `401`
 > for a bad or missing signature, date or key, `413` for a body over the limit,
 > and, with `bind_tenants`, `403` for the wrong tenant (`503` when the tenant
 > lookup fails).

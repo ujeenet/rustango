@@ -245,10 +245,10 @@ Use when:
 ### Config struct: set fields directly, fall back to `Default`
 
 ```rust
-let mut e = Email::default()
-    .with_to(vec!["ada@example.com".into()])
-    .with_subject("Welcome".into())
-    .with_body("Hello".into());
+let mut e = Email::new()
+    .to("ada@example.com")
+    .subject("Welcome")
+    .body("Hello");
 e.html_body = Some("<p>Hello</p>".into()); // public fields stay assignable
 ```
 
@@ -295,7 +295,7 @@ into one list, means anyone opting in has to know all thirty-eight.
 To trim a binary that doesn't need everything, opt out of the defaults and list only what you use:
 
 ```toml
-rustango = { version = "0.95", default-features = false, features = ["postgres", "admin"] }
+rustango = { version = "0.96", default-features = false, features = ["postgres", "admin"] }
 ```
 
 ---

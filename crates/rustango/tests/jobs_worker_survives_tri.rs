@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 use rustango::core::SqlValue;
 use rustango::jobs::pg::PgJobQueue;
 use rustango::jobs::{
-    Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobQueue, UniqueKey,
+    Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobQueue, JobRegistry,
+    JobSink, UniqueKey,
 };
 use rustango::sql::Pool;
 use rustango::tri_dialect_test;
@@ -666,6 +667,42 @@ async fn a_dispatch_in_a_block_wakes_the_worker_after_commit(pool: &Pool) {
                 .expect("dispatch");
             tokio::time::sleep(Duration::from_millis(300)).await;
             assert_eq!(counts(&t2).0, 0, "the job ran before its block committed");
+            Ok(())
+        })
+    })
+    .await
+    .expect("commit");
+    wait_for("the woken worker", || counts(&tok).1 == 1).await;
+    q.shutdown().await;
+}
+
+/// A dispatch whose innermost block is on another pool waits for the
+/// queue pool's block: that inner commit does not make the job visible.
+async fn a_dispatch_under_another_pools_block_wakes_after_its_own_commit(pool: &Pool) {
+    use rustango::testkit::matrix::Backend;
+    let backend = [Backend::Postgres, Backend::MySql, Backend::Sqlite]
+        .into_iter()
+        .find(|b| b.kind() == pool.dialect().kind())
+        .unwrap();
+    let other = backend.pool().await.expect("a second pool");
+    let q =
+        Arc::new(PgJobQueue::with_workers(pool.clone(), 1).poll_interval(Duration::from_secs(600)));
+    q.register::<Tick>().await;
+    q.start().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let tok = token(pool, "woken-outer");
+    let (q2, t2) = (q.clone(), tok.clone());
+    rustango::sql::atomic(pool, move |_tx| {
+        Box::pin(async move {
+            rustango::sql::atomic(&other.clone(), move |_| {
+                Box::pin(async move {
+                    q2.dispatch(&Tick { token: t2 }).await.expect("dispatch");
+                    Ok(())
+                })
+            })
+            .await?;
+            // The worker woken now would find nothing and sleep out the poll.
+            tokio::time::sleep(Duration::from_millis(300)).await;
             Ok(())
         })
     })
@@ -1474,6 +1511,25 @@ async fn ensure_table_does_not_wait_behind_a_reader(pool: &Pool) {
         .expect("ensure");
 }
 
+/// A second boot's `ensure_table` does not queue behind an open write: on
+/// Postgres `CREATE INDEX IF NOT EXISTS` takes a SHARE lock before it looks.
+async fn ensure_table_does_not_wait_behind_a_writer(pool: &Pool) {
+    let mut writer = rustango::sql::transaction_pool(pool).await.expect("tx");
+    rustango::sql::raw_execute_tx(
+        "INSERT INTO rustango_jobs (name, payload, max_attempts) VALUES ('w', '{}', 1)",
+        Vec::new(),
+        &mut writer,
+    )
+    .await
+    .expect("write");
+    let ensured =
+        tokio::time::timeout(Duration::from_secs(3), PgJobQueue::ensure_table(pool)).await;
+    writer.rollback().await.expect("rollback");
+    ensured
+        .expect("ensure_table waited for the writer")
+        .expect("ensure");
+}
+
 /// #2123 — a job a tenant-A user dispatched records `system` on a write
 /// made outside `with_tenant(A)`: the target tenant is unknown there.
 async fn a_tenant_bound_job_outside_with_tenant_is_system(pool: &Pool) {
@@ -1527,7 +1583,7 @@ async fn routed_queue(pool: &Pool, label: &'static str) -> PgJobQueue {
     if !label.is_empty() {
         q = q.queue_name(label);
     }
-    q.register_with(move |job: Routed| async move {
+    q.register_with(move |job: Routed, _ctx| async move {
         routed_runs()
             .lock()
             .unwrap()
@@ -1806,7 +1862,9 @@ tri_dialect_test! {
     setup: setup,
     sqlite: file,
     scenarios: [
+        a_dispatch_under_another_pools_block_wakes_after_its_own_commit,
         ensure_table_does_not_wait_behind_a_reader,
+        ensure_table_does_not_wait_behind_a_writer,
         a_wrong_typed_context_column_runs_as_system,
         a_tenant_bound_job_outside_with_tenant_is_system,
         a_database_job_runs_as_its_enqueuer,
@@ -2429,6 +2487,16 @@ mod schema_tenants {
             return;
         };
         let (pools, org) = schema_tenant(&pool, db.url(), "pub").await;
+        // `migrate` gave the tenant its tables; this one predates them.
+        let ddl = pools.ddl_pool(&org).await.expect("ddl pool");
+        rustango::sql::raw_execute_pool(
+            "DROP TABLE rustango_jobs, rustango_jobs_failed",
+            Vec::new(),
+            &ddl,
+        )
+        .await
+        .expect("a tenant without job tables");
+        assert_eq!(rows_in(&pool, "rustango_jobs").await, 0, "public has them");
         let scoped = pools.scoped_pool(&org).await.expect("scoped pool");
         assert!(
             search_path(&scoped).await.contains("public"),
@@ -2459,7 +2527,6 @@ mod schema_tenants {
             "{reclaim:?}"
         );
 
-        let ddl = pools.ddl_pool(&org).await.expect("ddl pool");
         PgJobQueue::ensure_table(&ddl).await.expect("tenant tables");
         let q = queue(&scoped, 1, Duration::from_secs(60)).await;
         q.dispatch(&tick()).await.expect("dispatch");

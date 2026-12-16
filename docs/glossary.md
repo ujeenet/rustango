@@ -118,7 +118,8 @@ a `User`. You write it as a Rust `struct`; Rustango turns it into a database
 table. See the [ORM guide](orm.md).
 
 **Migration** — a recorded change to your database's shape (adding a table,
-a column…). You generate one with `makemigrations` and apply it with `migrate`,
+a column…). You generate one with `dbmigrate make` and apply it with `dbmigrate apply`
+(engine v1: `makemigrations` and `migrate`),
 so every environment ends up with the same database structure.
 
 **Serializer** — the translator between your database rows and the JSON your API

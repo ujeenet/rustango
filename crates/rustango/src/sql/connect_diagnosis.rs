@@ -53,6 +53,9 @@ pub enum ConnectFault {
     TlsRejected,
     /// Reached the server; it refused the credentials.
     AuthFailed,
+    /// Reached the server; it lets this login in from nowhere here
+    /// (`pg_hba.conf`, MySQL account host). No password fixes it.
+    LoginNotAllowed,
     /// Reached the server and authenticated; the named database is not
     /// there, or (MySQL 1044) this user may not see it.
     NoSuchDatabase,
@@ -91,6 +94,11 @@ impl ConnectFault {
             }
             Self::AuthFailed => {
                 "the server refused these credentials — check the username and password"
+            }
+            Self::LoginNotAllowed => {
+                "the server does not let this login connect — allow it in pg_hba.conf, and \
+                 check the role exists and has LOGIN (Postgres), or create the account for \
+                 this host (MySQL)"
             }
             Self::NoSuchDatabase => {
                 "the server is reachable but this user sees no such database — create it, \
@@ -169,8 +177,9 @@ impl fmt::Display for ConnectDiagnosis {
     }
 }
 
-/// Classify an `sqlx::Error` raised while connecting.
-fn classify(url: &str, err: &sqlx::Error) -> ConnectFault {
+/// Classify an `sqlx::Error` raised while connecting to `url` (only a
+/// SQLite URL changes the answer).
+pub(crate) fn classify(url: &str, err: &sqlx::Error) -> ConnectFault {
     match err {
         // A file has no host to be unreachable: the pool timed out opening it.
         sqlx::Error::PoolTimedOut if is_sqlite_url(url) => ConnectFault::FileOpenTimedOut,
@@ -215,14 +224,18 @@ fn classify_db(db: &dyn sqlx::error::DatabaseError) -> ConnectFault {
         return match my.number() {
             // 1045 access denied for user
             1045 => ConnectFault::AuthFailed,
+            // 1130 host not allowed to connect
+            1130 => ConnectFault::LoginNotAllowed,
             // 1049 unknown database. 1044 "access denied to database" too:
             // MySQL sends it for a missing database the user has no global
             // rights to see, so the two cannot be told apart (#1678).
             1049 | 1044 => ConnectFault::NoSuchDatabase,
-            // 1142 table command denied
-            1142 => ConnectFault::PermissionDenied,
+            _ if super::is_permission_denied(db) => ConnectFault::PermissionDenied,
             _ => ConnectFault::Other,
         };
+    }
+    if super::is_permission_denied(db) {
+        return ConnectFault::PermissionDenied;
     }
 
     let Some(code) = db.code() else {
@@ -237,18 +250,17 @@ fn classify_db(db: &dyn sqlx::error::DatabaseError) -> ConnectFault {
     #[allow(clippy::match_same_arms)]
     match code.as_ref() {
         // ---- PostgreSQL (SQLSTATE) ----
-        // 28P01 invalid_password, 28000 invalid_authorization_specification
-        "28P01" | "28000" => ConnectFault::AuthFailed,
+        // 28P01 invalid_password
+        "28P01" => ConnectFault::AuthFailed,
+        // 28000 invalid_authorization_specification: pg_hba.conf, NOLOGIN,
+        // or a missing role under trust/peer
+        "28000" => ConnectFault::LoginNotAllowed,
         // 3D000 invalid_catalog_name
         "3D000" => ConnectFault::NoSuchDatabase,
-        // 42501 insufficient_privilege
-        "42501" => ConnectFault::PermissionDenied,
 
         // ---- SQLite (extended result codes, as strings) ----
         // 14 SQLITE_CANTOPEN — the file (or its directory) is not there
         "14" => ConnectFault::Unreachable,
-        // 8 SQLITE_READONLY, 3 SQLITE_PERM, 1032 READONLY_DBMOVED
-        "8" | "3" | "1032" => ConnectFault::PermissionDenied,
 
         _ => ConnectFault::Other,
     }
@@ -349,6 +361,48 @@ fn redact_userinfo(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Debug)]
+    struct Coded(&'static str);
+    impl std::fmt::Display for Coded {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("refused")
+        }
+    }
+    impl std::error::Error for Coded {}
+    impl sqlx::error::DatabaseError for Coded {
+        fn message(&self) -> &str {
+            "refused"
+        }
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.0.into())
+        }
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    /// pg_hba refusals are not a password problem, so no secret fallback fires.
+    #[test]
+    fn pg_28000_is_login_not_allowed_and_28p01_auth_failed() {
+        let fault = |code| {
+            classify(
+                "postgres://h/x",
+                &sqlx::Error::Database(Box::new(Coded(code))),
+            )
+        };
+        assert_eq!(fault("28000"), ConnectFault::LoginNotAllowed);
+        assert_eq!(fault("28P01"), ConnectFault::AuthFailed);
+    }
 
     /// A MySQL login refused for want of TLS gets the TLS advice.
     #[test]
@@ -506,6 +560,7 @@ mod tests {
             ConnectFault::UnexpectedServer,
             ConnectFault::TlsRejected,
             ConnectFault::AuthFailed,
+            ConnectFault::LoginNotAllowed,
             ConnectFault::NoSuchDatabase,
             ConnectFault::PermissionDenied,
             ConnectFault::FileOpenTimedOut,

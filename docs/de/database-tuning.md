@@ -185,6 +185,7 @@ gibt jeder Verbindung eine eigene leere Datenbank.
 Verbindungslimit. Bemessen Sie Ihre Pools an diesem Budget über alle
 Repliken hinweg, und denken Sie daran, dass Connection-Pooler wie
 PgBouncer die Rechnung verändern.
+PgBouncer hält einen Server-Pool pro Benutzer, und Schema-Tenants melden sich als eigene Rollen an, also begrenzen Sie die Summe mit `max_db_connections`, nicht allein mit `default_pool_size`.
 
 ## Verbindungsoptionen sind etwas anderes
 
@@ -200,6 +201,8 @@ sqlite://./dev.db?mode=rwc
 
 Diese werden an den Treiber durchgereicht; alles, was dessen URL-Parser
 akzeptiert, funktioniert.
+
+**MySQL-Logins mit `caching_sha2_password` (der MySQL-8-Standard) brauchen TLS**: Rustango baut den Treiber ohne RSA-Schlüsselaustausch, also wird mit `ssl-mode=DISABLED` ein Login, den der Server nicht gecacht hat (nach einem Neustart oder einer Passwortänderung), abgelehnt. Lassen Sie den Standard `PREFERRED` oder setzen Sie `REQUIRED`. MySQL-Pools setzen die Verbindungs-Collation auf `utf8mb4_unicode_ci`; hängen Sie `collation=…` an die URL an, um eine andere zu wählen.
 
 ## Tenant-Pools
 

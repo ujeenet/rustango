@@ -1,4 +1,5 @@
 impl ::rustango::__rt::core::Model for Perm {
+    const TABLE: &'static str = "snap_perm";
     const SCHEMA: &'static ::rustango::__rt::core::ModelSchema = &{
         ::rustango::__rt::core::ModelSchema::from_parts(::rustango::__rt::core::ModelSchemaParts {
             name: "Perm",
@@ -94,6 +95,11 @@ impl ::rustango::__rt::core::Model for Perm {
         })
     };
 }
+const _: () = ::core::assert!(
+    ::rustango::__rt::core::str_eq(< Perm as ::rustango::__rt::core::Model > ::TABLE, <
+    Perm as ::rustango::__rt::core::Model > ::SCHEMA.table,),
+    "`Model::TABLE` must equal `SCHEMA.table`",
+);
 impl Perm {
     /// Start a new `QuerySet` over this model.
     #[must_use]

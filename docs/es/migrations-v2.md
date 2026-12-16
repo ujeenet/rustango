@@ -100,6 +100,10 @@ el latido del titular sea reciente (se renueva cada 30 s) y sale con código dis
 `[migrate] boot_stale_after_secs` (120 s); `[server] migrate_lock_timeout_secs` solo se aplica al motor v1. En SQLite una unidad larga tiene el único bloqueo de escritura, así que el poseedor también
 late en un archivo junto a la base de datos (`<archivo de la base>-rgo-beat`, se borra al acabar la ejecución); quien espera lee ese.
 
+La ejecución comprueba la sesión de su bloqueo cada 2 s; una comprobación sin respuesta en 10 s (un camino de red que se quedó mudo) cuenta como bloqueo perdido, la ejecución se detiene y la siguiente reanuda. En PostgreSQL la comprobación pregunta a `pg_locks` si el backend propio del bloqueo aún lo tiene, y el servidor cierra una sesión de bloqueo muda tras cerca de un minuto (keepalive TCP). En MySQL el `wait_timeout` de la sesión del bloqueo es de 60 s, así que el servidor termina la sesión de un cliente mudo y libera el bloqueo cerca de un minuto después. El bloqueo de migración es un bloqueo de sesión, así que el migrador necesita una sesión propia: detrás de PgBouncer en modo transacción (u otro pooler en modo transacción) la ejecución se rechaza con `MigrateError::TransactionPooler` antes de tomar el bloqueo.
+
+Dale al migrador su propia URL con `[migrate] database_url` (o `RUSTANGO__MIGRATE__DATABASE_URL`), que apunte al propio servidor o a un pool en modo sesión; la app mantiene su URL con pool. La migración al arrancar, la comprobación de cabeza del modo wait y los verbos de migración (`migrate`, `downgrade`, `forget-pending`, `dbmigrate`, `migrate-tenants`, `migrate-registry`) se conectan por ella. Bajo tenancy es la URL del registro para las migraciones: el registro y los tenants en modo esquema, que comparten el servidor del registro, migran por ella. Un tenant en modo database migra por su propio `database_url` guardado; apúntalo a su servidor o a un pool en modo sesión, porque detrás de un pooler en modo transacción ese tenant se rechaza y los demás continúan. Las migraciones que inicia un servidor en marcha (aprovisionamiento de tenants, consola de operador) usan los pools de la app.
+
 ### Timeouts de sentencias
 
 Una unidad de esquema corre sin timeout de sentencia (PostgreSQL `statement_timeout = 0`, MySQL `max_execution_time = 0`),
@@ -229,6 +233,41 @@ Las bases configuradas corren después de la base por defecto, cada una antes de
 nombran en `depends_on`; bases que dependen una de otra se rechazan al cargar el proyecto. Con `--database`, un
 archivo cuyo `depends_on` nombra un archivo aún pendiente en otra base se rechaza antes de ejecutar nada.
 
+## Añadir una columna obligatoria
+
+`make --fill t.c=<valor>` para una nueva columna NOT NULL escribe dos archivos en PostgreSQL y MySQL:
+
+- el archivo expand añade la columna con `<valor>` como valor por defecto: las filas existentes lo reciben y el
+  código que aún no conoce la columna sigue insertando;
+- el archivo contract quita ese valor por defecto (un `alter_column` solo en su archivo). Después, un insert sin la
+  columna falla: publícalo solo cuando ya no corra código antiguo. Para volver atrás, revierte la app antes de este
+  paso, no después.
+
+El valor debe ser un literal del tipo de la columna que se lea igual en cada backend configurado: un número,
+`true`/`false`, o una cadena, fecha u hora entre comillas simples sin barra invertida. En MySQL se rechazan una
+cadena sin `max_length`, un valor JSON y `now()`, porque MySQL copiaría toda la tabla para añadirla. Un valor que
+`make` no puede mantener como valor por defecto (una expresión, otra columna) se rechaza con la solución:
+`--no-split` escribe en su lugar el `fill` de un paso, que rellena cada fila y no deja valor por defecto; el código
+antiguo falla al insertar desde el archivo expand. El mismo rechazo llega cuando los demás cambios de la ejecución no
+se pueden dividir en dos archivos.
+
+Solo en SQLite (`--backends sqlite`), `make` escribe el `fill` de un paso: quitar un valor por defecto allí
+reconstruye la tabla, y un proyecto SQLite corre en un solo nodo. Con tenancy, un archivo contract espera la cabeza
+expand de cada tenant, así que un tenant retrasado o fallido retiene todos los archivos contract.
+
+## Renombrar una columna sin cortes
+
+`rename_column` es un renombrado nativo en el archivo contract: el código antiguo que lee el nombre viejo falla en
+cuanto se ejecuta. Para que el código antiguo y el nuevo sobrevivan, usa cinco pasos en tres versiones:
+
+1. Añadir la nueva columna como nullable (`make`) y rellenarla desde la antigua por lotes (una op `data_sql` con
+   `batch`, o un [paso de datos en Rust](migrations-v2-data-steps.md)).
+2. Publicar código que escribe ambas columnas y aún lee la antigua.
+3. Cuando ese código corra en todas partes, rellenar de nuevo (filas del código más antiguo) y publicar código que
+   solo lee y escribe la nueva columna.
+4. Hacer NOT NULL la nueva columna si hace falta, en un archivo contract.
+5. Quitar el campo antiguo del modelo y ejecutar `make`: el borrado va en un archivo contract.
+
 ## Escribir un archivo a mano
 
 `make` escribe operaciones de esquema. Escribe las operaciones de datos y de SQL crudo a mano en un archivo nuevo (el siguiente número, con `parents` puesto en el
@@ -306,7 +345,8 @@ de la clave primaria de cada extremo, ambas la clave primaria, una FK `CASCADE` 
 
 El `default` de una columna es texto SQL, escrito tal cual en todos los backends. Para un valor que cada backend escribe a su manera,
 usa en su lugar `portable_default`: `now`, `true`, `false`, `empty_object` o `empty_array`. `make` lo escribe cuando el valor
-por defecto de un modelo corresponde a uno.
+por defecto de un modelo corresponde a uno. Un valor por defecto JSON escrito `'{}'::jsonb` o `'[]'::jsonb` corresponde a uno cuando hay varios
+backends configurados.
 
 ## Tablas del framework
 
@@ -326,6 +366,35 @@ mapas de roles SSO rechazan un rol sin gestionar. Tras la ejecución, marca cada
 [`manage adopt-role <tenant> <name>`](manage.md#adopt-role-tenant-name) (o marca Managed como superusuario en el admin).
 `status` lista los pasos del sistema junto con los demás.
 
+
+## Cadenas de biblioteca
+
+Una biblioteca puede traer su propia cadena. Guarda los archivos como una carpeta de app normal en su repositorio,
+los embebe y llama a `rustango::register_library!(FILES)`. Su comando de sincronización (`manage cms sync` en
+rustango-cms) llama a `migrate::library::Library::sync`, que escribe los archivos en `<project>/<app>/migrations/`
+con un archivo `library.marker` (JSON, formato 1: crate, versión, app, tablas propias, ids y sumas de los archivos;
+no `*.json`, así que ningún lector de migraciones lo toma por un archivo). Haz commit de ambos y sincroniza otra vez
+tras cada actualización de la crate. Los archivos corren como archivos del proyecto, en el ledger del proyecto.
+
+- **La carpeta es de la biblioteca.** `make --app <app>`, `squash`, `make --rebase` y `make --merge` sobre ella se
+  rechazan (`MV2-E016`), con el nombre de la crate.
+- **Los archivos deben coincidir con el marcador.** Un archivo cambiado se rechaza (`MV2-E021`); uno que falta o
+  sobra también (`MV2-E001`). `sync` rechaza un archivo editado a mano, un archivo que la biblioteca no trae y una
+  versión que cambia un archivo ya entregado. `check` y `apply` avisan cuando el marcador es de otra versión que la
+  crate enlazada.
+- **Proyectos en el motor v1.** En un proyecto con archivos v1, `sync` escribe solo el marcador y lista las tablas de
+  la biblioteca que tiene la cadena v1. `adopt` deja entonces esas tablas fuera del checkpoint del proyecto y lo
+  enlaza con `depends_on` al archivo de la biblioteca que tiene cada tabla primero. Sincroniza otra vez para escribir
+  los archivos; el primero adopta las tablas (`adopt_table`, sin DDL). Las tablas deben estar en la última versión v1
+  de la crate. Un proyecto sin archivos de migración recibe los archivos enseguida.
+- **Un proyecto que posee una tabla de la biblioteca** (en un checkpoint o en sus propias ops) se rechaza
+  (`MV2-E034`). Deja esas tablas en tu cadena y no uses la carpeta de la biblioteca.
+- **Quitar una biblioteca.** Mientras la crate esté enlazada, las filas de su app sin archivos en este build solo
+  avisan. Cuando ya no está, sus filas cuentan como las de cualquier app del proyecto: conserva los archivos o la
+  crate enlazada.
+- **Los archivos registry** de una biblioteca corren solo con tenancy; un `apply` sobre una sola base los rechaza.
+- **Los despliegues embebidos** (`migrate_embedded_v2`) embeben `<app>/migrations` como cualquier carpeta de app. No
+  comprueban ningún marcador: ejecuta `check` en la CI antes del build.
 
 ## Tablas en otra base de datos
 

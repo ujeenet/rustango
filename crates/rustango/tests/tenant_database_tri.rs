@@ -240,6 +240,13 @@ async fn drop_refuses_protected_names(admin: &ServerAdmin) {
 async fn probe_reports_rights(admin: &ServerAdmin, admin_url: Option<&str>) {
     let report = admin.probe().await.expect("probe");
     assert!(report.can_login);
+    if let Some(gate) = report.version_gate() {
+        // Before PostgreSQL 15 the server refuses tenant databases, and says so.
+        assert!(report.pg_major.is_some_and(|m| m < 15), "{report:?}");
+        assert_eq!(report.blocker(), Some(gate));
+        eprintln!("skipping the rest of `probe_reports_rights`: {gate}");
+        return;
+    }
     assert!(report.can_create_database, "{report:?}");
     assert!(report.can_create_user, "{report:?}");
     assert!(report.can_grant, "{report:?}");
@@ -295,11 +302,12 @@ async fn failed_grant_rolls_back(
     let pool = Pool::connect_admin(admin_url, None, T)
         .await
         .expect("admin pool");
-    let pw = LoginPassword::new("rb-pass").unwrap();
-    let sql = pool
-        .dialect()
-        .create_login_sql(&login_for(&lim), &pw)
-        .expect("server backend");
+    // The emitters are crate-private: the limited admin is plain DDL here.
+    let sql = if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
+        format!("CREATE ROLE \"{lim}\" LOGIN PASSWORD 'rb-pass'")
+    } else {
+        format!("CREATE USER `{lim}`@`%` IDENTIFIED BY 'rb-pass'")
+    };
     rustango::sql::raw_execute_pool(&sql, vec![], &pool)
         .await
         .expect("limited admin");

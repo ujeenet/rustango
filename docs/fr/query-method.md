@@ -10,7 +10,8 @@ un extracteur adaptatif à la méthode, la politique CSRF/CORS/retentative, la m
 en cache par vue, les ViewSets, le client de test et OpenAPI.
 
 > **Source :** `rustango::http::query_string` (`query`, `QueryRouterExt`, `QUERY`) et
-> `rustango::http::params` (`Params`) — derrière la fonctionnalité `admin`. Surface
+> `rustango::http::params` (`Params`). `query` et `QueryRouterExt` viennent avec `manage` (activé par défaut) ;
+> `Params` et l'action `QUERY` du ViewSet demandent `admin`. Surface
 > connexe : `api::viewset::ViewSet`, `cache::page::CachePageLayer::cache_query`,
 > `forms::csrf::CsrfConfig::with_require_csrf_on_query`, `middleware::cors::CorsLayer`,
 > `testkit::client` / `http::http_client`.

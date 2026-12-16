@@ -724,7 +724,7 @@ async fn job_audits_as_its_enqueuer(pool: &Pool) {
     #[cfg(feature = "jobs")]
     {
         use ctx_jobs::{pools, WriteNote};
-        use rustango::jobs::{InMemoryJobQueue, JobQueue as _};
+        use rustango::jobs::{InMemoryJobQueue, JobQueue as _, JobRegistry as _, JobSink as _};
         use rustango::orm::audit::{with_source, AuditSource};
 
         let key = format!("{:p}", pool);
@@ -762,7 +762,7 @@ async fn job_dispatched_in_atomic_does_not_join_it(pool: &Pool) {
     #[cfg(feature = "jobs")]
     {
         use ctx_jobs::{pools, probe_seen, ProbeAtomic};
-        use rustango::jobs::{InMemoryJobQueue, JobQueue as _};
+        use rustango::jobs::{InMemoryJobQueue, JobQueue as _, JobRegistry as _, JobSink as _};
 
         let key = format!("{:p}", pool);
         pools().lock().unwrap().insert(key.clone(), pool.clone());

@@ -54,6 +54,8 @@ use tower::ServiceExt;
 use tracing::warn;
 
 use super::branding;
+pub use super::console_access::ConsoleAccess;
+use super::console_access::{session_cookie, ConsoleRefused, ConsoleSignIn, Verdict};
 use super::operator_console::flash;
 use super::pools::TenantPools;
 use super::resolver::OrgResolver;
@@ -96,8 +98,8 @@ pub struct TenantAdminBuilder<DB: TenantDb, A = AuthUnset> {
     /// URL prefixes. Defaults to `RouteConfig::default()`.
     routes: Arc<super::routes::RouteConfig>,
     link_apex: super::server::LinkApex,
-    /// Non-superusers need `auth.access_admin` to enter.
-    require_access_admin: bool,
+    /// Who may enter, checked at sign-in and on each request.
+    console_access: ConsoleAccess,
     _phantom: PhantomData<DB>,
 }
 
@@ -131,13 +133,26 @@ struct TenantSessionConfig {
     jti: super::impersonation_handoff::JtiBlacklist,
     /// Where an ended impersonation goes back to.
     link_apex: super::server::LinkApex,
+    /// Who may enter, checked at sign-in and on each request.
+    console_access: ConsoleAccess,
 }
 
 /// The tenant login and change-password templates, by name.
 pub(crate) const TENANT_TEMPLATES: &[(&str, &str)] = &[
+    crate::styles::THEME_HEAD,
+    crate::styles::THEME_TOKENS,
+    // The sign-in layout the bare admin's login uses too.
     (
-        "_theme_tokens.html",
-        include_str!("../styles/theme_tokens.html"),
+        "_auth_base.html",
+        include_str!("../admin/templates/_auth_base.html"),
+    ),
+    (
+        "_icons.html",
+        include_str!("../admin/templates/_icons.html"),
+    ),
+    (
+        "_theme_toggle.html",
+        include_str!("../admin/templates/_theme_toggle.html"),
     ),
     (
         "tenant_login.html",
@@ -147,11 +162,23 @@ pub(crate) const TENANT_TEMPLATES: &[(&str, &str)] = &[
         "tenant_change_password.html",
         include_str!("templates/tenant_change_password.html"),
     ),
+    (
+        "tenant_login_totp.html",
+        include_str!("templates/tenant_login_totp.html"),
+    ),
+    (
+        "tenant_totp.html",
+        include_str!("templates/tenant_totp.html"),
+    ),
+    (
+        "tenant_pending_signups.html",
+        include_str!("templates/tenant_pending_signups.html"),
+    ),
 ];
 
 /// The tenant admin's login and change-password pages.
 pub(crate) fn tenant_tera() -> Tera {
-    // `tenant_login.html` includes `_theme_tokens.html`, so the partial
+    // `_auth_base.html` includes `_theme_head.html`, so the partial
     // must be in the same registry or the login page comes out blank.
     crate::templates::extensions::builtin_html_tera(TENANT_TEMPLATES.iter().copied())
         .expect("tenant admin templates parse")
@@ -183,7 +210,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB> {
             brand_storage: None,
             routes: Arc::new(super::routes::RouteConfig::default()),
             link_apex: super::server::LinkApex::default(),
-            require_access_admin: true,
+            console_access: ConsoleAccess::default(),
             _phantom: PhantomData,
         }
     }
@@ -198,14 +225,19 @@ impl<DB: TenantDb, A> TenantAdminBuilder<DB, A> {
         self
     }
 
-    /// Whether a signed-in non-superuser needs
-    /// [`ACCESS_ADMIN_CODENAME`](crate::auth::permissions::ACCESS_ADMIN_CODENAME)
-    /// to enter; without it they get a 403. On by default; `false` lets any
-    /// active user in, limited to their table permissions.
+    /// Who may enter the admin; default [`ConsoleAccess::AccessAdmin`]. Others
+    /// get a 403, and no session when their sign-in lands on the admin.
     #[must_use]
-    pub fn require_access_admin(mut self, required: bool) -> Self {
-        self.require_access_admin = required;
+    pub fn console_access(mut self, rule: ConsoleAccess) -> Self {
+        self.console_access = rule;
         self
+    }
+
+    /// Shortcut for [`Self::console_access`]: `true` is [`ConsoleAccess::AccessAdmin`],
+    /// `false` [`ConsoleAccess::AnyActiveUser`].
+    #[must_use]
+    pub fn require_access_admin(self, required: bool) -> Self {
+        self.console_access(ConsoleAccess::from_required(required))
     }
 
     /// Override the default URL prefixes. If your app also mounts the
@@ -333,6 +365,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB> {
                 super::used_jti::default_store(self.pools.registry_pool()),
             ),
             link_apex: super::server::LinkApex::default(),
+            console_access: ConsoleAccess::default(),
         };
         self.choose(AuthMode::Session(session))
     }
@@ -367,7 +400,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB> {
             brand_storage: self.brand_storage,
             routes: self.routes,
             link_apex: self.link_apex,
-            require_access_admin: self.require_access_admin,
+            console_access: self.console_access,
             _phantom: PhantomData,
         }
     }
@@ -408,11 +441,11 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
             }
         };
         let link_apex = self.link_apex;
-        let require_access_admin = self.require_access_admin;
-        if !require_access_admin && session.is_some() {
+        let console_access = self.console_access;
+        if console_access == ConsoleAccess::AnyActiveUser && session.is_some() {
             warn!(
                 target: "rustango::tenancy::admin",
-                "require_access_admin is off: every active tenant user can enter the admin",
+                "console access is AnyActiveUser: every active tenant user can enter the admin",
             );
         }
         if jti_store.as_ref().is_some_and(|s| s.is_process_local()) {
@@ -427,6 +460,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
                 s.jti = super::impersonation_handoff::JtiBlacklist::with_store(store);
             }
             s.link_apex = link_apex;
+            s.console_access = console_access;
             Arc::new(s)
         });
         let actions = Arc::new(self.actions);
@@ -462,8 +496,10 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
             let brand_storage = brand_storage.clone();
             let routes = routes.clone();
             let admin_router = admin_router.clone();
+            // Boxed: the full handler future is deep enough to overflow the
+            // compiler's layout query when every feature is on.
             async move {
-                handle_request::<DB>(
+                Box::pin(handle_request::<DB>(
                     req,
                     admin_router,
                     &pools,
@@ -477,8 +513,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
                     subtitle.as_deref().as_deref(),
                     &brand_storage,
                     &routes,
-                    require_access_admin,
-                )
+                ))
                 .await
             }
         });
@@ -492,10 +527,16 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
     }
 }
 
-/// The 403 for a signed-in user without `auth.access_admin`.
+/// The 403 for a signed-in user the console's access rule keeps out.
 fn access_admin_refusal() -> Response {
-    let msg = "You are signed in, but your account has no access to the admin. \
-               Ask an administrator for the `auth.access_admin` permission.";
+    forbidden(
+        "You are signed in, but your account has no access to the admin. \
+         Ask an administrator for the `auth.access_admin` permission.",
+    )
+}
+
+/// A 403 with `msg` for both the HTML error page and API clients.
+fn forbidden(msg: &'static str) -> Response {
     (
         StatusCode::FORBIDDEN,
         crate::http::error_pages::Message::new(msg),
@@ -518,7 +559,6 @@ async fn handle_request<DB: TenantDb>(
     subtitle: Option<&str>,
     brand_storage: &BoxedStorage,
     routes: &super::routes::RouteConfig,
-    require_access_admin: bool,
 ) -> Response {
     // v0.38 — `registry_url` is unused now that schema-mode pool
     // construction lives on `TenantPools<Postgres>::scoped_pool`.
@@ -529,6 +569,9 @@ async fn handle_request<DB: TenantDb>(
     // the resolver so any host reaches them; a path-prefix tenant's
     // `<prefix><brand_url>` is served after it resolves (below).
     if let Some(resp) = brand_response(req.uri().path(), routes, brand_storage).await {
+        return resp;
+    }
+    if let Some(resp) = admin_asset_response(req.uri().path(), routes) {
         return resp;
     }
 
@@ -554,6 +597,9 @@ async fn handle_request<DB: TenantDb>(
         prefixed = routes.under_prefix(cookie_path);
         // On the apex only the prefix reaches the tenant, so its brand URL carries it.
         if let Some(resp) = brand_response(parts.uri.path(), &prefixed, brand_storage).await {
+            return resp;
+        }
+        if let Some(resp) = admin_asset_response(parts.uri.path(), &prefixed) {
             return resp;
         }
         &prefixed
@@ -587,6 +633,8 @@ async fn handle_request<DB: TenantDb>(
     // Who the session acts as: the chrome, the audit source and the
     // impersonation banner all come from it.
     let mut actor: Option<SessionActor> = None;
+    #[cfg(feature = "totp")]
+    let session_iat: i64;
     if let Some(cfg) = session {
         let path = parts.uri.path().to_owned();
         let method = parts.method.clone();
@@ -628,11 +676,26 @@ async fn handle_request<DB: TenantDb>(
             let sso_prefix = format!("{}/sso/", routes.login_url);
             if let Some(rest) = path.strip_prefix(&sso_prefix) {
                 let registry_pool = pools.registry_pool();
+                if let Some(slug) = rest.strip_suffix("/handoff") {
+                    return super::sso::tenant_sso_handoff(
+                        &org,
+                        slug,
+                        &cfg.secret,
+                        cfg.console_access,
+                        &pool,
+                        &registry_pool,
+                        routes,
+                        cookie_path,
+                        &parts,
+                    )
+                    .await;
+                }
                 if let Some(slug) = rest.strip_suffix("/callback") {
                     return super::sso::tenant_sso_callback(
                         &org,
                         slug,
                         &cfg.secret,
+                        cfg.console_access,
                         &pool,
                         &registry_pool,
                         routes,
@@ -735,6 +798,21 @@ async fn handle_request<DB: TenantDb>(
                 _ => (StatusCode::METHOD_NOT_ALLOWED, "method not allowed").into_response(),
             };
         }
+        #[cfg(feature = "totp")]
+        if path == super::console_totp::code_url(routes) {
+            return match totp_page(
+                &org,
+                cfg,
+                &pool,
+                &pools.registry_pool(),
+                routes,
+                cookie_path,
+                brand_storage,
+            ) {
+                Ok(page) => super::console_totp::code_step(page, &parts, body).await,
+                Err(resp) => resp,
+            };
+        }
         if path == routes.logout_url && method == axum::http::Method::POST {
             use crate::orm::signals::auth::{
                 meta_from_parts, send_user_logged_out, UserLoggedOutContext,
@@ -803,7 +881,13 @@ async fn handle_request<DB: TenantDb>(
 
         // Private surface — require a valid session cookie.
         match validate_session(&parts.headers, cfg, &org, &pool, &pools.registry_pool()).await {
-            SessionCheck::Authenticated { actor: who, .. } => {
+            SessionCheck::Authenticated { actor: who, iat } => {
+                #[cfg(feature = "totp")]
+                {
+                    session_iat = iat;
+                }
+                #[cfg(not(feature = "totp"))]
+                let _ = iat;
                 let regular_user = match &who {
                     SessionActor::User {
                         id,
@@ -890,13 +974,70 @@ async fn handle_request<DB: TenantDb>(
                 _ => (StatusCode::METHOD_NOT_ALLOWED, "method not allowed").into_response(),
             };
         }
-        // A non-superuser enters only with `auth.access_admin`.
-        let codename = crate::auth::permissions::ACCESS_ADMIN_CODENAME;
-        if require_access_admin && user_perms.as_ref().is_some_and(|p| !p.contains(codename)) {
-            return access_admin_refusal();
+        // Before the access check, like the password page: a user who signs
+        // in for app pages still enrols here.
+        #[cfg(feature = "totp")]
+        if super::console_totp::is_account_path(routes, &path) {
+            let (user_id, exp) = match &actor {
+                Some(SessionActor::User { id, exp, .. }) => (*id, *exp),
+                _ => (0, 0),
+            };
+            let session = super::console_totp::Session {
+                user_id,
+                exp,
+                iat: session_iat,
+            };
+            return match totp_page(
+                &org,
+                cfg,
+                &pool,
+                &pools.registry_pool(),
+                routes,
+                cookie_path,
+                brand_storage,
+            ) {
+                Ok(page) => super::console_totp::account(page, session, &parts, body).await,
+                Err(resp) => resp,
+            };
+        }
+        // `user_perms` is set only for a non-superuser tenant user.
+        if let Some(perms) = &user_perms {
+            let enters = match cfg.console_access.verdict(false) {
+                Verdict::Enter => true,
+                Verdict::Refuse => false,
+                Verdict::Needs(codename) => perms.contains(codename),
+            };
+            if !enters {
+                return access_admin_refusal();
+            }
+        }
+        #[cfg(feature = "sso")]
+        if path == pending_signups_url(routes) {
+            let query = parts.uri.query().map(str::to_owned);
+            return pending_signups(
+                &org,
+                cfg,
+                brand_storage,
+                routes,
+                &pool,
+                actor.as_ref(),
+                &parts.method,
+                query.as_deref(),
+                body,
+            )
+            .await;
         }
     }
 
+    // Someone signed in who may decide them: a superuser or an operator
+    // (no perms set), else the codename. A console without auth has no actor.
+    #[cfg(feature = "sso")]
+    let signups_link = actor.is_some()
+        && user_perms.as_ref().map_or(true, |p| {
+            p.contains(crate::auth::sso::approval::APPROVE_SIGNUP_CODENAME)
+        });
+    #[cfg(not(feature = "sso"))]
+    let signups_link = false;
     let admin_state = inner_admin_state(
         pool.clone(),
         show_only,
@@ -909,6 +1050,7 @@ async fn handle_request<DB: TenantDb>(
         brand_storage,
         actor.as_ref().and_then(SessionActor::impersonated_by),
         routes,
+        signups_link,
     );
 
     // Strip the admin mount prefix so the inner router sees plain
@@ -1244,6 +1386,11 @@ async fn login_form(
     // come from RouteConfig so apps can flip to /login etc.
     ctx.insert("login_url", &routes.login_url);
     ctx.insert("static_url", &routes.static_url);
+    for (k, v) in crate::styles::linked_vars(&routes.static_url) {
+        ctx.insert(k, &v);
+    }
+    #[cfg(not(feature = "admin-sso"))]
+    ctx.insert("login_facts", &tenant_login_facts(0));
     // SSO (admin-sso) — one button per enabled provider (the tenant's own
     // `SsoProvider` rows merged with the registry-wide shared set).
     #[cfg(feature = "admin-sso")]
@@ -1276,6 +1423,7 @@ async fn login_form(
         }
         ctx.insert("sso_enabled", &!providers.is_empty());
         ctx.insert("sso_providers", &providers);
+        ctx.insert("login_facts", &tenant_login_facts(providers.len()));
         if let Some((notice, note)) = super::sso::login_notice(tenant_pool, query).await {
             ctx.insert("sso_notice", notice);
             ctx.insert("sso_denied_note", &note);
@@ -1287,17 +1435,7 @@ async fn login_form(
     // Under `build()` the request's token (and its cookie) comes from
     // `csrf_context`; minting a second one here would not match (#1713).
     #[cfg(feature = "csrf")]
-    let set_cookie = match crate::admin::session::current_csrf_token() {
-        Some(token) => {
-            ctx.insert("csrf_token", &token);
-            None
-        }
-        None => {
-            let (token, cookie) = crate::forms::csrf::ensure_token_under_layer(headers, extensions);
-            ctx.insert("csrf_token", &token);
-            cookie
-        }
-    };
+    let set_cookie = seed_csrf(&mut ctx, headers, extensions);
 
     // v0.27.5 — log render errors instead of silently rendering an
     // empty body. The previous `unwrap_or_default()` hid a real
@@ -1356,8 +1494,7 @@ async fn login_submit(
 ) -> Response {
     use crate::auth::login_throttle::LoginRefused;
     use crate::orm::signals::auth::{
-        meta_from_parts, send_user_logged_in, send_user_login_failed, AuthFailureReason,
-        UserLoggedInContext, UserLoginFailedContext,
+        meta_from_parts, send_user_login_failed, AuthFailureReason, UserLoginFailedContext,
     };
 
     let ip = crate::auth::login_throttle::ClientIp::from_parts(extensions, &headers);
@@ -1484,7 +1621,6 @@ async fn login_submit(
         return bad_creds();
     }
 
-    attempt.succeeded().await;
     user.password_hash = crate::auth::passwords::store_upgrade(
         tenant_pool,
         <super::auth::User as crate::core::Model>::SCHEMA,
@@ -1493,9 +1629,6 @@ async fn login_submit(
         upgrade,
     )
     .await;
-    let Some(tenant) = TenantSlug::of(org) else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
-    };
     // An explicit `next` wins; then the landing rules (role and `any`).
     #[cfg(feature = "sso")]
     let next = match next {
@@ -1503,60 +1636,71 @@ async fn login_submit(
         None => rule_landing(tenant_pool, org, uid, None, routes, cookie_path).await,
     };
     let landing = next.unwrap_or_else(|| tenant_home(cookie_path));
-    let mut resp = Redirect::to(&landing).into_response();
-    resp.headers_mut().append(
-        header::SET_COOKIE,
-        user_session_cookie(
-            &cfg.secret,
-            &tenant,
-            uid,
+    let Some(tenant) = TenantSlug::of(org) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
+    };
+    let signed_in = super::console_access::finish_tenant_admin(
+        ConsoleSignIn {
+            org,
+            tenant: &tenant,
+            secret: &cfg.secret,
+            pool: tenant_pool,
+            routes,
             cookie_path,
-            &user,
-            route_ttl(routes),
-        ),
-    );
-    send_user_logged_in(UserLoggedInContext {
-        source: "tenant_admin",
-        user_id: uid,
-        username: user.username.clone(),
-        is_superuser: user.is_superuser,
-        request: meta,
-        tenant: Some(org.slug.clone()),
-    })
+            rule: cfg.console_access,
+            user: &user,
+            ttl_secs: route_ttl(routes),
+            landing,
+            via: super::console_access::Via::Password,
+            request: meta.clone(),
+        },
+        attempt,
+    )
     .await;
-    resp
+    match signed_in {
+        Ok(resp) => resp,
+        Err(ConsoleRefused::NoAccess) => {
+            fire_failed(AuthFailureReason::NoAccess).await;
+            let text = super::console_access::refusal_text(tenant_pool).await;
+            flash::signed_redirect(&cfg.secret, &routes.login_url, flash::Flash::Error(&text))
+        }
+        Err(e) => {
+            warn!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "console sign-in");
+            (StatusCode::INTERNAL_SERVER_ERROR, "login failed").into_response()
+        }
+    }
 }
 
-/// A new tenant session cookie for the saved `user`, bound to its current hash.
-fn user_session_cookie(
-    secret: &tenant_console::SessionSecret,
-    tenant: &TenantSlug,
-    uid: i64,
-    cookie_path: &str,
-    user: &super::auth::User,
-    ttl_secs: i64,
-) -> HeaderValue {
-    let mut payload = TenantSessionPayload::new(
-        crate::core::UserId::new(uid),
+/// What the two-factor pages need from this request's tenant.
+#[cfg(feature = "totp")]
+fn totp_page<'a>(
+    org: &'a Org,
+    cfg: &'a TenantSessionConfig,
+    pool: &'a crate::sql::Pool,
+    registry: &'a crate::sql::Pool,
+    routes: &'a super::routes::RouteConfig,
+    cookie_path: &'a str,
+    brand_storage: &BoxedStorage,
+) -> Result<super::console_totp::Page<'a>, Response> {
+    let Some(tenant) = TenantSlug::of(org) else {
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response());
+    };
+    Ok(super::console_totp::Page {
+        org,
         tenant,
-        ttl_secs,
-        super::session::PasswordFingerprint::of(secret, &user.password_hash),
-    );
-    payload.iat = crate::auth::signed_cookie::issued_at(user.sessions_revoked_at);
-    let cookie_value = tenant_console::encode(secret, &payload);
-    let cookie = Cookie::build((tenant_console::COOKIE_NAME, cookie_value))
-        .path(cookie_path.to_owned())
-        .http_only(true)
-        .same_site(SameSite::Lax)
-        // Secure in production; off in dev so plain-HTTP login works.
-        .secure(crate::auth::signed_cookie::secure_cookies())
-        .max_age(CookieDuration::seconds(ttl_secs))
-        .build();
-    HeaderValue::from_str(&cookie.to_string()).expect("cookie is ascii")
+        secret: &cfg.secret,
+        tera: &cfg.tera,
+        rule: cfg.console_access,
+        pool,
+        registry,
+        routes,
+        cookie_path,
+        ctx: password_page_ctx(org, brand_storage, routes),
+    })
 }
 
 /// The route's tenant session lifetime, in seconds.
-fn route_ttl(routes: &super::routes::RouteConfig) -> i64 {
+pub(super) fn route_ttl(routes: &super::routes::RouteConfig) -> i64 {
     i64::try_from(routes.tenant_session_ttl.as_secs()).unwrap_or(tenant_console::SESSION_TTL_SECS)
 }
 
@@ -1817,8 +1961,155 @@ fn change_password_form(
     render_password_page(org, cfg, &ctx)
 }
 
+/// The form's CSRF token in `ctx`: the request's own under `build()`, else a
+/// new one whose cookie the caller sets.
+#[cfg(feature = "csrf")]
+pub(super) fn seed_csrf(
+    ctx: &mut Context,
+    headers: &HeaderMap,
+    extensions: &axum::http::Extensions,
+) -> Option<String> {
+    match crate::admin::session::current_csrf_token() {
+        Some(token) => {
+            ctx.insert("csrf_token", &token);
+            None
+        }
+        None => {
+            let (token, cookie) = crate::forms::csrf::ensure_token_under_layer(headers, extensions);
+            ctx.insert("csrf_token", &token);
+            cookie
+        }
+    }
+}
+
+/// The console page that lists, approves and rejects waiting SSO sign-ups.
+#[cfg(feature = "sso")]
+pub(crate) fn pending_signups_url(routes: &super::routes::RouteConfig) -> String {
+    format!("{}/__pending-signups", routes.admin_url)
+}
+
+/// `{admin}/__pending-signups`: GET lists, POST decides one. The permission
+/// is checked here on every request, and again by `decide_signup`.
+#[cfg(feature = "sso")]
+#[allow(clippy::too_many_arguments)]
+async fn pending_signups(
+    org: &Org,
+    cfg: &TenantSessionConfig,
+    brand_storage: &BoxedStorage,
+    routes: &super::routes::RouteConfig,
+    pool: &crate::sql::Pool,
+    actor: Option<&SessionActor>,
+    method: &axum::http::Method,
+    query: Option<&str>,
+    body: Body,
+) -> Response {
+    use crate::auth::sso::approval::{self, DecideError, Decider, SignupDecision};
+    let url = pending_signups_url(routes);
+    let user = match actor {
+        Some(SessionActor::User { id, .. }) => super::member_auth::tenant_user(pool, *id).await,
+        _ => None,
+    };
+    let decider = match (actor, &user) {
+        (Some(SessionActor::Operator { id }), _) => Decider::Operator(*id),
+        (Some(SessionActor::User { .. }), Some(u)) => Decider::User(u),
+        _ => return access_admin_refusal(),
+    };
+    match approval::may_decide(pool, decider).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return forbidden("You need the `sso.approve_signup` permission to decide sign-ups.")
+        }
+        Err(e) => {
+            let body = crate::error::body::server_error_body("pending sign-ups", &e);
+            return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
+        }
+    }
+    if *method == axum::http::Method::POST {
+        #[derive(serde::Deserialize)]
+        struct DecideForm {
+            user_id: i64,
+            decision: String,
+        }
+        let Ok(bytes) = axum::body::to_bytes(body, 64 * 1024).await else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let Ok(form) = serde_urlencoded::from_bytes::<DecideForm>(&bytes) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let decision = match form.decision.as_str() {
+            "approve" => SignupDecision::Approve,
+            "reject" => SignupDecision::Reject,
+            _ => return StatusCode::BAD_REQUEST.into_response(),
+        };
+        let tenant = crate::core::tenant::TenantSlug::of(org);
+        let flash =
+            match approval::decide_signup(pool, tenant.as_ref(), decider, form.user_id, decision)
+                .await
+            {
+                Ok(()) if decision == SignupDecision::Approve => {
+                    flash::Flash::Ok("Sign-up approved.")
+                }
+                Ok(()) => flash::Flash::Ok("Sign-up rejected; the account is deleted."),
+                Err(DecideError::NotPending) => {
+                    flash::Flash::Error("That sign-up was already decided.")
+                }
+                Err(DecideError::Forbidden) => {
+                    return forbidden("No one decides their own sign-up.")
+                }
+                Err(e) => {
+                    let body = crate::error::body::server_error_body("decide sign-up", &e);
+                    return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
+                }
+            };
+        return flash::signed_redirect(&cfg.secret, &url, flash);
+    }
+    if *method != axum::http::Method::GET {
+        return (StatusCode::METHOD_NOT_ALLOWED, "method not allowed").into_response();
+    }
+    let rows = match approval::pending_signups(pool).await {
+        Ok(r) => r,
+        Err(e) => {
+            let body = crate::error::body::server_error_body("pending sign-ups", &e);
+            return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
+        }
+    };
+    let mut listed = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let username = super::member_auth::tenant_user(pool, r.user_id)
+            .await
+            .map(|u| u.username)
+            .unwrap_or_default();
+        listed.push(serde_json::json!({
+            "user_id": r.user_id,
+            "username": username,
+            "email": r.email,
+            "provider": r.provider_slug,
+            "roles": r.held_roles.clone().unwrap_or_default(),
+            "requested_at": r.requested_at.get().map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()),
+        }));
+    }
+    let messages = query
+        .map(|q| flash::read(&cfg.secret, &url, q))
+        .unwrap_or_default();
+    let mut ctx = password_page_ctx(org, brand_storage, routes);
+    ctx.insert("rows", &listed);
+    ctx.insert("error", &messages.error);
+    ctx.insert("success", &messages.ok);
+    ctx.insert("form_action", &url);
+    if let Some(token) = crate::admin::session::current_csrf_token() {
+        ctx.insert("csrf_token", &token);
+    }
+    match cfg.tera.render("tenant_pending_signups.html", &ctx) {
+        Ok(html) => axum::response::Html(html).into_response(),
+        Err(e) => {
+            tracing::error!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "tenant_pending_signups.html render failed");
+            (StatusCode::INTERNAL_SERVER_ERROR, "page unavailable").into_response()
+        }
+    }
+}
+
 /// What the change- and set-password pages share: the tenant's brand and routes.
-fn password_page_ctx(
+pub(super) fn password_page_ctx(
     org: &Org,
     brand_storage: &BoxedStorage,
     routes: &super::routes::RouteConfig,
@@ -1842,12 +2133,17 @@ fn password_page_ctx(
     let brand_css = super::branding::build_brand_css(org);
     ctx.insert("brand_css", &brand_css);
     ctx.insert("change_password_url", &routes.change_password_url);
+    #[cfg(feature = "totp")]
+    ctx.insert("account_totp_url", &routes.account_totp_url);
     // Always set: a `default(value=<var>)` fallback in Tera escapes twice.
     ctx.insert("form_action", &routes.change_password_url);
     ctx.insert("admin_url", &routes.admin_url);
     ctx.insert("logout_url", &routes.logout_url);
     ctx.insert("login_url", &routes.login_url);
     ctx.insert("static_url", &routes.static_url);
+    for (k, v) in crate::styles::linked_vars(&routes.static_url) {
+        ctx.insert(k, &v);
+    }
     ctx.insert(
         "password_min_length",
         &crate::auth::password_validators::BUILTIN_FORM_MIN_LENGTH,
@@ -2012,7 +2308,7 @@ async fn change_password_submit(
     resp.headers_mut().append(
         header::SET_COOKIE,
         // The same session, re-bound to the new hash: it keeps its expiry.
-        user_session_cookie(
+        session_cookie(
             secret,
             &tenant,
             user_id,
@@ -2114,17 +2410,7 @@ async fn set_password(
     }
     // Same token seeding as the login page: the visitor has no session yet.
     #[cfg(feature = "csrf")]
-    let set_cookie = match crate::admin::session::current_csrf_token() {
-        Some(token) => {
-            ctx.insert("csrf_token", &token);
-            None
-        }
-        None => {
-            let (token, cookie) = crate::forms::csrf::ensure_token_under_layer(headers, extensions);
-            ctx.insert("csrf_token", &token);
-            cookie
-        }
-    };
+    let set_cookie = seed_csrf(&mut ctx, headers, extensions);
     #[cfg(not(feature = "csrf"))]
     let _ = (headers, extensions);
     let mut resp = render_password_page(org, cfg, &ctx).into_response();
@@ -2278,6 +2564,8 @@ fn inner_admin_state(
     brand_storage: &BoxedStorage,
     impersonated_by: Option<i64>,
     routes: &super::routes::RouteConfig,
+    // Link the pending sign-ups page.
+    #[cfg_attr(not(feature = "sso"), allow(unused_variables))] signups_link: bool,
 ) -> crate::admin::RequestState {
     let admin_url_prefix = routes.admin_url.as_str();
     let change_password_url = routes.change_password_url.as_str();
@@ -2320,6 +2608,10 @@ fn inner_admin_state(
     }
     if !read_only.is_empty() {
         builder = builder.read_only(read_only.iter().cloned());
+    }
+    #[cfg(feature = "sso")]
+    if signups_link {
+        builder = builder.pending_signups_url(pending_signups_url(routes));
     }
     if let Some(perms) = user_perms {
         builder = builder.with_user_perms(perms);
@@ -2375,6 +2667,26 @@ fn tenant_admin_name<'a>(org: &'a Org, title: Option<&'a str>) -> Option<&'a str
         .filter(set)
         .or(title.filter(set))
         .or(Some(org.display_name.as_str()).filter(set))
+}
+
+/// The sign-in page's side panel. Tenant logins have no second factor
+/// to report, so that row is left out.
+fn tenant_login_facts(sso_providers: usize) -> serde_json::Value {
+    crate::admin::login_facts::LoginFacts {
+        two_factor: None,
+        sso_providers,
+        secure_cookie: crate::auth::signed_cookie::secure_cookies(),
+    }
+    .rows()
+}
+
+/// The admin stylesheet and fonts under `static_url`: public, the same
+/// for every tenant, so served before any tenant or session check.
+fn admin_asset_response(path: &str, routes: &super::routes::RouteConfig) -> Option<Response> {
+    let rel = path
+        .strip_prefix(routes.static_url.as_str())?
+        .strip_prefix('/')?;
+    crate::styles::assets::response(rel)
 }
 
 /// The brand asset at `path` when it is under `routes.brand_url`, else `None`.
@@ -2470,7 +2782,6 @@ mod resolver_error_tests {
             None,
             &storage,
             &super::super::routes::RouteConfig::default(),
-            true,
         )
         .await;
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -2691,6 +3002,7 @@ mod ungated_flag_tests {
             &storage,
             None,
             &crate::tenancy::RouteConfig::default(),
+            false,
         );
         let flagged = crate::admin::ungated_admin_built();
         crate::admin::reset_ungated_admin_built();

@@ -131,7 +131,9 @@ Satz:
 | `skip` | `Default::default()` — setze es selbst | ja | nein |
 | `method = "fn"` | ruft `Self::fn(&model)` auf | ja | nein |
 | `nested` | folgt einem FK → `Child::from_model(parent)` | ja | nein |
-| `nested(strict)` | dasselbe, panickt aber, wenn der FK nicht geladen wurde | ja | nein |
+| `nested(strict)` | dasselbe, aber `from_model` panickt, wenn der FK nicht geladen wurde (ein ViewSet rendert stattdessen `null`) | ja | nein |
+| `requires_perm = "codename"` | Ausgabe und Eingabe nur für einen Aufrufer mit dem Codenamen; siehe [ViewSets](viewsets.md) | je Aufrufer | je Aufrufer |
+| `method = "fn", context` | die Methode erhält auch den Aufrufer: `fn(&Model, &SerializerContext)` | ja | nein |
 | `many = ChildSer` | initialisiert `Vec::new()`; füllt via `set_<field>(&[Child])` | ja | nein |
 | `slug = "name"` | klont `model.<source>.value()?.name` | ja | nein |
 | `validate = "fn"` | Validator pro Feld, ausgeführt von `validate(&self)` | n. v. | n. v. |
@@ -545,6 +547,14 @@ und eine vorhandene Datei wird nie überschrieben. Registriere dann das Modul:
 `pub mod post_serializer;` in `src/lib.rs` (oder `mod post_serializer;` in
 `src/main.rs`, wenn das Projekt keine `lib.rs` hat). Der Befehl gibt die
 einzufügende Zeile aus.
+
+---
+
+## Berechtigungen, Kontext und Prefetch
+
+Zwei Dinge brauchen das Feature `tenancy`. `#[serializer(requires_perm = "codename")]` lässt das Feld aus der Ausgabe weg, außer der angemeldete Nutzer hält den Codenamen, und ein Schreibzugriff, der es sendet, ist ein `403`. `#[serializer(method = "fn", context)]` erhält einen `SerializerContext` mit dem Nutzer und seinen Codenamen. Beide lesen den Nutzer, den ein ViewSet aus dem Request nimmt; ohne `tenancy` gibt es ihn nicht, daher ist ein `requires_perm`-Feld immer verborgen und ein Schreibzugriff, der es sendet, immer `403`, auch für einen Superuser. `context` sieht ebenfalls keinen Nutzer. Nutze sie mit einem ViewSet auf `tenant_router` (siehe [ViewSets](viewsets.md)).
+
+Ein `nested`- oder `many`-Feld liest Relationen, die die Abfrage schon geladen hat: Füge `select_related` / `prefetch_related` am ViewSet hinzu (siehe [ViewSets](viewsets.md)); eine nicht geladene Relation wird als `null` oder leere Liste ausgegeben.
 
 ---
 

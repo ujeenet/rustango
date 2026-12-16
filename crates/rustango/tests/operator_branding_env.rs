@@ -164,8 +164,8 @@ async fn login_form_picks_up_env_primary_color() {
     clear_env();
 
     assert!(
-        body.contains("--color-accent: #2c5fb0"),
-        "primary_color should drive --color-accent override: {body}"
+        body.contains("--rg-brand: #2c5fb0;"),
+        "primary_color should drive the --rg-brand override: {body}"
     );
 }
 

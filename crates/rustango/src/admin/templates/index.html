@@ -1,45 +1,67 @@
 {% extends "base.html" %}
-{% block body %}
+{% block page_title %}
 <h1>{{ admin_title | default(value='Rustango Admin') }}</h1>
+<p class="meta">
+  <span>{{ models | length }} model{% if models | length != 1 %}s{% endif %}</span>
+  {% if rustango_version %}<span class="dot"></span><span>rustango <code>{{ rustango_version }}</code></span>{% endif %}
+</p>
+{% endblock page_title %}
+{% block body %}
 <div class="index-shell">
 <div class="index-main">
 {% if models | length == 0 %}
-<p><em>No models registered.</em></p>
+<section class="card"><p class="empty-note"><em>No models registered.</em></p></section>
 {% else %}
 {% for group in groups %}
-<section>
-  <h2>{{ group.app }}</h2>
-  <table>
-    <thead>
-      <tr><th>Model</th><th>Table</th><th>Fields</th></tr>
-    </thead>
-    <tbody>
-    {% for m in group.models %}
-      <tr>
-        <td><a href="{{ admin_prefix }}/{{ m.table }}">{{ m.name }}</a></td>
-        <td>{{ m.table }}</td>
-        <td>{{ m.field_count }}</td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table>
+{% if not group.framework %}
+<section class="card app-card">
+  <div class="app-group-head"><h2>{{ group.app }}</h2><span class="hint">{{ group.models | length }} model{% if group.models | length != 1 %}s{% endif %}</span></div>
+  <div class="model-grid">
+    {% for m in group.models %}{% include "_model_tile.html" %}{% endfor %}
+  </div>
 </section>
+{% endif %}
 {% endfor %}
+{% if framework_models | default(value=0) > 0 %}
+<details class="card app-card framework-tables">
+  <summary class="app-group-head"><h2>Framework tables</h2><span class="hint">{{ framework_models }} model{% if framework_models != 1 %}s{% endif %}</span><svg class="icon chev" aria-hidden="true"><use href="#i-chev-down"/></svg></summary>
+  {% for group in groups %}{% if group.framework %}
+  <h3 class="framework-app">{{ group.app }}</h3>
+  <div class="model-grid">
+    {% for m in group.models %}{% include "_model_tile.html" %}{% endfor %}
+  </div>
+  {% endif %}{% endfor %}
+</details>
+{% endif %}
 {% endif %}
 </div>
+<div class="index-side">
 {% if recent_actions and recent_actions | length > 0 %}
-<aside class="recent-actions">
-  <h3>Recent actions</h3>
-  <ul>
+<aside class="card recent-actions">
+  <div class="card-head"><h2>Recent actions</h2>{% if can_view_audit %}<a class="hint" href="{{ admin_prefix }}{{ audit_url }}">View all</a>{% endif %}</div>
+  <ul class="feed">
   {% for a in recent_actions %}
     <li>
-      <strong>{{ a.operation }}</strong>
-      <a href="{{ a.url }}">{{ a.table }}/{{ a.pk }}</a>
-      <small>{{ a.occurred_at }}{% if a.source %} &middot; {{ a.source }}{% endif %}</small>
+      <span class="audit-op audit-op-{{ a.operation }}">{{ a.operation }}</span>
+      <span class="what">
+        <a href="{{ a.url }}">{{ a.table }}/{{ a.pk }}</a>
+        <small>{{ a.occurred_at }}{% if a.source %} &middot; {{ a.source }}{% endif %}</small>
+      </span>
     </li>
   {% endfor %}
   </ul>
 </aside>
 {% endif %}
+{% if rustango_version %}
+<aside class="card side-card instance-card">
+  <div class="card-head"><h2>This instance</h2></div>
+  <dl class="facts">
+    <dt>Version</dt><dd class="mono">rustango {{ rustango_version }}</dd>
+    {% if backend %}<dt>Database</dt><dd class="mono">{{ backend }}</dd>{% endif %}
+    <dt>Audit</dt><dd>{% if audit_on %}<span class="badge b-success">On</span>{% else %}<span class="badge b-neutral">Off</span>{% endif %}</dd>
+  </dl>
+</aside>
+{% endif %}
+</div>
 </div>
 {% endblock body %}

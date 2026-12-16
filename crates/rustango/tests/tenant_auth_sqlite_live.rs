@@ -13,6 +13,10 @@
 
 use rustango::sql::{sqlx, Pool};
 
+fn slug() -> rustango::core::tenant::TenantSlug {
+    rustango::core::tenant::TenantSlug::new(1, "t")
+}
+
 async fn sqlite_pool() -> Pool {
     let pool = sqlx::SqlitePool::connect("sqlite::memory:")
         .await
@@ -43,10 +47,10 @@ async fn seed_user(pool: &Pool, username: &str, plaintext_password: &str, active
 async fn authenticate_user_pool_returns_some_for_valid_credentials() {
     let pool = sqlite_pool().await;
     seed_user(&pool, "valid_user", "secret123", true).await;
-    let user = rustango::tenancy::authenticate_user(&pool, "valid_user", "secret123")
+    let user = rustango::tenancy::authenticate_user(&pool, &slug(), "valid_user", "secret123")
         .await
         .expect("authenticate_user");
-    let user = user.expect("user should authenticate");
+    let user = rustango::testkit::password_verified(user).expect("user should authenticate");
     assert_eq!(user.username, "valid_user");
     assert!(user.active);
 }
@@ -55,7 +59,7 @@ async fn authenticate_user_pool_returns_some_for_valid_credentials() {
 async fn authenticate_user_pool_returns_none_for_wrong_password() {
     let pool = sqlite_pool().await;
     seed_user(&pool, "wrong_pw", "secret123", true).await;
-    let user = rustango::tenancy::authenticate_user(&pool, "wrong_pw", "WRONG")
+    let user = rustango::tenancy::authenticate_user(&pool, &slug(), "wrong_pw", "WRONG")
         .await
         .expect("authenticate_user");
     assert!(
@@ -67,7 +71,7 @@ async fn authenticate_user_pool_returns_none_for_wrong_password() {
 #[tokio::test]
 async fn authenticate_user_pool_returns_none_for_unknown_user() {
     let pool = sqlite_pool().await;
-    let user = rustango::tenancy::authenticate_user(&pool, "ghost", "doesnotmatter")
+    let user = rustango::tenancy::authenticate_user(&pool, &slug(), "ghost", "doesnotmatter")
         .await
         .expect("authenticate_user");
     assert!(user.is_none(), "unknown user should return None");
@@ -77,7 +81,7 @@ async fn authenticate_user_pool_returns_none_for_unknown_user() {
 async fn authenticate_user_pool_returns_none_for_inactive_user() {
     let pool = sqlite_pool().await;
     seed_user(&pool, "inactive", "secret123", false).await;
-    let user = rustango::tenancy::authenticate_user(&pool, "inactive", "secret123")
+    let user = rustango::tenancy::authenticate_user(&pool, &slug(), "inactive", "secret123")
         .await
         .expect("authenticate_user");
     assert!(

@@ -1,5 +1,7 @@
 # ViewSets — CRUD REST APIs
 
+> **Watch the demo:** [A REST API in 9 minutes](https://www.youtube.com/watch?v=hYv0H3bJNDs): a model, a serializer and a ViewSet, a bulk create, filters, search, ordering and pages, partial updates, JSON errors, and writes behind a signed token.
+
 A ViewSet turns a model into a full REST resource — endpoints to **list,
 create, read, update and delete** records — from one declaration.
 
@@ -496,6 +498,8 @@ impl PostOut {
 Without the codename, a create, update or partial update that sends a
 `requires_perm` field is a `403`. Codenames are read only when a serializer uses
 the context.
+
+Both `requires_perm` and `context` need the `tenancy` feature, like the codenames above: without it the caller is `None`, so a `requires_perm` field is always hidden and a write that sends it is always `403`, even for a superuser.
 
 ### Input — requests are validated and filtered
 
@@ -1149,8 +1153,8 @@ let api = urls::api()
 - **Builder + `router` / `tenant_router`** is **tri-dialect** — PostgreSQL,
   SQLite and MySQL — and is the recommended path.
 - **The derive macro's `router(prefix, pool)`** takes `impl Into<rustango::sql::Pool>` — a `PgPool`, `MySqlPool`, `SqlitePool` or the `Pool` enum. It is not Postgres-only.
-- **Serializer input + output** now works on **all three backends** (the
-  per-row render is tri-dialect; the old PG-only gate is gone).
+- **Serializer input + output** works on **all three backends** (the
+  per-row render is tri-dialect).
 - Filtering, search, ordering, the three pagination modes, permissions,
   throttling and bulk-create all work across the supported backends on the
   builder path.

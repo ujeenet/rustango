@@ -419,7 +419,7 @@ fn is_mysql_numeric(data_type: &str) -> bool {
 /// renders to and the catalog's type compare equal.
 #[must_use]
 pub fn norm_type(dialect: DialectKind, raw: &str) -> String {
-    let mut t = raw.trim().to_ascii_lowercase();
+    let mut t = fold_type(raw);
     // Comments go first: MySQL's versioned `/*!80000 COLLATE … */` holds
     // the collation.
     while let Some(a) = t.find("/*") {
@@ -442,48 +442,12 @@ pub fn norm_type(dialect: DialectKind, raw: &str) -> String {
             t.truncate(k);
         }
     }
-    let t: String = {
-        // Collapse whitespace; none next to parens or commas.
-        let mut s = String::new();
-        for w in t.split_whitespace() {
-            if !s.is_empty() {
-                s.push(' ');
-            }
-            s.push_str(w);
-        }
-        s.replace(" (", "(")
-            .replace("( ", "(")
-            .replace(" )", ")")
-            .replace(", ", ",")
-            .replace(" ,", ",")
-    };
-    let (base, args) = match t.find('(') {
-        Some(k) => (t[..k].to_owned(), t[k..].to_owned()),
-        None => (t.clone(), String::new()),
-    };
+    let t = fold_type(&t);
     match dialect {
-        DialectKind::Postgres => {
-            let base = match base.as_str() {
-                "varchar" => "character varying",
-                "char" | "bpchar" => "character",
-                "int" | "int4" | "serial" | "serial4" => "integer",
-                "int8" | "bigserial" | "serial8" => "bigint",
-                "int2" | "smallserial" | "serial2" => "smallint",
-                "bool" => "boolean",
-                "float8" => "double precision",
-                "float4" => "real",
-                "decimal" => "numeric",
-                "timestamptz" => "timestamp with time zone",
-                "timestamp" => "timestamp without time zone",
-                "timetz" => "time with time zone",
-                "time" => "time without time zone",
-                other => other,
-            };
-            // `timestamp(6) with time zone` keeps args before the suffix.
-            format!("{base}{args}")
-        }
+        DialectKind::Postgres => norm_pg_type(&t),
         DialectKind::Mysql => {
-            let base = match base.as_str() {
+            let (base, args) = t.find('(').map_or((t.as_str(), ""), |k| t.split_at(k));
+            let base = match base {
                 "integer" => "int",
                 "bool" | "boolean" => return "tinyint(1)".to_owned(),
                 "dec" | "numeric" => "decimal",
@@ -505,8 +469,84 @@ pub fn norm_type(dialect: DialectKind, raw: &str) -> String {
             }
             format!("{base}{args}")
         }
-        DialectKind::Sqlite => format!("{base}{args}"),
+        DialectKind::Sqlite => t,
     }
+}
+
+/// `t` lowercased with whitespace collapsed (none next to parens or
+/// commas), except inside quoted literals: enum values keep their text.
+fn fold_type(t: &str) -> String {
+    let mut out = String::with_capacity(t.len());
+    let mut quote = false;
+    let mut space = false;
+    let mut chars = t.chars();
+    while let Some(c) = chars.next() {
+        if quote {
+            out.push(c);
+            if c == '\\' {
+                out.extend(chars.next());
+            } else if c == '\'' {
+                quote = false;
+            }
+            continue;
+        }
+        if c.is_whitespace() {
+            space = true;
+            continue;
+        }
+        if space && !out.is_empty() && !matches!(c, '(' | ')' | ',') && !out.ends_with(['(', ',']) {
+            out.push(' ');
+        }
+        space = false;
+        quote = c == '\'';
+        out.extend(c.to_lowercase());
+    }
+    out
+}
+
+/// A PG type as `format_type` spells it: aliases resolved, and precision
+/// between the name and a zone (`timestamp(3) with time zone`).
+fn norm_pg_type(t: &str) -> String {
+    const ZONES: [&str; 2] = [" with time zone", " without time zone"];
+    let (head, args, tail) = match t.find('(') {
+        Some(k) => {
+            let close = t[k..].find(')').map_or(t.len(), |e| k + e + 1);
+            (&t[..k], &t[k..close], &t[close..])
+        }
+        None => (t, "", ""),
+    };
+    // Without precision the zone is part of the head.
+    let (head, tail) = ZONES
+        .iter()
+        .find_map(|z| head.strip_suffix(z).map(|h| (h, *z)))
+        .unwrap_or((head, tail));
+    let zoned = |name: &'static str, with: bool| {
+        let zone = if !tail.is_empty() {
+            tail
+        } else if with {
+            ZONES[0]
+        } else {
+            ZONES[1]
+        };
+        (name, zone)
+    };
+    let (base, tail) = match head {
+        "timestamptz" => zoned("timestamp", true),
+        "timestamp" => zoned("timestamp", false),
+        "timetz" => zoned("time", true),
+        "time" => zoned("time", false),
+        "varchar" => ("character varying", tail),
+        "char" | "bpchar" => ("character", tail),
+        "int" | "int4" | "serial" | "serial4" => ("integer", tail),
+        "int8" | "bigserial" | "serial8" => ("bigint", tail),
+        "int2" | "smallserial" | "serial2" => ("smallint", tail),
+        "bool" => ("boolean", tail),
+        "float8" => ("double precision", tail),
+        "float4" => ("real", tail),
+        "decimal" => ("numeric", tail),
+        _ => return t.to_owned(),
+    };
+    format!("{base}{args}{tail}")
 }
 
 /// SQLite's column affinity for a declared type (datatype3 §3.1).
@@ -743,6 +783,51 @@ mod tests {
         assert_eq!(sqlite_affinity("decimal(10,2)"), "NUMERIC");
         assert_eq!(sqlite_affinity("boolean"), "NUMERIC");
         assert_eq!(sqlite_affinity("double"), "REAL");
+    }
+
+    /// Precision sits between the type and its zone suffix, as PG's
+    /// `format_type` writes it; enum values keep their case and spacing.
+    #[test]
+    fn golden_types_with_precision_and_enum_values() {
+        for (d, declared, catalog) in [
+            (Postgres, "TIMESTAMPTZ(3)", "timestamp(3) with time zone"),
+            (
+                Postgres,
+                "timestamp(3) with time zone",
+                "timestamp(3) with time zone",
+            ),
+            (Postgres, "TIMESTAMP(6)", "timestamp(6) without time zone"),
+            (
+                Postgres,
+                "TIMESTAMP (6) WITHOUT TIME ZONE",
+                "timestamp(6) without time zone",
+            ),
+            (Postgres, "TIMETZ(2)", "time(2) with time zone"),
+            (Postgres, "TIME(0)", "time(0) without time zone"),
+            (Mysql, "ENUM('Draft', 'Live')", "enum('Draft','Live')"),
+        ] {
+            assert_eq!(
+                norm_type(d, declared),
+                norm_type(d, catalog),
+                "{d:?} {declared} vs {catalog}"
+            );
+        }
+        assert_eq!(
+            norm_type(Postgres, "timestamp(3) with time zone"),
+            "timestamp(3) with time zone"
+        );
+        assert_ne!(
+            norm_type(Postgres, "timestamp(3) with time zone"),
+            norm_type(Postgres, "timestamp(3) without time zone")
+        );
+        assert_ne!(
+            norm_type(Mysql, "enum('Draft','Live')"),
+            norm_type(Mysql, "enum('draft','live')")
+        );
+        assert_ne!(
+            norm_type(Mysql, "enum('a b','c')"),
+            norm_type(Mysql, "enum('a  b','c')")
+        );
     }
 
     /// The case-insensitive and case-sensitive text MySQL renders (charset,

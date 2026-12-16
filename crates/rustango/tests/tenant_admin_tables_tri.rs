@@ -206,6 +206,7 @@ async fn database_mode_tenant_admin(backend: Backend) {
         _ => unreachable!("unhandled variant"),
     };
     assert_passkeys_on_tenant_only(&tenant, &registry).await;
+    assert_jobs_on_tenant_only(&tenant, &registry).await;
     let router = tenant_admin(tenant);
     let listed = assert_listed_tables_exist(&router, "tenant admin").await;
     assert!(listed.iter().any(|t| t == "rustango_users"), "{listed:?}");
@@ -265,6 +266,11 @@ async fn single_database_admin(backend: Backend) {
     rustango::auth::passkey::for_user(&pool, 1)
         .await
         .expect("passkey table");
+    // ...and the job tables, so a queue needs no `ensure_table`.
+    #[cfg(feature = "jobs-postgres")]
+    rustango::jobs::DatabaseJobQueue::reclaim_stuck_jobs(&pool, std::time::Duration::ZERO)
+        .await
+        .expect("rustango_jobs");
 }
 
 /// Tenancy `migrate` creates the passkey store on the tenant, never the registry (#2364).
@@ -280,6 +286,29 @@ async fn assert_passkeys_on_tenant_only(tenant: &Pool, registry: &Pool) {
                 .await
                 .is_err(),
             "the registry holds a passkey table"
+        );
+    }
+}
+
+/// `migrate` creates the job tables on the tenant, never the registry.
+#[allow(unused_variables)]
+async fn assert_jobs_on_tenant_only(tenant: &Pool, registry: &Pool) {
+    #[cfg(feature = "jobs-postgres")]
+    {
+        use rustango::jobs::DatabaseJobQueue;
+        let zero = std::time::Duration::ZERO;
+        DatabaseJobQueue::reclaim_stuck_jobs(tenant, zero)
+            .await
+            .expect("tenant rustango_jobs");
+        DatabaseJobQueue::purge_failed_jobs(tenant, zero)
+            .await
+            .expect("tenant rustango_jobs_failed");
+        assert!(
+            matches!(
+                DatabaseJobQueue::reclaim_stuck_jobs(registry, zero).await,
+                Err(rustango::jobs::JobError::TableMissing { .. })
+            ),
+            "the registry holds a jobs table"
         );
     }
 }
@@ -329,6 +358,8 @@ async fn bootstrap_previews_create_their_tables(backend: Backend) {
     tables.extend(["rustango_admin_totp", "rustango_operator_totp"]);
     #[cfg(feature = "passkey")]
     tables.push("rustango_webauthn_credentials");
+    #[cfg(feature = "jobs-postgres")]
+    tables.extend(["rustango_jobs", "rustango_jobs_failed"]);
     for t in &tables {
         rustango::sql::raw_execute_pool(&format!("DROP TABLE {t}"), Vec::new(), &pool)
             .await
@@ -359,6 +390,79 @@ async fn bootstrap_previews_create_their_tables(backend: Backend) {
     assert!(!out.contains("-- bootstrap"), "{out}");
 }
 
+/// A job table an older `ensure_table` made, without the later columns,
+/// indexes or the dead-job table: `migrate` (engine v1) and `dbmigrate
+/// apply` (engine v2) bring it up to date and keep its rows.
+#[allow(unused_variables)]
+async fn migrate_adopts_an_older_jobs_table(backend: Backend) {
+    #[cfg(feature = "jobs-postgres")]
+    for verb in [&["migrate"][..], &["dbmigrate", "apply"]] {
+        use rustango::jobs::DatabaseJobQueue;
+        let tmp = tempfile::tempdir().unwrap();
+        let Some((pool, _, _db)) = fresh(backend, tmp.path(), "jobs").await else {
+            eprintln!("skipping — backend URL unset");
+            return;
+        };
+        // Engine v1 still runs where the server refuses engine v2 (MariaDB).
+        if verb[0] == "dbmigrate"
+            && rustango::testkit::matrix::Needs::EngineV2
+                .unmet(&pool, "migrate_adopts_an_older_jobs_table (dbmigrate)")
+                .await
+        {
+            continue;
+        }
+        let dir = tmp.path().join("app/migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (id, json, now) = match pool.dialect().kind() {
+            rustango::sql::DialectKind::Postgres => {
+                ("BIGSERIAL PRIMARY KEY", "JSONB", "TIMESTAMPTZ")
+            }
+            rustango::sql::DialectKind::Mysql => (
+                "BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY",
+                "JSON",
+                "DATETIME(6)",
+            ),
+            _ => ("INTEGER PRIMARY KEY AUTOINCREMENT", "TEXT", "TEXT"),
+        };
+        let name = if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
+            "VARCHAR(255)"
+        } else {
+            "TEXT"
+        };
+        for sql in [
+            format!(
+                "CREATE TABLE rustango_jobs (id {id}, name {name} NOT NULL, payload {json} NOT NULL, \
+                 attempt INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL, \
+                 run_at {now} NOT NULL, locked_at {now}, locked_by {name}, last_error TEXT, \
+                 created_at {now} NOT NULL)"
+            ),
+            "INSERT INTO rustango_jobs (name, payload, max_attempts, run_at, created_at) \
+             VALUES ('old', '{}', 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00')"
+                .to_owned(),
+        ] {
+            rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
+                .await
+                .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
+        let mut out = Vec::new();
+        let args = verb.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        rustango::manage::migrate::run_with_writer(&pool, &dir, args, &mut out)
+            .await
+            .unwrap_or_else(|e| panic!("{verb:?}: {e}"));
+        let rows: Vec<(String, Option<String>, Option<String>)> = rustango::sql::raw_query_pool(
+            "SELECT name, queue_name, unique_key FROM rustango_jobs",
+            Vec::new(),
+            &pool,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{verb:?}: the columns were not added: {e}"));
+        assert_eq!(rows, [("old".to_owned(), None, None)], "{verb:?}");
+        DatabaseJobQueue::purge_failed_jobs(&pool, std::time::Duration::ZERO)
+            .await
+            .unwrap_or_else(|e| panic!("{verb:?}: no rustango_jobs_failed: {e}"));
+    }
+}
+
 macro_rules! per_backend {
     ($($scenario:ident),* $(,)?) => {
         $(
@@ -386,7 +490,8 @@ macro_rules! per_backend {
 per_backend!(
     database_mode_tenant_admin,
     single_database_admin,
-    bootstrap_previews_create_their_tables
+    bootstrap_previews_create_their_tables,
+    migrate_adopts_an_older_jobs_table
 );
 
 /// The same on a schema-mode tenant, whose `search_path` also reaches `public`.
@@ -421,6 +526,7 @@ async fn schema_mode_tenant_admin() {
     assert!(report.all_ok(), "{report:?}");
     let tenant = pools.scoped_pool(&org).await.unwrap();
     assert_passkeys_on_tenant_only(&tenant, &registry).await;
+    assert_jobs_on_tenant_only(&tenant, &registry).await;
     let router = tenant_admin(tenant);
     let listed = assert_listed_tables_exist(&router, "schema-mode tenant admin").await;
     assert_no_registry_tables(&listed);

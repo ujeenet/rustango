@@ -84,6 +84,16 @@ pub enum TenancyError {
     #[error("tenant `{slug}` is in maintenance: its migrations must be run")]
     Maintenance { slug: String },
 
+    /// A schema tenant's login role is missing or lacks its rights, and
+    /// this path (a job worker, a sweep) never sets it up: that writes to
+    /// the registry.
+    #[error(
+        "tenant role `{role}` of `{slug}` may not use its schema yet; background work \
+         never sets it up: run `ensure-tenant-roles --tenant {slug}`"
+    )]
+    #[non_exhaustive]
+    RoleNotReady { slug: String, role: String },
+
     /// A schema-mode tenant where only database mode works: a non-Postgres
     /// backend, or a database-mode-only path.
     #[error(
@@ -127,6 +137,10 @@ pub enum TenancyError {
     )]
     #[non_exhaustive]
     OpenHeaderResolver { header: String },
+
+    /// A tenant login could not be derived, parsed or managed.
+    #[error(transparent)]
+    Login(#[from] super::logins::LoginError),
 
     /// A role or grant change the anti-escalation rule refused.
     #[error(transparent)]
@@ -199,6 +213,8 @@ impl TenancyError {
                         .to_owned(),
                 )
             }
+            // Login errors carry no driver text: a failed step keeps its code only.
+            Self::Login(_) => Some(self.to_string()),
             _ => None,
         }
     }

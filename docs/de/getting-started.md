@@ -2,6 +2,8 @@
 
 Diese Anleitung führt dich von einem leeren Verzeichnis bis zu einem deployten Blog: Beiträge, eine Admin-Oberfläche, eine JSON-API mit Registrierung und Login (JWT) und Tests. Von Anfang bis Ende.
 
+[![Erst ansehen: ein Rustango-Projekt anlegen (Video)](https://img.youtube.com/vi/0qRGwJnlBQs/hqdefault.jpg)](https://youtu.be/0qRGwJnlBQs)
+
 > **Dauer:** ~45 Minuten für die komplette Tour, ~10 Minuten, wenn du es nur laufen sehen willst.
 >
 > **Lauffähige Version:** Jeder Schritt unten ist in einem getesteten, kompilierbaren Beispiel unter [`crates/rustango/examples/getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog) nachgebildet. Falls ein Schritt jemals seltsam aussieht, vergleiche ihn damit.
@@ -43,6 +45,8 @@ steht auch für sich. Wo ein Begriff echte Arbeit leistet, erklärt ihn das
 ```bash
 rustc --version    # should print 1.94+
 ```
+
+Auf einer älteren Toolchain kann ein frisches `Cargo.lock` ein Dependency-Release wählen, das ein neueres Rust braucht. Setzen Sie `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback`, wenn Sie die Lock-Datei erzeugen, und Cargo wählt die neuesten Releases, die Ihre Toolchain bauen kann.
 
 ### Datenbank wählen
 
@@ -160,7 +164,7 @@ MySQL (`utf8mb4_0900_ai_ci`) ignoriert Groß-/Kleinschreibung und Akzente:
 `.eq("/About")` trifft `/about`, und eine `unique`-Spalte lehnt `Hero` neben `hero`
 ab, anders als PostgreSQL und SQLite. `utf8mb4_0900_as_cs` vergleicht wie diese.
 Meide eine `_bin`-Kollation: Der Treiber kann ihre Textspalten nicht als `String`
-lesen. `manage check --deploy` warnt vor beidem.
+lesen. `manage check --deploy` warnt vor beidem. Die eigene Verbindungs-Kollation des Pools (`utf8mb4_unicode_ci`) gilt nur für Literale: Die Kollation einer Spalte entscheidet über `=` und `unique`.
 
 ---
 
@@ -178,7 +182,7 @@ Das ergänzt den `cargo rustango ...`-Unterbefehl global. Bestätige, dass er vo
 cargo rustango --help
 ```
 
-Die Version des Scaffolders ist die, die dein Projekt pinnt — installierst du den neuesten, bekommst du das neueste rustango. Um ein Projekt auf einem älteren Release zu generieren, installiere stattdessen jenen Generator (`cargo install cargo-rustango --version 0.95.0`) — siehe [Scaffolding](scaffolding.md#die-version-des-generators-ist-die-die-dein-projekt-bekommt).
+Die Version des Scaffolders ist die, die dein Projekt pinnt — installierst du den neuesten, bekommst du das neueste rustango. Um ein Projekt auf einem älteren Release zu generieren, installiere stattdessen jenen Generator (`cargo install cargo-rustango --version 0.96.0`) — siehe [Scaffolding](scaffolding.md#die-version-des-generators-ist-die-die-dein-projekt-bekommt).
 
 ---
 

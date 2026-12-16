@@ -128,7 +128,9 @@ Todo se controla con `#[serializer(...)]` en cada campo. El conjunto completo:
 | `skip` | `Default::default()` — lo asignas tú mismo | sí | no |
 | `method = "fn"` | llama a `Self::fn(&model)` | sí | no |
 | `nested` | recorre una FK → `Child::from_model(parent)` | sí | no |
-| `nested(strict)` | igual, pero entra en pánico si la FK no fue cargada | sí | no |
+| `nested(strict)` | igual, pero `from_model` entra en pánico si la FK no fue cargada (un ViewSet renderiza `null` en su lugar) | sí | no |
+| `requires_perm = "codename"` | salida y entrada solo para un llamante que tenga el codename; ver [ViewSets](viewsets.md) | según el llamante | según el llamante |
+| `method = "fn", context` | el método recibe también al llamante: `fn(&Model, &SerializerContext)` | sí | no |
 | `many = ChildSer` | inicializa `Vec::new()`; rellena vía `set_<field>(&[Child])` | sí | no |
 | `slug = "name"` | clona `model.<source>.value()?.name` | sí | no |
 | `validate = "fn"` | validador por campo ejecutado por `validate(&self)` | n/a | n/a |
@@ -529,6 +531,14 @@ El archivo va a `src/post_serializer.rs`; `--model` vale `Post` por defecto, y
 un archivo existente nunca se sobrescribe. Luego registra el módulo: `pub mod
 post_serializer;` en `src/lib.rs` (o `mod post_serializer;` en `src/main.rs`
 cuando el proyecto no tiene `lib.rs`). El comando imprime la línea a añadir.
+
+---
+
+## Permisos, contexto y prefetch
+
+Dos cosas necesitan la feature `tenancy`. `#[serializer(requires_perm = "codename")]` deja el campo fuera de la salida salvo que el usuario conectado tenga el codename, y una escritura que lo envía es un `403`. `#[serializer(method = "fn", context)]` recibe un `SerializerContext` con el usuario y sus codenames. Ambos leen el usuario que un ViewSet toma de la petición; sin `tenancy` no existe, así que un campo `requires_perm` siempre está oculto y una escritura que lo envía siempre es `403`, incluso para un superusuario. `context` tampoco ve usuario. Úsalos con un ViewSet en `tenant_router` (consulta [ViewSets](viewsets.md)).
+
+Un campo `nested` o `many` lee relaciones que la consulta ya cargó: añade `select_related` / `prefetch_related` en el ViewSet (consulta [ViewSets](viewsets.md)); una relación no cargada se muestra como `null` o lista vacía.
 
 ---
 

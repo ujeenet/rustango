@@ -2,7 +2,7 @@
 {% block title %}
     {{ model.label | default(value=model.name) }} #{{ pk }} — rustango admin
 {% endblock title %}
-{% block body %}
+{% block breadcrumbs %}
     <nav class="breadcrumb" aria-label="breadcrumb">
         <ol>
             <li>
@@ -11,38 +11,42 @@
             <li>
                 <a href="{{ admin_prefix }}/{{ model.table }}">{{ model.label_plural | default(value=model.name) }}</a>
             </li>
-            <li>
-                <strong>#{{ pk }}</strong>
-            </li>
         </ol>
     </nav>
-    <h1>
-        {{ model.label | default(value=model.name) }} <small>#{{ pk }}</small>
-    </h1>
-    <dl>
-        {% for cell in cells %}
-            <dt>{{ cell.label }}</dt>
-            <dd>
-                {{ cell.value | safe }}
-            </dd>
-        {% endfor %}
-    </dl>
+{% endblock breadcrumbs %}
+{% block page_title %}
+    <h1>{{ model.label | default(value=model.name) }} <small>#{{ pk }}</small></h1>
+    <p class="meta"><code>{{ model.table }}</code></p>
+{% endblock page_title %}
+{% block topbar_actions %}
     {% if read_only %}
-        <p>
-            <em>This table is read-only.</em>
-        </p>
+        <span class="badge b-neutral">read-only</span>
     {% else %}
-        <div class="action-row">
-            <a class="btn btn-primary"
-               href="{{ admin_prefix }}/{{ model.table }}/{{ pk_path }}/edit">Edit</a>
-            <form method="post"
-                  action="{{ admin_prefix }}/{{ model.table }}/{{ pk_path }}/delete"
-                  data-confirm="Delete this row?">
-                {{ csrf_input | safe }}
-                <button type="submit" class="btn btn-danger">Delete</button>
-            </form>
-        </div>
+        <form method="post"
+              class="inline-form"
+              action="{{ admin_prefix }}/{{ model.table }}/{{ pk_path }}/delete"
+              data-confirm="Delete this row?" data-confirm-label="Delete">
+            {{ csrf_input | safe }}
+            <button type="submit" class="btn btn-danger btn-sm"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>Delete</button>
+        </form>
+        <a class="btn btn-primary btn-sm"
+           href="{{ admin_prefix }}/{{ model.table }}/{{ pk_path }}/edit"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>Edit</a>
     {% endif %}
+{% endblock topbar_actions %}
+{% block body %}
+<div class="record-layout">
+<div class="record-main">
+    <section class="card record-fields">
+        <div class="card-head"><h2>Fields</h2></div>
+        <dl>
+            {% for cell in cells %}
+                <dt>{{ cell.label }}</dt>
+                <dd>
+                    {{ cell.value | safe }}
+                </dd>
+            {% endfor %}
+        </dl>
+    </section>
     {% include "_inline_panels.html" %}
     {% if user_roles_panel %}
         <section class="user-roles-panel">
@@ -96,8 +100,18 @@
             </p>
         </section>
     {% endif %}
+</div>
+<aside class="record-side">
+    <section class="card side-card">
+        <div class="card-head"><h2>Details</h2></div>
+        <dl class="facts">
+            <dt>ID</dt><dd class="mono">{{ pk }}</dd>
+            <dt>Table</dt><dd class="mono">{{ model.table }}</dd>
+            <dt>Audit</dt><dd>{% if audit_tracked | default(value=false) %}<span class="badge b-success">Tracked</span>{% else %}<span class="badge b-neutral">Not tracked</span>{% endif %}</dd>
+        </dl>
+    </section>
     {% if audit_entries %}
-        <section class="audit-trail">
+        <section class="audit-trail card side-card">
             <h2>
                 Audit trail
                 {% if audit_entries | length > 0 and can_view_audit %}
@@ -126,4 +140,6 @@
             {% endif %}
         </section>
     {% endif %}
+</aside>
+</div>
 {% endblock body %}

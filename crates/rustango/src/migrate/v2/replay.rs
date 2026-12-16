@@ -627,7 +627,7 @@ fn add_column(
             "add_column cannot carry an FK: add the column, an index on it, then add_fk",
         ));
     }
-    if !c.nullable && !c.has_default() && fill.is_none() && !created_here.contains(&table) {
+    if c.required() && fill.is_none() && !created_here.contains(&table) {
         return Err(coded(
             Code::Fill,
             at,

@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::core::Column as _;
-use crate::sql::server::{SiblingName, SiblingRights};
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+use crate::sql::server::ServerHost;
+use crate::sql::server::{Rights, SiblingName};
 use crate::sql::FetcherPool as _;
 use crate::sql::{Pool, SchemaAliasError};
 
@@ -100,40 +102,21 @@ impl ServerPlace {
     #[cfg(feature = "postgres")]
     fn of_pg(o: &sqlx::postgres::PgConnectOptions) -> Self {
         let db = o.get_database().unwrap_or(o.get_username());
-        Self(format!(
-            "{}:{}/{db}",
-            crate::sql::pg_dial_host(o).to_ascii_lowercase(),
-            o.get_port()
-        ))
+        Self(format!("{}/{db}", ServerHost::of_pg(o).as_str()))
     }
 
     #[cfg(feature = "mysql")]
     fn of_mysql(o: &sqlx::mysql::MySqlConnectOptions) -> Self {
-        match o.get_socket() {
-            Some(socket) => Self(socket.to_string_lossy().into_owned()),
-            None => Self(format!(
-                "{}:{}",
-                o.get_host().to_ascii_lowercase(),
-                o.get_port()
-            )),
-        }
+        Self(ServerHost::of_mysql(o).as_str().to_owned())
     }
 
     /// The place of database `database` on a saved server, as a pool on
     /// it reads it; `None` on SQLite.
     pub(crate) fn of_server(server: &super::DbServer, database: &str) -> Option<Self> {
-        let host = server
-            .host
-            .as_deref()
-            .unwrap_or("localhost")
-            .to_ascii_lowercase();
+        let host = server.server_host()?;
         match server.backend {
-            BackendKind::MySql => Some(Self(format!("{host}:{}", server.port.unwrap_or(3306)))),
-            BackendKind::Postgres => Some(Self(format!(
-                "{host}:{}/{database}",
-                server.port.unwrap_or(5432)
-            ))),
-            BackendKind::Sqlite => None,
+            BackendKind::Postgres => Some(Self(format!("{}/{database}", host.as_str()))),
+            _ => Some(Self(host.as_str().to_owned())),
         }
     }
 
@@ -375,6 +358,56 @@ pub(crate) async fn claimed_by_schema(
         .collect())
 }
 
+/// The siblings of schema tenant `schema` that exist, as its login's plan
+/// takes them: per-tenant ones once the registry holds their claim, shared
+/// ones read-only. One not made or claimed yet gets its grants from the
+/// run that claims and makes it.
+///
+/// # Errors
+/// Driver errors.
+#[cfg(feature = "postgres")]
+pub(crate) async fn schema_tenant_siblings(
+    registry: &Pool,
+    schema: &str,
+) -> Result<
+    (
+        Vec<super::logins::OwnSibling>,
+        Vec<super::logins::SharedSibling>,
+    ),
+    TenancyError,
+> {
+    use super::logins::{OwnSibling, SharedSibling};
+    let shared: Vec<String> = crate::sql::schema_alias::schema_alias_rule()
+        .map(|r| r.shared().map(|s| s.as_str().to_owned()).collect())
+        .unwrap_or_default();
+    let names = crate::sql::schema_alias::names_cached(schema);
+    let siblings = names.siblings();
+    // Only per-tenant siblings have claims: a registry not yet migrated to
+    // the claims table still serves tenants the rule gives none.
+    let claimed = if siblings.iter().any(|sib| !shared.iter().any(|s| s == sib)) {
+        claimed_by_schema(registry, schema).await?
+    } else {
+        Vec::new()
+    };
+    let (mut own, mut common) = (Vec::new(), Vec::new());
+    for sib in siblings {
+        let is_shared = shared.iter().any(|s| s == sib);
+        if !is_shared && !claimed.iter().any(|c| c == sib) {
+            continue;
+        }
+        let name = SiblingName::new(sib)?;
+        if !crate::migrate::places::sibling_exists(registry, &name).await? {
+            continue;
+        }
+        if is_shared {
+            common.push(SharedSibling::shared(name));
+        } else {
+            own.push(OwnSibling::claimed(name));
+        }
+    }
+    Ok((own, common))
+}
+
 /// The wants `claims` (one tenant's) lack. A logical name claimed as
 /// another name or place means the rule changed: refused.
 fn unclaimed(
@@ -506,7 +539,7 @@ async fn claim(registry: &Pool, rows: Vec<TenantSibling>) -> Result<(), TenancyE
 #[derive(Debug, Clone)]
 pub(crate) struct SiblingGrant {
     pub(crate) to: crate::sql::ServerAccount,
-    pub(crate) rights: SiblingRights,
+    pub(crate) rights: Rights,
 }
 
 /// Whether `prepare` may take a sibling that exists already.
@@ -568,7 +601,7 @@ pub(crate) async fn prepare(
     for w in &wants {
         taken.check(&w.physical)?;
     }
-    super::rights::RightsReport::for_siblings(tenant, &siblings, SiblingRights::Migrate)
+    super::rights::RightsReport::for_siblings(tenant, &siblings, Rights::Migrate)
         .await?
         .require("the migrating login cannot create or migrate the tenant's siblings")?;
     // Schema mode: a schema tenant created before its claim still owns its schema.
@@ -668,34 +701,32 @@ async fn grant_siblings(
     siblings: &[SiblingName],
     grant: &SiblingGrant,
 ) -> Result<(), TenancyError> {
+    use crate::sql::logins::{At, Grant, GrantTarget, ServerCaps};
+    let (Some(e), Some(caps)) = (pool.dialect().logins(), ServerCaps::read(pool).await?) else {
+        return Ok(());
+    };
+    let shared = existing_shared(pool, rule).await?;
+    let wanted = siblings
+        .iter()
+        .map(|s| (s, grant.rights))
+        .chain(shared.iter().map(|s| (s, Rights::Read)));
     let mut stmts: Vec<String> = Vec::new();
-    match pool.dialect().kind() {
-        crate::sql::DialectKind::Mysql => {
-            let d = crate::sql::MySql;
-            stmts.extend(
-                siblings
-                    .iter()
-                    .map(|s| d.grant_sibling_sql(&s.grant_target(), grant.rights, &grant.to)),
-            );
-            for s in existing_shared(pool, rule).await? {
-                stmts.push(d.grant_sibling_sql(&s.grant_target(), SiblingRights::Read, &grant.to));
-            }
+    for (s, rights) in wanted {
+        let on = GrantTarget::Sibling {
+            name: s.clone(),
+            home: At::Server,
+        };
+        let g = Grant::new(on, rights);
+        // What this login may grant on what exists there; Postgres only.
+        if let Some(q) = e.grantable_sql(&g, &[]) {
+            let rows: Vec<(String, String, String)> =
+                crate::sql::raw_query_pool(&q.stmt.sql, q.stmt.params().to_vec(), pool).await?;
+            stmts.extend(e.object_grants_sql(&g, &grant.to, &rows));
         }
-        #[cfg(feature = "postgres")]
-        crate::sql::DialectKind::Postgres => {
-            use super::schema_role::sibling_grants;
-            for s in siblings {
-                stmts.extend(sibling_grants(s.as_str(), &grant.to.user, grant.rights));
-            }
-            for s in existing_shared(pool, rule).await? {
-                stmts.extend(sibling_grants(
-                    s.as_str(),
-                    &grant.to.user,
-                    SiblingRights::Read,
-                ));
-            }
-        }
-        _ => {}
+        let sql = e
+            .grant_sql(&caps, &g, &grant.to)
+            .map_err(|e| TenancyError::Validation(e.to_string()))?;
+        stmts.extend(sql.into_iter().map(|g| g.sql));
     }
     for sql in &stmts {
         crate::sql::raw_execute_pool(sql, Vec::new(), pool)
@@ -743,7 +774,8 @@ pub(crate) fn forget_claims(slug: &str) -> Result<crate::core::DeleteQuery, Tena
 /// the whole run before anything is written. Returns the claims added.
 ///
 /// A tenant whose URL cannot be read or whose names the rule refuses is
-/// left to its own run, whose `prepare` refuses it.
+/// left to its own run, whose `prepare` refuses it. So is a database
+/// tenant with every name claimed: its URL is not looked up.
 ///
 /// # Errors
 /// [`SchemaAliasError::Collision`], [`SchemaAliasError::RuleChanged`],
@@ -770,6 +802,10 @@ pub(crate) async fn backfill<DB: TenantDb>(
         .collect();
     let mut rows = Vec::new();
     for org in Org::objects().fetch(registry).await? {
+        let mine: Vec<&TenantSibling> = claims.iter().filter(|c| c.org_slug == org.slug).collect();
+        if all_claimed(&rule, &org, &mine) {
+            continue;
+        }
         let (place, own, claim_own) = match claim_target(pools, &org, registry_place.as_ref()).await
         {
             Ok(Some(target)) => target,
@@ -795,7 +831,6 @@ pub(crate) async fn backfill<DB: TenantDb>(
         for w in &wants {
             taken.check(&w.physical)?;
         }
-        let mine: Vec<&TenantSibling> = claims.iter().filter(|c| c.org_slug == org.slug).collect();
         for w in unclaimed(&place, &wants, &mine)? {
             let key = (scope.key(place.as_str()).to_owned(), w.physical.clone());
             if let Some(other) = owner.get(&key).filter(|o| **o != org.slug) {
@@ -808,6 +843,19 @@ pub(crate) async fn backfill<DB: TenantDb>(
     let added = rows.len();
     claim(registry, rows).await?;
     Ok(added)
+}
+
+/// Whether a database tenant already claims every name `rule` gives it, so
+/// the backfill skips its URL lookup; its own run still checks them.
+fn all_claimed(
+    rule: &crate::sql::schema_alias::SchemaAliasRule,
+    org: &Org,
+    mine: &[&TenantSibling],
+) -> bool {
+    let has = |logical: Option<&str>| mine.iter().any(|c| c.logical.as_deref() == logical);
+    org.storage_mode == StorageMode::Database
+        && (org.backend_kind != BackendKind::MySql || has(None))
+        && rule.per_tenant().all(|l| has(Some(l)))
 }
 
 /// Where `org`'s names live, its own name, and whether that is claimed:
@@ -823,18 +871,19 @@ async fn claim_target<DB: TenantDb>(
     if org.storage_mode == StorageMode::Schema {
         return Ok(registry_place.map(|p| (p.clone(), org.effective_schema().to_owned(), true)));
     }
-    let url = pools.resolved_database_url(org).await?;
-    let Some(place) = ServerPlace::of_url(&url) else {
+    let login = pools.pool_login(org).await?;
+    let url = login.url();
+    let Some(place) = ServerPlace::of_url(url) else {
         return Ok(None);
     };
-    let own = super::db_identity::url_database(&url).ok_or_else(|| {
+    let own = super::db_identity::url_database(url).ok_or_else(|| {
         TenancyError::Validation(format!(
             "tenant `{}`'s database URL names no database, so its siblings are unknown",
             org.slug
         ))
     })?;
     // A Postgres database tenant's siblings are schemas inside its database.
-    let claim_own = BackendKind::of_url(&url) == Some(BackendKind::MySql);
+    let claim_own = BackendKind::of_url(url) == Some(BackendKind::MySql);
     Ok(Some((place, own, claim_own)))
 }
 
@@ -912,20 +961,23 @@ pub(crate) async fn check_unique(
         }
     }
     if new.claim_own {
-        refuse_unclaimed_sibling(registry, secrets, &rule, &claims, scope, new).await?;
+        refuse_unclaimed_names(registry, secrets, &rule, &claims, scope, new, &wants).await?;
     }
     Ok(())
 }
 
-/// Refuse `new`'s own name when it is a sibling the rule renders for an
-/// existing tenant that has not claimed it yet (its run claims it later).
-async fn refuse_unclaimed_sibling(
+/// Refuse a name of `new` that an existing tenant owns but has not claimed
+/// yet (its run claims it later): `new`'s own name as one of its rendered
+/// siblings, or a sibling of `new` as its own database (off the pattern,
+/// it never claims one), which `new`'s first run would adopt.
+async fn refuse_unclaimed_names(
     registry: &Pool,
     secrets: &super::TenantSecrets,
     rule: &crate::sql::schema_alias::SchemaAliasRule,
     claims: &[TenantSibling],
     scope: Scope,
     new: &NewTenant,
+    wants: &[Want],
 ) -> Result<(), TenancyError> {
     use super::secrets::SecretsResolver as _;
     let registry_place = ServerPlace::of_pool(registry);
@@ -958,10 +1010,17 @@ async fn refuse_unclaimed_sibling(
         let Some((place, own)) = target else {
             continue;
         };
-        if scope.key(place.as_str()) == scope.key(new.place.as_str())
-            && rule.rendered_siblings(&own).contains(&new.own)
-        {
+        if scope.key(place.as_str()) != scope.key(new.place.as_str()) {
+            continue;
+        }
+        if rule.rendered_siblings(&own).contains(&new.own) {
             return Err(taken_by_other(new.own.clone(), &org.slug).into());
+        }
+        if wants
+            .iter()
+            .any(|w| w.logical.is_some() && w.physical == own)
+        {
+            return Err(taken_by_other(own, &org.slug).into());
         }
     }
     Ok(())

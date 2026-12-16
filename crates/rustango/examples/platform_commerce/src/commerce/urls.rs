@@ -27,7 +27,7 @@ use axum::Router;
 use rustango::core::Model as _;
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
 use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
-use rustango::jobs::{DatabaseJobQueue, JobQueue as _};
+use rustango::jobs::{DatabaseJobQueue, JobQueue as _, JobSink as _};
 use rustango::sql::Pool;
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::api::viewset::ViewSet;

@@ -14,7 +14,7 @@ Socket testbar.
 > [Glossar](glossary.md).
 
 > **Quelle:** `rustango::testkit::client` (`TestClient`, `TestResponse`) — braucht
-> das Feature `admin`, weil es einen `axum::Router` umhüllt. `rustango::testkit::db`
+> das Feature `admin` oder das kleine `test-client`, weil es einen `axum::Router` umhüllt. `rustango::testkit::db`
 > (`with_rollback`) ist ungegated. `rustango::testkit::assertions` wird immer
 > kompiliert, aber seine Response-Helfer (`assert_status_2xx`, `assert_redirects`,
 > `assert_cookie_set`, …) brauchen ein HTTP-Feature wie `admin` oder `manage`.
@@ -155,6 +155,21 @@ async fn create_then_list() {
 
 Dies ist der [ViewSets](viewsets.md)-Test aus jenem Leitfaden — derselbe `TestClient`.
 
+### Ein Szenario, drei Backends
+
+`tri_dialect_test!` fächert eine Liste von Szenariofunktionen in einen `#[tokio::test]` pro Backend auf. Jedes Szenario ist eine `async fn(&Pool)`:
+
+```rust
+tri_dialect_test! {
+    model: Account,
+    scenarios: [credits_the_balance, refuses_a_negative_balance],
+}
+```
+
+Das erzeugt `tri_postgres::credits_the_balance`, `tri_mysql::credits_the_balance` und `tri_sqlite::credits_the_balance` und so weiter. Jeder Test nimmt ein gemeinsames Lock, öffnet sein Backend, legt die Tabelle des Modells aus seinem Schema an und ruft das Szenario auf. `setup: path` anstelle von `model:` führt Ihre eigene `async fn(&Pool)` aus, und `sqlite: file` gibt SQLite eine dateibasierte Datenbank.
+
+Die Backends hängen an den Features von **rustango**, nicht an denen Ihrer App: Ein rustango-Build ohne `mysql` hat gar keine MySQL-Tests, statt Tests, die überspringen. Ein Backend, das gebaut ist, aber keine URL hat (`DATABASE_URL` für PostgreSQL, `MYSQL_TEST_URL` für MySQL), überspringt, und eine gesetzte, aber nicht erreichbare URL lässt den Test fehlschlagen. SQLite läuft immer, im Speicher. Nutzen Sie `by_dialect!` in einem Szenario für eine Assertion, die je Backend abweicht; ein fehlender Arm kompiliert nicht. Das Makro braucht das Feature `testkit`.
+
 ---
 
 ## Datenbanktests mit Rollback
@@ -223,8 +238,8 @@ gelaufen ist. Gut zu wissen, bevor du ein grünes Ergebnis als Abdeckung liest.
 | Variable | Suites | Was sie brauchen |
 |---|---:|---|
 | *(keine)* | 236 | Nichts — eine In-Memory- oder temporäre Datei-SQLite. Laufen immer. |
-| `DATABASE_URL` | 229 | Ein erreichbarer PostgreSQL-Server. |
-| `MYSQL_TEST_URL` | 161 | Ein erreichbarer MySQL-8+-Server. **Nicht** `DATABASE_URL`. |
+| `DATABASE_URL` | 242 | Ein erreichbarer PostgreSQL-Server. |
+| `MYSQL_TEST_URL` | 175 | Ein erreichbarer MySQL-8+-Server. **Nicht** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 2 | Ein erreichbares Redis. |
 
 Eine Suite, die zwei Variablen liest, wird unter beiden gezählt, die Spalte

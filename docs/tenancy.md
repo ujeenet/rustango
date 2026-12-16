@@ -201,7 +201,10 @@ Migrations, provisioning, manage verbs and the operator console keep the
 registry login. A tenant pool reads and writes rows, but creates nothing: no
 table, trigger, function or temporary object. For DDL at runtime, such as a
 jobs table, use `pools.ddl_pool(&org)`: the registry login on the tenant's
-schema.
+schema. The tenant role can use what any login makes there or in the
+tenant's sibling schemas: each login grants it its own tables, now and later,
+on its first pool for the tenant. Migration ledgers stay read-only to it,
+whichever login makes them.
 
 - The registry login needs `CREATEROLE`
   (`ALTER ROLE <login> CREATEROLE`); the CLI and the server refuse to start
@@ -224,6 +227,11 @@ schema.
   Pools log in with whichever the role has. Then run `ensure-tenant-roles`
   and, once it is done, drop the old value. A pool never resets a password
   itself, so two processes on different secrets never undo each other.
+  Cost: while the old value is set, each pool on a derived login is rebuilt
+  once per `org_change_settles_within` (one connect per tenant and pool).
+  Database-mode tenants have their own logins too, on PostgreSQL and MySQL;
+  SQLite tenants have none, only a file. See
+  [a tenant's own login](tenant-databases.md#5-a-tenants-own-login).
 - `pg_hba.conf` must let these roles log in like the registry login. Behind
   PgBouncer, give it an `auth_query` so it can authenticate them. PgBouncer
   keeps one server pool per user, so each active tenant gets its own:

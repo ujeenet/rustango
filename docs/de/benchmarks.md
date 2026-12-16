@@ -19,6 +19,8 @@ Artikel mit Diagrammen (Englisch):
 [Benchmark Round 2: Rust, Go and the Rust Frameworks, Profiled](https://im-fullstack.dev/blog/benchmark-round-2-rust-go-rust-frameworks-profiled)
 und [Runde 1](https://im-fullstack.dev/blog/fair-benchmark-rust-go-python-laravel-wordpress).
 
+> **Welches Rustango.** Beide Runden liefen mit Rustango 0.60.x (sqlx 0.8, Tera 1). Das aktuelle Release 0.95.0 nutzt sqlx 0.9 und Tera 2 und wurde nicht erneut gemessen; lesen Sie die Zahlen als Richtwert, nicht als Werte dafür.
+
 ## Zusammenfassung
 
 - **Nicht gecachte Seiten.** Rustango auf actix-web und auf axum sind die zwei

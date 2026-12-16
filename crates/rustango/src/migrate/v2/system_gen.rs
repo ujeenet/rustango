@@ -50,6 +50,11 @@ pub(super) const APP_IDS: &[(&str, &str)] = &[
     ("rustango_sso_invites", "rustango_sso_policy_models"),
     ("rustango_sso_landing_rules", "rustango_sso_policy_models"),
     ("rustango_sso_links", "rustango_sso_link"),
+    // Apart from the columns: the table needs `tenancy`, the columns do not.
+    (
+        "rustango_sso_pending_signups",
+        "rustango_tenancy_sso_pending_signups",
+    ),
     ("rustango_sso_providers", "rustango_sso_provider"),
     (
         "rustango_sso_shared_overrides",
@@ -67,6 +72,7 @@ pub(super) const APP_IDS: &[(&str, &str)] = &[
     ("rustango_used_jti", "rustango_tenancy_used_jti_registry"),
     ("rustango_user_permissions", "rustango_tenancy_permissions"),
     ("rustango_user_roles", "rustango_tenancy_permissions"),
+    ("rustango_user_totp", "rustango_tenancy_user_totp"),
     ("rustango_users", "rustango_tenancy_auth"),
 ];
 
@@ -80,8 +86,50 @@ pub(super) fn app_id(table: &str) -> Option<&'static str> {
 /// apps stay, as deployed ledgers hold their ids.
 const GATED_COLUMNS: &[(&str, &str, &str)] = &[
     ("rustango_admin_users", "email", "rustango_admin_sso"),
+    ("rustango_admin_users", "joined_at", "rustango_admin_joined"),
+    (
+        "rustango_orgs",
+        "login_generation",
+        "rustango_tenancy_org_login_generation",
+    ),
     ("rustango_roles", "managed", "rustango_tenancy_role_managed"),
+    (
+        "rustango_shared_sso_providers",
+        "pages",
+        "rustango_tenancy_sso_registry_pages",
+    ),
+    (
+        "rustango_shared_sso_providers",
+        "central_callback",
+        "rustango_tenancy_sso_registry_central",
+    ),
+    (
+        "rustango_shared_sso_providers",
+        "signup_approval",
+        "rustango_tenancy_sso_signup_approval_registry",
+    ),
+    (
+        "rustango_sso_providers",
+        "pages",
+        "rustango_sso_provider_pages",
+    ),
+    (
+        "rustango_sso_providers",
+        "signup_approval",
+        "rustango_sso_signup_approval",
+    ),
+    (
+        "rustango_sso_shared_overrides",
+        "pages",
+        "rustango_sso_policy_pages",
+    ),
+    (
+        "rustango_sso_shared_overrides",
+        "signup_approval",
+        "rustango_sso_signup_approval",
+    ),
     ("rustango_users", "email", "rustango_sso"),
+    ("rustango_users", "joined_at", "rustango_auth_joined"),
 ];
 
 /// Indexes the framework made outside its models before they were declared
@@ -105,7 +153,7 @@ pub(crate) fn generate() -> Result<Vec<(String, String, String)>, LoadError> {
     let mut owner: BTreeMap<String, (String, Target)> = BTreeMap::new();
     for e in inventory::iter::<crate::core::ModelEntry> {
         let t = e.schema.table;
-        if !t.starts_with(super::super::make::FRAMEWORK_PREFIX)
+        if !crate::migrate::library::TableOwner::is_framework(t)
             || !e.schema.managed
             || e.schema.is_view
         {
@@ -136,13 +184,21 @@ pub(crate) fn generate() -> Result<Vec<(String, String, String)>, LoadError> {
                     .iter()
                     .filter(|i| i.columns == [c.column.clone()])
                     .collect();
+                col.2.insert(format!("{app}:0001_initial"));
+                if let Some((.., from)) = super::BACKFILLED
+                    .iter()
+                    .find(|b| b.0 == t.name && b.1 == c.column)
+                {
+                    assert!(own.is_empty(), "a backfilled column has no index");
+                    col.1.extend(backfill_ops(&t.name, c, from));
+                    continue;
+                }
                 let mut op = json!({"op": "adopt_column", "table": t.name,
                     "column": super::super::make::field_json(c, None)});
                 if !own.is_empty() {
                     op["indexes"] = serde_json::to_value(&own).expect("indexes");
                 }
                 col.1.push(op);
-                col.2.insert(format!("{app}:0001_initial"));
                 continue;
             }
             let fk = state
@@ -208,6 +264,38 @@ pub(crate) fn generate() -> Result<Vec<(String, String, String)>, LoadError> {
             Ok((app, "0001_initial".to_owned(), text))
         })
         .collect()
+}
+
+/// A [`super::BACKFILLED`] column's ops. Adopted (added if missing) with no
+/// default: SQLite refuses `now`, PG/MySQL would stamp every old row. Given
+/// its default before the copy, so rows old writers insert meanwhile get it,
+/// then NOT NULL. A column engine v1 made already is adopted as it ends.
+fn backfill_ops(table: &str, c: &super::super::state::ColumnDef, from: &str) -> Vec<Value> {
+    let col = &c.column;
+    let mut bare = c.clone();
+    bare.nullable = true;
+    bare.default = None;
+    bare.portable_default = None;
+    let mut defaulted = c.clone();
+    defaulted.nullable = true;
+    let alter = |a, b| {
+        json!({"op": "alter_column", "table": table, "column": col,
+            "changes": super::super::make::changes(a, b)})
+    };
+    vec![
+        json!({"op": "adopt_column", "table": table,
+            "column": super::super::make::field_json(&bare, None)}),
+        alter(&bare, &defaulted),
+        json!({"op": "data_sql", "id": format!("{col}_v1"),
+            "tables": {"read": [table], "write": [format!("{table}.{col}")]},
+            "up": {"any": format!(
+                "UPDATE {{{{t:{table}}}}} SET {{{{c:{col}}}}} = {{{{c:{from}}}}} \
+                 WHERE {{{{c:{col}}}}} IS NULL")},
+            "down": {"noop": "the copy fills only NULLs, so a re-run is safe"},
+            "allow": [{"code": super::super::Code::Noop.as_str(),
+                "reason": "adopt_column keeps the column on rollback"}]}),
+        alter(&defaulted, c),
+    ]
 }
 
 /// The ops by name, each after the tables its FKs point at in this app.

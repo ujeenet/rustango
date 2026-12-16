@@ -1,5 +1,7 @@
 # Die Administrationsoberfläche
 
+> **Demo-Video:** [Die Admin-Oberfläche in 8 Minuten](https://www.youtube.com/watch?v=JYdRTRmiBA0) (Englisch): zwei Models mit admin-Block, Migrationen und Demodaten, Anmeldung, Filter, ein Formularfehler korrigiert und gespeichert, eine Sammelaktion und ein Staff-Admin mit weniger Rechten.
+
 **Rustango** erzeugt eine vollständige Admin-Oberfläche aus deinen Modellen — ein
 fertiges Backoffice zum Durchsuchen und Bearbeiten deiner Daten, aber mit
 **null Boilerplate pro Modell**. Füge `#[derive(Model)]` hinzu, binde das Admin einmal
@@ -506,6 +508,7 @@ damit eine spätere Reaktivierung kein altes Cookie wiederbelebt.
 | `.title(s)` / `.subtitle(s)` | Kopftext der Seitenleiste. |
 | `.brand_logo_url(url)` | Über dem Titel gerendertes Logo. |
 | `.brand_name(s)` / `.brand_tagline(s)` | Mandantenspezifische Überschreibungen von Titel/Untertitel. |
+| `.primary_color("#2c6fb0")` | Markenfarbe: Buttons, Links und der aktive Menüpunkt. Text darauf wird dunkel, wenn Weiß schwer lesbar wäre. |
 | `.tenant_brand_css(css)` | Ein vorgefertigter `:root{…}`-CSS-Variablen-Block, inline eingebettet für mandantenspezifische Paletten. |
 | `.from_settings(pool, &settings)` | Baut Branding + Sichtbarkeit aus den Abschnitten `[admin]` / `[brand]` deiner Konfigurationsdatei; siehe unten. |
 
@@ -541,9 +544,11 @@ read_only_tables = ["orders"]
 Eine Tenancy-App (`Cli::tenancy()`) wendet `title`, `subtitle`, `url_prefix`,
 `allowed_tables` und `read_only_tables` auch auf den Tenant-Admin an.
 
-Auch `[brand] primary_color` färbt diesen Admin nicht; es ist für die
-[Operator-Konsole](operator-console.md#branding). Das Session-Cookie ist
-`Secure`, außer bei `[security] secure_cookies = false`.
+`[brand] primary_color` färbt diesen Admin, die Operator-Konsole und die
+Fehlerseiten. Über `Cli` und
+`Builder::from_settings` ist das Session-Cookie `Secure`, außer bei
+`[security] secure_cookies = false`. Ein nacktes `Builder::new` ist nur auf der
+Prod-Stufe `Secure`; rufen Sie dort `.secure_cookies(true)` auf.
 
 Die `config/dev_settings.toml` des Scaffolds setzt `[brand] tagline = "dev"`,
 was hier als Untertitel erscheint; siehe
@@ -556,6 +561,50 @@ und setze `logo_url = "/static/acme-logo.png"`. Admin und Static-Mount teilen
 sich einen Host, ein Pfad funktioniert also. Eine vollständige URL zu einem CDN
 funktioniert auch. `[brand] logo_path` gilt nur für die Operator-Konsole; dieser
 Admin ignoriert es.
+
+### Farben, Schriften und Theme
+
+Alle Farben stehen in einer Token-Datei, `styles/tokens.css`, als CSS-Custom-Properties
+(`--rg-bg`, `--rg-fg`, `--rg-primary`, …), mit hellem und dunklem Wert nebeneinander
+(`light-dark()`). Admin, Tenant-Login, Operator-Konsole und Fehlerseiten lesen nur
+diese Tokens; kein anderes Stylesheet und kein Template enthält eine Farbe, und ein
+Test schlägt fehl, wenn doch. Eine Markenfarbe setzt ein Token, `--rg-brand`; Hover-,
+Soft- und Dark-Mode-Töne werden daraus in der Token-Datei abgeleitet. Zum Umfärben
+überschreiben Sie Tokens in einem eigenen `:root { … }`-Block.
+
+Das Theme folgt dem System (`auto`), bis der Benutzer mit dem Button in der oberen
+Leiste hell oder dunkel wählt; die Wahl bleibt in `localStorage`. Die Tokens brauchen
+einen Browser ab 2024 (`light-dark()`, relative Farben).
+
+**Eigenes Theme.** `[theme] css = "static/theme.css"`, `Builder::theme_css(css)`
+oder `rustango::theme::set_css(css)` lädt Ihr Stylesheet nach dem eingebauten
+Theme auf jeder Seite (Admin, Tenant-Login, Operator-Konsole, Fehler-, Willkommens-
+und Debug-Seiten). Überschriebene Tokens (`--rg-brand`, `--rg-r2`, `--rg-font-body`, …)
+gelten überall. `tokens.css` enthält auch Schriften, Größen (`--rg-fs-*`), Abstände
+(`--rg-s*`), Radien (`--rg-r*`), Schatten und `--rg-z-*`. `[brand] primary_color`
+bleibt die Abkürzung für `--rg-brand`.
+
+Das Seiten-CSS ist eine Datei, `theme.css`, unter der Static-URL (Standard
+`/__static__`) mit ihren Schriften: Instrument Sans, Red Hat Text und Spline Sans Mono,
+Latin-Subset, selbst gehostet unter der SIL Open Font License (`fonts/OFL.txt` liegt
+daneben). Nichts kommt von einem CDN, und jeder Font-Stack fällt auf Systemschriften
+zurück. Links tragen `?v=<hash>`, daher werden die Dateien ein Jahr gecacht und ein
+neuer Build bekommt neue URLs. Zeigt `static_url` auf einen anderen Host, liefern Sie
+dort auch `theme.css` und `fonts/` aus.
+
+**Strenge CSP.** Stylesheet und Schriften kommen vom selben Origin, also deckt
+`default-src 'self'` sie ab. Tokens und Markenfarbe sind ein Inline-`<style>`, die
+Skripte Inline-`<script>`, jeweils mit der Nonce des Requests. Keine Seite nutzt ein
+`style="…"`-Attribut oder einen Inline-Event-Handler.
+
+Nach Anlegen, Speichern, Löschen oder einer Sammelaktion zeigt die nächste Seite eine
+kurze Bestätigung, die sich nach fünf Sekunden ausblendet. Der Redirect trägt einen
+festen Code (`?_notice=saved`), nie Text, ein präparierter Link zeigt also nur eine der
+Standardmeldungen.
+
+Die Anmeldeseite listet Fakten aus der Konfiguration dieses Servers: Anmeldemethoden,
+Zwei-Faktor, die Flags des Session-Cookies und das Audit-Log. Die Version zeigt sie nie;
+die Startseite zeigt sie nach der Anmeldung.
 
 ### Der Tenant-Admin
 
@@ -616,6 +665,7 @@ anders angegeben):
 | `show_only([tables])` | Whitelist, welche Tabellen erscheinen; andere liefern 404 und sind verborgen. |
 | `read_only([tables])` | Diese Tabellen rendern, aber Erstellen/Bearbeiten/Löschen verbieten. |
 | `read_only_all()` | Markiert **jede** Tabelle als schreibgeschützt. |
+| `count_cap(n)` | Höchstzahl gezählter Zeilen in Liste und Audit-Log (Standard 10 000); darüber "N+ rows". |
 | `skip_count_for([tables])` | Überspringt `COUNT(*)` auf riesigen Tabellen (Pager zeigt "Page N"). |
 | `view_hook_scan_cap(rows)` | Wie viele Zeilen die Liste durch `view`-Hooks prüft, bevor sie den Rest zurückhält. Standard 10 000. |
 | `with_user_perms([codenames])` | Sperrt Tabellen auf `{table}.view/add/change/delete`. |
@@ -627,6 +677,7 @@ anders angegeben):
 | `brand_logo_url(url)` | Logo über dem Titel. |
 | `brand_favicon_url(url)` | Favicon-URL; ohne Wert bleibt das mitgelieferte Icon. |
 | `brand_name(s)` / `brand_tagline(s)` | Mandantenspezifische Marken-Überschreibungen. |
+| `primary_color(hex)` | Markenfarbe; setzt das Token `--rg-brand`. |
 | `tenant_brand_css(css)` | Mandantenspezifischer CSS-Variablen-Block. |
 | `impersonated_by(operator_id)` | Rendert ein Impersonations-Banner (Operator-Konsole). |
 | `tenant_mode()` | Verbirgt registry-scoped Modelle (automatisch für Mandanten-Admins gesetzt). |

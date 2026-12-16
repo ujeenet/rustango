@@ -40,6 +40,9 @@ pub struct Settings {
     /// `[brand]`: display strings for the admin and operator console.
     pub brand: BrandSettings,
 
+    /// `[theme]`: the project's stylesheet loaded after the built-in theme.
+    pub theme: ThemeSettings,
+
     /// `[security]`: headers preset, CSP, allowed CORS origins.
     pub security: SecuritySettings,
 
@@ -84,6 +87,7 @@ with_setters!(Settings {
     with_server => server: ServerSettings,
     with_auth => auth: AuthSettings,
     with_brand => brand: BrandSettings,
+    with_theme => theme: ThemeSettings,
     with_security => security: SecuritySettings,
     with_routes => routes: RoutesSettings,
     with_audit => audit: AuditSettings,
@@ -419,6 +423,10 @@ pub struct TenancySettings {
     /// Per-tenant names for `#[rustango(schema = "…")]`. Applied by
     /// `Cli::with_settings`; see [`SchemaAliasSettings`].
     pub schema_aliases: Option<SchemaAliasSettings>,
+    /// The one host every central-callback shared SSO provider returns to,
+    /// `host[:port]`; never the apex or a tenant's host. Applied by
+    /// `Cli::with_settings`; `RUSTANGO_SSO_CENTRAL_HOST` wins over it.
+    pub sso_central_host: Option<String>,
 }
 
 /// `[tenancy.schema_aliases]`: each tenant's database (Postgres schema
@@ -479,6 +487,7 @@ with_setters!(SchemaAliasSettings {
 with_setters!(TenancySettings {
     with_apex_domain => apex_domain: Option<String>,
     with_schema_aliases => schema_aliases: Option<SchemaAliasSettings>,
+    with_sso_central_host => sso_central_host: Option<String>,
 });
 
 /// Which cache backend to build. User-wired: the framework builds no
@@ -832,14 +841,31 @@ pub struct BrandSettings {
     /// working directory. Read once at boot with the tenant upload
     /// checks (PNG, JPEG, WebP or ICO; size cap) and served by the console.
     pub logo_path: Option<std::path::PathBuf>,
-    /// Accent color in hex, such as `"#2c6fb0"`. Only the operator
-    /// console uses it, to tint primary buttons and links.
+    /// Accent color in hex, such as `"#2c6fb0"`. Tints primary buttons,
+    /// links and the active nav item in the admin, the operator console
+    /// and the built-in error pages; the tenant admin uses `Org.primary_color`.
     pub primary_color: Option<String>,
     /// Starting theme: `"auto"` (default), `"light"` or `"dark"`. The
     /// operator console and the plain admin read it; the tenant admin
     /// uses `Org.theme_mode` instead.
     pub theme_mode: Option<String>,
 }
+
+/// `[theme]`: one stylesheet that restyles every built-in page (admin,
+/// tenant sign-in, operator console, error pages). It loads after the
+/// theme, so it can override any `--rg-*` token or rule.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ThemeSettings {
+    /// CSS file, relative to the working directory, such as
+    /// `"static/theme.css"`. Read once at boot.
+    pub css: Option<std::path::PathBuf>,
+}
+
+with_setters!(ThemeSettings {
+    with_css => css: Option<std::path::PathBuf>,
+});
 
 with_setters!(BrandSettings {
     with_name => name: Option<String>,
@@ -984,6 +1010,8 @@ pub struct RoutesSettings {
     pub brand_url: Option<String>,
     /// `/change-password` / `/__change-password`.
     pub change_password_url: Option<String>,
+    /// `/account/totp` / `/__account/totp`: a tenant user's two-factor page.
+    pub account_totp_url: Option<String>,
     /// `/_impersonation_handoff` or `/__impersonation_handoff`.
     pub impersonation_handoff_url: Option<String>,
 }
@@ -997,6 +1025,7 @@ with_setters!(RoutesSettings {
     with_static_url => static_url: Option<String>,
     with_brand_url => brand_url: Option<String>,
     with_change_password_url => change_password_url: Option<String>,
+    with_account_totp_url => account_totp_url: Option<String>,
     with_impersonation_handoff_url => impersonation_handoff_url: Option<String>,
 });
 

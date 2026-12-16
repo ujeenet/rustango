@@ -246,10 +246,14 @@ clé) afin de choisir le bon secret, puis d'appeler `decode` pour de vrai.
 
 ```rust
 let peek = rustango::auth::jwt::decode_unverified(&token)?;   // PAS de confiance
-let kid = peek.get::<String>("kid");
-// ... rechercher le secret pour `kid`, puis vérifier correctement :
+let kid = peek.get::<String>("key_id");   // votre propre claim, posé à l'émission
+// ... rechercher le secret pour `key_id`, puis vérifier correctement :
 let claims = decode(&token, &resolved_secret)?;
 ```
+
+Elle ne lit que les claims du payload. L'en-tête JOSE, donc un `kid` d'en-tête,
+n'est pas renvoyé : mettez votre propre claim d'id de clé dans le jeton si vous
+faites tourner les secrets.
 
 **N'autorisez jamais sur la sortie de `decode_unverified`** — elle ne porte
 aucune garantie d'intégrité.

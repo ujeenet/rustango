@@ -19,8 +19,9 @@ use rustango::tenancy::tenant_console::{
     decode, encode, PasswordFingerprint, SessionSecret, TenantSessionPayload, COOKIE_NAME,
 };
 use rustango::tenancy::{
-    admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, Operator, PathPrefixResolver,
-    SubdomainResolver, TenantPools,
+    admin::{ConsoleAccess, TenantAdminBuilder},
+    routes::RouteConfig,
+    ChainResolver, Operator, PathPrefixResolver, SubdomainResolver, TenantPools,
 };
 use tower::ServiceExt as _;
 
@@ -165,7 +166,10 @@ struct Tenant {
 }
 
 struct Env {
+    /// Lets any active user in: these tests are about links, not access.
     admin: Router,
+    /// The default console access rule.
+    strict: Router,
     /// An editable console (it has the tenant pools).
     console: Router,
     readonly_console: Router,
@@ -242,17 +246,22 @@ async fn boot_with(permissions: bool) -> Env {
     }
 
     let secret = SessionSecret::from_bytes(b"tenant-admin-session-secret-32b!".to_vec());
-    let admin = TenantAdminBuilder::new(
-        pools.clone(),
-        reg_url,
-        // A tenant's own host, else the apex with its path prefix.
-        ChainResolver::new()
-            .push(SubdomainResolver::new("app.test"))
-            .push(PathPrefixResolver),
-    )
-    .routes(RouteConfig::legacy())
-    .with_session(secret.clone())
-    .build();
+    let admin_with = |rule| {
+        TenantAdminBuilder::new(
+            pools.clone(),
+            reg_url.clone(),
+            // A tenant's own host, else the apex with its path prefix.
+            ChainResolver::new()
+                .push(SubdomainResolver::new("app.test"))
+                .push(PathPrefixResolver),
+        )
+        .routes(RouteConfig::legacy())
+        .console_access(rule)
+        .with_session(secret.clone())
+        .build()
+    };
+    let admin = admin_with(ConsoleAccess::AnyActiveUser);
+    let strict = admin_with(ConsoleAccess::AccessAdmin);
     let op_secret =
         || rustango::tenancy::operator_console::SessionSecret::from_bytes(vec![9u8; 32]);
     let console = OperatorConsole::new(pools.clone(), op_secret()).router();
@@ -277,6 +286,7 @@ async fn boot_with(permissions: bool) -> Env {
     let [a, b]: [Tenant; 2] = tenants.try_into().ok().unwrap();
     Env {
         admin,
+        strict,
         console,
         readonly_console,
         _pools: pools,
@@ -1194,7 +1204,12 @@ async fn check_deploy_knows_sign_up() {
     env.set_policy("corp", "allowed_email_domains", "example.com")
         .await;
     let out = env.check_deploy().await;
-    assert!(!out.contains("[sso]"), "{out}");
+    assert!(!out.contains("has signup_mode open"), "{out}");
+    // Its sign-ups hold no role that opens the console.
+    assert!(
+        out.contains("provider `corp` signs users up, but no default role"),
+        "{out}"
+    );
 }
 
 /// A shared provider names every active tenant it refuses; a tenant without
@@ -3605,8 +3620,13 @@ fn cookie_named(resp: &axum::response::Response, name: &str) -> String {
 
 impl Env {
     /// Tenant 0 (`acme`) reachable on its own host and as `app.test/acme`,
-    /// with a tenant admin that resolves both.
+    /// with a tenant admin that resolves both and lets any active user in.
     async fn both_ways(&self) -> Router {
+        self.both_ways_with(ConsoleAccess::AnyActiveUser).await
+    }
+
+    /// [`Self::both_ways`] under console access `rule`.
+    async fn both_ways_with(&self, rule: ConsoleAccess) -> Router {
         use rustango::tenancy::PathPrefixResolver;
         let registry = self._pools.registry_pool();
         let mut org = Org::objects()
@@ -3630,6 +3650,7 @@ impl Env {
                 .push(PathPrefixResolver),
         )
         .routes(RouteConfig::legacy())
+        .console_access(rule)
         .with_session(self.secret.clone())
         .build()
     }
@@ -4529,4 +4550,334 @@ async fn the_default_member_router_serves_a_sqlite_tenant() {
         "not signed in: {}",
         location(&resp)
     );
+}
+
+/// An enrolled SSO user refused at the code step is audited and told as at
+/// the callback: the access rule runs after the code.
+#[cfg(feature = "totp")]
+#[tokio::test]
+async fn the_code_step_audits_an_sso_console_refusal() {
+    use rustango::auth::totp::{generate_at, TotpConfig, TotpSecret};
+    let _g = SUITE.lock().await;
+    let env = boot().await;
+    let schema = rustango::core::inventory::iter::<rustango::core::ModelEntry>
+        .into_iter()
+        .find(|e| e.schema.table == "rustango_user_totp")
+        .expect("the tenant TOTP model")
+        .schema;
+    rustango::testkit::create_tables(env.pool(), &[schema])
+        .await
+        .unwrap();
+    env.user("ann", "ann@example.com", false).await;
+    env.tenant_provider("corp", true).await;
+    env.idp.assert("sub-ann", "ann@example.com");
+    let host = "acme.app.test";
+    let req = |method: &str, uri: &str, cookie: &str, body: String| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, host)
+            .header(header::COOKIE, format!("rustango_csrf=t; {cookie}"))
+            .header("x-csrf-token", "t")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let code = |secret: &TotpSecret, steps: u64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        generate_at(secret, now + steps * 30, TotpConfig::default())
+    };
+    let session_of = |resp: &axum::response::Response| {
+        set_cookies(resp)
+            .into_iter()
+            .find(|c| c.starts_with(&format!("{COOKIE_NAME}=")))
+            .map(|c| c.split(';').next().unwrap().to_owned())
+    };
+    // Enrol through the account page, signed in where the console is open.
+    let resp = handshake(&env.admin, host, "/__login", "corp").await;
+    let session = session_of(&resp).expect("a session to enrol with");
+    let page = send(
+        &env.admin,
+        req("GET", "/__account/totp", &session, String::new()),
+    )
+    .await;
+    let html = String::from_utf8(
+        axum::body::to_bytes(page.into_body(), 1 << 20)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let key = html
+        .split("<p class=\"key\"><code>")
+        .nth(1)
+        .and_then(|r| r.split("</code>").next())
+        .expect("a setup key");
+    let secret = TotpSecret::from_base32(key).unwrap();
+    let body = format!("totp_code={}&_csrf=t", code(&secret, 0));
+    send(&env.admin, req("POST", "/__account/totp", &session, body)).await;
+
+    // Under the access rule: the code first, then the refusal.
+    let resp = handshake(&env.strict, host, "/__login", "corp").await;
+    assert_eq!(location(&resp), "/__login/totp");
+    let pending = set_cookies(&resp)
+        .into_iter()
+        .find(|c| c.starts_with("rustango_tenant_totp="))
+        .map(|c| c.split(';').next().unwrap().to_owned())
+        .expect("a pending cookie");
+    let body = format!("totp_code={}&_csrf=t", code(&secret, 1));
+    let resp = send(&env.strict, req("POST", "/__login/totp", &pending, body)).await;
+    assert!(!tenant_signed_in(&resp));
+    assert_eq!(location(&resp), "/__login?sso_error=no_access");
+    assert_eq!(
+        refused_rules(env.pool(), "corp", "sub-ann").await,
+        ["console_access"]
+    );
+}
+
+/// Under the default rule, a sign-in that lands on the console gets no
+/// session without `auth.access_admin`, on the host and under the prefix;
+/// the refusal is audited. A grant lets the same identity in.
+#[tokio::test]
+async fn the_console_rule_refuses_an_sso_sign_in_without_access() {
+    let _g = SUITE.lock().await;
+    let env = boot().await;
+    let ann = env.user("ann", "ann@example.com", false).await;
+    env.tenant_provider("corp", true).await;
+    let app = env.both_ways_with(ConsoleAccess::AccessAdmin).await;
+    env.idp.assert("sub-ann", "ann@example.com");
+    for (host, login) in [("acme.app.test", "/__login"), ("app.test", "/acme/__login")] {
+        let resp = handshake(&app, host, login, "corp").await;
+        assert!(!tenant_signed_in(&resp), "{host}: signed in");
+        assert_eq!(
+            location(&resp),
+            format!("{login}?sso_error=no_access"),
+            "{host}"
+        );
+    }
+    assert_eq!(
+        refused_rules(env.pool(), "corp", "sub-ann").await,
+        ["console_access", "console_access"]
+    );
+    // The login page says why.
+    let page = send(
+        &app,
+        Request::builder()
+            .uri("/__login?sso_error=no_access")
+            .header(header::HOST, "acme.app.test")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let body = axum::body::to_bytes(page.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&body).contains("has no access to the admin"),
+        "no notice"
+    );
+    rustango::auth::permissions::set_user_perm(
+        rustango::auth::permissions::Grantor::System,
+        rustango::auth::permissions::UserId::new(ann),
+        rustango::auth::permissions::ACCESS_ADMIN_CODENAME,
+        true,
+        env.pool(),
+    )
+    .await
+    .unwrap();
+    for (host, login) in [("acme.app.test", "/__login"), ("app.test", "/acme/__login")] {
+        let resp = handshake(&app, host, login, "corp").await;
+        assert!(tenant_signed_in(&resp), "{host}: {}", location(&resp));
+    }
+}
+
+/// A landing rule to an app page keeps the session the app reads, without
+/// console access; the console itself still answers 403.
+#[tokio::test]
+async fn an_sso_sign_in_to_an_app_page_keeps_its_session() {
+    let _g = SUITE.lock().await;
+    let env = boot().await;
+    env.user("ann", "ann@example.com", false).await;
+    env.tenant_provider("corp", true).await;
+    rustango::testkit::create_tables_for::<rustango::auth::sso::policy::SsoLandingRule>(env.pool())
+        .await
+        .unwrap();
+    rustango::auth::sso::policy::SsoLandingRule {
+        id: Auto::default(),
+        position: 0,
+        match_kind: "any".into(),
+        match_name: None,
+        match_value: None,
+        landing_url: "/app".into(),
+    }
+    .insert(env.pool())
+    .await
+    .unwrap();
+    env.idp.assert("sub-ann", "ann@example.com");
+    let resp = handshake(&env.strict, "acme.app.test", "/__login", "corp").await;
+    assert_eq!(location(&resp), "/app");
+    let session = set_cookies(&resp)
+        .into_iter()
+        .find(|c| c.starts_with(&format!("{COOKIE_NAME}=")))
+        .expect("a session for the app page");
+    let admin = send(
+        &env.strict,
+        Request::builder()
+            .uri("/__admin/")
+            .header(header::HOST, "acme.app.test")
+            .header(header::COOKIE, session)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(admin.status(), StatusCode::FORBIDDEN);
+}
+
+/// An unreadable permission set refuses the console sign-in: no session.
+#[tokio::test]
+async fn an_unreadable_console_rule_refuses_the_sso_sign_in() {
+    let _g = SUITE.lock().await;
+    let env = boot_with(false).await;
+    let ann = env.user("ann", "ann@example.com", false).await;
+    env.tenant_provider("corp", false).await;
+    // Linked: the sign-in reads no permission before the console rule does.
+    let corp = rustango::auth::sso::resolve_by_slug(env.pool(), "corp", String::new())
+        .await
+        .unwrap()
+        .unwrap();
+    rustango::auth::sso::link::create_link(
+        env.pool(),
+        &corp.key(LinkSource::Tenant),
+        "sub-ann",
+        ann,
+    )
+    .await
+    .unwrap();
+    env.idp.assert("sub-ann", "ann@example.com");
+    // Control: a rule that reads nothing lets the link in.
+    assert!(tenant_signed_in(
+        &handshake(&env.admin, "acme.app.test", "/__login", "corp").await
+    ));
+    let resp = handshake(&env.strict, "acme.app.test", "/__login", "corp").await;
+    assert!(!tenant_signed_in(&resp));
+    assert!(
+        location(&resp).ends_with("sso_error=nouser"),
+        "{}",
+        location(&resp)
+    );
+}
+
+/// `check --deploy` names a provider whose sign-ups the console refuses,
+/// until a default role grants `auth.access_admin`.
+#[tokio::test]
+async fn check_deploy_names_sign_ups_the_console_refuses() {
+    use rustango::auth::permissions::{create_role, grant_role_perm, Grantor};
+    let _g = SUITE.lock().await;
+    let env = boot().await;
+    env.tenant_provider("corp", false).await;
+    env.set_policy("corp", "signup_mode", "allowlist").await;
+    env.set_policy("corp", "allowed_email_domains", "example.com")
+        .await;
+    let warning = "provider `corp` signs users up, but no default role";
+    assert!(env.check_deploy().await.contains(warning));
+    let staff = create_role("staff", "", env.pool()).await.unwrap();
+    grant_role_perm(
+        Grantor::System,
+        staff,
+        rustango::auth::permissions::ACCESS_ADMIN_CODENAME,
+        env.pool(),
+    )
+    .await
+    .unwrap();
+    env.set_policy("corp", "default_roles", "staff").await;
+    let out = env.check_deploy().await;
+    assert!(!out.contains(warning), "{out}");
+}
+
+/// An SSO sign-in of a user with a confirmed TOTP device gets only the
+/// pending cookie; the code then mints the session.
+#[cfg(feature = "totp")]
+#[tokio::test]
+async fn an_sso_sign_in_asks_an_enrolled_user_for_the_code() {
+    use rustango::auth::totp::{generate_at, TotpConfig, TotpSecret};
+    let _g = SUITE.lock().await;
+    let env = boot().await;
+    rustango::testkit::migrate_framework(env.pool())
+        .await
+        .unwrap();
+    env.user("ann", "ann@example.com", false).await;
+    env.tenant_provider("corp", true).await;
+    env.idp.assert("sub-ann", "ann@example.com");
+    let host = "acme.app.test";
+    let req = |method: &str, uri: &str, cookie: &str, body: String| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, host)
+            .header(header::COOKIE, format!("rustango_csrf=t; {cookie}"))
+            .header("x-csrf-token", "t")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let cookie = |resp: &axum::response::Response, name: &str| {
+        set_cookies(resp)
+            .into_iter()
+            .find(|c| c.starts_with(&format!("{name}=")) && c.len() > name.len() + 1)
+    };
+    let code = |secret: &TotpSecret, steps: u64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        generate_at(secret, now + steps * 30, TotpConfig::default())
+    };
+    // No device yet: the IdP alone signs in; enrol from that session.
+    let first = handshake(&env.admin, host, "/__login", "corp").await;
+    let session = cookie(&first, COOKIE_NAME).expect("a session before enrolment");
+    let page = send(
+        &env.admin,
+        req("GET", "/__account/totp", &session, String::new()),
+    )
+    .await;
+    let body = axum::body::to_bytes(page.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body = String::from_utf8_lossy(&body);
+    let key = body
+        .split("<p class=\"key\"><code>")
+        .nth(1)
+        .and_then(|r| r.split("</code>").next())
+        .expect("a setup key");
+    let secret = TotpSecret::from_base32(key).unwrap();
+    let done = send(
+        &env.admin,
+        req(
+            "POST",
+            "/__account/totp",
+            &session,
+            format!("totp_code={}&_csrf=t", code(&secret, 0)),
+        ),
+    )
+    .await;
+    assert!(cookie(&done, COOKIE_NAME).is_some(), "{}", location(&done));
+
+    let again = handshake(&env.admin, host, "/__login", "corp").await;
+    assert!(!tenant_signed_in(&again), "SSO skipped the code");
+    assert_eq!(location(&again), "/__login/totp");
+    let pending = cookie(&again, "rustango_tenant_totp").expect("a pending cookie");
+    let ok = send(
+        &env.admin,
+        req(
+            "POST",
+            "/__login/totp",
+            &pending,
+            format!("totp_code={}&_csrf=t", code(&secret, 1)),
+        ),
+    )
+    .await;
+    assert!(tenant_signed_in(&ok), "{}", location(&ok));
 }

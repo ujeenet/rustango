@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::sql::{raw_execute_pool, Pool};
+use crate::sql::{raw_execute_pool, raw_query_pool, Pool};
 
 /// A database of the test's own; `Drop` removes a server database.
 struct Db {
@@ -582,6 +582,41 @@ async fn adopt_and_switch(b: B) {
     downgrade(pool, &dir, 1, &opts()).await.unwrap();
     assert_eq!(code(downgrade(pool, &dir, 1, &opts()).await), Code::Floor);
     assert!(!columns(pool, "ad_book").await.contains(&"isbn".to_owned()));
+}
+
+/// A v1 migration or rollback recorded as stopped part way leaves the
+/// database between v1 states: the switch is refused until it is settled.
+async fn adopt_refuses_a_stopped_v1_run(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    v1_project(&dir);
+    crate::migrate::migrate(pool, &dir).await.unwrap();
+    let marker = crate::migrate::runner::Unfinished::table(crate::migrate::LEDGER_TABLE);
+    for sql in [
+        format!(
+            "CREATE TABLE {marker} (name VARCHAR(255) PRIMARY KEY, applied BIGINT NOT NULL, \
+             total BIGINT NOT NULL)"
+        ),
+        format!("INSERT INTO {marker} (name, applied, total) VALUES ('0002_pages', 0, 1)"),
+    ] {
+        raw_execute_pool(&sql, Vec::new(), pool).await.unwrap();
+    }
+    super::super::adopt::adopt(&dir, backend_of(pool)).unwrap();
+    let err = migrate(pool, &dir, &opts()).await.expect_err("refused");
+    assert_eq!(err.code(), Some(Code::Behind), "{b:?}: {err}");
+    assert!(
+        err.to_string().contains("`0002_pages` stopped"),
+        "{b:?}: {err}"
+    );
+    untouched(pool, b).await;
+    raw_execute_pool(&format!("DELETE FROM {marker}"), Vec::new(), pool)
+        .await
+        .unwrap();
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
 }
 
 /// A database behind the v1 head, a fresh one, tables with no ledger, and drift.
@@ -6150,7 +6185,540 @@ async fn a_waiter_finishes_a_killed_move(b: B) {
     );
 }
 
+/// The target of [`MtPost`]'s `tags`.
+#[allow(dead_code)]
+#[derive(crate::Model, Debug, Clone)]
+#[rustango(table = "mt_tag")]
+pub struct MtTag {
+    #[rustango(primary_key)]
+    pub id: crate::Auto<i64>,
+    #[rustango(max_length = 20)]
+    pub name: String,
+}
+
+/// `tags` routes through [`MtPostTag`], which owns `mt_post_tag`.
+#[allow(dead_code)]
+#[derive(crate::Model, Debug, Clone)]
+#[rustango(
+    table = "mt_post",
+    m2m(name = "tags", to = "mt_tag", through = MtPostTag, src = "post_id", dst = "tag_id")
+)]
+pub struct MtPost {
+    #[rustango(primary_key)]
+    pub id: crate::Auto<i64>,
+    #[rustango(max_length = 20)]
+    pub title: String,
+}
+
+/// A through model: a unique pair, a defaulted extra column, and an `id`
+/// and `created_at` the manager stamps (no database default fills a v7 id).
+#[allow(dead_code)]
+#[derive(crate::Model, Debug, Clone)]
+#[rustango(table = "mt_post_tag", unique_together = "post_id, tag_id")]
+pub struct MtPostTag {
+    #[rustango(primary_key, default_uuid_v7)]
+    pub id: crate::Auto<uuid::Uuid>,
+    #[rustango(fk = "mt_post", on = "id", on_delete = "cascade")]
+    pub post_id: i64,
+    #[rustango(fk = "mt_tag", on = "id", on_delete = "cascade")]
+    pub tag_id: i64,
+    #[rustango(max_length = 20, default = "'member'")]
+    pub role: String,
+    #[rustango(auto_now_add)]
+    pub created_at: crate::Auto<chrono::DateTime<chrono::Utc>>,
+}
+
+/// A model named in `through = Model` owns the table: `make` writes the
+/// model's table, the model and the `<name>_m2m()` manager both write it,
+/// and `set` leaves kept links' rows alone.
+async fn a_model_on_the_through_table_owns_it(b: B) {
+    use crate::core::Model as _;
+    use crate::migrate::v2::make::{make, MakeOptions};
+    use crate::migrate::v2::state::Backend;
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let models = crate::migrate::SchemaSnapshot::from_models(&[
+        MtTag::SCHEMA,
+        MtPost::SCHEMA,
+        MtPostTag::SCHEMA,
+    ]);
+    let o = MakeOptions {
+        backends: vec![Backend::Postgres, Backend::Mysql, Backend::Sqlite],
+        ..MakeOptions::default()
+    };
+    make(&dir, &dir, &models, &o).unwrap().unwrap();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let mut cols = columns(pool, "mt_post_tag").await;
+    cols.sort();
+    assert_eq!(
+        cols,
+        ["created_at", "id", "post_id", "role", "tag_id"],
+        "{b:?}"
+    );
+    let mut post = MtPost {
+        id: crate::Auto::default(),
+        title: "p".into(),
+    };
+    post.insert(pool).await.unwrap();
+    let mut tags = Vec::new();
+    for name in ["t", "u", "v"] {
+        let mut tag = MtTag {
+            id: crate::Auto::default(),
+            name: name.into(),
+        };
+        tag.insert(pool).await.unwrap();
+        tags.push(*tag.id.get().unwrap());
+    }
+    let pid = *post.id.get().unwrap();
+    let mut link = MtPostTag {
+        id: crate::Auto::default(),
+        post_id: pid,
+        tag_id: tags[0],
+        role: "owner".into(),
+        created_at: crate::Auto::default(),
+    };
+    link.insert(pool).await.expect("insert through the model");
+    let kept = *link.id.get().unwrap();
+    post.tags_m2m().add(tags[1], pool).await.unwrap();
+    post.tags_m2m().add(tags[1], pool).await.unwrap();
+    async fn rows(pool: &Pool) -> Vec<MtPostTag> {
+        use crate::sql::FetcherPool as _;
+        let mut r: Vec<MtPostTag> = MtPostTag::objects().fetch(pool).await.unwrap();
+        r.sort_by_key(|l| l.tag_id);
+        r
+    }
+    let got = rows(pool).await;
+    assert_eq!(got.len(), 2, "{b:?}: a second add stores nothing");
+    assert_eq!(got[1].role, "member", "{b:?}: the SQL default fills `role`");
+    assert!(
+        got[1].created_at.get().is_some(),
+        "{b:?}: `add` stamps created_at"
+    );
+    assert!(got[1].id.get().is_some(), "{b:?}: `add` stamps the v7 id");
+    post.tags_m2m()
+        .set(&[tags[0], tags[2]], pool)
+        .await
+        .unwrap();
+    let got = rows(pool).await;
+    let ids: Vec<i64> = got.iter().map(|l| l.tag_id).collect();
+    assert_eq!(ids, [tags[0], tags[2]], "{b:?}");
+    assert_eq!(
+        *got[0].id.get().unwrap(),
+        kept,
+        "{b:?}: a kept link keeps its row"
+    );
+    assert_eq!(
+        got[0].role, "owner",
+        "{b:?}: a kept link keeps its extra columns"
+    );
+}
+
+/// `make --fill` live: code that leaves the new NOT NULL column out keeps
+/// inserting until the contract file drops the fill default.
+async fn old_writer_survives_expand(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let models = |fields: Value| -> crate::migrate::snapshot::SchemaSnapshot {
+        serde_json::from_value(json!({"tables": [{"name": "ow_item", "model": "OwItem",
+            "fields": fields}]}))
+        .unwrap()
+    };
+    let field = |name: &str, extra: Value| {
+        let mut f = json!({"name": name, "column": name, "ty": "i64", "nullable": false,
+            "primary_key": false});
+        for (k, v) in extra.as_object().unwrap() {
+            f[k] = v.clone();
+        }
+        f
+    };
+    let id = field("id", json!({"primary_key": true}));
+    let name = field(
+        "name",
+        json!({"ty": "string", "max_length": 40, "nullable": true}),
+    );
+    let qty = field("qty", json!({}));
+    let mut mk = super::super::make::MakeOptions {
+        backends: vec![Backend::Postgres, Backend::Mysql, Backend::Sqlite],
+        ..super::super::make::MakeOptions::default()
+    };
+    let stem = |p: &Path| p.file_stem().unwrap().to_str().unwrap().to_owned();
+    let first = super::super::make::make(&dir, &dir, &models(json!([id, name])), &mk)
+        .unwrap()
+        .unwrap();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let exec = |sql: &'static str| raw_execute_pool(sql, Vec::new(), pool);
+    exec("INSERT INTO ow_item (id, name) VALUES (1, 'before')")
+        .await
+        .unwrap();
+    mk.fills.insert("ow_item.qty".into(), "5".into());
+    let made = super::super::make::make(&dir, &dir, &models(json!([id, name, qty])), &mk)
+        .unwrap()
+        .unwrap();
+    let expand = stem(&made.path);
+    let up_to = Options {
+        up_to: Some(expand.clone()),
+        ..opts()
+    };
+    migrate(pool, &dir, &up_to).await.unwrap();
+    // The old release's insert: it knows no `qty`.
+    exec("INSERT INTO ow_item (id, name) VALUES (2, 'old code')")
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: an old writer fails after expand: {e}"));
+    let qty_of = || async {
+        raw_query_pool::<(i64, i64)>("SELECT id, qty FROM ow_item ORDER BY id", Vec::new(), pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(qty_of().await, [(1, 5), (2, 5)], "{b:?}");
+    let rep = migrate(pool, &dir, &opts()).await.unwrap();
+    assert_eq!(rep.applied, [stem(&made.written[1])], "{b:?}");
+    let e = exec("INSERT INTO ow_item (id, name) VALUES (3, 'old code')").await;
+    assert!(e.is_err(), "{b:?}: the contract file left a default");
+    exec("INSERT INTO ow_item (id, name, qty) VALUES (3, 'new code', 9)")
+        .await
+        .unwrap();
+    // Rolling the contract back puts the default back.
+    downgrade_to(pool, &dir, &expand, &opts()).await.unwrap();
+    exec("INSERT INTO ow_item (id, name) VALUES (4, 'old again')")
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: the contract's rollback left no default: {e}"));
+    assert_eq!(qty_of().await, [(1, 5), (2, 5), (3, 9), (4, 5)], "{b:?}");
+    downgrade_to(pool, &dir, &stem(&first.path), &opts())
+        .await
+        .unwrap();
+    assert_eq!(columns(pool, "ow_item").await, ["id", "name"], "{b:?}");
+    let ids: Vec<(i64,)> = raw_query_pool("SELECT id FROM ow_item ORDER BY id", Vec::new(), pool)
+        .await
+        .unwrap();
+    assert_eq!(ids, [(1,), (2,), (3,), (4,)], "{b:?}: window rows survive");
+}
+
+/// `--fill` on a nullable and on a defaulted column fills the rows already
+/// there in the expand file; a NOT NULL column with no default still keeps
+/// its fill default until the contract file.
+async fn a_fill_on_nullable_and_defaulted_columns_applies(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let models = |fields: Value| -> crate::migrate::snapshot::SchemaSnapshot {
+        serde_json::from_value(json!({"tables": [{"name": "fn_item", "model": "FnItem",
+            "fields": fields}]}))
+        .unwrap()
+    };
+    let field = |name: &str, extra: Value| {
+        let mut f = json!({"name": name, "column": name, "ty": "i64", "nullable": false,
+            "primary_key": false});
+        for (k, v) in extra.as_object().unwrap() {
+            f[k] = v.clone();
+        }
+        f
+    };
+    let id = field("id", json!({"primary_key": true}));
+    let src = field(
+        "src",
+        json!({"ty": "string", "max_length": 20, "nullable": true}),
+    );
+    let st = field(
+        "st",
+        json!({"ty": "string", "max_length": 20, "default": "'new'"}),
+    );
+    let qty = field("qty", json!({}));
+    let mut mk = super::super::make::MakeOptions {
+        backends: vec![Backend::Postgres, Backend::Mysql, Backend::Sqlite],
+        ..super::super::make::MakeOptions::default()
+    };
+    super::super::make::make(&dir, &dir, &models(json!([id])), &mk)
+        .unwrap()
+        .unwrap();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let exec = |sql: &'static str| raw_execute_pool(sql, Vec::new(), pool);
+    exec("INSERT INTO fn_item (id) VALUES (1)").await.unwrap();
+    mk.fills.insert("fn_item.src".into(), "'legacy'".into());
+    mk.fills.insert("fn_item.st".into(), "'old'".into());
+    let made = super::super::make::make(&dir, &dir, &models(json!([id, src, st])), &mk)
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"))
+        .unwrap();
+    assert_eq!(made.written.len(), 1, "{b:?}: no contract file: {made:?}");
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    exec("INSERT INTO fn_item (id) VALUES (2)").await.unwrap();
+    mk.fills.clear();
+    mk.fills.insert("fn_item.qty".into(), "5".into());
+    let made = super::super::make::make(&dir, &dir, &models(json!([id, src, st, qty])), &mk)
+        .unwrap()
+        .unwrap();
+    assert_eq!(made.written.len(), 2, "{b:?}: qty still splits: {made:?}");
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    exec("INSERT INTO fn_item (id, qty) VALUES (3, 9)")
+        .await
+        .unwrap();
+    let rows: Vec<(i64, Option<String>, String, i64)> = raw_query_pool(
+        "SELECT id, src, st, qty FROM fn_item ORDER BY id",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (1, Some("legacy".to_owned()), "old".to_owned(), 5),
+            (2, None, "new".to_owned(), 5),
+            (3, None, "new".to_owned(), 9)
+        ],
+        "{b:?}"
+    );
+    assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+}
+
+/// A fill on a column whose model default is `now()` fills the rows
+/// already there with the fill, not today; new rows get today.
+async fn a_fill_beats_a_typed_model_default(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let models = |fields: Value| -> crate::migrate::snapshot::SchemaSnapshot {
+        serde_json::from_value(json!({"tables": [{"name": "fd_item", "model": "FdItem",
+            "fields": fields}]}))
+        .unwrap()
+    };
+    let id = json!({"name": "id", "column": "id", "ty": "i64", "nullable": false,
+        "primary_key": true});
+    let d = json!({"name": "d", "column": "d", "ty": "date", "nullable": false,
+        "primary_key": false, "default": "now()"});
+    let mut mk = super::super::make::MakeOptions {
+        backends: vec![Backend::Postgres, Backend::Mysql, Backend::Sqlite],
+        ..super::super::make::MakeOptions::default()
+    };
+    super::super::make::make(&dir, &dir, &models(json!([id])), &mk)
+        .unwrap()
+        .unwrap();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    raw_execute_pool("INSERT INTO fd_item (id) VALUES (1)", Vec::new(), pool)
+        .await
+        .unwrap();
+    mk.fills.insert("fd_item.d".into(), "'2020-01-01'".into());
+    super::super::make::make(&dir, &dir, &models(json!([id, d])), &mk)
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"))
+        .unwrap();
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    raw_execute_pool("INSERT INTO fd_item (id) VALUES (2)", Vec::new(), pool)
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: the model default is back: {e}"));
+    let rows: Vec<(i64, String)> = raw_query_pool(
+        "SELECT id, CAST(d AS CHAR(10)) FROM fd_item ORDER BY id",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows[0], (1, "2020-01-01".to_owned()), "{b:?}");
+    assert_ne!(rows[1].1, "2020-01-01", "{b:?}: new rows get today");
+    assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+}
+
+// ---- library chains ----
+
+/// The library's `lb_item` and the project's `lb_order` pointing at it;
+/// `note` comes in a second engine v1 file.
+fn lb_models(note: bool) -> crate::migrate::snapshot::SchemaSnapshot {
+    let id = v1_field(
+        "id",
+        "i64",
+        json!({"primary_key": true, "auto": true, "nullable": false}),
+    );
+    let mut item = vec![
+        id.clone(),
+        v1_field(
+            "name",
+            "string",
+            json!({"max_length": 40, "nullable": false, "default": "'x'"}),
+        ),
+        v1_field(
+            "doc",
+            "json",
+            json!({"nullable": false, "default": "'{}'::jsonb"}),
+        ),
+    ];
+    if note {
+        item.push(v1_field("note", "string", json!({"max_length": 40})));
+    }
+    serde_json::from_value(json!({"tables": [
+        {"name": "lb_item", "model": "LbItem", "fields": item},
+        {"name": "lb_order", "model": "LbOrder", "fields": [id,
+            v1_field("item_id", "i64", json!({"nullable": false,
+                "fk": {"kind": "fk", "to": "lb_item", "on": "id", "on_delete": "CASCADE"}}))]},
+    ]}))
+    .unwrap()
+}
+
+/// The library's chain as its author writes it: `make --adopt` over its
+/// own models, in a checkout of its own.
+fn lb_library(
+    models: &crate::migrate::snapshot::SchemaSnapshot,
+) -> crate::migrate::library::Library {
+    let author = tempfile::tempdir().unwrap();
+    let folder = author.path().join("lb").join("migrations");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut mine = models.clone();
+    mine.tables.retain(|t| t.name.starts_with("lb_item"));
+    let o = super::super::make::MakeOptions {
+        backends: vec![Backend::Postgres, Backend::Mysql, Backend::Sqlite],
+        adopt: true,
+        ..super::super::make::MakeOptions::default()
+    };
+    let made = super::super::make::make(&author.path().join("migrations"), &folder, &mine, &o)
+        .unwrap()
+        .unwrap();
+    let files: Vec<(&'static str, &'static str)> = made
+        .written
+        .iter()
+        .map(|p| {
+            let stem = p.file_stem().unwrap().to_str().unwrap().to_owned();
+            let text = std::fs::read_to_string(p).unwrap();
+            (&*stem.leak(), &*text.leak())
+        })
+        .collect();
+    crate::migrate::library::Library::new("lb-lib", "1.0.0", &files).unwrap()
+}
+
+/// A v1 project whose chain made a library's table file by file: the
+/// marker keeps it out of `adopt`'s checkpoint, the library's first file
+/// adopts it with no drift, and the project's FK waits for it.
+async fn a_library_chain_takes_over_after_v1(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    crate::migrate::make::make_migrations_from(&dir, &lb_models(false), None).unwrap();
+    crate::migrate::make::make_migrations_from(&dir, &lb_models(true), None).unwrap();
+    crate::migrate::migrate(pool, &dir).await.unwrap();
+    let lib = lb_library(&lb_models(true));
+    assert!(lib.sync(&dir).unwrap().marker_only);
+    let report = super::super::adopt::adopt(&dir, backend_of(pool)).unwrap();
+    let cp: Value =
+        serde_json::from_str(&std::fs::read_to_string(&report.written[0]).unwrap()).unwrap();
+    assert!(
+        cp["state"]["tables"].get("lb_item").is_none(),
+        "{b:?}: {cp:#}"
+    );
+    assert_eq!(cp["depends_on"], json!(["lb:0001_initial"]), "{b:?}");
+    lib.sync(&dir).unwrap();
+    let rep = migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert!(
+        rep.applied.iter().any(|a| a.contains("0001_initial")),
+        "{b:?}: {rep:?}"
+    );
+    let kinds = Ledger::default_names()
+        .event_kinds(pool, ("lb", "0001_initial"))
+        .await
+        .unwrap();
+    assert!(kinds.contains(&"applied".to_owned()), "{b:?}: {kinds:?}");
+    assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+    // The next run has nothing to do.
+    assert!(migrate(pool, &dir, &opts())
+        .await
+        .unwrap()
+        .applied
+        .is_empty());
+}
+
+const LB_NOTE: &str = r#"{"engine": 2, "format": 1, "id": "0001_initial", "app": "lbr", "target": "tenant",
+  "parents": [], "operations": [{"op": "adopt_table", "v": 1, "table": {"name": "lbr_note",
+  "scope": "tenant", "fields": [{"column": "id", "ty": "i64", "primary_key": true,
+  "nullable": false}]}}]}"#;
+
+// The library this test binary links for app `lbr`.
+crate::register_library!(&[("0001_initial", LB_NOTE)]);
+
+/// Migrate a project with an app folder (`library`: the linked `lbr`
+/// library's, synced; else a project app `pa`), delete it, add a project
+/// file: the run's result.
+async fn run_after_deleting_a_folder(b: B, library: bool) -> Option<Result<Report, RunError>> {
+    let db = fresh(b).await?;
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let t = json!([{"op": "create_table", "v": 1, "table": {"name": "lb_t", "scope": "tenant",
+        "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]);
+    put(&dir, "0001_t", &v2("0001_t", &[], t));
+    if library {
+        let lib = crate::migrate::library::Library::registered("lbr")
+            .unwrap()
+            .unwrap();
+        lib.sync(&dir).unwrap();
+    } else {
+        let f = LB_NOTE
+            .replace("lbr", "pa")
+            .replace("adopt_table", "create_table");
+        let f: Value = serde_json::from_str(&f).unwrap();
+        put(
+            &root.path().join("pa").join("migrations"),
+            "0001_initial",
+            &f,
+        );
+    }
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    let app = if library { "lbr" } else { "pa" };
+    std::fs::remove_dir_all(root.path().join(app)).unwrap();
+    let n = json!([{"op": "add_column", "v": 1, "table": "lb_t",
+        "column": {"column": "n", "ty": "i32", "nullable": true}}]);
+    put(&dir, "0002_n", &v2("0002_n", &["0001_t"], n));
+    Some(migrate(pool, &dir, &opts()).await)
+}
+
+/// A linked library whose folder is gone leaves rows no file names: the run
+/// warns and goes on with the project's own pending files.
+async fn a_removed_library_only_warns(b: B) {
+    let Some(rep) = run_after_deleting_a_folder(b, true).await else {
+        return;
+    };
+    let rep = rep.unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(rep.applied, ["0002_n"], "{b:?}");
+    assert!(
+        rep.warnings
+            .iter()
+            .any(|w| w.contains("lbr:0001_initial") && w.contains("left alone")),
+        "{b:?}: {:?}",
+        rep.warnings
+    );
+}
+
+/// A project app's deleted folder is no library: its rows still refuse the run.
+async fn a_deleted_app_folder_still_refuses(b: B) {
+    let Some(rep) = run_after_deleting_a_folder(b, false).await else {
+        return;
+    };
+    let e = rep.expect_err("a deleted project app refuses");
+    assert!(
+        e.to_string().contains("pa:0001_initial") && e.to_string().contains("pending"),
+        "{b:?}: {e}"
+    );
+}
+
 per_backend!(
+    a_library_chain_takes_over_after_v1,
+    a_removed_library_only_warns,
+    a_deleted_app_folder_still_refuses,
+    old_writer_survives_expand,
+    a_fill_on_nullable_and_defaulted_columns_applies,
+    a_fill_beats_a_typed_model_default,
+    a_model_on_the_through_table_owns_it,
     apply_rollback_reapply,
     embedded_runs_system_chain_and_apps,
     embedded_refusals_write_nothing,
@@ -6158,6 +6726,7 @@ per_backend!(
     crash_and_resume,
     runs_exclude_each_other,
     adopt_and_switch,
+    adopt_refuses_a_stopped_v1_run,
     adopt_switch_cases,
     switch_renames_and_fresh_matches,
     three_replicas_one_migrates,
@@ -6262,8 +6831,10 @@ per_backend!(
     aliases_run_in_dependency_order,
     down_to_on_an_empty_database_creates_no_ledger,
     fresh_skip_survives_resume_and_rollback,
+    a_view_is_not_read_as_a_table,
     a_hand_added_column_gets_its_missing_index,
     upgrade_from_0_69_runs_no_ddl,
+    a_v1_upgrade_copies_joined_at,
     cli_apply_stops_on_a_shutdown,
     a_targeted_apply_resumes_a_stopped_file,
     previews_a_batch_before_its_table_exists,
@@ -7242,7 +7813,7 @@ fn framework_state(b: B) -> State {
     for t in snap
         .tables
         .iter()
-        .filter(|t| t.name.starts_with(super::super::make::FRAMEWORK_PREFIX) && tenant(&t.name))
+        .filter(|t| crate::migrate::library::TableOwner::is_framework(&t.name) && tenant(&t.name))
     {
         let ts = super::super::make::table_of(t, &snap, &backends, "framework").unwrap();
         st.tables.insert(
@@ -7850,14 +8421,8 @@ async fn every_database_and_database_targets(b: B) {
 /// The framework models are unchanged since 0.69.0, so today's v1 chain
 /// is that release's.
 async fn v069_database(pool: &Pool, root: &Path, dir: &Path, email: bool) {
-    rustango_v1_system_chain(root, email);
-    let sys = root.join("system").join("migrations");
-    let chain = crate::migrate::make::SystemChain::shipped(sys.clone());
-    super::super::super::runner::with_migrate_lock_held(pool, |held| async move {
-        super::super::super::runner::migrate_system_chain(held, pool, &chain, &sys, None).await
-    })
-    .await
-    .unwrap();
+    rustango_v1_system_chain(root, if email { &[] } else { &["email"] });
+    v1_system_migrate(pool, root).await;
     crate::migrate::ensure::ensure_bootstrap_tables(pool)
         .await
         .unwrap();
@@ -7869,11 +8434,22 @@ async fn v069_database(pool: &Pool, root: &Path, dir: &Path, email: bool) {
     crate::migrate::migrate(pool, dir).await.unwrap();
 }
 
-/// Today's tenant-scope v1 system chain under `root`, without the
-/// feature-gated `email` columns unless `email`.
-fn rustango_v1_system_chain(root: &Path, email: bool) {
+/// `migrate`'s v1 system chain under `root`, applied.
+async fn v1_system_migrate(pool: &Pool, root: &Path) {
+    let sys = root.join("system").join("migrations");
+    let chain = crate::migrate::make::SystemChain::shipped(sys.clone());
+    super::super::super::runner::with_migrate_lock_held(pool, |held| async move {
+        super::super::super::runner::migrate_system_chain(held, pool, &chain, &sys, None).await
+    })
+    .await
+    .unwrap();
+}
+
+/// Today's tenant-scope v1 system chain under `root`, without the user
+/// tables' `without` columns, as an older release made it.
+fn rustango_v1_system_chain(root: &Path, without: &[&str]) {
     crate::migrate::make_migrations_system(root, crate::core::ModelScope::Tenant, None).unwrap();
-    if email {
+    if without.is_empty() {
         return;
     }
     let sys = root.join("system").join("migrations");
@@ -7888,7 +8464,7 @@ fn rustango_v1_system_chain(root: &Path, email: bool) {
                 t["fields"]
                     .as_array_mut()
                     .unwrap()
-                    .retain(|f| f["column"] != "email");
+                    .retain(|f| !without.iter().any(|c| f["column"] == *c));
             }
         }
         std::fs::write(&p, v.to_string()).unwrap();
@@ -7950,6 +8526,79 @@ async fn upgrade_from_0_69_runs_no_ddl(b: B) {
         }
         let again = migrate(pool, &dir, &opts()).await.unwrap();
         assert!(again.system.is_empty() && again.applied.is_empty(), "{b:?}");
+    }
+}
+
+/// A v1 database made before `joined_at`: the v1 step that adds it copies
+/// `created_at` into old rows, so their SSO links stay; new rows get now.
+async fn a_v1_upgrade_copies_joined_at(b: B) {
+    // Both backfilled tables come from `tenancy` or `admin`.
+    if cfg!(not(any(feature = "tenancy", feature = "admin"))) {
+        return;
+    }
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    rustango_v1_system_chain(root.path(), &["joined_at"]);
+    v1_system_migrate(pool, root.path()).await;
+    let mut tables = Vec::new();
+    for (t, ..) in super::super::system::BACKFILLED {
+        if crate::migrate::try_table_exists_here(pool, t)
+            .await
+            .unwrap()
+        {
+            tables.push(*t);
+        }
+    }
+    assert!(!tables.is_empty(), "{b:?}");
+    let insert = |t: &str, name: &str| {
+        format!(
+            "INSERT INTO {t} (username, password_hash, is_superuser, active, created_at) \
+             VALUES ('{name}', '', FALSE, TRUE, '2020-01-02 03:04:05')"
+        )
+    };
+    for t in &tables {
+        raw_execute_pool(&insert(t, "old"), Vec::new(), pool)
+            .await
+            .unwrap();
+    }
+    let made =
+        crate::migrate::make_migrations_system(root.path(), crate::core::ModelScope::Tenant, None)
+            .unwrap()
+            .expect("a step adds joined_at");
+    assert!(
+        made.forward.iter().any(|op| matches!(op,
+            crate::migrate::Operation::Schema(crate::migrate::SchemaChange::AddColumn { column, .. })
+                if column == "joined_at")),
+        "{b:?}: {made:?}"
+    );
+    v1_system_migrate(pool, root.path()).await;
+    let count = |sql: String| async move {
+        raw_query_pool::<(i64,)>(&sql, Vec::new(), pool)
+            .await
+            .unwrap()[0]
+            .0
+    };
+    for t in &tables {
+        raw_execute_pool(&insert(t, "new"), Vec::new(), pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            count(format!(
+                "SELECT COUNT(*) FROM {t} WHERE username = 'old' AND joined_at = created_at"
+            ))
+            .await,
+            1,
+            "{b:?} {t}: the old row's link would be dropped"
+        );
+        assert_eq!(
+            count(format!(
+                "SELECT COUNT(*) FROM {t} WHERE username = 'new' AND joined_at > created_at"
+            ))
+            .await,
+            1,
+            "{b:?} {t}: a new row gets the default"
+        );
     }
 }
 
@@ -9632,4 +10281,29 @@ async fn a_failed_data_step_is_a_failure_not_a_refusal(b: B) {
         .expect_err("a duplicate key")
         .into();
     assert_eq!(MigrateExit::of(&e).code(), 1, "{b:?}: {e}");
+}
+
+/// A view named like a table is no table to the catalog reader.
+async fn a_view_is_not_read_as_a_table(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let (_root, dir) = author_only();
+    migrate(&db.pool, &dir, &opts()).await.unwrap();
+    raw_execute_pool(
+        "CREATE VIEW rv_author_view AS SELECT id, name FROM rv_author",
+        Vec::new(),
+        &db.pool,
+    )
+    .await
+    .unwrap();
+    assert!(
+        super::super::catalog::read_table(&db.pool, "rv_author_view")
+            .await
+            .unwrap()
+            .is_none(),
+        "{b:?}"
+    );
+    assert!(super::super::catalog::read_table(&db.pool, "rv_author")
+        .await
+        .unwrap()
+        .is_some());
 }

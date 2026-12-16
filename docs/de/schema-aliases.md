@@ -107,10 +107,11 @@ und gecacht.
 
 Grenzen:
 
-- **Kein `truncate`.** `Model::truncate` und `truncate_cascade` geben
-  `ExecError::QualifiedTableUnsupported` zurück, statt eine gleichnamige
-  Tabelle in der Datenbank der Verbindung zu leeren. Das bleibt auch mit
-  Regel so. Auf MySQL leert `truncate_cascade` auf einer Tenant-Tabelle auch
+- **Kein `truncate_cascade`.** `Model::truncate` leert die eigene Tabelle
+  des Modells (ein geteilter Name lehnt es wie jedes Schreiben ab);
+  `truncate_cascade` gibt `ExecError::QualifiedTableUnsupported` zurück, da
+  es die Tabellen, die auf eine Tabelle in einer anderen Datenbank verweisen,
+  nicht findet. Auf MySQL leert `truncate_cascade` auf einer Tenant-Tabelle auch
   ihre Kindtabellen in den Geschwister-Datenbanken.
 - M2M-Verknüpfungstabellen liegen in der eigenen Datenbank des Tenants.
 - Der Login der Verbindung braucht Rechte auf der anderen Datenbank (MySQL:

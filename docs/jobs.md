@@ -90,7 +90,7 @@ retries; `MAX_ATTEMPTS = 3` gives two retries. `0` counts as `1`: the job runs
 once.
 
 A handler that needs state the payload cannot carry, such as a mailer, can be
-registered with `queue.register_with(move |job: WelcomeEmail| async move { … })`.
+registered with `queue.register_with(move |job: WelcomeEmail, _ctx| async move { … })`.
 That closure runs in place of `Job::run`, and it can hold values you move into
 it. Both built-in queues support it. Step 4 shows a full one.
 
@@ -105,7 +105,7 @@ tokio worker tasks — no database. **Register every job type, then `start()` th
 workers** (jobs aren't picked up until you do):
 
 ```rust
-use rustango::jobs::{InMemoryJobQueue, JobQueue};
+use rustango::jobs::{InMemoryJobQueue, JobQueue, JobRegistry};
 use std::sync::Arc;
 
 let queue = Arc::new(InMemoryJobQueue::with_workers(4));   // 4 worker tasks
@@ -161,7 +161,7 @@ for to in ["a@example.com", "b@example.com", "c@example.com"] {
 (`id.to_string()`), and `cancel` drops the job until a worker starts it:
 
 ```rust
-use rustango::jobs::{Dispatch, JobId, JobQueue, UniqueKey};
+use rustango::jobs::{Dispatch, JobId, JobSink, UniqueKey};
 
 let when = chrono::Utc::now() + chrono::Duration::days(7);
 let id = queue.dispatch_at(&DeleteAccount { user_id: 42 }, when).await?;
@@ -210,7 +210,7 @@ use std::sync::Arc;
 
 use axum::{http::StatusCode, routing::post, Extension, Json, Router};
 use rustango::email::{BoxedMailer, Email};
-use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobQueue};
+use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobRegistry, JobSink};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -230,9 +230,9 @@ impl Job for WelcomeEmail {
 
 /// Register the job with a handler that holds the mailer. Call it once at
 /// boot, before `start()`.
-pub async fn register<Q: JobQueue>(queue: &Q, mailer: BoxedMailer) {
+pub async fn register<Q: JobRegistry>(queue: &Q, mailer: BoxedMailer) {
     queue
-        .register_with(move |job: WelcomeEmail| {
+        .register_with(move |job: WelcomeEmail, _ctx| {
             // The closure runs once per job, so each run takes its own copy.
             let mailer = mailer.clone();
             async move {
@@ -404,7 +404,7 @@ use std::sync::Arc;
 use myblog::blog::models::Post;
 use myblog::welcome_email::WelcomeEmail;
 use rustango::email::Email;
-use rustango::jobs::{DatabaseJobQueue, JobError, JobQueue};
+use rustango::jobs::{DatabaseJobQueue, JobError, JobQueue, JobRegistry};
 use rustango::sql::{FetcherPool, Pool};
 
 #[rustango::main]
@@ -419,7 +419,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let queue = Arc::new(DatabaseJobQueue::with_workers(pool.clone(), 8));
     // Register the SAME job types the web process dispatches.
     queue
-        .register_with(move |job: WelcomeEmail| {
+        .register_with(move |job: WelcomeEmail, _ctx| {
             let pool = pool.clone();
             let mailer = mailer.clone();
             async move {
@@ -534,7 +534,8 @@ impl Job for ChargeCard {
 }
 ```
 
-A handler passed to `register_with` gets the payload only, not the context.
+A handler passed to `register_with` gets the payload and the `JobCtx`:
+`register_with(|job: T, ctx: JobCtx| async move { … })`.
 
 ---
 
@@ -547,7 +548,7 @@ to the **dead-letter** callback instead of vanishing. Register one (before
 ```rust
 queue
     .on_dead_letter(|dl| async move {
-        // dl: JobDeadLetter { name, payload, attempts, error }
+        // dl: JobDeadLetter { name, payload, attempts, error, tenant }
         tracing::error!(job = dl.name, attempts = dl.attempts, error = %dl.error,
                         "job dead-lettered");
     })
@@ -575,9 +576,9 @@ not the callback, as the record. Delete old rows on a schedule:
 DatabaseJobQueue::purge_failed_jobs(&pool, Duration::from_secs(30 * 86_400)).await?;
 ```
 
-`ensure_table` creates the table. A queue refuses to dispatch or run jobs
-(`JobError::TableMissing`) until both tables exist, so a hand-written
-migration needs this too (Postgres types; MySQL uses `JSON` / `DATETIME(6)` /
+`migrate` creates both tables, as `ensure_table` does. A queue refuses to
+dispatch or run jobs (`JobError::TableMissing`) until both tables exist, so a
+hand-written migration needs this too (Postgres types; MySQL uses `JSON` / `DATETIME(6)` /
 `VARCHAR(255)`, SQLite `TEXT`):
 
 ```sql
@@ -611,11 +612,12 @@ a `rustango_jobs` table; workers claim a row inside a transaction
 
 ```rust
 use rustango::jobs::DatabaseJobQueue;   // = rustango::jobs::pg::PgJobQueue
-use rustango::jobs::JobQueue;
+use rustango::jobs::{JobQueue, JobRegistry, JobSink};
 use std::sync::Arc;
 use std::time::Duration;
 
-// 1. Create the jobs table once at boot (idempotent, tri-dialect).
+// 1. `manage migrate` creates the job tables (each tenant's under tenancy).
+//    For a pool migrate does not reach, or a worker that may start first:
 DatabaseJobQueue::ensure_table(&pool).await?;
 
 // 2. Build the queue over your pool + N workers, and start it.
@@ -679,90 +681,179 @@ against SQLite in `jobs_sqlite_live.rs`.
 
 ## Jobs under multi-tenancy
 
-A worker is not a request. Nothing resolved a tenant for it — no host, no
-header, no middleware ran — so **a job carries no tenant context**:
-`run(&self)` receives only the deserialized payload. Isolation comes from
-**the pool the queue was built on**, and the rule follows from that:
-
-> One queue per tenant pool. A tenant id in the payload is routing, not
-> isolation.
-
-That single decision is what makes each mode safe:
-
-| Mode | Where `rustango_jobs` lives | Why a worker stays scoped |
-|---|---|---|
-| `database` | inside the tenant's own database / SQLite file | a different tenant's rows are not in the table the worker queries — cross-tenant reads aren't expressible |
-| `schema` (PG) | the tenant's schema | `scoped_pool` returns a pool with `search_path` baked into its **connect options**, not a per-request `SET` — so every checkout for the pool's whole lifetime is scoped, including a worker that lives for days |
-
-Build the queues at boot, one per active tenant:
+Each tenant's jobs live in its own `rustango_jobs` (its database, or its
+Postgres schema) and run on its own pool. **`TenantJobs`** runs the workers for
+every active tenant under one budget per process. A tenant created or
+reactivated later gets workers without a restart, and a deactivated tenant's
+jobs wait until it is active again.
 
 ```rust
-use rustango::core::Column as _;
-use rustango::jobs::{DatabaseJobQueue, JobQueue};
-use rustango::sql::FetcherPool as _;
-use rustango::core::tenant::Org;
-use rustango::tenancy::TenantPools;
-use std::sync::Arc;
-use std::time::Duration;
+use rustango::jobs::{JobRegistry as _, TenantJobs};
+use std::num::NonZeroUsize;
 
-let pools = Arc::new(TenantPools::new(registry));
-let registry_pool = pools.registry_pool();
+let jobs = TenantJobs::new()
+    .workers(NonZeroUsize::new(8).unwrap())   // jobs at once in this process
+    .per_tenant(NonZeroUsize::MIN);           // jobs at once per tenant, per process
+jobs.register::<WelcomeEmail>().await;
+rustango::email::jobs::register_email_job(&jobs, cfg).await;   // framework jobs too
 
-// The registry holds the tenant list; each `Org` names its own
-// database (or PG schema).
-let orgs: Vec<Org> = Org::objects()
-    .where_(Org::active.eq(true))
-    .fetch(&registry_pool)
+rustango::manage::Cli::new()
+    .tenancy()
+    .tenant_jobs(jobs)
+    // .api(..) and the rest of your chain
+    .run()
     .await?;
+```
 
-let mut queues = Vec::new();
-for org in orgs {
-    // DDL as the registry login: a schema tenant's own role cannot create tables.
-    DatabaseJobQueue::ensure_table(&pools.ddl_pool(&org).await?).await?;
-    let pool = pools.scoped_pool(&org).await?;   // scoped for its lifetime
+`tenant_jobs` starts the workers once the fleet is migrated, and stops them
+after the server drains, before `on_shutdown`. `server::Builder::tenant_jobs`
+does the same without `Cli`. A worker-only binary starts them itself:
 
-    let queue = Arc::new(
-        DatabaseJobQueue::with_workers(pool, 2)
-            .poll_interval(Duration::from_secs(1)),
-    );
-    queue.register::<WelcomeEmail>().await;
-    queue.start().await;
-    queues.push((org.slug, queue));
+```rust
+let running = jobs.start(pools.clone()).await?;   // pools: Arc<TenantPools<_>>
+// ... until SIGTERM:
+running.shutdown().await;   // one grace period for every tenant
+```
+
+**Dispatch.** A handler takes `Extension<TenantJobs>` and dispatches on its
+tenant:
+
+```rust
+use axum::{http::StatusCode, Extension, Json};
+use rustango::jobs::{JobSink as _, TenantJobs};
+use rustango::tenancy::extractors::TenantScope;
+
+async fn signup(
+    t: TenantScope,
+    Extension(jobs): Extension<TenantJobs>,
+    Json(form): Json<Signup>,
+) -> Result<StatusCode, AppError> {
+    jobs.on(&t).dispatch(&WelcomeEmail { to: form.email }).await?;
+    Ok(StatusCode::ACCEPTED)
 }
 ```
 
-Dispatch then goes to *that tenant's* queue — in a request handler, the one
-keyed by the `Org` the resolver already produced.
+`on` takes a `Tenant`, a `TenantScope` or a running job's `JobTenant`. The
+tenant is the one the resolver or the worker bound, never a field you can edit.
+Inside an `atomic` block on the tenant's pool the job joins the block, and the
+worker wakes after the commit. Code that holds an `Org`, such as a scheduled
+task, uses `jobs.for_org(&org, &pools).await?`, which refuses an `Org` that was
+not read from the registry.
 
-A queue uses only the job tables in its connection's own schema (or
-database). A schema tenant whose schema lacks them gets
-`JobError::TableMissing`, even when `public` has them, so run `ensure_table`
-for each tenant as above.
+**Inside a job.** `ctx.tenant()` names the tenant and its pool. Capture the
+`TenantJobs` handle to dispatch a follow-up on the same tenant:
+
+```rust
+use rustango::core::Column as _;
+use rustango::jobs::{JobCtx, JobError, JobRegistry as _, JobSink as _};
+use rustango::sql::FetcherPool as _;
+
+let handle = jobs.clone();
+jobs.register_with(move |job: CloseInvoice, ctx: JobCtx| {
+    let jobs = handle.clone();
+    async move {
+        let t = ctx.tenant().ok_or_else(|| JobError::Fatal("not a tenant job".into()))?;
+        let lines = InvoiceLine::objects()
+            .where_(InvoiceLine::invoice_id.eq(job.invoice_id))
+            .fetch(t.pool())
+            .await
+            .map_err(|e| JobError::Retryable(e.to_string()))?;
+        jobs.on(t).dispatch(&SendReceipt { lines: lines.len() }).await
+    }
+})
+.await;
+```
+
+Writes through `t.pool()` record the tenant's audit source and use its
+schema-alias names, as in `with_tenant`. `JobDeadLetter::tenant` names a dead
+job's tenant. Both carry the registry id with the slug, so a purged tenant and
+a new one with the same slug are told apart.
+
+### How workers find tenants
+
+- An idle tenant is probed with one plain read, on its cached pool or on a
+  small pool of its own (2 connections at most, closed after the probe). A
+  tenant with work moves to its cached pool. A probe never evicts a request
+  pool and never creates a SQLite file.
+- The wait between probes of an idle tenant doubles from 1 s up to
+  `idle_poll_max` (default 5 minutes), with ±10 % jitter. A delayed job is
+  picked up when it is due.
+- A dispatch through `on` or `for_org` in this process wakes its tenant at
+  once. A busy tenant runs a slice (8 jobs or 250 ms), then goes to the back of
+  the line.
+- The org list is read again when this process writes `rustango_orgs`, when
+  the registry fingerprint moves (every `RUSTANGO_HOST_GEN_CHECK_SECS`, 5 s by
+  default), and at least every 10 s (30 s with the poll off), so an edited
+  `database_url` or schema reaches the workers too.
+
+| Job dispatched by | Picked up after |
+|---|---|
+| this process (`on`, `for_org`) | at once |
+| another process, tenant busy | the current slice |
+| another process, tenant idle | up to `idle_poll_max` |
+| anyone, with `dispatch_at(when)` | `when` |
+
+`idle_poll_max` is the trade-off: a shorter wait finds other processes' jobs
+sooner, at one read per idle tenant per wait. With 1,000 tenants and the
+default, that is about 3 reads a second in total.
+
+### Removed and broken tenants
+
+- A tenant that is deactivated, deleted, or parked by a failed migration
+  stops: its running jobs get the stop signal and `shutdown_grace`, then are
+  aborted and handed back on the pool they ran on. Its queued jobs wait and
+  run when it is active again.
+- A tenant without job tables is checked again with backoff (5 s to 5 minutes).
+  A schema tenant never uses `public`'s job tables.
+- A tenant whose login may not use its job tables, or whose schema role lacks
+  its rights, is logged with the fix, `ensure-tenant-roles --tenant <slug>`.
+  Workers never set up a role themselves.
+- A tenant that fails to connect backs off from 1 s to 5 minutes. Each step
+  takes 5 s at most, so one broken tenant never holds up the others.
+- To remove a tenant: deactivate it, wait 10 s (30 s with the fingerprint poll
+  off) plus `shutdown_grace`, then purge its storage. Workers never create a
+  tenant's storage again.
+
+### Sizing
+
+- `workers` (default 8) caps the jobs running at once in this process, over
+  all tenants. `per_tenant` (default 1) caps one tenant per process, so with P
+  processes a tenant runs up to P × `per_tenant` jobs.
+- A tenant that runs jobs holds its cached pool: keep
+  `max_cached_database_pools` (or `max_cached_scoped_pools`) at least `workers`
+  plus the tenants your requests use at once.
+- A probe of an uncached tenant resolves its URL, so cache a secrets resolver
+  that calls a vault.
+- Rows locked longer than `reclaim_stuck_after` (default 5 minutes, at least
+  the pool acquire timeout plus three heartbeats) are unlocked when their tenant
+  is probed. Workers write nothing to the registry.
+- Probes run on 4 slots of their own, apart from `workers`, so a tenant that
+  does not answer never holds a job's slot.
+- A shutdown takes at most `shutdown_grace`, plus half a second to hand the
+  aborted jobs back.
+
+### Without the supervisor
+
+A `DatabaseJobQueue` on one tenant's pool (`pools.scoped_pool(&org)`) still
+works, for that tenant only. It keeps that pool, so an edited `database_url` or
+`TenantPools::invalidate` never reaches it, and new tenants get no workers.
+Prefer `TenantJobs`.
 
 **What not to do.** One queue on the registry pool with an `org_id` field in
 the payload puts every tenant's jobs in one shared table, and leaves each
 `run()` to remember to re-scope. One forgotten re-scope is a cross-tenant
-write. If you need a shared queue for operational reasons, resolve the tenant
-pool as the *first* thing `run()` does and never touch the registry pool
-afterwards.
+write.
 
-**Known limits.** The framework does not do the fan-out for you: there is no
-per-tenant worker supervisor, no `Job::run(&ctx)` with the tenant attached,
-and no tenant-aware `reclaim_stuck_jobs` sweep — you loop over tenants
-yourself, as above (each started tenant queue sweeps its own pool, every 5
-minutes by default). New tenants provisioned after boot get no workers until
-the process restarts. This is a known gap.
-
-**Ambient context: audit source and timezone only.** `InMemoryJobQueue`
+**Ambient context: audit source, timezone and schema-alias names only.** `InMemoryJobQueue`
 captures them at `dispatch` and the scheduler at `every()`, and each reinstalls
 them around the run. `PgJobQueue` stores them in `rustango_jobs.context`,
 which `ensure_table` adds to an older table; a table without the column
-runs jobs as `AuditSource::System`. No queue carries a session or a tenant.
+runs jobs as `AuditSource::System`. The alias names are the tenant's per-tenant database names under [`[tenancy.schema_aliases]`](schema-aliases.md), so a job's queries use them. A queue stores the names of the tenant whose table the job goes to, and a tenant worker's own names win over stored ones. No queue carries a session.
 
 A source set by the tenant admin names a user of that tenant, so it is
 recorded only on writes through the pool `tenancy::with_tenant` (or
-`for_each_tenant`) hands over for that tenant. Other writes, including ones
-through another pool inside it, record `system`:
+`for_each_tenant`, or a tenant job's `t.pool()`) hands over for that tenant.
+Other writes, including ones through another pool inside it, record `system`:
 
 ```rust
 rustango::tenancy::with_tenant(&pools, &org, |pool| async move {
@@ -770,6 +861,9 @@ rustango::tenancy::with_tenant(&pools, &org, |pool| async move {
 })
 .await??;
 ```
+
+`with_tenant` hands over the tenant's cached pool, or a small pool of its own
+that is closed when the closure returns.
 
 ---
 
@@ -802,10 +896,26 @@ for (slug, err) in sweep.errors() {
 
 A broken tenant — rotated credential, unreachable database — is recorded in the
 report rather than aborting the run, so it cannot starve the tenants after it.
-Inactive orgs are skipped. `purge_orphans` is the one sweep that reaches outside
-the database (it deletes storage objects), so it has a
-`purge_orphans_dry_run` that runs the same query and deletes nothing — worth a
-look before you wire the real thing.
+Each tenant gets its cached pool, or a small pool of its own closed after its
+step, so a sweep never evicts a request pool. Inactive orgs are skipped.
+`purge_orphans` is the one sweep that reaches outside the database (it deletes
+storage objects), so it has a `purge_orphans_dry_run` that runs the same query
+and deletes nothing — worth a look before you wire the real thing.
+
+`TenantJobs` unlocks stuck rows itself but does not purge
+`rustango_jobs_failed`. Purge on a schedule, and reclaim with your own
+threshold if you run no tenant workers:
+
+```rust
+use rustango::jobs::DatabaseJobQueue;
+use std::time::Duration;
+
+let sweep = for_each_tenant(&pools, |_org, pool| async move {
+    DatabaseJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(600)).await?;
+    DatabaseJobQueue::purge_failed_jobs(&pool, Duration::from_secs(30 * 86_400)).await
+})
+.await?;
+```
 
 If you guard the sweep so only one replica runs it, **scope the lock per
 tenant**:
@@ -863,11 +973,13 @@ handle.shutdown().await;
 | `TableMissing { table }` | a job table is missing; run `ensure_table` |
 | `Store(ExecError)` | the queue's own read or write failed |
 
-**`JobQueue` methods:** `register::<T>()` · `dispatch(&payload)` ·
-`dispatch_at(&payload, when)` · `enqueue(&payload, Dispatch)` · `cancel(&id)` · `start()` ·
-`register_with::<T, _, _>(handler)` · `shutdown()` · `pending_count()` (jobs
-waiting to be picked up). `Job::run_with` gets a `JobCtx` (`id`, `attempt`,
-`stopping`). Both queues have `on_dead_letter` and
+**Queue traits:** `JobRegistry` has `register::<T>()` and
+`register_with::<T, _, _>(handler)`. `JobSink` has `dispatch(&payload)`,
+`dispatch_at(&payload, when)`, `enqueue(&payload, Dispatch)` and `cancel(&id)`.
+`JobQueue` adds `start()`, `shutdown()` and `pending_count()` (jobs waiting to
+be picked up). Import the trait whose method you call. `TenantJobs` is a
+`JobRegistry`, and `TenantJobs::on` returns a `JobSink`. `Job::run_with` gets a
+`JobCtx` (`id`, `attempt`, `stopping`, and `tenant` on tenant workers). Both queues have `on_dead_letter` and
 `shutdown_grace`. The `DatabaseJobQueue` adds `ensure_table`,
 `with_workers`, `new`, `poll_interval`, `heartbeat_interval`,
 `queue_name`, `reclaim_stuck_after`, `no_reclaim`, `reclaim_stuck_jobs` and
@@ -886,4 +998,4 @@ waiting to be picked up). `Job::run_with` gets a `JobCtx` (`id`, `attempt`,
 - [Caching](caching.md) — the other way to keep request handlers fast.
 - [Signals](orm.md) — fire-and-forget hooks that often *dispatch* a job.
 - [Tenancy commands](manage.md#tenancy-commands) — provisioning the tenants a
-  per-tenant queue fans out over.
+  `TenantJobs` runs workers for.

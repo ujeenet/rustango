@@ -73,7 +73,7 @@ From that one declaration the derive generates:
 - row methods — **`save`**, **`find`**, **`delete`**, and more (see
   [the generated API](#the-generated-api)).
 
-The table name defaults to the model name if you omit `table`; column names
+The table name defaults to the snake-cased struct name (`BlogPost` becomes `blog_post`) if you omit `table`; column names
 default to the snake-cased field name unless you set `column`.
 
 ---
@@ -155,6 +155,38 @@ PostgreSQL deployments:
 | `HStore` | `hstore` | flat string→string map (needs the extension) |
 | `Vector` + `#[rustango(vector(dims = N))]` | `vector(N)` | pgvector embeddings |
 | `Point` + `#[rustango(geometry(srid = N))]` | `geometry(Point, N)` | PostGIS |
+
+### Custom column types (casts)
+
+A field typed `Cast<C>` holds the value you use in Rust and stores it as plain `TEXT` through the conversion `C`, so it works on every backend. It needs the `casts` feature (in `batteries`). The built-in `EncryptedString` seals the value under `RUSTANGO_SECRET_KEY` (see [tenant databases](tenant-databases.md#the-secret-key-backup-and-rotation) for rotation), and the field counts as a credential: the admin masks it.
+
+```rust
+use rustango::orm::casts::{Cast, CastError, CastValue, EncryptedString};
+
+#[derive(Model)]
+#[rustango(table = "patient")]
+pub struct Patient {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(secret, max_length = 255)]
+    pub ssn: Cast<EncryptedString>,   // ciphertext in the column
+}
+
+let p = Patient { id: Auto::default(), ssn: Cast::new("123-45-6789".to_owned()) };
+let plain: &String = &p.ssn;          // `Cast` derefs to the value; `into_inner()` unwraps it
+```
+
+For your own conversion, implement `CastValue` on a marker type: `to_db` cannot fail, `from_db` can return a `CastError` (a read then fails with `ColumnDecode`). Write the field as `Cast<MyCast>` or `Option<Cast<MyCast>>`; a type alias is refused.
+
+```rust
+pub enum Shout {}
+
+impl CastValue for Shout {
+    type Value = String;
+    fn to_db(v: &String) -> String { v.to_uppercase() }
+    fn from_db(s: &str) -> Result<String, CastError> { Ok(s.to_owned()) }
+}
+```
 
 ---
 
@@ -299,6 +331,82 @@ column other than the PK, name it third, by its Rust field:
 [ORM cookbook → Many-to-many](orm.md#many-to-many). Eager-load related rows with
 `select_related` (also in the ORM guide).
 
+### Many-to-many through a model
+
+To give the link rows an `id`, extra columns or queries of their own, name a
+model in `through` instead of a table. That model owns the table; `dbmigrate
+make` creates no junction of its own.
+
+```rust
+#[derive(Model, Clone)]
+#[rustango(table = "shop_book", m2m(name = "tags", to = "shop_tag",
+    through = BookTag, src = "book_id", dst = "tag_id"))]
+pub struct Book { #[rustango(primary_key)] pub id: Auto<i64> }
+
+#[derive(Model, Clone)]
+#[rustango(table = "shop_book_tag", unique_together = "book_id, tag_id")]
+pub struct BookTag {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(on_delete = "cascade")]
+    pub book_id: ForeignKey<Book>,
+    #[rustango(on_delete = "cascade")]
+    pub tag_id: ForeignKey<Tag>,
+    #[rustango(max_length = 20, default = "'member'")]
+    pub role: String,
+    #[rustango(auto_now_add)]
+    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+}
+```
+
+The derive checks the through model at compile time:
+
+- `src` is a `ForeignKey` to this model's primary key, of a type that holds
+  every key (an integer column at least as wide), and `dst` a `ForeignKey`
+  to the `to` table, both with `on_delete = "cascade"`, so deleting a book
+  or a tag removes its links;
+- a unique key covers the link (`unique_together`), so `add` stores it once;
+- every other column has a default, is `Option<..>`, `Auto<..>` or
+  `auto_now(_add)`, so `add` can write a row (the manager stamps
+  `auto_now*` and `default_uuid_v7`);
+- no `soft_delete` and no global scopes, which the manager does not apply;
+- `dst` is an integer, `String` or `Uuid` key.
+
+`to` is a table name, so `dbmigrate make` and `check` add the last check:
+`dst` references the target model's primary key.
+
+`book.tags_m2m()` works as for a plain junction. `set` deletes only the links
+that go and inserts only new ones, so a kept link keeps its `id` and extra
+columns. Set extra values on the model itself:
+`BookTag { .. }.insert(&pool)` or `BookTag::objects().filter(..).update(..)`.
+
+A string `through` naming a table a model owns is refused by `dbmigrate make`
+and `check` (write `through = BookTag`). The older `through = "table",
+auto_create = false` still works, without the compile-time checks.
+
+### Switching an existing junction to a through model
+
+A junction `dbmigrate make` already created has the primary key
+`(book_id, tag_id)`; a through model with an `id` needs another one, and no
+migration op moves a primary key. Both engines refuse the switch instead of
+dropping the table. A project that ran `make` with a model and a plain
+`through = "table"` on one table (that state used to write the bare junction)
+gets the same refusal. Move the key by hand in a `raw_sql` op, then let
+`make` write the rest:
+
+- PostgreSQL: `ALTER TABLE shop_book_tag ADD COLUMN id BIGINT GENERATED BY
+  DEFAULT AS IDENTITY; CREATE UNIQUE INDEX shop_book_tag_link ON
+  shop_book_tag (book_id, tag_id); ALTER TABLE shop_book_tag DROP CONSTRAINT
+  shop_book_tag_pkey, ADD PRIMARY KEY (id);`
+- MySQL, in one statement (the FK needs its index throughout):
+  `ALTER TABLE shop_book_tag DROP PRIMARY KEY, ADD COLUMN id BIGINT
+  AUTO_INCREMENT PRIMARY KEY FIRST, ADD UNIQUE KEY shop_book_tag_link
+  (book_id, tag_id);`
+- SQLite: create the new table, `INSERT INTO new (book_id, tag_id) SELECT
+  book_id, tag_id FROM shop_book_tag`, drop the old one and rename.
+
+Keeping the plain junction is always fine: leave `through = "table"`.
+
 ---
 
 ## Common field attributes
@@ -414,7 +522,7 @@ Declared on the **model**:
 
 | Attribute | Example | Effect |
 |---|---|---|
-| `table = "…"` | `table = "posts"` | table name (defaults to the struct name) |
+| `table = "…"` | `table = "posts"` | table name (defaults to the snake-cased struct name) |
 | `display = "…"` | `display = "title"` | the field shown when a row is referenced (FK labels, admin) |
 | `app = "…"` | `app = "blog"` | groups the model under an app |
 | `default_order = "…"` | `default_order = "-created_at"` | default sort for queries |
@@ -461,9 +569,9 @@ This trips people up, so it's worth stating plainly:
 
 For the default `Auto<i64>` PK, `save` does the right thing automatically.
 For an **application-assigned PK** (a `String`/`Uuid` you set yourself), there's
-no `Unset` state — so `save` would UPDATE a (possibly non-existent) row.
-Use **`insert`** to insert a brand-new row with a custom PK (verified in the
-backing test).
+no `Unset` state — so `save` always runs an UPDATE, and a PK with no row fails
+with `RowNotFound`. Use **`insert`** to insert a brand-new row with a custom PK
+(verified in the backing test).
 
 ---
 

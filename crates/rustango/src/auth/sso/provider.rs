@@ -186,6 +186,13 @@ pub struct SsoProvider {
     )]
     #[rustango(verbose_name = "Sign-up mode")]
     pub signup_mode: Option<String>,
+    /// `required`: a new account waits, inactive, until approved.
+    #[rustango(max_length = 16, choices = "none:No approval, required:Required")]
+    #[rustango(
+        help_text = "Security: `required` keeps an SSO sign-up inactive, with its roles held, until someone with `sso.approve_signup` approves it. Empty: no approval."
+    )]
+    #[rustango(verbose_name = "Sign-up approval")]
+    pub signup_approval: Option<String>,
 
     /// Roles granted to a user created through this provider.
     #[rustango(max_length = 1000)]
@@ -286,6 +293,14 @@ pub struct SsoProvider {
     #[rustango(verbose_name = "Superuser session length (seconds)")]
     pub superuser_session_ttl_secs: Option<i64>,
 
+    /// The sign-in pages this provider is offered on. Empty: every page.
+    #[rustango(max_length = 255)]
+    #[rustango(
+        help_text = "Sign-in pages that offer this provider, comma separated: `tenant_admin` (the tenant admin login), `member` (the member login), `admin` (the bare admin login) or a name your app uses. Empty: every page."
+    )]
+    #[rustango(verbose_name = "Sign-in pages")]
+    pub pages: Option<String>,
+
     /// Set on INSERT via `DEFAULT NOW()`.
     #[rustango(auto_now_add)]
     #[rustango(verbose_name = "Created at")]
@@ -328,6 +343,7 @@ impl SsoProvider {
             allowed_hosted_domains: None,
             required_claims: serde_json::json!({}),
             signup_mode: None,
+            signup_approval: None,
             default_roles: None,
             role_map: serde_json::json!({}),
             role_claims: None,
@@ -340,6 +356,7 @@ impl SsoProvider {
             auto_deactivate_after_days: None,
             session_ttl_secs: None,
             superuser_session_ttl_secs: None,
+            pages: None,
             created_at: Auto::Unset,
             updated_at: Auto::Unset,
         }
@@ -364,6 +381,7 @@ const DEFERRED: &[&str] = &[
     "allowed_hosted_domains",
     "required_claims",
     "signup_mode",
+    "signup_approval",
     "default_roles",
     "role_map",
     "role_claims",
@@ -376,7 +394,13 @@ const DEFERRED: &[&str] = &[
     "auto_deactivate_after_days",
     "session_ttl_secs",
     "superuser_session_ttl_secs",
+    "pages",
 ];
+
+/// Shared-row columns added later, read on their own where needed.
+pub(crate) const LATER_SHARED: &[&str] = &["central_callback"];
+/// Added after [`POLICY_COLUMNS`] shipped: read on its own, missing is `none`.
+const APPROVAL_COLUMNS: &[&str] = &["signup_approval"];
 
 /// The password and session columns.
 #[cfg(any(feature = "tenancy", feature = "admin"))]
@@ -446,12 +470,14 @@ pub(crate) async fn columns_present(
 /// Row `id`'s `cols`. `None` when none of them exist yet: the defaults
 /// apply (with a warning). Some but not all of them, an unreadable catalog,
 /// or any other read error, is an error, and sign-in through the row refuses.
-async fn read_columns<T: Model>(
+pub(crate) async fn read_columns<T: Model>(
     pool: &Pool,
     id: i64,
     cols: &'static [&'static str],
 ) -> Result<Option<std::collections::HashMap<String, SqlValue>>, super::policy::PolicyError> {
     use super::policy::PolicyError;
+    // The catalog read, when one was made: SQLite asks it before trusting a row.
+    let mut catalog = None;
     let err = match QuerySet::<T>::new()
         .filter("id", id)
         .only(cols)
@@ -463,15 +489,26 @@ async fn read_columns<T: Model>(
                 return Err(PolicyError("the provider row vanished".into()));
             }
             let r = rows.swap_remove(0);
-            // SQLite can answer for columns it lacks: let the catalog decide.
-            if cols.iter().all(|c| r.contains_key(*c)) {
+            // SQLite reads a missing `"column"` as that string: the catalog decides there.
+            let trusted = if pool.dialect().kind() == crate::sql::DialectKind::Sqlite {
+                let present = columns_present(pool, T::SCHEMA.table, cols).await;
+                let all = matches!(present, Ok(Columns::All));
+                catalog = Some(present);
+                all
+            } else {
+                true
+            };
+            if trusted && cols.iter().all(|c| r.contains_key(*c)) {
                 return Ok(Some(r));
             }
             "the read returned no policy columns".to_owned()
         }
         Err(e) => e.to_string(),
     };
-    let present = columns_present(pool, T::SCHEMA.table, cols).await;
+    let present = match catalog {
+        Some(p) => p,
+        None => columns_present(pool, T::SCHEMA.table, cols).await,
+    };
     columns_after_read_error(present, T::SCHEMA.table, &err).map(|()| None)
 }
 
@@ -486,6 +523,25 @@ pub(crate) async fn read_rules<T: Model>(pool: &Pool, id: i64) -> Rules {
             Ok(Lifecycle::default()),
         ),
         Err(e) => (Err(e.clone()), Err(e.clone()), Err(e)),
+    }
+}
+
+/// Row `id`'s sign-up approval; a column not yet migrated is `none`.
+async fn read_approval<T: Model>(
+    pool: &Pool,
+    id: i64,
+) -> Result<super::policy::SignupApproval, super::policy::PolicyError> {
+    use super::policy::{PolicyError, SignupApproval};
+    let Some(r) = read_columns::<T>(pool, id, APPROVAL_COLUMNS).await? else {
+        return Ok(SignupApproval::None);
+    };
+    match r.get("signup_approval") {
+        Some(SqlValue::Null) | None => Ok(SignupApproval::None),
+        Some(SqlValue::String(s)) => SignupApproval::parse_opt(Some(s))
+            .map_err(|e| PolicyError(format!("signup_approval: {e}"))),
+        other => Err(PolicyError(format!(
+            "signup_approval: unexpected value {other:?}"
+        ))),
     }
 }
 
@@ -557,7 +613,7 @@ fn columns_after_read_error(
 }
 
 /// A stored flag: a bool, or an integer on backends without one. NULL is no value.
-fn flag(r: &std::collections::HashMap<String, SqlValue>, c: &str) -> Option<bool> {
+pub(crate) fn flag(r: &std::collections::HashMap<String, SqlValue>, c: &str) -> Option<bool> {
     match r.get(c) {
         Some(SqlValue::Bool(b)) => Some(*b),
         Some(SqlValue::I64(n)) => Some(*n != 0),
@@ -568,7 +624,7 @@ fn flag(r: &std::collections::HashMap<String, SqlValue>, c: &str) -> Option<bool
 }
 
 /// A stored JSON column, as JSON or as its text.
-fn json_of(
+pub(crate) fn json_of(
     r: &std::collections::HashMap<String, SqlValue>,
     c: &str,
 ) -> Result<serde_json::Value, super::policy::PolicyError> {
@@ -642,16 +698,18 @@ pub(crate) struct ProviderRow {
     pub enabled: bool,
     pub sort_order: i32,
     pub scopes: Option<String>,
+    /// The sign-in pages the row is offered on.
+    pub pages: super::policy::LoginPages,
 }
 
-pub(super) fn text(v: Option<&SqlValue>) -> Option<String> {
+pub(crate) fn text(v: Option<&SqlValue>) -> Option<String> {
     match v {
         Some(SqlValue::String(s)) => Some(s.clone()),
         _ => None,
     }
 }
 
-pub(super) fn int(v: Option<&SqlValue>) -> i64 {
+pub(crate) fn int(v: Option<&SqlValue>) -> i64 {
     match v {
         Some(SqlValue::I64(n)) => *n,
         Some(SqlValue::I32(n)) => i64::from(*n),
@@ -670,10 +728,18 @@ pub(crate) async fn load_rows<T: Model>(
     if !crate::migrate::try_table_exists_here(pool, T::SCHEMA.table).await? {
         return Ok(Vec::new());
     }
-    let rows = qs.defer(DEFERRED).fetch(pool).await?;
+    let pages = read_pages(qs.clone(), pool).await;
+    let mut deferred = DEFERRED.to_vec();
+    deferred.extend(
+        LATER_SHARED
+            .iter()
+            .filter(|c| T::SCHEMA.field_by_column(c).is_some()),
+    );
+    let rows = qs.defer(&deferred).fetch(pool).await?;
     Ok(rows
         .iter()
         .map(|r| ProviderRow {
+            pages: pages_of(&pages, int(r.get("id")), T::SCHEMA.table),
             id: int(r.get("id")),
             slug: text(r.get("slug")).unwrap_or_default(),
             label: text(r.get("label")).unwrap_or_default(),
@@ -688,6 +754,51 @@ pub(crate) async fn load_rows<T: Model>(
         .collect())
 }
 
+/// Each row's `pages` text by id. `Ok(None)`: the column is not
+/// migrated yet, so every row is offered everywhere.
+async fn read_pages<T: Model>(
+    qs: QuerySet<T>,
+    pool: &Pool,
+) -> Result<Option<std::collections::HashMap<i64, Option<String>>>, String> {
+    let err = match qs.only(&["id", "pages"]).fetch(pool).await {
+        // SQLite can answer for a column it lacks: the catalog decides.
+        Ok(rows) if rows.iter().all(|r| r.contains_key("pages")) => {
+            return Ok(Some(
+                rows.iter()
+                    .map(|r| (int(r.get("id")), text(r.get("pages"))))
+                    .collect(),
+            ))
+        }
+        Ok(_) => "the read returned no pages column".to_owned(),
+        Err(e) => e.to_string(),
+    };
+    match columns_present(pool, T::SCHEMA.table, &["pages"]).await {
+        Ok(Columns::None) => Ok(None),
+        Ok(_) => Err(err),
+        Err(e) => Err(format!("{err}; {e}")),
+    }
+}
+
+/// Row `id`'s pages from [`read_pages`]. A list that cannot be read
+/// or parsed offers the row nowhere.
+fn pages_of(
+    read: &Result<Option<std::collections::HashMap<i64, Option<String>>>, String>,
+    id: i64,
+    table: &str,
+) -> super::policy::LoginPages {
+    use super::policy::LoginPages;
+    let parsed = match read {
+        Ok(None) => return LoginPages::all(),
+        Ok(Some(map)) => LoginPages::parse_opt(map.get(&id).and_then(|v| v.as_deref()))
+            .map_err(|e| e.to_string()),
+        Err(e) => Err(e.clone()),
+    };
+    parsed.unwrap_or_else(|e| {
+        tracing::error!(target: "rustango::sso", table, id, "SSO pages unreadable, provider hidden: {e}");
+        LoginPages::none()
+    })
+}
+
 /// A resolved provider plus what the link step needs.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -695,6 +806,10 @@ pub struct ResolvedProvider {
     pub sso: ResolvedSso,
     /// Provider row id.
     pub id: i64,
+    /// The row's button label.
+    pub label: String,
+    /// The row's button order.
+    pub sort_order: i32,
     /// The row's `allow_email_link`; `false` when it can't be read.
     pub allow_email_link: bool,
     /// The row's sign-in rules; an error refuses every sign-in.
@@ -703,6 +818,8 @@ pub struct ResolvedProvider {
     pub signup: Result<super::policy::SignupPolicy, super::policy::PolicyError>,
     /// The row's password and session rules; an error refuses every sign-in.
     pub lifecycle: Result<super::policy::Lifecycle, super::policy::PolicyError>,
+    /// The sign-in pages the row is offered on.
+    pub pages: super::policy::LoginPages,
 }
 
 impl ResolvedProvider {
@@ -780,7 +897,17 @@ pub(crate) async fn lookup_row<T: Model>(
         }
     };
     let (policy, signup, lifecycle) = read_rules::<T>(pool, r.id).await;
+    let signup = match signup {
+        Ok(mut s) => read_approval::<T>(pool, r.id).await.map(|a| {
+            s.approval = a;
+            s
+        }),
+        e => e,
+    };
     Ok(Lookup::Enabled(Box::new(ResolvedProvider {
+        pages: r.pages,
+        label: r.label,
+        sort_order: r.sort_order,
         policy,
         signup,
         lifecycle,
@@ -799,13 +926,13 @@ pub(crate) async fn lookup_row<T: Model>(
 
 /// Enabled providers for the bare admin login page, sorted by `sort_order`.
 /// `login_base` is the login path (e.g. `/admin/login`); each button links
-/// to `{login_base}/sso/{slug}`. A DB error yields an empty list (the login
-/// page still renders the password form).
+/// to `{login_base}/sso/{slug}`. Only rows offered on the `admin` page.
+/// A DB error yields an empty list (the login page still renders the password form).
 pub async fn list_enabled(pool: &Pool, login_base: &str) -> Vec<ProviderButton> {
     let mut rows = load_rows(QuerySet::<SsoProvider>::new(), pool)
         .await
         .unwrap_or_default();
-    rows.retain(|r| r.enabled);
+    rows.retain(|r| r.enabled && r.pages.serves(super::policy::LoginPage::ADMIN));
     rows.sort_by_key(|r| r.sort_order);
     rows.into_iter()
         .map(|r| {

@@ -8,7 +8,7 @@ L'objectif est de terminer le travail à faire avant 1.0 et de le stabiliser ava
 
 | Version | Date cible | Objectif |
 |---|---|---|
-| 0.95.0 | Décembre 2026 (cible) | La dernière version autorisée à casser l'API. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) liste chaque rupture avec sa correction. |
+| 0.95.0 | Publiée le 12 décembre 2026 | La dernière version autorisée à casser l'API. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) liste chaque rupture avec sa correction. |
 | 0.96.0 | Décembre 2026 (cible) | Fiabilité des migrations et des jobs, et logins de base de données par locataire. |
 | 0.97.0 | Décembre 2026 (cible) | Rapports dans l'ORM (agrégats avec expressions, regroupement par date, projections de jointures), l'API des jobs et un seul format d'erreur. |
 | 0.98.0 | Décembre 2026 (cible) | Documentation, expérience de développement et qualité de la CI. |

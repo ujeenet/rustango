@@ -2,12 +2,13 @@
 
 A database-mode tenant can bring its own database URL, or rustango can make
 the database for it. This page is the second path, end to end: save a server,
-test it, create tenants on it, rotate their passwords, purge them.
+test it, create tenants on it, manage their logins, purge them.
 
 rustango makes each tenant a database named as the slug and a login of its
-own with a random password, granted that database only. It records both in
-`rustango_tenant_databases`. Only a recorded database is ever dropped or has
-its password changed by rustango.
+own, granted that database only. It records both in
+`rustango_tenant_databases`. The login's password is derived, not stored (see
+[5](#5-a-tenants-own-login)). Only a recorded database is ever dropped by
+rustango.
 
 How the two storage modes, pools and routing fit together is on
 [Multi-tenancy](tenancy.md).
@@ -20,7 +21,7 @@ How the two storage modes, pools and routing fit together is on
 - [2. Save the server](#2-save-the-server)
 - [3. Test it](#3-test-it)
 - [4. Create a tenant](#4-create-a-tenant)
-- [5. Rotate a tenant's password](#5-rotate-a-tenants-password)
+- [5. A tenant's own login](#5-a-tenants-own-login)
 - [6. Purge a tenant](#6-purge-a-tenant)
 - [The secret key: backup and rotation](#the-secret-key-backup-and-rotation)
 - [Backup and restore](#backup-and-restore)
@@ -60,7 +61,7 @@ A create is refused before anything is made.
 | Database, new on a saved server | a new database named as the slug | the server's admin login, once | yes | create databases, create logins, grant |
 | Database, existing URL | the database in the URL | the login in the URL | the URL's | none: nothing is created; the login must create tables |
 | Database on the registry's server | an existing database there | the registry's (`DATABASE_URL`), shared | no, not isolated | none: nothing is created |
-| Schema (PostgreSQL only) | a schema in the registry database | the registry's (`DATABASE_URL`), shared | no | `CREATE` on the registry database |
+| Schema (PostgreSQL only) | a schema in the registry database | the registry's (`DATABASE_URL`), to create it | yes, a role of its own by default (see [tenancy](tenancy.md)) | `CREATE` on the registry database, and `CREATEROLE` |
 
 To give a login the rights, run as an admin. MySQL / MariaDB, as `root`:
 
@@ -160,7 +161,8 @@ cargo run -- create-tenant acme --server main
 The run creates the database, the login and the grant, signs in as the new
 login, registers the tenant, runs its migrations and activates it. A failure
 after the database exists drops what the run made. The tenant's URL holds the
-new login's password and is stored sealed.
+new login and holds no password: every pod derives it (see
+[5](#5-a-tenants-own-login)).
 
 The tenant's `backend_kind` is the registry's backend, stored as `postgres`,
 `mysql` or `sqlite`. Older rows that say `pg`, `postgresql`, `mariadb` or
@@ -182,42 +184,72 @@ prints it. Copy it then. A lost or expired link:
 `cargo run -- set-password-link acme admin@example.com`. Details:
 [First admin](operator-console.md#first-admin).
 
-## 5. Rotate a tenant's password
+## 5. A tenant's own login
 
-Console: the tenant's page, **Rotate database password**. CLI:
+A database tenant logs in as a login of its own on PostgreSQL and MySQL /
+MariaDB. Its password is never typed or stored. Every pod derives it from
+`RUSTANGO_TENANT_ROLE_SECRET` (base64, 32+ bytes: `openssl rand -base64 32`,
+the same on every process) and the tenant's `login_generation`. The tenant's
+URL holds the login name and no password. A SQLite tenant has no login: its
+isolation is its file.
+
+`ensure-tenant-roles` manages these logins. Pick one action, or none to
+create and refresh every own login:
 
 ```bash
-cargo run -- rotate-tenant-password acme
+cargo run -- ensure-tenant-roles --check                    # read-only; non-zero while a tenant is shared
+cargo run -- ensure-tenant-roles --adopt --tenant acme      # move acme to its own login
+cargo run -- ensure-tenant-roles --rotate-generation --tenant acme
+cargo run -- ensure-tenant-roles --rotate                   # after a new secret
+cargo run -- ensure-tenant-roles --discard-old              # after unsetting _PREVIOUS
 ```
 
-Both run as a recorded run with these steps:
+- `--check` changes nothing. It prints one line per tenant and exits non-zero
+  while a tenant is shared or not isolated.
+- `--adopt` moves a tenant made before 0.96, or one on a shared login, to its
+  own login without downtime: the new login is made and granted, MySQL views,
+  routines, triggers and events are recreated under it, the URL is switched
+  (compare-and-set), and after other pods have read it the old login's objects
+  and grants are handed over. A login made before 0.96 is dropped; a shared
+  one keeps everything it has elsewhere. An `env://` reference or a
+  `url_template` URL is refused: change it there. It needs `--tenant`.
+- A run that stopped is finished by running `--adopt` again: it first puts
+  back any object it dropped, and after the switch it only hands the old login
+  over. Without `RUSTANGO_SECRET_KEY` the switched URL is stored without a
+  password; pods fill in the derived one.
+- `--rotate-generation` gives one tenant a new password. It needs `--tenant`.
+  On MySQL 8.0.14+ the old one stays valid for two poll intervals; on
+  PostgreSQL and MariaDB other pods may fail new connections for up to one
+  poll interval.
+- `--rotate` and `--discard-old` follow a new fleet secret, below.
 
-1. `check`: the tenant has a record, its URL still names that database and
-   login, the URL is stored literal or sealed (an `env://` or vault reference
-   is refused: change the password in that store), and the admin may alter
-   the login.
-2. `alter_password`: a new random password on the server.
-3. `store_password`: the new URL, sealed, is written only while the stored
-   URL is still the one read (compare-and-set). If that fails, `revert` puts
-   the old password back, but only while the stored URL still holds it;
-   otherwise run `rotate-tenant-password` again.
-4. `invalidate_pools`: this process drops its pools for the tenant.
-5. `discard_old_password`: see the window below.
+**Rotate the fleet secret.**
 
-**The window.** Other pods notice the new URL on their next `rustango_orgs`
-fingerprint poll (`RUSTANGO_HOST_GEN_CHECK_SECS`, default 5 s). Until then
-their *new* connections use the old password. Open connections are never cut.
+1. Set the new value in `RUSTANGO_TENANT_ROLE_SECRET` and the old one in
+   `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS`, on every process. Roll every pod.
+   Pools log in with whichever works.
+2. Run `ensure-tenant-roles --rotate`. Every own login gets the new
+   password. On MySQL 8.0.14+ the old one is kept.
+3. Unset `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` and roll every pod again.
+4. Run `ensure-tenant-roles --discard-old`. It is refused while the previous
+   secret is still set.
 
-- On MySQL 8.0.14 and later the old password is kept valid with
-  `RETAIN CURRENT PASSWORD` for two poll intervals, then dropped with
-  `DISCARD OLD PASSWORD`. No connection fails. The admin's global
-  `CREATE USER` is enough for both. If the process stops during the wait,
-  the old password stays valid until the next rotation or purge.
-- On PostgreSQL and MariaDB there are no dual passwords: the old one stops at
-  once, so other pods may fail to open new connections for up to one poll
-  interval.
+**A shared login is your choice.** A tenant on a URL that carries a login and
+password, or on a `url_template` with a user, is shared: rustango never
+changes it and never refuses to start for it. `--check` lists it as `shared`.
+Move it with `--adopt` when you want isolation.
 
-A SQLite tenant has no password. A database rustango did not make is refused.
+**MySQL and `log_bin_trust_function_creators`.** With binary logging on (the
+MySQL 8 default), a login without `SUPER` cannot create triggers or functions.
+`--adopt` refuses when it must recreate one, and `--check` reports it. Run
+`SET PERSIST log_bin_trust_function_creators = ON` (or set it in the
+parameter group), then adopt again.
+
+**Run records.** `--adopt` and `--rotate-generation` are recorded runs. An
+adopt keeps the original SQL of every view, routine, trigger and event it
+recreates, and the old login's name, so a failed step is reported with the
+object body and a re-run resumes from the record. Those bodies stay in the
+registry with the run.
 
 ## 6. Purge a tenant
 
@@ -247,8 +279,10 @@ run page; the CLI prints the same steps. Every refusal comes first, in
 - a session not opened by this tenant's pools is open in the database (an
   operator, a backup).
 
-Then: `deactivate`, `purge_media`, `drop_database` (ending this tenant's
-own sessions on every pod first), `drop_login`, `remove_org`,
+Then: `deactivate`, `purge_media`, `drop_database` (on Postgres refusing new
+connections, then ending this tenant's own sessions on every pod; a failed
+drop sets the database back as it was, and a crash in between leaves it
+refusing connections until the purge runs again), `drop_login`, `remove_org`,
 `delete_record`. A retry after a failed step skips what is already gone. SQLite deletes the tenant's file and its `-wal`, `-shm` and
 `-journal` files.
 
@@ -316,10 +350,9 @@ A dump of a tenant database does not hold its login: Postgres roles and MySQL
 users live outside any one database. To restore a tenant on another server:
 
 - Postgres: restore the roles first (`pg_dumpall --roles-only`), or create the
-  tenant's login, restore the database, grant it, and run
-  `rotate-tenant-password` so the stored URL and the login agree.
-- MySQL: create the user and its grant, restore the database, then
-  `rotate-tenant-password`.
+  tenant's login, restore the database, and run `ensure-tenant-roles
+  --tenant <slug>`, which grants it and sets its derived password.
+- MySQL: restore the database, then `ensure-tenant-roles --tenant <slug>`.
 
 Restore the registry together with its `rustango_tenant_databases` rows, and
 point the saved server at the new host with `edit-db-server`.
@@ -359,6 +392,8 @@ point the saved server at the new host with `edit-db-server`.
   `add-db-server`, `test-db-server` and the console warn, and creating a
   tenant fails when the new login signs in. MariaDB is not affected.
 - Dual passwords need MySQL 8.0.14+; MariaDB rotates without them.
+- Triggers and functions need `log_bin_trust_function_creators = ON` when
+  binary logging is on; see [5](#5-a-tenants-own-login).
 - With `[tenancy.schema_aliases]` tenant migrations create and migrate the
   sibling databases with the tenant's own login, so it needs `SELECT`,
   `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, `ALTER`, `INDEX` and

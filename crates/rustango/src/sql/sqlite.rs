@@ -115,6 +115,13 @@ pub static DIALECT: &Sqlite = &Sqlite;
 impl super::dialect::sealed::Sealed for Sqlite {}
 
 impl Dialect for Sqlite {
+    /// A SQLite tenant is a file: no logins to make.
+    #[cfg(feature = "tenancy")]
+    #[allow(private_interfaces)]
+    fn logins(&self) -> Option<&dyn super::logins::LoginEmitter> {
+        None
+    }
+
     fn temp_schema(&self) -> Option<&'static str> {
         Some("temp")
     }
@@ -125,6 +132,10 @@ impl Dialect for Sqlite {
 
     fn column_types_sql(&self) -> &'static str {
         "SELECT name, type FROM pragma_table_info(?)"
+    }
+
+    fn index_names_sql(&self) -> &'static str {
+        "SELECT name FROM pragma_index_list(?)"
     }
 
     /// SQLite's grammar has no bare `OFFSET`; `LIMIT -1` means no limit.
@@ -274,6 +285,11 @@ impl Dialect for Sqlite {
     /// UTC, in the shape every write path stores, so text compares sort.
     fn utc_now_sql(&self) -> String {
         format!("strftime('{SQLITE_DATETIME_FORMAT}','now')")
+    }
+
+    /// No `ALTER COLUMN`: the table is rebuilt.
+    fn alter_default_clause(&self, _default: Option<&str>, _nullable: bool) -> Option<String> {
+        None
     }
 
     /// Translate a Postgres `DEFAULT` expression into SQLite's

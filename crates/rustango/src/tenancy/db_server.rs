@@ -303,6 +303,13 @@ pub enum DbServerError {
     Stale(String),
     #[error("database server `{name}` may be used by tenant(s) {}", tenants.join(", "))]
     InUse { name: String, tenants: Vec<String> },
+    /// Two active saved servers at one host and port.
+    #[error(
+        "database servers {} all point at {place}: deactivate all but one, so each tenant \
+         login has one admin",
+        names.join(", ")
+    )]
+    SamePlace { place: String, names: Vec<String> },
     #[error(transparent)]
     Exec(#[from] crate::sql::ExecError),
     #[error(transparent)]
@@ -347,6 +354,20 @@ impl std::fmt::Display for AdminUrl {
     }
 }
 
+/// Where tenants on a server connect: host (default `localhost`) and port
+/// (the backend's default); `None` for SQLite.
+fn place_of(
+    backend: BackendKind,
+    host: Option<&str>,
+    port: Option<i32>,
+) -> Option<crate::sql::server::ServerHost> {
+    if backend == BackendKind::Sqlite {
+        return None;
+    }
+    let port = port.map_or(Some(default_port(backend)), |p| u16::try_from(p).ok())?;
+    crate::sql::server::ServerHost::new(host.unwrap_or("localhost"), port).ok()
+}
+
 fn default_port(backend: BackendKind) -> u16 {
     match backend {
         BackendKind::MySql => 3306,
@@ -355,6 +376,11 @@ fn default_port(backend: BackendKind) -> u16 {
 }
 
 impl DbServer {
+    /// Where tenants on this server connect; `None` for SQLite.
+    pub(crate) fn server_host(&self) -> Option<crate::sql::server::ServerHost> {
+        place_of(self.backend, self.host.as_deref(), self.port)
+    }
+
     /// Whether an admin password is saved.
     #[must_use]
     pub fn has_password(&self) -> bool {
@@ -765,6 +791,20 @@ impl TenantDatabase {
         }
     }
 
+    /// The login this record names: what every drop of it uses, never a
+    /// name derived again. `None` for a SQLite file.
+    ///
+    /// # Errors
+    /// [`TenancyError::Validation`] for a stored name no login may have.
+    pub(crate) fn login(&self) -> Result<Option<crate::sql::Login>, super::TenancyError> {
+        self.login_name
+            .clone()
+            .map(crate::sql::LoginName::new)
+            .transpose()
+            .map(|n| n.map(crate::sql::Login::new))
+            .map_err(|e| super::TenancyError::Validation(e.to_string()))
+    }
+
     /// The record of the database rustango made for `org`: by tenant id,
     /// else by slug while the record was never linked.
     ///
@@ -806,6 +846,38 @@ pub async fn list(registry: &Pool) -> Result<Vec<DbServer>, DbServerError> {
     let mut rows: Vec<DbServer> = DbServer::objects().fetch(registry).await?;
     rows.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(rows)
+}
+
+/// The active saved server at `place`: the admin of a tenant whose URL
+/// connects there.
+///
+/// # Errors
+/// [`DbServerError::SamePlace`] when two are saved for one place, or a
+/// registry read failure.
+#[allow(dead_code)] // reached through `LoginAdmin::for_tenant`, which the pools call next
+pub(crate) async fn for_place(
+    registry: &Pool,
+    place: &crate::sql::server::ServerHost,
+) -> Result<Option<DbServer>, DbServerError> {
+    only_at(list(registry).await?, place)
+}
+
+/// The one active server at `place`; two would give a login two admins.
+fn only_at(
+    servers: Vec<DbServer>,
+    place: &crate::sql::server::ServerHost,
+) -> Result<Option<DbServer>, DbServerError> {
+    let mut at: Vec<DbServer> = servers
+        .into_iter()
+        .filter(|s| s.active && s.server_host().as_ref() == Some(place))
+        .collect();
+    if at.len() > 1 {
+        return Err(DbServerError::SamePlace {
+            place: place.as_str().to_owned(),
+            names: at.into_iter().map(|s| s.name).collect(),
+        });
+    }
+    Ok(at.pop())
 }
 
 /// The server named `name`.
@@ -1217,6 +1289,48 @@ impl From<crate::sql::UnsavedRow> for DbServerError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tenant URL finds its server's admin by host and port.
+    #[test]
+    fn a_server_is_found_by_its_place() {
+        let at = |h: &str, p: u16| crate::sql::server::ServerHost::new(h, p).unwrap();
+        assert_eq!(
+            pg("DB.internal").server_host(),
+            Some(at("db.internal", 6543))
+        );
+        let mut mine = pg("db");
+        mine.port = None;
+        assert_eq!(mine.server_host(), Some(at("db", 5432)));
+        mine.backend = BackendKind::MySql;
+        mine.host = None;
+        assert_eq!(mine.server_host(), Some(at("localhost", 3306)));
+        mine.port = Some(70_000);
+        assert_eq!(mine.server_host(), None, "no port past u16");
+        mine.backend = BackendKind::Sqlite;
+        mine.port = None;
+        assert_eq!(mine.server_host(), None);
+    }
+
+    /// Two saved servers at one place: no guess at which is the admin.
+    #[test]
+    fn two_servers_at_one_place_are_refused() {
+        let at = crate::sql::server::ServerHost::new("db.internal", 6543).unwrap();
+        let mut other = pg("db.internal");
+        other.name = "spare".into();
+        assert_eq!(
+            only_at(vec![pg("db.internal")], &at).unwrap().unwrap().name,
+            "main"
+        );
+        assert!(matches!(
+            only_at(vec![pg("db.internal"), other.clone()], &at),
+            Err(DbServerError::SamePlace { .. })
+        ));
+        other.active = false;
+        assert!(only_at(vec![pg("db.internal"), other], &at)
+            .unwrap()
+            .is_some());
+        assert!(only_at(vec![pg("elsewhere")], &at).unwrap().is_none());
+    }
 
     fn pg(host: &str) -> DbServer {
         DbServer {

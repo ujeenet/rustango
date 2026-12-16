@@ -125,7 +125,9 @@ Everything is controlled by `#[serializer(...)]` on each field. The full set:
 | `skip` | `Default::default()` — set it yourself | yes | no |
 | `method = "fn"` | calls `Self::fn(&model)` | yes | no |
 | `nested` | walks an FK → `Child::from_model(parent)` | yes | no |
-| `nested(strict)` | same, but panics if the FK wasn't loaded | yes | no |
+| `nested(strict)` | same, but `from_model` panics if the FK wasn't loaded (a ViewSet renders `null` instead) | yes | no |
+| `requires_perm = "codename"` | output and input only for a caller holding the codename; see [ViewSets](viewsets.md#permissions-and-throttling) | per caller | per caller |
+| `method = "fn", context` | the method also takes the caller: `fn(&Model, &SerializerContext)` | yes | no |
 | `many = ChildSer` | inits `Vec::new()`; fill via `set_<field>(&[Child])` | yes | no |
 | `slug = "name"` | clones `model.<source>.value()?.name` | yes | no |
 | `validate = "fn"` | per-field validator run by `validate(&self)` | n/a | n/a |
@@ -520,6 +522,14 @@ The file goes to `src/post_serializer.rs`; `--model` defaults to `Post`, and an
 existing file is never overwritten. Then register the module: `pub mod
 post_serializer;` in `src/lib.rs` (or `mod post_serializer;` in `src/main.rs`
 when the project has no `lib.rs`). The command prints the line to add.
+
+---
+
+## Permissions, context and prefetch
+
+Two things need the `tenancy` feature. `#[serializer(requires_perm = "codename")]` leaves the field out of the output unless the signed-in user holds the codename, and a write that sends it is a `403`. `#[serializer(method = "fn", context)]` gets a `SerializerContext` with the user and their codenames. Both read the user a ViewSet takes from the request; without `tenancy` there is no such user, so a `requires_perm` field is always hidden and a write that sends it is always `403`, even for a superuser. `context` sees no user either. Use these with a ViewSet on `tenant_router` (see [ViewSets](viewsets.md)).
+
+A `nested` or `many` field reads relations the query already loaded: add `select_related` / `prefetch_related` on the ViewSet (see [ViewSets](viewsets.md)); an unloaded relation renders as `null` or an empty list.
 
 ---
 

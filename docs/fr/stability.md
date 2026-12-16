@@ -35,9 +35,9 @@ Ces parties peuvent changer dans une version mineure :
 
 ## Les traits que vous implémentez
 
-Quand nous ajoutons une méthode à un trait public que vous implémentez (par exemple un backend de stockage, de cache ou d'authentification), la nouvelle méthode a toujours un corps par défaut. Votre implémentation compile toujours.
+Quand nous ajoutons une méthode à un trait public que vous implémentez (par exemple un backend de stockage, de cache ou d'authentification), la nouvelle méthode a toujours un corps par défaut. Votre implémentation compile toujours. Une file de tâches maison implémente `JobRegistry`, `JobSink` et `JobQueue`.
 
-Les traits scellés (`Dialect`, `TenantDb`, `TenantPoolInvalidator`, `TenantProvisioner`) ne peuvent pas être implémentés hors de Rustango ; ils peuvent donc gagner des méthodes dans une version mineure.
+Les traits scellés (`Dialect`, `TenantDb`, `TenantPoolInvalidator`, `TenantProvisioner`, `TenantBound`) ne peuvent pas être implémentés hors de Rustango ; ils peuvent donc gagner des méthodes dans une version mineure.
 
 ## Méthodes des modèles
 

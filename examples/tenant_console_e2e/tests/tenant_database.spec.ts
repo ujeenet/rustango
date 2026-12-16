@@ -1,6 +1,7 @@
 // The operator console's tenant-database journey: save a server, create a
-// tenant on it, hand over its first admin, rotate, refuse a taken name,
-// purge. Steps run in file order and pass state through `journey.ts`.
+// tenant on it, hand over its first admin, rotate its login (CLI), refuse a
+// taken name, purge. Steps run in file order and pass state through `journey.ts`.
+import { spawnSync } from 'node:child_process';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import cfg from '../scripts/config.cjs';
 import * as db from './db';
@@ -16,14 +17,14 @@ const STEPS = sqlite
   : ['create_database', 'create_login', 'grant', 'check_login', 'register_org', 'migrate', 'create_admin', 'activate'];
 
 test.beforeEach(async ({ page }) => {
-  // Delete, rotate and purge ask for confirmation.
+  // Delete and purge ask for confirmation.
   page.on('dialog', (d) => d.accept());
 });
 
 async function signIn(page: Page) {
   await page.goto('/login');
   await page.getByLabel('Username').fill(cfg.operator.username);
-  await page.getByLabel('Password').fill(cfg.operator.password);
+  await page.getByLabel('Password', { exact: true }).fill(cfg.operator.password);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
 }
@@ -59,7 +60,7 @@ async function tenantPage(browser: Browser) {
 async function tenantSignIn(page: Page, slug: string, username: string, password: string) {
   await page.goto(`${cfg.tenantBase(slug)}/login`);
   await page.getByLabel('Username').fill(username);
-  await page.getByLabel('Password').fill(password);
+  await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.waitForLoadState();
 }
@@ -212,14 +213,21 @@ test('refuses a slug whose database exists and leaves nothing behind', async ({ 
 });
 
 test('rotates the tenant database password and the tenant keeps serving', async ({ page, browser }) => {
-  test.skip(sqlite, 'a SQLite tenant has no login to rotate');
+  test.skip(sqlite, 'a SQLite tenant has no database login, so there is no password to rotate');
   const j = journey();
-  await signIn(page);
-  await page.goto(`/orgs/${j.slug}/edit`);
-  await page.getByRole('button', { name: /^rotate database password$/i }).click();
-  await expect(page.getByText(SUCCEEDED)).toBeVisible({ timeout: 60_000 });
+  // The console has no rotate button: a tenant's login rotates from the CLI.
+  const rotate = spawnSync(
+    cfg.appBin,
+    ['ensure-tenant-roles', '--tenant', j.slug, '--rotate-generation'],
+    { cwd: cfg.appDir, env: cfg.appEnv(), encoding: 'utf8', timeout: 60_000 },
+  );
+  const out = `${rotate.stdout}${rotate.stderr}`;
+  expect(rotate.status, out).toBe(0);
+  expect(out).toContain(`${j.slug}: login_generation raised; new password set`);
+  expect(passwordLeaks(out, cfg.server.password, ''), 'the CLI prints no server password').toEqual([]);
 
-  // The tenant's stored URL now carries the new password.
+  // The console still reaches the tenant database with the new password.
+  await signIn(page);
   await page.goto(`/orgs/${j.slug}/edit`);
   await page.getByRole('button', { name: /^test connection$/i }).click();
   await expect(page.getByText(/this role can create tables/i)).toBeVisible();

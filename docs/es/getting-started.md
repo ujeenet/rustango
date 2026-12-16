@@ -2,6 +2,8 @@
 
 Este recorrido te lleva desde un directorio vacío hasta un blog desplegado: publicaciones, una interfaz de administración, una API JSON con registro e inicio de sesión (JWT) y pruebas. De principio a fin.
 
+[![Míralo primero: crear un proyecto Rustango (vídeo)](https://img.youtube.com/vi/0qRGwJnlBQs/hqdefault.jpg)](https://youtu.be/0qRGwJnlBQs)
+
 > **Tiempo:** ~45 minutos para el recorrido completo, ~10 minutos si solo quieres verlo funcionar.
 >
 > **Versión ejecutable:** cada paso a continuación está replicado en un ejemplo probado y compilable en [`crates/rustango/examples/getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog). Si algún paso parece estar mal, compáralo con ese ejemplo.
@@ -43,6 +45,8 @@ trabajo de verdad, el [glosario](glossary.md) lo define en lenguaje llano.
 ```bash
 rustc --version    # should print 1.94+
 ```
+
+En una toolchain más antigua, un `Cargo.lock` nuevo puede elegir una versión de dependencia que necesita un Rust más reciente. Define `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback` al generar el archivo de bloqueo, y Cargo elige las versiones más nuevas que tu toolchain puede compilar.
 
 ### Elegir base de datos
 
@@ -160,7 +164,7 @@ MySQL (`utf8mb4_0900_ai_ci`) ignora mayúsculas y acentos: `.eq("/About")` encue
 `/about` y una columna `unique` rechaza `Hero` junto a `hero`, a diferencia de
 PostgreSQL y SQLite. `utf8mb4_0900_as_cs` compara como ellos. Evita una collation
 `_bin`: el driver no puede leer sus columnas de texto como `String`.
-`manage check --deploy` avisa de ambas cosas.
+`manage check --deploy` avisa de ambas cosas. La collation de conexión propia del pool (`utf8mb4_unicode_ci`) solo se aplica a los literales: la collation de una columna decide `=` y `unique`.
 
 ---
 
@@ -178,7 +182,7 @@ Esto añade el subcomando `cargo rustango ...` de forma global. Confirma que est
 cargo rustango --help
 ```
 
-La versión del propio generador de andamiaje es la que fija tu proyecto, así que instalar el más reciente te da el rustango más reciente. Para generar un proyecto sobre una versión anterior, instala ese generador en su lugar (`cargo install cargo-rustango --version 0.95.0`) — véase [Andamiaje](scaffolding.md#la-versión-del-propio-generador-es-la-que-obtiene-tu-proyecto).
+La versión del propio generador de andamiaje es la que fija tu proyecto, así que instalar el más reciente te da el rustango más reciente. Para generar un proyecto sobre una versión anterior, instala ese generador en su lugar (`cargo install cargo-rustango --version 0.96.0`) — véase [Andamiaje](scaffolding.md#la-versión-del-propio-generador-es-la-que-obtiene-tu-proyecto).
 
 ---
 

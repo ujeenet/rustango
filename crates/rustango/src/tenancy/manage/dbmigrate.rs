@@ -422,7 +422,7 @@ async fn down_locked<DB: TenantDb>(
     let result = fleet::beating(
         registry,
         None,
-        Box::pin(down_each(f, dir, cmd, &heads, registry, w)),
+        crate::migrate::boxed(|| down_each(f, dir, cmd, &heads, registry, w)),
     )
     .await;
     let state = match &result {
@@ -512,7 +512,7 @@ async fn down_each<DB: TenantDb>(
                      `--to <id>`"
                 ))
             };
-            let ran: Result<Option<run::Report>, TenancyError> = async {
+            let ran: Result<Option<run::Report>, TenancyError> = crate::migrate::boxed(|| async {
                 let t = match t {
                     Reached::Target(t) => t,
                     Reached::MissingSchema => {
@@ -548,7 +548,7 @@ async fn down_each<DB: TenantDb>(
                 let report = r.map_err(|e| stop(&e))?;
                 recorded?;
                 Ok(report)
-            }
+            })
             .await;
             match ran {
                 Ok(Some(report)) => {

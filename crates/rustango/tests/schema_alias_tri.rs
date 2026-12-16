@@ -107,6 +107,7 @@ async fn shared_writes_are_refused(pool: &Pool) {
         "delete where",
         LookupRow::delete_where("id", 1_i64, pool).await.err(),
     );
+    refused("truncate", LookupRow::truncate(pool).await.err());
     let rows = LookupRow::objects().fetch(pool).await.expect("read shared");
     assert_eq!(
         rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
@@ -535,8 +536,9 @@ async fn pg_schema_tenants_name_their_own_siblings() {
     // The DDL pool logs in as the registry on the tenant's schema.
     let with_roles = TenantPools::new(raw.clone())
         .config(cfg.with_schema_tenant_roles(true))
-        .tenant_role_secret(rustango::auth::signed_cookie::SessionSecret::from_bytes(
-            vec![7; 32],
+        .login_secrets(rustango::tenancy::logins::LoginDeriver::new(
+            rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![7; 32]),
+            None,
         ));
     let ddl = with_roles.ddl_pool(&orgs[1]).await.unwrap();
     assert_eq!(tenant_schema("warehouse", &ddl).unwrap(), b_dw);
@@ -740,8 +742,9 @@ async fn pg_tenant_logins_reach_only_their_own_sibling() {
     let reg = Pool::from(raw.clone());
     let pools = TenantPools::new(raw.clone())
         .config(TenantPoolsConfig::default().with_schema_tenant_roles(true))
-        .tenant_role_secret(rustango::auth::signed_cookie::SessionSecret::from_bytes(
-            vec![9; 32],
+        .login_secrets(rustango::tenancy::logins::LoginDeriver::new(
+            rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![9; 32]),
+            None,
         ));
     migrate_registry(&pools, db.url()).await;
     let mut orgs = Vec::new();

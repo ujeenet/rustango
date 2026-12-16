@@ -2,13 +2,13 @@
 
 Un tenant en modo base de datos puede traer su propia URL de base de datos, o
 rustango puede crearle la base de datos. Esta página recorre el segundo camino
-de principio a fin: guardar un servidor, probarlo, crear tenants en él, rotar
-sus contraseñas y purgarlos.
+de principio a fin: guardar un servidor, probarlo, crear tenants en él, gestionar
+sus logins y purgarlos.
 
 rustango crea para cada tenant una base de datos con el nombre del slug y un
-login propio con contraseña aleatoria, con permisos solo sobre esa base de
-datos. Registra ambos en `rustango_tenant_databases`. rustango solo elimina,
-o cambia la contraseña de, una base de datos registrada.
+login propio, con permisos solo sobre esa base de datos. Registra ambos en
+`rustango_tenant_databases`. La contraseña del login se deriva, no se guarda
+(ver [5](#5-el-login-propio-de-un-tenant)). rustango solo elimina una base de datos registrada.
 
 Cómo encajan los dos modos de almacenamiento, los pools y el enrutado está en
 [Multi-tenancy](tenancy.md).
@@ -21,7 +21,7 @@ Cómo encajan los dos modos de almacenamiento, los pools y el enrutado está en
 - [2. Guardar el servidor](#2-guardar-el-servidor)
 - [3. Probarlo](#3-probarlo)
 - [4. Crear un tenant](#4-crear-un-tenant)
-- [5. Rotar la contraseña de un tenant](#5-rotar-la-contraseña-de-un-tenant)
+- [5. El login propio de un tenant](#5-el-login-propio-de-un-tenant)
 - [6. Purgar un tenant](#6-purgar-un-tenant)
 - [La clave secreta: copia de seguridad y rotación](#la-clave-secreta-copia-de-seguridad-y-rotación)
 - [Copia de seguridad y restauración](#copia-de-seguridad-y-restauración)
@@ -62,7 +62,7 @@ lo arreglan. Una creación se rechaza antes de crear nada.
 | Base de datos nueva en un servidor guardado | una base de datos nueva con el nombre del slug | el login de administración del servidor, una vez | sí | crear bases de datos, crear logins, conceder permisos |
 | Base de datos, URL existente | la base de datos de la URL | el login de la URL | el de la URL | ninguno: no se crea nada; el login debe poder crear tablas |
 | Base de datos en el servidor del registry | una base de datos existente allí | el del registry (`DATABASE_URL`), compartido | no, sin aislamiento | ninguno: no se crea nada |
-| Esquema (solo PostgreSQL) | un esquema en la base de datos del registry | el del registry (`DATABASE_URL`), compartido | no | `CREATE` sobre la base de datos del registry |
+| Esquema (solo PostgreSQL) | un esquema en la base de datos del registry | el del registry (`DATABASE_URL`), para crearlo | sí, un rol propio por defecto (ver [tenancy](tenancy.md)) | `CREATE` sobre la base de datos del registry, y `CREATEROLE` |
 
 Para dar los permisos a un login, ejecuta como administrador. MySQL / MariaDB,
 como `root`:
@@ -160,7 +160,8 @@ cargo run -- create-tenant acme --server main
 La ejecución crea la base de datos, el login y el permiso, inicia sesión con
 el login nuevo, registra el tenant, ejecuta sus migraciones y lo activa. Un
 fallo después de que exista la base de datos elimina lo que creó la ejecución.
-La URL del tenant contiene la contraseña del login nuevo y se guarda sellada.
+La URL del tenant contiene el login nuevo, sin contraseña: cada pod la deriva
+(ver [5](#5-el-login-propio-de-un-tenant)).
 
 El `backend_kind` del tenant es el backend del registro, guardado como
 `postgres`, `mysql` o `sqlite`. Las filas antiguas con `pg`, `postgresql`, `mariadb`
@@ -184,45 +185,69 @@ ese momento. Para un enlace perdido o caducado:
 `cargo run -- set-password-link acme admin@example.com`. Detalles:
 [Primer administrador](operator-console.md#primer-administrador).
 
-## 5. Rotar la contraseña de un tenant
+## 5. El login propio de un tenant
 
-Consola: la página del tenant, **Rotate database password**. CLI:
+Un tenant en modo base de datos inicia sesión con un login propio en
+PostgreSQL y MySQL / MariaDB. Su contraseña nunca se escribe ni se guarda. Cada
+pod la deriva de `RUSTANGO_TENANT_ROLE_SECRET` (base64, 32 bytes o más:
+`openssl rand -base64 32`, igual en cada proceso) y del `login_generation` del
+tenant. La URL del tenant contiene el nombre del login y ninguna contraseña. Un
+tenant SQLite no tiene login: su aislamiento es su archivo.
+
+`ensure-tenant-roles` gestiona estos logins. Elige una acción, o ninguna para
+crear y refrescar cada login propio:
 
 ```bash
-cargo run -- rotate-tenant-password acme
+cargo run -- ensure-tenant-roles --check                    # solo lectura; código distinto de cero mientras un tenant esté compartido
+cargo run -- ensure-tenant-roles --adopt --tenant acme      # pasar acme a su propio login
+cargo run -- ensure-tenant-roles --rotate-generation --tenant acme
+cargo run -- ensure-tenant-roles --rotate                   # tras un secreto nuevo
+cargo run -- ensure-tenant-roles --discard-old              # tras quitar _PREVIOUS
 ```
 
-Ambas se ejecutan como una ejecución registrada con estos pasos:
+- `--check` no cambia nada. Imprime una línea por tenant y sale con código
+  distinto de cero mientras un tenant esté compartido o sin aislar.
+- `--adopt` pasa sin interrupción un tenant de antes de 0.96, o en un login
+  compartido, a su propio login: se crea y se autoriza el login nuevo, las
+  vistas, rutinas, triggers y eventos de MySQL se recrean bajo él, la URL se
+  cambia (compare-and-set), y cuando los demás pods la han leído, los objetos y
+  permisos del login antiguo se traspasan. Un login de antes de 0.96 se elimina;
+  uno compartido conserva todo lo que tiene en otro sitio. Una referencia
+  `env://` o una URL de `url_template` se rechaza: cámbiala allí. Necesita
+  `--tenant`.
+- `--rotate-generation` da una contraseña nueva a un tenant. Necesita
+  `--tenant`. En MySQL 8.0.14+ la antigua sigue siendo válida dos intervalos de
+  sondeo; en PostgreSQL y MariaDB otros pods pueden fallar al abrir conexiones
+  nuevas hasta un intervalo de sondeo.
+- `--rotate` y `--discard-old` siguen a un secreto de flota nuevo, abajo.
 
-1. `check`: el tenant tiene registro, su URL sigue nombrando esa base de datos
-   y ese login, la URL está guardada literal o sellada (una referencia `env://`
-   o de vault se rechaza: cambia la contraseña en ese almacén), y el
-   administrador puede modificar el login.
-2. `alter_password`: una contraseña aleatoria nueva en el servidor.
-3. `store_password`: la URL nueva, sellada, se escribe solo mientras la URL
-   guardada siga siendo la que se leyó (compare-and-set). Si falla, `revert`
-   restaura la contraseña antigua, pero solo mientras la URL guardada aún la
-   contenga; si no, ejecuta `rotate-tenant-password` otra vez.
-4. `invalidate_pools`: este proceso descarta sus pools para el tenant.
-5. `discard_old_password`: ver la ventana más abajo.
+**Rotar el secreto de la flota.**
 
-**La ventana.** Los demás pods ven la URL nueva en su siguiente sondeo de la
-huella de `rustango_orgs` (`RUSTANGO_HOST_GEN_CHECK_SECS`, 5 s por defecto).
-Hasta entonces, sus conexiones *nuevas* usan la contraseña antigua. Las
-conexiones abiertas nunca se cortan.
+1. Pon el valor nuevo en `RUSTANGO_TENANT_ROLE_SECRET` y el antiguo en
+   `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS`, en cada proceso. Reinicia cada pod.
+   Los pools inician sesión con el que funcione.
+2. Ejecuta `ensure-tenant-roles --rotate`. Cada login propio recibe la
+   contraseña nueva. En MySQL 8.0.14+ se conserva la antigua.
+3. Quita `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` y reinicia cada pod otra vez.
+4. Ejecuta `ensure-tenant-roles --discard-old`. Se rechaza mientras el secreto
+   anterior siga definido.
 
-- En MySQL 8.0.14 y posterior, la contraseña antigua sigue siendo válida con
-  `RETAIN CURRENT PASSWORD` durante dos intervalos de sondeo, y luego se
-  descarta con `DISCARD OLD PASSWORD`. Ninguna conexión falla. El `CREATE
-  USER` global del administrador basta para ambas cosas. Si el proceso se
-  detiene durante la espera, la contraseña antigua sigue siendo válida hasta
-  la siguiente rotación o purga.
-- En PostgreSQL y MariaDB no hay contraseñas dobles: la antigua deja de
-  funcionar al instante, así que otros pods pueden fallar al abrir conexiones
-  nuevas durante hasta un intervalo de sondeo.
+**Un login compartido es decisión tuya.** Un tenant en una URL con login y
+contraseña, o en un `url_template` con usuario, está compartido: rustango nunca
+lo cambia y nunca se niega a arrancar por él. `--check` lo lista como `shared`.
+Pásalo a `--adopt` cuando quieras aislamiento.
 
-Un tenant SQLite no tiene contraseña. Una base de datos que rustango no creó
-se rechaza.
+**MySQL y `log_bin_trust_function_creators`.** Con el registro binario activado
+(valor por defecto en MySQL 8), un login sin `SUPER` no puede crear triggers ni
+funciones. `--adopt` se rechaza cuando debe recrear uno, y `--check` lo avisa.
+Ejecuta `SET PERSIST log_bin_trust_function_creators = ON` (o ponlo en el grupo
+de parámetros) y luego `--adopt` otra vez.
+
+**Ejecuciones registradas.** `--adopt` y `--rotate-generation` son ejecuciones
+registradas. Un adopt conserva el SQL original de cada vista, rutina, trigger y
+evento que recrea, y el nombre del login antiguo: un paso fallido se informa con
+el cuerpo del objeto, y una nueva ejecución continúa desde el registro. Esos
+cuerpos se quedan en el registry con la ejecución.
 
 ## 6. Purgar un tenant
 
@@ -328,10 +353,10 @@ Postgres y los usuarios de MySQL viven fuera de cualquier base de datos
 concreta. Para restaurar un tenant en otro servidor:
 
 - Postgres: restaura primero los roles (`pg_dumpall --roles-only`), o crea el
-  login del tenant, restaura la base de datos, concédele permisos y ejecuta
-  `rotate-tenant-password` para que la URL guardada y el login coincidan.
-- MySQL: crea el usuario y su permiso, restaura la base de datos y luego
-  `rotate-tenant-password`.
+  login del tenant, restaura la base de datos y ejecuta
+  `ensure-tenant-roles --tenant <slug>`, que le concede permisos y fija su
+  contraseña derivada.
+- MySQL: restaura la base de datos y luego `ensure-tenant-roles --tenant <slug>`.
 
 Restaura el registry junto con sus filas de `rustango_tenant_databases`, y
 apunta el servidor guardado al host nuevo con `edit-db-server`.
@@ -374,6 +399,8 @@ apunta el servidor guardado al host nuevo con `edit-db-server`.
   `test-db-server` y la consola avisan, y crear un tenant falla cuando el login
   nuevo inicia sesión. MariaDB no se ve afectada.
 - Las contraseñas dobles necesitan MySQL 8.0.14+; MariaDB rota sin ellas.
+- Los triggers y las funciones necesitan `log_bin_trust_function_creators = ON`
+  cuando el registro binario está activado; ver [5](#5-el-login-propio-de-un-tenant).
 - Con `[tenancy.schema_aliases]`, las migraciones de tenant crean y migran las
   bases hermanas con el login propio del tenant, que necesita `SELECT`,
   `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, `ALTER`, `INDEX` y

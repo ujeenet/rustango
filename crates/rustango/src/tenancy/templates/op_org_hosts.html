@@ -1,7 +1,11 @@
 {% extends "op_layout.html" %}
 {% block title %}Hostnames for {{ slug }} — {{ brand_name | default(value='Rustango Operator Console') }}{% endblock %}
+{% block crumbs %}
+<li><a href="{{ console_prefix }}/orgs">Organizations</a></li>
+<li><a href="{{ console_prefix }}/orgs/{{ slug }}/edit">{{ slug }}</a></li>
+<li aria-current="page">Hostnames</li>
+{% endblock crumbs %}
 {% block content %}
-<p class="breadcrumb"><a href="{{ console_prefix }}/orgs">Organizations</a><span class="sep">/</span><a href="{{ console_prefix }}/orgs/{{ slug }}/edit">{{ slug }}</a><span class="sep">/</span>Hostnames</p>
 <h1>Hostnames for <code>{{ slug }}</code></h1>
 <p class="lead">Every hostname this tenant answers on. Each is matched
 exactly against the <code>Host</code> header, so a hostname belongs to

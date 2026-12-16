@@ -65,8 +65,8 @@ fn modelform_bound_violation_lands_in_form_errors() {
         .expect_err("score=99 violates max=5");
     let s = format!("{err:?}").to_lowercase();
     assert!(
-        s.contains("score") && (s.contains("range") || s.contains("max")),
-        "expected score+range/max in error report: {s}"
+        s.contains("score") && s.contains("not between 1 and 5"),
+        "expected score and its 1..=5 bounds in error report: {s}"
     );
 }
 

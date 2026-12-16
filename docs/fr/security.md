@@ -43,7 +43,7 @@ let app = Router::new()
     .merge(health::health_router(pool.clone()))         // /health, /ready
     .request_id(RequestIdLayer::default())              // log correlation
     .access_log(AccessLogLayer::default())              // PII-redacted by default
-    .rate_limit(RateLimitLayer::per_ip(60, ONE_MIN))    // 60 req/min/IP
+    .rate_limit(RateLimitLayer::per_ip(60, Duration::from_secs(60))) // 60 req/min/IP
     .cors(CorsLayer::new().allow_origins(vec!["..."])) // explicit allowlist
     .security_headers(                                   // HSTS + XFO + nosniff + Referrer + CSP
         SecurityHeadersLayer::strict()
@@ -303,6 +303,29 @@ let app = Router::new()
 `csrf::layer()` prend le flag `Secure` du cookie dans `rustango::auth::signed_cookie::secure_cookies()` : la politique de démarrage (`[security] secure_cookies`, que le chemin `manage` met à `true` par défaut), sinon `Secure` sur le tier prod. Les CBV `template_views` émettent leur cookie via `forms::csrf::ensure_token`, qui suit la même politique. `csrf::with_config(CsrfConfig)` utilise plutôt `CsrfConfig::secure` (défaut `true`) ; sur `http://localhost`, appelez `CsrfConfig::default().allow_insecure_for_dev()`, sinon le navigateur rejette le cookie et chaque POST reçoit `403`. `with_config` fixe aussi les noms de cookie/en-tête et `trusted_origins` — des origines supplémentaires admises en plus du Host de la requête (`.trust_origin("https://app.example.com")`, jokers `*.example.com` acceptés). La vérification d'Origin s'exécute même si la liste est vide : un `Origin` étranger reçoit `403`, et en TLS un POST sans `Origin` aussi. Dans les templates, `{{ csrf_token }}` vous donne le jeton brut et `{{ csrf_input }}` un `<input>` caché prêt à l'emploi — écrivez-le `{{ csrf_input | safe }}`, car Tera échappe automatiquement les templates `.html` : sans le filtre, la page affiche un `<input …>` littéral visible, le formulaire ne porte aucun champ `_csrf` et chaque POST renvoie 403. Les deux variables ne sont dans le contexte que pour les CBV `template_views`, ou après avoir appelé vous-même `forms::csrf::stamp_into_context` — un handler écrit à la main n'a ni l'une ni l'autre. Il utilise le motif du cookie à double soumission. GET, HEAD, OPTIONS et TRACE sont sûres, ainsi que QUERY sauf si `require_csrf_on_query` est activé. Sur toute autre méthode, la couche vérifie l'en-tête `X-CSRF-Token` (ou le champ de formulaire `_csrf`) par rapport au cookie `rustango_csrf` ; une discordance renvoie `403 Forbidden`.
 
 **Exempter les endpoints collecteurs.** `CsrfConfig::exempt_prefix("/path")` (répétable) ignore l'application du CSRF pour les méthodes non sûres sur les requêtes dont le chemin commence par le préfixe donné. Ceci concerne les endpoints append-only, sans état d'authentification, atteints via `navigator.sendBeacon` — par exemple un collecteur d'analytics — qui ne peuvent pas définir un en-tête `X-CSRF-Token` et, lorsque la page est servie depuis un cache CDN qui supprime `Set-Cookie`, peuvent ne porter aucun cookie CSRF du tout. Gardez les préfixes étroits et n'exemptez jamais quoi que ce soit qui lit ou écrit un état d'authentification.
+
+**Formulaires multipart.** Le champ `_csrf` n'est lu que dans les corps `application/x-www-form-urlencoded`. Un formulaire `multipart/form-data` (un envoi de fichier) qui ne porte que `{{ csrf_input | safe }}` est refusé avec `403`. Envoyez plutôt le jeton dans l'en-tête `X-CSRF-Token`, lu depuis le cookie `rustango_csrf` (il n'est pas `HttpOnly`) :
+
+```js
+const token = document.cookie.match(/(?:^|; )rustango_csrf=([^;]+)/)?.[1];
+await fetch("/profiles/1/avatar", {
+  method: "POST",
+  headers: { "X-CSRF-Token": token },
+  body: new FormData(form),
+});
+```
+
+Avec HTMX, posez l'en-tête une fois pour toutes les requêtes : `<body hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>`. Avec `SessionLayer::with_csrf`, il n'y a pas de cookie : récupérez le jeton depuis votre propre route (le `GET /api/csrf` ci-dessus) et envoyez-le de la même façon.
+
+**API Bearer / JSON à côté de pages à cookie.** `Cli::with_csrf()` (ce que le `main.rs` du scaffold appelle avec `--features csrf`) couvre toutes les routes : un client Bearer ou JSON sans cookie CSRF reçoit `403`. Par défaut, seul le préfixe `/api/auth` de `JwtAuth` est exclu. Déclarez votre propre préfixe d'API avec `CsrfConfig::token_api_prefix` : un appel à cet endroit n'a pas besoin de jeton tant qu'il ne porte aucun cookie hormis `rustango_csrf` et qu'il a un en-tête `Authorization: Bearer` ou un corps JSON. `exempt_prefix` saute la vérification pour tout le préfixe, cookie ou non : ne l'utilisez que là où il n'y a pas d'auth par cookie.
+
+```rust
+use rustango::forms::csrf::CsrfConfig;
+
+let cli = Cli::new()
+    .api(urls::api())
+    .with_csrf_config(CsrfConfig::default().token_api_prefix("/api"));
+```
 
 Avec la fonctionnalité `mcp`, `Cli::with_csrf()` et `with_csrf_config()` exemptent eux-mêmes les endpoints MCP : `{prefix}`, `{prefix}/token` et `{prefix}/oauth/token` pour le `[mcp] prefix` (par défaut `/mcp`), rien d'autre en dessous. Les clients MCP n'envoient pas de cookie CSRF. Le routeur tenant y vérifie un jeton d'agent ; le `mcp::router(pool)` mono-base n'en vérifie aucun, placez donc votre propre authentification devant. Un préfixe `/` n'exempte rien et journalise un avertissement. L'exemption s'applique même sans routeur MCP monté, et le démarrage journalise un avertissement qui nomme les chemins : n'y placez aucune route authentifiée par cookie.
 

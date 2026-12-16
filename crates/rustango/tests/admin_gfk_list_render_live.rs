@@ -181,7 +181,7 @@ async fn list_view_renders_gfk_pair_as_single_clickable_cell() {
     // The `content_object` column header is rendered (matches the
     // generic_fk `name`).
     assert!(
-        html.contains(">content_object<"),
+        html.contains(r#"<th scope="col">Content object</th>"#),
         "GFK column header missing: {html}"
     );
     // Comment 1 → Post link.

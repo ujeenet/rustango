@@ -708,6 +708,8 @@ use on::{on_pool, pool_exec, pool_rows};
 pub use on::{write_tx, PoolConn, PooledConn, ReusableExecutor, SqlExecutor, WriteTx};
 
 mod atomic;
+#[cfg(any(all(feature = "signals", feature = "sso"), feature = "jobs-postgres"))]
+pub(crate) use atomic::after_commit_on;
 #[cfg(feature = "_axum")]
 pub(crate) use atomic::atomic_request;
 #[cfg(any(feature = "jobs", all(feature = "admin", feature = "cache")))]
@@ -1697,6 +1699,77 @@ pub async fn run_ddl_idempotent(ddl: &str, pool: &Pool) -> Result<(), ExecError>
     Ok(())
 }
 
+/// An index a boot-time `ensure_table` keeps on its table.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BootIndex {
+    pub(crate) name: &'static str,
+    pub(crate) columns: &'static [&'static str],
+    pub(crate) unique: bool,
+    /// The `WHERE` of a partial index; a plain index where the backend has none.
+    pub(crate) partial: Option<&'static str>,
+}
+
+impl BootIndex {
+    pub(crate) fn ddl(&self, d: &dyn Dialect, table: &str) -> String {
+        let cols: Vec<String> = self.columns.iter().map(|c| d.quote_ident(c)).collect();
+        let mut sql = format!(
+            "CREATE {}INDEX {}{} ON {} ({})",
+            if self.unique { "UNIQUE " } else { "" },
+            if d.supports_create_index_if_not_exists() {
+                "IF NOT EXISTS "
+            } else {
+                ""
+            },
+            d.quote_ident(self.name),
+            d.quote_ident(table),
+            cols.join(", ")
+        );
+        if let Some(cond) = self.partial.filter(|_| d.supports_partial_index()) {
+            sql.push_str(" WHERE ");
+            sql.push_str(cond);
+        }
+        sql
+    }
+}
+
+/// Create each of `indexes` that `table` lacks, read by [`index_names`]:
+/// PG takes a SHARE lock for `CREATE INDEX IF NOT EXISTS` before it checks,
+/// so a boot would queue behind any open write on the table.
+///
+/// # Errors
+/// As [`run_ddl_idempotent`], and the catalog read's driver error.
+pub(crate) async fn ensure_indexes(
+    pool: &Pool,
+    table: &str,
+    indexes: &[BootIndex],
+) -> Result<(), ExecError> {
+    let have = index_names(pool, table).await?;
+    for ix in indexes {
+        if !have.contains(ix.name) {
+            run_ddl_idempotent(&ix.ddl(pool.dialect(), table), pool).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The indexes on `table` in the connection's own schema, from the catalog:
+/// no table lock, unlike PG's `CREATE INDEX IF NOT EXISTS`.
+///
+/// # Errors
+/// The catalog read's driver error.
+pub(crate) async fn index_names(
+    pool: &Pool,
+    table: &str,
+) -> Result<std::collections::HashSet<String>, ExecError> {
+    let rows: Vec<(String,)> = raw_query_pool(
+        pool.dialect().index_names_sql(),
+        vec![SqlValue::String(table.to_owned())],
+        pool,
+    )
+    .await?;
+    Ok(rows.into_iter().map(|(name,)| name).collect())
+}
+
 /// Which DDL [`refuse_ddl_in_block`] is asked about.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ddl {
@@ -2082,14 +2155,28 @@ pub(crate) fn truncate_refusal(table: &'static str, mode: TruncateMode, e: ExecE
     }
 }
 
-/// Truncate `table` in `tx` after clearing its generic M2M junction rows,
-/// so a reused id inherits no links. The audited tables it takes rows from
-/// through FKs get a bulk entry. Returns a plain truncate's deleted rows.
+/// Truncate `model`'s table in `tx` after clearing its generic M2M junction
+/// rows, so a reused id inherits no links. The audited tables it takes rows
+/// from through FKs get a bulk entry. Returns a plain truncate's deleted rows.
 pub(crate) async fn truncate_tx(
     tx: &mut PoolTx<'_>,
-    table: &'static str,
+    model: &'static crate::core::ModelSchema,
     mode: TruncateMode,
 ) -> Result<u64, ExecError> {
+    refuse_temp(model)?;
+    let table = model.table;
+    // A plain truncate is a `DELETE` through the writer: a `schema = "…"`
+    // model names its own table there, and a shared name stays read-only.
+    let plain = match mode {
+        TruncateMode::Plain => {
+            let all = DeleteQuery::new(model, crate::core::WhereExpr::And(Vec::new()));
+            Some(tx.render(|d| d.compile_delete(&all))?)
+        }
+        TruncateMode::Cascade => {
+            refuse_qualified(model, "truncate_cascade")?;
+            None
+        }
+    };
     for link in crate::sql::m2m::generic_m2m_truncate_links(table) {
         let stmt = tx.render(|d| d.compile_delete(&link))?;
         execute_tx(tx, &stmt.sql, stmt.params).await?;
@@ -2099,23 +2186,26 @@ pub(crate) async fn truncate_tx(
         TruncateMode::Cascade => referencing_tables(tx, table).await?,
     };
     let before = crate::orm::audit::cascade::truncate_counts(tx, table, mode).await?;
-    let referencing: Vec<TableTarget<'_>> = referencing
-        .iter()
-        .map(|(s, t)| TableTarget::in_schema(s.as_deref(), t))
-        .collect();
-    let mut affected = 0;
-    for sql in tx.dialect().truncate_sql(table, mode, &referencing) {
-        affected = execute_tx(tx, &sql, BindParams::default())
+    // `TRUNCATE` reports no count.
+    let affected = match plain {
+        Some(stmt) => execute_tx(tx, &stmt.sql, stmt.params)
             .await
-            .map_err(|e| truncate_refusal(table, mode, e))?;
-    }
+            .map_err(|e| truncate_refusal(table, mode, e))?,
+        None => {
+            let referencing: Vec<TableTarget<'_>> = referencing
+                .iter()
+                .map(|(s, t)| TableTarget::in_schema(s.as_deref(), t))
+                .collect();
+            for sql in tx.dialect().truncate_cascade_sql(table, &referencing) {
+                execute_tx(tx, &sql, BindParams::default())
+                    .await
+                    .map_err(|e| truncate_refusal(table, mode, e))?;
+            }
+            0
+        }
+    };
     crate::orm::audit::cascade::emit_truncated(tx, table, before).await?;
-    // A plain truncate is one `DELETE`; `TRUNCATE` reports no count.
-    Ok(if mode == TruncateMode::Plain {
-        affected
-    } else {
-        0
-    })
+    Ok(affected)
 }
 
 /// `DELETE` every row of `model`'s table, and its generic M2M junction
@@ -2125,14 +2215,14 @@ pub(crate) async fn truncate_tx(
 /// row still pointing here refuses the whole truncate. Ids keep counting.
 ///
 /// # Errors
-/// [`ExecError::TruncateReferenced`] while such a row exists; driver errors.
+/// [`ExecError::TruncateReferenced`] while such a row exists; a shared
+/// schema alias's [`SchemaAliasError::SharedReadOnly`](crate::sql::SchemaAliasError::SharedReadOnly);
+/// driver errors.
 pub async fn truncate(
     model: &'static crate::core::ModelSchema,
     pool: &Pool,
 ) -> Result<u64, ExecError> {
-    refuse_temp(model)?;
-    refuse_qualified(model, "truncate")?;
-    run_truncate(pool, model.table, TruncateMode::Plain).await
+    run_truncate(pool, model, TruncateMode::Plain).await
 }
 
 /// A pool has no temp table: refuse before a raw-name statement could hit
@@ -2149,21 +2239,19 @@ fn refuse_temp(model: &'static crate::core::ModelSchema) -> Result<(), ExecError
 /// Postgres; on MySQL / SQLite a `DELETE` per table, FK checks off / deferred.
 ///
 /// # Errors
-/// Driver errors; nothing is emptied then.
+/// [`ExecError::QualifiedTableUnsupported`] on a `schema = "…"` model;
+/// driver errors; nothing is emptied then.
 pub async fn truncate_cascade(
     model: &'static crate::core::ModelSchema,
     pool: &Pool,
 ) -> Result<(), ExecError> {
-    refuse_temp(model)?;
-    refuse_qualified(model, "truncate_cascade")?;
-    run_truncate(pool, model.table, TruncateMode::Cascade)
+    run_truncate(pool, model, TruncateMode::Cascade)
         .await
         .map(drop)
 }
 
-/// Truncate names the table bare and looks referencing tables up in the
-/// connection's own catalog, so on a model in another database it would
-/// empty a same-named table here. Refused until it can name the right one.
+/// A cascade looks referencing tables up in the connection's own catalog,
+/// so on a model in another database it would miss them. Refused.
 fn refuse_qualified(
     model: &'static crate::core::ModelSchema,
     operation: &'static str,
@@ -2180,14 +2268,14 @@ fn refuse_qualified(
 
 async fn run_truncate(
     pool: &Pool,
-    table: &'static str,
+    model: &'static crate::core::ModelSchema,
     mode: TruncateMode,
 ) -> Result<u64, ExecError> {
     let mut tx = write_tx(pool).await?;
-    let affected = truncate_tx(&mut tx, table, mode).await?;
+    let affected = truncate_tx(&mut tx, model, mode).await?;
     tx.commit()
         .await
-        .map_err(|e| truncate_refusal(table, mode, e))?;
+        .map_err(|e| truncate_refusal(model.table, mode, e))?;
     Ok(affected)
 }
 
