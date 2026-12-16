@@ -699,17 +699,20 @@ async fn json_valued_lookups_have_an_exact_complement(pool: &Pool) {
     for (key, val) in [
         ("data__a__exact", serde_json::json!({"b": 5})),
         ("data__a__ne", serde_json::json!({"b": 5})),
-        ("data__a__contains", serde_json::json!({"b": 5})),
         ("data__a__b__exact", serde_json::json!([5, 6])),
     ] {
         let hit = labels(pool, key, SqlValue::Json(val.clone()), false).await;
         let miss = labels(pool, key, SqlValue::Json(val), true).await;
         assert_eq!(hit.len() + miss.len(), all, "{key}: {hit:?} + {miss:?}");
     }
-    // "digit" and "gt" rows have no `a` key: `exclude` keeps them.
-    let val = SqlValue::Json(serde_json::json!({"b": 5}));
-    let miss = labels(pool, "data__a__contains", val, true).await;
-    assert!(miss.contains(&"digit".to_owned()), "{miss:?}");
+    // `contains` has no SQLite form. "digit" and "gt" have no `a` key: `exclude` keeps them.
+    if pool.dialect().kind() != rustango::sql::DialectKind::Sqlite {
+        let val = || SqlValue::Json(serde_json::json!({"b": 5}));
+        let hit = labels(pool, "data__a__contains", val(), false).await;
+        let miss = labels(pool, "data__a__contains", val(), true).await;
+        assert_eq!(hit.len() + miss.len(), all, "{hit:?} + {miss:?}");
+        assert!(miss.contains(&"digit".to_owned()), "{miss:?}");
+    }
 }
 
 /// A key named like a lookup needs `funcs::json_path`; then it matches.
@@ -807,7 +810,11 @@ async fn invalid_json_reads_as_missing_on_sqlite(pool: &Pool) {
         .count(pool)
         .await
         .expect("not");
-    assert_eq!(not, 9, "every row but the three numbers above 4");
+    let total = rustango::query::QuerySet::<Demo>::default()
+        .count(pool)
+        .await
+        .expect("total");
+    assert_eq!(not, total - 3, "every row but the three numbers above 4");
 }
 
 tri_dialect_test! {

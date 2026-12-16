@@ -325,7 +325,7 @@ fn key_path_lookup_parses_to_typed_path() {
     let q = lite("data__a__b__gt", 5_i64.into()).unwrap();
     let sql = Sqlite.compile_select(&q).unwrap().sql;
     assert!(
-        sql.contains("IN ('integer', 'real') AND json_extract(\"data\", '$.a.b') > ?"),
+        sql.contains("IN ('integer', 'real') AND CASE WHEN json_valid(\"data\") THEN json_extract(\"data\", '$.a.b') END > ?"),
         "{sql}"
     );
     let q = lite("data__0__b", "x".into()).unwrap();

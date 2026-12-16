@@ -441,6 +441,7 @@ mod tests {
 
 /// A query-string bool: `true`/`1`/`yes` or `false`/`0`/`no`, any case.
 #[must_use]
+#[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
 pub(crate) fn parse_bool_param(raw: &str) -> Option<bool> {
     match raw.to_ascii_lowercase().as_str() {
         "true" | "1" | "yes" => Some(true),
