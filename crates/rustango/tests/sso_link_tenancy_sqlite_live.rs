@@ -4599,7 +4599,11 @@ async fn the_code_step_audits_an_sso_console_refusal() {
     // Enrol through the account page, signed in where the console is open.
     let resp = handshake(&env.admin, host, "/__login", "corp").await;
     let session = session_of(&resp).expect("a session to enrol with");
-    let page = send(&env.admin, req("GET", "/__account/totp", &session, String::new())).await;
+    let page = send(
+        &env.admin,
+        req("GET", "/__account/totp", &session, String::new()),
+    )
+    .await;
     let html = String::from_utf8(
         axum::body::to_bytes(page.into_body(), 1 << 20)
             .await

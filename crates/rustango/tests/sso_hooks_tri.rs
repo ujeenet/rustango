@@ -12,13 +12,13 @@ use rustango::auth::sso::hooks::{self, PreSignUp, SignUpVeto};
 use rustango::auth::sso::policy::{
     admit, AdmitRequest, Admitted, Denied, Identity, Refusal, SsoInvite, Surface,
 };
+use rustango::auth::sso::signals::{
+    self as sig, SignupRoles, SsoSignedInContext, SsoSignedUpContext,
+};
 use rustango::auth::sso::{resolve_by_slug, LinkSource, SsoLink, SsoProvider};
 use rustango::auth::User;
 use rustango::core::tenant::TenantSlug;
 use rustango::core::SqlValue;
-use rustango::auth::sso::signals::{
-    self as sig, SignupRoles, SsoSignedInContext, SsoSignedUpContext,
-};
 use rustango::sql::{Auto, FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::tenancy::member_auth::TenantAccounts;
 use rustango::tri_dialect_test;

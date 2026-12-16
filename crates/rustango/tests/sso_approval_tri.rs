@@ -15,9 +15,9 @@ use rustango::auth::sso::policy::{
     admit, AdmitRequest, Admitted, Denied, Identity, Refusal, SsoPendingSignup, Surface,
     TenantSettings,
 };
+use rustango::auth::sso::signals::{self as sig, SignupRoles, SsoSignedUpContext};
 use rustango::auth::sso::{resolve_by_slug, LinkSource, SsoLink, SsoProvider};
 use rustango::auth::User;
-use rustango::auth::sso::signals::{self as sig, SignupRoles, SsoSignedUpContext};
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::tenancy::member_auth::TenantAccounts;
 use rustango::tri_dialect_test;

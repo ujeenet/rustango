@@ -1572,9 +1572,9 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
         &ann,
         PASS,
     )
-        .await
-        .unwrap()
-        .is_some()
+    .await
+    .unwrap()
+    .is_some()
     {
         through.push("authenticate_user");
     }

@@ -1338,8 +1338,16 @@ async fn finish_admin_sso(
                 login_error(f.routes, NO_ACCESS)
             }
             RefusalWho::Linked(key) => {
-                refuse_console_linked(f.pool, f.org, f.user, f.provider, Some(key), f.parts, f.routes)
-                    .await
+                refuse_console_linked(
+                    f.pool,
+                    f.org,
+                    f.user,
+                    f.provider,
+                    Some(key),
+                    f.parts,
+                    f.routes,
+                )
+                .await
             }
         },
         Err(e) => {
@@ -1372,9 +1380,8 @@ pub(super) async fn refuse_console_linked(
     };
     match (key, subject) {
         (Some(key), Some(subject)) => {
-            let identity = Identity::from_profile(crate::auth::oauth2::NormalizedUser::new(
-                provider, subject,
-            ));
+            let identity =
+                Identity::from_profile(crate::auth::oauth2::NormalizedUser::new(provider, subject));
             let ctx = RefusalContext {
                 pool,
                 surface: Surface::TenantAdmin,

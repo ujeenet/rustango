@@ -146,7 +146,9 @@ pub(crate) async fn refusal_text(
 pub(crate) enum Via {
     Password,
     /// The provider slug, so a later refusal is audited against its link.
-    Sso { provider: String },
+    Sso {
+        provider: String,
+    },
 }
 
 /// The signal `source` of a console SSO sign-in.

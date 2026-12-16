@@ -363,7 +363,7 @@ pub async fn linked_user(
 
 /// The subject `user_id` is linked by through `key`, to audit a refusal
 /// after the IdP step. The issuer is compared exactly, as in [`linked_user`].
-#[cfg(feature = "admin-sso")]
+#[cfg(all(feature = "admin-sso", feature = "tenancy"))]
 pub(crate) async fn subject_of(
     pool: &Pool,
     key: &ProviderKey,

@@ -182,12 +182,12 @@ pub use agents::{
     unmap_skill_from_permission, Agent, AgentError, AgentGrant, AgentSecret, AgentSkill,
     AgentSkillPermission, AgentSkillResource, AgentSkillTool,
 };
+#[cfg(feature = "totp")]
+pub use auth::CodeOwed;
 pub use auth::{
     authenticate_operator, authenticate_user, validate_tenant_user_schema, Authenticated, Operator,
     PasswordVerified, TenantUserModel, REQUIRED_USER_COLUMNS,
 };
-#[cfg(feature = "totp")]
-pub use auth::CodeOwed;
 pub use auth_backends::{
     create_api_key, ensure_api_keys_table, set_api_key_secret, ApiKeyBackend, AuthBackend,
     AuthError, BoxedBackend, JwtBackend, ModelBackend,

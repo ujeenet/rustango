@@ -514,7 +514,10 @@ async fn authenticate_user_owes_the_code(pool: &Pool) {
         assert!(wrong.is_none(), "a wrong code passed");
         let right = code(&secret, 1);
         let ok = owed().await.verify(&site.db, &right).await.unwrap();
-        assert_eq!(ok.map(|v| v.id.get().copied()), Some(user.id.get().copied()));
+        assert_eq!(
+            ok.map(|v| v.id.get().copied()),
+            Some(user.id.get().copied())
+        );
         let again = owed().await.verify(&site.db, &right).await.unwrap();
         assert!(again.is_none(), "a code passed twice");
     }

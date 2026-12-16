@@ -7,10 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustango::auth::passwords as password;
 use rustango::core::tenant::Org;
+use rustango::core::tenant::TenantSlug;
 use rustango::core::Column as _;
 use rustango::migrate as rmig;
 use rustango::sql::sqlx;
-use rustango::core::tenant::TenantSlug;
 use rustango::tenancy::{authenticate_operator, authenticate_user, manage, TenantPools};
 
 /// The verified user, or a panic when a second factor is owed.
