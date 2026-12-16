@@ -869,7 +869,8 @@ impl Cli {
     /// Register the app's scheduler. `build` gets the same [`JobsInit`](crate::jobs::JobsInit)
     /// as [`Cli::jobs`] and returns the unstarted [`Scheduler`](crate::scheduler::Scheduler);
     /// `runserver` and `run-workers` start it after the queue and stop it
-    /// before the queue. `run-server --no-scheduler` leaves it off.
+    /// before the queue. `run-server --no-scheduler` leaves it off. Refused with
+    /// [`Cli::tenancy`]: its pool would be the registry's.
     ///
     /// ```ignore
     /// Cli::new().scheduler(|_init| {
@@ -2291,6 +2292,11 @@ impl Cli {
                  such as \"/admin\" (for the admin, set `[admin] url_prefix`)"
             )
             .into());
+        }
+        // Likewise the scheduler's `JobsInit` pool.
+        #[cfg(all(feature = "tenancy", feature = "jobs", feature = "scheduler"))]
+        if self.tenancy && self.scheduler.is_some() {
+            return Err(super::workers::SchedulerUnderTenancy.into());
         }
         // A `Cli::jobs` queue would live in the registry, which workers never write.
         #[cfg(all(feature = "tenancy", feature = "jobs"))]

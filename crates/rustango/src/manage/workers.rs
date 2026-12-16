@@ -48,6 +48,12 @@ pub(crate) fn registrable() -> String {
 #[error("Cli::jobs would keep its job table in the tenant registry; use Cli::tenant_jobs, a queue per tenant")]
 pub struct JobsUnderTenancy;
 
+/// `Cli::scheduler` with `Cli::tenancy`: its `JobsInit` pool would be the registry's.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+#[error("Cli::scheduler would be handed the tenant registry's pool, which workers never write; under tenancy run scheduled work as a TenantJobs dispatch from your own task")]
+pub struct SchedulerUnderTenancy;
+
 /// `run-workers` takes no flags; `Some` is the usage text to print.
 pub(super) fn parse_args(args: &[String]) -> Result<Option<String>, String> {
     const USAGE: &str = "usage: run-workers\n  \

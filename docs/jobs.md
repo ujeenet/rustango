@@ -433,7 +433,7 @@ cargo run -- make:job WelcomeEmail   # scaffold a new job type
 ### `run-workers`: the same binary, no HTTP
 
 A binary that registers its queue with `Cli::jobs` (or `Cli::tenant_jobs` with
-`Cli::tenancy()`) and its scheduler with `Cli::scheduler` can run just those:
+`Cli::tenancy()`) and, without tenancy, its scheduler with `Cli::scheduler` can run just those:
 
 ```bash
 cargo run -- run-workers
@@ -464,7 +464,8 @@ Cli::new()
     })
 ```
 
-The scheduler's `every` ticks from each process's own start, so run one
+`Cli::scheduler` is refused with `Cli::tenancy()` (`SchedulerUnderTenancy`): its
+pool would be the registry's. The scheduler's `every` ticks from each process's own start, so run one
 `run-workers` pod for it, or guard the task with `once_per_period`.
 
 ### A dedicated worker process (production)

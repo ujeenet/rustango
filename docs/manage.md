@@ -1123,7 +1123,7 @@ A Job reads them in its `podFailurePolicy`: see [Deploying on Kubernetes](deploy
 
 ### `run-workers`
 
-Runs what `Cli::jobs`, `Cli::tenant_jobs` and `Cli::scheduler` register, with no
+Runs what `Cli::jobs` and `Cli::scheduler` (single database) or `Cli::tenant_jobs` (tenancy) register, with no
 HTTP listener. It waits for migrations like `[migrate] boot = "wait"` (engine v2;
 `"off"` skips the wait), never applies them, and stops on SIGTERM. It takes no
 flags. See [Jobs](jobs.md#run-workers-the-same-binary-no-http).
