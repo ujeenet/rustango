@@ -1508,6 +1508,16 @@ version sans `managed`, lancez-le une fois pour chaque rôle qu'ils nomment.
 cargo run -- adopt-role acme editor
 ```
 
+### `clear-builtin-grants <tenant>`
+
+Vide les tables d'attribution du framework tant que `GrantSource::replace` est
+défini : elles n'accordent alors rien. Chaque ligne supprimée est auditée.
+`check --deploy` nomme les tenants concernés.
+
+```bash
+cargo run -- clear-builtin-grants acme
+```
+
 ### `list-roles <tenant>`
 
 Liste les rôles définis dans un tenant donné.

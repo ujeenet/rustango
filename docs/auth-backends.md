@@ -245,7 +245,7 @@ grantor).
 
 A refused change returns `TenancyError::GrantRefused(GrantRefusal)`. The
 `GrantRefusal` variants are `NotHeld { codename }`, `OwnGrants`,
-`Unidentified`, `Managed { name }` and `Unmanaged { name }`. The admin applies the
+`Unidentified`, `Managed { name }`, `Unmanaged { name }` and `ManagedElsewhere`. The admin applies the
 same rule and answers 403 (`AdminError::GrantRefused`).
 
 ```rust
@@ -284,6 +284,54 @@ let editor: RoleId = adopt_role("editor", &pool).await?;
 
 `adopt_role` returns `TenancyError::Validation` when no role has that name. The
 CLI form is `manage adopt-role <tenant> <name>`; see [manage](manage.md).
+
+### Grants from your own tables
+
+An app with its own role tables can let the engine read them, with no copy.
+Implement `PermissionSource` and pass it to `Cli::with_grant_source`, or call
+`set_grant_source` before anything reads a permission:
+
+```rust
+use rustango::auth::permissions::{GrantQuery, GrantSource, PermissionSource};
+use rustango::tenancy::TenancyError;
+
+struct AppGrants;
+
+#[async_trait::async_trait]
+impl PermissionSource for AppGrants {
+    async fn codenames(&self, q: &GrantQuery<'_>) -> Result<Vec<String>, TenancyError> {
+        let rows = AppGrant::objects()
+            .filter("user_id", q.user().get())
+            .fetch(q.pool())
+            .await?;
+        Ok(rows.into_iter().map(|g| g.codename).collect())
+    }
+}
+
+Cli::new().with_grant_source(GrantSource::replace(AppGrants)).run().await?;
+```
+
+- `GrantSource::replace`: only the source counts. The grant helpers, the
+  admin's grant tables and the role verbs refuse with
+  `GrantRefusal::ManagedElsewhere`. SSO role settings (`default_roles`,
+  `role_map`, `role_claims`, `allowed_roles`) and role landing rules are
+  refused on save, and `sso check` reports old ones. `check --deploy` names
+  each tenant whose framework grant tables still hold rows;
+  `clear-builtin-grants <tenant>` empties them.
+- `GrantSource::alongside`: the framework tables and the source both count.
+  A framework per-user denial still wins.
+
+In both modes:
+
+- Read only from `q.pool()`, the tenant's pool. Keep the app grant table in
+  each tenant, never in a shared alias table: a `UserId` is local to its tenant.
+- An inactive user holds nothing, and the source is not asked. Superuser comes
+  from `rustango_users.is_superuser`, never from the source.
+- A source error never allows: gates answer 503.
+- Set it once, before the first permission read. Later calls return
+  `GrantSourceError::AfterFirstRead` or `AlreadySet`.
+- Admin staff (`admin-staff`) always use their own tables.
+- `TwoTenants::assert_source_is_tenant_scoped` checks a source reads the pool it is given.
 
 ### Checking more than one codename
 

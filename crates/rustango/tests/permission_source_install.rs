@@ -1,7 +1,7 @@
 //! The grant source is set once per process, before any read, also through
 //! `Cli::with_grant_source`. One test: the order of the steps matters.
 
-#![cfg(feature = "tenancy")]
+#![cfg(all(feature = "tenancy", feature = "manage"))]
 
 use rustango::auth::permissions::{
     set_grant_source, GrantQuery, GrantSource, GrantSourceError, PermissionSource,

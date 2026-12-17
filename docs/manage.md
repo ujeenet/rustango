@@ -1433,6 +1433,16 @@ without `managed`.
 cargo run -- adopt-role acme editor
 ```
 
+### `clear-builtin-grants <tenant>`
+
+Empties the framework grant tables while `GrantSource::replace` is set: they
+grant nothing then. Each row removed is audited. `check --deploy` names the
+tenants that need it.
+
+```bash
+cargo run -- clear-builtin-grants acme
+```
+
 ### `list-roles <tenant>`
 
 Lists the roles defined in a given tenant.

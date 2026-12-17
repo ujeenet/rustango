@@ -1460,6 +1460,16 @@ roles SSO puedan usarlo por su nombre. Tras actualizar desde una versión sin
 cargo run -- adopt-role acme editor
 ```
 
+### `clear-builtin-grants <tenant>`
+
+Vacía las tablas de concesión del framework mientras `GrantSource::replace`
+está definido: entonces no conceden nada. Cada fila eliminada queda auditada.
+`check --deploy` nombra los tenants que lo necesitan.
+
+```bash
+cargo run -- clear-builtin-grants acme
+```
+
 ### `list-roles <tenant>`
 
 Lista los roles definidos en un tenant dado.
