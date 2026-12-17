@@ -61,6 +61,10 @@ pub enum GrantRefusal {
         /// The role's name.
         name: String,
     },
+    /// The framework grant tables are not used: an app permission source
+    /// replaces them (`GrantSource::replace`).
+    #[error("grants come from the app's permission source; change them there")]
+    ManagedElsewhere,
     /// No model or view this admin serves has this codename.
     #[error("`{codename}` is not a permission this admin knows")]
     UnknownCodename {
@@ -76,6 +80,39 @@ pub(crate) enum By {
     System,
     /// A signed-in user, judged against their own grants.
     User(Holder),
+}
+
+/// A grantor and what an app source that joins the framework tables grants
+/// it, read on the pool before the write's transaction opens: in the
+/// transaction only the tables can be read.
+#[derive(Debug, Clone)]
+pub(crate) struct Acting {
+    by: By,
+    source: Vec<String>,
+}
+
+impl Acting {
+    /// `by`, with its source codenames read on `pool`; no read unless a
+    /// source joins the tables.
+    ///
+    /// # Errors
+    /// The read, so a failing source refuses the write.
+    pub(crate) async fn read(by: By, pool: &crate::sql::Pool) -> Result<Self, super::ReadError> {
+        let source = match by {
+            By::User(holder) => Effective::source_codenames(holder, pool).await?,
+            By::System => Vec::new(),
+        };
+        Ok(Self { by, source })
+    }
+
+    /// `by` judged by the framework tables alone, where no pool is at hand:
+    /// never more than it holds.
+    pub(crate) fn tables_only(by: By) -> Self {
+        Self {
+            by,
+            source: Vec::new(),
+        }
+    }
 }
 
 /// A role row of the grant tables: of the kind the change is judged for.
@@ -124,17 +161,21 @@ pub(crate) enum GrantCheckError {
 }
 
 /// The rule, the one check every grant write goes through: the helpers and
-/// the admin. `kind` owns the tables changed. Reads in `tx`, so it sees the write.
+/// the admin. `kind` owns the tables changed. Reads the tables in `tx`, so it
+/// sees the write, with the source codenames `acting` carries.
 ///
 /// # Errors
 /// [`GrantCheckError::Refused`], or a driver error.
 pub(crate) async fn check_grants(
     tx: &mut crate::sql::PoolTx<'_>,
-    by: By,
+    acting: &Acting,
     kind: HolderKind,
     changes: &[GrantChange],
 ) -> Result<(), GrantCheckError> {
-    let By::User(holder) = by else {
+    if super::replaced(kind) {
+        return Err(GrantRefusal::ManagedElsewhere.into());
+    }
+    let By::User(holder) = acting.by else {
         return Ok(());
     };
     if changes.is_empty() {
@@ -144,7 +185,7 @@ pub(crate) async fn check_grants(
     if holder.kind() != kind {
         return Err(GrantRefusal::Unidentified.into());
     }
-    let held = Effective::read(holder, &mut *tx).await?;
+    let held = Effective::read_tables(holder, &mut *tx, acting.source.clone()).await?;
     if held.is_superuser() {
         return Ok(());
     }
@@ -271,14 +312,14 @@ impl AdminGrantWrite {
     /// codenames an admin-staff grant may name, asked only for those tables.
     ///
     /// # Errors
-    /// Driver errors.
+    /// [`GrantRefusal::ManagedElsewhere`] under a replacing source, or a driver error.
     #[cfg_attr(not(feature = "admin-staff"), allow(unused_variables))]
     pub(crate) async fn before(
         tx: &mut crate::sql::PoolTx<'_>,
         model: &'static crate::core::ModelSchema,
         pks: &[SqlValue],
         known: &(dyn Fn() -> BTreeSet<String> + Sync),
-    ) -> Result<Self, crate::sql::ExecError> {
+    ) -> Result<Self, GrantCheckError> {
         let mut write = Self {
             target: None,
             before: Vec::new(),
@@ -289,6 +330,9 @@ impl AdminGrantWrite {
         let Some(kind) = super::is_grant_table(model.table) else {
             return Ok(write);
         };
+        if super::replaced(kind) {
+            return Err(GrantRefusal::ManagedElsewhere.into());
+        }
         write.target = Some((kind, model));
         #[cfg(feature = "admin-staff")]
         if kind == HolderKind::AdminUser {
@@ -314,14 +358,14 @@ impl AdminGrantWrite {
     }
 
     /// Judge the write: the rows it removed or changed, and `after_pks` as
-    /// written. `by` is `None` when no user stands behind the request.
+    /// written. `acting` is `None` when no user stands behind the request.
     ///
     /// # Errors
     /// [`GrantCheckError::Refused`], or a driver error.
     pub(crate) async fn check(
         self,
         tx: &mut crate::sql::PoolTx<'_>,
-        by: Option<By>,
+        acting: Option<&Acting>,
         after_pks: &[SqlValue],
     ) -> Result<(), GrantCheckError> {
         let Some((kind, model)) = self.target else {
@@ -329,15 +373,22 @@ impl AdminGrantWrite {
         };
         let after = grant_rows(tx, model, after_pks).await?;
         if let Some(known) = &self.known {
-            let was: BTreeSet<String> = self.before.iter().filter_map(|r| text(r, "codename")).collect();
+            let was: BTreeSet<String> = self
+                .before
+                .iter()
+                .filter_map(|r| text(r, "codename"))
+                .collect();
             let new = after.iter().filter_map(|r| text(r, "codename"));
-            if let Some(codename) = new.filter(|c| !was.contains(c)).find(|c| !known.contains(c)) {
+            if let Some(codename) = new
+                .filter(|c| !was.contains(c))
+                .find(|c| !known.contains(c))
+            {
                 return Err(GrantRefusal::UnknownCodename { codename }.into());
             }
         }
         let changes = self.changes(kind, model, &after);
-        match by {
-            Some(by) => check_grants(tx, by, kind, &changes).await,
+        match acting {
+            Some(acting) => check_grants(tx, acting, kind, &changes).await,
             None if changes.is_empty() => Ok(()),
             None => Err(GrantRefusal::Unidentified.into()),
         }

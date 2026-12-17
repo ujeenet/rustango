@@ -975,10 +975,7 @@ async fn handle_request<DB: TenantDb>(
             Ok(g) => g,
             Err(AccessRefused::Unavailable(e)) => {
                 warn!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "failed to fetch user permissions");
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "permission lookup failed",
-                )
+                return (StatusCode::SERVICE_UNAVAILABLE, "permission lookup failed")
                     .into_response();
             }
             Err(refused) => return access_refusal(&refused),

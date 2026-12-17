@@ -1384,8 +1384,13 @@ fn staff_login(_: Option<i64>) -> Option<super::access::SignedIn> {
 
 /// A grant read that failed: 503, naming the migration when the staff tables are missing.
 #[cfg(feature = "admin-staff")]
-fn unavailable(e: &crate::sql::ExecError) -> Response {
-    match super::errors::missing_table(e) {
+fn unavailable(e: &crate::auth::grants::ReadError) -> Response {
+    let missing = match e {
+        crate::auth::grants::ReadError::Exec(e) => super::errors::missing_table(e),
+        #[allow(unreachable_patterns)]
+        _ => None,
+    };
+    match missing {
         Some(table) => tracing::error!(
             target: "rustango::admin",
             table = %table,

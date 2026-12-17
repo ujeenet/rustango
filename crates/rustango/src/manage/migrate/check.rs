@@ -469,6 +469,12 @@ where
                 .warnings
                 .extend(crate::jobs::pg::previous_key_audit(pool, None, "jobs").await);
         }
+        // One database: its grant tables; tenancy audits each tenant's.
+        #[cfg(feature = "tenancy")]
+        if deploy_findings.is_none() {
+            let found = crate::auth::permissions::leftover_grants(pool, None).await;
+            audit.errors.extend(found);
+        }
         if let Some(extra) = deploy_findings {
             let extra = extra.await;
             audit.info.extend(extra.info);

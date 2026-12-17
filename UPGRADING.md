@@ -184,7 +184,10 @@ untouched.
 - `Job` has a new associated const `PAYLOAD` (default `Plain`); `PayloadCodec` is new. After a key rotation run `reseal-jobs --apply` (tenancy: also part of `reseal-tenant-secrets`) before unsetting `RUSTANGO_SECRET_KEY_PREVIOUS`.
 - A bare-admin sign-in the rule refuses (non-superusers by default) now gets no cookie and an error on the login form, instead of a session that sees 403s.
 - Under `with_user_perms` or a staff role, a write the user may not make is a 403 naming `{table}.{action}`, not the read-only page.
-- `GrantRefusal::UnknownCodename` is a new variant.
+- `GrantRefusal::UnknownCodename` and `GrantRefusal::ManagedElsewhere` are new variants; `TenancyError::PermissionSource` is new.
+- `user_permissions` returns codenames in byte order on every backend, not the database's collation order.
+- Under `GrantSource::alongside`, `assign_role_tx` / `remove_role_tx` judge a user grantor by the framework tables alone (no pool to ask the source); use `assign_role` / `remove_role` to count source grants.
+- A failed permission read in the tenant admin is a 503, not a 500.
 - The admin's no-access message no longer wraps the codename in backticks; tests matching the old text need updating.
 - Admin staff never clean the audit log, even with `rustango_audit_log.clean_feed`: cleanup stays superuser-only.
 - `admin-staff` adds four tables: run `migrate` (engine v2 runs the system app `rustango_admin_staff`, which seeds the `staff` role). Engine v1 projects run `makemigrations` and create the role with `create-admin-role staff --perm auth.access_admin`.

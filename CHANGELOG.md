@@ -27,6 +27,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - JSON key-path lookups: `filter("data__user__age__gte", 18)`, typed by the value, with the same missing-key and null answers on every backend. `ViewSet::filter_json_paths` and `ListView::filter_json_paths` open listed paths to query strings, parsed to a declared type.
 - `admin-staff`: non-superuser logins for the bare admin, limited by roles and per-user permissions in four tables of their own (system app `rustango_admin_staff`, which seeds a managed `staff` role). `Builder::console_access` picks who signs in, `Builder::staff_tables` opens admin-only tables to staff; a denial beats every role.
 - `create-admin-role`, `grant-admin-role`, `revoke-admin-role`, `list-admin-roles`, and `create-admin --role`.
+- `PermissionSource` and `set_grant_source` / `Cli::with_grant_source`: tenant users' codenames come from the app's own tables, instead of (`GrantSource::replace`) or with (`GrantSource::alongside`) the framework's. Superuser stays on the user row; a framework per-user denial wins.
+- `clear-builtin-grants [<tenant>]` and `permissions::clear_builtin_grants` empty the framework grant tables under `replace`; `check --deploy` names each tenant (inactive ones too), or the single database, that still holds rows. Under `alongside` a grantor may grant what its source grants it; a framework denial still wins. `TwoTenants::assert_source_is_tenant_scoped` tests a source.
 - `Actor::AdminUser` names a bare-admin session to object-permission hooks. `GrantRefusal::UnknownCodename` refuses a codename the admin does not know; the permission forms offer a picker.
 - `[auth.jwt] issuer` and `audience` (and `auth_routes::Config::issuer` / `audience`, `JwtLifecycle` / `JwtBackend` `with_issuer` / `with_audience`): every token carries them and a token with another `iss` or `aud` is refused.
 - `iss` and `aud` are reserved claim names; an empty `with_issuer` / `with_audience` is no value, as in `[auth.jwt]`.
@@ -37,6 +39,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- `user_permissions` and the admin user panel list codenames in byte order on every backend.
+- Under `GrantSource::replace` the framework grant writers, the admin's grant tables and the role verbs refuse with `GrantRefusal::ManagedElsewhere`; SSO role settings (`allowed_roles` included) and role landing rules are refused on save, `sso check` reports them, and role landing rules are skipped. `user_roles` and `user_roles_qs` return no roles.
+- A failed permission read in the tenant admin answers 503, not 500.
 - A write a scoped user may not make answers 403 naming `{table}.{action}` instead of a read-only page.
 - A bare-admin sign-in the access rule refuses gets no session; the login form says why.
 - The bare admin's login page shows a message for an SSO `?sso_error=` redirect.

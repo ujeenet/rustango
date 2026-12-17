@@ -465,6 +465,9 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
         )),
         "create-role" => boxed(|| roles::create_role_cmd(pools, &args[1..], writer)).await,
         "adopt-role" => boxed(|| roles::adopt_role_cmd(pools, &args[1..], writer)).await,
+        "clear-builtin-grants" => {
+            boxed(|| roles::clear_builtin_grants_cmd(pools, &args[1..], writer)).await
+        }
         "list-roles" => boxed(|| roles::list_roles_cmd(pools, &args[1..], writer)).await,
         "assign-role" => boxed(|| roles::assign_role_cmd(pools, &args[1..], writer)).await,
         "revoke-role" => boxed(|| roles::revoke_role_cmd(pools, &args[1..], writer)).await,
@@ -992,6 +995,11 @@ pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), Tena
         w,
         "  list-roles  <slug>   List roles and permission counts."
     )?;
+    writeln!(w, "  clear-builtin-grants <slug>")?;
+    writeln!(
+        w,
+        "                       Empty the framework grant tables under GrantSource::replace."
+    )?;
     writeln!(w, "  assign-role <slug> <username> <role>")?;
     writeln!(w, "                       Add a user to a role.")?;
     writeln!(w, "  revoke-role <slug> <username> <role>")?;
@@ -1262,6 +1270,7 @@ async fn tenancy_deploy_findings<DB: TenantDb>(
     previous_key_job_audit(pools, &mut out).await;
     let timeout = pools.pool_config().database_pool_acquire_timeout;
     role_schema_audit(&pools.registry_pool(), timeout, &mut out).await;
+    builtin_grants_audit(pools, &mut out).await;
     unroutable_audit(&pools.registry_pool(), &mut out).await;
     out
 }
@@ -1301,6 +1310,39 @@ async fn previous_key_job_audit<DB: TenantDb>(
              `reseal-jobs --apply` before unsetting it",
             waiting.join(", ")
         ));
+    }
+}
+
+/// Under `GrantSource::replace`, tenants (inactive ones too) whose framework
+/// grant tables still hold rows: a binary without the source would grant them.
+async fn builtin_grants_audit<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    out: &mut rustango::manage::migrate::DeployAuditFindings,
+) {
+    use crate::sql::FetcherPool as _;
+    if !crate::auth::grants::replaced(crate::auth::grants::HolderKind::TenantUser) {
+        return;
+    }
+    let orgs = match crate::core::tenant::Org::objects()
+        .fetch(&pools.registry_pool())
+        .await
+    {
+        Ok(orgs) => orgs,
+        Err(e) => {
+            out.errors.push(format!("could not list tenants: {e}"));
+            return;
+        }
+    };
+    for org in orgs {
+        let found = match pools.scoped_pool(&org).await {
+            Ok(pool) => crate::auth::permissions::leftover_grants(&pool, Some(&org.slug)).await,
+            Err(e) => Some(format!(
+                "could not check the grant tables of tenant `{}`: {}",
+                org.slug,
+                e.refusal().as_deref().unwrap_or("database error")
+            )),
+        };
+        out.errors.extend(found);
     }
 }
 

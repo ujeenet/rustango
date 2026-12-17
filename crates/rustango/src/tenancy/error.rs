@@ -145,6 +145,11 @@ pub enum TenancyError {
     /// A role or grant change the anti-escalation rule refused.
     #[error(transparent)]
     GrantRefused(#[from] crate::auth::permissions::GrantRefusal),
+
+    /// An app [`PermissionSource`](crate::auth::permissions::PermissionSource)
+    /// failed; the check fails closed.
+    #[error(transparent)]
+    PermissionSource(#[from] crate::auth::permissions::PermissionSourceError),
 }
 crate::sql::from_driver!(TenancyError, Driver);
 

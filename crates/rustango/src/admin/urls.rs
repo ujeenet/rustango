@@ -836,7 +836,8 @@ impl Builder {
     /// column with no default: its create form could never save. On the
     /// prod tier, for session auth with `ConsoleAccess::AnyActiveUser`.
     pub fn build(mut self) -> Router {
-        self.config.refuse_open_staff_access(&crate::env::tier_from_env());
+        self.config
+            .refuse_open_staff_access(&crate::env::tier_from_env());
         if self.config.ungated() {
             UNGATED_ADMIN_BUILT.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -1199,8 +1200,13 @@ impl Config {
         self.session_secret.is_none() && !self.gated_upstream
     }
 
-    /// Read-only for everyone, whatever they hold.
+    /// Read-only for everyone, whatever they hold; grant tables too while an
+    /// app source replaces them.
     pub(crate) fn read_only(&self, table: &str) -> bool {
+        #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+        if crate::auth::grants::is_grant_table(table).is_some_and(crate::auth::grants::replaced) {
+            return true;
+        }
         self.read_only_all || self.read_only_tables.contains(table)
     }
 }
