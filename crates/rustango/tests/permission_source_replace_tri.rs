@@ -13,7 +13,6 @@ use rustango::auth::permissions::{
     get_or_create_role, grant_role_perm, has_perm, remove_role, revoke_role_perm, set_user_perm,
     GrantRefusal, GrantSource, Grantor, RoleId, UserPermission,
 };
-use rustango::core::Model as _;
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::TenancyError;
 use rustango::tenancy::TenantDb;
