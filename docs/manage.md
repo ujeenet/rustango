@@ -152,6 +152,9 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 | `reset-password <username>` / `change-password <username>` | Set a single-database admin user's password; `change-password` checks the current one first. Same password flags as `create-admin` |
 | `set-admin-active <username> --on\|--off` | Turn an admin user off (their sessions end) or back on |
 | `reset-admin-totp <username>` | Remove an admin user's two-factor device after a lost phone. Audited with source `cli` |
+| `create-admin-role <name> [--perm <codename>]...` | (`admin-staff`) Create a staff role with these permissions. Unknown codenames are refused. Re-running it is a no-op |
+| `grant-admin-role <username> <role>` / `revoke-admin-role <username> <role>` | (`admin-staff`) Add an admin user to a role or take them out. `create-admin --role <name>` does the same at creation |
+| `list-admin-roles [--user <username>]` | (`admin-staff`) Print each role and its permissions, or one user's roles |
 | `about` / `version` / `--version` | Build and version information |
 | `docs` | Open the documentation |
 

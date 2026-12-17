@@ -317,7 +317,7 @@ Everything else is a cargo feature.
 `default` is `postgres` plus the ORM, admin, config, serializers, `manage`,
 `runserver`, template views and email. `features = ["batteries"]` turns on
 the rest of the list below except the ones you opt into by name: `mysql`, `sqlite`, `tenancy`,
-`csrf`, `sso`, `admin-sso`, `passkey`, `cache-redis`, `cache-page`,
+`csrf`, `sso`, `admin-sso`, `admin-staff`, `passkey`, `cache-redis`, `cache-page`,
 `email-smtp`, `mcp`, `testkit` and `test_utils`.
 
 **Backends** — pick one; every framework surface works the same on all three.
@@ -375,6 +375,7 @@ the rest of the list below except the ones you opt into by name: `mysql`, `sqlit
 |---|---|
 | `admin` | The auto-admin site. |
 | `admin-sso` | OIDC single sign-on for admins. |
+| `admin-staff` | Admin logins for staff, limited by roles. |
 
 **Auth & security**
 

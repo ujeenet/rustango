@@ -139,6 +139,7 @@ A template turns on a sensible set; `--features` adds the opt-ins none of them r
 |---|---|
 | `csrf` | CSRF protection middleware for form POSTs |
 | `sso` / `admin-sso` | OIDC single sign-on, for application users / for the admin site |
+| `admin-staff` | Admin logins for staff, limited by roles |
 | `passkey` | WebAuthn / passkey authentication |
 | `jwt-asym` / `jwt-jwks` | RS256 / ES256 JWTs / verification against a cached JWKS URL |
 | `cache-redis` / `cache-page` | Redis cache backend / whole-page response caching |

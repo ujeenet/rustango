@@ -139,6 +139,7 @@ Un template active un ensemble raisonnable ; `--features` ajoute les options qu'
 |---|---|
 | `csrf` | Middleware de protection CSRF pour les POST de formulaires |
 | `sso` / `admin-sso` | Authentification unique OIDC, pour les utilisateurs / pour le site d'admin |
+| `admin-staff` | Connexions admin pour le staff, limitées par des rôles |
 | `passkey` | Authentification WebAuthn / passkey |
 | `jwt-asym` / `jwt-jwks` | JWT RS256 / ES256 / vérification via une URL JWKS mise en cache |
 | `cache-redis` / `cache-page` | Backend de cache Redis / mise en cache de pages entières |
