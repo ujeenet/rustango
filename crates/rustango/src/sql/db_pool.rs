@@ -1583,6 +1583,12 @@ mod tests {
             s.open.load(Ordering::Relaxed),
             "the checkpoint connection never opened"
         );
+        // Detach every connection: `close` then has nothing else to wait on.
+        let mut detached = Vec::new();
+        while pool.num_idle() > 0 {
+            detached.push(pool.acquire().await.unwrap().detach());
+        }
+        assert_eq!(pool.size(), 0);
         let closed = tokio::time::timeout(Duration::from_secs(2), pool.close()).await;
         assert!(closed.is_ok(), "close hung on the checkpointer");
         assert!(
@@ -1590,6 +1596,9 @@ mod tests {
             "close returned before the checkpointer stopped"
         );
         assert!(!s.open.load(Ordering::Relaxed));
+        for c in detached {
+            c.close().await.unwrap();
+        }
         assert_eq!(
             tokio::runtime::Handle::current()
                 .metrics()

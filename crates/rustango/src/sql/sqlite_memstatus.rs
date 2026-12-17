@@ -80,7 +80,7 @@ unsafe fn configure(keep_stats: bool) -> MemStats {
 
 #[cfg(test)]
 mod tests {
-    use super::{configure_at_boot, MemStats};
+    use super::{configure_at_boot, MemStats, STATE};
 
     /// Most bytes SQLite counted in use so far: stays 0 while the statistics are off.
     fn memory_highwater() -> i64 {
@@ -110,10 +110,14 @@ mod tests {
             return;
         }
         use_sqlite().await;
-        match configure_at_boot(true) {
-            MemStats::AlreadyStarted | MemStats::Skipped => {}
+        match STATE.get() {
+            Some(MemStats::AlreadyStarted) => {}
             state => {
-                assert_eq!(state, MemStats::Off, "the default is off");
+                assert_eq!(
+                    state,
+                    Some(&MemStats::Off),
+                    "configure_pools did not set it"
+                );
                 assert_eq!(memory_highwater(), 0, "SQLite still counts its memory");
             }
         }
