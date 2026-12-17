@@ -807,3 +807,9 @@ required-features = ["sqlite"]
 name              = "aead_key"
 harness           = false
 required-features = ["casts"]
+
+# A 50-row JSON response, axum::Json against http::Json.
+[[bench]]
+name              = "json_response"
+harness           = false
+required-features = ["admin"]

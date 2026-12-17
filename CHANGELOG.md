@@ -22,6 +22,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Sealed job payloads: `const PAYLOAD: PayloadCodec = PayloadCodec::Sealed` stores a job's payload encrypted under `RUSTANGO_SECRET_KEY`, bound to its name, queue and tenant. Queued emails are sealed. `reseal-jobs` re-seals after a key rotation; `check --deploy` warns while rows need the old key.
 - One error format for framework responses: `Cli::error_format` / `AppBuilder::error_format` / `server::Builder::error_format` or `[errors] format` picks `Rustango` (default), RFC 7807 `ProblemDetails` or a custom `ErrorRenderer`. Unknown paths, wrong methods, rejected bodies, rate limits, CSRF, auth gates, the IP filter, timeouts, panics and every `ApiError` use it; an app's own bare responses and fallback pass through.
 - `rustango::http::{Json, Form, Query, Path}`: axum's extractors with rejections in the error format; `ErrorFormatRouterExt::error_format` mounts the renderer on your own router.
+- `rustango::http::Json` is also a response: the same bytes as `axum::Json`, written into one buffer; a serialize error is a 500 in the error format.
 
 ### Changed
 

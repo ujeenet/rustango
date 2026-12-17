@@ -11,13 +11,16 @@
 //!
 //! async fn update(Path(id): Path<i64>, Json(body): Json<NewPost>) -> impl IntoResponse { /* … */ }
 //! ```
+//!
+//! `Json` is also a response, byte for byte what `axum::Json` sends.
 
 use std::collections::HashMap;
 
 use axum::extract::{FromRequest, FromRequestParts, Request};
+use axum::http::header::CONTENT_TYPE;
 use axum::http::request::Parts;
-use axum::http::{Method, StatusCode};
-use axum::response::Response;
+use axum::http::{HeaderValue, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
 
 use super::api_errors::ApiError;
 use crate::query::list_params::{reject_nul_in, reject_nul_json};
@@ -109,12 +112,28 @@ impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequest<S> for Json<T> 
     }
 }
 
+/// The same body and `Content-Type` as `axum::Json`, written into one `Vec`
+/// rather than many small `BytesMut` writes; a serialize error is a tagged 500.
+impl<T: serde::Serialize> IntoResponse for Json<T> {
+    fn into_response(self) -> Response {
+        match serde_json::to_vec(&self.0) {
+            Ok(body) => (
+                [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+                axum::body::Bytes::from(body),
+            )
+                .into_response(),
+            Err(e) => {
+                ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "http::Json", e).into_response()
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::http::error_format::FrameworkError;
     use axum::body::Body;
-    use axum::http::header::CONTENT_TYPE;
 
     fn tag(res: &Response) -> &ApiError {
         &res.extensions().get::<FrameworkError>().expect("tagged").0
@@ -162,6 +181,50 @@ mod tests {
             };
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(tag(&res).code(), "validation_failed");
+    }
+
+    async fn sent(res: Response) -> (Option<HeaderValue>, axum::body::Bytes) {
+        let ct = res.headers().get(CONTENT_TYPE).cloned();
+        (
+            ct,
+            axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_json_response_is_byte_identical_to_axums() {
+        #[derive(serde::Serialize, Clone)]
+        struct Item {
+            id: i64,
+            name: String,
+            at: chrono::DateTime<chrono::Utc>,
+            tags: Vec<Vec<String>>,
+            score: Option<f64>,
+        }
+        let at = chrono::DateTime::from_timestamp(1_700_000_000, 123_456_789).unwrap();
+        let items: Vec<Item> = (0..50)
+            .map(|i| Item {
+                id: i,
+                name: format!("q\"uo\\te\n\t\u{1}é💡</script>{i}"),
+                at: at + chrono::Duration::milliseconds(i * 7),
+                tags: vec![vec![], vec!["a".into(), "\u{7f}\r".into()]],
+                score: (i % 2 == 0).then_some(i as f64 / 3.0),
+            })
+            .collect();
+        let ours = sent(Json(items.clone()).into_response()).await;
+        let axums = sent(axum::Json(items).into_response()).await;
+        assert_eq!(ours.0, axums.0);
+        assert_eq!(ours.1, axums.1);
+    }
+
+    #[tokio::test]
+    async fn a_json_response_that_cannot_serialize_is_a_tagged_500() {
+        let bad = std::collections::BTreeMap::from([(vec![1_u8], 1)]);
+        let res = Json(bad).into_response();
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(tag(&res).code(), "internal_error");
     }
 
     #[tokio::test]
