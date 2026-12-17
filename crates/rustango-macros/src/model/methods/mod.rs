@@ -123,7 +123,7 @@ pub(crate) fn inherent_impl_tokens(
     let aliased_row_helper = fk::emit_aliased_row_helper(cx);
     let aliased_row_helper_my = fk::emit_aliased_row_helper_my(cx);
     let aliased_row_helper_sqlite = fk::emit_aliased_row_helper_sqlite(cx);
-    let load_related_impl = load_related_impl_tokens(struct_name, &fields.fk_relations);
+    let load_related_impl = load_related_impl_tokens(struct_name, fields);
     let has_pk_value_impl = pk::emit_has_pk_value_impl(cx);
     let fk_pk_access_impl = fk_pk_access_impl_tokens(struct_name, &fields.fk_relations);
     let assign_auto_pk_pool_impl = pk::emit_assign_auto_pk_pool_impl(cx);

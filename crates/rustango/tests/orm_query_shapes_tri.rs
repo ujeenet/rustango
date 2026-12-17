@@ -1,7 +1,8 @@
 //! Query shapes on every backend: `.aggregate()` returns one row,
 //! `last()` under DISTINCT ON, counts over DISTINCT + relation order +
 //! LIMIT, empty IN lists, DISTINCT with an expression order, SQLite LIKE
-//! against a column, `where_raw` / `Q` checks, and `refresh_from_db`.
+//! against a column, `where_raw` / `Q` checks, `refresh_from_db`, and a
+//! typed fetch whose columns come in another order than the fields.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
@@ -282,6 +283,43 @@ async fn refresh_ignores_global_scopes(pool: &Pool) {
     assert!(doc.fresh(pool).await.expect("fresh").is_some());
 }
 
+/// A typed fetch decodes by name when the columns are not in field order.
+async fn typed_fetch_with_reordered_columns(pool: &Pool) {
+    seed(pool).await;
+    let mut q = rustango::core::SelectQuery::new(Post::SCHEMA);
+    q.projection = Some(Post::SCHEMA.fields.iter().rev().map(|f| f.column).collect());
+    q.order_by = Post::objects()
+        .order_by(Post::id.asc())
+        .compile()
+        .expect("order")
+        .order_by;
+    let rows: Vec<Post> = rustango::sql::select_rows_pool_with_related(&q, pool)
+        .await
+        .expect("reordered columns decode");
+    let got: Vec<_> = rows
+        .iter()
+        .map(|p| (p.id, p.title.as_str(), p.grp, p.rank, *p.author.key()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (1, "xd", 1, 1, 1),
+            (2, "c", 1, 5, 2),
+            (3, "b", 2, 2, 1),
+            (4, "a", 2, 9, 2)
+        ]
+    );
+    // The plain fetch, in field order, reads the same rows.
+    let plain = Post::objects()
+        .order_by(Post::id.asc())
+        .fetch(pool)
+        .await
+        .expect("fetch");
+    assert_eq!(ids(&plain), [1, 2, 3, 4]);
+    assert_eq!(plain[3].title, "a");
+    assert_eq!(*plain[3].author.key(), 2);
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -293,5 +331,6 @@ tri_dialect_test! {
         like_against_a_column,
         raw_and_q_checked_at_compile,
         refresh_ignores_global_scopes,
+        typed_fetch_with_reordered_columns,
     ],
 }

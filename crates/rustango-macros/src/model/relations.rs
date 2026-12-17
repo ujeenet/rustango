@@ -3,7 +3,7 @@
 use crate::model::attrs::container::{
     GenericFkAttr, GenericM2MAttr, M2MAttr, M2MThrough, ReverseHasAttr, ThroughAttr,
 };
-use crate::model::fields::{ColumnEntry, FkRelation};
+use crate::model::fields::{CollectedFields, ColumnEntry, FkRelation};
 use crate::rustango_root;
 use crate::util::parse::{ident_from_name, ident_name, to_snake_case};
 use crate::util::types::DetectedKind;
@@ -79,35 +79,41 @@ pub(crate) fn loaded_assign_tokens(rel: &FkRelation, receiver: &TokenStream2) ->
 /// cfg-gated `macro_rules` in rustango. Pattern-matches `field_name`
 /// against the model's FK fields and, for a match, decodes the FK target
 /// via the parent's aliased-row decoder and caches it on the `ForeignKey`
-/// under the key the row already holds.
+/// under the key the row already holds. Each also carries the positional
+/// decoder a typed fetch uses.
 ///
 /// Always emitted (FK-less models return `Ok(false)`) so the decode
 /// bounds on the executors hold for every model.
 pub(crate) fn load_related_impl_tokens(
     struct_name: &syn::Ident,
-    fk_relations: &[FkRelation],
+    fields: &CollectedFields,
 ) -> TokenStream2 {
     let root = rustango_root();
+    let fk_relations = &fields.fk_relations;
+    let columns = &fields.row_columns;
     let backends = [
         (
             quote!(__impl_pg_load_related),
             quote!(#root::__rt::sql::LoadRelated::__rustango_load_related),
             quote!(__rustango_from_aliased_row),
+            &fields.from_row_inits_at,
         ),
         (
             quote!(__impl_my_load_related),
             quote!(#root::__rt::sql::LoadRelatedMy::__rustango_load_related_my),
             quote!(__rustango_from_aliased_my_row),
+            &fields.from_row_inits_at_my,
         ),
         (
             quote!(__impl_sqlite_load_related),
             quote!(#root::__rt::sql::LoadRelatedSqlite::__rustango_load_related_sqlite),
             quote!(__rustango_from_aliased_sqlite_row),
+            &fields.from_row_inits_at,
         ),
     ];
     backends
         .iter()
-        .map(|(mac, load, decode)| {
+        .map(|(mac, load, decode, inits_at)| {
             let arms = fk_relations.iter().map(|rel| {
                 let parent_ty = &rel.parent_type;
                 let fk_name = ident_name(&rel.field_ident);
@@ -135,6 +141,8 @@ pub(crate) fn load_related_impl_tokens(
             quote! {
                 #root::__rt::#mac!(#struct_name, |__self, row, field_name, alias, __rest, __next_alias| {
                     #( #arms )*
+                } at [#( #columns ),*] {
+                    #( #inits_at ),*
                 });
             }
         })

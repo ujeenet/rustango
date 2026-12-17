@@ -601,21 +601,22 @@ where
 /// The driver's decode error, or NULL for a bare `U`.
 #[cfg(feature = "mysql")]
 #[doc(hidden)]
-pub fn try_get_flat_my<U: FlatScalar>(
-    row: &crate::sql::MyReturningRow,
-    name: &str,
-) -> Result<U, sqlx::Error> {
+pub fn try_get_flat_my<U, I>(row: &crate::sql::MyReturningRow, col: I) -> Result<U, sqlx::Error>
+where
+    U: FlatScalar,
+    I: sqlx::ColumnIndex<crate::sql::MyReturningRow> + Copy + AsRef<str>,
+{
     use sqlx::{Row as _, ValueRef as _};
-    if row.try_get_raw(name)?.is_null() {
-        return U::from_null(name);
+    if row.try_get_raw(col)?.is_null() {
+        return U::from_null(col.as_ref());
     }
-    row.try_get::<U::Cell, _>(name).map(U::from_cell)
+    row.try_get::<U::Cell, _>(col).map(U::from_cell)
 }
 
 #[cfg(not(feature = "mysql"))]
 #[doc(hidden)]
 #[allow(clippy::missing_errors_doc)]
-pub fn try_get_flat_my<U>(row: &crate::sql::MyReturningRow, _name: &str) -> Result<U, sqlx::Error> {
+pub fn try_get_flat_my<U, I>(row: &crate::sql::MyReturningRow, _col: I) -> Result<U, sqlx::Error> {
     match *row {}
 }
 
@@ -625,18 +626,18 @@ pub fn try_get_flat_my<U>(row: &crate::sql::MyReturningRow, _name: &str) -> Resu
 /// # Errors
 /// The driver's decode error, or NULL for a bare `U`.
 #[doc(hidden)]
-pub fn try_get_flat<R, U>(row: &R, name: &str) -> Result<U, sqlx::Error>
+pub fn try_get_flat<R, U, I>(row: &R, col: I) -> Result<U, sqlx::Error>
 where
     R: sqlx::Row,
-    for<'n> &'n str: sqlx::ColumnIndex<R>,
+    I: sqlx::ColumnIndex<R> + Copy + AsRef<str>,
     U: FlatScalar,
     U::Cell: for<'r> sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
 {
     use sqlx::ValueRef as _;
-    if row.try_get_raw(name)?.is_null() {
-        return U::from_null(name);
+    if row.try_get_raw(col)?.is_null() {
+        return U::from_null(col.as_ref());
     }
-    row.try_get::<U::Cell, _>(name).map(U::from_cell)
+    row.try_get::<U::Cell, _>(col).map(U::from_cell)
 }
 
 /// [`try_get_flat`] at a sized decimal field's scale, for macro-emitted code.
@@ -644,18 +645,80 @@ where
 /// # Errors
 /// As [`try_get_flat`].
 #[doc(hidden)]
-pub fn try_get_flat_scaled<R, U>(
+pub fn try_get_flat_scaled<R, U, I>(
     row: &R,
-    name: &str,
+    col: I,
     spec: crate::core::DecimalSpec,
 ) -> Result<U, sqlx::Error>
 where
     R: sqlx::Row,
-    for<'n> &'n str: sqlx::ColumnIndex<R>,
+    I: sqlx::ColumnIndex<R> + Copy + AsRef<str>,
     U: FlatScalar,
     U::Cell: for<'r> sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
 {
-    try_get_flat::<R, U>(row, name).map(|v| v.rescaled(spec))
+    try_get_flat::<R, U, I>(row, col).map(|v| v.rescaled(spec))
+}
+
+/// A model column a derived decoder reads by position; errors still name it.
+/// Only valid on a result set [`RowLayout`] checked.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct ColumnAt {
+    at: usize,
+    name: &'static str,
+}
+
+impl ColumnAt {
+    #[must_use]
+    pub const fn new(at: usize, name: &'static str) -> Self {
+        Self { at, name }
+    }
+}
+
+// Decode errors read exactly as they did by name.
+impl std::fmt::Debug for ColumnAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.name, f)
+    }
+}
+
+impl AsRef<str> for ColumnAt {
+    fn as_ref(&self) -> &str {
+        self.name
+    }
+}
+
+macro_rules! column_at_index {
+    ($($feat:literal => $row:ty),*) => {$(
+        #[cfg(feature = $feat)]
+        impl sqlx::ColumnIndex<$row> for ColumnAt {
+            fn index(&self, row: &$row) -> Result<usize, sqlx::Error> {
+                sqlx::ColumnIndex::index(&self.at, row)
+            }
+        }
+    )*};
+}
+column_at_index!(
+    "postgres" => sqlx::postgres::PgRow,
+    "mysql" => sqlx::mysql::MySqlRow,
+    "sqlite" => sqlx::sqlite::SqliteRow
+);
+
+/// Whether a result set's leading columns are a model's, in field order.
+/// Checked on the first row: every row of one result set shares its columns.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct RowLayout(Option<bool>);
+
+impl RowLayout {
+    /// `true` when `row` starts with `columns`, so [`ColumnAt`] reads are sound.
+    pub fn leads<R: sqlx::Row>(&mut self, row: &R, columns: &[&str]) -> bool {
+        use sqlx::Column as _;
+        *self.0.get_or_insert_with(|| {
+            let have = row.columns();
+            have.len() >= columns.len() && columns.iter().zip(have).all(|(c, h)| h.name() == *c)
+        })
+    }
 }
 
 /// SQLite twin of [`try_get_flat_my`]: a UUID a column default wrote is TEXT.

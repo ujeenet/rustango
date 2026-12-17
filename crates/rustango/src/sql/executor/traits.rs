@@ -67,6 +67,21 @@ pub trait LoadRelatedMy {
         field_name: &str,
         alias: &str,
     ) -> Result<bool, sqlx::Error>;
+
+    /// Same contract as `LoadRelated::__rustango_from_row_at`.
+    ///
+    /// # Errors
+    /// As `FromRow::from_row`.
+    fn __rustango_from_row_at_my(
+        row: &sqlx::mysql::MySqlRow,
+        layout: &mut super::RowLayout,
+    ) -> Result<Self, sqlx::Error>
+    where
+        Self: Sized + for<'r> sqlx::FromRow<'r, sqlx::mysql::MySqlRow>,
+    {
+        let _ = layout;
+        <Self as sqlx::FromRow<sqlx::mysql::MySqlRow>>::from_row(row)
+    }
 }
 
 /// Marker trait used as a feature-gated `LoadRelatedMy` bound on
@@ -135,6 +150,21 @@ pub trait LoadRelatedSqlite {
         field_name: &str,
         alias: &str,
     ) -> Result<bool, sqlx::Error>;
+
+    /// Same contract as `LoadRelated::__rustango_from_row_at`.
+    ///
+    /// # Errors
+    /// As `FromRow::from_row`.
+    fn __rustango_from_row_at_sqlite(
+        row: &sqlx::sqlite::SqliteRow,
+        layout: &mut super::RowLayout,
+    ) -> Result<Self, sqlx::Error>
+    where
+        Self: Sized + for<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow>,
+    {
+        let _ = layout;
+        <Self as sqlx::FromRow<sqlx::sqlite::SqliteRow>>::from_row(row)
+    }
 }
 
 #[cfg(feature = "sqlite")]

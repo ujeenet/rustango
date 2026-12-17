@@ -322,6 +322,7 @@ pub mod __rt {
         pub use crate::sql::executor::LoadRelatedMy;
         #[cfg(feature = "sqlite")]
         pub use crate::sql::executor::LoadRelatedSqlite;
+        pub use crate::sql::executor::{ColumnAt, RowLayout};
         pub use crate::sql::*;
     }
     // Third-party crates, so derives need no direct dependency on them.

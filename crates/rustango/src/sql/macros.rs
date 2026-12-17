@@ -93,11 +93,21 @@ macro_rules! __impl_aliased_row_decoder_for {
 macro_rules! __impl_load_related_for {
     // The arms mutate `self.<field>`, and `self` is hygiene-tracked like any
     // other identifier, so the caller names the receiver `$self_`.
-    ($trait_:path, $method:ident, $row_ty:ty;
+    ($trait_:path, $method:ident, $decode_at:ident, $row_ty:ty;
      $struct:ty, |$self_:ident, $row:ident, $field:ident, $alias:ident, $rest:ident, $next:ident| {
         $($arms:tt)*
-    }) => {
+     } at [$($col:expr),* $(,)?] { $($inits:tt)* }) => {
         impl $trait_ for $struct {
+            fn $decode_at(
+                $row: &$row_ty,
+                layout: &mut $crate::__rt::sql::RowLayout,
+            ) -> ::core::result::Result<Self, $crate::sql::sqlx::Error> {
+                if !layout.leads($row, &[$($col),*]) {
+                    return <Self as $crate::sql::sqlx::FromRow<$row_ty>>::from_row($row);
+                }
+                ::core::result::Result::Ok(Self { $($inits)* })
+            }
+
             #[allow(unused_variables)]
             fn $method(
                 &mut self,
@@ -202,7 +212,7 @@ macro_rules! __impl_pg_load_related {
     ($($t:tt)*) => {
         $crate::__if_pg! {
             $crate::__impl_load_related_for!(
-                $crate::__rt::sql::LoadRelated, __rustango_load_related,
+                $crate::__rt::sql::LoadRelated, __rustango_load_related, __rustango_from_row_at,
                 $crate::sql::sqlx::postgres::PgRow; $($t)*
             );
         }
@@ -216,6 +226,7 @@ macro_rules! __impl_my_load_related {
         $crate::__if_my! {
             $crate::__impl_load_related_for!(
                 $crate::__rt::sql::LoadRelatedMy, __rustango_load_related_my,
+                __rustango_from_row_at_my,
                 $crate::sql::sqlx::mysql::MySqlRow; $($t)*
             );
         }
@@ -229,6 +240,7 @@ macro_rules! __impl_sqlite_load_related {
         $crate::__if_sqlite! {
             $crate::__impl_load_related_for!(
                 $crate::__rt::sql::LoadRelatedSqlite, __rustango_load_related_sqlite,
+                __rustango_from_row_at_sqlite,
                 $crate::sql::sqlx::sqlite::SqliteRow; $($t)*
             );
         }

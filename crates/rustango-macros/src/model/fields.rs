@@ -38,6 +38,11 @@ pub(crate) struct CollectedFields {
     /// MySQL twins of `from_row_inits` / `from_aliased_row_inits`.
     pub(crate) from_row_inits_my: Vec<TokenStream2>,
     pub(crate) from_aliased_row_inits_my: Vec<TokenStream2>,
+    /// Positional twins of `from_row_inits` / `from_row_inits_my`, and the
+    /// columns they read, in field order.
+    pub(crate) from_row_inits_at: Vec<TokenStream2>,
+    pub(crate) from_row_inits_at_my: Vec<TokenStream2>,
+    pub(crate) row_columns: Vec<String>,
     /// Static column-name list — used by the simple insert path
     /// (no `Auto<T>` fields). Aligned with `insert_values`.
     pub(crate) insert_columns: Vec<TokenStream2>,
@@ -172,6 +177,9 @@ pub(crate) fn collect_fields(
         from_aliased_row_inits: Vec::with_capacity(cap),
         from_row_inits_my: Vec::with_capacity(cap),
         from_aliased_row_inits_my: Vec::with_capacity(cap),
+        from_row_inits_at: Vec::with_capacity(cap),
+        from_row_inits_at_my: Vec::with_capacity(cap),
+        row_columns: Vec::with_capacity(cap),
         insert_columns: Vec::with_capacity(cap),
         insert_values: Vec::with_capacity(cap),
         insert_pushes: Vec::with_capacity(cap),
@@ -203,8 +211,8 @@ pub(crate) fn collect_fields(
         soft_delete_field_ident: None,
     };
 
-    for field in &named.named {
-        let info = process_field(field, &model)?;
+    for (pos, field) in named.named.iter().enumerate() {
+        let info = process_field(field, &model, pos)?;
         out.field_names.push(ident_name(info.ident));
         out.field_schemas.push(info.schema);
         out.from_row_inits.push(info.from_row_init);
@@ -212,6 +220,9 @@ pub(crate) fn collect_fields(
         out.from_row_inits_my.push(info.from_row_init_my);
         out.from_aliased_row_inits_my
             .push(info.from_aliased_row_init_my);
+        out.from_row_inits_at.push(info.from_row_init_at);
+        out.from_row_inits_at_my.push(info.from_row_init_at_my);
+        out.row_columns.push(info.column.clone());
         if let Some(parent_ty) = info.fk_inner.clone() {
             // `impl Self { … }` is not valid: name the model instead.
             let parent_ty = if model.is_self(&parent_ty) {
@@ -544,6 +555,9 @@ pub(crate) struct FieldInfo<'a> {
     /// column, which MySQL keeps as `CHAR(36)` text (#1733).
     from_row_init_my: TokenStream2,
     from_aliased_row_init_my: TokenStream2,
+    /// Positional twins, read at the field's index in a checked result set.
+    from_row_init_at: TokenStream2,
+    from_row_init_at_my: TokenStream2,
     /// A bare or optional `Uuid` field.
     uuid_column: bool,
     /// Primary key or `unique`.
@@ -629,6 +643,7 @@ impl<'a> OwnModel<'a> {
 pub(crate) fn process_field<'a>(
     field: &'a syn::Field,
     model: &OwnModel<'_>,
+    pos: usize,
 ) -> syn::Result<FieldInfo<'a>> {
     let root = rustango_root();
     let attrs = parse_field_attrs(field)?;
@@ -909,56 +924,29 @@ pub(crate) fn process_field<'a>(
 
     // sqlx-sqlite has no `Decimal` decode: it goes through `FlatScalar`'s cell.
     let decimal_column = kind == DetectedKind::Decimal && !detected_auto && fk_inner.is_none();
-    // A sized one reads at its scale on every backend.
-    let (from_row_init, from_aliased_row_init) = if let Some((p, s)) = decimal_spec {
-        let spec = quote!(#root::__rt::core::DecimalSpec::new(#p, #s));
-        (
-            quote! { #ident: #root::__rt::sql::try_get_flat_scaled(row, #column_lit, #spec)? },
-            quote! {
-                #ident: #root::__rt::sql::try_get_flat_scaled(
-                    row,
-                    #root::__rt::core::joins::joined_label(prefix, #column_lit).as_str(),
-                    #spec,
-                )?
-            },
-        )
-    } else if decimal_column {
-        (
-            quote! { #ident: #root::__rt::sql::try_get_flat(row, #column_lit)? },
-            quote! {
-                #ident: #root::__rt::sql::try_get_flat(
-                    row,
-                    #root::__rt::core::joins::joined_label(prefix, #column_lit).as_str(),
-                )?
-            },
-        )
-    } else {
-        (
-            quote! { #ident: #root::__rt::sql::sqlx::Row::try_get(row, #column_lit)? },
-            quote! {
-                #ident: #root::__rt::sql::sqlx::Row::try_get(
-                    row,
-                    #root::__rt::core::joins::joined_label(prefix, #column_lit).as_str(),
-                )?
-            },
-        )
+    // One init per column reference: by name, by `prefix__name`, or by position.
+    // A sized decimal reads at its scale on every backend.
+    let init = |ix: &TokenStream2| match decimal_spec {
+        Some((p, s)) => {
+            let spec = quote!(#root::__rt::core::DecimalSpec::new(#p, #s));
+            quote! { #ident: #root::__rt::sql::try_get_flat_scaled(row, #ix, #spec)? }
+        }
+        None if decimal_column => quote! { #ident: #root::__rt::sql::try_get_flat(row, #ix)? },
+        None => quote! { #ident: #root::__rt::sql::sqlx::Row::try_get(row, #ix)? },
     };
     // `Auto<Uuid>` and `ForeignKey<_, Uuid>` decode through their own
     // MySQL impls; a bare or optional `Uuid` needs `FlatScalar`'s cell.
     let uuid_column = kind == DetectedKind::Uuid && !detected_auto && fk_inner.is_none();
-    let (from_row_init_my, from_aliased_row_init_my) = if uuid_column {
-        (
-            quote! { #ident: #root::__rt::sql::try_get_flat_my(row, #column_lit)? },
-            quote! {
-                #ident: #root::__rt::sql::try_get_flat_my(
-                    row,
-                    #root::__rt::core::joins::joined_label(prefix, #column_lit).as_str(),
-                )?
-            },
-        )
-    } else {
-        (from_row_init.clone(), from_aliased_row_init.clone())
+    let init_my = |ix: &TokenStream2| {
+        if uuid_column {
+            quote! { #ident: #root::__rt::sql::try_get_flat_my(row, #ix)? }
+        } else {
+            init(ix)
+        }
     };
+    let by_name = quote!(#column_lit);
+    let by_alias = quote!(#root::__rt::core::joins::joined_label(prefix, #column_lit).as_str());
+    let by_pos = quote!(#root::__rt::sql::ColumnAt::new(#pos, #column_lit));
 
     Ok(FieldInfo {
         ident,
@@ -968,10 +956,12 @@ pub(crate) fn process_field<'a>(
         value_ty: &field.ty,
         field_type_tokens,
         schema,
-        from_row_init,
-        from_aliased_row_init,
-        from_row_init_my,
-        from_aliased_row_init_my,
+        from_row_init: init(&by_name),
+        from_aliased_row_init: init(&by_alias),
+        from_row_init_at: init(&by_pos),
+        from_row_init_my: init_my(&by_name),
+        from_aliased_row_init_my: init_my(&by_alias),
+        from_row_init_at_my: init_my(&by_pos),
         uuid_column,
         fk_target: primary_key || attrs.unique,
         fk_inner: fk_inner.cloned(),

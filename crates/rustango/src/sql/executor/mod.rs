@@ -39,7 +39,7 @@ pub trait FkPkAccess {
 }
 
 /// Lets generic `fetch_on` code call a model's per-FK
-/// `select_related` loaders. The `Model` derive implements it;
+/// `select_related` loaders and positional decoder. The `Model` derive implements it;
 /// models with no FK fields get a no-op impl, so the bound on
 /// `fetch_on` is always satisfied.
 #[doc(hidden)]
@@ -59,6 +59,19 @@ pub trait LoadRelated {
         field_name: &str,
         alias: &str,
     ) -> Result<bool, sqlx::Error>;
+
+    /// Decode a typed fetch's row: by position once `layout` confirms the
+    /// leading columns are this model's, else by name.
+    ///
+    /// # Errors
+    /// As `FromRow::from_row`.
+    fn __rustango_from_row_at(row: &PgRow, layout: &mut RowLayout) -> Result<Self, sqlx::Error>
+    where
+        Self: Sized + for<'r> sqlx::FromRow<'r, PgRow>,
+    {
+        let _ = layout;
+        <Self as sqlx::FromRow<PgRow>>::from_row(row)
+    }
 }
 
 /// Always-on marker when `postgres` is off — the macro emits an
@@ -2489,8 +2502,8 @@ mod values;
 #[allow(unused_imports)]
 pub use values::{
     fetch_aggregate_dict, fetch_values_dict, fetch_values_flat, fetch_values_list, try_get_flat,
-    try_get_flat_my, try_get_flat_scaled, try_get_flat_sqlite, FlatScalar, MaybeMyScalar,
-    MaybePgScalar, MaybeSqliteScalar,
+    try_get_flat_my, try_get_flat_scaled, try_get_flat_sqlite, ColumnAt, FlatScalar, MaybeMyScalar,
+    MaybePgScalar, MaybeSqliteScalar, RowLayout,
 };
 pub(crate) use values::{fetch_values_flat_on, fetch_values_list_on};
 
@@ -2950,10 +2963,12 @@ where
     // (from its leaf alias). No joins: plain decode.
     let leaves = select_related_leaves(&query.select_related);
     let leaves = &leaves;
-    run_on(exec, &stmt.sql, stmt.params, |row| match row {
+    // Our SELECT leads with the model's columns; the layout check confirms it once.
+    let mut layout = RowLayout::default();
+    run_on(exec, &stmt.sql, stmt.params, move |row| match row {
         #[cfg(feature = "postgres")]
         RowRef::Postgres(row) => {
-            let mut t = <T as sqlx::FromRow<PgRow>>::from_row(row)?;
+            let mut t = <T as LoadRelated>::__rustango_from_row_at(row, &mut layout)?;
             for &(leaf, first_hop) in leaves {
                 if let Some(alias) = chain_to_load(row, query, leaf, missing)? {
                     let _ = t.__rustango_load_related(row, alias, first_hop)?;
@@ -2963,7 +2978,7 @@ where
         }
         #[cfg(feature = "mysql")]
         RowRef::Mysql(row) => {
-            let mut t = <T as sqlx::FromRow<sqlx::mysql::MySqlRow>>::from_row(row)?;
+            let mut t = <T as LoadRelatedMy>::__rustango_from_row_at_my(row, &mut layout)?;
             for &(leaf, first_hop) in leaves {
                 if let Some(alias) = chain_to_load(row, query, leaf, missing)? {
                     let _ = t.__rustango_load_related_my(row, alias, first_hop)?;
@@ -2973,7 +2988,7 @@ where
         }
         #[cfg(feature = "sqlite")]
         RowRef::Sqlite(row) => {
-            let mut t = <T as sqlx::FromRow<sqlx::sqlite::SqliteRow>>::from_row(row)?;
+            let mut t = <T as LoadRelatedSqlite>::__rustango_from_row_at_sqlite(row, &mut layout)?;
             for &(leaf, first_hop) in leaves {
                 if let Some(alias) = chain_to_load(row, query, leaf, missing)? {
                     let _ = t.__rustango_load_related_sqlite(row, alias, first_hop)?;
