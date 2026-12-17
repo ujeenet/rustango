@@ -76,6 +76,8 @@ pub(crate) fn model_codenames(s: &crate::core::ModelSchema) -> Vec<(String, Stri
 }
 
 #[cfg(feature = "tenancy")]
+pub(crate) use read::managed_elsewhere;
+#[cfg(feature = "tenancy")]
 mod source;
 #[cfg(feature = "tenancy")]
 pub use source::{
@@ -87,7 +89,7 @@ pub use source::{
 pub use read::HolderKind;
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 pub(crate) use read::{
-    all_grant_tables, is_grant_table, managed_elsewhere, writable, Holder, ReadError, RequestPerms,
+    all_grant_tables, is_grant_table, writable, Holder, ReadError, RequestPerms,
 };
 
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
@@ -243,6 +245,7 @@ mod read {
     }
 
     /// Whether `table` is a grant table an app source replaces: read-only, and refused on write.
+    #[cfg(feature = "tenancy")]
     pub(crate) fn managed_elsewhere(table: &str) -> bool {
         is_grant_table(table).is_some_and(|k| writable(k).is_err())
     }

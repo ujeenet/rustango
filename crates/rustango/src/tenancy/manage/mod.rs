@@ -1274,7 +1274,7 @@ async fn builtin_grants_audit<DB: TenantDb>(
 ) {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
-    if !crate::auth::grants::managed_elsewhere(crate::auth::permissions::Role::SCHEMA.table) {
+    if crate::auth::grants::writable(crate::auth::grants::HolderKind::TenantUser).is_ok() {
         return;
     }
     let orgs: Vec<crate::core::tenant::Org> = match crate::core::tenant::Org::objects()

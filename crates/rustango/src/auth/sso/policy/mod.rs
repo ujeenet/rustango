@@ -1393,7 +1393,7 @@ fn empty_map(v: &crate::core::SqlValue) -> bool {
 pub(crate) fn roles_managed_elsewhere() -> bool {
     #[cfg(feature = "tenancy")]
     {
-        crate::auth::grants::managed_elsewhere(crate::auth::permissions::Role::SCHEMA.table)
+        crate::auth::grants::writable(crate::auth::grants::HolderKind::TenantUser).is_err()
     }
     #[cfg(not(feature = "tenancy"))]
     false
