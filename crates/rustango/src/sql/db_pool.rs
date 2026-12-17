@@ -376,6 +376,7 @@ impl<DB: Database> Clone for WeakDbPool<DB> {
 
 #[cfg(feature = "dyn_models")]
 impl<DB: Database> WeakDbPool<DB> {
+    #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
     pub(crate) fn upgrade(&self) -> Option<DbPool<DB>> {
         self.0.upgrade().map(|shared| DbPool { shared })
     }

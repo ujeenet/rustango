@@ -72,7 +72,8 @@ impl DynView {
     /// [`DynModelError::UnknownField`] or [`DynModelError::CredentialField`].
     pub fn new(model: &DynModel, fields: &[&str]) -> Result<Self, DynModelError> {
         model.check_fields(fields)?;
-        let [add, change, delete, view] = crate::auth::permissions::model_codenames(model.table());
+        // `auth::permissions::model_codenames`, which needs `tenancy`.
+        let [add, change, delete, view] = ["add", "change", "delete", "view"].map(|a| format!("{}.{a}", model.table()));
         Ok(Self {
             model: model.clone(),
             fields: owned(fields),

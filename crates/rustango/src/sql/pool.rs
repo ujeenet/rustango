@@ -214,14 +214,17 @@ impl PoolRef {
     }
 
     /// `true` when `pool` is a clone of this one.
+    #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
     pub(crate) fn is(&self, pool: &Pool) -> bool {
         self.addr() == key_of(pool)
     }
 
+    #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
     pub(crate) fn same(&self, other: &Self) -> bool {
         self.addr() == other.addr()
     }
 
+    #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
     /// `true` once the pool is closed or dropped.
     pub(crate) fn is_closed(&self) -> bool {
         match self {
