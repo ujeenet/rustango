@@ -1462,7 +1462,7 @@ cargo run -- adopt-role acme editor
 
 ### `clear-builtin-grants <tenant>`
 
-Vacía las tablas de concesión del framework mientras `GrantSource::replace`
+Vacía las tablas de concesión del framework (en una base única: `clear-builtin-grants`, sin tenant) mientras `GrantSource::replace`
 está definido: entonces no conceden nada. Cada fila eliminada queda auditada.
 `check --deploy` nombra los tenants que lo necesitan.
 

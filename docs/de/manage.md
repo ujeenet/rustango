@@ -1474,7 +1474,7 @@ cargo run -- adopt-role acme editor
 
 ### `clear-builtin-grants <tenant>`
 
-Leert die Framework-Grant-Tabellen, solange `GrantSource::replace` gesetzt ist:
+Leert die Framework-Grant-Tabellen (auf einer einzelnen Datenbank: `clear-builtin-grants` ohne Tenant), solange `GrantSource::replace` gesetzt ist:
 sie gewähren dann nichts. Jede entfernte Zeile wird auditiert.
 `check --deploy` nennt die Tenants, die es brauchen.
 

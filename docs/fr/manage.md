@@ -1510,7 +1510,7 @@ cargo run -- adopt-role acme editor
 
 ### `clear-builtin-grants <tenant>`
 
-Vide les tables d'attribution du framework tant que `GrantSource::replace` est
+Vide les tables d'attribution du framework (sur une base unique : `clear-builtin-grants`, sans tenant) tant que `GrantSource::replace` est
 défini : elles n'accordent alors rien. Chaque ligne supprimée est auditée.
 `check --deploy` nomme les tenants concernés.
 

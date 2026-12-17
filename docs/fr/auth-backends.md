@@ -321,9 +321,11 @@ Cli::new().with_grant_source(GrantSource::replace(AppGrants)).run().await?;
   d'atterrissage par rôle sont refusés à l'enregistrement ; `sso check` signale
   les anciens. `check --deploy` nomme chaque tenant dont les tables
   d'attribution du framework ont encore des lignes ;
-  `clear-builtin-grants <tenant>` les vide.
+  `clear-builtin-grants <tenant>` (sans tenant sur une base unique) les vide.
 - `GrantSource::alongside` : les tables du framework et la source comptent
-  toutes les deux. Un refus par utilisateur du framework gagne toujours.
+  toutes les deux. Un refus par utilisateur du framework gagne toujours. Un
+  utilisateur peut accorder ce que la source lui accorde ; `assign_role_tx` /
+  `remove_role_tx` ne comptent que les tables du framework.
 
 Dans les deux modes :
 

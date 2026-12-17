@@ -1435,7 +1435,7 @@ cargo run -- adopt-role acme editor
 
 ### `clear-builtin-grants <tenant>`
 
-Empties the framework grant tables while `GrantSource::replace` is set: they
+Empties the framework grant tables (on a single database: `clear-builtin-grants`, no tenant) while `GrantSource::replace` is set: they
 grant nothing then. Each row removed is audited. `check --deploy` names the
 tenants that need it.
 

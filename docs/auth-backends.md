@@ -317,9 +317,10 @@ Cli::new().with_grant_source(GrantSource::replace(AppGrants)).run().await?;
   `role_map`, `role_claims`, `allowed_roles`) and role landing rules are
   refused on save, and `sso check` reports old ones. `check --deploy` names
   each tenant whose framework grant tables still hold rows;
-  `clear-builtin-grants <tenant>` empties them.
+  `clear-builtin-grants <tenant>` (no tenant on a single database) empties them.
 - `GrantSource::alongside`: the framework tables and the source both count.
-  A framework per-user denial still wins.
+  A framework per-user denial still wins. A user may grant what the source
+  grants them; `assign_role_tx` / `remove_role_tx` count the framework tables only.
 
 In both modes:
 

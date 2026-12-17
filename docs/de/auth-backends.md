@@ -323,9 +323,11 @@ Cli::new().with_grant_source(GrantSource::replace(AppGrants)).run().await?;
   (`default_roles`, `role_map`, `role_claims`, `allowed_roles`) und
   Landing-Regeln nach Rolle werden beim Speichern abgelehnt; `sso check` meldet
   alte. `check --deploy` nennt jeden Tenant, dessen Framework-Grant-Tabellen
-  noch Zeilen haben; `clear-builtin-grants <tenant>` leert sie.
+  noch Zeilen haben; `clear-builtin-grants <tenant>` (auf einer einzelnen Datenbank ohne Tenant) leert sie.
 - `GrantSource::alongside`: die Framework-Tabellen und die Quelle zählen
-  beide. Eine Framework-Verweigerung pro Benutzer gewinnt weiterhin.
+  beide. Eine Framework-Verweigerung pro Benutzer gewinnt weiterhin. Ein
+  Benutzer darf vergeben, was die Quelle ihm gewährt; `assign_role_tx` /
+  `remove_role_tx` zählen nur die Framework-Tabellen.
 
 In beiden Modi:
 

@@ -317,9 +317,11 @@ Cli::new().with_grant_source(GrantSource::replace(AppGrants)).run().await?;
   (`default_roles`, `role_map`, `role_claims`, `allowed_roles`) y las reglas de
   aterrizaje por rol se rechazan al guardar; `sso check` informa de los
   antiguos. `check --deploy` nombra cada tenant cuyas tablas de concesión del
-  framework aún tienen filas; `clear-builtin-grants <tenant>` las vacía.
+  framework aún tienen filas; `clear-builtin-grants <tenant>` (sin tenant en una base única) las vacía.
 - `GrantSource::alongside`: cuentan las tablas del framework y la fuente. Una
-  denegación por usuario del framework sigue ganando.
+  denegación por usuario del framework sigue ganando. Un usuario puede conceder
+  lo que la fuente le concede; `assign_role_tx` / `remove_role_tx` solo cuentan
+  las tablas del framework.
 
 En ambos modos:
 

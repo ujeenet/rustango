@@ -160,6 +160,7 @@ untouched.
 - Under `with_user_perms` or a staff role, a write the user may not make is a 403 naming `{table}.{action}`, not the read-only page.
 - `GrantRefusal::UnknownCodename` and `GrantRefusal::ManagedElsewhere` are new variants; `TenancyError::PermissionSource` is new.
 - `user_permissions` returns codenames in byte order on every backend, not the database's collation order.
+- Under `GrantSource::alongside`, `assign_role_tx` / `remove_role_tx` judge a user grantor by the framework tables alone (no pool to ask the source); use `assign_role` / `remove_role` to count source grants.
 - A failed permission read in the tenant admin is a 503, not a 500.
 - The admin's no-access message no longer wraps the codename in backticks; tests matching the old text need updating.
 - Admin staff never clean the audit log, even with `rustango_audit_log.clean_feed`: cleanup stays superuser-only.
