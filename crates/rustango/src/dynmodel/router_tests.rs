@@ -507,7 +507,7 @@ async fn http_writes_soft_delete_and_a_moved_column() {
         assert_eq!(s, StatusCode::CREATED, "{b:?}: {body}");
         let (s, _) = call(&app, "POST", "/api/dyn_w", Some(serde_json::json!({"id": 2, "nope": 1}))).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{b:?}: an unknown key is refused");
-        let (s, body) = call(&app, "PUT", "/api/dyn_w/1", Some(serde_json::json!({"id": 1, "title": "b"}))).await;
+        let (s, body) = call(&app, "PUT", "/api/dyn_w/1", Some(serde_json::json!({"title": "b"}))).await;
         assert_eq!(s, StatusCode::OK, "{b:?}: {body}");
         let (s, body) = call(&app, "PATCH", "/api/dyn_w/1", Some(serde_json::json!({"title": "c"}))).await;
         assert_eq!((s, body["title"].clone()), (StatusCode::OK, "c".into()), "{b:?}: {body}");
