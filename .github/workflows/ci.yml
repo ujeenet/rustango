@@ -1787,6 +1787,7 @@ jobs:
           binary(=testkit_matrix_forms_tri) |
           binary(=viewset_natural_pk_tri) |
           binary(=viewset_write_allowlist_tri) |
+          binary(=viewset_strict_bodies_tri) |
           binary(=viewset_json_values_tri) |
           binary(=viewset_filters_tri) |
           binary(=viewset_serializer_patch_tri) |
