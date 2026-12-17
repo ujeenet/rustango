@@ -8,8 +8,8 @@
 mod support;
 
 use rustango::auth::permissions::{
-    create_role, grant_role_perm, has_perm, set_user_perm, user_permissions, GrantRefusal,
-    GrantSource, Grantor,
+    clear_builtin_grants, create_role, grant_role_perm, has_perm, set_user_perm, user_permissions,
+    GrantRefusal, GrantSource, Grantor,
 };
 use rustango::tenancy::{TenancyError, TenantDb};
 use rustango::testkit::two_tenants::TwoTenants;
@@ -63,8 +63,16 @@ async fn grant_checks_count_framework_grants_only<DB: TenantDb>(tt: &TwoTenants<
     );
 }
 
+/// The framework tables still count, so they are not cleared.
+async fn builtin_grants_are_not_cleared<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let pool = prepare(tt).await;
+    let err = clear_builtin_grants(&pool).await.unwrap_err();
+    assert!(matches!(err, TenancyError::Validation(_)), "{err:?}");
+}
+
 rustango::two_tenants_test! {
     scenarios: [
+        builtin_grants_are_not_cleared,
         both_stores_count,
         framework_denial_wins,
         grant_checks_count_framework_grants_only,

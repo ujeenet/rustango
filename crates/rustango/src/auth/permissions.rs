@@ -443,6 +443,7 @@ pub async fn create_role(
     description: &str,
     pool: &crate::sql::Pool,
 ) -> Result<RoleId, TenancyError> {
+    builtin_grants_writable()?;
     let mut role = Role {
         id: Auto::default(),
         name: name.to_owned(),
@@ -470,6 +471,7 @@ pub async fn get_or_create_role(
     description: &str,
     pool: &crate::sql::Pool,
 ) -> Result<RoleId, TenancyError> {
+    builtin_grants_writable()?;
     if let Some(id) = managed_role_by_name(name, pool).await? {
         return Ok(id);
     }
@@ -521,6 +523,7 @@ pub async fn get_or_create_role(
 /// # Errors
 /// [`TenancyError::Validation`] when no role has the name, or a database error.
 pub async fn adopt_role(name: &str, pool: &crate::sql::Pool) -> Result<RoleId, TenancyError> {
+    builtin_grants_writable()?;
     let name_s = name.to_owned();
     in_write_tx(pool, move |tx| {
         Box::pin(async move {
@@ -714,6 +717,10 @@ pub enum GrantRefusal {
         /// The role's name.
         name: String,
     },
+    /// The framework grant tables are not used: an app
+    /// [`PermissionSource`] replaces them ([`GrantSource::replace`]).
+    #[error("grants come from the app's permission source; change them there")]
+    ManagedElsewhere,
     /// A seed or SSO role map looked up a role by name, and the role with
     /// that name is not managed: it is not used in the framework's stead.
     #[error(
@@ -772,6 +779,7 @@ pub(crate) async fn check_grants(
     by: Grantor,
     changes: &[GrantChange],
 ) -> Result<(), GrantCheckError> {
+    builtin_grants_writable()?;
     let Grantor::User(uid) = by else {
         return Ok(());
     };
@@ -830,6 +838,78 @@ async fn role_codenames(
         .fetch_on(&mut *tx)
         .await?;
     Ok(rows.into_iter().map(|r| r.codename).collect())
+}
+
+/// Whether any framework grant table on `pool` holds a row: left over while
+/// an app source replaces them, so a binary without the source would grant them.
+///
+/// # Errors
+/// A database error.
+pub(crate) async fn builtin_grants_held(pool: &crate::sql::Pool) -> Result<bool, TenancyError> {
+    use crate::sql::ExistsPool as _;
+    Ok(Role::objects().exists(pool).await?
+        || RolePermission::objects().exists(pool).await?
+        || UserRole::objects().exists(pool).await?
+        || UserPermission::objects().exists(pool).await?)
+}
+
+/// Empty the framework grant tables on `pool`, each row audited; returns the
+/// rows removed. Only while [`GrantSource::replace`] is set, since they grant
+/// nothing then.
+///
+/// # Errors
+/// [`TenancyError::Validation`] without a replacing source, or a database error.
+pub async fn clear_builtin_grants(pool: &crate::sql::Pool) -> Result<u64, TenancyError> {
+    if builtin_grants_writable().is_ok() {
+        return Err(TenancyError::Validation(
+            "the framework grant tables are in use; clear them only under GrantSource::replace"
+                .into(),
+        ));
+    }
+    let removed = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let count = removed.clone();
+    in_write_tx(pool, move |tx| {
+        Box::pin(async move {
+            let mut entries = Vec::new();
+            let user_perms = UserPermission::objects().fetch_on(&mut *tx).await?;
+            let user_roles = UserRole::objects().fetch_on(&mut *tx).await?;
+            let role_perms = RolePermission::objects().fetch_on(&mut *tx).await?;
+            let roles = Role::objects().fetch_on(&mut *tx).await?;
+            let ids = (user_perms.iter().map(|r| (UserPermission::SCHEMA, &r.id)))
+                .chain(user_roles.iter().map(|r| (UserRole::SCHEMA, &r.id)))
+                .chain(role_perms.iter().map(|r| (RolePermission::SCHEMA, &r.id)))
+                .chain(roles.iter().map(|r| (Role::SCHEMA, &r.id)));
+            for (model, id) in ids {
+                let op = crate::orm::audit::AuditOp::Delete;
+                let none = serde_json::json!({});
+                entries.push(grant_entry(model.table, id, op, Grantor::System, none));
+            }
+            for model in [
+                UserPermission::SCHEMA,
+                UserRole::SCHEMA,
+                RolePermission::SCHEMA,
+                Role::SCHEMA,
+            ] {
+                let all = DeleteQuery {
+                    model,
+                    where_clause: WhereExpr::And(Vec::new()),
+                };
+                let n = crate::sql::delete_tx(&all, tx).await?;
+                count.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+            }
+            emit_grants(tx, entries).await
+        })
+    })
+    .await?;
+    Ok(removed.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Refused for every grantor while an app source replaces the framework tables.
+fn builtin_grants_writable() -> Result<(), GrantRefusal> {
+    if crate::auth::grants::mode().replaces(HolderKind::TenantUser) {
+        return Err(GrantRefusal::ManagedElsewhere);
+    }
+    Ok(())
 }
 
 /// Run `write` in a write transaction on `pool`: committed on success.
@@ -1310,12 +1390,12 @@ impl AdminGrantWrite {
     /// and members; nothing off the grant tables.
     ///
     /// # Errors
-    /// Driver errors.
+    /// [`GrantRefusal::ManagedElsewhere`] under a replacing source, or a driver error.
     pub(crate) async fn before(
         tx: &mut crate::sql::PoolTx<'_>,
         model: &'static crate::core::ModelSchema,
         pks: &[SqlValue],
-    ) -> Result<Self, crate::sql::ExecError> {
+    ) -> Result<Self, GrantCheckError> {
         let mut write = Self {
             model: None,
             before: Vec::new(),
@@ -1325,6 +1405,7 @@ impl AdminGrantWrite {
         if crate::auth::grants::is_grant_table(model.table).is_none() {
             return Ok(write);
         }
+        builtin_grants_writable()?;
         write.model = Some(model);
         write.before = grant_rows(tx, model, pks).await?;
         if model.table == Role::SCHEMA.table && !pks.is_empty() {

@@ -1108,8 +1108,13 @@ impl Config {
         self.session_secret.is_none() && !self.gated_upstream
     }
 
-    /// Read-only for everyone, whatever they hold.
+    /// Read-only for everyone, whatever they hold; grant tables too while an
+    /// app source replaces them.
     pub(crate) fn read_only(&self, table: &str) -> bool {
+        #[cfg(feature = "tenancy")]
+        if crate::auth::grants::managed_elsewhere(table) {
+            return true;
+        }
         self.read_only_all || self.read_only_tables.contains(table)
     }
 }

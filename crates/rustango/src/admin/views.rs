@@ -3173,7 +3173,7 @@ pub(crate) async fn update_submit(
             Ok(w) => w,
             Err(e) => {
                 rollback_quietly(tx, model.table).await;
-                return Err(e.into());
+                return Err(grant_refusal(model, e));
             }
         };
         #[cfg(feature = "tenancy")]
@@ -3494,7 +3494,7 @@ pub(crate) async fn delete_submit(
         Ok(w) => w,
         Err(e) => {
             rollback_quietly(tx, model.table).await;
-            return Err(e.into());
+            return Err(grant_refusal(model, e));
         }
     };
     #[cfg(feature = "tenancy")]
@@ -3928,7 +3928,7 @@ pub(crate) async fn action_submit(
             Ok(w) => w,
             Err(e) => {
                 rollback_quietly(tx, model.table).await;
-                return Err(e.into());
+                return Err(grant_refusal(model, e));
             }
         };
     let Some(builtin) = builtin else {

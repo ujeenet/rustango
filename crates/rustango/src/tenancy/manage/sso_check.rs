@@ -191,6 +191,17 @@ async fn one_tenant<DB: TenantDb>(
             .push(check::stale_warning(&format!("tenant `{}`", org.slug), n)),
         Err(e) => out.warnings.push(check::tenant_error(&org.slug, e)),
     }
+    if crate::auth::sso::policy::roles_managed_elsewhere()
+        && crate::auth::sso::policy::landing::LandingRules::load(&tenant, Some(&org.slug))
+            .await
+            .needs_roles()
+    {
+        out.warnings.push(format!(
+            "[sso] tenant `{}`: a landing rule matches a role, but grants come from the app's \
+             permission source, so it never matches — match a claim instead",
+            org.slug
+        ));
+    }
     match check::tenant_risks(&tenant).await {
         Ok(found) => {
             let whose = format!("tenant `{}`: provider", org.slug);

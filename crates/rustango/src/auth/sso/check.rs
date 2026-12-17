@@ -164,6 +164,9 @@ pub enum Risk {
     /// A multi-tenant Microsoft row with a role map or required claims and
     /// no `allowed_idp_tenants`: those claims are ignored until it pins one.
     UnpinnedDirectoryClaims,
+    /// Default roles, a role map or role claims, while an app permission
+    /// source replaces the framework roles: syncing them is refused.
+    RolesManagedElsewhere,
 }
 
 /// An enabled provider with a [`Risk`].
@@ -190,6 +193,8 @@ async fn risks<P: Model + Send>(pool: &Pool, source: LinkSource) -> Result<Vec<R
         "allowed_idp_tenants",
         "role_map",
         "required_claims",
+        "default_roles",
+        "role_claims",
     ];
     let rows = QuerySet::<P>::new()
         .filter("enabled", true)
@@ -232,6 +237,11 @@ async fn risks<P: Model + Send>(pool: &Pool, source: LinkSource) -> Result<Vec<R
             .is_some_and(|m| m >= super::policy::SignupMode::Allowlist);
         if source == LinkSource::Shared && signs_up {
             push(Risk::SharedSignup);
+        }
+        if super::policy::roles_managed_elsewhere()
+            && (set("default_roles") || set("role_claims") || claims_set(r.get("role_map")))
+        {
+            push(Risk::RolesManagedElsewhere);
         }
     }
     Ok(out)
@@ -294,6 +304,10 @@ fn risk_text(why: Risk) -> &'static str {
             "is multi-tenant Microsoft with role_map or required_claims but no \
              allowed_idp_tenants; any directory can assert those claims, so they are ignored \
              (no roles synced, required claims refuse) — set allowed_idp_tenants"
+        }
+        Risk::RolesManagedElsewhere => {
+            "sets default_roles, role_map or role_claims, but grants come from the app's \
+             permission source, so its sign-ins are refused — clear them"
         }
     }
 }
@@ -394,7 +408,9 @@ async fn console_closed(rows: &[Candidate], tenant: &Pool) -> Result<Vec<Strande
         .filter(|r| r.signup >= super::policy::SignupMode::Allowlist)
         .map(|r| r.slug.as_str())
         .collect();
+    // The app's source decides console access, not roles.
     if signs_up.is_empty()
+        || super::policy::roles_managed_elsewhere()
         || !super::policy::landing::LandingRules::load(tenant, None)
             .await
             .is_empty()

@@ -463,6 +463,9 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
         )),
         "create-role" => boxed(|| roles::create_role_cmd(pools, &args[1..], writer)).await,
         "adopt-role" => boxed(|| roles::adopt_role_cmd(pools, &args[1..], writer)).await,
+        "clear-builtin-grants" => {
+            boxed(|| roles::clear_builtin_grants_cmd(pools, &args[1..], writer)).await
+        }
         "list-roles" => boxed(|| roles::list_roles_cmd(pools, &args[1..], writer)).await,
         "assign-role" => boxed(|| roles::assign_role_cmd(pools, &args[1..], writer)).await,
         "revoke-role" => boxed(|| roles::revoke_role_cmd(pools, &args[1..], writer)).await,
@@ -985,6 +988,11 @@ pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), Tena
         w,
         "  list-roles  <slug>   List roles and permission counts."
     )?;
+    writeln!(w, "  clear-builtin-grants <slug>")?;
+    writeln!(
+        w,
+        "                       Empty the framework grant tables under GrantSource::replace."
+    )?;
     writeln!(w, "  assign-role <slug> <username> <role>")?;
     writeln!(w, "                       Add a user to a role.")?;
     writeln!(w, "  revoke-role <slug> <username> <role>")?;
@@ -1253,8 +1261,52 @@ async fn tenancy_deploy_findings<DB: TenantDb>(
     }
     let timeout = pools.pool_config().database_pool_acquire_timeout;
     role_schema_audit(&pools.registry_pool(), timeout, &mut out).await;
+    builtin_grants_audit(pools, &mut out).await;
     unroutable_audit(&pools.registry_pool(), &mut out).await;
     out
+}
+
+/// Under `GrantSource::replace`, tenants whose framework grant tables still
+/// hold rows: a binary without the source would grant them.
+async fn builtin_grants_audit<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    out: &mut rustango::manage::migrate::DeployAuditFindings,
+) {
+    use crate::core::Column as _;
+    use crate::sql::FetcherPool as _;
+    if !crate::auth::grants::managed_elsewhere(crate::auth::permissions::Role::SCHEMA.table) {
+        return;
+    }
+    let orgs: Vec<crate::core::tenant::Org> = match crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::active.eq(true))
+        .fetch(&pools.registry_pool())
+        .await
+    {
+        Ok(orgs) => orgs,
+        Err(e) => {
+            out.errors.push(format!("could not list tenants: {e}"));
+            return;
+        }
+    };
+    for org in orgs {
+        let held = match pools.scoped_pool(&org).await {
+            Ok(pool) => crate::auth::permissions::builtin_grants_held(&pool).await,
+            Err(e) => Err(e),
+        };
+        match held {
+            Ok(false) => {}
+            Ok(true) => out.errors.push(format!(
+                "tenant `{}`: the framework grant tables hold rows, but grants come from the \
+                 app's permission source; run `clear-builtin-grants {}`",
+                org.slug, org.slug
+            )),
+            Err(e) => out.errors.push(format!(
+                "could not check tenant `{}`'s grant tables: {}",
+                org.slug,
+                e.refusal().as_deref().unwrap_or("database error")
+            )),
+        }
+    }
 }
 
 /// Active tenants no resolver routes (a port alone, say): unreachable, and they get no links.

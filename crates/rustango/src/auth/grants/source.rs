@@ -186,6 +186,11 @@ impl Mode {
             (Self::Alongside(s), HolderKind::TenantUser) => Some((&**s, false)),
         }
     }
+
+    /// Whether `kind`'s framework grant tables are managed by an app source.
+    pub(crate) fn replaces(&self, kind: HolderKind) -> bool {
+        self.source_for(kind).is_some_and(|(_, replace)| replace)
+    }
 }
 
 #[cfg(test)]
@@ -219,5 +224,6 @@ mod tests {
         let err = install_into(&cell, GrantSource::replace(Nothing)).unwrap_err();
         assert_eq!(err, GrantSourceError::AlreadySet);
         assert!(matches!(mode_of(&cell), Mode::Alongside(_)));
+        assert!(!mode_of(&cell).replaces(HolderKind::TenantUser));
     }
 }

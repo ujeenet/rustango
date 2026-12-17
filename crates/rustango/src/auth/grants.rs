@@ -54,7 +54,7 @@ impl Effective {
 #[cfg(feature = "tenancy")]
 pub use read::HolderKind;
 #[cfg(feature = "tenancy")]
-pub(crate) use read::{all_grant_tables, is_grant_table, Holder, RequestPerms};
+pub(crate) use read::{all_grant_tables, is_grant_table, managed_elsewhere, Holder, RequestPerms};
 
 #[cfg(feature = "tenancy")]
 mod source;
@@ -147,6 +147,11 @@ mod read {
         HolderKind::ALL
             .into_iter()
             .find(|k| k.tables().grant_tables().contains(&table))
+    }
+
+    /// Whether `table` is a grant table an app source replaces: read-only, and refused on write.
+    pub(crate) fn managed_elsewhere(table: &str) -> bool {
+        is_grant_table(table).is_some_and(|k| super::mode().replaces(k))
     }
 
     /// Every compiled holder kind's grant tables.
