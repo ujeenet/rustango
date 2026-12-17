@@ -45,7 +45,7 @@ pub struct AdminRole {
     /// Made by the framework or the CLI: found by name, changed only by a superuser.
     #[rustango(default = "false")]
     #[rustango(
-        help_text = "On: the CLI may use this role by name. Only a superuser can rename, delete or change it."
+        help_text = "On: the CLI may use this role by name. Only a superuser can rename, delete or unmark it."
     )]
     #[rustango(verbose_name = "Managed")]
     pub managed: bool,
@@ -218,16 +218,34 @@ pub async fn managed_role(name: &str, pool: &crate::sql::Pool) -> Result<AdminRo
         .where_(AdminRole::name.eq(name.to_owned()))
         .fetch(pool)
         .await?;
-    let Some(role) = rows.into_iter().find(|r| r.name == name) else {
-        return Err(StaffError::NoRole(name.to_owned()));
-    };
-    if !role.managed {
-        return Err(GrantRefusal::Unmanaged {
-            name: role.name.clone(),
-        }
-        .into());
+    crate::auth::grants::only_managed(rows, &[name.to_owned()])?
+        .into_iter()
+        .next()
+        .ok_or_else(|| StaffError::NoRole(name.to_owned()))
+}
+
+/// The role named exactly `name`, managed or not: for taking members out.
+///
+/// # Errors
+/// [`StaffError::NoRole`] or a database error.
+pub async fn role_named(name: &str, pool: &crate::sql::Pool) -> Result<AdminRole, StaffError> {
+    use crate::core::Column as _;
+    AdminRole::objects()
+        .where_(AdminRole::name.eq(name.to_owned()))
+        .fetch(pool)
+        .await?
+        .into_iter()
+        .find(|r| r.name == name)
+        .ok_or_else(|| StaffError::NoRole(name.to_owned()))
+}
+
+impl crate::auth::grants::NamedRole for AdminRole {
+    fn role_name(&self) -> &str {
+        &self.name
     }
-    Ok(role)
+    fn is_managed(&self) -> bool {
+        self.managed
+    }
 }
 
 /// The roles admin user `user_id` belongs to, by name.
@@ -276,26 +294,17 @@ pub async fn role_codenames(
 
 /// Every codename a staff user could hold in an admin that serves the
 /// tables `serves` admits: each served model's permissions, its custom
-/// views' codenames, the audit feed's and `auth.access_admin`.
+/// views' codenames, the audit feed's view and `auth.access_admin`.
 #[must_use]
 pub fn admin_codenames(serves: impl Fn(&str) -> bool) -> std::collections::BTreeSet<String> {
     let mut out = std::collections::BTreeSet::from([
         ACCESS_ADMIN_CODENAME.to_owned(),
+        // No audit cleanup: that stays superuser-only for staff.
         crate::orm::audit::VIEW_CODENAME.to_owned(),
-        crate::orm::audit::DELETE_CODENAME.to_owned(),
     ]);
     for e in crate::core::inventory::iter::<crate::core::ModelEntry> {
-        let s = e.schema;
-        if !s.permissions || !serves(s.table) {
-            continue;
-        }
-        for action in ["add", "change", "delete", "view"] {
-            if s.default_permissions.is_empty() || s.default_permissions.contains(&action) {
-                out.insert(format!("{}.{action}", s.table));
-            }
-        }
-        for (extra, _) in s.extra_permissions {
-            out.insert(format!("{}.{extra}", s.table));
+        if serves(e.schema.table) {
+            out.extend(crate::auth::grants::model_codenames(e.schema).into_iter().map(|(c, _)| c));
         }
     }
     for v in crate::core::inventory::iter::<super::AdminCustomView> {

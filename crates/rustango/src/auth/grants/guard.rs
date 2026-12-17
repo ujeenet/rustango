@@ -6,6 +6,30 @@ use std::collections::BTreeSet;
 use super::{Effective, Holder, HolderKind};
 use crate::core::{Filter, Op, SelectQuery, SqlValue, UserId, WhereExpr};
 
+/// A role the framework may look up by name: only a managed one.
+pub(crate) trait NamedRole {
+    fn role_name(&self) -> &str;
+    fn is_managed(&self) -> bool;
+}
+
+/// Of `rows`, the roles named exactly `names` (the database may fold case);
+/// refused when one is not managed, so a role a user made never stands in.
+pub(crate) fn only_managed<R: NamedRole>(
+    rows: Vec<R>,
+    names: &[String],
+) -> Result<Vec<R>, GrantRefusal> {
+    let named: Vec<R> = rows
+        .into_iter()
+        .filter(|r| names.iter().any(|n| n == r.role_name()))
+        .collect();
+    match named.iter().find(|r| !r.is_managed()) {
+        Some(r) => Err(GrantRefusal::Unmanaged {
+            name: r.role_name().to_owned(),
+        }),
+        None => Ok(named),
+    }
+}
+
 /// Why a role or grant change was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -54,13 +78,30 @@ pub(crate) enum By {
     User(Holder),
 }
 
+/// A role row of the grant tables: of the kind the change is judged for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GrantRole(i64);
+
+impl GrantRole {
+    const fn get(self) -> i64 {
+        self.0
+    }
+}
+
+#[cfg(feature = "tenancy")]
+impl From<crate::auth::permissions::RoleId> for GrantRole {
+    fn from(id: crate::auth::permissions::RoleId) -> Self {
+        Self(id.get())
+    }
+}
+
 /// One change to who holds what, as the rule judges it.
 #[derive(Debug, Clone)]
 pub(crate) enum GrantChange {
     /// A codename granted to or revoked from a role.
-    RolePerm { role: i64, codename: String },
+    RolePerm { role: GrantRole, codename: String },
     /// A user added to or removed from a role.
-    Membership { user: UserId, role: i64 },
+    Membership { user: UserId, role: GrantRole },
     /// A user's own grant or denial of a codename.
     UserPerm { user: UserId, codename: String },
     /// A role deleted or renamed, as it stood before the write: either
@@ -153,14 +194,14 @@ async fn is_member(
     tx: &mut crate::sql::PoolTx<'_>,
     kind: HolderKind,
     user: UserId,
-    role: i64,
+    role: GrantRole,
 ) -> Result<bool, crate::sql::ExecError> {
     let rows = rows_where(
         tx,
         kind.tables().user_roles(),
         vec![
             Filter::new("user_id", Op::Eq, user.get()),
-            Filter::new("role_id", Op::Eq, role),
+            Filter::new("role_id", Op::Eq, role.get()),
         ],
     )
     .await?;
@@ -171,9 +212,9 @@ async fn is_member(
 async fn role_perm_pairs(
     tx: &mut crate::sql::PoolTx<'_>,
     kind: HolderKind,
-    roles: &[i64],
-) -> Result<Vec<(i64, String)>, crate::sql::ExecError> {
-    let ids = roles.iter().map(|r| SqlValue::I64(*r)).collect();
+    roles: &[GrantRole],
+) -> Result<Vec<(GrantRole, String)>, crate::sql::ExecError> {
+    let ids = roles.iter().map(|r| SqlValue::I64(r.get())).collect();
     let rows = rows_where(
         tx,
         kind.tables().role_perms(),
@@ -182,14 +223,14 @@ async fn role_perm_pairs(
     .await?;
     Ok(rows
         .iter()
-        .filter_map(|r| Some((int(r, "role_id")?, text(r, "codename")?)))
+        .filter_map(|r| Some((role(r, "role_id")?, text(r, "codename")?)))
         .collect())
 }
 
 async fn role_codenames(
     tx: &mut crate::sql::PoolTx<'_>,
     kind: HolderKind,
-    roles: &[i64],
+    roles: &[GrantRole],
 ) -> Result<Vec<String>, crate::sql::ExecError> {
     let pairs = role_perm_pairs(tx, kind, roles).await?;
     Ok(pairs.into_iter().map(|(_, c)| c).collect())
@@ -197,6 +238,10 @@ async fn role_codenames(
 
 fn int(row: &serde_json::Value, key: &str) -> Option<i64> {
     row.get(key).and_then(serde_json::Value::as_i64)
+}
+
+fn role(row: &serde_json::Value, key: &str) -> Option<GrantRole> {
+    int(row, key).map(GrantRole)
 }
 
 fn text(row: &serde_json::Value, key: &str) -> Option<String> {
@@ -214,8 +259,8 @@ pub(crate) struct AdminGrantWrite {
     before: Vec<serde_json::Value>,
     /// Of the roles written: `(role, codename)` and `(role, member)`, read
     /// before an FK cascade can take them.
-    role_perms: Vec<(i64, String)>,
-    members: Vec<(i64, UserId)>,
+    role_perms: Vec<(GrantRole, String)>,
+    members: Vec<(GrantRole, UserId)>,
     /// The codenames a write may name; `None` takes any.
     known: Option<BTreeSet<String>>,
 }
@@ -251,9 +296,9 @@ impl AdminGrantWrite {
         }
         write.before = grant_rows(tx, model, pks).await?;
         if model.table == kind.tables().roles().table && !pks.is_empty() {
-            let roles: Vec<i64> = pks.iter().filter_map(pk_int).collect();
+            let roles: Vec<GrantRole> = pks.iter().filter_map(pk_int).map(GrantRole).collect();
             write.role_perms = role_perm_pairs(tx, kind, &roles).await?;
-            let ids = roles.iter().map(|r| SqlValue::I64(*r)).collect();
+            let ids = roles.iter().map(|r| SqlValue::I64(r.get())).collect();
             let rows = rows_where(
                 tx,
                 kind.tables().user_roles(),
@@ -262,7 +307,7 @@ impl AdminGrantWrite {
             .await?;
             write.members = rows
                 .iter()
-                .filter_map(|r| Some((int(r, "role_id")?, UserId::new(int(r, "user_id")?))))
+                .filter_map(|r| Some((role(r, "role_id")?, UserId::new(int(r, "user_id")?))))
                 .collect();
         }
         Ok(write)
@@ -316,10 +361,10 @@ impl AdminGrantWrite {
         let name_of = |row: &serde_json::Value| text(row, "name").unwrap_or_default();
         let mut changes = Vec::new();
         for row in &self.before {
-            let Some(id) = int(row, "id") else {
+            let Some(id) = role(row, "id") else {
                 continue;
             };
-            let kept = after.iter().find(|a| int(a, "id") == Some(id));
+            let kept = after.iter().find(|a| role(a, "id") == Some(id));
             let renamed = kept.is_none_or(|a| a.get("name") != row.get("name"));
             // Seeds and SSO role maps find a managed role by its name.
             if managed(row) && (renamed || kept.is_some_and(|a| !managed(a))) {
@@ -385,13 +430,13 @@ fn row_change(kind: HolderKind, table: &str, row: &serde_json::Value) -> Option<
     let t = kind.tables();
     if table == t.role_perms().table {
         Some(GrantChange::RolePerm {
-            role: int(row, "role_id")?,
+            role: role(row, "role_id")?,
             codename: text(row, "codename")?,
         })
     } else if table == t.user_roles().table {
         Some(GrantChange::Membership {
             user: UserId::new(int(row, "user_id")?),
-            role: int(row, "role_id")?,
+            role: role(row, "role_id")?,
         })
     } else if table == t.user_perms().table {
         Some(GrantChange::UserPerm {

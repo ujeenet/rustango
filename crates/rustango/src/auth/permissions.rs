@@ -575,18 +575,12 @@ fn roles_named(names: &[String]) -> crate::query::QuerySet<Role> {
     Role::objects().filter("name__in", list)
 }
 
-/// Of `rows`, the roles named exactly `names`; refused when one is not managed,
-/// so a role a user made never stands in for one the framework looks up.
-fn only_managed(rows: Vec<Role>, names: &[String]) -> Result<Vec<Role>, GrantRefusal> {
-    let named: Vec<Role> = rows
-        .into_iter()
-        .filter(|r| names.contains(&r.name))
-        .collect();
-    match named.iter().find(|r| !r.managed) {
-        Some(r) => Err(GrantRefusal::Unmanaged {
-            name: r.name.clone(),
-        }),
-        None => Ok(named),
+impl crate::auth::grants::NamedRole for Role {
+    fn role_name(&self) -> &str {
+        &self.name
+    }
+    fn is_managed(&self) -> bool {
+        self.managed
     }
 }
 
@@ -605,7 +599,7 @@ pub(crate) async fn managed_roles_named_tx(
         return Ok(Vec::new());
     }
     let rows = roles_named(names).fetch_on(&mut *tx).await?;
-    Ok(only_managed(rows, names)?)
+    Ok(crate::auth::grants::only_managed(rows, names)?)
 }
 
 async fn managed_role_by_name(
@@ -615,7 +609,7 @@ async fn managed_role_by_name(
     use crate::sql::FetcherPool as _;
     let names = [name.to_owned()];
     let rows = roles_named(&names).fetch(pool).await?;
-    match only_managed(rows, &names)?.first() {
+    match crate::auth::grants::only_managed(rows, &names)?.first() {
         Some(r) => Ok(Some(r.role_id()?)),
         None => Ok(None),
     }
@@ -839,7 +833,7 @@ pub async fn grant_role_perm(
     in_write_tx(pool, move |tx| {
         Box::pin(async move {
             let change = GrantChange::RolePerm {
-                role: role_id.get(),
+                role: role_id.into(),
                 codename: codename.clone(),
             };
             judge(tx, by, change).await?;
@@ -893,7 +887,7 @@ pub async fn revoke_role_perm(
     in_write_tx(pool, move |tx| {
         Box::pin(async move {
             let change = GrantChange::RolePerm {
-                role: role_id.get(),
+                role: role_id.into(),
                 codename: codename.clone(),
             };
             judge(tx, by, change).await?;
@@ -962,7 +956,7 @@ pub async fn assign_role_tx(
 ) -> Result<(), TenancyError> {
     let change = GrantChange::Membership {
         user: user_id,
-        role: role_id.get(),
+        role: role_id.into(),
     };
     judge(tx, by, change).await?;
     let query = InsertQuery {
@@ -1000,7 +994,7 @@ pub async fn remove_role_tx(
 ) -> Result<(), TenancyError> {
     let change = GrantChange::Membership {
         user: user_id,
-        role: role_id.get(),
+        role: role_id.into(),
     };
     judge(tx, by, change).await?;
     let gone = user_role_rows(tx, user_id, role_id).await?;
@@ -1403,108 +1397,10 @@ pub async fn auto_create_permissions(pool: &crate::sql::Pool) -> Result<(), Tena
         seed_reserved_codename(pool, "rustango_audit_log", codename, name).await?;
     }
 
-    let action_names = [
-        ("add", "Can add"),
-        ("change", "Can change"),
-        ("delete", "Can delete"),
-        ("view", "Can view"),
-    ];
-
     for entry in inventory::iter::<ModelEntry> {
-        if !entry.schema.permissions {
-            continue;
-        }
         let table = entry.schema.table;
-        let model_name = entry.schema.name;
-        // `default_permissions` — the model's chosen subset of the CRUD
-        // codename set. An empty slice (the default) means all four.
-        // When non-empty, the seeder only emits codenames whose action
-        // appears in the list.
-        let allowed_actions = entry.schema.default_permissions;
-        let action_allowed = |action: &str| -> bool {
-            allowed_actions.is_empty() || allowed_actions.contains(&action)
-        };
-        // `permissions` — extra (codename, name) pairs seeded
-        // alongside the auto CRUD codenames so apps can declare custom
-        // authorization buckets (`("approve", "Can approve posts")`).
-        // The codename is stored as `<table>.<codename>` for consistency
-        // with the CRUD codenames the loop below seeds.
-        for (codename, display) in entry.schema.extra_permissions {
-            let dialect = pool.dialect();
-            let perm_t = dialect.quote_ident("rustango_permissions");
-            let table_col = dialect.quote_ident("table_name");
-            let codename_col = dialect.quote_ident("codename");
-            let name_col = dialect.quote_ident("name");
-            let p1 = dialect.placeholder(1);
-            let p2 = dialect.placeholder(2);
-            let p3 = dialect.placeholder(3);
-            let conflict_tail = dialect.insert_on_conflict_skip(&[&table_col, &codename_col]);
-            let sql = format!(
-                "INSERT INTO {perm_t} ({table_col}, {codename_col}, {name_col}) \
-                 VALUES ({p1}, {p2}, {p3}) \
-                 {conflict_tail}"
-            );
-            let full_codename = format!("{table}.{codename}");
-            crate::sql::raw_execute_pool(
-                &sql,
-                vec![
-                    SqlValue::from(table.to_owned()),
-                    SqlValue::from(full_codename),
-                    SqlValue::from((*display).to_owned()),
-                ],
-                pool,
-            )
-            .await
-            .map_err(|e| {
-                TenancyError::Validation(format!(
-                    "auto_create_permissions: INSERT for `{table}.{codename}` failed: {e}"
-                ))
-            })?;
-        }
-        for (action, verb) in &action_names {
-            if !action_allowed(action) {
-                continue;
-            }
-            // Hand-rolled `INSERT … ON CONFLICT (...) DO NOTHING`
-            // via the dialect emitter — `rustango_permissions` isn't
-            // a `#[derive(Model)]` so we can't go through the ORM
-            // IR (`InsertQuery` needs a `&'static ModelSchema`).
-            // Pattern mirrors `audit::audit_select_sql` from v0.37.
-            let dialect = pool.dialect();
-            let perm_t = dialect.quote_ident("rustango_permissions");
-            let table_col = dialect.quote_ident("table_name");
-            let codename_col = dialect.quote_ident("codename");
-            let name_col = dialect.quote_ident("name");
-            let p1 = dialect.placeholder(1);
-            let p2 = dialect.placeholder(2);
-            let p3 = dialect.placeholder(3);
-            // PG / SQLite emit `ON CONFLICT (col1, col2) DO NOTHING`;
-            // MySQL emits `ON DUPLICATE KEY UPDATE <pivot> = <pivot>`.
-            // The dialect picks the right tail; the unique index on
-            // (`table_name`, `codename`) is what both forms target.
-            let conflict_tail = dialect.insert_on_conflict_skip(&[&table_col, &codename_col]);
-            let sql = format!(
-                "INSERT INTO {perm_t} ({table_col}, {codename_col}, {name_col}) \
-                 VALUES ({p1}, {p2}, {p3}) \
-                 {conflict_tail}"
-            );
-            let codename = format!("{table}.{action}");
-            let display = format!("{verb} {model_name}");
-            crate::sql::raw_execute_pool(
-                &sql,
-                vec![
-                    SqlValue::from(table.to_owned()),
-                    SqlValue::from(codename),
-                    SqlValue::from(display),
-                ],
-                pool,
-            )
-            .await
-            .map_err(|e| {
-                TenancyError::Validation(format!(
-                    "auto_create_permissions: INSERT for `{table}.{action}` failed: {e}"
-                ))
-            })?;
+        for (codename, display) in crate::auth::grants::model_codenames(entry.schema) {
+            seed_reserved_codename(pool, table, &codename, &display).await?;
         }
     }
     Ok(())

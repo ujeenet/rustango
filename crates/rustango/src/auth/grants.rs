@@ -49,6 +49,30 @@ impl Effective {
     }
 }
 
+/// The permissions model `s` declares, as `(codename, display name)`: none
+/// when it opts out, `default_permissions` narrowing the four actions, then its extras.
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+pub(crate) fn model_codenames(s: &crate::core::ModelSchema) -> Vec<(String, String)> {
+    if !s.permissions {
+        return Vec::new();
+    }
+    let actions = [
+        ("add", "Can add"),
+        ("change", "Can change"),
+        ("delete", "Can delete"),
+        ("view", "Can view"),
+    ];
+    let crud = actions
+        .into_iter()
+        .filter(|(a, _)| s.default_permissions.is_empty() || s.default_permissions.contains(a))
+        .map(|(a, verb)| (format!("{}.{a}", s.table), format!("{verb} {}", s.name)));
+    let extra = s
+        .extra_permissions
+        .iter()
+        .map(|(c, display)| (format!("{}.{c}", s.table), (*display).to_owned()));
+    crud.chain(extra).collect()
+}
+
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 pub(crate) use read::{all_grant_tables, is_grant_table, Holder, HolderKind, RequestPerms};
 
@@ -57,7 +81,7 @@ mod guard;
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 pub use guard::GrantRefusal;
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
-pub(crate) use guard::{AdminGrantWrite, By, GrantCheckError};
+pub(crate) use guard::{only_managed, AdminGrantWrite, By, GrantCheckError, NamedRole};
 #[cfg(feature = "tenancy")]
 pub(crate) use guard::{check_grants, GrantChange};
 
