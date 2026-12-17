@@ -1159,30 +1159,42 @@ impl ::rustango::__rt::shortcuts::__InsertOrIgnore for SectionItem {
 }
 ::rustango::__rt::__impl_pg_aliased_row_decoder!(
     SectionItem, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, section_id :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, section_id :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "section_id").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "section_id").as_str()) ? }
 );
 ::rustango::__rt::__impl_my_aliased_row_decoder!(
     SectionItem, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, section_id :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, section_id :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "section_id").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "section_id").as_str()) ? }
 );
 ::rustango::__rt::__impl_sqlite_aliased_row_decoder!(
     SectionItem, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, section_id :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, section_id :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "section_id").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "section_id").as_str()) ? }
 );
 ::rustango::__rt::__impl_pg_load_related!(
-    SectionItem, | __self, row, field_name, alias, __rest, __next_alias | {}
+    SectionItem, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "section_id"] { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, section_id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "section_id")) ? }
 );
 ::rustango::__rt::__impl_my_load_related!(
-    SectionItem, | __self, row, field_name, alias, __rest, __next_alias | {}
+    SectionItem, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "section_id"] { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, section_id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "section_id")) ? }
 );
 ::rustango::__rt::__impl_sqlite_load_related!(
-    SectionItem, | __self, row, field_name, alias, __rest, __next_alias | {}
+    SectionItem, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "section_id"] { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, section_id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "section_id")) ? }
 );
 impl ::rustango::__rt::sql::HasPkValue for SectionItem {
     fn __rustango_pk_value_impl(&self) -> ::rustango::__rt::core::SqlValue {

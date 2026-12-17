@@ -1257,36 +1257,54 @@ impl ::rustango::__rt::shortcuts::__InsertOrIgnore for PairLink {
 }
 ::rustango::__rt::__impl_pg_aliased_row_decoder!(
     PairLink, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, left_ref :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, left_ref :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "left_ref").as_str(),) ?,
+    ::rustango::__rt::core::joins::joined_label(prefix, "left_ref").as_str()) ?,
     right_ref : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "right_ref").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "right_ref").as_str()) ? }
 );
 ::rustango::__rt::__impl_my_aliased_row_decoder!(
     PairLink, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, left_ref :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, left_ref :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "left_ref").as_str(),) ?,
+    ::rustango::__rt::core::joins::joined_label(prefix, "left_ref").as_str()) ?,
     right_ref : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "right_ref").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "right_ref").as_str()) ? }
 );
 ::rustango::__rt::__impl_sqlite_aliased_row_decoder!(
     PairLink, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, left_ref :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, left_ref :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "left_ref").as_str(),) ?,
+    ::rustango::__rt::core::joins::joined_label(prefix, "left_ref").as_str()) ?,
     right_ref : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "right_ref").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "right_ref").as_str()) ? }
 );
 ::rustango::__rt::__impl_pg_load_related!(
-    PairLink, | __self, row, field_name, alias, __rest, __next_alias | {}
+    PairLink, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "left_ref", "right_ref"] { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, left_ref :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "left_ref")) ?, right_ref :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "right_ref")) ? }
 );
 ::rustango::__rt::__impl_my_load_related!(
-    PairLink, | __self, row, field_name, alias, __rest, __next_alias | {}
+    PairLink, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "left_ref", "right_ref"] { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, left_ref :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "left_ref")) ?, right_ref :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "right_ref")) ? }
 );
 ::rustango::__rt::__impl_sqlite_load_related!(
-    PairLink, | __self, row, field_name, alias, __rest, __next_alias | {}
+    PairLink, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "left_ref", "right_ref"] { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, left_ref :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "left_ref")) ?, right_ref :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "right_ref")) ? }
 );
 impl ::rustango::__rt::sql::HasPkValue for PairLink {
     fn __rustango_pk_value_impl(&self) -> ::rustango::__rt::core::SqlValue {

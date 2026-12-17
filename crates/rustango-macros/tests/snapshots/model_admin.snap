@@ -1672,60 +1672,105 @@ impl ::rustango::__rt::shortcuts::__InsertOrIgnore for AdminRow {
 }
 ::rustango::__rt::__impl_pg_aliased_row_decoder!(
     AdminRow, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, title :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, title :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "title").as_str(),) ?, slug :
+    ::rustango::__rt::core::joins::joined_label(prefix, "title").as_str()) ?, slug :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "slug").as_str(),) ?, body :
+    ::rustango::__rt::core::joins::joined_label(prefix, "slug").as_str()) ?, body :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "body").as_str(),) ?, status :
+    ::rustango::__rt::core::joins::joined_label(prefix, "body").as_str()) ?, status :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "status").as_str(),) ?,
-    created_at : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "created_at").as_str(),) ?,
+    ::rustango::__rt::core::joins::joined_label(prefix, "status").as_str()) ?, created_at
+    : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::core::joins::joined_label(prefix, "created_at").as_str()) ?,
     owner_id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "owner_id").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "owner_id").as_str()) ? }
 );
 ::rustango::__rt::__impl_my_aliased_row_decoder!(
     AdminRow, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, title :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, title :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "title").as_str(),) ?, slug :
+    ::rustango::__rt::core::joins::joined_label(prefix, "title").as_str()) ?, slug :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "slug").as_str(),) ?, body :
+    ::rustango::__rt::core::joins::joined_label(prefix, "slug").as_str()) ?, body :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "body").as_str(),) ?, status :
+    ::rustango::__rt::core::joins::joined_label(prefix, "body").as_str()) ?, status :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "status").as_str(),) ?,
-    created_at : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "created_at").as_str(),) ?,
+    ::rustango::__rt::core::joins::joined_label(prefix, "status").as_str()) ?, created_at
+    : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::core::joins::joined_label(prefix, "created_at").as_str()) ?,
     owner_id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "owner_id").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "owner_id").as_str()) ? }
 );
 ::rustango::__rt::__impl_sqlite_aliased_row_decoder!(
     AdminRow, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, title :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, title :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "title").as_str(),) ?, slug :
+    ::rustango::__rt::core::joins::joined_label(prefix, "title").as_str()) ?, slug :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "slug").as_str(),) ?, body :
+    ::rustango::__rt::core::joins::joined_label(prefix, "slug").as_str()) ?, body :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "body").as_str(),) ?, status :
+    ::rustango::__rt::core::joins::joined_label(prefix, "body").as_str()) ?, status :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "status").as_str(),) ?,
-    created_at : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "created_at").as_str(),) ?,
+    ::rustango::__rt::core::joins::joined_label(prefix, "status").as_str()) ?, created_at
+    : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::core::joins::joined_label(prefix, "created_at").as_str()) ?,
     owner_id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "owner_id").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "owner_id").as_str()) ? }
 );
 ::rustango::__rt::__impl_pg_load_related!(
-    AdminRow, | __self, row, field_name, alias, __rest, __next_alias | {}
+    AdminRow, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "title", "slug", "body", "status", "created_at", "owner_id"] { id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, title :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "title")) ?, slug :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "slug")) ?, body :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(3usize, "body")) ?, status :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(4usize, "status")) ?, created_at :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(5usize, "created_at")) ?, owner_id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(6usize, "owner_id")) ? }
 );
 ::rustango::__rt::__impl_my_load_related!(
-    AdminRow, | __self, row, field_name, alias, __rest, __next_alias | {}
+    AdminRow, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "title", "slug", "body", "status", "created_at", "owner_id"] { id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, title :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "title")) ?, slug :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "slug")) ?, body :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(3usize, "body")) ?, status :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(4usize, "status")) ?, created_at :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(5usize, "created_at")) ?, owner_id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(6usize, "owner_id")) ? }
 );
 ::rustango::__rt::__impl_sqlite_load_related!(
-    AdminRow, | __self, row, field_name, alias, __rest, __next_alias | {}
+    AdminRow, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "title", "slug", "body", "status", "created_at", "owner_id"] { id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, title :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "title")) ?, slug :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "slug")) ?, body :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(3usize, "body")) ?, status :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(4usize, "status")) ?, created_at :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(5usize, "created_at")) ?, owner_id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(6usize, "owner_id")) ? }
 );
 impl ::rustango::__rt::sql::HasPkValue for AdminRow {
     fn __rustango_pk_value_impl(&self) -> ::rustango::__rt::core::SqlValue {

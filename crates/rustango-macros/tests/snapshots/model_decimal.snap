@@ -1253,42 +1253,66 @@ impl ::rustango::__rt::shortcuts::__InsertOrIgnore for Money {
 }
 ::rustango::__rt::__impl_pg_aliased_row_decoder!(
     Money, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, amount :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, amount :
     ::rustango::__rt::sql::try_get_flat_scaled(row,
     ::rustango::__rt::core::joins::joined_label(prefix, "amount").as_str(),
-    ::rustango::__rt::core::DecimalSpec::new(12u32, 2u32),) ?, rate :
+    ::rustango::__rt::core::DecimalSpec::new(12u32, 2u32)) ?, rate :
     ::rustango::__rt::sql::try_get_flat_scaled(row,
     ::rustango::__rt::core::joins::joined_label(prefix, "rate").as_str(),
-    ::rustango::__rt::core::DecimalSpec::new(6u32, 3u32),) ? }
+    ::rustango::__rt::core::DecimalSpec::new(6u32, 3u32)) ? }
 );
 ::rustango::__rt::__impl_my_aliased_row_decoder!(
     Money, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, amount :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, amount :
     ::rustango::__rt::sql::try_get_flat_scaled(row,
     ::rustango::__rt::core::joins::joined_label(prefix, "amount").as_str(),
-    ::rustango::__rt::core::DecimalSpec::new(12u32, 2u32),) ?, rate :
+    ::rustango::__rt::core::DecimalSpec::new(12u32, 2u32)) ?, rate :
     ::rustango::__rt::sql::try_get_flat_scaled(row,
     ::rustango::__rt::core::joins::joined_label(prefix, "rate").as_str(),
-    ::rustango::__rt::core::DecimalSpec::new(6u32, 3u32),) ? }
+    ::rustango::__rt::core::DecimalSpec::new(6u32, 3u32)) ? }
 );
 ::rustango::__rt::__impl_sqlite_aliased_row_decoder!(
     Money, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, amount :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, amount :
     ::rustango::__rt::sql::try_get_flat_scaled(row,
     ::rustango::__rt::core::joins::joined_label(prefix, "amount").as_str(),
-    ::rustango::__rt::core::DecimalSpec::new(12u32, 2u32),) ?, rate :
+    ::rustango::__rt::core::DecimalSpec::new(12u32, 2u32)) ?, rate :
     ::rustango::__rt::sql::try_get_flat_scaled(row,
     ::rustango::__rt::core::joins::joined_label(prefix, "rate").as_str(),
-    ::rustango::__rt::core::DecimalSpec::new(6u32, 3u32),) ? }
+    ::rustango::__rt::core::DecimalSpec::new(6u32, 3u32)) ? }
 );
 ::rustango::__rt::__impl_pg_load_related!(
-    Money, | __self, row, field_name, alias, __rest, __next_alias | {}
+    Money, | __self, row, field_name, alias, __rest, __next_alias | {} at["id", "amount",
+    "rate"] { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, amount :
+    ::rustango::__rt::sql::try_get_flat_scaled(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "amount"),
+    ::rustango::__rt::core::DecimalSpec::new(12u32, 2u32)) ?, rate :
+    ::rustango::__rt::sql::try_get_flat_scaled(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "rate"),
+    ::rustango::__rt::core::DecimalSpec::new(6u32, 3u32)) ? }
 );
 ::rustango::__rt::__impl_my_load_related!(
-    Money, | __self, row, field_name, alias, __rest, __next_alias | {}
+    Money, | __self, row, field_name, alias, __rest, __next_alias | {} at["id", "amount",
+    "rate"] { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, amount :
+    ::rustango::__rt::sql::try_get_flat_scaled(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "amount"),
+    ::rustango::__rt::core::DecimalSpec::new(12u32, 2u32)) ?, rate :
+    ::rustango::__rt::sql::try_get_flat_scaled(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "rate"),
+    ::rustango::__rt::core::DecimalSpec::new(6u32, 3u32)) ? }
 );
 ::rustango::__rt::__impl_sqlite_load_related!(
-    Money, | __self, row, field_name, alias, __rest, __next_alias | {}
+    Money, | __self, row, field_name, alias, __rest, __next_alias | {} at["id", "amount",
+    "rate"] { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, amount :
+    ::rustango::__rt::sql::try_get_flat_scaled(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "amount"),
+    ::rustango::__rt::core::DecimalSpec::new(12u32, 2u32)) ?, rate :
+    ::rustango::__rt::sql::try_get_flat_scaled(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "rate"),
+    ::rustango::__rt::core::DecimalSpec::new(6u32, 3u32)) ? }
 );
 impl ::rustango::__rt::sql::HasPkValue for Money {
     fn __rustango_pk_value_impl(&self) -> ::rustango::__rt::core::SqlValue {

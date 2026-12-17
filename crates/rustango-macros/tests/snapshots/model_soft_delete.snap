@@ -1346,36 +1346,54 @@ impl ::rustango::__rt::shortcuts::__InsertOrIgnore for ArchiveNote {
 }
 ::rustango::__rt::__impl_pg_aliased_row_decoder!(
     ArchiveNote, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, note :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, note :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "note").as_str(),) ?, deleted_at
-    : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "deleted_at").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "note").as_str()) ?, deleted_at :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::core::joins::joined_label(prefix, "deleted_at").as_str()) ? }
 );
 ::rustango::__rt::__impl_my_aliased_row_decoder!(
     ArchiveNote, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, note :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, note :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "note").as_str(),) ?, deleted_at
-    : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "deleted_at").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "note").as_str()) ?, deleted_at :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::core::joins::joined_label(prefix, "deleted_at").as_str()) ? }
 );
 ::rustango::__rt::__impl_sqlite_aliased_row_decoder!(
     ArchiveNote, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, note :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, note :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "note").as_str(),) ?, deleted_at
-    : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "deleted_at").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "note").as_str()) ?, deleted_at :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::core::joins::joined_label(prefix, "deleted_at").as_str()) ? }
 );
 ::rustango::__rt::__impl_pg_load_related!(
-    ArchiveNote, | __self, row, field_name, alias, __rest, __next_alias | {}
+    ArchiveNote, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "note", "deleted_at"] { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, note :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "note")) ?, deleted_at :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "deleted_at")) ? }
 );
 ::rustango::__rt::__impl_my_load_related!(
-    ArchiveNote, | __self, row, field_name, alias, __rest, __next_alias | {}
+    ArchiveNote, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "note", "deleted_at"] { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, note :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "note")) ?, deleted_at :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "deleted_at")) ? }
 );
 ::rustango::__rt::__impl_sqlite_load_related!(
-    ArchiveNote, | __self, row, field_name, alias, __rest, __next_alias | {}
+    ArchiveNote, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "note", "deleted_at"] { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, note :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "note")) ?, deleted_at :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "deleted_at")) ? }
 );
 impl ::rustango::__rt::sql::HasPkValue for ArchiveNote {
     fn __rustango_pk_value_impl(&self) -> ::rustango::__rt::core::SqlValue {

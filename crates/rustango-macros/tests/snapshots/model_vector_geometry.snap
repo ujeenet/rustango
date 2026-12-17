@@ -1250,36 +1250,54 @@ impl ::rustango::__rt::shortcuts::__InsertOrIgnore for Place {
 }
 ::rustango::__rt::__impl_pg_aliased_row_decoder!(
     Place, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, embedding :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, embedding :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "embedding").as_str(),) ?,
+    ::rustango::__rt::core::joins::joined_label(prefix, "embedding").as_str()) ?,
     location : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "location").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "location").as_str()) ? }
 );
 ::rustango::__rt::__impl_my_aliased_row_decoder!(
     Place, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, embedding :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, embedding :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "embedding").as_str(),) ?,
+    ::rustango::__rt::core::joins::joined_label(prefix, "embedding").as_str()) ?,
     location : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "location").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "location").as_str()) ? }
 );
 ::rustango::__rt::__impl_sqlite_aliased_row_decoder!(
     Place, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, embedding :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, embedding :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "embedding").as_str(),) ?,
+    ::rustango::__rt::core::joins::joined_label(prefix, "embedding").as_str()) ?,
     location : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "location").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "location").as_str()) ? }
 );
 ::rustango::__rt::__impl_pg_load_related!(
-    Place, | __self, row, field_name, alias, __rest, __next_alias | {}
+    Place, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "embedding", "location"] { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, embedding :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "embedding")) ?, location :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "location")) ? }
 );
 ::rustango::__rt::__impl_my_load_related!(
-    Place, | __self, row, field_name, alias, __rest, __next_alias | {}
+    Place, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "embedding", "location"] { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, embedding :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "embedding")) ?, location :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "location")) ? }
 );
 ::rustango::__rt::__impl_sqlite_load_related!(
-    Place, | __self, row, field_name, alias, __rest, __next_alias | {}
+    Place, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "embedding", "location"] { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, embedding :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "embedding")) ?, location :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "location")) ? }
 );
 impl ::rustango::__rt::sql::HasPkValue for Place {
     fn __rustango_pk_value_impl(&self) -> ::rustango::__rt::core::SqlValue {

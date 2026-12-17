@@ -1611,54 +1611,93 @@ impl ::rustango::__rt::shortcuts::__InsertOrIgnore for Constrained {
 }
 ::rustango::__rt::__impl_pg_aliased_row_decoder!(
     Constrained, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, tenant_id :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, tenant_id :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "tenant_id").as_str(),) ?, slug :
+    ::rustango::__rt::core::joins::joined_label(prefix, "tenant_id").as_str()) ?, slug :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "slug").as_str(),) ?, code :
+    ::rustango::__rt::core::joins::joined_label(prefix, "slug").as_str()) ?, code :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "code").as_str(),) ?, qty :
+    ::rustango::__rt::core::joins::joined_label(prefix, "code").as_str()) ?, qty :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "qty").as_str(),) ?, created_at :
+    ::rustango::__rt::core::joins::joined_label(prefix, "qty").as_str()) ?, created_at :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "created_at").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "created_at").as_str()) ? }
 );
 ::rustango::__rt::__impl_my_aliased_row_decoder!(
     Constrained, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, tenant_id :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, tenant_id :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "tenant_id").as_str(),) ?, slug :
+    ::rustango::__rt::core::joins::joined_label(prefix, "tenant_id").as_str()) ?, slug :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "slug").as_str(),) ?, code :
+    ::rustango::__rt::core::joins::joined_label(prefix, "slug").as_str()) ?, code :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "code").as_str(),) ?, qty :
+    ::rustango::__rt::core::joins::joined_label(prefix, "code").as_str()) ?, qty :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "qty").as_str(),) ?, created_at :
+    ::rustango::__rt::core::joins::joined_label(prefix, "qty").as_str()) ?, created_at :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "created_at").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "created_at").as_str()) ? }
 );
 ::rustango::__rt::__impl_sqlite_aliased_row_decoder!(
     Constrained, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, tenant_id :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, tenant_id :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "tenant_id").as_str(),) ?, slug :
+    ::rustango::__rt::core::joins::joined_label(prefix, "tenant_id").as_str()) ?, slug :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "slug").as_str(),) ?, code :
+    ::rustango::__rt::core::joins::joined_label(prefix, "slug").as_str()) ?, code :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "code").as_str(),) ?, qty :
+    ::rustango::__rt::core::joins::joined_label(prefix, "code").as_str()) ?, qty :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "qty").as_str(),) ?, created_at :
+    ::rustango::__rt::core::joins::joined_label(prefix, "qty").as_str()) ?, created_at :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "created_at").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "created_at").as_str()) ? }
 );
 ::rustango::__rt::__impl_pg_load_related!(
-    Constrained, | __self, row, field_name, alias, __rest, __next_alias | {}
+    Constrained, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "tenant_id", "slug", "code", "qty", "created_at"] { id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, tenant_id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "tenant_id")) ?, slug :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "slug")) ?, code :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(3usize, "code")) ?, qty :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(4usize, "qty")) ?, created_at :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(5usize, "created_at")) ? }
 );
 ::rustango::__rt::__impl_my_load_related!(
-    Constrained, | __self, row, field_name, alias, __rest, __next_alias | {}
+    Constrained, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "tenant_id", "slug", "code", "qty", "created_at"] { id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, tenant_id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "tenant_id")) ?, slug :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "slug")) ?, code :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(3usize, "code")) ?, qty :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(4usize, "qty")) ?, created_at :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(5usize, "created_at")) ? }
 );
 ::rustango::__rt::__impl_sqlite_load_related!(
-    Constrained, | __self, row, field_name, alias, __rest, __next_alias | {}
+    Constrained, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "tenant_id", "slug", "code", "qty", "created_at"] { id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, tenant_id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "tenant_id")) ?, slug :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "slug")) ?, code :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(3usize, "code")) ?, qty :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(4usize, "qty")) ?, created_at :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(5usize, "created_at")) ? }
 );
 impl ::rustango::__rt::sql::HasPkValue for Constrained {
     fn __rustango_pk_value_impl(&self) -> ::rustango::__rt::core::SqlValue {

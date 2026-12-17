@@ -1457,39 +1457,39 @@ impl ::rustango::__rt::shortcuts::__InsertOrIgnore for Comment {
 }
 ::rustango::__rt::__impl_pg_aliased_row_decoder!(
     Comment, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, post :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, post :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "post").as_str(),) ?, parent :
+    ::rustango::__rt::core::joins::joined_label(prefix, "post").as_str()) ?, parent :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "parent").as_str(),) ?, author_id
+    ::rustango::__rt::core::joins::joined_label(prefix, "parent").as_str()) ?, author_id
     : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "author_id").as_str(),) ?,
+    ::rustango::__rt::core::joins::joined_label(prefix, "author_id").as_str()) ?,
     profile_id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "profile_id").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "profile_id").as_str()) ? }
 );
 ::rustango::__rt::__impl_my_aliased_row_decoder!(
     Comment, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, post :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, post :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "post").as_str(),) ?, parent :
+    ::rustango::__rt::core::joins::joined_label(prefix, "post").as_str()) ?, parent :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "parent").as_str(),) ?, author_id
+    ::rustango::__rt::core::joins::joined_label(prefix, "parent").as_str()) ?, author_id
     : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "author_id").as_str(),) ?,
+    ::rustango::__rt::core::joins::joined_label(prefix, "author_id").as_str()) ?,
     profile_id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "profile_id").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "profile_id").as_str()) ? }
 );
 ::rustango::__rt::__impl_sqlite_aliased_row_decoder!(
     Comment, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, post :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, post :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "post").as_str(),) ?, parent :
+    ::rustango::__rt::core::joins::joined_label(prefix, "post").as_str()) ?, parent :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "parent").as_str(),) ?, author_id
+    ::rustango::__rt::core::joins::joined_label(prefix, "parent").as_str()) ?, author_id
     : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "author_id").as_str(),) ?,
+    ::rustango::__rt::core::joins::joined_label(prefix, "author_id").as_str()) ?,
     profile_id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "profile_id").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "profile_id").as_str()) ? }
 );
 ::rustango::__rt::__impl_pg_load_related!(
     Comment, | __self, row, field_name, alias, __rest, __next_alias | { "post" => {
@@ -1515,7 +1515,18 @@ impl ::rustango::__rt::shortcuts::__InsertOrIgnore for Comment {
     ::core::option::Option::Some(__r) = __rest { let _ =
     ::rustango::__rt::sql::LoadRelated::__rustango_load_related(& mut _parent, row, __r,
     & __next_alias) ?; } if let ::core::option::Option::Some(__fk) = & mut __self.parent
-    { __fk.__set_loaded(_parent); } ::core::result::Result::Ok(true) } }
+    { __fk.__set_loaded(_parent); } ::core::result::Result::Ok(true) } } at["id", "post",
+    "parent", "author_id", "profile_id"] { id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, post :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "post")) ?, parent :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "parent")) ?, author_id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(3usize, "author_id")) ?, profile_id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(4usize, "profile_id")) ? }
 );
 ::rustango::__rt::__impl_my_load_related!(
     Comment, | __self, row, field_name, alias, __rest, __next_alias | { "post" => {
@@ -1541,7 +1552,18 @@ impl ::rustango::__rt::shortcuts::__InsertOrIgnore for Comment {
     ::core::option::Option::Some(__r) = __rest { let _ =
     ::rustango::__rt::sql::LoadRelatedMy::__rustango_load_related_my(& mut _parent, row,
     __r, & __next_alias) ?; } if let ::core::option::Option::Some(__fk) = & mut __self
-    .parent { __fk.__set_loaded(_parent); } ::core::result::Result::Ok(true) } }
+    .parent { __fk.__set_loaded(_parent); } ::core::result::Result::Ok(true) } } at["id",
+    "post", "parent", "author_id", "profile_id"] { id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, post :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "post")) ?, parent :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "parent")) ?, author_id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(3usize, "author_id")) ?, profile_id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(4usize, "profile_id")) ? }
 );
 ::rustango::__rt::__impl_sqlite_load_related!(
     Comment, | __self, row, field_name, alias, __rest, __next_alias | { "post" => {
@@ -1568,7 +1590,17 @@ impl ::rustango::__rt::shortcuts::__InsertOrIgnore for Comment {
     ::rustango::__rt::sql::LoadRelatedSqlite::__rustango_load_related_sqlite(& mut
     _parent, row, __r, & __next_alias) ?; } if let ::core::option::Option::Some(__fk) = &
     mut __self.parent { __fk.__set_loaded(_parent); } ::core::result::Result::Ok(true) }
-    }
+    } at["id", "post", "parent", "author_id", "profile_id"] { id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, post :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "post")) ?, parent :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "parent")) ?, author_id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(3usize, "author_id")) ?, profile_id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(4usize, "profile_id")) ? }
 );
 impl ::rustango::__rt::sql::HasPkValue for Comment {
     fn __rustango_pk_value_impl(&self) -> ::rustango::__rt::core::SqlValue {

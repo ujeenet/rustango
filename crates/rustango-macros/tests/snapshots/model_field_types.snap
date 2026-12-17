@@ -2562,120 +2562,228 @@ impl ::rustango::__rt::shortcuts::__InsertOrIgnore for Types {
 }
 ::rustango::__rt::__impl_pg_aliased_row_decoder!(
     Types, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, a_i16 :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, a_i16 :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_i16").as_str(),) ?, a_i64 :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_i16").as_str()) ?, a_i64 :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_i64").as_str(),) ?, a_f32 :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_i64").as_str()) ?, a_f32 :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_f32").as_str(),) ?, a_f64 :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_f32").as_str()) ?, a_f64 :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_f64").as_str(),) ?, a_bool :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_f64").as_str()) ?, a_bool :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_bool").as_str(),) ?, a_text :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_bool").as_str()) ?, a_text :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_text").as_str(),) ?, a_dt :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_text").as_str()) ?, a_dt :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_dt").as_str(),) ?, a_date :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_dt").as_str()) ?, a_date :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_date").as_str(),) ?, a_time :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_date").as_str()) ?, a_time :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_time").as_str(),) ?, a_uuid :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_time").as_str()) ?, a_uuid :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_uuid").as_str(),) ?, a_json :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_uuid").as_str()) ?, a_json :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_json").as_str(),) ?, a_bytes :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_json").as_str()) ?, a_bytes :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_bytes").as_str(),) ?, a_tags :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_bytes").as_str()) ?, a_tags :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_tags").as_str(),) ?, a_ints :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_tags").as_str()) ?, a_ints :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_ints").as_str(),) ?, a_span :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_ints").as_str()) ?, a_span :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_span").as_str(),) ?, a_hstore
-    : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_hstore").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_span").as_str()) ?, a_hstore :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_hstore").as_str()) ? }
 );
 ::rustango::__rt::__impl_my_aliased_row_decoder!(
     Types, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, a_i16 :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, a_i16 :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_i16").as_str(),) ?, a_i64 :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_i16").as_str()) ?, a_i64 :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_i64").as_str(),) ?, a_f32 :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_i64").as_str()) ?, a_f32 :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_f32").as_str(),) ?, a_f64 :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_f32").as_str()) ?, a_f64 :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_f64").as_str(),) ?, a_bool :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_f64").as_str()) ?, a_bool :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_bool").as_str(),) ?, a_text :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_bool").as_str()) ?, a_text :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_text").as_str(),) ?, a_dt :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_text").as_str()) ?, a_dt :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_dt").as_str(),) ?, a_date :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_dt").as_str()) ?, a_date :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_date").as_str(),) ?, a_time :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_date").as_str()) ?, a_time :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_time").as_str(),) ?, a_uuid :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_time").as_str()) ?, a_uuid :
     ::rustango::__rt::sql::try_get_flat_my(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_uuid").as_str(),) ?, a_json :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_uuid").as_str()) ?, a_json :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_json").as_str(),) ?, a_bytes :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_json").as_str()) ?, a_bytes :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_bytes").as_str(),) ?, a_tags :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_bytes").as_str()) ?, a_tags :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_tags").as_str(),) ?, a_ints :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_tags").as_str()) ?, a_ints :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_ints").as_str(),) ?, a_span :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_ints").as_str()) ?, a_span :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_span").as_str(),) ?, a_hstore
-    : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_hstore").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_span").as_str()) ?, a_hstore :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_hstore").as_str()) ? }
 );
 ::rustango::__rt::__impl_sqlite_aliased_row_decoder!(
     Types, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, a_i16 :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, a_i16 :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_i16").as_str(),) ?, a_i64 :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_i16").as_str()) ?, a_i64 :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_i64").as_str(),) ?, a_f32 :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_i64").as_str()) ?, a_f32 :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_f32").as_str(),) ?, a_f64 :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_f32").as_str()) ?, a_f64 :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_f64").as_str(),) ?, a_bool :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_f64").as_str()) ?, a_bool :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_bool").as_str(),) ?, a_text :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_bool").as_str()) ?, a_text :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_text").as_str(),) ?, a_dt :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_text").as_str()) ?, a_dt :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_dt").as_str(),) ?, a_date :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_dt").as_str()) ?, a_date :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_date").as_str(),) ?, a_time :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_date").as_str()) ?, a_time :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_time").as_str(),) ?, a_uuid :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_time").as_str()) ?, a_uuid :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_uuid").as_str(),) ?, a_json :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_uuid").as_str()) ?, a_json :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_json").as_str(),) ?, a_bytes :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_json").as_str()) ?, a_bytes :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_bytes").as_str(),) ?, a_tags :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_bytes").as_str()) ?, a_tags :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_tags").as_str(),) ?, a_ints :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_tags").as_str()) ?, a_ints :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_ints").as_str(),) ?, a_span :
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_ints").as_str()) ?, a_span :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_span").as_str(),) ?, a_hstore
-    : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "a_hstore").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_span").as_str()) ?, a_hstore :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::core::joins::joined_label(prefix, "a_hstore").as_str()) ? }
 );
 ::rustango::__rt::__impl_pg_load_related!(
-    Types, | __self, row, field_name, alias, __rest, __next_alias | {}
+    Types, | __self, row, field_name, alias, __rest, __next_alias | {} at["id", "a_i16",
+    "a_i64", "a_f32", "a_f64", "a_bool", "a_text", "a_dt", "a_date", "a_time", "a_uuid",
+    "a_json", "a_bytes", "a_tags", "a_ints", "a_span", "a_hstore"] { id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, a_i16 :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "a_i16")) ?, a_i64 :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "a_i64")) ?, a_f32 :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(3usize, "a_f32")) ?, a_f64 :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(4usize, "a_f64")) ?, a_bool :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(5usize, "a_bool")) ?, a_text :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(6usize, "a_text")) ?, a_dt :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(7usize, "a_dt")) ?, a_date :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(8usize, "a_date")) ?, a_time :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(9usize, "a_time")) ?, a_uuid :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(10usize, "a_uuid")) ?, a_json :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(11usize, "a_json")) ?, a_bytes :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(12usize, "a_bytes")) ?, a_tags :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(13usize, "a_tags")) ?, a_ints :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(14usize, "a_ints")) ?, a_span :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(15usize, "a_span")) ?, a_hstore :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(16usize, "a_hstore")) ? }
 );
 ::rustango::__rt::__impl_my_load_related!(
-    Types, | __self, row, field_name, alias, __rest, __next_alias | {}
+    Types, | __self, row, field_name, alias, __rest, __next_alias | {} at["id", "a_i16",
+    "a_i64", "a_f32", "a_f64", "a_bool", "a_text", "a_dt", "a_date", "a_time", "a_uuid",
+    "a_json", "a_bytes", "a_tags", "a_ints", "a_span", "a_hstore"] { id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, a_i16 :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "a_i16")) ?, a_i64 :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "a_i64")) ?, a_f32 :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(3usize, "a_f32")) ?, a_f64 :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(4usize, "a_f64")) ?, a_bool :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(5usize, "a_bool")) ?, a_text :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(6usize, "a_text")) ?, a_dt :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(7usize, "a_dt")) ?, a_date :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(8usize, "a_date")) ?, a_time :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(9usize, "a_time")) ?, a_uuid :
+    ::rustango::__rt::sql::try_get_flat_my(row,
+    ::rustango::__rt::sql::ColumnAt::new(10usize, "a_uuid")) ?, a_json :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(11usize, "a_json")) ?, a_bytes :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(12usize, "a_bytes")) ?, a_tags :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(13usize, "a_tags")) ?, a_ints :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(14usize, "a_ints")) ?, a_span :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(15usize, "a_span")) ?, a_hstore :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(16usize, "a_hstore")) ? }
 );
 ::rustango::__rt::__impl_sqlite_load_related!(
-    Types, | __self, row, field_name, alias, __rest, __next_alias | {}
+    Types, | __self, row, field_name, alias, __rest, __next_alias | {} at["id", "a_i16",
+    "a_i64", "a_f32", "a_f64", "a_bool", "a_text", "a_dt", "a_date", "a_time", "a_uuid",
+    "a_json", "a_bytes", "a_tags", "a_ints", "a_span", "a_hstore"] { id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, a_i16 :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "a_i16")) ?, a_i64 :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "a_i64")) ?, a_f32 :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(3usize, "a_f32")) ?, a_f64 :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(4usize, "a_f64")) ?, a_bool :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(5usize, "a_bool")) ?, a_text :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(6usize, "a_text")) ?, a_dt :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(7usize, "a_dt")) ?, a_date :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(8usize, "a_date")) ?, a_time :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(9usize, "a_time")) ?, a_uuid :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(10usize, "a_uuid")) ?, a_json :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(11usize, "a_json")) ?, a_bytes :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(12usize, "a_bytes")) ?, a_tags :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(13usize, "a_tags")) ?, a_ints :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(14usize, "a_ints")) ?, a_span :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(15usize, "a_span")) ?, a_hstore :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(16usize, "a_hstore")) ? }
 );
 impl ::rustango::__rt::sql::HasPkValue for Types {
     fn __rustango_pk_value_impl(&self) -> ::rustango::__rt::core::SqlValue {

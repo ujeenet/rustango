@@ -1690,66 +1690,117 @@ impl ::rustango::__rt::shortcuts::__InsertOrIgnore for Scalars {
 }
 ::rustango::__rt::__impl_pg_aliased_row_decoder!(
     Scalars, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, name :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, name :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "full_name").as_str(),) ?, age :
+    ::rustango::__rt::core::joins::joined_label(prefix, "full_name").as_str()) ?, age :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "age").as_str(),) ?, code :
+    ::rustango::__rt::core::joins::joined_label(prefix, "age").as_str()) ?, code :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "code").as_str(),) ?, email :
+    ::rustango::__rt::core::joins::joined_label(prefix, "code").as_str()) ?, email :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "email").as_str(),) ?, token :
+    ::rustango::__rt::core::joins::joined_label(prefix, "email").as_str()) ?, token :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "token").as_str(),) ?, doubled :
+    ::rustango::__rt::core::joins::joined_label(prefix, "token").as_str()) ?, doubled :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "doubled").as_str(),) ?, slug :
+    ::rustango::__rt::core::joins::joined_label(prefix, "doubled").as_str()) ?, slug :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "slug").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "slug").as_str()) ? }
 );
 ::rustango::__rt::__impl_my_aliased_row_decoder!(
     Scalars, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, name :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, name :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "full_name").as_str(),) ?, age :
+    ::rustango::__rt::core::joins::joined_label(prefix, "full_name").as_str()) ?, age :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "age").as_str(),) ?, code :
+    ::rustango::__rt::core::joins::joined_label(prefix, "age").as_str()) ?, code :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "code").as_str(),) ?, email :
+    ::rustango::__rt::core::joins::joined_label(prefix, "code").as_str()) ?, email :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "email").as_str(),) ?, token :
+    ::rustango::__rt::core::joins::joined_label(prefix, "email").as_str()) ?, token :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "token").as_str(),) ?, doubled :
+    ::rustango::__rt::core::joins::joined_label(prefix, "token").as_str()) ?, doubled :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "doubled").as_str(),) ?, slug :
+    ::rustango::__rt::core::joins::joined_label(prefix, "doubled").as_str()) ?, slug :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "slug").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "slug").as_str()) ? }
 );
 ::rustango::__rt::__impl_sqlite_aliased_row_decoder!(
     Scalars, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, name :
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str()) ?, name :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "full_name").as_str(),) ?, age :
+    ::rustango::__rt::core::joins::joined_label(prefix, "full_name").as_str()) ?, age :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "age").as_str(),) ?, code :
+    ::rustango::__rt::core::joins::joined_label(prefix, "age").as_str()) ?, code :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "code").as_str(),) ?, email :
+    ::rustango::__rt::core::joins::joined_label(prefix, "code").as_str()) ?, email :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "email").as_str(),) ?, token :
+    ::rustango::__rt::core::joins::joined_label(prefix, "email").as_str()) ?, token :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "token").as_str(),) ?, doubled :
+    ::rustango::__rt::core::joins::joined_label(prefix, "token").as_str()) ?, doubled :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "doubled").as_str(),) ?, slug :
+    ::rustango::__rt::core::joins::joined_label(prefix, "doubled").as_str()) ?, slug :
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
-    ::rustango::__rt::core::joins::joined_label(prefix, "slug").as_str(),) ? }
+    ::rustango::__rt::core::joins::joined_label(prefix, "slug").as_str()) ? }
 );
 ::rustango::__rt::__impl_pg_load_related!(
-    Scalars, | __self, row, field_name, alias, __rest, __next_alias | {}
+    Scalars, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "full_name", "age", "code", "email", "token", "doubled", "slug"] { id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, name :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "full_name")) ?, age :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "age")) ?, code :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(3usize, "code")) ?, email :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(4usize, "email")) ?, token :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(5usize, "token")) ?, doubled :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(6usize, "doubled")) ?, slug :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(7usize, "slug")) ? }
 );
 ::rustango::__rt::__impl_my_load_related!(
-    Scalars, | __self, row, field_name, alias, __rest, __next_alias | {}
+    Scalars, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "full_name", "age", "code", "email", "token", "doubled", "slug"] { id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, name :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "full_name")) ?, age :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "age")) ?, code :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(3usize, "code")) ?, email :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(4usize, "email")) ?, token :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(5usize, "token")) ?, doubled :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(6usize, "doubled")) ?, slug :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(7usize, "slug")) ? }
 );
 ::rustango::__rt::__impl_sqlite_load_related!(
-    Scalars, | __self, row, field_name, alias, __rest, __next_alias | {}
+    Scalars, | __self, row, field_name, alias, __rest, __next_alias | {} at["id",
+    "full_name", "age", "code", "email", "token", "doubled", "slug"] { id :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(0usize, "id")) ?, name :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(1usize, "full_name")) ?, age :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(2usize, "age")) ?, code :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(3usize, "code")) ?, email :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(4usize, "email")) ?, token :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(5usize, "token")) ?, doubled :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(6usize, "doubled")) ?, slug :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::sql::ColumnAt::new(7usize, "slug")) ? }
 );
 impl ::rustango::__rt::sql::HasPkValue for Scalars {
     fn __rustango_pk_value_impl(&self) -> ::rustango::__rt::core::SqlValue {
