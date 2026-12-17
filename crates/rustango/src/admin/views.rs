@@ -3493,7 +3493,7 @@ pub(crate) async fn delete_submit(
             return Err(e.into());
         }
     };
-    #[cfg(feature = "tenancy")]
+    #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
     let grant_pk = pk_value.clone();
     #[cfg(feature = "tenancy")]
     let operators = match crate::tenancy::operators::AdminOperatorWrite::lock(

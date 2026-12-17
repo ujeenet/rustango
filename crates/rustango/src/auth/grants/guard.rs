@@ -232,7 +232,7 @@ impl AdminGrantWrite {
         tx: &mut crate::sql::PoolTx<'_>,
         model: &'static crate::core::ModelSchema,
         pks: &[SqlValue],
-        known: &dyn Fn() -> BTreeSet<String>,
+        known: &(dyn Fn() -> BTreeSet<String> + Sync),
     ) -> Result<Self, crate::sql::ExecError> {
         let mut write = Self {
             target: None,

@@ -1569,7 +1569,7 @@ impl InlinePlan {
     }
 
     /// Whether the plan writes any row of `table`.
-    #[cfg(feature = "tenancy")]
+    #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
     pub(crate) fn writes(&self, table: &str) -> bool {
         self.targets
             .iter()

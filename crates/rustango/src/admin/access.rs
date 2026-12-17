@@ -117,12 +117,6 @@ impl AdminGrant {
     pub(crate) fn is_staff(&self) -> bool {
         matches!(self, Self::Staff(_))
     }
-
-    /// An admin-staff login: never without the feature.
-    #[cfg(not(feature = "admin-staff"))]
-    pub(crate) const fn is_staff(&self) -> bool {
-        false
-    }
 }
 
 /// How the bare admin decides what a signed-in user may do. The later

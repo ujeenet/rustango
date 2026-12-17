@@ -38,7 +38,7 @@ pub struct AdminRole {
     #[rustango(help_text = "Role name, e.g. `editors`. Unique.")]
     #[rustango(verbose_name = "Name")]
     pub name: String,
-    #[rustango(max_length = 500)]
+    #[rustango(max_length = 500, blank)]
     #[rustango(help_text = "What the role is for. Shown in the admin only.")]
     #[rustango(verbose_name = "Description")]
     pub description: String,
