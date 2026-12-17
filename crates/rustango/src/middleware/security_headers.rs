@@ -44,7 +44,6 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::header::HeaderValue;
 use axum::http::{HeaderName, Request, Response};
-use axum::middleware::Next;
 use axum::Router;
 
 /// Configuration for the security headers middleware.
@@ -296,64 +295,108 @@ pub trait SecurityHeadersRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> SecurityHeadersRouterExt for Router<S> {
     fn security_headers(self, layer: SecurityHeadersLayer) -> Self {
-        let cfg = Arc::new(layer);
-        self.layer(axum::middleware::from_fn(
-            move |req: Request<Body>, next: Next| {
-                let cfg = cfg.clone();
-                async move { handle(cfg, req, next).await }
-            },
-        ))
+        self.layer(OwnHeaders(Arc::new(own_headers(&layer))))
     }
 }
 
-async fn handle(cfg: Arc<SecurityHeadersLayer>, req: Request<Body>, next: Next) -> Response<Body> {
-    let mut response = next.run(req).await;
-    // Build the layer's own set first (a `.header()` overrides the
-    // preset), then add only what the handler did not set (#1699).
+type HeaderList = Arc<Vec<(HeaderName, HeaderValue)>>;
+
+/// The tower layer behind [`SecurityHeadersRouterExt::security_headers`].
+#[derive(Clone)]
+struct OwnHeaders(HeaderList);
+
+impl<S> tower::Layer<S> for OwnHeaders {
+    type Service = OwnHeadersService<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        OwnHeadersService {
+            inner,
+            own: self.0.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct OwnHeadersService<S> {
+    inner: S,
+    own: HeaderList,
+}
+
+impl<S> tower::Service<Request<Body>> for OwnHeadersService<S>
+where
+    S: tower::Service<Request<Body>, Response = Response<Body>>,
+{
+    type Response = Response<Body>;
+    type Error = S::Error;
+    type Future = super::after::After<S::Future, HeaderList, Response<Body>>;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: Request<Body>) -> Self::Future {
+        super::after::After::new(self.inner.call(req), self.own.clone(), add_missing)
+    }
+}
+
+/// The layer's own headers, parsed once at mount. A `.header()`
+/// overrides the preset; invalid names or values are skipped.
+fn own_headers(cfg: &SecurityHeadersLayer) -> Vec<(HeaderName, HeaderValue)> {
+    use axum::http::header;
     let mut own = axum::http::HeaderMap::new();
-    let mut set = |name: &str, value: &str| {
-        if let (Ok(n), Ok(v)) = (HeaderName::try_from(name), HeaderValue::from_str(value)) {
-            own.insert(n, v);
+    let mut set = |name: HeaderName, value: &str| {
+        if let Ok(v) = HeaderValue::from_str(value) {
+            own.insert(name, v);
         }
     };
 
     if let Some(v) = &cfg.hsts {
-        set("strict-transport-security", v);
+        set(header::STRICT_TRANSPORT_SECURITY, v);
     }
     if let Some(v) = cfg.xfo {
-        set("x-frame-options", v);
+        set(header::X_FRAME_OPTIONS, v);
     }
     if cfg.nosniff {
-        set("x-content-type-options", "nosniff");
+        set(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
     }
     if let Some(v) = cfg.referrer_policy {
-        set("referrer-policy", v);
+        set(header::REFERRER_POLICY, v);
     }
     if let Some(v) = cfg.coop {
-        set("cross-origin-opener-policy", v);
+        set(HeaderName::from_static("cross-origin-opener-policy"), v);
     }
     if let Some(v) = &cfg.permissions_policy {
-        set("permissions-policy", v);
+        set(HeaderName::from_static("permissions-policy"), v);
     }
     if let Some(v) = &cfg.csp {
         let name = if cfg.csp_report_only {
-            "content-security-policy-report-only"
+            header::CONTENT_SECURITY_POLICY_REPORT_ONLY
         } else {
-            "content-security-policy"
+            header::CONTENT_SECURITY_POLICY
         };
         set(name, v);
     }
     for (k, v) in &cfg.custom {
-        set(k, v);
-    }
-
-    let headers = response.headers_mut();
-    for (name, value) in own {
-        if let Some(name) = name {
-            headers.entry(name).or_insert(value);
+        if let Ok(n) = HeaderName::try_from(k.as_str()) {
+            set(n, v);
         }
     }
-    response
+    own.into_iter()
+        .filter_map(|(name, value)| Some((name?, value)))
+        .collect()
+}
+
+/// Add only what the handler did not set.
+#[allow(clippy::needless_pass_by_value)] // the `After` step owns its state
+fn add_missing(own: HeaderList, response: &mut Response<Body>) {
+    let headers = response.headers_mut();
+    // One table growth up front instead of one per doubling.
+    headers.reserve(own.len());
+    for (name, value) in own.iter() {
+        headers.entry(name).or_insert_with(|| value.clone());
+    }
 }
 
 // ------------------------------------------------------------------ CSP report endpoint

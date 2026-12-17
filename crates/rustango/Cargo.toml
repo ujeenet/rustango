@@ -639,6 +639,8 @@ tokio            = { workspace = true, features = ["time"] }
 # Already linked through sqlx; `check --deploy` walks tenants with `buffer_unordered`.
 futures-util     = { version = "0.3", default-features = false, features = ["alloc"] }
 tower            = { workspace = true, optional = true }
+# Already linked through tokio; named futures for the hot request layers.
+pin-project-lite = "0.2"
 tokio-util       = { version = "0.7", features = ["io"], optional = true }
 redis            = { workspace = true, optional = true }
 # Already linked through axum/redis; `Cache::get_bytes` hands out `Bytes`.
@@ -822,3 +824,8 @@ required-features = ["casts"]
 name              = "json_response"
 harness           = false
 required-features = ["admin"]
+
+[[bench]]
+name              = "http_layers"
+harness           = false
+required-features = ["manage", "csp-nonce"]

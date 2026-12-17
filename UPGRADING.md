@@ -187,6 +187,8 @@ untouched.
 - `ConsoleAccess::AnyActiveUser` on a session-auth admin panics at `build()` on the prod tier; use `AccessAdmin`.
 - `ConsoleAccess` is now `rustango::admin::access::ConsoleAccess`; the `tenancy::admin` path still works.
 - `[auth.jwt] issuer` and `audience` load again (they failed to load since 0.62.0) and now do something: tokens carry them and a token with another `iss` or `aud` is refused, so tokens minted before you set them stop verifying. `auth_routes::Config` and `JwtSettings` have the new fields; `batteries` now includes `email-smtp`.
+- `TracingService`'s response future is the named `tracing_layer::TracingFuture`, not a boxed one. New projects from `cargo rustango new` use mimalloc in the server binary through a default `mimalloc` feature; remove it from `default` for the system allocator.
+- The server builds route layers once per route, not per request: a per-request layer that kept state across requests (e.g. `ConcurrencyLimitLayer`) now actually shares it.
 
 ## 0.96.0
 

@@ -71,10 +71,14 @@ pub async fn scope<F, T>(fut: F) -> T
 where
     F: Future<Output = T>,
 {
-    if TENANT.try_with(|_| ()).is_ok() {
-        return fut.await;
-    }
-    TENANT.scope(Arc::new(OnceLock::new()), fut).await
+    TENANT.scope(slot(), fut).await
+}
+
+/// The open scope's slot, else a fresh one for a new scope.
+pub(crate) fn slot() -> Arc<OnceLock<TenantLabel>> {
+    TENANT
+        .try_with(Arc::clone)
+        .unwrap_or_else(|_| Arc::new(OnceLock::new()))
 }
 
 /// Publish the request's tenant. The resolver calls this as soon as it

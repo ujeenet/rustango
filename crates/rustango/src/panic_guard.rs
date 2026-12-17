@@ -1,20 +1,34 @@
 //! `catch_unwind` for a future, without a `futures` dependency.
 
 use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 
-/// Drive `fut` to completion, turning a panic in any single `poll`
-/// into an `Err`.
-pub(crate) async fn catch_unwind<F: Future>(fut: F) -> std::thread::Result<F::Output> {
-    use std::task::Poll;
-    let mut fut = Box::pin(fut);
-    std::future::poll_fn(move |cx| {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fut.as_mut().poll(cx))) {
+pin_project_lite::pin_project! {
+    /// [`catch_unwind`]'s future: no box per call.
+    pub(crate) struct CatchUnwind<F> {
+        #[pin]
+        fut: F,
+    }
+}
+
+impl<F: Future> Future for CatchUnwind<F> {
+    type Output = std::thread::Result<F::Output>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let fut = self.project().fut;
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fut.poll(cx))) {
             Ok(Poll::Pending) => Poll::Pending,
             Ok(Poll::Ready(v)) => Poll::Ready(Ok(v)),
             Err(panic) => Poll::Ready(Err(panic)),
         }
-    })
-    .await
+    }
+}
+
+/// Drive `fut` to completion, turning a panic in any single `poll`
+/// into an `Err`.
+pub(crate) fn catch_unwind<F: Future>(fut: F) -> CatchUnwind<F> {
+    CatchUnwind { fut }
 }
 
 /// The message of a caught panic, when it carried a string.
@@ -39,8 +53,53 @@ pub(crate) fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
 #[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
 #[must_use]
 pub fn catch_panics(router: axum::Router) -> axum::Router {
-    router.layer(axum::middleware::from_fn(
-        |req: axum::extract::Request, next: axum::middleware::Next| async move {
+    router.layer(service::CatchPanicsLayer)
+}
+
+#[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
+mod service {
+    use super::{catch_unwind, panic_message, CatchUnwind};
+    use axum::body::Body;
+    use axum::http::{Method, Request, Response, Uri};
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    #[derive(Clone, Copy)]
+    pub(super) struct CatchPanicsLayer;
+
+    impl<S> tower::Layer<S> for CatchPanicsLayer {
+        type Service = CatchPanics<S>;
+        fn layer(&self, inner: S) -> Self::Service {
+            CatchPanics { inner }
+        }
+    }
+
+    #[derive(Clone)]
+    pub(super) struct CatchPanics<S> {
+        inner: S,
+    }
+
+    /// What the log line names when the handler panics.
+    struct Seen {
+        request_id: Option<String>,
+        method: Method,
+        uri: Uri,
+    }
+
+    impl<S> tower::Service<Request<Body>> for CatchPanics<S>
+    where
+        S: tower::Service<Request<Body>, Response = Response<Body>>,
+    {
+        type Response = Response<Body>;
+        type Error = S::Error;
+        type Future = PanicFuture<S::Future>;
+
+        fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            self.inner.poll_ready(cx)
+        }
+
+        fn call(&mut self, req: Request<Body>) -> Self::Future {
             // A `runserver`-only build has no request-id layer.
             #[cfg(feature = "_http_layers")]
             let request_id = req
@@ -49,36 +108,118 @@ pub fn catch_panics(router: axum::Router) -> axum::Router {
                 .map(|id| id.0.clone());
             #[cfg(not(feature = "_http_layers"))]
             let request_id: Option<String> = None;
-            let method = req.method().clone();
-            let path = req.uri().path().to_owned();
-            match catch_unwind(next.run(req)).await {
-                Ok(response) => response,
-                Err(panic) => {
-                    tracing::error!(
-                        target: "rustango::error",
-                        request_id = request_id.as_deref().unwrap_or("-"),
-                        method = %method,
-                        path = %path,
-                        panic = panic_message(&*panic),
-                        "handler panicked"
-                    );
-                    let mut resp = axum::response::Response::new(axum::body::Body::from(
-                        crate::error::body::OPAQUE_SERVER_ERROR,
-                    ));
-                    *resp.status_mut() = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
-                    resp.headers_mut().insert(
-                        axum::http::header::CONTENT_TYPE,
-                        axum::http::HeaderValue::from_static("text/plain; charset=utf-8"),
-                    );
-                    crate::http::error_format::tagged(
-                        resp,
-                        crate::http::api_errors::ApiError::fixed(
-                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                            crate::error::body::OPAQUE_SERVER_ERROR,
-                        ),
-                    )
+            let seen = Seen {
+                request_id,
+                method: req.method().clone(),
+                uri: req.uri().clone(),
+            };
+            let inner = &mut self.inner;
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner.call(req))) {
+                Ok(fut) => PanicFuture::Running {
+                    fut: catch_unwind(fut),
+                    seen: Some(seen),
+                },
+                Err(panic) => PanicFuture::Done {
+                    resp: Some(opaque_500(&seen, &*panic)),
+                },
+            }
+        }
+    }
+
+    pin_project_lite::pin_project! {
+        #[project = PanicProj]
+        pub(super) enum PanicFuture<F> {
+            Running { #[pin] fut: CatchUnwind<F>, seen: Option<Seen> },
+            Done { resp: Option<Response<Body>> },
+        }
+    }
+
+    impl<F, E> Future for PanicFuture<F>
+    where
+        F: Future<Output = Result<Response<Body>, E>>,
+    {
+        type Output = Result<Response<Body>, E>;
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            match self.project() {
+                PanicProj::Running { fut, seen } => match fut.poll(cx) {
+                    Poll::Pending => Poll::Pending,
+                    Poll::Ready(Ok(out)) => Poll::Ready(out),
+                    Poll::Ready(Err(panic)) => {
+                        let seen = seen.take().expect("polled after completion");
+                        Poll::Ready(Ok(opaque_500(&seen, &*panic)))
+                    }
+                },
+                PanicProj::Done { resp } => {
+                    Poll::Ready(Ok(resp.take().expect("polled after completion")))
                 }
             }
-        },
-    ))
+        }
+    }
+
+    fn opaque_500(seen: &Seen, panic: &(dyn std::any::Any + Send)) -> Response<Body> {
+        tracing::error!(
+            target: "rustango::error",
+            request_id = seen.request_id.as_deref().unwrap_or("-"),
+            method = %seen.method,
+            path = %seen.uri.path(),
+            panic = panic_message(panic),
+            "handler panicked"
+        );
+        let mut resp = Response::new(Body::from(crate::error::body::OPAQUE_SERVER_ERROR));
+        *resp.status_mut() = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
+        resp.headers_mut().insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
+        crate::http::error_format::tagged(
+            resp,
+            crate::http::api_errors::ApiError::fixed(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body::OPAQUE_SERVER_ERROR,
+            ),
+        )
+    }
+}
+
+#[cfg(all(
+    test,
+    any(feature = "manage", feature = "tenancy", feature = "runserver")
+))]
+mod tests {
+    use axum::body::Body;
+    use axum::http::{Request, Response, StatusCode};
+    use std::convert::Infallible;
+    use tower::{Layer as _, ServiceExt as _};
+
+    async fn boom() -> Result<Response<Body>, Infallible> {
+        panic!("in poll")
+    }
+
+    fn req() -> Request<Body> {
+        Request::builder().uri("/p").body(Body::empty()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_panic_in_the_inner_call_or_its_future_is_a_500() {
+        let in_call = super::service::CatchPanicsLayer.layer(tower::service_fn(
+            |_: Request<Body>| -> std::future::Ready<Result<Response<Body>, Infallible>> {
+                panic!("in call")
+            },
+        ));
+        let resp = in_call.oneshot(req()).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        let in_poll =
+            super::service::CatchPanicsLayer.layer(tower::service_fn(|_: Request<Body>| boom()));
+        let resp = in_poll.oneshot(req()).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        let fine =
+            super::service::CatchPanicsLayer.layer(tower::service_fn(|_: Request<Body>| async {
+                Ok::<_, Infallible>(Response::new(Body::from("ok")))
+            }));
+        let resp = fine.oneshot(req()).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
 }

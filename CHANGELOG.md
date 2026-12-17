@@ -38,6 +38,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The bare admin's login page shows a message for an SSO `?sso_error=` redirect.
 - Both admins answer 403 naming `{table}.view` when a signed-in user may use the admin but not view a table it serves; unserved tables, admin-only tables other than the grant tables, and models without permissions stay 404. `AdminError::MissingPermission` is new.
 - `ConsoleAccess` lives at `admin::access` (still re-exported at `tenancy::admin`), with `ACCESS_ADMIN_CODENAME`. The admin's 403 page says which permission is missing, or that only superusers may enter.
+- Faster request path: the CSP nonce comes from a thread-local CSPRNG and is drawn only when read, security headers are parsed once at mount, and the security-header, CSP-nonce, request-id and panic-guard layers are plain tower services with no boxed future or service clone per request.
+- The server builds its routes once instead of per request, the access log and request span are plain tower services, a disabled span reads no clock, and `Shutdown` costs one reference count per request.
+- The server binary of `cargo rustango new` projects uses mimalloc as the global allocator through a `mimalloc` feature, on by default.
 
 ### Fixed
 
