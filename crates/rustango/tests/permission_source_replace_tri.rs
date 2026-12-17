@@ -17,7 +17,7 @@ use rustango::core::Model as _;
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::TenancyError;
 use rustango::tenancy::TenantDb;
-use rustango::testkit::two_tenants::TwoTenants;
+use rustango::testkit::two_tenants::{Side, TwoTenants};
 use support::*;
 use tower::ServiceExt as _;
 
@@ -116,6 +116,39 @@ async fn leftover_rows_are_cleared<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert_eq!(framework_rows(&pool).await, 0);
 }
 
+/// `check --deploy` names a tenant whose framework grant tables hold rows,
+/// until `clear-builtin-grants` empties them.
+async fn check_reports_leftover_rows<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let pool = prepare(tt).await;
+    let uid = user(&pool, true, false).await;
+    framework_row(&pool, uid, "psrc_doc.view", true).await;
+    let tmp = tempfile::tempdir().expect("tmp");
+    let slug = tt.slug(Side::A).to_owned();
+    let run = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        let dir = tmp.path().to_owned();
+        async move {
+            let mut out = Vec::new();
+            let res = rustango::tenancy::manage::run_with_writer(
+                tt.pools(),
+                tt.registry_url(),
+                &dir,
+                args,
+                &mut out,
+            )
+            .await;
+            format!("{res:?} {}", String::from_utf8_lossy(&out))
+        }
+    };
+    let leftover = format!("run `clear-builtin-grants {slug}`");
+    let out = run(&["check", "--deploy"]).await;
+    assert!(out.contains(&leftover), "{out}");
+    let out = run(&["clear-builtin-grants", &slug]).await;
+    assert!(out.starts_with("Ok(())"), "{out}");
+    let out = run(&["check", "--deploy"]).await;
+    assert!(!out.contains(&leftover), "{out}");
+}
+
 /// SSO role settings and role landing rules are reported or refused.
 #[cfg(feature = "sso")]
 async fn sso_roles_are_refused<DB: TenantDb>(tt: &TwoTenants<DB>) {
@@ -184,6 +217,7 @@ rustango::two_tenants_test! {
         grant_writers_are_refused,
         admin_grant_tables_are_read_only,
         leftover_rows_are_cleared,
+        check_reports_leftover_rows,
         sso_roles_are_refused,
         email_link_counts_source_grants,
         only_the_app_table_counts,
