@@ -217,11 +217,7 @@ fn inject_script(html: &str, session: &str, poll_ms: u32, nonce: &str) -> String
 }
 
 fn random_session() -> String {
-    use base64::Engine;
-    use rand::RngCore;
-    let mut bytes = [0u8; 8];
-    rand::thread_rng().fill_bytes(&mut bytes);
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    crate::crypto::random::token_b64url(8)
 }
 
 #[cfg(test)]

@@ -137,7 +137,11 @@ where
     fn call(&mut self, mut req: Request<Body>) -> Self::Future {
         use crate::middleware::after::After;
         match issue(self.always_generate, &mut req) {
-            Some(issued) => After::new(self.inner.call(req), issued, finish),
+            // Recorded on first poll, so a span that only instruments the
+            // future still gets the id; no span makes it a no-op.
+            Some(issued) => {
+                After::new(self.inner.call(req), issued, finish).on_first_poll(|i| record(&i.id))
+            }
             None => After::passthrough(self.inner.call(req)),
         }
     }
@@ -208,11 +212,6 @@ fn issue(always_generate: bool, req: &mut Request<Body>) -> Option<Issued> {
     } else {
         generate_id()
     };
-
-    // Put the id on the enclosing request span so every event during
-    // this request carries it. Without that span this is a no-op and
-    // the extractor below still works.
-    record(&id);
 
     req.extensions_mut().remove::<FromHeader>();
     if from_header {
@@ -438,6 +437,36 @@ mod tests {
             .instrument(span)
             .await
             .unwrap();
+        assert_eq!(buf.contents().matches("request_id=").count(), 1);
+    }
+
+    /// A span that only instruments the future, not the `call`, still
+    /// gets the id.
+    #[cfg(feature = "runtime")]
+    #[tokio::test]
+    async fn the_id_reaches_a_span_that_only_instruments_the_future() {
+        use tower::{Layer as _, Service as _};
+        use tracing::Instrument as _;
+        let buf = crate::testkit::CaptureWriter::default();
+        let sub = tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_ansi(false)
+            .finish();
+        let _g = tracing::subscriber::set_default(sub);
+        let mut svc = IdLayer {
+            always_generate: false,
+        }
+        .layer(tower::service_fn(|_: Request<Body>| async {
+            tracing::info!(target: "rustango::request_id::tests", "in handler");
+            Ok::<_, std::convert::Infallible>(Response::new(Body::empty()))
+        }));
+        let fut = svc.call(Request::builder().uri("/").body(Body::empty()).unwrap());
+        let span = tracing::info_span!(
+            target: "rustango::request_id::tests",
+            "req",
+            request_id = tracing::field::Empty
+        );
+        fut.instrument(span).await.unwrap();
         assert_eq!(buf.contents().matches("request_id=").count(), 1);
     }
 

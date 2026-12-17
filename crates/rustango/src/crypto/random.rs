@@ -232,14 +232,9 @@ pub fn random_digits(length: usize) -> String {
 ///
 /// Draws from `rand::thread_rng` (`ChaCha12`, seeded and reseeded from
 /// the OS), so a busy server makes no syscall per value.
-///
-/// ```ignore
-/// let nonce = rustango::crypto::random::token_b64url(16);
-/// assert_eq!(nonce.len(), 22);
-/// ```
-#[cfg(feature = "_base64")]
+#[cfg(any(feature = "_http_layers", feature = "csp-nonce"))]
 #[must_use]
-pub fn token_b64url(bytes: usize) -> String {
+pub(crate) fn token_b64url(bytes: usize) -> String {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     let mut stack = [0u8; 64];
     let mut heap;
@@ -416,7 +411,7 @@ mod tests {
         assert_eq!(LETTERS_CHARS.chars().count(), 52);
     }
 
-    #[cfg(feature = "_base64")]
+    #[cfg(any(feature = "_http_layers", feature = "csp-nonce"))]
     #[test]
     fn token_b64url_is_unpadded_base64url_of_the_asked_length() {
         // 16 bytes -> 22 chars; 100 takes the heap path -> 134 chars.

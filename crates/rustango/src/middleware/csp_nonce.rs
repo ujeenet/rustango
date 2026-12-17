@@ -98,6 +98,12 @@ impl Nonce {
             .get_or_init(|| generate_nonce(self.inner.bytes))
     }
 
+    /// The value if something already read it; never draws one.
+    #[cfg_attr(not(feature = "cache-page"), allow(dead_code))]
+    pub(crate) fn drawn(&self) -> Option<&str> {
+        self.inner.value.get().map(String::as_str)
+    }
+
     #[must_use]
     pub fn into_string(self) -> String {
         let _ = self.value();
@@ -107,6 +113,9 @@ impl Nonce {
         )
     }
 }
+
+const MIN_BYTES: usize = 8;
+const MAX_BYTES: usize = 64;
 
 /// CSP nonce middleware configuration.
 #[derive(Clone, Debug)]
@@ -135,7 +144,7 @@ impl CspNonceLayer {
     /// Override the nonce byte length. Min 8, max 64.
     #[must_use]
     pub fn bytes(mut self, n: usize) -> Self {
-        self.bytes = n.clamp(8, 64);
+        self.bytes = n.clamp(MIN_BYTES, MAX_BYTES);
         self
     }
 }
@@ -179,7 +188,10 @@ pub(crate) fn nonce_attr() -> String {
 
 impl<S: Clone + Send + Sync + 'static> CspNonceRouterExt for Router<S> {
     fn csp_nonce(self, layer: CspNonceLayer) -> Self {
-        self.layer(NonceLayer { bytes: layer.bytes })
+        // Clamped here too: the field and `with_bytes` skip the setter's clamp.
+        self.layer(NonceLayer {
+            bytes: layer.bytes.clamp(MIN_BYTES, MAX_BYTES),
+        })
     }
 }
 
@@ -225,8 +237,15 @@ where
     }
 
     fn call(&mut self, mut req: Request<Body>) -> Self::Future {
-        let nonce = Nonce::lazy(self.bytes);
-        req.extensions_mut().insert(nonce.clone());
+        // A nested layer reuses the outer nonce, so page and header agree.
+        let nonce = match req.extensions().get::<Nonce>() {
+            Some(outer) => outer.clone(),
+            None => {
+                let n = Nonce::lazy(self.bytes);
+                req.extensions_mut().insert(n.clone());
+                n
+            }
+        };
         // In scope for the inner `call` and every poll of its future.
         let inner = CURRENT_NONCE.sync_scope(nonce.clone(), || self.inner.call(req));
         let scoped = CURRENT_NONCE.scope(nonce.clone(), inner);
@@ -481,5 +500,53 @@ mod tests {
         let n = seen.lock().unwrap().take().unwrap();
         assert!(n.inner.value.get().is_none(), "no CSP placeholder, no read");
         assert_eq!(n.value().len(), 22);
+    }
+
+    #[tokio::test]
+    async fn nested_layers_share_one_nonce() {
+        async fn h(Extension(n): Extension<Nonce>) -> ([(&'static str, &'static str); 1], String) {
+            (
+                [("content-security-policy", CSP_NONCE_PLACEHOLDER)],
+                n.value().to_owned(),
+            )
+        }
+        let app = Router::new()
+            .route("/", get(h))
+            .csp_nonce(CspNonceLayer::default())
+            .csp_nonce(CspNonceLayer::default());
+        let resp = app
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let csp = resp.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        let body = std::str::from_utf8(&bytes).unwrap();
+        assert_eq!(csp, format!("'nonce-{body}'"));
+    }
+
+    #[tokio::test]
+    async fn a_tiny_byte_count_is_clamped_at_mount() {
+        async fn h(Extension(n): Extension<Nonce>) -> String {
+            n.value().to_owned()
+        }
+        for bytes in [0, 3] {
+            let mut layer = CspNonceLayer::default();
+            layer.bytes = bytes;
+            let app = Router::new().route("/", get(h)).csp_nonce(layer);
+            let resp = app
+                .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let body = axum::body::to_bytes(resp.into_body(), 1 << 16)
+                .await
+                .unwrap();
+            // 8 bytes -> 11 base64url chars.
+            assert_eq!(body.len(), 11, "bytes = {bytes}");
+        }
     }
 }

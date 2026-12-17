@@ -4,10 +4,6 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
-### Added
-
-- `crypto::random::token_b64url`: random base64url tokens from a thread-local CSPRNG, for per-request values.
-
 ### Changed
 
 - Faster request path: the CSP nonce comes from a thread-local CSPRNG and is drawn only when read, security headers are parsed once at mount, and the security-header, CSP-nonce, request-id and panic-guard layers are plain tower services with no boxed future or service clone per request.

@@ -14,8 +14,14 @@ use rustango::middleware::security_headers::{SecurityHeadersLayer, SecurityHeade
 use tower::ServiceExt as _;
 
 fn http_layers(c: &mut Criterion) {
-    c.bench_function("token_b64url_16", |b| {
-        b.iter(|| std::hint::black_box(rustango::crypto::random::token_b64url(16)));
+    // The nonce and request id draw from `thread_rng`.
+    c.bench_function("thread_rng_16", |b| {
+        use rand::RngCore as _;
+        b.iter(|| {
+            let mut buf = [0u8; 16];
+            rand::thread_rng().fill_bytes(&mut buf);
+            std::hint::black_box(buf)
+        });
     });
     c.bench_function("os_rng_16_baseline", |b| {
         use rand::RngCore as _;

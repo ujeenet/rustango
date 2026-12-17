@@ -137,10 +137,7 @@ pub struct TracingService<S> {
 
 impl<S> Service<Request<Body>> for TracingService<S>
 where
-    S: Service<Request<Body>, Response = Response<Body>, Error = Infallible>
-        + Clone
-        + Send
-        + 'static,
+    S: Service<Request<Body>, Response = Response<Body>, Error = Infallible> + Send + 'static,
     S::Future: Send + 'static,
 {
     type Response = Response<Body>;

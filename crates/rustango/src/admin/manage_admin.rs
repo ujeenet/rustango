@@ -165,12 +165,9 @@ pub async fn create_admin_cmd<W: Write + Send>(
 /// Small password generator: `n` chars of URL-safe base64. Local, so
 /// the bare admin compiles without `tenancy`.
 fn generate_password(n: usize) -> String {
-    use base64::Engine;
-    use rand::RngCore;
-    let mut buf = vec![0u8; n];
-    rand::thread_rng().fill_bytes(&mut buf);
-    let s = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&buf);
-    s.chars().take(n).collect()
+    let mut s = crate::crypto::random::token_b64url(n);
+    s.truncate(n);
+    s
 }
 
 // ---------- account verbs for an existing admin user ----------

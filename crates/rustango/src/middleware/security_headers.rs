@@ -342,7 +342,7 @@ where
 }
 
 /// The layer's own headers, parsed once at mount. A `.header()`
-/// overrides the preset (#1699); invalid names or values are skipped.
+/// overrides the preset; invalid names or values are skipped.
 fn own_headers(cfg: &SecurityHeadersLayer) -> Vec<(HeaderName, HeaderValue)> {
     use axum::http::header;
     let mut own = axum::http::HeaderMap::new();
@@ -388,7 +388,7 @@ fn own_headers(cfg: &SecurityHeadersLayer) -> Vec<(HeaderName, HeaderValue)> {
         .collect()
 }
 
-/// Add only what the handler did not set (#1699).
+/// Add only what the handler did not set.
 #[allow(clippy::needless_pass_by_value)] // the `After` step owns its state
 fn add_missing(own: HeaderList, response: &mut Response<Body>) {
     let headers = response.headers_mut();
