@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 mod test_mods;
 use test_mods::without_test_mods;
 
-/// What a direct grant-table read looks like in source.
+/// What a direct grant-table read looks like in source. The role readers
+/// list framework roles, which grant nothing under a replacing source.
 const PATTERNS: &[&str] = &[
     "UserRole::objects",
     "RolePermission::objects",
@@ -21,29 +22,58 @@ const PATTERNS: &[&str] = &[
     "\"rustango_user_roles\"",
     "\"rustango_role_permissions\"",
     "\"rustango_user_permissions\"",
+    "permissions::user_roles(",
+    "user_roles_qs(",
 ];
 
-/// `(file under crates/, why it may touch the grant tables)`.
-const ALLOWED: &[(&str, &str)] = &[
+/// `(file under crates/, the patterns it may use, why)`.
+const ALLOWED: &[(&str, &[&str], &str)] = &[
     (
         "rustango/src/auth/permissions.rs",
-        "the writers, role listing and the anti-escalation check on the framework tables",
+        &[
+            "UserRole::objects",
+            "RolePermission::objects",
+            "UserPermission::objects",
+            "\"rustango_user_roles\"",
+            "\"rustango_role_permissions\"",
+            "\"rustango_user_permissions\"",
+            "user_roles_qs(",
+        ],
+        "the models, writers, role readers and the anti-escalation check",
     ),
     (
         "rustango/src/auth/sso/policy/signup.rs",
+        &["UserRole::objects", "\"rustango_user_roles\""],
         "SSO role sync writes memberships, refused under a replacing source",
     ),
     (
         "rustango/src/tenancy/member_auth.rs",
+        &["UserRole::objects"],
         "a framework role probe, skipped under a replacing source",
     ),
     (
         "rustango/src/tenancy/manage/roles.rs",
+        &["RolePermission::objects"],
         "`manage roles` lists framework roles and their codenames",
     ),
     (
         "rustango/src/migrate/v2/system_gen.rs",
+        &[
+            "\"rustango_user_roles\"",
+            "\"rustango_role_permissions\"",
+            "\"rustango_user_permissions\"",
+        ],
         "maps framework tables to their system migration app",
+    ),
+    (
+        "rustango/src/tenancy/admin.rs",
+        &["permissions::user_roles("],
+        "landing rules by role; none under a replacing source",
+    ),
+    (
+        "rustango/src/admin/views.rs",
+        &["user_roles_qs("],
+        "the user panel lists roles; none under a replacing source",
     ),
 ];
 
@@ -108,18 +138,21 @@ fn names(code: &str, pattern: &str) -> bool {
 #[test]
 fn no_grant_table_is_read_around_the_one_reader() {
     let uses = uses();
+    let allowed = |f: &str, p: &str| ALLOWED.iter().any(|(a, ps, _)| *a == f && ps.contains(&p));
     let stray: Vec<_> = uses
         .iter()
-        .filter(|(f, _)| !ALLOWED.iter().any(|(a, _)| a == f))
+        .flat_map(|(f, ps)| ps.iter().map(move |p| (f.as_str(), *p)))
+        .filter(|(f, p)| !allowed(f, p))
         .collect();
     assert!(
         stray.is_empty(),
         "read grants through `has_perm` / `user_permissions` / `CallerPerms`, \
-         or add the file to ALLOWED with a reason: {stray:?}"
+         or add the file and pattern to ALLOWED with a reason: {stray:?}"
     );
     let stale: Vec<_> = ALLOWED
         .iter()
-        .filter(|(a, _)| !uses.contains_key(*a))
+        .flat_map(|(a, ps, _)| ps.iter().map(move |p| (*a, *p)))
+        .filter(|(a, p)| !uses.get(*a).is_some_and(|got| got.contains(p)))
         .collect();
     assert!(
         stale.is_empty(),

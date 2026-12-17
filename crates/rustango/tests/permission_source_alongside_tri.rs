@@ -45,13 +45,21 @@ async fn framework_denial_wins<DB: TenantDb>(tt: &TwoTenants<DB>) {
 }
 
 /// A grant write is judged on framework grants only: a codename held only
-/// through the app table cannot be handed on through the framework tables.
-async fn grant_checks_count_framework_grants_only<DB: TenantDb>(tt: &TwoTenants<DB>) {
+/// A grantor may grant what its source grants it; a framework denial still
+/// wins, and a failing source refuses the write.
+async fn grant_checks_count_source_grants<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let pool = prepare(tt).await;
     let grantor = user(&pool, true, false).await;
     app_grant(&pool, grantor, "psrc_doc.view").await;
+    app_grant(&pool, grantor, "psrc_doc.edit").await;
     let role = create_role("psrc_role", "", &pool).await.expect("role");
-    let err = grant_role_perm(Grantor::User(grantor), role, "psrc_doc.view", &pool)
+    grant_role_perm(Grantor::User(grantor), role, "psrc_doc.view", &pool)
+        .await
+        .expect("a source-held codename may be granted");
+    set_user_perm(Grantor::System, grantor, "psrc_doc.edit", false, &pool)
+        .await
+        .expect("framework denial");
+    let err = grant_role_perm(Grantor::User(grantor), role, "psrc_doc.edit", &pool)
         .await
         .unwrap_err();
     assert!(
@@ -59,7 +67,15 @@ async fn grant_checks_count_framework_grants_only<DB: TenantDb>(tt: &TwoTenants<
             err,
             TenancyError::GrantRefused(GrantRefusal::NotHeld { .. })
         ),
-        "{err:?}"
+        "a denied codename is not held: {err:?}"
+    );
+    app_grant(&pool, grantor, MISSING).await;
+    let err = grant_role_perm(Grantor::User(grantor), role, "psrc_doc.view", &pool)
+        .await
+        .unwrap_err();
+    assert!(
+        !matches!(err, TenancyError::GrantRefused(_)),
+        "a failing source is an error, not a pass: {err:?}"
     );
 }
 
@@ -75,7 +91,7 @@ rustango::two_tenants_test! {
         builtin_grants_are_not_cleared,
         both_stores_count,
         framework_denial_wins,
-        grant_checks_count_framework_grants_only,
+        grant_checks_count_source_grants,
         inactive_user_asks_no_source,
         superuser_comes_from_the_user_row,
         source_error_fails_closed,

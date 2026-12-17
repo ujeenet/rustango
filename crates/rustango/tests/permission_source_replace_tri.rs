@@ -11,7 +11,7 @@ use axum::http::Request;
 use rustango::auth::permissions::{
     adopt_role, assign_role, clear_builtin_grants, clear_user_perm, create_role,
     get_or_create_role, grant_role_perm, has_perm, remove_role, revoke_role_perm, set_user_perm,
-    GrantRefusal, GrantSource, Grantor, RoleId, UserPermission,
+    user_roles, user_roles_qs, GrantRefusal, GrantSource, Grantor, RoleId, UserPermission,
 };
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::TenancyError;
@@ -105,6 +105,15 @@ async fn admin_grant_tables_are_read_only<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert_eq!(framework_rows(&pool).await, before, "no row written");
 }
 
+/// Leftover framework roles are not listed: they grant nothing, and role landing rules skip them.
+async fn leftover_roles_are_not_listed<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let pool = prepare(tt).await;
+    let uid = user(&pool, true, false).await;
+    framework_role(&pool, uid).await;
+    assert!(user_roles(uid, &pool).await.unwrap().is_empty());
+    assert!(user_roles_qs(uid, &pool).await.unwrap().is_empty());
+}
+
 /// Leftover framework rows can be cleared; they granted nothing meanwhile.
 async fn leftover_rows_are_cleared<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let pool = prepare(tt).await;
@@ -115,14 +124,20 @@ async fn leftover_rows_are_cleared<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert_eq!(framework_rows(&pool).await, 0);
 }
 
-/// `check --deploy` names a tenant whose framework grant tables hold rows,
-/// until `clear-builtin-grants` empties them.
+/// `check --deploy` names each tenant, inactive ones too, whose framework
+/// grant tables hold rows, until `clear-builtin-grants` empties them; on a
+/// single database it checks that database.
 async fn check_reports_leftover_rows<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let pool = prepare(tt).await;
-    let uid = user(&pool, true, false).await;
-    framework_row(&pool, uid, "psrc_doc.view", true).await;
+    let b = tt.pool(Side::B).await.expect("tenant B pool");
+    for p in [&pool, &b] {
+        let uid = user(p, true, false).await;
+        framework_row(p, uid, "psrc_doc.view", true).await;
+    }
+    let mut off = tt.org(Side::B).clone();
+    off.active = false;
+    off.save(&tt.registry()).await.expect("deactivate B");
     let tmp = tempfile::tempdir().expect("tmp");
-    let slug = tt.slug(Side::A).to_owned();
     let run = |args: &[&str]| {
         let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
         let dir = tmp.path().to_owned();
@@ -139,13 +154,33 @@ async fn check_reports_leftover_rows<DB: TenantDb>(tt: &TwoTenants<DB>) {
             format!("{res:?} {}", String::from_utf8_lossy(&out))
         }
     };
-    let leftover = format!("run `clear-builtin-grants {slug}`");
+    let fix = |side| format!("run `clear-builtin-grants {}`", tt.slug(side));
     let out = run(&["check", "--deploy"]).await;
-    assert!(out.contains(&leftover), "{out}");
-    let out = run(&["clear-builtin-grants", &slug]).await;
+    assert!(out.contains(&fix(Side::A)), "{out}");
+    assert!(out.contains(&fix(Side::B)), "an inactive tenant too: {out}");
+    let out = run(&["clear-builtin-grants", tt.slug(Side::A)]).await;
     assert!(out.starts_with("Ok(())"), "{out}");
     let out = run(&["check", "--deploy"]).await;
-    assert!(!out.contains(&leftover), "{out}");
+    assert!(!out.contains(&fix(Side::A)), "{out}");
+    // One database, no registry: tenant B's pool stands in for it.
+    let single = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        let (dir, b) = (tmp.path().to_owned(), b.clone());
+        async move {
+            let mut out = Vec::new();
+            let res = rustango::manage::migrate::run_with_writer(&b, &dir, args, &mut out).await;
+            format!("{res:?} {}", String::from_utf8_lossy(&out))
+        }
+    };
+    let out = single(&["check", "--deploy"]).await;
+    assert!(
+        out.contains("the database: the framework grant tables hold rows"),
+        "{out}"
+    );
+    let out = single(&["clear-builtin-grants"]).await;
+    assert!(out.starts_with("Ok(())"), "{out}");
+    let out = single(&["check", "--deploy"]).await;
+    assert!(!out.contains("framework grant tables hold rows"), "{out}");
 }
 
 /// SSO role settings and role landing rules are reported or refused.
@@ -160,6 +195,16 @@ async fn sso_roles_are_refused<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert!(
         risks.iter().any(|r| r.why == Risk::RolesManagedElsewhere),
         "{risks:?}"
+    );
+    let mut o = rustango::auth::sso::policy::SsoSharedOverride::new("psrcshared");
+    o.allowed_roles = Some("Editor".into());
+    o.insert(&pool).await.expect("override");
+    let risks = tenant_risks(&pool).await.expect("risks");
+    assert!(
+        risks
+            .iter()
+            .any(|r| r.slug == "psrcshared" && r.why == Risk::RolesManagedElsewhere),
+        "allowed_roles is reported: {risks:?}"
     );
     let post = |form: &'static str| {
         let app = rustango::admin::Builder::new(pool.clone())
@@ -216,6 +261,7 @@ rustango::two_tenants_test! {
         grant_writers_are_refused,
         admin_grant_tables_are_read_only,
         leftover_rows_are_cleared,
+        leftover_roles_are_not_listed,
         check_reports_leftover_rows,
         sso_roles_are_refused,
         email_link_counts_source_grants,

@@ -3,7 +3,7 @@
 
 #![allow(dead_code)]
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::HashMap;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -55,11 +55,19 @@ pub const PANIC: &str = "!panic";
 /// A user whose app rows hold this makes the source read a missing table.
 pub const MISSING: &str = "!missing";
 
-/// How many times the source was asked, in this process.
-pub static CALLS: AtomicUsize = AtomicUsize::new(0);
+/// How many times the source was asked for each user, in this process.
+static CALLS: std::sync::Mutex<Option<HashMap<UserId, usize>>> = std::sync::Mutex::new(None);
 
-pub fn calls() -> usize {
-    CALLS.load(Ordering::SeqCst)
+/// How many times the source was asked for `uid`.
+pub fn calls(uid: UserId) -> usize {
+    let calls = CALLS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    calls
+        .as_ref()
+        .and_then(|m| m.get(&uid))
+        .copied()
+        .unwrap_or(0)
 }
 
 /// Reads `psrc_app_grant` on the asked pool, as an app's source would.
@@ -68,7 +76,14 @@ pub struct AppGrants;
 #[async_trait::async_trait]
 impl PermissionSource for AppGrants {
     async fn codenames(&self, q: &GrantQuery<'_>) -> Result<Vec<String>, TenancyError> {
-        CALLS.fetch_add(1, Ordering::SeqCst);
+        let mut calls = CALLS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *calls
+            .get_or_insert_with(HashMap::new)
+            .entry(q.user())
+            .or_default() += 1;
+        drop(calls);
         let rows = AppGrant::objects()
             .filter("user_id", q.user().get())
             .fetch(q.pool())
@@ -191,10 +206,10 @@ pub async fn inactive_user_asks_no_source<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let pool = prepare(tt).await;
     let uid = user(&pool, false, false).await;
     app_grant(&pool, uid, "psrc_doc.view").await;
-    let before = calls();
+    let before = calls(uid);
     assert!(!has_perm(uid, "psrc_doc.view", &pool).await.unwrap());
     assert_eq!(
-        calls(),
+        calls(uid),
         before,
         "the source is not asked for an inactive user"
     );
@@ -276,10 +291,10 @@ pub async fn a_request_asks_the_source_once<DB: TenantDb>(tt: &TwoTenants<DB>) {
     };
     let (base, status) = count(open).await;
     assert_eq!(status, StatusCode::OK);
-    let before = calls();
+    let before = calls(uid);
     let (with_perms, status) = count(gated(&pool, uid)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(calls() - before, 1, "one source call");
+    assert_eq!(calls(uid) - before, 1, "one source call");
     assert_eq!(with_perms - base, 2, "the statement and the source's query");
     let none = user(&pool, true, false).await;
     assert_eq!(list(&gated(&pool, none)).await, StatusCode::FORBIDDEN);

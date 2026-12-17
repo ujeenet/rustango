@@ -24,6 +24,14 @@ fn help() -> Vec<String> {
 
 #[tokio::test]
 async fn the_source_is_set_once_before_the_first_read() {
+    // Building an admin, which asks which tables are read-only, fixes nothing.
+    #[cfg(all(feature = "admin", feature = "sqlite"))]
+    {
+        let pool = rustango::sql::Pool::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let _admin = rustango::admin::Builder::new(pool).build();
+    }
     // The Cli installs its source before the verb runs.
     Cli::new()
         .tenancy()
