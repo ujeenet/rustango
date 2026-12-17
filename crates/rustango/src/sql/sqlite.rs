@@ -24,9 +24,19 @@ use super::writers::{
 use super::{CompiledStatement, Dialect, DialectKind, SqlError, TableTarget};
 use crate::query::{DateKind, DateTimeKind};
 
-/// Copy the WAL into the database and truncate it; gives up at the busy timeout.
+/// Copy what it can of the WAL into the database, taking no write lock.
 #[cfg(feature = "sqlite")]
-pub(crate) const WAL_CHECKPOINT_SQL: &str = "PRAGMA wal_checkpoint(TRUNCATE)";
+pub(crate) const WAL_CHECKPOINT_PASSIVE_SQL: &str = "PRAGMA wal_checkpoint(PASSIVE)";
+/// Copy all of the WAL and truncate it; holds writers back until the busy timeout.
+#[cfg(feature = "sqlite")]
+pub(crate) const WAL_CHECKPOINT_TRUNCATE_SQL: &str = "PRAGMA wal_checkpoint(TRUNCATE)";
+#[cfg(feature = "sqlite")]
+pub(crate) const JOURNAL_MODE_SQL: &str = "PRAGMA journal_mode";
+#[cfg(feature = "sqlite")]
+pub(crate) const LOCKING_MODE_SQL: &str = "PRAGMA locking_mode";
+/// `journal_size_limit` under WAL, and the size past which the checkpoint truncates.
+#[cfg(feature = "sqlite")]
+pub(crate) const WAL_SIZE_LIMIT: u64 = 64 << 20;
 
 /// The `strftime` format for the one text shape a SQLite datetime
 /// column may hold.

@@ -200,19 +200,23 @@ die letzten Commits verlieren, beschädigt die Datei aber nicht. Setzen Sie
 **Die Speicherstatistik von SQLite ist aus.** Ist sie an, nimmt jede
 Speicheranforderung von SQLite eine Sperre, die der ganze Prozess teilt,
 und ein ausgelasteter Listen-Endpunkt wartet die meiste Zeit darauf.
-rustango schaltet sie vor der ersten Verbindung ab. Setzen Sie
-`sqlite_memory_stats = true`, wenn Sie `sqlite3_memory_used` lesen. Hat
-etwas anderes SQLite zuerst geöffnet, lässt sich das nicht mehr ändern und
-bleibt, wie es war.
+rustango schaltet sie beim Start ab, in `configure_pools` (das
+`Cli::with_settings` aufruft), sofern noch kein SQLite-Pool geöffnet war.
+Setzen Sie `sqlite_memory_stats = true`, wenn Sie `sqlite3_memory_used`
+lesen. Eine App, die SQLite vorher selbst öffnet oder `configure_pools` nie
+aufruft, kann SQLite stattdessen mit
+`LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0` bauen.
 
-**Ein dateibasierter SQLite-Pool checkpointet sein WAL jede Sekunde.** Bei
-dauernden Schreibzugriffen findet der eigene Checkpoint von SQLite nie
-einen Moment, das WAL zurückzusetzen, und die Datei wächst ohne Grenze.
-Der Checkpoint des Pools kopiert das WAL in die Datenbank und kürzt es,
-über eine eigene Verbindung. Er wartet höchstens 100 ms auf andere
-Verbindungen und versucht es sonst beim nächsten Takt wieder.
-Tenant-Pools auf SQLite tun dasselbe und nutzen WAL und `synchronous` wie
-der Registry-Pool.
+**Ein dateibasierter SQLite-Pool checkpointet sein WAL.** Bei dauernden
+Schreibzugriffen findet der eigene Checkpoint von SQLite nie einen Moment,
+das WAL zurückzusetzen, und die Datei wächst ohne Grenze. Jede Sekunde,
+solange das WAL über 4 MB liegt, kopiert der Pool es in die Datenbank, ohne
+die Schreibsperre zu nehmen. Ab 64 MB (dem `journal_size_limit`, das er
+setzt) kürzt er das WAL stattdessen: das hält Schreibzugriffe höchstens
+100 ms auf, und ein blockiertes Kürzen wird beim nächsten Takt wiederholt.
+Das kostet eine Verbindung und einen Thread pro Pool, solange geschrieben
+wird; die Verbindung schließt nach 30 untätigen Takten. Tenant-Pools auf
+SQLite tun dasselbe und nutzen WAL und `synchronous` wie der Registry-Pool.
 
 **PostgreSQL und MySQL** erzwingen beide ein serverseitiges
 Verbindungslimit. Bemessen Sie Ihre Pools an diesem Budget über alle

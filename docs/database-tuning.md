@@ -188,18 +188,22 @@ acknowledged write must survive a power cut.
 
 **SQLite's memory statistics are off.** With them on, every SQLite
 allocation takes one lock shared by the whole process, and a busy list
-endpoint spends most of its time waiting on it. rustango turns them off
-before the first connection opens. Set `sqlite_memory_stats = true` if you
-read `sqlite3_memory_used`. If something else opened SQLite first, the
-setting cannot change and is left as it was.
+endpoint spends most of its time waiting on it. rustango turns them off at
+boot, in `configure_pools` (which `Cli::with_settings` calls), unless a
+SQLite pool was opened before. Set `sqlite_memory_stats = true` if you read
+`sqlite3_memory_used`. An app that opens SQLite itself before that, or never
+calls `configure_pools`, can build SQLite with
+`LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0` instead.
 
-**A file-backed SQLite pool checkpoints its WAL every second.** Under
-steady writes SQLite's own checkpoint never finds a moment to reset the
-WAL, so the file grows without limit. The pool's checkpoint copies the WAL
-into the database and truncates it, on its own connection. It waits at most
-100 ms for other connections and otherwise tries again on the next tick.
-Tenant pools on SQLite do the same, and use WAL and `synchronous` like the
-registry pool.
+**A file-backed SQLite pool checkpoints its WAL.** Under steady writes
+SQLite's own checkpoint never finds a moment to reset the WAL, so the file
+grows without limit. Every second, while the WAL is over 4 MB, the pool
+copies it into the database without taking the write lock. Past 64 MB (the
+`journal_size_limit` it sets) it truncates the WAL instead: that holds
+writers back for at most 100 ms, and a busy truncate is retried on the next
+tick. It costs one connection and one thread per pool while writes happen;
+the connection closes after 30 idle ticks. Tenant pools on SQLite do the
+same, and use WAL and `synchronous` like the registry pool.
 
 **PostgreSQL and MySQL** both enforce a server-side connection limit.
 Size your pools against that budget across all replicas, and remember

@@ -900,8 +900,8 @@ pub struct PoolTuning {
     /// SQLite `synchronous` pragma. `None` means `Normal` under WAL (a power
     /// cut can lose the last commits, a crash cannot) and SQLite's `Full` otherwise.
     pub sqlite_synchronous: Option<SqliteSynchronous>,
-    /// Keep SQLite's memory statistics on. Off by default: every SQLite
-    /// allocation then skips one process-wide lock.
+    /// Keep SQLite's memory statistics on. Off by default, set by
+    /// [`configure_pools`]: every SQLite allocation then skips one process-wide lock.
     pub sqlite_memory_stats: bool,
     /// How often a file-backed SQLite pool checkpoints its WAL. `None` means
     /// every second; without it sustained writes grow the WAL without bound.
@@ -912,7 +912,7 @@ pub struct PoolTuning {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SqliteCheckpoint {
-    /// Checkpoint and truncate the WAL this often.
+    /// Look at the WAL this often: copy it past 4 MB, truncate it past 64 MB.
     Every(Duration),
     /// No background checkpoint: only SQLite's own, which cannot reset a busy WAL.
     Off,
@@ -992,8 +992,17 @@ static POOLS_BEFORE_CONFIG: std::sync::atomic::AtomicUsize = std::sync::atomic::
 ///
 /// Env vars beat the values passed here, so a deploy can override
 /// without a config change.
+///
+/// With `sqlite`, the first call also turns SQLite's memory statistics off
+/// (unless [`PoolTuning::sqlite_memory_stats`]), so call it at boot before
+/// anything uses SQLite. If rustango has opened SQLite already it skips that.
 pub fn configure_pools(from_settings: PoolTuning) -> bool {
-    let installed = TUNING.set(merge_env_over(from_settings)).is_ok();
+    let merged = merge_env_over(from_settings);
+    let installed = TUNING.set(merged).is_ok();
+    #[cfg(feature = "sqlite")]
+    if installed {
+        super::sqlite_memstatus::configure_at_boot(merged.sqlite_memory_stats);
+    }
     let missed = POOLS_BEFORE_CONFIG.load(std::sync::atomic::Ordering::Relaxed);
     if installed && missed > 0 {
         tracing::warn!(
@@ -1261,12 +1270,10 @@ pub(crate) fn mysql_connect_options(
 ///   quietly falls back to MEMORY mode.
 /// - `synchronous` from [`PoolTuning::sqlite_synchronous`], else
 ///   `NORMAL` under WAL: commits skip the per-commit `fsync`.
-///
 /// - `journal_size_limit` under WAL, so a reset WAL file shrinks back.
 ///
-/// It also turns SQLite's memory statistics off once per process, unless
-/// [`PoolTuning::sqlite_memory_stats`] keeps them. Registry and tenant pools
-/// both come through here.
+/// Registry and tenant pools both come through here. Once this has run,
+/// [`configure_pools`] leaves SQLite's memory statistics alone.
 ///
 /// The URL passes through `ensure_sqlite_rwc_default` first, so a
 /// missing file is created on connect.
@@ -1277,14 +1284,9 @@ pub(crate) fn mysql_connect_options(
 pub(crate) fn sqlite_connect_options(
     url: &str,
 ) -> Result<sqlx::sqlite::SqliteConnectOptions, sqlx::Error> {
-    let t = current_tuning();
-    super::sqlite_memstatus::configure(t.sqlite_memory_stats);
-    sqlite_options_with(url, t.sqlite_synchronous)
+    super::sqlite_memstatus::note_sqlite_used();
+    sqlite_options_with(url, current_tuning().sqlite_synchronous)
 }
-
-/// The WAL file size SQLite truncates back to after a reset.
-#[cfg(feature = "sqlite")]
-const WAL_SIZE_LIMIT: &str = "67108864";
 
 #[cfg(feature = "sqlite")]
 fn sqlite_options_with(
@@ -1300,7 +1302,10 @@ fn sqlite_options_with(
     if wal {
         opts = opts
             .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-            .pragma("journal_size_limit", WAL_SIZE_LIMIT);
+            .pragma(
+                "journal_size_limit",
+                super::sqlite::WAL_SIZE_LIMIT.to_string(),
+            );
     }
     if let Some(s) = sync.or(wal.then_some(SqliteSynchronous::Normal)) {
         opts = opts.synchronous(s.into());

@@ -201,18 +201,23 @@ derniers commits, sans corrompre le fichier. Choisissez `full` si chaque
 **Les statistiques mémoire de SQLite sont désactivées.** Activées, chaque
 allocation de SQLite prend un verrou partagé par tout le processus, et un
 endpoint de liste chargé passe l'essentiel de son temps à l'attendre.
-rustango les désactive avant la première connexion. Mettez
-`sqlite_memory_stats = true` si vous lisez `sqlite3_memory_used`. Si autre
-chose a ouvert SQLite avant, le réglage ne peut plus changer et reste tel
-quel.
+rustango les désactive au démarrage, dans `configure_pools` (qu'appelle
+`Cli::with_settings`), sauf si un pool SQLite a déjà été ouvert. Mettez
+`sqlite_memory_stats = true` si vous lisez `sqlite3_memory_used`. Une
+application qui ouvre SQLite elle-même avant, ou qui n'appelle jamais
+`configure_pools`, peut compiler SQLite avec
+`LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0`.
 
-**Un pool SQLite sur fichier fait un checkpoint de son WAL chaque
-seconde.** Sous des écritures continues, le checkpoint de SQLite ne trouve
-jamais de moment pour réinitialiser le WAL, et le fichier grossit sans
-limite. Le checkpoint du pool copie le WAL dans la base et le tronque, sur
-sa propre connexion. Il attend au plus 100 ms les autres connexions, sinon
-il réessaie au tour suivant. Les pools de tenants sur SQLite font de même,
-et utilisent WAL et `synchronous` comme le pool du registre.
+**Un pool SQLite sur fichier fait des checkpoints de son WAL.** Sous des
+écritures continues, le checkpoint de SQLite ne trouve jamais de moment
+pour réinitialiser le WAL, et le fichier grossit sans limite. Chaque
+seconde, tant que le WAL dépasse 4 Mo, le pool le copie dans la base sans
+prendre le verrou d'écriture. Au-delà de 64 Mo (le `journal_size_limit`
+qu'il fixe), il tronque le WAL : cela retient les écritures au plus 100 ms,
+et une troncature bloquée est retentée au tour suivant. Cela coûte une
+connexion et un thread par pool tant qu'il y a des écritures ; la connexion
+se ferme après 30 tours inactifs. Les pools de tenants sur SQLite font de
+même, et utilisent WAL et `synchronous` comme le pool du registre.
 
 **PostgreSQL et MySQL** imposent tous deux une limite de connexions côté
 serveur. Dimensionnez vos pools dans ce budget, toutes répliques
