@@ -325,12 +325,12 @@ de base de datos dentro de cada worker, no una vez para todos.**
 
 Dos costes aparecen en cada app de Rust: el renderizado de Tera (cerca del
 18–20 % de la CPU en las páginas sin caché) y malloc de glibc (cerca del 12 %).
-Un asignador más rápido como mimalloc o jemalloc podría reducir el segundo;
-no está probado.
-Los proyectos de `cargo rustango new` usan mimalloc con la feature `mimalloc`,
+Un asignador más rápido como mimalloc o jemalloc puede reducir el segundo.
+El binario del servidor de los proyectos de `cargo rustango new` usa mimalloc con la feature `mimalloc`,
 activa por defecto; quítela de `default` para usar el asignador del sistema.
 En una medición ruidosa en macOS redujo la CPU por petición plaintext/JSON
-un 17 % aprox. (de 21 a 17,5 µs) con 2–3 MiB más de RSS.
+un 17 % aprox. (de 21 a 17,5 µs) con 2–3 MiB más de RSS. La ganancia en Linux (glibc) aún no está
+medida.
 
 ### Runtimes interpretados (ronda 1)
 

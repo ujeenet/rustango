@@ -8,7 +8,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - Faster request path: the CSP nonce comes from a thread-local CSPRNG and is drawn only when read, security headers are parsed once at mount, and the security-header, CSP-nonce, request-id and panic-guard layers are plain tower services with no boxed future or service clone per request.
 - The server builds its routes once instead of per request, the access log and request span are plain tower services, a disabled span reads no clock, and `Shutdown` costs one reference count per request.
-- `cargo rustango new` projects use mimalloc as the global allocator through a `mimalloc` feature, on by default.
+- The server binary of `cargo rustango new` projects uses mimalloc as the global allocator through a `mimalloc` feature, on by default.
 
 ## [0.96.0] — 2026-12-16
 

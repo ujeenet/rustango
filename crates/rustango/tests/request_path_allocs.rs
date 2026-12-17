@@ -178,9 +178,8 @@ fn the_access_log_allocates_only_its_tenant_slot() {
     let bare = request_allocs(app().layer(tower::layer::util::Identity::new()));
     let logged = request_allocs(app().access_log(AccessLogLayer::default()));
     assert_eq!(
-        logged - bare,
-        1,
-        "the access log allocated {} times",
-        logged - bare
+        logged,
+        bare + 1,
+        "the access log allocated {logged} vs {bare}"
     );
 }

@@ -155,7 +155,8 @@ untouched.
 
 ## Unreleased
 
-- `TracingService`'s response future is the named `tracing_layer::TracingFuture`, not a boxed one. New projects from `cargo rustango new` use mimalloc through a default `mimalloc` feature; remove it from `default` for the system allocator.
+- `TracingService`'s response future is the named `tracing_layer::TracingFuture`, not a boxed one. New projects from `cargo rustango new` use mimalloc in the server binary through a default `mimalloc` feature; remove it from `default` for the system allocator.
+- The server builds route layers once per route, not per request: a per-request layer that kept state across requests (e.g. `ConcurrencyLimitLayer`) now actually shares it.
 - **SSO provider rows have a `pages` column** (`SsoProvider`, `SharedSsoProvider`, `SsoSharedOverride`), and `SharedSsoProvider` a `central_callback` column. Run `makemigrations` and `migrate`; engine v2 runs the system steps `rustango_sso_provider_pages`, `rustango_sso_policy_pages`, `rustango_tenancy_sso_registry_pages` and `rustango_tenancy_sso_registry_central`. Until then every row is offered on every page. Struct literals need the fields (`..::new(..)` covers it); `ResolvedProvider` gains `label`, `sort_order` and `pages`, `SharedOverride` gains `pages`, `OAuth2Flow` gains `page`, `HandoffError` gains variants.
 - A sign-in page is a `LoginPage`, not a string: `MemberAuthConfig::with_page(LoginPage::new("staff")?)`, and `list_providers` / `resolve_provider` / `redeem_app_code` take one. `SsoSignIn.identity` is an `Option` (none after a central sign-in). `HostError::IsCentralSso` is new.
 - **`tenancy::sso` is gated on `tenancy` + `sso`, not `admin-sso`.** A build with `tenancy` and `sso` but no `admin-sso` now has the `SharedSsoProvider` model, so its registry gets the `rustango_shared_sso_providers` table on the next `migrate-registry` (engine v2: the `rustango_tenancy_sso_registry` step); boot waits for it.

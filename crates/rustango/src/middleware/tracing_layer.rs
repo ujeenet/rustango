@@ -128,7 +128,7 @@ impl<S> tower::Layer<S> for TracingLayer {
 /// It holds the inner service directly and calls it in `call`, so no
 /// clone per request. Do not wrap it in a lock: that would only add
 /// contention on every request.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct TracingService<S> {
     inner: S,
     redact_query_params: std::sync::Arc<crate::secret_keys::SecretNames>,
@@ -162,11 +162,18 @@ where
 
 pin_project_lite::pin_project! {
     /// The response future of [`TracingService`]: no box per request.
+    #[must_use = "futures do nothing unless polled"]
     pub struct TracingFuture<F> {
         #[pin]
         inner: tracing::instrument::Instrumented<
             crate::middleware::after::After<F, Option<Instant>, Response<Body>>,
         >,
+    }
+}
+
+impl<F> std::fmt::Debug for TracingFuture<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TracingFuture").finish_non_exhaustive()
     }
 }
 

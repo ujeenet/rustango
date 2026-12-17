@@ -498,8 +498,8 @@ pub fn dockerfile_prod(name: &str, template: Template, engine: Engine) -> String
 #
 {keys_note}
 #
-# Pick a non-default backend at build time:
-#   docker build --build-arg FEATURES=sqlite --build-arg NO_DEFAULT=1 .
+# Pick a non-default backend at build time (NO_DEFAULT drops mimalloc unless listed):
+#   docker build --build-arg FEATURES=sqlite,mimalloc --build-arg NO_DEFAULT=1 .
 
 FROM rust:1-bookworm AS builder
 # The image's own toolchain, not rust-toolchain.toml's `stable`.

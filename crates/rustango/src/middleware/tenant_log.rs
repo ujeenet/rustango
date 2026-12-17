@@ -71,10 +71,7 @@ pub async fn scope<F, T>(fut: F) -> T
 where
     F: Future<Output = T>,
 {
-    if TENANT.try_with(|_| ()).is_ok() {
-        return fut.await;
-    }
-    TENANT.scope(Arc::new(OnceLock::new()), fut).await
+    TENANT.scope(slot(), fut).await
 }
 
 /// The open scope's slot, else a fresh one for a new scope.
