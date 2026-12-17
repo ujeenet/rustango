@@ -239,9 +239,16 @@ impl<DB: Database> DbPoolOptions<DB> {
 
 /// `true` for SQLite options whose database lives only in memory: it is
 /// gone once its last connection closes.
-fn in_memory<O: sqlx::ConnectOptions>(options: &O) -> bool {
-    let url = options.to_url_lossy();
-    url.scheme() == "sqlite" && url.query_pairs().any(|(k, v)| k == "mode" && v == "memory")
+fn in_memory<O: 'static>(options: &O) -> bool {
+    #[cfg(feature = "sqlite")]
+    if let Some(o) =
+        (options as &dyn std::any::Any).downcast_ref::<sqlx::sqlite::SqliteConnectOptions>()
+    {
+        // sqlx has no getter, and `to_url_lossy` panics on in-memory options.
+        return format!("{o:?}").contains("in_memory: true");
+    }
+    let _ = options;
+    false
 }
 
 /// Open connections, counted on create and on drop.
@@ -1298,3 +1305,16 @@ macro_rules! conn_executor {
 conn_executor!("postgres", sqlx::Postgres);
 conn_executor!("mysql", sqlx::MySql);
 conn_executor!("sqlite", sqlx::Sqlite);
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use sqlx::sqlite::SqliteConnectOptions;
+
+    #[test]
+    fn in_memory_sqlite_options_are_recognised() {
+        let parse = |url: &str| url.parse::<SqliteConnectOptions>().unwrap();
+        assert!(super::in_memory(&parse("sqlite::memory:")));
+        assert!(super::in_memory(&parse("sqlite://named.db?mode=memory")));
+        assert!(!super::in_memory(&parse("sqlite://file.db")));
+    }
+}
