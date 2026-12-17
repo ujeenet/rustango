@@ -351,7 +351,7 @@ storage = ["_async_trait", "dep:bytes"]
 scheduler = []
 
 # Models for tables known only at runtime: reflected or from a checked spec.
-dyn_models = []
+dyn_models = ["forms", "_async_trait"]
 
 # Secrets manager (`rustango::crypto::secrets`) — Secrets trait + EnvSecrets +
 # InMemorySecrets. Vault / AWS / GCP plug in via the trait.

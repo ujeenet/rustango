@@ -327,7 +327,7 @@ async fn tag_unmatched(res: Response) -> Response {
 }
 
 /// The framework's `404` for a path nothing serves: empty until rendered.
-#[cfg(feature = "tenancy")]
+#[cfg(any(feature = "tenancy", feature = "dyn_models"))]
 pub(crate) fn not_found_response() -> Response {
     tagged(
         StatusCode::NOT_FOUND.into_response(),
