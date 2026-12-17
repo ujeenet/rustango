@@ -53,6 +53,7 @@ pub mod pg;
 
 mod init;
 pub use init::{JobsInit, JobsInitError};
+
 /// The sealed payload envelope a database queue stores.
 pub(crate) mod sealed;
 
