@@ -686,6 +686,7 @@ que les réponses affichent et que les bodies peuvent écrire. Chaque autre mét
 | `read_only()` | GET uniquement. |
 | `allow_anonymous()` | Les écritures sans codename sont voulues ; sans lui, le montage est refusé. |
 | `accept_forms()` | Lit aussi les corps urlencoded (par défaut : JSON seul, sinon `415`). |
+| `strict_bodies(true)` | Un corps d'écriture (JSON ou formulaire) avec une clé de premier niveau inconnue ou en lecture seule donne un `400` qui nomme chaque clé (par défaut : ignorées). Les clés dans un champ JSON ne sont pas vérifiées. |
 | `permissions(ViewSetPerms::default().with_list(…))` / `permissions_for_model::<T>()` | Barrières de codename par action ; les deux exigent `tenancy`. |
 | `cursor_pagination("id")` / `cursor_pagination_desc("id")` | Pagination par keyset (saute `COUNT(*)`). Toute colonne NOT NULL totalement ordonnée : entier, horodatage, date, uuid ou chaîne. |
 | `limit_offset_pagination()` | Fenêtrage `?limit=&offset=`. |

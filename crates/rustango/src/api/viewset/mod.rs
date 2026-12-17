@@ -952,6 +952,8 @@ pub struct ViewSet {
     related_filters: Vec<(String, std::sync::Arc<dyn ViewSetFilter>)>,
     /// The write bodies it reads. See [`ViewSet::accept_forms`].
     bodies: Bodies,
+    /// Refuse write bodies with unknown or read-only keys. See [`ViewSet::strict_bodies`].
+    strict_bodies: bool,
     /// FK joins a serializer render loads. See [`ViewSet::select_related`].
     related_joins: Vec<crate::core::Join>,
     /// Relations a serializer's `many` fields load. See [`ViewSet::prefetch_related`].
@@ -1063,6 +1065,7 @@ impl ViewSet {
             view_hook_scan_cap: crate::query::list_params::DEFAULT_VIEW_HOOK_SCAN_CAP,
             related_filters: Vec::new(),
             bodies: Bodies::Json,
+            strict_bodies: false,
             related_joins: Vec::new(),
             prefetch: Vec::new(),
         };
@@ -1590,6 +1593,16 @@ impl ViewSet {
     #[must_use]
     pub fn accept_forms(mut self) -> Self {
         self.bodies = Bodies::JsonOrForm;
+        self
+    }
+
+    /// `true` answers `400` to a write body (JSON or form: create, update, PATCH)
+    /// whose top-level keys are unknown or read-only, naming each key.
+    /// Off by default: such keys are ignored. Keys inside a JSON field
+    /// are not checked.
+    #[must_use]
+    pub fn strict_bodies(mut self, on: bool) -> Self {
+        self.strict_bodies = on;
         self
     }
 
@@ -2456,6 +2469,20 @@ fn json_form_errors(errs: &crate::forms::FormErrors) -> Response {
 
 /// [`json_form_errors`] with its own message.
 fn json_form_errors_msg(message: &str, errs: &crate::forms::FormErrors) -> Response {
+    crate::http::api_errors::ApiError::validation(message)
+        .with_details(form_errors_details(errs))
+        .into_response()
+}
+
+/// The `400` of a strict body, with each offending key in `details`.
+fn strict_refusal(message: &str, errs: &crate::forms::FormErrors) -> Response {
+    crate::http::api_errors::ApiError::bad_request(message)
+        .with_details(form_errors_details(errs))
+        .into_response()
+}
+
+/// The `details` object of a field-error response.
+fn form_errors_details(errs: &crate::forms::FormErrors) -> Value {
     let mut map = serde_json::Map::new();
     for (field, msgs) in errs.fields() {
         map.insert(field.clone(), json!(msgs));
@@ -2463,9 +2490,7 @@ fn json_form_errors_msg(message: &str, errs: &crate::forms::FormErrors) -> Respo
     if !errs.non_field().is_empty() {
         map.insert("non_field_errors".to_owned(), json!(errs.non_field()));
     }
-    crate::http::api_errors::ApiError::validation(message)
-        .with_details(Value::Object(map))
-        .into_response()
+    Value::Object(map)
 }
 
 /// Rename inbound form keys from serializer field names to model
@@ -2805,6 +2830,45 @@ impl WriteSet {
             return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
         }
         Ok(())
+    }
+
+    /// With `strict_bodies`, the top-level body keys this write would not
+    /// read. One message for all, so a refusal does not say which columns exist.
+    fn strict_offenders(
+        &self,
+        state: &ViewSetState,
+        form: &BodyMap,
+        kind: crate::core::WriteKind,
+    ) -> crate::forms::FormErrors {
+        let mut errs = crate::forms::FormErrors::default();
+        if !state.vs.strict_bodies {
+            return errs;
+        }
+        let types = body_types(state);
+        for key in form.keys() {
+            let read = types
+                .field(key)
+                .is_some_and(|f| self.is_writable(f.name) && f.accepts_input(kind));
+            // A codename-locked key has its own refusal (403).
+            if !read && !self.perm_locked.keys.iter().any(|n| n == key) {
+                errs.add(key, "unknown or read-only field");
+            }
+        }
+        errs
+    }
+
+    /// The `400` for [`Self::strict_offenders`], if there are any.
+    fn refuse_strict(
+        &self,
+        state: &ViewSetState,
+        form: &BodyMap,
+        kind: crate::core::WriteKind,
+    ) -> Result<(), Response> {
+        let errs = self.strict_offenders(state, form, kind);
+        if errs.fields().is_empty() {
+            return Ok(());
+        }
+        Err(strict_refusal("invalid input", &errs))
     }
 
     /// `true` when `form` carries a field this principal may not write.
@@ -4850,6 +4914,9 @@ async fn create_one(
     if let Err(resp) = write_set.refuse_perm_locked(json) {
         return resp;
     }
+    if let Err(resp) = write_set.refuse_strict(state, form, crate::core::WriteKind::Insert) {
+        return resp;
+    }
     if let Err(resp) = serializer_validate(state, json, None) {
         return resp;
     }
@@ -4922,6 +4989,25 @@ async fn create_many(
     // Atomic validation: collect every (columns, values) up front
     // so a bad row near the end of the list doesn't leave half the
     // INSERTs committed: validate the whole list before any save.
+    // Strict bodies: every bad entry is named, not only the first.
+    let mut bad = crate::forms::FormErrors::default();
+    let mut bad_rows = Vec::new();
+    for (i, (row, _)) in rows.iter().enumerate() {
+        let errs = write_set.strict_offenders(state, row, crate::core::WriteKind::Insert);
+        for (key, msgs) in errs.fields() {
+            for m in msgs {
+                bad.add(format!("{i}.{key}"), m.clone());
+            }
+            bad_rows.push(i.to_string());
+        }
+    }
+    if !bad.fields().is_empty() {
+        bad_rows.dedup();
+        return strict_refusal(
+            &format!("invalid input in bulk entries {}", bad_rows.join(", ")),
+            &bad,
+        );
+    }
     let mut prepared: Vec<(Vec<(&'static str, SqlValue)>, RoutingClaims)> =
         Vec::with_capacity(rows.len());
     for (i, (row, json)) in rows.iter().enumerate() {
@@ -5219,6 +5305,9 @@ async fn update_inner(
     };
     let json = write_json(&state, &form, json);
     if let Err(resp) = write_set.refuse_perm_locked(&json) {
+        return resp;
+    }
+    if let Err(resp) = write_set.refuse_strict(&state, &form, crate::core::WriteKind::Update) {
         return resp;
     }
 
