@@ -24,7 +24,7 @@ use tower::ServiceExt as _;
 const PASSWORD: &str = "admin-staff-tri-pw-1";
 
 #[derive(Model, Debug, Clone)]
-#[rustango(table = "ast_note", audit(track = "body"))]
+#[rustango(table = "ast_note", audit(track = "body"), admin(actions = "delete_selected"))]
 #[allow(dead_code)]
 pub struct Note {
     #[rustango(primary_key)]
