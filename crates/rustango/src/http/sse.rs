@@ -439,16 +439,8 @@ mod pg {
     }
 
     async fn listen(pg: &crate::sql::PgPool, channel: &str) -> Result<PgListener, BusError> {
-        // A listener keeps its own connection: a private one-connection sqlx
-        // pool on the same options and hook, which it also reconnects through.
-        let mut own = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(1)
-            .max_lifetime(None)
-            .idle_timeout(None);
-        if let Some(hook) = pg.after_connect_hook() {
-            own = own.after_connect(move |conn, _| hook(conn));
-        }
-        let own = own.connect_lazy_with((*pg.connect_options()).clone());
+        // A listener keeps its own connection, on the pool's options and hook.
+        let own = crate::sql::pg_listener_pool(pg);
         let mut listener = PgListener::connect_with(&own)
             .await
             .map_err(|e| BusError::Db(e.to_string()))?;

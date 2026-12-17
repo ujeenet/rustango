@@ -1035,6 +1035,20 @@ fn without_database(url: &str) -> String {
     }
 }
 
+/// A one-connection sqlx pool on `pg`'s options and hook: sqlx opens a
+/// `PgListener` only from its own pool, which it also reconnects through.
+#[cfg(all(feature = "postgres", feature = "sse"))]
+pub(crate) fn pg_listener_pool(pg: &super::PgPool) -> sqlx::PgPool {
+    let mut own = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .max_lifetime(None)
+        .idle_timeout(None);
+    if let Some(hook) = pg.after_connect_hook() {
+        own = own.after_connect(move |conn, _| hook(conn));
+    }
+    own.connect_lazy_with((*pg.connect_options()).clone())
+}
+
 /// The admin's Postgres options: `database`, else the maintenance one;
 /// no statement is logged, not even a slow one.
 #[cfg(feature = "postgres")]

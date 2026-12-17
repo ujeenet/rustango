@@ -66,6 +66,8 @@ mod pool;
 pub(crate) use pool::mysql_connect_options;
 #[cfg(all(feature = "postgres", feature = "tenancy"))]
 pub(crate) use pool::pg_dial_host;
+#[cfg(all(feature = "postgres", feature = "sse"))]
+pub(crate) use pool::pg_listener_pool;
 pub(crate) mod postgres;
 #[cfg(feature = "tenancy")]
 mod postgres_logins;
