@@ -405,6 +405,11 @@ impl<DB: TenantDb> TwoTenants<DB> {
     }
 }
 
+/// The schema fixture's tenant role secret: a child process given it as
+/// `RUSTANGO_TENANT_ROLE_SECRET` (base64) derives the same logins.
+#[cfg(feature = "postgres")]
+pub const ROLE_SECRET: &[u8; 32] = b"two-tenants-fixture-role-secret!";
+
 #[cfg(feature = "postgres")]
 impl TwoTenants<crate::sql::sqlx::Postgres> {
     /// Schema mode: both tenants are schemas of one scratch database, with
@@ -438,9 +443,7 @@ impl TwoTenants<crate::sql::sqlx::Postgres> {
             return Ok(None);
         }
         // A fixed key, so the tenants' login roles never write a dev key file.
-        let secret = crate::auth::signed_cookie::SessionSecret::from_bytes(
-            b"two-tenants-fixture-role-secret!".to_vec(),
-        );
+        let secret = crate::auth::signed_cookie::SessionSecret::from_bytes(ROLE_SECRET.to_vec());
         let pools = TenantPools::new(
             <crate::sql::sqlx::Postgres as TenantDb>::connect_registry(db.url()).await?,
         )
