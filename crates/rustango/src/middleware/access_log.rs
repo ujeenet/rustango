@@ -41,7 +41,6 @@ use std::time::Instant;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request};
 use axum::http::Response;
-use axum::middleware::Next;
 use axum::Router;
 
 /// Configuration for the access log middleware. Build it with
@@ -261,19 +260,20 @@ pub(crate) fn mount_observability(
     redact: Vec<String>,
     request_id: Option<crate::middleware::request_id::RequestIdLayer>,
 ) -> Router {
-    use crate::middleware::request_id::RequestIdRouterExt as _;
+    use crate::middleware::request_id::IdLayer;
     // One arm, not two. The span used to fall back to the default
     // list whenever the access log was off, so `[logging]
     // access_log = false` silently narrowed an `[audit]` setting
     // and a configured param was logged in clear text (#1610).
     let span = crate::middleware::tracing_layer::TracingLayer::new().redact(redact);
-    // `None` = the default layer; built here so no caller hand-rolls one.
-    let router = router.request_id(request_id.unwrap_or_default());
-    let router = match access_log {
-        Some(l) => router.access_log(l),
-        None => router,
-    };
-    router.layer(span)
+    // One `Router::layer`: axum boxes and clones each one per request.
+    // Outermost first: span, access log, then the request id.
+    let stack = tower::ServiceBuilder::new()
+        .layer(span)
+        .option_layer(access_log.map(AccessLog::from))
+        // `None` = the default layer; built here so no caller hand-rolls one.
+        .layer(IdLayer::from(request_id.unwrap_or_default()));
+    router.layer(stack)
 }
 
 /// Adds `.access_log(layer)` to a Router.
@@ -284,61 +284,117 @@ pub trait AccessLogRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> AccessLogRouterExt for Router<S> {
     fn access_log(self, layer: AccessLogLayer) -> Self {
-        let names = Arc::new(query_names(&layer.redact_query_params));
-        let cfg = Arc::new(layer);
-        self.layer(axum::middleware::from_fn(
-            move |req: Request<Body>, next: Next| {
-                let cfg = cfg.clone();
-                let names = names.clone();
-                async move { handle(cfg, names, req, next).await }
-            },
-        ))
+        self.layer(AccessLog::from(layer))
     }
 }
 
-async fn handle(
+/// The tower layer behind [`AccessLogRouterExt::access_log`].
+#[derive(Clone)]
+struct AccessLog {
     cfg: Arc<AccessLogLayer>,
     names: Arc<crate::secret_keys::SecretNames>,
-    req: Request<Body>,
-    next: Next,
-) -> Response<Body> {
-    // Skipped paths still run the handler, with no line and no tenant scope.
-    if cfg.is_skipped(req.uri().path()) {
-        return next.run(req).await;
-    }
-    let started = Instant::now();
-    let method = req.method().clone();
-    // `next.run` takes the request; path and query borrow this copy.
-    let uri = req.uri().clone();
-    // Path and query stay separate fields: OpenTelemetry defines
-    // `url.path` as the path alone. Joining them would make a
-    // collector treat every query string as its own path.
-    let path = uri.path();
-    let query = uri
-        .query()
-        .map(|q| redact_query(q, &names))
-        .unwrap_or_default();
-    let ip = if cfg.include_ip {
-        resolve_client_ip(&req, cfg.use_real_ip)
-    } else {
-        None
-    };
+}
 
-    // The handler below resolves the tenant. Hold a slot open across
-    // it so the identity can come back out, and read it *inside* the
-    // scope: a read after the scope future resolves sees nothing.
-    // See `crate::middleware::tenant_log`.
-    let want_tenant = cfg.tenant_field != TenantField::Off;
-    let (response, tenant) = crate::middleware::tenant_log::scope(async {
-        let response = next.run(req).await;
-        let tenant = if want_tenant {
-            crate::middleware::tenant_log::current()
+impl From<AccessLogLayer> for AccessLog {
+    fn from(layer: AccessLogLayer) -> Self {
+        Self {
+            names: Arc::new(query_names(&layer.redact_query_params)),
+            cfg: Arc::new(layer),
+        }
+    }
+}
+
+impl<S> tower::Layer<S> for AccessLog {
+    type Service = AccessLogService<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        AccessLogService {
+            inner,
+            log: self.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct AccessLogService<S> {
+    inner: S,
+    log: AccessLog,
+}
+
+type Slot = Arc<std::sync::OnceLock<crate::middleware::tenant_log::TenantLabel>>;
+
+/// The request side of one line, held until the response.
+struct Pending {
+    log: AccessLog,
+    started: Instant,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+    ip: Option<std::net::IpAddr>,
+    slot: Slot,
+}
+
+impl<S> tower::Service<Request<Body>> for AccessLogService<S>
+where
+    S: tower::Service<Request<Body>, Response = Response<Body>>,
+{
+    type Response = Response<Body>;
+    type Error = S::Error;
+    type Future = futures_util::future::Either<
+        S::Future,
+        crate::middleware::after::After<
+            tokio::task::futures::TaskLocalFuture<Slot, S::Future>,
+            Pending,
+            Response<Body>,
+        >,
+    >;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: Request<Body>) -> Self::Future {
+        use futures_util::future::Either;
+        let cfg = &self.log.cfg;
+        // Skipped paths still run the handler, with no line and no tenant scope.
+        if cfg.is_skipped(req.uri().path()) {
+            return Either::Left(self.inner.call(req));
+        }
+        let ip = if cfg.include_ip {
+            resolve_client_ip(&req, cfg.use_real_ip)
         } else {
             None
         };
-        (response, tenant)
-    })
-    .await;
+        // The handler below resolves the tenant into this slot; an outer
+        // scope's slot is reused, so nested layers read one tenant.
+        let slot = crate::middleware::tenant_log::slot();
+        let pending = Pending {
+            log: self.log.clone(),
+            started: Instant::now(),
+            method: req.method().clone(),
+            uri: req.uri().clone(),
+            ip,
+            slot: Arc::clone(&slot),
+        };
+        let fut = crate::middleware::tenant_log::TENANT
+            .sync_scope(Arc::clone(&slot), || self.inner.call(req));
+        let fut = crate::middleware::tenant_log::TENANT.scope(slot, fut);
+        Either::Right(crate::middleware::after::After::new(fut, pending, emit))
+    }
+}
+
+/// Emit the line for `p` once the response is known.
+fn emit(p: Pending, response: &mut Response<Body>) {
+    let Pending {
+        log,
+        started,
+        method,
+        uri,
+        ip,
+        slot,
+    } = p;
+    let cfg = &log.cfg;
     let status = response.status().as_u16();
     let elapsed = started.elapsed();
     // `f64` with microsecond precision, matching `tracing_layer`'s
@@ -352,15 +408,28 @@ async fn handle(
 
     let is_error = status >= 400;
     if !cfg.log_success && !is_error {
-        return response;
+        return;
     }
 
-    let tenant = tenant_label(cfg.tenant_field, tenant);
+    // The handler has run, so the slot holds the tenant it resolved.
+    let tenant = tenant_label(cfg.tenant_field, slot.get());
+
+    // Path and query stay separate fields: OpenTelemetry defines
+    // `url.path` as the path alone. Joining them would make a
+    // collector treat every query string as its own path.
+    let path = uri.path();
+    let query = uri
+        .query()
+        .map(|q| redact_query(q, &log.names))
+        .unwrap_or_default();
 
     // Field names are the OpenTelemetry HTTP conventions, same as
     // `tracing_layer`. These lines go straight to a collector, so
     // renaming at the edge would be work every deployment repeats.
-    let client_address = ip.as_deref().unwrap_or("-");
+    let client_address: &dyn std::fmt::Display = match &ip {
+        Some(ip) => ip,
+        None => &"-",
+    };
 
     // `url.query` goes out only when the request had one. OTel says
     // to omit it otherwise, `tracing_layer` does the same, and a
@@ -393,8 +462,6 @@ async fn handle(
     } else {
         emit!(INFO);
     }
-
-    response
 }
 
 /// Render the request's tenant for the log line, or `-` when none
@@ -402,19 +469,20 @@ async fn handle(
 /// that went missing.
 fn tenant_label(
     field: TenantField,
-    tenant: Option<crate::middleware::tenant_log::TenantLabel>,
-) -> String {
-    const NONE: &str = "-";
+    tenant: Option<&crate::middleware::tenant_log::TenantLabel>,
+) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    const NONE: Cow<'static, str> = Cow::Borrowed("-");
     let Some(t) = tenant else {
-        return NONE.to_owned();
+        return NONE;
     };
     match field {
-        TenantField::Off => NONE.to_owned(), // `tenant` is None when Off
-        TenantField::Slug => t.slug,
-        TenantField::Id => t.id.map_or_else(|| NONE.to_owned(), |id| id.to_string()),
+        TenantField::Off => NONE,
+        TenantField::Slug => Cow::Borrowed(&t.slug),
+        TenantField::Id => t.id.map_or(NONE, |id| Cow::Owned(id.to_string())),
         TenantField::Both => match t.id {
-            Some(id) => format!("{}#{id}", t.slug),
-            None => t.slug,
+            Some(id) => Cow::Owned(format!("{}#{id}", t.slug)),
+            None => Cow::Borrowed(&t.slug),
         },
     }
 }
@@ -422,15 +490,14 @@ fn tenant_label(
 /// The client IP for the line. With `use_real_ip` on it is
 /// [`crate::middleware::rate_limit::client_ip`] (a `TrustedRealIp`, else the
 /// socket); off, the socket. Never a raw forwarding header (#1745).
-fn resolve_client_ip(req: &Request, use_real_ip: bool) -> Option<String> {
-    let ip = if use_real_ip {
+fn resolve_client_ip(req: &Request, use_real_ip: bool) -> Option<std::net::IpAddr> {
+    if use_real_ip {
         crate::middleware::real_ip::client_ip(req.extensions(), req.headers())
     } else {
         req.extensions()
             .get::<ConnectInfo<std::net::SocketAddr>>()
             .map(|ci| ci.ip())
-    };
-    ip.map(|ip| ip.to_string())
+    }
 }
 
 /// Query parameters whose values are redacted by default: the shared
@@ -574,17 +641,34 @@ mod tests {
         assert_eq!(resolve_client_ip(&req, true), None);
         req.extensions_mut()
             .insert(ConnectInfo("10.0.0.5:4000".parse::<SocketAddr>().unwrap()));
-        assert_eq!(resolve_client_ip(&req, false).as_deref(), Some("10.0.0.5"));
-        assert_eq!(resolve_client_ip(&req, true).as_deref(), Some("10.0.0.5"));
+        assert_eq!(
+            resolve_client_ip(&req, false)
+                .map(|ip| ip.to_string())
+                .as_deref(),
+            Some("10.0.0.5")
+        );
+        assert_eq!(
+            resolve_client_ip(&req, true)
+                .map(|ip| ip.to_string())
+                .as_deref(),
+            Some("10.0.0.5")
+        );
         req.extensions_mut()
             .insert(crate::middleware::real_ip::TrustedRealIp(
                 "198.51.100.1".parse().unwrap(),
             ));
         assert_eq!(
-            resolve_client_ip(&req, true).as_deref(),
+            resolve_client_ip(&req, true)
+                .map(|ip| ip.to_string())
+                .as_deref(),
             Some("198.51.100.1")
         );
-        assert_eq!(resolve_client_ip(&req, false).as_deref(), Some("10.0.0.5"));
+        assert_eq!(
+            resolve_client_ip(&req, false)
+                .map(|ip| ip.to_string())
+                .as_deref(),
+            Some("10.0.0.5")
+        );
     }
 
     /// With no proxy headers, the ConnectInfo extension wins. This is
@@ -596,7 +680,12 @@ mod tests {
         let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 54321);
         let mut req = Request::builder().uri("/").body(Body::empty()).unwrap();
         req.extensions_mut().insert(ConnectInfo(peer));
-        assert_eq!(resolve_client_ip(&req, false).as_deref(), Some("127.0.0.1"));
+        assert_eq!(
+            resolve_client_ip(&req, false)
+                .map(|ip| ip.to_string())
+                .as_deref(),
+            Some("127.0.0.1")
+        );
     }
 
     #[test]
@@ -971,6 +1060,107 @@ mod observability_mount_tests {
             .keys()
             .cloned()
             .collect()
+    }
+
+    /// Every access-log line of `uris`, one canonical string each: level,
+    /// fields but the duration, and the span names it sits in.
+    async fn access_lines(layer: AccessLogLayer, uris: &[&str]) -> Vec<String> {
+        let buf = crate::testkit::CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(buf.clone())
+            .finish();
+        let _g = tracing::subscriber::set_default(subscriber);
+        let app = mount_observability(
+            Router::new().route("/", get(|| async { "ok" })).route(
+                "/t",
+                get(|| async {
+                    crate::middleware::tenant_log::record("acme", Some(7));
+                    "ok"
+                }),
+            ),
+            Some(layer),
+            default_redact_params(),
+            None,
+        );
+        for uri in uris {
+            let mut req = Request::builder().uri(*uri).body(Body::empty()).unwrap();
+            req.extensions_mut()
+                .insert(ConnectInfo(std::net::SocketAddr::from(([192, 0, 2, 1], 9))));
+            app.clone().oneshot(req).await.expect("router answers");
+        }
+        buf.contents()
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).expect("json line"))
+            .filter(|v| v["target"] == "rustango::access_log")
+            .map(|v| {
+                let mut fields = v["fields"].as_object().expect("fields").clone();
+                assert!(
+                    fields.remove("duration_ms").is_some_and(|d| d.is_f64()),
+                    "{v}"
+                );
+                let spans: Vec<_> = v["spans"]
+                    .as_array()
+                    .map(|a| a.iter().map(|s| s["name"].to_string()).collect())
+                    .unwrap_or_default();
+                format!(
+                    "{} {} spans={spans:?}",
+                    v["level"],
+                    serde_json::Value::Object(fields)
+                )
+            })
+            .collect()
+    }
+
+    /// The access-log lines, byte for byte but the duration: levels,
+    /// fields, redaction, tenant, IP, skips and the slow marker.
+    #[tokio::test]
+    async fn access_log_lines_are_unchanged() {
+        let _l = lock().lock().unwrap_or_else(|e| e.into_inner());
+        let uris = ["/", "/t?password=hunter2&page=2", "/missing", "/health"];
+        let line = |level: &str, slow: bool, path: &str, status: u16, ip: &str, tenant: &str| {
+            let mut fields = serde_json::json!({
+                "http.request.method": "GET",
+                "url.path": path,
+                "http.response.status_code": status,
+                "client.address": ip,
+                "tenant": tenant,
+            });
+            if path == "/t" {
+                fields["url.query"] = "password=[redacted]&page=2".into();
+            }
+            if slow {
+                fields["message"] = "slow request".into();
+            }
+            format!(r#""{level}" {fields} spans=["\"http.request\""]"#)
+        };
+        let ip = "192.0.2.1";
+        let default = access_lines(AccessLogLayer::default().skip_paths(["/health"]), &uris).await;
+        assert_eq!(
+            default,
+            [
+                line("INFO", false, "/", 200, ip, "-"),
+                line("INFO", false, "/t", 200, ip, "acme"),
+                line("WARN", false, "/missing", 404, ip, "-"),
+            ],
+        );
+        let tuned = access_lines(
+            AccessLogLayer::default()
+                .tenant_field(TenantField::Both)
+                .slow_threshold_ms(0)
+                .without_ip(),
+            &uris[1..3],
+        )
+        .await;
+        assert_eq!(
+            tuned,
+            [
+                line("WARN", true, "/t", 200, "-", "acme#7"),
+                line("WARN", true, "/missing", 404, "-", "-"),
+            ],
+        );
+        let errors = access_lines(AccessLogLayer::default().errors_only(), &uris[..3]).await;
+        assert_eq!(errors, [line("WARN", false, "/missing", 404, ip, "-")]);
     }
 
     /// A query string adds `url.query` and changes nothing else (#1493).

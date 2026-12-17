@@ -211,6 +211,14 @@ impl Run {
         if let Some(dir) = dir {
             cmd.env(DIR, dir);
         }
+        // Schema tenants: the child derives the fixture's tenant logins.
+        #[cfg(all(feature = "postgres", feature = "tenancy"))]
+        {
+            use base64::Engine as _;
+            let secret = base64::engine::general_purpose::STANDARD
+                .encode(rustango::testkit::two_tenants::ROLE_SECRET);
+            cmd.env("RUSTANGO_TENANT_ROLE_SECRET", secret);
+        }
         Self {
             child: cmd.spawn().unwrap(),
             out,
@@ -425,7 +433,17 @@ async fn tenancy_workers<DB: rustango::tenancy::TenantDb>(
         .execute(p)
         .await;
     }
-    let before = snapshot(&registry).await;
+    // Schema tenants live in the registry database; their rows are the workers' to write.
+    let tenant_schemas: Vec<String> = [Side::A, Side::B]
+        .iter()
+        .filter_map(|&s| tt.org(s).schema_name.as_ref().map(|n| format!("{n}.")))
+        .collect();
+    let registry_only = |snap: Vec<String>| -> Vec<String> {
+        snap.into_iter()
+            .filter(|l| !tenant_schemas.iter().any(|p| l.starts_with(p.as_str())))
+            .collect()
+    };
+    let before = registry_only(snapshot(&registry).await);
     let mut run = Run::start(
         tt.registry_url(),
         "tenancy",
@@ -455,7 +473,7 @@ async fn tenancy_workers<DB: rustango::tenancy::TenantDb>(
     let log = run.log();
     assert_eq!(log.lines().last(), Some("hook"), "{log}");
     assert_eq!(
-        snapshot(&registry).await,
+        registry_only(snapshot(&registry).await),
         before,
         "run-workers wrote to the registry"
     );
@@ -739,5 +757,7 @@ macro_rules! tenancy_cases {
 tenancy_cases! {
     "sqlite", rustango::sql::sqlx::Sqlite, database, sqlite_tenancy;
     "postgres", rustango::sql::sqlx::Postgres, database, postgres_tenancy;
+    // Schema tenants: workers boot without the REVOKEs on `public`.
+    "postgres", rustango::sql::sqlx::Postgres, schema, postgres_schema_tenancy;
     "mysql", rustango::sql::sqlx::MySql, database, mysql_tenancy;
 }

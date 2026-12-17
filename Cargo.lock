@@ -2152,6 +2152,7 @@ dependencies = [
  "libc",
  "libsqlite3-sys",
  "password-hash",
+ "pin-project-lite",
  "rand 0.8.8",
  "redis",
  "regex",

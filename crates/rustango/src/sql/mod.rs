@@ -62,10 +62,20 @@ pub(crate) mod mysql;
 #[cfg(feature = "tenancy")]
 mod mysql_logins;
 mod pool;
+#[cfg(all(feature = "sqlite", feature = "tenancy"))]
+pub(crate) use pool::sqlite_connect_options;
+// The crate's only `unsafe`: one `sqlite3_config` call.
+#[cfg(feature = "sqlite")]
+mod sqlite_checkpoint;
+#[cfg(feature = "sqlite")]
+#[allow(unsafe_code)]
+mod sqlite_memstatus;
 #[cfg(all(feature = "mysql", feature = "tenancy"))]
 pub(crate) use pool::mysql_connect_options;
 #[cfg(all(feature = "postgres", feature = "tenancy"))]
 pub(crate) use pool::pg_dial_host;
+#[cfg(all(feature = "postgres", feature = "sse"))]
+pub(crate) use pool::pg_listener_pool;
 pub(crate) mod postgres;
 #[cfg(feature = "tenancy")]
 mod postgres_logins;
@@ -277,7 +287,7 @@ pub(crate) use pool::PoolRole;
 pub(crate) use pool::TenantPlace;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::{checkout_check, tuning as pool_tuning};
-pub use pool::{configure_pools, Pool, PoolError, PoolTuning};
+pub use pool::{configure_pools, Pool, PoolError, PoolTuning, SqliteCheckpoint, SqliteSynchronous};
 /// A Postgres [`DbPool`].
 #[cfg(feature = "postgres")]
 pub type PgPool = DbPool<sqlx::Postgres>;

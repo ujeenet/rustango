@@ -64,6 +64,11 @@ fn will_serve() -> bool {
     }
 }
 
+// The `mimalloc` feature (on by default) swaps in a faster allocator.
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = dotenvy::dotenv();

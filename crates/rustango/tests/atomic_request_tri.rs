@@ -6,7 +6,9 @@
 #![cfg(all(
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
     feature = "runserver",
-    feature = "testkit"
+    feature = "testkit",
+    // `CaptureWriter` and `tracing_subscriber` come with `runtime`.
+    feature = "runtime"
 ))]
 
 use std::sync::atomic::{AtomicBool, Ordering};

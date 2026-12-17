@@ -102,6 +102,9 @@ descubras bajo carga.
 | `pool_max_lifetime_secs` | `RUSTANGO_DB_MAX_LIFETIME_SECS` | 30 min (driver) | Cierra conexiones con esta antigüedad, se usen o no. |
 | `pool_test_before_acquire` | `RUSTANGO_DB_TEST_BEFORE_ACQUIRE` | `false` | Hace ping a cada conexión antes de entregarla. Desactivado, solo se hace ping a las conexiones inactivas más de `RUSTANGO_DB_IDLE_PING_SECS`. |
 | `pool_idle_ping_secs` | `RUSTANGO_DB_IDLE_PING_SECS` | 30 | Con el ping desactivado, hace ping a una conexión inactiva al menos este tiempo antes de entregarla. |
+| `sqlite_synchronous` | `RUSTANGO_DB_SQLITE_SYNCHRONOUS` | `normal` con WAL | Solo SQLite: `off`, `normal`, `full` o `extra`. Ver abajo. |
+| `sqlite_memory_stats` | `RUSTANGO_DB_SQLITE_MEMORY_STATS` | `false` | Solo SQLite: mantener las estadísticas de memoria de SQLite. Ver abajo. |
+| `sqlite_checkpoint_ms` | `RUSTANGO_DB_SQLITE_CHECKPOINT_MS` | 1000 | Solo SQLite: cada cuánto un pool sobre archivo hace checkpoint de su WAL; `0` lo desactiva. Ver abajo. |
 
 El pool es el propio de rustango (`rustango::sql::DbPool`), sobre los drivers
 de sqlx. Una conexión vuelve a él sin ping. Una cuya consulta se canceló
@@ -183,6 +186,34 @@ concurrencia de lectura pero nunca de escritura. Una base de datos en
 memoria es una sola base compartida por todas las conexiones del pool:
 `sqlite::memory:` y `?mode=memory` activan ambos la caché compartida.
 Solo `cache=private` da a cada conexión su propia base vacía.
+
+**Los commits de SQLite con WAL usan `synchronous = NORMAL`** salvo que
+defina `sqlite_synchronous`. Así un commit se ahorra su `fsync` y las
+escrituras son mucho más rápidas. Un fallo de la app no pierde nada. Un
+corte de luz o un fallo del sistema operativo puede perder los últimos
+commits, pero no corrompe el archivo. Use `full` cuando toda escritura
+confirmada deba sobrevivir a un corte de luz.
+
+**Las estadísticas de memoria de SQLite están desactivadas.** Activadas,
+cada reserva de memoria de SQLite toma un bloqueo compartido por todo el
+proceso, y un endpoint de listado con carga pasa la mayor parte del tiempo
+esperándolo. rustango las desactiva al arrancar, en `configure_pools` (que
+llama `Cli::with_settings`), salvo que ya se hubiera abierto un pool de
+SQLite. Use `sqlite_memory_stats = true` si lee `sqlite3_memory_used`. Una
+app que abre SQLite por su cuenta antes, o que nunca llama a
+`configure_pools`, puede compilar SQLite con
+`LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0`.
+
+**Un pool de SQLite sobre archivo hace checkpoint de su WAL.** Con
+escrituras continuas, el checkpoint propio de SQLite nunca encuentra un
+momento para reiniciar el WAL, y el archivo crece sin límite. Cada segundo,
+mientras el WAL supera 4 MB, el pool lo copia a la base de datos sin tomar
+el bloqueo de escritura. Por encima de 64 MB (el `journal_size_limit` que
+fija) trunca el WAL: eso retiene las escrituras como mucho 100 ms, y un
+truncado bloqueado se reintenta en el siguiente ciclo. Cuesta una conexión
+y un hilo por pool mientras hay escrituras; la conexión se cierra tras 30
+ciclos inactivos. Los pools de tenants en SQLite hacen lo mismo, y usan WAL
+y `synchronous` igual que el pool del registro.
 
 **PostgreSQL y MySQL** imponen un límite de conexiones del lado del
 servidor. Dimensiona tus pools contra ese presupuesto sumando todas las

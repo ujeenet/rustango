@@ -19,7 +19,76 @@ Artikel mit Diagrammen (Englisch):
 [Benchmark Round 2: Rust, Go and the Rust Frameworks, Profiled](https://im-fullstack.dev/blog/benchmark-round-2-rust-go-rust-frameworks-profiled)
 und [Runde 1](https://im-fullstack.dev/blog/fair-benchmark-rust-go-python-laravel-wordpress).
 
-> **Welches Rustango.** Beide Runden liefen mit Rustango 0.60.x (sqlx 0.8, Tera 1). Das aktuelle Release 0.95.0 nutzt sqlx 0.9 und Tera 2 und wurde nicht erneut gemessen; lesen Sie die Zahlen als Richtwert, nicht als Werte dafür.
+> **Welches Rustango.** Beide Runden liefen mit Rustango 0.60.x (sqlx 0.8, Tera 1). Spätere Releases wurden mit dem Blog nicht erneut gemessen; lesen Sie diese Zahlen als Richtwert. Der nächste Abschnitt misst 0.96.0 und 0.97.0 mit einem anderen Messaufbau.
+
+## 0.97.0 im Vergleich mit Laravel for Rust 0.4.0
+
+Ein zweiter Messaufbau, gelaufen am 16. und 17. Dezember 2026, vergleicht
+Rustango 0.96.0, Rustango 0.97.0 und
+[Laravel for Rust](https://github.com/laravel/rust) 0.4.0 auf kleinen
+JSON-Endpunkten:
+
+| Endpunkt | Macht |
+|---|---|
+| `plaintext` | `Hello, World!` als Text, ohne Datenbank |
+| `json` | `{"message": "Hello, World!"}`, ohne Datenbank |
+| `db` | eine Zeile über einen zufälligen Primärschlüssel |
+| `queries` | 20 Zeilen, je eine Abfrage |
+| `list` | 50 Zeilen einer zufälligen Kategorie, nach Score sortiert |
+| `create` | eine Zeile aus einem JSON-Body einfügen und zurückgeben |
+| `session` | den angemeldeten Benutzer aus einem Session-Cookie lesen, dann seine Zeile laden |
+
+**Methode.**
+
+- Host: Apple M3 Pro. Der Lastgenerator (`oha`) läuft auf derselben
+  Maschine; die Läufe der Anwendungen wechseln sich ab.
+- 64 Verbindungen, 2 Läufe × 10 s je Endpunkt und Anwendung nach einer kurzen
+  Aufwärmphase; die Tabellen zeigen den Median. Nur 2xx-Antworten zählen.
+- PostgreSQL 16 und MySQL 8.4 in Docker; SQLite in einer lokalen Datei.
+- 4 Tokio-Worker-Threads je Anwendung und ein Pool mit 16 Verbindungen
+  (SQLite: der Rustango-Standard).
+- Der Messaufbau baut beide Anwendungen im Release-Modus, befüllt eine
+  Datenbank für beide, prüft vor dem Messen die Form jeder Antwort und
+  schreibt je Lauf eine Ergebnisdatei.
+- Die Maschine war nicht ganz unbelastet: rechnen Sie mit etwa ±3 % Rauschen.
+
+### PostgreSQL: Anfragen pro Sekunde (höher ist besser)
+
+| Endpunkt | 0.96.0 | 0.97.0 | Laravel for Rust |
+|---|--:|--:|--:|
+| plaintext | 165 643 | 196 230 | 190 296 |
+| json | 167 793 | 193 430 | 194 002 |
+| db | 11 422 | 21 311 | 21 343 |
+| queries | 598 | 1 158 | 1 113 |
+| list | 10 405 | 17 200 | 17 492 |
+| create | 10 530 | 16 273 | 16 173 |
+| session | 3 945 | 7 210 | 6 713 |
+
+Speicher (RSS) unter Last: 19–25 MiB für 0.97.0, 23–32 MiB für Laravel for
+Rust.
+
+### MySQL: Rustango 0.96.0 → 0.97.0, Anfragen pro Sekunde
+
+| Endpunkt | 0.96.0 | 0.97.0 |
+|---|--:|--:|
+| db | 10 715 | 20 315 |
+| queries | 557 | 1 092 |
+| list | 8 731 | 12 347 |
+| create | 7 012 | 6 739 |
+
+MySQL `create` ist durch das Flush von InnoDB bei jedem Commit begrenzt, nicht
+durch die Anwendung.
+
+### SQLite: Rustango 0.96.0 → 0.97.0, Anfragen pro Sekunde
+
+| Endpunkt | 0.96.0 | 0.97.0 |
+|---|--:|--:|
+| db | 90 504 | 133 879 |
+| queries | 7 886 | 14 154 |
+| list | 5 241 | 57 085 |
+| create | 15 604 | 29 007 |
+
+---
 
 ## Zusammenfassung
 
@@ -324,8 +393,12 @@ Datenbank-Pool in jedem Worker anlegen, nicht einmal für alle Worker.**
 
 Zwei Kosten zeigen sich in jeder Rust-Anwendung: Tera-Rendering (etwa 18–20 %
 der CPU bei den nicht gecachten Seiten) und glibc malloc (etwa 12 %). Ein
-schnellerer Allokator wie mimalloc oder jemalloc könnte das Zweite senken; das
-ist nicht getestet.
+schnellerer Allokator wie mimalloc oder jemalloc kann das Zweite senken.
+Das Server-Binary von Projekten aus `cargo rustango new` nutzt mimalloc über das Feature `mimalloc`,
+standardmäßig an; ohne es in `default` gilt der System-Allokator. In einer
+verrauschten macOS-Messung sank die CPU pro Plaintext/JSON-Anfrage um etwa 17 %
+(21 auf 17,5 µs), bei 2–3 MiB mehr RSS. Der Gewinn unter Linux (glibc) ist noch nicht
+gemessen.
 
 ### Interpretierte Laufzeiten (Runde 1)
 
