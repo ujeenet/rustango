@@ -347,6 +347,9 @@ pub struct Cli {
     /// Set via [`Cli::require_sealed_secrets`].
     #[cfg(feature = "tenancy")]
     require_sealed_secrets: bool,
+    /// Set via [`Cli::with_grant_source`]; installed before any verb runs.
+    #[cfg(feature = "tenancy")]
+    grant_source: Option<crate::auth::permissions::GrantSource>,
     /// Mounts registered via [`Cli::with_static`] and [`Cli::with_uploads`],
     /// nested at `runserver` time as `Router::nest(prefix, static_router(files))`.
     /// Empty by default — projects that already mount their own
@@ -427,6 +430,8 @@ impl Cli {
             brand_storage: None,
             #[cfg(feature = "tenancy")]
             require_sealed_secrets: false,
+            #[cfg(feature = "tenancy")]
+            grant_source: None,
             #[cfg(feature = "_http_layers")]
             static_dirs: Vec::new(),
             #[cfg(feature = "csrf")]
@@ -791,6 +796,15 @@ impl Cli {
     #[must_use]
     pub fn with_secrets(mut self, resolver: impl crate::tenancy::SecretsResolver) -> Self {
         self.secrets = Some(std::sync::Arc::new(resolver));
+        self
+    }
+
+    /// Read tenant users' codenames from `source`, in the server and every
+    /// verb. Installed before the verb runs; boot fails if a source is already set.
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn with_grant_source(mut self, source: crate::auth::permissions::GrantSource) -> Self {
+        self.grant_source = Some(source);
         self
     }
 
@@ -1268,6 +1282,12 @@ impl Cli {
         mut self,
         mut args: Vec<String>,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        // Before any verb can read a permission, which would fix the framework tables.
+        #[cfg(feature = "tenancy")]
+        if let Some(source) = self.grant_source.take() {
+            crate::auth::permissions::set_grant_source(source)
+                .map_err(|e| format!("refusing to start: {e}"))?;
+        }
         self.command_set = command::CommandSet::build(&self.commands)?;
         // The setting is the process default, so tasks the server spawns see it too.
         if let Some(t) = self.table_lock_setting()? {
