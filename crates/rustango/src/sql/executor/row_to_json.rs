@@ -306,7 +306,7 @@ fn row_to_json_my_with(
     row_to_json_generic(
         row,
         fields,
-        crate::sql::try_get_flat_my::<uuid::Uuid, &str>,
+        |row, name| crate::sql::try_get_flat_my(row, name),
         // PG-only types never live on MySQL.
         |_, _| Ok(serde_json::Value::Null),
         decode,

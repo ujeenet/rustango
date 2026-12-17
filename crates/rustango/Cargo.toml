@@ -804,3 +804,9 @@ required-features = ["sqlite", "tenancy"]
 name              = "sql_text"
 harness           = false
 required-features = ["sqlite"]
+
+# A 50-row typed fetch plus its JSON body.
+[[bench]]
+name              = "decode_rows"
+harness           = false
+required-features = ["sqlite"]

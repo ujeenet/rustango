@@ -601,11 +601,11 @@ where
 /// The driver's decode error, or NULL for a bare `U`.
 #[cfg(feature = "mysql")]
 #[doc(hidden)]
-pub fn try_get_flat_my<U, I>(row: &crate::sql::MyReturningRow, col: I) -> Result<U, sqlx::Error>
-where
-    U: FlatScalar,
-    I: sqlx::ColumnIndex<crate::sql::MyReturningRow> + Copy + AsRef<str>,
-{
+// `impl` keeps the derive's `try_get_flat_my::<T>(…)` turbofish working.
+pub fn try_get_flat_my<U: FlatScalar>(
+    row: &crate::sql::MyReturningRow,
+    col: impl sqlx::ColumnIndex<crate::sql::MyReturningRow> + Copy + AsRef<str>,
+) -> Result<U, sqlx::Error> {
     use sqlx::{Row as _, ValueRef as _};
     if row.try_get_raw(col)?.is_null() {
         return U::from_null(col.as_ref());
@@ -616,7 +616,10 @@ where
 #[cfg(not(feature = "mysql"))]
 #[doc(hidden)]
 #[allow(clippy::missing_errors_doc)]
-pub fn try_get_flat_my<U, I>(row: &crate::sql::MyReturningRow, _col: I) -> Result<U, sqlx::Error> {
+pub fn try_get_flat_my<U>(
+    row: &crate::sql::MyReturningRow,
+    _col: impl Copy + AsRef<str>,
+) -> Result<U, sqlx::Error> {
     match *row {}
 }
 
