@@ -32,7 +32,7 @@ impl Effective {
     }
 
     /// Whether the holder is an active superuser.
-    #[cfg(feature = "tenancy")]
+    #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
     pub(crate) fn is_superuser(&self) -> bool {
         self.superuser
     }
@@ -49,10 +49,19 @@ impl Effective {
     }
 }
 
-#[cfg(feature = "tenancy")]
-pub(crate) use read::{all_grant_tables, is_grant_table, Holder, RequestPerms};
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+pub(crate) use read::{all_grant_tables, is_grant_table, Holder, HolderKind, RequestPerms};
 
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+mod guard;
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+pub use guard::GrantRefusal;
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+pub(crate) use guard::{AdminGrantWrite, By, GrantCheckError};
 #[cfg(feature = "tenancy")]
+pub(crate) use guard::{check_grants, GrantChange};
+
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 mod read {
     use super::Effective;
     use crate::core::{Model as _, ModelSchema, UserId};
@@ -62,13 +71,20 @@ mod read {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub(crate) enum Holder {
         /// A `rustango_users` row, on a tenant's (or the single) database.
+        #[cfg(feature = "tenancy")]
         TenantUser(UserId),
+        /// A `rustango_admin_users` row, on the bare admin's database.
+        #[cfg(feature = "admin-staff")]
+        AdminUser(UserId),
     }
 
     /// The kind of a [`Holder`], without its id.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) enum HolderKind {
+        #[cfg(feature = "tenancy")]
         TenantUser,
+        #[cfg(feature = "admin-staff")]
+        AdminUser,
     }
 
     /// The five tables one holder kind's grants live in.
@@ -80,6 +96,7 @@ mod read {
         user_perms: &'static ModelSchema,
     }
 
+    #[cfg(feature = "tenancy")]
     static TENANT_USER_TABLES: GrantTables = GrantTables {
         users: crate::auth::user::User::SCHEMA,
         roles: crate::auth::permissions::Role::SCHEMA,
@@ -88,18 +105,51 @@ mod read {
         user_perms: crate::auth::permissions::UserPermission::SCHEMA,
     };
 
+    #[cfg(feature = "admin-staff")]
+    static ADMIN_USER_TABLES: GrantTables = GrantTables {
+        users: crate::admin::AdminUser::SCHEMA,
+        roles: crate::admin::staff::AdminRole::SCHEMA,
+        role_perms: crate::admin::staff::AdminRolePermission::SCHEMA,
+        user_roles: crate::admin::staff::AdminUserRole::SCHEMA,
+        user_perms: crate::admin::staff::AdminUserPermission::SCHEMA,
+    };
+
     impl HolderKind {
         /// Every compiled holder kind.
-        pub(crate) const ALL: [Self; 1] = [Self::TenantUser];
+        pub(crate) const ALL: &'static [Self] = &[
+            #[cfg(feature = "tenancy")]
+            Self::TenantUser,
+            #[cfg(feature = "admin-staff")]
+            Self::AdminUser,
+        ];
 
         pub(crate) fn tables(self) -> &'static GrantTables {
             match self {
+                #[cfg(feature = "tenancy")]
                 Self::TenantUser => &TENANT_USER_TABLES,
+                #[cfg(feature = "admin-staff")]
+                Self::AdminUser => &ADMIN_USER_TABLES,
             }
         }
     }
 
     impl GrantTables {
+        pub(crate) fn roles(&self) -> &'static ModelSchema {
+            self.roles
+        }
+
+        pub(crate) fn role_perms(&self) -> &'static ModelSchema {
+            self.role_perms
+        }
+
+        pub(crate) fn user_roles(&self) -> &'static ModelSchema {
+            self.user_roles
+        }
+
+        pub(crate) fn user_perms(&self) -> &'static ModelSchema {
+            self.user_perms
+        }
+
         /// The tables that say who holds what: roles, role grants,
         /// memberships and per-user grants.
         pub(crate) fn grant_tables(&self) -> [&'static str; 4] {
@@ -115,13 +165,19 @@ mod read {
     impl Holder {
         pub(crate) fn kind(self) -> HolderKind {
             match self {
+                #[cfg(feature = "tenancy")]
                 Self::TenantUser(_) => HolderKind::TenantUser,
+                #[cfg(feature = "admin-staff")]
+                Self::AdminUser(_) => HolderKind::AdminUser,
             }
         }
 
-        fn id(self) -> UserId {
+        pub(crate) fn id(self) -> UserId {
             match self {
+                #[cfg(feature = "tenancy")]
                 Self::TenantUser(id) => id,
+                #[cfg(feature = "admin-staff")]
+                Self::AdminUser(id) => id,
             }
         }
     }
@@ -129,14 +185,15 @@ mod read {
     /// The holder kind whose grants `table` stores, if it is a grant table.
     pub(crate) fn is_grant_table(table: &str) -> Option<HolderKind> {
         HolderKind::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|k| k.tables().grant_tables().contains(&table))
     }
 
     /// Every compiled holder kind's grant tables.
     pub(crate) fn all_grant_tables() -> impl Iterator<Item = &'static str> {
         HolderKind::ALL
-            .into_iter()
+            .iter()
             .flat_map(|k| k.tables().grant_tables())
     }
 
@@ -244,6 +301,7 @@ mod read {
         }
 
         /// The request's cache, or one for this check alone when no gate installed it.
+        #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
         pub(crate) fn of(ext: &axum::http::Extensions) -> Self {
             ext.get::<Self>().cloned().unwrap_or_default()
         }
@@ -289,7 +347,7 @@ mod read {
         #[test]
         fn each_holders_grant_tables_are_recognised() {
             assert_eq!(all_grant_tables().count(), 4 * HolderKind::ALL.len());
-            for kind in HolderKind::ALL {
+            for &kind in HolderKind::ALL {
                 for t in kind.tables().grant_tables() {
                     assert_eq!(is_grant_table(t), Some(kind), "{t}");
                 }

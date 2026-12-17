@@ -688,65 +688,16 @@ pub enum Grantor {
     User(UserId),
 }
 
-/// Why a role or grant change was refused.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum GrantRefusal {
-    /// The grantor does not hold this codename.
-    #[error("you can only grant or revoke permissions you hold; you do not hold `{codename}`")]
-    NotHeld {
-        /// The codename the grantor lacks.
-        codename: String,
-    },
-    /// The change is to the grantor's own roles or permissions.
-    #[error("you cannot change your own roles or permissions")]
-    OwnGrants,
-    /// No user stands behind the change, so the rule cannot judge it.
-    #[error("only a superuser can change roles or permissions here")]
-    Unidentified,
-    /// The change renames, deletes, or sets or clears `managed` on a managed role.
-    #[error("only a superuser can rename, delete or change the managed role `{name}`")]
-    Managed {
-        /// The role's name.
-        name: String,
-    },
-    /// A seed or SSO role map looked up a role by name, and the role with
-    /// that name is not managed: it is not used in the framework's stead.
-    #[error(
-        "the role `{name}` is not managed, so it is not used by name; a superuser can mark it managed"
-    )]
-    Unmanaged {
-        /// The role's name.
-        name: String,
-    },
-}
+pub use crate::auth::grants::GrantRefusal;
+use crate::auth::grants::{check_grants, By, GrantChange, GrantCheckError, HolderKind};
 
-/// One change to who holds what, as the rule judges it.
-#[derive(Debug, Clone)]
-pub(crate) enum GrantChange {
-    /// A codename granted to or revoked from a role.
-    RolePerm { role: RoleId, codename: String },
-    /// A user added to or removed from a role.
-    Membership { user: UserId, role: RoleId },
-    /// A user's own grant or denial of a codename.
-    UserPerm { user: UserId, codename: String },
-    /// A role deleted or renamed, as it stood before the write: either
-    /// moves its codenames off its members or onto whoever its name means.
-    WholeRole {
-        codenames: Vec<String>,
-        members: Vec<UserId>,
-    },
-    /// A managed role renamed or deleted, or `managed` set or cleared.
-    ManagedRole { name: String },
-}
-
-/// A grant check that did not pass: refused, or its reads failed.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum GrantCheckError {
-    #[error(transparent)]
-    Refused(#[from] GrantRefusal),
-    #[error(transparent)]
-    Exec(#[from] crate::sql::ExecError),
+impl From<Grantor> for By {
+    fn from(g: Grantor) -> Self {
+        match g {
+            Grantor::System => Self::System,
+            Grantor::User(uid) => Self::User(Holder::TenantUser(uid)),
+        }
+    }
 }
 
 impl From<GrantCheckError> for TenancyError {
@@ -758,73 +709,13 @@ impl From<GrantCheckError> for TenancyError {
     }
 }
 
-/// The anti-escalation rule, the one check every grant write goes through:
-/// the helpers here and the admin. Reads in `tx`, so it sees the write's state.
-///
-/// # Errors
-/// [`GrantCheckError::Refused`], or a driver error.
-pub(crate) async fn check_grants(
+/// The rule for a change to the tenant grant tables.
+async fn judge(
     tx: &mut crate::sql::PoolTx<'_>,
     by: Grantor,
-    changes: &[GrantChange],
+    change: GrantChange,
 ) -> Result<(), GrantCheckError> {
-    let Grantor::User(uid) = by else {
-        return Ok(());
-    };
-    if changes.is_empty() {
-        return Ok(());
-    }
-    let held = Effective::read(Holder::TenantUser(uid), &mut *tx).await?;
-    if held.is_superuser() {
-        return Ok(());
-    }
-    for change in changes {
-        let (own, needed) = match change {
-            GrantChange::ManagedRole { name } => {
-                return Err(GrantRefusal::Managed { name: name.clone() }.into());
-            }
-            GrantChange::RolePerm { role, codename } => {
-                (is_member(tx, uid, *role).await?, vec![codename.clone()])
-            }
-            GrantChange::Membership { user, role } => {
-                (*user == uid, role_codenames(tx, *role).await?)
-            }
-            GrantChange::UserPerm { user, codename } => (*user == uid, vec![codename.clone()]),
-            GrantChange::WholeRole { codenames, members } => {
-                (members.contains(&uid), codenames.clone())
-            }
-        };
-        if own {
-            return Err(GrantRefusal::OwnGrants.into());
-        }
-        if let Some(codename) = needed.into_iter().find(|c| !held.has(c)) {
-            return Err(GrantRefusal::NotHeld { codename }.into());
-        }
-    }
-    Ok(())
-}
-
-async fn is_member(
-    tx: &mut crate::sql::PoolTx<'_>,
-    user: UserId,
-    role: RoleId,
-) -> Result<bool, crate::sql::ExecError> {
-    UserRole::objects()
-        .filter("user_id", user.get())
-        .filter("role_id", role.get())
-        .exists_on(&mut *tx)
-        .await
-}
-
-async fn role_codenames(
-    tx: &mut crate::sql::PoolTx<'_>,
-    role: RoleId,
-) -> Result<Vec<String>, crate::sql::ExecError> {
-    let rows = RolePermission::objects()
-        .filter("role_id", role.get())
-        .fetch_on(&mut *tx)
-        .await?;
-    Ok(rows.into_iter().map(|r| r.codename).collect())
+    check_grants(tx, by.into(), HolderKind::TenantUser, &[change]).await
 }
 
 /// Run `write` in a write transaction on `pool`: committed on success.
@@ -948,10 +839,10 @@ pub async fn grant_role_perm(
     in_write_tx(pool, move |tx| {
         Box::pin(async move {
             let change = GrantChange::RolePerm {
-                role: role_id,
+                role: role_id.get(),
                 codename: codename.clone(),
             };
-            check_grants(tx, by, &[change]).await?;
+            judge(tx, by, change).await?;
             let query = InsertQuery {
                 model: RolePermission::SCHEMA,
                 columns: vec!["role_id", "codename"],
@@ -1002,10 +893,10 @@ pub async fn revoke_role_perm(
     in_write_tx(pool, move |tx| {
         Box::pin(async move {
             let change = GrantChange::RolePerm {
-                role: role_id,
+                role: role_id.get(),
                 codename: codename.clone(),
             };
-            check_grants(tx, by, &[change]).await?;
+            judge(tx, by, change).await?;
             let gone = role_perm_rows(tx, role_id, &codename).await?;
             let query = DeleteQuery {
                 model: RolePermission::SCHEMA,
@@ -1071,9 +962,9 @@ pub async fn assign_role_tx(
 ) -> Result<(), TenancyError> {
     let change = GrantChange::Membership {
         user: user_id,
-        role: role_id,
+        role: role_id.get(),
     };
-    check_grants(tx, by, &[change]).await?;
+    judge(tx, by, change).await?;
     let query = InsertQuery {
         model: UserRole::SCHEMA,
         columns: vec!["user_id", "role_id"],
@@ -1109,9 +1000,9 @@ pub async fn remove_role_tx(
 ) -> Result<(), TenancyError> {
     let change = GrantChange::Membership {
         user: user_id,
-        role: role_id,
+        role: role_id.get(),
     };
-    check_grants(tx, by, &[change]).await?;
+    judge(tx, by, change).await?;
     let gone = user_role_rows(tx, user_id, role_id).await?;
     let query = DeleteQuery {
         model: UserRole::SCHEMA,
@@ -1175,7 +1066,7 @@ pub async fn set_user_perm(
                 user: user_id,
                 codename: codename.clone(),
             };
-            check_grants(tx, by, &[change]).await?;
+            judge(tx, by, change).await?;
             let query = InsertQuery {
                 model: UserPermission::SCHEMA,
                 columns: vec!["user_id", "codename", "granted", "data"],
@@ -1251,7 +1142,7 @@ pub async fn clear_user_perm(
                 user: user_id,
                 codename: codename.clone(),
             };
-            check_grants(tx, by, &[change]).await?;
+            judge(tx, by, change).await?;
             let gone = user_perm_rows(tx, user_id, &codename).await?;
             let query = DeleteQuery {
                 model: UserPermission::SCHEMA,
@@ -1285,182 +1176,6 @@ pub async fn clear_user_perm(
         })
     })
     .await
-}
-
-/// The anti-escalation rule for one admin write on a grant table, in its
-/// transaction: [`Self::before`] reads the rows the write changes,
-/// [`Self::check`] judges them with the rows it leaves.
-pub(crate) struct AdminGrantWrite {
-    /// `None` when the table holds no grants.
-    model: Option<&'static crate::core::ModelSchema>,
-    before: Vec<serde_json::Value>,
-    /// Of the roles written: their codenames and members, read before an FK
-    /// cascade can take them.
-    role_perms: Vec<RolePermission>,
-    user_roles: Vec<UserRole>,
-}
-
-impl AdminGrantWrite {
-    /// The rows `pks` of `model` before the write, and a role's codenames
-    /// and members; nothing off the grant tables.
-    ///
-    /// # Errors
-    /// Driver errors.
-    pub(crate) async fn before(
-        tx: &mut crate::sql::PoolTx<'_>,
-        model: &'static crate::core::ModelSchema,
-        pks: &[SqlValue],
-    ) -> Result<Self, crate::sql::ExecError> {
-        let mut write = Self {
-            model: None,
-            before: Vec::new(),
-            role_perms: Vec::new(),
-            user_roles: Vec::new(),
-        };
-        if crate::auth::grants::is_grant_table(model.table).is_none() {
-            return Ok(write);
-        }
-        write.model = Some(model);
-        write.before = grant_rows(tx, model, pks).await?;
-        if model.table == Role::SCHEMA.table && !pks.is_empty() {
-            let ids = SqlValue::List(pks.to_vec());
-            write.role_perms = RolePermission::objects()
-                .filter_op("role_id", Op::In, ids.clone())
-                .fetch_on(&mut *tx)
-                .await?;
-            write.user_roles = UserRole::objects()
-                .filter_op("role_id", Op::In, ids)
-                .fetch_on(&mut *tx)
-                .await?;
-        }
-        Ok(write)
-    }
-
-    /// Judge the write: the rows it removed or changed, and `after_pks` as
-    /// written. `by` is `None` when no user stands behind the request.
-    ///
-    /// # Errors
-    /// [`GrantCheckError::Refused`], or a driver error.
-    pub(crate) async fn check(
-        self,
-        tx: &mut crate::sql::PoolTx<'_>,
-        by: Option<Grantor>,
-        after_pks: &[SqlValue],
-    ) -> Result<(), GrantCheckError> {
-        let Some(model) = self.model else {
-            return Ok(());
-        };
-        let after = grant_rows(tx, model, after_pks).await?;
-        let changes = self.changes(model, &after);
-        match by {
-            Some(by) => check_grants(tx, by, &changes).await,
-            None if changes.is_empty() => Ok(()),
-            None => Err(GrantRefusal::Unidentified.into()),
-        }
-    }
-
-    /// What the write changes, as the rule judges it.
-    fn changes(
-        &self,
-        model: &crate::core::ModelSchema,
-        after: &[serde_json::Value],
-    ) -> Vec<GrantChange> {
-        if model.table != Role::SCHEMA.table {
-            let rows = self.before.iter().chain(after);
-            return rows
-                .filter_map(|row| row_change(model.table, row))
-                .collect();
-        }
-        // A deleted role revokes its codenames from its members; a renamed
-        // one hands them to whoever looks the role up by its new name.
-        let id_of = |row: &serde_json::Value| row.get("id").and_then(serde_json::Value::as_i64);
-        let name_of = |row: &serde_json::Value| {
-            let name = row.get("name").and_then(serde_json::Value::as_str);
-            name.unwrap_or_default().to_owned()
-        };
-        let mut changes = Vec::new();
-        for row in &self.before {
-            let Some(id) = id_of(row) else {
-                continue;
-            };
-            let kept = after.iter().find(|a| id_of(a) == Some(id));
-            let renamed = kept.is_none_or(|a| a.get("name") != row.get("name"));
-            // Seeds and SSO role maps find a managed role by its name.
-            if managed(row) && (renamed || kept.is_some_and(|a| !managed(a))) {
-                changes.push(GrantChange::ManagedRole { name: name_of(row) });
-            }
-            if renamed {
-                changes.push(GrantChange::WholeRole {
-                    codenames: (self.role_perms.iter())
-                        .filter(|r| r.role_id == id)
-                        .map(|r| r.codename.clone())
-                        .collect(),
-                    members: (self.user_roles.iter())
-                        .filter(|r| r.role_id == id)
-                        .map(|r| UserId::new(r.user_id))
-                        .collect(),
-                });
-            }
-        }
-        for row in after.iter().filter(|a| managed(a)) {
-            let was = self.before.iter().find(|b| id_of(b) == id_of(row));
-            if !was.is_some_and(managed) {
-                changes.push(GrantChange::ManagedRole { name: name_of(row) });
-            }
-        }
-        changes
-    }
-}
-
-/// A role row's `managed`, as a JSON bool or a 0/1 integer.
-fn managed(row: &serde_json::Value) -> bool {
-    match row.get("managed") {
-        Some(serde_json::Value::Bool(b)) => *b,
-        Some(v) => v.as_i64().is_some_and(|n| n != 0),
-        None => false,
-    }
-}
-
-/// The rows `pks` of `model`, in one read.
-async fn grant_rows(
-    tx: &mut crate::sql::PoolTx<'_>,
-    model: &'static crate::core::ModelSchema,
-    pks: &[SqlValue],
-) -> Result<Vec<serde_json::Value>, crate::sql::ExecError> {
-    if pks.is_empty() {
-        return Ok(Vec::new());
-    }
-    let fields: Vec<_> = model.scalar_fields().collect();
-    let q = crate::core::SelectQuery::by_pk_in(model, "id", pks.to_vec());
-    crate::sql::select_rows_as_json_tx(tx, &q, &fields).await
-}
-
-/// The change one stored or written grant row stands for.
-fn row_change(table: &str, row: &serde_json::Value) -> Option<GrantChange> {
-    let int = |k: &str| row.get(k).and_then(serde_json::Value::as_i64);
-    let text = |k: &str| {
-        row.get(k)
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-    };
-    if table == RolePermission::SCHEMA.table {
-        Some(GrantChange::RolePerm {
-            role: RoleId(int("role_id")?),
-            codename: text("codename")?,
-        })
-    } else if table == UserRole::SCHEMA.table {
-        Some(GrantChange::Membership {
-            user: UserId::new(int("user_id")?),
-            role: RoleId(int("role_id")?),
-        })
-    } else if table == UserPermission::SCHEMA.table {
-        Some(GrantChange::UserPerm {
-            user: UserId::new(int("user_id")?),
-            codename: text("codename")?,
-        })
-    } else {
-        None
-    }
 }
 
 /// The roles `user_id` belongs to, by name, on every backend.

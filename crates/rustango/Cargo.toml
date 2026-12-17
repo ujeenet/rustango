@@ -458,6 +458,10 @@ admin = [
 # brings `oauth2` + `casts`.
 admin-sso = ["admin", "sso"]
 
+# Staff logins for the bare admin (`rustango::admin::staff`): non-superuser
+# admin users held to roles and codenames in four tables of their own.
+admin-staff = ["admin"]
+
 # SSO core (`rustango::auth::sso`) — the admin-INDEPENDENT OpenID Connect /
 # social-OAuth handshake plumbing (`ResolvedSso`, `build_provider`,
 # `verified_email`, …) plus the DB-backed `SsoProvider` model
