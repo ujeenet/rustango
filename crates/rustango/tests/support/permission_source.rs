@@ -76,14 +76,15 @@ pub struct AppGrants;
 #[async_trait::async_trait]
 impl PermissionSource for AppGrants {
     async fn codenames(&self, q: &GrantQuery<'_>) -> Result<Vec<String>, TenancyError> {
-        let mut calls = CALLS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *calls
-            .get_or_insert_with(HashMap::new)
-            .entry(q.user())
-            .or_default() += 1;
-        drop(calls);
+        {
+            let mut calls = CALLS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *calls
+                .get_or_insert_with(HashMap::new)
+                .entry(q.user())
+                .or_default() += 1;
+        }
         let rows = AppGrant::objects()
             .filter("user_id", q.user().get())
             .fetch(q.pool())
