@@ -18,7 +18,74 @@ Write-ups with charts:
 [Benchmark Round 2: Rust, Go and the Rust Frameworks, Profiled](https://im-fullstack.dev/blog/benchmark-round-2-rust-go-rust-frameworks-profiled)
 and [round 1](https://im-fullstack.dev/blog/fair-benchmark-rust-go-python-laravel-wordpress).
 
-> **Which Rustango.** Both rounds ran Rustango 0.60.x (sqlx 0.8, Tera 1). The current release, 0.95.0, uses sqlx 0.9 and Tera 2 and was not measured again, so read the numbers as a guide, not as figures for it.
+> **Which Rustango.** Both rounds ran Rustango 0.60.x (sqlx 0.8, Tera 1). Later releases were not measured on the blog again, so read those numbers as a guide; the next section measures 0.96.0 and 0.97.0 on another harness.
+
+## 0.97.0 vs Laravel for Rust 0.4.0
+
+A second harness, run on 16 and 17 December 2026, compares Rustango 0.96.0, Rustango
+0.97.0 and [Laravel for Rust](https://github.com/laravel/rust) 0.4.0 on small
+JSON endpoints:
+
+| Endpoint | Does |
+|---|---|
+| `plaintext` | `Hello, World!` as text, no database |
+| `json` | `{"message": "Hello, World!"}`, no database |
+| `db` | one row by a random primary key |
+| `queries` | 20 rows, one query each |
+| `list` | 50 rows of a random category, ordered by score |
+| `create` | insert one row from a JSON body, return it |
+| `session` | read the logged-in user from a session cookie, then load the user row |
+
+**Method.**
+
+- Host: Apple M3 Pro. The load generator (`oha`) runs on the same machine;
+  the apps' runs are interleaved.
+- 64 connections, 2 runs × 10 s per endpoint and app, after a short warm-up;
+  the tables show the median. Only 2xx responses count.
+- PostgreSQL 16 and MySQL 8.4 in Docker; SQLite on a local file.
+- 4 Tokio worker threads per app and a pool of 16 connections (SQLite: the
+  Rustango default).
+- The harness builds both apps in release mode, seeds one database for both,
+  checks each response's shape before it measures, and writes one result
+  file per run.
+- The machine was not fully idle: expect about ±3% noise.
+
+### PostgreSQL: requests per second (higher is better)
+
+| Endpoint | 0.96.0 | 0.97.0 | Laravel for Rust |
+|---|--:|--:|--:|
+| plaintext | 165 643 | 196 230 | 190 296 |
+| json | 167 793 | 193 430 | 194 002 |
+| db | 11 422 | 21 311 | 21 343 |
+| queries | 598 | 1 158 | 1 113 |
+| list | 10 405 | 17 200 | 17 492 |
+| create | 10 530 | 16 273 | 16 173 |
+| session | 3 945 | 7 210 | 6 713 |
+
+Memory (RSS) under load: 19–25 MiB for 0.97.0, 23–32 MiB for Laravel for
+Rust.
+
+### MySQL: Rustango 0.96.0 → 0.97.0, requests per second
+
+| Endpoint | 0.96.0 | 0.97.0 |
+|---|--:|--:|
+| db | 10 715 | 20 315 |
+| queries | 557 | 1 092 |
+| list | 8 731 | 12 347 |
+| create | 7 012 | 6 739 |
+
+MySQL `create` is bound by InnoDB's flush on commit, not by the app.
+
+### SQLite: Rustango 0.96.0 → 0.97.0, requests per second
+
+| Endpoint | 0.96.0 | 0.97.0 |
+|---|--:|--:|
+| db | 90 504 | 133 879 |
+| queries | 7 886 | 14 154 |
+| list | 5 241 | 57 085 |
+| create | 15 604 | 29 007 |
+
+---
 
 ## Summary
 
