@@ -99,6 +99,8 @@ load.
 | `pool_test_before_acquire` | `RUSTANGO_DB_TEST_BEFORE_ACQUIRE` | `false` | Ping each connection before a checkout. Off, only connections idle past `RUSTANGO_DB_IDLE_PING_SECS` are pinged. |
 | `pool_idle_ping_secs` | `RUSTANGO_DB_IDLE_PING_SECS` | 30 | With the ping off, ping a connection idle at least this long before handing it out. |
 | `sqlite_synchronous` | `RUSTANGO_DB_SQLITE_SYNCHRONOUS` | `normal` under WAL | SQLite only: `off`, `normal`, `full` or `extra`. See below. |
+| `sqlite_memory_stats` | `RUSTANGO_DB_SQLITE_MEMORY_STATS` | `false` | SQLite only: keep SQLite's memory statistics. See below. |
+| `sqlite_checkpoint_ms` | `RUSTANGO_DB_SQLITE_CHECKPOINT_MS` | 1000 | SQLite only: how often a file-backed pool checkpoints its WAL; `0` turns it off. See below. |
 
 The pool is rustango's own (`rustango::sql::DbPool`), over sqlx's drivers. A
 connection goes back to it without a ping. One whose query was cancelled
@@ -183,6 +185,21 @@ empty database.
 faster. An app crash loses nothing. A power cut or OS crash can lose the
 last commits, but does not corrupt the file. Set `full` when every
 acknowledged write must survive a power cut.
+
+**SQLite's memory statistics are off.** With them on, every SQLite
+allocation takes one lock shared by the whole process, and a busy list
+endpoint spends most of its time waiting on it. rustango turns them off
+before the first connection opens. Set `sqlite_memory_stats = true` if you
+read `sqlite3_memory_used`. If something else opened SQLite first, the
+setting cannot change and is left as it was.
+
+**A file-backed SQLite pool checkpoints its WAL every second.** Under
+steady writes SQLite's own checkpoint never finds a moment to reset the
+WAL, so the file grows without limit. The pool's checkpoint copies the WAL
+into the database and truncates it, on its own connection. It waits at most
+100 ms for other connections and otherwise tries again on the next tick.
+Tenant pools on SQLite do the same, and use WAL and `synchronous` like the
+registry pool.
 
 **PostgreSQL and MySQL** both enforce a server-side connection limit.
 Size your pools against that budget across all replicas, and remember

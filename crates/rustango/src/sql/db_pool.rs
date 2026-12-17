@@ -251,6 +251,81 @@ fn in_memory<O: 'static>(options: &O) -> bool {
     false
 }
 
+/// `true` for SQLite options naming a file, which can have a WAL.
+fn sqlite_file<O: 'static>(options: &O) -> bool {
+    #[cfg(feature = "sqlite")]
+    if (options as &dyn std::any::Any).is::<sqlx::sqlite::SqliteConnectOptions>() {
+        return !in_memory(options);
+    }
+    let _ = options;
+    false
+}
+
+/// How long the checkpoint waits on readers and writers before it gives up.
+#[cfg(feature = "sqlite")]
+const CHECKPOINT_BUSY: Duration = Duration::from_millis(100);
+
+/// Checkpoint and truncate the WAL every `period` on its own connection, so
+/// it holds no pool slot. Without it sustained writes never let SQLite reset
+/// the WAL, which grows without bound. Stops when the pool closes or drops.
+#[cfg_attr(not(feature = "sqlite"), allow(clippy::unused_async))]
+async fn checkpoint_wal<DB: Database>(
+    pool: Weak<Shared<DB>>,
+    shutdown: Arc<Notify>,
+    period: Duration,
+) {
+    #[cfg(feature = "sqlite")]
+    {
+        let mut conn: Option<sqlx::SqliteConnection> = None;
+        loop {
+            let closed = shutdown.notified();
+            tokio::pin!(closed);
+            closed.as_mut().enable();
+            let options = match pool.upgrade() {
+                Some(shared) if !shared.is_closed() => shared.connect_options(),
+                _ => break,
+            };
+            tokio::select! {
+                () = tokio::time::sleep(period) => {}
+                () = &mut closed => break,
+            }
+            let Some(options) = (&*options as &dyn std::any::Any)
+                .downcast_ref::<sqlx::sqlite::SqliteConnectOptions>()
+            else {
+                break;
+            };
+            if conn.is_none() {
+                match options
+                    .clone()
+                    .busy_timeout(CHECKPOINT_BUSY)
+                    .connect()
+                    .await
+                {
+                    Ok(c) => conn = Some(c),
+                    Err(error) => {
+                        tracing::debug!(target: "rustango::sql::pool", %error, "WAL checkpoint could not connect");
+                        continue;
+                    }
+                }
+            }
+            if let Some(c) = conn.as_mut() {
+                // Busy is expected under load: the next tick tries again.
+                if let Err(error) = sqlx::query(super::sqlite::WAL_CHECKPOINT_SQL)
+                    .execute(&mut *c)
+                    .await
+                {
+                    tracing::debug!(target: "rustango::sql::pool", %error, "WAL checkpoint skipped");
+                }
+            }
+        }
+        if let Some(c) = conn {
+            let _ = tokio::time::timeout(CLOSE_TIMEOUT, c.close()).await;
+        }
+    }
+    #[cfg(not(feature = "sqlite"))]
+    let _ = (pool, shutdown, period);
+}
+
 /// Open connections, counted on create and on drop.
 struct Counts {
     size: AtomicU32,
@@ -294,6 +369,11 @@ struct Shared<DB: Database> {
     counts: Arc<Counts>,
     closed: AtomicBool,
     reaper: AtomicBool,
+    /// Wakes background tasks on [`DbPool::close`].
+    shutdown: Arc<Notify>,
+    /// WAL checkpoint period of a file-backed SQLite pool; started once.
+    checkpoint: Option<Duration>,
+    checkpointer: AtomicBool,
     /// Holds one connection open for the pool's life (in-memory SQLite).
     keep_one_open: bool,
     anchor: Mutex<Option<DB::Connection>>,
@@ -350,6 +430,13 @@ impl<DB: Database> DbPool<DB> {
         options.min_connections = options.min_connections.min(options.max_connections);
         let max = options.max_connections as usize;
         let keep_one_open = in_memory(&connect_options);
+        let checkpoint = sqlite_file(&connect_options)
+            .then(|| {
+                crate::sql::SqliteCheckpoint::period(
+                    crate::sql::pool::current_tuning().sqlite_checkpoint,
+                )
+            })
+            .flatten();
         Self {
             shared: Arc::new(Shared {
                 connect_options: std::sync::RwLock::new(Arc::new(connect_options)),
@@ -362,6 +449,9 @@ impl<DB: Database> DbPool<DB> {
                 }),
                 closed: AtomicBool::new(false),
                 reaper: AtomicBool::new(false),
+                shutdown: Arc::new(Notify::new()),
+                checkpoint,
+                checkpointer: AtomicBool::new(false),
                 keep_one_open,
                 anchor: Mutex::new(None),
             }),
@@ -458,6 +548,7 @@ impl<DB: Database> DbPool<DB> {
     pub async fn acquire(&self) -> Result<DbConn<DB>, Error> {
         let shared = &self.shared;
         shared.start_reaper();
+        shared.start_checkpointer();
         let deadline = tokio::time::Instant::now() + shared.options.acquire_timeout;
         match tokio::time::timeout_at(deadline, shared.permits.acquire()).await {
             Ok(Ok(permit)) => permit.forget(),
@@ -559,6 +650,7 @@ impl<DB: Database> DbPool<DB> {
     pub async fn close(&self) {
         let shared = &self.shared;
         shared.closed.store(true, Ordering::Release);
+        shared.shutdown.notify_waiters();
         shared.permits.close();
         let anchor = shared
             .anchor
@@ -746,6 +838,27 @@ impl<DB: Database> Shared<DB> {
                 shared.reap().await;
             }
         });
+    }
+
+    /// Start the WAL checkpointer once, inside a runtime, for a file-backed SQLite pool.
+    fn start_checkpointer(self: &Arc<Self>) {
+        let Some(period) = self.checkpoint else {
+            return;
+        };
+        if self.checkpointer.load(Ordering::Relaxed)
+            || self.checkpointer.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            self.checkpointer.store(false, Ordering::Release);
+            return;
+        };
+        rt.spawn(checkpoint_wal(
+            Arc::downgrade(self),
+            Arc::clone(&self.shutdown),
+            period,
+        ));
     }
 
     /// Close expired idle connections, then top up to `min_connections`.
@@ -1308,6 +1421,8 @@ conn_executor!("sqlite", sqlx::Sqlite);
 
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
+    use std::time::Duration;
+
     use sqlx::sqlite::SqliteConnectOptions;
 
     #[test]
@@ -1316,5 +1431,73 @@ mod tests {
         assert!(super::in_memory(&parse("sqlite::memory:")));
         assert!(super::in_memory(&parse("sqlite://named.db?mode=memory")));
         assert!(!super::in_memory(&parse("sqlite://file.db")));
+    }
+
+    /// Sustained writes leave a WAL the checkpointer truncates, and `close`
+    /// returns at once and stops it.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_checkpointer_truncates_the_wal_and_stops_on_close() {
+        let mut g = crate::error::test_env::lock();
+        g.set(crate::sql::pool::SQLITE_CHECKPOINT_ENV, "100");
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("w.db");
+        let url = format!("sqlite://{}", db.display());
+        let opts = crate::sql::pool::sqlite_connect_options(&url).unwrap();
+        // No reaper, so the checkpointer is the only task that could outlive `close`.
+        let pool = crate::sql::SqlitePoolOptions::new()
+            .max_connections(4)
+            .idle_timeout(None)
+            .max_lifetime(None)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        assert!(pool.shared.checkpoint.is_some());
+        sqlx::query("CREATE TABLE t (v TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let writers: Vec<_> = (0..4)
+            .map(|_| {
+                let pool = pool.clone();
+                tokio::spawn(async move {
+                    for _ in 0..1500 {
+                        sqlx::query("INSERT INTO t (v) VALUES (?)")
+                            .bind("x".repeat(2000))
+                            .execute(&pool)
+                            .await
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.await.unwrap();
+        }
+        // Polled: a loaded machine can miss a tick or two.
+        let wal_len = || std::fs::metadata(dir.path().join("w.db-wal")).map_or(0, |m| m.len());
+        let mut wal = wal_len();
+        for _ in 0..50 {
+            if wal < 1 << 20 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            wal = wal_len();
+        }
+        assert!(wal < 1 << 20, "12 MB written, WAL still {wal} bytes");
+
+        let closed = tokio::time::timeout(Duration::from_secs(2), pool.close()).await;
+        assert!(closed.is_ok(), "close waited on the checkpointer");
+        let alive = || {
+            tokio::runtime::Handle::current()
+                .metrics()
+                .num_alive_tasks()
+        };
+        for _ in 0..50 {
+            if alive() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(alive(), 0, "the checkpointer outlived the pool");
     }
 }

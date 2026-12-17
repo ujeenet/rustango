@@ -103,6 +103,8 @@ descubras bajo carga.
 | `pool_test_before_acquire` | `RUSTANGO_DB_TEST_BEFORE_ACQUIRE` | `false` | Hace ping a cada conexión antes de entregarla. Desactivado, solo se hace ping a las conexiones inactivas más de `RUSTANGO_DB_IDLE_PING_SECS`. |
 | `pool_idle_ping_secs` | `RUSTANGO_DB_IDLE_PING_SECS` | 30 | Con el ping desactivado, hace ping a una conexión inactiva al menos este tiempo antes de entregarla. |
 | `sqlite_synchronous` | `RUSTANGO_DB_SQLITE_SYNCHRONOUS` | `normal` con WAL | Solo SQLite: `off`, `normal`, `full` o `extra`. Ver abajo. |
+| `sqlite_memory_stats` | `RUSTANGO_DB_SQLITE_MEMORY_STATS` | `false` | Solo SQLite: mantener las estadísticas de memoria de SQLite. Ver abajo. |
+| `sqlite_checkpoint_ms` | `RUSTANGO_DB_SQLITE_CHECKPOINT_MS` | 1000 | Solo SQLite: cada cuánto un pool sobre archivo hace checkpoint de su WAL; `0` lo desactiva. Ver abajo. |
 
 El pool es el propio de rustango (`rustango::sql::DbPool`), sobre los drivers
 de sqlx. Una conexión vuelve a él sin ping. Una cuya consulta se canceló
@@ -191,6 +193,22 @@ escrituras son mucho más rápidas. Un fallo de la app no pierde nada. Un
 corte de luz o un fallo del sistema operativo puede perder los últimos
 commits, pero no corrompe el archivo. Use `full` cuando toda escritura
 confirmada deba sobrevivir a un corte de luz.
+
+**Las estadísticas de memoria de SQLite están desactivadas.** Activadas,
+cada reserva de memoria de SQLite toma un bloqueo compartido por todo el
+proceso, y un endpoint de listado con carga pasa la mayor parte del tiempo
+esperándolo. rustango las desactiva antes de abrir la primera conexión.
+Use `sqlite_memory_stats = true` si lee `sqlite3_memory_used`. Si otra
+cosa abrió SQLite antes, el ajuste ya no se puede cambiar y queda como
+estaba.
+
+**Un pool de SQLite sobre archivo hace checkpoint de su WAL cada segundo.**
+Con escrituras continuas, el checkpoint propio de SQLite nunca encuentra
+un momento para reiniciar el WAL, y el archivo crece sin límite. El
+checkpoint del pool copia el WAL a la base de datos y lo trunca, con su
+propia conexión. Espera como mucho 100 ms a las demás conexiones y si no,
+lo reintenta en el siguiente ciclo. Los pools de tenants en SQLite hacen
+lo mismo, y usan WAL y `synchronous` igual que el pool del registro.
 
 **PostgreSQL y MySQL** imponen un límite de conexiones del lado del
 servidor. Dimensiona tus pools contra ese presupuesto sumando todas las

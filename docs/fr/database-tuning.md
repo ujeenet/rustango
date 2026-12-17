@@ -104,6 +104,8 @@ concernés, plutôt que de vous laisser le découvrir sous charge.
 | `pool_test_before_acquire` | `RUSTANGO_DB_TEST_BEFORE_ACQUIRE` | `false` | Ping chaque connexion avant de la remettre. Désactivé, seules les connexions inactives depuis plus de `RUSTANGO_DB_IDLE_PING_SECS` sont pingées. |
 | `pool_idle_ping_secs` | `RUSTANGO_DB_IDLE_PING_SECS` | 30 | Ping désactivé, ping une connexion inactive depuis au moins cette durée avant de la remettre. |
 | `sqlite_synchronous` | `RUSTANGO_DB_SQLITE_SYNCHRONOUS` | `normal` sous WAL | SQLite seulement : `off`, `normal`, `full` ou `extra`. Voir plus bas. |
+| `sqlite_memory_stats` | `RUSTANGO_DB_SQLITE_MEMORY_STATS` | `false` | SQLite seulement : garder les statistiques mémoire de SQLite. Voir plus bas. |
+| `sqlite_checkpoint_ms` | `RUSTANGO_DB_SQLITE_CHECKPOINT_MS` | 1000 | SQLite seulement : fréquence du checkpoint WAL d'un pool sur fichier ; `0` le désactive. Voir plus bas. |
 
 Le pool est celui de rustango (`rustango::sql::DbPool`), au-dessus des drivers
 de sqlx. Une connexion y revient sans ping. Une dont la requête a été
@@ -195,6 +197,22 @@ les écritures sont bien plus rapides. Un plantage de l'application ne perd
 rien. Une coupure de courant ou un plantage du système peut perdre les
 derniers commits, sans corrompre le fichier. Choisissez `full` si chaque
 écriture confirmée doit survivre à une coupure de courant.
+
+**Les statistiques mémoire de SQLite sont désactivées.** Activées, chaque
+allocation de SQLite prend un verrou partagé par tout le processus, et un
+endpoint de liste chargé passe l'essentiel de son temps à l'attendre.
+rustango les désactive avant la première connexion. Mettez
+`sqlite_memory_stats = true` si vous lisez `sqlite3_memory_used`. Si autre
+chose a ouvert SQLite avant, le réglage ne peut plus changer et reste tel
+quel.
+
+**Un pool SQLite sur fichier fait un checkpoint de son WAL chaque
+seconde.** Sous des écritures continues, le checkpoint de SQLite ne trouve
+jamais de moment pour réinitialiser le WAL, et le fichier grossit sans
+limite. Le checkpoint du pool copie le WAL dans la base et le tronque, sur
+sa propre connexion. Il attend au plus 100 ms les autres connexions, sinon
+il réessaie au tour suivant. Les pools de tenants sur SQLite font de même,
+et utilisent WAL et `synchronous` comme le pool du registre.
 
 **PostgreSQL et MySQL** imposent tous deux une limite de connexions côté
 serveur. Dimensionnez vos pools dans ce budget, toutes répliques

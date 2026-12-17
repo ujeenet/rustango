@@ -329,7 +329,8 @@ impl Pool {
             })),
             #[cfg(feature = "sqlite")]
             "sqlite" => {
-                let opts = sqlite_connect_options(url).map_err(ConnectFail::Pool)?;
+                let opts = sqlite_connect_options(url)
+                    .map_err(|e| ConnectFail::Driver(ConnectDiagnosis::of(url, &e)))?;
                 let pool = super::SqlitePoolOptions::new()
                     .acquire_timeout(timeout)
                     .connect_with(opts)
@@ -734,7 +735,8 @@ impl Pool {
     /// As [`Self::connect`].
     #[cfg(feature = "sqlite")]
     pub async fn connect_sqlite(url: &str) -> Result<super::SqlitePool, PoolError> {
-        let opts = sqlite_connect_options(url)?;
+        let opts = sqlite_connect_options(url)
+            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))?;
         tuned(super::SqlitePoolOptions::new())
             .connect_with(opts)
             .await
@@ -747,7 +749,8 @@ impl Pool {
     /// As [`Self::connect`].
     #[cfg(feature = "sqlite")]
     pub fn connect_sqlite_lazy(url: &str) -> Result<super::SqlitePool, PoolError> {
-        let opts = sqlite_connect_options(url)?;
+        let opts = sqlite_connect_options(url)
+            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))?;
         Ok(tuned(super::SqlitePoolOptions::new()).connect_lazy_with(opts))
     }
 
@@ -835,6 +838,10 @@ pub const TEST_BEFORE_ACQUIRE_ENV: &str = "RUSTANGO_DB_TEST_BEFORE_ACQUIRE";
 pub const IDLE_PING_ENV: &str = "RUSTANGO_DB_IDLE_PING_SECS";
 /// `off`, `normal`, `full` or `extra`. See [`PoolTuning::sqlite_synchronous`].
 pub const SQLITE_SYNCHRONOUS_ENV: &str = "RUSTANGO_DB_SQLITE_SYNCHRONOUS";
+/// `true`/`false`. See [`PoolTuning::sqlite_memory_stats`].
+pub const SQLITE_MEMORY_STATS_ENV: &str = "RUSTANGO_DB_SQLITE_MEMORY_STATS";
+/// Milliseconds, `0` = off. See [`PoolTuning::sqlite_checkpoint`].
+pub const SQLITE_CHECKPOINT_ENV: &str = "RUSTANGO_DB_SQLITE_CHECKPOINT_MS";
 
 /// How every pool this process opens is sized and timed.
 ///
@@ -893,6 +900,42 @@ pub struct PoolTuning {
     /// SQLite `synchronous` pragma. `None` means `Normal` under WAL (a power
     /// cut can lose the last commits, a crash cannot) and SQLite's `Full` otherwise.
     pub sqlite_synchronous: Option<SqliteSynchronous>,
+    /// Keep SQLite's memory statistics on. Off by default: every SQLite
+    /// allocation then skips one process-wide lock.
+    pub sqlite_memory_stats: bool,
+    /// How often a file-backed SQLite pool checkpoints its WAL. `None` means
+    /// every second; without it sustained writes grow the WAL without bound.
+    pub sqlite_checkpoint: Option<SqliteCheckpoint>,
+}
+
+/// The WAL checkpoint a file-backed SQLite pool runs in the background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SqliteCheckpoint {
+    /// Checkpoint and truncate the WAL this often.
+    Every(Duration),
+    /// No background checkpoint: only SQLite's own, which cannot reset a busy WAL.
+    Off,
+}
+
+impl SqliteCheckpoint {
+    /// From milliseconds, `0` meaning [`Self::Off`]: the `[database]` and env form.
+    #[must_use]
+    pub fn from_millis(ms: u64) -> Self {
+        if ms == 0 {
+            Self::Off
+        } else {
+            Self::Every(Duration::from_millis(ms))
+        }
+    }
+
+    /// The period in force, `None` when off.
+    pub(crate) fn period(setting: Option<Self>) -> Option<Duration> {
+        match setting.unwrap_or(Self::Every(Duration::from_secs(1))) {
+            Self::Every(d) if !d.is_zero() => Some(d),
+            _ => None,
+        }
+    }
 }
 
 /// SQLite's `synchronous` pragma: how often a commit waits for `fsync`.
@@ -981,6 +1024,14 @@ pub(crate) fn tuning() -> PoolTuning {
     }
 }
 
+/// [`tuning`] for one setting of an already counted pool: never counts.
+pub(crate) fn current_tuning() -> PoolTuning {
+    TUNING
+        .get()
+        .copied()
+        .unwrap_or_else(|| merge_env_over(PoolTuning::default()))
+}
+
 /// Overlay the env vars onto `base`, warning about values that do not
 /// parse rather than failing a boot over a typo'd knob.
 fn merge_env_over(base: PoolTuning) -> PoolTuning {
@@ -1005,7 +1056,23 @@ fn merge_env_over(base: PoolTuning) -> PoolTuning {
         test_before_acquire: env_bool(TEST_BEFORE_ACQUIRE_ENV).unwrap_or(base.test_before_acquire),
         idle_ping_after: env_secs(IDLE_PING_ENV).or(base.idle_ping_after),
         sqlite_synchronous: env_sqlite_synchronous().or(base.sqlite_synchronous),
+        sqlite_memory_stats: env_bool(SQLITE_MEMORY_STATS_ENV).unwrap_or(base.sqlite_memory_stats),
+        sqlite_checkpoint: env_checkpoint().or(base.sqlite_checkpoint),
     }
+}
+
+/// Milliseconds, `0` for off; junk is ignored with a warning.
+fn env_checkpoint() -> Option<SqliteCheckpoint> {
+    let raw = std::env::var(SQLITE_CHECKPOINT_ENV).ok()?;
+    let parsed = raw.trim().parse().ok().map(SqliteCheckpoint::from_millis);
+    if parsed.is_none() {
+        tracing::warn!(
+            target: "rustango::sql",
+            value = %raw,
+            "{SQLITE_CHECKPOINT_ENV} must be a whole number of milliseconds (0 = off); ignoring it"
+        );
+    }
+    parsed
 }
 
 fn env_sqlite_synchronous() -> Option<SqliteSynchronous> {
@@ -1195,38 +1262,45 @@ pub(crate) fn mysql_connect_options(
 /// - `synchronous` from [`PoolTuning::sqlite_synchronous`], else
 ///   `NORMAL` under WAL: commits skip the per-commit `fsync`.
 ///
+/// - `journal_size_limit` under WAL, so a reset WAL file shrinks back.
+///
+/// It also turns SQLite's memory statistics off once per process, unless
+/// [`PoolTuning::sqlite_memory_stats`] keeps them. Registry and tenant pools
+/// both come through here.
+///
 /// The URL passes through `ensure_sqlite_rwc_default` first, so a
 /// missing file is created on connect.
 ///
 /// # Errors
-/// [`PoolError::Connect`] if the URL can't be parsed as a SQLite URL.
+/// The driver's error if the URL can't be parsed as a SQLite URL.
 #[cfg(feature = "sqlite")]
 pub(crate) fn sqlite_connect_options(
     url: &str,
-) -> Result<sqlx::sqlite::SqliteConnectOptions, PoolError> {
-    // Read without counting a pool opened before config: the caller's pool counts.
-    let sync = TUNING
-        .get()
-        .copied()
-        .unwrap_or_else(|| merge_env_over(PoolTuning::default()))
-        .sqlite_synchronous;
-    sqlite_options_with(url, sync)
+) -> Result<sqlx::sqlite::SqliteConnectOptions, sqlx::Error> {
+    let t = current_tuning();
+    super::sqlite_memstatus::configure(t.sqlite_memory_stats);
+    sqlite_options_with(url, t.sqlite_synchronous)
 }
+
+/// The WAL file size SQLite truncates back to after a reset.
+#[cfg(feature = "sqlite")]
+const WAL_SIZE_LIMIT: &str = "67108864";
 
 #[cfg(feature = "sqlite")]
 fn sqlite_options_with(
     url: &str,
     sync: Option<SqliteSynchronous>,
-) -> Result<sqlx::sqlite::SqliteConnectOptions, PoolError> {
+) -> Result<sqlx::sqlite::SqliteConnectOptions, sqlx::Error> {
     use std::str::FromStr;
     let url_with_default = ensure_sqlite_rwc_default(url);
-    let mut opts = sqlx::sqlite::SqliteConnectOptions::from_str(&url_with_default)
-        .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))?
+    let mut opts = sqlx::sqlite::SqliteConnectOptions::from_str(&url_with_default)?
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(5));
     let wal = !url_with_default.contains(":memory:") && !url_with_default.contains("mode=memory");
     if wal {
-        opts = opts.journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+        opts = opts
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .pragma("journal_size_limit", WAL_SIZE_LIMIT);
     }
     if let Some(s) = sync.or(wal.then_some(SqliteSynchronous::Normal)) {
         opts = opts.synchronous(s.into());
@@ -1358,6 +1432,8 @@ mod tuning_tests {
             TEST_BEFORE_ACQUIRE_ENV,
             IDLE_PING_ENV,
             SQLITE_SYNCHRONOUS_ENV,
+            SQLITE_MEMORY_STATS_ENV,
+            SQLITE_CHECKPOINT_ENV,
         ] {
             g.remove(k);
         }
@@ -1392,6 +1468,8 @@ mod tuning_tests {
             test_before_acquire: true,
             idle_ping_after: Some(Duration::from_secs(45)),
             sqlite_synchronous: Some(SqliteSynchronous::Full),
+            sqlite_memory_stats: true,
+            sqlite_checkpoint: Some(SqliteCheckpoint::Off),
         };
         assert_eq!(merge_env_over(from_toml), from_toml);
     }
@@ -1504,6 +1582,33 @@ mod tuning_tests {
             merge_env_over(full).sqlite_synchronous,
             Some(SqliteSynchronous::Full)
         );
+    }
+
+    #[test]
+    fn the_sqlite_checkpoint_and_memory_stats_envs_parse() {
+        let mut g = env_lock();
+        assert_eq!(SqliteCheckpoint::period(None), Some(Duration::from_secs(1)));
+        g.set(SQLITE_CHECKPOINT_ENV, "0");
+        let t = merge_env_over(PoolTuning::default());
+        assert_eq!(
+            SqliteCheckpoint::period(t.sqlite_checkpoint),
+            None,
+            "0 is off"
+        );
+        g.set(SQLITE_CHECKPOINT_ENV, "250");
+        let t = merge_env_over(PoolTuning::default());
+        assert_eq!(
+            SqliteCheckpoint::period(t.sqlite_checkpoint),
+            Some(Duration::from_millis(250))
+        );
+        g.set(SQLITE_CHECKPOINT_ENV, "soon");
+        assert_eq!(
+            merge_env_over(PoolTuning::default()).sqlite_checkpoint,
+            None
+        );
+        assert!(!merge_env_over(PoolTuning::default()).sqlite_memory_stats);
+        g.set(SQLITE_MEMORY_STATS_ENV, "on");
+        assert!(merge_env_over(PoolTuning::default()).sqlite_memory_stats);
     }
 
     /// The `synchronous` each connection runs with: `NORMAL` (1) under WAL unless

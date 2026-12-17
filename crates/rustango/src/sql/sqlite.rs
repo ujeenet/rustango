@@ -24,6 +24,10 @@ use super::writers::{
 use super::{CompiledStatement, Dialect, DialectKind, SqlError, TableTarget};
 use crate::query::{DateKind, DateTimeKind};
 
+/// Copy the WAL into the database and truncate it; gives up at the busy timeout.
+#[cfg(feature = "sqlite")]
+pub(crate) const WAL_CHECKPOINT_SQL: &str = "PRAGMA wal_checkpoint(TRUNCATE)";
+
 /// The `strftime` format for the one text shape a SQLite datetime
 /// column may hold.
 ///

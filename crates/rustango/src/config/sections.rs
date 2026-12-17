@@ -307,6 +307,12 @@ pub struct DatabaseSettings {
     /// SQLite `synchronous`: `"off"`, `"normal"`, `"full"` or `"extra"`.
     /// `None` means `"normal"` under WAL; see [`crate::sql::PoolTuning::sqlite_synchronous`].
     pub sqlite_synchronous: Option<crate::sql::SqliteSynchronous>,
+    /// Keep SQLite's memory statistics on. `None` means off: each allocation
+    /// then skips a process-wide lock.
+    pub sqlite_memory_stats: Option<bool>,
+    /// Milliseconds between WAL checkpoints of a file-backed SQLite pool;
+    /// `0` turns them off. `None` means 1000.
+    pub sqlite_checkpoint_ms: Option<u64>,
 }
 
 impl DatabaseSettings {
@@ -327,6 +333,10 @@ impl DatabaseSettings {
             test_before_acquire: self.pool_test_before_acquire.unwrap_or(false),
             idle_ping_after: self.pool_idle_ping_secs.map(Duration::from_secs),
             sqlite_synchronous: self.sqlite_synchronous,
+            sqlite_memory_stats: self.sqlite_memory_stats.unwrap_or(false),
+            sqlite_checkpoint: self
+                .sqlite_checkpoint_ms
+                .map(crate::sql::SqliteCheckpoint::from_millis),
         }
     }
 }
@@ -1196,6 +1206,8 @@ impl std::fmt::Debug for DatabaseSettings {
             .field("pool_test_before_acquire", &self.pool_test_before_acquire)
             .field("pool_idle_ping_secs", &self.pool_idle_ping_secs)
             .field("sqlite_synchronous", &self.sqlite_synchronous)
+            .field("sqlite_memory_stats", &self.sqlite_memory_stats)
+            .field("sqlite_checkpoint_ms", &self.sqlite_checkpoint_ms)
             .finish()
     }
 }
@@ -1294,6 +1306,29 @@ mod tests {
             Some(SqliteSynchronous::Full)
         );
         assert!(toml::from_str::<DatabaseSettings>("sqlite_synchronous = \"fast\"").is_err());
+    }
+
+    /// The SQLite memory-statistics and checkpoint keys reach the tuning.
+    #[test]
+    fn sqlite_memory_stats_and_checkpoint_parse_into_the_tuning() {
+        use crate::sql::SqliteCheckpoint;
+        use std::time::Duration;
+        let unset: DatabaseSettings = toml::from_str("").expect("valid TOML");
+        assert!(!unset.pool_tuning().sqlite_memory_stats);
+        assert_eq!(unset.pool_tuning().sqlite_checkpoint, None);
+        let set: DatabaseSettings =
+            toml::from_str("sqlite_memory_stats = true\nsqlite_checkpoint_ms = 250")
+                .expect("valid TOML");
+        assert!(set.pool_tuning().sqlite_memory_stats);
+        assert_eq!(
+            set.pool_tuning().sqlite_checkpoint,
+            Some(SqliteCheckpoint::Every(Duration::from_millis(250)))
+        );
+        let off: DatabaseSettings = toml::from_str("sqlite_checkpoint_ms = 0").expect("valid TOML");
+        assert_eq!(
+            off.pool_tuning().sqlite_checkpoint,
+            Some(SqliteCheckpoint::Off)
+        );
     }
 
     /// `{:?}` of the whole settings prints no secret.

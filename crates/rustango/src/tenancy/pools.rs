@@ -330,7 +330,7 @@ macro_rules! tenant_db {
         }
     };
 }
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
+#[cfg(feature = "postgres")]
 fn parse_options<O: std::str::FromStr<Err = sqlx::Error>>(url: &str) -> Result<O, sqlx::Error> {
     url.parse()
 }
@@ -353,7 +353,7 @@ tenant_db!(
     sqlx::Sqlite,
     BackendKind::Sqlite,
     connect_sqlite,
-    parse_options
+    crate::sql::sqlite_connect_options
 );
 
 /// Where a Postgres tenant's rows live. A schema tenant's are in a schema
