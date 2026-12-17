@@ -960,7 +960,7 @@ pub struct ViewSet {
     related_filters: Vec<(String, std::sync::Arc<dyn ViewSetFilter>)>,
     /// The write bodies it reads. See [`ViewSet::accept_forms`].
     bodies: Bodies,
-    /// Refuse JSON bodies with unknown or read-only keys. See [`ViewSet::strict_bodies`].
+    /// Refuse write bodies with unknown or read-only keys. See [`ViewSet::strict_bodies`].
     strict_bodies: bool,
     /// FK joins a serializer render loads. See [`ViewSet::select_related`].
     related_joins: Vec<crate::core::Join>,
@@ -1610,7 +1610,7 @@ impl ViewSet {
         self
     }
 
-    /// `true` answers `400` to a JSON write body (create, update, PATCH)
+    /// `true` answers `400` to a write body (JSON or form: create, update, PATCH)
     /// whose top-level keys are unknown or read-only, naming each key.
     /// Off by default: such keys are ignored. Keys inside a JSON field
     /// are not checked.
@@ -2607,6 +2607,13 @@ fn json_form_errors_msg(message: &str, errs: &crate::forms::FormErrors) -> Respo
         .into_response()
 }
 
+/// The `400` of a strict body, with each offending key in `details`.
+fn strict_refusal(message: &str, errs: &crate::forms::FormErrors) -> Response {
+    crate::http::api_errors::ApiError::bad_request(message)
+        .with_details(form_errors_details(errs))
+        .into_response()
+}
+
 /// The `details` object of a field-error response.
 fn form_errors_details(errs: &crate::forms::FormErrors) -> Value {
     let mut map = serde_json::Map::new();
@@ -2958,55 +2965,43 @@ impl WriteSet {
         Ok(())
     }
 
-    /// With `strict_bodies`, a `400` naming every top-level key of a JSON
-    /// object body that the write would not read. `entry` is a bulk index.
-    fn refuse_strict(
+    /// With `strict_bodies`, the top-level body keys this write would not
+    /// read. One message for all, so a refusal does not say which columns exist.
+    fn strict_offenders(
         &self,
         state: &ViewSetState,
-        json: &Value,
+        form: &BodyMap,
         kind: crate::core::WriteKind,
-        entry: Option<usize>,
-    ) -> Result<(), Response> {
-        let Some(obj) = json.as_object().filter(|_| state.vs.strict_bodies) else {
-            return Ok(());
-        };
-        let types = body_types(state);
-        let bridge = state.vs.serializer.as_ref();
-        let known = |k: &str| {
-            state.vs.schema.field(k).is_some()
-                || bridge.is_some_and(|b| {
-                    b.readable_field_names().contains(&k) || b.writable_field_names().contains(&k)
-                })
-        };
+    ) -> crate::forms::FormErrors {
         let mut errs = crate::forms::FormErrors::default();
-        for key in obj.keys() {
+        if !state.vs.strict_bodies {
+            return errs;
+        }
+        let types = body_types(state);
+        for key in form.keys() {
             let read = types
                 .field(key)
                 .is_some_and(|f| self.is_writable(f.name) && f.accepts_input(kind));
-            // Locked keys have their own refusal (403).
-            let locked = self.superuser_only.iter().any(|n| n == key)
-                || self.perm_locked.keys.iter().any(|n| n == key);
-            if read || locked {
-                continue;
+            // A codename-locked key has its own refusal (403).
+            if !read && !self.perm_locked.keys.iter().any(|n| n == key) {
+                errs.add(key, "unknown or read-only field");
             }
-            let msg = if known(key) {
-                "read-only field"
-            } else {
-                "unknown field"
-            };
-            errs.add(key, msg);
         }
+        errs
+    }
+
+    /// The `400` for [`Self::strict_offenders`], if there are any.
+    fn refuse_strict(
+        &self,
+        state: &ViewSetState,
+        form: &BodyMap,
+        kind: crate::core::WriteKind,
+    ) -> Result<(), Response> {
+        let errs = self.strict_offenders(state, form, kind);
         if errs.fields().is_empty() {
             return Ok(());
         }
-        let prefix = entry
-            .map(|i| format!("bulk entry {i}: "))
-            .unwrap_or_default();
-        Err(
-            crate::http::api_errors::ApiError::bad_request(format!("{prefix}invalid input"))
-                .with_details(form_errors_details(&errs))
-                .into_response(),
-        )
+        Err(strict_refusal("invalid input", &errs))
     }
 
     /// `true` when `form` carries a field this principal may not write.
@@ -5074,7 +5069,7 @@ async fn create_one(
     if let Err(resp) = write_set.refuse_perm_locked(json) {
         return resp;
     }
-    if let Err(resp) = write_set.refuse_strict(state, json, crate::core::WriteKind::Insert, None) {
+    if let Err(resp) = write_set.refuse_strict(state, form, crate::core::WriteKind::Insert) {
         return resp;
     }
     if let Err(resp) = serializer_validate(state, json, None) {
@@ -5149,15 +5144,29 @@ async fn create_many(
     // Atomic validation: collect every (columns, values) up front
     // so a bad row near the end of the list doesn't leave half the
     // INSERTs committed: validate the whole list before any save.
+    // Strict bodies: every bad entry is named, not only the first.
+    let mut bad = crate::forms::FormErrors::default();
+    let mut bad_rows = Vec::new();
+    for (i, (row, _)) in rows.iter().enumerate() {
+        let errs = write_set.strict_offenders(state, row, crate::core::WriteKind::Insert);
+        for (key, msgs) in errs.fields() {
+            for m in msgs {
+                bad.add(format!("{i}.{key}"), m.clone());
+            }
+            bad_rows.push(i.to_string());
+        }
+    }
+    if !bad.fields().is_empty() {
+        bad_rows.dedup();
+        return strict_refusal(
+            &format!("invalid input in bulk entries {}", bad_rows.join(", ")),
+            &bad,
+        );
+    }
     let mut prepared: Vec<(Vec<(&'static str, SqlValue)>, RoutingClaims)> =
         Vec::with_capacity(rows.len());
     for (i, (row, json)) in rows.iter().enumerate() {
         if let Err(resp) = write_set.refuse_perm_locked(json) {
-            return resp;
-        }
-        if let Err(resp) =
-            write_set.refuse_strict(state, json, crate::core::WriteKind::Insert, Some(i))
-        {
             return resp;
         }
         if let Err(resp) = serializer_validate(state, json, Some(i)) {
@@ -5453,8 +5462,7 @@ async fn update_inner(
     if let Err(resp) = write_set.refuse_perm_locked(&json) {
         return resp;
     }
-    if let Err(resp) = write_set.refuse_strict(&state, &json, crate::core::WriteKind::Update, None)
-    {
+    if let Err(resp) = write_set.refuse_strict(&state, &form, crate::core::WriteKind::Update) {
         return resp;
     }
 

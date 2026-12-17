@@ -677,7 +677,7 @@ fields responses render and bodies may write. Every other method returns `Self`:
 | `read_only()` | GET-only. |
 | `allow_anonymous()` | Writes without codenames are intended; without it they refuse to mount. |
 | `accept_forms()` | Also read urlencoded write bodies (default: JSON only, else `415`). |
-| `strict_bodies(true)` | A JSON write body with an unknown or read-only top-level key is a `400` naming each key (default: ignored). Keys inside a JSON field are not checked. |
+| `strict_bodies(true)` | A write body (JSON or form) with an unknown or read-only top-level key is a `400` naming each key (default: ignored). Keys inside a JSON field are not checked. |
 | `permissions(ViewSetPerms::default().with_list(…))` / `permissions_for_model::<T>()` | Per-action codename gates; both need `tenancy`. |
 | `cursor_pagination("id")` / `cursor_pagination_desc("id")` | Keyset pagination (skips `COUNT(*)`). Any totally-ordered NOT NULL column: integer, timestamp, date, uuid or string. |
 | `limit_offset_pagination()` | `?limit=&offset=` windowing. |
