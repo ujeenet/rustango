@@ -200,11 +200,7 @@ pub fn record(id: &str) {
 
 /// Generate a 16-byte URL-safe random ID.
 fn generate_id() -> String {
-    use base64::Engine;
-    use rand::RngCore;
-    let mut bytes = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut bytes);
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    crate::crypto::random::token_b64url(16)
 }
 
 /// Accept at most 128 visible ASCII characters, no quote or backslash,
