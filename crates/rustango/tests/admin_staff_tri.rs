@@ -131,6 +131,13 @@ fn staff_app(pool: &Pool) -> Router {
 async fn user(pool: &Pool, prefix: &str, superuser: bool) -> AdminUser {
     let mut u = AdminUser::new_with_password(unique(prefix), PASSWORD, superuser).unwrap();
     u.insert(pool).await.expect("admin user");
+    // The shared database may hold another suite's SSO link to this reused id.
+    #[cfg(feature = "sso")]
+    rustango::auth::sso::SsoLink::objects()
+        .filter("user_id", id_of(&u))
+        .delete_on(pool)
+        .await
+        .expect("stray sso links");
     u
 }
 
