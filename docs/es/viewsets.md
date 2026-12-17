@@ -689,6 +689,7 @@ que las respuestas muestran y los bodies pueden escribir. Cada otro método devu
 | `read_only()` | Solo GET. |
 | `allow_anonymous()` | Las escrituras sin codenames son intencionadas; sin él no se montan. |
 | `accept_forms()` | Lee también cuerpos urlencoded (por defecto: solo JSON, si no `415`). |
+| `strict_bodies(true)` | Un cuerpo JSON con una clave de primer nivel desconocida o de solo lectura da `400` y nombra cada clave (por defecto: se ignoran). Las claves dentro de un campo JSON no se revisan. |
 | `max_bulk_create(n)` | Máximo de filas que puede llevar una creación masiva (1000 por defecto). |
 | `permissions(ViewSetPerms::default().with_list(…))` / `permissions_for_model::<T>()` | Compuertas de codename por acción; ambas requieren `tenancy`. |
 | `cursor_pagination("id")` / `cursor_pagination_desc("id")` | Paginación por keyset (omite `COUNT(*)`). Cualquier columna NOT NULL de orden total: entero, timestamp, fecha, uuid o cadena. |

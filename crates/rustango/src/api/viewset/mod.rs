@@ -950,6 +950,8 @@ pub struct ViewSet {
     related_filters: Vec<(String, std::sync::Arc<dyn ViewSetFilter>)>,
     /// The write bodies it reads. See [`ViewSet::accept_forms`].
     bodies: Bodies,
+    /// Refuse JSON bodies with unknown or read-only keys. See [`ViewSet::strict_bodies`].
+    strict_bodies: bool,
     /// FK joins a serializer render loads. See [`ViewSet::select_related`].
     related_joins: Vec<crate::core::Join>,
     /// Relations a serializer's `many` fields load. See [`ViewSet::prefetch_related`].
@@ -1060,6 +1062,7 @@ impl ViewSet {
             view_hook_scan_cap: crate::query::list_params::DEFAULT_VIEW_HOOK_SCAN_CAP,
             related_filters: Vec::new(),
             bodies: Bodies::Json,
+            strict_bodies: false,
             related_joins: Vec::new(),
             prefetch: Vec::new(),
         };
@@ -1565,6 +1568,16 @@ impl ViewSet {
     #[must_use]
     pub fn accept_forms(mut self) -> Self {
         self.bodies = Bodies::JsonOrForm;
+        self
+    }
+
+    /// `true` answers `400` to a JSON write body (create, update, PATCH)
+    /// whose top-level keys are unknown or read-only, naming each key.
+    /// Off by default: such keys are ignored. Keys inside a JSON field
+    /// are not checked.
+    #[must_use]
+    pub fn strict_bodies(mut self, on: bool) -> Self {
+        self.strict_bodies = on;
         self
     }
 
@@ -2425,6 +2438,13 @@ fn json_form_errors(errs: &crate::forms::FormErrors) -> Response {
 
 /// [`json_form_errors`] with its own message.
 fn json_form_errors_msg(message: &str, errs: &crate::forms::FormErrors) -> Response {
+    crate::http::api_errors::ApiError::validation(message)
+        .with_details(form_errors_details(errs))
+        .into_response()
+}
+
+/// The `details` object of a field-error response.
+fn form_errors_details(errs: &crate::forms::FormErrors) -> Value {
     let mut map = serde_json::Map::new();
     for (field, msgs) in errs.fields() {
         map.insert(field.clone(), json!(msgs));
@@ -2432,9 +2452,7 @@ fn json_form_errors_msg(message: &str, errs: &crate::forms::FormErrors) -> Respo
     if !errs.non_field().is_empty() {
         map.insert("non_field_errors".to_owned(), json!(errs.non_field()));
     }
-    crate::http::api_errors::ApiError::validation(message)
-        .with_details(Value::Object(map))
-        .into_response()
+    Value::Object(map)
 }
 
 /// Rename inbound form keys from serializer field names to model
@@ -2774,6 +2792,57 @@ impl WriteSet {
             return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
         }
         Ok(())
+    }
+
+    /// With `strict_bodies`, a `400` naming every top-level key of a JSON
+    /// object body that the write would not read. `entry` is a bulk index.
+    fn refuse_strict(
+        &self,
+        state: &ViewSetState,
+        json: &Value,
+        kind: crate::core::WriteKind,
+        entry: Option<usize>,
+    ) -> Result<(), Response> {
+        let Some(obj) = json.as_object().filter(|_| state.vs.strict_bodies) else {
+            return Ok(());
+        };
+        let types = body_types(state);
+        let bridge = state.vs.serializer.as_ref();
+        let known = |k: &str| {
+            state.vs.schema.field(k).is_some()
+                || bridge.is_some_and(|b| {
+                    b.readable_field_names().contains(&k) || b.writable_field_names().contains(&k)
+                })
+        };
+        let mut errs = crate::forms::FormErrors::default();
+        for key in obj.keys() {
+            let read = types
+                .field(key)
+                .is_some_and(|f| self.is_writable(f.name) && f.accepts_input(kind));
+            // Locked keys have their own refusal (403).
+            let locked = self.superuser_only.iter().any(|n| n == key)
+                || self.perm_locked.keys.iter().any(|n| n == key);
+            if read || locked {
+                continue;
+            }
+            let msg = if known(key) {
+                "read-only field"
+            } else {
+                "unknown field"
+            };
+            errs.add(key, msg);
+        }
+        if errs.fields().is_empty() {
+            return Ok(());
+        }
+        let prefix = entry
+            .map(|i| format!("bulk entry {i}: "))
+            .unwrap_or_default();
+        Err(
+            crate::http::api_errors::ApiError::bad_request(format!("{prefix}invalid input"))
+                .with_details(form_errors_details(&errs))
+                .into_response(),
+        )
     }
 
     /// `true` when `form` carries a field this principal may not write.
@@ -4799,6 +4868,9 @@ async fn create_one(
     if let Err(resp) = write_set.refuse_perm_locked(json) {
         return resp;
     }
+    if let Err(resp) = write_set.refuse_strict(state, json, crate::core::WriteKind::Insert, None) {
+        return resp;
+    }
     if let Err(resp) = serializer_validate(state, json, None) {
         return resp;
     }
@@ -4875,6 +4947,11 @@ async fn create_many(
         Vec::with_capacity(rows.len());
     for (i, (row, json)) in rows.iter().enumerate() {
         if let Err(resp) = write_set.refuse_perm_locked(json) {
+            return resp;
+        }
+        if let Err(resp) =
+            write_set.refuse_strict(state, json, crate::core::WriteKind::Insert, Some(i))
+        {
             return resp;
         }
         if let Err(resp) = serializer_validate(state, json, Some(i)) {
@@ -5168,6 +5245,10 @@ async fn update_inner(
     };
     let json = write_json(&state, &form, json);
     if let Err(resp) = write_set.refuse_perm_locked(&json) {
+        return resp;
+    }
+    if let Err(resp) = write_set.refuse_strict(&state, &json, crate::core::WriteKind::Update, None)
+    {
         return resp;
     }
 
