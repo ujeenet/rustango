@@ -397,7 +397,10 @@ impl<DB: TenantDb> TwoTenants<DB> {
                 .unwrap_or_else(|e| panic!("source in tenant {side:?}: {e}"));
             answers.push(got);
         }
-        assert!(!answers[0].is_empty(), "the source found nothing in tenant A");
+        assert!(
+            !answers[0].is_empty(),
+            "the source found nothing in tenant A"
+        );
         assert!(
             answers[1].is_empty(),
             "tenant A's grants reached tenant B ({}): {:?}",
