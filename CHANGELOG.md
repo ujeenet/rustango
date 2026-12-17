@@ -11,6 +11,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `Expr::JsonPath` and `funcs::json_path` take a `JsonAs` instead of `as_text: bool`; its `String`, `Number` and `Bool` reads type a comparison. On PostgreSQL the path keys are inlined, so an expression index on the same path matches.
 - The prod tier refuses to start with a per-process account lockout, an in-memory JWT revocation or impersonation store, or a `console`/`memory` mailer given to `Cli`; elsewhere they still run with a warning.
 - An unknown path and a wrong method now answer with an error body (`Allow` kept on the 405), not an empty one; a panic 500, auth-gate refusals, the IP filter 403 and the admin Basic-auth 401 are JSON.
+- SQLite pools under WAL commit with `synchronous = NORMAL`, skipping the per-commit `fsync`; `[database] sqlite_synchronous` / `RUSTANGO_DB_SQLITE_SYNCHRONOUS` override it. See UPGRADING.md.
 
 ### Added
 
@@ -41,6 +42,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Faster request path: the CSP nonce comes from a thread-local CSPRNG and is drawn only when read, security headers are parsed once at mount, and the security-header, CSP-nonce, request-id and panic-guard layers are plain tower services with no boxed future or service clone per request.
 - The server builds its routes once instead of per request, the access log and request span are plain tower services, a disabled span reads no clock, and `Shutdown` costs one reference count per request.
 - The server binary of `cargo rustango new` projects uses mimalloc as the global allocator through a `mimalloc` feature, on by default.
+- SQLite's memory statistics are off by default, set once at boot by `configure_pools` (`sqlite_memory_stats` keeps them): each SQLite allocation took a process-wide lock, which made list queries wait on it.
+- A file-backed SQLite pool checkpoints its WAL on its own connection: passive every second while over 4 MB, truncating past 64 MB (`sqlite_checkpoint_ms`, `0` = off), so steady writes no longer grow the WAL without bound. `journal_size_limit` is set under WAL.
+- Tenant SQLite pools build their options like the registry pool: WAL, `synchronous`, the checkpoint.
 
 ### Fixed
 

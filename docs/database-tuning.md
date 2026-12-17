@@ -98,6 +98,9 @@ load.
 | `pool_max_lifetime_secs` | `RUSTANGO_DB_MAX_LIFETIME_SECS` | 30 min (driver) | Close a connection this old regardless of use. |
 | `pool_test_before_acquire` | `RUSTANGO_DB_TEST_BEFORE_ACQUIRE` | `false` | Ping each connection before a checkout. Off, only connections idle past `RUSTANGO_DB_IDLE_PING_SECS` are pinged. |
 | `pool_idle_ping_secs` | `RUSTANGO_DB_IDLE_PING_SECS` | 30 | With the ping off, ping a connection idle at least this long before handing it out. |
+| `sqlite_synchronous` | `RUSTANGO_DB_SQLITE_SYNCHRONOUS` | `normal` under WAL | SQLite only: `off`, `normal`, `full` or `extra`. See below. |
+| `sqlite_memory_stats` | `RUSTANGO_DB_SQLITE_MEMORY_STATS` | `false` | SQLite only: keep SQLite's memory statistics. See below. |
+| `sqlite_checkpoint_ms` | `RUSTANGO_DB_SQLITE_CHECKPOINT_MS` | 1000 | SQLite only: how often a file-backed pool checkpoints its WAL; `0` turns it off. See below. |
 
 The pool is rustango's own (`rustango::sql::DbPool`), over sqlx's drivers. A
 connection goes back to it without a ping. One whose query was cancelled
@@ -176,6 +179,31 @@ write concurrency. An in-memory database is one database shared by every
 connection of the pool: `sqlite::memory:` and `?mode=memory` both turn on
 the shared cache. Only `cache=private` gives each connection its own
 empty database.
+
+**SQLite commits under WAL use `synchronous = NORMAL`** unless you set
+`sqlite_synchronous`. A commit then skips its `fsync`, so writes are much
+faster. An app crash loses nothing. A power cut or OS crash can lose the
+last commits, but does not corrupt the file. Set `full` when every
+acknowledged write must survive a power cut.
+
+**SQLite's memory statistics are off.** With them on, every SQLite
+allocation takes one lock shared by the whole process, and a busy list
+endpoint spends most of its time waiting on it. rustango turns them off at
+boot, in `configure_pools` (which `Cli::with_settings` calls), unless a
+SQLite pool was opened before. Set `sqlite_memory_stats = true` if you read
+`sqlite3_memory_used`. An app that opens SQLite itself before that, or never
+calls `configure_pools`, can build SQLite with
+`LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0` instead.
+
+**A file-backed SQLite pool checkpoints its WAL.** Under steady writes
+SQLite's own checkpoint never finds a moment to reset the WAL, so the file
+grows without limit. Every second, while the WAL is over 4 MB, the pool
+copies it into the database without taking the write lock. Past 64 MB (the
+`journal_size_limit` it sets) it truncates the WAL instead: that holds
+writers back for at most 100 ms, and a busy truncate is retried on the next
+tick. It costs one connection and one thread per pool while writes happen;
+the connection closes after 30 idle ticks. Tenant pools on SQLite do the
+same, and use WAL and `synchronous` like the registry pool.
 
 **PostgreSQL and MySQL** both enforce a server-side connection limit.
 Size your pools against that budget across all replicas, and remember
