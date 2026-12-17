@@ -484,3 +484,216 @@ async fn viewset_is_pinned_and_strict() {
     let res = app.oneshot(get()).await.unwrap();
     assert_eq!(res.status(), 500, "a bad cell is no null");
 }
+
+/// Each portable type reads back as the JSON a derived model's row gives,
+/// and NULL as null, on every backend.
+#[tokio::test]
+async fn values_round_trip_through_strict_reads() {
+    let _g = live_lock().lock().await;
+    let u = uuid::Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+    for b in BACKENDS {
+        let Some(pool) = b.pool().await else {
+            b.skip_arm("values_round_trip_through_strict_reads");
+            continue;
+        };
+        let d = pool.dialect();
+        let lite = d.kind() == crate::sql::DialectKind::Sqlite;
+        let ty = |t: F| match (lite, t) {
+            (true, F::Date) => "DATE".to_owned(),
+            (true, F::Time) => "TIME".to_owned(),
+            (true, F::Uuid) => "UUID".to_owned(),
+            (true, F::Bool) => "BOOLEAN".to_owned(),
+            _ => d.column_type(t, None),
+        };
+        let q = |s: &str| d.quote_ident(s);
+        drop_table(&pool, "dyn_rt").await;
+        exec(
+            &pool,
+            &format!(
+                "CREATE TABLE {} ({} BIGINT PRIMARY KEY, {} DECIMAL(10,2) NULL, {} {} NULL, {} {} NULL, {} {} NULL, {} {} NULL, {} {} NULL)",
+                q("dyn_rt"),
+                q("id"),
+                q("amount"),
+                q("day"),
+                ty(F::Date),
+                q("at"),
+                ty(F::Time),
+                q("u"),
+                ty(F::Uuid),
+                q("flag"),
+                ty(F::Bool),
+                q("bin"),
+                ty(F::Binary),
+            ),
+            Vec::new(),
+        )
+        .await;
+        let cols = ["id", "amount", "day", "at", "u", "flag", "bin"];
+        insert(
+            &pool,
+            "dyn_rt",
+            &cols,
+            vec![
+                1_i64.into(),
+                SqlValue::Decimal(rust_decimal::Decimal::new(1250, 2)),
+                SqlValue::Date(chrono::NaiveDate::from_ymd_opt(2026, 1, 2).unwrap()),
+                SqlValue::Time(chrono::NaiveTime::from_hms_opt(10, 11, 12).unwrap()),
+                SqlValue::Uuid(u),
+                SqlValue::Bool(true),
+                SqlValue::Binary(vec![10, 11]),
+            ],
+        )
+        .await;
+        insert(&pool, "dyn_rt", &["id"], vec![2_i64.into()]).await;
+        let m = DynModel::reflect(&id("dyn_rt"), &pool).await.unwrap();
+        let rows = m.objects().order_by_asc("id").fetch(&pool).await.unwrap();
+        let want = serde_json::json!({
+            "id": 1, "amount": "12.50", "day": "2026-01-02", "at": "10:11:12",
+            "u": u.to_string(), "flag": true, "bin": "0a0b",
+        });
+        assert_eq!(serde_json::Value::from(rows[0].clone()), want, "{b:?}");
+        for c in &cols[1..] {
+            assert_eq!(rows[1].get(c), Some(&serde_json::Value::Null), "{b:?} {c}");
+        }
+        drop_table(&pool, "dyn_rt").await;
+    }
+}
+
+/// A decimal takes a string or a whole number; a fraction parsed through
+/// an f64 is refused before any SQL.
+#[tokio::test]
+async fn decimals_take_exact_text() {
+    let _g = live_lock().lock().await;
+    for b in BACKENDS {
+        let Some(pool) = b.pool().await else {
+            b.skip_arm("decimals_take_exact_text");
+            continue;
+        };
+        let d = pool.dialect();
+        drop_table(&pool, "dyn_dec").await;
+        exec(
+            &pool,
+            &format!(
+                "CREATE TABLE {} ({} BIGINT PRIMARY KEY, {} DECIMAL(20,10) NULL)",
+                d.quote_ident("dyn_dec"),
+                d.quote_ident("id"),
+                d.quote_ident("d")
+            ),
+            Vec::new(),
+        )
+        .await;
+        let m = DynModel::reflect(&id("dyn_dec"), &pool).await.unwrap();
+        let (r, n) = QueryCounter::scope(async {
+            let r = m.insert(&obj(serde_json::json!({"id": 1, "d": 0.1000000001})), &pool).await;
+            (r, QueryCounter::current())
+        })
+        .await;
+        assert!(matches!(r, Err(DynModelError::Form(_))), "{b:?}: {r:?}");
+        assert_eq!(n, 0, "{b:?}");
+        let row = m.insert(&obj(serde_json::json!({"id": 2, "d": "0.1000000001"})), &pool).await.unwrap();
+        assert_eq!(row.get("d").unwrap(), "0.1000000001", "{b:?}");
+        let row = m.insert(&obj(serde_json::json!({"id": 3, "d": 5})), &pool).await.unwrap();
+        assert_eq!(row.get("d").unwrap(), "5.0000000000", "{b:?}");
+        drop_table(&pool, "dyn_dec").await;
+    }
+}
+
+/// Credential columns are never matched, searched or ordered on unless
+/// the queryset asked for secrets.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn credentials_are_not_matched_without_secrets() {
+    use crate::core::{Filter, Op, WhereExpr};
+    let pool = Backend::Sqlite.pool().await.unwrap();
+    drop_table(&pool, "dyn_cred").await;
+    exec(
+        &pool,
+        "CREATE TABLE \"dyn_cred\" (\"id\" INTEGER PRIMARY KEY, \"name\" TEXT NULL, \"password_hash\" TEXT NULL)",
+        Vec::new(),
+    )
+    .await;
+    let m = DynModel::reflect(&id("dyn_cred"), &pool).await.unwrap();
+    let raw = || WhereExpr::Predicate(Filter::new("password_hash", Op::Eq, "x"));
+    let cases = [
+        ("filter", m.objects().filter("password_hash", "x")),
+        ("lookup", m.objects().filter("password_hash__startswith", "x")),
+        ("exclude", m.objects().exclude("password_hash", "x")),
+        ("order", m.objects().order_by_asc("password_hash")),
+        ("search", m.objects().search(&["name", "password_hash"], "x")),
+        ("where_raw", m.objects().where_raw(WhereExpr::Not(Box::new(raw())))),
+    ];
+    for (what, qs) in cases {
+        assert!(
+            matches!(qs.clone().compile(), Err(DynModelError::CredentialField { .. })),
+            "{what}"
+        );
+        assert!(qs.with_secrets().compile().is_ok(), "{what} with secrets");
+    }
+    let del = m.objects().filter("password_hash", "x").delete(&pool).await;
+    assert!(matches!(del, Err(DynModelError::CredentialField { .. })), "{del:?}");
+    assert!(m.objects().filter("name", "x").compile().is_ok());
+    drop_table(&pool, "dyn_cred").await;
+}
+
+/// SQLite binds a Uuid as a BLOB, which no TEXT key equals: such a key is
+/// refused when the model is built, not after a write commits.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_key_no_lookup_can_match_is_refused() {
+    let pool = Backend::Sqlite.pool().await.unwrap();
+    drop_table(&pool, "dyn_ukey").await;
+    exec(&pool, "CREATE TABLE \"dyn_ukey\" (\"id\" UUID PRIMARY KEY, \"x\" TEXT NULL)", Vec::new()).await;
+    let r = DynModel::reflect(&id("dyn_ukey"), &pool).await;
+    assert!(
+        matches!(r, Err(DynModelError::SpecMismatch { why: SpecMismatchKind::KeyType, .. })),
+        "{r:?}"
+    );
+    drop_table(&pool, "dyn_ukey").await;
+}
+
+/// The soft-delete column must be one a delete can stamp: a read-only
+/// column is refused on every backend, and so is a PG `timestamp`.
+#[tokio::test]
+async fn soft_delete_needs_a_writable_timestamp() {
+    let _g = live_lock().lock().await;
+    for b in BACKENDS {
+        let Some(pool) = b.pool().await else {
+            b.skip_arm("soft_delete_needs_a_writable_timestamp");
+            continue;
+        };
+        let d = pool.dialect();
+        let naive = match d.kind() {
+            crate::sql::DialectKind::Postgres => Some("TIMESTAMP NULL"),
+            _ => None,
+        };
+        drop_table(&pool, "dyn_sd").await;
+        exec(
+            &pool,
+            &format!(
+                "CREATE TABLE {} ({} BIGINT PRIMARY KEY, {} {} NULL, {} {})",
+                d.quote_ident("dyn_sd"),
+                d.quote_ident("id"),
+                d.quote_ident("gone_at"),
+                live_type(d, F::DateTime),
+                d.quote_ident("old_at"),
+                naive.unwrap_or("INTEGER NULL"),
+            ),
+            Vec::new(),
+        )
+        .await;
+        let refused = |r: &Result<DynModel, DynModelError>| {
+            matches!(r, Err(DynModelError::SpecMismatch { why: SpecMismatchKind::SoftDelete, .. }))
+        };
+        let opts = ReflectOptions::default().soft_delete("gone_at").read_only(&["gone_at"]);
+        let r = DynModel::reflect_with(&id("dyn_sd"), opts, &pool).await;
+        assert!(refused(&r), "{b:?}: a read-only soft-delete column: {r:?}");
+        if naive.is_some() {
+            let opts = ReflectOptions::default().soft_delete("old_at");
+            let r = DynModel::reflect_with(&id("dyn_sd"), opts, &pool).await;
+            assert!(refused(&r), "{b:?}: a PG timestamp: {r:?}");
+        }
+        let ok = ReflectOptions::default().soft_delete("gone_at");
+        assert!(DynModel::reflect_with(&id("dyn_sd"), ok, &pool).await.is_ok(), "{b:?}");
+        drop_table(&pool, "dyn_sd").await;
+    }
+}

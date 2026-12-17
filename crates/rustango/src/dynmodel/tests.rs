@@ -4,7 +4,7 @@ use super::model;
 use super::*;
 use crate::core::FieldType as F;
 use crate::sql::query_counter::QueryCounter;
-use crate::sql::{raw_execute_pool, Pool};
+use crate::sql::{raw_execute_pool, DialectKind, Pool};
 use crate::testkit::matrix::{drop_table, live_lock, Backend};
 
 const BACKENDS: [Backend; 3] = [Backend::Postgres, Backend::MySql, Backend::Sqlite];
@@ -100,6 +100,7 @@ async fn reflect_reads_every_portable_type_and_the_key() {
         F::I16,
         F::I32,
         F::I64,
+        F::F32,
         F::F64,
         F::Bool,
         F::String,
@@ -141,6 +142,19 @@ async fn reflect_reads_every_portable_type_and_the_key() {
         assert!(pw.is_credential() && pw.nullable, "{b:?}");
         assert_eq!(pw.max_length, Some(200), "{b:?}");
         assert_eq!(m.columns().count(), portable.len() + 2);
+        let kind = d.kind();
+        for (i, ty) in portable.iter().enumerate() {
+            // As the type map reads what each dialect writes.
+            let want = match (kind, *ty) {
+                (DialectKind::Mysql, F::Uuid) => F::String,
+                (DialectKind::Sqlite, F::DateTime | F::Date | F::Time | F::Uuid | F::Json) => F::String,
+                (DialectKind::Sqlite, F::I16 | F::I32 | F::Bool) => F::I64,
+                (DialectKind::Sqlite, F::F32) => F::F64,
+                (_, t) => t,
+            };
+            let f = m.columns().find(|f| f.column == format!("c{i}")).unwrap();
+            assert_eq!(f.ty, want, "{b:?} {ty:?}");
+        }
         drop_table(&pool, "dyn_all").await;
     }
 }

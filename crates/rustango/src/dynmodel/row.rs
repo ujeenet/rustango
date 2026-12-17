@@ -9,10 +9,13 @@ use serde_json::{Map, Value};
 pub struct DynRow(Map<String, Value>);
 
 impl DynRow {
-    pub(crate) fn from_value(v: Value) -> Self {
+    pub(crate) fn from_value(v: Value) -> Result<Self, super::DynModelError> {
         match v {
-            Value::Object(map) => Self(map),
-            other => unreachable!("a decoded row is an object, got {other}"),
+            Value::Object(map) => Ok(Self(map)),
+            _ => Err(crate::sql::ExecError::Driver(sqlx::Error::Decode(
+                "a decoded row is not an object".into(),
+            ))
+            .into()),
         }
     }
 

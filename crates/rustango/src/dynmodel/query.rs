@@ -1,8 +1,9 @@
 //! Queries over a [`DynModel`]: the derived-model `QuerySet` run on the
 //! interned schema, rows decoded strictly into [`DynRow`]s.
 
+use super::model::Refused;
 use super::{DynModel, DynModelError, DynRow};
-use crate::core::{FieldType, Model, ModelSchema, Op, SearchClause, SelectQuery, SqlValue, WhereExpr};
+use crate::core::{FieldSchema, FieldType, Model, ModelSchema, Op, SearchClause, SelectQuery, SqlValue, WhereExpr};
 use crate::query::QuerySet;
 use crate::sql::{DialectKind, Pool, SqlExecutor};
 
@@ -16,36 +17,17 @@ impl Model for Unbound {
 }
 
 /// A lazy query over a [`DynModel`]'s table, with the derived-model lookup
-/// grammar. Soft-deleted rows are hidden; credential columns are not read.
+/// grammar. Soft-deleted rows are hidden; credential columns are neither
+/// read nor matched unless [`Self::with_secrets`] is set.
+#[derive(Clone)]
 pub struct DynQuerySet {
     model: DynModel,
     qs: QuerySet<Unbound>,
     search: Option<(Vec<&'static str>, String)>,
     secrets: bool,
-    error: Option<DynModelError>,
-}
-
-impl Clone for DynQuerySet {
-    fn clone(&self) -> Self {
-        // Builders only hold name errors, which are plain data.
-        let error = self.error.as_ref().map(|e| match e {
-            DynModelError::UnknownField { table, field } => DynModelError::UnknownField {
-                table: table.clone(),
-                field: field.clone(),
-            },
-            DynModelError::NotFilterable { field } => DynModelError::NotFilterable {
-                field: field.clone(),
-            },
-            other => unreachable!("a builder holds no {other:?}"),
-        });
-        Self {
-            model: self.model.clone(),
-            qs: self.qs.clone(),
-            search: self.search.clone(),
-            secrets: self.secrets,
-            error,
-        }
-    }
+    error: Option<Refused>,
+    /// Credential fields a filter, search or order named.
+    touched: Option<String>,
 }
 
 impl std::fmt::Debug for DynQuerySet {
@@ -64,47 +46,59 @@ impl DynQuerySet {
             search: None,
             secrets: false,
             error: None,
+            touched: None,
         }
     }
 
-    fn fail(mut self, e: DynModelError) -> Self {
-        self.error.get_or_insert(e);
-        self
+    /// Keep the first refusal; remember a credential field it names.
+    fn check<T>(&mut self, r: Result<T, Refused>, field: impl FnOnce(&T) -> Option<&'static FieldSchema>) -> bool {
+        match r {
+            Ok(v) => {
+                if let Some(f) = field(&v).filter(|f| f.is_credential()) {
+                    self.touched.get_or_insert_with(|| f.name.to_owned());
+                }
+                true
+            }
+            Err(e) => {
+                self.error.get_or_insert(e);
+                false
+            }
+        }
     }
 
     /// `filter("field__lookup", value)`, as on a derived queryset.
     #[must_use]
     pub fn filter(mut self, key: &str, value: impl Into<SqlValue>) -> Self {
-        if let Err(e) = self.model.check_lookup(key) {
-            return self.fail(e);
+        if self.check(self.model.check_lookup(key), |f| *f) {
+            self.qs = self.qs.filter(key, value);
         }
-        self.qs = self.qs.filter(key, value);
         self
     }
 
     /// `NOT (filter(key, value))`.
     #[must_use]
     pub fn exclude(mut self, key: &str, value: impl Into<SqlValue>) -> Self {
-        if let Err(e) = self.model.check_lookup(key) {
-            return self.fail(e);
+        if self.check(self.model.check_lookup(key), |f| *f) {
+            self.qs = self.qs.exclude(key, value);
         }
-        self.qs = self.qs.exclude(key, value);
         self
     }
 
     /// `field <op> value` with an explicit operator.
     #[must_use]
     pub fn filter_op(mut self, field: &str, op: Op, value: impl Into<SqlValue>) -> Self {
-        if let Err(e) = self.model.check_plain(field) {
-            return self.fail(e);
+        if self.check(self.model.check_plain(field), |f| Some(*f)) {
+            self.qs = self.qs.filter_op(field, op, value);
         }
-        self.qs = self.qs.filter_op(field, op, value);
         self
     }
 
     /// AND a predicate tree; its columns and value types are checked at compile.
     #[must_use]
     pub fn where_raw(mut self, expr: WhereExpr) -> Self {
+        if let Some(name) = self.model.credential_in(&expr) {
+            self.touched.get_or_insert(name);
+        }
         self.qs = self.qs.where_raw(expr);
         self
     }
@@ -112,35 +106,34 @@ impl DynQuerySet {
     /// Rows where any of `fields` contains `term`, case-insensitively.
     /// `%` and `_` in `term` match themselves.
     #[must_use]
-    pub fn search(self, fields: &[&str], term: impl Into<String>) -> Self {
+    pub fn search(mut self, fields: &[&str], term: impl Into<String>) -> Self {
         let mut cols = Vec::with_capacity(fields.len());
         for f in fields {
-            match self.model.text_column(f) {
-                Ok(c) => cols.push(c),
-                Err(e) => return self.fail(e),
+            let r = self.model.text_column(f);
+            if let Ok(field) = &r {
+                cols.push(field.column);
+            }
+            if !self.check(r, |f| Some(*f)) {
+                return self;
             }
         }
-        Self {
-            search: Some((cols, term.into())),
-            ..self
-        }
+        self.search = Some((cols, term.into()));
+        self
     }
 
     #[must_use]
     pub fn order_by_asc(mut self, field: &str) -> Self {
-        if let Err(e) = self.model.check_plain(field) {
-            return self.fail(e);
+        if self.check(self.model.check_plain(field), |f| Some(*f)) {
+            self.qs = self.qs.order_by_asc(field);
         }
-        self.qs = self.qs.order_by_asc(field);
         self
     }
 
     #[must_use]
     pub fn order_by_desc(mut self, field: &str) -> Self {
-        if let Err(e) = self.model.check_plain(field) {
-            return self.fail(e);
+        if self.check(self.model.check_plain(field), |f| Some(*f)) {
+            self.qs = self.qs.order_by_desc(field);
         }
-        self.qs = self.qs.order_by_desc(field);
         self
     }
 
@@ -156,7 +149,7 @@ impl DynQuerySet {
         self
     }
 
-    /// Read credential columns too.
+    /// Read credential columns too, and allow matching on them.
     #[must_use]
     pub fn with_secrets(mut self) -> Self {
         self.secrets = true;
@@ -166,7 +159,9 @@ impl DynQuerySet {
     /// The `SELECT` this queryset runs.
     ///
     /// # Errors
-    /// The first builder error, or the compile error of a derived queryset.
+    /// The first builder error, [`DynModelError::CredentialField`] for a
+    /// credential matched without [`Self::with_secrets`], or the compile
+    /// error of a derived queryset.
     pub fn compile(self) -> Result<SelectQuery, DynModelError> {
         let (select, _) = self.compile_parts()?;
         Ok(select)
@@ -174,7 +169,14 @@ impl DynQuerySet {
 
     fn compile_parts(self) -> Result<(SelectQuery, DynModel), DynModelError> {
         if let Some(e) = self.error {
-            return Err(e);
+            return Err(e.into());
+        }
+        if let Some(field) = self.touched.filter(|_| !self.secrets) {
+            return Err(Refused::Credential {
+                table: self.model.table().to_owned(),
+                field,
+            }
+            .into());
         }
         let mut select = self.qs.compile()?;
         select.search = self.search.map(|(cols, q)| SearchClause::new(cols, q));
@@ -207,7 +209,7 @@ impl DynQuerySet {
         let rows = model
             .scoped(crate::sql::rows_as_json_strict_on(exec, &select, &fields))
             .await?;
-        Ok(rows.into_iter().map(DynRow::from_value).collect())
+        rows.into_iter().map(DynRow::from_value).collect()
     }
 
     /// The first row by the queryset's order, else by primary key.
@@ -275,7 +277,14 @@ impl DynQuerySet {
     pub async fn delete_on<'c, E: SqlExecutor<'c>>(self, exec: E) -> Result<u64, DynModelError> {
         self.model.check_target(&exec)?;
         if let Some(e) = self.error {
-            return Err(e);
+            return Err(e.into());
+        }
+        if let Some(field) = self.touched.filter(|_| !self.secrets) {
+            return Err(Refused::Credential {
+                table: self.model.table().to_owned(),
+                field,
+            }
+            .into());
         }
         if self.search.is_some() {
             return Err(DynModelError::SearchOnDelete);

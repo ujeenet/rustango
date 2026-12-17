@@ -11,6 +11,21 @@ use crate::forms::body::{read_member, BodyMap, BodyValue};
 use crate::forms::{absent_takes_default, collect_insert_values_with, Encoding};
 use crate::sql::{Pool, ReusableExecutor};
 
+/// A parsed JSON fraction went through an f64: a decimal takes it as text.
+fn exact_decimal(f: &FieldSchema, v: &Value) -> Result<(), crate::forms::FormError> {
+    match v {
+        Value::Number(n) if f.ty == crate::core::FieldType::Decimal && n.is_f64() => {
+            Err(crate::forms::FormError::Parse {
+                field: f.name.to_owned(),
+                ty: "decimal",
+                value: n.to_string(),
+                detail: "send a fractional decimal as a string, such as \"12.50\"".to_owned(),
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
 impl DynModel {
     /// Columns a body may set: not read-only, generated, a credential or an auto key.
     fn writable(f: &FieldSchema) -> bool {
@@ -30,6 +45,7 @@ impl DynModel {
                     })
                 }
                 Some(f) if Self::writable(f) => {
+                    exact_decimal(f, v)?;
                     out.insert(k.clone(), BodyValue::from_json(v, Some(f), None));
                 }
                 _ => {
@@ -86,6 +102,17 @@ impl DynModel {
     ) -> Result<DynRow, DynModelError> {
         self.check_target(&exec.again())?;
         let members = self.members(values)?;
+        // MySQL returns only an auto key: any other must be sent, or the row
+        // would commit and then not be found.
+        if self.kind == crate::sql::DialectKind::Mysql
+            && !self.pk.auto
+            && !members.contains_key(self.pk.name)
+        {
+            return Err(crate::forms::FormError::Missing {
+                field: self.pk.name.to_owned(),
+            }
+            .into());
+        }
         // Left out: unwritable columns, and absent ones a column default fills.
         let skip: Vec<&str> = self
             .columns()
@@ -145,13 +172,18 @@ impl DynModel {
             set.push(Assignment::new(f.column, member.read(f)?));
         }
         let where_clause = self.by_pk(pk.clone())?;
+        // A patch that moves the key reads the row back by its new one.
+        let read_pk = match members.get(self.pk.name) {
+            Some(m) => m.read(self.pk)?,
+            None => pk,
+        };
         if !set.is_empty() {
             let q = UpdateQuery::new(self.schema, set, where_clause);
             self.scoped(crate::sql::update_on(&q, exec.again())).await?;
         }
         Ok(self
             .objects()
-            .filter(self.pk.name, pk)
+            .filter(self.pk.name, read_pk)
             .first_on(exec.again())
             .await?)
     }
