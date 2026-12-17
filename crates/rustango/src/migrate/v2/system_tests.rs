@@ -8,6 +8,7 @@ use super::*;
     feature = "admin",
     feature = "sso",
     feature = "admin-sso",
+    feature = "admin-staff",
     feature = "media",
     feature = "passkey",
     feature = "mcp",
@@ -85,10 +86,35 @@ fn backfilled_columns_add_bare_then_default_then_copy_then_not_null() {
     }
 }
 
+/// The staff chain makes its four tables after the admin users, then seeds
+/// the managed `staff` role: one statement per op, after every table.
+#[cfg(feature = "admin-staff")]
+#[test]
+fn the_staff_chain_seeds_its_role_after_its_tables() {
+    let (_, _, text) = FILES
+        .iter()
+        .find(|(a, _, _)| *a == "rustango_admin_staff")
+        .expect("rustango_admin_staff");
+    let v: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(v["depends_on"], serde_json::json!(["rustango_admin_user:0001_initial"]));
+    let ops = v["operations"].as_array().unwrap();
+    let kinds: Vec<&str> = ops.iter().map(|o| o["op"].as_str().unwrap()).collect();
+    assert_eq!(
+        kinds,
+        ["adopt_table", "adopt_table", "adopt_table", "adopt_table", "data_sql", "data_sql"]
+    );
+    for op in &ops[4..] {
+        let up = op["up"]["any"].as_str().unwrap();
+        assert!(!up.contains(';'), "one statement per op: {up}");
+        assert!(up.contains("WHERE NOT EXISTS") || up.contains("AND NOT EXISTS"), "{up}");
+    }
+}
+
 /// Deployed ledgers store these ids: a rename here is a new app.
 const SHIPPED_APPS: &[&str] = &[
     "rustango_admin_joined",
     "rustango_admin_sso",
+    "rustango_admin_staff",
     "rustango_admin_user",
     "rustango_audit",
     "rustango_auth_joined",
@@ -307,6 +333,7 @@ fn shipped_system_app_ids_never_change() {
     feature = "admin",
     feature = "sso",
     feature = "admin-sso",
+    feature = "admin-staff",
     feature = "media",
     feature = "passkey",
     feature = "mcp",
