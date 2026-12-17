@@ -240,6 +240,7 @@ fn generate_nonce(byte_len: usize) -> String {
     crate::crypto::random::token_b64url(byte_len)
 }
 
+#[allow(clippy::needless_pass_by_value)] // the `After` step owns its state
 fn substitute_nonce(nonce: Nonce, response: &mut Response<Body>) {
     use axum::http::header::{CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY_REPORT_ONLY};
     for name in [CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY_REPORT_ONLY] {

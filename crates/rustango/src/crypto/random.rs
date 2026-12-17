@@ -230,7 +230,7 @@ pub fn random_digits(length: usize) -> String {
 /// `bytes` random bytes as unpadded base64url, for per-request values
 /// such as CSP nonces and request ids.
 ///
-/// Draws from `rand::thread_rng` (ChaCha12, seeded and reseeded from
+/// Draws from `rand::thread_rng` (`ChaCha12`, seeded and reseeded from
 /// the OS), so a busy server makes no syscall per value.
 ///
 /// ```ignore

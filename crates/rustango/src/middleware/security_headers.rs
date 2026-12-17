@@ -389,6 +389,7 @@ fn own_headers(cfg: &SecurityHeadersLayer) -> Vec<(HeaderName, HeaderValue)> {
 }
 
 /// Add only what the handler did not set (#1699).
+#[allow(clippy::needless_pass_by_value)] // the `After` step owns its state
 fn add_missing(own: HeaderList, response: &mut Response<Body>) {
     let headers = response.headers_mut();
     for (name, value) in own.iter() {

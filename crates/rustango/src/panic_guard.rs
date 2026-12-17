@@ -186,6 +186,10 @@ mod tests {
     use std::convert::Infallible;
     use tower::{Layer as _, ServiceExt as _};
 
+    async fn boom() -> Result<Response<Body>, Infallible> {
+        panic!("in poll")
+    }
+
     fn req() -> Request<Body> {
         Request::builder().uri("/p").body(Body::empty()).unwrap()
     }
@@ -200,14 +204,8 @@ mod tests {
         let resp = in_call.oneshot(req()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 
-        let in_poll = super::service::CatchPanicsLayer.layer(tower::service_fn(
-            |_: Request<Body>| async move {
-                if true {
-                    panic!("in poll");
-                }
-                Ok::<_, Infallible>(Response::new(Body::empty()))
-            },
-        ));
+        let in_poll =
+            super::service::CatchPanicsLayer.layer(tower::service_fn(|_: Request<Body>| boom()));
         let resp = in_poll.oneshot(req()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 
