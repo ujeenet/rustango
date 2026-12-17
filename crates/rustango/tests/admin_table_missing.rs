@@ -27,7 +27,7 @@ async fn missing_table_returns_503_with_migrate_hint_html() {
     let Ok(url) = std::env::var("DATABASE_URL") else {
         return;
     };
-    let pool = sqlx::PgPool::connect(&url).await.expect("connect");
+    let pool = rustango::sql::PgPool::connect(&url).await.expect("connect");
 
     // Make sure the table really is absent.
     sqlx::query("DROP TABLE IF EXISTS admin_table_missing_widget CASCADE")

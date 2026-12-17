@@ -334,6 +334,7 @@ pub const OPTIONAL_FEATURES: &[(&str, &str)] = &[
     ("csrf", "CSRF protection middleware for form POSTs"),
     ("sso", "OIDC single sign-on for application users"),
     ("admin-sso", "OIDC single sign-on for the admin site"),
+    ("admin-staff", "Admin logins for staff, limited by roles"),
     ("passkey", "WebAuthn / passkey authentication"),
     ("jwt-asym", "RS256 / ES256 signing and verifying for JWTs"),
     ("jwt-jwks", "JWT verification against a cached JWKS URL"),
@@ -344,8 +345,14 @@ pub const OPTIONAL_FEATURES: &[(&str, &str)] = &[
         "jobs-postgres",
         "database-backed job queue, surviving restarts",
     ),
-    ("scheduler", "fixed-interval background tasks"),
-    ("email-smtp", "SMTP transport for the email framework"),
+    (
+        "scheduler",
+        "fixed-interval background tasks (already in fullstack and tenant; for api)",
+    ),
+    (
+        "email-smtp",
+        "SMTP transport for the email framework (already in fullstack and tenant; for api)",
+    ),
     (
         "mcp",
         "Model Context Protocol server for AI agents (tenant only)",

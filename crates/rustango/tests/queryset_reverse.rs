@@ -19,7 +19,7 @@ pub struct Widget {
 }
 
 async fn fresh_pool() -> Pool {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(

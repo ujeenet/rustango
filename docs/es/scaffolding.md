@@ -139,12 +139,13 @@ Una plantilla enciende un conjunto razonable; `--features` añade las opciones q
 |---|---|
 | `csrf` | Middleware de protección CSRF para POST de formularios |
 | `sso` / `admin-sso` | Inicio de sesión único OIDC, para usuarios de la app / para el sitio de admin |
+| `admin-staff` | Logins de admin para staff, limitados por roles |
 | `passkey` | Autenticación WebAuthn / passkey |
 | `jwt-asym` / `jwt-jwks` | JWT RS256 / ES256 / verificación con una URL JWKS en caché |
 | `cache-redis` / `cache-page` | Backend de caché Redis / caché de páginas completas |
 | `jobs` / `jobs-postgres` | Cola de trabajos en segundo plano, en proceso / respaldada por la base de datos y por tanto resistente a reinicios |
-| `scheduler` | Tareas en segundo plano a intervalos fijos |
-| `email-smtp` | Transporte SMTP para el framework de email |
+| `scheduler` | Tareas en segundo plano a intervalos fijos (ya en `fullstack` y `tenant`; para `api`) |
+| `email-smtp` | Transporte SMTP para el framework de email (ya en `fullstack` y `tenant`; para `api`) |
 | `mcp` | Servidor Model Context Protocol para agentes de IA (solo plantilla tenant) |
 | `http2` | Servir HTTP/2 sin cifrar (h2c) junto a HTTP/1 |
 | `static-files` / `security-headers` | Servir archivos estáticos con nombres de assets con hash / cabeceras de seguridad y constructor de CSP, sin el admin |

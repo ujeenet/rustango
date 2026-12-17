@@ -1,6 +1,7 @@
 &[
     ("rustango_admin_joined", "0001_initial", include_str!("rustango_admin_joined/0001_initial.json")),
     ("rustango_admin_sso", "0001_initial", include_str!("rustango_admin_sso/0001_initial.json")),
+    ("rustango_admin_staff", "0001_initial", include_str!("rustango_admin_staff/0001_initial.json")),
     ("rustango_admin_user", "0001_initial", include_str!("rustango_admin_user/0001_initial.json")),
     ("rustango_audit", "0001_initial", include_str!("rustango_audit/0001_initial.json")),
     ("rustango_auth_joined", "0001_initial", include_str!("rustango_auth_joined/0001_initial.json")),

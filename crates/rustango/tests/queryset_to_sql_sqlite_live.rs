@@ -3,7 +3,7 @@
 //! Eloquent `Builder::toSql()` parity. No DB round-trip; just verifies
 //! the queryset compiles to a SQL string in the pool's dialect.
 
-use rustango::sql::{sqlx, Auto, Pool};
+use rustango::sql::{Auto, Pool};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
@@ -18,7 +18,7 @@ pub struct Post {
 }
 
 async fn empty_pool() -> Pool {
-    let p = sqlx::SqlitePool::connect("sqlite::memory:")
+    let p = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite memory");
     Pool::Sqlite(p)

@@ -717,6 +717,18 @@ is a `400` naming the param; with a `filter_backend` registered, an unknown
 lookup is left to the backend. The LIKE lookups need a string field. Fields not
 in `filter_fields` are ignored.
 
+**JSON key paths** — `filter_fields(&["data"])` opens no key inside `data`.
+List each path with the JSON type its value is parsed to:
+
+```rust
+.filter_json_paths(&[("data__status", JsonAs::String), ("data__count", JsonAs::Number)])
+```
+
+`?data__status=open`, `?data__count__gt=5` and `?data__count__in=1,2` then
+filter as the ORM's [key-path lookups](orm.md#key-path-lookups) do. Only the
+listed path plus one lookup matches; a deeper key is not a filter. A value
+that does not parse to the declared type is a `400`.
+
 **Search** — `?search=term` matches `search_fields` with a case-insensitive OR.
 
 **Ordering** — `?ordering=field,-other` (`-` = DESC). Any field the response

@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request};
-use axum::http::{Response, StatusCode};
+use axum::http::Response;
 use axum::middleware::Next;
 use axum::Router;
 
@@ -171,10 +171,9 @@ async fn handle(cfg: Arc<IpFilterLayer>, req: Request<Body>, next: Next) -> Resp
     if cfg.allow(ip) {
         next.run(req).await
     } else {
-        Response::builder()
-            .status(StatusCode::FORBIDDEN)
-            .body(Body::from("forbidden"))
-            .unwrap()
+        axum::response::IntoResponse::into_response(crate::http::api_errors::ApiError::forbidden(
+            "forbidden",
+        ))
     }
 }
 
@@ -197,6 +196,7 @@ fn parse_cidr(s: &str) -> Result<CidrRange, IpFilterError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     fn ip4(s: &str) -> IpAddr {
@@ -384,5 +384,23 @@ mod tests {
         assert_eq!(forged, StatusCode::FORBIDDEN);
         let direct = status(filtered(client_only()), "203.0.113.7", "1.1.1.1").await;
         assert_eq!(direct, StatusCode::OK);
+    }
+
+    /// A refused address gets the app's error format.
+    #[tokio::test]
+    async fn a_refusal_is_in_the_error_format() {
+        use crate::http::error_format::{ErrorFormat, ErrorFormatRouterExt as _};
+        use tower::ServiceExt;
+        let app = filtered(client_only()).error_format(ErrorFormat::ProblemDetails);
+        let mut req = Request::builder().uri("/").body(Body::empty()).unwrap();
+        let addr: std::net::SocketAddr = "198.51.100.1:4000".parse().unwrap();
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(addr));
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            res.headers()[axum::http::header::CONTENT_TYPE],
+            "application/problem+json"
+        );
     }
 }

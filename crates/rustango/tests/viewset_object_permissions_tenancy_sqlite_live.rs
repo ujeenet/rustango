@@ -14,8 +14,8 @@ use rustango::auth::AuthenticatedUser;
 use rustango::auth::User;
 use rustango::core::tenant::{Org, TenantSlug};
 use rustango::core::Model as _;
+use rustango::sql::Auto;
 use rustango::sql::FetcherPool as _;
-use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::auth_backends::{AuthBackend, ModelBackend};
 use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
@@ -108,8 +108,10 @@ fn app_bound(ns: &str, outer: Option<(AuthenticatedUser, TenantSlug)>) -> (Route
 fn app_layered(ns: &str, outer: impl FnOnce(Router) -> Router) -> (Router, String) {
     let template = format!("sqlite:file:vopt_{ns}_{{slug}}?mode=memory&cache=shared");
     let pools = Arc::new(
-        TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"))
-            .url_template(&template),
+        TenantPools::new(
+            rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
+        )
+        .url_template(&template),
     );
     let ctx = Arc::new(TenantContext::new(
         pools,

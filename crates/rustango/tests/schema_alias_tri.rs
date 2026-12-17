@@ -440,9 +440,7 @@ async fn pg_schema_tenants_name_their_own_siblings() {
     let _rule = install(NoTenant::Error).await;
     rustango::testkit::reset_org_cache();
     let db = scratch_db::ScratchDb::create(&admin, "rustango_sat").await;
-    let raw = rustango::sql::sqlx::PgPool::connect(db.url())
-        .await
-        .unwrap();
+    let raw = rustango::sql::PgPool::connect(db.url()).await.unwrap();
     let reg = Pool::from(raw.clone());
     let cfg = TenantPoolsConfig::default().with_schema_tenant_roles(false);
     let pools = TenantPools::new(raw.clone()).config(cfg.clone());
@@ -561,9 +559,7 @@ async fn an_off_pattern_pg_schema_is_refused_on_a_bare_connection() {
     };
     let _rule = install(NoTenant::Logical).await;
     let db = scratch_db::ScratchDb::create(&admin, "rustango_sat").await;
-    let raw = rustango::sql::sqlx::PgPool::connect(db.url())
-        .await
-        .unwrap();
+    let raw = rustango::sql::PgPool::connect(db.url()).await.unwrap();
     let _pools = TenantPools::new(raw.clone());
     let legacy = format!("sat{}legacy", std::process::id());
     raw_execute_pool(
@@ -583,10 +579,9 @@ async fn an_off_pattern_pg_schema_is_refused_on_a_bare_connection() {
     drop(conn);
     // A connection opened by hand on the off-pattern schema.
     let opts: rustango::sql::sqlx::postgres::PgConnectOptions = db.url().parse().unwrap();
-    let on_legacy =
-        rustango::sql::sqlx::PgPool::connect_with(opts.options([("search_path", &legacy)]))
-            .await
-            .unwrap();
+    let on_legacy = rustango::sql::PgPool::connect_with(opts.options([("search_path", &legacy)]))
+        .await
+        .unwrap();
     let mut conn = on_legacy.acquire().await.unwrap();
     let err = rustango::sql::tenant_schema_on("warehouse", &mut *conn)
         .await
@@ -608,9 +603,7 @@ async fn a_v1_pg_schema_run_claims_and_fills_its_sibling() {
     let _rule = install(NoTenant::Error).await;
     rustango::testkit::reset_org_cache();
     let db = scratch_db::ScratchDb::create(&admin, "rustango_sat").await;
-    let raw = rustango::sql::sqlx::PgPool::connect(db.url())
-        .await
-        .unwrap();
+    let raw = rustango::sql::PgPool::connect(db.url()).await.unwrap();
     let reg = Pool::from(raw.clone());
     let cfg = TenantPoolsConfig::default().with_schema_tenant_roles(false);
     let pools = TenantPools::new(raw.clone()).config(cfg);
@@ -638,9 +631,7 @@ async fn a_v1_run_refuses_a_managed_model_on_a_shared_name() {
     let _rule = install(NoTenant::Error).await;
     rustango::testkit::reset_org_cache();
     let db = scratch_db::ScratchDb::create(&admin, "rustango_sat").await;
-    let raw = rustango::sql::sqlx::PgPool::connect(db.url())
-        .await
-        .unwrap();
+    let raw = rustango::sql::PgPool::connect(db.url()).await.unwrap();
     let reg = Pool::from(raw.clone());
     let cfg = TenantPoolsConfig::default().with_schema_tenant_roles(false);
     let pools = TenantPools::new(raw.clone()).config(cfg);
@@ -709,9 +700,7 @@ async fn a_bare_pg_connection_names_its_database_tenant() {
     let _rule = install(NoTenant::Error).await;
     let (own, dw) = names('a');
     let db = scratch_db::ScratchDb::named(&admin, &own).await;
-    let raw = rustango::sql::sqlx::PgPool::connect(db.url())
-        .await
-        .unwrap();
+    let raw = rustango::sql::PgPool::connect(db.url()).await.unwrap();
     let mut conn = raw.acquire().await.unwrap();
     assert_eq!(
         rustango::sql::tenant_schema_on("warehouse", &mut *conn)
@@ -736,9 +725,7 @@ async fn pg_tenant_logins_reach_only_their_own_sibling() {
     let _rule = install(NoTenant::Error).await;
     rustango::testkit::reset_org_cache();
     let db = scratch_db::ScratchDb::create(&admin, "rustango_sat").await;
-    let raw = rustango::sql::sqlx::PgPool::connect(db.url())
-        .await
-        .unwrap();
+    let raw = rustango::sql::PgPool::connect(db.url()).await.unwrap();
     let reg = Pool::from(raw.clone());
     let pools = TenantPools::new(raw.clone())
         .config(TenantPoolsConfig::default().with_schema_tenant_roles(true))
@@ -831,9 +818,7 @@ async fn pg_strict_names_are_the_schema_tenants_own() {
     let _rule = install(NoTenant::Logical).await;
     rustango::testkit::reset_org_cache();
     let db = scratch_db::ScratchDb::create(&admin, "rustango_sat").await;
-    let raw = rustango::sql::sqlx::PgPool::connect(db.url())
-        .await
-        .unwrap();
+    let raw = rustango::sql::PgPool::connect(db.url()).await.unwrap();
     let reg = Pool::from(raw.clone());
     let cfg = TenantPoolsConfig::default().with_schema_tenant_roles(false);
     let pools = TenantPools::new(raw.clone()).config(cfg);
@@ -899,9 +884,7 @@ async fn pg_strict_names_without_a_rule_are_the_tag() {
     let _rule = no_rule().await;
     rustango::testkit::reset_org_cache();
     let db = scratch_db::ScratchDb::create(&admin, "rustango_sat").await;
-    let raw = rustango::sql::sqlx::PgPool::connect(db.url())
-        .await
-        .unwrap();
+    let raw = rustango::sql::PgPool::connect(db.url()).await.unwrap();
     let reg = Pool::from(raw.clone());
     let cfg = TenantPoolsConfig::default().with_schema_tenant_roles(false);
     let pools = TenantPools::new(raw.clone()).config(cfg);
@@ -951,7 +934,7 @@ struct MyFleet {
     admin: Pool,
     registry: scratch_db::ScratchDb,
     pools: TenantPools<rustango::sql::sqlx::MySql>,
-    raw: rustango::sql::sqlx::MySqlPool,
+    raw: rustango::sql::MySqlPool,
     _dbs: Vec<scratch_db::ScratchDb>,
 }
 
@@ -962,7 +945,7 @@ impl MyFleet {
         let admin_url = Backend::MySql.admin_url(test)?;
         rustango::testkit::reset_org_cache();
         let registry = scratch_db::ScratchDb::create(&admin_url, "rustango_sat").await;
-        let raw = rustango::sql::sqlx::MySqlPool::connect(registry.url())
+        let raw = rustango::sql::MySqlPool::connect(registry.url())
             .await
             .unwrap();
         let pools = TenantPools::new(raw.clone());
@@ -1305,9 +1288,7 @@ async fn sqlite_tenants_refuse_aliased_models() {
     rustango::testkit::reset_org_cache();
     let tmp = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let raw = rustango::sql::sqlx::SqlitePool::connect(&url)
-        .await
-        .unwrap();
+    let raw = rustango::sql::SqlitePool::connect(&url).await.unwrap();
     let pools = TenantPools::new(raw.clone());
     migrate_registry(&pools, &url).await;
     let (own, _) = names('a');
@@ -1334,9 +1315,7 @@ async fn sqlite_strict_names_are_unsupported_without_a_rule() {
     let _rule = no_rule().await;
     let tmp = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("t.db").display());
-    let raw = rustango::sql::sqlx::SqlitePool::connect(&url)
-        .await
-        .unwrap();
+    let raw = rustango::sql::SqlitePool::connect(&url).await.unwrap();
     let pool = Pool::from(raw.clone());
     for r in [
         tenant_schema_strict("t", &pool).map(|_| ()),

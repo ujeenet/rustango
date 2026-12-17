@@ -7,6 +7,8 @@ pub(super) enum ServeArgs {
     Serve {
         bind: Option<String>,
         apex: Option<String>,
+        /// `--no-scheduler`: leave `Cli::scheduler`'s scheduler off.
+        no_scheduler: bool,
     },
     Help(String),
 }
@@ -15,6 +17,7 @@ pub(super) enum ServeArgs {
 pub(super) fn parse(args: &[String], tenancy: bool) -> Result<ServeArgs, String> {
     let mut bind = None;
     let mut apex = None;
+    let mut no_scheduler = false;
     let mut iter = args.iter();
     while let Some(flag) = iter.next() {
         let (name, inline) = match flag.split_once('=') {
@@ -23,6 +26,7 @@ pub(super) fn parse(args: &[String], tenancy: bool) -> Result<ServeArgs, String>
         };
         match name {
             "--help" | "-h" if inline.is_none() => return Ok(ServeArgs::Help(usage(tenancy))),
+            "--no-scheduler" if inline.is_none() => no_scheduler = true,
             "--bind" => bind = Some(value(name, inline, &mut iter)?),
             "--apex" | "--apex-domain" if tenancy => apex = Some(value(name, inline, &mut iter)?),
             "--apex" | "--apex-domain" => {
@@ -38,7 +42,11 @@ pub(super) fn parse(args: &[String], tenancy: bool) -> Result<ServeArgs, String>
             }
         }
     }
-    Ok(ServeArgs::Serve { bind, apex })
+    Ok(ServeArgs::Serve {
+        bind,
+        apex,
+        no_scheduler,
+    })
 }
 
 fn value<'a>(
@@ -54,13 +62,15 @@ fn value<'a>(
 
 fn usage(tenancy: bool) -> String {
     if tenancy {
-        "usage: run-server [--bind <addr>] [--apex <domain>]\n  \
-         --bind  listen address; beats RUSTANGO_BIND and [server] bind\n  \
-         --apex  operator console host; beats RUSTANGO_APEX_DOMAIN and [tenancy] apex_domain"
+        "usage: run-server [--bind <addr>] [--apex <domain>] [--no-scheduler]\n  \
+         --bind          listen address; beats RUSTANGO_BIND and [server] bind\n  \
+         --apex          operator console host; beats RUSTANGO_APEX_DOMAIN and [tenancy] apex_domain\n  \
+         --no-scheduler  do not start the scheduler from Cli::scheduler"
             .to_owned()
     } else {
-        "usage: run-server [--bind <addr>]\n  \
-         --bind  listen address; beats RUSTANGO_BIND and [server] bind"
+        "usage: run-server [--bind <addr>] [--no-scheduler]\n  \
+         --bind          listen address; beats RUSTANGO_BIND and [server] bind\n  \
+         --no-scheduler  do not start the scheduler from Cli::scheduler"
             .to_owned()
     }
 }
@@ -84,13 +94,23 @@ mod tests {
             Ok(ServeArgs::Serve {
                 bind: Some("127.0.0.1:8099".into()),
                 apex: Some("shop.test".into()),
+                no_scheduler: false,
+            })
+        );
+        assert_eq!(
+            parse(&args(&["--no-scheduler"]), false),
+            Ok(ServeArgs::Serve {
+                bind: None,
+                apex: None,
+                no_scheduler: true,
             })
         );
         assert_eq!(
             parse(&args(&["--bind=0.0.0.0:1"]), false),
             Ok(ServeArgs::Serve {
                 bind: Some("0.0.0.0:1".into()),
-                apex: None
+                apex: None,
+                no_scheduler: false,
             })
         );
     }
@@ -104,6 +124,7 @@ mod tests {
             (&["--bind", "--apex", "x"][..], true),
             (&["--apex", "x"][..], false),
             (&["extra"][..], true),
+            (&["--no-scheduler=1"][..], false),
         ] {
             assert!(parse(&args(a), tenancy).is_err(), "{a:?} tenancy={tenancy}");
         }

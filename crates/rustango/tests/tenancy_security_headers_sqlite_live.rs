@@ -19,7 +19,9 @@ type Builder = rustango::server::Builder<sqlx::Sqlite>;
 async fn build(f: impl FnOnce(Builder) -> Builder) -> (axum::Router, tempfile::TempDir) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+    let pool = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .expect("connect");
     // An api route with no layer of its own, so a layer moved onto the
     // admin routes alone would miss it.
     let api = axum::Router::new()
@@ -175,7 +177,10 @@ async fn a_panic_is_a_500_without_observability() {
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
-    assert_eq!(&body[..], b"internal server error");
+    // In the builder's error format.
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["error"], "internal_error");
+    assert_eq!(v["message"], "internal server error");
 }
 
 /// #1703 — under a strict nonce CSP the console login nonces its tags,

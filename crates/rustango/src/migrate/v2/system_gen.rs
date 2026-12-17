@@ -11,6 +11,10 @@ use super::super::LoadError;
 /// Framework table → its system app id. Frozen: deployed ledgers store
 /// the id, so it must not follow the model's module path.
 pub(super) const APP_IDS: &[(&str, &str)] = &[
+    ("rustango_admin_role_permissions", "rustango_admin_staff"),
+    ("rustango_admin_roles", "rustango_admin_staff"),
+    ("rustango_admin_user_permissions", "rustango_admin_staff"),
+    ("rustango_admin_user_roles", "rustango_admin_staff"),
     ("rustango_admin_users", "rustango_admin_user"),
     ("rustango_agent_grants", "rustango_tenancy_agents"),
     (
@@ -140,6 +144,61 @@ const SIDE_INDEXES: &[(&str, &str)] = &[(
     "rustango_contenttypes_natural_key",
 )];
 
+/// Rows an app seeds after its tables: `(app, ops)`. Idempotent, so a
+/// re-run or a hand-made row inserts nothing twice.
+const SEEDS: &[(&str, fn() -> Vec<Value>)] = &[("rustango_admin_staff", staff_role_seed)];
+
+/// The managed `staff` role, holding `auth.access_admin` only: one
+/// statement per op, as a driver runs one at a time.
+fn staff_role_seed() -> Vec<Value> {
+    let role = crate::admin::staff::STAFF_ROLE;
+    let codename = crate::admin::access::ACCESS_ADMIN_CODENAME;
+    let roles = "{{t:rustango_admin_roles}}";
+    let perms = "{{t:rustango_admin_role_permissions}}";
+    // Per backend: MySQL's default collation would match `Staff` too.
+    let per_backend = |sql: &dyn Fn(&dyn crate::sql::Dialect) -> String| {
+        json!({
+            "postgres": sql(super::super::render::dialect(Backend::Postgres)),
+            "mysql": sql(super::super::render::dialect(Backend::Mysql)),
+            "sqlite": sql(super::super::render::dialect(Backend::Sqlite)),
+        })
+    };
+    // Any spelling blocks the insert: MySQL's unique key folds case.
+    let role_up = json!({"any": format!(
+        "INSERT INTO {roles} ({{{{c:name}}}}, {{{{c:description}}}}, {{{{c:managed}}}}) \
+         SELECT '{role}', 'May enter the admin. Other roles say what they see.', TRUE \
+         WHERE NOT EXISTS (SELECT 1 FROM {roles} WHERE {{{{c:name}}}} = '{role}')"
+    )});
+    // Only the managed role, named exactly: a hand-made `Staff` gets no access.
+    let perm_up = per_backend(&|d| {
+        let named = d.exact_text_eq("r.{{c:name}}", &format!("'{role}'"));
+        format!(
+            "INSERT INTO {perms} ({{{{c:role_id}}}}, {{{{c:codename}}}}) \
+             SELECT r.{{{{c:rustango_admin_roles.id}}}}, '{codename}' FROM {roles} r \
+             WHERE {named} AND r.{{{{c:managed}}}} = TRUE \
+             AND NOT EXISTS (SELECT 1 FROM {perms} x WHERE x.{{{{c:role_id}}}} = r.{{{{c:rustango_admin_roles.id}}}} \
+             AND x.{{{{c:codename}}}} = '{codename}')"
+        )
+    });
+    let op = |id: &str, read: Vec<&str>, write: &str, up: Value| {
+        json!({"op": "data_sql", "id": id,
+            "tables": {"read": read, "write": [write]},
+            "up": up,
+            "down": {"noop": "the seed inserts only what is missing, so a re-run is safe"},
+            "allow": [{"code": super::super::Code::Noop.as_str(),
+                "reason": "the seeded role stays on rollback; a superuser may delete it"}]})
+    };
+    vec![
+        op("staff_role_v1", vec![], "rustango_admin_roles", role_up),
+        op(
+            "staff_role_access_v1",
+            vec!["rustango_admin_roles"],
+            "rustango_admin_role_permissions",
+            perm_up,
+        ),
+    ]
+}
+
 /// Whether the compiled models hold `table` (and `column` of it).
 /// The system files today's models give: `(app, stem, text)`. Each app's
 /// `0001_initial` adopts its tables; FKs into another app depend on it.
@@ -255,6 +314,9 @@ pub(crate) fn generate() -> Result<Vec<(String, String, String)>, LoadError> {
     ops.into_iter()
         .map(|(app, (target, mut list, deps))| {
             list = fk_order(list);
+            if let Some((_, seed)) = SEEDS.iter().find(|(a, _)| *a == app) {
+                list.extend(seed());
+            }
             let mut body = json!({"engine": 2, "id": "0001_initial", "app": app,
                 "target": target.as_str(), "operations": list});
             if !deps.is_empty() {

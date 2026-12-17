@@ -154,6 +154,9 @@ Die beiden Cache-Verben brauchen das `cache`-Feature; ohne es fehlen sie in `--h
 | `reset-password <username>` / `change-password <username>` | Setzt das Passwort eines Admin-Benutzers (eine Datenbank); `change-password` prüft zuerst das aktuelle. Gleiche Passwort-Flags wie `create-admin` |
 | `set-admin-active <username> --on\|--off` | Schaltet einen Admin-Benutzer ab (seine Sitzungen enden) oder wieder an |
 | `reset-admin-totp <username>` | Entfernt das Zwei-Faktor-Gerät eines Admin-Benutzers nach Verlust des Telefons. Protokolliert mit Quelle `cli` |
+| `create-admin-role <name> [--perm <codename>]...` | (`admin-staff`) Legt eine Staff-Rolle mit diesen Berechtigungen an. Unbekannte Codenamen werden abgelehnt. Ein zweiter Aufruf ändert nichts |
+| `grant-admin-role <username> <role>` / `revoke-admin-role <username> <role>` | (`admin-staff`) Nimmt einen Admin-Benutzer in eine Rolle auf oder entfernt ihn. `create-admin --role <name>` tut das beim Anlegen |
+| `list-admin-roles [--user <username>]` | (`admin-staff`) Zeigt jede Rolle mit ihren Berechtigungen, oder die Rollen eines Benutzers |
 | `about` / `version` / `--version` | Build- und Versionsinformationen |
 | `docs` | Öffnet die Dokumentation |
 

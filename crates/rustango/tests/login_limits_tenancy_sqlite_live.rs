@@ -136,7 +136,9 @@ async fn boot_with(jwt_cfg: impl FnOnce(&mut rustango::tenancy::auth_routes::Con
     let reg_url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
     let tenant_url = format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display());
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(
-        sqlx::SqlitePool::connect(&reg_url).await.expect("registry"),
+        rustango::sql::SqlitePool::connect(&reg_url)
+            .await
+            .expect("registry"),
     ));
     let migrations = dir.path().join("migrations");
     std::fs::create_dir_all(&migrations).unwrap();
@@ -183,7 +185,9 @@ async fn boot_with(jwt_cfg: impl FnOnce(&mut rustango::tenancy::auth_routes::Con
     .with_session(secret.clone())
     .build();
     let served = rustango::server::Builder::<sqlx::Sqlite>::from_pool(
-        sqlx::SqlitePool::connect(&reg_url).await.expect("registry"),
+        rustango::sql::SqlitePool::connect(&reg_url)
+            .await
+            .expect("registry"),
         reg_url.clone(),
         "app.test",
     )

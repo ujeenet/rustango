@@ -70,7 +70,13 @@ pub fn catch_panics(router: axum::Router) -> axum::Router {
                         axum::http::header::CONTENT_TYPE,
                         axum::http::HeaderValue::from_static("text/plain; charset=utf-8"),
                     );
-                    resp
+                    crate::http::error_format::tagged(
+                        resp,
+                        crate::http::api_errors::ApiError::fixed(
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            crate::error::body::OPAQUE_SERVER_ERROR,
+                        ),
+                    )
                 }
             }
         },

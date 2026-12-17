@@ -733,23 +733,22 @@ pub fn trunc_with_tz(ts: impl Into<Expr>, unit: &'static str, tz: &'static str) 
 /// `json_extract(...)` (SQLite).
 ///
 /// Builds an [`Expr::JsonPath`] over a JSON column or expression.
-/// Each `&str` in `keys` is an object-key step (`$.<key>`).
-/// `as_text = true` unwraps to a scalar (PG's `->>`); `false` keeps
-/// the JSON-typed form.
+/// Each `&str` in `keys` is an object-key step (`$.<key>`); `as_`
+/// picks how the value is read (see [`JsonAs`](super::JsonAs)).
 ///
 /// ```ignore
-/// use rustango::core::F;
+/// use rustango::core::{JsonAs, F};
 /// use rustango::core::funcs::json_path;
 ///
 /// // data->'address'->>'city' (PG) /
 /// // JSON_UNQUOTE(JSON_EXTRACT(data, '$."address"."city"')) (MySQL) /
 /// // json_extract(data, '$.address.city') (SQLite)
-/// json_path(F("data"), &["address", "city"], true);
+/// json_path(F("data"), &["address", "city"], JsonAs::Text);
 /// ```
 ///
 /// Use [`json_path_indexed`] when array indices are needed.
 #[must_use]
-pub fn json_path(source: impl Into<Expr>, keys: &[&str], as_text: bool) -> Expr {
+pub fn json_path(source: impl Into<Expr>, keys: &[&str], as_: super::JsonAs) -> Expr {
     use super::JsonPathStep;
     Expr::JsonPath {
         source: Box::new(source.into()),
@@ -757,7 +756,7 @@ pub fn json_path(source: impl Into<Expr>, keys: &[&str], as_text: bool) -> Expr 
             .iter()
             .map(|k| JsonPathStep::Key((*k).to_owned()))
             .collect(),
-        as_text,
+        as_,
     }
 }
 
@@ -767,12 +766,12 @@ pub fn json_path(source: impl Into<Expr>, keys: &[&str], as_text: bool) -> Expr 
 ///
 /// ```ignore
 /// use rustango::core::funcs::{json_array_length, json_path};
-/// use rustango::core::SqlValue;
+/// use rustango::core::{JsonAs, SqlValue};
 ///
 /// // SELECT … WHERE jsonb_array_length(data -> 'tags') > 0
 /// QuerySet::<Post>::default()
 ///     .where_raw(WhereExpr::ExprCompare {
-///         lhs: json_array_length(json_path(F("data"), &["tags"], false)),
+///         lhs: json_array_length(json_path(F("data"), &["tags"], JsonAs::Json)),
 ///         op: Op::Gt,
 ///         rhs: Expr::Literal(SqlValue::I64(0)),
 ///     })
@@ -793,12 +792,12 @@ pub fn json_array_length(arg: impl Into<Expr>) -> Expr {
 pub fn json_path_indexed(
     source: impl Into<Expr>,
     steps: impl IntoIterator<Item = super::JsonPathStep>,
-    as_text: bool,
+    as_: super::JsonAs,
 ) -> Expr {
     Expr::JsonPath {
         source: Box::new(source.into()),
         path: steps.into_iter().collect(),
-        as_text,
+        as_,
     }
 }
 

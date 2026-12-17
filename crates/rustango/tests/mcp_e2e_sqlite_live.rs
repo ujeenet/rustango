@@ -18,7 +18,7 @@ use rustango::mcp::{
     call_tool, get_prompt, issue_agent_token, list_resources, list_tools, read_resource,
     verify_agent_token, McpContext, McpError,
 };
-use rustango::sql::{sqlx, FetcherPool as _, Pool};
+use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
 use rustango::tenancy::{
     add_skill_resource, authenticate_agent, create_agent, create_skill, grant_skill,
@@ -60,7 +60,7 @@ fn ctx(pool: &Pool, agent: &rustango::mcp::McpAgent) -> McpContext {
 #[tokio::test]
 async fn full_agent_loop() {
     let pool = Pool::Sqlite(
-        sqlx::SqlitePool::connect("sqlite::memory:")
+        rustango::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite"),
     );

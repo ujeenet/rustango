@@ -453,7 +453,7 @@ async fn view_definition(
 
 #[cfg(feature = "postgres")]
 async fn list_tables_pg(
-    pool: &sqlx::PgPool,
+    pool: &crate::sql::PgPool,
     schema: &str,
     only: Option<&str>,
 ) -> Result<Vec<String>, MigrateError> {
@@ -481,7 +481,7 @@ async fn list_tables_pg(
 
 #[cfg(feature = "postgres")]
 async fn list_columns_pg(
-    pool: &sqlx::PgPool,
+    pool: &crate::sql::PgPool,
     schema: &str,
     table: &str,
 ) -> Result<Vec<ColumnRow>, MigrateError> {
@@ -531,7 +531,7 @@ async fn list_columns_pg(
 
 #[cfg(feature = "postgres")]
 async fn list_pk_columns_pg(
-    pool: &sqlx::PgPool,
+    pool: &crate::sql::PgPool,
     schema: &str,
     table: &str,
 ) -> Result<Vec<String>, MigrateError> {
@@ -560,7 +560,7 @@ async fn list_pk_columns_pg(
 
 #[cfg(feature = "postgres")]
 async fn list_fks_pg(
-    pool: &sqlx::PgPool,
+    pool: &crate::sql::PgPool,
     schema: &str,
     table: &str,
 ) -> Result<Vec<(String, String)>, MigrateError> {
@@ -594,7 +594,7 @@ async fn list_fks_pg(
 
 #[cfg(feature = "postgres")]
 async fn list_views_pg(
-    pool: &sqlx::PgPool,
+    pool: &crate::sql::PgPool,
     schema: &str,
     only: Option<&str>,
 ) -> Result<Vec<String>, MigrateError> {
@@ -621,7 +621,7 @@ async fn list_views_pg(
 
 #[cfg(feature = "postgres")]
 async fn view_definition_pg(
-    pool: &sqlx::PgPool,
+    pool: &crate::sql::PgPool,
     schema: &str,
     view: &str,
 ) -> Result<Option<String>, MigrateError> {
@@ -641,7 +641,7 @@ async fn view_definition_pg(
 
 #[cfg(feature = "mysql")]
 async fn list_tables_my(
-    pool: &sqlx::MySqlPool,
+    pool: &crate::sql::MySqlPool,
     schema: &str,
     only: Option<&str>,
 ) -> Result<Vec<String>, MigrateError> {
@@ -680,7 +680,7 @@ async fn list_tables_my(
 
 #[cfg(feature = "mysql")]
 async fn list_columns_my(
-    pool: &sqlx::MySqlPool,
+    pool: &crate::sql::MySqlPool,
     schema: &str,
     table: &str,
 ) -> Result<Vec<ColumnRow>, MigrateError> {
@@ -743,7 +743,7 @@ async fn list_columns_my(
 
 #[cfg(feature = "mysql")]
 async fn list_pk_columns_my(
-    pool: &sqlx::MySqlPool,
+    pool: &crate::sql::MySqlPool,
     schema: &str,
     table: &str,
 ) -> Result<Vec<String>, MigrateError> {
@@ -785,7 +785,7 @@ async fn list_pk_columns_my(
 
 #[cfg(feature = "mysql")]
 async fn list_fks_my(
-    pool: &sqlx::MySqlPool,
+    pool: &crate::sql::MySqlPool,
     schema: &str,
     table: &str,
 ) -> Result<Vec<(String, String)>, MigrateError> {
@@ -825,7 +825,7 @@ async fn list_fks_my(
 
 #[cfg(feature = "mysql")]
 async fn list_views_my(
-    pool: &sqlx::MySqlPool,
+    pool: &crate::sql::MySqlPool,
     schema: &str,
     only: Option<&str>,
 ) -> Result<Vec<String>, MigrateError> {
@@ -870,7 +870,7 @@ async fn list_views_my(
 
 #[cfg(feature = "mysql")]
 async fn view_definition_my(
-    pool: &sqlx::MySqlPool,
+    pool: &crate::sql::MySqlPool,
     schema: &str,
     view: &str,
 ) -> Result<Option<String>, MigrateError> {
@@ -897,7 +897,7 @@ async fn view_definition_my(
 
 #[cfg(feature = "sqlite")]
 async fn list_tables_sqlite(
-    pool: &sqlx::SqlitePool,
+    pool: &crate::sql::SqlitePool,
     only: Option<&str>,
 ) -> Result<Vec<String>, MigrateError> {
     use sqlx::Row as _;
@@ -920,7 +920,7 @@ async fn list_tables_sqlite(
 
 #[cfg(feature = "sqlite")]
 async fn list_columns_sqlite(
-    pool: &sqlx::SqlitePool,
+    pool: &crate::sql::SqlitePool,
     table: &str,
 ) -> Result<Vec<ColumnRow>, MigrateError> {
     use sqlx::Row as _;
@@ -976,7 +976,7 @@ async fn list_columns_sqlite(
 
 #[cfg(feature = "sqlite")]
 async fn list_pk_columns_sqlite(
-    pool: &sqlx::SqlitePool,
+    pool: &crate::sql::SqlitePool,
     table: &str,
 ) -> Result<Vec<String>, MigrateError> {
     use sqlx::Row as _;
@@ -1005,7 +1005,7 @@ async fn list_pk_columns_sqlite(
 
 #[cfg(feature = "sqlite")]
 async fn list_fks_sqlite(
-    pool: &sqlx::SqlitePool,
+    pool: &crate::sql::SqlitePool,
     table: &str,
 ) -> Result<Vec<(String, String)>, MigrateError> {
     use sqlx::Row as _;
@@ -1028,7 +1028,7 @@ async fn list_fks_sqlite(
 
 #[cfg(feature = "sqlite")]
 async fn list_views_sqlite(
-    pool: &sqlx::SqlitePool,
+    pool: &crate::sql::SqlitePool,
     only: Option<&str>,
 ) -> Result<Vec<String>, MigrateError> {
     use sqlx::Row as _;
@@ -1050,7 +1050,7 @@ async fn list_views_sqlite(
 
 #[cfg(feature = "sqlite")]
 async fn view_definition_sqlite(
-    pool: &sqlx::SqlitePool,
+    pool: &crate::sql::SqlitePool,
     view: &str,
 ) -> Result<Option<String>, MigrateError> {
     let def: Option<String> =

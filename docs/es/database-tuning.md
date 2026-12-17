@@ -103,6 +103,12 @@ descubras bajo carga.
 | `pool_test_before_acquire` | `RUSTANGO_DB_TEST_BEFORE_ACQUIRE` | `false` | Hace ping a cada conexión antes de entregarla. Desactivado, solo se hace ping a las conexiones inactivas más de `RUSTANGO_DB_IDLE_PING_SECS`. |
 | `pool_idle_ping_secs` | `RUSTANGO_DB_IDLE_PING_SECS` | 30 | Con el ping desactivado, hace ping a una conexión inactiva al menos este tiempo antes de entregarla. |
 
+El pool es el propio de rustango (`rustango::sql::DbPool`), sobre los drivers
+de sqlx. Una conexión vuelve a él sin ping. Una cuya consulta se canceló
+mientras el driver esperaba al servidor se cierra, así que nadie la recibe
+después; una que quedó entre filas de un resultado, o que se usó con un
+`&mut *conn` sin más, recibe antes un ping.
+
 Dejar un parámetro sin configurar no es lo mismo que ponerlo a cero. Sin
 configurar significa *se aplica el valor por defecto del driver*: el
 comportamiento que tenías antes de que el parámetro existiera.

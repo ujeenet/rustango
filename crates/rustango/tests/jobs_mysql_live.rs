@@ -37,7 +37,7 @@ fn serial_lock() -> &'static tokio::sync::Mutex<()> {
 async fn mysql_pool() -> Option<Pool> {
     // Skips without a URL, unless the run requires mysql.
     let url = rustango::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql")?;
-    let mp = sqlx::mysql::MySqlPoolOptions::new()
+    let mp = rustango::sql::MySqlPoolOptions::new()
         .max_connections(5)
         .connect(&url)
         .await

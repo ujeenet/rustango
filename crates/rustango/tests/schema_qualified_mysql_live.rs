@@ -51,7 +51,7 @@ pub struct Item {
 
 async fn pool_or_skip() -> Option<Pool> {
     let url = std::env::var("MYSQL_TEST_URL").ok()?;
-    let p = sqlx::MySqlPool::connect(&url)
+    let p = rustango::sql::MySqlPool::connect(&url)
         .await
         .expect("connect to MYSQL_TEST_URL");
     let kind_col = Item::SCHEMA.field("kind").expect("kind field").column;

@@ -814,11 +814,17 @@ pub struct JwtSettings {
     pub access_ttl_secs: Option<u64>,
     /// Refresh-token TTL in seconds. Default `604800` (7 days).
     pub refresh_ttl_secs: Option<u64>,
+    /// `iss` written into every token and required on verify. Unset: none.
+    pub issuer: Option<String>,
+    /// `aud` written into every token and required on verify. Unset: none.
+    pub audience: Option<String>,
 }
 
 with_setters!(JwtSettings {
     with_access_ttl_secs => access_ttl_secs: Option<u64>,
     with_refresh_ttl_secs => refresh_ttl_secs: Option<u64>,
+    with_issuer => issuer: Option<String>,
+    with_audience => audience: Option<String>,
 });
 
 /// Display strings for the operator console, and the plain admin's
@@ -876,7 +882,8 @@ with_setters!(BrandSettings {
     with_theme_mode => theme_mode: Option<String>,
 });
 
-/// `[errors]`: HTML pages for 4xx/5xx responses. Read by `Cli` and
+/// `[errors]`: HTML pages for 4xx/5xx responses, and the body format of
+/// framework errors. Read by `Cli` and
 /// `rustango::http::error_pages::ErrorPagesLayer::from_settings`.
 ///
 /// ```toml
@@ -884,6 +891,7 @@ with_setters!(BrandSettings {
 /// enabled = true             # default false
 /// templates = "templates"    # template root holding errors/404.html etc.
 /// htmx_target = "#flash"     # HX-Retarget for htmx errors; "" sends none
+/// format = "problem"         # "rustango" (default) or "problem"
 /// ```
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
@@ -895,12 +903,16 @@ pub struct ErrorsSettings {
     pub templates: Option<String>,
     /// CSS selector htmx errors are swapped into. Default `"#flash"`.
     pub htmx_target: Option<String>,
+    /// Body format of framework errors: `"rustango"` (default) or
+    /// `"problem"` (RFC 7807). Another value refuses boot.
+    pub format: Option<String>,
 }
 
 with_setters!(ErrorsSettings {
     with_enabled => enabled: Option<bool>,
     with_templates => templates: Option<String>,
     with_htmx_target => htmx_target: Option<String>,
+    with_format => format: Option<String>,
 });
 
 /// Security headers, CSP and CORS. The defaults match

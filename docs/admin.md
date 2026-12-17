@@ -36,7 +36,7 @@ and module-scope registration macros.
 - [Inlines](#inlines) · [Bulk actions](#bulk-actions) · [Audit trail](#audit-trail)
 - [Computed columns & custom filters](#computed-columns-and-custom-filters)
 - [Custom views, querysets & permissions](#custom-views-querysets-and-permissions)
-- [Authentication](#authentication) · [Theming & branding](#theming-and-branding)
+- [Authentication](#authentication) · [Staff access](#staff-access) · [Theming & branding](#theming-and-branding)
 - [`Builder` reference](#builder-reference) · [Routes reference](#routes-reference)
 - [The model reference (`__docs`)](#the-model-reference) · [Try the example](#try-the-example)
 
@@ -435,7 +435,8 @@ Three more registration macros hook into a model's admin pages:
 
 For coarser, codename-based access control, `Builder::with_user_perms([...])`
 gates each table on `{table}.view` / `.add` / `.change` / `.delete`: missing
-`view` hides the model and 404s direct hits, missing `change` renders it
+`view` hides the model; a signed-in user's direct hit gets a 403 naming
+`{table}.view` (as in the tenant admin), without a login a 404; missing `change` renders it
 read-only, and missing `add` / `delete` removes those buttons.
 
 ---
@@ -492,6 +493,60 @@ Unchecking **active** in the admin stamps `sessions_revoked_at` too. A direct
 ORM write to `active` does not; in your own code use
 `rustango::auth::signed_cookie::deactivate::<AdminUser>(&pool, id)` (or `Operator`, `User`),
 so a later reactivation revives no old cookie.
+
+---
+
+## Staff access
+
+By default only superusers can sign in to an admin built with
+`with_session_auth`. Turn on the `admin-staff` feature to let other admin
+users in, each limited to what their roles grant. It adds four tables
+(`rustango_admin_roles`, `rustango_admin_role_permissions`,
+`rustango_admin_user_roles`, `rustango_admin_user_permissions`) through the
+system app `rustango_admin_staff`; run `migrate` after you turn it on. It
+needs no tenancy.
+
+Pick who may enter with `Builder::console_access(rule)`:
+
+| Rule | Who signs in |
+|---|---|
+| `ConsoleAccess::SuperusersOnly` | Superusers only (the default). |
+| `ConsoleAccess::AccessAdmin` | Superusers and users who hold `auth.access_admin`. |
+| `ConsoleAccess::AnyActiveUser` | Every active admin user. Refused at `build()` on the prod tier. |
+
+A refused user gets no cookie: the login form names what is missing.
+`console_access` and `with_user_perms` both set how the admin checks access;
+the later call wins.
+
+What a staff user sees:
+
+- A model shows up when they hold `{table}.view`. A direct hit on a hidden
+  model gets a 403 naming the codename. Add, change and delete need
+  `{table}.add` / `.change` / `.delete`; a refused write is a 403 naming
+  `{table}.{action}`.
+- A user with nothing shared sees "No models are shared with you yet".
+- A denial (`granted = false` on a user permission) beats every role.
+- Changes apply on the next request; no sign-out is needed.
+- Admin-only tables (admin users, SSO setup, the grant tables of other
+  features) stay superuser-only, whatever a role grants. List the ones staff
+  may reach with `Builder::staff_tables([...])`. The staff grant tables
+  themselves are reachable by codename, so you can delegate role management.
+- A staff user can't grant more than they hold, can't change their own
+  grants, and can't rename or delete a managed role. Codenames the admin
+  doesn't know are refused; the permission forms offer a picker of the known ones.
+
+The migration seeds a managed `staff` role that holds `auth.access_admin`.
+Run `migrate` first: the role verbs make missing tables, but only the migration seeds `staff`. Then manage roles from the command line:
+
+```bash
+cargo run -- create-admin-role editors --perm auth.access_admin --perm post.view --perm post.change
+cargo run -- create-admin alice --role editors
+cargo run -- grant-admin-role bob editors
+cargo run -- list-admin-roles --user bob
+```
+
+The verbs are in [manage](manage.md). Roles can also be edited in the admin
+itself.
 
 ---
 
@@ -689,6 +744,8 @@ Every method on `admin::Builder` (each returns `Self` for chaining unless noted)
 | `skip_count_for([tables])` | Skip `COUNT(*)` on huge tables (pager shows "Page N"). |
 | `view_hook_scan_cap(rows)` | How many rows the list scans through `view` hooks before it withholds the rest. Default 10 000. |
 | `with_user_perms([codenames])` | Gate tables on `{table}.view/add/change/delete`. |
+| `console_access(rule)` | (`admin-staff`) Who may sign in: `SuperusersOnly` (default), `AccessAdmin`, `AnyActiveUser`. See [Staff access](#staff-access). |
+| `staff_tables([tables])` | (`admin-staff`) Admin-only tables staff may reach by codename. |
 | `register_action(table, name, perm, handler)` | Register a bulk-action handler; its `ActionCtx` holds the write transaction (audit rows commit with it), the checked rows and the user. |
 | `with_session_auth(secret)` | Require cookie login (`/login` + `/logout`). |
 | `logout_url(u)` | POST target for the sidebar Logout button. Default `{admin_prefix}/logout`; tenant admins set it to their tenancy logout route. |

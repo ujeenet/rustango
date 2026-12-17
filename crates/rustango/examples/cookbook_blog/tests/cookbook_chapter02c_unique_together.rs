@@ -11,11 +11,11 @@ use rustango::sql::{sqlx, Auto};
 
 fn url() -> Option<String> { std::env::var("DATABASE_URL").ok() }
 
-async fn pool() -> Option<sqlx::PgPool> {
-    Some(sqlx::PgPool::connect(&url()?).await.expect("connect"))
+async fn pool() -> Option<rustango::sql::PgPool> {
+    Some(rustango::sql::PgPool::connect(&url()?).await.expect("connect"))
 }
 
-async fn fresh(pool: &sqlx::PgPool) {
+async fn fresh(pool: &rustango::sql::PgPool) {
     sqlx::query("DROP TABLE IF EXISTS cookbook_membership CASCADE").execute(pool).await.unwrap();
     sqlx::query(
         r#"CREATE TABLE cookbook_membership (

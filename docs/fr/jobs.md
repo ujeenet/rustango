@@ -378,17 +378,59 @@ propre type de tâche : `rustango::email::jobs::register_email_job` et
 
 ### Une tâche qui lit la base de données
 
-Dans `main.rs`, une tâche ne peut pas garder le pool de base de données du
-serveur. `Cli` ouvre ce pool au démarrage du serveur, donc après la construction
-de votre file. Vous avez deux options :
+`Cli::jobs` construit la file une fois que `runserver` a migré la base, donc une
+tâche peut garder le pool du serveur. Le builder reçoit un `JobsInit` : le pool,
+l'unique mailer de l'app (`Cli::mailer`, sinon `[mail] backend`), les réglages
+et le tier. `Cli` démarre la file, la donne aux handlers en
+`Extension<Arc<DatabaseJobQueue>>` et appelle son `shutdown()` après le drain,
+avant `on_shutdown` :
 
-- Mettez les données dans le payload, comme `WelcomeEmail` le fait avec
-  l'adresse. Le handler, lui, peut lire la base : une route montée avec
-  `nest_with` reçoit le pool, comme dans
-  [Bien démarrer, étape 12b](getting-started.md#12b-monter-les-routes).
-- Exécutez la tâche dans un [processus worker](#un-processus-worker-dédié-production).
-  Il ouvre son propre pool, et `register_with` peut garder le pool à côté du
-  mailer.
+```rust
+// src/main.rs
+use myblog::blog::models::Post;
+use myblog::welcome_email::WelcomeEmail;
+use rustango::email::Email;
+use rustango::jobs::{DatabaseJobQueue, JobError, JobRegistry, JobsInitError};
+use rustango::sql::FetcherPool;
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    rustango::manage::Cli::new()
+        .with_settings_from_env() // [mail] backend builds the app's one mailer
+        // Runs once the database is migrated, with the server's pool.
+        .jobs(|init| async move {
+            DatabaseJobQueue::ensure_table(init.pool()).await?;
+            let queue = DatabaseJobQueue::with_workers(init.pool().clone(), 4);
+            let pool = init.pool().clone();
+            let mailer = init.mailer().cloned()
+                .ok_or_else(|| JobsInitError::other("set [mail] backend"))?;
+            queue
+                .register_with(move |job: WelcomeEmail, _ctx| {
+                    let (pool, mailer) = (pool.clone(), mailer.clone());
+                    async move {
+                        let posts = Post::objects()
+                            .fetch(&pool)
+                            .await
+                            .map_err(|e| JobError::Retryable(e.to_string()))?;
+                        Email::new()
+                            .to(job.to)
+                            .subject("Welcome")
+                            .body(format!("There are {} posts waiting for you.", posts.len()))
+                            .send(&*mailer)
+                            .await
+                            .map_err(|e| JobError::Retryable(e.to_string()))
+                    }
+                })
+                .await;
+            Ok(queue)
+        })
+        .run()
+        .await
+}
+```
+Avec `Cli::tenancy()` le pool est celui du registre. Pour du travail dans la base
+de chaque tenant, utilisez [`Cli::tenant_jobs`](#les-tâches-en-multi-tenancy) ;
+`runserver` refuse les deux ensemble. Sur le tier prod, un mailer `console` ou
+`memory` arrête le démarrage.
 
 ---
 

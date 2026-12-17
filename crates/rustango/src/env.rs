@@ -196,6 +196,43 @@ pub(crate) fn is_prod_tier(raw: &str) -> bool {
     canonical_tier(raw) == "prod"
 }
 
+/// The deployment tier, from `RUSTANGO_ENV`: `dev` when unset, and
+/// `production` read as `prod`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Tier(String);
+
+impl Tier {
+    /// The tier `RUSTANGO_ENV` names.
+    #[must_use]
+    pub fn current() -> Self {
+        Self(tier_from_env())
+    }
+
+    /// The tier `raw` names, read like `RUSTANGO_ENV`.
+    #[must_use]
+    pub fn new(raw: &str) -> Self {
+        Self(canonical_tier(raw))
+    }
+
+    /// The canonical name: `dev`, `prod`, `staging`, …
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// `true` on the production tier.
+    #[must_use]
+    pub fn is_prod(&self) -> bool {
+        self.0 == "prod"
+    }
+}
+
+impl std::fmt::Display for Tier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Listener address when neither `RUSTANGO_BIND` nor `[server] bind` is set:
 /// all interfaces on prod and staging, like their scaffolded tiers; loopback elsewhere.
 #[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]

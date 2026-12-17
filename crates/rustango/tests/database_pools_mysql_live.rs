@@ -24,7 +24,9 @@ use rustango::tenancy::TenantPools;
 
 /// Pools on a registry that is never connected to.
 fn pools() -> TenantPools<sqlx::MySql> {
-    TenantPools::new(sqlx::MySqlPool::connect_lazy("mysql://nobody@127.0.0.1:1/none").unwrap())
+    TenantPools::new(
+        rustango::sql::MySqlPool::connect_lazy("mysql://nobody@127.0.0.1:1/none").unwrap(),
+    )
 }
 
 fn fake_mysql_org(slug: &str, url: &str) -> Org {
@@ -108,7 +110,7 @@ async fn tenant_extractor_reads_the_database_tenant_context() {
     let secret = SessionSecret::from_bytes(b"mysql-tenant-extractor-secret-32".to_vec());
     let ctx = Arc::new(TenantContext::<sqlx::MySql>::new(
         Arc::new(TenantPools::new(
-            sqlx::MySqlPool::connect_lazy(&url).expect("registry"),
+            rustango::sql::MySqlPool::connect_lazy(&url).expect("registry"),
         )),
         ChainResolver::new().push(FixedResolver(fake_mysql_org("acme", &url))),
         secret.clone(),

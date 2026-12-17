@@ -25,7 +25,7 @@ async fn sqlite_pool() -> Pool {
     let tmp = tempfile::NamedTempFile::new().expect("tempfile");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().display());
     std::mem::forget(tmp);
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+    let pool = rustango::sql::SqlitePoolOptions::new()
         .max_connections(5)
         .connect(&url)
         .await

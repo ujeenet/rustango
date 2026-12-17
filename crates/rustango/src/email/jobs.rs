@@ -81,6 +81,8 @@ pub struct EmailJob {
 
 impl Job for EmailJob {
     const NAME: &'static str = "rustango.send_email";
+    /// A queued email can carry a reset or sign-in link.
+    const PAYLOAD: crate::jobs::PayloadCodec = crate::jobs::PayloadCodec::Sealed;
     /// 8 runs, 5s doubling between them: about ten minutes, enough to
     /// ride out a relay restart.
     const MAX_ATTEMPTS: u32 = 8;

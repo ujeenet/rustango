@@ -686,7 +686,7 @@ fn field<'t>(
 /// return to the pool with enforcement off.
 #[cfg(feature = "sqlite")]
 pub(crate) struct RebuildConn {
-    conn: sqlx::pool::PoolConnection<sqlx::Sqlite>,
+    conn: crate::sql::DbConn<sqlx::Sqlite>,
     fks_off: bool,
     was_on: bool,
     finished: bool,
@@ -696,7 +696,7 @@ pub(crate) struct RebuildConn {
 impl RebuildConn {
     /// A connection from `pool`; with `rebuilds`, FK enforcement turned off.
     pub(crate) async fn acquire(
-        pool: &sqlx::SqlitePool,
+        pool: &crate::sql::SqlitePool,
         rebuilds: bool,
     ) -> Result<Self, sqlx::Error> {
         let mut conn = pool.acquire().await?;
@@ -719,7 +719,6 @@ impl RebuildConn {
     }
 
     pub(crate) async fn begin(&mut self) -> Result<RebuildTx<'_>, sqlx::Error> {
-        use sqlx::Connection as _;
         // Write lock first: a deferred tx that reads can't upgrade past
         // another writer's commit, and busy_timeout doesn't retry that.
         let mut tx = self.conn.begin_with("BEGIN IMMEDIATE").await?;
@@ -759,7 +758,7 @@ impl Drop for RebuildConn {
 /// The migration transaction on a [`RebuildConn`].
 #[cfg(feature = "sqlite")]
 pub(crate) struct RebuildTx<'c> {
-    tx: sqlx::Transaction<'c, sqlx::Sqlite>,
+    tx: crate::sql::DbTx<'c, sqlx::Sqlite>,
     fks_off: bool,
     /// FK enforcement was on, so a rebuild checks what it orphaned.
     check: bool,
@@ -804,7 +803,7 @@ mod tests {
     }
 
     /// The pragma on both pooled connections, held at once so each is read.
-    async fn legacy_alter_table(sq: &sqlx::SqlitePool) -> i64 {
+    async fn legacy_alter_table(sq: &crate::sql::SqlitePool) -> i64 {
         let mut conns = [sq.acquire().await.unwrap(), sq.acquire().await.unwrap()];
         let mut on = 0;
         for c in &mut conns {
@@ -823,7 +822,7 @@ mod tests {
     async fn rebuild_keeps_views_valid() {
         let tmp = tempfile::tempdir().unwrap();
         let url = format!("sqlite:{}?mode=rwc", tmp.path().join("v.db").display());
-        let sq = sqlx::sqlite::SqlitePoolOptions::new()
+        let sq = crate::sql::SqlitePoolOptions::new()
             .max_connections(2)
             .connect(&url)
             .await
@@ -904,7 +903,7 @@ mod tests {
         let url = format!("sqlite:{}?mode=rwc", tmp.path().join("r.db").display());
         let opts: sqlx::sqlite::SqliteConnectOptions = url.parse().unwrap();
         // Two connections, so the migration must take the stale one.
-        let sq = sqlx::sqlite::SqlitePoolOptions::new()
+        let sq = crate::sql::SqlitePoolOptions::new()
             .max_connections(2)
             .connect_with(opts.journal_mode(sqlx::sqlite::SqliteJournalMode::Wal))
             .await
@@ -936,7 +935,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let url = format!("sqlite:{}?mode=rwc", tmp.path().join("r.db").display());
         let opts: sqlx::sqlite::SqliteConnectOptions = url.parse().unwrap();
-        let sq = sqlx::sqlite::SqlitePoolOptions::new()
+        let sq = crate::sql::SqlitePoolOptions::new()
             .max_connections(2)
             .connect_with(opts.journal_mode(sqlx::sqlite::SqliteJournalMode::Wal))
             .await

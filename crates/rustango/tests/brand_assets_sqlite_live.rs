@@ -77,7 +77,7 @@ struct Tenant {
     url: String,
     slug: String,
     pools: Arc<TenantPools<sqlx::Sqlite>>,
-    pool: sqlx::SqlitePool,
+    pool: rustango::sql::SqlitePool,
     _tmp: tempfile::TempDir,
 }
 
@@ -91,7 +91,9 @@ async fn tenant_at(prefixed: bool) -> Tenant {
     let tmp = tempfile::tempdir().expect("tempdir");
     std::env::set_var(branding::BRAND_STORAGE_ROOT_ENV, tmp.path().join("brand"));
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+    let pool = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .expect("connect");
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(pool.clone()));
     let migrations = tmp.path().join("migrations");
     std::fs::create_dir_all(&migrations).unwrap();
@@ -319,7 +321,9 @@ const PREFIX: &str = "/ops";
 async fn console() -> (axum::Router, tempfile::TempDir) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+    let pool = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .expect("connect");
     let storage: rustango::storage::BoxedStorage = Arc::new(rustango::storage::LocalStorage::new(
         tmp.path().join("brand"),
     ));

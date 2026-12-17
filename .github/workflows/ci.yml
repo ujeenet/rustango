@@ -1727,10 +1727,14 @@ jobs:
           -E '(binary(=jobs_mysql_live) |
           binary(=jobs_worker_survives_tri) |
           binary(=jobs_tenant_tri) |
+          binary(=cli_jobs_tri) |
+          binary(=cli_workers_tri) |
+          binary(=jobs_sealed_tri) |
           binary(=migrate_v2_k8s_tri) |
           binary(=mysql_live) |
           binary(=explain_pool_tri) |
           binary(=pool_acquire_ping_tri) |
+          binary(=db_pool_tri) |
           binary(=bulk_upsert_tri) |
           binary(=save_if_tri) |
           binary(=temp_tables_tri) |
@@ -1840,6 +1844,7 @@ jobs:
           binary(=admin_create_defaults_tri) |
           binary(=admin_self_deactivate_tri) |
           binary(=single_db_admin_tri) |
+          binary(=admin_staff_tri) |
           binary(=permissions_inactive_tri) |
           binary(=grant_escalation_tri) |
           binary(=permissions_request_cache_tri) |

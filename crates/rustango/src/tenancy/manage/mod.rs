@@ -15,7 +15,7 @@
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     let registry_url = std::env::var("DATABASE_URL")?;
-//!     let pool = rustango::sql::sqlx::PgPool::connect(&registry_url).await?;
+//!     let pool = rustango::sql::PgPool::connect(&registry_url).await?;
 //!     let pools = crate::tenancy::TenantPools::new(pool);
 //!     let dir = std::path::Path::new("./migrations");
 //!     crate::tenancy::manage::run(
@@ -290,6 +290,8 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
         "reseal-tenant-secrets" => {
             boxed(|| reseal::reseal_tenant_secrets(pools, &args[1..], writer)).await
         }
+        #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
+        "reseal-jobs" => boxed(|| reseal::reseal_jobs(pools, &args[1..], writer)).await,
         // #1344 — the console has bound extra hostnames since #1318; these
         // give a deploy hook and a browser-less box the same reach.
         "list-hosts" => boxed(|| hosts::list_hosts(pools, &args[1..], writer)).await,
@@ -726,6 +728,11 @@ pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), Tena
     writeln!(
         w,
         "  reseal-tenant-secrets [--apply]  Re-seal stored tenant URLs with the current key (dry run without --apply)."
+    )?;
+    #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
+    writeln!(
+        w,
+        "  reseal-jobs [--apply]  Re-seal sealed job payloads in the registry and every tenant (dry run without --apply)."
     )?;
     writeln!(w)?;
     writeln!(w, "INSPECTION (read-only):")?;
@@ -1251,10 +1258,50 @@ async fn tenancy_deploy_findings<DB: TenantDb>(
     if facts.provisioning {
         secret_key_audit(crate::crypto::aead::key_status(), &mut out);
     }
+    #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
+    previous_key_job_audit(pools, &mut out).await;
     let timeout = pools.pool_config().database_pool_acquire_timeout;
     role_schema_audit(&pools.registry_pool(), timeout, &mut out).await;
     unroutable_audit(&pools.registry_pool(), &mut out).await;
     out
+}
+
+/// Each database whose sealed job payloads still need the previous key;
+/// read only while `RUSTANGO_SECRET_KEY_PREVIOUS` is set.
+#[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
+async fn previous_key_job_audit<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    out: &mut rustango::manage::migrate::DeployAuditFindings,
+) {
+    use crate::crypto::aead::PREVIOUS_KEY_VAR;
+    if std::env::var_os(PREVIOUS_KEY_VAR).is_none() {
+        return;
+    }
+    let found = match reseal::job_payloads(pools, false).await {
+        Ok(found) => found,
+        Err(e) => {
+            out.warnings
+                .push(format!("could not read the sealed job payloads: {e}"));
+            return;
+        }
+    };
+    let mut waiting = Vec::new();
+    for (label, rows) in found {
+        match rows {
+            Ok(r) if r.previous > 0 => waiting.push(format!("{label} ({})", r.previous)),
+            Ok(_) => {}
+            Err(e) => out.warnings.push(format!(
+                "{label}: could not read the sealed job payloads: {e}"
+            )),
+        }
+    }
+    if !waiting.is_empty() {
+        out.warnings.push(format!(
+            "sealed job payloads open only under {PREVIOUS_KEY_VAR}: {}; run \
+             `reseal-jobs --apply` before unsetting it",
+            waiting.join(", ")
+        ));
+    }
 }
 
 /// Active tenants no resolver routes (a port alone, say): unreachable, and they get no links.
@@ -1398,7 +1445,7 @@ mod feature_off_tests {
     /// A verb this build left out names its feature; it never suggests itself.
     #[tokio::test]
     async fn sso_verbs_name_the_missing_feature() {
-        let pool = crate::sql::sqlx::SqlitePool::connect("sqlite::memory:")
+        let pool = crate::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .unwrap();
         let pools = crate::tenancy::TenantPools::new(pool);

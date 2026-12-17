@@ -282,7 +282,9 @@ async fn the_builder_access_log_names_the_client_behind_a_trusted_proxy() {
     let _g = lock().lock().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
-    let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+    let pool = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .expect("connect");
     let api = Router::new().route("/app", get(|| async { "ok" }));
     let app = rustango::server::Builder::<sqlx::Sqlite>::from_pool(pool, url, "localhost")
         .api(api)

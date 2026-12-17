@@ -100,7 +100,7 @@ macro_rules! pk_or_404 {
     ($pool:expr, $schema:expr, $field:expr, $raw:expr) => {
         match $crate::templates::views::stored_pk($pool, $schema, $field, $raw).await {
             Ok(Some(v)) => v,
-            Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
+            Ok(None) => return not_found(),
             Err(e) => return template_error(&format!("read key: {e}")),
         }
     };
@@ -235,7 +235,17 @@ impl WrittenCheck {
 }
 
 fn refused() -> Response {
-    (StatusCode::FORBIDDEN, "permission denied").into_response()
+    crate::http::api_errors::ApiError::forbidden("permission denied").into_response()
+}
+
+/// Missing and hidden alike: one body, so a hidden row cannot be told apart.
+fn not_found() -> Response {
+    crate::http::api_errors::ApiError::not_found("not found").into_response()
+}
+
+/// A bad request, in the app's error format.
+fn bad_request(message: impl Into<String>) -> Response {
+    crate::http::api_errors::ApiError::bad_request(message).into_response()
 }
 
 /// Missing or hidden is a 404, refused a 403.
@@ -243,7 +253,7 @@ fn refused() -> Response {
 fn verdict(v: Option<crate::auth::object_permissions::Verdict>) -> Result<(), Response> {
     use crate::auth::object_permissions::Verdict;
     match v {
-        None | Some(Verdict::Hidden) => Err((StatusCode::NOT_FOUND, "not found").into_response()),
+        None | Some(Verdict::Hidden) => Err(not_found()),
         Some(Verdict::Refused) => Err(refused()),
         Some(Verdict::Allowed) => Ok(()),
     }
@@ -260,7 +270,6 @@ async fn item_object(
     fields: &[&'static FieldSchema],
     action: Option<&'static str>,
 ) -> Result<Value, Response> {
-    let not_found = || (StatusCode::NOT_FOUND, "not found").into_response();
     let key = match stored_pk(pool, schema, lookup, raw).await {
         Ok(Some(v)) => v,
         Ok(None) => return Err(not_found()),
@@ -314,12 +323,10 @@ async fn hide_from_list(
                 where_clause.push_and(WhereExpr::Predicate(f));
                 Ok(())
             }
-            Ok(ViewHookRows::TooMany) => Err((
-                StatusCode::BAD_REQUEST,
+            Ok(ViewHookRows::TooMany) => Err(bad_request(
                 "this list matches more rows than its \"view\" hook can scan; narrow it \
                  with filters, register a queryset scope, or raise view_hook_scan_cap",
-            )
-                .into_response()),
+            )),
             Err(e) => Err(template_error(&format!("view hook rows: {e}"))),
         }
     }
@@ -433,6 +440,8 @@ pub struct ListView {
     fields: Option<Vec<String>>,
     order_by: Vec<(String, bool)>,
     filter_fields: Vec<String>,
+    /// Typed JSON key paths, matched on the full path; see [`ListView::filter_json_paths`].
+    filter_json_paths: Vec<(String, crate::core::JsonAs)>,
     search_fields: Vec<String>,
     /// Allowlist for `?ordering=col` / `?ordering=-col` overrides.
     /// Empty = no override allowed; the builder-side `order_by`
@@ -837,6 +846,7 @@ impl ListView {
             fields: None,
             order_by: Vec::new(),
             filter_fields: Vec::new(),
+            filter_json_paths: Vec::new(),
             search_fields: Vec::new(),
             ordering_fields: Vec::new(),
             bulk_actions_enabled: false,
@@ -899,7 +909,7 @@ impl ListView {
         let offset = crate::query::list_params::page_offset(page, page_size);
         crate::query::list_params::check_offset(offset, self.max_offset)
             .map(|offset| (page, page_size, offset))
-            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()).into_response())
+            .map_err(|e| bad_request(e.to_string()))
     }
 
     /// Add an `ORDER BY` clause. Call multiple times for tie-breakers.
@@ -951,6 +961,25 @@ impl ListView {
     #[must_use]
     pub fn filter_fields(mut self, names: &[&str]) -> Self {
         self.filter_fields = names.iter().map(|s| (*s).to_owned()).collect();
+        self
+    }
+
+    /// JSON key paths that can be filtered with `?data__status=open`, each
+    /// with the JSON type its value is parsed to (exact match only). Only a
+    /// listed path filters; a value that does not parse is a `400`.
+    ///
+    /// # Panics
+    /// As [`crate::api::viewset::ViewSet::filter_json_paths`].
+    #[must_use]
+    pub fn filter_json_paths(mut self, paths: &[(&str, crate::core::JsonAs)]) -> Self {
+        for (path, as_) in paths {
+            if let Err(e) =
+                crate::query::list_params::check_json_filter_path(self.schema, path, *as_)
+            {
+                panic!("ListView filter_json_paths: {e}");
+            }
+            self.filter_json_paths.push(((*path).to_owned(), *as_));
+        }
         self
     }
 
@@ -1409,9 +1438,13 @@ async fn list_queries(
     (page_size, offset): (i64, i64),
 ) -> Result<(SelectQuery, crate::core::CountQuery), Response> {
     // Search predicates are folded into where_clause by build_list_where.
-    let mut where_clause =
-        build_list_where(vs.schema, &vs.filter_fields, &vs.search_fields, params)
-            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()).into_response())?;
+    let mut where_clause = build_list_where(
+        vs.schema,
+        (&vs.filter_fields, &vs.filter_json_paths),
+        &vs.search_fields,
+        params,
+    )
+    .map_err(|e| bad_request(e.to_string()))?;
     for scope in row_scope(vs.schema, parts) {
         where_clause.push_and(scope);
     }
@@ -1482,11 +1515,11 @@ async fn handle_list_action(
     let (parts, body) = req.into_parts();
     let form = match read_repeating_form(body).await {
         Ok(f) => f,
-        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => return bad_request(e),
     };
     let (action, raws) = match parse_bulk_action_form(&form) {
         Ok(v) => v,
-        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => return bad_request(e),
     };
     let Some(pk_field) = state.vs.schema.primary_key() else {
         return template_error(&format!(
@@ -1570,16 +1603,12 @@ async fn handle_list_action(
         }
         Ok(())
     } else {
-        return (
-            StatusCode::BAD_REQUEST,
-            format!("unknown action `{action}`"),
-        )
-            .into_response();
+        return bad_request(format!("unknown action `{action}`"));
     };
 
     match result {
         Ok(()) => axum::response::Redirect::to(&dispatch_path).into_response(),
-        Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
+        Err(msg) => bad_request(msg),
     }
 }
 
@@ -1952,7 +1981,7 @@ async fn delete_submit(vs: &DeleteView, pool: &Pool, parts: &Parts, pk: &str) ->
         }
     };
     match deleted {
-        Ok(0) => (StatusCode::NOT_FOUND, "not found").into_response(),
+        Ok(0) => not_found(),
         Ok(_) => {
             // Note: typically `{pk}` in a delete success_url
             // doesn't make sense — the row is gone. We support it
@@ -2654,7 +2683,7 @@ async fn handle_create_get(
 async fn handle_create_post(
     State(state): State<Arc<FormViewState>>,
     parts: Parts,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
+    crate::http::Form(form): crate::http::Form,
 ) -> Response {
     let form = canonical_form(state.schema, form);
     let (mut columns, mut values, mut errors) = parse_request_form(
@@ -3043,7 +3072,7 @@ async fn handle_update_post(
     State(state): State<Arc<FormViewState>>,
     Path(pk): Path<String>,
     parts: Parts,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
+    crate::http::Form(form): crate::http::Form,
 ) -> Response {
     let form = canonical_form(state.schema, form);
     let Some(pk_field) = state.schema.primary_key() else {
@@ -3068,7 +3097,7 @@ async fn handle_update_post(
     let key = pk_or_404!(&state.pool, state.schema, pk_field, &pk);
     let at = (&state.pool, &parts);
     match update_row(at, state.schema, columns, values, (pk_field, key)).await {
-        Ok(0) => (StatusCode::NOT_FOUND, "not found").into_response(),
+        Ok(0) => not_found(),
         Ok(_) => {
             let target = substitute_pk(&state.success_url, &pk);
             axum::response::Redirect::to(&target).into_response()
@@ -3489,6 +3518,28 @@ fn resolve_active_order(
     Ok((resolved, String::new()))
 }
 
+/// Why a ListView filter was refused, as a `400`.
+#[derive(Debug)]
+enum ListFilterError {
+    Nul(crate::query::list_params::NulInValue),
+    Json(String),
+}
+
+impl From<crate::query::list_params::NulInValue> for ListFilterError {
+    fn from(e: crate::query::list_params::NulInValue) -> Self {
+        Self::Nul(e)
+    }
+}
+
+impl std::fmt::Display for ListFilterError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Nul(e) => e.fmt(f),
+            Self::Json(e) => f.write_str(e),
+        }
+    }
+}
+
 /// Build the `WHERE` clause for a [`ListView`] handler from URL
 /// query parameters + the configured `filter_fields` /
 /// `search_fields` allowlists.
@@ -3513,10 +3564,10 @@ fn resolve_active_order(
 /// injection).
 fn build_list_where(
     schema: &'static ModelSchema,
-    filter_fields: &[String],
+    (filter_fields, json_paths): (&[String], &[(String, crate::core::JsonAs)]),
     search_fields: &[String],
     params: &HashMap<String, String>,
-) -> Result<WhereExpr, crate::query::list_params::NulInValue> {
+) -> Result<WhereExpr, ListFilterError> {
     use crate::core::Filter;
     use crate::query::list_params::reject_nul;
 
@@ -3531,6 +3582,17 @@ fn build_list_where(
         // `list_params::is_reserved_list_key` so any drift falls
         // out automatically.
         if crate::query::list_params::is_reserved_list_key(key) {
+            continue;
+        }
+        let built = crate::query::list_params::json_path_filter(
+            schema,
+            json_paths,
+            key,
+            reject_nul(val)?,
+            false,
+        );
+        if let Some(built) = built {
+            predicates.extend(built.map_err(ListFilterError::Json)?);
             continue;
         }
         if !filter_fields.iter().any(|f| f == key) {
@@ -3870,7 +3932,7 @@ async fn coerce_selected_pks(
                 .map_err(|e| e.to_string())
         })
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| (StatusCode::BAD_REQUEST, e).into_response())?;
+        .map_err(bad_request)?;
     crate::sql::stored_keys(pool, schema, pk_field, keys)
         .await
         .map(|keys| keys.into_iter().flatten().collect())
@@ -4820,7 +4882,7 @@ where
 async fn handle_form_view_post<F>(
     State(state): State<Arc<StandaloneFormViewState<F>>>,
     parts: Parts,
-    crate::forms::NulFreeForm(payload): crate::forms::NulFreeForm,
+    crate::http::Form(payload): crate::http::Form,
 ) -> Response
 where
     F: crate::forms::Form,
@@ -4968,11 +5030,11 @@ mod tenant {
         let (parts, body) = req.into_parts();
         let form = match super::read_repeating_form(body).await {
             Ok(f) => f,
-            Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+            Err(e) => return bad_request(e),
         };
         let (action, raws) = match super::parse_bulk_action_form(&form) {
             Ok(v) => v,
-            Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+            Err(e) => return bad_request(e),
         };
         let Some(pk_field) = state.vs.schema.primary_key() else {
             return template_error(&format!(
@@ -5079,16 +5141,12 @@ mod tenant {
             }
             Ok(())
         } else {
-            return (
-                StatusCode::BAD_REQUEST,
-                format!("unknown action `{action}`"),
-            )
-                .into_response();
+            return bad_request(format!("unknown action `{action}`"));
         };
 
         match result {
             Ok(()) => axum::response::Redirect::to(&dispatch_path).into_response(),
-            Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
+            Err(msg) => bad_request(msg),
         }
     }
 
@@ -5214,7 +5272,7 @@ mod tenant {
         State(state): State<Arc<TenantFormViewState>>,
         parts: Parts,
         t: TenantScope,
-        crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
+        crate::http::Form(form): crate::http::Form,
     ) -> Response {
         let form = super::canonical_form(state.schema, form);
         let (mut columns, mut values, mut errors) = super::parse_request_form(
@@ -5273,7 +5331,7 @@ mod tenant {
         Path(pk): Path<String>,
         parts: Parts,
         t: TenantScope,
-        crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
+        crate::http::Form(form): crate::http::Form,
     ) -> Response {
         let form = super::canonical_form(state.schema, form);
         let Some(pk_field) = state.schema.primary_key() else {
@@ -5298,7 +5356,7 @@ mod tenant {
         let key = pk_or_404!(t.pool(), state.schema, pk_field, &pk);
         let at = (t.pool(), &parts);
         match super::update_row(at, state.schema, columns, values, (pk_field, key)).await {
-            Ok(0) => (StatusCode::NOT_FOUND, "not found").into_response(),
+            Ok(0) => not_found(),
             Ok(_) => {
                 let target = super::substitute_pk(&state.success_url, &pk);
                 axum::response::Redirect::to(&target).into_response()
@@ -5327,6 +5385,30 @@ use tenant::{
 mod tests {
     use super::*;
     use crate::core::FieldType;
+
+    /// A hidden object answers byte for byte like a missing one, in the format.
+    #[cfg(feature = "admin")]
+    #[tokio::test]
+    async fn hidden_and_missing_are_the_same_404() {
+        use crate::auth::object_permissions::Verdict;
+        let body = |r: Response| async move {
+            assert_eq!(r.status(), StatusCode::NOT_FOUND);
+            let tag = r
+                .extensions()
+                .get::<crate::http::error_format::FrameworkError>()
+                .expect("tagged")
+                .0
+                .code()
+                .to_owned();
+            assert_eq!(tag, "not_found");
+            axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap()
+        };
+        let missing = body(verdict(None).unwrap_err()).await;
+        let hidden = body(verdict(Some(Verdict::Hidden)).unwrap_err()).await;
+        let bad_key = body(not_found()).await;
+        assert_eq!(missing, hidden);
+        assert_eq!(missing, bad_key);
+    }
 
     /// No template view serves a table only the admin or its own flow writes.
     #[cfg(feature = "admin")]
@@ -5708,7 +5790,8 @@ mod tests {
     #[test]
     fn build_list_where_empty_params_returns_empty_and() {
         let s = schema_two_fields();
-        let where_clause = build_list_where(s, &["title".into()], &[], &HashMap::new()).unwrap();
+        let where_clause =
+            build_list_where(s, (&["title".into()], &[]), &[], &HashMap::new()).unwrap();
         match where_clause {
             WhereExpr::And(v) => assert!(v.is_empty()),
             other => panic!("expected empty And, got {other:?}"),
@@ -5722,7 +5805,7 @@ mod tests {
         let s = schema_two_fields();
         let mut params = HashMap::new();
         params.insert("title".to_owned(), "Hello".to_owned());
-        let where_clause = build_list_where(s, &["title".into()], &[], &params).unwrap();
+        let where_clause = build_list_where(s, (&["title".into()], &[]), &[], &params).unwrap();
         match where_clause {
             WhereExpr::Predicate(f) => {
                 assert_eq!(f.column, "title");
@@ -5739,7 +5822,7 @@ mod tests {
         let s = schema_two_fields();
         let mut params = HashMap::new();
         params.insert("category".to_owned(), "tech".to_owned()); // not in allowlist
-        let where_clause = build_list_where(s, &["title".into()], &[], &params).unwrap();
+        let where_clause = build_list_where(s, (&["title".into()], &[]), &[], &params).unwrap();
         match where_clause {
             WhereExpr::And(v) => assert!(v.is_empty()),
             other => panic!("expected empty And, got {other:?}"),
@@ -5755,10 +5838,46 @@ mod tests {
         params.insert("page".to_owned(), "2".to_owned());
         params.insert("page_size".to_owned(), "50".to_owned());
         let where_clause =
-            build_list_where(s, &["page".into(), "page_size".into()], &[], &params).unwrap();
+            build_list_where(s, (&["page".into(), "page_size".into()], &[]), &[], &params).unwrap();
         match where_clause {
             WhereExpr::And(v) => assert!(v.is_empty()),
             other => panic!("expected empty And, got {other:?}"),
+        }
+    }
+
+    /// A schema whose `title` field is JSON, for `filter_json_paths`.
+    fn schema_with_json() -> &'static ModelSchema {
+        let base = schema_with_bounds();
+        let mut fields = base.fields.to_vec();
+        fields[1].ty = FieldType::Json;
+        Box::leak(Box::new(ModelSchema {
+            fields: Box::leak(fields.into_boxed_slice()),
+            ..*base
+        }))
+    }
+
+    /// Only a declared JSON path filters, parsed to its type; a bad value is an error.
+    #[test]
+    fn build_list_where_json_paths_match_the_full_path() {
+        use crate::core::JsonAs;
+        let s = schema_with_json();
+        let paths = [("title__n".to_owned(), JsonAs::Number)];
+        let run = |k: &str, v: &str| {
+            let params = HashMap::from([(k.to_owned(), v.to_owned())]);
+            build_list_where(s, (&["title".into()], &paths), &[], &params)
+        };
+        match run("title__n", "5").unwrap() {
+            WhereExpr::And(v) => assert!(matches!(v.as_slice(), [WhereExpr::ExprCompare { .. }])),
+            WhereExpr::ExprCompare { .. } => {}
+            other => panic!("expected a key-path predicate, got {other:?}"),
+        }
+        assert!(run("title__n", "five").is_err());
+        // An undeclared deeper key and a lookup (exact only here) do not filter.
+        for k in ["title__m", "title__n__x", "title__n__gt"] {
+            match run(k, "5").unwrap() {
+                WhereExpr::And(v) => assert!(v.is_empty(), "{k}"),
+                other => panic!("{k}: {other:?}"),
+            }
         }
     }
 
@@ -5769,7 +5888,7 @@ mod tests {
         let s = schema_two_fields();
         let mut params = HashMap::new();
         params.insert("search".to_owned(), "Hello".to_owned());
-        let where_clause = build_list_where(s, &[], &["title".into()], &params).unwrap();
+        let where_clause = build_list_where(s, (&[], &[]), &["title".into()], &params).unwrap();
         match where_clause {
             WhereExpr::Predicate(f) => {
                 assert_eq!(f.column, "title");
@@ -5795,7 +5914,7 @@ mod tests {
         params.insert("search".to_owned(), "world".to_owned()); // search
         let where_clause = build_list_where(
             s,
-            &["title".into()],
+            (&["title".into()], &[]),
             &["title".into(), "score".into()],
             &params,
         )
@@ -5829,7 +5948,7 @@ mod tests {
         let s = schema_two_fields();
         let mut params = HashMap::new();
         params.insert("search".to_owned(), String::new());
-        let where_clause = build_list_where(s, &[], &["title".into()], &params).unwrap();
+        let where_clause = build_list_where(s, (&[], &[]), &["title".into()], &params).unwrap();
         match where_clause {
             WhereExpr::And(v) => assert!(v.is_empty()),
             other => panic!("expected empty And, got {other:?}"),

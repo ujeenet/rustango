@@ -430,6 +430,7 @@ serves every tenant. Changing a model's `schema` writes a [`move_table`](migrati
 | `MV2-E035` | A file that places a table (or moves one), loaded for a SQLite database, or an `every_database` file that does. |
 | `MV2-E036` | A placed model the rule cannot serve: a `schema` its map lacks, a managed model on a shared name, an FK into a shared name, or a tenancy project with no rule. |
 | `MV2-E037` | A `create_table` or `move_table` into a schema that already holds a name it needs (the table; on Postgres its key, sequence and indexes; on MySQL its checks and FKs), or a MySQL move of a table with triggers. Refused before any statement. |
+| `MV2-E038` | MySQL only: a pending `raw_sql` that creates a trigger or function, run by a login without `SUPER` while `@@log_bin` is on and `log_bin_trust_function_creators` is off (the server's error 1419). Nothing runs. Fix: `SET PERSIST log_bin_trust_function_creators = ON` (on RDS or Azure, the managed parameter group), or run as a login with `SUPER`. |
 
 ## `[migrate]` settings
 

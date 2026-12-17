@@ -1462,9 +1462,9 @@ impl<C: super::TempHost> SchemaSource for super::TempConn<C> {
 macro_rules! sqlx_pool_source {
     ($feature:literal, $db:ty) => {
         #[cfg(feature = $feature)]
-        impl sealed::Sealed for sqlx::Pool<$db> {}
+        impl sealed::Sealed for crate::sql::DbPool<$db> {}
         #[cfg(feature = $feature)]
-        impl SchemaSource for sqlx::Pool<$db> {
+        impl SchemaSource for crate::sql::DbPool<$db> {
             fn schema_names(&self) -> SchemaNames {
                 for_pool(&Pool::from(self.clone()))
             }
@@ -2331,7 +2331,7 @@ mod connection_names {
     #[cfg(feature = "mysql")]
     fn mysql(db: &str, role: Option<PoolRole>) -> Pool {
         let pool = Pool::Mysql(
-            sqlx::MySqlPool::connect_lazy(&format!("mysql://u@127.0.0.1:1/{db}")).unwrap(),
+            crate::sql::MySqlPool::connect_lazy(&format!("mysql://u@127.0.0.1:1/{db}")).unwrap(),
         );
         if let Some(r) = role {
             pool.tag(r);
@@ -2350,7 +2350,7 @@ mod connection_names {
         let _r = warehouse(NoTenant::Error).await;
         let pg = |schema: &str| {
             let p = Pool::Postgres(
-                sqlx::PgPool::connect_lazy("postgres://u@127.0.0.1:1/registry").unwrap(),
+                crate::sql::PgPool::connect_lazy("postgres://u@127.0.0.1:1/registry").unwrap(),
             );
             p.tag(PoolRole::Tenant(TenantPlace::Schema(schema.to_owned())));
             p
@@ -2410,7 +2410,7 @@ mod connection_names {
                 if let Some(s) = schema {
                     o = o.options([("search_path", s)]);
                 }
-                Pool::Postgres(sqlx::PgPool::connect_lazy_with(o))
+                Pool::Postgres(crate::sql::PgPool::connect_lazy_with(o))
             };
             assert!(dw(&for_pool(&pg(Some(A)))).is_err());
             assert_eq!(dw(&for_pool(&pg(Some("public")))).unwrap(), "warehouse");
@@ -2444,7 +2444,8 @@ mod connection_names {
         use crate::tenancy::{TenancyError, TenantPools};
         let _r = warehouse(NoTenant::Logical).await;
         let url = format!("mysql://u@127.0.0.1:1/{A}");
-        let pools = TenantPools::<sqlx::MySql>::new(sqlx::MySqlPool::connect_lazy(&url).unwrap());
+        let pools =
+            TenantPools::<sqlx::MySql>::new(crate::sql::MySqlPool::connect_lazy(&url).unwrap());
         let refused = |e: &TenancyError| {
             matches!(e, TenancyError::SchemaAlias(SchemaAliasError::Collision { name, .. })
                 if name == A)
@@ -2461,7 +2462,7 @@ mod connection_names {
             .await
             .unwrap_err();
         assert!(refused(&e), "{e:?}");
-        let off = sqlx::MySqlPool::connect_lazy("mysql://u@127.0.0.1:1/registry").unwrap();
+        let off = crate::sql::MySqlPool::connect_lazy("mysql://u@127.0.0.1:1/registry").unwrap();
         crate::tenancy::boot_checks(&TenantPools::<sqlx::MySql>::new(off))
             .await
             .expect("a registry off the pattern");
@@ -2575,7 +2576,7 @@ mod strict_names {
     #[cfg(feature = "mysql")]
     fn mysql(db: &str, role: Option<PoolRole>) -> Pool {
         let pool = Pool::Mysql(
-            sqlx::MySqlPool::connect_lazy(&format!("mysql://u@127.0.0.1:1/{db}")).unwrap(),
+            crate::sql::MySqlPool::connect_lazy(&format!("mysql://u@127.0.0.1:1/{db}")).unwrap(),
         );
         if let Some(r) = role {
             pool.tag(r);
@@ -2699,7 +2700,7 @@ mod strict_names {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sqlite_is_unsupported_with_or_without_a_rule() {
-        let pool = Pool::Sqlite(sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap());
+        let pool = Pool::Sqlite(crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap());
         let check = |pool: &Pool| {
             for r in [
                 tenant_schema_strict("t1", pool).map(|_| ()),

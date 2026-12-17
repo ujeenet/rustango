@@ -244,6 +244,12 @@ pub mod storage;
 
 pub mod env;
 
+#[cfg_attr(
+    not(any(feature = "cache", feature = "tenancy", feature = "manage")),
+    allow(dead_code)
+)]
+pub(crate) mod weak_store;
+
 pub mod i18n;
 
 #[cfg(feature = "scheduler")]

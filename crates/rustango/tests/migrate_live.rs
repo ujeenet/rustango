@@ -59,10 +59,10 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        sqlx::PgPool::connect(&url)
+        rustango::sql::PgPool::connect(&url)
             .await
             .expect("connect to DATABASE_URL"),
     )
@@ -514,7 +514,7 @@ async fn concurrent_migrates_bootstrap_one_ledger() {
         for _ in 0..8 {
             let url = std::env::var("DATABASE_URL").unwrap();
             replicas.push(rustango::sql::Pool::from(
-                sqlx::PgPool::connect(&url).await.unwrap(),
+                rustango::sql::PgPool::connect(&url).await.unwrap(),
             ));
         }
         let runs: Vec<_> = replicas

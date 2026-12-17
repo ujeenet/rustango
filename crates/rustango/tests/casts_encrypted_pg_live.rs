@@ -30,7 +30,7 @@ pub struct Patient {
 async fn pool() -> Option<Pool> {
     std::env::set_var("RUSTANGO_SECRET_KEY", "pg-live-secret");
     let url = std::env::var("DATABASE_URL").ok()?;
-    let pool: Pool = sqlx::PgPool::connect(&url)
+    let pool: Pool = rustango::sql::PgPool::connect(&url)
         .await
         .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}"))
         .into();

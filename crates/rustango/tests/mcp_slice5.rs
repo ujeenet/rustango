@@ -10,7 +10,7 @@
 use rustango::mcp::{
     get_prompt, list_prompts, list_resources, read_resource, McpAgent, McpContext,
 };
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::Pool;
 use rustango::tenancy::{add_skill_resource, create_skill};
 use serde_json::json;
 
@@ -20,7 +20,7 @@ rustango::register_mcp_resource!("rustango://about", "About", "text/plain", || {
 
 async fn pool() -> Pool {
     let pool = Pool::Sqlite(
-        sqlx::SqlitePool::connect("sqlite::memory:")
+        rustango::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite"),
     );

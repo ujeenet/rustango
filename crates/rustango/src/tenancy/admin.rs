@@ -55,11 +55,12 @@ use tracing::warn;
 
 use super::branding;
 pub use super::console_access::ConsoleAccess;
-use super::console_access::{session_cookie, ConsoleRefused, ConsoleSignIn, Verdict};
+use super::console_access::{session_cookie, ConsoleRefused, ConsoleSignIn};
 use super::operator_console::flash;
 use super::pools::TenantPools;
 use super::resolver::OrgResolver;
 use super::tenant_console::{self, TenantSessionPayload};
+use crate::admin::access::{AccessRefused, AdminGrant};
 use crate::core::tenant::Org;
 use crate::core::tenant::TenantSlug;
 use crate::storage::BoxedStorage;
@@ -413,7 +414,8 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
     ///
     /// # Panics
     /// On the prod tier, when the resolver is an open
-    /// [`HeaderResolver`](crate::tenancy::HeaderResolver) (no allow list).
+    /// [`HeaderResolver`](crate::tenancy::HeaderResolver) (no allow list),
+    /// or the `impersonation_jti_store` is in-memory.
     #[must_use]
     pub fn build(self) -> Router {
         super::resolver::assert_boot_safe(&*self.resolver, "TenantAdminBuilder::build");
@@ -448,11 +450,10 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
                 "console access is AnyActiveUser: every active tenant user can enter the admin",
             );
         }
-        if jti_store.as_ref().is_some_and(|s| s.is_process_local()) {
-            warn!(
-                target: "rustango::tenancy::admin",
-                "impersonation_jti_store is process-local: an ended impersonation works \
-                 again on other replicas and after a restart",
+        if let Some(s) = jti_store.as_deref() {
+            crate::auth::jti_store::require_shared_store(
+                s,
+                "TenantAdminBuilder::build: impersonation_jti_store",
             );
         }
         let session = session.map(|mut s| {
@@ -528,18 +529,16 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
 }
 
 /// The 403 for a signed-in user the console's access rule keeps out.
-fn access_admin_refusal() -> Response {
-    forbidden(
-        "You are signed in, but your account has no access to the admin. \
-         Ask an administrator for the `auth.access_admin` permission.",
-    )
+fn access_refusal(refused: &AccessRefused) -> Response {
+    forbidden(refused.message())
 }
 
 /// A 403 with `msg` for both the HTML error page and API clients.
-fn forbidden(msg: &'static str) -> Response {
+fn forbidden(msg: impl Into<String>) -> Response {
+    let msg = msg.into();
     (
         StatusCode::FORBIDDEN,
-        crate::http::error_pages::Message::new(msg),
+        crate::http::error_pages::Message::new(msg.clone()),
         crate::http::api_errors::ApiError::forbidden(msg),
     )
         .into_response()
@@ -628,8 +627,8 @@ async fn handle_request<DB: TenantDb>(
         }
     };
 
-    // Without a session (`without_auth`), every request goes straight to the inner admin.
-    let mut user_perms: Option<std::collections::HashSet<String>> = None;
+    // What this request may do: the rule's verdict, or `Ungated` under `without_auth`.
+    let grant: AdminGrant;
     // Who the session acts as: the chrome, the audit source and the
     // impersonation banner all come from it.
     let mut actor: Option<SessionActor> = None;
@@ -888,46 +887,7 @@ async fn handle_request<DB: TenantDb>(
                 }
                 #[cfg(not(feature = "totp"))]
                 let _ = iat;
-                let regular_user = match &who {
-                    SessionActor::User {
-                        id,
-                        is_superuser: false,
-                        ..
-                    } => Some(*id),
-                    _ => None,
-                };
                 actor = Some(who);
-                if let Some(user_id) = regular_user {
-                    // Fetch the user's effective codenames once per request
-                    // and thread them into the inner admin builder so
-                    // individual views can check add/change/delete/view perms
-                    // per table without extra DB round-trips.
-                    match crate::auth::permissions::user_permissions(
-                        crate::auth::permissions::UserId::new(user_id),
-                        &pool,
-                    )
-                    .await
-                    {
-                        Ok(codenames) => {
-                            user_perms = Some(codenames.into_iter().collect());
-                        }
-                        Err(e) => {
-                            warn!(
-                                target: "rustango::tenancy::admin",
-                                slug = %org.slug,
-                                user_id,
-                                error = %e,
-                                "failed to fetch user permissions",
-                            );
-                            return (
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                "permission lookup failed",
-                            )
-                                .into_response();
-                        }
-                    }
-                }
-                // Superuser: user_perms stays None → all operations allowed.
             }
             SessionCheck::Anonymous => {
                 return redirect_to_tenant_login(&path, routes, cookie_path).into_response();
@@ -1000,17 +960,29 @@ async fn handle_request<DB: TenantDb>(
                 Err(resp) => resp,
             };
         }
-        // `user_perms` is set only for a non-superuser tenant user.
-        if let Some(perms) = &user_perms {
-            let enters = match cfg.console_access.verdict(false) {
-                Verdict::Enter => true,
-                Verdict::Refuse => false,
-                Verdict::Needs(codename) => perms.contains(codename),
-            };
-            if !enters {
-                return access_admin_refusal();
+        // Set by the session check above; fail closed should it not be.
+        let Some(who) = actor.as_ref().map(SessionActor::signed_in) else {
+            return access_refusal(&AccessRefused::by_rule(cfg.console_access));
+        };
+        grant = match crate::admin::access::resolve(
+            cfg.console_access,
+            who,
+            &mut parts.extensions,
+            &pool,
+        )
+        .await
+        {
+            Ok(g) => g,
+            Err(AccessRefused::Unavailable(e)) => {
+                warn!(target: "rustango::tenancy::admin", slug = %org.slug, error = %e, "failed to fetch user permissions");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "permission lookup failed",
+                )
+                    .into_response();
             }
-        }
+            Err(refused) => return access_refusal(&refused),
+        };
         #[cfg(feature = "sso")]
         if path == pending_signups_url(routes) {
             let query = parts.uri.query().map(str::to_owned);
@@ -1027,22 +999,21 @@ async fn handle_request<DB: TenantDb>(
             )
             .await;
         }
+    } else {
+        grant = AdminGrant::Ungated;
     }
 
-    // Someone signed in who may decide them: a superuser or an operator
-    // (no perms set), else the codename. A console without auth has no actor.
+    // Someone signed in who may decide them: a superuser or an operator,
+    // else the codename. A console without auth has no actor.
     #[cfg(feature = "sso")]
-    let signups_link = actor.is_some()
-        && user_perms.as_ref().map_or(true, |p| {
-            p.contains(crate::auth::sso::approval::APPROVE_SIGNUP_CODENAME)
-        });
+    let signups_link =
+        actor.is_some() && grant.has(crate::auth::sso::approval::APPROVE_SIGNUP_CODENAME);
     #[cfg(not(feature = "sso"))]
     let signups_link = false;
     let admin_state = inner_admin_state(
         pool.clone(),
         show_only,
         read_only,
-        user_perms,
         actions,
         title,
         subtitle,
@@ -1076,6 +1047,7 @@ async fn handle_request<DB: TenantDb>(
         parts.extensions.insert(sess.clone());
     }
     parts.extensions.insert(admin_state);
+    parts.extensions.insert(grant);
     // Hooks bind the session, and an impersonation, to this tenant.
     parts
         .extensions
@@ -1150,6 +1122,20 @@ enum SessionActor {
 }
 
 impl SessionActor {
+    /// Who this session is to the access rule.
+    fn signed_in(&self) -> crate::admin::access::SignedIn {
+        use crate::admin::access::SignedIn;
+        match self {
+            Self::User {
+                is_superuser: true, ..
+            } => SignedIn::Superuser,
+            Self::User { id, .. } => SignedIn::Staff(crate::auth::grants::Holder::TenantUser(
+                crate::core::UserId::new(*id),
+            )),
+            Self::Operator { .. } => SignedIn::Operator,
+        }
+    }
+
     fn impersonated_by(&self) -> Option<i64> {
         match self {
             Self::User { .. } => None,
@@ -2012,7 +1998,7 @@ async fn pending_signups(
     let decider = match (actor, &user) {
         (Some(SessionActor::Operator { id }), _) => Decider::Operator(*id),
         (Some(SessionActor::User { .. }), Some(u)) => Decider::User(u),
-        _ => return access_admin_refusal(),
+        _ => return access_refusal(&AccessRefused::by_rule(cfg.console_access)),
     };
     match approval::may_decide(pool, decider).await {
         Ok(true) => {}
@@ -2556,7 +2542,6 @@ fn inner_admin_state(
     pool: crate::sql::Pool,
     show_only: &Option<Vec<String>>,
     read_only: &[String],
-    user_perms: Option<std::collections::HashSet<String>>,
     actions: &[RegisteredAction],
     title: Option<&str>,
     subtitle: Option<&str>,
@@ -2612,9 +2597,6 @@ fn inner_admin_state(
     #[cfg(feature = "sso")]
     if signups_link {
         builder = builder.pending_signups_url(pending_signups_url(routes));
-    }
-    if let Some(perms) = user_perms {
-        builder = builder.with_user_perms(perms);
     }
     if let Some(s) = subtitle {
         builder = builder.subtitle(s);
@@ -2764,7 +2746,9 @@ mod resolver_error_tests {
 
     async fn the_500_withholds_the_text_of(resolver: &dyn OrgResolver) {
         let _env = crate::error::test_env::lock();
-        let registry = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
         let pools = TenantPools::<sqlx::Sqlite>::new(registry);
         let storage: BoxedStorage = Arc::new(crate::storage::InMemoryStorage::new());
         let req = Request::builder().uri("/").body(Body::empty()).unwrap();
@@ -2792,11 +2776,36 @@ mod resolver_error_tests {
         assert!(!text.contains("registry-db"), "{text}");
     }
 
+    /// On prod an in-memory impersonation store builds no tenant admin.
+    #[tokio::test]
+    async fn an_in_memory_impersonation_store_does_not_build_on_prod() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let mut env = crate::error::test_env::lock();
+        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(registry));
+        let build = || {
+            let r = crate::tenancy::HeaderResolver::default().allow_only(["acme"]);
+            let b = TenantAdminBuilder::new(pools.clone(), "", r)
+                .without_auth("test")
+                .impersonation_jti_store(Arc::new(crate::auth::jti_store::InMemoryJtiStore::new()));
+            catch_unwind(AssertUnwindSafe(|| b.build())).is_ok()
+        };
+        env.set("RUSTANGO_ENV", "prod");
+        let on_prod = build();
+        env.set("RUSTANGO_ENV", "dev");
+        assert!(!on_prod, "an in-memory impersonation store built on prod");
+        assert!(build());
+    }
+
     /// An admin with no auth must say why.
     #[tokio::test]
     #[should_panic(expected = "say why the tenant admin needs no auth")]
     async fn without_auth_refuses_a_blank_reason() {
-        let registry = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
         let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(registry));
         let resolver = crate::tenancy::HeaderResolver::default();
         let _ = TenantAdminBuilder::new(pools, "", resolver).without_auth(" ");
@@ -2810,7 +2819,9 @@ mod resolver_error_tests {
         use std::panic::{catch_unwind, AssertUnwindSafe};
         let mut env = crate::error::test_env::lock();
         env.set("RUSTANGO_ENV", "prod");
-        let registry = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
         let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(registry));
         let admin = |r: HeaderResolver| {
             let b = TenantAdminBuilder::new(pools.clone(), "", r).without_auth("test");
@@ -2994,7 +3005,6 @@ mod ungated_flag_tests {
             pool,
             &None,
             &[],
-            None,
             &[],
             None,
             None,

@@ -30,10 +30,10 @@ pub struct Builder<DB: TenantDb> {
     apex_flag: Option<String>,
     registry_url: String,
     pools: Arc<TenantPools<DB>>,
-    registry: sqlx::Pool<DB>,
+    registry: crate::sql::DbPool<DB>,
     /// `[migrate] database_url`'s registry and URL: the boot fleet migrates
     /// and waits through it; the app keeps `registry`.
-    migrator: Option<(sqlx::Pool<DB>, String)>,
+    migrator: Option<(crate::sql::DbPool<DB>, String)>,
     pub(crate) show_only: Vec<String>,
     pub(crate) read_only: Vec<String>,
     admin_console_access: crate::tenancy::admin::ConsoleAccess,
@@ -72,6 +72,9 @@ pub struct Builder<DB: TenantDb> {
     /// [`Self::tenant_jobs`]: started after boot, stopped after the drain.
     #[cfg(feature = "jobs-postgres")]
     tenant_jobs: Option<crate::jobs::TenantJobs>,
+    /// `Cli::jobs` and `Cli::mailer`: started on the registry after boot.
+    #[cfg(feature = "manage")]
+    app_services: Option<crate::manage::app_services::AppServices>,
     /// Mounts registered via [`Builder::with_static_files`].
     /// Nested at `serve` time as `Router::nest(prefix, static_router(files))`
     /// before the admin fallback so they take precedence over the
@@ -135,6 +138,8 @@ pub struct Builder<DB: TenantDb> {
     /// Wraps both Host branches, inside the security headers.
     #[cfg(feature = "template_views")]
     error_pages: Option<crate::http::error_pages::ErrorPagesLayer>,
+    /// Body format of framework errors, rendered outermost.
+    error_format: crate::http::error_format::ErrorFormat,
     /// Wraps the app's own routes in one transaction per write request.
     atomic_requests: Option<crate::middleware::atomic_request::AtomicRequests>,
     /// Framework auth routes merged with `api`, outside `atomic_requests`.
@@ -157,7 +162,7 @@ impl Builder<sqlx::Postgres> {
     /// left to the caller — one `tracing_subscriber::fmt().init()` away.
     ///
     /// PG-only: uses `PgPool::connect`. For sqlite / mysql tenancy apps, use
-    /// [`Builder::from_pool`] with the right `sqlx::Pool<DB>` instead.
+    /// [`Builder::from_pool`] with the right `rustango::sql::DbPool<DB>` instead.
     ///
     /// # Errors
     /// The [`crate::env::EnvError`] when the database vars are unset or
@@ -171,7 +176,7 @@ impl Builder<sqlx::Postgres> {
 }
 
 impl<DB: TenantDb> Builder<DB> {
-    /// Construct a Builder from an already-built `sqlx::Pool<DB>` and
+    /// Construct a Builder from an already-built `rustango::sql::DbPool<DB>` and
     /// the registry URL string. Use this when you've configured the
     /// pool yourself (custom `PoolOptions`, after-connect hooks, etc.)
     /// or when you need a non-default backend (sqlite / mysql).
@@ -180,7 +185,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// via env-aware `Builder::from_env()` on PG, or wire your own
     /// value here.
     pub fn from_pool(
-        registry: sqlx::Pool<DB>,
+        registry: crate::sql::DbPool<DB>,
         registry_url: impl Into<String>,
         apex: impl Into<String>,
     ) -> Self {
@@ -210,6 +215,8 @@ impl<DB: TenantDb> Builder<DB> {
             stale_run_after: crate::tenancy::provision_store::STALE_RUN_AFTER,
             #[cfg(feature = "jobs-postgres")]
             tenant_jobs: None,
+            #[cfg(feature = "manage")]
+            app_services: None,
             static_dirs: Vec::new(),
             observability: false,
             access_log: None,
@@ -232,6 +239,7 @@ impl<DB: TenantDb> Builder<DB> {
             brand_storage: None,
             #[cfg(feature = "template_views")]
             error_pages: None,
+            error_format: crate::http::error_format::ErrorFormat::default(),
             atomic_requests: None,
             auth_routes: None,
             _phantom: PhantomData,
@@ -265,6 +273,15 @@ impl<DB: TenantDb> Builder<DB> {
     #[must_use]
     pub fn error_pages(mut self, layer: crate::http::error_pages::ErrorPagesLayer) -> Self {
         self.error_pages = Some(layer);
+        self
+    }
+
+    /// The body format of the errors the framework answers itself, on
+    /// every branch: unknown paths, wrong methods, rejected bodies, rate
+    /// limits, panics. Default [`ErrorFormat::Rustango`](crate::http::error_format::ErrorFormat::Rustango).
+    #[must_use]
+    pub fn error_format(mut self, format: crate::http::error_format::ErrorFormat) -> Self {
+        self.error_format = format;
         self
     }
 
@@ -631,8 +648,19 @@ impl<DB: TenantDb> Builder<DB> {
     /// `registry`, on `url`, not the app's pool (`[migrate] database_url`).
     #[cfg(feature = "manage")]
     #[must_use]
-    pub(crate) fn migrate_through(mut self, registry: sqlx::Pool<DB>, url: String) -> Self {
+    pub(crate) fn migrate_through(mut self, registry: crate::sql::DbPool<DB>, url: String) -> Self {
         self.migrator = Some((registry, url));
+        self
+    }
+
+    /// `Cli::jobs` and `Cli::mailer`, started on the registry after boot.
+    #[cfg(feature = "manage")]
+    #[must_use]
+    pub(crate) fn app_services(
+        mut self,
+        services: Option<crate::manage::app_services::AppServices>,
+    ) -> Self {
+        self.app_services = services;
         self
     }
 
@@ -781,7 +809,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// happens at the `.await?` point.
     pub async fn seed_with<F, Fut>(self, hook: F) -> Result<Self, Box<dyn std::error::Error>>
     where
-        F: FnOnce(Arc<TenantPools<DB>>, sqlx::Pool<DB>, String) -> Fut,
+        F: FnOnce(Arc<TenantPools<DB>>, crate::sql::DbPool<DB>, String) -> Fut,
         Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
     {
         crate::tenancy::boot_checks(self.pools.as_ref()).await?;
@@ -1138,10 +1166,13 @@ impl<DB: TenantDb> Builder<DB> {
             Some(router) => router.layer(Extension(ctx.clone())).merge(admin_routes),
             None => admin_routes,
         };
-        let tenant_app = seeded(tenant_app);
+        let tenant_app = crate::http::error_format::tag_framework_fallbacks(seeded(tenant_app));
         // A path-prefix tenant lives at `<apex>/<prefix>`: its admin paths
         // under the prefix, the rest to the same tenant app.
-        let prefixed = build_admin_routes(&tenant_admin, &self.routes.under_prefix("/{prefix}"));
+        let prefixed = crate::http::error_format::tag_framework_fallbacks(build_admin_routes(
+            &tenant_admin,
+            &self.routes.under_prefix("/{prefix}"),
+        ));
         #[cfg(feature = "_http_layers")]
         let prefixed = limits(
             prefixed,
@@ -1152,12 +1183,13 @@ impl<DB: TenantDb> Builder<DB> {
         let registry_pool = DB::into_pool(self.registry.clone());
         // Health too: a load balancer probes by IP, which resolves no tenant.
         let unresolved = self.unresolved.map(|r| {
-            let r = r.layer(Extension(crate::tenancy::TenantRegistry::new(
-                registry_pool.clone(),
-            )));
+            let r = crate::http::error_format::tag_framework_fallbacks(r).layer(Extension(
+                crate::tenancy::TenantRegistry::new(registry_pool.clone()),
+            ));
             // In front, not merged: a router with its own `/health` panicked at build.
             let r = match &health {
-                Some(h) => h.clone().fallback_service(r),
+                Some(h) => crate::http::error_format::tag_framework_fallbacks(h.clone())
+                    .fallback_service(r),
                 None => r,
             };
             #[cfg(feature = "_http_layers")]
@@ -1206,9 +1238,11 @@ impl<DB: TenantDb> Builder<DB> {
         let central_name = central_host.as_ref().map(|c| c.host().to_owned());
         #[cfg(feature = "sso")]
         let central = central_host.map(|host| {
-            let r = crate::tenancy::sso_central::router()
-                .layer(Extension(ctx.clone()))
-                .layer(Extension(central_apex.clone()));
+            let r = crate::http::error_format::tag_framework_fallbacks(
+                crate::tenancy::sso_central::router(),
+            )
+            .layer(Extension(ctx.clone()))
+            .layer(Extension(central_apex.clone()));
             #[cfg(feature = "_http_layers")]
             let r = limits(r, self.body_limit.clone(), self.request_timeout.clone());
             (host, r)
@@ -1264,32 +1298,31 @@ impl<DB: TenantDb> Builder<DB> {
         // The console's routes win on the apex: only a path it does not serve
         // reaches a path-prefix tenant, so only such a path is looked up.
         // Added after its layers, so they skip it.
-        let operator_admin = operator_admin.fallback_service(tower::service_fn({
-            let prefixed = prefix_app.clone();
-            let unresolved = unresolved.clone();
-            let resolver = dispatch_resolver.clone();
-            let registry = registry_pool.clone();
-            move |req: axum::http::Request<axum::body::Body>| {
-                let mut prefixed = prefixed.clone();
+        let operator_admin = crate::http::error_format::tag_framework_fallbacks(operator_admin)
+            .fallback_service(tower::service_fn({
+                let prefixed = prefix_app.clone();
                 let unresolved = unresolved.clone();
-                let (resolver, registry) = (resolver.clone(), registry.clone());
-                async move {
-                    let (req, resolution) = resolve(req, &resolver, &registry).await;
-                    let unresolved = unresolved.filter(|_| resolution == Resolution::None);
-                    let mut resp = if resolution == Resolution::PrefixTenant {
-                        prefixed.as_service().oneshot(req).await?
-                    } else if let Some(mut unresolved) = unresolved {
-                        unresolved.as_service().oneshot(global(req)).await?
-                    } else {
-                        axum::response::IntoResponse::into_response(
-                            axum::http::StatusCode::NOT_FOUND,
-                        )
-                    };
-                    resp.extensions_mut().insert(ConsoleUnmatched);
-                    Ok::<_, std::convert::Infallible>(resp)
+                let resolver = dispatch_resolver.clone();
+                let registry = registry_pool.clone();
+                move |req: axum::http::Request<axum::body::Body>| {
+                    let mut prefixed = prefixed.clone();
+                    let unresolved = unresolved.clone();
+                    let (resolver, registry) = (resolver.clone(), registry.clone());
+                    async move {
+                        let (req, resolution) = resolve(req, &resolver, &registry).await;
+                        let unresolved = unresolved.filter(|_| resolution == Resolution::None);
+                        let mut resp = if resolution == Resolution::PrefixTenant {
+                            prefixed.as_service().oneshot(req).await?
+                        } else if let Some(mut unresolved) = unresolved {
+                            unresolved.as_service().oneshot(global(req)).await?
+                        } else {
+                            crate::http::error_format::not_found_response()
+                        };
+                        resp.extensions_mut().insert(ConsoleUnmatched);
+                        Ok::<_, std::convert::Infallible>(resp)
+                    }
                 }
-            }
-        }));
+            }));
         let shadow_checked: Arc<ShadowChecked> = Arc::default();
         // The central SSO host: its own routes only, never a tenant.
 
@@ -1415,6 +1448,9 @@ impl<DB: TenantDb> Builder<DB> {
             None => app,
         };
 
+        // Outside every layer that answers an error; inside the request id.
+        let app = crate::http::error_format::render_errors(app, self.error_format);
+
         // Observability goes on the OUTERMOST router, after both
         // branches are behind the Host dispatch, so tenant app, tenant
         // admin, operator console and the health endpoints all carry
@@ -1499,6 +1535,8 @@ impl<DB: TenantDb> Builder<DB> {
         PendingJobs {
             #[cfg(feature = "jobs-postgres")]
             jobs: self.tenant_jobs.take(),
+            #[cfg(feature = "manage")]
+            app: self.app_services.take(),
             pools: Arc::clone(&self.pools),
         }
     }
@@ -1527,7 +1565,7 @@ impl<DB: TenantDb> Builder<DB> {
         after: H,
     ) -> Result<(), Box<dyn std::error::Error>>
     where
-        H: FnOnce(sqlx::Pool<DB>) -> Fut,
+        H: FnOnce(crate::sql::DbPool<DB>) -> Fut,
         Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
     {
         let drain = self.drain_timeout;
@@ -1553,24 +1591,7 @@ impl<DB: TenantDb> Builder<DB> {
             match mode {
                 FleetBoot::Migrate => self.migrate_fleet_v2(&dir).await?,
                 FleetBoot::Wait => {
-                    let stop = on_signal.flag();
-                    let (pools, url) = self.migrator_pools();
-                    crate::migrate::v2::run::wait_for_head(
-                        &stop,
-                        crate::migrate::v2::run::BOOT_WAIT_EVERY,
-                        || {
-                            crate::tenancy::migrate_v2::fleet_behind(
-                                pools.as_ref(),
-                                &dir,
-                                &url,
-                                &self.fleet,
-                            )
-                        },
-                    )
-                    .await
-                    .map_err(crate::tenancy::TenancyError::Migrate)?;
-                    // A tenant a later CLI run leaves behind is parked.
-                    self.pools.watch_maintenance();
+                    self.wait_for_fleet(&dir, &on_signal.flag()).await?;
                 }
             }
             let mut b = self;
@@ -1605,6 +1626,65 @@ impl<DB: TenantDb> Builder<DB> {
         Ok(())
     }
 
+    /// Hold until the registry and every tenant reach this binary's head,
+    /// which another process applies, then park a tenant a later run leaves behind.
+    #[cfg(feature = "manage")]
+    fn wait_for_fleet<'a>(
+        &'a self,
+        dir: &'a std::path::Path,
+        stop: &'a std::sync::atomic::AtomicBool,
+    ) -> BoxFut<'a, Result<(), crate::tenancy::TenancyError>> {
+        // Boxed: the boot future sits on a small test-thread stack.
+        Box::pin(async move {
+            let (pools, url) = self.migrator_pools();
+            crate::migrate::v2::run::wait_for_head(
+                stop,
+                crate::migrate::v2::run::BOOT_WAIT_EVERY,
+                || crate::tenancy::migrate_v2::fleet_behind(pools.as_ref(), dir, &url, &self.fleet),
+            )
+            .await
+            .map_err(crate::tenancy::TenancyError::Migrate)?;
+            self.pools.watch_maintenance();
+            Ok(())
+        })
+    }
+
+    /// `run-workers`: no listener. Wait for the fleet when `wait` names the
+    /// migrations dir, start the tenant workers and the app's queue, hold
+    /// until a stop signal, then stop them.
+    ///
+    /// # Errors
+    /// The boot checks, the wait, or a worker that cannot start.
+    #[cfg(feature = "manage")]
+    pub(crate) fn run_workers(
+        self,
+        wait: Option<(std::path::PathBuf, crate::tenancy::migrate_v2::FleetOptions)>,
+    ) -> BoxFut<'static, Result<(), Box<dyn std::error::Error>>> {
+        Box::pin(self.run_workers_inner(wait))
+    }
+
+    #[cfg(feature = "manage")]
+    async fn run_workers_inner(
+        mut self,
+        wait: Option<(std::path::PathBuf, crate::tenancy::migrate_v2::FleetOptions)>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let on_signal = crate::server::shutdown::StopOnSignal::listen();
+        let stop = on_signal.flag();
+        crate::tenancy::boot_checks_read_only(self.pools.as_ref()).await?;
+        if let Some((dir, fleet)) = wait {
+            self.fleet = fleet;
+            self.fleet.stop = Some(stop.clone());
+            self.wait_for_fleet(&dir, &stop).await?;
+        }
+        if let Some((registry, _)) = self.migrator.take() {
+            registry.close().await;
+        }
+        let jobs = self.pending_jobs();
+        let served = jobs.start(Router::new()).await?.1;
+        crate::manage::workers::run_until_stopped(&stop, served.shutdown()).await;
+        Ok(())
+    }
+
     #[allow(clippy::unused_self)]
     fn warn_email_gaps(&self) {
         #[cfg(feature = "sso")]
@@ -1630,14 +1710,16 @@ impl<DB: TenantDb> Builder<DB> {
         addr: &str,
         from: crate::server::shutdown::AddrFrom,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        // Before the fleet or the registry is touched: tenant logins count on it.
+        crate::auth::account_lockout::require_shared_on(&crate::env::Tier::current())?;
         let drain = self.drain_timeout;
         let apex = self.apex.clone();
         self.warn_email_gaps();
         let jobs = self.pending_jobs();
         let app = self.into_router().await?;
         let listener = crate::server::bind_announced(addr, Some(&apex), from).await?;
-        let (app, jobs) = jobs.start(app).await?;
         let app = tag_listener_port(app, &listener)?;
+        let (app, jobs) = jobs.start(app).await?;
         let served = crate::server::shutdown::serve_until_drained(listener, app, drain).await;
         jobs.shutdown().await;
         served?;
@@ -1645,39 +1727,72 @@ impl<DB: TenantDb> Builder<DB> {
     }
 }
 
-/// [`Builder::tenant_jobs`] before the server starts them.
+/// [`Builder::tenant_jobs`] and the `Cli`'s queue before the server starts them.
 struct PendingJobs<DB: TenantDb> {
     #[cfg(feature = "jobs-postgres")]
     jobs: Option<crate::jobs::TenantJobs>,
-    #[cfg_attr(not(feature = "jobs-postgres"), allow(dead_code))]
+    #[cfg(feature = "manage")]
+    app: Option<crate::manage::app_services::AppServices>,
+    #[cfg_attr(
+        not(any(feature = "jobs-postgres", feature = "manage")),
+        allow(dead_code)
+    )]
     pools: Arc<TenantPools<DB>>,
 }
 
 impl<DB: TenantDb> PendingJobs<DB> {
-    /// Start the workers and hand `app`'s handlers their `TenantJobs`.
+    /// Start the workers and hand `app`'s handlers their `TenantJobs`, queue and mailer.
     async fn start(self, app: Router) -> Result<(Router, ServedJobs), Box<dyn std::error::Error>> {
+        #[allow(unused_mut)]
+        let mut app = app;
+        #[allow(unused_mut)]
+        let mut served = ServedJobs::default();
         #[cfg(feature = "jobs-postgres")]
         if let Some(jobs) = self.jobs {
-            let workers = jobs.start(self.pools).await?;
-            return Ok((app.layer(Extension(jobs)), ServedJobs(Some(workers))));
+            served.tenants = Some(jobs.start(Arc::clone(&self.pools)).await?);
+            app = app.layer(Extension(jobs));
         }
-        Ok((
-            app,
-            ServedJobs(
-                #[cfg(feature = "jobs-postgres")]
-                None,
-            ),
-        ))
+        #[cfg(feature = "manage")]
+        if let Some(services) = self.app {
+            let registry = self.pools.registry_pool();
+            match services.start(registry).await {
+                Ok(mut running) => {
+                    app = running.layer(app);
+                    served.app = Some(running);
+                }
+                Err(e) => {
+                    served.shutdown().await;
+                    let e: Box<dyn std::error::Error> = e;
+                    return Err(e);
+                }
+            }
+        }
+        Ok((app, served))
     }
 }
 
-/// Tenant job workers a server runs; stopped after its drain.
-struct ServedJobs(#[cfg(feature = "jobs-postgres")] Option<crate::jobs::TenantWorkers>);
+/// A boxed future, so a caller's frame holds a pointer, not the state machine.
+#[cfg(feature = "manage")]
+type BoxFut<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + 'a>>;
+
+/// Job workers a server runs; stopped after its drain.
+#[derive(Default)]
+struct ServedJobs {
+    #[cfg(feature = "jobs-postgres")]
+    tenants: Option<crate::jobs::TenantWorkers>,
+    #[cfg(feature = "manage")]
+    app: Option<crate::manage::app_services::RunningServices>,
+}
 
 impl ServedJobs {
     async fn shutdown(self) {
+        // The scheduler feeds the queues: it stops first, then the app's queue, then the tenants'.
+        #[cfg(feature = "manage")]
+        if let Some(app) = self.app {
+            app.stop().await;
+        }
         #[cfg(feature = "jobs-postgres")]
-        if let Some(workers) = self.0 {
+        if let Some(workers) = self.tenants {
             workers.shutdown().await;
         }
     }
@@ -2093,10 +2208,12 @@ pub(crate) mod resolver_tests {
     use crate::tenancy::OrgResolver as _;
 
     /// A SQLite registry holding org `acme`, and its URL.
-    pub(crate) async fn registry() -> (tempfile::TempDir, sqlx::SqlitePool, String) {
+    pub(crate) async fn registry() -> (tempfile::TempDir, crate::sql::SqlitePool, String) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let sq = sqlx::SqlitePool::connect(&url).await.expect("connect");
+        let sq = crate::sql::SqlitePool::connect(&url)
+            .await
+            .expect("connect");
         let pool = crate::sql::Pool::Sqlite(sq.clone());
         crate::testkit::create_tables_for::<Org>(&pool)
             .await
@@ -2113,7 +2230,7 @@ pub(crate) mod resolver_tests {
     /// The slug the builder's chain picks for `X-Org: acme` on an unknown host.
     pub(crate) async fn x_org_pick(
         b: &Builder<sqlx::Sqlite>,
-        sq: &sqlx::SqlitePool,
+        sq: &crate::sql::SqlitePool,
     ) -> Option<String> {
         let (parts, ()) = axum::http::Request::builder()
             .uri("/")
@@ -2133,7 +2250,7 @@ pub(crate) mod resolver_tests {
     /// A registry whose org `acme` lives at `acme.localhost`, or no org.
     pub(crate) async fn hosted_registry(
         with_org: bool,
-    ) -> (tempfile::TempDir, sqlx::SqlitePool, String) {
+    ) -> (tempfile::TempDir, crate::sql::SqlitePool, String) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
         let sq = crate::sql::Pool::connect_sqlite(&url)
@@ -2175,7 +2292,7 @@ pub(crate) mod resolver_tests {
         )
     }
 
-    async fn app_with(sq: sqlx::SqlitePool, url: String, fallback: bool) -> Router {
+    async fn app_with(sq: crate::sql::SqlitePool, url: String, fallback: bool) -> Router {
         let api = Router::new().route("/page", axum::routing::get(|| async { "tenant" }));
         let b = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
             .api(api)
@@ -2213,6 +2330,61 @@ pub(crate) mod resolver_tests {
         let (status, body) = get(&app, "10.0.0.5:8080", "/health").await;
         assert_eq!(status, 200);
         assert_ne!(body, unresolved.1);
+    }
+
+    /// Framework errors on every branch use the format; the app's own
+    /// 404 passes through.
+    #[tokio::test]
+    async fn every_branch_renders_framework_errors_in_the_format() {
+        let _iso = crate::tenancy::isolated_resolver().await;
+        let (_tmp, sq, url) = hosted_registry(true).await;
+        let api = Router::new()
+            .route("/page", axum::routing::get(|| async { "tenant" }))
+            .route(
+                "/own",
+                axum::routing::get(|| async { axum::http::StatusCode::NOT_FOUND }),
+            )
+            .route(
+                "/boom",
+                axum::routing::get(|| async {
+                    panic!("secret cause");
+                    #[allow(unreachable_code)]
+                    "never"
+                }),
+            );
+        let app = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
+            .api(api)
+            .error_format(crate::http::error_format::ErrorFormat::ProblemDetails)
+            .into_router()
+            .await
+            .unwrap();
+        let problem = |host: &'static str, path: &'static str, status: u16| {
+            let app = app.clone();
+            async move {
+                let (got, body) = get(&app, host, path).await;
+                assert_eq!(got, status, "{host}{path}: {body}");
+                let v: serde_json::Value = serde_json::from_str(&body).expect(&body);
+                assert_eq!(v["type"], "about:blank", "{host}{path}");
+                assert_eq!(v["status"], status, "{host}{path}");
+                assert!(!body.contains("secret"), "{body}");
+            }
+        };
+        // Tenant app, apex console fallback, panic guard.
+        problem("acme.localhost", "/nowhere?secret=1", 404).await;
+        problem("localhost", "/nowhere", 404).await;
+        problem("acme.localhost", "/boom", 500).await;
+        let req = axum::http::Request::post("/page")
+            .header("host", "acme.localhost")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), 405);
+        assert_eq!(res.headers()["allow"], "GET,HEAD");
+        assert_eq!(res.headers()["content-type"], "application/problem+json");
+        assert_eq!(
+            get(&app, "acme.localhost", "/own").await,
+            (404, String::new())
+        );
     }
 
     /// An unresolved router with its own `/health` builds; health stays in front.
@@ -2370,7 +2542,7 @@ pub(crate) mod resolver_tests {
         use std::time::Duration;
         let _iso = crate::tenancy::isolated_resolver().await;
         let (_tmp, _, url) = hosted_registry(true).await;
-        let sq = sqlx::sqlite::SqlitePoolOptions::new()
+        let sq = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_secs(60))
             .connect(&url)
@@ -2421,6 +2593,20 @@ pub(crate) mod resolver_tests {
             ),
             "{err}"
         );
+    }
+
+    /// On the prod tier a per-process lockout serves no tenant logins.
+    #[tokio::test]
+    async fn a_per_process_lockout_does_not_serve_on_prod() {
+        let mut env = crate::error::test_env::lock();
+        env.set("RUSTANGO_ENV", "prod");
+        let (_tmp, sq, url) = registry().await;
+        let b = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost");
+        let err = b
+            .serve("127.0.0.1:0")
+            .await
+            .expect_err("a per-process lockout must not serve on prod");
+        assert!(err.to_string().contains("account lockout"), "{err}");
     }
 
     /// One request through a Builder router; status and body.
@@ -2490,10 +2676,10 @@ pub(crate) mod resolver_tests {
         assert!(page(&body) && !body.contains("hunter2"), "panic: {body}");
     }
 
-    /// Off by default: the same 404 and 403 keep their old bodies.
+    /// Off by default: no page; the 404 and 403 are in the error format.
     #[cfg(feature = "template_views")]
     #[tokio::test]
-    async fn without_error_pages_the_builder_is_unchanged() {
+    async fn without_error_pages_errors_use_the_error_format() {
         let _iso = crate::tenancy::isolated_resolver().await;
         let (_tmp, sq, url) = registry().await;
         let app = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
@@ -2501,13 +2687,15 @@ pub(crate) mod resolver_tests {
             .into_router()
             .await
             .unwrap();
+        let code = |body: &str| {
+            let v: serde_json::Value = serde_json::from_str(body).expect(body);
+            v["error"].as_str().unwrap_or_default().to_owned()
+        };
         let (status, body) = send(&app, html("GET", "acme.localhost", "/nowhere")).await;
-        assert_eq!((status, body.as_str()), (404, ""));
+        assert_eq!((status, code(&body).as_str()), (404, "not_found"));
         let (status, body) = send(&app, html("POST", "acme.localhost", "/login")).await;
-        assert_eq!(
-            (status, body.as_str()),
-            (403, "CSRF token missing or mismatched")
-        );
+        assert_eq!((status, code(&body).as_str()), (403, "csrf_failed"));
+        assert!(body.contains("CSRF token missing or mismatched"), "{body}");
     }
 
     /// #1856 — handlers see the port the listener accepted on.
@@ -2545,7 +2733,7 @@ mod secrets_tests {
     }
 
     fn builder() -> Builder<sqlx::Sqlite> {
-        let pool = sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy");
+        let pool = crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy");
         Builder::from_pool(pool, "sqlite::memory:", "localhost")
     }
 
@@ -2752,7 +2940,7 @@ mod prefix_tests {
     ) -> (axum::Router, crate::sql::Pool, tempfile::TempDir) {
         let tmp = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let registry = sqlx::SqlitePool::connect(&url).await.unwrap();
+        let registry = crate::sql::SqlitePool::connect(&url).await.unwrap();
         let builder = Builder::<sqlx::Sqlite>::from_pool(registry, url.clone(), "apex.test");
         let pools = builder.pools().clone();
         let migrations = tmp.path().join("migrations");

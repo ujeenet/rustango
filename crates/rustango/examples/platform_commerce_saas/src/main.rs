@@ -95,7 +95,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `TenantPools` needs the *typed* pool — `Db` resolves
     // to whichever backend this build selected. The erased `Pool` is
     // what the ORM takes.
-    let typed = rustango::sql::sqlx::Pool::<Db>::connect(&url).await?;
+    let typed = rustango::sql::DbPool::<Db>::connect(&url).await?;
     let registry = Pool::from(typed.clone());
 
     // One queue per active tenant. A tenant provisioned after this

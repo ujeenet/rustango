@@ -13,7 +13,7 @@
 
 use rustango::api::openapi::{OpenApiSchema, Schema};
 use rustango::mcp::{call_tool, list_tools, McpAgent, McpContext, McpError};
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::Pool;
 use serde_json::json;
 
 // ----- a tool with a typed, schema-bearing input ------------------------
@@ -82,7 +82,7 @@ rustango::register_mcp_tool!(
 #[tokio::test]
 async fn aborted_call_is_still_audited() {
     let pool = Pool::Sqlite(
-        sqlx::sqlite::SqlitePoolOptions::new()
+        rustango::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -106,7 +106,7 @@ async fn aborted_call_is_still_audited() {
 
 async fn ctx_with_tools(tools: &[&str]) -> McpContext {
     let pool = Pool::Sqlite(
-        sqlx::SqlitePool::connect("sqlite::memory:")
+        rustango::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite"),
     );

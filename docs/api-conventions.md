@@ -202,9 +202,42 @@ async fn handler() -> Result<Json<Post>, ApiError> {
 
 Don't put `e.to_string()` into `ApiError::internal`: that sends the database error to the client. `ApiError::logged` logs a 5xx cause and sends a generic message (unless `RUSTANGO_DISCLOSE_ERRORS` allows it).
 
-`ApiError` implements `IntoResponse`, so returning it produces its JSON shape automatically: `{"error": <machine code>, "message": …, "status": …, "details": …}`.
+`ApiError` implements `IntoResponse`, so returning it produces its JSON shape automatically: `{"error": <machine code>, "message": …, "status": …, "details": …}`. Read its parts with `status()`, `code()`, `message()` and `details()`.
 
 The framework's own JSON errors use the same shape: ViewSets, tenant and `Principal` rejections, media, the admin's JSON endpoints, body limits, rate limits and maintenance mode. A `5xx` logs its cause and sends a generic `message`. See [ViewSets — error response shapes](viewsets.md#error-response-shapes).
+
+### One error format
+
+Every error the framework answers itself uses one format: an unknown path (404), a wrong method (405, with `Allow`), a rejected body (400/413/415/422), the rate limiter (429, with `Retry-After`), CSRF (403), the auth gates (`login_required_or_401`, `permission_required_or_403` and the generated views' access rules: 401/403/503), the IP filter (403), the admin's Basic auth (401, with `WWW-Authenticate`), ViewSet errors, the body limit (413), the request timeout (504), a panic (500), maintenance (503), and every `ApiError` a handler returns. `Cli`, `AppBuilder` and the tenancy `Builder` mount the renderer. Pick the format once:
+
+```toml
+[errors]
+format = "problem"   # or in code: Cli::new().error_format(ErrorFormat::ProblemDetails)
+```
+
+- `ErrorFormat::Rustango` (default): the `ApiError` JSON above.
+- `ErrorFormat::ProblemDetails`: RFC 7807 `application/problem+json`, `type` = `about:blank`, `instance` = the request path (never the query).
+- `ErrorFormat::custom(renderer)`: your `ErrorRenderer`. It gets the `ApiError` and an `ErrorContext` with the method, matched route, request id and `Accept` header only, and returns the body. Only its body, `Content-Type` and `Vary` are used; the status and other headers stay the framework's. A renderer that picks its body from `Accept` must set `Vary: Accept`, or a cache can serve one client's format to another.
+
+A response your handler builds without `ApiError`, such as a bare `StatusCode::NOT_FOUND` or a plain-text 400, passes through untouched, and so does your router's own `.fallback()`. An app's 5xx message is replaced by fixed text unless `RUSTANGO_DISCLOSE_ERRORS` is on; the framework's own fixed messages, such as `under maintenance`, are kept, and `details` is kept. With `[errors] enabled`, browsers and htmx still get the HTML error page.
+
+Bad request bodies get the format when you extract with `rustango::http::{Json, Form, Query, Path}` instead of axum's. They work like axum's, answer a rejection as a tagged `ApiError`, and refuse a NUL byte with a 400:
+
+```rust
+use rustango::http::{Json, Path};
+
+async fn update(Path(id): Path<i64>, Json(body): Json<NewPost>) -> Result<Json<Post>, ApiError> { /* … */ }
+```
+
+Returned, `Json` sends the same bytes and `Content-Type` as `axum::Json`, at lower cost; a value that cannot serialize is a 500 `ApiError`.
+
+On a router you serve yourself, mount the renderer after every route:
+
+```rust
+use rustango::http::error_format::{ErrorFormat, ErrorFormatRouterExt};
+
+let app = routes.error_format(ErrorFormat::ProblemDetails);
+```
 
 ---
 

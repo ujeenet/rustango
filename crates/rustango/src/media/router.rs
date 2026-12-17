@@ -676,9 +676,13 @@ impl MediaAuthorizer for MediaPerms {
             Some(Err(_)) => return MediaDecision::Forbidden,
             None => self.pool.clone(),
         };
-        let perms = crate::auth::permissions::RequestPerms::of(&parts.extensions);
+        let perms = crate::auth::grants::RequestPerms::of(&parts.extensions);
         for cn in codenames {
-            match perms.get(auth.id(), &pool).await.map(|held| held.has(cn)) {
+            match perms
+                .get(crate::auth::grants::Holder::TenantUser(auth.id()), &pool)
+                .await
+                .map(|held| held.has(cn))
+            {
                 Ok(true) => {}
                 Ok(false) => return MediaDecision::Forbidden,
                 Err(e) => {
@@ -1342,7 +1346,7 @@ fn upload_owner(requested: Option<i64>, parts: &axum::http::request::Parts) -> O
 async fn begin_upload_handler(
     State(manager): State<Arc<MediaManager>>,
     parts: axum::http::request::Parts,
-    crate::forms::NulFreeJson(body): crate::forms::NulFreeJson<BeginUploadBody>,
+    crate::http::Json(body): crate::http::Json<BeginUploadBody>,
 ) -> Result<Json<UploadTicketBody>, MediaError> {
     let uploaded_by_id = upload_owner(body.uploaded_by_id, &parts);
     let ticket = manager
@@ -1414,7 +1418,7 @@ async fn set_tags_handler(
     State(manager): State<Arc<MediaManager>>,
     Path(id): Path<i64>,
     permit: Option<axum::Extension<TagCreatePermit>>,
-    crate::forms::NulFreeJson(body): crate::forms::NulFreeJson<SetTagsBody>,
+    crate::http::Json(body): crate::http::Json<SetTagsBody>,
 ) -> Result<StatusCode, Response> {
     let slugs: Vec<&str> = body.slugs.iter().map(String::as_str).collect();
     // A new slug creates a tag, which needs `Add(NewTag)` as well.
@@ -1436,7 +1440,7 @@ async fn set_tags_handler(
 
 async fn untag_handler(
     State(manager): State<Arc<MediaManager>>,
-    crate::forms::NulFreePath((id, slug)): crate::forms::NulFreePath<(i64, String)>,
+    crate::http::Path((id, slug)): crate::http::Path<(i64, String)>,
 ) -> Result<StatusCode, MediaError> {
     manager.untag(id, &slug).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -1444,7 +1448,7 @@ async fn untag_handler(
 
 async fn create_collection_handler(
     State(manager): State<Arc<MediaManager>>,
-    crate::forms::NulFreeJson(body): crate::forms::NulFreeJson<CreateCollectionBody>,
+    crate::http::Json(body): crate::http::Json<CreateCollectionBody>,
 ) -> Result<(StatusCode, Json<CollectionResponse>), MediaError> {
     let c = manager
         .create_collection(body.name, body.slug, body.parent_id, body.description)
@@ -1512,7 +1516,7 @@ async fn collection_contents_handler(
 
 async fn create_tag_handler(
     State(manager): State<Arc<MediaManager>>,
-    crate::forms::NulFreeJson(body): crate::forms::NulFreeJson<CreateTagBody>,
+    crate::http::Json(body): crate::http::Json<CreateTagBody>,
 ) -> Result<(StatusCode, Json<TagResponse>), MediaError> {
     let t = manager.ensure_tag(&body.slug).await?;
     Ok((StatusCode::CREATED, Json(t.into())))
@@ -1550,7 +1554,7 @@ struct PopularTagEntry {
 
 async fn media_with_tag_handler(
     State(manager): State<Arc<MediaManager>>,
-    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
+    crate::http::Path(slug): crate::http::Path<String>,
     Query(q): Query<ListWithTagQuery>,
 ) -> Result<Json<Vec<MediaResponse>>, MediaError> {
     let rows = manager.list_with_tag(&slug, q.limit, q.offset).await?;

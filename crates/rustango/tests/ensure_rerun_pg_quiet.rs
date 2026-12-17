@@ -52,7 +52,7 @@ async fn bootstrap_rerun_fails_no_statement() {
         .expect("create database");
     let (base, _) = url.rsplit_once('/').expect("url has a database");
     // One connection, so one backend flushes every count below.
-    let pg = rustango::sql::sqlx::postgres::PgPoolOptions::new()
+    let pg = rustango::sql::PgPoolOptions::new()
         .max_connections(1)
         .connect(&format!("{base}/{db}"))
         .await

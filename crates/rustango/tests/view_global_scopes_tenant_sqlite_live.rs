@@ -122,7 +122,11 @@ fn retag_tx_action() -> rustango::templates::views::BulkActionTxFn {
 /// The tenant app, its seeding pool, and the `(visible, hidden)` PKs.
 async fn app(name: &str) -> (Router, Pool, Vec<i64>, Vec<i64>) {
     let url = db_url(name);
-    let pool = Pool::Sqlite(sqlx::SqlitePool::connect(&url).await.expect("tenant db"));
+    let pool = Pool::Sqlite(
+        rustango::sql::SqlitePool::connect(&url)
+            .await
+            .expect("tenant db"),
+    );
     rustango::testkit::create_tables_for::<Note>(&pool)
         .await
         .expect("notes table");
@@ -154,7 +158,7 @@ async fn app(name: &str) -> (Router, Pool, Vec<i64>, Vec<i64>) {
         o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         o.database_url = Some(url);
     });
-    let registry = sqlx::SqlitePool::connect("sqlite::memory:")
+    let registry = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry");
     let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(

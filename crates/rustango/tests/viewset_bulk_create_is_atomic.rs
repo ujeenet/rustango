@@ -155,7 +155,7 @@ async fn postgres_bulk_create_is_atomic() {
         eprintln!("DATABASE_URL not set — skipping the PG arm of the #1403 guard");
         return;
     };
-    let pg = sqlx::PgPool::connect(&url)
+    let pg = rustango::sql::PgPool::connect(&url)
         .await
         .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}"));
     assert_atomic(&Pool::Postgres(pg), DDL_PG, "postgres").await;
@@ -168,7 +168,7 @@ async fn mysql_bulk_create_is_atomic() {
         eprintln!("MYSQL_TEST_URL not set — skipping the MySQL arm of the #1403 guard");
         return;
     };
-    let my = sqlx::MySqlPool::connect(&url)
+    let my = rustango::sql::MySqlPool::connect(&url)
         .await
         .unwrap_or_else(|e| panic!("MYSQL_TEST_URL is set but unreachable ({url}): {e}"));
     assert_atomic(&Pool::Mysql(my), DDL_MYSQL, "mysql").await;

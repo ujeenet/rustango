@@ -31,7 +31,9 @@ pub struct Order {
 }
 
 async fn make_pool() -> Pool {
-    let p = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+    let p = rustango::sql::SqlitePool::connect("sqlite::memory:")
+        .await
+        .unwrap();
     sqlx::query(
         "CREATE TABLE sj_customer (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)",
     )

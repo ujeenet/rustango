@@ -60,7 +60,7 @@ fn db_url() -> Option<String> {
 
 async fn reset_db() {
     let Some(base) = url() else { return };
-    let admin_pool = sqlx::PgPool::connect(&base)
+    let admin_pool = rustango::sql::PgPool::connect(&base)
         .await
         .expect("connect to admin db");
     // Kick off any lingering connections from a previous failed run
@@ -377,7 +377,7 @@ async fn session_user_resolves_browser_cookie_and_falls_back_to_anonymous() {
     // below is what it reads instead, per request.
     let ctx = std::sync::Arc::new(rustango::tenancy::extractors::TenantContext::new(
         std::sync::Arc::new(rustango::tenancy::TenantPools::new(
-            sqlx::PgPool::connect(&db).await.expect("registry pool"),
+            rustango::sql::PgPool::connect(&db).await.expect("registry pool"),
         )),
         rustango::tenancy::ChainResolver::new().push(CookbookTenant),
         rustango::tenancy::session::SessionSecret::from_bytes(

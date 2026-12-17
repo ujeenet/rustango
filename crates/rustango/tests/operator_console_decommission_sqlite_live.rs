@@ -41,7 +41,9 @@ struct Booted {
 async fn boot() -> Booted {
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+    let pool = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .expect("connect");
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(pool));
     let migrations = tempfile::tempdir().expect("migrations dir");
 

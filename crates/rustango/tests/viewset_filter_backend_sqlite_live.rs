@@ -44,7 +44,7 @@ fn published_only(
 }
 
 async fn router() -> axum::Router {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(

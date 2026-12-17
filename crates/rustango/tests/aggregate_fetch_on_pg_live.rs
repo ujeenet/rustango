@@ -15,8 +15,8 @@
 #![cfg(feature = "postgres")]
 
 use rustango::core::aggregates::sum;
-use rustango::sql::sqlx::PgPool;
 use rustango::sql::Auto;
+use rustango::sql::PgPool;
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]

@@ -30,7 +30,7 @@ pub struct Post {
 }
 
 async fn make_router_and_pool(page_size: usize) -> (axum::Router, Pool) {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -145,7 +145,7 @@ async fn cursor_pagination_rejects_malformed_cursor() {
 
 #[tokio::test]
 async fn cursor_pagination_descending_walks_back_from_highest_id() {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(

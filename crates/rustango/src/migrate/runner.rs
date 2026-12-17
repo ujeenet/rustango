@@ -19,7 +19,7 @@ use crate::sql::sqlx;
 // PG-typed shims below import these; sqlite/mysql-only builds get
 // just the `_pool` entry points.
 #[cfg(feature = "postgres")]
-use crate::sql::sqlx::PgPool;
+use crate::sql::PgPool;
 
 use super::diff::At;
 use super::file::{self, Migration, Operation};
@@ -2611,7 +2611,7 @@ pub(crate) async fn try_table_resolves(
 /// a missing schema never falls back to the search path (#2569).
 #[cfg(all(feature = "tenancy", feature = "media", feature = "postgres"))]
 pub(crate) async fn try_table_exists_in_schema(
-    pg: &sqlx::PgPool,
+    pg: &crate::sql::PgPool,
     schema: &str,
     table: &str,
 ) -> Result<bool, sqlx::Error> {
@@ -2622,7 +2622,7 @@ pub(crate) async fn try_table_exists_in_schema(
 /// `current_schema()` only, never the rest of `search_path`.
 #[cfg(feature = "postgres")]
 async fn pg_table_exists(
-    pg: &sqlx::PgPool,
+    pg: &crate::sql::PgPool,
     schema: Option<&str>,
     table: &str,
 ) -> Result<bool, sqlx::Error> {
@@ -3252,7 +3252,7 @@ where
 #[cfg(feature = "sqlite")]
 struct SqliteLockGuard {
     held: Option<LockSession<sqlx::SqliteConnection>>,
-    pool: sqlx::SqlitePool,
+    pool: crate::sql::SqlitePool,
     release: String,
 }
 
@@ -3334,7 +3334,7 @@ pub(crate) fn sqlite_side_files(db: &std::path::Path) -> Vec<std::path::PathBuf>
 /// `None` in memory, which one process owns.
 #[cfg(feature = "sqlite")]
 async fn sqlite_lock_options(
-    sq: &sqlx::SqlitePool,
+    sq: &crate::sql::SqlitePool,
     suffix: &str,
 ) -> Result<Option<sqlx::sqlite::SqliteConnectOptions>, MigrateError> {
     let file: String =
@@ -3489,7 +3489,7 @@ const LOCK_CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1
 #[cfg(feature = "postgres")]
 async fn pg_lock_session(
     conn: &mut sqlx::PgConnection,
-    pool: &sqlx::PgPool,
+    pool: &crate::sql::PgPool,
 ) -> Result<i32, MigrateError> {
     const PID: &str = "SELECT pg_backend_pid()";
     let pid: i32 = sqlx::query_scalar(PID).fetch_one(&mut *conn).await?;
@@ -5392,7 +5392,7 @@ enum LedgerWrite<'a> {
 /// first DDL; a failure after it is `PartiallyApplied` (#1588, #2151).
 #[cfg(feature = "mysql")]
 async fn atomic_mysql(
-    my: &sqlx::MySqlPool,
+    my: &crate::sql::MySqlPool,
     name: &str,
     ops: &[Operation],
     before: &SchemaSnapshot,
@@ -5619,7 +5619,7 @@ pub(crate) async fn replace_fk_locked(
 /// range is `PartiallyApplied`.
 #[cfg(feature = "sqlite")]
 async fn atomic_sqlite(
-    sq: &sqlx::SqlitePool,
+    sq: &crate::sql::SqlitePool,
     name: &str,
     ops: &[Operation],
     after: &SchemaSnapshot,
@@ -5756,7 +5756,7 @@ fn sqlite_segments(
 #[cfg(feature = "sqlite")]
 #[allow(clippy::too_many_arguments)]
 async fn atomic_sqlite_segment(
-    sq: &sqlx::SqlitePool,
+    sq: &crate::sql::SqlitePool,
     name: &str,
     ops: &[Operation],
     range: std::ops::Range<usize>,
@@ -5831,9 +5831,9 @@ async fn atomic_sqlite_segment(
 /// A PG migration transaction whose lock waits end at `lock`.
 #[cfg(feature = "postgres")]
 async fn pg_lock_bounded_tx(
-    pg: &sqlx::PgPool,
+    pg: &crate::sql::PgPool,
     lock: super::TableLockTimeout,
-) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, sqlx::Error> {
+) -> Result<crate::sql::DbTx<'static, sqlx::Postgres>, sqlx::Error> {
     let mut tx = pg.begin().await?;
     let sql = lock.pg(super::LockWaitScope::Tx);
     sqlx::Executor::execute(&mut *tx, crate::sql::audited::raw_sql(sql)).await?;

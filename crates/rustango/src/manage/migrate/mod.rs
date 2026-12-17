@@ -6,7 +6,7 @@
 //! `inventory` registers them) and forwards argv to this runner:
 //!
 //! ```ignore
-//! use rustango::sql::sqlx::PgPool;
+//! use rustango::sql::PgPool;
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -61,6 +61,8 @@ pub(crate) mod fixtures;
 mod flush;
 mod generate;
 mod info;
+#[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
+pub(crate) mod jobs;
 mod makemigrations;
 mod migrate;
 mod prune;
@@ -279,6 +281,26 @@ async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
             crate::migrate::boxed(|| crate::admin::set_admin_active_cmd(pool, &args[1..], writer))
                 .await
         }
+        #[cfg(feature = "admin-staff")]
+        "create-admin-role" => {
+            crate::migrate::boxed(|| crate::admin::create_admin_role_cmd(pool, &args[1..], writer))
+                .await
+        }
+        #[cfg(feature = "admin-staff")]
+        "grant-admin-role" => {
+            crate::migrate::boxed(|| crate::admin::grant_admin_role_cmd(pool, &args[1..], writer))
+                .await
+        }
+        #[cfg(feature = "admin-staff")]
+        "revoke-admin-role" => {
+            crate::migrate::boxed(|| crate::admin::revoke_admin_role_cmd(pool, &args[1..], writer))
+                .await
+        }
+        #[cfg(feature = "admin-staff")]
+        "list-admin-roles" => {
+            crate::migrate::boxed(|| crate::admin::list_admin_roles_cmd(pool, &args[1..], writer))
+                .await
+        }
         #[cfg(all(feature = "admin", feature = "totp"))]
         "reset-admin-totp" => {
             crate::migrate::boxed(|| crate::admin::reset_admin_totp_cmd(pool, &args[1..], writer))
@@ -312,6 +334,10 @@ async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
             )))
         }
         "sendtestemail" => crate::migrate::boxed(|| sendtestemail_cmd(&args[1..], writer)).await,
+        #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
+        "reseal-jobs" => {
+            crate::migrate::boxed(|| jobs::reseal_jobs_cmd(pool, &args[1..], writer)).await
+        }
         // v0.38 — `inspectdb` is tri-dialect: PG + MySQL via
         // `information_schema`, SQLite via `PRAGMA table_info` +
         // `sqlite_master`. Dispatch happens inside `inspectdb_cmd`.
@@ -403,6 +429,22 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
             "      Turn an admin user off (ends their sessions) or back on.\n"
         )?;
     }
+    #[cfg(feature = "admin-staff")]
+    {
+        writeln!(
+            w,
+            "  create-admin-role <name> [--perm <codename>]... | list-admin-roles [--user <username>]"
+        )?;
+        writeln!(
+            w,
+            "      Make a staff role with these permissions, or list the roles.\n"
+        )?;
+        writeln!(
+            w,
+            "  grant-admin-role <username> <role> | revoke-admin-role <username> <role>"
+        )?;
+        writeln!(w, "      Add an admin user to a staff role, or take them out.\n")?;
+    }
     #[cfg(all(feature = "admin", feature = "totp"))]
     {
         writeln!(w, "  reset-admin-totp <username>")?;
@@ -436,6 +478,14 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
             "      Idempotent CREATE TABLE IF NOT EXISTS for DatabaseCache."
         )?;
         writeln!(w, "      Default table: rustango_cache. Safe to re-run.\n")?;
+    }
+    #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
+    {
+        writeln!(w, "  reseal-jobs [--apply]")?;
+        writeln!(
+            w,
+            "      Re-seal sealed job payloads with the current key (dry run without --apply).\n"
+        )?;
     }
     writeln!(
         w,

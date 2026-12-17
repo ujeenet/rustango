@@ -26,11 +26,11 @@ fn url() -> Option<String> {
     std::env::var("DATABASE_URL").ok()
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
-    Some(sqlx::PgPool::connect(&url()?).await.expect("connect"))
+async fn pool() -> Option<rustango::sql::PgPool> {
+    Some(rustango::sql::PgPool::connect(&url()?).await.expect("connect"))
 }
 
-async fn fresh_author_table(pool: &sqlx::PgPool) {
+async fn fresh_author_table(pool: &rustango::sql::PgPool) {
     sqlx::query("DROP TABLE IF EXISTS cookbook_author CASCADE")
         .execute(pool)
         .await
@@ -92,7 +92,7 @@ async fn body_to_string(resp: axum::http::Response<Body>) -> String {
 }
 
 /// Build the full CRUD router for the cookbook_author table.
-fn router(pool: sqlx::PgPool, tera: Arc<Tera>) -> axum::Router {
+fn router(pool: rustango::sql::PgPool, tera: Arc<Tera>) -> axum::Router {
     axum::Router::new()
         .merge(
             ListView::for_model(Author::SCHEMA).allow_anonymous()

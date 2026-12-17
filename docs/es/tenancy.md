@@ -310,7 +310,7 @@ por encima una petición recibe un 503 con `Retry-After`. `0` quita un límite.
 
 El código de tenancy genérico recibe `DB: TenantDb`, un trait sellado para Postgres,
 MySQL y SQLite (como hace `sized` arriba). `DB::into_pool(p)` convierte un
-`sqlx::Pool<DB>` en un `rustango::sql::Pool`. `pools.scoped_pool(&org)` devuelve
+`rustango::sql::DbPool<DB>` en un `rustango::sql::Pool`. `pools.scoped_pool(&org)` devuelve
 el pool de un tenant, `pools.acquire(&org)` retiene una de sus conexiones y
 `pools.ddl_pool(&org)` puede cambiar sus tablas; los tres rechazan un tenant en
 mantenimiento. Un tenant de modo database sin `database_url` abre la URL de

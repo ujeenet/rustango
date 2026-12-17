@@ -216,7 +216,7 @@ async fn api_app(url: &str, backend: &str) -> axum::Router {
     org.display_name = "Acme".into();
     org.backend_kind = backend.parse().expect("a backend kind");
     org.database_url = Some(url.to_owned());
-    let registry = rustango::sql::sqlx::Pool::<crate::Db>::connect(url)
+    let registry = rustango::sql::DbPool::<crate::Db>::connect(url)
         .await
         .expect("connect");
     let ctx = std::sync::Arc::new(TenantContext::new(
@@ -325,7 +325,7 @@ async fn order_writes_need_the_change_codename() {
         return;
     };
     let _cleanup = cleanup(&url);
-    let pool: rustango::sql::Pool = rustango::sql::sqlx::Pool::<crate::Db>::connect(&url)
+    let pool: rustango::sql::Pool = rustango::sql::DbPool::<crate::Db>::connect(&url)
         .await
         .expect("connect")
         .into();

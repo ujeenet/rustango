@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use rustango::migrate::{
     self, file, Migration, Operation, SchemaChange, SchemaSnapshot, TableSnapshot,
 };
-use rustango::sql::sqlx::{self, Row};
+use rustango::sql::sqlx::Row;
 use rustango::sql::Pool;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -28,7 +28,7 @@ async fn sqlite_pool() -> (Pool, PathBuf) {
     path.push(format!("rustango_fakeinit_{}_{n}.db", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let url = format!("sqlite:{}?mode=rwc", path.display());
-    let sq = sqlx::SqlitePool::connect(&url)
+    let sq = rustango::sql::SqlitePool::connect(&url)
         .await
         .expect("connect sqlite");
     (Pool::Sqlite(sq), path)

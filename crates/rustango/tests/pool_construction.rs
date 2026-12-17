@@ -218,7 +218,7 @@ fn production_code_does_not_build_pools_directly() {
         "{} production site(s) build a pool directly instead of through \
          `Pool::connect*`:\n  {}\n\nUse `Pool::connect`, or the typed \
          `Pool::connect_postgres` / `connect_mysql` / `connect_sqlite` when a \
-         caller needs `sqlx::Pool<DB>` itself. Calling sqlx directly skips every \
+         caller needs `rustango::sql::DbPool<DB>` itself. Calling sqlx directly skips every \
          option the framework applies, which is how the main runserver pool came \
          to run on sqlx's defaults. If a site genuinely cannot, add it to ALLOWED \
          with the reason.",

@@ -63,7 +63,7 @@ async fn live_self_fk_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     let Some(url) = database_url() else {
         return Ok(());
     };
-    let pool = sqlx::PgPool::connect(&url).await?;
+    let pool = rustango::sql::PgPool::connect(&url).await?;
 
     sqlx::query("DROP TABLE IF EXISTS rustango_self_fk_page CASCADE")
         .execute(&pool)

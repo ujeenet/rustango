@@ -32,7 +32,7 @@ pub struct Note {
 
 /// 250 rows — more than the new default ceiling (100), so a clamp is visible.
 async fn pool_with_rows() -> Pool {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite");
     sqlx::query(
@@ -259,7 +259,9 @@ pub struct Wide {
 #[cfg(feature = "admin")]
 #[tokio::test]
 async fn in_lists_over_the_bind_total_are_a_400() {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
+        .await
+        .unwrap();
     let pool = Pool::Sqlite(sq);
     rustango::testkit::create_tables_for::<Wide>(&pool)
         .await

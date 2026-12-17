@@ -40,12 +40,12 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    Some(sqlx::PgPool::connect(&url).await.unwrap())
+    Some(rustango::sql::PgPool::connect(&url).await.unwrap())
 }
 
-async fn drop_schema(pool: &sqlx::PgPool, name: &str) {
+async fn drop_schema(pool: &rustango::sql::PgPool, name: &str) {
     let sql = format!(r#"DROP SCHEMA IF EXISTS "{name}" CASCADE"#);
     rustango::testkit::sql::query(&sql)
         .execute(pool)

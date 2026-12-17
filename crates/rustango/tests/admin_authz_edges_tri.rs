@@ -108,6 +108,29 @@ pub struct Label {
     pub shelf_id: Option<i64>,
 }
 
+/// A table the scoped user may not view, named by its rows' FK labels.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "aae_owner", display = "name")]
+#[allow(dead_code)]
+pub struct Owner {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub name: String,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "aae_pet", display = "name")]
+#[allow(dead_code)]
+pub struct Pet {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub name: String,
+    #[rustango(fk = "aae_owner", on = "id")]
+    pub owner_id: i64,
+}
+
 rustango::register_admin_inline!(
     parent = "aae_order",
     child = "aae_line",
@@ -129,6 +152,9 @@ async fn setup(pool: &Pool) {
     fresh_table::<Shelf>(pool).await;
     fresh_table::<Book>(pool).await;
     fresh_table::<Label>(pool).await;
+    drop_table(pool, "aae_pet").await;
+    fresh_table::<Owner>(pool).await;
+    fresh_table::<Pet>(pool).await;
 }
 
 async fn send(app: axum::Router, method: &str, uri: &str, form: &str) -> (StatusCode, String) {
@@ -476,9 +502,72 @@ async fn home_add_link_follows_the_add_permission(pool: &Pool) {
     }
 }
 
+/// Under fixed perms a hidden table shows nowhere: not as FK labels, in the
+/// docs, through its autocomplete, on the home page, nor as a 403 to a
+/// visitor no gate signed in.
+async fn a_hidden_table_leaks_through_no_path(pool: &Pool) {
+    let mut owner = Owner {
+        id: Auto::default(),
+        name: "leaky_owner_name".into(),
+    };
+    owner.insert(pool).await.expect("owner");
+    let mut pet = Pet {
+        id: Auto::default(),
+        name: "rex".into(),
+        owner_id: *owner.id.get().unwrap(),
+    };
+    pet.insert(pool).await.expect("pet");
+    let pet_id = *pet.id.get().unwrap();
+    let scoped = || {
+        admin(pool)
+            .with_user_perms(perms(&["aae_pet.view", "aae_pet.change"]))
+            .build()
+    };
+    // Control: with the owner visible, the list labels the FK.
+    let (status, body) = send(admin(pool).build(), "GET", "/aae_pet", "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.contains("leaky_owner_name"),
+        "the FK label path is live: {body}"
+    );
+    for uri in [
+        "/aae_pet".to_owned(),
+        format!("/aae_pet/{pet_id}"),
+        format!("/aae_pet/{pet_id}/edit"),
+        "/__docs".to_owned(),
+        "/".to_owned(),
+    ] {
+        let (status, body) = send(scoped(), "GET", &uri, "").await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert!(
+            !body.contains("leaky_owner_name"),
+            "{uri} names a hidden row"
+        );
+        assert!(
+            !body.contains("href=\"/aae_owner"),
+            "{uri} links the hidden table"
+        );
+    }
+    let (_, body) = send(scoped(), "GET", "/__docs", "").await;
+    assert!(
+        !body.contains("docs-table\">aae_owner<"),
+        "the docs list a hidden table"
+    );
+    // Nobody signed in: a hidden table is not even named as a permission.
+    for uri in ["/aae_owner", "/aae_owner/__autocomplete?q=leaky"] {
+        let (status, body) = send(scoped(), "GET", uri, "").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
+        assert!(
+            !body.contains("leaky_owner_name") && !body.contains(".view"),
+            "{uri}: {body}"
+        );
+    }
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
+        a_hidden_table_leaks_through_no_path,
         home_add_link_follows_the_add_permission,
         cascade_into_child_rows_needs_the_child_delete_perm,
         inline_delete_cascade_needs_the_grandchild_delete_perm,

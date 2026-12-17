@@ -231,8 +231,11 @@ fn conflict(request_id: &str, method: &Method, path: &str, e: &dyn std::fmt::Dis
         request_id, method = %method, path, error = %e,
         "request transaction lost a conflict; answered 503"
     );
-    let mut resp = crate::http::api_errors::ApiError::service_unavailable("conflict, try again")
-        .into_response();
+    let mut resp = crate::http::api_errors::ApiError::fixed(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "conflict, try again",
+    )
+    .into_response();
     resp.headers_mut()
         .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
     resp
@@ -362,7 +365,7 @@ mod tests {
                 Ok(Some(Org::new("noid")))
             }
         }
-        let reg = crate::sql::sqlx::SqlitePool::connect("sqlite::memory:")
+        let reg = crate::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .unwrap();
         let ctx = Arc::new(TenantContext {

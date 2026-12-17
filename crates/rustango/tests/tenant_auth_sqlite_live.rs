@@ -11,14 +11,14 @@
 
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "passwords"))]
 
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::Pool;
 
 fn slug() -> rustango::core::tenant::TenantSlug {
     rustango::core::tenant::TenantSlug::new(1, "t")
 }
 
 async fn sqlite_pool() -> Pool {
-    let pool = sqlx::SqlitePool::connect("sqlite::memory:")
+    let pool = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite memory pool");
     let pool = Pool::Sqlite(pool);
@@ -105,7 +105,7 @@ async fn ensure_api_keys_table_pool_creates_and_is_idempotent_on_sqlite() {
     let Pool::Sqlite(sq) = &pool else {
         unreachable!()
     };
-    let count: i64 = sqlx::query_scalar(
+    let count: i64 = rustango::sql::sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='rustango_api_keys'",
     )
     .fetch_one(sq)

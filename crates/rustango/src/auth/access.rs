@@ -275,21 +275,24 @@ pub(crate) enum Outcome {
 }
 
 impl Outcome {
-    /// The plain-text answer to a refused request; `None` to proceed.
+    /// The answer to a refused request, in the app's error format; `None`
+    /// to proceed.
     pub(crate) fn refusal(self) -> Option<axum::response::Response> {
-        use axum::http::StatusCode;
+        use crate::http::api_errors::ApiError;
         use axum::response::IntoResponse as _;
-        Some(match self {
+        let err = match self {
             Self::Allow => return None,
-            Self::Unauthenticated => {
-                (StatusCode::UNAUTHORIZED, "authentication required").into_response()
-            }
-            Self::Forbidden => (StatusCode::FORBIDDEN, "permission denied").into_response(),
+            Self::Unauthenticated => ApiError::unauthorized("authentication required"),
+            Self::Forbidden => ApiError::forbidden("permission denied"),
             Self::Unavailable(e) => {
                 tracing::error!(target: "rustango::access", error = %e, "permission read failed");
-                (StatusCode::SERVICE_UNAVAILABLE, "service unavailable").into_response()
+                ApiError::fixed(
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                    "service unavailable",
+                )
             }
-        })
+        };
+        Some(err.into_response())
     }
 }
 
@@ -320,7 +323,7 @@ impl Need<'_> {
 /// The request's permission cache; a unit without `tenancy`, where no
 /// codename is ever read.
 #[cfg(feature = "tenancy")]
-pub(crate) use crate::auth::permissions::RequestPerms;
+pub(crate) use crate::auth::grants::RequestPerms;
 #[cfg(not(feature = "tenancy"))]
 #[derive(Clone, Default)]
 pub(crate) struct RequestPerms;
@@ -355,7 +358,10 @@ pub(crate) async fn check_codenames(
         if caller.is_superuser {
             return Outcome::Allow;
         }
-        match perms.get(caller.id, pool).await {
+        match perms
+            .get(crate::auth::grants::Holder::TenantUser(caller.id), pool)
+            .await
+        {
             Ok(held) if need.met_by(|c| held.has(c)) => Outcome::Allow,
             Ok(_) => Outcome::Forbidden,
             // A failed read is an outage, not a missing permission.
@@ -470,6 +476,25 @@ impl Binding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every refusal is a tagged error, so the renderer answers it.
+    #[test]
+    fn a_refusal_is_in_the_error_format() {
+        let cases = [
+            (Outcome::Unauthenticated, "unauthorized"),
+            (Outcome::Forbidden, "forbidden"),
+            (Outcome::Unavailable("x".into()), "service_unavailable"),
+        ];
+        for (outcome, code) in cases {
+            let res = outcome.refusal().expect("refused");
+            let tag = res
+                .extensions()
+                .get::<crate::http::error_format::FrameworkError>()
+                .expect("tagged");
+            assert_eq!(tag.0.code(), code);
+        }
+        assert!(Outcome::Allow.refusal().is_none());
+    }
 
     #[test]
     #[should_panic(expected = "[\"delete\"] would serve any caller")]

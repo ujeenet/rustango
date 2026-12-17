@@ -19,7 +19,7 @@ async fn registry() -> (TenantPools<sqlx::Sqlite>, String, tempfile::TempDir) {
     let tmpdir = tempfile::tempdir().expect("tempdir");
     let db_path = tmpdir.path().join("registry.db");
     let url = format!("sqlite://{}?mode=rwc", db_path.display());
-    let pool = sqlx::SqlitePool::connect(&url)
+    let pool = rustango::sql::SqlitePool::connect(&url)
         .await
         .expect("sqlite connect");
     (TenantPools::<sqlx::Sqlite>::new(pool), url, tmpdir)
@@ -46,7 +46,9 @@ async fn the_run_tables_come_from_the_registry_migration_chain() {
     let migrations = tempfile::tempdir().expect("migrations dir");
     migrate_registry(&pools, &url, migrations.path()).await;
 
-    let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+    let pool = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .expect("connect");
     let names: Vec<(String,)> =
         sqlx::query_as("SELECT name FROM sqlite_master WHERE type = 'table'")
             .fetch_all(&pool)
@@ -150,8 +152,11 @@ async fn a_run_is_readable_from_a_separate_connection() {
 
     // A completely separate pool — as far as this process is
     // concerned, another pod.
-    let other =
-        rustango::sql::Pool::Sqlite(sqlx::SqlitePool::connect(&url).await.expect("second pool"));
+    let other = rustango::sql::Pool::Sqlite(
+        rustango::sql::SqlitePool::connect(&url)
+            .await
+            .expect("second pool"),
+    );
     let seen = store::run_by_id(&other, run_id)
         .await
         .expect("read")

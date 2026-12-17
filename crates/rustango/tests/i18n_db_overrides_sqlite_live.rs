@@ -14,10 +14,10 @@ use std::collections::HashMap;
 
 use rustango::i18n::db::{all, ensure_table, refresh_overrides, seed_from_translator, upsert};
 use rustango::i18n::{Locale, Translator};
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::Pool;
 
 async fn empty_pool() -> Pool {
-    let p = sqlx::sqlite::SqlitePoolOptions::new()
+    let p = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await

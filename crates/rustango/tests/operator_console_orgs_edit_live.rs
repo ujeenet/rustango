@@ -27,7 +27,7 @@ use axum::http::{Request, StatusCode};
 use rustango::core::tenant::{Org, StorageMode};
 use rustango::core::Column as _;
 use rustango::migrate as rmig;
-use rustango::sql::{sqlx, Auto};
+use rustango::sql::Auto;
 use rustango::tenancy::{
     operator_console::{OperatorConsole, SessionSecret},
     TenantPools,
@@ -59,9 +59,9 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    Some(sqlx::PgPool::connect(&url).await.unwrap())
+    Some(rustango::sql::PgPool::connect(&url).await.unwrap())
 }
 
 async fn body_text(resp: axum::response::Response) -> String {
@@ -72,7 +72,7 @@ async fn body_text(resp: axum::response::Response) -> String {
 /// Boot the operator console + seed an operator + log them in.
 /// Returns (router, session-cookie value, registry pool, operator
 /// password) so individual tests can issue authenticated requests.
-async fn boot() -> Option<(axum::Router, String, sqlx::PgPool, String)> {
+async fn boot() -> Option<(axum::Router, String, rustango::sql::PgPool, String)> {
     let pool = pool().await?;
     rmig::drop_all(&pool.clone().into()).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
@@ -124,7 +124,12 @@ async fn boot() -> Option<(axum::Router, String, sqlx::PgPool, String)> {
     Some((app, cookie, pool, password))
 }
 
-async fn seed_org(pool: &sqlx::PgPool, slug: &str, mode: StorageMode, db_url: Option<&str>) {
+async fn seed_org(
+    pool: &rustango::sql::PgPool,
+    slug: &str,
+    mode: StorageMode,
+    db_url: Option<&str>,
+) {
     let mut org = rustango::testkit::org_with(|o| {
         o.id = Auto::default();
         o.slug = slug.to_owned();

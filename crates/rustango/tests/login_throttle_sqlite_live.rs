@@ -15,7 +15,7 @@ use axum::http::{header, Request, StatusCode};
 use rustango::admin::{AdminUser, Builder};
 use rustango::auth::login_throttle::{configure_shared, LoginLimits, LoginThrottle};
 use rustango::auth::signed_cookie::SessionSecret;
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::Pool;
 use tower::ServiceExt as _;
 
 const CSRF: &str = "cccccccccccccccccccccccccccccccc";
@@ -29,7 +29,7 @@ fn limits() {
 
 async fn app_with(users: &[(&str, bool)]) -> (axum::Router, Pool) {
     limits();
-    let p = sqlx::sqlite::SqlitePoolOptions::new()
+    let p = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await

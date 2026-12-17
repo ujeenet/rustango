@@ -146,6 +146,10 @@ pub enum Code {
     /// A table moved or created in another schema whose names live objects
     /// there already hold.
     NameClash,
+    /// A MySQL trigger or function in a pending plan, on a server with the
+    /// binary log on and `log_bin_trust_function_creators` off, run by a
+    /// login without `SUPER` (error 1419).
+    BinlogRoutine,
 }
 
 impl Code {
@@ -190,6 +194,7 @@ impl Code {
             Self::Placement => "MV2-E035",
             Self::AliasRule => "MV2-E036",
             Self::NameClash => "MV2-E037",
+            Self::BinlogRoutine => "MV2-E038",
             Self::FkType => "MV2-E3780",
             Self::CheckColumn => "MV2-E3959",
         }

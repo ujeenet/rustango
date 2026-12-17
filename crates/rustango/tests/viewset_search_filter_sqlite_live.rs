@@ -30,7 +30,7 @@ pub struct Post {
 }
 
 async fn make_router_searching_title() -> axum::Router {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -51,7 +51,7 @@ async fn make_router_searching_title() -> axum::Router {
 }
 
 async fn make_router_searching_title_and_body() -> axum::Router {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(

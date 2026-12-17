@@ -3778,7 +3778,7 @@ mod pool_dispatch_tests {
     #[cfg(feature = "mysql")]
     #[tokio::test]
     async fn mysql_pool_dispatch_uses_mysql_dialect() {
-        let my = sqlx::mysql::MySqlPoolOptions::new()
+        let my = crate::sql::MySqlPoolOptions::new()
             .max_connections(1)
             .connect_lazy("mysql://user:pass@localhost:1/none")
             .unwrap();
@@ -3793,7 +3793,7 @@ mod pool_dispatch_tests {
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn postgres_pool_dispatch_uses_postgres_dialect() {
-        let pg = sqlx::postgres::PgPoolOptions::new()
+        let pg = crate::sql::PgPoolOptions::new()
             .max_connections(1)
             .connect_lazy("postgres://localhost:1/none")
             .unwrap();

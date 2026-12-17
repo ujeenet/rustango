@@ -305,7 +305,7 @@ mod pg_live {
         // the two the same outcome, so this suite reported `8 passed`
         // against a port nothing was listening on (#1434).
         let url = std::env::var("DATABASE_URL").ok()?;
-        let pg = sqlx::PgPool::connect(&url)
+        let pg = rustango::sql::PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}"));
         sqlx::query(r#"DROP TABLE IF EXISTS "d6agg_post" CASCADE"#)
@@ -361,7 +361,7 @@ mod sqlite_live {
     use super::scenarios;
 
     async fn fresh_pool() -> Pool {
-        let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+        let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite mem pool");
         sqlx::query(
@@ -421,7 +421,7 @@ mod mysql_live {
         // Set-but-unreachable is a broken database and must fail —
         // same reasoning as the PG arm above (#1434).
         let url = std::env::var("MYSQL_TEST_URL").ok()?;
-        let my = sqlx::MySqlPool::connect(&url)
+        let my = rustango::sql::MySqlPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("MYSQL_TEST_URL is set but unreachable ({url}): {e}"));
         sqlx::query("DROP TABLE IF EXISTS d6agg_post")

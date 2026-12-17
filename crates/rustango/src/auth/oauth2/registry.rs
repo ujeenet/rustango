@@ -103,7 +103,7 @@ impl OAuth2Registry {
 /// Async loader for DB-backed registries.
 ///
 /// Implement this on your repo type (e.g. `ProviderRepo` that wraps a
-/// `sqlx::PgPool`) to source provider configs from a per-tenant table —
+/// `rustango::sql::PgPool`) to source provider configs from a per-tenant table —
 /// great for SaaS where each customer brings their own Google/Microsoft
 /// app. Combine with a small TTL cache if your loader hits the DB.
 ///
