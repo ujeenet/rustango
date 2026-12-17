@@ -168,6 +168,8 @@ pub(crate) use executor::{ensure_indexes, index_names, BootIndex};
 pub(crate) use executor::select_rows_scoped_related;
 pub(crate) use executor::{in_migration_step, migration_step};
 pub(crate) use executor::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
+#[cfg(feature = "dyn_models")]
+pub(crate) use executor::rows_as_json_strict_on;
 // The executor's entry points. `FetcherPool` & co are derive-implemented:
 // prefer `QuerySet<T>: FetcherPool<T>` as a bound.
 pub use executor::{
@@ -269,6 +271,8 @@ pub(crate) use pool::tag_role;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::tag_tenant_database;
 pub(crate) use pool::PoolId;
+#[cfg(feature = "dyn_models")]
+pub(crate) use pool::tenant_schema_of;
 pub(crate) use pool::PoolRole;
 pub(crate) use pool::TenantPlace;
 #[cfg(feature = "tenancy")]

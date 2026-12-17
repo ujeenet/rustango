@@ -130,6 +130,7 @@ pub struct ReflectOptions {
     pub(crate) read_only: BTreeSet<String>,
     pub(crate) soft_delete: Option<String>,
     pub(crate) ty: BTreeMap<String, FieldType>,
+    pub(crate) in_schema: Option<String>,
 }
 
 impl ReflectOptions {
@@ -174,6 +175,14 @@ impl ReflectOptions {
     #[must_use]
     pub fn ty(mut self, col: &str, ty: FieldType) -> Self {
         self.ty.insert(col.to_owned(), ty);
+        self
+    }
+
+    /// Read the table in the logical schema `logical`, as a model's
+    /// `schema = "…"`; schema aliases give the physical one.
+    #[must_use]
+    pub fn in_schema(mut self, logical: &str) -> Self {
+        self.in_schema = Some(logical.to_owned());
         self
     }
 

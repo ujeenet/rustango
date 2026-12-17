@@ -488,7 +488,7 @@ async fn shapes_intern_by_content() {
 async fn one_table_name_reflects_per_pool() {
     let _g = live_lock().lock().await;
     for p in super::fixture::pairs("one_table_name_reflects_per_pool").await {
-        for (pool, col) in [(&p.a, "only_a"), (&p.b, "only_b")] {
+        for (pool, col) in [(&p.ddl[0], "only_a"), (&p.ddl[1], "only_b")] {
             create(
                 pool,
                 "dyn_pair",
@@ -500,6 +500,8 @@ async fn one_table_name_reflects_per_pool() {
             let m = DynModel::reflect(&id("dyn_pair"), pool).await.unwrap();
             let names: Vec<&str> = m.columns().map(|f| f.column).collect();
             assert_eq!(names, ["id", col], "{}", p.label);
+        }
+        for pool in &p.ddl {
             drop_table(pool, "dyn_pair").await;
         }
     }

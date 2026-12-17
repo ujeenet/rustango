@@ -11,6 +11,8 @@ pub(crate) struct Pair {
     pub(crate) label: &'static str,
     pub(crate) a: Pool,
     pub(crate) b: Pool,
+    /// Pools for DDL on `a` and `b`: a schema tenant's role cannot create.
+    pub(crate) ddl: [Pool; 2],
     _keep: Box<dyn Any + Send>,
 }
 
@@ -35,6 +37,7 @@ async fn untagged_sqlite() -> Pair {
     );
     Pair {
         label: "sqlite untagged",
+        ddl: [a.clone(), b.clone()],
         a,
         b,
         _keep: Box::new(()),
@@ -57,14 +60,15 @@ async fn untagged_pg_schemas(test: &str) -> Option<Pair> {
         let opts = sqlx::postgres::PgConnectOptions::from_str(db.url())
             .expect("scratch url")
             .options([("search_path", schema)]);
-        sqlx::postgres::PgPoolOptions::new()
+        crate::sql::PgPoolOptions::new()
             .max_connections(2)
             .connect_with(opts)
     };
-    let a = Pool::Postgres(on("fx_a").await.expect("connect fx_a"));
-    let b = Pool::Postgres(on("fx_b").await.expect("connect fx_b"));
+    let a = Pool::from(on("fx_a").await.expect("connect fx_a"));
+    let b = Pool::from(on("fx_b").await.expect("connect fx_b"));
     Some(Pair {
         label: "pg untagged schemas",
+        ddl: [a.clone(), b.clone()],
         a,
         b,
         _keep: Box::new(db),
@@ -78,10 +82,13 @@ async fn tenants(test: &str, out: &mut Vec<Pair>) {
     async fn pair<DB: crate::tenancy::TenantDb>(label: &'static str, tt: TwoTenants<DB>) -> Pair {
         let a = tt.pool(Side::A).await.expect("tenant a pool");
         let b = tt.pool(Side::B).await.expect("tenant b pool");
+        let ddl = |s| tt.pools().ddl_pool(tt.org(s));
+        let ddl = [ddl(Side::A).await.expect("ddl a"), ddl(Side::B).await.expect("ddl b")];
         Pair {
             label,
             a,
             b,
+            ddl,
             _keep: Box::new(tt),
         }
     }
@@ -129,7 +136,7 @@ async fn pairs_keep_one_table_name_apart() {
     use crate::migrate::v2::catalog::read_table;
     let _g = crate::testkit::matrix::live_lock().lock().await;
     for p in pairs("pairs_keep_one_table_name_apart").await {
-        for (pool, col) in [(&p.a, "only_a"), (&p.b, "only_b")] {
+        for (pool, col) in [(&p.ddl[0], "only_a"), (&p.ddl[1], "only_b")] {
             let q = |s: &str| pool.dialect().quote_ident(s);
             let sql = format!(
                 "CREATE TABLE {} ({} INTEGER PRIMARY KEY, {} INTEGER)",
@@ -146,7 +153,7 @@ async fn pairs_keep_one_table_name_apart() {
             let names: Vec<&str> = t.columns.iter().map(|c| c.name.as_str()).collect();
             assert_eq!(names, ["id", col], "{}", p.label);
         }
-        for pool in [&p.a, &p.b] {
+        for pool in &p.ddl {
             crate::testkit::matrix::drop_table(pool, "dyn_fx").await;
         }
     }

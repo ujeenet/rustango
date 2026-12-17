@@ -142,6 +142,17 @@ impl PoolId {
         key_of(&self.0)
     }
 
+    /// The shared pool state's address, as [`SqlExecutor::pool_addr`] reports it.
+    ///
+    /// [`SqlExecutor::pool_addr`]: crate::sql::SqlExecutor
+    pub(crate) fn addr(&self) -> usize {
+        self.key()
+    }
+
+    pub(crate) fn addr_of(pool: &Pool) -> usize {
+        key_of(pool)
+    }
+
     pub(crate) fn same(&self, other: &Self) -> bool {
         self.key() == other.key()
     }
@@ -1548,6 +1559,16 @@ pub(crate) enum TenantPlace {
     Schema(String),
     /// A database-mode tenant: its database.
     Database(String),
+}
+
+/// A schema-mode tenant pool's schema, from its tag.
+#[cfg(feature = "dyn_models")]
+pub(crate) fn tenant_schema_of(pool: &Pool) -> Option<String> {
+    pool.with_role(|r| match r {
+        #[cfg(feature = "postgres")]
+        Some(PoolRole::Tenant(TenantPlace::Schema(s))) => Some(s.clone()),
+        _ => None,
+    })
 }
 
 impl TenantPlace {

@@ -8,9 +8,15 @@ use crate::core::intern::{InternError, Interner, Leak};
 use crate::core::{
     FieldSchema, FieldSchemaParts, FieldType, ModelSchema, ModelSchemaParts, ModelScope,
 };
+use std::sync::Arc;
+
 use crate::migrate::v2::catalog::{read_table, LiveColumn, LiveTable};
+use crate::migrate::v2::render::TableRef;
+use crate::sql::SchemaAliasError;
 use crate::migrate::v2::typemap::{compatible, Mapped};
-use crate::sql::{DialectKind, Pool, PoolId};
+use super::query::not_filterable;
+use super::DynQuerySet;
+use crate::sql::{DialectKind, Pool, PoolId, SqlExecutor};
 
 /// Every runtime schema in the process; identical shapes share one.
 static DYN: Interner = Interner::new("dyn_models", 16 << 20);
@@ -18,10 +24,12 @@ static DYN: Interner = Interner::new("dyn_models", 16 << 20);
 /// A model for a table known only at runtime, bound to the pool it was read from.
 #[derive(Clone)]
 pub struct DynModel {
-    schema: &'static ModelSchema,
-    pk: &'static FieldSchema,
-    #[allow(dead_code)] // read by the query and write paths
-    target: PoolId,
+    pub(super) schema: &'static ModelSchema,
+    pub(super) pk: &'static FieldSchema,
+    pub(super) target: PoolId,
+    kind: DialectKind,
+    /// A schema-mode tenant's schema; its statements always name it.
+    pub(super) own: Option<Arc<str>>,
 }
 
 impl std::fmt::Debug for DynModel {
@@ -53,9 +61,10 @@ impl DynModel {
         pool: &Pool,
     ) -> Result<Self, DynModelError> {
         guard_table(table)?;
-        let live = read_live(table, pool).await?;
+        let place = Place::of(table, &opts, pool)?;
+        let live = place.read(pool).await?;
         let shape = reflect_shape(pool.dialect().kind(), &live, &opts)?;
-        Self::interned(shape, pool)
+        Self::interned(place.finish(shape)?, pool, place.own)
     }
 
     /// The spec's columns, each checked against the live table.
@@ -69,12 +78,17 @@ impl DynModel {
     ) -> Result<Self, DynModelError> {
         guard_table(&spec.table)?;
         precheck(spec, &opts)?;
-        let live = read_live(&spec.table, pool).await?;
+        let place = Place::of(&spec.table, &opts, pool)?;
+        let live = place.read(pool).await?;
         let shape = spec_shape(pool.dialect().kind(), &live, spec, &opts)?;
-        Self::interned(shape, pool)
+        Self::interned(place.finish(shape)?, pool, place.own)
     }
 
-    fn interned(shape: Shape, pool: &Pool) -> Result<Self, DynModelError> {
+    fn interned(
+        shape: Shape,
+        pool: &Pool,
+        own: Option<Arc<str>>,
+    ) -> Result<Self, DynModelError> {
         let json = serde_json::to_vec(&shape).expect("a shape always serialises");
         let key = crate::core::intern::key(&[b"dyn", &json]);
         let schema = DYN.get_or_build(key, |leak| Ok::<_, ()>(shape.build(&key, leak)));
@@ -94,7 +108,14 @@ impl DynModel {
             schema,
             pk,
             target: PoolId::of(pool),
+            kind: pool.dialect().kind(),
+            own,
         })
+    }
+
+    /// Run `fut`, a statement of this model, in its tenant schema.
+    pub(crate) async fn scoped<F: std::future::Future>(&self, fut: F) -> F::Output {
+        crate::sql::schema_alias::in_tenant_schema(self.own.clone(), fut).await
     }
 
     #[must_use]
@@ -115,20 +136,158 @@ impl DynModel {
     pub fn columns(&self) -> impl Iterator<Item = &'static FieldSchema> {
         self.schema.fields.iter()
     }
+
+    /// A query over the table.
+    #[must_use]
+    pub fn objects(&self) -> DynQuerySet {
+        DynQuerySet::new(self.clone())
+    }
+
+    /// The columns a read returns.
+    pub(crate) fn read_fields(
+        &self,
+        secrets: bool,
+    ) -> impl Iterator<Item = &'static FieldSchema> + '_ {
+        self.columns().filter(move |f| secrets || !f.is_credential())
+    }
+
+    /// `exec` runs on the pool this model was read from.
+    pub(crate) fn check_target<'c, E: SqlExecutor<'c>>(
+        &self,
+        exec: &E,
+    ) -> Result<(), DynModelError> {
+        if exec.pool_addr() == Some(self.target.addr()) {
+            Ok(())
+        } else {
+            Err(DynModelError::WrongTarget {
+                table: self.table().to_owned(),
+            })
+        }
+    }
+
+    pub(crate) fn field_named(&self, name: &str) -> Result<&'static FieldSchema, DynModelError> {
+        self.schema
+            .field(name)
+            .ok_or_else(|| DynModelError::UnknownField {
+                table: self.table().to_owned(),
+                field: name.to_owned(),
+            })
+    }
+
+    /// A plain comparison or order on `name` is possible.
+    pub(crate) fn check_plain(&self, name: &str) -> Result<(), DynModelError> {
+        let f = self.field_named(name)?;
+        if not_filterable(self.kind, f.ty) {
+            return Err(DynModelError::NotFilterable {
+                field: name.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// A `filter` key: a JSON column takes key paths and `isnull` only.
+    pub(crate) fn check_lookup(&self, key: &str) -> Result<(), DynModelError> {
+        let mut segs = key.split("__");
+        let head = segs.next().unwrap_or_default();
+        let Ok(f) = self.field_named(head) else {
+            // The queryset reports unknown names with its own error.
+            return Ok(());
+        };
+        let next = segs.next();
+        let key_path = f.ty == FieldType::Json
+            && next.is_some_and(|s| !crate::query::is_lookup_suffix(s));
+        if !not_filterable(self.kind, f.ty) || key_path || next == Some("isnull") {
+            return Ok(());
+        }
+        Err(DynModelError::NotFilterable {
+            field: head.to_owned(),
+        })
+    }
+
+    /// The column of a text field `search` may scan.
+    pub(crate) fn text_column(&self, name: &str) -> Result<&'static str, DynModelError> {
+        let f = self.field_named(name)?;
+        if f.ty != FieldType::String {
+            return Err(DynModelError::NotFilterable {
+                field: name.to_owned(),
+            });
+        }
+        Ok(f.column)
+    }
 }
 
-async fn read_live(table: &DynIdent, pool: &Pool) -> Result<LiveTable, DynModelError> {
-    read_table(pool, table.as_str())
-        .await?
-        .ok_or_else(|| DynModelError::NotFound {
-            table: table.to_string(),
+/// Where the table is read, and how its statements name the schema.
+struct Place {
+    at: TableRef,
+    table_schema: Option<String>,
+    own: Option<Arc<str>>,
+}
+
+impl Place {
+    /// An alias from code, else a schema-mode tenant's schema from the
+    /// pool's tag, else the connection's own. No SQL.
+    fn of(table: &DynIdent, opts: &ReflectOptions, pool: &Pool) -> Result<Self, DynModelError> {
+        use crate::sql::schema_alias;
+        let table = table.to_string();
+        if let Some(logical) = &opts.in_schema {
+            if pool.dialect().kind() == DialectKind::Sqlite {
+                return Err(SchemaAliasError::Unsupported {
+                    logical: logical.clone(),
+                    reason: schema_alias::SQLITE_UNSUPPORTED,
+                }
+                .into());
+            }
+            let physical = schema_alias::for_pool(pool).physical(logical)?.to_owned();
+            return Ok(Self {
+                at: TableRef {
+                    table,
+                    schema: Some(physical),
+                },
+                table_schema: Some(logical.clone()),
+                own: None,
+            });
+        }
+        let own = crate::sql::tenant_schema_of(pool);
+        Ok(Self {
+            at: TableRef {
+                table,
+                schema: own.clone(),
+            },
+            table_schema: own
+                .is_some()
+                .then(|| schema_alias::TENANT_SCHEMA_MARK.to_owned()),
+            own: own.map(Arc::from),
         })
+    }
+
+    async fn read(&self, pool: &Pool) -> Result<LiveTable, DynModelError> {
+        read_table(pool, self.at.clone())
+            .await?
+            .ok_or_else(|| DynModelError::NotFound {
+                table: self.at.table.clone(),
+            })
+    }
+
+    /// A shared alias entry serves reads only: every column must be read-only.
+    fn finish(&self, mut shape: Shape) -> Result<Shape, DynModelError> {
+        if let Some(logical) = self.table_schema.as_deref().filter(|_| self.own.is_none()) {
+            let shared = crate::sql::schema_alias::refuse_shared_write(logical).is_err();
+            if shared && shape.columns.iter().any(|c| c.editable) {
+                return Err(DynModelError::SharedSchemaWrite {
+                    logical: logical.to_owned(),
+                });
+            }
+        }
+        shape.table_schema = self.table_schema.clone();
+        Ok(shape)
+    }
 }
 
 /// What the interned schema is built from: hashing it whole keys every flag.
 #[derive(serde::Serialize)]
 struct Shape {
     table: String,
+    table_schema: Option<String>,
     soft_delete: Option<String>,
     columns: Vec<Col>,
 }
@@ -238,7 +397,7 @@ impl Shape {
         ModelSchema::from_parts(ModelSchemaParts {
             name: leak.str(&name),
             table: leak.str(&self.table),
-            table_schema: None,
+            table_schema: self.table_schema.as_deref().map(|s| leak.str(s)),
             fields: leak.fields(fields),
             display: None,
             app_label: None,
@@ -366,6 +525,7 @@ fn reflect_shape(
     }
     Shape {
         table: live.name.clone(),
+        table_schema: None,
         soft_delete: opts.soft_delete.clone(),
         columns,
     }
@@ -448,10 +608,23 @@ fn spec_shape(
     }
     Shape {
         table: live.name.clone(),
+        table_schema: None,
         soft_delete: opts.soft_delete.clone(),
         columns,
     }
     .finish(&live.name)
+}
+
+/// A model over a derived schema, for parity tests.
+#[cfg(test)]
+pub(super) fn over(schema: &'static ModelSchema, pool: &Pool) -> DynModel {
+    DynModel {
+        schema,
+        pk: schema.primary_key().expect("a key"),
+        target: PoolId::of(pool),
+        kind: pool.dialect().kind(),
+        own: None,
+    }
 }
 
 #[cfg(test)]

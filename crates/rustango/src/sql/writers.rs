@@ -31,6 +31,9 @@ enum TableSchema<'a> {
     Temp(&'a str),
     /// A model's `schema = "…"`: a logical name the statement's names resolve.
     Logical(&'a str),
+    /// A schema-mode tenant's runtime model: the task's tenant schema.
+    #[cfg(feature = "dyn_models")]
+    Tenant,
 }
 
 /// The SQL buffer and bind list every writer appends to. It carries
@@ -345,6 +348,10 @@ impl<'d> Sql<'d> {
     /// model is qualified with its physical schema.
     fn schema_of(&mut self, model: &'static ModelSchema) -> TableSchema<'static> {
         if !model.temporary {
+            #[cfg(feature = "dyn_models")]
+            if model.table_schema == Some(super::schema_alias::TENANT_SCHEMA_MARK) {
+                return TableSchema::Tenant;
+            }
             return model
                 .table_schema
                 .map_or(TableSchema::Own, TableSchema::Logical);
@@ -367,6 +374,20 @@ impl<'d> Sql<'d> {
                 self.write_physical_schema(logical);
                 self.sql.push('.');
             }
+            // Never bare: a dropped tenant table must not fall through to `public`.
+            #[cfg(feature = "dyn_models")]
+            TableSchema::Tenant => match super::schema_alias::running_tenant_schema() {
+                Some(schema) => {
+                    self.write_ident(&schema);
+                    self.sql.push('.');
+                }
+                None => {
+                    self.alias_error
+                        .get_or_insert(super::SchemaAliasError::NoTenant {
+                            logical: format!("{name}'s tenant schema"),
+                        });
+                }
+            },
         }
         self.write_ident(name);
     }
