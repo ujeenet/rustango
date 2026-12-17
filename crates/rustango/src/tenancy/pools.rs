@@ -2282,7 +2282,8 @@ impl TenantPools<sqlx::Postgres> {
                 };
                 // Statements prepared under another `search_path` keep its
                 // result type: reused here they fail with 0A000.
-                sqlx::Connection::clear_cached_statements(&mut **tc).await?;
+                tc.tracked(|c| Box::pin(sqlx::Connection::clear_cached_statements(c)))
+                    .await?;
                 path.scope(&mut tc).await?;
                 Ok(tc)
             }
@@ -3284,10 +3285,7 @@ pub(crate) async fn build_database_pool<DB: TenantDb>(
 ) -> Result<crate::sql::DbPool<DB>, TenancyError> {
     let opts = tenant_pool_options::<DB>(config, config.database_pool_max_connections, min);
     let url = ensure_sqlite_creates(url);
-    let pool = opts
-        .keep_one_open(crate::sql::in_memory_sqlite(&url))
-        .connect_with(DB::connect_options(&url)?)
-        .await?;
+    let pool = opts.connect_with(DB::connect_options(&url)?).await?;
     crate::sql::tag_tenant_database(&DB::into_pool(pool.clone()));
     Ok(pool)
 }

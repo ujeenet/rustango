@@ -105,8 +105,10 @@ lassen.
 | `pool_idle_ping_secs` | `RUSTANGO_DB_IDLE_PING_SECS` | 30 | Bei abgeschaltetem Ping wird eine Verbindung, die mindestens so lange untätig war, vor der Herausgabe angepingt. |
 
 Der Pool ist rustangos eigener (`rustango::sql::DbPool`), über den Treibern von
-sqlx. Eine Verbindung geht ohne Ping an ihn zurück; eine, deren Abfrage
-mittendrin abgebrochen wurde, wird stattdessen geschlossen.
+sqlx. Eine Verbindung geht ohne Ping an ihn zurück. Eine, deren Abfrage
+abgebrochen wurde, während der Treiber auf den Server wartete, wird
+stattdessen geschlossen; eine, die zwischen Zeilen eines Ergebnisses stehen
+blieb oder über ein bloßes `&mut *conn` lief, wird vorher gepingt.
 
 Einen Parameter nicht zu setzen ist nicht dasselbe, wie ihn auf null zu
 setzen. Nicht gesetzt heißt: *die Voreinstellung des Treibers gilt* —

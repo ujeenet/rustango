@@ -100,8 +100,10 @@ load.
 | `pool_idle_ping_secs` | `RUSTANGO_DB_IDLE_PING_SECS` | 30 | With the ping off, ping a connection idle at least this long before handing it out. |
 
 The pool is rustango's own (`rustango::sql::DbPool`), over sqlx's drivers. A
-connection goes back to it without a ping; one whose query was cancelled
-part way is closed instead, so the next caller never gets it.
+connection goes back to it without a ping. One whose query was cancelled
+while the driver waited on the server is closed instead, so the next caller
+never gets it; one left between rows of a result, or used through a bare
+`&mut *conn`, is pinged first.
 
 Leaving a knob unset is not the same as setting it to zero. Unset means
 *the driver's own default applies* — the behaviour you had before the

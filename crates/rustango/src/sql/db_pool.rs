@@ -3,8 +3,9 @@
 //!
 //! sqlx's own pool pings each connection when it goes back, which doubles
 //! the round trips of every query. This one returns a connection as it is,
-//! and keeps it safe another way: a connection whose operation did not
-//! finish (its future was dropped mid-query) is discarded, never reused.
+//! and keeps it safe another way: a connection whose query was dropped while
+//! the driver was mid-exchange is closed, never reused; one left between
+//! rows of a result is pinged (which drains it) before it goes back.
 //!
 //! ```ignore
 //! use rustango::sql::{PgPool, PgPoolOptions};
@@ -24,7 +25,7 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use futures_util::TryStreamExt as _;
 use sqlx::{ConnectOptions as _, Connection as _, Database, Either, Error, Execute, Executor};
-use sqlx_core::ext::async_stream::TryAsyncStream;
+use sqlx_core::ext::async_stream::{TryAsyncStream, Yielder};
 use sqlx_core::sql_str::{SqlSafeStr, SqlStr};
 use sqlx_core::transaction::TransactionManager;
 use tokio::sync::{Notify, Semaphore};
@@ -52,7 +53,6 @@ pub struct DbPoolOptions<DB: Database> {
     test_before_acquire: bool,
     idle_ping_after: Duration,
     after_connect: Option<AfterConnect<DB>>,
-    keep_one_open: bool,
 }
 
 impl<DB: Database> Clone for DbPoolOptions<DB> {
@@ -99,7 +99,6 @@ impl<DB: Database> DbPoolOptions<DB> {
             test_before_acquire: false,
             idle_ping_after: Duration::from_secs(30),
             after_connect: None,
-            keep_one_open: false,
         }
     }
 
@@ -110,7 +109,7 @@ impl<DB: Database> DbPoolOptions<DB> {
         self
     }
 
-    /// Connections kept open while idle.
+    /// Connections kept open while idle; capped at `max_connections`.
     #[must_use]
     pub fn min_connections(mut self, n: u32) -> Self {
         self.min_connections = n;
@@ -165,14 +164,6 @@ impl<DB: Database> DbPoolOptions<DB> {
         self
     }
 
-    /// Hold one connection open for the pool's life: an in-memory SQLite
-    /// database lives only while a connection to it does.
-    #[must_use]
-    pub(crate) fn keep_one_open(mut self, on: bool) -> Self {
-        self.keep_one_open = on;
-        self
-    }
-
     #[must_use]
     pub fn get_max_connections(&self) -> u32 {
         self.max_connections
@@ -213,8 +204,7 @@ impl<DB: Database> DbPoolOptions<DB> {
     /// # Errors
     /// A parse error, or as [`Self::connect_with`].
     pub async fn connect(self, url: &str) -> Result<DbPool<DB>, Error> {
-        let keep = self.keep_one_open || in_memory_sqlite(url);
-        self.keep_one_open(keep).connect_with(url.parse()?).await
+        self.connect_with(url.parse()?).await
     }
 
     /// Build the pool and open `min_connections` (at least one), so a
@@ -237,8 +227,7 @@ impl<DB: Database> DbPoolOptions<DB> {
     /// # Errors
     /// The URL's parse error.
     pub fn connect_lazy(self, url: &str) -> Result<DbPool<DB>, Error> {
-        let keep = self.keep_one_open || in_memory_sqlite(url);
-        Ok(self.keep_one_open(keep).connect_lazy_with(url.parse()?))
+        Ok(self.connect_lazy_with(url.parse()?))
     }
 
     /// Build the pool without connecting.
@@ -248,9 +237,11 @@ impl<DB: Database> DbPoolOptions<DB> {
     }
 }
 
-/// `true` for a SQLite URL whose database lives only in memory.
-pub(crate) fn in_memory_sqlite(url: &str) -> bool {
-    url.starts_with("sqlite:") && (url.contains(":memory:") || url.contains("mode=memory"))
+/// `true` for SQLite options whose database lives only in memory: it is
+/// gone once its last connection closes.
+fn in_memory<O: sqlx::ConnectOptions>(options: &O) -> bool {
+    let url = options.to_url_lossy();
+    url.scheme() == "sqlite" && url.query_pairs().any(|(k, v)| k == "mode" && v == "memory")
 }
 
 /// Open connections, counted on create and on drop.
@@ -296,6 +287,8 @@ struct Shared<DB: Database> {
     counts: Arc<Counts>,
     closed: AtomicBool,
     reaper: AtomicBool,
+    /// Holds one connection open for the pool's life (in-memory SQLite).
+    keep_one_open: bool,
     anchor: Mutex<Option<DB::Connection>>,
 }
 
@@ -326,6 +319,14 @@ impl<DB: Database> fmt::Debug for DbPool<DB> {
     }
 }
 
+/// The state while a stream waits on its consumer: a ping can drain it.
+fn drainable(before: State) -> State {
+    match before {
+        State::Busy => State::Busy,
+        State::Clean | State::Unchecked => State::Unchecked,
+    }
+}
+
 /// What a checked-out connection is known to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
@@ -338,8 +339,10 @@ enum State {
 }
 
 impl<DB: Database> DbPool<DB> {
-    fn build(options: DbPoolOptions<DB>, connect_options: ConnOptions<DB>) -> Self {
+    fn build(mut options: DbPoolOptions<DB>, connect_options: ConnOptions<DB>) -> Self {
+        options.min_connections = options.min_connections.min(options.max_connections);
         let max = options.max_connections as usize;
+        let keep_one_open = in_memory(&connect_options);
         Self {
             shared: Arc::new(Shared {
                 connect_options: std::sync::RwLock::new(Arc::new(connect_options)),
@@ -352,6 +355,7 @@ impl<DB: Database> DbPool<DB> {
                 }),
                 closed: AtomicBool::new(false),
                 reaper: AtomicBool::new(false),
+                keep_one_open,
                 anchor: Mutex::new(None),
             }),
         }
@@ -403,13 +407,20 @@ impl<DB: Database> DbPool<DB> {
             .unwrap_or_else(PoisonError::into_inner) = Arc::new(options);
     }
 
+    /// The `after_connect` hook, for a side pool on the same options.
+    #[cfg(all(feature = "sse", feature = "postgres"))]
+    pub(crate) fn after_connect_hook(&self) -> Option<AfterConnect<DB>> {
+        self.shared.options.after_connect.clone()
+    }
+
     /// The pool's sizing and timing.
     #[must_use]
     pub fn options(&self) -> &DbPoolOptions<DB> {
         &self.shared.options
     }
 
-    /// Open connections, idle or checked out.
+    /// Open connections, idle or checked out, and discarded ones still
+    /// closing; those hold no slot, so this can briefly pass the max.
     #[must_use]
     pub fn size(&self) -> u32 {
         self.shared.counts.size.load(Ordering::Acquire)
@@ -542,10 +553,6 @@ impl<DB: Database> DbPool<DB> {
         let shared = &self.shared;
         shared.closed.store(true, Ordering::Release);
         shared.permits.close();
-        let idle = std::mem::take(&mut *shared.lock_idle());
-        for i in idle {
-            close_gracefully::<DB>(i.live.raw).await;
-        }
         let anchor = shared
             .anchor
             .lock()
@@ -558,6 +565,13 @@ impl<DB: Database> DbPool<DB> {
             let changed = shared.counts.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
+            // A release racing the flag may still have pushed one.
+            let idle = std::mem::take(&mut *shared.lock_idle());
+            for i in idle {
+                let Live { raw, _counted, .. } = i.live;
+                close_gracefully::<DB>(raw).await;
+                drop(_counted);
+            }
             if shared.counts.size.load(Ordering::Acquire) == 0 {
                 return;
             }
@@ -602,34 +616,41 @@ impl<DB: Database> Shared<DB> {
                 .is_some_and(|max| idle.since.elapsed() >= max)
     }
 
-    /// Close `live` off the caller's path when a runtime is there to do it.
+    /// Close `live` off the caller's path; it counts in `size` until closed.
     fn retire(&self, live: Live<DB>) {
         let Live { raw, _counted, .. } = live;
-        drop(_counted);
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            rt.spawn(close_gracefully::<DB>(raw));
+            rt.spawn(async move {
+                close_gracefully::<DB>(raw).await;
+                drop(_counted);
+            });
         }
     }
 
     /// A finished connection goes back on the stack, then its permit.
     fn release(&self, live: Live<DB>) {
-        // A transaction left open (a raw `BEGIN`) must not reach the next borrower.
+        // Only a transaction begun through the pool shows here, not a raw `BEGIN`.
         let in_tx =
             <DB::TransactionManager as TransactionManager>::get_transaction_depth(&live.raw) > 0;
-        if self.is_closed() || self.too_old(&live) || in_tx {
-            self.retire(live);
-        } else {
-            self.lock_idle().push(Idle {
-                live,
-                since: Instant::now(),
-            });
+        if self.too_old(&live) || in_tx {
+            return self.retire(live);
         }
+        let mut idle = self.lock_idle();
+        // Under the lock: `close` drains after setting the flag, so none is stranded.
+        if self.is_closed() {
+            drop(idle);
+            return self.retire(live);
+        }
+        idle.push(Idle {
+            live,
+            since: Instant::now(),
+        });
     }
 
     /// A new connection, retried like sqlx's until `deadline` while the
     /// server refuses or is starting up.
     async fn open(&self, deadline: tokio::time::Instant) -> Result<DB::Connection, Error> {
-        if self.options.keep_one_open {
+        if self.keep_one_open {
             self.open_anchor(deadline).await?;
         }
         let mut backoff = Duration::from_millis(10);
@@ -680,7 +701,7 @@ impl<DB: Database> Shared<DB> {
             Err(_) => return Err(Error::PoolTimedOut),
         };
         let mut anchor = self.anchor.lock().unwrap_or_else(PoisonError::into_inner);
-        if anchor.is_none() {
+        if anchor.is_none() && !self.is_closed() {
             *anchor = Some(raw);
         }
         Ok(())
@@ -749,7 +770,8 @@ impl<DB: Database> Shared<DB> {
             close_gracefully::<DB>(raw).await;
             drop(_counted);
         }
-        while self.counts.size.load(Ordering::Acquire) < min && !self.is_closed() {
+        let max = self.options.max_connections;
+        while self.counts.size.load(Ordering::Acquire) < min.min(max) && !self.is_closed() {
             let Ok(permit) = self.permits.try_acquire() else {
                 return;
             };
@@ -775,8 +797,8 @@ impl<DB: Database> Shared<DB> {
 ///
 /// Queries run through `&mut DbConn` (or `&DbPool`) are tracked: one
 /// dropped mid-flight gets the connection discarded. Through a bare
-/// `&mut` driver connection they cannot be, so such a connection is
-/// pinged before it goes back.
+/// `&mut` driver connection (`&mut *conn`) they cannot be, so such a
+/// connection is pinged before it goes back: prefer `&mut conn`.
 pub struct DbConn<DB: Database> {
     live: Option<Live<DB>>,
     state: State,
@@ -799,22 +821,33 @@ impl<DB: Database> DbConn<DB> {
 
     /// Mark in flight; the returned state is restored by [`Self::settle`].
     fn start(&mut self) -> State {
-        let before = self.state;
-        if before == State::Clean {
-            self.state = State::Busy;
-        }
-        before
+        std::mem::replace(&mut self.state, State::Busy)
     }
 
     /// The operation ended: a database error leaves the protocol in step.
     fn settle<T>(&mut self, before: State, result: &Result<T, Error>) {
-        if matches!(result, Ok(_) | Err(Error::Database(_))) {
-            self.state = before;
-        }
+        self.state = match result {
+            Ok(_) | Err(Error::Database(_)) => before,
+            // Raised around the exchange, not inside it: a ping drains the rest.
+            Err(
+                Error::Encode(_)
+                | Error::Decode(_)
+                | Error::ColumnDecode { .. }
+                | Error::ColumnNotFound(_)
+                | Error::ColumnIndexOutOfBounds { .. }
+                | Error::TypeNotFound { .. }
+                | Error::RowNotFound
+                | Error::InvalidArgument(_),
+            ) => drainable(before),
+            Err(_) => State::Busy,
+        };
     }
 
     /// Discard this connection on drop instead of returning it, e.g.
     /// after changing session state the next borrower must not see.
+    ///
+    /// Also call it after a raw `BEGIN`: only a transaction begun through
+    /// [`Self::begin`] is seen, and rolled back or discarded, on release.
     pub fn close_on_drop(&mut self) {
         self.state = State::Busy;
     }
@@ -824,7 +857,6 @@ impl<DB: Database> DbConn<DB> {
     ///
     /// # Errors
     /// `op`'s error.
-    #[cfg_attr(not(all(feature = "tenancy", feature = "postgres")), allow(dead_code))]
     pub(crate) async fn tracked<T, F>(&mut self, op: F) -> Result<T, Error>
     where
         F: for<'a> FnOnce(&'a mut DB::Connection) -> BoxFuture<'a, Result<T, Error>>,
@@ -907,7 +939,7 @@ impl<DB: Database> Drop for DbConn<DB> {
                     }
                     drop(live);
                 }
-                State::Busy => drop(live),
+                State::Busy => self.pool.retire(live),
             }
         }
         self.pool.permits.add_permits(1);
@@ -1090,19 +1122,7 @@ where
         let pool = self.clone();
         Box::pin(TryAsyncStream::new(move |yielder| async move {
             let mut conn = pool.acquire().await?;
-            conn.state = State::Busy;
-            let result = {
-                let mut s = conn.raw_mut().fetch_many(query);
-                loop {
-                    match s.try_next().await {
-                        Ok(Some(v)) => yielder.r#yield(v).await,
-                        Ok(None) => break Ok(()),
-                        Err(e) => break Err(e),
-                    }
-                }
-            };
-            conn.settle(State::Clean, &result);
-            result
+            stream_steps(&mut conn, query, yielder).await
         }))
     }
 
@@ -1116,9 +1136,9 @@ where
         let pool = self.clone();
         Box::pin(async move {
             let mut conn = pool.acquire().await?;
-            conn.state = State::Busy;
+            let before = conn.start();
             let result = conn.raw_mut().fetch_optional(query).await;
-            conn.settle(State::Clean, &result);
+            conn.settle(before, &result);
             result
         })
     }
@@ -1134,9 +1154,9 @@ where
         let pool = self.clone();
         Box::pin(async move {
             let mut conn = pool.acquire().await?;
-            conn.state = State::Busy;
+            let before = conn.start();
             let result = conn.raw_mut().prepare_with(sql, parameters).await;
-            conn.settle(State::Clean, &result);
+            conn.settle(before, &result);
             result
         })
     }
@@ -1146,9 +1166,9 @@ where
         let pool = self.clone();
         Box::pin(async move {
             let mut conn = pool.acquire().await?;
-            conn.state = State::Busy;
+            let before = conn.start();
             let result = conn.raw_mut().describe(sql).await;
-            conn.settle(State::Clean, &result);
+            conn.settle(before, &result);
             result
         })
     }
@@ -1167,20 +1187,44 @@ where
     E: 'q + Execute<'q, DB>,
 {
     Box::pin(TryAsyncStream::new(move |yielder| async move {
-        let before = conn.start();
-        let result = {
-            let mut s = conn.raw_mut().fetch_many(query);
-            loop {
-                match s.try_next().await {
-                    Ok(Some(v)) => yielder.r#yield(v).await,
-                    Ok(None) => break Ok(()),
-                    Err(e) => break Err(e),
-                }
-            }
-        };
-        conn.settle(before, &result);
-        result
+        stream_steps(conn, query, yielder).await
     }))
+}
+
+/// Run `query`, yielding each step. `Busy` only while the driver is
+/// awaited: a consumer that stops between rows leaves a drainable connection.
+async fn stream_steps<'q, DB, E>(
+    conn: &mut DbConn<DB>,
+    query: E,
+    yielder: Yielder<Either<DB::QueryResult, DB::Row>>,
+) -> Result<(), Error>
+where
+    DB: Database,
+    for<'a> &'a mut DB::Connection: Executor<'a, Database = DB>,
+    E: 'q + Execute<'q, DB>,
+{
+    let before = conn.start();
+    let result = {
+        let DbConn { live, state, .. } = &mut *conn;
+        let mut s = live
+            .as_mut()
+            .expect("a checked-out connection")
+            .raw
+            .fetch_many(query);
+        loop {
+            *state = State::Busy;
+            match s.try_next().await {
+                Ok(Some(v)) => {
+                    *state = drainable(before);
+                    yielder.r#yield(v).await;
+                }
+                Ok(None) => break Ok(()),
+                Err(e) => break Err(e),
+            }
+        }
+    };
+    conn.settle(before, &result);
+    result
 }
 
 macro_rules! conn_executor {

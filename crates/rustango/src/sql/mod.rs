@@ -251,8 +251,6 @@ pub mod __macro_internals {
     }
 }
 
-#[cfg(feature = "tenancy")]
-pub(crate) use db_pool::in_memory_sqlite;
 pub use db_pool::{DbConn, DbPool, DbPoolOptions, DbTx};
 /// The per-dialect binders, so nothing outside `executor` copies them.
 #[cfg(feature = "mysql")]

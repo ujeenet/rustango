@@ -2,7 +2,7 @@ impl PostViewSet {
     /// Build an `axum::Router` with the six standard REST endpoints
     /// for this ViewSet, mounted at `prefix`.
     ///
-    /// Accepts any backend's pool — a `sqlx::PgPool`,
+    /// Accepts any backend's pool — a `rustango::sql::PgPool`,
     /// `SqlitePool`, `MySqlPool`, or the [`rustango::sql::Pool`]
     /// enum — because they all `Into<Pool>` (#1273). This is why
     /// the derive no longer names `PgPool`, which would not

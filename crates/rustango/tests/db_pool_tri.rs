@@ -62,6 +62,15 @@ const MARK: &str = "CREATE TEMPORARY TABLE pool_mark (x INT)";
 /// Errors on any connection but the one [`MARK`] ran on.
 const SAME_CONN: &str = "SELECT x FROM pool_mark";
 
+/// A discarded connection counts in `size` until its close finishes.
+async fn settles<DB: sqlx::Database>(p: &DbPool<DB>, want: u32) {
+    let t = Instant::now();
+    while p.size() != want && t.elapsed() < Duration::from_secs(8) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(p.size(), want, "open connections");
+}
+
 /// A query dropped mid-flight: its connection is discarded, and the next
 /// query neither waits behind it nor runs on it.
 async fn a_cancelled_query_discards_its_connection(pool: &Pool) {
@@ -74,7 +83,6 @@ async fn a_cancelled_query_discards_its_connection(pool: &Pool) {
         )
         .await;
         assert!(cut.is_err(), "the slow query finished early");
-        assert_eq!(small.size(), 0, "the cancelled connection went back");
         let t = Instant::now();
         sqlx::query("SELECT 1").execute(&small).await.unwrap();
         assert!(
@@ -86,6 +94,7 @@ async fn a_cancelled_query_discards_its_connection(pool: &Pool) {
             sqlx::query(SAME_CONN).fetch_all(&small).await.is_err(),
             "the next query ran on the cancelled connection"
         );
+        settles(&small, 1).await;
         small.close().await;
     });
 }
@@ -95,6 +104,7 @@ async fn a_cancelled_query_on_a_held_connection_discards_it(pool: &Pool) {
     typed!(pool, |p, slow| {
         let small = one_conn!(p);
         let mut conn = small.acquire().await.unwrap();
+        sqlx::query(MARK).execute(&mut conn).await.unwrap();
         let cut = tokio::time::timeout(
             Duration::from_millis(300),
             sqlx::query(slow).execute(&mut conn),
@@ -102,8 +112,115 @@ async fn a_cancelled_query_on_a_held_connection_discards_it(pool: &Pool) {
         .await;
         assert!(cut.is_err(), "the slow query finished early");
         drop(conn);
-        assert_eq!(small.size(), 0, "the cancelled connection went back");
+        assert!(
+            sqlx::query(SAME_CONN).fetch_all(&small).await.is_err(),
+            "the next query ran on the cancelled connection"
+        );
+        settles(&small, 1).await;
         small.close().await;
+    });
+}
+
+/// Raw driver use first does not hide a later cancel: still discarded.
+async fn a_cancel_after_raw_use_discards_the_connection(pool: &Pool) {
+    typed!(pool, |p, slow| {
+        let small = one_conn!(p);
+        let mut conn = small.acquire().await.unwrap();
+        sqlx::query(MARK).execute(&mut *conn).await.unwrap();
+        let cut = tokio::time::timeout(
+            Duration::from_millis(300),
+            sqlx::query(slow).execute(&mut conn),
+        )
+        .await;
+        assert!(cut.is_err(), "the slow query finished early");
+        drop(conn);
+        assert!(
+            sqlx::query(SAME_CONN).fetch_all(&small).await.is_err(),
+            "the cancelled connection was pinged and reused"
+        );
+        small.close().await;
+    });
+}
+
+/// A stream dropped between rows, or stopped by a decode error, is
+/// drained and kept, not discarded.
+async fn a_stream_dropped_between_rows_keeps_its_connection(pool: &Pool) {
+    use futures_util::TryStreamExt as _;
+    typed!(pool, |p, _slow| {
+        let small = one_conn!(p);
+        sqlx::query(MARK).execute(&small).await.unwrap();
+        sqlx::query("INSERT INTO pool_mark (x) VALUES (1), (2), (3)")
+            .execute(&small)
+            .await
+            .unwrap();
+        let first = sqlx::query(SAME_CONN)
+            .fetch(&small)
+            .try_next()
+            .await
+            .unwrap();
+        assert!(first.is_some());
+        let rows = sqlx::query(SAME_CONN).fetch_all(&small).await;
+        assert_eq!(rows.expect("the connection was kept").len(), 3);
+        let bad = sqlx::query_as::<_, (String,)>(SAME_CONN)
+            .fetch_all(&small)
+            .await;
+        assert!(bad.is_err(), "an INT column decoded as text");
+        let rows = sqlx::query(SAME_CONN).fetch_all(&small).await;
+        assert_eq!(rows.expect("kept after a decode error").len(), 3);
+        assert_eq!(small.size(), 1);
+        small.close().await;
+    });
+}
+
+/// `min_connections` above `max_connections` is capped, not waited for.
+async fn min_above_max_is_capped(pool: &Pool) {
+    typed!(pool, |p, _slow| {
+        let small = options(p)
+            .max_connections(2)
+            .min_connections(5)
+            .acquire_timeout(Duration::from_secs(2))
+            .connect_with((*p.connect_options()).clone())
+            .await
+            .expect("connect with min above max");
+        assert_eq!(small.options().get_min_connections(), 2);
+        assert!(small.size() <= 2, "{}", small.size());
+        small.close().await;
+    });
+}
+
+/// `close` returns while connections come back on other threads.
+async fn close_returns_while_connections_come_back(pool: &Pool) {
+    typed!(pool, |p, _slow| {
+        for _ in 0..30 {
+            let small = options(p)
+                .max_connections(6)
+                .connect_with((*p.connect_options()).clone())
+                .await
+                .unwrap();
+            let mut held = Vec::new();
+            for _ in 0..6 {
+                held.push(small.acquire().await.unwrap());
+            }
+            let go = std::sync::Arc::new(std::sync::Barrier::new(held.len() + 1));
+            let threads: Vec<_> = held
+                .into_iter()
+                .map(|c| {
+                    let go = go.clone();
+                    std::thread::spawn(move || {
+                        go.wait();
+                        drop(c);
+                    })
+                })
+                .collect();
+            go.wait();
+            tokio::time::timeout(Duration::from_secs(10), small.close())
+                .await
+                .expect("close hung on a connection released as it ran");
+            for t in threads {
+                t.join().unwrap();
+            }
+            assert_eq!((small.size(), small.num_idle()), (0, 0));
+        }
     });
 }
 
@@ -260,6 +377,10 @@ tri_dialect_test! {
     scenarios: [
         a_cancelled_query_discards_its_connection,
         a_cancelled_query_on_a_held_connection_discards_it,
+        a_cancel_after_raw_use_discards_the_connection,
+        a_stream_dropped_between_rows_keeps_its_connection,
+        min_above_max_is_capped,
+        close_returns_while_connections_come_back,
         a_finished_query_keeps_its_connection,
         a_dropped_transaction_rolls_back,
         an_exhausted_pool_times_out,
@@ -288,7 +409,6 @@ async fn an_in_memory_database_outlives_a_discarded_connection() {
     )
     .await;
     assert!(cut.is_err(), "the slow query finished early");
-    assert_eq!(small.size(), 0, "the cancelled connection went back");
     sqlx::query("SELECT id FROM kept")
         .fetch_all(&small)
         .await

@@ -31,7 +31,8 @@ async fn tx_rollback<DB: sqlx::Database>(c: &mut DB::Connection) -> Result<(), s
     DB::TransactionManager::rollback(c).await
 }
 
-/// [`tx_depth`] or one of the `tx_*` ops on a [`PoolConn`]'s driver connection.
+/// [`tx_depth`] or one of the `tx_*` ops on a [`PoolConn`]'s driver
+/// connection; an op cancelled part way gets the connection discarded.
 macro_rules! held_tx {
     ($conn:expr, depth) => {
         match &$conn.conn {
@@ -46,11 +47,11 @@ macro_rules! held_tx {
     ($conn:expr, $op:ident) => {
         match &mut $conn.conn {
             #[cfg(feature = "postgres")]
-            PooledConn::Postgres(c) => $op::<sqlx::Postgres>(&mut **c).await,
+            PooledConn::Postgres(c) => c.tracked(|c| Box::pin($op::<sqlx::Postgres>(c))).await,
             #[cfg(feature = "mysql")]
-            PooledConn::Mysql(c) => $op::<sqlx::MySql>(&mut **c).await,
+            PooledConn::Mysql(c) => c.tracked(|c| Box::pin($op::<sqlx::MySql>(c))).await,
             #[cfg(feature = "sqlite")]
-            PooledConn::Sqlite(c) => $op::<sqlx::Sqlite>(&mut **c).await,
+            PooledConn::Sqlite(c) => c.tracked(|c| Box::pin($op::<sqlx::Sqlite>(c))).await,
         }
     };
 }
@@ -306,7 +307,7 @@ impl Guard {
 }
 
 /// What the `_on` query methods run on: `&mut PoolConn`, `&mut PoolTx`,
-/// `&Pool`, or any Postgres sqlx executor (`&PgPool`, `&mut PgConnection`).
+/// `&Pool`, or a Postgres executor (`&PgPool`, `&mut DbConn`, `&mut PgConnection`).
 /// Sealed.
 pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
     #[doc(hidden)]
@@ -1363,6 +1364,15 @@ pg_executor!(
 );
 pg_executor!(
     &'c mut sqlx::PgConnection,
+    |me| {
+        let _ = me;
+        None
+    },
+    None
+);
+// Through the pool's connection, not its driver one, so a cancel is tracked.
+pg_executor!(
+    &'c mut crate::sql::DbConn<sqlx::Postgres>,
     |me| {
         let _ = me;
         None

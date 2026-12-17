@@ -332,7 +332,6 @@ impl Pool {
                 let opts = sqlite_connect_options(url).map_err(ConnectFail::Pool)?;
                 let pool = super::SqlitePoolOptions::new()
                     .acquire_timeout(timeout)
-                    .keep_one_open(super::db_pool::in_memory_sqlite(url))
                     .connect_with(opts)
                     .await
                     .map_err(|e| ConnectFail::Driver(ConnectDiagnosis::of(url, &e)))?;
@@ -737,7 +736,6 @@ impl Pool {
     pub async fn connect_sqlite(url: &str) -> Result<super::SqlitePool, PoolError> {
         let opts = sqlite_connect_options(url)?;
         tuned(super::SqlitePoolOptions::new())
-            .keep_one_open(super::db_pool::in_memory_sqlite(url))
             .connect_with(opts)
             .await
             .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))
@@ -750,9 +748,7 @@ impl Pool {
     #[cfg(feature = "sqlite")]
     pub fn connect_sqlite_lazy(url: &str) -> Result<super::SqlitePool, PoolError> {
         let opts = sqlite_connect_options(url)?;
-        Ok(tuned(super::SqlitePoolOptions::new())
-            .keep_one_open(super::db_pool::in_memory_sqlite(url))
-            .connect_lazy_with(opts))
+        Ok(tuned(super::SqlitePoolOptions::new()).connect_lazy_with(opts))
     }
 
     // ---- internal connect helpers ----
