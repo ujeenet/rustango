@@ -1304,13 +1304,21 @@ impl TenantAccounts<'_> {
 }
 
 /// Whether `user_id` holds any role (even one with no permission yet) or
-/// permission; a read error counts as yes.
+/// permission; a read error counts as yes. Under an app source that replaces
+/// the framework tables, only its codenames count: leftover roles mean nothing.
 async fn holds_permissions(pool: &Pool, user_id: i64) -> bool {
+    use crate::core::Model as _;
     use crate::sql::ExistsPool as _;
-    let has_role = crate::auth::permissions::UserRole::objects()
-        .filter("user_id", user_id)
-        .exists(pool)
-        .await;
+    let roles_count =
+        !crate::auth::grants::managed_elsewhere(crate::auth::permissions::UserRole::SCHEMA.table);
+    let has_role = if roles_count {
+        crate::auth::permissions::UserRole::objects()
+            .filter("user_id", user_id)
+            .exists(pool)
+            .await
+    } else {
+        Ok(false)
+    };
     if !matches!(has_role, Ok(false)) {
         return true;
     }

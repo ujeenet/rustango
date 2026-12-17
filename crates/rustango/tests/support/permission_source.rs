@@ -120,6 +120,33 @@ pub async fn user(pool: &Pool, active: bool, superuser: bool) -> UserId {
     u.user_id().expect("pk")
 }
 
+/// A new active, non-superuser user with an email.
+pub async fn user_with_email(pool: &Pool) -> UserId {
+    let name = unique("psrcm");
+    let mut u = rustango::auth::User::new(name.clone(), "");
+    u.email = Some(format!("{name}@example.com"));
+    u.insert(pool).await.expect("user");
+    u.user_id().expect("pk")
+}
+
+/// A framework role with `uid` as member, written straight through the ORM.
+pub async fn framework_role(pool: &Pool, uid: UserId) {
+    let mut role = rustango::auth::permissions::Role {
+        id: Auto::default(),
+        name: unique("psrc_role"),
+        description: String::new(),
+        data: serde_json::json!({}),
+        managed: false,
+    };
+    role.insert(pool).await.expect("framework role");
+    let mut member = rustango::auth::permissions::UserRole {
+        id: Auto::default(),
+        user_id: uid.get(),
+        role_id: *role.id.get().expect("pk"),
+    };
+    member.insert(pool).await.expect("framework membership");
+}
+
 /// An app-table grant.
 pub async fn app_grant(pool: &Pool, uid: UserId, codename: &str) {
     let mut g = AppGrant {

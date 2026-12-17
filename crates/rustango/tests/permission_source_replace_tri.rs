@@ -150,12 +150,42 @@ async fn sso_roles_are_refused<DB: TenantDb>(tt: &TwoTenants<DB>) {
 #[cfg(not(feature = "sso"))]
 async fn sso_roles_are_refused<DB: TenantDb>(_: &TwoTenants<DB>) {}
 
+/// Email linking counts the source's grants; a leftover framework role makes nobody privileged.
+#[cfg(feature = "sso")]
+async fn email_link_counts_source_grants<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    use rustango::testkit::sso_check::{tenant_providers, Refusal};
+    let pool = prepare(tt).await;
+    let mut p = rustango::auth::sso::SsoProvider::new("psrcmail", "oidc", "cid", "secret");
+    p.issuer_url = Some("https://idp.example".into());
+    p.allow_email_link = true;
+    p.insert(&pool).await.expect("provider");
+    let only_privileged = || async {
+        let found = tenant_providers(&pool).await.expect("scan");
+        found
+            .iter()
+            .any(|s| s.slug == "psrcmail" && s.why == Refusal::OnlyPrivileged)
+    };
+    let staff = user_with_email(&pool).await;
+    app_grant(&pool, staff, "psrc_doc.view").await;
+    assert!(
+        only_privileged().await,
+        "a source grant makes a user privileged"
+    );
+    let member = user_with_email(&pool).await;
+    framework_role(&pool, member).await;
+    assert!(!only_privileged().await, "a leftover role grants nothing");
+}
+
+#[cfg(not(feature = "sso"))]
+async fn email_link_counts_source_grants<DB: TenantDb>(_: &TwoTenants<DB>) {}
+
 rustango::two_tenants_test! {
     scenarios: [
         grant_writers_are_refused,
         admin_grant_tables_are_read_only,
         leftover_rows_are_cleared,
         sso_roles_are_refused,
+        email_link_counts_source_grants,
         only_the_app_table_counts,
         inactive_user_asks_no_source,
         superuser_comes_from_the_user_row,

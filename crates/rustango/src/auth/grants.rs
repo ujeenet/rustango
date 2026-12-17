@@ -87,18 +87,17 @@ pub use source::{
 pub use read::HolderKind;
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 pub(crate) use read::{
-    all_grant_tables, is_grant_table, managed_elsewhere, writable, Holder, ReadError,
-    RequestPerms,
+    all_grant_tables, is_grant_table, managed_elsewhere, writable, Holder, ReadError, RequestPerms,
 };
 
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 mod guard;
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 pub use guard::GrantRefusal;
-#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
-pub(crate) use guard::{only_managed, AdminGrantWrite, By, GrantCheckError, NamedRole};
 #[cfg(feature = "tenancy")]
 pub(crate) use guard::{check_grants, GrantChange};
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+pub(crate) use guard::{only_managed, AdminGrantWrite, By, GrantCheckError, NamedRole};
 
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 mod read {

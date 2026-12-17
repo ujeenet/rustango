@@ -2536,70 +2536,71 @@ pub(crate) async fn create_submit(
     // MySQL breaks two claims of one free value with a deadlock: retry once.
     #[cfg(feature = "tenancy")]
     let mut retry = claims.retries();
-    let (mut tx, pk, deferred) =
-        loop {
-            let mut tx = match crate::sql::write_tx(&state.pool).await {
-                Ok(tx) => tx,
-                Err(e) => return Ok(refused(write_error(model, &e)).await),
-            };
-            let written = crate::orm::audit::insert_one_with_entry_tx(
-                &mut tx,
-                &query,
-                pk_field,
-                |pk| {
-                    let pk = pk.to_display_string();
-                    super::audit::admin_audit_entry(
-                        model,
-                        &pk,
-                        crate::orm::audit::AuditOp::Create,
-                        &audit_form,
-                    )
-                },
-                emit,
-            )
-            .await;
-            let (pk, deferred) = match written {
-                Ok(w) => w,
-                Err(e) => {
-                    rollback_quietly(tx, model.table).await;
-                    #[cfg(feature = "tenancy")]
-                    if std::mem::take(&mut retry) && e.is_deadlock() {
-                        continue;
-                    }
-                    return Ok(refused(write_error(model, &e)).await);
-                }
-            };
-            #[cfg(feature = "tenancy")]
-            if let Err(e) = claims.after_write(&mut tx, &pk).await {
+    let (mut tx, pk, deferred) = loop {
+        let mut tx = match crate::sql::write_tx(&state.pool).await {
+            Ok(tx) => tx,
+            Err(e) => return Ok(refused(write_error(model, &e)).await),
+        };
+        let written = crate::orm::audit::insert_one_with_entry_tx(
+            &mut tx,
+            &query,
+            pk_field,
+            |pk| {
+                let pk = pk.to_display_string();
+                super::audit::admin_audit_entry(
+                    model,
+                    &pk,
+                    crate::orm::audit::AuditOp::Create,
+                    &audit_form,
+                )
+            },
+            emit,
+        )
+        .await;
+        let (pk, deferred) = match written {
+            Ok(w) => w,
+            Err(e) => {
                 rollback_quietly(tx, model.table).await;
+                #[cfg(feature = "tenancy")]
                 if std::mem::take(&mut retry) && e.is_deadlock() {
                     continue;
                 }
-                return Ok(refused(claim_refusal(model, e)).await);
+                return Ok(refused(write_error(model, &e)).await);
             }
-            // Roles and grants: only what the user holds, never their own.
-            #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
-            {
-                let pks = std::slice::from_ref(&pk);
-                let judged =
-                    match crate::auth::grants::AdminGrantWrite::before(&mut tx, model, &[], &|| state.codename_catalog())
-                        .await
-                    {
-                        Ok(w) => w.check(&mut tx, grantor(&state, &parts), pks).await,
-                        Err(e) => Err(e.into()),
-                    };
-                if let Err(e) = judged {
-                    rollback_quietly(tx, model.table).await;
-                    return match grant_refusal(model, e) {
-                        AdminError::GrantRefused { refusal, .. } => {
-                            Ok(refused(refusal.to_string()).await)
-                        }
-                        e => Err(e),
-                    };
-                }
-            }
-            break (tx, pk, deferred);
         };
+        #[cfg(feature = "tenancy")]
+        if let Err(e) = claims.after_write(&mut tx, &pk).await {
+            rollback_quietly(tx, model.table).await;
+            if std::mem::take(&mut retry) && e.is_deadlock() {
+                continue;
+            }
+            return Ok(refused(claim_refusal(model, e)).await);
+        }
+        // Roles and grants: only what the user holds, never their own.
+        #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+        {
+            let pks = std::slice::from_ref(&pk);
+            let judged =
+                match crate::auth::grants::AdminGrantWrite::before(&mut tx, model, &[], &|| {
+                    state.codename_catalog()
+                })
+                .await
+                {
+                    Ok(w) => w.check(&mut tx, grantor(&state, &parts), pks).await,
+                    Err(e) => Err(e.into()),
+                };
+            if let Err(e) = judged {
+                rollback_quietly(tx, model.table).await;
+                return match grant_refusal(model, e) {
+                    AdminError::GrantRefused { refusal, .. } => {
+                        Ok(refused(refusal.to_string()).await)
+                    }
+                    e => Err(e),
+                };
+            }
+        }
+        break (tx, pk, deferred);
+    };
     match admits_written(
         &mut tx,
         &parts,
@@ -3929,12 +3930,9 @@ pub(crate) async fn action_submit(
     let entries = entries_for(&before_rows, &row_pks);
     #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
     let grants =
-        match crate::auth::grants::AdminGrantWrite::before(
-            &mut tx,
-            model,
-            &pk_values,
-            &|| state.codename_catalog(),
-        )
+        match crate::auth::grants::AdminGrantWrite::before(&mut tx, model, &pk_values, &|| {
+            state.codename_catalog()
+        })
         .await
         {
             Ok(w) => w,

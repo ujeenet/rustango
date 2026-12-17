@@ -337,9 +337,16 @@ impl AdminGrantWrite {
         };
         let after = grant_rows(tx, model, after_pks).await?;
         if let Some(known) = &self.known {
-            let was: BTreeSet<String> = self.before.iter().filter_map(|r| text(r, "codename")).collect();
+            let was: BTreeSet<String> = self
+                .before
+                .iter()
+                .filter_map(|r| text(r, "codename"))
+                .collect();
             let new = after.iter().filter_map(|r| text(r, "codename"));
-            if let Some(codename) = new.filter(|c| !was.contains(c)).find(|c| !known.contains(c)) {
+            if let Some(codename) = new
+                .filter(|c| !was.contains(c))
+                .find(|c| !known.contains(c))
+            {
                 return Err(GrantRefusal::UnknownCodename { codename }.into());
             }
         }
