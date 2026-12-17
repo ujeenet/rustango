@@ -95,6 +95,8 @@ pub struct QuerySet<T: Model> {
     disable_all_global_scopes: bool,
     /// Which rows of a soft-delete model this queryset reads.
     trashed: Trashed,
+    /// `T::SCHEMA`, or a runtime model's schema behind a marker type.
+    model: &'static ModelSchema,
     _model: PhantomData<fn() -> T>,
 }
 
@@ -248,6 +250,7 @@ impl<T: Model> Clone for QuerySet<T> {
             disabled_global_scopes: self.disabled_global_scopes.clone(),
             disable_all_global_scopes: self.disable_all_global_scopes,
             trashed: self.trashed,
+            model: self.model,
             _model: std::marker::PhantomData,
         }
     }
@@ -275,7 +278,17 @@ impl<T: Model> QuerySet<T> {
             disabled_global_scopes: Vec::new(),
             disable_all_global_scopes: false,
             trashed: Trashed::Scoped,
+            model: T::SCHEMA,
             _model: PhantomData,
+        }
+    }
+
+    /// A queryset over a runtime model's schema; `T` is only a marker.
+    #[cfg(feature = "dyn_models")]
+    pub(crate) fn for_schema(model: &'static ModelSchema) -> Self {
+        Self {
+            model,
+            ..Self::new()
         }
     }
 
@@ -321,12 +334,12 @@ impl<T: Model> QuerySet<T> {
             if self.trashed != Trashed::Scoped {
                 skip.push(crate::core::GlobalScope::SOFT_DELETE);
             }
-            let scopes = T::SCHEMA.global_scope_exprs(&skip);
+            let scopes = self.model.global_scope_exprs(&skip);
             prefixed.extend(scopes.into_iter().map(PendingFilter::Expr));
         }
         let explicit = match self.trashed {
-            Trashed::Hidden => T::SCHEMA.liveness(false),
-            Trashed::Only => T::SCHEMA.liveness(true),
+            Trashed::Hidden => self.model.liveness(false),
+            Trashed::Only => self.model.liveness(true),
             Trashed::Scoped | Trashed::Included => None,
         };
         prefixed.extend(explicit.map(PendingFilter::Resolved));
@@ -338,7 +351,7 @@ impl<T: Model> QuerySet<T> {
 
     /// UPDATE/DELETE carry no set operation or join; dropping one widens the write.
     fn refuse_unwritable_shape(&self) -> Result<(), QueryError> {
-        let model = T::SCHEMA.name;
+        let model = self.model.name;
         if !self.compound.is_empty() {
             return Err(QueryError::SetOperationDml { model });
         }
@@ -690,7 +703,7 @@ impl<T: Model> QuerySet<T> {
     /// twice does not duplicate the entries.
     #[must_use]
     pub fn with_default_order(mut self) -> Self {
-        let model = T::SCHEMA;
+        let model = self.model;
         // Build the new entries first so we can pre-pend them.
         let new_entries: Vec<PendingOrderItem> = model
             .default_order
@@ -736,7 +749,7 @@ impl<T: Model> QuerySet<T> {
     /// OFFSET page through a stable sequence.
     #[must_use]
     pub(crate) fn ordered_or_by_pk(self) -> Self {
-        match T::SCHEMA.primary_key() {
+        match self.model.primary_key() {
             Some(pk) if self.order_by.is_empty() => self.reorder(&[(pk.name, false)]),
             _ => self,
         }
@@ -1357,7 +1370,7 @@ impl<T: Model> QuerySet<T> {
     /// [`QueryError::UnknownField`] (field `"<pk>"`) at compile time.
     #[must_use]
     pub fn where_key(self, pk: impl Into<SqlValue>) -> Self {
-        match T::SCHEMA.primary_key() {
+        match self.model.primary_key() {
             Some(f) => self.filter_op(f.name, Op::Eq, pk.into().fit_integer(f.ty)),
             None => self.with_pending_error(QueryError::UnknownField {
                 model: T::SCHEMA.name,
@@ -1379,7 +1392,7 @@ impl<T: Model> QuerySet<T> {
     /// Errors as [`Self::where_key`] when the model carries no PK.
     #[must_use]
     pub fn where_key_not(self, pk: impl Into<SqlValue>) -> Self {
-        match T::SCHEMA.primary_key() {
+        match self.model.primary_key() {
             Some(f) => self.filter_op(f.name, Op::Ne, pk.into().fit_integer(f.ty)),
             None => self.with_pending_error(QueryError::UnknownField {
                 model: T::SCHEMA.name,
@@ -1955,7 +1968,7 @@ impl<T: Model> QuerySet<T> {
 
     /// `true` when this queryset skips the soft-deleted rows of its model.
     pub(crate) fn hides_trashed(&self) -> bool {
-        T::SCHEMA.soft_delete_column.is_some()
+        self.model.soft_delete_column.is_some()
             && match self.trashed {
                 Trashed::Hidden => true,
                 Trashed::Scoped => {
@@ -2018,7 +2031,7 @@ impl<T: Model> QuerySet<T> {
         // resolver cannot tell a scope filter from a user filter.
         self.apply_global_scopes();
         self.apply_reverse();
-        let model: &'static ModelSchema = T::SCHEMA;
+        let model: &'static ModelSchema = self.model;
         // Lower relation-spanning lookups (`author__name`) into aliased
         // predicates plus their FK-chain JOINs before resolving the
         // WHERE. Those JOINs merge into the select_related set below.
@@ -2227,7 +2240,7 @@ impl<T: Model> QuerySet<T> {
     /// in `.only(...)`. An empty list returns every scalar column.
     #[must_use]
     pub fn defer(self, cols: &[&'static str]) -> ValuesQuerySet<T> {
-        let model = T::SCHEMA;
+        let model = self.model;
         let exclude: std::collections::HashSet<&'static str> = cols.iter().copied().collect();
         let projection: Vec<&'static str> = model
             .scalar_fields()
@@ -2261,7 +2274,7 @@ impl<T: Model> QuerySet<T> {
         self.apply_global_scopes();
         self.apply_reverse();
         self.refuse_unwritable_shape()?;
-        let model: &'static ModelSchema = T::SCHEMA;
+        let model: &'static ModelSchema = self.model;
         let where_clause = resolve_pending(model, self.pending)?;
         // `.none().delete()` must delete nothing. An `IS NULL` test on
         // the NOT NULL primary key makes sure no row matches.
@@ -2864,7 +2877,7 @@ pub(crate) fn date_compare_op(suffix: &str) -> Option<Op> {
 
 /// Whether `seg` starts a lookup suffix (`isnull`, `gt`, `year`, …), read
 /// from [`parse_lookup`]'s own table. A wrong-shaped probe value still counts.
-fn is_lookup_suffix(seg: &str) -> bool {
+pub(crate) fn is_lookup_suffix(seg: &str) -> bool {
     !matches!(
         parse_lookup(&format!("f__{seg}"), SqlValue::Null),
         Ok(ParsedLookup::RelationSpan { .. })

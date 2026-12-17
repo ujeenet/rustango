@@ -456,6 +456,7 @@ jobs:
       # exists to prevent. Executing also costs almost nothing here,
       # since these are lib unit tests with no database.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite --lib
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,dyn_models --lib
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features postgres --lib
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features mysql --lib
       - name: Failed tests as annotations

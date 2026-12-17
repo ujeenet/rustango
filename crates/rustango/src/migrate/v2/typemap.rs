@@ -655,7 +655,9 @@ mod live_tests {
                 assert_eq!(read, expected, "{kind:?} {ty:?} as {}", c.raw_type);
             }
             let v = mapped(&pool, &t, "v40").unwrap();
-            assert_eq!((v.ty, v.max_length), (F::String, Some(40)), "{kind:?}");
+            // SQLite's emitter writes TEXT without a length.
+            let len = (kind != DialectKind::Sqlite).then_some(40);
+            assert_eq!((v.ty, v.max_length), (F::String, len), "{kind:?}");
             drop_table(&pool, "dyn_tm").await;
         }
     }

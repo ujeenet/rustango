@@ -82,13 +82,13 @@ pub(crate) struct CellDecode {
 }
 
 impl CellDecode {
-    const LENIENT: Self = Self {
+    pub(crate) const LENIENT: Self = Self {
         json: json_as_is,
         on_bad: OnBadCell::Null,
     };
 
     /// A bad cell is an error; JSON cells untouched (engine v2 data steps).
-    const STRICT: Self = Self {
+    pub(crate) const STRICT: Self = Self {
         json: json_as_is,
         on_bad: OnBadCell::Fail,
     };
@@ -131,6 +131,7 @@ fn row_to_json_generic<'r, R>(
     fields: &[&'static crate::core::FieldSchema],
     uuid_cell: fn(&'r R, &str) -> Result<uuid::Uuid, sqlx::Error>,
     pg_only: fn(&'r R, &crate::core::FieldSchema) -> Result<serde_json::Value, sqlx::Error>,
+    unsigned: fn(&'r R, &crate::core::FieldSchema) -> Option<Result<i64, sqlx::Error>>,
     decode: CellDecode,
 ) -> Result<serde_json::Value, sqlx::Error>
 where
@@ -146,6 +147,7 @@ where
     chrono::NaiveDate: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     chrono::NaiveTime: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     chrono::DateTime<chrono::Utc>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    chrono::NaiveDateTime: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     serde_json::Value: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     super::values::DecimalCell: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     Vec<u8>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
@@ -158,10 +160,15 @@ where
             map.insert(field.name.to_owned(), Value::Null);
             continue;
         }
+        // An unsigned column (MySQL) reads through `unsigned` only when the
+        // signed read fails, so derived models pay nothing.
+        let int = |r: Result<Value, sqlx::Error>| {
+            r.or_else(|e| unsigned(row, field).map_or(Err(e), |n| n.map(|n| json!(n))))
+        };
         let value = match field.ty {
-            FieldType::I16 => row.try_get::<i16, _>(field.column).map(|n| json!(n)),
-            FieldType::I32 => row.try_get::<i32, _>(field.column).map(|n| json!(n)),
-            FieldType::I64 => row.try_get::<i64, _>(field.column).map(|n| json!(n)),
+            FieldType::I16 => int(row.try_get::<i16, _>(field.column).map(|n| json!(n))),
+            FieldType::I32 => int(row.try_get::<i32, _>(field.column).map(|n| json!(n))),
+            FieldType::I64 => int(row.try_get::<i64, _>(field.column).map(|n| json!(n))),
             FieldType::F32 => row
                 .try_get::<f32, _>(field.column)
                 .and_then(|n| finite(field, f64::from(n)).map(|_| crate::core::__json_value(&n))),
@@ -173,8 +180,14 @@ where
             FieldType::Date => row
                 .try_get::<chrono::NaiveDate, _>(field.column)
                 .map(|d| json!(d.to_string())),
+            // A timestamp without zone (PG `timestamp`) reads as UTC.
             FieldType::DateTime => row
                 .try_get::<chrono::DateTime<chrono::Utc>, _>(field.column)
+                .or_else(|e| {
+                    row.try_get::<chrono::NaiveDateTime, _>(field.column)
+                        .map(|n| n.and_utc())
+                        .map_err(|_| e)
+                })
                 .map(|dt| json!(dt.to_rfc3339())),
             FieldType::Uuid => uuid_cell(row, field.column).map(|u| json!(u.to_string())),
             FieldType::Json => row
@@ -221,6 +234,7 @@ fn row_to_json_pg_with(
         fields,
         |row, col| sqlx::Row::try_get::<uuid::Uuid, _>(row, col),
         pg_only_cell,
+        |_, _| None,
         decode,
     )
 }
@@ -309,7 +323,31 @@ fn row_to_json_my_with(
         crate::sql::try_get_flat_my::<uuid::Uuid>,
         // PG-only types never live on MySQL.
         |_, _| Ok(serde_json::Value::Null),
+        unsigned_my,
         decode,
+    )
+}
+
+/// An unsigned MySQL integer cell in the field's signed type; `None`
+/// for a signed column, an error past the type's range.
+#[cfg(feature = "mysql")]
+fn unsigned_my(
+    row: &sqlx::mysql::MySqlRow,
+    field: &crate::core::FieldSchema,
+) -> Option<Result<i64, sqlx::Error>> {
+    use crate::core::FieldType;
+    use sqlx::Row as _;
+    let n = row.try_get::<u64, _>(field.column).ok()?;
+    let fits = |v: i64| match field.ty {
+        FieldType::I16 => i16::try_from(v).is_ok(),
+        FieldType::I32 => i32::try_from(v).is_ok(),
+        _ => true,
+    };
+    Some(
+        i64::try_from(n)
+            .ok()
+            .filter(|v| fits(*v))
+            .ok_or_else(|| bad_cell(field, format!("{n} is above the field's range"))),
     )
 }
 
@@ -479,6 +517,16 @@ async fn rows_as_json_on<'c, E: SqlExecutor<'c>>(
         Ok(json)
     })
     .await
+}
+
+/// Rows of `query` as `fields` on any executor; a bad cell is an error.
+#[cfg(feature = "dyn_models")]
+pub(crate) async fn rows_as_json_strict_on<'c, E: SqlExecutor<'c>>(
+    exec: E,
+    query: &SelectQuery,
+    fields: &[&'static crate::core::FieldSchema],
+) -> Result<Vec<serde_json::Value>, ExecError> {
+    rows_as_json_on(exec, query, fields, CellDecode::STRICT).await
 }
 
 /// [`select_rows_as_json_tx`] with strict cells: a bad cell is an error.
