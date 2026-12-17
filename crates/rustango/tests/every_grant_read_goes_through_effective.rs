@@ -86,13 +86,23 @@ fn uses() -> BTreeMap<String, Vec<&'static str>> {
         let hits: Vec<&str> = PATTERNS
             .iter()
             .copied()
-            .filter(|p| code.contains(p))
+            .filter(|p| names(&code, p))
             .collect();
         if !hits.is_empty() {
             out.insert(rel, hits);
         }
     }
     out
+}
+
+/// Whether `code` uses `pattern` as a whole name: `AdminUserRole::objects` is not `UserRole::objects`.
+fn names(code: &str, pattern: &str) -> bool {
+    code.match_indices(pattern).any(|(at, _)| {
+        !code[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+    })
 }
 
 #[test]
