@@ -49,7 +49,6 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::header::HeaderValue;
 use axum::http::Response;
-use axum::middleware::Next;
 use axum::Router;
 
 /// Put this in your CSP wherever the per-request nonce should go,
@@ -180,19 +179,58 @@ pub(crate) fn nonce_attr() -> String {
 
 impl<S: Clone + Send + Sync + 'static> CspNonceRouterExt for Router<S> {
     fn csp_nonce(self, layer: CspNonceLayer) -> Self {
-        let cfg = Arc::new(layer);
-        self.layer(axum::middleware::from_fn(
-            move |mut req: Request<Body>, next: Next| {
-                let cfg = cfg.clone();
-                async move {
-                    let nonce = Nonce::lazy(cfg.bytes);
-                    req.extensions_mut().insert(nonce.clone());
-                    let mut response = CURRENT_NONCE.scope(nonce.clone(), next.run(req)).await;
-                    substitute_nonce(&mut response, &nonce);
-                    response
-                }
-            },
-        ))
+        self.layer(NonceLayer { bytes: layer.bytes })
+    }
+}
+
+/// The tower layer behind [`CspNonceRouterExt::csp_nonce`].
+#[derive(Clone, Copy)]
+struct NonceLayer {
+    bytes: usize,
+}
+
+impl<S> tower::Layer<S> for NonceLayer {
+    type Service = NonceService<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        NonceService {
+            inner,
+            bytes: self.bytes,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct NonceService<S> {
+    inner: S,
+    bytes: usize,
+}
+
+impl<S> tower::Service<Request<Body>> for NonceService<S>
+where
+    S: tower::Service<Request<Body>, Response = Response<Body>>,
+{
+    type Response = Response<Body>;
+    type Error = S::Error;
+    type Future = crate::middleware::after::After<
+        tokio::task::futures::TaskLocalFuture<Nonce, S::Future>,
+        Nonce,
+        Response<Body>,
+    >;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, mut req: Request<Body>) -> Self::Future {
+        let nonce = Nonce::lazy(self.bytes);
+        req.extensions_mut().insert(nonce.clone());
+        // In scope for the inner `call` and every poll of its future.
+        let inner = CURRENT_NONCE.sync_scope(nonce.clone(), || self.inner.call(req));
+        let scoped = CURRENT_NONCE.scope(nonce.clone(), inner);
+        crate::middleware::after::After::new(scoped, nonce, substitute_nonce)
     }
 }
 
@@ -202,7 +240,7 @@ fn generate_nonce(byte_len: usize) -> String {
     crate::crypto::random::token_b64url(byte_len)
 }
 
-fn substitute_nonce(response: &mut Response<Body>, nonce: &Nonce) {
+fn substitute_nonce(nonce: Nonce, response: &mut Response<Body>) {
     use axum::http::header::{CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY_REPORT_ONLY};
     for name in [CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY_REPORT_ONLY] {
         let Some(existing) = response.headers().get(&name) else {

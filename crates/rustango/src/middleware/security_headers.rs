@@ -44,7 +44,6 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::header::HeaderValue;
 use axum::http::{HeaderName, Request, Response};
-use axum::middleware::Next;
 use axum::Router;
 
 /// Configuration for the security headers middleware.
@@ -296,13 +295,49 @@ pub trait SecurityHeadersRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> SecurityHeadersRouterExt for Router<S> {
     fn security_headers(self, layer: SecurityHeadersLayer) -> Self {
-        let own = Arc::new(own_headers(&layer));
-        self.layer(axum::middleware::from_fn(
-            move |req: Request<Body>, next: Next| {
-                let own = own.clone();
-                async move { handle(own, req, next).await }
-            },
-        ))
+        self.layer(OwnHeaders(Arc::new(own_headers(&layer))))
+    }
+}
+
+type HeaderList = Arc<Vec<(HeaderName, HeaderValue)>>;
+
+/// The tower layer behind [`SecurityHeadersRouterExt::security_headers`].
+#[derive(Clone)]
+struct OwnHeaders(HeaderList);
+
+impl<S> tower::Layer<S> for OwnHeaders {
+    type Service = OwnHeadersService<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        OwnHeadersService {
+            inner,
+            own: self.0.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct OwnHeadersService<S> {
+    inner: S,
+    own: HeaderList,
+}
+
+impl<S> tower::Service<Request<Body>> for OwnHeadersService<S>
+where
+    S: tower::Service<Request<Body>, Response = Response<Body>>,
+{
+    type Response = Response<Body>;
+    type Error = S::Error;
+    type Future = super::after::After<S::Future, HeaderList, Response<Body>>;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: Request<Body>) -> Self::Future {
+        super::after::After::new(self.inner.call(req), self.own.clone(), add_missing)
     }
 }
 
@@ -353,18 +388,12 @@ fn own_headers(cfg: &SecurityHeadersLayer) -> Vec<(HeaderName, HeaderValue)> {
         .collect()
 }
 
-async fn handle(
-    own: Arc<Vec<(HeaderName, HeaderValue)>>,
-    req: Request<Body>,
-    next: Next,
-) -> Response<Body> {
-    let mut response = next.run(req).await;
-    // Add only what the handler did not set (#1699).
+/// Add only what the handler did not set (#1699).
+fn add_missing(own: HeaderList, response: &mut Response<Body>) {
     let headers = response.headers_mut();
     for (name, value) in own.iter() {
         headers.entry(name).or_insert_with(|| value.clone());
     }
-    response
 }
 
 // ------------------------------------------------------------------ CSP report endpoint

@@ -38,14 +38,11 @@
 //! [`RequestIdLayer::always_generate`]: crate::middleware::request_id::RequestIdLayer::always_generate
 //! [`record`]: crate::middleware::request_id::record
 
-use std::sync::Arc;
-
 use axum::body::Body;
 use axum::extract::{FromRequestParts, Request};
 use axum::http::header::{HeaderName, HeaderValue};
 use axum::http::request::Parts;
 use axum::http::Response;
-use axum::middleware::Next;
 use axum::Router;
 
 const HEADER_NAME: HeaderName = HeaderName::from_static("x-request-id");
@@ -94,13 +91,55 @@ pub trait RequestIdRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> RequestIdRouterExt for Router<S> {
     fn request_id(self, layer: RequestIdLayer) -> Self {
-        let cfg = Arc::new(layer);
-        self.layer(axum::middleware::from_fn(
-            move |req: Request<Body>, next: Next| {
-                let cfg = cfg.clone();
-                async move { handle(cfg, req, next).await }
-            },
-        ))
+        self.layer(IdLayer {
+            always_generate: layer.always_generate,
+        })
+    }
+}
+
+/// The tower layer behind [`RequestIdRouterExt::request_id`].
+#[derive(Clone, Copy)]
+struct IdLayer {
+    always_generate: bool,
+}
+
+impl<S> tower::Layer<S> for IdLayer {
+    type Service = IdService<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        IdService {
+            inner,
+            always_generate: self.always_generate,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct IdService<S> {
+    inner: S,
+    always_generate: bool,
+}
+
+impl<S> tower::Service<Request<Body>> for IdService<S>
+where
+    S: tower::Service<Request<Body>, Response = Response<Body>>,
+{
+    type Response = Response<Body>;
+    type Error = S::Error;
+    type Future = crate::middleware::after::After<S::Future, Issued, Response<Body>>;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, mut req: Request<Body>) -> Self::Future {
+        use crate::middleware::after::After;
+        match issue(self.always_generate, &mut req) {
+            Some(issued) => After::new(self.inner.call(req), issued, finish),
+            None => After::passthrough(self.inner.call(req)),
+        }
     }
 }
 
@@ -130,7 +169,14 @@ struct FromHeader;
 #[derive(Clone)]
 struct Replaced(String);
 
-async fn handle(cfg: Arc<RequestIdLayer>, mut req: Request<Body>, next: Next) -> Response<Body> {
+/// The id this layer put on the request, for the response side.
+struct Issued {
+    id: String,
+    replaces: bool,
+}
+
+/// Put the id on the request; `None` when an outer layer's id stands.
+fn issue(always_generate: bool, req: &mut Request<Body>) -> Option<Issued> {
     // A second mounted layer reuses the outer one's id, so the extension,
     // span and header carry one value. Only `always_generate` over an id
     // taken from a header replaces it: it was asked to trust no upstream.
@@ -138,17 +184,16 @@ async fn handle(cfg: Arc<RequestIdLayer>, mut req: Request<Body>, next: Next) ->
         .extensions()
         .get::<RequestId>()
         .is_some_and(|r| !r.0.is_empty());
-    let replaces =
-        inherited && cfg.always_generate && req.extensions().get::<FromHeader>().is_some();
+    let replaces = inherited && always_generate && req.extensions().get::<FromHeader>().is_some();
     if inherited && !replaces {
-        return next.run(req).await;
+        return None;
     }
     // Any client can send the header, so only a trusted proxy's is kept.
     let trusted = req
         .extensions()
         .get::<crate::middleware::real_ip::TrustedPeer>()
         .is_some();
-    let from_header = !cfg.always_generate
+    let from_header = !always_generate
         && trusted
         && req
             .headers()
@@ -174,7 +219,11 @@ async fn handle(cfg: Arc<RequestIdLayer>, mut req: Request<Body>, next: Next) ->
         req.extensions_mut().insert(FromHeader);
     }
     req.extensions_mut().insert(RequestId(id.clone()));
-    let mut response = next.run(req).await;
+    Some(Issued { id, replaces })
+}
+
+fn finish(issued: Issued, response: &mut Response<Body>) {
+    let Issued { id, replaces } = issued;
     // An inner layer that replaced the id wins over this one's.
     let id = response
         .extensions()
@@ -186,7 +235,6 @@ async fn handle(cfg: Arc<RequestIdLayer>, mut req: Request<Body>, next: Next) ->
     if replaces {
         response.extensions_mut().insert(Replaced(id));
     }
-    response
 }
 
 /// Record `id` on the current request span.

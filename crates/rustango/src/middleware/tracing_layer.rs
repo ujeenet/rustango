@@ -126,9 +126,9 @@ impl<S> tower::Layer<S> for TracingLayer {
 
 /// The wrapped service.
 ///
-/// It holds the inner service directly and uses tower's ready-clone.
-/// Do not wrap it in a lock: the `Service` impl below already needs
-/// `S: Clone`, so a lock would only add contention on every request.
+/// It holds the inner service directly and calls it in `call`, so no
+/// clone per request. Do not wrap it in a lock: that would only add
+/// contention on every request.
 #[derive(Clone)]
 pub struct TracingService<S> {
     inner: S,
@@ -153,16 +153,13 @@ where
     }
 
     fn call(&mut self, req: Request<Body>) -> Self::Future {
-        // tower's ready-clone. A fresh clone is not ready, so use the
-        // original that `poll_ready` readied and keep the clone for
-        // next time.
-        let clone = self.inner.clone();
-        let mut inner = std::mem::replace(&mut self.inner, clone);
         let span = build_request_span(&req, &self.redact_query_params);
+        let started = Instant::now();
+        // Call the readied service now, no clone; the span covers the call too.
+        let fut = span.in_scope(|| self.inner.call(req));
         Box::pin(
             async move {
-                let started = Instant::now();
-                let resp = inner.call(req).await?;
+                let resp = fut.await?;
                 record_response(&resp, started);
                 Ok(resp)
             }
