@@ -1726,20 +1726,13 @@ impl ViewSet {
         Self::router_with_source(self, prefix, PoolSource::Pinned, throttle)
     }
 
-    /// Over a runtime model: strict cells and bodies.
-    fn is_pinned(&self) -> bool {
-        #[cfg(feature = "dyn_models")]
-        return self.pinned.is_some();
-        #[cfg(not(feature = "dyn_models"))]
-        false
-    }
-
+    /// Strict cells for a runtime model.
     fn cells(&self) -> crate::sql::CellDecode {
-        if self.is_pinned() {
-            crate::sql::CellDecode::STRICT
-        } else {
-            crate::sql::CellDecode::LENIENT
+        #[cfg(feature = "dyn_models")]
+        if self.pinned.is_some() {
+            return crate::sql::CellDecode::STRICT;
         }
+        crate::sql::CellDecode::LENIENT
     }
 
     /// Build a router that resolves the database connection per
@@ -6054,9 +6047,6 @@ fn json_object_to_body(
     let mut members = HashMap::with_capacity(obj.len());
     for (k, v) in obj {
         // Server-set columns are never read from the body.
-        if typed.is_some_and(|t| t.strict && t.field(k).is_none()) {
-            return Err(format!("unknown field `{k}`"));
-        }
         let field = typed
             .and_then(|t| t.field(k))
             .filter(|f| !f.auto && f.generated_as.is_none());
@@ -6089,8 +6079,6 @@ pub(crate) struct BodyTypes {
     schema: &'static ModelSchema,
     /// `(serializer names, model fields)`, parallel.
     serializer: Option<(&'static [&'static str], &'static [&'static str])>,
-    /// A key that names no field is refused (a runtime model's body).
-    strict: bool,
 }
 
 impl BodyTypes {
@@ -6112,7 +6100,6 @@ fn body_types(state: &ViewSetState) -> BodyTypes {
             .serializer
             .as_ref()
             .map(|b| (b.writable_field_names(), b.writable_model_fields())),
-        strict: state.vs.is_pinned(),
     }
 }
 

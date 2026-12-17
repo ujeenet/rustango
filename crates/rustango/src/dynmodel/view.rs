@@ -12,7 +12,9 @@ impl DynModel {
     /// for a name in `fields`.
     pub fn viewset(&self, fields: &[&str]) -> Result<ViewSet, DynModelError> {
         self.check_fields(fields)?;
-        Ok(ViewSet::for_model(self.schema, fields).pinned(self.target.clone(), self.own.clone()))
+        Ok(ViewSet::for_model(self.schema, fields)
+            .pinned(self.target.clone(), self.own.clone())
+            .strict_bodies(true))
     }
 
     /// Every name is a column that is no credential.
