@@ -87,11 +87,11 @@ orders.delete(7_i64, &pool).await?;
   JSON, binary or PostgreSQL-only column is `NotFilterable`; JSON key paths
   work.
 - Rows are `DynRow`s, decoded strictly: a cell that does not decode is an
-  error, never `null`. Credential columns are left out unless you call
-  `.with_secrets()`.
+  error, never `null`. Credential columns are left out, and cannot be
+  filtered, searched or ordered on, unless you call `.with_secrets()`.
 - Writes take JSON values as typed (`""` stays an empty string). Read-only,
   generated, credential and auto key columns are never written; naming one
-  is an error.
+  is an error. Send a fractional decimal as a string (`"12.50"`).
 - Soft-deleted rows are hidden, and `delete` on a soft-delete model stamps
   the column.
 - Every call checks that the pool is the one the model was read from
@@ -123,14 +123,16 @@ let api = DynRouter::new(specs).tenant_router("/api/custom");
 ```
 
 - A refused, unknown or missing table answers the same 404 as a path
-  nothing serves, without reading the catalog.
+  nothing serves. A name the allow list refuses reads no catalog; a
+  missing table is remembered for a few seconds.
 - Reads and writes need the `{table}.view` / `add` / `change` / `delete`
   codenames unless the view says otherwise (`DynView::permissions`,
   `public_reads`, `read_only`). Shape every view with a hook:
   `DynTables::view(|v| v.filter_fields(&["status"]))`.
 - Views are cached per pool and table (`cache_cap`, default 1024). After an
   `ALTER TABLE`, call `DynRouter::invalidate`, or bump the spec row's
-  version; a 500 also drops the entry.
+  version; an error from a changed table (a missing column, a cell that
+  does not decode) also drops the entry.
 - `TableSpec` is your own model with `name`, `spec` (JSON or text) and
   `version` fields and `impl DynSpecSource for TableSpec {}`.
 

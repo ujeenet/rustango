@@ -93,10 +93,12 @@ orders.delete(7_i64, &pool).await?;
   `NotFilterable` ; les chemins de clés JSON fonctionnent.
 - Les lignes sont des `DynRow`, décodées strictement : une cellule qui ne
   se décode pas est une erreur, jamais `null`. Les colonnes
-  d'identifiants sont omises sauf si vous appelez `.with_secrets()`.
+  d'identifiants sont omises, et ni filtrées, ni cherchées, ni triées, sauf
+  si vous appelez `.with_secrets()`.
 - Les écritures prennent les valeurs JSON telles que typées (`""` reste une
   chaîne vide). Les colonnes en lecture seule, générées, d'identifiants et
   de clé automatique ne sont jamais écrites ; en nommer une est une erreur.
+  Envoyez un décimal fractionnaire en chaîne (`"12.50"`).
 - Les lignes en soft delete sont masquées, et `delete` sur un modèle en
   soft delete renseigne la colonne.
 - Chaque appel vérifie, avant tout SQL, que le pool est celui d'où le
@@ -128,15 +130,16 @@ let api = DynRouter::new(specs).tenant_router("/api/custom");
 ```
 
 - Une table refusée, inconnue ou absente reçoit le même 404 qu'un chemin
-  que rien ne sert, sans lire le catalogue.
+  que rien ne sert. Un nom que la liste refuse ne lit pas le catalogue ;
+  une table absente est retenue quelques secondes.
 - Lectures et écritures demandent les codenames `{table}.view` / `add` /
   `change` / `delete`, sauf si la vue en décide autrement
   (`DynView::permissions`, `public_reads`, `read_only`). Façonnez chaque vue
   avec un hook : `DynTables::view(|v| v.filter_fields(&["status"]))`.
 - Les vues sont mises en cache par pool et par table (`cache_cap`, 1024 par
   défaut). Après un `ALTER TABLE`, appelez `DynRouter::invalidate`, ou
-  incrémentez la version de la ligne de spec ; une 500 retire aussi
-  l'entrée.
+  incrémentez la version de la ligne de spec ; une erreur d'une table
+  modifiée (colonne absente, cellule illisible) retire aussi l'entrée.
 - `TableSpec` est votre propre modèle avec les champs `name`, `spec` (JSON
   ou texte) et `version`, et `impl DynSpecSource for TableSpec {}`.
 

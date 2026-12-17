@@ -120,6 +120,10 @@ pub(crate) use dialect::split_qualified;
 pub use dialect::ListBind;
 pub use dialect::{Dialect, DialectKind, TableTarget};
 pub(crate) use error::{driver_message, from_driver, is_permission_denied};
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+pub(crate) use error::note_stale;
+#[cfg(feature = "dyn_models")]
+pub(crate) use error::watch_stale;
 pub use error::{is_mysql_dup_index_error, is_pg_dup_object_error, ExecError, SqlError};
 #[cfg(any(feature = "template_views", feature = "admin", feature = "tenancy"))]
 pub(crate) use error::{Refusal, STILL_REFERENCED};
@@ -281,6 +285,8 @@ pub(crate) use pool::tag_role;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::tag_tenant_database;
 pub(crate) use pool::PoolId;
+#[cfg(feature = "dyn_models")]
+pub(crate) use pool::PoolRef;
 #[cfg(feature = "dyn_models")]
 pub(crate) use pool::tenant_schema_of;
 pub(crate) use pool::PoolRole;

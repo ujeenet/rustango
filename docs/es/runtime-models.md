@@ -92,11 +92,12 @@ orders.delete(7_i64, &pool).await?;
   rutas de claves JSON funcionan.
 - Las filas son `DynRow`, decodificadas de forma estricta: una celda que no
   se decodifica es un error, nunca `null`. Las columnas de credenciales
-  quedan fuera salvo que llame a `.with_secrets()`.
+  quedan fuera, y no se filtran, buscan ni ordenan, salvo que llame a
+  `.with_secrets()`.
 - Las escrituras toman los valores JSON tal como llegan tipados (`""` sigue
   siendo una cadena vacía). Las columnas de solo lectura, generadas, de
   credenciales y de clave automática nunca se escriben; nombrar una es un
-  error.
+  error. Envíe un decimal con fracción como cadena (`"12.50"`).
 - Las filas borradas lógicamente quedan ocultas, y `delete` en un modelo
   con borrado lógico marca la columna.
 - Cada llamada comprueba, antes de cualquier SQL, que el pool es aquel del
@@ -128,14 +129,16 @@ let api = DynRouter::new(specs).tenant_router("/api/custom");
 ```
 
 - Una tabla rechazada, desconocida o inexistente recibe el mismo 404 que
-  una ruta que nada sirve, sin leer el catálogo.
+  una ruta que nada sirve. Un nombre que la lista rechaza no lee el
+  catálogo; una tabla inexistente se recuerda unos segundos.
 - Lecturas y escrituras piden los codenames `{table}.view` / `add` /
   `change` / `delete`, salvo que la vista diga otra cosa
   (`DynView::permissions`, `public_reads`, `read_only`). Dé forma a cada
   vista con un hook: `DynTables::view(|v| v.filter_fields(&["status"]))`.
 - Las vistas se guardan en caché por pool y tabla (`cache_cap`, 1024 por
   defecto). Tras un `ALTER TABLE`, llame a `DynRouter::invalidate` o suba
-  la versión de la fila de spec; un 500 también descarta la entrada.
+  la versión de la fila de spec; un error de una tabla cambiada (columna
+  ausente, celda ilegible) también descarta la entrada.
 - `TableSpec` es su propio modelo con los campos `name`, `spec` (JSON o
   texto) y `version`, e `impl DynSpecSource for TableSpec {}`.
 

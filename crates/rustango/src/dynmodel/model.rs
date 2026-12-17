@@ -16,7 +16,7 @@ use crate::sql::SchemaAliasError;
 use crate::migrate::v2::typemap::{compatible, Mapped};
 use super::query::not_filterable;
 use super::DynQuerySet;
-use crate::sql::{DialectKind, Pool, PoolId, SqlExecutor};
+use crate::sql::{DialectKind, Pool, PoolRef, SqlExecutor};
 
 /// Every runtime schema in the process; identical shapes share one.
 static DYN: Interner = Interner::new("dyn_models", 16 << 20);
@@ -26,8 +26,8 @@ static DYN: Interner = Interner::new("dyn_models", 16 << 20);
 pub struct DynModel {
     pub(super) schema: &'static ModelSchema,
     pub(super) pk: &'static FieldSchema,
-    pub(super) target: PoolId,
-    kind: DialectKind,
+    pub(super) target: PoolRef,
+    pub(super) kind: DialectKind,
     /// A schema-mode tenant's schema; its statements always name it.
     pub(super) own: Option<Arc<str>>,
 }
@@ -107,7 +107,7 @@ impl DynModel {
         Ok(Self {
             schema,
             pk,
-            target: PoolId::of(pool),
+            target: PoolRef::of(pool),
             kind: pool.dialect().kind(),
             own,
         })
@@ -166,53 +166,96 @@ impl DynModel {
     }
 
     pub(crate) fn field_named(&self, name: &str) -> Result<&'static FieldSchema, DynModelError> {
-        self.schema
-            .field(name)
-            .ok_or_else(|| DynModelError::UnknownField {
-                table: self.table().to_owned(),
-                field: name.to_owned(),
-            })
+        Ok(self.field_of(name)?)
+    }
+
+    fn field_of(&self, name: &str) -> Result<&'static FieldSchema, Refused> {
+        self.schema.field(name).ok_or_else(|| Refused::Unknown {
+            table: self.table().to_owned(),
+            field: name.to_owned(),
+        })
     }
 
     /// A plain comparison or order on `name` is possible.
-    pub(crate) fn check_plain(&self, name: &str) -> Result<(), DynModelError> {
-        let f = self.field_named(name)?;
+    pub(crate) fn check_plain(&self, name: &str) -> Result<&'static FieldSchema, Refused> {
+        let f = self.field_of(name)?;
         if not_filterable(self.kind, f.ty) {
-            return Err(DynModelError::NotFilterable {
+            return Err(Refused::NotFilterable {
                 field: name.to_owned(),
             });
         }
-        Ok(())
+        Ok(f)
     }
 
-    /// A `filter` key: a JSON column takes key paths and `isnull` only.
-    pub(crate) fn check_lookup(&self, key: &str) -> Result<(), DynModelError> {
+    /// A `filter` key's field: a JSON column takes key paths and `isnull`
+    /// only. `None` for a name the queryset reports itself.
+    pub(crate) fn check_lookup(&self, key: &str) -> Result<Option<&'static FieldSchema>, Refused> {
         let mut segs = key.split("__");
         let head = segs.next().unwrap_or_default();
-        let Ok(f) = self.field_named(head) else {
-            // The queryset reports unknown names with its own error.
-            return Ok(());
+        let Ok(f) = self.field_of(head) else {
+            return Ok(None);
         };
         let next = segs.next();
         let key_path = f.ty == FieldType::Json
             && next.is_some_and(|s| !crate::query::is_lookup_suffix(s));
         if !not_filterable(self.kind, f.ty) || key_path || next == Some("isnull") {
-            return Ok(());
+            return Ok(Some(f));
         }
-        Err(DynModelError::NotFilterable {
+        Err(Refused::NotFilterable {
             field: head.to_owned(),
         })
     }
 
     /// The column of a text field `search` may scan.
-    pub(crate) fn text_column(&self, name: &str) -> Result<&'static str, DynModelError> {
-        let f = self.field_named(name)?;
+    pub(crate) fn text_column(&self, name: &str) -> Result<&'static FieldSchema, Refused> {
+        let f = self.field_of(name)?;
         if f.ty != FieldType::String {
-            return Err(DynModelError::NotFilterable {
+            return Err(Refused::NotFilterable {
                 field: name.to_owned(),
             });
         }
-        Ok(f.column)
+        Ok(f)
+    }
+
+    /// The credential column `expr` names, if any; a leaf it cannot read
+    /// counts as one when the table has credentials.
+    pub(crate) fn credential_in(&self, expr: &crate::core::WhereExpr) -> Option<String> {
+        use crate::core::WhereExpr as W;
+        if !self.columns().any(FieldSchema::is_credential) {
+            return None;
+        }
+        let secret = |col: &str| {
+            self.columns()
+                .find(|f| f.column == col && f.is_credential())
+                .map(|f| f.name.to_owned())
+        };
+        match expr {
+            W::Predicate(p) => secret(p.column),
+            W::And(xs) | W::Or(xs) | W::Xor(xs) => xs.iter().find_map(|x| self.credential_in(x)),
+            W::Not(x) => self.credential_in(x),
+            _ => Some("where_raw".to_owned()),
+        }
+    }
+}
+
+/// A name a queryset builder refused, kept until `compile`.
+#[derive(Debug, Clone)]
+pub(crate) enum Refused {
+    Unknown { table: String, field: String },
+    NotFilterable { field: String },
+    Credential { table: String, field: String },
+}
+
+impl From<Refused> for DynModelError {
+    fn from(r: Refused) -> Self {
+        match r {
+            Refused::Unknown { table, field } => Self::UnknownField { table, field },
+            Refused::NotFilterable { field } => Self::NotFilterable { field },
+            Refused::Credential { table, field } => Self::CredentialField {
+                table,
+                fields: vec![field],
+            },
+        }
     }
 }
 
@@ -433,11 +476,19 @@ impl Shape {
         })
     }
 
-    /// One key column, and a valid soft-delete column.
-    fn finish(self, table: &str) -> Result<Self, DynModelError> {
-        if self.columns.iter().filter(|c| c.primary_key).count() != 1 {
+    /// One key column a lookup can match, and a writable soft-delete column.
+    fn finish(self, kind: DialectKind, table: &str) -> Result<Self, DynModelError> {
+        let mut keys = self.columns.iter().filter(|c| c.primary_key);
+        let (Some(key), None) = (keys.next(), keys.next()) else {
             return Err(DynModelError::NoSinglePrimaryKey {
                 table: table.to_owned(),
+            });
+        };
+        // A key no `WHERE` can match would let a write commit, then fail to read back.
+        if super::query::not_filterable(kind, key.field_type) {
+            return Err(DynModelError::SpecMismatch {
+                column: key.column.clone(),
+                why: SpecMismatchKind::KeyType,
             });
         }
         if let Some(sd) = &self.soft_delete {
@@ -449,7 +500,7 @@ impl Shape {
                     table: table.to_owned(),
                     field: sd.clone(),
                 })?;
-            if !(c.nullable && c.field_type == FieldType::DateTime) {
+            if !(c.nullable && c.field_type == FieldType::DateTime && c.editable) {
                 return Err(DynModelError::SpecMismatch {
                     column: sd.clone(),
                     why: SpecMismatchKind::SoftDelete,
@@ -529,7 +580,7 @@ fn reflect_shape(
         soft_delete: opts.soft_delete.clone(),
         columns,
     }
-    .finish(&live.name)
+    .finish(kind, &live.name)
 }
 
 /// Spec checks that need no SQL: one key, no repeats, options name spec columns.
@@ -612,7 +663,7 @@ fn spec_shape(
         soft_delete: opts.soft_delete.clone(),
         columns,
     }
-    .finish(&live.name)
+    .finish(kind, &live.name)
 }
 
 /// A model over a derived schema, for parity tests.
@@ -621,7 +672,7 @@ pub(super) fn over(schema: &'static ModelSchema, pool: &Pool) -> DynModel {
     DynModel {
         schema,
         pk: schema.primary_key().expect("a key"),
-        target: PoolId::of(pool),
+        target: PoolRef::of(pool),
         kind: pool.dialect().kind(),
         own: None,
     }

@@ -92,11 +92,13 @@ orders.delete(7_i64, &pool).await?;
   ist `NotFilterable`; JSON-Schlüsselpfade funktionieren.
 - Zeilen sind `DynRow`s, streng dekodiert: Eine Zelle, die sich nicht
   dekodieren lässt, ist ein Fehler, nie `null`. Zugangsdaten-Spalten
-  fehlen, außer Sie rufen `.with_secrets()`.
+  fehlen und sind weder filter-, such- noch sortierbar, außer Sie rufen
+  `.with_secrets()`.
 - Schreibvorgänge nehmen JSON-Werte wie typisiert (`""` bleibt ein leerer
   String). Schreibgeschützte, generierte, Zugangsdaten- und
   Auto-Schlüsselspalten werden nie geschrieben; wer eine nennt, bekommt
-  einen Fehler.
+  einen Fehler. Eine Dezimalzahl mit Nachkommastellen kommt als String
+  (`"12.50"`).
 - Soft-gelöschte Zeilen sind verborgen, und `delete` auf einem
   Soft-Delete-Model setzt die Spalte.
 - Jeder Aufruf prüft vor jedem SQL, dass der Pool der ist, aus dem das
@@ -129,8 +131,9 @@ let api = DynRouter::new(specs).tenant_router("/api/custom");
 ```
 
 - Eine abgelehnte, unbekannte oder fehlende Tabelle antwortet mit
-  demselben 404 wie ein Pfad, den nichts bedient, ohne den Katalog zu
-  lesen.
+  demselben 404 wie ein Pfad, den nichts bedient. Ein Name, den die
+  Erlaubnisliste ablehnt, liest keinen Katalog; eine fehlende Tabelle
+  bleibt einige Sekunden gemerkt.
 - Lesen und Schreiben brauchen die Codenamen `{table}.view` / `add` /
   `change` / `delete`, außer die View legt anderes fest
   (`DynView::permissions`, `public_reads`, `read_only`). Jede View lässt
@@ -138,7 +141,8 @@ let api = DynRouter::new(specs).tenant_router("/api/custom");
 - Views werden pro Pool und Tabelle zwischengespeichert (`cache_cap`,
   Standard 1024). Rufen Sie nach einem `ALTER TABLE`
   `DynRouter::invalidate` auf oder erhöhen Sie die Version der Spec-Zeile;
-  auch eine 500 verwirft den Eintrag.
+  auch ein Fehler einer geänderten Tabelle (fehlende Spalte, nicht
+  lesbare Zelle) verwirft den Eintrag.
 - `TableSpec` ist Ihr eigenes Model mit den Feldern `name`, `spec` (JSON
   oder Text) und `version` sowie `impl DynSpecSource for TableSpec {}`.
 

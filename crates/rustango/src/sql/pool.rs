@@ -175,6 +175,66 @@ impl PoolId {
     }
 }
 
+/// A pool's identity that does not keep it open: a cache of runtime
+/// models must not hold an evicted tenant pool. The weak handle keeps the
+/// address from being reused, so `addr` still names one pool.
+#[cfg(feature = "dyn_models")]
+#[derive(Clone)]
+pub(crate) enum PoolRef {
+    #[cfg(feature = "postgres")]
+    Postgres(super::db_pool::WeakDbPool<sqlx::Postgres>),
+    #[cfg(feature = "mysql")]
+    Mysql(super::db_pool::WeakDbPool<sqlx::MySql>),
+    #[cfg(feature = "sqlite")]
+    Sqlite(super::db_pool::WeakDbPool<sqlx::Sqlite>),
+}
+
+#[cfg(feature = "dyn_models")]
+impl PoolRef {
+    pub(crate) fn of(pool: &Pool) -> Self {
+        match pool {
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => Self::Postgres(p.downgrade()),
+            #[cfg(feature = "mysql")]
+            Pool::Mysql(p) => Self::Mysql(p.downgrade()),
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(p) => Self::Sqlite(p.downgrade()),
+        }
+    }
+
+    pub(crate) fn addr(&self) -> usize {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(p) => p.addr(),
+            #[cfg(feature = "mysql")]
+            Self::Mysql(p) => p.addr(),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(p) => p.addr(),
+        }
+    }
+
+    /// `true` when `pool` is a clone of this one.
+    pub(crate) fn is(&self, pool: &Pool) -> bool {
+        self.addr() == key_of(pool)
+    }
+
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        self.addr() == other.addr()
+    }
+
+    /// `true` once the pool is closed or dropped.
+    pub(crate) fn is_closed(&self) -> bool {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(p) => p.upgrade().is_none_or(|p| p.is_closed()),
+            #[cfg(feature = "mysql")]
+            Self::Mysql(p) => p.upgrade().is_none_or(|p| p.is_closed()),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(p) => p.upgrade().is_none_or(|p| p.is_closed()),
+        }
+    }
+}
+
 fn key_of(pool: &Pool) -> usize {
     match pool {
         #[cfg(feature = "postgres")]

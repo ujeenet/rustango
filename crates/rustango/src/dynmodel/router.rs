@@ -4,16 +4,18 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use axum::extract::{Path, Request};
 use axum::http::request::Parts;
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::Router;
 use tower::ServiceExt as _;
 
 use super::{DynModel, DynModelError};
-use crate::api::viewset::{ViewSet, ViewSetPerms};
+use crate::api::viewset::{PinnedRequest, StaleSchema, ThrottleStore, ViewSet, ViewSetPerms};
 use crate::core::JsonAs;
 use crate::http::api_errors::ApiError;
 use crate::sql::{Pool, PoolId};
@@ -245,19 +247,27 @@ impl DynView {
     }
 }
 
-/// One mounted view.
+/// One mounted view. It holds no pool: each request brings its own.
 struct Mounted {
     view: DynView,
     router: Router,
-    /// The tenant whose pool it is, so a replaced pool's entry goes.
-    owner: Option<String>,
     last_used: u64,
 }
 
+/// Pool address, tenant slug, table.
+type Key = (usize, Option<String>, String);
+
+/// How long a name that resolved to nothing answers 404 without a resolve.
+const MISS_TTL: Duration = Duration::from_secs(5);
+const MISS_CAP: usize = 4096;
+
 #[derive(Default)]
 struct Cache {
-    entries: HashMap<(usize, String), Mounted>,
+    entries: HashMap<Key, Mounted>,
+    misses: HashMap<Key, Instant>,
     tick: u64,
+    /// Bumped by every invalidation, so a resolve that raced one is not kept.
+    generation: u64,
 }
 
 /// Serves `{prefix}/{table}` and `{prefix}/{table}/{pk}` for whatever the
@@ -267,6 +277,8 @@ pub struct DynRouter {
     resolver: Arc<dyn DynResolve>,
     cache: Arc<Mutex<Cache>>,
     cap: usize,
+    /// One throttle budget for every view, so a remount resets nothing.
+    throttle: Arc<ThrottleStore>,
 }
 
 impl std::fmt::Debug for DynRouter {
@@ -283,6 +295,12 @@ enum Source {
     Tenant,
 }
 
+/// The request's tenant, when the pool is one.
+#[cfg(feature = "tenancy")]
+type ReqOrg = Option<Arc<crate::core::tenant::Org>>;
+#[cfg(not(feature = "tenancy"))]
+type ReqOrg = ();
+
 impl DynRouter {
     #[must_use]
     pub fn new(resolver: impl DynResolve) -> Self {
@@ -290,6 +308,7 @@ impl DynRouter {
             resolver: Arc::new(resolver),
             cache: Arc::default(),
             cap: 1024,
+            throttle: ThrottleStore::shared(),
         }
     }
 
@@ -300,10 +319,14 @@ impl DynRouter {
         self
     }
 
-    /// Forget `table`'s view on `pool`: the next request reads the catalog.
+    /// Forget `table`'s view on `pool`, for every tenant on it: the next
+    /// request reads the catalog.
     pub fn invalidate(&self, pool: &Pool, table: &str) {
         let addr = PoolId::addr_of(pool);
-        self.lock().entries.remove(&(addr, table.to_owned()));
+        let mut cache = self.lock();
+        cache.generation += 1;
+        cache.entries.retain(|k, _| !(k.0 == addr && k.2 == table));
+        cache.misses.retain(|k, _| !(k.0 == addr && k.2 == table));
     }
 
     /// Mount on one pool.
@@ -311,7 +334,8 @@ impl DynRouter {
         self.mount(prefix, Source::Static(pool.into()))
     }
 
-    /// Mount per tenant: each request uses its tenant's pool.
+    /// Mount per tenant: each request uses its tenant's pool, and access
+    /// is checked against that tenant.
     #[cfg(feature = "tenancy")]
     pub fn tenant_router(&self, prefix: &str) -> Router {
         self.mount(prefix, Source::Tenant)
@@ -341,48 +365,67 @@ impl DynRouter {
     }
 
     async fn dispatch(&self, source: &Source, prefix: &str, table: String, req: Request) -> Response {
-        let (parts, body) = req.into_parts();
-        let (pool, owner) = match pool_of(source, &parts).await {
+        let (mut parts, body) = req.into_parts();
+        let (pool, org) = match pool_of(source, &parts).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        let router = match self.view_router(&table, &parts, &pool, owner, prefix).await {
+        let key = (PoolId::addr_of(&pool), slug(&org), table);
+        let router = match self.view_router(&key, &parts, &pool, prefix).await {
             Ok(Some(r)) => r,
-            Ok(None) => return crate::http::error_format::not_found_response(),
             // Refused looks like unknown: no table oracle.
+            Ok(None) => return crate::http::error_format::not_found_response(),
             Err(e) if e.is_unknown_table() => return crate::http::error_format::not_found_response(),
-            Err(e) => return ApiError::from(e).into_response(),
+            Err(e @ DynModelError::InternLimit { .. }) => return ApiError::from(e).into_response(),
+            // A resolver's or a view's failure is the server's, never the client's.
+            Err(e) => {
+                return ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "dyn_models", e)
+                    .into_response();
+            }
         };
+        parts.extensions.insert(pinned_request(pool, org));
         let resp = match router.oneshot(Request::from_parts(parts, body)).await {
             Ok(r) => r,
             Err(never) => match never {},
         };
-        // A 500 may be a dropped or altered table: the next request re-reads it.
-        if resp.status().is_server_error() {
-            self.invalidate(&pool, &table);
+        // The table moved under the view: the next request re-reads it.
+        if resp.extensions().get::<StaleSchema>().is_some() {
+            let mut cache = self.lock();
+            cache.generation += 1;
+            cache.entries.remove(&key);
         }
         resp
     }
 
-    /// The mounted router for `table` on `pool`, resolving it when the
-    /// resolver hands back another view than the cached one.
+    /// The mounted router for `key`, resolving it when the resolver hands
+    /// back another view than the cached one.
     async fn view_router(
         &self,
-        table: &str,
+        key: &Key,
         parts: &Parts,
         pool: &Pool,
-        owner: Option<String>,
         prefix: &str,
     ) -> Result<Option<Router>, DynModelError> {
-        let key = (PoolId::addr_of(pool), table.to_owned());
-        let cached = self.lock().entries.get(&key).map(|m| m.view.clone());
-        let Some(view) = self
-            .resolver
-            .resolve(table, parts, pool, cached.as_ref())
-            .await?
-        else {
-            self.lock().entries.remove(&key);
-            return Ok(None);
+        let table = key.2.as_str();
+        let (cached, generation) = {
+            let cache = self.lock();
+            if cache.misses.get(key).is_some_and(|at| at.elapsed() < MISS_TTL) {
+                return Ok(None);
+            }
+            (cache.entries.get(key).map(|m| m.view.clone()), cache.generation)
+        };
+        let view = match self.resolver.resolve(table, parts, pool, cached.as_ref()).await {
+            Ok(Some(view)) => view,
+            Ok(None) => {
+                self.missed(key);
+                return Ok(None);
+            }
+            Err(e) => {
+                if e.is_unknown_table() {
+                    self.missed(key);
+                }
+                return Err(e);
+            }
         };
         if view.model.check_target(&pool).is_err() || view.model.table() != table {
             return Err(DynModelError::WrongTarget {
@@ -392,18 +435,16 @@ impl DynRouter {
         let mut cache = self.lock();
         cache.tick += 1;
         let tick = cache.tick;
-        if let Some(m) = cache.entries.get_mut(&key).filter(|m| m.view.same(&view)) {
+        if let Some(m) = cache.entries.get_mut(key).filter(|m| m.view.same(&view)) {
             m.last_used = tick;
             return Ok(Some(m.router.clone()));
         }
-        let router = mount_view(&view, &format!("{prefix}/{table}"), pool)?;
-        // A tenant's replaced pool and closed pools drop out; then the cap.
-        cache
-            .entries
-            .retain(|k, m| {
-                (k.0 == key.0 || owner.is_none() || m.owner != owner)
-                    && !m.view.model.target.is_closed()
-            });
+        let router = mount_view(&view, &format!("{prefix}/{table}"), &self.throttle)?;
+        // An invalidation ran while this resolved: serve, but keep nothing.
+        if cache.generation != generation {
+            return Ok(Some(router));
+        }
+        cache.entries.retain(|_, m| !m.view.model.target.is_closed());
         while cache.entries.len() >= self.cap {
             let Some(old) = cache
                 .entries
@@ -416,15 +457,27 @@ impl DynRouter {
             cache.entries.remove(&old);
         }
         cache.entries.insert(
-            key,
+            key.clone(),
             Mounted {
                 view,
                 router: router.clone(),
-                owner,
                 last_used: tick,
             },
         );
         Ok(Some(router))
+    }
+
+    /// Remember that `key` resolved to nothing.
+    fn missed(&self, key: &Key) {
+        let mut cache = self.lock();
+        cache.entries.remove(key);
+        if cache.misses.len() >= MISS_CAP {
+            cache.misses.retain(|_, at| at.elapsed() < MISS_TTL);
+            if cache.misses.len() >= MISS_CAP {
+                cache.misses.clear();
+            }
+        }
+        cache.misses.insert(key.clone(), Instant::now());
     }
 
     #[cfg(test)]
@@ -434,23 +487,45 @@ impl DynRouter {
 }
 
 /// Mount one view; its access is decided before it serves.
-fn mount_view(view: &DynView, path: &str, pool: &Pool) -> Result<Router, DynModelError> {
+fn mount_view(view: &DynView, path: &str, throttle: &Arc<ThrottleStore>) -> Result<Router, DynModelError> {
     let vs = view.viewset();
     let gates = vs.gates();
     let routes: Vec<(&str, &crate::auth::access::Gate)> = gates.iter().map(|(a, g)| (*a, g)).collect();
     crate::auth::access::decided("DynRouter", view.model.table(), &routes, UNDECIDED_FIX)
         .map_err(|why| DynModelError::Undecided { why })?;
-    Ok(vs.router(path, pool.clone()))
+    Ok(vs.router_pinned(path, throttle.clone()))
 }
 
 const UNDECIDED_FIX: &str = "give the view codenames (`DynView::permissions`), or `read_only()` \
                              with `public_reads()`";
 
-/// The request's pool, and whose it is.
+#[cfg(feature = "tenancy")]
+fn slug(org: &ReqOrg) -> Option<String> {
+    org.as_ref().map(|o| o.slug.clone())
+}
+
+#[cfg(not(feature = "tenancy"))]
+fn slug(_: &ReqOrg) -> Option<String> {
+    None
+}
+
+#[cfg_attr(not(feature = "tenancy"), allow(clippy::let_unit_value, unused_variables))]
+fn pinned_request(pool: Pool, org: ReqOrg) -> PinnedRequest {
+    PinnedRequest {
+        pool,
+        #[cfg(feature = "tenancy")]
+        org,
+    }
+}
+
+/// The request's pool, and its tenant.
 #[cfg_attr(not(feature = "tenancy"), allow(unused_variables))]
-async fn pool_of(source: &Source, parts: &Parts) -> Result<(Pool, Option<String>), Response> {
+async fn pool_of(source: &Source, parts: &Parts) -> Result<(Pool, ReqOrg), Response> {
     match source {
+        #[cfg(feature = "tenancy")]
         Source::Static(pool) => Ok((pool.clone(), None)),
+        #[cfg(not(feature = "tenancy"))]
+        Source::Static(pool) => Ok((pool.clone(), ())),
         #[cfg(feature = "tenancy")]
         Source::Tenant => {
             use crate::tenancy::extractors::TenantRejection;
@@ -461,7 +536,17 @@ async fn pool_of(source: &Source, parts: &Parts) -> Result<(Pool, Option<String>
                 None => return Err(TenantRejection::MissingContext.into_response()),
             };
             match crate::tenancy::middleware::request_pool(&parts.extensions, &org).await {
-                Some(Ok(pool)) => Ok((pool, Some(org.slug.clone()))),
+                // A schema tenant's pool must name its schema, or nothing would qualify its tables.
+                Some(Ok(pool))
+                    if org.storage_mode == crate::core::tenant::StorageMode::Schema
+                        && crate::sql::tenant_schema_of(&pool).is_none() =>
+                {
+                    let e = DynModelError::UntaggedTenantPool {
+                        tenant: org.slug.clone(),
+                    };
+                    Err(ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "dyn_models", e).into_response())
+                }
+                Some(Ok(pool)) => Ok((pool, Some(org))),
                 Some(Err(e)) => Err(TenantRejection::from(e).into_response()),
                 None => Err(TenantRejection::MissingContext.into_response()),
             }
@@ -472,7 +557,6 @@ async fn pool_of(source: &Source, parts: &Parts) -> Result<(Pool, Option<String>
 /// Refused or unknown tables are one 404; the rest leak no detail.
 impl From<DynModelError> for ApiError {
     fn from(e: DynModelError) -> Self {
-        use axum::http::StatusCode;
         match e {
             e if e.is_unknown_table() => Self::not_found("not found"),
             DynModelError::InternLimit { .. } => {

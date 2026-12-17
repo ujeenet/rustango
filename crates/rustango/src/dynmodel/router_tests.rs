@@ -362,3 +362,240 @@ async fn bad_view_config_is_an_error_not_a_panic() {
         assert!(matches!(got, Ok(Err(_))), "{what}: {:?}", got.map(|r| r.map(|_| ())));
     }
 }
+
+/// A superuser's request with `method` and a JSON body.
+#[cfg(feature = "tenancy")]
+async fn call(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+        .unwrap();
+    let mut req = req;
+    req.extensions_mut().insert(
+        crate::auth::AuthenticatedUser::new(crate::auth::UserId::new(1), "root").superuser(true),
+    );
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    let text = || serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned());
+    (status, serde_json::from_slice(&bytes).unwrap_or_else(|_| text()))
+}
+
+/// The view cache holds no pool: once the app and the caller drop theirs,
+/// the pool is gone even while the router keeps its views.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn the_view_cache_does_not_keep_a_pool_open() {
+    let pool = crate::testkit::matrix::sqlite_file_pool().await;
+    create(&pool, "dyn_ev", &[("id", "INTEGER PRIMARY KEY")]).await;
+    let tables = DynTables::allow(&[]).unwrap().all_columns(&["dyn_ev"]).unwrap().view(public);
+    let router = DynRouter::new(tables);
+    let app = router.router("/api", pool.clone());
+    assert_eq!(send(&app, "/api/dyn_ev").await.0, StatusCode::OK);
+    assert_eq!(router.cached(), 1);
+    let weak = crate::sql::PoolRef::of(&pool);
+    drop(app);
+    drop(pool);
+    assert!(weak.is_closed(), "the view cache kept a dropped pool open");
+}
+
+/// Resolves only after the test lets it, so an `invalidate` can land mid-resolve.
+struct Held {
+    inner: DynTables,
+    entered: std::sync::Arc<tokio::sync::Notify>,
+    go: std::sync::Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl DynResolve for Held {
+    async fn resolve(
+        &self,
+        name: &str,
+        req: &axum::http::request::Parts,
+        pool: &Pool,
+        cached: Option<&DynView>,
+    ) -> Result<Option<DynView>, DynModelError> {
+        self.entered.notify_one();
+        self.go.notified().await;
+        self.inner.resolve(name, req, pool, cached).await
+    }
+}
+
+/// A view resolved across an `invalidate` serves that request but is not kept.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_resolve_that_raced_invalidate_is_not_cached() {
+    let pool = crate::testkit::matrix::sqlite_file_pool().await;
+    create(&pool, "dyn_rc", &[("id", "INTEGER PRIMARY KEY")]).await;
+    let (entered, go) = (std::sync::Arc::default(), std::sync::Arc::default());
+    let held = Held {
+        inner: DynTables::allow(&[]).unwrap().all_columns(&["dyn_rc"]).unwrap().view(public),
+        entered: std::sync::Arc::clone(&entered),
+        go: std::sync::Arc::clone(&go),
+    };
+    let router = DynRouter::new(held);
+    let app = router.router("/api", pool.clone());
+    let req = tokio::spawn(async move { send(&app, "/api/dyn_rc").await.0 });
+    entered.notified().await;
+    router.invalidate(&pool, "dyn_rc");
+    go.notify_one();
+    assert_eq!(req.await.unwrap(), StatusCode::OK);
+    assert_eq!(router.cached(), 0, "a view read before the invalidate was cached");
+}
+
+/// `dyn_w` with every column, soft-deleted by `gone_at`, writable by anyone.
+#[cfg(feature = "tenancy")]
+struct Soft;
+
+#[cfg(feature = "tenancy")]
+#[async_trait::async_trait]
+impl DynResolve for Soft {
+    async fn resolve(
+        &self,
+        name: &str,
+        _req: &axum::http::request::Parts,
+        pool: &Pool,
+        cached: Option<&DynView>,
+    ) -> Result<Option<DynView>, DynModelError> {
+        if name != "dyn_w" {
+            return Ok(None);
+        }
+        if let Some(v) = cached {
+            return Ok(Some(v.clone()));
+        }
+        let opts = ReflectOptions::default().soft_delete("gone_at");
+        let m = DynModel::reflect_with(&DynIdent::new(name)?, opts, pool).await?;
+        let cols: Vec<&str> = m.columns().map(|f| f.name).collect();
+        DynView::new(&m, &cols).map(Some)
+    }
+}
+
+#[cfg(feature = "tenancy")]
+/// REST writes through the router on every backend: unknown keys are a
+/// 400, soft-deleted rows leave the list, a non-JSON body is a 415, and a
+/// moved column drops the cached view.
+#[tokio::test]
+async fn http_writes_soft_delete_and_a_moved_column() {
+    let _g = live_lock().lock().await;
+    for b in BACKENDS {
+        let Some(pool) = b.pool().await else {
+            b.skip_arm("http_writes_soft_delete_and_a_moved_column");
+            continue;
+        };
+        let d = pool.dialect();
+        let ts = match d.kind() {
+            crate::sql::DialectKind::Postgres => "TIMESTAMPTZ NULL",
+            crate::sql::DialectKind::Mysql => "DATETIME(6) NULL",
+            crate::sql::DialectKind::Sqlite => "DATETIME NULL",
+        };
+        create(
+            &pool,
+            "dyn_w",
+            &[("id", "BIGINT PRIMARY KEY"), ("title", "VARCHAR(40) NULL"), ("gone_at", ts)],
+        )
+        .await;
+        let router = DynRouter::new(Soft);
+        let app = router.router("/api", pool.clone());
+        let (s, body) = call(&app, "POST", "/api/dyn_w", Some(serde_json::json!({"id": 1, "title": "a"}))).await;
+        assert_eq!(s, StatusCode::CREATED, "{b:?}: {body}");
+        let (s, _) = call(&app, "POST", "/api/dyn_w", Some(serde_json::json!({"id": 2, "nope": 1}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{b:?}: an unknown key is refused");
+        let (s, body) = call(&app, "PUT", "/api/dyn_w/1", Some(serde_json::json!({"id": 1, "title": "b"}))).await;
+        assert_eq!(s, StatusCode::OK, "{b:?}: {body}");
+        let (s, body) = call(&app, "PATCH", "/api/dyn_w/1", Some(serde_json::json!({"title": "c"}))).await;
+        assert_eq!((s, body["title"].clone()), (StatusCode::OK, "c".into()), "{b:?}: {body}");
+        let mut req = Request::post("/api/dyn_w").header("content-type", "text/plain").body(Body::from("x")).unwrap();
+        req.extensions_mut().insert(
+            crate::auth::AuthenticatedUser::new(crate::auth::UserId::new(1), "root").superuser(true),
+        );
+        let s = app.clone().oneshot(req).await.unwrap().status();
+        assert_eq!(s, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{b:?}");
+        let (s, _) = call(&app, "DELETE", "/api/dyn_w/1", None).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{b:?}");
+        let (_, body) = call(&app, "GET", "/api/dyn_w", None).await;
+        assert!(rows(body.to_string().as_bytes()).is_empty(), "{b:?}: a soft-deleted row is listed: {body}");
+        assert_eq!(router.cached(), 1);
+        if d.kind() == crate::sql::DialectKind::Sqlite {
+            // SQLite reads a missing double-quoted column as a string literal:
+            // a changed type, which no longer decodes, moves the table instead.
+            create(&pool, "dyn_w", &[("id", "BIGINT PRIMARY KEY"), ("title", "INTEGER NULL"), ("gone_at", ts)]).await;
+            exec(&pool, "INSERT INTO \"dyn_w\" (\"id\", \"title\") VALUES (5, 7)").await;
+        } else {
+            exec(&pool, &format!("ALTER TABLE {} DROP COLUMN {}", d.quote_ident("dyn_w"), d.quote_ident("title"))).await;
+        }
+        let (s, _) = call(&app, "GET", "/api/dyn_w", None).await;
+        assert!(s.is_server_error() || s.is_client_error(), "{b:?}: {s}");
+        assert_eq!(router.cached(), 0, "{b:?}: a moved column keeps its view");
+        let (s, _) = call(&app, "GET", "/api/dyn_w", None).await;
+        assert_eq!(s, StatusCode::OK, "{b:?}: the next request re-reads the table");
+        drop_table(&pool, "dyn_w").await;
+    }
+}
+
+// The fixture macro's arms import `super::*` for scenarios that need it.
+#[cfg(feature = "tenancy")]
+#[allow(unused_imports)]
+mod tenants {
+use super::*;
+
+/// Behind `tenant_router` a signed-in user of the request's tenant is
+/// served under its codenames; a credential bound to the other tenant is refused.
+async fn tenant_router_checks_the_callers_tenant<DB: crate::tenancy::TenantDb>(
+    tt: &crate::testkit::two_tenants::TwoTenants<DB>,
+) {
+    use crate::auth::permissions::{set_user_perm, Grantor};
+    use crate::core::tenant::TenantSlug;
+    use crate::tenancy::{session::SessionSecret, ChainResolver, HeaderResolver};
+    use crate::testkit::two_tenants::Side;
+    let mut users = Vec::new();
+    for side in [Side::A, Side::B] {
+        let ddl = tt.pools().ddl_pool(tt.org(side)).await.unwrap();
+        create(&ddl, "dyn_tt", &[("id", "BIGINT PRIMARY KEY"), ("n", "BIGINT NULL")]).await;
+        let pool = tt.pool(side).await.unwrap();
+        exec(&pool, &format!("INSERT INTO {} VALUES (1, 1)", pool.dialect().quote_ident("dyn_tt"))).await;
+        let u = tt.seed_users(side, &["dyn-owner"], "a-long-test-password").await.unwrap().remove(0);
+        let id = *u.id.get().unwrap();
+        set_user_perm(Grantor::System, crate::auth::UserId::new(id), "dyn_tt.view", true, &pool)
+            .await
+            .unwrap();
+        users.push((side, id));
+    }
+    let ctx = std::sync::Arc::new(crate::tenancy::extractors::TenantContext::new(
+        std::sync::Arc::clone(tt.pools()),
+        ChainResolver::new().push(HeaderResolver::default()),
+        SessionSecret::from_bytes(vec![3; 32]),
+        SessionSecret::from_bytes(vec![4; 32]),
+    ));
+    let tables = DynTables::allow(&[("dyn_tt", &["id", "n"])]).unwrap();
+    let app = DynRouter::new(tables).tenant_router("/api").layer(axum::Extension(ctx));
+    let get = |host: Side, bound: Side, id: i64| {
+        let app = app.clone();
+        let (host, bound) = (tt.org(host).clone(), tt.org(bound).clone());
+        async move {
+            let mut req = Request::get("/api/dyn_tt").header("x-org", &host.slug).body(Body::empty()).unwrap();
+            req.extensions_mut()
+                .insert(crate::auth::AuthenticatedUser::new(crate::auth::UserId::new(id), "dyn-owner".to_owned()));
+            req.extensions_mut().insert(TenantSlug::of(&bound).expect("saved org"));
+            app.oneshot(req).await.unwrap().status()
+        }
+    };
+    for (side, id) in &users {
+        assert_eq!(get(*side, *side, *id).await, StatusCode::OK, "{side:?}'s own user");
+        assert_eq!(get(*side, side.other(), *id).await, StatusCode::FORBIDDEN, "{side:?} with the other tenant's token");
+    }
+    for side in [Side::A, Side::B] {
+        drop_table(&tt.pools().ddl_pool(tt.org(side)).await.unwrap(), "dyn_tt").await;
+    }
+}
+
+crate::two_tenants_test! {
+    scenarios: [tenant_router_checks_the_callers_tenant],
+}
+}
