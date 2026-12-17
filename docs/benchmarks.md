@@ -312,6 +312,10 @@ worker, not once for all workers.**
 Two costs show up in every Rust app: Tera rendering (about 18–20% of CPU on
 the uncached pages) and glibc malloc (about 12%). A faster allocator such as
 mimalloc or jemalloc could cut the second one; this is untested.
+Projects from `cargo rustango new` use mimalloc through the `mimalloc` feature,
+on by default; remove it from `default` to use the system allocator. On a
+noisy macOS run it cut CPU per plaintext/JSON request by about 17% (21 to 17.5 µs)
+for 2–3 MiB more RSS.
 
 ### Interpreted runtimes (round 1)
 

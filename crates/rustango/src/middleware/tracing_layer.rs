@@ -65,7 +65,6 @@
 //! `parent_span_id` fields this one records.
 
 use std::convert::Infallible;
-use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Instant;
 
@@ -142,8 +141,7 @@ where
 {
     type Response = Response<Body>;
     type Error = Infallible;
-    type Future =
-        Pin<Box<dyn std::future::Future<Output = Result<Response<Body>, Infallible>> + Send>>;
+    type Future = TracingFuture<S::Future>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         self.inner.poll_ready(cx)
@@ -151,17 +149,35 @@ where
 
     fn call(&mut self, req: Request<Body>) -> Self::Future {
         let span = build_request_span(&req, &self.redact_query_params);
-        let started = Instant::now();
+        // A disabled span records nothing, so it reads no clock.
+        let started = (!span.is_disabled()).then(Instant::now);
         // Call the readied service now, no clone; the span covers the call too.
         let fut = span.in_scope(|| self.inner.call(req));
-        Box::pin(
-            async move {
-                let resp = fut.await?;
-                record_response(&resp, started);
-                Ok(resp)
-            }
-            .instrument(span),
-        )
+        TracingFuture {
+            inner: crate::middleware::after::After::new(fut, started, record_response)
+                .instrument(span),
+        }
+    }
+}
+
+pin_project_lite::pin_project! {
+    /// The response future of [`TracingService`]: no box per request.
+    pub struct TracingFuture<F> {
+        #[pin]
+        inner: tracing::instrument::Instrumented<
+            crate::middleware::after::After<F, Option<Instant>, Response<Body>>,
+        >,
+    }
+}
+
+impl<F> std::future::Future for TracingFuture<F>
+where
+    F: std::future::Future<Output = Result<Response<Body>, Infallible>>,
+{
+    type Output = Result<Response<Body>, Infallible>;
+
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.project().inner.poll(cx)
     }
 }
 
@@ -224,7 +240,8 @@ fn build_request_span(
     span
 }
 
-fn record_response(resp: &Response<Body>, started: Instant) {
+fn record_response(started: Option<Instant>, resp: &mut Response<Body>) {
+    let Some(started) = started else { return };
     let span = tracing::Span::current();
     let status = resp.status().as_u16();
     span.record("http.response.status_code", status);
@@ -426,12 +443,12 @@ mod tests {
             ),
         );
         let _enter = span.enter();
-        let resp: Response<Body> = Response::builder()
+        let mut resp: Response<Body> = Response::builder()
             .status(StatusCode::CREATED)
             .header(header::CONTENT_LENGTH, "42")
             .body(Body::empty())
             .unwrap();
-        record_response(&resp, Instant::now());
+        record_response(Some(Instant::now()), &mut resp);
         // With no subscriber the span is disabled, so there is
         // nothing to assert: reaching this line is the test.
     }

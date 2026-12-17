@@ -91,16 +91,22 @@ pub trait RequestIdRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> RequestIdRouterExt for Router<S> {
     fn request_id(self, layer: RequestIdLayer) -> Self {
-        self.layer(IdLayer {
-            always_generate: layer.always_generate,
-        })
+        self.layer(IdLayer::from(layer))
     }
 }
 
 /// The tower layer behind [`RequestIdRouterExt::request_id`].
 #[derive(Clone, Copy)]
-struct IdLayer {
+pub(crate) struct IdLayer {
     always_generate: bool,
+}
+
+impl From<RequestIdLayer> for IdLayer {
+    fn from(layer: RequestIdLayer) -> Self {
+        Self {
+            always_generate: layer.always_generate,
+        }
+    }
 }
 
 impl<S> tower::Layer<S> for IdLayer {
@@ -114,7 +120,7 @@ impl<S> tower::Layer<S> for IdLayer {
 }
 
 #[derive(Clone)]
-struct IdService<S> {
+pub(crate) struct IdService<S> {
     inner: S,
     always_generate: bool,
 }
@@ -139,9 +145,8 @@ where
         match issue(self.always_generate, &mut req) {
             // Recorded on first poll, so a span that only instruments the
             // future still gets the id; no span makes it a no-op.
-            Some(issued) => {
-                After::new(self.inner.call(req), issued, finish).on_first_poll(|i| record(&i.id))
-            }
+            Some(issued) => After::new(self.inner.call(req), issued, finish)
+                .on_first_poll(|i| record(i.value.to_str().unwrap_or_default())),
             None => After::passthrough(self.inner.call(req)),
         }
     }
@@ -174,8 +179,9 @@ struct FromHeader;
 struct Replaced(String);
 
 /// The id this layer put on the request, for the response side.
-struct Issued {
-    id: String,
+pub(crate) struct Issued {
+    /// The id as the header value: built once, not copied again at the end.
+    value: HeaderValue,
     replaces: bool,
 }
 
@@ -217,23 +223,28 @@ fn issue(always_generate: bool, req: &mut Request<Body>) -> Option<Issued> {
     if from_header {
         req.extensions_mut().insert(FromHeader);
     }
-    req.extensions_mut().insert(RequestId(id.clone()));
-    Some(Issued { id, replaces })
+    // Ids are visible ASCII (generated, or `is_safe`), so this always parses.
+    let value = HeaderValue::from_str(&id).ok();
+    req.extensions_mut().insert(RequestId(id));
+    Some(Issued {
+        value: value?,
+        replaces,
+    })
 }
 
 fn finish(issued: Issued, response: &mut Response<Body>) {
-    let Issued { id, replaces } = issued;
+    let Issued { value, replaces } = issued;
     // An inner layer that replaced the id wins over this one's.
-    let id = response
-        .extensions()
-        .get::<Replaced>()
-        .map_or(id, |r| r.0.clone());
-    if let Ok(v) = HeaderValue::from_str(&id) {
-        response.headers_mut().insert(HEADER_NAME, v);
-    }
+    let value = match response.extensions().get::<Replaced>() {
+        Some(r) => HeaderValue::from_str(&r.0).ok(),
+        None => Some(value),
+    };
+    let Some(value) = value else { return };
     if replaces {
+        let id = value.to_str().unwrap_or_default().to_owned();
         response.extensions_mut().insert(Replaced(id));
     }
+    response.headers_mut().insert(HEADER_NAME, value);
 }
 
 /// Record `id` on the current request span.

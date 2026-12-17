@@ -392,6 +392,8 @@ fn own_headers(cfg: &SecurityHeadersLayer) -> Vec<(HeaderName, HeaderValue)> {
 #[allow(clippy::needless_pass_by_value)] // the `After` step owns its state
 fn add_missing(own: HeaderList, response: &mut Response<Body>) {
     let headers = response.headers_mut();
+    // One table growth up front instead of one per doubling.
+    headers.reserve(own.len());
     for (name, value) in own.iter() {
         headers.entry(name).or_insert_with(|| value.clone());
     }

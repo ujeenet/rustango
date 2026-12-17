@@ -8,9 +8,11 @@ use axum::http::Request;
 use axum::routing::get;
 use axum::Router;
 use criterion::{criterion_group, criterion_main, Criterion};
+use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt as _};
 use rustango::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
 use rustango::middleware::request_id::{RequestIdLayer, RequestIdRouterExt as _};
 use rustango::middleware::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt as _};
+use rustango::middleware::tracing_layer::TracingLayer;
 use tower::ServiceExt as _;
 
 fn http_layers(c: &mut Criterion) {
@@ -46,6 +48,24 @@ fn http_layers(c: &mut Criterion) {
             std::hint::black_box(rt.block_on(app.clone().oneshot(req)).unwrap())
         });
     });
+
+    // The serve path's stack: span, an `Extension` like the pool, the access log.
+    let stack = app
+        .access_log(AccessLogLayer::default())
+        .layer(TracingLayer::new())
+        .layer(axum::Extension(7_u64));
+    let finalized = stack.clone().with_state::<()>(());
+    for (name, app) in [
+        ("served_stack", stack),
+        ("served_stack_with_state", finalized),
+    ] {
+        c.bench_function(name, |b| {
+            b.iter(|| {
+                let req = Request::builder().uri("/?q=1").body(Body::empty()).unwrap();
+                std::hint::black_box(rt.block_on(app.clone().oneshot(req)).unwrap())
+            });
+        });
+    }
 }
 
 criterion_group!(benches, http_layers);

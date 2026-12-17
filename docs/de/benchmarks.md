@@ -326,6 +326,10 @@ Zwei Kosten zeigen sich in jeder Rust-Anwendung: Tera-Rendering (etwa 18–20 %
 der CPU bei den nicht gecachten Seiten) und glibc malloc (etwa 12 %). Ein
 schnellerer Allokator wie mimalloc oder jemalloc könnte das Zweite senken; das
 ist nicht getestet.
+Projekte aus `cargo rustango new` nutzen mimalloc über das Feature `mimalloc`,
+standardmäßig an; ohne es in `default` gilt der System-Allokator. In einer
+verrauschten macOS-Messung sank die CPU pro Plaintext/JSON-Anfrage um etwa 17 %
+(21 auf 17,5 µs), bei 2–3 MiB mehr RSS.
 
 ### Interpretierte Laufzeiten (Runde 1)
 

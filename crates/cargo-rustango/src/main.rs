@@ -1641,6 +1641,31 @@ mod tests {
         }
     }
 
+    /// Every template ships mimalloc on by default, behind a feature that
+    /// drops it, and installs it only under that feature.
+    #[test]
+    fn templates_ship_mimalloc_behind_a_default_feature() {
+        for template in [Template::Api, Template::Fullstack, Template::Tenant] {
+            let main = templates::main_rs(template, "my_app");
+            let gate = "#[cfg(feature = \"mimalloc\")]\n#[global_allocator]\nstatic GLOBAL: mimalloc::MiMalloc";
+            assert!(main.contains(gate), "template {template:?}:\n{main}");
+            assert!(main.find(gate) < main.find("fn main"), "{template:?}");
+            let toml = templates::cargo_toml(
+                "app",
+                template,
+                Backend::Postgres,
+                &[],
+                None,
+                DepName::Rustango,
+            );
+            assert!(
+                toml.contains(r#"mimalloc = { version = "0.1", optional = true }"#),
+                "{toml}"
+            );
+            assert!(toml.contains(r#"mimalloc = ["dep:mimalloc"]"#), "{toml}");
+        }
+    }
+
     // ---- #1345 — `--backend` and `--features` ----
 
     fn parse(argv: &[&str]) -> Result<NewArgs, String> {
@@ -1669,7 +1694,7 @@ mod tests {
                 DepName::Rustango,
             );
             assert!(
-                toml.contains(&format!(r#"default = ["{feature}"]"#)),
+                toml.contains(&format!(r#"default = ["{feature}", "mimalloc"]"#)),
                 "--backend {flag} should default to {feature}:\n{toml}"
             );
             for other in ["postgres", "sqlite", "mysql"] {
