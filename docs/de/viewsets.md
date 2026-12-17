@@ -683,7 +683,7 @@ Felder, die Antworten zeigen und Bodies schreiben dürfen. Jede weitere Methode 
 | `read_only()` | Nur GET. |
 | `allow_anonymous()` | Schreibzugriffe ohne Codenamen sind gewollt; ohne es verweigern sie das Einhängen. |
 | `accept_forms()` | Liest auch urlencoded-Bodies (Standard: nur JSON, sonst `415`). |
-| `strict_bodies(true)` | Ein JSON-Body mit unbekanntem oder schreibgeschütztem Schlüssel auf oberster Ebene ist ein `400`, der jeden Schlüssel nennt (Standard: ignoriert). Schlüssel in einem JSON-Feld werden nicht geprüft. |
+| `strict_bodies(true)` | Ein Schreib-Body (JSON oder Formular) mit unbekanntem oder schreibgeschütztem Schlüssel auf oberster Ebene ist ein `400`, der jeden Schlüssel nennt (Standard: ignoriert). Schlüssel in einem JSON-Feld werden nicht geprüft. |
 | `permissions(ViewSetPerms::default().with_list(…))` / `permissions_for_model::<T>()` | Codename-Gates pro Aktion; beide brauchen `tenancy`. |
 | `cursor_pagination("id")` / `cursor_pagination_desc("id")` | Keyset-Paginierung (überspringt `COUNT(*)`). Jede total geordnete NOT-NULL-Spalte: Integer, Timestamp, Datum, UUID oder String. |
 | `limit_offset_pagination()` | `?limit=&offset=`-Fensterung. |
