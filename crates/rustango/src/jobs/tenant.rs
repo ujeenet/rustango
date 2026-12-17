@@ -12,7 +12,7 @@ use tokio::time::Instant;
 use super::pg::{self, QueueCore, TableShape, Worker};
 use super::{
     DeadLetterFn, Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobRegistry,
-    JobSink, Running, StopSignal,
+    JobSink, PayloadCodec, Running, StopSignal,
 };
 use crate::core::tenant::{Org, StorageMode, TenantSlug};
 use crate::sql::Pool;
@@ -402,11 +402,19 @@ impl TenantJobs {
     /// (dropping the handle stops them too, without waiting).
     ///
     /// # Errors
-    /// [`JobError::Queue`] when this `TenantJobs` already runs.
+    /// [`JobError::Queue`] when this `TenantJobs` already runs, or on prod
+    /// when a sealed job is registered and the key is missing or short.
     pub async fn start<DB: TenantDb>(
         &self,
         pools: Arc<TenantPools<DB>>,
     ) -> Result<TenantWorkers, JobError> {
+        if let Some(problem) = super::sealed::key_problem(&*self.shared.core.registry.lock().await)
+        {
+            if problem.refuse {
+                return Err(JobError::Queue(problem.message));
+            }
+            tracing::error!(target: "rustango::jobs::tenant", "{}", problem.message);
+        }
         let (tx, rx) = mpsc::unbounded_channel();
         {
             let mut wake = self
@@ -513,10 +521,18 @@ impl JobSink for TenantQueue {
     async fn enqueue<T: Job>(&self, payload: &T, opts: Dispatch) -> Result<Enqueued, JobError> {
         let shared = Arc::clone(&self.shared);
         let org_id = self.tenant.as_ref().map(|t| t.org_id);
+        // Its workers open it as their tenant's; bound to none it never would.
+        if T::PAYLOAD == PayloadCodec::Sealed && org_id.is_none() {
+            return Err(JobError::Queue(format!(
+                "job `{}` is sealed, and this queue's tenant was not resolved; \
+                 take the queue from a resolved tenant or `TenantJobs::for_org`",
+                T::NAME
+            )));
+        }
         let shape = self.shape();
         self.shared
             .core
-            .enqueue_on(&self.pool, &shape, payload, opts, move || {
+            .enqueue_on(&self.pool, &shape, payload, opts, org_id, move || {
                 if let Some(id) = org_id {
                     shared.wake(id);
                 }
@@ -1443,6 +1459,33 @@ fn fault(e: JobError, fix: Fix) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Bound to no tenant, a sealed row would open for no tenant's workers.
+    #[cfg(all(feature = "sqlite", feature = "_aead"))]
+    #[tokio::test]
+    async fn an_unresolved_tenant_queue_refuses_a_sealed_job() {
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Secret;
+        impl Job for Secret {
+            const NAME: &'static str = "test:tenant_sealed";
+            const PAYLOAD: PayloadCodec = PayloadCodec::Sealed;
+            async fn run(&self) -> Result<(), JobError> {
+                Ok(())
+            }
+        }
+        let jobs = TenantJobs::new();
+        jobs.register::<Secret>().await;
+        let q = TenantQueue {
+            shared: Arc::clone(&jobs.shared),
+            pool: Pool::connect("sqlite::memory:").await.unwrap(),
+            tenant: None,
+        };
+        let err = q.dispatch(&Secret).await.unwrap_err();
+        assert!(
+            matches!(&err, JobError::Queue(m) if m.contains("not resolved")),
+            "{err:?}"
+        );
+    }
 
     #[test]
     fn only_a_role_tenant_is_told_to_ensure_roles() {

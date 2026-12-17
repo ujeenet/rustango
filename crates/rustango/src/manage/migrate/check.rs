@@ -457,6 +457,18 @@ where
         time_zone_audit(pool, &mut audit).await;
         #[cfg(feature = "admin-sso")]
         sso_link_audit(pool, &mut audit).await;
+        // Sees the sealed jobs this process registered; queue start refuses on prod too.
+        #[cfg(feature = "jobs-postgres")]
+        audit
+            .errors
+            .extend(crate::jobs::sealed::deploy_key_problem());
+        // Tenancy reads the registry's with every tenant's.
+        #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
+        if deploy_findings.is_none() {
+            audit
+                .warnings
+                .extend(crate::jobs::pg::previous_key_audit(pool, None, "jobs").await);
+        }
         if let Some(extra) = deploy_findings {
             let extra = extra.await;
             audit.info.extend(extra.info);

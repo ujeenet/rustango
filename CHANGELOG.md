@@ -19,6 +19,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Changed
 
 - The prod tier refuses to start with a per-process account lockout, an in-memory JWT revocation or impersonation store, or a `console`/`memory` mailer given to `Cli`; elsewhere they still run with a warning.
+- Sealed job payloads: `const PAYLOAD: PayloadCodec = PayloadCodec::Sealed` stores a job's payload encrypted under `RUSTANGO_SECRET_KEY`, bound to its name, queue and tenant. Queued emails are sealed. `reseal-jobs` re-seals after a key rotation; `check --deploy` warns while rows need the old key.
 
 ### Fixed
 

@@ -199,7 +199,8 @@ signals = []
 # Email backends (`rustango::email`) — Mailer trait + ConsoleMailer +
 # InMemoryMailer + NullMailer. SMTP and external transports plug in via
 # the trait.
-email = ["_async_trait", "_base64", "dep:idna"]
+# `_aead`: a queued email is sealed in `rustango_jobs`, and so can any job.
+email = ["_async_trait", "_base64", "dep:idna", "_aead"]
 
 # Production SMTP backend (`rustango::email::SmtpMailer`, issue #48).
 # Implies `email`. Pulls `lettre` with rustls TLS (no openssl).
@@ -799,3 +800,9 @@ required-features = ["sqlite", "tenancy"]
 name              = "sql_text"
 harness           = false
 required-features = ["sqlite"]
+
+# Seal and open per key, and the previous key mid-rotation.
+[[bench]]
+name              = "aead_key"
+harness           = false
+required-features = ["casts"]

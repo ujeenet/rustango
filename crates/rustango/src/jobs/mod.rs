@@ -53,6 +53,8 @@ pub mod pg;
 
 mod init;
 pub use init::{JobsInit, JobsInitError};
+/// The sealed payload envelope a database queue stores.
+pub(crate) mod sealed;
 
 /// Job workers for every active tenant under one budget.
 #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
@@ -104,6 +106,41 @@ pub enum JobError {
 
 // ------------------------------------------------------------------ Job trait
 
+/// How a database queue stores a job's payload.
+///
+/// `Sealed` stores it as a versioned envelope under `RUSTANGO_SECRET_KEY`,
+/// bound to the job's `NAME`, queue and tenant. The in-memory queue never
+/// stores a payload, so it ignores this. A sealed job never runs a plain row.
+///
+/// Sealing needs the `email` feature; without it a sealed job does not compile:
+///
+#[cfg_attr(feature = "_aead", doc = "```no_run")]
+#[cfg_attr(not(feature = "_aead"), doc = "```compile_fail,E0080")]
+/// use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobRegistry as _, PayloadCodec};
+///
+/// #[derive(serde::Serialize, serde::Deserialize)]
+/// struct SendReset { link: String }
+///
+/// impl Job for SendReset {
+///     const NAME: &'static str = "send_reset";
+///     const PAYLOAD: PayloadCodec = PayloadCodec::Sealed;
+///     async fn run(&self) -> Result<(), JobError> { Ok(()) }
+/// }
+///
+/// #[tokio::main]
+/// async fn main() {
+///     InMemoryJobQueue::new().register::<SendReset>().await;
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PayloadCodec {
+    /// Plain JSON in `rustango_jobs.payload`.
+    Plain,
+    /// Encrypted and authenticated (XChaCha20-Poly1305).
+    Sealed,
+}
+
 /// One unit of background work.
 ///
 /// `NAME` identifies the job kind for routing (the queue uses it to find
@@ -114,6 +151,11 @@ pub enum JobError {
 pub trait Job: Send + Sync + Sized + Serialize + DeserializeOwned + 'static {
     /// Stable identifier for this job kind. Routes payloads to handlers.
     const NAME: &'static str;
+
+    /// How a database queue stores the payload. Use
+    /// [`PayloadCodec::Sealed`] for one that carries secrets, such as a
+    /// reset link. The job name and unique key stay plain.
+    const PAYLOAD: PayloadCodec = PayloadCodec::Plain;
 
     /// Cap on **total** runs, not extra retries. The default of 5 is
     /// one run plus four retries; 3 gives two retries. 0 counts as 1.
@@ -834,9 +876,8 @@ fn lock(ledger: &SharedLedger) -> std::sync::MutexGuard<'_, Ledger> {
 
 /// Type-erased async handler. The queue stores one per registered Job::NAME.
 /// It takes the payload and the run's context.
-type HandlerFn = Arc<
-    dyn Fn(serde_json::Value, JobCtx) -> Pin<Box<dyn Future<Output = Ran> + Send>> + Send + Sync,
->;
+type HandlerFn =
+    Arc<dyn Fn(sealed::Stored, JobCtx) -> Pin<Box<dyn Future<Output = Ran> + Send>> + Send + Sync>;
 
 /// One run's result, and the wait before its retry should it fail.
 struct Ran {
@@ -901,6 +942,7 @@ struct Registered {
     /// `JobDeadLetter` needs the static name.
     name: &'static str,
     current_shape: fn(serde_json::Value) -> serde_json::Value,
+    codec: PayloadCodec,
 }
 
 /// `payload` as this release writes `T`. A row an older release stored
@@ -914,16 +956,21 @@ fn current_shape<T: Job>(payload: serde_json::Value) -> serde_json::Value {
 }
 
 impl Registered {
-    /// The dead letter for a job of this type, its payload in the current shape.
+    /// The dead letter for a job of this type, its payload in the current
+    /// shape; a sealed job's is redacted.
     fn dead_letter(
         &self,
         payload: serde_json::Value,
         attempts: u32,
         error: String,
     ) -> JobDeadLetter {
+        let payload = match self.codec {
+            PayloadCodec::Sealed => sealed::redacted(),
+            _ => (self.current_shape)(payload),
+        };
         JobDeadLetter {
             name: self.name,
-            payload: (self.current_shape)(payload),
+            payload,
             attempts,
             error,
             #[cfg(feature = "tenancy")]
@@ -949,19 +996,19 @@ impl HandlerRegistry {
         F: Fn(T, JobCtx) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), JobError>> + Send + 'static,
     {
+        sealed::require_sealable::<T>();
+        sealed::note_registered::<T>();
         let run = Arc::new(run);
         let handler: HandlerFn = Arc::new(move |payload, ctx: JobCtx| {
             let run = run.clone();
             // 0-based, as the backoff hooks count.
             let failed_attempt = ctx.attempt().saturating_sub(1);
             Box::pin(async move {
-                let job: T = match serde_json::from_value(payload) {
+                let job: T = match sealed::decode(payload) {
                     Ok(job) => job,
-                    // Retryable: during a rolling deploy the row may be another
-                    // release's shape, and a worker of that release can still run it.
                     Err(e) => {
                         return Ran {
-                            result: Err(JobError::Retryable(format!("payload decode: {e}"))),
+                            result: Err(e),
                             retry_in: cap_backoff(T::retry_backoff(failed_attempt)),
                         }
                     }
@@ -993,12 +1040,22 @@ impl HandlerRegistry {
             handler,
             name: T::NAME,
             current_shape: current_shape::<T>,
+            codec: T::PAYLOAD,
         };
         self.handlers.insert(T::NAME, entry);
     }
 
     fn lookup(&self, name: &str) -> Option<Registered> {
         self.handlers.get(name).cloned()
+    }
+
+    /// A registered job that seals its payload, for the boot key check.
+    #[cfg(feature = "jobs-postgres")]
+    fn sealed_job(&self) -> Option<&'static str> {
+        self.handlers
+            .values()
+            .find(|r| r.codec == PayloadCodec::Sealed)
+            .map(|r| r.name)
     }
 
     /// Refuse a dispatch nothing on this queue would run.
@@ -1429,7 +1486,7 @@ async fn worker_loop(w: InMemoryWorker) {
         let ran = envelope
             .context
             .clone()
-            .install((entry.handler)(payload, ctx))
+            .install((entry.handler)(sealed::Stored::Memory(payload), ctx))
             .await;
         current.lock().unwrap().take();
 
@@ -1583,7 +1640,9 @@ mod tests {
         let mut reg = HandlerRegistry::default();
         reg.register::<Forever>();
         let handler = reg.lookup(Forever::NAME).unwrap().handler;
-        let wait = handler(serde_json::Value::Null, first_run()).await.retry_in;
+        let wait = handler(sealed::Stored::Memory(serde_json::Value::Null), first_run())
+            .await
+            .retry_in;
         assert_eq!(wait, Duration::from_secs(365 * 86_400));
         let _ = tokio::time::Instant::now() + wait;
         let _ = chrono::Utc::now() + chrono::Duration::from_std(wait).unwrap();
@@ -1677,7 +1736,7 @@ mod tests {
         let mut reg = HandlerRegistry::default();
         reg.register::<Hooked>();
         let handler = reg.lookup(Hooked::NAME).unwrap().handler;
-        let ran = handler(serde_json::Value::Null, first_run()).await;
+        let ran = handler(sealed::Stored::Memory(serde_json::Value::Null), first_run()).await;
         assert_eq!(ran.retry_in, Duration::from_millis(7));
         RUNS.store(0, Ordering::SeqCst);
 
