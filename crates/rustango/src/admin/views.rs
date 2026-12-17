@@ -2325,9 +2325,17 @@ pub(crate) async fn detail_view(
 #[cfg(feature = "tenancy")]
 async fn user_roles_panel_ctx(state: &AppState, pk_raw: &str) -> Option<serde_json::Value> {
     let user_id = crate::auth::permissions::UserId::new(pk_raw.parse().ok()?);
-    let roles = crate::auth::permissions::user_roles_qs(user_id, &state.pool)
-        .await
-        .ok()?;
+    use crate::core::Model as _;
+    // Framework roles grant nothing while an app source replaces them.
+    let from_source =
+        crate::auth::grants::managed_elsewhere(crate::auth::permissions::Role::SCHEMA.table);
+    let roles = if from_source {
+        Vec::new()
+    } else {
+        crate::auth::permissions::user_roles_qs(user_id, &state.pool)
+            .await
+            .ok()?
+    };
     let perms = crate::auth::permissions::user_permissions(user_id, &state.pool)
         .await
         .ok()?;
@@ -2345,6 +2353,7 @@ async fn user_roles_panel_ctx(state: &AppState, pk_raw: &str) -> Option<serde_js
     Some(serde_json::json!({
         "roles": roles_ctx,
         "permissions": perms,
+        "from_source": from_source,
     }))
 }
 
