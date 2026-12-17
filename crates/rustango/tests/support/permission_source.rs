@@ -295,4 +295,5 @@ pub async fn grants_stay_in_their_tenant<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert!(has_perm(ua, "psrc_doc.view", &a).await.unwrap());
     assert!(!has_perm(ub, "psrc_doc.view", &b).await.unwrap());
     assert_eq!(list(&gated(&b, ub)).await, StatusCode::FORBIDDEN);
+    tt.assert_source_is_tenant_scoped(&AppGrants, ua).await;
 }

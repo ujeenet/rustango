@@ -378,6 +378,34 @@ impl<DB: TenantDb> TwoTenants<DB> {
             .unwrap_or_else(|e| panic!("read {}.{col} in tenant {side:?}: {e}", M::SCHEMA.table))
     }
 
+    /// `source` reads the pool it is asked with: `user` holds something in
+    /// A's grants and nothing in B's. Seed A first; nothing is installed.
+    ///
+    /// # Panics
+    /// When A's answer is empty, B's is not, or the source fails.
+    pub async fn assert_source_is_tenant_scoped(
+        &self,
+        source: &dyn crate::auth::permissions::PermissionSource,
+        user: crate::core::UserId,
+    ) {
+        use crate::auth::permissions::{GrantQuery, HolderKind};
+        let mut answers = Vec::new();
+        for side in [Side::A, Side::B] {
+            let pool = (self.pool(side).await).unwrap_or_else(|e| panic!("pool {side:?}: {e}"));
+            let q = GrantQuery::new(user, HolderKind::TenantUser, &pool);
+            let got = (source.codenames(&q).await)
+                .unwrap_or_else(|e| panic!("source in tenant {side:?}: {e}"));
+            answers.push(got);
+        }
+        assert!(!answers[0].is_empty(), "the source found nothing in tenant A");
+        assert!(
+            answers[1].is_empty(),
+            "tenant A's grants reached tenant B ({}): {:?}",
+            self.slug(Side::B),
+            answers[1]
+        );
+    }
+
     /// `table` is not in the registry's own schema (Postgres: `public`).
     ///
     /// # Panics
