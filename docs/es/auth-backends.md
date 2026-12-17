@@ -244,7 +244,7 @@ grantor).
 
 Un cambio rechazado devuelve `TenancyError::GrantRefused(GrantRefusal)`. Las
 variantes de `GrantRefusal` son `NotHeld { codename }`, `OwnGrants`,
-`Unidentified`, `Managed { name }` y `Unmanaged { name }`. El admin aplica la
+`Unidentified`, `Managed { name }`, `Unmanaged { name }` y `ManagedElsewhere`. El admin aplica la
 misma regla y responde 403 (`AdminError::GrantRefused`).
 
 ```rust
@@ -284,6 +284,57 @@ let editor: RoleId = adopt_role("editor", &pool).await?;
 
 `adopt_role` devuelve `TenancyError::Validation` cuando ningún rol tiene ese
 nombre. La forma CLI es `manage adopt-role <tenant> <name>`; véase [manage](manage.md).
+
+### Permisos desde tus propias tablas
+
+Una app con sus propias tablas de roles puede dejar que el motor las lea, sin
+copia. Implementa `PermissionSource` y pásalo a `Cli::with_grant_source`, o
+llama a `set_grant_source` antes de que algo lea un permiso:
+
+```rust
+use rustango::auth::permissions::{GrantQuery, GrantSource, PermissionSource};
+use rustango::tenancy::TenancyError;
+
+struct AppGrants;
+
+#[async_trait::async_trait]
+impl PermissionSource for AppGrants {
+    async fn codenames(&self, q: &GrantQuery<'_>) -> Result<Vec<String>, TenancyError> {
+        let rows = AppGrant::objects()
+            .filter("user_id", q.user().get())
+            .fetch(q.pool())
+            .await?;
+        Ok(rows.into_iter().map(|g| g.codename).collect())
+    }
+}
+
+Cli::new().with_grant_source(GrantSource::replace(AppGrants)).run().await?;
+```
+
+- `GrantSource::replace`: solo cuenta la fuente. Las funciones de concesión,
+  las tablas de concesión en el admin y los comandos de roles rechazan con
+  `GrantRefusal::ManagedElsewhere`. Los ajustes de roles SSO
+  (`default_roles`, `role_map`, `role_claims`, `allowed_roles`) y las reglas de
+  aterrizaje por rol se rechazan al guardar; `sso check` informa de los
+  antiguos. `check --deploy` nombra cada tenant cuyas tablas de concesión del
+  framework aún tienen filas; `clear-builtin-grants <tenant>` (sin tenant en una base única) las vacía.
+- `GrantSource::alongside`: cuentan las tablas del framework y la fuente. Una
+  denegación por usuario del framework sigue ganando. Un usuario puede conceder
+  lo que la fuente le concede; `assign_role_tx` / `remove_role_tx` solo cuentan
+  las tablas del framework.
+
+En ambos modos:
+
+- Lee solo de `q.pool()`, el pool del tenant. Guarda la tabla de concesiones de
+  la app en cada tenant, nunca en una tabla de alias compartida: un `UserId`
+  solo vale en su tenant.
+- Un usuario inactivo no tiene nada, y no se consulta la fuente. El superuser
+  viene de `rustango_users.is_superuser`, nunca de la fuente.
+- Un error de la fuente nunca permite: los gates responden 503.
+- Defínela una vez, antes de la primera lectura de permisos. Las llamadas
+  posteriores devuelven `GrantSourceError::AfterFirstRead` o `AlreadySet`.
+- El personal del admin (`admin-staff`) siempre usa sus propias tablas.
+- `TwoTenants::assert_source_is_tenant_scoped` comprueba que una fuente lee el pool recibido.
 
 ### Comprobar varios codenames
 

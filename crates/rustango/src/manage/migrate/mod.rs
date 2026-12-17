@@ -301,6 +301,10 @@ async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
             crate::migrate::boxed(|| crate::admin::list_admin_roles_cmd(pool, &args[1..], writer))
                 .await
         }
+        #[cfg(feature = "tenancy")]
+        "clear-builtin-grants" => {
+            crate::migrate::boxed(|| clear_builtin_grants_cmd(pool, &args[1..], writer)).await
+        }
         #[cfg(all(feature = "admin", feature = "totp"))]
         "reset-admin-totp" => {
             crate::migrate::boxed(|| crate::admin::reset_admin_totp_cmd(pool, &args[1..], writer))
@@ -429,6 +433,14 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
             "      Turn an admin user off (ends their sessions) or back on.\n"
         )?;
     }
+    #[cfg(feature = "tenancy")]
+    {
+        writeln!(w, "  clear-builtin-grants")?;
+        writeln!(
+            w,
+            "      Empty the framework grant tables under GrantSource::replace.\n"
+        )?;
+    }
     #[cfg(feature = "admin-staff")]
     {
         writeln!(
@@ -443,7 +455,10 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
             w,
             "  grant-admin-role <username> <role> | revoke-admin-role <username> <role>"
         )?;
-        writeln!(w, "      Add an admin user to a staff role, or take them out.\n")?;
+        writeln!(
+            w,
+            "      Add an admin user to a staff role, or take them out.\n"
+        )?;
     }
     #[cfg(all(feature = "admin", feature = "totp"))]
     {
@@ -846,3 +861,22 @@ fn refuse_overwrite(path: &Path) -> Result<(), MigrateError> {
 
 #[cfg(test)]
 mod gen_tests;
+
+/// `clear-builtin-grants` on a single-database project.
+#[cfg(feature = "tenancy")]
+async fn clear_builtin_grants_cmd<W: Write>(
+    pool: &Pool,
+    args: &[String],
+    w: &mut W,
+) -> Result<(), MigrateError> {
+    if let Some(a) = args.first() {
+        return Err(MigrateError::Validation(format!(
+            "clear-builtin-grants: unexpected argument `{a}` (usage: clear-builtin-grants)"
+        )));
+    }
+    let n = crate::auth::permissions::clear_builtin_grants(pool)
+        .await
+        .map_err(|e| MigrateError::Validation(e.to_string()))?;
+    writeln!(w, "removed {n} framework grant row(s)")?;
+    Ok(())
+}
