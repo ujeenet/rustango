@@ -421,6 +421,8 @@ pub struct Cli {
     /// Set by [`Cli::with_trusted_proxies`]. Mounted outermost, so the
     /// access log and every per-IP limit see the client.
     real_ip: Option<crate::middleware::real_ip::RealIpLayer>,
+    /// Set by [`Cli::error_format`]; wins over `[errors] format`.
+    error_format: Option<crate::http::error_format::ErrorFormat>,
     /// When `true`, mounts [`crate::server::welcome::welcome_router`] at `/`
     /// at runserver time. Default off — projects that already have a
     /// root handler (or want a 404 on `/`) shouldn't have their route
@@ -497,6 +499,7 @@ impl Cli {
             #[cfg(feature = "csrf")]
             csrf: None,
             real_ip: None,
+            error_format: None,
             welcome_page: false,
             #[cfg(all(feature = "config", feature = "runtime"))]
             install_logging: false,
@@ -638,6 +641,42 @@ impl Cli {
     pub fn api(mut self, router: Router) -> Self {
         self.api = router;
         self
+    }
+
+    /// The body format of the errors the framework answers itself (an
+    /// unknown path, a wrong method, a rejected body, the rate limiter,
+    /// a panic). Wins over `[errors] format`; the default is
+    /// [`ErrorFormat::Rustango`](crate::http::error_format::ErrorFormat::Rustango).
+    #[must_use]
+    pub fn error_format(mut self, format: crate::http::error_format::ErrorFormat) -> Self {
+        self.error_format = Some(format);
+        self
+    }
+
+    /// [`Cli::error_format`], else `[errors] format`, else the default.
+    ///
+    /// # Errors
+    /// An `[errors] format` that names no format.
+    fn resolved_error_format(
+        &self,
+    ) -> Result<crate::http::error_format::ErrorFormat, crate::http::error_format::UnknownErrorFormat>
+    {
+        #[cfg(feature = "config")]
+        let setting = self
+            .settings_for_layers
+            .as_ref()
+            .and_then(|s| s.errors.format.as_deref())
+            .map(str::parse::<crate::http::error_format::ErrorFormat>)
+            .transpose()?;
+        #[cfg(not(feature = "config"))]
+        let setting = None;
+        if let (Some(_), Some(_)) = (&self.error_format, &setting) {
+            tracing::warn!(
+                target: "rustango::manage",
+                "[errors] format is ignored: the app already set Cli::error_format"
+            );
+        }
+        Ok(self.error_format.clone().or(setting).unwrap_or_default())
     }
 
     /// Nest, at `path`, a router built from the pool `runserver` opens.
@@ -2035,6 +2074,8 @@ impl Cli {
         };
         #[cfg(feature = "_http_layers")]
         let api = mount_static_dirs(api, &self.static_dirs);
+        // After every route, nested ones included.
+        let api = crate::http::error_format::tag_framework_fallbacks(api);
         #[cfg(feature = "csrf")]
         let api = match self.csrf_layer() {
             Some(layer) => api.layer(layer),
@@ -2059,8 +2100,11 @@ impl Cli {
         // Health probes skip the Host check and the redirect when mounted.
         #[cfg(feature = "config")]
         let hp = self.health_endpoints;
+        // The error format renders outside every layer that answers an
+        // error, so a page wins; inside the request id.
         #[cfg(feature = "config")]
         let api = dress_errors(apply_settings_layers_or_warn(api, settings), settings, hp);
+        let api = crate::http::error_format::render_errors(api, self.resolved_error_format()?);
         let api = self.mount_observability(api);
         let api = match self.real_ip.clone() {
             Some(layer) => {
@@ -2586,6 +2630,7 @@ impl Cli {
             _ => boot,
         };
         let declared = self.declared_engine()?;
+        let error_format = self.resolved_error_format()?;
         let (migrations_dir, fleet_opts) = (self.migrations_dir.clone(), self.boot_fleet_options());
         // The registry and schema-mode tenants migrate on `[migrate] database_url`.
         let migrator = match self.migrator_url().filter(|_| boot != BootMigrate::Skip) {
@@ -2640,6 +2685,7 @@ impl Cli {
             builder = builder.with_apex(apex);
         }
         builder = self.tenancy_builder(builder, outer);
+        builder = builder.error_format(error_format);
         if self.health_endpoints {
             builder = builder.with_health();
         }
@@ -5922,10 +5968,8 @@ mod assemble_app_tests {
         assert_eq!(h["access-control-allow-origin"], "https://app.example");
         assert_eq!(h["x-content-type-options"], "nosniff");
         assert!(h.contains_key("x-frame-options"));
-        assert!(h["content-type"]
-            .to_str()
-            .unwrap()
-            .starts_with("text/plain"));
+        // In the error format.
+        assert_eq!(h["content-type"], "application/json");
     }
 
     /// #1703 — `[security] csp` runs the nonce layer: the header's
@@ -6474,5 +6518,335 @@ mod app_services_tests {
         }
         assert_eq!(memory.sent().len(), 1, "the dispatch ran with the mailer");
         running.stop().await;
+    }
+}
+
+/// Every framework error path through the single-tenant router, in each
+/// built-in format; the app's own responses untouched.
+#[cfg(all(test, feature = "sqlite", feature = "manage", feature = "config"))]
+mod error_format_tests {
+    use super::*;
+    use crate::http::error_format::ErrorFormat;
+    use axum::body::Body;
+    use axum::http::{header, Request, StatusCode};
+    use axum::response::Response;
+    use tower::ServiceExt as _;
+
+    fn serialized() -> std::sync::MutexGuard<'static, ()> {
+        super::tracing_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn routes() -> Router {
+        use crate::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt as _};
+        let limited = Router::new()
+            .route("/limited", axum::routing::get(|| async { "ok" }))
+            .rate_limit(RateLimitLayer::global(
+                1,
+                std::time::Duration::from_secs(60),
+            ));
+        Router::new()
+            .route("/posts/{id}", axum::routing::get(|| async { "post" }))
+            .route(
+                "/own",
+                axum::routing::get(|| async { StatusCode::NOT_FOUND }),
+            )
+            .route(
+                "/own400",
+                axum::routing::get(|| async { (StatusCode::BAD_REQUEST, "mine") }),
+            )
+            .route(
+                "/boom",
+                axum::routing::get(|| async {
+                    panic!("secret cause");
+                    #[allow(unreachable_code)]
+                    "never"
+                }),
+            )
+            .route(
+                "/slow",
+                axum::routing::get(|| async {
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    "late"
+                }),
+            )
+            .route("/upload", axum::routing::post(|| async { "ok" }))
+            .route(
+                "/invalid",
+                axum::routing::get(|| async {
+                    crate::http::api_errors::ApiError::validation("title is empty")
+                        .with_field("title")
+                }),
+            )
+            .merge(limited)
+            .merge(typed())
+    }
+
+    #[cfg(any(feature = "admin", feature = "template_views"))]
+    fn typed() -> Router {
+        Router::new().route(
+            "/typed",
+            axum::routing::post(
+                |crate::http::Json(v): crate::http::Json<serde_json::Value>| async move {
+                    v.to_string()
+                },
+            ),
+        )
+    }
+
+    #[cfg(not(any(feature = "admin", feature = "template_views")))]
+    fn typed() -> Router {
+        Router::new()
+    }
+
+    fn settings(format: Option<&str>) -> crate::config::Settings {
+        let mut s = crate::config::Settings::default();
+        s.server.request_timeout_secs = Some(1);
+        s.server.max_body_bytes = Some(16);
+        s.errors.format = format.map(str::to_owned);
+        s
+    }
+
+    async fn app(cli: Cli, format: Option<&str>) -> Router {
+        let pool = crate::sql::Pool::connect("sqlite::memory:")
+            .await
+            .expect("sqlite");
+        let mut cli = cli.api(routes());
+        cli.settings_for_layers = Some(settings(format));
+        cli.assemble_app(pool).expect("app")
+    }
+
+    async fn send(app: &Router, req: axum::http::request::Builder, body: Body) -> Response {
+        app.clone().oneshot(req.body(body).unwrap()).await.unwrap()
+    }
+
+    async fn body_of(res: Response) -> (StatusCode, axum::http::HeaderMap, String) {
+        let (parts, body) = res.into_parts();
+        let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+        (
+            parts.status,
+            parts.headers,
+            String::from_utf8_lossy(&bytes).into_owned(),
+        )
+    }
+
+    /// `(status, path, request)` for each framework error path.
+    fn cases() -> Vec<(u16, &'static str, axum::http::request::Builder, Body)> {
+        #[allow(unused_mut)]
+        let mut cases = vec![
+            (
+                404,
+                "/nope",
+                Request::get("/nope?token=s3cret"),
+                Body::empty(),
+            ),
+            (405, "/posts/1", Request::delete("/posts/1"), Body::empty()),
+            (500, "/boom", Request::get("/boom"), Body::empty()),
+            (504, "/slow", Request::get("/slow"), Body::empty()),
+            (
+                413,
+                "/upload",
+                Request::post("/upload").header(header::CONTENT_LENGTH, "64"),
+                Body::from(vec![b'x'; 64]),
+            ),
+            (422, "/invalid", Request::get("/invalid"), Body::empty()),
+        ];
+        // A rejected body through the public extractor.
+        #[cfg(any(feature = "admin", feature = "template_views"))]
+        cases.push((
+            415,
+            "/typed",
+            Request::post("/typed").header(header::CONTENT_TYPE, "text/plain"),
+            Body::from("{}"),
+        ));
+        cases
+    }
+
+    #[tokio::test]
+    async fn rustango_format_covers_every_path() {
+        let _serial = serialized();
+        let app = app(Cli::new(), None).await;
+        // The 413 and the 422 are this JSON already, renderer or not.
+        let cases = cases().into_iter().filter(|c| ![413, 422].contains(&c.0));
+        for (status, _, req, body) in cases {
+            let (got, headers, text) = body_of(send(&app, req, body).await).await;
+            assert_eq!(got.as_u16(), status, "{text}");
+            assert_eq!(
+                headers[header::CONTENT_TYPE],
+                "application/json",
+                "{status}"
+            );
+            let v: serde_json::Value = serde_json::from_str(&text).expect("json");
+            assert_eq!(v["status"], status, "{text}");
+            assert!(v["error"].is_string(), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn problem_format_covers_every_path() {
+        let _serial = serialized();
+        let app = app(Cli::new(), Some("problem")).await;
+        for (status, path, req, body) in cases() {
+            let (got, headers, text) = body_of(send(&app, req, body).await).await;
+            assert_eq!(got.as_u16(), status, "{text}");
+            assert_eq!(
+                headers[header::CONTENT_TYPE],
+                "application/problem+json",
+                "{status}"
+            );
+            let v: serde_json::Value = serde_json::from_str(&text).expect("json");
+            assert_eq!(v["type"], "about:blank", "{text}");
+            assert_eq!(v["status"], status, "{text}");
+            assert_eq!(v["instance"], path, "{text}");
+            assert!(!text.contains("s3cret"), "query echoed: {text}");
+            if status == 405 {
+                assert!(headers[header::ALLOW].to_str().unwrap().contains("GET"));
+            }
+            if status >= 500 {
+                assert!(!text.contains("secret cause"), "{text}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_rate_limit_429_keeps_retry_after() {
+        let _serial = serialized();
+        let app = app(Cli::new(), Some("problem")).await;
+        assert_eq!(
+            send(&app, Request::get("/limited"), Body::empty())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let (status, headers, text) =
+            body_of(send(&app, Request::get("/limited"), Body::empty()).await).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(headers.contains_key(header::RETRY_AFTER));
+        assert_eq!(headers[header::CONTENT_TYPE], "application/problem+json");
+        assert!(text.contains("retry_after"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn the_rustango_429_keeps_retry_after() {
+        let _serial = serialized();
+        let app = app(Cli::new(), None).await;
+        let _ = send(&app, Request::get("/limited"), Body::empty()).await;
+        let (status, headers, text) =
+            body_of(send(&app, Request::get("/limited"), Body::empty()).await).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(headers.contains_key(header::RETRY_AFTER));
+        assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+        let v: serde_json::Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(
+            (v["error"].as_str(), v["status"].as_u64()),
+            (Some("rate_limited"), Some(429))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_apps_own_responses_pass_through() {
+        let _serial = serialized();
+        let app = app(Cli::new(), Some("problem")).await;
+        let (status, headers, text) =
+            body_of(send(&app, Request::get("/own"), Body::empty()).await).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(headers.get(header::CONTENT_TYPE).is_none());
+        assert!(text.is_empty());
+        let (status, _, text) =
+            body_of(send(&app, Request::get("/own400"), Body::empty()).await).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(text, "mine");
+    }
+
+    #[tokio::test]
+    async fn code_wins_over_the_setting_and_a_bad_setting_refuses() {
+        let _serial = serialized();
+        let app = app(
+            Cli::new().error_format(ErrorFormat::Rustango),
+            Some("problem"),
+        )
+        .await;
+        let res = send(&app, Request::get("/nope"), Body::empty()).await;
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "application/json");
+
+        let pool = crate::sql::Pool::connect("sqlite::memory:")
+            .await
+            .expect("sqlite");
+        let mut cli = Cli::new();
+        cli.settings_for_layers = Some(settings(Some("xml")));
+        let err = cli.assemble_app(pool).err().expect("refused");
+        assert!(err.to_string().contains("xml"), "{err}");
+    }
+
+    #[cfg(feature = "csrf")]
+    #[tokio::test]
+    async fn the_csrf_403_is_rendered() {
+        let _serial = serialized();
+        let app = app(Cli::new().with_csrf(), Some("problem")).await;
+        let (status, headers, text) = body_of(
+            send(
+                &app,
+                Request::post("/upload").header("host", "api.example.com"),
+                Body::empty(),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(headers[header::CONTENT_TYPE], "application/problem+json");
+        assert!(text.contains("csrf_failed"), "{text}");
+    }
+
+    /// With error pages on, a browser still gets the page; an API client
+    /// gets the format, with the page layer's `Vary`.
+    #[cfg(feature = "template_views")]
+    #[tokio::test]
+    async fn browsers_keep_the_page_and_vary_is_kept() {
+        let _serial = serialized();
+        let pool = crate::sql::Pool::connect("sqlite::memory:")
+            .await
+            .expect("sqlite");
+        let mut s = settings(Some("problem"));
+        s.errors.enabled = Some(true);
+        let mut cli = Cli::new().api(routes());
+        cli.settings_for_layers = Some(s);
+        let app = cli.assemble_app(pool).expect("app");
+        for path in ["/nope", "/boom"] {
+            let (_, headers, text) = body_of(
+                send(
+                    &app,
+                    Request::get(path).header(header::ACCEPT, "text/html"),
+                    Body::empty(),
+                )
+                .await,
+            )
+            .await;
+            assert!(
+                headers[header::CONTENT_TYPE]
+                    .to_str()
+                    .unwrap()
+                    .starts_with("text/html"),
+                "{path}"
+            );
+            assert!(text.contains("<html"), "{path}");
+        }
+        let res = send(
+            &app,
+            Request::get("/nope").header(header::ACCEPT, "application/json"),
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(
+            res.headers()[header::CONTENT_TYPE],
+            "application/problem+json"
+        );
+        let vary: Vec<_> = res
+            .headers()
+            .get_all(header::VARY)
+            .iter()
+            .map(|v| v.to_str().unwrap().to_owned())
+            .collect();
+        assert!(vary.iter().any(|v| v.contains("Accept")), "{vary:?}");
     }
 }

@@ -130,7 +130,8 @@ sqlite = ["sqlx/sqlite-bundled", "sqlx/sqlite-unlock-notify", "dep:libsqlite3-sy
 _rand         = ["dep:rand"]
 _tera         = ["dep:tera"]
 _tower        = ["dep:tower"]
-_axum         = ["dep:axum", "dep:hyper", "dep:hyper-util", "_tower"]
+# `axum/matched-path`: the error renderer reports the route that matched.
+_axum         = ["dep:axum", "axum/matched-path", "dep:hyper", "dep:hyper-util", "_tower"]
 _async_trait  = ["dep:async-trait"]
 # reqwest with rustls on ring and the webpki roots, never aws-lc.
 _reqwest      = ["dep:reqwest", "dep:rustls", "dep:webpki-root-certs"]

@@ -175,7 +175,10 @@ async fn a_panic_is_a_500_without_observability() {
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
-    assert_eq!(&body[..], b"internal server error");
+    // In the builder's error format.
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["error"], "internal_error");
+    assert_eq!(v["message"], "internal server error");
 }
 
 /// #1703 — under a strict nonce CSP the console login nonces its tags,

@@ -72,6 +72,8 @@ use axum::http::{header, HeaderValue, StatusCode};
 #[cfg(feature = "tenancy")]
 use axum::middleware::Next;
 use axum::response::Response;
+#[cfg(feature = "tenancy")]
+use {crate::http::api_errors::ApiError, axum::response::IntoResponse as _};
 
 /// Where the redirecting gates send anonymous users. Pass it, or just a
 /// login URL, to [`login_required`] and its siblings. Defaults:
@@ -261,15 +263,9 @@ where
         Err(refused) => return refused,
     };
     match row {
-        None => Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .body(Body::empty())
-            .expect("401 + empty body is always valid"),
+        None => unauthorized(),
         Some(u) if pred(&u) => next.run(Request::from_parts(parts, body)).await,
-        Some(_) => Response::builder()
-            .status(StatusCode::FORBIDDEN)
-            .body(Body::empty())
-            .expect("403 + empty body is always valid"),
+        Some(_) => forbidden(),
     }
 }
 
@@ -507,10 +503,7 @@ async fn handle_permission_required(
         let req = Request::from_parts(parts, body);
         return next.run(req).await;
     }
-    Response::builder()
-        .status(StatusCode::FORBIDDEN)
-        .body(Body::empty())
-        .expect("403 + empty body is always valid")
+    forbidden()
 }
 
 /// The gate's signed-in user, with its active `User` row when `row` asks
@@ -530,14 +523,7 @@ async fn gate_user(
     let mut user = match Caller::signed_in(parts, &org).await {
         Ok(Some(user)) => user,
         Ok(None) | Err(Outcome::Unavailable(_)) => return Ok(None),
-        Err(refused) => {
-            return Err(refused.refusal().unwrap_or_else(|| {
-                Response::builder()
-                    .status(StatusCode::FORBIDDEN)
-                    .body(Body::empty())
-                    .expect("403 + empty body is always valid")
-            }))
-        }
+        Err(refused) => return Err(refused.refusal().unwrap_or_else(forbidden)),
     };
     if row && user.row.is_none() {
         user.row = user_row(parts, &org, user.caller.id).await;
@@ -579,23 +565,32 @@ async fn tenant_scope(
     use axum::extract::FromRequestParts as _;
     crate::tenancy::extractors::TenantScope::from_request_parts(parts, &())
         .await
-        .map_err(|_| {
-            Response::builder()
-                .status(StatusCode::INTERNAL_SERVER_ERROR)
-                .body(Body::empty())
-                .expect("500 + empty body is always valid")
-        })
+        .map_err(|_| ApiError::internal("tenant unavailable").into_response())
 }
 
 /// A failed permission read is an outage, not a missing permission:
 /// a logged `503`, never a `403`.
 #[cfg(feature = "tenancy")]
 fn perm_read_failed(e: &crate::tenancy::TenancyError) -> Response {
-    tracing::error!(target: "rustango::auth", error = %e, "permission check failed");
-    Response::builder()
-        .status(StatusCode::SERVICE_UNAVAILABLE)
-        .body(Body::empty())
-        .expect("503 + empty body is always valid")
+    refused(crate::auth::access::Outcome::Unavailable(e.to_string()))
+}
+
+/// The gates' `401`, in the app's error format.
+#[cfg(feature = "tenancy")]
+fn unauthorized() -> Response {
+    refused(crate::auth::access::Outcome::Unauthenticated)
+}
+
+/// The gates' `403`, in the app's error format.
+#[cfg(feature = "tenancy")]
+fn forbidden() -> Response {
+    refused(crate::auth::access::Outcome::Forbidden)
+}
+
+/// The one refusal every gate sends, shared with `RouteAccess`.
+#[cfg(feature = "tenancy")]
+fn refused(outcome: crate::auth::access::Outcome) -> Response {
+    outcome.refusal().expect("a refusal, not Allow")
 }
 
 #[cfg(feature = "tenancy")]
@@ -609,10 +604,7 @@ async fn handle_permission_required_or_403(
         Ok(Some(u)) => u.caller.id,
         Ok(None) => {
             // Anonymous: 401 means "sign in first".
-            return Response::builder()
-                .status(StatusCode::UNAUTHORIZED)
-                .body(Body::empty())
-                .expect("401 + empty body is always valid");
+            return unauthorized();
         }
         Err(refused) => return refused,
     };
@@ -635,10 +627,7 @@ async fn handle_permission_required_or_403(
         let req = Request::from_parts(parts, body);
         return next.run(req).await;
     }
-    Response::builder()
-        .status(StatusCode::FORBIDDEN)
-        .body(Body::empty())
-        .expect("403 + empty body is always valid")
+    forbidden()
 }
 
 #[cfg(feature = "tenancy")]
@@ -1122,6 +1111,37 @@ mod tests {
         // No SessionUser means 401, not the 403 a signed-in but
         // unauthorised user would get.
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// The gates' refusals come out in the app's error format.
+    #[cfg(feature = "tenancy")]
+    #[tokio::test]
+    async fn the_gates_answer_in_the_error_format() {
+        use crate::http::error_format::{ErrorFormat, ErrorFormatRouterExt as _};
+        use axum::routing::get;
+        use axum::Router;
+        use tower::ServiceExt as _;
+
+        let gated = [
+            Router::new()
+                .route("/x", get(|| async { "ok" }))
+                .layer(user_passes_test_or_403(|u| u.is_superuser)),
+            Router::new()
+                .route("/x", get(|| async { "ok" }))
+                .layer(permission_required_or_403("auth.access_admin")),
+        ];
+        for app in gated {
+            let res = app
+                .error_format(ErrorFormat::ProblemDetails)
+                .oneshot(axum::http::Request::get("/x").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                res.headers()[header::CONTENT_TYPE],
+                "application/problem+json"
+            );
+        }
     }
 
     #[cfg(feature = "tenancy")]

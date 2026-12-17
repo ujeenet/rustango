@@ -42,7 +42,7 @@
 //!
 //! ## Interop with `ApiError`
 //!
-//! With the `admin` feature on, `From<ApiError>` is available, so a
+//! `From<ApiError>` is available, so a
 //! handler that returns `Result<T, ApiError>` can switch at the edge:
 //!
 //! ```ignore
@@ -229,17 +229,16 @@ impl std::error::Error for ProblemDetails {}
 
 // -------- bridge from ApiError
 
-#[cfg(feature = "admin")]
 impl From<crate::http::api_errors::ApiError> for ProblemDetails {
     fn from(e: crate::http::api_errors::ApiError) -> Self {
-        let mut p = ProblemDetails::new(e.status, e.message);
+        let mut p = ProblemDetails::new(e.status(), e.message());
         // Keep the ApiError slug ("validation_failed") visible by using it
         // as the title instead of the status reason phrase.
-        if e.code != p.title.to_lowercase().replace(' ', "_") {
-            p = p.with_title(e.code);
+        if e.code() != p.title.to_lowercase().replace(' ', "_") {
+            p = p.with_title(e.code());
         }
-        if let Some(details) = e.details {
-            p = p.with_extension("details", details);
+        if let Some(details) = e.details() {
+            p = p.with_extension("details", details.clone());
         }
         p
     }
@@ -356,7 +355,6 @@ mod tests {
         assert_error::<ProblemDetails>();
     }
 
-    #[cfg(feature = "admin")]
     #[test]
     fn from_api_error_promotes_slug_to_title() {
         use crate::http::api_errors::ApiError;

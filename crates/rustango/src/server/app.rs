@@ -41,6 +41,7 @@ pub struct AppBuilder {
     #[cfg(feature = "template_views")]
     error_pages: Option<crate::http::error_pages::ErrorPagesLayer>,
     atomic_requests: Option<crate::middleware::atomic_request::AtomicRequests>,
+    error_format: crate::http::error_format::ErrorFormat,
 }
 
 impl AppBuilder {
@@ -84,6 +85,7 @@ impl AppBuilder {
             #[cfg(feature = "template_views")]
             error_pages: None,
             atomic_requests: None,
+            error_format: crate::http::error_format::ErrorFormat::default(),
         }
     }
 
@@ -188,6 +190,15 @@ impl AppBuilder {
         self
     }
 
+    /// The body format of framework errors: unknown paths, wrong methods,
+    /// rejected bodies, panics. Default
+    /// [`ErrorFormat::Rustango`](crate::http::error_format::ErrorFormat::Rustango).
+    #[must_use]
+    pub fn error_format(mut self, format: crate::http::error_format::ErrorFormat) -> Self {
+        self.error_format = format;
+        self
+    }
+
     /// Bind + serve. Injects `Extension<Arc<Pool>>` into every
     /// request so handlers can run ORM calls without a stateful
     /// router.
@@ -216,7 +227,9 @@ impl AppBuilder {
 
     /// The router `serve` runs. A handler panic is a logged 500 (#2069).
     fn into_app(self) -> Router {
-        let app = self.api.unwrap_or_else(Router::new);
+        let app = crate::http::error_format::tag_framework_fallbacks(
+            self.api.unwrap_or_else(Router::new),
+        );
         let app = match &self.atomic_requests {
             Some(requests) => app.layer(
                 crate::middleware::atomic_request::AtomicRequestLayer::new(self.pool.clone())
@@ -228,11 +241,15 @@ impl AppBuilder {
         let app = crate::panic_guard::catch_panics(app);
         // Outside the panic guard, so its 500 is dressed too.
         #[cfg(feature = "template_views")]
-        if let Some(layer) = self.error_pages {
-            use crate::http::error_pages::ErrorPagesRouterExt as _;
-            return app.error_pages(layer);
-        }
-        app
+        let app = match self.error_pages {
+            Some(layer) => {
+                use crate::http::error_pages::ErrorPagesRouterExt as _;
+                app.error_pages(layer)
+            }
+            None => app,
+        };
+        // Outside every layer that answers an error.
+        crate::http::error_format::render_errors(app, self.error_format)
     }
 }
 
@@ -286,9 +303,31 @@ mod tests {
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
         let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["message"], crate::error::body::OPAQUE_SERVER_ERROR);
+        assert!(!v.to_string().contains("boom-2069"), "{v}");
+    }
+
+    /// The builder answers its own errors in the chosen format.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn the_builder_renders_framework_errors() {
+        use tower::ServiceExt as _;
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        let api = Router::new().route("/a", axum::routing::get(|| async { "a" }));
+        let app = AppBuilder::from_pool(pool)
+            .api(api)
+            .error_format(crate::http::error_format::ErrorFormat::ProblemDetails)
+            .into_app();
+        let req = axum::http::Request::builder()
+            .uri("/nope")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::NOT_FOUND);
         assert_eq!(
-            &body[..],
-            crate::error::body::OPAQUE_SERVER_ERROR.as_bytes()
+            resp.headers()[axum::http::header::CONTENT_TYPE],
+            "application/problem+json"
         );
     }
 

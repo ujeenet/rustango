@@ -20,6 +20,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - The prod tier refuses to start with a per-process account lockout, an in-memory JWT revocation or impersonation store, or a `console`/`memory` mailer given to `Cli`; elsewhere they still run with a warning.
 - Sealed job payloads: `const PAYLOAD: PayloadCodec = PayloadCodec::Sealed` stores a job's payload encrypted under `RUSTANGO_SECRET_KEY`, bound to its name, queue and tenant. Queued emails are sealed. `reseal-jobs` re-seals after a key rotation; `check --deploy` warns while rows need the old key.
+- One error format for framework responses: `Cli::error_format` / `AppBuilder::error_format` / `server::Builder::error_format` or `[errors] format` picks `Rustango` (default), RFC 7807 `ProblemDetails` or a custom `ErrorRenderer`. Unknown paths, wrong methods, rejected bodies, rate limits, CSRF, auth gates, the IP filter, timeouts, panics and every `ApiError` use it; an app's own bare responses and fallback pass through.
+- `rustango::http::{Json, Form, Query, Path}`: axum's extractors with rejections in the error format; `ErrorFormatRouterExt::error_format` mounts the renderer on your own router.
+
+### Changed
+
+- `ApiError` fields are private; read them with `status()`, `code()`, `message()` and `details()`.
+- An unknown path and a wrong method now answer with an error body (`Allow` kept on the 405), not an empty one; a panic 500, auth-gate refusals, the IP filter 403 and the admin Basic-auth 401 are JSON.
 
 ### Fixed
 

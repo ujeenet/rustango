@@ -7110,6 +7110,36 @@ mod without_action_tests {
         }
     }
 
+    /// A ViewSet's own error and its router's `405` use the app's format.
+    #[tokio::test]
+    async fn viewset_errors_use_the_error_format() {
+        use crate::http::error_format::{ErrorFormat, ErrorFormatRouterExt as _};
+        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let app = vs()
+            .without(WriteAction::Destroy)
+            .router("/items", pool)
+            .error_format(ErrorFormat::ProblemDetails);
+        let not_json = Request::post("/items")
+            .header(header::CONTENT_TYPE, "text/plain")
+            .body(axum::body::Body::from("x"))
+            .unwrap();
+        for (req, want) in [
+            (not_json, StatusCode::UNSUPPORTED_MEDIA_TYPE),
+            (
+                req(Method::DELETE, "/items/1"),
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+        ] {
+            let res = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), want);
+            assert_eq!(
+                res.headers()[header::CONTENT_TYPE],
+                "application/problem+json",
+                "{want}"
+            );
+        }
+    }
+
     /// Dropping create leaves POST unrouted and keeps the other write verbs.
     #[cfg(feature = "openapi")]
     #[test]

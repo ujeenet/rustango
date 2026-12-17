@@ -38,7 +38,7 @@ pub(super) struct PurgeForm {
 pub(super) async fn deactivate(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
+    crate::http::Path(slug): crate::http::Path<String>,
 ) -> Response<Body> {
     let Some(pools) = state.pools.clone() else {
         return not_available();
@@ -71,8 +71,8 @@ pub(super) async fn deactivate(
 pub(super) async fn purge(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<PurgeForm>,
+    crate::http::Path(slug): crate::http::Path<String>,
+    crate::http::Form(form): crate::http::Form<PurgeForm>,
 ) -> Response<Body> {
     use std::fmt::Write as _;
 

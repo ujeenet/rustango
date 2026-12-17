@@ -271,7 +271,7 @@ async fn login_submit(
     uri: axum::http::Uri,
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<LoginInput>,
+    crate::http::Form(form): crate::http::Form<LoginInput>,
 ) -> Response {
     use crate::auth::login_throttle::{LoginRefused, LoginScope};
     use crate::orm::signals::auth::{
@@ -588,7 +588,7 @@ async fn change_password_submit(
     State(state): State<AppState>,
     ip: crate::auth::login_throttle::ClientIp,
     headers: axum::http::HeaderMap,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<ChangePasswordInput>,
+    crate::http::Form(form): crate::http::Form<ChangePasswordInput>,
 ) -> Response {
     // The middleware guarantees a session here. Reaching this handler
     // without one is a bug, so bail loudly.
@@ -934,7 +934,7 @@ async fn totp_reenroll(
 async fn totp_enroll_submit(
     State(state): State<AppState>,
     ip: crate::auth::login_throttle::ClientIp,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<TotpEnrollInput>,
+    crate::http::Form(form): crate::http::Form<TotpEnrollInput>,
 ) -> Response {
     // An impersonation has no user row to act on.
     let Some((session, user_id)) =
@@ -1063,7 +1063,7 @@ async fn totp_audit_as(
 async fn totp_disable_submit(
     State(state): State<AppState>,
     ip: crate::auth::login_throttle::ClientIp,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<TotpEnrollInput>,
+    crate::http::Form(form): crate::http::Form<TotpEnrollInput>,
 ) -> Response {
     use super::totp_store::{confirmed_in, redeem_in, remove_in, AdminTotp};
     // An impersonation has no user row to act on.

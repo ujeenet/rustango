@@ -129,7 +129,7 @@ fn cookie_attrs(secure: bool) -> &'static str {
 // GET /login/sso/{slug}: start the handshake for one provider.
 async fn sso_begin(
     State(state): State<AppState>,
-    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
+    crate::http::Path(slug): crate::http::Path<String>,
     headers: HeaderMap,
     extensions: axum::http::Extensions,
     uri: axum::http::Uri,
@@ -183,7 +183,7 @@ async fn sso_begin(
 // account, mint the session.
 async fn sso_callback(
     State(state): State<AppState>,
-    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
+    crate::http::Path(slug): crate::http::Path<String>,
     headers: HeaderMap,
     extensions: axum::http::Extensions,
     Query(params): Query<CallbackParams>,
@@ -475,7 +475,7 @@ mod second_factor {
         uri: axum::http::Uri,
         extensions: axum::http::Extensions,
         headers: HeaderMap,
-        crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<CodeInput>,
+        crate::http::Form(form): crate::http::Form<CodeInput>,
     ) -> Response {
         use crate::auth::login_throttle::LoginScope;
         let Some(secret) = state.config.session_secret.as_ref() else {

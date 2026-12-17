@@ -287,7 +287,7 @@ pub(super) async fn org_new_submit(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     headers: HeaderMap,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
+    crate::http::Form(form): crate::http::Form,
 ) -> Response<Body> {
     let provisioner = state
         .provisioner
@@ -461,7 +461,7 @@ pub(super) async fn provision_resume(
     Extension(op): Extension<auth::Operator>,
     Path(run_id): Path<i64>,
     headers: HeaderMap,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
+    crate::http::Form(form): crate::http::Form,
 ) -> Response<Body> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
@@ -574,7 +574,7 @@ pub(super) async fn provision_resume(
 pub(super) async fn test_connection(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
+    crate::http::Form(form): crate::http::Form,
 ) -> Response<Body> {
     let field = |k: &str| form.get(k).map(|s| s.trim()).filter(|s| !s.is_empty());
 
@@ -716,7 +716,7 @@ pub(super) async fn test_connection(
 pub(super) async fn test_tenant_connection(
     State(state): State<ConsoleState>,
     Extension(_op): Extension<auth::Operator>,
-    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
+    crate::http::Path(slug): crate::http::Path<String>,
 ) -> Response<Body> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
