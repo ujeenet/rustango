@@ -178,6 +178,12 @@ pub(crate) fn is_server_verb(verb: &str) -> bool {
     matches!(verb, "" | "runserver" | "run-server")
 }
 
+/// Verbs that run until stopped: stdout is their log, not their output.
+#[cfg(feature = "manage")]
+pub(crate) fn is_long_running_verb(verb: &str) -> bool {
+    is_server_verb(verb) || verb == "run-workers"
+}
+
 /// The terminal sink: stdout, or stderr after [`console_to_stderr`].
 #[cfg(feature = "runtime")]
 enum ConsoleOut {

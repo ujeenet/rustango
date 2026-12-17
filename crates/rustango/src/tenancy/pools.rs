@@ -1110,14 +1110,42 @@ pub(crate) async fn registry_shadow(pg: &PgPool) -> Result<Option<(String, Strin
 /// are cached, and no role can create objects (PUBLIC's TEMP and schema
 /// CREATE are revoked where it may).
 pub(crate) async fn boot_checks<DB: TenantDb>(pools: &TenantPools<DB>) -> Result<(), TenancyError> {
+    run_boot_checks(pools, Hardening::Apply).await
+}
+
+/// [`boot_checks`] without the REVOKEs: for `run-workers`, which never writes the registry.
+#[cfg(feature = "manage")]
+pub(crate) async fn boot_checks_read_only<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+) -> Result<(), TenancyError> {
+    run_boot_checks(pools, Hardening::Skip).await
+}
+
+/// Whether the boot checks may REVOKE on the registry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(all(feature = "manage", feature = "postgres")), allow(dead_code))]
+enum Hardening {
+    Apply,
+    Skip,
+}
+
+async fn run_boot_checks<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    hardening: Hardening,
+) -> Result<(), TenancyError> {
     crate::sql::schema_alias::check_registry(&pools.registry_pool())?;
     #[cfg(feature = "postgres")]
-    pg_boot_checks(pools).await?;
+    pg_boot_checks(pools, hardening).await?;
+    #[cfg(not(feature = "postgres"))]
+    let _ = hardening;
     Ok(())
 }
 
 #[cfg(feature = "postgres")]
-async fn pg_boot_checks<DB: TenantDb>(pools: &TenantPools<DB>) -> Result<(), TenancyError> {
+async fn pg_boot_checks<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    hardening: Hardening,
+) -> Result<(), TenancyError> {
     let Some(pg) = (pools as &dyn std::any::Any).downcast_ref::<TenantPools<sqlx::Postgres>>()
     else {
         return Ok(());
@@ -1151,10 +1179,12 @@ async fn pg_boot_checks<DB: TenantDb>(pools: &TenantPools<DB>) -> Result<(), Ten
                     .into(),
             ));
         }
-        let admin = LoginAdmin::over("registry", &pg.registry).await?;
-        let hardened = admin.harden_public().await;
-        admin.close().await;
-        hardened?;
+        if hardening == Hardening::Apply {
+            let admin = LoginAdmin::over("registry", &pg.registry).await?;
+            let hardened = admin.harden_public().await;
+            admin.close().await;
+            hardened?;
+        }
     }
     Ok(())
 }

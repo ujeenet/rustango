@@ -51,6 +51,9 @@
 #[cfg(feature = "jobs-postgres")]
 pub mod pg;
 
+mod init;
+pub use init::{JobsInit, JobsInitError};
+
 /// Job workers for every active tenant under one budget.
 #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
 mod tenant;

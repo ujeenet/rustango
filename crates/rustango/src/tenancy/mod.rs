@@ -226,6 +226,8 @@ pub use org_host::{
     TenantHost,
 };
 pub(crate) use pools::boot_checks;
+#[cfg(feature = "manage")]
+pub(crate) use pools::boot_checks_read_only;
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) use pools::build_database_pool;
 #[cfg(all(test, feature = "postgres"))]

@@ -164,9 +164,12 @@ send_mail(
 
 ## Envoyer depuis un handler
 
-Le framework ne garde pas de mailer pour vous. Vous le construisez au démarrage
-avec `from_settings` et le donnez à vos routes comme `Extension` axum. Un handler
-le reçoit ensuite en argument.
+Avec un `[mail] backend` défini, ou un mailer passé à `Cli::mailer`, `runserver`
+construit un mailer par processus et donne à chaque handler
+`Extension<BoxedMailer>` ; `Cli::jobs` reçoit le même, donc il n'y a qu'un pool
+SMTP. Le tier prod y refuse un mailer `console` ou `memory`. Vous pouvez aussi le
+construire avec `from_settings` et le donner vous-même à vos routes, comme
+ci-dessous. Un handler le reçoit en argument.
 
 Cet exemple ajoute un formulaire de contact à l'application de
 [Bien démarrer](getting-started.md). D'abord la route, dans un nouveau fichier.

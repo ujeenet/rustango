@@ -838,6 +838,7 @@ impl Builder {
         // session.
         if let Some(secret) = session_secret {
             use std::sync::Arc as StdArc;
+            crate::auth::account_lockout::mark_login_mounted();
             let gate = super::login_view::SessionGate {
                 secret: StdArc::new(secret),
                 login_path: if admin_prefix.is_empty() {

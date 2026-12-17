@@ -72,6 +72,9 @@ pub struct Builder<DB: TenantDb> {
     /// [`Self::tenant_jobs`]: started after boot, stopped after the drain.
     #[cfg(feature = "jobs-postgres")]
     tenant_jobs: Option<crate::jobs::TenantJobs>,
+    /// `Cli::jobs` and `Cli::mailer`: started on the registry after boot.
+    #[cfg(feature = "manage")]
+    app_services: Option<crate::manage::app_services::AppServices>,
     /// Mounts registered via [`Builder::with_static_files`].
     /// Nested at `serve` time as `Router::nest(prefix, static_router(files))`
     /// before the admin fallback so they take precedence over the
@@ -210,6 +213,8 @@ impl<DB: TenantDb> Builder<DB> {
             stale_run_after: crate::tenancy::provision_store::STALE_RUN_AFTER,
             #[cfg(feature = "jobs-postgres")]
             tenant_jobs: None,
+            #[cfg(feature = "manage")]
+            app_services: None,
             static_dirs: Vec::new(),
             observability: false,
             access_log: None,
@@ -633,6 +638,17 @@ impl<DB: TenantDb> Builder<DB> {
     #[must_use]
     pub(crate) fn migrate_through(mut self, registry: sqlx::Pool<DB>, url: String) -> Self {
         self.migrator = Some((registry, url));
+        self
+    }
+
+    /// `Cli::jobs` and `Cli::mailer`, started on the registry after boot.
+    #[cfg(feature = "manage")]
+    #[must_use]
+    pub(crate) fn app_services(
+        mut self,
+        services: Option<crate::manage::app_services::AppServices>,
+    ) -> Self {
+        self.app_services = services;
         self
     }
 
@@ -1499,6 +1515,8 @@ impl<DB: TenantDb> Builder<DB> {
         PendingJobs {
             #[cfg(feature = "jobs-postgres")]
             jobs: self.tenant_jobs.take(),
+            #[cfg(feature = "manage")]
+            app: self.app_services.take(),
             pools: Arc::clone(&self.pools),
         }
     }
@@ -1553,24 +1571,7 @@ impl<DB: TenantDb> Builder<DB> {
             match mode {
                 FleetBoot::Migrate => self.migrate_fleet_v2(&dir).await?,
                 FleetBoot::Wait => {
-                    let stop = on_signal.flag();
-                    let (pools, url) = self.migrator_pools();
-                    crate::migrate::v2::run::wait_for_head(
-                        &stop,
-                        crate::migrate::v2::run::BOOT_WAIT_EVERY,
-                        || {
-                            crate::tenancy::migrate_v2::fleet_behind(
-                                pools.as_ref(),
-                                &dir,
-                                &url,
-                                &self.fleet,
-                            )
-                        },
-                    )
-                    .await
-                    .map_err(crate::tenancy::TenancyError::Migrate)?;
-                    // A tenant a later CLI run leaves behind is parked.
-                    self.pools.watch_maintenance();
+                    self.wait_for_fleet(&dir, &on_signal.flag()).await?;
                 }
             }
             let mut b = self;
@@ -1605,6 +1606,65 @@ impl<DB: TenantDb> Builder<DB> {
         Ok(())
     }
 
+    /// Hold until the registry and every tenant reach this binary's head,
+    /// which another process applies, then park a tenant a later run leaves behind.
+    #[cfg(feature = "manage")]
+    fn wait_for_fleet<'a>(
+        &'a self,
+        dir: &'a std::path::Path,
+        stop: &'a std::sync::atomic::AtomicBool,
+    ) -> BoxFut<'a, Result<(), crate::tenancy::TenancyError>> {
+        // Boxed: the boot future sits on a small test-thread stack.
+        Box::pin(async move {
+            let (pools, url) = self.migrator_pools();
+            crate::migrate::v2::run::wait_for_head(
+                stop,
+                crate::migrate::v2::run::BOOT_WAIT_EVERY,
+                || crate::tenancy::migrate_v2::fleet_behind(pools.as_ref(), dir, &url, &self.fleet),
+            )
+            .await
+            .map_err(crate::tenancy::TenancyError::Migrate)?;
+            self.pools.watch_maintenance();
+            Ok(())
+        })
+    }
+
+    /// `run-workers`: no listener. Wait for the fleet when `wait` names the
+    /// migrations dir, start the tenant workers and the app's queue, hold
+    /// until a stop signal, then stop them.
+    ///
+    /// # Errors
+    /// The boot checks, the wait, or a worker that cannot start.
+    #[cfg(feature = "manage")]
+    pub(crate) fn run_workers(
+        self,
+        wait: Option<(std::path::PathBuf, crate::tenancy::migrate_v2::FleetOptions)>,
+    ) -> BoxFut<'static, Result<(), Box<dyn std::error::Error>>> {
+        Box::pin(self.run_workers_inner(wait))
+    }
+
+    #[cfg(feature = "manage")]
+    async fn run_workers_inner(
+        mut self,
+        wait: Option<(std::path::PathBuf, crate::tenancy::migrate_v2::FleetOptions)>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let on_signal = crate::server::shutdown::StopOnSignal::listen();
+        let stop = on_signal.flag();
+        crate::tenancy::boot_checks_read_only(self.pools.as_ref()).await?;
+        if let Some((dir, fleet)) = wait {
+            self.fleet = fleet;
+            self.fleet.stop = Some(stop.clone());
+            self.wait_for_fleet(&dir, &stop).await?;
+        }
+        if let Some((registry, _)) = self.migrator.take() {
+            registry.close().await;
+        }
+        let jobs = self.pending_jobs();
+        let served = jobs.start(Router::new()).await?.1;
+        crate::manage::workers::run_until_stopped(&stop, served.shutdown()).await;
+        Ok(())
+    }
+
     #[allow(clippy::unused_self)]
     fn warn_email_gaps(&self) {
         #[cfg(feature = "sso")]
@@ -1630,14 +1690,16 @@ impl<DB: TenantDb> Builder<DB> {
         addr: &str,
         from: crate::server::shutdown::AddrFrom,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        // Before the fleet or the registry is touched: tenant logins count on it.
+        crate::auth::account_lockout::require_shared_on(&crate::env::Tier::current())?;
         let drain = self.drain_timeout;
         let apex = self.apex.clone();
         self.warn_email_gaps();
         let jobs = self.pending_jobs();
         let app = self.into_router().await?;
         let listener = crate::server::bind_announced(addr, Some(&apex), from).await?;
-        let (app, jobs) = jobs.start(app).await?;
         let app = tag_listener_port(app, &listener)?;
+        let (app, jobs) = jobs.start(app).await?;
         let served = crate::server::shutdown::serve_until_drained(listener, app, drain).await;
         jobs.shutdown().await;
         served?;
@@ -1645,39 +1707,72 @@ impl<DB: TenantDb> Builder<DB> {
     }
 }
 
-/// [`Builder::tenant_jobs`] before the server starts them.
+/// [`Builder::tenant_jobs`] and the `Cli`'s queue before the server starts them.
 struct PendingJobs<DB: TenantDb> {
     #[cfg(feature = "jobs-postgres")]
     jobs: Option<crate::jobs::TenantJobs>,
-    #[cfg_attr(not(feature = "jobs-postgres"), allow(dead_code))]
+    #[cfg(feature = "manage")]
+    app: Option<crate::manage::app_services::AppServices>,
+    #[cfg_attr(
+        not(any(feature = "jobs-postgres", feature = "manage")),
+        allow(dead_code)
+    )]
     pools: Arc<TenantPools<DB>>,
 }
 
 impl<DB: TenantDb> PendingJobs<DB> {
-    /// Start the workers and hand `app`'s handlers their `TenantJobs`.
+    /// Start the workers and hand `app`'s handlers their `TenantJobs`, queue and mailer.
     async fn start(self, app: Router) -> Result<(Router, ServedJobs), Box<dyn std::error::Error>> {
+        #[allow(unused_mut)]
+        let mut app = app;
+        #[allow(unused_mut)]
+        let mut served = ServedJobs::default();
         #[cfg(feature = "jobs-postgres")]
         if let Some(jobs) = self.jobs {
-            let workers = jobs.start(self.pools).await?;
-            return Ok((app.layer(Extension(jobs)), ServedJobs(Some(workers))));
+            served.tenants = Some(jobs.start(Arc::clone(&self.pools)).await?);
+            app = app.layer(Extension(jobs));
         }
-        Ok((
-            app,
-            ServedJobs(
-                #[cfg(feature = "jobs-postgres")]
-                None,
-            ),
-        ))
+        #[cfg(feature = "manage")]
+        if let Some(services) = self.app {
+            let registry = self.pools.registry_pool();
+            match services.start(registry).await {
+                Ok(mut running) => {
+                    app = running.layer(app);
+                    served.app = Some(running);
+                }
+                Err(e) => {
+                    served.shutdown().await;
+                    let e: Box<dyn std::error::Error> = e;
+                    return Err(e);
+                }
+            }
+        }
+        Ok((app, served))
     }
 }
 
-/// Tenant job workers a server runs; stopped after its drain.
-struct ServedJobs(#[cfg(feature = "jobs-postgres")] Option<crate::jobs::TenantWorkers>);
+/// A boxed future, so a caller's frame holds a pointer, not the state machine.
+#[cfg(feature = "manage")]
+type BoxFut<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + 'a>>;
+
+/// Job workers a server runs; stopped after its drain.
+#[derive(Default)]
+struct ServedJobs {
+    #[cfg(feature = "jobs-postgres")]
+    tenants: Option<crate::jobs::TenantWorkers>,
+    #[cfg(feature = "manage")]
+    app: Option<crate::manage::app_services::RunningServices>,
+}
 
 impl ServedJobs {
     async fn shutdown(self) {
+        // The scheduler feeds the queues: it stops first, then the app's queue, then the tenants'.
+        #[cfg(feature = "manage")]
+        if let Some(app) = self.app {
+            app.stop().await;
+        }
         #[cfg(feature = "jobs-postgres")]
-        if let Some(workers) = self.0 {
+        if let Some(workers) = self.tenants {
             workers.shutdown().await;
         }
     }
@@ -2421,6 +2516,20 @@ pub(crate) mod resolver_tests {
             ),
             "{err}"
         );
+    }
+
+    /// On the prod tier a per-process lockout serves no tenant logins.
+    #[tokio::test]
+    async fn a_per_process_lockout_does_not_serve_on_prod() {
+        let mut env = crate::error::test_env::lock();
+        env.set("RUSTANGO_ENV", "prod");
+        let (_tmp, sq, url) = registry().await;
+        let b = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost");
+        let err = b
+            .serve("127.0.0.1:0")
+            .await
+            .expect_err("a per-process lockout must not serve on prod");
+        assert!(err.to_string().contains("account lockout"), "{err}");
     }
 
     /// One request through a Builder router; status and body.

@@ -189,6 +189,7 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 | `prewarm-pools` | Open tenant pools ahead of first request |
 | `ensure-tenant-roles [--tenant <slug>] [--check \| --adopt \| --rotate \| --rotate-generation \| --discard-old]` | Each tenant's own login: create, check, adopt or rotate it |
 | `run-server` / `runserver` | Run the multi-tenant server |
+| `run-workers` | Run the job queues and the scheduler without an HTTP server |
 | `init` / `init-tenancy` / `wizard` / `menu` / `actions` | Setup and interactive entry points |
 
 **First admin.** `create-tenant <slug> … --admin-email <e> [--admin-username <u>]`
@@ -1060,7 +1061,7 @@ cargo run                        # implicit
 cargo run -- runserver           # explicit
 ```
 
-`--bind <addr>` beats `RUSTANGO_BIND` and `[server] bind`; in a tenancy project `--apex <domain>` beats `RUSTANGO_APEX_DOMAIN` and `[tenancy] apex_domain`. Any other flag is refused. The server logs the address it listens on at INFO.
+`--bind <addr>` beats `RUSTANGO_BIND` and `[server] bind`; `--no-scheduler` leaves the scheduler from `Cli::scheduler` off; in a tenancy project `--apex <domain>` beats `RUSTANGO_APEX_DOMAIN` and `[tenancy] apex_domain`. Any other flag is refused. The server logs the address it listens on at INFO.
 
 On SIGTERM it stops accepting and gives open connections
 `[server] shutdown_timeout_secs` (default 20) to finish, then closes the rest.
@@ -1119,6 +1120,17 @@ Kubernetes](deploying-kubernetes.md) has the Job, the probes and the rollout ord
 | 75 | Stopped with work pending: SIGTERM, `--max-duration`, `max_batches_per_run`. | Run again; it resumes. |
 
 A Job reads them in its `podFailurePolicy`: see [Deploying on Kubernetes](deploying-kubernetes.md#exit-codes).
+
+### `run-workers`
+
+Runs what `Cli::jobs` and `Cli::scheduler` (single database) or `Cli::tenant_jobs` (tenancy) register, with no
+HTTP listener. It waits for migrations like `[migrate] boot = "wait"` (engine v2;
+`"off"` skips the wait), never applies them, and stops on SIGTERM. It takes no
+flags. See [Jobs](jobs.md#run-workers-the-same-binary-no-http).
+
+```bash
+cargo run -- run-workers
+```
 
 ### `create-tenant <slug> [options]`
 
@@ -1719,6 +1731,9 @@ replicas, each pod keeps its own copy:
   it at `runserver`) or `cache::configure_shared(cache)` at boot. Without one they
   count per process, so the real limit is the limit times the replica count, and
   boot logs a warning naming each such store. A store given its own cache keeps it.
+  On the prod tier the account lockout must be shared: `runserver` and
+  `server::Builder::serve` refuse to start when it counts per process or in a
+  `NullCache`. Install the cache before `run()`, not in a boot hook.
 - **Locks.** A `DistributedLock` on the in-memory cache locks one process only.
 - **Cache outages.** On a cache error these checks let the request through, logged.
   `.on_store_error(OnStoreError::Deny)` on `RateLimitLayer`, `CacheRateLimitLayer`,
@@ -1727,7 +1742,12 @@ replicas, each pod keeps its own copy:
   attacker who can break the cache then blocks those requests.
 - **JWT revocation.** Shared by default: `auth_routes` and the MCP router keep
   revoked tokens in the registry. An `InMemoryJtiStore` you install does not
-  tell other replicas.
+  tell other replicas, so the prod tier refuses it in `auth_routes::JwtAuth` and
+  as the tenant admin's `impersonation_jti_store`.
+- **Mail and jobs.** `Cli::mailer` (else `[mail] backend`) is one mailer per
+  process, given to handlers as `Extension<BoxedMailer>` and to `Cli::jobs`; the
+  prod tier refuses a `console` or `memory` one. `Cli::jobs` (not with `Cli::tenancy`) builds the app's
+  queue on the serving pool after boot migrates it ([jobs](jobs.md#a-job-that-reads-the-database)).
 - **i18n overrides.** Each process holds its own copy. Other replicas see an
   edit after they call `refresh_overrides` ([i18n](i18n.md)).
 - **MCP.** The notification bus and the cancel registry live in one process.
@@ -1753,6 +1773,8 @@ On SIGTERM the server:
 4. Waits for open connections up to `[server] shutdown_timeout_secs`
    (default 20; `server::Builder::drain_timeout` in code), then logs a warning
    and closes the rest.
+5. Stops the scheduler, the `Cli::jobs` queue and the `Cli::tenant_jobs` workers, in that order, then runs
+   `Cli::on_shutdown`.
 
 Kubernetes takes a stopping pod out of its Service a moment after it sends
 SIGTERM, so a few new connections still arrive and are refused. Add a short

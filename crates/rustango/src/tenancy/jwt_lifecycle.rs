@@ -402,6 +402,15 @@ pub(crate) enum Holder {
     Backend = 1,
 }
 
+impl Holder {
+    fn entry_point(self) -> &'static str {
+        match self {
+            Self::Lifecycle => "JwtLifecycle::with_jti_store",
+            Self::Backend => "JwtBackend::with_jti_store",
+        }
+    }
+}
+
 /// Set once a side is given its own store, so the other side's default can warn.
 static GIVEN: [std::sync::atomic::AtomicBool; 2] = [
     std::sync::atomic::AtomicBool::new(false),
@@ -416,6 +425,7 @@ impl Revocations {
 
     /// A store set by the app for `holder`'s side.
     pub(crate) fn given(store: Arc<dyn JtiStore>, holder: Holder) -> Self {
+        crate::auth::jti_store::require_shared_store(store.as_ref(), holder.entry_point());
         GIVEN[holder as usize].store(true, std::sync::atomic::Ordering::Relaxed);
         Self::Given(store)
     }
@@ -1123,6 +1133,25 @@ mod tests {
 
     fn uid(id: i64) -> crate::core::UserId {
         crate::core::UserId::new(id)
+    }
+
+    /// The prod refusal sits where the store is taken, so both `with_jti_store` are covered.
+    #[test]
+    fn prod_refuses_a_process_local_store_given_to_either_side() {
+        use crate::auth::jti_store::InMemoryJtiStore;
+        let mut env = crate::error::test_env::lock();
+        env.set("RUSTANGO_ENV", "prod");
+        let local = || -> Arc<dyn JtiStore> { Arc::new(InMemoryJtiStore::new()) };
+        let lifecycle = std::panic::catch_unwind(|| {
+            JwtLifecycle::new(key(vec![7; 32])).with_jti_store(local())
+        });
+        assert!(lifecycle.is_err(), "JwtLifecycle::with_jti_store");
+        let backend = std::panic::catch_unwind(|| {
+            crate::tenancy::auth_backends::JwtBackend::new(key(vec![7; 32])).with_jti_store(local())
+        });
+        assert!(backend.is_err(), "JwtBackend::with_jti_store");
+        env.set("RUSTANGO_ENV", "dev");
+        let _ = JwtLifecycle::new(key(vec![7; 32])).with_jti_store(local());
     }
 
     fn key(bytes: Vec<u8>) -> crate::auth::signed_cookie::SessionSecret {
