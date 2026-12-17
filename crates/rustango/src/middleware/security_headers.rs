@@ -296,62 +296,73 @@ pub trait SecurityHeadersRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> SecurityHeadersRouterExt for Router<S> {
     fn security_headers(self, layer: SecurityHeadersLayer) -> Self {
-        let cfg = Arc::new(layer);
+        let own = Arc::new(own_headers(&layer));
         self.layer(axum::middleware::from_fn(
             move |req: Request<Body>, next: Next| {
-                let cfg = cfg.clone();
-                async move { handle(cfg, req, next).await }
+                let own = own.clone();
+                async move { handle(own, req, next).await }
             },
         ))
     }
 }
 
-async fn handle(cfg: Arc<SecurityHeadersLayer>, req: Request<Body>, next: Next) -> Response<Body> {
-    let mut response = next.run(req).await;
-    // Build the layer's own set first (a `.header()` overrides the
-    // preset), then add only what the handler did not set (#1699).
+/// The layer's own headers, parsed once at mount. A `.header()`
+/// overrides the preset (#1699); invalid names or values are skipped.
+fn own_headers(cfg: &SecurityHeadersLayer) -> Vec<(HeaderName, HeaderValue)> {
+    use axum::http::header;
     let mut own = axum::http::HeaderMap::new();
-    let mut set = |name: &str, value: &str| {
-        if let (Ok(n), Ok(v)) = (HeaderName::try_from(name), HeaderValue::from_str(value)) {
-            own.insert(n, v);
+    let mut set = |name: HeaderName, value: &str| {
+        if let Ok(v) = HeaderValue::from_str(value) {
+            own.insert(name, v);
         }
     };
 
     if let Some(v) = &cfg.hsts {
-        set("strict-transport-security", v);
+        set(header::STRICT_TRANSPORT_SECURITY, v);
     }
     if let Some(v) = cfg.xfo {
-        set("x-frame-options", v);
+        set(header::X_FRAME_OPTIONS, v);
     }
     if cfg.nosniff {
-        set("x-content-type-options", "nosniff");
+        set(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
     }
     if let Some(v) = cfg.referrer_policy {
-        set("referrer-policy", v);
+        set(header::REFERRER_POLICY, v);
     }
     if let Some(v) = cfg.coop {
-        set("cross-origin-opener-policy", v);
+        set(HeaderName::from_static("cross-origin-opener-policy"), v);
     }
     if let Some(v) = &cfg.permissions_policy {
-        set("permissions-policy", v);
+        set(HeaderName::from_static("permissions-policy"), v);
     }
     if let Some(v) = &cfg.csp {
         let name = if cfg.csp_report_only {
-            "content-security-policy-report-only"
+            header::CONTENT_SECURITY_POLICY_REPORT_ONLY
         } else {
-            "content-security-policy"
+            header::CONTENT_SECURITY_POLICY
         };
         set(name, v);
     }
     for (k, v) in &cfg.custom {
-        set(k, v);
-    }
-
-    let headers = response.headers_mut();
-    for (name, value) in own {
-        if let Some(name) = name {
-            headers.entry(name).or_insert(value);
+        if let Ok(n) = HeaderName::try_from(k.as_str()) {
+            set(n, v);
         }
+    }
+    own.into_iter()
+        .filter_map(|(name, value)| Some((name?, value)))
+        .collect()
+}
+
+async fn handle(
+    own: Arc<Vec<(HeaderName, HeaderValue)>>,
+    req: Request<Body>,
+    next: Next,
+) -> Response<Body> {
+    let mut response = next.run(req).await;
+    // Add only what the handler did not set (#1699).
+    let headers = response.headers_mut();
+    for (name, value) in own.iter() {
+        headers.entry(name).or_insert_with(|| value.clone());
     }
     response
 }

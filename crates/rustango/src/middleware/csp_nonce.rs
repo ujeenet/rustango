@@ -47,7 +47,7 @@ use std::sync::{Arc, OnceLock};
 
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::header::{HeaderName, HeaderValue};
+use axum::http::header::HeaderValue;
 use axum::http::Response;
 use axum::middleware::Next;
 use axum::Router;
@@ -203,13 +203,8 @@ fn generate_nonce(byte_len: usize) -> String {
 }
 
 fn substitute_nonce(response: &mut Response<Body>, nonce: &Nonce) {
-    for name in [
-        "content-security-policy",
-        "content-security-policy-report-only",
-    ] {
-        let Ok(name) = HeaderName::try_from(name) else {
-            continue;
-        };
+    use axum::http::header::{CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY_REPORT_ONLY};
+    for name in [CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY_REPORT_ONLY] {
         let Some(existing) = response.headers().get(&name) else {
             continue;
         };
@@ -227,7 +222,7 @@ fn substitute_nonce(response: &mut Response<Body>, nonce: &Nonce) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::header::HeaderValue;
+    use axum::http::header::{HeaderName, HeaderValue};
     use axum::http::Request;
     use axum::routing::get;
     use axum::Extension;

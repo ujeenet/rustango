@@ -42,13 +42,13 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{FromRequestParts, Request};
-use axum::http::header::HeaderValue;
+use axum::http::header::{HeaderName, HeaderValue};
 use axum::http::request::Parts;
 use axum::http::Response;
 use axum::middleware::Next;
 use axum::Router;
 
-const HEADER_NAME: &str = "x-request-id";
+const HEADER_NAME: HeaderName = HeaderName::from_static("x-request-id");
 
 /// Settings for the request-ID middleware.
 #[derive(Clone)]
@@ -152,11 +152,11 @@ async fn handle(cfg: Arc<RequestIdLayer>, mut req: Request<Body>, next: Next) ->
         && trusted
         && req
             .headers()
-            .get(HEADER_NAME)
+            .get(&HEADER_NAME)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|s| !s.is_empty() && is_safe(s));
     let id = if from_header {
-        req.headers()[HEADER_NAME]
+        req.headers()[&HEADER_NAME]
             .to_str()
             .unwrap_or_default()
             .to_owned()
