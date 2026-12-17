@@ -67,7 +67,7 @@ batteries = ["manage", "admin", "config", "forms", "serializer", "cache", "signa
 # Cloud SQL, …) mandates TLS, and sqlx built with no TLS backend cannot
 # honour `sslmode=require` — the handshake just fails. SQLite deliberately
 # stays TLS-free (local file, no socket).
-postgres = ["sqlx/postgres", "sqlx/tls-rustls"]
+postgres = ["sqlx/postgres", "sqlx/tls-rustls", "dep:sqlx-postgres"]
 
 # Unified `cargo run` / `cargo run -- <verb>` dispatcher. Pulls the
 # minimum axum + tokio surface so bare-API projects (without admin)
@@ -98,7 +98,7 @@ _failpoints = []
 # Serializer) works against MySQL through the same `&Pool` API as
 # Postgres. Schema-mode tenancy remains Postgres-only by language
 # semantics (`SET search_path` has no MySQL equivalent).
-mysql = ["sqlx/mysql", "sqlx/tls-rustls"]
+mysql = ["sqlx/mysql", "sqlx/tls-rustls", "dep:sqlx-mysql"]
 
 # SQLite 3.35+ backend. Fully tri-dialect since v0.38: every framework
 # surface works against a file-backed or in-memory SQLite DB through
@@ -108,7 +108,7 @@ mysql = ["sqlx/mysql", "sqlx/tls-rustls"]
 # don't have to remember the SQLite-default-off FK pragma.
 # Bundled SQLite with unlock-notify, as sqlx 0.8 built it; extension loading
 # and deserialize stay off. `libsqlite3-sys` 0.39+ carries SQLite 3.54.
-sqlite = ["sqlx/sqlite-bundled", "sqlx/sqlite-unlock-notify", "dep:libsqlite3-sys"]
+sqlite = ["sqlx/sqlite-bundled", "sqlx/sqlite-unlock-notify", "dep:libsqlite3-sys", "dep:sqlx-sqlite"]
 
 # ---------------------------------------------------------------------
 # Internal capability features (#1208). Not for downstream use — enable a
@@ -567,7 +567,12 @@ serde_json   = { workspace = true }
 sqlx         = { workspace = true }
 # Exactly sqlx's own version: `TransactionManager` (held-connection tx control)
 # is no longer re-exported. A test checks the pin against Cargo.lock.
-sqlx-core    = { version = "=0.9.1", default-features = false }
+sqlx-core    = { version = "=0.9.1", default-features = false, features = ["offline"] }
+# `offline` on every driver: `sqlx::Executor::describe` then always exists, so
+# `DbPool`'s executor impl compiles whether or not an app turns on `sqlx/macros`.
+sqlx-postgres = { version = "=0.9.1", default-features = false, features = ["offline"], optional = true }
+sqlx-mysql    = { version = "=0.9.1", default-features = false, features = ["offline"], optional = true }
+sqlx-sqlite   = { version = "=0.9.1", default-features = false, features = ["offline"], optional = true }
 # Only to require the release with the RUSTSEC-2026-0459 fix.
 libsqlite3-sys = { version = ">=0.39, <0.41", default-features = false, optional = true }
 thiserror    = { workspace = true }

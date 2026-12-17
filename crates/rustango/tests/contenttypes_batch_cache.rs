@@ -53,7 +53,7 @@ pub struct Author {
 
 async fn sqlite_pool() -> Pool {
     let pool = Pool::Sqlite(
-        sqlx::SqlitePool::connect("sqlite::memory:")
+        rustango::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite memory pool"),
     );
@@ -73,7 +73,7 @@ async fn sqlite_pool() -> Pool {
 /// across pools and makes any cross-tenant assertion vacuous.
 async fn sqlite_pool_with_offset(offset: usize) -> Pool {
     let pool = Pool::Sqlite(
-        sqlx::SqlitePool::connect("sqlite::memory:")
+        rustango::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite memory pool"),
     );

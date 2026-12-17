@@ -55,9 +55,9 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    Some(sqlx::PgPool::connect(&url).await.unwrap())
+    Some(rustango::sql::PgPool::connect(&url).await.unwrap())
 }
 
 /// The test model — single string field so list/retrieve/create/update/
@@ -84,7 +84,7 @@ pub struct Code {
     pub code: String,
 }
 
-async fn fresh_widget_table(pool: &sqlx::PgPool) {
+async fn fresh_widget_table(pool: &rustango::sql::PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS ten_vs_widget CASCADE"#)
         .execute(pool)
         .await
@@ -113,7 +113,7 @@ async fn body_json(resp: axum::response::Response) -> serde_json::Value {
 /// Build the test fixture: registry tables + Org row + Widget table +
 /// TenantContext + tenant_router-mounted axum::Router. Returns the slug
 /// to put in the `x-org` header and the pool for direct seeding.
-async fn fixture(pool: sqlx::PgPool) -> (String, sqlx::PgPool, axum::Router) {
+async fn fixture(pool: rustango::sql::PgPool) -> (String, rustango::sql::PgPool, axum::Router) {
     let url = std::env::var("DATABASE_URL").unwrap();
 
     // Registry tables (rustango_orgs etc).
@@ -159,7 +159,7 @@ async fn fixture(pool: sqlx::PgPool) -> (String, sqlx::PgPool, axum::Router) {
 
 /// Header-based resolver so the test doesn't need DNS — same shape
 /// tenant_admin_live.rs uses.
-fn tenant_ctx(pool: &sqlx::PgPool) -> Arc<TenantContext<rustango::sql::sqlx::Postgres>> {
+fn tenant_ctx(pool: &rustango::sql::PgPool) -> Arc<TenantContext<rustango::sql::sqlx::Postgres>> {
     Arc::new(TenantContext::new(
         Arc::new(TenantPools::new(pool.clone())),
         ChainResolver::new().push(HeaderResolver::default()),

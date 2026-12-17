@@ -51,7 +51,9 @@ async fn a_failure_after_committed_ddl_names_the_recovery_path() {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = sqlx::MySqlPool::connect(&url).await.expect("connect mysql");
+    let my = rustango::sql::MySqlPool::connect(&url)
+        .await
+        .expect("connect mysql");
     let pool = rustango::sql::Pool::Mysql(my.clone());
 
     let table = unique("pa_tbl");
@@ -155,7 +157,9 @@ async fn a_failure_before_any_ddl_is_still_a_plain_driver_error() {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = sqlx::MySqlPool::connect(&url).await.expect("connect mysql");
+    let my = rustango::sql::MySqlPool::connect(&url)
+        .await
+        .expect("connect mysql");
     let pool = rustango::sql::Pool::Mysql(my.clone());
 
     let name = unique("9901_clean");
@@ -205,7 +209,9 @@ async fn data_committed_before_a_failing_ddl_is_reported() {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = sqlx::MySqlPool::connect(&url).await.expect("connect mysql");
+    let my = rustango::sql::MySqlPool::connect(&url)
+        .await
+        .expect("connect mysql");
     let pool = rustango::sql::Pool::Mysql(my.clone());
 
     let table = unique("pa_data");
@@ -303,7 +309,7 @@ fn migration(
     }
 }
 
-async fn fresh_table(my: &sqlx::MySqlPool, table: &str) {
+async fn fresh_table(my: &rustango::sql::MySqlPool, table: &str) {
     rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{table}`"))
         .execute(my)
         .await
@@ -322,7 +328,9 @@ async fn a_failed_begin_after_the_commit_is_reported() {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let admin = sqlx::MySqlPool::connect(&url).await.expect("connect mysql");
+    let admin = rustango::sql::MySqlPool::connect(&url)
+        .await
+        .expect("connect mysql");
     let table = unique("pa_begin");
     fresh_table(&admin, &table).await;
 
@@ -334,14 +342,12 @@ async fn a_failed_begin_after_the_commit_is_reported() {
             .await
             .map_or(false, |n| n > 0)
     }
-    let (t1, t2) = (table.clone(), table.clone());
-    let my = sqlx::mysql::MySqlPoolOptions::new()
+    let t2 = table.clone();
+    // No connection is reused, so each checkout dials and runs the check.
+    let my = rustango::sql::MySqlPoolOptions::new()
         .acquire_timeout(std::time::Duration::from_secs(2))
-        .before_acquire(move |conn, _| {
-            let t = t1.clone();
-            Box::pin(async move { Ok(!committed(conn, &t).await) })
-        })
-        .after_connect(move |conn, _| {
+        .idle_timeout(std::time::Duration::ZERO)
+        .after_connect(move |conn| {
             let t = t2.clone();
             Box::pin(async move {
                 if committed(conn, &t).await {
@@ -393,7 +399,9 @@ async fn unapply_reports_data_committed_before_a_failing_ddl() {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = sqlx::MySqlPool::connect(&url).await.expect("connect mysql");
+    let my = rustango::sql::MySqlPool::connect(&url)
+        .await
+        .expect("connect mysql");
     let pool = rustango::sql::Pool::Mysql(my.clone());
     let table = unique("pa_unapply");
     fresh_table(&my, &table).await;

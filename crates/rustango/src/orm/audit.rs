@@ -2348,7 +2348,7 @@ mod tx_pool_tests {
     use super::*;
 
     async fn audited_pool() -> crate::sql::Pool {
-        let sq = sqlx::sqlite::SqlitePoolOptions::new()
+        let sq = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await

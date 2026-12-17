@@ -1035,7 +1035,7 @@ mod refusal_tests {
     #[tokio::test]
     async fn a_sqlite_restrict_refusal_is_a_foreign_key_refusal() {
         // One connection: each `:memory:` connection is its own database.
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        let pool = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -1076,7 +1076,7 @@ mod not_null_column_tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_sqlite_not_null_refusal_names_its_column() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        let pool = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await

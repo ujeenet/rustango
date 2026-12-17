@@ -27,7 +27,7 @@ pub struct Note {
 }
 
 async fn pool() -> Pool {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite");
     sqlx::query(

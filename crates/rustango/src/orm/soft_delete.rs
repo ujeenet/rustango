@@ -479,7 +479,7 @@ mod tests {
     async fn soft_delete_on_unsupported_model_returns_clear_error() {
         // A lazy pool: nothing connects, because the function errors
         // before any SQL runs.
-        let pg = crate::sql::sqlx::postgres::PgPoolOptions::new()
+        let pg = crate::sql::PgPoolOptions::new()
             .max_connections(1)
             .connect_lazy("postgres://localhost:1/none")
             .unwrap();
@@ -493,7 +493,7 @@ mod tests {
     #[tokio::test]
     #[cfg(feature = "postgres")]
     async fn restore_on_unsupported_model_returns_clear_error() {
-        let pg = crate::sql::sqlx::postgres::PgPoolOptions::new()
+        let pg = crate::sql::PgPoolOptions::new()
             .max_connections(1)
             .connect_lazy("postgres://localhost:1/none")
             .unwrap();

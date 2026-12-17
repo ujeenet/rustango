@@ -30,7 +30,9 @@ async fn vector_column_round_trip_and_knn() {
     let Some(url) = rustango::testkit::matrix::required_env("DATABASE_URL") else {
         return;
     };
-    let pg = sqlx::PgPool::connect(&url).await.expect("connect PG");
+    let pg = rustango::sql::PgPool::connect(&url)
+        .await
+        .expect("connect PG");
 
     if !rustango::testkit::matrix::pg_extension(&pg.clone().into(), "vector").await {
         return;
@@ -108,7 +110,9 @@ async fn bulk_update_sets_a_vector_column_to_null() {
     let Some(url) = rustango::testkit::matrix::required_env("DATABASE_URL") else {
         return;
     };
-    let pg = sqlx::PgPool::connect(&url).await.expect("connect PG");
+    let pg = rustango::sql::PgPool::connect(&url)
+        .await
+        .expect("connect PG");
     if !rustango::testkit::matrix::pg_extension(&pg.clone().into(), "vector").await {
         return;
     }

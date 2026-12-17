@@ -18,7 +18,7 @@ async fn manager() -> MediaManager {
     let tmp = tempfile::NamedTempFile::new().expect("tempfile");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().display());
     std::mem::forget(tmp);
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+    let pool = rustango::sql::SqlitePoolOptions::new()
         .max_connections(2)
         .connect(&url)
         .await
@@ -295,7 +295,7 @@ impl rustango::storage::Storage for RecordsType {
 /// (it would run on the bucket origin) is stored as octet-stream.
 #[tokio::test]
 async fn save_bytes_hands_a_safe_mime_to_storage() {
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+    let pool = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
@@ -417,14 +417,14 @@ impl rustango::storage::Storage for FakeBucket {
     }
 }
 
-async fn bucket_manager() -> (MediaManager, Arc<FakeBucket>, sqlx::SqlitePool) {
+async fn bucket_manager() -> (MediaManager, Arc<FakeBucket>, rustango::sql::SqlitePool) {
     bucket_manager_with(FakeBucket::default()).await
 }
 
 async fn bucket_manager_with(
     disk: FakeBucket,
-) -> (MediaManager, Arc<FakeBucket>, sqlx::SqlitePool) {
-    let sq = sqlx::sqlite::SqlitePoolOptions::new()
+) -> (MediaManager, Arc<FakeBucket>, rustango::sql::SqlitePool) {
+    let sq = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await

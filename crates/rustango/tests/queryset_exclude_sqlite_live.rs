@@ -5,7 +5,7 @@
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
-use rustango::sql::{raw_execute_pool, sqlx, FetcherPool as _, Pool};
+use rustango::sql::{raw_execute_pool, FetcherPool as _, Pool};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
@@ -22,7 +22,7 @@ pub struct Post {
 }
 
 async fn seeded() -> Pool {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite");
     raw_execute_pool(

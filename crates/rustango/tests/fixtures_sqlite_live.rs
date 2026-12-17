@@ -11,7 +11,7 @@ use rustango::sql::{sqlx, Pool};
 use serde_json::json;
 
 async fn sqlite_pool_with_table() -> Pool {
-    let pool = sqlx::SqlitePool::connect("sqlite::memory:")
+    let pool = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite memory pool");
     sqlx::query(

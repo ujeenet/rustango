@@ -142,7 +142,7 @@ async fn exists_in(pool: &Pool, schema: &str, table: &str) -> bool {
 #[cfg(feature = "postgres")]
 struct PgFleet {
     db: Scratch,
-    pg: sqlx::PgPool,
+    pg: crate::sql::PgPool,
     root: tempfile::TempDir,
 }
 
@@ -151,7 +151,7 @@ impl PgFleet {
     async fn new(tag: &str) -> Option<Self> {
         let admin = crate::testkit::matrix::live_url("DATABASE_URL", "postgres")?;
         let db = Scratch::create(&admin, tag).await;
-        let pg = sqlx::PgPool::connect(&db.url).await.unwrap();
+        let pg = crate::sql::PgPool::connect(&db.url).await.unwrap();
         Some(Self {
             db,
             pg,
@@ -301,7 +301,7 @@ async fn a_migrator_registry_runs_the_fleet_past_a_pooler() {
         &file("0001_items", &[], "tenant", items()),
     );
     let pooled = format!("{}/{}", pgb.rsplit_once('/').unwrap().0, f.db.name);
-    let app = TenantPools::new(sqlx::PgPool::connect(&pooled).await.unwrap());
+    let app = TenantPools::new(crate::sql::PgPool::connect(&pooled).await.unwrap());
     let fo = FleetOptions::default();
     let e = run_fleet(&app, &f.dir(), &pooled, &fo)
         .await
@@ -553,7 +553,7 @@ async fn a_second_orchestrator_waits() {
         "0001_items",
         &file("0001_items", &[], "tenant", items()),
     );
-    let holder_pool: Pool = sqlx::PgPool::connect(&f.db.url).await.unwrap().into();
+    let holder_pool: Pool = crate::sql::PgPool::connect(&f.db.url).await.unwrap().into();
     let (held_tx, held) = tokio::sync::oneshot::channel();
     let holder = tokio::spawn(async move {
         run::fleet_locked(&holder_pool, || async {
@@ -660,7 +660,7 @@ async fn a_separate_migrator_role_runs_the_fleet() {
     let (scheme, rest) = f.db.url.split_once("://").unwrap();
     let host = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
     let mig_url = format!("{scheme}://{role}:pw@{host}");
-    let mig = sqlx::PgPool::connect(&mig_url).await.unwrap();
+    let mig = crate::sql::PgPool::connect(&mig_url).await.unwrap();
     let pools = TenantPools::new(mig.clone());
     std::fs::create_dir_all(f.dir()).unwrap();
     run_fleet(&pools, &f.dir(), &mig_url, &FleetOptions::default())
@@ -748,7 +748,7 @@ impl TwoLogins {
         let login = |role: &str| format!("{scheme}://{role}:pw@{host}");
         let (mig_url, app_url) = (login(&mig_role), login(&app_role));
         let secret = crate::auth::signed_cookie::SessionSecret::from_bytes(vec![7; 32]);
-        let with_roles = |pg: sqlx::PgPool| {
+        let with_roles = |pg: crate::sql::PgPool| {
             TenantPools::new(pg)
                 .config(crate::tenancy::TenantPoolsConfig {
                     schema_tenant_roles: true,
@@ -759,7 +759,7 @@ impl TwoLogins {
                     None,
                 ))
         };
-        let mig = sqlx::PgPool::connect(&mig_url).await.unwrap();
+        let mig = crate::sql::PgPool::connect(&mig_url).await.unwrap();
         let migrator = with_roles(mig.clone());
         std::fs::create_dir_all(f.dir()).unwrap();
         run_fleet(&migrator, &f.dir(), &mig_url, &FleetOptions::default())
@@ -801,7 +801,7 @@ impl TwoLogins {
         for sql in &grants {
             raw_execute_pool(sql, Vec::new(), &reg).await.unwrap();
         }
-        let app = with_roles(sqlx::PgPool::connect(&app_url).await.unwrap());
+        let app = with_roles(crate::sql::PgPool::connect(&app_url).await.unwrap());
         Some(Self {
             f,
             migrator,
@@ -1004,7 +1004,9 @@ async fn db_mode_tenants_stay_apart<DB: TenantDb>(
     tenants: [String; 2],
     kind: crate::core::tenant::BackendKind,
 ) {
-    let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
+    let raw = rustango::sql::DbPool::<DB>::connect(&registry_url)
+        .await
+        .unwrap();
     let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
@@ -1255,7 +1257,9 @@ async fn a_library_chain_runs_in_db_tenants<DB: TenantDb>(
     tenants: [String; 2],
     kind: crate::core::tenant::BackendKind,
 ) {
-    let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
+    let raw = rustango::sql::DbPool::<DB>::connect(&registry_url)
+        .await
+        .unwrap();
     let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
@@ -1394,7 +1398,9 @@ async fn boot_runs_the_fleet_and_parks_a_failed_tenant() {
     let tmp = tempfile::tempdir().unwrap();
     let url = |n: &str| format!("sqlite://{}?mode=rwc", tmp.path().join(n).display());
     let registry_url = url("registry.db");
-    let registry = sqlx::SqlitePool::connect(&registry_url).await.unwrap();
+    let registry = crate::sql::SqlitePool::connect(&registry_url)
+        .await
+        .unwrap();
     let root = tmp.path().join("project");
     let dir = root.join("migrations");
     std::fs::create_dir_all(&dir).unwrap();
@@ -1506,7 +1512,9 @@ async fn boot_logs_what_the_fleet_applied() {
     let tmp = tempfile::tempdir().unwrap();
     let url = |n: &str| format!("sqlite://{}?mode=rwc", tmp.path().join(n).display());
     let registry_url = url("registry.db");
-    let registry = sqlx::SqlitePool::connect(&registry_url).await.unwrap();
+    let registry = crate::sql::SqlitePool::connect(&registry_url)
+        .await
+        .unwrap();
     let root = tmp.path().join("project");
     let dir = root.join("migrations");
     std::fs::create_dir_all(&dir).unwrap();
@@ -1552,7 +1560,9 @@ async fn migrate_tenants_runs_either_engine() {
     let tmp = tempfile::tempdir().unwrap();
     let url = |n: &str| format!("sqlite://{}?mode=rwc", tmp.path().join(n).display());
     let registry_url = url("registry.db");
-    let registry = sqlx::SqlitePool::connect(&registry_url).await.unwrap();
+    let registry = crate::sql::SqlitePool::connect(&registry_url)
+        .await
+        .unwrap();
     let root = tmp.path().join("project");
     let dir = root.join("migrations");
     std::fs::create_dir_all(&dir).unwrap();
@@ -2034,7 +2044,9 @@ async fn boot_binds_before_the_fleet_runs() {
         "sqlite://{}?mode=rwc",
         tmp.path().join("registry.db").display()
     );
-    let registry = sqlx::SqlitePool::connect(&registry_url).await.unwrap();
+    let registry = crate::sql::SqlitePool::connect(&registry_url)
+        .await
+        .unwrap();
     let root = tmp.path().join("project");
     // A v2 project: the boot runs the fleet.
     put(
@@ -2142,7 +2154,9 @@ async fn fk_to_registry_refused_db_mode<DB: TenantDb>(
     tenant_url: String,
     kind: crate::core::tenant::BackendKind,
 ) {
-    let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
+    let raw = rustango::sql::DbPool::<DB>::connect(&registry_url)
+        .await
+        .unwrap();
     let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
@@ -2335,7 +2349,9 @@ async fn upgrade_from_0_69_db_mode<DB: TenantDb>(
     tenants: [String; 2],
     kind: crate::core::tenant::BackendKind,
 ) {
-    let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
+    let raw = rustango::sql::DbPool::<DB>::connect(&registry_url)
+        .await
+        .unwrap();
     let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
@@ -2644,7 +2660,9 @@ async fn registry_models_stay_db_mode<DB: TenantDb>(
     tenants: [String; 2],
     kind: crate::core::tenant::BackendKind,
 ) {
-    let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
+    let raw = rustango::sql::DbPool::<DB>::connect(&registry_url)
+        .await
+        .unwrap();
     let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
@@ -3083,7 +3101,7 @@ async fn mysql_wildcard_and_role_grants_are_wide() {
     let pattern = format!("{}%", db.name[..db.name.len() - 1].replace('_', "\\_"));
     let root = Pool::connect(&db.url).await.unwrap();
     // Unprepared: MySQL refuses `CREATE ROLE` over the prepared protocol.
-    let raw = sqlx::MySqlPool::connect(&db.url).await.unwrap();
+    let raw = crate::sql::MySqlPool::connect(&db.url).await.unwrap();
     for sql in [
         format!("CREATE USER '{card}'@'%' IDENTIFIED BY 'pw'"),
         format!("CREATE USER '{roled}'@'%' IDENTIFIED BY 'pw'"),
@@ -3158,7 +3176,7 @@ async fn mysql_revoke_case(wide_case: bool) {
     let (mig_user, mig_pw) = user.split_once(':').unwrap();
     let host = rest.split_once('/').unwrap().0;
     let tenant_url = |login: &str, db: &str| format!("mysql://{login}:pw@{host}/{db}");
-    let raw = sqlx::MySqlPool::connect(&r.url).await.unwrap();
+    let raw = crate::sql::MySqlPool::connect(&r.url).await.unwrap();
     let registry: Pool = raw.clone().into();
     let pools = TenantPools::new(raw);
     let tmp = tempfile::tempdir().unwrap();
@@ -3413,7 +3431,9 @@ async fn prune_waits_for_a_behind_database_tenant() {
     let tmp = tempfile::tempdir().unwrap();
     let url = |n: &str| format!("sqlite:{}?mode=rwc", tmp.path().join(n).display());
     let registry_url = url("registry.db");
-    let raw = sqlx::SqlitePool::connect(&registry_url).await.unwrap();
+    let raw = crate::sql::SqlitePool::connect(&registry_url)
+        .await
+        .unwrap();
     let pools = TenantPools::new(raw.clone());
     let dir = tmp.path().join("project").join("migrations");
     std::fs::create_dir_all(&dir).unwrap();
@@ -3464,7 +3484,9 @@ async fn every_database_runs_on_each_database<DB: TenantDb>(
     tenants: [String; 2],
     kind: crate::core::tenant::BackendKind,
 ) {
-    let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
+    let raw = rustango::sql::DbPool::<DB>::connect(&registry_url)
+        .await
+        .unwrap();
     let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
@@ -3691,7 +3713,7 @@ async fn fleet_connections_follow_parallel_not_tenants() {
         return;
     };
     let db = Scratch::create(&admin, "conns").await;
-    let pg = sqlx::postgres::PgPoolOptions::new()
+    let pg = crate::sql::PgPoolOptions::new()
         .max_connections(2)
         .connect(&db.url)
         .await
@@ -3809,7 +3831,7 @@ async fn pg_database_tenant_under_a_migrator_keeps_rows_only() {
     let (mig_user, mig_pw) = user.split_once(':').unwrap();
     let host = rest.split_once('/').unwrap().0;
     let tenant_url = format!("postgres://{login}:pw@{host}/{}", a.name);
-    let raw = sqlx::PgPool::connect(&r.url).await.unwrap();
+    let raw = crate::sql::PgPool::connect(&r.url).await.unwrap();
     let registry: Pool = raw.clone().into();
     let pools = TenantPools::new(raw);
     let tmp = tempfile::tempdir().unwrap();
@@ -3934,7 +3956,9 @@ async fn provisioning_runs_the_v2_chain_in_database_mode() {
     let tmp = tempfile::tempdir().unwrap();
     let url = |n: &str| format!("sqlite:{}?mode=rwc", tmp.path().join(n).display());
     let registry_url = url("registry.db");
-    let raw = sqlx::SqlitePool::connect(&registry_url).await.unwrap();
+    let raw = crate::sql::SqlitePool::connect(&registry_url)
+        .await
+        .unwrap();
     let registry: Pool = raw.clone().into();
     let pools = TenantPools::new(raw);
     let dir = tmp.path().join("migrations");
@@ -4015,7 +4039,9 @@ async fn requires_tenants_waits_for_an_unreachable_tenant() {
     let tmp = tempfile::tempdir().unwrap();
     let url = |n: &str| format!("sqlite:{}?mode=rwc", tmp.path().join(n).display());
     let registry_url = url("registry.db");
-    let raw = sqlx::SqlitePool::connect(&registry_url).await.unwrap();
+    let raw = crate::sql::SqlitePool::connect(&registry_url)
+        .await
+        .unwrap();
     let registry: Pool = raw.clone().into();
     let pools = TenantPools::new(raw);
     let dir = tmp.path().join("migrations");
@@ -4258,7 +4284,9 @@ async fn dbmigrate_routes_in_db_mode<DB: TenantDb>(
     urls: [String; 2],
     kind: crate::core::tenant::BackendKind,
 ) {
-    let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
+    let raw = rustango::sql::DbPool::<DB>::connect(&registry_url)
+        .await
+        .unwrap();
     let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
@@ -4380,7 +4408,7 @@ fn dbmigrate_routes_through_the_fleet_in_db_mode_sqlite() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn dbmigrate_help_needs_no_registry() {
-    let unreachable = sqlx::postgres::PgPoolOptions::new()
+    let unreachable = crate::sql::PgPoolOptions::new()
         .acquire_timeout(std::time::Duration::from_secs(2))
         .connect_lazy("postgres://u:p@127.0.0.1:1/none")
         .unwrap();
@@ -4567,7 +4595,9 @@ async fn boot_fails_on_a_shutdown_during_the_fleet() {
     let tmp = tempfile::tempdir().unwrap();
     let url = |n: &str| format!("sqlite://{}?mode=rwc", tmp.path().join(n).display());
     let registry_url = url("registry.db");
-    let registry = sqlx::SqlitePool::connect(&registry_url).await.unwrap();
+    let registry = crate::sql::SqlitePool::connect(&registry_url)
+        .await
+        .unwrap();
     let root = tmp.path().join("project");
     std::fs::create_dir_all(root.join("migrations")).unwrap();
     let builder =
@@ -4687,7 +4717,9 @@ async fn a_booting_waiter_waits_on_a_live_fleet_holder() {
 /// A booting replica gives up on a fleet holder whose record's heartbeat is
 /// older than its staleness limit, on each backend's clock (6.11).
 async fn a_waiter_leaves_a_hung_fleet_holder<DB: TenantDb>(registry_url: String) {
-    let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
+    let raw = rustango::sql::DbPool::<DB>::connect(&registry_url)
+        .await
+        .unwrap();
     let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
@@ -4873,7 +4905,7 @@ async fn db_mode_connections_follow_parallel<DB: TenantDb>(
     for _ in 0..tenants {
         dbs.push(Scratch::create(admin, "dbct").await);
     }
-    let raw = sqlx::Pool::<DB>::connect(&r.url).await.unwrap();
+    let raw = rustango::sql::DbPool::<DB>::connect(&r.url).await.unwrap();
     let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
@@ -4982,7 +5014,9 @@ async fn apply_prints_why_a_tenant_failed() {
     let tmp = tempfile::tempdir().unwrap();
     let url = |n: &str| format!("sqlite:{}?mode=rwc", tmp.path().join(n).display());
     let registry_url = url("registry.db");
-    let raw = sqlx::SqlitePool::connect(&registry_url).await.unwrap();
+    let raw = crate::sql::SqlitePool::connect(&registry_url)
+        .await
+        .unwrap();
     let registry: Pool = raw.clone().into();
     let pools = TenantPools::new(raw);
     let dir = tmp.path().join("migrations");
@@ -5166,7 +5200,7 @@ async fn a_migrator_refuses_a_database_its_tenant_login_owns() {
     }
     root.close().await;
     let host = admin.split_once('@').unwrap().1.split_once('/').unwrap().0;
-    let raw = sqlx::PgPool::connect(&r.url).await.unwrap();
+    let raw = crate::sql::PgPool::connect(&r.url).await.unwrap();
     let registry: Pool = raw.clone().into();
     let pools = TenantPools::new(raw);
     let tmp = tempfile::tempdir().unwrap();
@@ -5322,8 +5356,8 @@ async fn a_concurrent_public_revoke_is_not_an_error() {
     };
     let db = Scratch::create(&admin, "race").await;
     let (a, b) = (
-        sqlx::PgPool::connect(&db.url).await.unwrap(),
-        sqlx::PgPool::connect(&db.url).await.unwrap(),
+        crate::sql::PgPool::connect(&db.url).await.unwrap(),
+        crate::sql::PgPool::connect(&db.url).await.unwrap(),
     );
     let mut tx = a.begin().await.unwrap();
     crate::testkit::sql::query(&format!(
@@ -5446,7 +5480,9 @@ async fn squash_under_the_fleet_db_mode<DB: TenantDb>(
     urls: [String; 2],
     kind: crate::core::tenant::BackendKind,
 ) {
-    let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
+    let raw = rustango::sql::DbPool::<DB>::connect(&registry_url)
+        .await
+        .unwrap();
     let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
@@ -5587,7 +5623,9 @@ async fn a_cut_off_fast_fresh_tenant_finishes_in_db_mode() {
     let tmp = tempfile::tempdir().unwrap();
     let url = |n: &str| format!("sqlite:{}?mode=rwc", tmp.path().join(n).display());
     let registry_url = url("registry.db");
-    let raw = sqlx::SqlitePool::connect(&registry_url).await.unwrap();
+    let raw = crate::sql::SqlitePool::connect(&registry_url)
+        .await
+        .unwrap();
     let registry: Pool = raw.clone().into();
     let pools = TenantPools::new(raw);
     let dir = tmp.path().join("migrations");
@@ -5626,7 +5664,9 @@ async fn a_config_canary_with_no_tenant_does_not_stop_boot() {
     let tmp = tempfile::tempdir().unwrap();
     let url = |n: &str| format!("sqlite:{}?mode=rwc", tmp.path().join(n).display());
     let registry_url = url("registry.db");
-    let raw = sqlx::SqlitePool::connect(&registry_url).await.unwrap();
+    let raw = crate::sql::SqlitePool::connect(&registry_url)
+        .await
+        .unwrap();
     let registry: Pool = raw.clone().into();
     let pools = TenantPools::new(raw);
     let dir = tmp.path().join("migrations");
@@ -5704,7 +5744,9 @@ impl LiteFleet {
             "sqlite:{}?mode=rwc",
             tmp.path().join("registry.db").display()
         );
-        let raw = sqlx::SqlitePool::connect(&registry_url).await.unwrap();
+        let raw = crate::sql::SqlitePool::connect(&registry_url)
+            .await
+            .unwrap();
         let f = Self {
             registry: raw.clone().into(),
             pools: TenantPools::new(raw),
@@ -6142,7 +6184,7 @@ async fn a_placed_table_goes_to_the_tenants_sibling<DB: TenantDb>(
     let (base, _) = admin.rsplit_once('/').unwrap();
     let tenant_url = format!("{base}/{own}");
 
-    let raw = sqlx::Pool::<DB>::connect(&r.url).await.unwrap();
+    let raw = rustango::sql::DbPool::<DB>::connect(&r.url).await.unwrap();
     let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
@@ -6347,7 +6389,7 @@ async fn a_tenant_login_gets_rows_in_its_sibling<DB: TenantDb>(
         raw_execute_pool(sql, Vec::new(), &as_admin).await.unwrap();
     }
 
-    let raw = sqlx::Pool::<DB>::connect(&r.url).await.unwrap();
+    let raw = rustango::sql::DbPool::<DB>::connect(&r.url).await.unwrap();
     let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
@@ -6475,7 +6517,7 @@ async fn a_placed_table_without_a_rule_is_refused_postgres() {
     raw_execute_pool("CREATE SCHEMA warehouse", Vec::new(), &tenant)
         .await
         .unwrap();
-    let raw = sqlx::PgPool::connect(&r.url).await.unwrap();
+    let raw = crate::sql::PgPool::connect(&r.url).await.unwrap();
     let registry: Pool = raw.clone().into();
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();
@@ -6732,7 +6774,9 @@ async fn db_tenants_keep_their_through_rows<DB: TenantDb>(
 ) {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
-    let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
+    let raw = rustango::sql::DbPool::<DB>::connect(&registry_url)
+        .await
+        .unwrap();
     let registry = DB::into_pool(raw.clone());
     let pools = TenantPools::new(raw);
     let root = tempfile::tempdir().unwrap();

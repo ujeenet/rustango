@@ -173,7 +173,7 @@ impl<DB: TenantDb> Tenant<DB> {
     /// `atomic` block on [`Tenant::pool`] it is refused with
     /// [`ExecError::InAtomic`](crate::sql::ExecError::InAtomic): use
     /// `Tenant::conn`, which lends the block's connection.
-    pub async fn pool_conn(&mut self) -> Result<&mut sqlx::pool::PoolConnection<DB>, TenancyError> {
+    pub async fn pool_conn(&mut self) -> Result<&mut crate::sql::DbConn<DB>, TenancyError> {
         self.refuse_in_block(
             "Tenant::pool_conn",
             "use `Tenant::conn`: it lends the block's connection",
@@ -253,7 +253,7 @@ impl<DB: TenantDb> Tenant<DB> {
     /// No connection yet, taken from `pool` when asked: the SQLite /
     /// MySQL extractor's shape.
     #[cfg(any(feature = "sqlite", feature = "mysql"))]
-    fn deferred(org: Org, pool: sqlx::Pool<DB>, origin: Origin) -> Self {
+    fn deferred(org: Org, pool: crate::sql::DbPool<DB>, origin: Origin) -> Self {
         let erased = DB::into_pool(pool.clone());
         let id = crate::sql::PoolId::of(&erased);
         let source: ConnSource<DB> = Arc::new(move || {
@@ -276,7 +276,7 @@ impl Tenant<sqlx::Sqlite> {
     /// **For tests only.** `org`'s `Tenant` over its own `pool`, built
     /// as the extractor does, so its connection and `pool()` agree.
     #[must_use]
-    pub fn for_test_sqlite(org: Org, pool: sqlx::SqlitePool) -> Self {
+    pub fn for_test_sqlite(org: Org, pool: crate::sql::SqlitePool) -> Self {
         let origin = Origin::for_test(pool.clone().into());
         Self::deferred(org, pool, origin)
     }
@@ -286,7 +286,7 @@ impl Tenant<sqlx::Sqlite> {
 impl Tenant<sqlx::MySql> {
     /// **For tests only.** As [`Tenant::for_test_sqlite`], on MySQL.
     #[must_use]
-    pub fn for_test_mysql(org: Org, pool: sqlx::MySqlPool) -> Self {
+    pub fn for_test_mysql(org: Org, pool: crate::sql::MySqlPool) -> Self {
         let origin = Origin::for_test(pool.clone().into());
         Self::deferred(org, pool, origin)
     }
@@ -619,7 +619,9 @@ mod one_context_tests {
     }
 
     async fn sqlite_ctx(slug: &str) -> Arc<TenantContext<sqlx::Sqlite>> {
-        let reg = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let reg = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
         Arc::new(TenantContext {
             pools: Arc::new(TenantPools::new(reg)),
             resolver: ChainResolver::new().push(Fixed(org(slug))),
@@ -670,7 +672,7 @@ mod one_context_tests {
     #[cfg(feature = "mysql")]
     #[tokio::test]
     async fn mysql_tenant_serves_the_tenant_auth_resolved() {
-        let reg = sqlx::mysql::MySqlPoolOptions::new()
+        let reg = crate::sql::MySqlPoolOptions::new()
             .connect_lazy("mysql://nobody@127.0.0.1:1/none")
             .unwrap();
         let mut p = parts();
@@ -695,7 +697,7 @@ mod one_context_tests {
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn sqlite_tenant_serves_the_tenant_auth_resolved() {
-        let reg = sqlx::postgres::PgPoolOptions::new()
+        let reg = crate::sql::PgPoolOptions::new()
             .connect_lazy("postgres://nobody@127.0.0.1:1/none")
             .unwrap();
         let mut p = parts();
@@ -837,7 +839,7 @@ where
 
 /// The backend pool inside `pool`, if it is `DB`'s.
 #[cfg(any(feature = "sqlite", feature = "mysql"))]
-fn typed<DB: TenantDb>(pool: crate::sql::Pool) -> Option<sqlx::Pool<DB>> {
+fn typed<DB: TenantDb>(pool: crate::sql::Pool) -> Option<crate::sql::DbPool<DB>> {
     let any: Box<dyn std::any::Any> = match pool {
         #[cfg(feature = "postgres")]
         crate::sql::Pool::Postgres(p) => Box::new(p),
@@ -846,7 +848,7 @@ fn typed<DB: TenantDb>(pool: crate::sql::Pool) -> Option<sqlx::Pool<DB>> {
         #[cfg(feature = "sqlite")]
         crate::sql::Pool::Sqlite(p) => Box::new(p),
     };
-    any.downcast::<sqlx::Pool<DB>>().ok().map(|p| *p)
+    any.downcast::<crate::sql::DbPool<DB>>().ok().map(|p| *p)
 }
 
 #[cfg(feature = "sqlite")]
@@ -880,7 +882,7 @@ mod tests {
     /// The held connection and `pool()` reach the same database.
     #[tokio::test]
     async fn for_test_sqlite_conn_and_pool_agree() {
-        let sq = sqlx::SqlitePool::connect("sqlite:file:tft_agree?mode=memory&cache=shared")
+        let sq = crate::sql::SqlitePool::connect("sqlite:file:tft_agree?mode=memory&cache=shared")
             .await
             .unwrap();
         let mut t = Tenant::for_test_sqlite(crate::testkit::org(), sq);

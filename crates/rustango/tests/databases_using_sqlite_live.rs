@@ -26,7 +26,7 @@ pub struct Widget {
 /// name. `max_connections(1)` keeps the seed + later reads on the same
 /// in-memory database.
 async fn pool_with(names: &[&str]) -> Pool {
-    let p = sqlx::sqlite::SqlitePoolOptions::new()
+    let p = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await

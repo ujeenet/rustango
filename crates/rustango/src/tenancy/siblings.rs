@@ -189,7 +189,7 @@ pub(crate) async fn drop_all(
 /// is closed afterwards, never returned to the pool with checks off.
 #[cfg(feature = "mysql")]
 async fn drop_mysql(
-    pool: &sqlx::MySqlPool,
+    pool: &crate::sql::MySqlPool,
     siblings: &[SiblingName],
     dropped: &mut Vec<String>,
 ) -> Result<(), TenancyError> {

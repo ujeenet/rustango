@@ -240,7 +240,7 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
             let used =
                 extensions_used_by(pools.pg_registry(&parsed.slug)?, schema.as_str()).await?;
             refuse_fixed(used.iter().filter(|e| !e.relocatable))?;
-            let pool = crate::sql::sqlx::postgres::PgPoolOptions::new()
+            let pool = crate::sql::PgPoolOptions::new()
                 .max_connections(1)
                 .connect(&target_url)
                 .await?;
@@ -877,7 +877,7 @@ const EXTENSIONS: &str = "SELECT DISTINCT e.extname, n.nspname, e.extrelocatable
      FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace";
 
 async fn fetch_extensions(
-    pool: &crate::sql::sqlx::PgPool,
+    pool: &crate::sql::PgPool,
     sql: &str,
     bind: &str,
 ) -> Result<Vec<Extension>, TenancyError> {
@@ -935,7 +935,7 @@ const USED_BY: &str = "WITH RECURSIVE own(classid, objid) AS ( \
 
 /// The extensions `schema`'s objects use, and the ones those require.
 async fn extensions_used_by(
-    pool: &crate::sql::sqlx::PgPool,
+    pool: &crate::sql::PgPool,
     schema: &str,
 ) -> Result<Vec<Extension>, TenancyError> {
     let mut used = fetch_extensions(pool, USED_BY, schema).await?;
@@ -964,7 +964,7 @@ async fn extensions_used_by(
 /// sit where the dump names it, or the restore fails after the drain
 /// (#2385); one in the tenant's schema the dump creates itself (#2386).
 async fn missing_on<'e>(
-    pool: &crate::sql::sqlx::PgPool,
+    pool: &crate::sql::PgPool,
     used: &'e [Extension],
     tenant_schema: &str,
 ) -> Result<Vec<&'e Extension>, TenancyError> {
@@ -997,7 +997,7 @@ async fn missing_on<'e>(
 /// unless the operator allowed it: one untrusted extension in a tenant
 /// must not install itself in a shared database.
 async fn refuse_untrusted(
-    pool: &crate::sql::sqlx::PgPool,
+    pool: &crate::sql::PgPool,
     creating: &[&Extension],
     allowed: &[String],
     place: &str,
@@ -1029,7 +1029,7 @@ async fn refuse_untrusted(
 /// Refuse an extension the target has but this user does not own: the
 /// restore moves it with `ALTER EXTENSION`, which only its owner may run.
 async fn refuse_foreign_owned<'e>(
-    pool: &crate::sql::sqlx::PgPool,
+    pool: &crate::sql::PgPool,
     present: impl Iterator<Item = &'e Extension>,
 ) -> Result<(), TenancyError> {
     let mut foreign = Vec::new();
@@ -1080,12 +1080,12 @@ struct SchemaPlan {
 /// The extensions it uses go back where the registry has them, or to
 /// `public`, and the registry gets any it lacks (#2210).
 async fn plan_into_schema(
-    registry: &crate::sql::sqlx::PgPool,
+    registry: &crate::sql::PgPool,
     source_url: &str,
     schema: &SchemaName,
     allowed: &[String],
 ) -> Result<SchemaPlan, TenancyError> {
-    use crate::sql::sqlx::postgres::PgPoolOptions;
+    use crate::sql::PgPoolOptions;
     let pool = PgPoolOptions::new()
         .max_connections(1)
         .connect(source_url)
@@ -1131,7 +1131,7 @@ async fn plan_into_schema(
 }
 
 async fn run_into_schema(
-    registry: &crate::sql::sqlx::PgPool,
+    registry: &crate::sql::PgPool,
     source: &Conn,
     target: &Conn,
     plan: SchemaPlan,
@@ -1286,7 +1286,7 @@ fn error_lines(s: &str) -> String {
 /// The target's `public` must be empty and ours to drop, or the restore
 /// fails at `DROP SCHEMA public` (#2189).
 async fn check_public_is_replaceable(target_url: &str) -> Result<(), TenancyError> {
-    use crate::sql::sqlx::postgres::PgPoolOptions;
+    use crate::sql::PgPoolOptions;
     let pool = PgPoolOptions::new()
         .max_connections(1)
         .connect(target_url)
@@ -1335,7 +1335,7 @@ async fn check_public_is_replaceable(target_url: &str) -> Result<(), TenancyErro
 /// Schema-qualified: through the search_path, `public.rustango_users`
 /// passed for an empty target schema (#1864).
 async fn smoke_check(target_url: &str, target_schema: Option<&str>) -> Result<(), TenancyError> {
-    use crate::sql::sqlx::postgres::PgPoolOptions;
+    use crate::sql::PgPoolOptions;
     let pool = PgPoolOptions::new()
         .max_connections(1)
         .connect(target_url)
@@ -1606,7 +1606,7 @@ mod tests {
         let Ok(admin_url) = std::env::var("DATABASE_URL") else {
             return;
         };
-        let admin = sqlx::PgPool::connect(&admin_url).await.unwrap();
+        let admin = crate::sql::PgPool::connect(&admin_url).await.unwrap();
         let drop_db = "DROP DATABASE IF EXISTS rustango_t1864 WITH (FORCE)";
         sqlx::query(drop_db).execute(&admin).await.unwrap();
         sqlx::query("CREATE DATABASE rustango_t1864")
@@ -1615,7 +1615,7 @@ mod tests {
             .unwrap();
         let (base, _) = admin_url.rsplit_once('/').unwrap();
         let url = format!("{base}/rustango_t1864");
-        let pool = sqlx::PgPool::connect(&url).await.unwrap();
+        let pool = crate::sql::PgPool::connect(&url).await.unwrap();
         for stmt in [
             "CREATE TABLE public.rustango_users (id BIGINT)",
             "CREATE SCHEMA acme",
@@ -1646,7 +1646,7 @@ mod tests {
         let Ok(admin_url) = std::env::var("DATABASE_URL") else {
             return;
         };
-        let admin = sqlx::PgPool::connect(&admin_url).await.unwrap();
+        let admin = crate::sql::PgPool::connect(&admin_url).await.unwrap();
         let drop_db = "DROP DATABASE IF EXISTS rustango_t_switch WITH (FORCE)";
         sqlx::query(drop_db).execute(&admin).await.unwrap();
         sqlx::query("CREATE DATABASE rustango_t_switch")
@@ -1655,7 +1655,7 @@ mod tests {
             .unwrap();
         let (base, _) = admin_url.rsplit_once('/').unwrap();
         let url = format!("{base}/rustango_t_switch");
-        let pg = sqlx::PgPool::connect(&url).await.unwrap();
+        let pg = crate::sql::PgPool::connect(&url).await.unwrap();
         let registry = crate::sql::Pool::Postgres(pg.clone());
         crate::testkit::migrate_framework(&registry).await.unwrap();
         let mut org = crate::testkit::org_with(|o| {

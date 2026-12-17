@@ -31,7 +31,8 @@ async fn tx_rollback<DB: sqlx::Database>(c: &mut DB::Connection) -> Result<(), s
     DB::TransactionManager::rollback(c).await
 }
 
-/// [`tx_depth`] or one of the `tx_*` ops on a [`PoolConn`]'s driver connection.
+/// [`tx_depth`] or one of the `tx_*` ops on a [`PoolConn`]'s driver
+/// connection; an op cancelled part way gets the connection discarded.
 macro_rules! held_tx {
     ($conn:expr, depth) => {
         match &$conn.conn {
@@ -46,11 +47,11 @@ macro_rules! held_tx {
     ($conn:expr, $op:ident) => {
         match &mut $conn.conn {
             #[cfg(feature = "postgres")]
-            PooledConn::Postgres(c) => $op::<sqlx::Postgres>(&mut **c).await,
+            PooledConn::Postgres(c) => c.tracked(|c| Box::pin($op::<sqlx::Postgres>(c))).await,
             #[cfg(feature = "mysql")]
-            PooledConn::Mysql(c) => $op::<sqlx::MySql>(&mut **c).await,
+            PooledConn::Mysql(c) => c.tracked(|c| Box::pin($op::<sqlx::MySql>(c))).await,
             #[cfg(feature = "sqlite")]
-            PooledConn::Sqlite(c) => $op::<sqlx::Sqlite>(&mut **c).await,
+            PooledConn::Sqlite(c) => c.tracked(|c| Box::pin($op::<sqlx::Sqlite>(c))).await,
         }
     };
 }
@@ -84,11 +85,11 @@ pub struct PoolConn {
 #[non_exhaustive]
 pub enum PooledConn {
     #[cfg(feature = "postgres")]
-    Postgres(sqlx::pool::PoolConnection<sqlx::Postgres>),
+    Postgres(crate::sql::DbConn<sqlx::Postgres>),
     #[cfg(feature = "mysql")]
-    Mysql(sqlx::pool::PoolConnection<sqlx::MySql>),
+    Mysql(crate::sql::DbConn<sqlx::MySql>),
     #[cfg(feature = "sqlite")]
-    Sqlite(sqlx::pool::PoolConnection<sqlx::Sqlite>),
+    Sqlite(crate::sql::DbConn<sqlx::Sqlite>),
 }
 
 impl Pool {
@@ -184,17 +185,17 @@ impl PoolConn {
         use sqlx::Executor as _;
         match &mut self.conn {
             #[cfg(feature = "postgres")]
-            PooledConn::Postgres(c) => (&mut **c)
+            PooledConn::Postgres(c) => (&mut *c)
                 .execute(crate::sql::audited::raw_sql(sql.to_owned()))
                 .await
                 .map(drop),
             #[cfg(feature = "mysql")]
-            PooledConn::Mysql(c) => (&mut **c)
+            PooledConn::Mysql(c) => (&mut *c)
                 .execute(crate::sql::audited::raw_sql(sql.to_owned()))
                 .await
                 .map(drop),
             #[cfg(feature = "sqlite")]
-            PooledConn::Sqlite(c) => (&mut **c)
+            PooledConn::Sqlite(c) => (&mut *c)
                 .execute(crate::sql::audited::raw_sql(sql.to_owned()))
                 .await
                 .map(drop),
@@ -243,14 +244,13 @@ impl PoolConn {
         let tx = match &mut self.conn {
             #[cfg(feature = "sqlite")]
             PooledConn::Sqlite(c) => {
-                use sqlx::Connection as _;
-                let tx = (**c).begin_with("BEGIN IMMEDIATE").await?;
+                let tx = c.begin_with("BEGIN IMMEDIATE").await?;
                 PoolTx::new(super::TxConn::Sqlite(tx), pool)
             }
             #[cfg(feature = "postgres")]
-            PooledConn::Postgres(c) => PoolTx::begin_on(&mut **c, &pool).await?,
+            PooledConn::Postgres(c) => PoolTx::begin_on(c, &pool).await?,
             #[cfg(feature = "mysql")]
-            PooledConn::Mysql(c) => PoolTx::begin_on(&mut **c, &pool).await?,
+            PooledConn::Mysql(c) => PoolTx::begin_on(c, &pool).await?,
         };
         Ok(tx.holding(temps))
     }
@@ -263,11 +263,11 @@ impl PoolConn {
         let temps = self.temps.clone();
         let tx = match &mut self.conn {
             #[cfg(feature = "postgres")]
-            PooledConn::Postgres(c) => PoolTx::begin_on(&mut **c, &self.pool).await?,
+            PooledConn::Postgres(c) => PoolTx::begin_on(c, &self.pool).await?,
             #[cfg(feature = "mysql")]
-            PooledConn::Mysql(c) => PoolTx::begin_on(&mut **c, &self.pool).await?,
+            PooledConn::Mysql(c) => PoolTx::begin_on(c, &self.pool).await?,
             #[cfg(feature = "sqlite")]
-            PooledConn::Sqlite(c) => PoolTx::begin_on(&mut **c, &self.pool).await?,
+            PooledConn::Sqlite(c) => PoolTx::begin_on(c, &self.pool).await?,
         };
         Ok(tx.holding(temps))
     }
@@ -307,7 +307,7 @@ impl Guard {
 }
 
 /// What the `_on` query methods run on: `&mut PoolConn`, `&mut PoolTx`,
-/// `&Pool`, or any Postgres sqlx executor (`&PgPool`, `&mut PgConnection`).
+/// `&Pool`, or a Postgres executor (`&PgPool`, `&mut DbConn`, `&mut PgConnection`).
 /// Sealed.
 pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
     #[doc(hidden)]
@@ -935,11 +935,11 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolConn {
         let held = &self.temps;
         match &mut self.conn {
             #[cfg(feature = "postgres")]
-            PooledConn::Postgres(c) => pg_rows(&mut **c, held, sql, params, decode),
+            PooledConn::Postgres(c) => pg_rows(c, held, sql, params, decode),
             #[cfg(feature = "mysql")]
-            PooledConn::Mysql(c) => my_rows(&mut **c, held, sql, params, decode),
+            PooledConn::Mysql(c) => my_rows(c, held, sql, params, decode),
             #[cfg(feature = "sqlite")]
-            PooledConn::Sqlite(c) => sq_rows(&mut **c, held, sql, params, decode),
+            PooledConn::Sqlite(c) => sq_rows(c, held, sql, params, decode),
         }
     }
 
@@ -954,11 +954,11 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolConn {
         let held = &self.temps;
         match &mut self.conn {
             #[cfg(feature = "postgres")]
-            PooledConn::Postgres(c) => pg_exec(&mut **c, held, sql, params),
+            PooledConn::Postgres(c) => pg_exec(c, held, sql, params),
             #[cfg(feature = "mysql")]
-            PooledConn::Mysql(c) => my_exec(&mut **c, held, sql, params),
+            PooledConn::Mysql(c) => my_exec(c, held, sql, params),
             #[cfg(feature = "sqlite")]
-            PooledConn::Sqlite(c) => sq_exec(&mut **c, held, sql, params),
+            PooledConn::Sqlite(c) => sq_exec(c, held, sql, params),
         }
     }
 
@@ -1356,7 +1356,7 @@ macro_rules! pg_executor {
 }
 
 pg_executor!(
-    &'c sqlx::PgPool,
+    &'c crate::sql::PgPool,
     |me| Some(crate::sql::schema_alias::for_pool(&Pool::Postgres(
         (*me).clone()
     ))),
@@ -1364,6 +1364,15 @@ pg_executor!(
 );
 pg_executor!(
     &'c mut sqlx::PgConnection,
+    |me| {
+        let _ = me;
+        None
+    },
+    None
+);
+// Through the pool's connection, not its driver one, so a cancel is tracked.
+pg_executor!(
+    &'c mut crate::sql::DbConn<sqlx::Postgres>,
     |me| {
         let _ = me;
         None
@@ -1424,7 +1433,7 @@ macro_rules! tenant_conn_executor {
                 U: Send + 'e,
                 F: FnMut(RowRef<'_>) -> Result<U, sqlx::Error> + Send + 'e,
             {
-                $rows(&mut ***self, &NO_TEMPS, sql, params, decode)
+                $rows(&mut **self, &NO_TEMPS, sql, params, decode)
             }
 
             fn execute_rows<'e, 'q: 'e>(
@@ -1435,7 +1444,7 @@ macro_rules! tenant_conn_executor {
             where
                 'c: 'e,
             {
-                $exec(&mut ***self, &NO_TEMPS, sql, params)
+                $exec(&mut **self, &NO_TEMPS, sql, params)
             }
 
             fn runs_plans(&self) -> bool {
@@ -1449,7 +1458,7 @@ macro_rules! tenant_conn_executor {
                 Box::pin(async move {
                     let pool = self.pool_id().clone();
                     let names = crate::sql::tenant_conn::TenantConn::schema_names(self);
-                    let mut tx = PoolTx::begin_on(&mut ***self, &pool).await?.named(names);
+                    let mut tx = PoolTx::begin_on(&mut **self, &pool).await?.named(names);
                     let n = super::run_delete_plan_tx(&mut tx, plan).await?;
                     tx.commit().await?;
                     Ok(n)
@@ -1470,7 +1479,7 @@ macro_rules! tenant_conn_executor {
                     }
                     let pool = self.pool_id().clone();
                     let names = crate::sql::tenant_conn::TenantConn::schema_names(self);
-                    let mut tx = PoolTx::begin_on(&mut ***self, &pool).await?.named(names);
+                    let mut tx = PoolTx::begin_on(&mut **self, &pool).await?.named(names);
                     let n = super::execute_batches_tx(&mut tx, stmts).await?;
                     tx.commit().await?;
                     Ok(n)
@@ -1488,7 +1497,7 @@ macro_rules! tenant_conn_executor {
                 Box::pin(async move {
                     let pool = self.pool_id().clone();
                     let names = crate::sql::tenant_conn::TenantConn::schema_names(self);
-                    let mut tx = PoolTx::begin_on(&mut ***self, &pool).await?.named(names);
+                    let mut tx = PoolTx::begin_on(&mut **self, &pool).await?.named(names);
                     let row = super::insert_returning_cow_tx(&mut tx, std::borrow::Cow::Owned(query)).await?;
                     tx.commit().await?;
                     Ok(row)
@@ -1506,7 +1515,7 @@ macro_rules! tenant_conn_executor {
                 Box::pin(async move {
                     let pool = self.pool_id().clone();
                     let names = crate::sql::tenant_conn::TenantConn::schema_names(self);
-                    let mut tx = PoolTx::begin_on(&mut ***self, &pool).await?.named(names);
+                    let mut tx = PoolTx::begin_on(&mut **self, &pool).await?.named(names);
                     let rows = super::bulk_insert_rows_tx(&mut tx, std::borrow::Cow::Owned(query)).await?;
                     tx.commit().await?;
                     Ok(rows)

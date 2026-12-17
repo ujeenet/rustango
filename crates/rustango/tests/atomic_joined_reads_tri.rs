@@ -29,7 +29,7 @@ async fn one_conn(pool: &Pool) -> Pool {
     match pool {
         #[cfg(feature = "postgres")]
         Pool::Postgres(p) => Pool::Postgres(
-            rustango::sql::sqlx::postgres::PgPoolOptions::new()
+            rustango::sql::PgPoolOptions::new()
                 .max_connections(1)
                 .connect_with((*p.connect_options()).clone())
                 .await
@@ -37,7 +37,7 @@ async fn one_conn(pool: &Pool) -> Pool {
         ),
         #[cfg(feature = "mysql")]
         Pool::Mysql(p) => Pool::Mysql(
-            rustango::sql::sqlx::mysql::MySqlPoolOptions::new()
+            rustango::sql::MySqlPoolOptions::new()
                 .max_connections(1)
                 .connect_with((*p.connect_options()).clone())
                 .await
@@ -45,7 +45,7 @@ async fn one_conn(pool: &Pool) -> Pool {
         ),
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(p) => Pool::Sqlite(
-            rustango::sql::sqlx::sqlite::SqlitePoolOptions::new()
+            rustango::sql::SqlitePoolOptions::new()
                 .max_connections(1)
                 .connect_with((*p.connect_options()).clone())
                 .await
@@ -450,7 +450,7 @@ tri_dialect_test! {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_atomic_begins_immediate() {
-    use rustango::sql::sqlx::sqlite::SqlitePoolOptions;
+    use rustango::sql::SqlitePoolOptions;
 
     let _guard = rustango::testkit::matrix::live_lock().lock().await;
     let pool = rustango::testkit::matrix::sqlite_file_pool().await;

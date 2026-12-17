@@ -17,11 +17,11 @@ use tower::ServiceExt;
 
 fn url() -> Option<String> { std::env::var("DATABASE_URL").ok() }
 
-async fn pool() -> Option<sqlx::PgPool> {
-    Some(sqlx::PgPool::connect(&url()?).await.expect("connect"))
+async fn pool() -> Option<rustango::sql::PgPool> {
+    Some(rustango::sql::PgPool::connect(&url()?).await.expect("connect"))
 }
 
-async fn fresh_author_table(pool: &sqlx::PgPool) {
+async fn fresh_author_table(pool: &rustango::sql::PgPool) {
     sqlx::query("DROP TABLE IF EXISTS cookbook_author CASCADE")
         .execute(pool).await.unwrap();
     sqlx::query(
@@ -35,7 +35,7 @@ async fn fresh_author_table(pool: &sqlx::PgPool) {
     ).execute(pool).await.unwrap();
 }
 
-fn router(pool: sqlx::PgPool) -> axum::Router {
+fn router(pool: rustango::sql::PgPool) -> axum::Router {
     ViewSet::for_model(Author::SCHEMA, &["id", "name", "email", "bio", "joined_at"]).allow_anonymous()
         .filter_fields(&["name", "email"])
         .search_fields(&["name", "email", "bio"])

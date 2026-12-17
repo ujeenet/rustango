@@ -27,9 +27,9 @@ impl MediaAuthorizer for AllowAll {
     }
 }
 use rustango::media::{MediaManager, SaveOpts};
+use rustango::sql::PgPool;
 use rustango::storage::s3::{S3Config, S3Credentials, S3Storage};
 use rustango::storage::{BoxedStorage, StorageRegistry};
-use sqlx::PgPool;
 use tower::ServiceExt;
 
 const DISK_NAME: &str = "media-collections-live";

@@ -365,7 +365,7 @@ mod tests {
                 Ok(Some(Org::new("noid")))
             }
         }
-        let reg = crate::sql::sqlx::SqlitePool::connect("sqlite::memory:")
+        let reg = crate::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .unwrap();
         let ctx = Arc::new(TenantContext {

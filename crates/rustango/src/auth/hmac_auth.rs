@@ -1070,7 +1070,7 @@ mod tests {
         use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
         let ctx = Arc::new(TenantContext {
             pools: Arc::new(TenantPools::new(
-                crate::sql::sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
+                crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
             )),
             resolver: ChainResolver::new().push(FirstLabel),
             session_secret: SessionSecret::from_bytes(vec![1; 32]),

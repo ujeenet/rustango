@@ -104,7 +104,7 @@ async fn run_matrix(pool: Pool, dialect: &str) {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_honors_like_escape() {
-    let p = sqlx::SqlitePool::connect("sqlite::memory:")
+    let p = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite memory");
     sqlx::query("CREATE TABLE les_item (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)")
@@ -120,7 +120,9 @@ async fn postgres_honors_like_escape() {
     let Ok(url) = std::env::var("DATABASE_URL") else {
         return;
     };
-    let p = sqlx::PgPool::connect(&url).await.expect("connect PG");
+    let p = rustango::sql::PgPool::connect(&url)
+        .await
+        .expect("connect PG");
     sqlx::query(r#"DROP TABLE IF EXISTS "les_item" CASCADE"#)
         .execute(&p)
         .await
@@ -140,7 +142,9 @@ async fn mysql_honors_like_escape() {
     let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
         return;
     };
-    let p = sqlx::MySqlPool::connect(&url).await.expect("connect MySQL");
+    let p = rustango::sql::MySqlPool::connect(&url)
+        .await
+        .expect("connect MySQL");
     sqlx::query("DROP TABLE IF EXISTS les_item")
         .execute(&p)
         .await

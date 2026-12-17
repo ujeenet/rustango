@@ -1924,7 +1924,7 @@ async fn one_conn(pool: &Pool) -> Pool {
     match pool {
         #[cfg(feature = "postgres")]
         Pool::Postgres(p) => Pool::Postgres(
-            rustango::sql::sqlx::postgres::PgPoolOptions::new()
+            rustango::sql::PgPoolOptions::new()
                 .max_connections(1)
                 .acquire_timeout(wait)
                 .connect_with((*p.connect_options()).clone())
@@ -1933,7 +1933,7 @@ async fn one_conn(pool: &Pool) -> Pool {
         ),
         #[cfg(feature = "mysql")]
         Pool::Mysql(p) => Pool::Mysql(
-            rustango::sql::sqlx::mysql::MySqlPoolOptions::new()
+            rustango::sql::MySqlPoolOptions::new()
                 .max_connections(1)
                 .acquire_timeout(wait)
                 .connect_with((*p.connect_options()).clone())
@@ -1942,7 +1942,7 @@ async fn one_conn(pool: &Pool) -> Pool {
         ),
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(p) => Pool::Sqlite(
-            rustango::sql::sqlx::sqlite::SqlitePoolOptions::new()
+            rustango::sql::SqlitePoolOptions::new()
                 .max_connections(1)
                 .acquire_timeout(wait)
                 .connect_with((*p.connect_options()).clone())
@@ -2268,7 +2268,7 @@ async fn two_tenants(pool: &Pool, tag: &str) -> Option<TwoTenants> {
                 }
                 let opts = (*my.connect_options()).clone().database(&db);
                 let p = Pool::Mysql(
-                    rustango::sql::sqlx::mysql::MySqlPoolOptions::new()
+                    rustango::sql::MySqlPoolOptions::new()
                         .max_connections(3)
                         .connect_with(opts)
                         .await

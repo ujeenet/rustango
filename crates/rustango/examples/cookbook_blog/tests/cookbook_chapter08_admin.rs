@@ -20,12 +20,12 @@ use cookbook_blog::apps::blog::models::Author; // pulls Author into inventory
 
 fn url() -> Option<String> { std::env::var("DATABASE_URL").ok() }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = url()?;
-    Some(sqlx::PgPool::connect(&url).await.expect("connect"))
+    Some(rustango::sql::PgPool::connect(&url).await.expect("connect"))
 }
 
-async fn fresh_author_table(pool: &sqlx::PgPool) {
+async fn fresh_author_table(pool: &rustango::sql::PgPool) {
     sqlx::query("DROP TABLE IF EXISTS cookbook_author CASCADE")
         .execute(pool).await.unwrap();
     sqlx::query(

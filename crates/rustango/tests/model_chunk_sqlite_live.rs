@@ -18,7 +18,7 @@ pub struct Post {
 }
 
 async fn make_pool() -> Pool {
-    let p = sqlx::SqlitePool::connect("sqlite::memory:")
+    let p = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite memory");
     sqlx::query(
@@ -149,7 +149,11 @@ async fn chunk_propagates_callback_error() {
         let bogus = rustango::sql::raw_execute_pool(
             "NOT A VALID SQL STATEMENT;",
             vec![],
-            &Pool::Sqlite(sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap()),
+            &Pool::Sqlite(
+                rustango::sql::SqlitePool::connect("sqlite::memory:")
+                    .await
+                    .unwrap(),
+            ),
         )
         .await;
         bogus.map(|_| ())

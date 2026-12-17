@@ -1348,8 +1348,7 @@ mod tests {
         let path: http::Uri = "/".parse().unwrap();
         assert!(host_is_apex(&h, &path, "App.Test."));
         // The apex short-circuits before any registry query, so a lazy pool is enough.
-        let pool =
-            Pool::Sqlite(crate::sql::sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap());
+        let pool = Pool::Sqlite(crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap());
         let parts = http::Request::builder()
             .uri("/")
             .header(http::header::HOST, "app.test.")
@@ -1387,8 +1386,7 @@ mod tests {
         }
         let hit = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let chain = ChainResolver::new().push(InOnly(hit.clone()));
-        let pool =
-            Pool::Sqlite(crate::sql::sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap());
+        let pool = Pool::Sqlite(crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap());
         let parts = http::Request::builder()
             .uri("/")
             .body(())

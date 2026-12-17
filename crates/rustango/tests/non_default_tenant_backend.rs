@@ -54,7 +54,9 @@ async fn boot() -> Env {
     let reg_url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
     let tenant_url = format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display());
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(
-        sqlx::SqlitePool::connect(&reg_url).await.expect("registry"),
+        rustango::sql::SqlitePool::connect(&reg_url)
+            .await
+            .expect("registry"),
     ));
     let migrations = dir.path().join("migrations");
     std::fs::create_dir_all(&migrations).unwrap();

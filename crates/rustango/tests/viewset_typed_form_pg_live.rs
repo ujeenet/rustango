@@ -14,7 +14,7 @@
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use rustango::core::Model as _;
-use rustango::sql::{sqlx, Array, Auto, HStore, Pool};
+use rustango::sql::{Array, Auto, HStore, Pool};
 use rustango::{Model, Serializer};
 use tower::ServiceExt as _;
 
@@ -41,7 +41,7 @@ struct PostSerializer {
 
 async fn app() -> Option<axum::Router> {
     let url = rustango::testkit::matrix::required_env("DATABASE_URL")?;
-    let pg = sqlx::PgPool::connect(&url)
+    let pg = rustango::sql::PgPool::connect(&url)
         .await
         .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}"));
     let pool = Pool::from(pg);

@@ -15,7 +15,7 @@ mod scratch_db;
 use scratch_db::ScratchDb;
 
 /// FKs declared on `schema`'s tables whose target lives in another schema.
-async fn cross_schema_fks(pool: &sqlx::PgPool, schema: &str) -> Vec<String> {
+async fn cross_schema_fks(pool: &rustango::sql::PgPool, schema: &str) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT c.conname || ' -> ' || tn.nspname || '.' || t.relname \
          FROM pg_constraint c \
@@ -32,7 +32,7 @@ async fn cross_schema_fks(pool: &sqlx::PgPool, schema: &str) -> Vec<String> {
 }
 
 /// Pools on the registry login, for DDL a tenant role may not run.
-fn shared_login(registry: &sqlx::PgPool) -> TenantPools<rustango::sql::sqlx::Postgres> {
+fn shared_login(registry: &rustango::sql::PgPool) -> TenantPools<rustango::sql::sqlx::Postgres> {
     TenantPools::new(registry.clone())
         .config(rustango::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(false))
 }
@@ -59,7 +59,7 @@ async fn seed_permissions_never_binds_a_tenant_fk_to_public() {
     let url = db.url().to_owned();
 
     // The registry's `public` holds every framework table, `rustango_users` included.
-    let registry = sqlx::PgPool::connect(&url).await.unwrap();
+    let registry = rustango::sql::PgPool::connect(&url).await.unwrap();
     rustango::testkit::migrate_framework(&rustango::sql::Pool::from(registry.clone()))
         .await
         .unwrap();
@@ -153,7 +153,7 @@ async fn seed_permissions_continues_past_a_failing_tenant() {
     };
     let db = ScratchDb::create(&admin_url, "rustango_t2156").await;
     let url = db.url().to_owned();
-    let registry = sqlx::PgPool::connect(&url).await.unwrap();
+    let registry = rustango::sql::PgPool::connect(&url).await.unwrap();
     rustango::testkit::migrate_framework(&rustango::sql::Pool::from(registry.clone()))
         .await
         .unwrap();
@@ -227,7 +227,7 @@ async fn migrate_logs_with_public_passkeys_opts(
     let admin_url = std::env::var("DATABASE_URL").ok()?;
     let db = ScratchDb::create(&admin_url, db_name).await;
     let url = db.url().to_owned();
-    let registry = sqlx::PgPool::connect(&url).await.unwrap();
+    let registry = rustango::sql::PgPool::connect(&url).await.unwrap();
     let reg = rustango::sql::Pool::from(registry.clone());
     rustango::testkit::migrate_framework(&reg).await.unwrap();
     // A pre-0.60.5 app kept passkeys in `public`.
@@ -370,14 +370,14 @@ async fn unmigrated_schema_tenant(
     extensions: &[&str],
 ) -> Option<(
     ScratchDb,
-    sqlx::PgPool,
+    rustango::sql::PgPool,
     TenantPools<rustango::sql::sqlx::Postgres>,
     Org,
 )> {
     let admin_url = std::env::var("DATABASE_URL").ok()?;
     let db = ScratchDb::create(&admin_url, prefix).await;
     let url = db.url().to_owned();
-    let registry = sqlx::PgPool::connect(&url).await.unwrap();
+    let registry = rustango::sql::PgPool::connect(&url).await.unwrap();
     for ext in extensions {
         rustango::testkit::sql::query(&format!(
             "CREATE EXTENSION IF NOT EXISTS {ext} SCHEMA public"
@@ -797,7 +797,7 @@ async fn tenant_ddl_never_reaches_a_same_named_public_table() {
     };
     let db = ScratchDb::create(&admin_url, "rustango_tddl").await;
     let url = db.url().to_owned();
-    let admin = sqlx::PgPool::connect(&url).await.unwrap();
+    let admin = rustango::sql::PgPool::connect(&url).await.unwrap();
     for sql in [
         "CREATE TABLE public.widgets (id BIGINT PRIMARY KEY, note TEXT NOT NULL DEFAULT 'keep', \
          code TEXT CONSTRAINT widgets_code_key UNIQUE, \
@@ -911,9 +911,9 @@ async fn tenant_ddl_never_reaches_a_same_named_public_table() {
             .await
             .unwrap();
         let path = format!("SET search_path TO {schema}, public");
-        let tenant = sqlx::postgres::PgPoolOptions::new()
+        let tenant = rustango::sql::PgPoolOptions::new()
             .max_connections(2)
-            .after_connect(move |conn, _| {
+            .after_connect(move |conn| {
                 let path = path.clone();
                 Box::pin(async move {
                     rustango::testkit::sql::query(&path)

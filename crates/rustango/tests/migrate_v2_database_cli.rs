@@ -15,9 +15,9 @@ fn aliases() -> &'static tokio::sync::Mutex<()> {
     M.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
-async fn sqlite(root: &Path, name: &str) -> sqlx::SqlitePool {
+async fn sqlite(root: &Path, name: &str) -> rustango::sql::SqlitePool {
     let url = format!("sqlite:{}?mode=rwc", root.join(name).display());
-    sqlx::SqlitePool::connect(&url).await.unwrap()
+    rustango::sql::SqlitePool::connect(&url).await.unwrap()
 }
 
 async fn cli(pool: &Pool, dir: &Path, args: &[&str]) -> Result<String, MigrateError> {
@@ -56,28 +56,28 @@ fn initial(app: &str, id: &str, table: &str, database: Option<&str>) -> Value {
     migration
 }
 
-async fn catalog(db: &sqlx::SqlitePool) -> Vec<(String, String, Option<String>)> {
+async fn catalog(db: &rustango::sql::SqlitePool) -> Vec<(String, String, Option<String>)> {
     sqlx::query_as("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name")
         .fetch_all(db)
         .await
         .unwrap()
 }
 
-async fn applied(db: &sqlx::SqlitePool) -> Vec<String> {
+async fn applied(db: &rustango::sql::SqlitePool) -> Vec<String> {
     sqlx::query_scalar("SELECT app || ':' || id FROM __rustango_migrations_v2 WHERE state = 'applied' ORDER BY seq")
         .fetch_all(db)
         .await
         .unwrap()
 }
 
-async fn entries(db: &sqlx::SqlitePool) -> Vec<(i64, String)> {
+async fn entries(db: &rustango::sql::SqlitePool) -> Vec<(i64, String)> {
     sqlx::query_as("SELECT id, label FROM entries ORDER BY id")
         .fetch_all(db)
         .await
         .unwrap()
 }
 
-async fn entry_columns(db: &sqlx::SqlitePool) -> Vec<String> {
+async fn entry_columns(db: &rustango::sql::SqlitePool) -> Vec<String> {
     sqlx::query_scalar("SELECT name FROM pragma_table_info('entries') ORDER BY cid")
         .fetch_all(db)
         .await
@@ -468,9 +468,9 @@ struct Lab {
     reports_dir: std::path::PathBuf,
     archive_dir: std::path::PathBuf,
     pool: Pool,
-    primary: sqlx::SqlitePool,
-    reports: sqlx::SqlitePool,
-    archive: sqlx::SqlitePool,
+    primary: rustango::sql::SqlitePool,
+    reports: rustango::sql::SqlitePool,
+    archive: rustango::sql::SqlitePool,
 }
 
 const R: &str = "dep_reports";

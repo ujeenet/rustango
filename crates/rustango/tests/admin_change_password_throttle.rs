@@ -8,7 +8,7 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use rustango::admin::{AdminUser, Builder};
 use rustango::auth::signed_cookie::SessionSecret;
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::Pool;
 use tower::ServiceExt as _;
 
 const CSRF: &str = "csrftokencsrftoken";
@@ -39,7 +39,7 @@ async fn boot(name: &str) -> (axum::Router, String) {
 }
 
 async fn boot_with_pool(name: &str) -> (axum::Router, String, Pool) {
-    let p = sqlx::sqlite::SqlitePoolOptions::new()
+    let p = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await

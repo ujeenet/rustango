@@ -2746,7 +2746,9 @@ mod resolver_error_tests {
 
     async fn the_500_withholds_the_text_of(resolver: &dyn OrgResolver) {
         let _env = crate::error::test_env::lock();
-        let registry = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
         let pools = TenantPools::<sqlx::Sqlite>::new(registry);
         let storage: BoxedStorage = Arc::new(crate::storage::InMemoryStorage::new());
         let req = Request::builder().uri("/").body(Body::empty()).unwrap();
@@ -2779,7 +2781,9 @@ mod resolver_error_tests {
     async fn an_in_memory_impersonation_store_does_not_build_on_prod() {
         use std::panic::{catch_unwind, AssertUnwindSafe};
         let mut env = crate::error::test_env::lock();
-        let registry = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
         let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(registry));
         let build = || {
             let r = crate::tenancy::HeaderResolver::default().allow_only(["acme"]);
@@ -2799,7 +2803,9 @@ mod resolver_error_tests {
     #[tokio::test]
     #[should_panic(expected = "say why the tenant admin needs no auth")]
     async fn without_auth_refuses_a_blank_reason() {
-        let registry = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
         let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(registry));
         let resolver = crate::tenancy::HeaderResolver::default();
         let _ = TenantAdminBuilder::new(pools, "", resolver).without_auth(" ");
@@ -2813,7 +2819,9 @@ mod resolver_error_tests {
         use std::panic::{catch_unwind, AssertUnwindSafe};
         let mut env = crate::error::test_env::lock();
         env.set("RUSTANGO_ENV", "prod");
-        let registry = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
         let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(registry));
         let admin = |r: HeaderResolver| {
             let b = TenantAdminBuilder::new(pools.clone(), "", r).without_auth("test");

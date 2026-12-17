@@ -1,7 +1,7 @@
 //! The connection a tenant's request holds. `tenancy` hands it out and
 //! re-exports it; it sits here so `SqlExecutor` and `TempHost` stay sealed in `sql`.
 
-use crate::sql::sqlx::{self, Database};
+use crate::sql::sqlx::Database;
 use crate::sql::PoolId;
 
 /// A connection scoped to a tenant. Generic over the backend, named
@@ -9,14 +9,14 @@ use crate::sql::PoolId;
 /// pool with `search_path` set, and reset on drop (PG-only);
 /// for database mode it comes from the tenant's dedicated pool.
 ///
-/// Implements `Deref` to the inner [`sqlx::pool::PoolConnection`] for
+/// Implements `Deref` to the inner [`rustango::sql::DbConn`] for
 /// use as a sqlx executor; `&mut TenantConn` runs the ORM's `_on` calls on
 /// every backend and names its tenant's aliased schemas, which a bare
 /// `&mut **conn` cannot.
 pub struct TenantConn<DB: Database> {
     /// `Option` only so [`Drop`] can move the connection into the
     /// reset task. It is `Some` for the whole observable lifetime.
-    pub(crate) inner: Option<sqlx::pool::PoolConnection<DB>>,
+    pub(crate) inner: Option<crate::sql::DbConn<DB>>,
     pub(crate) schema: Option<String>,
     /// Session-state teardown, installed only by the schema-mode
     /// branch of `TenantPools::acquire`. `None` means "this
@@ -30,15 +30,13 @@ pub struct TenantConn<DB: Database> {
 /// Undo whatever session state the acquire path installed, then let the
 /// connection fall back to its pool. Takes ownership so the pool cannot
 /// hand the connection to anyone else until the reset has landed.
-pub(crate) type ResetFn<DB> = fn(
-    sqlx::pool::PoolConnection<DB>,
-)
-    -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+pub(crate) type ResetFn<DB> =
+    fn(crate::sql::DbConn<DB>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
 impl<DB: Database> TenantConn<DB> {
     /// A database-mode connection. Per-tenant pools carry no session
     /// state, so there is nothing to reset on drop.
-    pub(crate) fn database(conn: sqlx::pool::PoolConnection<DB>, pool: PoolId) -> Self {
+    pub(crate) fn database(conn: crate::sql::DbConn<DB>, pool: PoolId) -> Self {
         Self {
             inner: Some(conn),
             schema: None,
@@ -73,7 +71,7 @@ impl<DB: Database> TenantConn<DB> {
     /// The driver connection and its pool, for a [`crate::sql::TempConn`].
     /// Only a connection with no session state to reset may leave.
     #[cfg(any(feature = "mysql", feature = "sqlite"))]
-    pub(crate) fn into_parts(mut self) -> (sqlx::pool::PoolConnection<DB>, PoolId) {
+    pub(crate) fn into_parts(mut self) -> (crate::sql::DbConn<DB>, PoolId) {
         debug_assert!(self.reset.is_none(), "a scoped connection keeps its reset");
         let inner = self.inner.take().expect("connection taken only on drop");
         (inner, self.pool.clone())
@@ -102,7 +100,7 @@ impl<DB: Database> crate::sql::SchemaSource for TenantConn<DB> {
 }
 
 impl<DB: Database> std::ops::Deref for TenantConn<DB> {
-    type Target = sqlx::pool::PoolConnection<DB>;
+    type Target = crate::sql::DbConn<DB>;
     fn deref(&self) -> &Self::Target {
         self.inner.as_ref().expect("connection taken only on drop")
     }

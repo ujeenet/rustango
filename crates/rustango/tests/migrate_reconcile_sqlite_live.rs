@@ -32,7 +32,7 @@ async fn sqlite_pool() -> (Pool, PathBuf) {
     path.push(format!("rustango_reconcile_{}_{n}.db", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let url = format!("sqlite:{}?mode=rwc", path.display());
-    let sq = sqlx::SqlitePool::connect(&url)
+    let sq = rustango::sql::SqlitePool::connect(&url)
         .await
         .expect("connect sqlite");
     (Pool::Sqlite(sq), path)

@@ -201,7 +201,7 @@ mod sweep_tests {
     async fn the_email_sweep_leaves_the_pool_cache_as_it_was() {
         let tmp = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
+        let pool = crate::sql::SqlitePool::connect(&url).await.unwrap();
         let pools = std::sync::Arc::new(TenantPools::<sqlx::Sqlite>::new(pool));
         let migrations = tempfile::tempdir().unwrap();
         let mut out = Vec::new();

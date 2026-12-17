@@ -15,10 +15,10 @@ use rustango::i18n::admin::{
     apply_deletes, apply_edits, editor_rows, export_json, pivot, render_editor,
 };
 use rustango::i18n::db::ensure_table;
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::Pool;
 
 async fn pool() -> Pool {
-    let p = sqlx::sqlite::SqlitePoolOptions::new()
+    let p = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await

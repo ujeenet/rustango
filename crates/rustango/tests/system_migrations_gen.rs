@@ -340,9 +340,7 @@ async fn tenants_after_the_registry_restore_the_schema() {
     use rustango::sql::Pool;
     let tmp = tempfile::tempdir().unwrap();
     let reg_url = format!("sqlite:{}?mode=rwc", tmp.path().join("reg.db").display());
-    let reg = rustango::sql::sqlx::SqlitePool::connect(&reg_url)
-        .await
-        .unwrap();
+    let reg = rustango::sql::SqlitePool::connect(&reg_url).await.unwrap();
     let pools = rustango::tenancy::TenantPools::new(reg.clone());
     let registry = Pool::Sqlite(reg);
     let boot = tmp.path().join("boot/migrations");
@@ -383,9 +381,7 @@ async fn a_tenant_without_the_email_column_gains_it() {
     use rustango::sql::Pool;
     let tmp = tempfile::tempdir().unwrap();
     let reg_url = format!("sqlite:{}?mode=rwc", tmp.path().join("reg.db").display());
-    let reg = rustango::sql::sqlx::SqlitePool::connect(&reg_url)
-        .await
-        .unwrap();
+    let reg = rustango::sql::SqlitePool::connect(&reg_url).await.unwrap();
     let pools = rustango::tenancy::TenantPools::new(reg.clone());
     let registry = Pool::Sqlite(reg);
     let boot = tmp.path().join("boot/migrations");
@@ -536,9 +532,7 @@ async fn mixed_scope_tenants_use_the_committed_system_chain() {
         .expect("committed tenant chain");
 
     let reg_url = format!("sqlite:{}?mode=rwc", tmp.path().join("reg.db").display());
-    let reg = rustango::sql::sqlx::SqlitePool::connect(&reg_url)
-        .await
-        .unwrap();
+    let reg = rustango::sql::SqlitePool::connect(&reg_url).await.unwrap();
     let pools = rustango::tenancy::TenantPools::new(reg.clone());
     let registry = Pool::Sqlite(reg);
     rustango::tenancy::migrate_registry_pool(&registry, &dir)
@@ -623,9 +617,7 @@ async fn migrate_tenants_fails_when_the_system_chain_cannot_be_generated() {
     let dir = root.join("migrations");
     std::fs::create_dir_all(&dir).unwrap();
     let reg_url = format!("sqlite:{}?mode=rwc", tmp.path().join("reg.db").display());
-    let reg = rustango::sql::sqlx::SqlitePool::connect(&reg_url)
-        .await
-        .unwrap();
+    let reg = rustango::sql::SqlitePool::connect(&reg_url).await.unwrap();
     let pools = rustango::tenancy::TenantPools::new(reg.clone());
     let registry = Pool::Sqlite(reg);
     rustango::tenancy::migrate_registry_pool(&registry, &dir)

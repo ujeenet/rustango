@@ -554,7 +554,7 @@ mod tests {
 
     #[cfg(all(feature = "admin", feature = "sqlite"))]
     async fn memory_pool() -> Pool {
-        let pool: Pool = crate::sql::sqlx::sqlite::SqlitePoolOptions::new()
+        let pool: Pool = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -616,7 +616,7 @@ mod tests {
         use crate::admin::session::AdminSession;
         let _g = EDITOR_LOCK.lock().await;
         use crate::sql::FetcherPool as _;
-        let pool: Pool = crate::sql::sqlx::sqlite::SqlitePoolOptions::new()
+        let pool: Pool = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -645,7 +645,7 @@ mod tests {
     async fn a_non_superuser_cannot_write_translations() {
         use crate::admin::session::AdminSession;
         let _g = EDITOR_LOCK.lock().await;
-        let pool: Pool = crate::sql::sqlx::sqlite::SqlitePoolOptions::new()
+        let pool: Pool = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await

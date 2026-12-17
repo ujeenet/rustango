@@ -11,10 +11,10 @@
 //! the backend with a Cargo feature and the `DATABASE_URL` scheme.
 //!
 //! - **Connect with [`Pool::connect`].** It reads the URL scheme and
-//!   builds the right pool. Prefer it over `sqlx::PgPool::connect(...)`, which
+//!   builds the right pool. Prefer it over `rustango::sql::PgPool::connect(...)`, which
 //!   only exists when the `postgres` feature is on.
 //! - **[`Pool`]** is the enum every rustango API takes (`&Pool`). A
-//!   concrete `sqlx::PgPool` / `SqlitePool` / `MySqlPool` converts into it
+//!   concrete `rustango::sql::PgPool` / `SqlitePool` / `MySqlPool` converts into it
 //!   with `From`, so you can pass either.
 //! - **Enable one backend feature** (`postgres`, `mysql`, or `sqlite`) for a
 //!   single-database app. Enable several to build one binary that serves any
@@ -55,6 +55,7 @@ pub mod model_shortcuts;
 // tri-dialect *emission* test impossible to compile unless the binary
 // also linked all three drivers, which is the opposite of the point.
 // `postgres` was always ungated; these two now match it.
+mod db_pool;
 #[cfg(feature = "tenancy")]
 pub(crate) mod logins;
 pub(crate) mod mysql;
@@ -250,6 +251,7 @@ pub mod __macro_internals {
     }
 }
 
+pub use db_pool::{DbConn, DbPool, DbPoolOptions, DbTx};
 /// The per-dialect binders, so nothing outside `executor` copies them.
 #[cfg(feature = "mysql")]
 pub(crate) use executor::bind_my;
@@ -272,6 +274,24 @@ pub(crate) use pool::TenantPlace;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::{checkout_check, tuning as pool_tuning};
 pub use pool::{configure_pools, Pool, PoolError, PoolTuning};
+/// A Postgres [`DbPool`].
+#[cfg(feature = "postgres")]
+pub type PgPool = DbPool<sqlx::Postgres>;
+/// Options for a [`PgPool`].
+#[cfg(feature = "postgres")]
+pub type PgPoolOptions = DbPoolOptions<sqlx::Postgres>;
+/// A MySQL [`DbPool`].
+#[cfg(feature = "mysql")]
+pub type MySqlPool = DbPool<sqlx::MySql>;
+/// Options for a [`MySqlPool`].
+#[cfg(feature = "mysql")]
+pub type MySqlPoolOptions = DbPoolOptions<sqlx::MySql>;
+/// A SQLite [`DbPool`].
+#[cfg(feature = "sqlite")]
+pub type SqlitePool = DbPool<sqlx::Sqlite>;
+/// Options for a [`SqlitePool`].
+#[cfg(feature = "sqlite")]
+pub type SqlitePoolOptions = DbPoolOptions<sqlx::Sqlite>;
 pub use postgres::Postgres;
 /// The canonical `SQLite` timestamp encoder. Gated because its only
 /// caller is the `SQLite` bind path, which needs the driver linked.

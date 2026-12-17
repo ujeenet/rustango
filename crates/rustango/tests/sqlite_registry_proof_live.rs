@@ -25,13 +25,13 @@
 
 use rustango::core::tenant::Org;
 use rustango::core::Column as _;
-use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
+use rustango::sql::{Auto, FetcherPool as _, Pool};
 
 /// Bootstrap a sqlite pool with `rustango_orgs` built from `Org::SCHEMA`
 /// via the same DDL emitter the migration runner uses — no hand-written
 /// DDL to drift when the model gains a column.
 async fn sqlite_registry() -> Pool {
-    let sqlx_pool: sqlx::SqlitePool = sqlx::sqlite::SqlitePoolOptions::new()
+    let sqlx_pool: rustango::sql::SqlitePool = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await

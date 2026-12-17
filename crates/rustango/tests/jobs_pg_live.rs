@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use rustango::jobs::pg::PgJobQueue;
 use rustango::jobs::{Job, JobError, JobQueue, JobRegistry, JobSink};
+use rustango::sql::PgPool;
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 use tokio::sync::Mutex;
 
 /// Suite-wide lock. Every test in this file `DELETE FROM rustango_jobs`

@@ -47,7 +47,7 @@ async fn run(
 async fn prune_runs_tenant_models_on_the_tenants() {
     let tmp = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let raw = sqlx::SqlitePool::connect(&url).await.unwrap();
+    let raw = rustango::sql::SqlitePool::connect(&url).await.unwrap();
     let pools = TenantPools::<sqlx::Sqlite>::new(raw.clone());
     let dir = tmp.path().join("migrations");
     std::fs::create_dir_all(&dir).unwrap();
@@ -74,7 +74,7 @@ async fn prune_runs_tenant_models_on_the_tenants() {
     )
     .await
     .expect("create the tenant");
-    let tenant = sqlx::SqlitePool::connect(&db_url).await.unwrap();
+    let tenant = rustango::sql::SqlitePool::connect(&db_url).await.unwrap();
     for sql in [
         "CREATE TABLE tpr_note (id INTEGER PRIMARY KEY, age INTEGER NOT NULL)",
         "INSERT INTO tpr_note (age) VALUES (1), (20), (30)",

@@ -15,7 +15,9 @@ async fn create_api_key_never_writes_a_key_file() {
     let tmp = tempfile::tempdir().expect("tempdir");
     std::env::set_current_dir(tmp.path()).expect("cwd");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let raw = sqlx::SqlitePool::connect(&url).await.expect("connect");
+    let raw = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .expect("connect");
     let pools = TenantPools::<sqlx::Sqlite>::new(raw);
     let migrations = tempfile::tempdir().expect("migrations dir");
     let run = |args: Vec<String>| {

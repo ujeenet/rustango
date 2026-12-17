@@ -1785,7 +1785,7 @@ mod upsert_target_pg {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_whole_decimal_is_not_null() {
-    let pool = rustango::sql::sqlx::SqlitePool::connect("sqlite::memory:")
+    let pool = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite");
     let row = rustango::sql::sqlx::query("SELECT CAST('7' AS NUMERIC) AS n")

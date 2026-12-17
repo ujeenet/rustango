@@ -119,7 +119,7 @@ async fn drop_dbs(admin: &str, names: &[&str]) {
     let a = match a {
         Pool::Mysql(p) => {
             p.close().await;
-            let one = sqlx::mysql::MySqlPoolOptions::new()
+            let one = crate::sql::MySqlPoolOptions::new()
                 .max_connections(1)
                 .connect(admin)
                 .await

@@ -47,9 +47,9 @@ fn fk_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn fresh_pool() -> Option<sqlx::PgPool> {
+async fn fresh_pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    let pool = sqlx::PgPool::connect(&url)
+    let pool = rustango::sql::PgPool::connect(&url)
         .await
         .expect("connect to DATABASE_URL");
     sqlx::query("DROP TABLE IF EXISTS rustango_fk_book CASCADE")
@@ -204,9 +204,9 @@ pub struct StrPost {
     pub author: rustango::sql::ForeignKey<StrUser, String, rustango::col!(StrUser::user_uuid)>,
 }
 
-async fn fresh_pool_str() -> Option<sqlx::PgPool> {
+async fn fresh_pool_str() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let pool = rustango::sql::PgPool::connect(&url).await.unwrap();
     sqlx::query("DROP TABLE IF EXISTS rustango_fk_str_post CASCADE")
         .execute(&pool)
         .await
@@ -314,9 +314,9 @@ pub struct NlBook {
     pub author: Option<rustango::sql::ForeignKey<NlAuthor>>,
 }
 
-async fn fresh_pool_nl() -> Option<sqlx::PgPool> {
+async fn fresh_pool_nl() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let pool = rustango::sql::PgPool::connect(&url).await.unwrap();
     sqlx::query("DROP TABLE IF EXISTS rustango_fk_nl_book CASCADE")
         .execute(&pool)
         .await
@@ -427,9 +427,9 @@ pub struct StatusRow {
     pub priority: Option<i16>,
 }
 
-async fn fresh_pool_i16() -> Option<sqlx::PgPool> {
+async fn fresh_pool_i16() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let pool = rustango::sql::PgPool::connect(&url).await.unwrap();
     sqlx::query("DROP TABLE IF EXISTS rustango_i16_status CASCADE")
         .execute(&pool)
         .await

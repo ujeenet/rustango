@@ -43,7 +43,7 @@ async fn manager_with_cdn() -> MediaManager {
     // In-memory, and `min_connections(2)` so both connections are open
     // eagerly — a seed on one and a read on the other would fail loudly
     // if the pool did not share a single database.
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+    let pool = rustango::sql::SqlitePoolOptions::new()
         .min_connections(2)
         .max_connections(2)
         .connect("sqlite::memory:")
@@ -137,7 +137,7 @@ async fn public_url_is_none_for_a_missing_row_and_for_a_disk_with_no_base() {
 
     // No CDN prefix and a backend that exposes no URL — the page's
     // other None.
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+    let pool = rustango::sql::SqlitePoolOptions::new()
         .min_connections(2)
         .max_connections(2)
         .connect("sqlite::memory:")

@@ -171,7 +171,7 @@ mod gated {
             // axum::Router return type resolves through the
             // renamed crate. Reaching this assertion at all is
             // the test — compilation proves the rename worked.
-            let _router_fn: fn(&str, orm::sql::sqlx::PgPool) -> orm::__rt::axum::Router =
+            let _router_fn: fn(&str, orm::sql::PgPool) -> orm::__rt::axum::Router =
                 RenamedDemoViewSet::router;
         }
 

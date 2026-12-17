@@ -27,7 +27,7 @@ fn live_lock() -> &'static Mutex<()> {
 
 async fn pool() -> Option<Pool> {
     let url = std::env::var("MYSQL_TEST_URL").ok()?;
-    let pool: Pool = sqlx::MySqlPool::connect(&url)
+    let pool: Pool = rustango::sql::MySqlPool::connect(&url)
         .await
         .unwrap_or_else(|e| panic!("MYSQL_TEST_URL is set but unreachable ({url}): {e}"))
         .into();

@@ -634,7 +634,7 @@ impl Cli {
     /// themselves. Under `Cli::tenancy` no pool is injected: handlers take
     /// the tenant's from the `Tenant` extractor.
     ///
-    /// `Extension<sqlx::PgPool>` is no longer injected: a handler asking for
+    /// `Extension<rustango::sql::PgPool>` is no longer injected: a handler asking for
     /// it answers 500 "Missing request extension". Extract
     /// `Extension<rustango::sql::Pool>` and call `pool.as_postgres()`.
     #[must_use]
@@ -1685,7 +1685,7 @@ impl Cli {
     #[cfg(feature = "tenancy")]
     async fn run_tenancy_verb_to<DB: crate::tenancy::TenantDb, W: std::io::Write + Send>(
         &self,
-        registry: crate::sql::sqlx::Pool<DB>,
+        registry: crate::sql::DbPool<DB>,
         url: &str,
         args: Vec<String>,
         out: &mut W,
@@ -2779,7 +2779,7 @@ async fn serve_tenancy<DB: crate::tenancy::TenantDb>(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let any = seed.is_some() || before_serve.is_some();
     // The builder's hook gets the registry pool; ours take it as `Pool`.
-    let hooks = move |registry: sqlx::Pool<DB>| async move {
+    let hooks = move |registry: crate::sql::DbPool<DB>| async move {
         run_boot_hooks(seed, before_serve, &DB::into_pool(registry)).await
     };
     match fleet_boot {
@@ -4976,7 +4976,9 @@ mod tests {
 
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+        let pool = crate::sql::SqlitePool::connect(&url)
+            .await
+            .expect("connect");
         let (_, outer) = apply_settings_layers(Router::new(), &s);
         let builder = crate::server::Builder::from_pool(pool, url, "localhost");
         let app = cli
@@ -5011,7 +5013,7 @@ mod tests {
     async fn tenancy_builder_hands_over_the_drain_timeout() {
         let mut s = crate::config::Settings::default();
         s.server.shutdown_timeout_secs = Some(7);
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:")
+        let pool = crate::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("connect");
         let builder = crate::server::Builder::from_pool(pool, "sqlite::memory:", "localhost");
@@ -5031,7 +5033,7 @@ mod tests {
         s.admin.url_prefix = Some("/backoffice/".into());
         s.routes.admin_url = Some("/control".into());
         s.server.request_timeout_secs = Some(9);
-        let pool = sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy");
+        let pool = crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy");
         let builder = crate::server::Builder::from_pool(pool, "sqlite::memory:", "localhost");
         let cli = Cli::new().tenancy().with_settings(&s);
         assert_eq!(cli.routes.as_ref().unwrap().admin_url, "/backoffice");
@@ -5054,7 +5056,9 @@ mod tests {
         s.server.max_body_bytes = Some(64);
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+        let pool = crate::sql::SqlitePool::connect(&url)
+            .await
+            .expect("connect");
         let builder = crate::server::Builder::from_pool(pool, url, "localhost");
         let app = Cli::new()
             .with_settings(&s)
@@ -5093,7 +5097,9 @@ mod tests {
         let (_iso, app) = rt.block_on(async {
             let iso = crate::tenancy::isolated_resolver().await;
             let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-            let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+            let pool = crate::sql::SqlitePool::connect(&url)
+                .await
+                .expect("connect");
             let builder = crate::server::Builder::from_pool(pool, url, "localhost");
             let app = Cli::new()
                 .with_trusted_proxies(["10.0.0.0/8"])
@@ -5663,7 +5669,7 @@ mod assemble_app_tests {
         let api = Router::new()
             .route(
                 "/pg",
-                axum::routing::get(|_: axum::Extension<sqlx::PgPool>| async { "ok" }),
+                axum::routing::get(|_: axum::Extension<crate::sql::PgPool>| async { "ok" }),
             )
             .route(
                 "/any",
@@ -6325,7 +6331,7 @@ mod observability_without_admin_tests {
             "sqlite:{}?mode=rwc",
             tmp.path().join("registry.db").display()
         );
-        let registry = sqlx::SqlitePool::connect(&url).await.unwrap();
+        let registry = crate::sql::SqlitePool::connect(&url).await.unwrap();
         let root = tmp.path().join("project");
         let dir = root.join("migrations");
         std::fs::create_dir_all(&dir).unwrap();

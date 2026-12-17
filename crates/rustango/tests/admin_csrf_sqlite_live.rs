@@ -259,7 +259,7 @@ fn csrf_cookies(resp: &axum::response::Response) -> Vec<String> {
 async fn a_first_visit_sets_one_csrf_cookie_that_logs_in() {
     use rustango::admin::AdminUser;
     // One connection: each `sqlite::memory:` connection is its own DB.
-    let pool: Pool = rustango::sql::sqlx::sqlite::SqlitePoolOptions::new()
+    let pool: Pool = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
@@ -311,7 +311,7 @@ async fn a_first_visit_sets_one_csrf_cookie_that_logs_in() {
 #[tokio::test]
 async fn a_tls_login_without_an_origin_is_refused() {
     use rustango::admin::AdminUser;
-    let pool: Pool = rustango::sql::sqlx::sqlite::SqlitePoolOptions::new()
+    let pool: Pool = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
@@ -368,7 +368,7 @@ async fn signed_in() -> (axum::Router, String, String) {
 /// As [`signed_in`], with `alice` a superuser or not.
 async fn signed_in_as(superuser: bool) -> (axum::Router, String, String) {
     use rustango::admin::AdminUser;
-    let pool: Pool = rustango::sql::sqlx::sqlite::SqlitePoolOptions::new()
+    let pool: Pool = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await

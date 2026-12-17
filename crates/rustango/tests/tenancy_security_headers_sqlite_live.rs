@@ -19,7 +19,9 @@ type Builder = rustango::server::Builder<sqlx::Sqlite>;
 async fn build(f: impl FnOnce(Builder) -> Builder) -> (axum::Router, tempfile::TempDir) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+    let pool = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .expect("connect");
     // An api route with no layer of its own, so a layer moved onto the
     // admin routes alone would miss it.
     let api = axum::Router::new()

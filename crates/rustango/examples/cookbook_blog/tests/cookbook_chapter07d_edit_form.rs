@@ -34,7 +34,7 @@ async fn db_url() -> Option<String> {
 
 async fn reset_db() {
     let Some(base) = url() else { return };
-    let admin = sqlx::PgPool::connect(&base).await.expect("connect");
+    let admin = rustango::sql::PgPool::connect(&base).await.expect("connect");
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "DROP DATABASE IF EXISTS {DB_NAME}"
     )))
