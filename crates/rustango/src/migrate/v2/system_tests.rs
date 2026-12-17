@@ -103,11 +103,20 @@ fn the_staff_chain_seeds_its_role_after_its_tables() {
         kinds,
         ["adopt_table", "adopt_table", "adopt_table", "adopt_table", "data_sql", "data_sql"]
     );
-    for op in &ops[4..] {
-        let up = op["up"]["any"].as_str().unwrap();
-        assert!(!up.contains(';'), "one statement per op: {up}");
-        assert!(up.contains("WHERE NOT EXISTS") || up.contains("AND NOT EXISTS"), "{up}");
+    let role = ops[4]["up"]["any"].as_str().unwrap();
+    assert!(!role.contains(';') && role.contains("WHERE NOT EXISTS"), "{role}");
+    {
+        let op = &ops[5];
+        for b in ["postgres", "mysql", "sqlite"] {
+            let up = op["up"][b].as_str().unwrap();
+            assert!(!up.contains(';'), "one statement per op: {up}");
+            assert!(up.contains("WHERE NOT EXISTS") || up.contains("AND NOT EXISTS"), "{up}");
+            // MySQL's collation folds case: the name compares byte for byte.
+            assert_eq!(b == "mysql", up.contains("AS BINARY"), "{b}: {up}");
+        }
     }
+    let access = ops[5]["up"]["postgres"].as_str().unwrap();
+    assert!(access.contains("= TRUE"), "only the managed role: {access}");
 }
 
 /// Deployed ledgers store these ids: a rename here is a new app.
@@ -164,7 +173,7 @@ const SHIPPED_CHECKSUMS: &[(&str, &str)] = &[
     ),
     (
         "rustango_admin_staff",
-        "1e86f288c242f5e8ae4fb4705fd9d431c9ec382283fe3b223d3a39ed4ef0c5f7",
+        "ff564dfc65d1859188652ce43918c992fc895b7fc48a3482f4281cd2342349ef",
     ),
     (
         "rustango_admin_user",

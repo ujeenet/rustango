@@ -155,21 +155,35 @@ fn staff_role_seed() -> Vec<Value> {
     let codename = crate::admin::access::ACCESS_ADMIN_CODENAME;
     let roles = "{{t:rustango_admin_roles}}";
     let perms = "{{t:rustango_admin_role_permissions}}";
-    let role_up = format!(
+    // Per backend: MySQL's default collation would match `Staff` too.
+    let per_backend = |sql: &dyn Fn(&dyn crate::sql::Dialect) -> String| {
+        json!({
+            "postgres": sql(super::super::render::dialect(Backend::Postgres)),
+            "mysql": sql(super::super::render::dialect(Backend::Mysql)),
+            "sqlite": sql(super::super::render::dialect(Backend::Sqlite)),
+        })
+    };
+    // Any spelling blocks the insert: MySQL's unique key folds case.
+    let role_up = json!({"any": format!(
         "INSERT INTO {roles} ({{{{c:name}}}}, {{{{c:description}}}}, {{{{c:managed}}}}) \
          SELECT '{role}', 'May enter the admin. Other roles say what they see.', TRUE \
          WHERE NOT EXISTS (SELECT 1 FROM {roles} WHERE {{{{c:name}}}} = '{role}')"
-    );
-    let perm_up = format!(
-        "INSERT INTO {perms} ({{{{c:role_id}}}}, {{{{c:codename}}}}) \
-         SELECT r.{{{{c:rustango_admin_roles.id}}}}, '{codename}' FROM {roles} r WHERE r.{{{{c:name}}}} = '{role}' \
-         AND NOT EXISTS (SELECT 1 FROM {perms} x WHERE x.{{{{c:role_id}}}} = r.{{{{c:rustango_admin_roles.id}}}} \
-         AND x.{{{{c:codename}}}} = '{codename}')"
-    );
-    let op = |id: &str, read: Vec<&str>, write: &str, up: String| {
+    )});
+    // Only the managed role, named exactly: a hand-made `Staff` gets no access.
+    let perm_up = per_backend(&|d| {
+        let named = d.exact_text_eq("r.{{c:name}}", &format!("'{role}'"));
+        format!(
+            "INSERT INTO {perms} ({{{{c:role_id}}}}, {{{{c:codename}}}}) \
+             SELECT r.{{{{c:rustango_admin_roles.id}}}}, '{codename}' FROM {roles} r \
+             WHERE {named} AND r.{{{{c:managed}}}} = TRUE \
+             AND NOT EXISTS (SELECT 1 FROM {perms} x WHERE x.{{{{c:role_id}}}} = r.{{{{c:rustango_admin_roles.id}}}} \
+             AND x.{{{{c:codename}}}} = '{codename}')"
+        )
+    });
+    let op = |id: &str, read: Vec<&str>, write: &str, up: Value| {
         json!({"op": "data_sql", "id": id,
             "tables": {"read": read, "write": [write]},
-            "up": {"any": up},
+            "up": up,
             "down": {"noop": "the seed inserts only what is missing, so a re-run is safe"},
             "allow": [{"code": super::super::Code::Noop.as_str(),
                 "reason": "the seeded role stays on rollback; a superuser may delete it"}]})

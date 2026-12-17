@@ -1138,6 +1138,12 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         sql.push_str(placeholder);
     }
 
+    /// `col = rhs` comparing text byte for byte, whatever the collation.
+    #[doc(hidden)]
+    fn exact_text_eq(&self, col: &str, rhs: &str) -> String {
+        format!("{col} = {rhs}")
+    }
+
     /// POSIX regex match, for the `__regex` and `__iregex` lookups.
     ///
     /// The default is Postgres' `~`, `!~`, `~*` and `!~*`. MySQL and

@@ -239,7 +239,9 @@
         ]
       },
       "up": {
-        "any": "INSERT INTO {{t:rustango_admin_role_permissions}} ({{c:role_id}}, {{c:codename}}) SELECT r.{{c:rustango_admin_roles.id}}, 'auth.access_admin' FROM {{t:rustango_admin_roles}} r WHERE r.{{c:name}} = 'staff' AND NOT EXISTS (SELECT 1 FROM {{t:rustango_admin_role_permissions}} x WHERE x.{{c:role_id}} = r.{{c:rustango_admin_roles.id}} AND x.{{c:codename}} = 'auth.access_admin')"
+        "mysql": "INSERT INTO {{t:rustango_admin_role_permissions}} ({{c:role_id}}, {{c:codename}}) SELECT r.{{c:rustango_admin_roles.id}}, 'auth.access_admin' FROM {{t:rustango_admin_roles}} r WHERE r.{{c:name}} = CAST('staff' AS BINARY) AND r.{{c:managed}} = TRUE AND NOT EXISTS (SELECT 1 FROM {{t:rustango_admin_role_permissions}} x WHERE x.{{c:role_id}} = r.{{c:rustango_admin_roles.id}} AND x.{{c:codename}} = 'auth.access_admin')",
+        "postgres": "INSERT INTO {{t:rustango_admin_role_permissions}} ({{c:role_id}}, {{c:codename}}) SELECT r.{{c:rustango_admin_roles.id}}, 'auth.access_admin' FROM {{t:rustango_admin_roles}} r WHERE r.{{c:name}} = 'staff' AND r.{{c:managed}} = TRUE AND NOT EXISTS (SELECT 1 FROM {{t:rustango_admin_role_permissions}} x WHERE x.{{c:role_id}} = r.{{c:rustango_admin_roles.id}} AND x.{{c:codename}} = 'auth.access_admin')",
+        "sqlite": "INSERT INTO {{t:rustango_admin_role_permissions}} ({{c:role_id}}, {{c:codename}}) SELECT r.{{c:rustango_admin_roles.id}}, 'auth.access_admin' FROM {{t:rustango_admin_roles}} r WHERE r.{{c:name}} = 'staff' AND r.{{c:managed}} = TRUE AND NOT EXISTS (SELECT 1 FROM {{t:rustango_admin_role_permissions}} x WHERE x.{{c:role_id}} = r.{{c:rustango_admin_roles.id}} AND x.{{c:codename}} = 'auth.access_admin')"
       },
       "v": 1
     }

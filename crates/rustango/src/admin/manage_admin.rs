@@ -142,7 +142,10 @@ pub async fn create_admin_cmd<W: Write + Send>(
     // Every role first, so a wrong name creates no account.
     #[cfg(feature = "admin-staff")]
     let roles = {
-        super::staff::ensure_tables(pool).await?;
+        // Without `--role` the staff tables stay untouched.
+        if !roles.is_empty() {
+            super::staff::ensure_tables(pool).await?;
+        }
         let mut found = Vec::with_capacity(roles.len());
         for name in &roles {
             found.push(staff_role(pool, "create-admin", name).await?);
@@ -592,7 +595,7 @@ pub async fn grant_admin_role_cmd<W: Write + Send>(
     w: &mut W,
 ) -> Result<(), MigrateError> {
     const USAGE: &str = "grant-admin-role <username> <role>";
-    let (user, role) = user_and_role(pool, "grant-admin-role", USAGE, args).await?;
+    let (user, role) = user_and_role(pool, "grant-admin-role", USAGE, args, true).await?;
     if join_role(pool, admin_id(&user)?, &role).await? {
         writeln!(w, "added `{}` to role `{}`", user.username, role.name)?;
     } else {
@@ -614,7 +617,8 @@ pub async fn revoke_admin_role_cmd<W: Write + Send>(
     use super::staff::AdminUserRole;
     use crate::sql::FetcherPool as _;
     const USAGE: &str = "revoke-admin-role <username> <role>";
-    let (user, role) = user_and_role(pool, "revoke-admin-role", USAGE, args).await?;
+    // Any role: a member of a hand-made role can still be taken out.
+    let (user, role) = user_and_role(pool, "revoke-admin-role", USAGE, args, false).await?;
     let rows = AdminUserRole::objects()
         .filter("user_id", admin_id(&user)?)
         .filter("role_id", role_id(&role)?)
@@ -631,13 +635,14 @@ pub async fn revoke_admin_role_cmd<W: Write + Send>(
     Ok(())
 }
 
-/// The admin user and managed role two positionals name.
+/// The admin user and role two positionals name; the role managed when `managed`.
 #[cfg(feature = "admin-staff")]
 async fn user_and_role(
     pool: &Pool,
     verb: &str,
     usage: &str,
     args: &[String],
+    managed: bool,
 ) -> Result<(AdminUser, super::staff::AdminRole), MigrateError> {
     let parsed = parse(
         args,
@@ -653,7 +658,13 @@ async fn user_and_role(
     let role = parsed.required(1, usage)?;
     super::staff::ensure_tables(pool).await?;
     let user = admin_named(pool, verb, &username).await?;
-    let role = staff_role(pool, verb, &role).await?;
+    let role = if managed {
+        staff_role(pool, verb, &role).await?
+    } else {
+        super::staff::role_named(&role, pool)
+            .await
+            .map_err(|e| MigrateError::Validation(format!("{verb}: {e}")))?
+    };
     Ok((user, role))
 }
 
