@@ -84,30 +84,7 @@ pub(crate) fn version_at_least(version: &str, min: (u32, u32, u32)) -> bool {
     }
 }
 
-/// The MySQL database-level privileges `GRANT ALL ON db.*` hands out.
-pub(crate) const MYSQL_DB_PRIVILEGES: &[&str] = &[
-    "SELECT",
-    "INSERT",
-    "UPDATE",
-    "DELETE",
-    "CREATE",
-    "DROP",
-    "REFERENCES",
-    "INDEX",
-    "ALTER",
-    "CREATE TEMPORARY TABLES",
-    "LOCK TABLES",
-    "EXECUTE",
-    "CREATE VIEW",
-    "SHOW VIEW",
-    "CREATE ROUTINE",
-    "ALTER ROUTINE",
-    "EVENT",
-    "TRIGGER",
-];
-
-/// MariaDB's `ALL` on a database also holds these (10.3.4+).
-pub(crate) const MARIADB_DB_PRIVILEGES: &[&str] = &["DELETE HISTORY"];
+pub(crate) use super::server::{MARIADB_DB_PRIVILEGES, MYSQL_DB_PRIVILEGES};
 
 /// MariaDB 10.3.4+ has `DELETE HISTORY`, which `ALL` on a database holds.
 pub(crate) fn has_delete_history(version: &str) -> bool {

@@ -110,14 +110,9 @@ managers             = ["team@example.com"]
 `smtp_username` et `smtp_password` ne marchent qu'ensemble. Sans aucun des deux,
 le mailer se connecte sans s'authentifier.
 
-Le backend SMTP a besoin de la fonctionnalité `email-smtp`, que le projet généré
-n'active pas. Ajoutez-la à la ligne `rustango` de votre `Cargo.toml` :
-
-```toml
-rustango = { version = "…", default-features = false, features = ["batteries", "email-smtp"] }
-```
-
-Ou passez `--features email-smtp` à `cargo rustango new`.
+Le backend SMTP a besoin de la fonctionnalité `email-smtp`, que `batteries` (donc les templates
+`fullstack` et `tenant`) active déjà. Avec le template `api`, passez `--features email-smtp` à
+`cargo rustango new` ou ajoutez-la à la ligne `rustango` de votre `Cargo.toml`.
 
 ### Garder le mot de passe SMTP hors de git
 

@@ -408,9 +408,16 @@ fn dollar_tag(b: &[char], i: usize) -> Option<Vec<char>> {
 /// END` body of a `CREATE TRIGGER` (or a MySQL routine or event) belongs
 /// to it, as one inside a PG `$$` body does.
 pub(super) fn strip_comments(sql: &str, mysql: bool) -> (String, usize) {
+    let (code, stmts) = split_statements(sql, mysql);
+    (code, stmts.len())
+}
+
+/// `strip_comments`, with each statement's comment-free text, not a count.
+fn split_statements(sql: &str, mysql: bool) -> (String, Vec<String>) {
     let b: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len());
-    let mut stmts = 0;
+    let mut stmts: Vec<String> = Vec::new();
+    let mut start = 0;
     let mut tail = false;
     let mut i = 0;
     // The statement's first word, whether it creates a body that holds
@@ -529,12 +536,13 @@ pub(super) fn strip_comments(sql: &str, mysql: bool) -> (String, usize) {
             }
             ';' => {
                 if tail {
-                    stmts += 1;
+                    stmts.push(out[start..].to_owned());
                 }
                 tail = false;
                 first = None;
                 compound = false;
                 out.push(c);
+                start = out.len();
                 i += 1;
                 continue;
             }
@@ -545,9 +553,85 @@ pub(super) fn strip_comments(sql: &str, mysql: bool) -> (String, usize) {
         i += 1;
     }
     if tail {
-        stmts += 1;
+        stmts.push(out[start..].to_owned());
     }
     (out, stmts)
+}
+
+/// What a MySQL `CREATE` statement makes, when that is a trigger or a
+/// function: those two need `SUPER` while the binary log is on (error 1419).
+fn trigger_or_function(sql: &str) -> Option<&'static str> {
+    split_statements(sql, true)
+        .1
+        .iter()
+        .find_map(|stmt| statement_trigger_or_function(stmt))
+}
+
+fn statement_trigger_or_function(code: &str) -> Option<&'static str> {
+    let mut words: Vec<String> = Vec::new();
+    let mut chars = code.chars().peekable();
+    while let Some(c) = chars.next() {
+        if matches!(c, '\'' | '"' | '`') {
+            // A quoted definer or name: its text is no keyword.
+            for q in chars.by_ref() {
+                if q == c {
+                    break;
+                }
+            }
+        } else if c.is_ascii_alphabetic() || c == '_' {
+            let mut w = c.to_ascii_uppercase().to_string();
+            while let Some(n) = chars.next_if(|n| n.is_ascii_alphanumeric() || *n == '_') {
+                w.push(n.to_ascii_uppercase());
+            }
+            words.push(w);
+        }
+    }
+    let mut words = words.into_iter();
+    (words.next()? == "CREATE").then_some(())?;
+    // Past `OR REPLACE`, `DEFINER = …`, `SQL SECURITY …`, `AGGREGATE`.
+    const KINDS: &[&str] = &[
+        "TRIGGER",
+        "FUNCTION",
+        "PROCEDURE",
+        "EVENT",
+        "VIEW",
+        "TABLE",
+        "TEMPORARY",
+        "INDEX",
+        "UNIQUE",
+        "FULLTEXT",
+        "SPATIAL",
+        "DATABASE",
+        "SCHEMA",
+        "USER",
+        "ROLE",
+        "SERVER",
+        "TABLESPACE",
+        "LOGFILE",
+        "RESOURCE",
+        "SEQUENCE",
+    ];
+    match words.find(|w| KINDS.contains(&w.as_str()))?.as_str() {
+        "TRIGGER" => Some("trigger"),
+        "FUNCTION" => Some("function"),
+        _ => None,
+    }
+}
+
+/// The `raw_sql` ops of `file` that create a MySQL trigger or function, as
+/// (op id, what). Only `raw_sql` is read: it is the only op that holds
+/// hand-written `CREATE` text.
+pub(crate) fn mysql_trigger_or_function_ops(file: &File) -> Vec<(&str, &'static str)> {
+    file.operations
+        .iter()
+        .filter_map(|env| match &env.op {
+            Op::RawSql { id, up, .. } => {
+                let kind = trigger_or_function(&up.get(Backend::Mysql)?.0)?;
+                Some((id.as_str(), kind))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The first `n` words of `sql`, upper case, one space apart.

@@ -4,6 +4,24 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `[auth.jwt] issuer` and `audience` (and `auth_routes::Config::issuer` / `audience`, `JwtLifecycle` / `JwtBackend` `with_issuer` / `with_audience`): every token carries them and a token with another `iss` or `aud` is refused.
+- `GRANT ALL PRIVILEGES ON *.*` counts as `SUPER` for the engine v2 trigger/function check (`MV2-E038`), and every statement of a raw MySQL `up` is checked, not only the first.
+- `iss` and `aud` are reserved claim names; an empty `with_issuer` / `with_audience` is no value, as in `[auth.jwt]`.
+- `batteries` includes `email-smtp`, so `[mail] backend = "smtp"` works in a scaffolded app.
+
+### Fixed
+
+- m2m `set` on MySQL no longer fails with a duplicate key when a concurrent `add` commits the same link: its re-check is a locking read.
+- A job queued inside a block on another pool wakes its worker after its own pool's block commits.
+- `Builder::ledger` refuses a name only for engine v1's own tables; engine v2's longer table names are checked when its ledger is created.
+- A project whose migration files decide the engine no longer reads `config/` for it, so a config that does not load fails only a project with no files.
+- Adopt and a generation bump store a derived login's URL without its password, so a secret rotation no longer strands the tenant; `ensure-tenant-roles` and `--adopt` strip a password an earlier run stored.
+- A `--server` create and its dry run derive the login from `TenantPools::login_secrets`, not only the environment.
+- `ensure-tenant-roles` and `--adopt` refuse when another tenant cannot be read (its grants could not be taken back), and read every tenant once per run.
+- Engine v2 refuses a pending MySQL `raw_sql` trigger or function (`MV2-E038`) before any statement when the binary log is on, `log_bin_trust_function_creators` is off and the login lacks `SUPER`, instead of failing midway with error 1419; the message gives the fix. Postgres and SQLite are unaffected.
+
 ## [0.96.0] — 2026-12-16
 
 ### Added

@@ -110,14 +110,9 @@ managers             = ["team@example.com"]
 `smtp_username` and `smtp_password` only take effect together. With neither, the
 mailer connects without logging in.
 
-The SMTP backend needs the `email-smtp` feature, which the scaffolded project does
-not turn on. Add it to the `rustango` line in your `Cargo.toml`:
-
-```toml
-rustango = { version = "…", default-features = false, features = ["batteries", "email-smtp"] }
-```
-
-Or pass `--features email-smtp` to `cargo rustango new`.
+The SMTP backend needs the `email-smtp` feature, which `batteries` (and so the `fullstack` and
+`tenant` templates) already turns on. With the `api` template, pass `--features email-smtp` to
+`cargo rustango new`, or add it to the `rustango` line in your `Cargo.toml`.
 
 ### Keep the SMTP password out of git
 

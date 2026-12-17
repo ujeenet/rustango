@@ -299,6 +299,8 @@ pub const RESERVED_CLAIM_NAMES: &[&str] = &[
     "iat",
     "jti",
     "typ",
+    "iss",
+    "aud",
     CLAIM_TENANT,
     CLAIM_ORG_ID,
     CLAIM_KIND,
@@ -381,6 +383,7 @@ pub struct JwtLifecycle {
     pub access_ttl_secs: i64,
     pub refresh_ttl_secs: i64,
     revocations: Revocations,
+    identity: crate::auth::jwt::TokenIdentity,
 }
 
 /// Where a lifecycle's or `JwtBackend`'s spent token ids live.
@@ -525,6 +528,7 @@ impl JwtLifecycle {
             access_ttl_secs: DEFAULT_ACCESS_TTL_SECS,
             refresh_ttl_secs: DEFAULT_REFRESH_TTL_SECS,
             revocations: Revocations::registry(Holder::Lifecycle),
+            identity: crate::auth::jwt::TokenIdentity::default(),
         }
     }
 
@@ -538,6 +542,7 @@ impl JwtLifecycle {
             access_ttl_secs: DEFAULT_ACCESS_TTL_SECS,
             refresh_ttl_secs: DEFAULT_REFRESH_TTL_SECS,
             revocations: Revocations::registry(Holder::Lifecycle),
+            identity: crate::auth::jwt::TokenIdentity::default(),
         }
     }
 
@@ -576,6 +581,20 @@ impl JwtLifecycle {
     #[must_use]
     pub fn jti_store_is_process_local(&self) -> bool {
         self.jti_store().is_process_local()
+    }
+
+    /// Put `iss` in every token and refuse a token without it.
+    #[must_use]
+    pub fn with_issuer(mut self, issuer: impl Into<String>) -> Self {
+        self.identity.set_issuer(issuer);
+        self
+    }
+
+    /// Put `aud` in every token and refuse a token not for it.
+    #[must_use]
+    pub fn with_audience(mut self, audience: impl Into<String>) -> Self {
+        self.identity.set_audience(audience);
+        self
     }
 
     /// Override the access token TTL (in seconds).
@@ -905,6 +924,7 @@ impl JwtLifecycle {
         payload.insert("iat".into(), serde_json::Value::from(iat));
         payload.insert("jti".into(), serde_json::Value::String(jti));
         payload.insert("typ".into(), typ.as_str().into());
+        self.identity.stamp(&mut payload);
 
         // The one HS256 codec; the key length is asserted at construction.
         crate::auth::jwt::encode(
@@ -1002,7 +1022,9 @@ impl JwtLifecycle {
     /// JTI, and at logout to end its family (#2419).
     pub(crate) fn decode_signed(&self, token: &str) -> Option<JwtClaims> {
         // Three segments only: the older two-part shape is gone.
-        let mut payload = crate::auth::jwt::verify(token, self.secret.bytes())
+        let mut payload = self
+            .identity
+            .verify(token, self.secret.bytes())
             .ok()?
             .into_map();
 
@@ -1384,7 +1406,9 @@ mod tests {
     #[tokio::test]
     async fn claims_a_verifier_trusts_are_reserved() {
         let j = jwt();
-        for name in ["iat", "tenant", "org_id", "kind", "pwf", "sat", "fam"] {
+        for name in [
+            "iat", "iss", "aud", "tenant", "org_id", "kind", "pwf", "sat", "fam",
+        ] {
             let custom = || map(serde_json::json!({ name: "x" }));
             let refused = |r: Result<(), JwtIssueError>| matches!(r, Err(JwtIssueError::ReservedClaim(n)) if n == name);
             assert!(
@@ -1671,5 +1695,38 @@ mod tests {
     fn a_thirty_two_byte_key_is_accepted() {
         let life = JwtLifecycle::new(key(vec![7u8; 32]));
         assert_eq!(life.access_ttl_secs, DEFAULT_ACCESS_TTL_SECS);
+    }
+
+    /// A configured `iss` / `aud` is written and required: another one, or none, is refused.
+    #[tokio::test]
+    async fn issuer_and_audience_are_written_and_required() {
+        let plain = jwt();
+        let strict = || jwt().with_issuer("acme").with_audience("api");
+        let (a, b) = (strict(), strict().with_audience("other"));
+        let token = a.issue_pair(uid(1)).access;
+        assert_eq!(a.verify_access(&token).await.map(|c| c.sub), Some(1));
+        assert!(b.verify_access(&token).await.is_none(), "wrong aud");
+        let wrong_iss = jwt().with_issuer("evil").with_audience("api");
+        assert!(wrong_iss.verify_access(&token).await.is_none(), "wrong iss");
+        assert!(a
+            .verify_access(&plain.issue_pair(uid(1)).access)
+            .await
+            .is_none());
+        // Refresh keeps them: the new pair still verifies.
+        let pair = a.issue_pair(uid(1));
+        let next = a.refresh(&pair.refresh).await.expect("refreshes");
+        assert!(a.verify_access(&next.access).await.is_some());
+    }
+
+    /// An empty issuer or audience is no value: tokens stay plain.
+    #[tokio::test]
+    async fn an_empty_issuer_or_audience_is_unset() {
+        let blank = jwt().with_issuer("").with_audience("");
+        let token = blank.issue_pair(uid(1)).access;
+        assert!(jwt().verify_access(&token).await.is_some());
+        assert!(blank
+            .verify_access(&jwt().issue_pair(uid(1)).access)
+            .await
+            .is_some());
     }
 }

@@ -60,7 +60,7 @@ default = ["postgres", "manage", "admin", "config", "serializer", "runserver", "
 #
 # `cargo rustango new` emits exactly that. Keeping the list here rather than in
 # the generated manifest means it can't rot out of sync with `default`.
-batteries = ["manage", "admin", "config", "forms", "serializer", "cache", "signals", "email", "storage", "scheduler", "secrets", "totp", "webhook", "webhook-delivery", "api_keys", "passwords", "signed_url", "notifications", "casts", "jobs", "jobs-postgres", "auth_flows", "sse", "websocket", "oauth2", "http-client", "compression", "openapi", "csp-nonce", "sessions", "hmac-auth", "jwt", "uploads", "storage-s3", "storage-azure", "media", "runserver", "template_views"]
+batteries = ["manage", "admin", "config", "forms", "serializer", "cache", "signals", "email", "storage", "scheduler", "secrets", "totp", "webhook", "webhook-delivery", "api_keys", "passwords", "signed_url", "notifications", "casts", "jobs", "jobs-postgres", "auth_flows", "sse", "websocket", "oauth2", "http-client", "compression", "openapi", "csp-nonce", "sessions", "hmac-auth", "jwt", "uploads", "storage-s3", "storage-azure", "media", "runserver", "template_views", "email-smtp"]
 # `tls-rustls` (→ rustls-ring + webpki roots, no openssl — matching the
 # reqwest / lettre stance) is folded in because a NETWORK database backend
 # is useless without it: every managed Postgres (Supabase, Neon, RDS,
