@@ -89,7 +89,19 @@ async fn login_form(
     let query: std::collections::HashMap<String, String> =
         serde_urlencoded::from_str(uri.query().unwrap_or("")).unwrap_or_default();
     let next = crate::auth::decorators::extract_next(&query);
-    login_page(&state, &extensions, &headers, None, false, next.as_deref()).await
+    let error = query.get("sso_error").and_then(|c| sso_error_message(c));
+    login_page(&state, &extensions, &headers, error, false, next.as_deref()).await
+}
+
+/// What the login page says for an SSO redirect's `?sso_error=` code.
+fn sso_error_message(code: &str) -> Option<&'static str> {
+    match code {
+        "noaccess" => Some("Your account has no access to the admin."),
+        "callback" | "config" | "denied" | "disabled" | "expired" | "handshake" | "nouser" => {
+            Some("Single sign-on did not complete. Try again or sign in with your password.")
+        }
+        _ => None,
+    }
 }
 
 /// Render the login page and seed a double-submit CSRF token. The GET

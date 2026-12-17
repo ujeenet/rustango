@@ -117,6 +117,12 @@ impl AdminGrant {
     pub(crate) fn is_staff(&self) -> bool {
         matches!(self, Self::Staff(_))
     }
+
+    /// No admin-staff logins without the feature.
+    #[cfg(not(feature = "admin-staff"))]
+    pub(crate) const fn is_staff(&self) -> bool {
+        false
+    }
 }
 
 /// How the bare admin decides what a signed-in user may do. The later
@@ -204,7 +210,7 @@ impl AccessRefused {
     pub(crate) fn message(&self) -> String {
         match self {
             Self::NoAccess { missing: Some(c) } => format!(
-                "Your account has no access to the admin. Ask an administrator for the `{c}` permission."
+                "Your account has no access to the admin. Ask an administrator for the {c} permission."
             ),
             Self::NoAccess { missing: None } => {
                 "Your account has no access to the admin: only superusers can use it.".to_owned()
@@ -280,7 +286,7 @@ mod tests {
     #[test]
     fn a_refusal_names_what_is_missing() {
         let named = AccessRefused::by_rule(ConsoleAccess::AccessAdmin).message();
-        assert!(named.contains("`auth.access_admin`"), "{named}");
+        assert!(named.contains("the auth.access_admin permission"), "{named}");
         let strict = AccessRefused::by_rule(ConsoleAccess::SuperusersOnly).message();
         assert!(strict.contains("only superusers"), "{strict}");
     }

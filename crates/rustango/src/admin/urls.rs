@@ -1239,6 +1239,16 @@ impl AppState {
         self.grant.has_on(table, action)
     }
 
+    /// Whether codenames decide if this request sees `schema`: for staff,
+    /// a table it may reach; else [`follows_codenames`].
+    fn codename_gated(&self, schema: &crate::core::ModelSchema) -> bool {
+        #[cfg(feature = "admin-staff")]
+        if self.grant.is_staff() {
+            return schema.permissions && self.config.staff_reach(schema.table);
+        }
+        follows_codenames(schema)
+    }
+
     /// Every codename a staff grant written in this admin may name.
     #[cfg(feature = "admin-staff")]
     pub(crate) fn codename_catalog(&self) -> std::collections::BTreeSet<String> {
@@ -1256,7 +1266,7 @@ impl AppState {
     pub(crate) fn hidden(&self, table: &str) -> AdminError {
         let admitted = self.grant.is_scoped() && super::session::current().is_some();
         match super::helpers::served_entry(table) {
-            Some(e) if admitted && follows_codenames(e.schema) && self.serves(table) => {
+            Some(e) if admitted && self.codename_gated(e.schema) && self.serves(table) => {
                 AdminError::MissingPermission {
                     table: e.schema.table.to_owned(),
                     action: "view",

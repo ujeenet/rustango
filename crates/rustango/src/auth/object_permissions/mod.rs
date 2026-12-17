@@ -26,6 +26,8 @@
 //! fn owner_only(parts: &Parts, row: Option<&Value>) -> bool {
 //!     let Some(row) = row else { return true };
 //!     let owner = row.get("owner_id").and_then(Value::as_i64);
+//!     // `owner_id` is a `rustango_users` row; `Actor::AdminUser` (a bare-admin
+//!     // login) counts `rustango_admin_users` rows, so it never matches here.
 //!     matches!(Actor::of(parts), Actor::TenantUser { id, .. } if Some(id) == owner)
 //! }
 //! rustango::register_object_permission!("blog_post", "change", owner_only);

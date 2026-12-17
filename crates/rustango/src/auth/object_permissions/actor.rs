@@ -187,12 +187,13 @@ impl Actor {
             .extensions
             .get::<crate::admin::session::AdminSession>()
         {
-            // Impersonation lives only inside the tenant admin.
+            // Only the bare admin's session gate puts an `AdminSession` here,
+            // so its id is a `rustango_admin_users` row. Impersonation lives
+            // only inside the tenant admin.
             Some(s) if s.impersonated_by.is_none() => match s.user_id {
-                Some(id) => Self::TenantUser {
+                Some(id) => Self::AdminUser {
                     id,
                     is_superuser: s.is_superuser,
-                    tenant: None,
                 },
                 None => Self::Anonymous,
             },
@@ -367,6 +368,14 @@ mod tests {
             e.insert(AdminSession::new(4, "b", true));
         });
         assert!(is_superuser(&p));
+        // The bare admin's session names an admin user, never tenant user 4.
+        assert_eq!(
+            Actor::of(&p),
+            Actor::AdminUser {
+                id: 4,
+                is_superuser: true
+            }
+        );
         // A tenant route does not take an untenanted session.
         let routed = with(|e| {
             e.insert(AdminSession::new(4, "b", true));

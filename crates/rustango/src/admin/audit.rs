@@ -194,10 +194,10 @@ impl AppState {
         })
     }
 
-    /// `true` for a superuser or a holder of [`AuditPerm::Delete`].
-    /// Cleanup is not table-scoped: it trims every table's rows.
+    /// `true` for a superuser or a holder of [`AuditPerm::Delete`]; never
+    /// for admin staff. Cleanup is not table-scoped: it trims every table's rows.
     pub(crate) fn can_clean_audit(&self) -> bool {
-        AuditPerm::Delete.held_by(|c| self.grant.has(c))
+        !self.grant.is_staff() && AuditPerm::Delete.held_by(|c| self.grant.has(c))
     }
 }
 
