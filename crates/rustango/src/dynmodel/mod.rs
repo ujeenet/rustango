@@ -7,14 +7,33 @@
 mod error;
 mod ident;
 mod model;
+mod query;
+mod row;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+mod resolvers;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+mod router;
 mod spec;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+mod view;
+mod write;
 
 pub use error::{CatalogFailure, DynModelError, SpecMismatchKind};
 pub use ident::DynIdent;
 pub use model::DynModel;
+pub use query::DynQuerySet;
+pub use row::DynRow;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+pub use resolvers::{DynSpecSource, DynSpecs, DynTables, ViewHook};
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+pub use router::{DynResolve, DynRouter, DynView};
 pub use spec::{DynColumn, DynModelSpec, DynType, ReflectOptions};
 
 #[cfg(test)]
 mod fixture;
+#[cfg(test)]
+mod query_tests;
+#[cfg(all(test, any(feature = "admin", feature = "tenancy")))]
+mod router_tests;
 #[cfg(test)]
 mod tests;
