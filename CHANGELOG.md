@@ -4,35 +4,40 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Breaking changes
+
+- rustango has its own connection pool (`sql::DbPool`, with `PgPool` / `MySqlPool` / `SqlitePool` and `*PoolOptions`, `DbConn`, `DbTx`) over sqlx's drivers. A connection goes back without sqlx's release ping, which doubled every query's round trips. One whose query was cancelled mid-exchange, or whose transaction was dropped open, is closed instead of reused; one dropped between rows is pinged, which drains it, then kept. See UPGRADING.md.
+- `ApiError` fields are private; read them with `status()`, `code()`, `message()` and `details()`.
+- `Expr::JsonPath` and `funcs::json_path` take a `JsonAs` instead of `as_text: bool`; its `String`, `Number` and `Bool` reads type a comparison. On PostgreSQL the path keys are inlined, so an expression index on the same path matches.
+- The prod tier refuses to start with a per-process account lockout, an in-memory JWT revocation or impersonation store, or a `console`/`memory` mailer given to `Cli`; elsewhere they still run with a warning.
+- An unknown path and a wrong method now answer with an error body (`Allow` kept on the 405), not an empty one; a panic 500, auth-gate refusals, the IP filter 403 and the admin Basic-auth 401 are JSON.
+
 ### Added
 
-- `[auth.jwt] issuer` and `audience` (and `auth_routes::Config::issuer` / `audience`, `JwtLifecycle` / `JwtBackend` `with_issuer` / `with_audience`): every token carries them and a token with another `iss` or `aud` is refused.
-- `GRANT ALL PRIVILEGES ON *.*` counts as `SUPER` for the engine v2 trigger/function check (`MV2-E038`), and every statement of a raw MySQL `up` is checked, not only the first.
-- `iss` and `aud` are reserved claim names; an empty `with_issuer` / `with_audience` is no value, as in `[auth.jwt]`.
-- `batteries` includes `email-smtp`, so `[mail] backend = "smtp"` works in a scaffolded app.
-- `Cli::jobs(|init| ..)` builds the app's job queue on the serving pool once boot has migrated it; `runserver` starts it, gives handlers `Extension<Arc<Q>>` and stops it after the drain, before `on_shutdown`. `JobsInit` hands over the pool, mailer, settings and tier; errors are `JobsInitError`.
-- `Cli::mailer`, else `[mail] backend`: one mailer per process, given to handlers as `Extension<BoxedMailer>` and to `Cli::jobs`. `env::Tier` names the deployment tier; `Mailer::is_process_local` says a mailer keeps mail in the process.
-
 - `manage run-workers` runs the job queues (`Cli::jobs`, `Cli::tenant_jobs`) and the scheduler without an HTTP server, single-database or tenancy. It waits for migrations and never applies them, logs a heartbeat on `rustango::workers`, and on SIGTERM stops the scheduler, then the queue(s), then runs `on_shutdown`; it never writes the registry. With nothing registered it fails with `WorkersError::NothingToRun`. `Cli::jobs` and `Cli::scheduler` are refused under tenancy (`JobsUnderTenancy`, `SchedulerUnderTenancy`); use `Cli::tenant_jobs`.
+- `Cli::jobs(|init| ..)` builds the app's job queue on the serving pool once boot has migrated it; `runserver` starts it, gives handlers `Extension<Arc<Q>>` and stops it after the drain, before `on_shutdown`. `JobsInit` hands over the pool, mailer, settings and tier; errors are `JobsInitError`.
 - `Cli::scheduler(|init| ..)` registers a `Scheduler` that `runserver` and `run-workers` start after the queue and stop before it; `run-server --no-scheduler` leaves it off.
-
-### Changed
-
-- The prod tier refuses to start with a per-process account lockout, an in-memory JWT revocation or impersonation store, or a `console`/`memory` mailer given to `Cli`; elsewhere they still run with a warning.
+- `Cli::mailer`, else `[mail] backend`: one mailer per process, given to handlers as `Extension<BoxedMailer>` and to `Cli::jobs`. `env::Tier` names the deployment tier; `Mailer::is_process_local` says a mailer keeps mail in the process.
 - Sealed job payloads: `const PAYLOAD: PayloadCodec = PayloadCodec::Sealed` stores a job's payload encrypted under `RUSTANGO_SECRET_KEY`, bound to its name, queue and tenant. Queued emails are sealed. `reseal-jobs` re-seals after a key rotation; `check --deploy` warns while rows need the old key.
 - One error format for framework responses: `Cli::error_format` / `AppBuilder::error_format` / `server::Builder::error_format` or `[errors] format` picks `Rustango` (default), RFC 7807 `ProblemDetails` or a custom `ErrorRenderer`. Unknown paths, wrong methods, rejected bodies, rate limits, CSRF, auth gates, the IP filter, timeouts, panics and every `ApiError` use it; an app's own bare responses and fallback pass through.
 - `rustango::http::{Json, Form, Query, Path}`: axum's extractors with rejections in the error format; `ErrorFormatRouterExt::error_format` mounts the renderer on your own router.
 - `rustango::http::Json` is also a response: the same bytes as `axum::Json`, written into one buffer; a serialize error is a 500 in the error format.
-
-### Changed
-
-- `ApiError` fields are private; read them with `status()`, `code()`, `message()` and `details()`.
-- An unknown path and a wrong method now answer with an error body (`Allow` kept on the 405), not an empty one; a panic 500, auth-gate refusals, the IP filter 403 and the admin Basic-auth 401 are JSON.
 - JSON key-path lookups: `filter("data__user__age__gte", 18)`, typed by the value, with the same missing-key and null answers on every backend. `ViewSet::filter_json_paths` and `ListView::filter_json_paths` open listed paths to query strings, parsed to a declared type.
+- `admin-staff`: non-superuser logins for the bare admin, limited by roles and per-user permissions in four tables of their own (system app `rustango_admin_staff`, which seeds a managed `staff` role). `Builder::console_access` picks who signs in, `Builder::staff_tables` opens admin-only tables to staff; a denial beats every role.
+- `create-admin-role`, `grant-admin-role`, `revoke-admin-role`, `list-admin-roles`, and `create-admin --role`.
+- `Actor::AdminUser` names a bare-admin session to object-permission hooks. `GrantRefusal::UnknownCodename` refuses a codename the admin does not know; the permission forms offer a picker.
+- `[auth.jwt] issuer` and `audience` (and `auth_routes::Config::issuer` / `audience`, `JwtLifecycle` / `JwtBackend` `with_issuer` / `with_audience`): every token carries them and a token with another `iss` or `aud` is refused.
+- `iss` and `aud` are reserved claim names; an empty `with_issuer` / `with_audience` is no value, as in `[auth.jwt]`.
+- `GRANT ALL PRIVILEGES ON *.*` counts as `SUPER` for the engine v2 trigger/function check (`MV2-E038`), and every statement of a raw MySQL `up` is checked, not only the first.
+- `batteries` includes `email-smtp`, so `[mail] backend = "smtp"` works in a scaffolded app.
 
 ### Changed
 
-- `Expr::JsonPath` and `funcs::json_path` take a `JsonAs` instead of `as_text: bool`; its `String`, `Number` and `Bool` reads type a comparison. On PostgreSQL the path keys are inlined, so an expression index on the same path matches.
+- A write a scoped user may not make answers 403 naming `{table}.{action}` instead of a read-only page.
+- A bare-admin sign-in the access rule refuses gets no session; the login form says why.
+- The bare admin's login page shows a message for an SSO `?sso_error=` redirect.
+- Both admins answer 403 naming `{table}.view` when a signed-in user may use the admin but not view a table it serves; unserved tables, admin-only tables other than the grant tables, and models without permissions stay 404. `AdminError::MissingPermission` is new.
+- `ConsoleAccess` lives at `admin::access` (still re-exported at `tenancy::admin`), with `ACCESS_ADMIN_CODENAME`. The admin's 403 page says which permission is missing, or that only superusers may enter.
 
 ### Fixed
 
@@ -44,26 +49,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A `--server` create and its dry run derive the login from `TenantPools::login_secrets`, not only the environment.
 - `ensure-tenant-roles` and `--adopt` refuse when another tenant cannot be read (its grants could not be taken back), and read every tenant once per run.
 - Engine v2 refuses a pending MySQL `raw_sql` trigger or function (`MV2-E038`) before any statement when the binary log is on, `log_bin_trust_function_creators` is off and the login lacks `SUPER`, instead of failing midway with error 1419; the message gives the fix. Postgres and SQLite are unaffected.
-- `admin-staff`: non-superuser logins for the bare admin, limited by roles and per-user permissions in four tables of their own (system app `rustango_admin_staff`, which seeds a managed `staff` role). `Builder::console_access` picks who signs in, `Builder::staff_tables` opens admin-only tables to staff; a denial beats every role.
-- `create-admin-role`, `grant-admin-role`, `revoke-admin-role`, `list-admin-roles`, and `create-admin --role`.
-- `Actor::AdminUser` names a bare-admin session to object-permission hooks. `GrantRefusal::UnknownCodename` refuses a codename the admin does not know; the permission forms offer a picker.
-
-### Changed
-
-- A write a scoped user may not make answers 403 naming `{table}.{action}` instead of a read-only page.
-- A bare-admin sign-in the access rule refuses gets no session; the login form says why.
-- The bare admin's login page shows a message for an SSO `?sso_error=` redirect.
-- Both admins answer 403 naming `{table}.view` when a signed-in user may use the admin but not view a table it serves; unserved tables, admin-only tables other than the grant tables, and models without permissions stay 404. `AdminError::MissingPermission` is new.
-- `ConsoleAccess` lives at `admin::access` (still re-exported at `tenancy::admin`), with `ACCESS_ADMIN_CODENAME`. The admin's 403 page says which permission is missing, or that only superusers may enter.
+- PostgreSQL `IN` lists of integers bind as one `bigint[]`, so a connection that cached the statement for another integer type no longer fails with "binary data has array element type".
 
 ### Security
 
 - `ConsoleAccess::AnyActiveUser` on a session-auth admin panics at `build()` on the prod tier.
 - An admin request that reached a handler without its gate's grant acts as nobody to object-permission hooks, never as the open admin.
-
-### Changed
-
-- **Breaking:** rustango has its own connection pool (`sql::DbPool`, with `PgPool` / `MySqlPool` / `SqlitePool` and `*PoolOptions`, `DbConn`, `DbTx`) over sqlx's drivers. A connection goes back without sqlx's release ping, which doubled every query's round trips. One whose query was cancelled mid-exchange, or whose transaction was dropped open, is closed instead of reused; one dropped between rows is pinged, which drains it, then kept. See UPGRADING.md.
 
 ## [0.96.0] — 2026-12-16
 
