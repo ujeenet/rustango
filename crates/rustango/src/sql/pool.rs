@@ -930,6 +930,7 @@ impl SqliteCheckpoint {
     }
 
     /// The period in force, `None` when off.
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
     pub(crate) fn period(setting: Option<Self>) -> Option<Duration> {
         match setting.unwrap_or(Self::Every(Duration::from_secs(1))) {
             Self::Every(d) if !d.is_zero() => Some(d),
@@ -1034,6 +1035,7 @@ pub(crate) fn tuning() -> PoolTuning {
 }
 
 /// [`tuning`] for one setting of an already counted pool: never counts.
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 pub(crate) fn current_tuning() -> PoolTuning {
     TUNING
         .get()
