@@ -264,7 +264,7 @@ async fn access_admin_needs_the_codename(pool: &Pool) {
     let app = staff_app(pool);
     let r = sign_in(&app, &bob).await;
     assert!(r.session.is_none(), "{} {}", r.status, r.body);
-    assert!(r.body.contains("`auth.access_admin`"), "{}", r.body);
+    assert!(r.body.contains("the auth.access_admin permission"), "{}", r.body);
 
     let carol = staff(pool, "access", &["ast_note.view"]).await;
     let cookie = login(&app, &carol).await;
@@ -354,6 +354,45 @@ async fn admin_only_tables_stay_hidden(pool: &Pool) {
     let c = login(&opened, &frank).await;
     let r = get(&opened, "/rustango_admin_users", &c).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    // Reachable without the codename: 403 naming it; unreachable: 404.
+    let gil = staff(pool, "reach", &["ast_note.view"]).await;
+    let c = login(&opened, &gil).await;
+    let r = get(&opened, "/rustango_admin_users", &c).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    assert!(r.body.contains("rustango_admin_users.view"), "{}", r.body);
+    let c = login(&app, &gil).await;
+    let r = get(&app, "/rustango_admin_users", &c).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+}
+
+/// Audit cleanup trims every table's rows: superuser-only for staff,
+/// whatever codename they hold.
+async fn staff_never_clean_the_audit_log(pool: &Pool) {
+    let lee = staff(
+        pool,
+        "cleaner",
+        &[
+            rustango::orm::audit::VIEW_CODENAME,
+            rustango::orm::audit::DELETE_CODENAME,
+        ],
+    )
+    .await;
+    let app = staff_app(pool);
+    let c = login(&app, &lee).await;
+    assert_eq!(get(&app, "/__audit", &c).await.status, StatusCode::OK);
+    let r = send(&app, "POST", "/__audit/cleanup", "mode=keep_last&keep=0", &c).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+}
+
+/// An SSO refusal lands on the login page with a message, not a bare form.
+async fn sso_errors_show_on_the_login_page(pool: &Pool) {
+    let app = staff_app(pool);
+    let r = get(&app, "/login?sso_error=noaccess", "").await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("no access to the admin"), "{}", r.body);
+    let r = get(&app, "/login?sso_error=bogus", "").await;
+    assert!(!r.body.contains("role=\"alert\""), "{}", r.body);
 }
 
 async fn reload(pool: &Pool, username: &str) -> AdminUser {
@@ -701,6 +740,15 @@ async fn cli_verbs_manage_staff_roles(pool: &Pool) {
         .unwrap();
     assert!(again.contains("was not in role"), "{again}");
 
+    // A hand-made role is never granted by name, but its members can be taken out.
+    let rid = role_for(pool, &u, &["ast_note.view"]).await;
+    let made = AdminRole::objects().filter("id", rid).fetch(pool).await.unwrap();
+    let made = &made[0].name;
+    let err = manage(pool, &["grant-admin-role", &u.username, made]).await.unwrap_err();
+    assert!(err.to_string().contains("managed"), "{err}");
+    let out = manage(pool, &["revoke-admin-role", &u.username, made]).await.unwrap();
+    assert!(out.contains("removed"), "{out}");
+
     // create-admin --role: an unknown role creates no account.
     let ghost = unique("ghost");
     let err = manage(
@@ -743,5 +791,7 @@ tri_dialect_test!(
         the_later_access_call_wins,
         hidden_tables_do_not_leak,
         cli_verbs_manage_staff_roles,
+        staff_never_clean_the_audit_log,
+        sso_errors_show_on_the_login_page,
     ],
 );

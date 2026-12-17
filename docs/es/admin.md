@@ -544,7 +544,7 @@ Lo que ve un usuario de staff:
   los conocidos.
 
 La migración crea un rol gestionado `staff` con `auth.access_admin`. Gestiona
-los roles desde la línea de comandos:
+los roles desde la línea de comandos (ejecuta antes `migrate`: los comandos crean las tablas que faltan, pero solo la migración crea `staff`):
 
 ```bash
 cargo run -- create-admin-role editors --perm auth.access_admin --perm post.view --perm post.change

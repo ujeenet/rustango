@@ -543,7 +543,7 @@ Was ein Staff-Benutzer sieht:
   Berechtigungsformulare bieten eine Auswahl der bekannten.
 
 Die Migration legt eine verwaltete Rolle `staff` mit `auth.access_admin` an.
-Rollen verwaltest du über die Kommandozeile:
+Führe zuerst `migrate` aus: die Rollenbefehle legen fehlende Tabellen an, aber nur die Migration legt `staff` an. Dann verwaltest du Rollen über die Kommandozeile:
 
 ```bash
 cargo run -- create-admin-role editors --perm auth.access_admin --perm post.view --perm post.change

@@ -578,7 +578,7 @@ Ce que voit un utilisateur staff :
   proposent une liste des codenames connus.
 
 La migration crée un rôle géré `staff` qui a `auth.access_admin`. Gérez les
-rôles en ligne de commande :
+rôles en ligne de commande (lancez d'abord `migrate` : les commandes créent les tables manquantes, mais seule la migration crée `staff`) :
 
 ```bash
 cargo run -- create-admin-role editors --perm auth.access_admin --perm post.view --perm post.change

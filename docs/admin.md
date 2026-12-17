@@ -536,7 +536,7 @@ What a staff user sees:
   doesn't know are refused; the permission forms offer a picker of the known ones.
 
 The migration seeds a managed `staff` role that holds `auth.access_admin`.
-Manage roles from the command line:
+Run `migrate` first: the role verbs make missing tables, but only the migration seeds `staff`. Then manage roles from the command line:
 
 ```bash
 cargo run -- create-admin-role editors --perm auth.access_admin --perm post.view --perm post.change
