@@ -1661,9 +1661,10 @@ jobs:
         # Migrations engine v2 supports MySQL 8 only: on MariaDB its lib tests
         # and the replica harness are skipped, all but the one that checks it
         # refuses the server and the engine v1 FK repair test that lives there.
+        # Runtime models are untested on MariaDB yet: their lib tests skip too.
         include:
           - db: mariadb
-            v2_skip: " - (binary(=rustango) & test(/^(migrate::v2|tenancy::migrate_v2)::/) & not test(/a_mariadb_server_is_refused|v1_repairs_old_framework_fks/)) - binary(=migrate_v2_k8s_tri)"
+            v2_skip: " - (binary(=rustango) & test(/^(migrate::v2|tenancy::migrate_v2|dynmodel)::/) & not test(/a_mariadb_server_is_refused|v1_repairs_old_framework_fks/)) - binary(=migrate_v2_k8s_tri)"
     services:
       mysql:
         # GHCR mirror, see `postgres_test`.
@@ -1828,6 +1829,8 @@ jobs:
           (binary(=rustango) & test(/^migrate::v2::render_live_tests::/)) |
           (binary(=rustango) & test(/^migrate::v2::alias_live_tests::/)) |
           (binary(=rustango) & test(/^migrate::v2::run::live_tests::/)) |
+          (binary(=rustango) & test(/^migrate::v2::typemap::live_tests::/)) |
+          (binary(=rustango) & test(/^dynmodel::/)) |
           (binary(=rustango) & test(/^tenancy::migrate_v2::tests::/)) |
           (binary(=rustango) & test(/^tenancy::siblings::tests::/)) |
           (binary(=rustango) & test(/^sql::logins::live_tests::/)) |
