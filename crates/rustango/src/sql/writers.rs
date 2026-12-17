@@ -689,7 +689,14 @@ fn write_in_list(
     match list_bind(b.d, elements) {
         Some(ListBind::Array) => {
             b.sql.push_str(if negated { " <> ALL(" } else { " = ANY(" });
-            b.write_bind(SqlValue::Array(elements.to_vec()));
+            // A cached statement keeps the array type it was first bound
+            // with, and every int list shares this text: bind them as int8[].
+            let widened = elements.iter().map(|e| match e {
+                SqlValue::I16(n) => SqlValue::I64(i64::from(*n)),
+                SqlValue::I32(n) => SqlValue::I64(i64::from(*n)),
+                other => other.clone(),
+            });
+            b.write_bind(SqlValue::Array(widened.collect()));
             if let Some(BindCast::Always(ty)) = cast {
                 b.sql.push_str("::");
                 b.sql.push_str(ty);
