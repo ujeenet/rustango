@@ -8492,7 +8492,13 @@ async fn upgrade_from_0_69_runs_no_ddl(b: B) {
             .await
             .unwrap()
             .into_iter()
-            .filter(|r| !r.units().unwrap().is_empty())
+            // Data steps (the staff role seed) change no schema.
+            .filter(|r| {
+                r.units()
+                    .unwrap()
+                    .iter()
+                    .any(|u| u.kind != super::super::render::UnitKind::Data)
+            })
             .map(|r| r.app)
             .collect();
         // Only the email columns this build compiles have a system app.

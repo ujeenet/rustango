@@ -2309,14 +2309,19 @@ async fn a_tenancy_project_switches_and_behind_tenants_block() {
     }
 }
 
+/// A unit that changes the schema; data steps (the staff role seed) are not.
+fn is_ddl(u: &crate::migrate::v2::render::Unit) -> bool {
+    u.kind != crate::migrate::v2::render::UnitKind::Data
+}
+
 /// The system ledger here took over its framework tables: rows, and no
-/// unit in any of them.
+/// DDL unit in any of them.
 async fn no_system_ddl(pool: &Pool) {
     let rows = Ledger::system().rows(pool).await.unwrap();
     assert!(!rows.is_empty(), "no system rows");
     let ran: Vec<String> = rows
         .iter()
-        .filter(|r| !r.units().unwrap().is_empty())
+        .filter(|r| r.units().unwrap().iter().any(is_ddl))
         .map(|r| r.app.clone())
         .collect();
     assert!(ran.is_empty(), "system apps ran DDL: {ran:?}");

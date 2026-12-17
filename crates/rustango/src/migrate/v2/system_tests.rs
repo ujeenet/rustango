@@ -163,6 +163,10 @@ const SHIPPED_CHECKSUMS: &[(&str, &str)] = &[
         "1964a19e3e3ca653651c14eeab056ee2b12ec8029caed592805f9209b841643f",
     ),
     (
+        "rustango_admin_staff",
+        "1e86f288c242f5e8ae4fb4705fd9d431c9ec382283fe3b223d3a39ed4ef0c5f7",
+    ),
+    (
         "rustango_admin_user",
         "ca28f716778999bd43bc16554539fcab78c1a5833ea78ca651c27cb9e25f3831",
     ),

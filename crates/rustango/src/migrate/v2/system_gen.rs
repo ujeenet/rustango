@@ -157,7 +157,7 @@ fn staff_role_seed() -> Vec<Value> {
     let perms = "{{t:rustango_admin_role_permissions}}";
     let role_up = format!(
         "INSERT INTO {roles} ({{{{c:name}}}}, {{{{c:description}}}}, {{{{c:managed}}}}) \
-         SELECT '{role}', 'May enter the admin; other roles say what they see.', TRUE \
+         SELECT '{role}', 'May enter the admin. Other roles say what they see.', TRUE \
          WHERE NOT EXISTS (SELECT 1 FROM {roles} WHERE {{{{c:name}}}} = '{role}')"
     );
     let perm_up = format!(
