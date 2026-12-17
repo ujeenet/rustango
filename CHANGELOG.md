@@ -4,13 +4,23 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `admin-staff`: non-superuser logins for the bare admin, limited by roles and per-user permissions in four tables of their own (system app `rustango_admin_staff`, which seeds a managed `staff` role). `Builder::console_access` picks who signs in, `Builder::staff_tables` opens admin-only tables to staff; a denial beats every role.
+- `create-admin-role`, `grant-admin-role`, `revoke-admin-role`, `list-admin-roles`, and `create-admin --role`.
+- `Actor::AdminUser` names a bare-admin session to object-permission hooks. `GrantRefusal::UnknownCodename` refuses a codename the admin does not know; the permission forms offer a picker.
+
 ### Changed
 
+- A write a scoped user may not make answers 403 naming `{table}.{action}` instead of a read-only page.
+- A bare-admin sign-in the access rule refuses gets no session; the login form says why.
+- The bare admin's login page shows a message for an SSO `?sso_error=` redirect.
 - Both admins answer 403 naming `{table}.view` when a signed-in user may use the admin but not view a table it serves; unserved tables, admin-only tables other than the grant tables, and models without permissions stay 404. `AdminError::MissingPermission` is new.
 - `ConsoleAccess` lives at `admin::access` (still re-exported at `tenancy::admin`), with `ACCESS_ADMIN_CODENAME`. The admin's 403 page says which permission is missing, or that only superusers may enter.
 
 ### Security
 
+- `ConsoleAccess::AnyActiveUser` on a session-auth admin panics at `build()` on the prod tier.
 - An admin request that reached a handler without its gate's grant acts as nobody to object-permission hooks, never as the open admin.
 
 ## [0.96.0] — 2026-12-16

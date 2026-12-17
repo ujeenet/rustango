@@ -202,7 +202,7 @@ pub use executor::{
 // For the framework modules that open joined writes or read through the executor.
 #[allow(unused_imports)]
 pub(crate) use executor::WriteTx;
-#[cfg(feature = "tenancy")]
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 pub(crate) use executor::{run_on, RowRef};
 #[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) use executor::{select_one_row_as_json_tx, select_rows_as_json_tx};

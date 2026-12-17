@@ -867,6 +867,14 @@ pub(crate) fn render_form_with_inlines_and_picker(
             .collect()
     };
 
+    // A staff grant names a codename from a list, never free text.
+    #[cfg(feature = "admin-staff")]
+    let codename_picker = (crate::auth::grants::is_grant_table(model.table)
+        == Some(crate::auth::grants::HolderKind::AdminUser))
+    .then(|| state.codename_catalog());
+    #[cfg(not(feature = "admin-staff"))]
+    let codename_picker: Option<std::collections::BTreeSet<String>> = None;
+
     let row_for_field = |f: &'static FieldSchema| -> serde_json::Value {
         let is_secret = is_secret_field(&admin_cfg, f);
         let new_default = (prefill.is_none() && !pk_locked)
@@ -936,6 +944,8 @@ pub(crate) fn render_form_with_inlines_and_picker(
         } else if is_secret {
             // Required only on create: an empty edit keeps the stored value.
             render::render_secret_input(&shown, lock_input, !pk_locked)
+        } else if let Some(known) = codename_picker.as_ref().filter(|_| f.column == "codename") {
+            render::render_codename_picker(&shown, value, lock_input, known)
         } else {
             render::render_input_with_widget(&shown, value, lock_input, widget_override)
         };

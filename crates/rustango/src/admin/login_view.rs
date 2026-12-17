@@ -89,7 +89,19 @@ async fn login_form(
     let query: std::collections::HashMap<String, String> =
         serde_urlencoded::from_str(uri.query().unwrap_or("")).unwrap_or_default();
     let next = crate::auth::decorators::extract_next(&query);
-    login_page(&state, &extensions, &headers, None, false, next.as_deref()).await
+    let error = query.get("sso_error").and_then(|c| sso_error_message(c));
+    login_page(&state, &extensions, &headers, error, false, next.as_deref()).await
+}
+
+/// What the login page says for an SSO redirect's `?sso_error=` code.
+fn sso_error_message(code: &str) -> Option<&'static str> {
+    match code {
+        "noaccess" => Some("Your account has no access to the admin."),
+        "callback" | "config" | "denied" | "disabled" | "expired" | "handshake" | "nouser" => {
+            Some("Single sign-on did not complete. Try again or sign in with your password.")
+        }
+        _ => None,
+    }
 }
 
 /// Render the login page and seed a double-submit CSRF token. The GET
@@ -501,7 +513,7 @@ async fn login_submit(
                 } else {
                     attempt.failed().await;
                     let source = crate::orm::audit::AuditSource::User { id: id.to_string() };
-                    totp_audit_as(&state, id, source, "totp_failed").await;
+                    account_audit_as(&state, id, source, "totp_failed").await;
                 }
                 send_user_login_failed(UserLoginFailedContext {
                     source: "admin",
@@ -523,8 +535,26 @@ async fn login_submit(
         }
     }
 
-    // A successful login clears the failure counter and any lock.
+    // The right credential: the counter clears, but no cookie without access.
     attempt.succeeded().await;
+    if let Err(refused) = sign_in_access(&state, id, is_superuser).await {
+        send_user_login_failed(UserLoginFailedContext {
+            source: "admin",
+            attempted_username: Some(form.username.clone()),
+            reason: AuthFailureReason::NoAccess,
+            request: meta.clone(),
+            tenant: state.config.tenant.clone(),
+        })
+        .await;
+        return login_response(
+            &state,
+            &extensions,
+            &headers,
+            Some(&refused.message()),
+            form.next.as_deref(),
+        )
+        .await;
+    }
     let stored_hash = &crate::auth::passwords::store_upgrade(
         &state.pool,
         AdminUser::SCHEMA,
@@ -1041,12 +1071,11 @@ async fn totp_enroll_submit(
 /// An audit row for a TOTP change on the signed-in user's own entry.
 #[cfg(feature = "totp")]
 async fn totp_audit(state: &AppState, session: &AdminSession, user_id: i64, action: &str) {
-    totp_audit_as(state, user_id, session.actor(), action).await;
+    account_audit_as(state, user_id, session.actor(), action).await;
 }
 
-/// [`totp_audit`] before a session exists: the login's code step.
-#[cfg(feature = "totp")]
-async fn totp_audit_as(
+/// An action row on admin user `user_id`'s entry, before a session exists.
+async fn account_audit_as(
     state: &AppState,
     user_id: i64,
     source: crate::orm::audit::AuditSource,
@@ -1060,7 +1089,7 @@ async fn totp_audit_as(
         serde_json::json!({ "action": action }),
     );
     if let Err(e) = crate::orm::audit::emit_security(&state.pool, &entry).await {
-        tracing::warn!(target: "rustango::admin", error = %e, action, "totp audit entry");
+        tracing::warn!(target: "rustango::admin", error = %e, action, "account audit entry");
     }
 }
 
@@ -1265,20 +1294,18 @@ pub(crate) async fn require_session(
                     .into_response()
             }
         }
-        // Only superusers have a holder here yet; anyone else is refused.
-        let grant = if session.is_superuser {
-            super::access::resolve(
-                gate.access,
-                super::access::SignedIn::Superuser,
-                request.extensions_mut(),
-                &gate.pool,
-            )
-            .await
-        } else {
-            Err(super::access::AccessRefused::by_rule(gate.access))
-        };
+        let grant = admin_access(
+            gate.access,
+            session.is_superuser,
+            session.user_id,
+            request.extensions_mut(),
+            &gate.pool,
+        )
+        .await;
         let grant = match grant {
             Ok(g) => g,
+            #[cfg(feature = "admin-staff")]
+            Err(super::access::AccessRefused::Unavailable(e)) => return unavailable(&e),
             // Render a 403 here instead of redirecting to /login. A
             // redirect would loop: login, 403, login again.
             Err(refused) => {
@@ -1299,6 +1326,83 @@ pub(crate) async fn require_session(
     // No valid session: bounce to the login form with a 303 See Other,
     // so the browser follows with a GET.
     gate.login_redirect(&request)
+}
+
+/// What `rule` lets a bare-admin user do: a superuser everything; anyone
+/// else their staff grants (`admin-staff`), else nothing.
+pub(crate) async fn admin_access(
+    rule: super::access::ConsoleAccess,
+    is_superuser: bool,
+    user_id: Option<i64>,
+    ext: &mut axum::http::Extensions,
+    pool: &crate::sql::Pool,
+) -> Result<super::access::AdminGrant, super::access::AccessRefused> {
+    use super::access::{resolve, AccessRefused, SignedIn};
+    let who = if is_superuser {
+        Some(SignedIn::Superuser)
+    } else {
+        staff_login(user_id)
+    };
+    match who {
+        Some(who) => resolve(rule, who, ext, pool).await,
+        None => Err(AccessRefused::by_rule(rule)),
+    }
+}
+
+/// Whether the access rule lets `id` sign in, asked after the password and
+/// the code; a refusal leaves an audit row on the account.
+pub(crate) async fn sign_in_access(
+    state: &AppState,
+    id: i64,
+    is_superuser: bool,
+) -> Result<(), super::access::AccessRefused> {
+    let rule = state.config.access.rule();
+    let mut ext = axum::http::Extensions::new();
+    let refused = match admin_access(rule, is_superuser, Some(id), &mut ext, &state.pool).await {
+        Ok(_) => return Ok(()),
+        Err(refused) => refused,
+    };
+    let source = crate::orm::audit::AuditSource::User { id: id.to_string() };
+    account_audit_as(state, id, source, "sign_in_refused").await;
+    Err(refused)
+}
+
+/// A non-superuser admin user, held to their staff grants.
+#[cfg(feature = "admin-staff")]
+fn staff_login(user_id: Option<i64>) -> Option<super::access::SignedIn> {
+    let id = crate::core::UserId::new(user_id?);
+    Some(super::access::SignedIn::Staff(
+        crate::auth::grants::Holder::AdminUser(id),
+    ))
+}
+
+/// Without `admin-staff` only superusers sign in.
+#[cfg(not(feature = "admin-staff"))]
+fn staff_login(_: Option<i64>) -> Option<super::access::SignedIn> {
+    None
+}
+
+/// A grant read that failed: 503, naming the migration when the staff tables are missing.
+#[cfg(feature = "admin-staff")]
+fn unavailable(e: &crate::auth::grants::ReadError) -> Response {
+    let missing = match e {
+        crate::auth::grants::ReadError::Exec(e) => super::errors::missing_table(e),
+        #[allow(unreachable_patterns)]
+        _ => None,
+    };
+    match missing {
+        Some(table) => tracing::error!(
+            target: "rustango::admin",
+            table = %table,
+            "the admin-staff tables are missing: run `migrate` (system app `rustango_admin_staff`)",
+        ),
+        None => tracing::error!(target: "rustango::admin", error = %e, "admin access unreadable"),
+    }
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "admin temporarily unavailable",
+    )
+        .into_response()
 }
 
 /// The browser-facing URL of an inner `uri` under `prefix`. The inner root

@@ -6834,6 +6834,7 @@ per_backend!(
     a_view_is_not_read_as_a_table,
     a_hand_added_column_gets_its_missing_index,
     upgrade_from_0_69_runs_no_ddl,
+    the_staff_seed_grants_only_the_managed_staff_role,
     a_v1_upgrade_copies_joined_at,
     cli_apply_stops_on_a_shutdown,
     a_targeted_apply_resumes_a_stopped_file,
@@ -8471,6 +8472,39 @@ fn rustango_v1_system_chain(root: &Path, without: &[&str]) {
     }
 }
 
+/// The staff seed grants `auth.access_admin` only to the managed role named
+/// exactly `staff`: a hand-made `staff` or a managed `Staff` gets nothing.
+async fn the_staff_seed_grants_only_the_managed_staff_role(b: B) {
+    #[cfg(not(feature = "admin-staff"))]
+    let _ = b;
+    #[cfg(feature = "admin-staff")]
+    for (name, managed) in [("staff", false), ("Staff", true)] {
+        use crate::admin::staff::{AdminRole, AdminRolePermission};
+        use crate::sql::FetcherPool as _;
+        let Some(db) = fresh(b).await else { return };
+        let pool = &db.pool;
+        crate::admin::staff::ensure_tables(pool).await.unwrap();
+        // Admin roles are audited.
+        crate::orm::audit::ensure_table(pool).await.unwrap();
+        let mut role = AdminRole::new(name, "");
+        role.managed = managed;
+        role.insert(pool).await.unwrap();
+        let (_root, dir) = project();
+        migrate(pool, &dir, &opts())
+            .await
+            .unwrap_or_else(|e| panic!("{b:?} {name}: {e}"));
+        let held: Vec<String> = AdminRolePermission::objects()
+            .filter("role_id", *role.id.get().unwrap())
+            .fetch(pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|p| p.codename)
+            .collect();
+        assert!(held.is_empty(), "{b:?}: `{name}` (managed: {managed}) got {held:?}");
+    }
+}
+
 /// The 0.69.0 upgrade (13.1 row 7): adopt, then the first v2 run takes over
 /// every framework table with no DDL on a database built with every
 /// feature; one built without `sso`/`admin-sso` gets just those columns
@@ -8492,7 +8526,13 @@ async fn upgrade_from_0_69_runs_no_ddl(b: B) {
             .await
             .unwrap()
             .into_iter()
-            .filter(|r| !r.units().unwrap().is_empty())
+            // Data steps (the staff role seed) change no schema.
+            .filter(|r| {
+                r.units()
+                    .unwrap()
+                    .iter()
+                    .any(|u| u.kind != super::super::render::UnitKind::Data)
+            })
             .map(|r| r.app)
             .collect();
         // Only the email columns this build compiles have a system app.

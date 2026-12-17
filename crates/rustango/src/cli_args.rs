@@ -67,7 +67,7 @@ impl Parsed {
     }
 
     /// Every value given for `flag`, in order.
-    fn values(&self, flag: &str) -> Vec<&str> {
+    pub(crate) fn values(&self, flag: &str) -> Vec<&str> {
         self.values
             .iter()
             .filter(|(f, _)| f == flag)

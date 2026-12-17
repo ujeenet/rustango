@@ -1,0 +1,797 @@
+//! Staff logins on the bare admin, on every backend: the access rule at
+//! sign-in and per request, codename-scoped pages, admin-only tables, the
+//! anti-escalation rule on the staff grant tables, and the CLI verbs.
+
+#![cfg(all(
+    any(feature = "postgres", feature = "mysql", feature = "sqlite"),
+    feature = "admin-staff",
+    feature = "testkit"
+))]
+
+use std::path::Path;
+
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt;
+use rustango::admin::access::ConsoleAccess;
+use rustango::admin::staff::{AdminRole, AdminRolePermission, AdminUserPermission, AdminUserRole};
+use rustango::admin::AdminUser;
+use rustango::sql::{Auto, FetcherPool as _, Pool};
+use rustango::{tri_dialect_test, Model};
+use tower::ServiceExt as _;
+
+const PASSWORD: &str = "admin-staff-tri-pw-1";
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "ast_note", audit(track = "body"), admin(actions = "delete_selected"))]
+#[allow(dead_code)]
+pub struct Note {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub body: String,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "ast_secret")]
+#[allow(dead_code)]
+pub struct Secret {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub body: String,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "ast_shelf", admin(actions = "delete_selected"))]
+#[allow(dead_code)]
+pub struct Shelf {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub name: String,
+}
+
+/// Goes with its shelf.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "ast_book")]
+#[allow(dead_code)]
+pub struct Book {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(fk = "ast_shelf", on = "id", on_delete = "cascade")]
+    pub shelf_id: i64,
+    #[rustango(max_length = 32)]
+    pub title: String,
+}
+
+rustango::register_admin_inline!(parent = "ast_shelf", child = "ast_book", fk = "shelf_id", extra = 1,);
+
+rustango::register_admin_view!(
+    "ast_note",
+    "report",
+    axum::http::Method::GET,
+    "Report",
+    |_pool, _req| async move {
+        use axum::response::{Html, IntoResponse};
+        Html("<p>ast report</p>").into_response()
+    },
+    perm = "report",
+);
+
+async fn setup(pool: &Pool) {
+    use rustango::testkit::matrix::{drop_table, fresh_table};
+    // Shared with other suites: create what is missing, never drop.
+    rustango::testkit::migrate_framework(pool)
+        .await
+        .expect("framework tables");
+    rustango::testkit::add_missing_columns::<AdminUser>(pool)
+        .await
+        .expect("admin user columns");
+    rustango::orm::audit::ensure_table(pool)
+        .await
+        .expect("audit table");
+    #[cfg(feature = "totp")]
+    rustango::admin::totp_store::ensure_table(pool)
+        .await
+        .expect("totp table");
+    fresh_table::<Note>(pool).await;
+    fresh_table::<Secret>(pool).await;
+    drop_table(pool, "ast_book").await;
+    fresh_table::<Shelf>(pool).await;
+    fresh_table::<Book>(pool).await;
+}
+
+/// Unique per run: the shared tables keep earlier runs' rows.
+fn unique(prefix: &str) -> String {
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    format!("{prefix}{n}")
+}
+
+fn secret() -> rustango::auth::signed_cookie::SessionSecret {
+    rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![9u8; 32])
+}
+
+fn builder(pool: &Pool) -> rustango::admin::Builder {
+    rustango::admin::Builder::new(pool.clone())
+        .admin_prefix("")
+        .with_session_auth(secret())
+}
+
+fn staff_app(pool: &Pool) -> Router {
+    builder(pool)
+        .console_access(ConsoleAccess::AccessAdmin)
+        .build()
+}
+
+async fn user(pool: &Pool, prefix: &str, superuser: bool) -> AdminUser {
+    let mut u = AdminUser::new_with_password(unique(prefix), PASSWORD, superuser).unwrap();
+    u.insert(pool).await.expect("admin user");
+    // The shared database may hold another suite's SSO link to this reused id.
+    #[cfg(feature = "sso")]
+    rustango::auth::sso::SsoLink::objects()
+        .filter("user_id", id_of(&u))
+        .delete_on(pool)
+        .await
+        .expect("stray sso links");
+    u
+}
+
+fn id_of(u: &AdminUser) -> i64 {
+    *u.id.get().expect("pk")
+}
+
+/// A role holding `codenames`, with `u` in it.
+async fn role_for(pool: &Pool, u: &AdminUser, codenames: &[&str]) -> i64 {
+    let mut role = AdminRole::new(unique("role"), "");
+    role.insert(pool).await.expect("role");
+    let rid = *role.id.get().expect("pk");
+    for c in codenames {
+        AdminRolePermission::new(rid, *c)
+            .insert(pool)
+            .await
+            .expect("role perm");
+    }
+    AdminUserRole::new(id_of(u), rid)
+        .insert(pool)
+        .await
+        .expect("membership");
+    rid
+}
+
+/// `u` with `auth.access_admin` and `codenames`.
+async fn staff(pool: &Pool, prefix: &str, codenames: &[&str]) -> AdminUser {
+    let u = user(pool, prefix, false).await;
+    let mut all = vec!["auth.access_admin"];
+    all.extend_from_slice(codenames);
+    role_for(pool, &u, &all).await;
+    u
+}
+
+struct Reply {
+    status: StatusCode,
+    body: String,
+    session: Option<String>,
+}
+
+async fn send(app: &Router, method: &str, uri: &str, form: &str, cookie: &str) -> Reply {
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::COOKIE, format!("rustango_csrf=t; {cookie}"))
+                .header("x-csrf-token", "t")
+                .header(header::ACCEPT, "text/html")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(form.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = res.status();
+    let session = res
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with("rustango_admin_session=") && !v.contains("Max-Age=0"))
+        .map(|v| v.split(';').next().unwrap().to_owned());
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let body = String::from_utf8_lossy(&bytes)
+        .replace("&#96;", "`")
+        .replace("&#x60;", "`");
+    Reply {
+        status,
+        body,
+        session,
+    }
+}
+
+async fn sign_in(app: &Router, u: &AdminUser) -> Reply {
+    let form = format!("_csrf=t&username={}&password={PASSWORD}", u.username);
+    send(app, "POST", "/login", &form, "").await
+}
+
+async fn login(app: &Router, u: &AdminUser) -> String {
+    let r = sign_in(app, u).await;
+    r.session
+        .unwrap_or_else(|| panic!("no session cookie: {} {}", r.status, r.body))
+}
+
+async fn get(app: &Router, uri: &str, cookie: &str) -> Reply {
+    send(app, "GET", uri, "", cookie).await
+}
+
+async fn note(pool: &Pool, body: &str) -> i64 {
+    let mut n = Note {
+        id: Auto::default(),
+        body: body.into(),
+    };
+    n.insert(pool).await.expect("note");
+    *n.id.get().expect("pk")
+}
+
+async fn manage(pool: &Pool, args: &[&str]) -> Result<String, rustango::migrate::MigrateError> {
+    let mut out = Vec::new();
+    let args = args.iter().map(|s| (*s).to_owned());
+    rustango::manage::migrate::run_with_writer(pool, Path::new("./migrations"), args, &mut out)
+        .await?;
+    Ok(String::from_utf8(out).unwrap())
+}
+
+/// Without `console_access`, a staff user holding `auth.access_admin`
+/// gets no session: the bare admin stays superuser-only.
+async fn strict_default_refuses_staff(pool: &Pool) {
+    let alice = staff(pool, "strict", &["ast_note.view"]).await;
+    let r = sign_in(&builder(pool).build(), &alice).await;
+    assert!(r.session.is_none(), "{} {}", r.status, r.body);
+    assert!(r.body.contains("only superusers"), "{}", r.body);
+    // The same user under the rule signs in.
+    login(&staff_app(pool), &alice).await;
+}
+
+/// Without `auth.access_admin` no cookie, and the form names it; with it,
+/// the index lists exactly the models the user may view.
+async fn access_admin_needs_the_codename(pool: &Pool) {
+    let bob = user(pool, "noaccess", false).await;
+    role_for(pool, &bob, &["ast_note.view"]).await;
+    let app = staff_app(pool);
+    let r = sign_in(&app, &bob).await;
+    assert!(r.session.is_none(), "{} {}", r.status, r.body);
+    assert!(r.body.contains("the auth.access_admin permission"), "{}", r.body);
+
+    let carol = staff(pool, "access", &["ast_note.view"]).await;
+    let cookie = login(&app, &carol).await;
+    let index = get(&app, "/", &cookie).await;
+    assert_eq!(index.status, StatusCode::OK, "{}", index.body);
+    assert!(index.body.contains("/ast_note"), "{}", index.body);
+    for hidden in ["/ast_secret", "/ast_shelf", "/rustango_admin_users"] {
+        assert!(!index.body.contains(hidden), "{hidden} shown: {}", index.body);
+    }
+}
+
+/// A staff user with nothing shared sees the empty state, not "no models".
+async fn nothing_shared_shows_the_empty_state(pool: &Pool) {
+    let dave = staff(pool, "empty", &[]).await;
+    let app = staff_app(pool);
+    let cookie = login(&app, &dave).await;
+    let index = get(&app, "/", &cookie).await;
+    assert_eq!(index.status, StatusCode::OK);
+    assert!(
+        index.body.contains("No models are shared with you yet"),
+        "{}",
+        index.body
+    );
+}
+
+/// Every direct hit without the codename is a 403 naming it.
+async fn direct_hits_name_the_missing_codename(pool: &Pool) {
+    let n = note(pool, "n").await;
+    let erin = staff(pool, "direct", &["ast_note.view"]).await;
+    let app = staff_app(pool);
+    let c = login(&app, &erin).await;
+    let cases = [
+        ("GET", "/ast_secret".to_owned(), String::new(), "ast_secret.view"),
+        ("GET", "/ast_secret/1".to_owned(), String::new(), "ast_secret.view"),
+        ("GET", "/ast_note/new".to_owned(), String::new(), "ast_note.add"),
+        ("POST", "/ast_note".to_owned(), "body=x".to_owned(), "ast_note.add"),
+        ("POST", format!("/ast_note/{n}"), "body=x".to_owned(), "ast_note.change"),
+        ("POST", format!("/ast_note/{n}/delete"), String::new(), "ast_note.delete"),
+        (
+            "POST",
+            "/ast_note/__action".to_owned(),
+            format!("action=delete_selected&_selected={n}"),
+            "ast_note.delete",
+        ),
+        ("GET", "/ast_note/report".to_owned(), String::new(), "report"),
+    ];
+    for (method, uri, form, codename) in cases {
+        let r = send(&app, method, &uri, &form, &c).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{method} {uri}: {}", r.body);
+        if codename != "report" {
+            assert!(r.body.contains(codename), "{method} {uri}: {}", r.body);
+        }
+    }
+    let notes = Note::objects().fetch(pool).await.expect("notes");
+    assert_eq!(notes.len(), 1, "a refused write wrote");
+    assert_eq!(notes[0].body, "n");
+}
+
+/// Admin-only tables are not staff tables: the admin users stay hidden
+/// whatever a role grants, until `staff_tables` lists them.
+async fn admin_only_tables_stay_hidden(pool: &Pool) {
+    let frank = staff(
+        pool,
+        "adminonly",
+        &[
+            "rustango_admin_users.view",
+            "rustango_admin_users.change",
+        ],
+    )
+    .await;
+    let app = staff_app(pool);
+    let c = login(&app, &frank).await;
+    let r = get(&app, "/rustango_admin_users", &c).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    // Escalation by editing their own superuser flag: hidden, so not written.
+    let me = id_of(&frank);
+    let form = format!("username={}&is_superuser=on&active=on", frank.username);
+    let r = send(&app, "POST", &format!("/rustango_admin_users/{me}"), &form, &c).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    let after = reload(pool, &frank.username).await;
+    assert!(!after.is_superuser, "staff made themselves superuser");
+
+    let opened = builder(pool)
+        .console_access(ConsoleAccess::AccessAdmin)
+        .staff_tables(["rustango_admin_users"])
+        .build();
+    let c = login(&opened, &frank).await;
+    let r = get(&opened, "/rustango_admin_users", &c).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    // Reachable without the codename: 403 naming it; unreachable: 404.
+    let gil = staff(pool, "reach", &["ast_note.view"]).await;
+    let c = login(&opened, &gil).await;
+    let r = get(&opened, "/rustango_admin_users", &c).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    assert!(r.body.contains("rustango_admin_users.view"), "{}", r.body);
+    let c = login(&app, &gil).await;
+    let r = get(&app, "/rustango_admin_users", &c).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+}
+
+/// Audit cleanup trims every table's rows: superuser-only for staff,
+/// whatever codename they hold.
+async fn staff_never_clean_the_audit_log(pool: &Pool) {
+    let lee = staff(
+        pool,
+        "cleaner",
+        &[
+            rustango::orm::audit::VIEW_CODENAME,
+            rustango::orm::audit::DELETE_CODENAME,
+        ],
+    )
+    .await;
+    let app = staff_app(pool);
+    let c = login(&app, &lee).await;
+    assert_eq!(get(&app, "/__audit", &c).await.status, StatusCode::OK);
+    let r = send(&app, "POST", "/__audit/cleanup", "mode=keep_last&keep=0", &c).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+}
+
+/// An SSO refusal lands on the login page with a message, not a bare form.
+async fn sso_errors_show_on_the_login_page(pool: &Pool) {
+    let app = staff_app(pool);
+    let r = get(&app, "/login?sso_error=noaccess", "").await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("no access to the admin"), "{}", r.body);
+    let r = get(&app, "/login?sso_error=bogus", "").await;
+    assert!(!r.body.contains("role=\"alert\""), "{}", r.body);
+}
+
+async fn reload(pool: &Pool, username: &str) -> AdminUser {
+    AdminUser::objects()
+        .filter("username", username)
+        .fetch(pool)
+        .await
+        .expect("admins")
+        .into_iter()
+        .next()
+        .expect("admin row")
+}
+
+/// The staff grant tables follow the anti-escalation rule: no codename the
+/// grantor lacks, never their own grants, never a managed role.
+async fn staff_cannot_escalate(pool: &Pool) {
+    let grant_tables = [
+        "rustango_admin_roles",
+        "rustango_admin_role_permissions",
+        "rustango_admin_user_roles",
+        "rustango_admin_user_permissions",
+    ];
+    let mut codenames = vec!["ast_note.view".to_owned()];
+    for t in grant_tables {
+        for a in ["view", "add", "change", "delete"] {
+            codenames.push(format!("{t}.{a}"));
+        }
+    }
+    let refs: Vec<&str> = codenames.iter().map(String::as_str).collect();
+    let gina = staff(pool, "escalate", &refs).await;
+    let other = user(pool, "victim", false).await;
+    let app = staff_app(pool);
+    let c = login(&app, &gina).await;
+    let mut target = AdminRole::new(unique("target"), "");
+    target.insert(pool).await.expect("role");
+    let target = *target.id.get().unwrap();
+
+    // (i) a codename gina lacks, to another user and to a role.
+    let r = send(
+        &app,
+        "POST",
+        "/rustango_admin_user_permissions",
+        &format!("user_id={}&codename=ast_secret.view&granted=on", id_of(&other)),
+        &c,
+    )
+    .await;
+    refused(&r, "you do not hold");
+    let r = send(
+        &app,
+        "POST",
+        "/rustango_admin_role_permissions",
+        &format!("role_id={target}&codename=ast_secret.view"),
+        &c,
+    )
+    .await;
+    refused(&r, "you do not hold");
+
+    // (ii) her own grants: a codename she holds is still her own change.
+    let r = send(
+        &app,
+        "POST",
+        "/rustango_admin_user_permissions",
+        &format!("user_id={}&codename=ast_note.view&granted=on", id_of(&gina)),
+        &c,
+    )
+    .await;
+    refused(&r, "your own");
+    let r = send(
+        &app,
+        "POST",
+        "/rustango_admin_user_roles",
+        &format!("user_id={}&role_id={target}", id_of(&gina)),
+        &c,
+    )
+    .await;
+    refused(&r, "your own");
+
+    // (iii) a managed role: no rename, no delete.
+    let mut managed = AdminRole::new(unique("managed"), "");
+    managed.managed = true;
+    managed.insert(pool).await.expect("managed role");
+    let mid = *managed.id.get().unwrap();
+    let r = send(
+        &app,
+        "POST",
+        &format!("/rustango_admin_roles/{mid}"),
+        &format!("name={}x&description=&managed=on", managed.name),
+        &c,
+    )
+    .await;
+    refused(&r, "managed role");
+    let r = send(&app, "POST", &format!("/rustango_admin_roles/{mid}/delete"), "", &c).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    assert!(r.body.contains("managed role"), "{}", r.body);
+
+    let rows = AdminUserPermission::objects()
+        .filter("user_id", id_of(&other))
+        .fetch(pool)
+        .await
+        .unwrap();
+    assert!(rows.is_empty(), "a refused grant was written");
+    let roles = AdminRole::objects().filter("id", mid).fetch(pool).await.unwrap();
+    assert_eq!(roles.len(), 1, "a managed role was deleted");
+    assert_eq!(roles[0].name, managed.name);
+
+    // The control: a codename she holds, to someone else, passes.
+    let r = send(
+        &app,
+        "POST",
+        "/rustango_admin_user_permissions",
+        &format!("user_id={}&codename=ast_note.view&granted=on", id_of(&other)),
+        &c,
+    )
+    .await;
+    assert!(r.status.is_redirection(), "{} {}", r.status, r.body);
+}
+
+/// A refused grant write: the form again with why, never a redirect.
+fn refused(r: &Reply, why: &str) {
+    assert!(!r.status.is_redirection(), "{} {}", r.status, r.body);
+    assert!(r.body.contains(why), "{why}: {}", r.body);
+}
+
+/// A codename no served model has is refused on a grant write, even by a superuser.
+async fn unknown_codename_is_refused(pool: &Pool) {
+    let root = user(pool, "root", true).await;
+    let other = user(pool, "typo", false).await;
+    let app = staff_app(pool);
+    let c = login(&app, &root).await;
+    let form = format!("user_id={}&codename=ast_nope.view&granted=on", id_of(&other));
+    let r = send(&app, "POST", "/rustango_admin_user_permissions", &form, &c).await;
+    refused(&r, "not a permission this admin knows");
+    // The picker lists what is known, never free text.
+    let r = get(&app, "/rustango_admin_user_permissions/new", &c).await;
+    assert!(r.body.contains(r#"<select name="codename""#), "{}", r.body);
+    assert!(r.body.contains(r#"value="ast_note.view""#), "{}", r.body);
+}
+
+/// A per-user denial wins over a role that grants the codename.
+async fn a_denial_wins(pool: &Pool) {
+    let hank = staff(pool, "deny", &["ast_note.view"]).await;
+    let app = staff_app(pool);
+    let c = login(&app, &hank).await;
+    assert_eq!(get(&app, "/ast_note", &c).await.status, StatusCode::OK);
+    AdminUserPermission::new(id_of(&hank), "ast_note.view", false)
+        .insert(pool)
+        .await
+        .unwrap();
+    let r = get(&app, "/ast_note", &c).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+}
+
+/// A revoke, a deactivation and a demotion apply on the next request.
+async fn changes_apply_on_the_next_request(pool: &Pool) {
+    let ivy = staff(pool, "revoke", &["ast_note.view"]).await;
+    let app = staff_app(pool);
+    let c = login(&app, &ivy).await;
+    assert_eq!(get(&app, "/ast_note", &c).await.status, StatusCode::OK);
+    let perms = AdminRolePermission::objects()
+        .filter("codename", "ast_note.view")
+        .fetch(pool)
+        .await
+        .unwrap();
+    let mine: Vec<i64> = AdminUserRole::objects()
+        .filter("user_id", id_of(&ivy))
+        .fetch(pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| m.role_id)
+        .collect();
+    for p in perms.iter().filter(|p| mine.contains(&p.role_id)) {
+        p.delete(pool).await.unwrap();
+    }
+    assert_eq!(get(&app, "/ast_note", &c).await.status, StatusCode::FORBIDDEN);
+
+    manage(pool, &["set-admin-active", &ivy.username, "--off"])
+        .await
+        .unwrap();
+    assert!(get(&app, "/", &c).await.status.is_redirection());
+
+    // A demoted superuser holds only their grants from the next request.
+    let jay = user(pool, "demoted", true).await;
+    let c = login(&app, &jay).await;
+    assert_eq!(get(&app, "/ast_secret", &c).await.status, StatusCode::OK);
+    let mut demoted = reload(pool, &jay.username).await;
+    demoted.is_superuser = false;
+    demoted.save(pool).await.unwrap();
+    let r = get(&app, "/", &c).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    assert!(r.body.contains("auth.access_admin"), "{}", r.body);
+}
+
+/// Deleting an admin user deletes their grant rows (FK cascade).
+async fn deleting_a_user_drops_their_grants(pool: &Pool) {
+    let kim = staff(pool, "cascade", &["ast_note.view"]).await;
+    AdminUserPermission::new(id_of(&kim), "ast_note.view", true)
+        .insert(pool)
+        .await
+        .unwrap();
+    kim.delete(pool).await.unwrap();
+    let roles = AdminUserRole::objects()
+        .filter("user_id", id_of(&kim))
+        .fetch(pool)
+        .await
+        .unwrap();
+    let perms = AdminUserPermission::objects()
+        .filter("user_id", id_of(&kim))
+        .fetch(pool)
+        .await
+        .unwrap();
+    assert!(roles.is_empty() && perms.is_empty(), "grants outlived their user");
+}
+
+/// Codenames compare exactly: `AST_NOTE.view` is not `ast_note.view`,
+/// whatever the column's collation.
+async fn codenames_compare_case_exactly(pool: &Pool) {
+    let lee = staff(pool, "case", &["AST_NOTE.view"]).await;
+    let app = staff_app(pool);
+    let c = login(&app, &lee).await;
+    let r = get(&app, "/ast_note", &c).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+}
+
+/// The later of `with_user_perms` and `console_access` decides.
+async fn the_later_access_call_wins(pool: &Pool) {
+    let mo = staff(pool, "lastwins", &["ast_note.view"]).await;
+    let fixed_last = builder(pool)
+        .console_access(ConsoleAccess::AccessAdmin)
+        .with_user_perms(["ast_note.view".to_owned()])
+        .build();
+    let r = sign_in(&fixed_last, &mo).await;
+    assert!(r.session.is_none(), "fixed perms admit superusers only");
+    let rule_last = builder(pool)
+        .with_user_perms(["ast_note.view".to_owned()])
+        .console_access(ConsoleAccess::AccessAdmin)
+        .build();
+    let c = login(&rule_last, &mo).await;
+    assert_eq!(get(&rule_last, "/ast_note", &c).await.status, StatusCode::OK);
+}
+
+/// Under a staff login, a hidden child shows in no inline, a delete that
+/// would cascade into it is refused, and the audit feed lists none of its rows.
+async fn hidden_tables_do_not_leak(pool: &Pool) {
+    let mut shelf = Shelf {
+        id: Auto::default(),
+        name: "s".into(),
+    };
+    shelf.insert(pool).await.unwrap();
+    let sid = *shelf.id.get().unwrap();
+    let mut book = Book {
+        id: Auto::default(),
+        shelf_id: sid,
+        title: "leaky-title-4242".into(),
+    };
+    book.insert(pool).await.unwrap();
+    for (table, marker) in [
+        ("ast_shelf", "leak-probe-visible"),
+        ("ast_secret", "leak-probe-secret"),
+        ("rustango_admin_users", "leak-probe-admin"),
+    ] {
+        let probe = rustango::orm::audit::PendingEntry::new(
+            table,
+            "77".to_owned(),
+            rustango::orm::audit::AuditOp::Create,
+            rustango::orm::audit::AuditSource::Custom(marker.into()),
+            serde_json::json!({}),
+        );
+        rustango::orm::audit::emit_one(pool, &probe).await.unwrap();
+    }
+    let nora = staff(
+        pool,
+        "leak",
+        &[
+            "ast_shelf.view",
+            "ast_shelf.change",
+            "ast_shelf.delete",
+            "rustango_audit_log.view_feed",
+            "rustango_admin_users.view",
+        ],
+    )
+    .await;
+    let app = staff_app(pool);
+    let c = login(&app, &nora).await;
+    for uri in [format!("/ast_shelf/{sid}"), format!("/ast_shelf/{sid}/edit")] {
+        let r = get(&app, &uri, &c).await;
+        assert_eq!(r.status, StatusCode::OK, "{uri}");
+        assert!(!r.body.contains("leaky-title-4242"), "{uri} shows a hidden child");
+    }
+    let r = send(&app, "POST", &format!("/ast_shelf/{sid}/delete"), "", &c).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    assert!(!r.body.contains("leaky-title-4242"));
+    let r = send(
+        &app,
+        "POST",
+        "/ast_shelf/__action",
+        &format!("action=delete_selected&_selected={sid}"),
+        &c,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    assert_eq!(Book::objects().fetch(pool).await.unwrap().len(), 1);
+    let feed = get(&app, "/__audit", &c).await;
+    assert_eq!(feed.status, StatusCode::OK, "{}", feed.body);
+    assert!(feed.body.contains("leak-probe-visible"), "{}", feed.body);
+    for marker in ["leak-probe-secret", "leak-probe-admin"] {
+        assert!(!feed.body.contains(marker), "{marker}: {}", feed.body);
+    }
+}
+
+/// The CLI verbs: a role with checked codenames, membership and the list,
+/// each safe to re-run.
+async fn cli_verbs_manage_staff_roles(pool: &Pool) {
+    let name = unique("cli");
+    let err = manage(pool, &["create-admin-role", &name, "--perm", "ast_nope.view"])
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("ast_nope.view"), "{err}");
+    let out = manage(pool, &["create-admin-role", &name, "--perm", "ast_note.view"])
+        .await
+        .unwrap();
+    assert!(out.contains("created admin role"), "{out}");
+    let again = manage(pool, &["create-admin-role", &name, "--perm", "ast_note.view"])
+        .await
+        .unwrap();
+    assert!(again.contains("already has"), "{again}");
+
+    let u = user(pool, "cliuser", false).await;
+    manage(pool, &["grant-admin-role", &u.username, &name])
+        .await
+        .unwrap();
+    let again = manage(pool, &["grant-admin-role", &u.username, &name])
+        .await
+        .unwrap();
+    assert!(again.contains("already in role"), "{again}");
+    let listed = manage(pool, &["list-admin-roles", "--user", &u.username])
+        .await
+        .unwrap();
+    assert!(listed.contains(&format!("{name} (managed): ast_note.view")), "{listed}");
+    manage(pool, &["revoke-admin-role", &u.username, &name])
+        .await
+        .unwrap();
+    let again = manage(pool, &["revoke-admin-role", &u.username, &name])
+        .await
+        .unwrap();
+    assert!(again.contains("was not in role"), "{again}");
+
+    // A hand-made role is never granted by name, but its members can be taken out.
+    let rid = role_for(pool, &u, &["ast_note.view"]).await;
+    let made = AdminRole::objects().filter("id", rid).fetch(pool).await.unwrap();
+    let made = &made[0].name;
+    let err = manage(pool, &["grant-admin-role", &u.username, made]).await.unwrap_err();
+    assert!(err.to_string().contains("managed"), "{err}");
+    let out = manage(pool, &["revoke-admin-role", &u.username, made]).await.unwrap();
+    assert!(out.contains("removed"), "{out}");
+
+    // create-admin --role: an unknown role creates no account.
+    let ghost = unique("ghost");
+    let err = manage(
+        pool,
+        &["create-admin", &ghost, "--generate", "--role", "no-such-role"],
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("no-such-role"), "{err}");
+    assert!(AdminUser::objects()
+        .filter("username", ghost.as_str())
+        .fetch(pool)
+        .await
+        .unwrap()
+        .is_empty());
+    let staffer = unique("staffer");
+    manage(pool, &["create-admin", &staffer, "--generate", "--role", &name])
+        .await
+        .unwrap();
+    let id = id_of(&reload(pool, &staffer).await);
+    let roles = rustango::admin::staff::roles_of(id, pool).await.unwrap();
+    assert_eq!(roles.len(), 1);
+    assert_eq!(roles[0].name, name);
+}
+
+tri_dialect_test!(
+    setup: setup,
+    scenarios: [
+        strict_default_refuses_staff,
+        access_admin_needs_the_codename,
+        nothing_shared_shows_the_empty_state,
+        direct_hits_name_the_missing_codename,
+        admin_only_tables_stay_hidden,
+        staff_cannot_escalate,
+        unknown_codename_is_refused,
+        a_denial_wins,
+        changes_apply_on_the_next_request,
+        deleting_a_user_drops_their_grants,
+        codenames_compare_case_exactly,
+        the_later_access_call_wins,
+        hidden_tables_do_not_leak,
+        cli_verbs_manage_staff_roles,
+        staff_never_clean_the_audit_log,
+        sso_errors_show_on_the_login_page,
+    ],
+);

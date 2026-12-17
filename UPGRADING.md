@@ -155,6 +155,15 @@ untouched.
 
 ## Unreleased
 
+- **Bare-admin sessions are `Actor::AdminUser`**, superusers included, in the admin and on routes behind its session gate; no longer `Actor::TenantUser`. Object-permission hooks that match on the actor need the new arm.
+- A bare-admin sign-in the rule refuses (non-superusers by default) now gets no cookie and an error on the login form, instead of a session that sees 403s.
+- Under `with_user_perms` or a staff role, a write the user may not make is a 403 naming `{table}.{action}`, not the read-only page.
+- `GrantRefusal::UnknownCodename` is a new variant.
+- The admin's no-access message no longer wraps the codename in backticks; tests matching the old text need updating.
+- Admin staff never clean the audit log, even with `rustango_audit_log.clean_feed`: cleanup stays superuser-only.
+- `admin-staff` adds four tables: run `migrate` (engine v2 runs the system app `rustango_admin_staff`, which seeds the `staff` role). Engine v1 projects run `makemigrations` and create the role with `create-admin-role staff --perm auth.access_admin`.
+- `ConsoleAccess::AnyActiveUser` on a session-auth admin panics at `build()` on the prod tier; use `AccessAdmin`.
+
 - **A table a signed-in user may not view answers 403, not 404**, in the tenant admin and under `admin::Builder::with_user_perms` with session auth, naming `{table}.view`. Without a login it stays 404. Tests or clients that expect 404 there should expect 403. Unserved tables, admin-only tables other than the role and grant tables, and models with `permissions = false` still answer 404.
 - `ConsoleAccess` is now `rustango::admin::access::ConsoleAccess`; the `tenancy::admin` path still works.
 - **SSO provider rows have a `pages` column** (`SsoProvider`, `SharedSsoProvider`, `SsoSharedOverride`), and `SharedSsoProvider` a `central_callback` column. Run `makemigrations` and `migrate`; engine v2 runs the system steps `rustango_sso_provider_pages`, `rustango_sso_policy_pages`, `rustango_tenancy_sso_registry_pages` and `rustango_tenancy_sso_registry_central`. Until then every row is offered on every page. Struct literals need the fields (`..::new(..)` covers it); `ResolvedProvider` gains `label`, `sort_order` and `pages`, `SharedOverride` gains `pages`, `OAuth2Flow` gains `page`, `HandoffError` gains variants.

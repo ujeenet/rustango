@@ -37,7 +37,7 @@ auf Modulebene.
 - [Inlines](#inlines) · [Massenaktionen](#massenaktionen) · [Prüfpfad](#prüfpfad)
 - [Berechnete Spalten & benutzerdefinierte Filter](#berechnete-spalten-und-benutzerdefinierte-filter)
 - [Benutzerdefinierte Views, Querysets & Berechtigungen](#benutzerdefinierte-views-querysets-und-berechtigungen)
-- [Authentifizierung](#authentifizierung) · [Theming & Branding](#theming-und-branding)
+- [Authentifizierung](#authentifizierung) · [Staff-Zugang](#staff-zugang) · [Theming & Branding](#theming-und-branding)
 - [`Builder`-Referenz](#builder-referenz) · [Routen-Referenz](#routen-referenz)
 - [Die Modellreferenz (`__docs`)](#die-modellreferenz) · [Das Beispiel ausprobieren](#das-beispiel-ausprobieren)
 
@@ -500,6 +500,63 @@ damit eine spätere Reaktivierung kein altes Cookie wiederbelebt.
 
 ---
 
+## Staff-Zugang
+
+Standardmäßig können sich bei einem Admin mit `with_session_auth` nur
+Superuser anmelden. Mit dem Feature `admin-staff` kommen auch andere
+Admin-Benutzer hinein, jeweils begrenzt auf das, was ihre Rollen erlauben. Es
+legt vier Tabellen an (`rustango_admin_roles`, `rustango_admin_role_permissions`,
+`rustango_admin_user_roles`, `rustango_admin_user_permissions`), über die
+System-App `rustango_admin_staff`; führe nach dem Einschalten `migrate` aus.
+Tenancy ist nicht nötig.
+
+Wer hinein darf, legt `Builder::console_access(rule)` fest:
+
+| Regel | Wer sich anmeldet |
+|---|---|
+| `ConsoleAccess::SuperusersOnly` | Nur Superuser (Standard). |
+| `ConsoleAccess::AccessAdmin` | Superuser und Benutzer mit `auth.access_admin`. |
+| `ConsoleAccess::AnyActiveUser` | Jeder aktive Admin-Benutzer. Auf der Prod-Stufe von `build()` abgelehnt. |
+
+Ein abgelehnter Benutzer bekommt kein Cookie; das Login-Formular nennt, was
+fehlt. `console_access` und `with_user_perms` legen beide fest, wie der Admin
+den Zugang prüft; der spätere Aufruf gilt.
+
+Was ein Staff-Benutzer sieht:
+
+- Ein Modell erscheint mit `{table}.view`. Ein direkter Aufruf eines
+  verborgenen Modells bekommt ein 403 mit dem Codenamen. Anlegen, Ändern und
+  Löschen brauchen `{table}.add` / `.change` / `.delete`; ein abgelehnter
+  Schreibzugriff ist ein 403 mit `{table}.{action}`.
+- Wer nichts freigegeben hat, sieht „No models are shared with you yet“.
+- Eine Verweigerung (`granted = false` bei einer Benutzerberechtigung) schlägt
+  jede Rolle.
+- Änderungen gelten ab der nächsten Anfrage; kein Abmelden nötig.
+- Admin-only-Tabellen (Admin-Benutzer, SSO-Einrichtung, die Grant-Tabellen
+  anderer Features) bleiben Superusern vorbehalten, egal was eine Rolle
+  erlaubt. Die Tabellen, die Staff erreichen darf, listet
+  `Builder::staff_tables([...])`. Die Staff-Grant-Tabellen selbst sind per
+  Codename erreichbar, so lässt sich die Rollenverwaltung delegieren.
+- Ein Staff-Benutzer kann nicht mehr vergeben, als er selbst hat, nicht seine
+  eigenen Rechte ändern und keine verwaltete Rolle umbenennen oder löschen.
+  Codenamen, die der Admin nicht kennt, werden abgelehnt; die
+  Berechtigungsformulare bieten eine Auswahl der bekannten.
+
+Die Migration legt eine verwaltete Rolle `staff` mit `auth.access_admin` an.
+Führe zuerst `migrate` aus: die Rollenbefehle legen fehlende Tabellen an, aber nur die Migration legt `staff` an. Dann verwaltest du Rollen über die Kommandozeile:
+
+```bash
+cargo run -- create-admin-role editors --perm auth.access_admin --perm post.view --perm post.change
+cargo run -- create-admin alice --role editors
+cargo run -- grant-admin-role bob editors
+cargo run -- list-admin-roles --user bob
+```
+
+Die Befehle stehen in [manage](manage.md). Rollen lassen sich auch im Admin
+selbst bearbeiten.
+
+---
+
 ## Theming und Branding
 
 | Methode | Wirkung |
@@ -669,6 +726,8 @@ anders angegeben):
 | `skip_count_for([tables])` | Überspringt `COUNT(*)` auf riesigen Tabellen (Pager zeigt "Page N"). |
 | `view_hook_scan_cap(rows)` | Wie viele Zeilen die Liste durch `view`-Hooks prüft, bevor sie den Rest zurückhält. Standard 10 000. |
 | `with_user_perms([codenames])` | Sperrt Tabellen auf `{table}.view/add/change/delete`. |
+| `console_access(rule)` | (`admin-staff`) Wer sich anmelden darf: `SuperusersOnly` (Standard), `AccessAdmin`, `AnyActiveUser`. Siehe [Staff-Zugang](#staff-zugang). |
+| `staff_tables([tables])` | (`admin-staff`) Admin-only-Tabellen, die Staff per Codename erreichen darf. |
 | `register_action(table, name, perm, handler)` | Registriert einen Massenaktions-Handler; sein `ActionCtx` hält die Schreibtransaktion (Prüfpfad-Zeilen committen mit ihr), die geprüften Zeilen und den Benutzer. |
 | `with_session_auth(secret)` | Erfordert Cookie-Login (`/login` + `/logout`). |
 | `logout_url(u)` | POST-Ziel für die Logout-Schaltfläche der Seitenleiste. Standard `{admin_prefix}/logout`; Mandanten-Admins setzen es auf ihre Mandanten-Logout-Route. |

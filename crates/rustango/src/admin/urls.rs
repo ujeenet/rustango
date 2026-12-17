@@ -185,6 +185,9 @@ pub(crate) struct Config {
     pub(crate) actions: AdminActionRegistry,
     /// Who may enter and what they may do; see [`super::access::AdminAccess`].
     pub(crate) access: super::access::AdminAccess,
+    /// Admin-only tables staff reach by codename; see [`Builder::staff_tables`].
+    #[cfg(feature = "admin-staff")]
+    pub(crate) staff_tables: HashSet<String>,
     /// The database this admin serves, which decides the models it lists.
     pub(crate) database: AdminDatabase,
     /// The tenancy layer gates every route around this admin, so
@@ -739,11 +742,48 @@ impl Builder {
     /// * `{table}.delete` gates delete submit and `delete_selected`.
     ///
     /// With session auth only superusers sign in, and are then held to
-    /// these codenames: superuser-only fields lock.
+    /// these codenames: superuser-only fields lock. A later
+    /// `console_access` call replaces this one.
     pub fn with_user_perms<I: IntoIterator<Item = String>>(mut self, perms: I) -> Self {
         self.config.access = super::access::AdminAccess::Fixed(Arc::new(
             crate::auth::grants::Effective::fixed(perms),
         ));
+        self
+    }
+
+    /// Who may sign in with session auth: superusers always; with
+    /// [`ConsoleAccess::AccessAdmin`](super::access::ConsoleAccess::AccessAdmin)
+    /// also admin users holding `auth.access_admin` through the
+    /// [`staff`](super::staff) tables, each limited to their codenames.
+    /// Default: superusers only. A later `with_user_perms` call replaces this one.
+    ///
+    /// ```no_run
+    /// use rustango::admin::access::ConsoleAccess;
+    /// use rustango::auth::signed_cookie::SessionSecret;
+    ///
+    /// fn admin(pool: rustango::sql::Pool) {
+    ///     let _router = rustango::admin::Builder::new(pool)
+    ///         .with_session_auth(SessionSecret::from_env_or_random())
+    ///         .console_access(ConsoleAccess::AccessAdmin)
+    ///         .build();
+    /// }
+    /// ```
+    #[cfg(feature = "admin-staff")]
+    pub fn console_access(mut self, rule: super::access::ConsoleAccess) -> Self {
+        self.config.access = super::access::AdminAccess::Rule(rule);
+        self
+    }
+
+    /// Admin-only tables (such as `rustango_admin_users` or the SSO setup)
+    /// that staff may reach by codename. Every other admin-only table stays
+    /// superuser-only, whatever a role grants.
+    #[cfg(feature = "admin-staff")]
+    pub fn staff_tables<I, S>(mut self, tables: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.config.staff_tables = tables.into_iter().map(Into::into).collect();
         self
     }
 
@@ -793,8 +833,10 @@ impl Builder {
     ///
     /// # Panics
     /// When a model it can add to has `fieldsets` that leave out a NOT NULL
-    /// column with no default: its create form could never save.
+    /// column with no default: its create form could never save. On the
+    /// prod tier, for session auth with `ConsoleAccess::AnyActiveUser`.
     pub fn build(mut self) -> Router {
+        self.config.refuse_open_staff_access(&crate::env::tier_from_env());
         if self.config.ungated() {
             UNGATED_ADMIN_BUILT.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -1062,6 +1104,12 @@ pub(crate) async fn mark_admin_request(
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
+    let users = match &source {
+        StateSource::Fixed(state) if state.config.session_secret.is_some() => {
+            super::access::AdminRequest::AdminUsers
+        }
+        _ => super::access::AdminRequest::TenantUsers,
+    };
     let owned = match &source {
         StateSource::Fixed(state) => match &state.config.access {
             super::access::AdminAccess::Fixed(held) => Some(AdminGrant::Scoped(Arc::clone(held))),
@@ -1077,7 +1125,7 @@ pub(crate) async fn mark_admin_request(
     if let Some(grant) = owned {
         req.extensions_mut().insert(grant);
     }
-    req.extensions_mut().insert(super::access::AdminRequest);
+    req.extensions_mut().insert(users);
     next.run(req).await
 }
 
@@ -1092,17 +1140,59 @@ pub(crate) struct AppState {
     pub(crate) grant: AdminGrant,
 }
 
+/// The bare admin's login tables: its users and, with `admin-staff`, their grants.
+fn admin_login_table(table: &str) -> bool {
+    use crate::core::Model as _;
+    #[cfg(feature = "admin-staff")]
+    if crate::auth::grants::is_grant_table(table)
+        == Some(crate::auth::grants::HolderKind::AdminUser)
+    {
+        return true;
+    }
+    table == super::user::AdminUser::SCHEMA.table
+}
+
 /// Whether codenames decide who sees `schema`: it has permissions, and is
 /// not admin-only unless it is a grant table.
 fn follows_codenames(schema: &crate::core::ModelSchema) -> bool {
     let admin_only = crate::core::table_policy::table_access(schema.table)
         == Some(crate::core::TableAccess::AdminOnly);
-    #[cfg(feature = "tenancy")]
+    #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
     let admin_only = admin_only && crate::auth::grants::is_grant_table(schema.table).is_none();
     schema.permissions && !admin_only
 }
 
 impl Config {
+    /// Every active admin user on prod is too wide a door: refuse to build it.
+    fn refuse_open_staff_access(&self, tier: &str) {
+        let open = matches!(
+            self.access,
+            super::access::AdminAccess::Rule(super::access::ConsoleAccess::AnyActiveUser)
+        );
+        if !open || self.session_secret.is_none() {
+            return;
+        }
+        assert!(
+            !crate::env::is_prod_tier(tier),
+            "admin::Builder: ConsoleAccess::AnyActiveUser lets every active admin user in; \
+             use ConsoleAccess::AccessAdmin on prod"
+        );
+        tracing::warn!(
+            target: "rustango::admin",
+            "console access is AnyActiveUser: every active admin user can enter the admin",
+        );
+    }
+
+    /// Whether an admin-staff login may reach `table`: any table but an
+    /// admin-only one, unless it is a staff grant table or `staff_tables` lists it.
+    #[cfg(feature = "admin-staff")]
+    fn staff_reach(&self, table: &str) -> bool {
+        use crate::auth::grants::{is_grant_table, HolderKind};
+        crate::core::table_policy::table_access(table) != Some(crate::core::TableAccess::AdminOnly)
+            || is_grant_table(table) == Some(HolderKind::AdminUser)
+            || self.staff_tables.contains(table)
+    }
+
     /// No login gate in front: no session auth and no tenancy layer.
     pub(crate) fn ungated(&self) -> bool {
         self.session_secret.is_none() && !self.gated_upstream
@@ -1141,7 +1231,39 @@ impl AppState {
     /// `{table}.view` held. Index, sidebar, routes, custom views and docs
     /// all ask here, so they cannot disagree.
     pub(crate) fn is_visible(&self, table: &str) -> bool {
-        self.serves(table) && self.grant.has_on(table, "view")
+        self.serves(table) && self.holds(table, "view")
+    }
+
+    /// Whether this request holds `{table}.{action}`: an admin-staff login
+    /// never holds it on an admin-only table it may not reach.
+    fn holds(&self, table: &str, action: &str) -> bool {
+        #[cfg(feature = "admin-staff")]
+        if self.grant.is_staff() && !self.config.staff_reach(table) {
+            return false;
+        }
+        self.grant.has_on(table, action)
+    }
+
+    /// Whether codenames decide if this request sees `schema`: for staff,
+    /// a table it may reach; else [`follows_codenames`].
+    fn codename_gated(&self, schema: &crate::core::ModelSchema) -> bool {
+        #[cfg(feature = "admin-staff")]
+        if self.grant.is_staff() {
+            return schema.permissions && self.config.staff_reach(schema.table);
+        }
+        follows_codenames(schema)
+    }
+
+    /// Every codename a staff grant written in this admin may name.
+    #[cfg(feature = "admin-staff")]
+    pub(crate) fn codename_catalog(&self) -> std::collections::BTreeSet<String> {
+        super::staff::admin_codenames(|t| self.serves(t))
+    }
+
+    /// No staff grant tables without the feature: nothing to name.
+    #[cfg(all(feature = "tenancy", not(feature = "admin-staff")))]
+    pub(crate) fn codename_catalog(&self) -> std::collections::BTreeSet<String> {
+        std::collections::BTreeSet::new()
     }
 
     /// Why `table` is not visible: 403 naming `{table}.view` when the admin
@@ -1149,7 +1271,7 @@ impl AppState {
     pub(crate) fn hidden(&self, table: &str) -> AdminError {
         let admitted = self.grant.is_scoped() && super::session::current().is_some();
         match super::helpers::served_entry(table) {
-            Some(e) if admitted && follows_codenames(e.schema) && self.serves(table) => {
+            Some(e) if admitted && self.codename_gated(e.schema) && self.serves(table) => {
                 AdminError::MissingPermission {
                     table: e.schema.table.to_owned(),
                     action: "view",
@@ -1163,7 +1285,6 @@ impl AppState {
 
     /// Whether this admin serves `table` at all, whoever asks.
     pub(crate) fn serves(&self, table: &str) -> bool {
-        use crate::core::Model as _;
         // Only tables this database holds (#2360, #2365).
         if super::helpers::served_entry(table)
             .is_some_and(|e| !self.config.database.holds(e.schema))
@@ -1173,12 +1294,12 @@ impl AppState {
         if crate::core::table_policy::table_access(table) == Some(crate::core::TableAccess::Never) {
             return false;
         }
-        // `rustango_admin_users` is the bare admin's credential
-        // store, and its table exists only when the host opts into
+        // `rustango_admin_users` (and its staff grants) is the bare admin's
+        // credential store, and its table exists only when the host opts into
         // `Builder::with_session_auth`. The derive on `AdminUser`
         // registers it either way, so a tenancy host would see a
         // dead surface in the model index. Hide it instead.
-        if self.config.session_secret.is_none() && table == super::user::AdminUser::SCHEMA.table {
+        if self.config.session_secret.is_none() && admin_login_table(table) {
             return false;
         }
         let allowlist_ok = self
@@ -1189,10 +1310,24 @@ impl AppState {
         allowlist_ok
     }
 
+    /// Why a write to `table` is refused: read-only for everyone, else the
+    /// `{table}.{action}` a signed-in user lacks.
+    pub(crate) fn write_refused(&self, table: &str, action: &'static str) -> AdminError {
+        if self.config.read_only(table) || !self.grant.is_scoped() {
+            return AdminError::ReadOnly {
+                table: table.to_owned(),
+            };
+        }
+        AdminError::MissingPermission {
+            table: table.to_owned(),
+            action,
+        }
+    }
+
     /// `true` when the table's edit and update routes are blocked: the
     /// read-only flags, else `{table}.change` not held.
     pub(crate) fn is_read_only(&self, table: &str) -> bool {
-        self.config.read_only(table) || !self.grant.has_on(table, "change")
+        self.config.read_only(table) || !self.holds(table, "change")
     }
 
     /// See [`Builder::count_cap`].
@@ -1214,12 +1349,12 @@ impl AppState {
 
     /// `true` when the user may create rows in `table`.
     pub(crate) fn can_add(&self, table: &str) -> bool {
-        !self.config.read_only(table) && self.grant.has_on(table, "add")
+        !self.config.read_only(table) && self.holds(table, "add")
     }
 
     /// `true` when the user may delete rows from `table`.
     pub(crate) fn can_delete(&self, table: &str) -> bool {
-        !self.config.read_only(table) && self.grant.has_on(table, "delete")
+        !self.config.read_only(table) && self.holds(table, "delete")
     }
 
     /// `true` when the user holds `{table}.<perm>`: `view`, `change`,
@@ -1231,7 +1366,7 @@ impl AppState {
             "change" => !self.is_read_only(table),
             "add" => self.can_add(table),
             "delete" => self.can_delete(table),
-            other => self.grant.has_on(table, other),
+            other => self.holds(table, other),
         }
     }
 
@@ -1634,5 +1769,39 @@ mod scope_filter_tests {
         };
         let b = Builder::from_settings(lazy_pg_pool(), &settings);
         assert_eq!(b.config.admin_prefix, "/custom-admin");
+    }
+}
+
+#[cfg(test)]
+mod access_rule_tests {
+    use super::super::access::{AdminAccess, ConsoleAccess};
+    use super::Config;
+
+    fn gated(rule: ConsoleAccess) -> Config {
+        Config {
+            session_secret: Some(crate::auth::signed_cookie::SessionSecret::from_bytes(
+                vec![1u8; 32],
+            )),
+            access: AdminAccess::Rule(rule),
+            ..Config::default()
+        }
+    }
+
+    /// Every active admin user is refused at build on prod; dev only warns.
+    #[test]
+    fn any_active_user_is_refused_on_prod() {
+        let open = gated(ConsoleAccess::AnyActiveUser);
+        let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            open.refuse_open_staff_access("prod");
+        }));
+        assert!(built.is_err(), "AnyActiveUser built on prod");
+        open.refuse_open_staff_access("dev");
+        gated(ConsoleAccess::AccessAdmin).refuse_open_staff_access("prod");
+        // No login of its own: the rule admits no one by itself.
+        Config {
+            session_secret: None,
+            ..gated(ConsoleAccess::AnyActiveUser)
+        }
+        .refuse_open_staff_access("prod");
     }
 }

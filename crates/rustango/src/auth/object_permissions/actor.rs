@@ -13,12 +13,20 @@ use axum::http::request::Parts;
 pub enum Actor {
     /// A signed-in user: admin session, Bearer token, API key or Basic.
     TenantUser {
-        /// `rustango_users.id` (`rustango_admin_users.id` in the bare admin).
+        /// `rustango_users.id`.
         id: i64,
         /// Superuser here. In the admin, `false` under per-user perms.
         is_superuser: bool,
         /// The tenant the credential is bound to.
         tenant: Option<String>,
+    },
+    /// A user signed in to the bare admin's own login: ids are
+    /// `rustango_admin_users` rows, never equal to a [`Self::TenantUser`]'s.
+    AdminUser {
+        /// `rustango_admin_users.id`.
+        id: i64,
+        /// Superuser here. `false` under per-user perms.
+        is_superuser: bool,
     },
     /// An operator from the console. Superuser only in the tenant they
     /// impersonate, and only when the request was routed there.
@@ -99,13 +107,9 @@ impl Actor {
         #[cfg(not(feature = "tenancy"))]
         let routed: Option<&Routed> = None;
         // The admin router marks its requests: only its session counts there.
-        if parts
-            .extensions
-            .get::<crate::admin::access::AdminRequest>()
-            .is_some()
-        {
+        if let Some(&users) = parts.extensions.get::<crate::admin::access::AdminRequest>() {
             let grant = parts.extensions.get::<crate::admin::access::AdminGrant>();
-            return Self::admin(parts, grant, routed.map(|t| t.slug.as_str()));
+            return Self::admin(parts, users, grant, routed.map(|t| t.slug.as_str()));
         }
         let actor = Self::api(parts);
         if bound_to(parts, actor.tenant(), routed) {
@@ -119,10 +123,11 @@ impl Actor {
     /// is nobody; only the ungated router's own marker opens the admin.
     fn admin(
         parts: &Parts,
+        users: crate::admin::access::AdminRequest,
         grant: Option<&crate::admin::access::AdminGrant>,
         routed: Option<&str>,
     ) -> Self {
-        use crate::admin::access::AdminGrant;
+        use crate::admin::access::{AdminGrant, AdminRequest};
         let Some(grant) = grant else {
             return Self::Anonymous;
         };
@@ -130,10 +135,14 @@ impl Actor {
         let Some(s) = crate::admin::session::from_extensions(&parts.extensions) else {
             return match grant {
                 AdminGrant::Ungated => Self::OpenAdmin,
-                AdminGrant::Full | AdminGrant::Scoped(_) => Self::Anonymous,
+                _ => Self::Anonymous,
             };
         };
         match (s.impersonated_by, s.user_id) {
+            (None, Some(id)) if users == AdminRequest::AdminUsers => Self::AdminUser {
+                id,
+                is_superuser: s.is_superuser && !perms_scoped,
+            },
             (Some(id), _) => Self::Operator {
                 id,
                 impersonating: routed.filter(|_| !perms_scoped).map(str::to_owned),
@@ -178,12 +187,13 @@ impl Actor {
             .extensions
             .get::<crate::admin::session::AdminSession>()
         {
-            // Impersonation lives only inside the tenant admin.
+            // Only the bare admin's session gate puts an `AdminSession` here,
+            // so its id is a `rustango_admin_users` row. Impersonation lives
+            // only inside the tenant admin.
             Some(s) if s.impersonated_by.is_none() => match s.user_id {
-                Some(id) => Self::TenantUser {
+                Some(id) => Self::AdminUser {
                     id,
                     is_superuser: s.is_superuser,
-                    tenant: None,
                 },
                 None => Self::Anonymous,
             },
@@ -198,7 +208,7 @@ impl Actor {
             Self::TenantUser { tenant, .. } => tenant.as_deref(),
             Self::Operator { impersonating, .. } => impersonating.as_deref(),
             Self::Agent { tenant, .. } => Some(tenant),
-            Self::OpenAdmin | Self::Anonymous => None,
+            Self::AdminUser { .. } | Self::OpenAdmin | Self::Anonymous => None,
         }
     }
 
@@ -206,7 +216,9 @@ impl Actor {
     #[must_use]
     pub fn is_superuser(&self) -> bool {
         match self {
-            Self::TenantUser { is_superuser, .. } => *is_superuser,
+            Self::TenantUser { is_superuser, .. } | Self::AdminUser { is_superuser, .. } => {
+                *is_superuser
+            }
             Self::Operator { impersonating, .. } => impersonating.is_some(),
             Self::OpenAdmin => true,
             Self::Agent { .. } | Self::Anonymous => false,
@@ -243,7 +255,7 @@ mod tests {
 
     /// An admin request carrying `grant`, as the router and gate leave it.
     fn admin(e: &mut axum::http::Extensions, grant: Option<AdminGrant>) {
-        e.insert(AdminRequest);
+        e.insert(AdminRequest::TenantUsers);
         if let Some(g) = grant {
             e.insert(g);
         }
@@ -295,6 +307,31 @@ mod tests {
         assert_eq!(Actor::of(&full), Actor::Anonymous);
     }
 
+    /// The bare admin's own login names `rustango_admin_users` rows: admin
+    /// user 1 is never tenant user 1.
+    #[test]
+    fn a_bare_admin_session_is_an_admin_user() {
+        let on = |users, grant| {
+            with(|e| {
+                e.insert(users);
+                e.insert(grant);
+                e.insert(AdminSession::new(1, "a", false));
+            })
+        };
+        let staff = Actor::of(&on(AdminRequest::AdminUsers, AdminGrant::none()));
+        assert_eq!(
+            staff,
+            Actor::AdminUser {
+                id: 1,
+                is_superuser: false
+            }
+        );
+        let member = Actor::of(&on(AdminRequest::TenantUsers, AdminGrant::none()));
+        assert!(matches!(member, Actor::TenantUser { id: 1, .. }));
+        assert_ne!(staff, member);
+        assert!(!staff.is_superuser());
+    }
+
     /// Impersonation is superuser only in the tenant the request was routed to.
     #[cfg(feature = "tenancy")]
     #[test]
@@ -331,6 +368,14 @@ mod tests {
             e.insert(AdminSession::new(4, "b", true));
         });
         assert!(is_superuser(&p));
+        // The bare admin's session names an admin user, never tenant user 4.
+        assert_eq!(
+            Actor::of(&p),
+            Actor::AdminUser {
+                id: 4,
+                is_superuser: true
+            }
+        );
         // A tenant route does not take an untenanted session.
         let routed = with(|e| {
             e.insert(AdminSession::new(4, "b", true));

@@ -60,6 +60,9 @@ mod manage_admin;
 mod notice;
 pub mod queryset_hooks;
 pub mod session;
+/// Staff logins: roles and codenames for non-superuser admin users.
+#[cfg(feature = "admin-staff")]
+pub mod staff;
 /// OpenID Connect and social-OAuth login for the admin. The core is
 /// shared with the tenant admin. It signs in by `(provider, sub)` link and
 /// never creates an account.
@@ -95,6 +98,10 @@ pub use inlines::{InlineAdmin, InlineAdminGeneric, InlineFormPanel, InlineKind, 
 pub use manage_admin::reset_admin_totp_cmd;
 pub use manage_admin::{
     change_password_cmd, create_admin_cmd, reset_password_cmd, set_admin_active_cmd,
+};
+#[cfg(feature = "admin-staff")]
+pub use manage_admin::{
+    create_admin_role_cmd, grant_admin_role_cmd, list_admin_roles_cmd, revoke_admin_role_cmd,
 };
 pub use queryset_hooks::QuerySetHookFn;
 pub use session::{AdminSession, AdminSessionSecret};

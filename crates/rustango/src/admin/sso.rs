@@ -355,6 +355,16 @@ async fn mint_session(
         tracing::error!(target: "rustango::admin::sso", "signed-in user has no id");
         return login_error(state, "config");
     };
+    // After the IdP and the code, as on the password login: no access, no cookie.
+    if super::login_view::sign_in_access(state, uid, user.is_superuser)
+        .await
+        .is_err()
+    {
+        signal_refused_user(&user.username, request, state).await;
+        let mut resp = login_error(state, "noaccess");
+        clear_flow(&mut resp, state);
+        return resp;
+    }
     let auth_hash =
         crate::auth::signed_cookie::PasswordFingerprint::of(secret, &user.password_hash);
     let cookie_value = session::encode_for(
@@ -384,6 +394,19 @@ async fn mint_session(
     })
     .await;
     resp
+}
+
+/// `user_login_failed` for a signed-in account the access rule refused.
+async fn signal_refused_user(username: &str, request: AuthRequestMeta, state: &AppState) {
+    use crate::orm::signals::auth::{send_user_login_failed, AuthFailureReason};
+    send_user_login_failed(crate::orm::signals::auth::UserLoginFailedContext {
+        source: SIGNAL_SOURCE,
+        attempted_username: Some(username.to_owned()),
+        reason: AuthFailureReason::NoAccess,
+        request,
+        tenant: state.config.tenant.clone(),
+    })
+    .await;
 }
 
 /// The bare admin's flow cookie: at `/`, so `__Host-` over HTTPS.

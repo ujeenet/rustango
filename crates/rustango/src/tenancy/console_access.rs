@@ -53,7 +53,7 @@ pub(crate) async fn console_access(
     match resolve(rule, who, &mut axum::http::Extensions::new(), pool).await {
         Ok(_) => Ok(()),
         Err(AccessRefused::NoAccess { .. }) => Err(ConsoleRefused::NoAccess),
-        Err(AccessRefused::Unavailable(e)) => Err(ConsoleRefused::Storage(e)),
+        Err(AccessRefused::Unavailable(e)) => Err(ConsoleRefused::Storage(e.into())),
     }
 }
 

@@ -67,8 +67,12 @@ pub(crate) enum AdminGrant {
     Full,
     /// An admin built without a login gate, marked by its own router.
     Ungated,
-    /// These codenames only: a signed-in non-superuser, or fixed perms.
+    /// These codenames only: a tenant admin's non-superuser, or fixed perms.
     Scoped(Arc<Effective>),
+    /// An admin-staff login: these codenames, and no admin-only table but
+    /// the staff grant tables and those `staff_tables` lists.
+    #[cfg(feature = "admin-staff")]
+    Staff(Arc<Effective>),
 }
 
 impl AdminGrant {
@@ -77,39 +81,55 @@ impl AdminGrant {
         Self::Scoped(Arc::default())
     }
 
+    /// The codenames held, or `None` when every one is.
+    fn held(&self) -> Option<&Effective> {
+        match self {
+            Self::Full | Self::Ungated => None,
+            Self::Scoped(held) => Some(held),
+            #[cfg(feature = "admin-staff")]
+            Self::Staff(held) => Some(held),
+        }
+    }
+
     /// Whether `codename` is held.
     pub(crate) fn has(&self, codename: &str) -> bool {
-        match self {
-            Self::Full | Self::Ungated => true,
-            Self::Scoped(held) => held.has(codename),
-        }
+        self.held().is_none_or(|h| h.has(codename))
     }
 
     /// Whether `{table}.{action}` is held; builds the codename only when scoped.
     pub(crate) fn has_on(&self, table: &str, action: &str) -> bool {
-        match self {
-            Self::Full | Self::Ungated => true,
-            Self::Scoped(held) => held.has(&format!("{table}.{action}")),
-        }
+        self.held()
+            .is_none_or(|h| h.has(&format!("{table}.{action}")))
     }
 
     /// The codenames held, or `None` when every one is.
     pub(crate) fn codenames(&self) -> Option<&[String]> {
-        match self {
-            Self::Full | Self::Ungated => None,
-            Self::Scoped(held) => Some(held.codenames()),
-        }
+        self.held().map(Effective::codenames)
     }
 
+    /// Held to codenames: not a superuser, operator or ungated admin.
     pub(crate) fn is_scoped(&self) -> bool {
-        matches!(self, Self::Scoped(_))
+        self.held().is_some()
+    }
+
+    /// An admin-staff login, kept off admin-only tables.
+    #[cfg(feature = "admin-staff")]
+    pub(crate) fn is_staff(&self) -> bool {
+        matches!(self, Self::Staff(_))
+    }
+
+    /// No admin-staff logins without the feature.
+    #[cfg(not(feature = "admin-staff"))]
+    pub(crate) const fn is_staff(&self) -> bool {
+        false
     }
 }
 
-/// How the bare admin decides what a signed-in user may do.
+/// How the bare admin decides what a signed-in user may do. The later
+/// builder call (`with_user_perms` or `console_access`) replaces the earlier.
 #[derive(Clone, Debug)]
 pub(crate) enum AdminAccess {
-    /// The rule and each user's own grants.
+    /// The rule and each user's own grants (staff need `admin-staff`).
     Rule(ConsoleAccess),
     /// One codename set for every request (`with_user_perms`); the gate
     /// still admits only superusers.
@@ -143,9 +163,14 @@ impl AdminAccess {
 }
 
 /// Marks a request the admin router serves, so [`AdminGrant`] is read there
-/// and a missing one means no access.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct AdminRequest;
+/// and a missing one means no access; says which table its sessions name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AdminRequest {
+    /// The bare admin's own login: `rustango_admin_users` rows.
+    AdminUsers,
+    /// No login of its own: a tenant admin's users, or an ungated admin.
+    TenantUsers,
+}
 
 /// Who a session says is signed in, after the live row check.
 #[derive(Clone, Copy, Debug)]
@@ -154,7 +179,7 @@ pub(crate) enum SignedIn {
     #[cfg(feature = "tenancy")]
     Operator,
     /// A non-superuser, held to the rule and their own grants.
-    #[cfg(feature = "tenancy")]
+    #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
     Staff(crate::auth::grants::Holder),
 }
 
@@ -165,9 +190,9 @@ pub(crate) enum AccessRefused {
     #[error("no admin access")]
     NoAccess { missing: Option<&'static str> },
     /// The grant read failed: refused, never let in.
-    #[cfg(feature = "tenancy")]
+    #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
     #[error("admin access unreadable: {0}")]
-    Unavailable(#[source] crate::tenancy::TenancyError),
+    Unavailable(#[source] crate::auth::grants::ReadError),
 }
 
 impl AccessRefused {
@@ -185,12 +210,12 @@ impl AccessRefused {
     pub(crate) fn message(&self) -> String {
         match self {
             Self::NoAccess { missing: Some(c) } => format!(
-                "Your account has no access to the admin. Ask an administrator for the `{c}` permission."
+                "Your account has no access to the admin. Ask an administrator for the {c} permission."
             ),
             Self::NoAccess { missing: None } => {
                 "Your account has no access to the admin: only superusers can use it.".to_owned()
             }
-            #[cfg(feature = "tenancy")]
+            #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
             Self::Unavailable(_) => "Admin access could not be checked. Try again.".to_owned(),
         }
     }
@@ -199,7 +224,10 @@ impl AccessRefused {
 /// The one resolver: once per request in both admins and once per sign-in.
 /// A superuser or operator gets [`AdminGrant::Full`] without a read; anyone
 /// else is read once through the request's [`RequestPerms`](crate::auth::grants::RequestPerms).
-#[cfg_attr(not(feature = "tenancy"), allow(unused_variables))]
+#[cfg_attr(
+    not(any(feature = "tenancy", feature = "admin-staff")),
+    allow(unused_variables)
+)]
 pub(crate) async fn resolve(
     rule: ConsoleAccess,
     who: SignedIn,
@@ -210,7 +238,7 @@ pub(crate) async fn resolve(
         SignedIn::Superuser => Ok(AdminGrant::Full),
         #[cfg(feature = "tenancy")]
         SignedIn::Operator => Ok(AdminGrant::Full),
-        #[cfg(feature = "tenancy")]
+        #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
         SignedIn::Staff(holder) => {
             let needs = match rule.verdict(false) {
                 Verdict::Refuse => return Err(AccessRefused::by_rule(rule)),
@@ -221,9 +249,12 @@ pub(crate) async fn resolve(
                 .get(holder, pool)
                 .await
                 .map_err(AccessRefused::Unavailable)?;
-            match needs {
-                Some(c) if !held.has(c) => Err(AccessRefused::NoAccess { missing: Some(c) }),
-                _ => Ok(AdminGrant::Scoped(held)),
+            match (needs, holder) {
+                (Some(c), _) if !held.has(c) => Err(AccessRefused::NoAccess { missing: Some(c) }),
+                #[cfg(feature = "admin-staff")]
+                (_, crate::auth::grants::Holder::AdminUser(_)) => Ok(AdminGrant::Staff(held)),
+                #[cfg(feature = "tenancy")]
+                (_, crate::auth::grants::Holder::TenantUser(_)) => Ok(AdminGrant::Scoped(held)),
             }
         }
     }
@@ -255,7 +286,7 @@ mod tests {
     #[test]
     fn a_refusal_names_what_is_missing() {
         let named = AccessRefused::by_rule(ConsoleAccess::AccessAdmin).message();
-        assert!(named.contains("`auth.access_admin`"), "{named}");
+        assert!(named.contains("the auth.access_admin permission"), "{named}");
         let strict = AccessRefused::by_rule(ConsoleAccess::SuperusersOnly).message();
         assert!(strict.contains("only superusers"), "{strict}");
     }

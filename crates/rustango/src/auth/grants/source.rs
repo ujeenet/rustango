@@ -184,6 +184,9 @@ impl Mode {
             (Self::Builtin, _) => None,
             (Self::Replace(s), HolderKind::TenantUser) => Some((&**s, true)),
             (Self::Alongside(s), HolderKind::TenantUser) => Some((&**s, false)),
+            // Admin staff always read their own tables.
+            #[cfg(feature = "admin-staff")]
+            (_, HolderKind::AdminUser) => None,
         }
     }
 

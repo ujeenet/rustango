@@ -10,7 +10,7 @@
 <div class="index-shell">
 <div class="index-main">
 {% if models | length == 0 %}
-<section class="card"><p class="empty-note"><em>No models registered.</em></p></section>
+<section class="card"><p class="empty-note"><em>{% if scoped %}No models are shared with you yet. Ask an admin for a role.{% else %}No models registered.{% endif %}</em></p></section>
 {% else %}
 {% for group in groups %}
 {% if not group.framework %}

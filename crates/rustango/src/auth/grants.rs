@@ -34,7 +34,7 @@ impl Effective {
     }
 
     /// Whether the holder is an active superuser.
-    #[cfg(feature = "tenancy")]
+    #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
     pub(crate) fn is_superuser(&self) -> bool {
         self.superuser
     }
@@ -51,22 +51,56 @@ impl Effective {
     }
 }
 
-#[cfg(feature = "tenancy")]
-pub use read::HolderKind;
-#[cfg(feature = "tenancy")]
-pub(crate) use read::{all_grant_tables, is_grant_table, managed_elsewhere, Holder, RequestPerms};
+/// The permissions model `s` declares, as `(codename, display name)`: none
+/// when it opts out, `default_permissions` narrowing the four actions, then its extras.
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+pub(crate) fn model_codenames(s: &crate::core::ModelSchema) -> Vec<(String, String)> {
+    if !s.permissions {
+        return Vec::new();
+    }
+    let actions = [
+        ("add", "Can add"),
+        ("change", "Can change"),
+        ("delete", "Can delete"),
+        ("view", "Can view"),
+    ];
+    let crud = actions
+        .into_iter()
+        .filter(|(a, _)| s.default_permissions.is_empty() || s.default_permissions.contains(a))
+        .map(|(a, verb)| (format!("{}.{a}", s.table), format!("{verb} {}", s.name)));
+    let extra = s
+        .extra_permissions
+        .iter()
+        .map(|(c, display)| (format!("{}.{c}", s.table), (*display).to_owned()));
+    crud.chain(extra).collect()
+}
 
 #[cfg(feature = "tenancy")]
 mod source;
-#[cfg(feature = "tenancy")]
-pub(crate) use source::mode;
 #[cfg(feature = "tenancy")]
 pub use source::{
     set_grant_source, GrantQuery, GrantSource, GrantSourceError, PermissionSource,
     PermissionSourceError,
 };
 
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+pub use read::HolderKind;
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+pub(crate) use read::{
+    all_grant_tables, is_grant_table, managed_elsewhere, writable, Holder, ReadError,
+    RequestPerms,
+};
+
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+mod guard;
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+pub use guard::GrantRefusal;
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+pub(crate) use guard::{only_managed, AdminGrantWrite, By, GrantCheckError, NamedRole};
 #[cfg(feature = "tenancy")]
+pub(crate) use guard::{check_grants, GrantChange};
+
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 mod read {
     use super::Effective;
     use crate::core::{Model as _, ModelSchema, UserId};
@@ -76,7 +110,11 @@ mod read {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub(crate) enum Holder {
         /// A `rustango_users` row, on a tenant's (or the single) database.
+        #[cfg(feature = "tenancy")]
         TenantUser(UserId),
+        /// A `rustango_admin_users` row, on the bare admin's database.
+        #[cfg(feature = "admin-staff")]
+        AdminUser(UserId),
     }
 
     /// Which kind of user a grant read is for.
@@ -84,7 +122,11 @@ mod read {
     #[non_exhaustive]
     pub enum HolderKind {
         /// A `rustango_users` row of a tenant's (or the single) database.
+        #[cfg(feature = "tenancy")]
         TenantUser,
+        /// A `rustango_admin_users` row of the bare admin's database.
+        #[cfg(feature = "admin-staff")]
+        AdminUser,
     }
 
     /// The five tables one holder kind's grants live in.
@@ -96,6 +138,7 @@ mod read {
         user_perms: &'static ModelSchema,
     }
 
+    #[cfg(feature = "tenancy")]
     static TENANT_USER_TABLES: GrantTables = GrantTables {
         users: crate::auth::user::User::SCHEMA,
         roles: crate::auth::permissions::Role::SCHEMA,
@@ -104,18 +147,51 @@ mod read {
         user_perms: crate::auth::permissions::UserPermission::SCHEMA,
     };
 
+    #[cfg(feature = "admin-staff")]
+    static ADMIN_USER_TABLES: GrantTables = GrantTables {
+        users: crate::admin::AdminUser::SCHEMA,
+        roles: crate::admin::staff::AdminRole::SCHEMA,
+        role_perms: crate::admin::staff::AdminRolePermission::SCHEMA,
+        user_roles: crate::admin::staff::AdminUserRole::SCHEMA,
+        user_perms: crate::admin::staff::AdminUserPermission::SCHEMA,
+    };
+
     impl HolderKind {
         /// Every compiled holder kind.
-        pub(crate) const ALL: [Self; 1] = [Self::TenantUser];
+        pub(crate) const ALL: &'static [Self] = &[
+            #[cfg(feature = "tenancy")]
+            Self::TenantUser,
+            #[cfg(feature = "admin-staff")]
+            Self::AdminUser,
+        ];
 
         pub(crate) fn tables(self) -> &'static GrantTables {
             match self {
+                #[cfg(feature = "tenancy")]
                 Self::TenantUser => &TENANT_USER_TABLES,
+                #[cfg(feature = "admin-staff")]
+                Self::AdminUser => &ADMIN_USER_TABLES,
             }
         }
     }
 
     impl GrantTables {
+        pub(crate) fn roles(&self) -> &'static ModelSchema {
+            self.roles
+        }
+
+        pub(crate) fn role_perms(&self) -> &'static ModelSchema {
+            self.role_perms
+        }
+
+        pub(crate) fn user_roles(&self) -> &'static ModelSchema {
+            self.user_roles
+        }
+
+        pub(crate) fn user_perms(&self) -> &'static ModelSchema {
+            self.user_perms
+        }
+
         /// The tables that say who holds what: roles, role grants,
         /// memberships and per-user grants.
         pub(crate) fn grant_tables(&self) -> [&'static str; 4] {
@@ -131,13 +207,19 @@ mod read {
     impl Holder {
         pub(crate) fn kind(self) -> HolderKind {
             match self {
+                #[cfg(feature = "tenancy")]
                 Self::TenantUser(_) => HolderKind::TenantUser,
+                #[cfg(feature = "admin-staff")]
+                Self::AdminUser(_) => HolderKind::AdminUser,
             }
         }
 
-        fn id(self) -> UserId {
+        pub(crate) fn id(self) -> UserId {
             match self {
+                #[cfg(feature = "tenancy")]
                 Self::TenantUser(id) => id,
+                #[cfg(feature = "admin-staff")]
+                Self::AdminUser(id) => id,
             }
         }
     }
@@ -145,19 +227,51 @@ mod read {
     /// The holder kind whose grants `table` stores, if it is a grant table.
     pub(crate) fn is_grant_table(table: &str) -> Option<HolderKind> {
         HolderKind::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|k| k.tables().grant_tables().contains(&table))
+    }
+
+    /// Refused while an app source replaces `kind`'s framework grant tables:
+    /// every writer, the admin and the CLI ask this first.
+    pub(crate) fn writable(kind: HolderKind) -> Result<(), super::GrantRefusal> {
+        #[cfg(feature = "tenancy")]
+        if super::source::mode().replaces(kind) {
+            return Err(super::GrantRefusal::ManagedElsewhere);
+        }
+        let _ = kind;
+        Ok(())
     }
 
     /// Whether `table` is a grant table an app source replaces: read-only, and refused on write.
     pub(crate) fn managed_elsewhere(table: &str) -> bool {
-        is_grant_table(table).is_some_and(|k| super::mode().replaces(k))
+        is_grant_table(table).is_some_and(|k| writable(k).is_err())
+    }
+
+    /// A grant read that failed: the database, or the app's source.
+    #[derive(Debug, thiserror::Error)]
+    pub(crate) enum ReadError {
+        #[error(transparent)]
+        Exec(#[from] crate::sql::ExecError),
+        #[cfg(feature = "tenancy")]
+        #[error(transparent)]
+        Source(crate::tenancy::TenancyError),
+    }
+
+    #[cfg(feature = "tenancy")]
+    impl From<ReadError> for crate::tenancy::TenancyError {
+        fn from(e: ReadError) -> Self {
+            match e {
+                ReadError::Exec(e) => e.into(),
+                ReadError::Source(e) => e,
+            }
+        }
     }
 
     /// Every compiled holder kind's grant tables.
     pub(crate) fn all_grant_tables() -> impl Iterator<Item = &'static str> {
         HolderKind::ALL
-            .into_iter()
+            .iter()
             .flat_map(|k| k.tables().grant_tables())
     }
 
@@ -201,28 +315,26 @@ mod read {
         pub(crate) async fn read(
             holder: Holder,
             pool: &crate::sql::Pool,
-        ) -> Result<Self, crate::tenancy::TenancyError> {
-            let mode = super::mode();
+        ) -> Result<Self, ReadError> {
+            // Fixes the mode on the first read, active holder or not.
+            #[cfg(feature = "tenancy")]
+            let mode = super::source::mode();
             let mut rows = Rows::of(Self::rows(holder, pool).await?);
             if !rows.active {
                 return Ok(Self::default());
             }
-            let codenames = match mode.source_for(holder.kind()) {
-                None => {
-                    let granted = std::mem::take(&mut rows.granted);
-                    rows.allowed(granted)
+            #[cfg(feature = "tenancy")]
+            if let Some((source, replace)) = mode.source_for(holder.kind()) {
+                let q = super::GrantQuery::new(holder.id(), holder.kind(), pool);
+                let mut from = source.codenames(&q).await.map_err(ReadError::Source)?;
+                if !replace {
+                    from.append(&mut rows.granted);
+                    from = rows.allowed(from);
                 }
-                Some((source, replace)) => {
-                    let q = super::GrantQuery::new(holder.id(), holder.kind(), pool);
-                    let mut from = source.codenames(&q).await?;
-                    if !replace {
-                        from.append(&mut rows.granted);
-                        from = rows.allowed(from);
-                    }
-                    from
-                }
-            };
-            Ok(Self::new(rows.superuser, codenames))
+                return Ok(Self::new(rows.superuser, from));
+            }
+            let granted = std::mem::take(&mut rows.granted);
+            Ok(Self::new(rows.superuser, rows.allowed(granted)))
         }
 
         /// The framework tables alone, on `exec`: for a check inside a
@@ -311,6 +423,7 @@ mod read {
         }
 
         /// The request's cache, or one for this check alone when no gate installed it.
+        #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
         pub(crate) fn of(ext: &axum::http::Extensions) -> Self {
             ext.get::<Self>().cloned().unwrap_or_default()
         }
@@ -320,7 +433,7 @@ mod read {
             &self,
             holder: Holder,
             pool: &crate::sql::Pool,
-        ) -> Result<std::sync::Arc<Effective>, crate::tenancy::TenancyError> {
+        ) -> Result<std::sync::Arc<Effective>, ReadError> {
             if let Some(held) = self.cached(holder, pool) {
                 return Ok(held);
             }
@@ -356,7 +469,7 @@ mod read {
         #[test]
         fn each_holders_grant_tables_are_recognised() {
             assert_eq!(all_grant_tables().count(), 4 * HolderKind::ALL.len());
-            for kind in HolderKind::ALL {
+            for &kind in HolderKind::ALL {
                 for t in kind.tables().grant_tables() {
                     assert_eq!(is_grant_table(t), Some(kind), "{t}");
                 }
