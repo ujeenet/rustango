@@ -1524,8 +1524,12 @@ mod tests {
                 .unwrap()
                 .into_parts()
                 .0;
-            p.extensions
-                .insert(crate::admin::session::PermsScoped(scoped));
+            p.extensions.insert(crate::admin::access::AdminRequest::TenantUsers);
+            p.extensions.insert(if scoped {
+                crate::admin::access::AdminGrant::none()
+            } else {
+                crate::admin::access::AdminGrant::Ungated
+            });
             p
         };
         for action in ["add", "change", "delete", "view"] {

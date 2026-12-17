@@ -153,6 +153,9 @@ Los dos verbos de caché necesitan la característica `cache`; sin ella no apare
 | `reset-password <username>` / `change-password <username>` | Fija la contraseña de un usuario admin (una sola base); `change-password` comprueba antes la actual. Mismas opciones de contraseña que `create-admin` |
 | `set-admin-active <username> --on\|--off` | Desactiva un usuario admin (sus sesiones terminan) o lo reactiva |
 | `reset-admin-totp <username>` | Quita el dispositivo de dos factores de un usuario admin tras perder el teléfono. Auditado con origen `cli` |
+| `create-admin-role <name> [--perm <codename>]...` | (`admin-staff`) Crea un rol de staff con estos permisos. Rechaza codenames desconocidos. Repetirlo no cambia nada |
+| `grant-admin-role <username> <role>` / `revoke-admin-role <username> <role>` | (`admin-staff`) Añade un usuario admin a un rol o lo quita. `create-admin --role <name>` lo hace al crearlo |
+| `list-admin-roles [--user <username>]` | (`admin-staff`) Muestra cada rol y sus permisos, o los roles de un usuario |
 | `about` / `version` / `--version` | Información de build y versión |
 | `docs` | Abre la documentación |
 

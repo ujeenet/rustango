@@ -2285,7 +2285,13 @@ impl ViewSetState {
         #[cfg(feature = "tenancy")]
         {
             let perms = crate::auth::access::RequestPerms::of(&parts.extensions);
-            match perms.get(caller.id, &conn.pool).await {
+            match perms
+                .get(
+                    crate::auth::grants::Holder::TenantUser(caller.id),
+                    &conn.pool,
+                )
+                .await
+            {
                 Ok(held) => {
                     let (superuser, codenames) = held.parts();
                     SerializerContext::for_user(

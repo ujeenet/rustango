@@ -1,0 +1,250 @@
+{
+  "app": "rustango_admin_staff",
+  "depends_on": [
+    "rustango_admin_user:0001_initial"
+  ],
+  "engine": 2,
+  "format": 1,
+  "id": "0001_initial",
+  "operations": [
+    {
+      "indexes": [
+        {
+          "columns": [
+            "name"
+          ],
+          "constraint": true,
+          "name": "rustango_admin_roles_name_key",
+          "unique": true
+        }
+      ],
+      "op": "adopt_table",
+      "table": {
+        "fields": [
+          {
+            "column": "description",
+            "max_length": 500,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "managed",
+            "nullable": false,
+            "portable_default": "false",
+            "ty": "bool"
+          },
+          {
+            "column": "name",
+            "max_length": 150,
+            "nullable": false,
+            "ty": "string"
+          }
+        ],
+        "name": "rustango_admin_roles",
+        "scope": "tenant"
+      },
+      "v": 1
+    },
+    {
+      "indexes": [
+        {
+          "columns": [
+            "role_id",
+            "codename"
+          ],
+          "name": "rustango_admin_role_permissions_role_id_codename_idx",
+          "unique": true
+        }
+      ],
+      "op": "adopt_table",
+      "table": {
+        "fields": [
+          {
+            "column": "codename",
+            "max_length": 100,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "role_id",
+            "fk": {
+              "name": "rustango_admin_role_permissions_role_id_fkey",
+              "on": "id",
+              "on_delete": "cascade",
+              "to": "rustango_admin_roles"
+            },
+            "nullable": false,
+            "ty": "i64"
+          }
+        ],
+        "name": "rustango_admin_role_permissions",
+        "scope": "tenant"
+      },
+      "v": 1
+    },
+    {
+      "indexes": [
+        {
+          "columns": [
+            "user_id",
+            "codename"
+          ],
+          "name": "rustango_admin_user_permissions_user_id_codename_idx",
+          "unique": true
+        }
+      ],
+      "op": "adopt_table",
+      "table": {
+        "fields": [
+          {
+            "column": "codename",
+            "max_length": 100,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "granted",
+            "nullable": false,
+            "portable_default": "true",
+            "ty": "bool"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "user_id",
+            "fk": {
+              "name": "rustango_admin_user_permissions_user_id_fkey",
+              "on": "id",
+              "on_delete": "cascade",
+              "to": "rustango_admin_users"
+            },
+            "nullable": false,
+            "ty": "i64"
+          }
+        ],
+        "name": "rustango_admin_user_permissions",
+        "scope": "tenant"
+      },
+      "v": 1
+    },
+    {
+      "indexes": [
+        {
+          "columns": [
+            "user_id",
+            "role_id"
+          ],
+          "name": "rustango_admin_user_roles_user_id_role_id_idx",
+          "unique": true
+        }
+      ],
+      "op": "adopt_table",
+      "table": {
+        "fields": [
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "role_id",
+            "fk": {
+              "name": "rustango_admin_user_roles_role_id_fkey",
+              "on": "id",
+              "on_delete": "cascade",
+              "to": "rustango_admin_roles"
+            },
+            "nullable": false,
+            "ty": "i64"
+          },
+          {
+            "column": "user_id",
+            "fk": {
+              "name": "rustango_admin_user_roles_user_id_fkey",
+              "on": "id",
+              "on_delete": "cascade",
+              "to": "rustango_admin_users"
+            },
+            "nullable": false,
+            "ty": "i64"
+          }
+        ],
+        "name": "rustango_admin_user_roles",
+        "scope": "tenant"
+      },
+      "v": 1
+    },
+    {
+      "allow": [
+        {
+          "code": "MV2-E028",
+          "reason": "the seeded role stays on rollback; a superuser may delete it"
+        }
+      ],
+      "down": {
+        "noop": "the seed inserts only what is missing, so a re-run is safe"
+      },
+      "id": "staff_role_v1",
+      "op": "data_sql",
+      "tables": {
+        "read": [],
+        "write": [
+          "rustango_admin_roles"
+        ]
+      },
+      "up": {
+        "any": "INSERT INTO {{t:rustango_admin_roles}} ({{c:name}}, {{c:description}}, {{c:managed}}) SELECT 'staff', 'May enter the admin. Other roles say what they see.', TRUE WHERE NOT EXISTS (SELECT 1 FROM {{t:rustango_admin_roles}} WHERE {{c:name}} = 'staff')"
+      },
+      "v": 1
+    },
+    {
+      "allow": [
+        {
+          "code": "MV2-E028",
+          "reason": "the seeded role stays on rollback; a superuser may delete it"
+        }
+      ],
+      "down": {
+        "noop": "the seed inserts only what is missing, so a re-run is safe"
+      },
+      "id": "staff_role_access_v1",
+      "op": "data_sql",
+      "tables": {
+        "read": [
+          "rustango_admin_roles"
+        ],
+        "write": [
+          "rustango_admin_role_permissions"
+        ]
+      },
+      "up": {
+        "mysql": "INSERT INTO {{t:rustango_admin_role_permissions}} ({{c:role_id}}, {{c:codename}}) SELECT r.{{c:rustango_admin_roles.id}}, 'auth.access_admin' FROM {{t:rustango_admin_roles}} r WHERE r.{{c:name}} = CAST('staff' AS BINARY) AND r.{{c:managed}} = TRUE AND NOT EXISTS (SELECT 1 FROM {{t:rustango_admin_role_permissions}} x WHERE x.{{c:role_id}} = r.{{c:rustango_admin_roles.id}} AND x.{{c:codename}} = 'auth.access_admin')",
+        "postgres": "INSERT INTO {{t:rustango_admin_role_permissions}} ({{c:role_id}}, {{c:codename}}) SELECT r.{{c:rustango_admin_roles.id}}, 'auth.access_admin' FROM {{t:rustango_admin_roles}} r WHERE r.{{c:name}} = 'staff' AND r.{{c:managed}} = TRUE AND NOT EXISTS (SELECT 1 FROM {{t:rustango_admin_role_permissions}} x WHERE x.{{c:role_id}} = r.{{c:rustango_admin_roles.id}} AND x.{{c:codename}} = 'auth.access_admin')",
+        "sqlite": "INSERT INTO {{t:rustango_admin_role_permissions}} ({{c:role_id}}, {{c:codename}}) SELECT r.{{c:rustango_admin_roles.id}}, 'auth.access_admin' FROM {{t:rustango_admin_roles}} r WHERE r.{{c:name}} = 'staff' AND r.{{c:managed}} = TRUE AND NOT EXISTS (SELECT 1 FROM {{t:rustango_admin_role_permissions}} x WHERE x.{{c:role_id}} = r.{{c:rustango_admin_roles.id}} AND x.{{c:codename}} = 'auth.access_admin')"
+      },
+      "v": 1
+    }
+  ],
+  "target": "tenant"
+}

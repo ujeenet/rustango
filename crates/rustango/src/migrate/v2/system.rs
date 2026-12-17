@@ -74,6 +74,7 @@ pub(crate) fn files() -> Result<Vec<Loaded>, LoadError> {
     feature = "admin",
     feature = "sso",
     feature = "admin-sso",
+    feature = "admin-staff",
     feature = "media",
     feature = "passkey",
     feature = "mcp",

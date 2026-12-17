@@ -281,6 +281,26 @@ async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
             crate::migrate::boxed(|| crate::admin::set_admin_active_cmd(pool, &args[1..], writer))
                 .await
         }
+        #[cfg(feature = "admin-staff")]
+        "create-admin-role" => {
+            crate::migrate::boxed(|| crate::admin::create_admin_role_cmd(pool, &args[1..], writer))
+                .await
+        }
+        #[cfg(feature = "admin-staff")]
+        "grant-admin-role" => {
+            crate::migrate::boxed(|| crate::admin::grant_admin_role_cmd(pool, &args[1..], writer))
+                .await
+        }
+        #[cfg(feature = "admin-staff")]
+        "revoke-admin-role" => {
+            crate::migrate::boxed(|| crate::admin::revoke_admin_role_cmd(pool, &args[1..], writer))
+                .await
+        }
+        #[cfg(feature = "admin-staff")]
+        "list-admin-roles" => {
+            crate::migrate::boxed(|| crate::admin::list_admin_roles_cmd(pool, &args[1..], writer))
+                .await
+        }
         #[cfg(all(feature = "admin", feature = "totp"))]
         "reset-admin-totp" => {
             crate::migrate::boxed(|| crate::admin::reset_admin_totp_cmd(pool, &args[1..], writer))
@@ -408,6 +428,22 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
             w,
             "      Turn an admin user off (ends their sessions) or back on.\n"
         )?;
+    }
+    #[cfg(feature = "admin-staff")]
+    {
+        writeln!(
+            w,
+            "  create-admin-role <name> [--perm <codename>]... | list-admin-roles [--user <username>]"
+        )?;
+        writeln!(
+            w,
+            "      Make a staff role with these permissions, or list the roles.\n"
+        )?;
+        writeln!(
+            w,
+            "  grant-admin-role <username> <role> | revoke-admin-role <username> <role>"
+        )?;
+        writeln!(w, "      Add an admin user to a staff role, or take them out.\n")?;
     }
     #[cfg(all(feature = "admin", feature = "totp"))]
     {
