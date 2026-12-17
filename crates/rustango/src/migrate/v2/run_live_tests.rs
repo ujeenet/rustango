@@ -8484,6 +8484,8 @@ async fn the_staff_seed_grants_only_the_managed_staff_role(b: B) {
         let Some(db) = fresh(b).await else { return };
         let pool = &db.pool;
         crate::admin::staff::ensure_tables(pool).await.unwrap();
+        // Admin roles are audited.
+        crate::orm::audit::ensure_table(pool).await.unwrap();
         let mut role = AdminRole::new(name, "");
         role.managed = managed;
         role.insert(pool).await.unwrap();
