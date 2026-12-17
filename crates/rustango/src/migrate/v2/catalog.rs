@@ -293,7 +293,7 @@ mod pg {
             pool,
         )
         .await?;
-        let indexes = idx
+        let indexes: Vec<LiveIndex> = idx
             .into_iter()
             .map(
                 |(name, unique, primary, method, keys, include, predicate, valid, constraint)| {

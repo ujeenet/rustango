@@ -567,7 +567,7 @@ mod tests {
 mod live_tests {
     use super::*;
     use crate::migrate::v2::catalog::{read_table, LiveTable};
-    use crate::sql::{raw_execute_pool, Dialect as _, Pool};
+    use crate::sql::{raw_execute_pool, Pool};
     use crate::testkit::matrix::{drop_table, live_lock, Backend};
     use FieldType as F;
 

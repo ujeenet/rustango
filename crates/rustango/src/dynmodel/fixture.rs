@@ -16,7 +16,9 @@ pub(crate) struct Pair {
 
 /// Every pair this build can make here; arms without a server skip.
 pub(crate) async fn pairs(test: &str) -> Vec<Pair> {
-    let mut out = vec![untagged_sqlite().await];
+    let mut out = Vec::new();
+    #[cfg(feature = "sqlite")]
+    out.push(untagged_sqlite().await);
     #[cfg(feature = "postgres")]
     out.extend(untagged_pg_schemas(test).await);
     #[cfg(feature = "tenancy")]
@@ -25,6 +27,7 @@ pub(crate) async fn pairs(test: &str) -> Vec<Pair> {
     out
 }
 
+#[cfg(feature = "sqlite")]
 async fn untagged_sqlite() -> Pair {
     let (a, b) = (
         crate::testkit::matrix::sqlite_file_pool().await,

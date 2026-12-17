@@ -835,7 +835,7 @@ impl HistTable {
         use crate::core::intern::InternError;
         let hash = snapshot_hash(app, snap);
         let schema = HIST
-            .get_or_build(hash, |leak| {
+            .get_or_build::<HistError>(hash, |leak| {
                 let norm = normalise(snap);
                 let mut fields = Vec::with_capacity(norm.fields.len());
                 for f in &norm.fields {
