@@ -108,7 +108,7 @@ fn org(slug: &str, mode: StorageMode, url: Option<&str>) -> Org {
 /// Tenancy conditions a caller answers differently are their own variants.
 #[tokio::test]
 async fn tenancy_conditions_are_typed() {
-    let registry = rustango::sql::sqlx::SqlitePool::connect("sqlite::memory:")
+    let registry = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry");
     let pools: TenantPools<rustango::sql::sqlx::Sqlite> = TenantPools::new(registry);

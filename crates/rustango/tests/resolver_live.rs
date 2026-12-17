@@ -9,7 +9,7 @@ use http::request::Parts;
 use http::{HeaderName, HeaderValue, Request};
 use rustango::core::tenant::StorageMode;
 use rustango::migrate;
-use rustango::sql::{sqlx, Auto};
+use rustango::sql::Auto;
 use rustango::tenancy::{
     ChainResolver, HeaderResolver, ListenerPort, OrgResolver, PathPrefixResolver, PortResolver,
     SubdomainResolver,
@@ -28,17 +28,17 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        sqlx::PgPool::connect(&url)
+        rustango::sql::PgPool::connect(&url)
             .await
             .expect("connect to DATABASE_URL"),
     )
 }
 
 /// Insert three orgs in different routing modes.
-async fn seed_orgs(pool: &sqlx::PgPool) {
+async fn seed_orgs(pool: &rustango::sql::PgPool) {
     // `SubdomainResolver` caches hostname -> Org. Every test here
     // re-seeds the same schema, so a leftover entry from the previous
     // one would be served instead of the rows just written.

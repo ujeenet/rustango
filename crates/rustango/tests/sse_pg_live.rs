@@ -104,7 +104,11 @@ async fn another_schemas_bus_does_not_hear_it() {
         .as_ref()
         .clone()
         .options([("search_path", "tenant_b")]);
-    let other = Pool::Postgres(sqlx::PgPool::connect_with(opts).await.expect("connect"));
+    let other = Pool::Postgres(
+        rustango::sql::PgPool::connect_with(opts)
+            .await
+            .expect("connect"),
+    );
     let ch = channel();
     let a: PgEventBus<i64, String> = PgEventBus::connect(&pool, &ch, 16, &secret())
         .await
@@ -178,7 +182,9 @@ async fn a_connection_without_the_secret_cannot_listen_or_inject() {
         PgEventBus::connect(&pool, &ch, 16, &SessionSecret::from_bytes(vec![8; 32]))
             .await
             .unwrap();
-    let mut spy = sqlx::postgres::PgListener::connect_with(pool.as_postgres().unwrap())
+    let spy_pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy_with((*pool.as_postgres().unwrap().connect_options()).clone());
+    let mut spy = sqlx::postgres::PgListener::connect_with(&spy_pool)
         .await
         .unwrap();
     spy.listen(&ch).await.unwrap();

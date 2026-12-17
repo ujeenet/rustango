@@ -32,7 +32,7 @@ pub struct Product {
 /// Connect + ensure the `hstore` extension exists, or skip (fails in CI).
 async fn pool() -> Option<Pool> {
     let url = rustango::testkit::matrix::required_env("DATABASE_URL")?;
-    let pg = sqlx::PgPool::connect(&url)
+    let pg = rustango::sql::PgPool::connect(&url)
         .await
         .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}"));
     let pool: Pool = pg.into();

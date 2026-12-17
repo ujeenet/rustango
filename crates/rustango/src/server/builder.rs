@@ -30,10 +30,10 @@ pub struct Builder<DB: TenantDb> {
     apex_flag: Option<String>,
     registry_url: String,
     pools: Arc<TenantPools<DB>>,
-    registry: sqlx::Pool<DB>,
+    registry: crate::sql::DbPool<DB>,
     /// `[migrate] database_url`'s registry and URL: the boot fleet migrates
     /// and waits through it; the app keeps `registry`.
-    migrator: Option<(sqlx::Pool<DB>, String)>,
+    migrator: Option<(crate::sql::DbPool<DB>, String)>,
     pub(crate) show_only: Vec<String>,
     pub(crate) read_only: Vec<String>,
     admin_console_access: crate::tenancy::admin::ConsoleAccess,
@@ -157,7 +157,7 @@ impl Builder<sqlx::Postgres> {
     /// left to the caller — one `tracing_subscriber::fmt().init()` away.
     ///
     /// PG-only: uses `PgPool::connect`. For sqlite / mysql tenancy apps, use
-    /// [`Builder::from_pool`] with the right `sqlx::Pool<DB>` instead.
+    /// [`Builder::from_pool`] with the right `rustango::sql::DbPool<DB>` instead.
     ///
     /// # Errors
     /// The [`crate::env::EnvError`] when the database vars are unset or
@@ -171,7 +171,7 @@ impl Builder<sqlx::Postgres> {
 }
 
 impl<DB: TenantDb> Builder<DB> {
-    /// Construct a Builder from an already-built `sqlx::Pool<DB>` and
+    /// Construct a Builder from an already-built `rustango::sql::DbPool<DB>` and
     /// the registry URL string. Use this when you've configured the
     /// pool yourself (custom `PoolOptions`, after-connect hooks, etc.)
     /// or when you need a non-default backend (sqlite / mysql).
@@ -180,7 +180,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// via env-aware `Builder::from_env()` on PG, or wire your own
     /// value here.
     pub fn from_pool(
-        registry: sqlx::Pool<DB>,
+        registry: crate::sql::DbPool<DB>,
         registry_url: impl Into<String>,
         apex: impl Into<String>,
     ) -> Self {
@@ -631,7 +631,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// `registry`, on `url`, not the app's pool (`[migrate] database_url`).
     #[cfg(feature = "manage")]
     #[must_use]
-    pub(crate) fn migrate_through(mut self, registry: sqlx::Pool<DB>, url: String) -> Self {
+    pub(crate) fn migrate_through(mut self, registry: crate::sql::DbPool<DB>, url: String) -> Self {
         self.migrator = Some((registry, url));
         self
     }
@@ -781,7 +781,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// happens at the `.await?` point.
     pub async fn seed_with<F, Fut>(self, hook: F) -> Result<Self, Box<dyn std::error::Error>>
     where
-        F: FnOnce(Arc<TenantPools<DB>>, sqlx::Pool<DB>, String) -> Fut,
+        F: FnOnce(Arc<TenantPools<DB>>, crate::sql::DbPool<DB>, String) -> Fut,
         Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
     {
         crate::tenancy::boot_checks(self.pools.as_ref()).await?;
@@ -1527,7 +1527,7 @@ impl<DB: TenantDb> Builder<DB> {
         after: H,
     ) -> Result<(), Box<dyn std::error::Error>>
     where
-        H: FnOnce(sqlx::Pool<DB>) -> Fut,
+        H: FnOnce(crate::sql::DbPool<DB>) -> Fut,
         Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
     {
         let drain = self.drain_timeout;
@@ -2093,10 +2093,12 @@ pub(crate) mod resolver_tests {
     use crate::tenancy::OrgResolver as _;
 
     /// A SQLite registry holding org `acme`, and its URL.
-    pub(crate) async fn registry() -> (tempfile::TempDir, sqlx::SqlitePool, String) {
+    pub(crate) async fn registry() -> (tempfile::TempDir, crate::sql::SqlitePool, String) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let sq = sqlx::SqlitePool::connect(&url).await.expect("connect");
+        let sq = crate::sql::SqlitePool::connect(&url)
+            .await
+            .expect("connect");
         let pool = crate::sql::Pool::Sqlite(sq.clone());
         crate::testkit::create_tables_for::<Org>(&pool)
             .await
@@ -2113,7 +2115,7 @@ pub(crate) mod resolver_tests {
     /// The slug the builder's chain picks for `X-Org: acme` on an unknown host.
     pub(crate) async fn x_org_pick(
         b: &Builder<sqlx::Sqlite>,
-        sq: &sqlx::SqlitePool,
+        sq: &crate::sql::SqlitePool,
     ) -> Option<String> {
         let (parts, ()) = axum::http::Request::builder()
             .uri("/")
@@ -2133,7 +2135,7 @@ pub(crate) mod resolver_tests {
     /// A registry whose org `acme` lives at `acme.localhost`, or no org.
     pub(crate) async fn hosted_registry(
         with_org: bool,
-    ) -> (tempfile::TempDir, sqlx::SqlitePool, String) {
+    ) -> (tempfile::TempDir, crate::sql::SqlitePool, String) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
         let sq = crate::sql::Pool::connect_sqlite(&url)
@@ -2175,7 +2177,7 @@ pub(crate) mod resolver_tests {
         )
     }
 
-    async fn app_with(sq: sqlx::SqlitePool, url: String, fallback: bool) -> Router {
+    async fn app_with(sq: crate::sql::SqlitePool, url: String, fallback: bool) -> Router {
         let api = Router::new().route("/page", axum::routing::get(|| async { "tenant" }));
         let b = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
             .api(api)
@@ -2370,7 +2372,7 @@ pub(crate) mod resolver_tests {
         use std::time::Duration;
         let _iso = crate::tenancy::isolated_resolver().await;
         let (_tmp, _, url) = hosted_registry(true).await;
-        let sq = sqlx::sqlite::SqlitePoolOptions::new()
+        let sq = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_secs(60))
             .connect(&url)
@@ -2545,7 +2547,7 @@ mod secrets_tests {
     }
 
     fn builder() -> Builder<sqlx::Sqlite> {
-        let pool = sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy");
+        let pool = crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy");
         Builder::from_pool(pool, "sqlite::memory:", "localhost")
     }
 
@@ -2752,7 +2754,7 @@ mod prefix_tests {
     ) -> (axum::Router, crate::sql::Pool, tempfile::TempDir) {
         let tmp = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let registry = sqlx::SqlitePool::connect(&url).await.unwrap();
+        let registry = crate::sql::SqlitePool::connect(&url).await.unwrap();
         let builder = Builder::<sqlx::Sqlite>::from_pool(registry, url.clone(), "apex.test");
         let pools = builder.pools().clone();
         let migrations = tmp.path().join("migrations");

@@ -1731,6 +1731,7 @@ jobs:
           binary(=mysql_live) |
           binary(=explain_pool_tri) |
           binary(=pool_acquire_ping_tri) |
+          binary(=db_pool_tri) |
           binary(=bulk_upsert_tri) |
           binary(=save_if_tri) |
           binary(=temp_tables_tri) |

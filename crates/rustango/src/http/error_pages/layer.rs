@@ -578,7 +578,7 @@ mod tests {
             let secret = || SessionSecret::from_bytes(vec![7; 32]);
             let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
                 pools: Arc::new(TenantPools::new(
-                    sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
+                    crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
                 )),
                 resolver: ChainResolver::new(),
                 session_secret: secret(),

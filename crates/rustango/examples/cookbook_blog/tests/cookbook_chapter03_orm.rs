@@ -13,12 +13,12 @@ fn url() -> Option<String> {
     std::env::var("DATABASE_URL").ok()
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = url()?;
-    Some(sqlx::PgPool::connect(&url).await.expect("connect"))
+    Some(rustango::sql::PgPool::connect(&url).await.expect("connect"))
 }
 
-async fn fresh_blog(pool: &sqlx::PgPool) -> i64 {
+async fn fresh_blog(pool: &rustango::sql::PgPool) -> i64 {
     for ddl in [
         "DROP TABLE IF EXISTS cookbook_post CASCADE",
         "DROP TABLE IF EXISTS cookbook_author CASCADE",

@@ -26,7 +26,9 @@ pub struct Post {
 const CSRF: &str = "tv-access-csrf-token-tv-access-csrf-token-x";
 
 async fn pool() -> Pool {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
+        .await
+        .unwrap();
     sqlx::query(
         "CREATE TABLE tv_access_post (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)",
     )
@@ -435,7 +437,9 @@ mod tenant {
     }
 
     async fn context(org: Org) -> Arc<TenantContext<sqlx::Sqlite>> {
-        let registry = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let registry = rustango::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
         Arc::new(TenantContext::<sqlx::Sqlite>::new(
             Arc::new(TenantPools::new(registry)),
             ChainResolver::new().push(Acme(org)),
@@ -468,7 +472,7 @@ mod tenant {
             std::env::temp_dir().join(format!("rustango_tv_access_{}.sqlite", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let url = format!("sqlite://{}?mode=rwc", path.display());
-        let sq = sqlx::SqlitePool::connect(&url).await.unwrap();
+        let sq = rustango::sql::SqlitePool::connect(&url).await.unwrap();
         for sql in [
             "CREATE TABLE tv_access_post (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)",
             "INSERT INTO tv_access_post (id, title) VALUES (7, 'seven')",

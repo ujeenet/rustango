@@ -14,7 +14,9 @@ use rustango::tenancy::TenantPools;
 use tempfile::TempDir;
 
 fn pools() -> TenantPools<sqlx::Sqlite> {
-    TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy registry"))
+    TenantPools::new(
+        rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy registry"),
+    )
 }
 
 fn fake_sqlite_org(slug: &str) -> Org {

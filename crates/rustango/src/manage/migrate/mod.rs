@@ -6,7 +6,7 @@
 //! `inventory` registers them) and forwards argv to this runner:
 //!
 //! ```ignore
-//! use rustango::sql::sqlx::PgPool;
+//! use rustango::sql::PgPool;
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {

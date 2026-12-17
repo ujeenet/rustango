@@ -104,6 +104,10 @@ concernés, plutôt que de vous laisser le découvrir sous charge.
 | `pool_test_before_acquire` | `RUSTANGO_DB_TEST_BEFORE_ACQUIRE` | `false` | Ping chaque connexion avant de la remettre. Désactivé, seules les connexions inactives depuis plus de `RUSTANGO_DB_IDLE_PING_SECS` sont pingées. |
 | `pool_idle_ping_secs` | `RUSTANGO_DB_IDLE_PING_SECS` | 30 | Ping désactivé, ping une connexion inactive depuis au moins cette durée avant de la remettre. |
 
+Le pool est celui de rustango (`rustango::sql::DbPool`), au-dessus des drivers
+de sqlx. Une connexion y revient sans ping ; une dont la requête a été
+annulée en cours est fermée à la place.
+
 Ne pas régler un paramètre n'est pas la même chose que le mettre à zéro.
 Non réglé signifie *la valeur par défaut du driver s'applique* — le
 comportement que vous aviez avant que le paramètre existe.

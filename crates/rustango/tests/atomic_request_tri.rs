@@ -558,7 +558,7 @@ async fn single_connection(pool: &Pool) -> (Pool, Option<tempfile::TempDir>) {
         #[cfg(feature = "postgres")]
         DialectKind::Postgres => {
             let url = Backend::Postgres.url().unwrap();
-            let pg = rustango::sql::sqlx::postgres::PgPoolOptions::new()
+            let pg = rustango::sql::PgPoolOptions::new()
                 .max_connections(1)
                 .acquire_timeout(wait)
                 .connect(&url)
@@ -569,7 +569,7 @@ async fn single_connection(pool: &Pool) -> (Pool, Option<tempfile::TempDir>) {
         #[cfg(feature = "mysql")]
         DialectKind::Mysql => {
             let url = Backend::MySql.url().unwrap();
-            let my = rustango::sql::sqlx::mysql::MySqlPoolOptions::new()
+            let my = rustango::sql::MySqlPoolOptions::new()
                 .max_connections(1)
                 .acquire_timeout(wait)
                 .connect(&url)
@@ -581,7 +581,7 @@ async fn single_connection(pool: &Pool) -> (Pool, Option<tempfile::TempDir>) {
         DialectKind::Sqlite => {
             let dir = tempfile::tempdir().unwrap();
             let url = format!("sqlite://{}?mode=rwc", dir.path().join("one.db").display());
-            let sq = rustango::sql::sqlx::sqlite::SqlitePoolOptions::new()
+            let sq = rustango::sql::SqlitePoolOptions::new()
                 .max_connections(1)
                 .acquire_timeout(wait)
                 .connect(&url)
@@ -749,7 +749,8 @@ tri_dialect_test! {
 mod sqlite_only {
     use super::*;
     use rustango::sql::sqlx;
-    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+    use rustango::sql::SqlitePoolOptions;
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
     use std::str::FromStr as _;
     use std::time::Duration;
 
@@ -773,7 +774,7 @@ mod sqlite_only {
 
     /// A read transaction held open on its own connection: its SHARED lock
     /// keeps a writer's COMMIT waiting.
-    async fn reader(url: &str) -> sqlx::pool::PoolConnection<sqlx::Sqlite> {
+    async fn reader(url: &str) -> rustango::sql::DbConn<sqlx::Sqlite> {
         let pool = journal_pool(url, Duration::ZERO).await;
         let mut conn = pool.as_sqlite().unwrap().acquire().await.unwrap();
         use sqlx::Executor as _;
@@ -786,13 +787,13 @@ mod sqlite_only {
 
     /// A connection for [`commit_waiting`], opened while no lock is held:
     /// opening runs a PRAGMA that a writer's PENDING lock refuses.
-    async fn prober(url: &str) -> sqlx::pool::PoolConnection<sqlx::Sqlite> {
+    async fn prober(url: &str) -> rustango::sql::DbConn<sqlx::Sqlite> {
         let pool = journal_pool(url, Duration::ZERO).await;
         pool.as_sqlite().unwrap().acquire().await.unwrap()
     }
 
     /// Whether a writer holds PENDING, i.e. its COMMIT waits: a new reader is refused.
-    async fn commit_waiting(conn: &mut sqlx::pool::PoolConnection<sqlx::Sqlite>) -> bool {
+    async fn commit_waiting(conn: &mut rustango::sql::DbConn<sqlx::Sqlite>) -> bool {
         use sqlx::Executor as _;
         let refused = conn
             .execute("BEGIN; SELECT COUNT(*) FROM areq_item")

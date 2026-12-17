@@ -325,7 +325,7 @@ and 600 a minute (`max_pool_builds_per_minute`); past either a request gets a
 503 with `Retry-After`. `0` lifts a limit.
 
 Generic tenancy code takes `DB: TenantDb`, a sealed trait for Postgres, MySQL
-and SQLite (as `sized` above does). `DB::into_pool(p)` turns a `sqlx::Pool<DB>`
+and SQLite (as `sized` above does). `DB::into_pool(p)` turns a `rustango::sql::DbPool<DB>`
 into a `rustango::sql::Pool`. `pools.scoped_pool(&org)` returns a tenant's
 pool, `pools.acquire(&org)` holds one of its connections and `pools.ddl_pool(&org)`
 can change its tables; all three refuse a tenant in maintenance. A database

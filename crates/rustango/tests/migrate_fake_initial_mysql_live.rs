@@ -62,7 +62,9 @@ async fn fake_initial_reconciles_existing_table_on_mysql() {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = sqlx::MySqlPool::connect(&url).await.expect("connect mysql");
+    let my = rustango::sql::MySqlPool::connect(&url)
+        .await
+        .expect("connect mysql");
     let pool = Pool::Mysql(my.clone());
 
     // Unique names so parallel/rerun don't collide on the shared DB + ledger.
@@ -157,7 +159,9 @@ async fn partial_state_creates_only_missing_tables_on_mysql() {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = sqlx::MySqlPool::connect(&url).await.expect("connect mysql");
+    let my = rustango::sql::MySqlPool::connect(&url)
+        .await
+        .expect("connect mysql");
     let pool = Pool::Mysql(my.clone());
 
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
@@ -249,7 +253,7 @@ async fn migrate_from_a_dir_without_system_restores_the_schema_on_mysql() {
         return;
     };
     let db = ScratchDb::create(&url, "rustango_1988").await;
-    let my = sqlx::MySqlPool::connect(db.url()).await.unwrap();
+    let my = rustango::sql::MySqlPool::connect(db.url()).await.unwrap();
     let pool = Pool::Mysql(my.clone());
     let root = std::env::temp_dir().join(format!("rustango_1988_my_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -310,7 +314,9 @@ async fn tenants_after_the_registry_restore_the_schema_on_mysql() {
     for n in ["reg", "t1", "t2", "t3"] {
         dbs.push(ScratchDb::create(&url, &format!("rustango_1988t_{n}")).await);
     }
-    let reg = sqlx::MySqlPool::connect(dbs[0].url()).await.unwrap();
+    let reg = rustango::sql::MySqlPool::connect(dbs[0].url())
+        .await
+        .unwrap();
     let pools = rustango::tenancy::TenantPools::new(reg.clone());
     let registry = Pool::Mysql(reg);
     let root = std::env::temp_dir().join(format!("rustango_1988t_my_{pid}"));
@@ -333,7 +339,9 @@ async fn tenants_after_the_registry_restore_the_schema_on_mysql() {
         });
         org.insert(&registry).await.unwrap();
     }
-    let t2 = sqlx::MySqlPool::connect(dbs[2].url()).await.unwrap();
+    let t2 = rustango::sql::MySqlPool::connect(dbs[2].url())
+        .await
+        .unwrap();
     let mut outcome = Ok(());
     for label in ["deploy1", "deploy2"] {
         let d = dir(label);

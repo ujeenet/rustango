@@ -37,7 +37,7 @@ pub struct Post {
 }
 
 async fn sqlite_pool_with_schema() -> Pool {
-    let pool = sqlx::SqlitePool::connect("sqlite::memory:")
+    let pool = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite memory pool");
     sqlx::query(

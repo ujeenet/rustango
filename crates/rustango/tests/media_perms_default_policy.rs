@@ -35,7 +35,7 @@ use tower::ServiceExt as _;
 /// A manager and the pool `MediaPerms` reads grants from — the same
 /// pool, which is the single-tenant shape the type documents.
 async fn setup() -> (MediaManager, Pool) {
-    let sq = sqlx::sqlite::SqlitePoolOptions::new()
+    let sq = rustango::sql::SqlitePoolOptions::new()
         .min_connections(2)
         .max_connections(2)
         .connect("sqlite::memory:")

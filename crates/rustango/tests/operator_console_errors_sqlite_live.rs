@@ -20,14 +20,16 @@ const DRIVER_TEXT: &str = "no such table";
 struct Booted {
     app: axum::Router,
     cookie: String,
-    raw: sqlx::SqlitePool,
+    raw: rustango::sql::SqlitePool,
     _tmp: tempfile::TempDir,
 }
 
 async fn boot() -> Booted {
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+    let pool = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .expect("connect");
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(pool.clone()));
     let migrations = tempfile::tempdir().expect("migrations dir");
     let mut buf: Vec<u8> = Vec::new();
@@ -96,7 +98,7 @@ async fn boot() -> Booted {
 
 /// Make every `rustango_orgs` query fail inside the driver. Operators
 /// live in their own table, so the session still authenticates.
-async fn break_org_table(raw: &sqlx::SqlitePool) {
+async fn break_org_table(raw: &rustango::sql::SqlitePool) {
     sqlx::query("DROP TABLE rustango_orgs")
         .execute(raw)
         .await

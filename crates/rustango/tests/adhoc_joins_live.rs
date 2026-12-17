@@ -42,16 +42,16 @@ pub struct Comment {
     pub is_approved: bool,
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        sqlx::PgPool::connect(&url)
+        rustango::sql::PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn fresh(pool: &sqlx::PgPool) {
+async fn fresh(pool: &rustango::sql::PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "ajl_comment" CASCADE"#)
         .execute(pool)
         .await
@@ -179,7 +179,7 @@ async fn left_join_preserves_outer_rows_without_match() {
     cleanup(&pool).await;
 }
 
-async fn cleanup(pool: &sqlx::PgPool) {
+async fn cleanup(pool: &rustango::sql::PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "ajl_comment" CASCADE"#)
         .execute(pool)
         .await

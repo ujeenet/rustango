@@ -13,7 +13,7 @@ use rustango::core::SqlValue;
 use rustango::sql::{sqlx, M2MManager, Pool};
 
 async fn sqlite_pool_with_junction() -> Pool {
-    let pool = sqlx::SqlitePool::connect("sqlite::memory:")
+    let pool = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite memory pool");
     // Bootstrap a minimal junction table mirroring the shape the

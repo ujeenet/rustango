@@ -47,7 +47,9 @@ async fn rendered_drop_index_executes_on_mysql() {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = sqlx::MySqlPool::connect(&url).await.expect("connect mysql");
+    let my = rustango::sql::MySqlPool::connect(&url)
+        .await
+        .expect("connect mysql");
 
     let table = unique("di_tbl");
     let index = unique("di_idx");
@@ -128,7 +130,9 @@ async fn mysql_really_does_reject_the_postgres_form() {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = sqlx::MySqlPool::connect(&url).await.expect("connect mysql");
+    let my = rustango::sql::MySqlPool::connect(&url)
+        .await
+        .expect("connect mysql");
 
     let table = unique("di_rej_tbl");
     let index = unique("di_rej_idx");
@@ -179,7 +183,9 @@ async fn dropping_a_model_with_dependents_applies_in_one_go() {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = sqlx::MySqlPool::connect(&url).await.expect("connect mysql");
+    let my = rustango::sql::MySqlPool::connect(&url)
+        .await
+        .expect("connect mysql");
 
     let table = unique("dep_tbl");
     let index = unique("dep_idx");
@@ -247,7 +253,9 @@ async fn rendered_fk_column_drop_executes_on_mysql() {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = sqlx::MySqlPool::connect(&url).await.expect("connect mysql");
+    let my = rustango::sql::MySqlPool::connect(&url)
+        .await
+        .expect("connect mysql");
     let (parent, child) = (unique("fkd_parent"), unique("fkd_child"));
     let id = serde_json::json!({ "name": "id", "column": "id", "ty": "i64",
                                  "nullable": false, "primary_key": true });

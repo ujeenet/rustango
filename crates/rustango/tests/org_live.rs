@@ -10,7 +10,7 @@
 use rustango::core::tenant::{Org, StorageMode};
 use rustango::core::Column as _;
 use rustango::migrate;
-use rustango::sql::{sqlx, Auto};
+use rustango::sql::Auto;
 
 use tokio::sync::Mutex;
 
@@ -25,10 +25,10 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        sqlx::PgPool::connect(&url)
+        rustango::sql::PgPool::connect(&url)
             .await
             .expect("connect to DATABASE_URL"),
     )

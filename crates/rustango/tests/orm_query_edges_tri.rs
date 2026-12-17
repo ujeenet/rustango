@@ -768,7 +768,7 @@ async fn date_buckets_are_utc(pool: &Pool) {
             let url = rustango::testkit::matrix::Backend::Postgres
                 .url()
                 .expect("the PG arm runs on DATABASE_URL");
-            let one = rustango::sql::sqlx::postgres::PgPoolOptions::new()
+            let one = rustango::sql::PgPoolOptions::new()
                 .max_connections(1)
                 .connect(&url)
                 .await

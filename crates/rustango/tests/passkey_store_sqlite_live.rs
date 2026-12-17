@@ -7,10 +7,10 @@
 //! `max_connections(1)` keeps DDL + writes + reads on one in-memory DB.
 
 use rustango::auth::passkey;
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::Pool;
 
 async fn pool() -> Pool {
-    let p = sqlx::sqlite::SqlitePoolOptions::new()
+    let p = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await

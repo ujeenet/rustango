@@ -159,7 +159,7 @@ impl TableLockTimeout {
     pub(crate) async fn on_driver<DB: sqlx::Database>(
         self,
         kind: DialectKind,
-        conn: &mut sqlx::pool::PoolConnection<DB>,
+        conn: &mut crate::sql::DbConn<DB>,
     ) -> Result<(), sqlx::Error>
     where
         for<'c> &'c mut DB::Connection: sqlx::Executor<'c, Database = DB>,

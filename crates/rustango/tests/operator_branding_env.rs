@@ -13,7 +13,6 @@ use std::sync::Mutex;
 
 use axum::body::{to_bytes, Body};
 use axum::http::Request;
-use rustango::sql::sqlx;
 use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -42,10 +41,10 @@ fn clear_env() {
     }
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        sqlx::PgPool::connect(&url)
+        rustango::sql::PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )

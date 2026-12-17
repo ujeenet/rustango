@@ -1480,7 +1480,9 @@ mod tests {
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     #[tokio::test]
     async fn one_tenant_probes_once_at_a_time() {
-        let registry = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
         let pools = Arc::new(TenantPools::new(registry));
         let jobs = TenantJobs::new().per_tenant(NonZeroUsize::new(PROBES).unwrap());
         let mut sup = Supervisor::new(pools, Arc::clone(&jobs.shared), jobs.config.clone());

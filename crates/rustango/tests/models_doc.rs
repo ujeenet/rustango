@@ -31,7 +31,7 @@ pub struct Gadget {
 }
 
 async fn gadget_pool() -> Pool {
-    let p = sqlx::SqlitePool::connect("sqlite::memory:")
+    let p = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite");
     sqlx::query(
@@ -94,7 +94,7 @@ pub struct Coupon {
 
 #[tokio::test]
 async fn custom_string_primary_key() {
-    let p = sqlx::SqlitePool::connect("sqlite::memory:")
+    let p = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite");
     sqlx::query("CREATE TABLE md_coupon ( code TEXT PRIMARY KEY, discount INTEGER NOT NULL )")
@@ -165,7 +165,7 @@ pub struct Article {
 }
 
 async fn article_pool() -> Pool {
-    let p = sqlx::SqlitePool::connect("sqlite::memory:")
+    let p = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite");
     sqlx::query(

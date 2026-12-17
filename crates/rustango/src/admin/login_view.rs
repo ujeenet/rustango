@@ -1429,7 +1429,7 @@ async fn live_check(
 #[cfg(all(test, feature = "postgres"))]
 mod tests {
     use super::*;
-    use crate::sql::sqlx::PgPool;
+    use crate::sql::PgPool;
     use crate::sql::Pool;
     use axum::body::Body;
     use axum::http::Request;

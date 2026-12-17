@@ -40,7 +40,9 @@ struct Reg {
 async fn registry(column: &str, value: &str) -> Reg {
     let dir = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
-    let sq = sqlx::SqlitePool::connect(&url).await.expect("sqlite");
+    let sq = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .expect("sqlite");
     let pool = Pool::Sqlite(sq.clone());
     rustango::testkit::migrate_framework(&pool)
         .await

@@ -1,6 +1,6 @@
 //! #1273 regression: `#[derive(ViewSet)]`'s `router()` must not name a
 //! backend-specific pool, so a derive compiles on ANY single backend.
-//! It previously named `sqlx::PgPool` and broke every sqlite/mysql-only
+//! It previously named `rustango::sql::PgPool` and broke every sqlite/mysql-only
 //! project. One `router()` fn per dialect, each cfg'd to its feature so
 //! it is exercised in that backend's build (the sqlite/mysql arms are
 //! the ones that regress without postgres present).
@@ -26,18 +26,18 @@ pub struct PostViewSet;
 // Compile-only: router() accepts each backend's pool via Into<Pool>.
 #[cfg(feature = "postgres")]
 #[allow(dead_code)]
-fn _pg(pool: rustango::sql::sqlx::PgPool) -> axum::Router {
+fn _pg(pool: rustango::sql::PgPool) -> axum::Router {
     PostViewSet::router("/api/posts", pool)
 }
 
 #[cfg(feature = "sqlite")]
 #[allow(dead_code)]
-fn _sqlite(pool: rustango::sql::sqlx::SqlitePool) -> axum::Router {
+fn _sqlite(pool: rustango::sql::SqlitePool) -> axum::Router {
     PostViewSet::router("/api/posts", pool)
 }
 
 #[cfg(feature = "mysql")]
 #[allow(dead_code)]
-fn _mysql(pool: rustango::sql::sqlx::MySqlPool) -> axum::Router {
+fn _mysql(pool: rustango::sql::MySqlPool) -> axum::Router {
     PostViewSet::router("/api/posts", pool)
 }

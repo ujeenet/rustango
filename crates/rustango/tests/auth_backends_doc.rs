@@ -184,7 +184,7 @@ fn app() -> Router {
     let ctx = Arc::new(TenantContext::new(
         Arc::new(
             TenantPools::new(
-                sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
+                rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
             )
             .url_template(SOLE_TENANT_URL),
         ),

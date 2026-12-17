@@ -19,7 +19,7 @@
 #![cfg(feature = "sqlite")]
 
 use rustango::core::{BulkInsertQuery, Model as _, SqlValue};
-use rustango::sql::{bulk_insert_pool, raw_execute_pool, raw_query_pool, sqlx, Auto, Pool};
+use rustango::sql::{bulk_insert_pool, raw_execute_pool, raw_query_pool, Auto, Pool};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
@@ -44,7 +44,7 @@ const ROWS: usize = 10_000;
 
 async fn pool_with_table() -> Pool {
     let pool = Pool::Sqlite(
-        sqlx::SqlitePool::connect("sqlite::memory:")
+        rustango::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite pool"),
     );

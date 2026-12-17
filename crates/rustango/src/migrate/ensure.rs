@@ -849,7 +849,9 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn only_a_non_constant_default_is_retried() {
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let pool = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
         for sql in [
             "CREATE TABLE t (id INTEGER PRIMARY KEY)",
             "INSERT INTO t VALUES (1)",

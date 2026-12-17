@@ -2007,7 +2007,7 @@ mod tests {
         #[cfg(feature = "postgres")]
         {
             Pool::Postgres(
-                sqlx::postgres::PgPoolOptions::new()
+                crate::sql::PgPoolOptions::new()
                     .max_connections(1)
                     .connect_lazy("postgres://localhost:1/none")
                     .expect("lazy pool"),
@@ -2016,7 +2016,7 @@ mod tests {
         #[cfg(all(not(feature = "postgres"), feature = "sqlite"))]
         {
             Pool::Sqlite(
-                sqlx::sqlite::SqlitePoolOptions::new()
+                crate::sql::SqlitePoolOptions::new()
                     .max_connections(1)
                     .connect_lazy("sqlite::memory:")
                     .expect("lazy pool"),
@@ -2025,7 +2025,7 @@ mod tests {
         #[cfg(all(not(feature = "postgres"), not(feature = "sqlite"), feature = "mysql"))]
         {
             Pool::Mysql(
-                sqlx::mysql::MySqlPoolOptions::new()
+                crate::sql::MySqlPoolOptions::new()
                     .max_connections(1)
                     .connect_lazy("mysql://localhost:1/none")
                     .expect("lazy pool"),
@@ -2097,7 +2097,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn heartbeat_waits_beside_a_job_holding_the_connection() {
-        let sqlite = sqlx::sqlite::SqlitePoolOptions::new()
+        let sqlite = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_secs(5))
             .connect("sqlite::memory:")
@@ -2130,7 +2130,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn skewed_host_clocks_do_not_reclaim_a_live_lease() {
-        let sqlite = sqlx::sqlite::SqlitePoolOptions::new()
+        let sqlite = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -2171,7 +2171,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_zero_reclaim_frees_a_lease_taken_in_the_same_tick() {
-        let sqlite = sqlx::sqlite::SqlitePoolOptions::new()
+        let sqlite = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await

@@ -36,7 +36,7 @@ async fn manager_with_pool() -> (MediaManager, Pool) {
     // database across the pool. Every test here seeds then reads back,
     // which is the control. Dropping it to 1 would make the suite pass
     // for a reason it does not intend.
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+    let pool = rustango::sql::SqlitePoolOptions::new()
         .min_connections(2)
         .max_connections(2)
         .connect("sqlite::memory:")
@@ -419,7 +419,7 @@ impl rustango::storage::Storage for FlakyDelete {
 }
 
 async fn flaky_manager() -> MediaManager {
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+    let pool = rustango::sql::SqlitePoolOptions::new()
         .min_connections(2)
         .max_connections(2)
         .connect("sqlite::memory:")

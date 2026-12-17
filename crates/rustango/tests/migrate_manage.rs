@@ -16,7 +16,8 @@ use rustango::migrate::{
     self, append_data_op, file, make_data_migration, MigrateError, Migration, Operation,
     SchemaChange, SchemaSnapshot, TableSnapshot,
 };
-use rustango::sql::sqlx::{self, PgPool, Row};
+use rustango::sql::sqlx::{self, Row};
+use rustango::sql::PgPool;
 
 #[cfg(feature = "tenancy")]
 #[path = "support/scratch_db.rs"]
@@ -302,7 +303,7 @@ async fn add_data_op_cmd_creates_new_migration() {
     let dir = fresh_dir("cmd_create");
     let mut out = Vec::<u8>::new();
     // add-data-op is pure file I/O — no DB needed. Pass a lazy pool.
-    let pg = rustango::sql::sqlx::PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
+    let pg = rustango::sql::PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
     let pool: rustango::sql::Pool = pg.into();
     manage::run_with_writer(
         &pool,
@@ -338,7 +339,7 @@ async fn add_data_op_cmd_missing_sql_is_error() {
     let dir = fresh_dir("cmd_no_sql");
     let _ = std::fs::create_dir_all(&dir);
     let mut out = Vec::<u8>::new();
-    let pg = rustango::sql::sqlx::PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
+    let pg = rustango::sql::PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
     let pool: rustango::sql::Pool = pg.into();
     let err = manage::run_with_writer(
         &pool,
@@ -795,7 +796,7 @@ async fn makemigrations_empty_via_run_writes_scaffold() {
 #[tokio::test]
 async fn version_command_prints_framework_version() {
     let dir = fresh_dir("version");
-    let pg = rustango::sql::sqlx::PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
+    let pg = rustango::sql::PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
     let pool: rustango::sql::Pool = pg.into();
     let mut out = Vec::<u8>::new();
     manage::run_with_writer(&pool, &dir, args(&["version"]), &mut out)
@@ -809,7 +810,7 @@ async fn version_command_prints_framework_version() {
 #[tokio::test]
 async fn version_dash_dash_alias_works() {
     let dir = fresh_dir("version_alias");
-    let pg = rustango::sql::sqlx::PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
+    let pg = rustango::sql::PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
     let pool: rustango::sql::Pool = pg.into();
     let mut out = Vec::<u8>::new();
     manage::run_with_writer(&pool, &dir, args(&["--version"]), &mut out)
@@ -821,7 +822,7 @@ async fn version_dash_dash_alias_works() {
 #[tokio::test]
 async fn docs_command_prints_url() {
     let dir = fresh_dir("docs");
-    let pg = rustango::sql::sqlx::PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
+    let pg = rustango::sql::PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
     let pool: rustango::sql::Pool = pg.into();
     let mut out = Vec::<u8>::new();
     manage::run_with_writer(&pool, &dir, args(&["docs"]), &mut out)
@@ -833,7 +834,7 @@ async fn docs_command_prints_url() {
 #[tokio::test]
 async fn help_lists_new_commands() {
     let dir = fresh_dir("help_new");
-    let pg = rustango::sql::sqlx::PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
+    let pg = rustango::sql::PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
     let pool: rustango::sql::Pool = pg.into();
     let mut out = Vec::<u8>::new();
     manage::run_with_writer(&pool, &dir, args(&["--help"]), &mut out)

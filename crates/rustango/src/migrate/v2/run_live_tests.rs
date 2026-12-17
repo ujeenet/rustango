@@ -4661,21 +4661,21 @@ async fn pool_session_state_is_unchanged_after_migrate(b: B) {
     // A pool of two: every connection the run could have touched is checked.
     let pool: Pool = match b {
         #[cfg(feature = "postgres")]
-        B::Pg => sqlx::postgres::PgPoolOptions::new()
+        B::Pg => crate::sql::PgPoolOptions::new()
             .max_connections(2)
             .connect(&db.url)
             .await
             .unwrap()
             .into(),
         #[cfg(feature = "mysql")]
-        B::My => sqlx::mysql::MySqlPoolOptions::new()
+        B::My => crate::sql::MySqlPoolOptions::new()
             .max_connections(2)
             .connect(&db.url)
             .await
             .unwrap()
             .into(),
         #[cfg(feature = "sqlite")]
-        _ => sqlx::sqlite::SqlitePoolOptions::new()
+        _ => crate::sql::SqlitePoolOptions::new()
             .max_connections(2)
             .connect(&db.url)
             .await

@@ -1772,7 +1772,7 @@ async fn waiters_leave_the_pool_free(backend: Backend) {
         #[cfg(feature = "postgres")]
         Backend::Postgres => {
             use sqlx::Connection as _;
-            let opts = sqlx::postgres::PgPoolOptions::new().max_connections(N);
+            let opts = rustango::sql::PgPoolOptions::new().max_connections(N);
             let pool = opts.acquire_timeout(wait).connect(&url).await.unwrap();
             let mut outside = sqlx::PgConnection::connect(&url).await.unwrap();
             sqlx::query("SELECT pg_advisory_lock($1)")
@@ -1788,7 +1788,7 @@ async fn waiters_leave_the_pool_free(backend: Backend) {
         #[cfg(feature = "mysql")]
         Backend::Mysql => {
             use sqlx::Connection as _;
-            let opts = sqlx::mysql::MySqlPoolOptions::new().max_connections(N);
+            let opts = rustango::sql::MySqlPoolOptions::new().max_connections(N);
             let pool = opts.acquire_timeout(wait).connect(&url).await.unwrap();
             let mut outside = sqlx::MySqlConnection::connect(&url).await.unwrap();
             sqlx::query(MY_HOLD_LOCK)

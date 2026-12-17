@@ -312,7 +312,7 @@ mod sqlite_live {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    use rustango::sql::{sqlx, Pool};
+    use rustango::sql::Pool;
 
     use super::scenarios;
 
@@ -326,7 +326,9 @@ mod sqlite_live {
         path.push(format!("rustango_progress_{}_{n}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let url = format!("sqlite:{}?mode=rwc", path.display());
-        let sq = sqlx::SqlitePool::connect(&url).await.expect("sqlite pool");
+        let sq = rustango::sql::SqlitePool::connect(&url)
+            .await
+            .expect("sqlite pool");
         (Pool::Sqlite(sq), path)
     }
 
@@ -386,7 +388,7 @@ mod pg_live {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::OnceLock;
 
-    use rustango::sql::{sqlx, Pool};
+    use rustango::sql::Pool;
     use tokio::sync::Mutex;
 
     use super::scenarios;
@@ -405,7 +407,7 @@ mod pg_live {
     /// than fails, matching every other `*_pg_live` test here.
     async fn fresh_pool(prefix: &str) -> Option<Pool> {
         let url = std::env::var("DATABASE_URL").ok()?;
-        let pg = sqlx::postgres::PgPoolOptions::new()
+        let pg = rustango::sql::PgPoolOptions::new()
             .max_connections(5)
             .connect(&url)
             .await
@@ -491,7 +493,7 @@ mod mysql_live {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::OnceLock;
 
-    use rustango::sql::{sqlx, Pool};
+    use rustango::sql::Pool;
     use tokio::sync::Mutex;
 
     use super::scenarios;
@@ -508,7 +510,7 @@ mod mysql_live {
     /// `None` when `MYSQL_TEST_URL` is unset — skip, don't fail.
     async fn fresh_pool(prefix: &str) -> Option<Pool> {
         let url = std::env::var("MYSQL_TEST_URL").ok()?;
-        let my = sqlx::mysql::MySqlPoolOptions::new()
+        let my = rustango::sql::MySqlPoolOptions::new()
             .max_connections(5)
             .connect(&url)
             .await

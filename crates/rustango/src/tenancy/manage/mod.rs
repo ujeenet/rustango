@@ -15,7 +15,7 @@
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     let registry_url = std::env::var("DATABASE_URL")?;
-//!     let pool = rustango::sql::sqlx::PgPool::connect(&registry_url).await?;
+//!     let pool = rustango::sql::PgPool::connect(&registry_url).await?;
 //!     let pools = crate::tenancy::TenantPools::new(pool);
 //!     let dir = std::path::Path::new("./migrations");
 //!     crate::tenancy::manage::run(
@@ -1398,7 +1398,7 @@ mod feature_off_tests {
     /// A verb this build left out names its feature; it never suggests itself.
     #[tokio::test]
     async fn sso_verbs_name_the_missing_feature() {
-        let pool = crate::sql::sqlx::SqlitePool::connect("sqlite::memory:")
+        let pool = crate::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .unwrap();
         let pools = crate::tenancy::TenantPools::new(pool);

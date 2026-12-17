@@ -249,7 +249,7 @@ mod tests {
         // bootstrap a model here (a Model derive inside a test mod
         // can't satisfy inventory's `super::` lookup); the live
         // round-trip check is in `tests/sqlite_live.rs`.
-        let sqlx_pool = crate::sql::sqlx::sqlite::SqlitePoolOptions::new()
+        let sqlx_pool = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await

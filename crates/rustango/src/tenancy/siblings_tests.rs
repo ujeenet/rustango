@@ -153,7 +153,9 @@ async fn a_second_org_cannot_claim_a_name_postgres() {
 /// reached, as the backfill reads only the registry.
 #[cfg(all(feature = "sqlite", feature = "mysql"))]
 async fn sqlite_registry() -> (Pool, TenantPools<sqlx::Sqlite>) {
-    let raw = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+    let raw = crate::sql::SqlitePool::connect("sqlite::memory:")
+        .await
+        .unwrap();
     let pool: Pool = raw.clone().into();
     crate::testkit::create_tables_for::<Org>(&pool)
         .await
@@ -591,7 +593,7 @@ async fn prepare_refuses_a_login_without_sibling_rights_mysql() {
 async fn a_claim_never_outlives_its_tenant_row() {
     use crate::tenancy::org_host::OrgHost;
     use crate::tenancy::provision_store::ProvisioningRun;
-    let pool: Pool = sqlx::SqlitePool::connect("sqlite::memory:")
+    let pool: Pool = crate::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .unwrap()
         .into();

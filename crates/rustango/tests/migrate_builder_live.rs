@@ -14,7 +14,8 @@ use rustango::migrate::{
     self, file, Builder, Migration, MigrationScope, Operation, SchemaChange, SchemaSnapshot,
     TableSnapshot,
 };
-use rustango::sql::sqlx::{self, PgPool, Row};
+use rustango::sql::sqlx::{self, Row};
+use rustango::sql::PgPool;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 

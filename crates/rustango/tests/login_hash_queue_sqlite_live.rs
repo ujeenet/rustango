@@ -14,7 +14,7 @@ use axum::extract::ConnectInfo;
 use axum::http::{header, Request, StatusCode};
 use rustango::admin::{AdminUser, Builder};
 use rustango::auth::signed_cookie::SessionSecret;
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::Pool;
 use tower::ServiceExt as _;
 
 const CSRF: &str = "cccccccccccccccccccccccccccccccc";
@@ -49,7 +49,7 @@ async fn a_full_queue_answers_busy_for_known_and_unknown_users() {
     assert!(rustango::auth::passwords::configure_hash_wait(
         Duration::from_millis(50)
     ));
-    let p = sqlx::sqlite::SqlitePoolOptions::new()
+    let p = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await

@@ -1314,10 +1314,10 @@ fn mount_custom_views(
 #[cfg(all(test, feature = "postgres"))]
 mod scope_filter_tests {
     use super::*;
-    use sqlx::PgPool;
+    use crate::sql::PgPool;
     use std::sync::Arc;
 
-    fn lazy_pg_pool() -> sqlx::PgPool {
+    fn lazy_pg_pool() -> crate::sql::PgPool {
         // A `PgPool` is awkward to build in a unit test. Connect
         // lazily to a URL that does not exist: none of the methods
         // under test touch the pool.

@@ -193,7 +193,7 @@ async fn boot_with(permissions: bool) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let reg_url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(
-        sqlx::SqlitePool::connect(&reg_url).await.unwrap(),
+        rustango::sql::SqlitePool::connect(&reg_url).await.unwrap(),
     ));
     let migrations = dir.path().join("migrations");
     std::fs::create_dir_all(&migrations).unwrap();
@@ -1249,7 +1249,8 @@ async fn check_deploy_lists_every_refused_active_tenant() {
 async fn check_deploy_runs_when_tenants_cannot_be_listed() {
     let dir = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
-    let pools = TenantPools::<sqlx::Sqlite>::new(sqlx::SqlitePool::connect(&url).await.unwrap());
+    let pools =
+        TenantPools::<sqlx::Sqlite>::new(rustango::sql::SqlitePool::connect(&url).await.unwrap());
     let mut out = Vec::new();
     let _ = rustango::tenancy::manage::run_with_writer(
         &pools,
@@ -1274,7 +1275,7 @@ async fn check_deploy_reports_an_unopenable_tenant_without_its_url() {
     let dir = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
     let pools = TenantPools::<sqlx::Sqlite>::with_secrets(
-        sqlx::SqlitePool::connect(&url).await.unwrap(),
+        rustango::sql::SqlitePool::connect(&url).await.unwrap(),
         rustango::tenancy::EnvSecretsResolver,
     );
     let run = |verb: &str| {
@@ -1621,7 +1622,7 @@ async fn real_tenant_migrations_create_the_link_table() {
     let dir = tempfile::tempdir().unwrap();
     let reg_url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(
-        sqlx::SqlitePool::connect(&reg_url).await.unwrap(),
+        rustango::sql::SqlitePool::connect(&reg_url).await.unwrap(),
     ));
     let migrations = dir.path().join("migrations");
     std::fs::create_dir_all(&migrations).unwrap();

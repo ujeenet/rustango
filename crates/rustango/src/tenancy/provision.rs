@@ -4029,7 +4029,7 @@ mod registry_endpoint_tests {
     #[tokio::test]
     async fn a_url_of_another_backend_is_refused() {
         let pool = crate::sql::Pool::Sqlite(
-            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
+            crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
         );
         for other in ["postgres://u:pw@h/db", "mysql://u:pw@h/db", "/tmp/bare.db"] {
             let err = refuse_other_backend(other, other, &pool).expect_err(other);
@@ -4051,7 +4051,7 @@ mod registry_endpoint_tests {
     #[tokio::test]
     async fn a_resolved_value_is_never_echoed() {
         let pool = crate::sql::Pool::Sqlite(
-            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
+            crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
         );
         for (resolved, reference) in [("hunter2", "env://X"), ("hunter2", "hunter2")] {
             let err = refuse_other_backend(resolved, reference, &pool).expect_err(resolved);
@@ -4074,7 +4074,7 @@ mod registry_endpoint_tests {
             }
         }
         let pool = crate::sql::Pool::Sqlite(
-            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
+            crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
         );
         let to = |url| TenantSecrets::new(To(url));
         let err = vet_database_url("env://T", &to("postgres://u:pw@h/db"), &pool, None)
@@ -4091,7 +4091,7 @@ mod registry_endpoint_tests {
 
     #[cfg(feature = "postgres")]
     fn pg(url: &str) -> crate::sql::Pool {
-        crate::sql::Pool::Postgres(sqlx::PgPool::connect_lazy(url).expect("lazy"))
+        crate::sql::Pool::Postgres(crate::sql::PgPool::connect_lazy(url).expect("lazy"))
     }
 
     #[cfg(feature = "postgres")]
@@ -4134,7 +4134,7 @@ mod registry_endpoint_tests {
     #[tokio::test]
     async fn mariadb_is_mysql() {
         let pool = crate::sql::Pool::Mysql(
-            sqlx::MySqlPool::connect_lazy("mysql://app:pw@db:3306/reg").expect("lazy"),
+            crate::sql::MySqlPool::connect_lazy("mysql://app:pw@db:3306/reg").expect("lazy"),
         );
         assert!(refuse_registry_pool("mariadb://x@db:3306/reg", &pool).is_err());
         assert!(refuse_registry_pool("mysql://x@db/reg", &pool).is_err());
@@ -4181,7 +4181,7 @@ mod registry_endpoint_tests {
             .host("/tmp")
             .port(5432)
             .database("reg");
-        let pool = crate::sql::Pool::Postgres(sqlx::PgPool::connect_lazy_with(opts));
+        let pool = crate::sql::Pool::Postgres(crate::sql::PgPool::connect_lazy_with(opts));
         assert!(refuse_registry_pool("postgres://x:5432/reg?host=/tmp", &pool).is_err());
         assert!(refuse_registry_pool("postgres://x:5432/reg?host=/tmp/", &pool).is_err());
         assert!(refuse_registry_pool("postgres://x:5432/t?host=/tmp", &pool).is_ok());
@@ -4205,7 +4205,8 @@ mod registry_endpoint_tests {
         let abs = cwd.join(dir.path().file_name().unwrap()).join("reg.db");
         std::fs::write(&abs, b"").unwrap();
         let pool = crate::sql::Pool::Sqlite(
-            sqlx::SqlitePool::connect_lazy(&format!("sqlite://{}", abs.display())).expect("lazy"),
+            crate::sql::SqlitePool::connect_lazy(&format!("sqlite://{}", abs.display()))
+                .expect("lazy"),
         );
         let rel = std::path::Path::new(".").join(abs.strip_prefix(&cwd).unwrap());
         let rel = rel.display();
@@ -4249,8 +4250,11 @@ mod registry_endpoint_tests {
         std::fs::write(real.join("reg.db"), b"").unwrap();
         std::os::unix::fs::symlink(&real, dir.path().join("link")).unwrap();
         let pool = crate::sql::Pool::Sqlite(
-            sqlx::SqlitePool::connect_lazy(&format!("sqlite://{}", real.join("reg.db").display()))
-                .expect("lazy"),
+            crate::sql::SqlitePool::connect_lazy(&format!(
+                "sqlite://{}",
+                real.join("reg.db").display()
+            ))
+            .expect("lazy"),
         );
         let d = dir.path().display();
         for same in [
@@ -4283,8 +4287,11 @@ mod registry_endpoint_tests {
             std::os::unix::fs::symlink(next, dir.path().join(format!("l{i}"))).unwrap();
         }
         let pool = crate::sql::Pool::Sqlite(
-            sqlx::SqlitePool::connect_lazy(&format!("sqlite://{}", real.join("reg.db").display()))
-                .expect("lazy"),
+            crate::sql::SqlitePool::connect_lazy(&format!(
+                "sqlite://{}",
+                real.join("reg.db").display()
+            ))
+            .expect("lazy"),
         );
         let d = dir.path().display();
         for same in [
@@ -4310,7 +4317,7 @@ mod apex_tests {
         env.set("RUSTANGO_APEX_DOMAIN", "localhost");
         let tmp = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
+        let pool = crate::sql::SqlitePool::connect(&url).await.unwrap();
         let pools = std::sync::Arc::new(TenantPools::<sqlx::Sqlite>::new(pool));
         let migrations = tempfile::tempdir().unwrap();
         let mut out = Vec::new();

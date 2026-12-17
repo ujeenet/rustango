@@ -1815,7 +1815,7 @@ mod tests {
         use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
         let ctx = StdArc::new(TenantContext {
             pools: StdArc::new(TenantPools::new(
-                sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
+                crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
             )),
             resolver: ChainResolver::new().push(XOrgResolver),
             session_secret: SessionSecret::from_bytes(vec![1; 32]),
@@ -1937,7 +1937,7 @@ mod tests {
         use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
         app.layer(axum::Extension(StdArc::new(TenantContext {
             pools: StdArc::new(TenantPools::new(
-                sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
+                crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
             )),
             resolver: ChainResolver::new().push(FailOrX),
             session_secret: SessionSecret::from_bytes(vec![1; 32]),

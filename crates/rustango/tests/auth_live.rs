@@ -10,7 +10,6 @@ use rustango::core::tenant::Org;
 use rustango::core::tenant::TenantSlug;
 use rustango::core::Column as _;
 use rustango::migrate as rmig;
-use rustango::sql::sqlx;
 use rustango::tenancy::{authenticate_operator, authenticate_user, manage, TenantPools};
 
 use tokio::sync::Mutex;
@@ -29,7 +28,7 @@ fn live_lock() -> &'static Mutex<()> {
 /// Build `rustango_users` inside a per-tenant Postgres schema from
 /// `User::SCHEMA` (no hand-written DDL to drift). The schema-mode
 /// tenancy tests need the table under `"{schema}"."rustango_users"`.
-async fn create_users_in_schema(pool: &sqlx::PgPool, schema: &str) {
+async fn create_users_in_schema(pool: &rustango::sql::PgPool, schema: &str) {
     rustango::testkit::create_tables_in_schema(
         &rustango::sql::Pool::Postgres(pool.clone()),
         schema,
@@ -39,7 +38,7 @@ async fn create_users_in_schema(pool: &sqlx::PgPool, schema: &str) {
     .expect("create rustango_users in schema");
 }
 
-async fn lookup_org(pool: &sqlx::PgPool, slug: &str) -> Org {
+async fn lookup_org(pool: &rustango::sql::PgPool, slug: &str) -> Org {
     let mut rows: Vec<Org> = Org::objects()
         .where_(Org::slug.eq(slug.to_owned()))
         .fetch_on(pool)
@@ -59,9 +58,9 @@ fn unique(prefix: &str) -> String {
     format!("{prefix}-{pid}-{n}")
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    Some(sqlx::PgPool::connect(&url).await.unwrap())
+    Some(rustango::sql::PgPool::connect(&url).await.unwrap())
 }
 
 async fn run(
@@ -82,7 +81,7 @@ async fn run(
     .await
 }
 
-async fn drop_schema(pool: &sqlx::PgPool, name: &str) {
+async fn drop_schema(pool: &rustango::sql::PgPool, name: &str) {
     let sql = format!(r#"DROP SCHEMA IF EXISTS "{name}" CASCADE"#);
     rustango::testkit::sql::query(&sql)
         .execute(pool)
