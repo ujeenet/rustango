@@ -776,6 +776,14 @@ impl OwnedBy {
     }
 }
 
+#[cfg(all(feature = "tenancy", feature = "dyn_models"))]
+impl OwnedBy {
+    /// The owner column.
+    pub(crate) fn column_name(&self) -> &'static str {
+        self.column
+    }
+}
+
 #[cfg(feature = "tenancy")]
 impl ViewSetFilter for OwnedBy {
     fn filter(
@@ -956,6 +964,9 @@ pub struct ViewSet {
     related_joins: Vec<crate::core::Join>,
     /// Relations a serializer's `many` fields load. See [`ViewSet::prefetch_related`].
     prefetch: Vec<Prefetch>,
+    /// A runtime model's pool, the only one it serves, and its tenant
+    /// schema; its rows decode strictly.
+    pinned: Option<(crate::sql::PoolId, Option<Arc<str>>)>,
 }
 
 /// One relation [`ViewSet::prefetch_related`] loads.
@@ -1065,6 +1076,7 @@ impl ViewSet {
             bodies: Bodies::Json,
             related_joins: Vec::new(),
             prefetch: Vec::new(),
+            pinned: None,
         };
         vs.assert_known_names("fields", fields.iter().copied(), false);
         vs
@@ -1601,6 +1613,12 @@ impl ViewSet {
         self
     }
 
+    /// [`Self::action_gates`] for a runtime model's mount.
+    #[cfg(feature = "dyn_models")]
+    pub(crate) fn gates(&self) -> Vec<(&'static str, crate::auth::access::Gate)> {
+        self.action_gates()
+    }
+
     /// Each mounted action's rule. Reads without codenames are public; a
     /// write without them is undecided unless acknowledged.
     fn action_gates(&self) -> Vec<(&'static str, crate::auth::access::Gate)> {
@@ -1665,7 +1683,22 @@ impl ViewSet {
     /// If a write action has no codenames and neither [`Self::read_only`]
     /// nor [`Self::allow_anonymous`] is set; [`Self::tenant_router`] too.
     pub fn router(self, prefix: &str, pool: impl Into<crate::sql::Pool>) -> Router {
-        Self::router_with_source(self, prefix, PoolSource::StaticPool(pool.into()))
+        let pool = pool.into();
+        if let Some((pin, _)) = &self.pinned {
+            assert!(
+                pin.is(&pool),
+                "ViewSet `{}`: a runtime model serves only the pool it was read from",
+                self.schema.table
+            );
+        }
+        Self::router_with_source(self, prefix, PoolSource::StaticPool(pool))
+    }
+
+    /// A ViewSet over a runtime model, bound to its pool.
+    #[cfg(feature = "dyn_models")]
+    pub(crate) fn pinned(mut self, pool: crate::sql::PoolId, schema: Option<Arc<str>>) -> Self {
+        self.pinned = Some((pool, schema));
+        self
     }
 
     /// Build a router that resolves the database connection per
@@ -1704,6 +1737,11 @@ impl ViewSet {
     #[cfg(feature = "tenancy")]
     #[must_use]
     pub fn tenant_router(self, prefix: &str) -> Router {
+        assert!(
+            self.pinned.is_none(),
+            "ViewSet `{}`: a runtime model is read per tenant; mount it with `DynRouter::tenant_router`",
+            self.schema.table
+        );
         Self::router_with_source(self, prefix, PoolSource::Tenant)
     }
 
@@ -1752,10 +1790,24 @@ impl ViewSet {
             item_route = item_route.delete(handle_destroy);
         }
 
-        Router::new()
+        let router = Router::new()
             .route(&collection, collection_route)
             .route(&item, item_route)
-            .with_state(state)
+            .with_state(state);
+        // A schema-mode tenant's runtime model names its schema in every statement.
+        #[cfg(feature = "dyn_models")]
+        if let Some((_, Some(schema))) = self.pinned {
+            return router.layer(axum::middleware::from_fn(
+                move |req: axum::extract::Request, next: axum::middleware::Next| {
+                    let schema = schema.clone();
+                    async move {
+                        crate::sql::schema_alias::in_tenant_schema(Some(schema), next.run(req))
+                            .await
+                    }
+                },
+            ));
+        }
+        router
     }
 }
 
@@ -1913,6 +1965,8 @@ impl Scope {
 struct AcquiredConn {
     pool: Pool,
     scope: Scope,
+    /// Strict for a runtime model: a bad cell is a 500, not a `null`.
+    cells: crate::sql::CellDecode,
 }
 
 impl AcquiredConn {
@@ -1921,7 +1975,7 @@ impl AcquiredConn {
         q: &SelectQuery,
         fields: &[&'static crate::core::FieldSchema],
     ) -> Result<Vec<Value>, crate::sql::ExecError> {
-        crate::sql::select_rows_as_json(q, fields, &self.pool).await
+        crate::sql::select_rows_as_json_with(&self.pool, q, fields, self.cells).await
     }
 
     async fn count_rows(&mut self, q: &CountQuery) -> Result<i64, crate::sql::ExecError> {
@@ -1933,7 +1987,7 @@ impl AcquiredConn {
         q: &SelectQuery,
         fields: &[&'static crate::core::FieldSchema],
     ) -> Result<Option<Value>, crate::sql::ExecError> {
-        let mut rows = crate::sql::select_rows_as_json(q, fields, &self.pool).await?;
+        let mut rows = self.select_rows_as_json(q, fields).await?;
         Ok(rows.pop())
     }
 
@@ -2189,7 +2243,11 @@ impl ViewSetState {
                 }
             }
         };
-        Ok(AcquiredConn { pool, scope })
+        let cells = match self.vs.pinned {
+            Some(_) => crate::sql::CellDecode::STRICT,
+            None => crate::sql::CellDecode::LENIENT,
+        };
+        Ok(AcquiredConn { pool, scope, cells })
     }
 
     /// Permission gate for `need`; an empty one skips the check.

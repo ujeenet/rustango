@@ -37,6 +37,53 @@ pub enum DynModelError {
     /// Reading the live catalog failed.
     #[error(transparent)]
     Catalog(CatalogFailure),
+    /// JSON, binary and PG-only columns take no plain comparison or order.
+    #[error("field `{field}` cannot be filtered or ordered on")]
+    NotFilterable { field: String },
+    /// The pool or executor is not the one the model was read from.
+    #[error("`{table}` was read from another pool")]
+    WrongTarget { table: String },
+    /// A write named credential columns; they are never written.
+    #[error("`{table}`: credential fields {fields:?} are not written")]
+    CredentialField { table: String, fields: Vec<String> },
+    /// A value is missing or does not fit its column.
+    #[error(transparent)]
+    Form(#[from] crate::forms::FormError),
+    /// A shared alias schema is read-only: mark every column read-only.
+    #[error("schema `{logical}` is shared; a model in it must be read-only")]
+    SharedSchemaWrite { logical: String },
+    /// The schema alias cannot be resolved here.
+    #[error(transparent)]
+    SchemaAlias(#[from] crate::sql::SchemaAliasError),
+    /// A JSON key path a view would refuse.
+    #[error("JSON path `{path}`: {why}")]
+    JsonPath { path: String, why: String },
+    /// A view whose access nobody decided, or that this build cannot check.
+    #[error("{why}")]
+    Undecided { why: String },
+    /// `search` narrows reads only.
+    #[error("a delete cannot use `search`; filter instead")]
+    SearchOnDelete,
+    /// Building the query failed.
+    #[error(transparent)]
+    Query(#[from] crate::core::QueryError),
+    /// Running it failed.
+    #[error(transparent)]
+    Exec(#[from] crate::sql::ExecError),
+}
+
+impl DynModelError {
+    /// A name no runtime model may serve, or no such table: over HTTP, one 404.
+    #[must_use]
+    pub fn is_unknown_table(&self) -> bool {
+        matches!(
+            self,
+            Self::InvalidName { .. }
+                | Self::NotFound { .. }
+                | Self::RegisteredTable { .. }
+                | Self::ReservedTable { .. }
+        )
+    }
 }
 
 /// How a spec or option disagrees with the live column.
@@ -61,6 +108,9 @@ pub enum SpecMismatchKind {
     /// Longer than the live column takes.
     #[error("longer than the live column ({live})")]
     MaxLength { live: u32 },
+    /// A spec row does not parse.
+    #[error("the spec does not parse: {0}")]
+    Spec(String),
     /// A soft-delete column must be a nullable timestamp.
     #[error("a soft-delete column must be a nullable timestamp")]
     SoftDelete,
