@@ -1365,7 +1365,11 @@ pub(crate) fn admin_normalise<'a>(
 fn refuse_roles_managed_elsewhere(
     values: &[(&'static str, crate::core::SqlValue)],
 ) -> Result<(), String> {
-    if !roles_managed_elsewhere() {
+    #[cfg(feature = "tenancy")]
+    let replaced = crate::auth::grants::replaced(crate::auth::grants::HolderKind::TenantUser);
+    #[cfg(not(feature = "tenancy"))]
+    let replaced = false;
+    if !replaced {
         return Ok(());
     }
     let set = values.iter().find(|(c, v)| {
@@ -1387,16 +1391,6 @@ pub(crate) const ROLE_COLUMNS: [&str; 4] =
 #[cfg(feature = "admin")]
 fn empty_map(v: &crate::core::SqlValue) -> bool {
     matches!(v, crate::core::SqlValue::Json(j) if j.as_object().is_some_and(serde_json::Map::is_empty))
-}
-
-/// Whether an app source replaces the framework roles, so role settings mean nothing.
-pub(crate) fn roles_managed_elsewhere() -> bool {
-    #[cfg(feature = "tenancy")]
-    {
-        crate::auth::grants::writable(crate::auth::grants::HolderKind::TenantUser).is_err()
-    }
-    #[cfg(not(feature = "tenancy"))]
-    false
 }
 
 #[cfg(feature = "admin")]

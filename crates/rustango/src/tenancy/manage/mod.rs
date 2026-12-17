@@ -1266,19 +1266,17 @@ async fn tenancy_deploy_findings<DB: TenantDb>(
     out
 }
 
-/// Under `GrantSource::replace`, tenants whose framework grant tables still
-/// hold rows: a binary without the source would grant them.
+/// Under `GrantSource::replace`, tenants (inactive ones too) whose framework
+/// grant tables still hold rows: a binary without the source would grant them.
 async fn builtin_grants_audit<DB: TenantDb>(
     pools: &TenantPools<DB>,
     out: &mut rustango::manage::migrate::DeployAuditFindings,
 ) {
-    use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
-    if crate::auth::grants::writable(crate::auth::grants::HolderKind::TenantUser).is_ok() {
+    if !crate::auth::grants::replaced(crate::auth::grants::HolderKind::TenantUser) {
         return;
     }
-    let orgs: Vec<crate::core::tenant::Org> = match crate::core::tenant::Org::objects()
-        .where_(crate::core::tenant::Org::active.eq(true))
+    let orgs = match crate::core::tenant::Org::objects()
         .fetch(&pools.registry_pool())
         .await
     {
@@ -1289,23 +1287,15 @@ async fn builtin_grants_audit<DB: TenantDb>(
         }
     };
     for org in orgs {
-        let held = match pools.scoped_pool(&org).await {
-            Ok(pool) => crate::auth::permissions::builtin_grants_held(&pool).await,
-            Err(e) => Err(e),
-        };
-        match held {
-            Ok(false) => {}
-            Ok(true) => out.errors.push(format!(
-                "tenant `{}`: the framework grant tables hold rows, but grants come from the \
-                 app's permission source; run `clear-builtin-grants {}`",
-                org.slug, org.slug
-            )),
-            Err(e) => out.errors.push(format!(
-                "could not check tenant `{}`'s grant tables: {}",
+        let found = match pools.scoped_pool(&org).await {
+            Ok(pool) => crate::auth::permissions::leftover_grants(&pool, Some(&org.slug)).await,
+            Err(e) => Some(format!(
+                "could not check the grant tables of tenant `{}`: {}",
                 org.slug,
                 e.refusal().as_deref().unwrap_or("database error")
             )),
-        }
+        };
+        out.errors.extend(found);
     }
 }
 

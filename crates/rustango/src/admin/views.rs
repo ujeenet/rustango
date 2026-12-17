@@ -2325,10 +2325,8 @@ pub(crate) async fn detail_view(
 #[cfg(feature = "tenancy")]
 async fn user_roles_panel_ctx(state: &AppState, pk_raw: &str) -> Option<serde_json::Value> {
     let user_id = crate::auth::permissions::UserId::new(pk_raw.parse().ok()?);
-    use crate::core::Model as _;
     // Framework roles grant nothing while an app source replaces them.
-    let from_source =
-        crate::auth::grants::managed_elsewhere(crate::auth::permissions::Role::SCHEMA.table);
+    let from_source = crate::auth::grants::replaced(crate::auth::grants::HolderKind::TenantUser);
     let roles = if from_source {
         Vec::new()
     } else {
@@ -2433,6 +2431,9 @@ pub(crate) async fn create_submit(
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
 ) -> Result<Response, AdminError> {
     let model = resolve_model(&state, &table)?;
+    // A grant write's grantor, with what an app source grants it, read before its tx.
+    #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+    let acting = acting(&state, &parts, model).await?;
     if !state.can_add(model.table) {
         return Err(state.write_refused(model.table, "add"));
     }
@@ -2586,7 +2587,7 @@ pub(crate) async fn create_submit(
                 })
                 .await
                 {
-                    Ok(w) => w.check(&mut tx, grantor(&state, &parts), pks).await,
+                    Ok(w) => w.check(&mut tx, acting.as_ref(), pks).await,
                     Err(e) => Err(e.into()),
                 };
             if let Err(e) = judged {
@@ -2956,6 +2957,9 @@ pub(crate) async fn update_submit(
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
 ) -> Result<Response, AdminError> {
     let model = resolve_model(&state, &table)?;
+    // A grant write's grantor, with what an app source grants it, read before its tx.
+    #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+    let acting = acting(&state, &parts, model).await?;
     if state.is_read_only(model.table) {
         return Err(state.write_refused(model.table, "change"));
     }
@@ -3234,11 +3238,7 @@ pub(crate) async fn update_submit(
         }
         #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
         if let Err(e) = grants
-            .check(
-                &mut tx,
-                grantor(&state, &parts),
-                std::slice::from_ref(&pk_value),
-            )
+            .check(&mut tx, acting.as_ref(), std::slice::from_ref(&pk_value))
             .await
         {
             rollback_quietly(tx, model.table).await;
@@ -3406,6 +3406,9 @@ pub(crate) async fn delete_submit(
     state: AppState,
 ) -> Result<Response, AdminError> {
     let model = resolve_model(&state, &table)?;
+    // A grant write's grantor, with what an app source grants it, read before its tx.
+    #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+    let acting = acting(&state, &parts, model).await?;
     if !state.can_delete(model.table) {
         return Err(state.write_refused(model.table, "delete"));
     }
@@ -3562,11 +3565,7 @@ pub(crate) async fn delete_submit(
     }
     #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
     if let Err(e) = grants
-        .check(
-            &mut tx,
-            grantor(&state, &parts),
-            std::slice::from_ref(&grant_pk),
-        )
+        .check(&mut tx, acting.as_ref(), std::slice::from_ref(&grant_pk))
         .await
     {
         rollback_quietly(tx, model.table).await;
@@ -3741,6 +3740,9 @@ pub(crate) async fn action_submit(
     body: axum::body::Bytes,
 ) -> Result<Response, AdminError> {
     let model = resolve_model(&state, &table)?;
+    // A grant write's grantor, with what an app source grants it, read before its tx.
+    #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+    let acting = acting(&state, &parts, model).await?;
 
     // Parse the form keeping repeated keys. `Form<HashMap>` would
     // collapse the duplicate `_selected` keys into one, so read the
@@ -3960,10 +3962,7 @@ pub(crate) async fn action_submit(
             return Err(e);
         }
         #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
-        if let Err(e) = grants
-            .check(&mut tx, grantor(&state, &parts), &pk_values)
-            .await
-        {
+        if let Err(e) = grants.check(&mut tx, acting.as_ref(), &pk_values).await {
             rollback_quietly(tx, model.table).await;
             return Err(grant_refusal(model, e));
         }
@@ -4025,10 +4024,7 @@ pub(crate) async fn action_submit(
         return Err(operator_refusal(e, String::new()));
     }
     #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
-    if let Err(e) = grants
-        .check(&mut tx, grantor(&state, &parts), &pk_values)
-        .await
-    {
+    if let Err(e) = grants.check(&mut tx, acting.as_ref(), &pk_values).await {
         rollback_quietly(tx, model.table).await;
         return Err(grant_refusal(model, e));
     }
@@ -4083,6 +4079,30 @@ pub(super) fn admitted_rows(
             table: model.table.to_owned(),
             action: perm,
         })
+}
+
+/// [`grantor`] with what an app source grants it, read before the write's
+/// tx; a source is asked only for a grant table.
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+async fn acting(
+    state: &AppState,
+    parts: &axum::http::request::Parts,
+    model: &crate::core::ModelSchema,
+) -> Result<Option<crate::auth::grants::Acting>, AdminError> {
+    use crate::auth::grants::{Acting, ReadError};
+    let Some(by) = grantor(state, parts) else {
+        return Ok(None);
+    };
+    if crate::auth::grants::is_grant_table(model.table).is_none() {
+        return Ok(Some(Acting::tables_only(by)));
+    }
+    // A failing source refuses the write.
+    match Acting::read(by, &state.pool).await {
+        Ok(acting) => Ok(Some(acting)),
+        Err(ReadError::Exec(e)) => Err(e.into()),
+        #[allow(unreachable_patterns)]
+        Err(e) => Err(AdminError::Internal(e.to_string())),
+    }
 }
 
 /// Who this request writes roles and grants as: an acting superuser is

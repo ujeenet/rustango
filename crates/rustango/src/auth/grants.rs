@@ -76,8 +76,6 @@ pub(crate) fn model_codenames(s: &crate::core::ModelSchema) -> Vec<(String, Stri
 }
 
 #[cfg(feature = "tenancy")]
-pub(crate) use read::managed_elsewhere;
-#[cfg(feature = "tenancy")]
 mod source;
 #[cfg(feature = "tenancy")]
 pub use source::{
@@ -89,7 +87,7 @@ pub use source::{
 pub use read::HolderKind;
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 pub(crate) use read::{
-    all_grant_tables, is_grant_table, writable, Holder, ReadError, RequestPerms,
+    all_grant_tables, is_grant_table, replaced, Holder, ReadError, RequestPerms,
 };
 
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
@@ -99,7 +97,7 @@ pub use guard::GrantRefusal;
 #[cfg(feature = "tenancy")]
 pub(crate) use guard::{check_grants, GrantChange};
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
-pub(crate) use guard::{only_managed, AdminGrantWrite, By, GrantCheckError, NamedRole};
+pub(crate) use guard::{only_managed, Acting, AdminGrantWrite, By, GrantCheckError, NamedRole};
 
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 mod read {
@@ -193,15 +191,20 @@ mod read {
             self.user_perms
         }
 
-        /// The tables that say who holds what: roles, role grants,
-        /// memberships and per-user grants.
-        pub(crate) fn grant_tables(&self) -> [&'static str; 4] {
+        /// The models that say who holds what, referencing ones first:
+        /// per-user grants, memberships, role grants and roles.
+        pub(crate) fn grant_models(&self) -> [&'static ModelSchema; 4] {
             [
-                self.roles.table,
-                self.role_perms.table,
-                self.user_roles.table,
-                self.user_perms.table,
+                self.user_perms,
+                self.user_roles,
+                self.role_perms,
+                self.roles,
             ]
+        }
+
+        /// The tables of [`Self::grant_models`].
+        pub(crate) fn grant_tables(&self) -> [&'static str; 4] {
+            self.grant_models().map(|m| m.table)
         }
     }
 
@@ -233,21 +236,19 @@ mod read {
             .find(|k| k.tables().grant_tables().contains(&table))
     }
 
-    /// Refused while an app source replaces `kind`'s framework grant tables:
-    /// every writer, the admin and the CLI ask this first.
-    pub(crate) fn writable(kind: HolderKind) -> Result<(), super::GrantRefusal> {
+    /// Whether an app source replaces `kind`'s framework grant tables, so
+    /// they are refused on write and read as empty. Peeks without fixing the
+    /// mode: building an admin before the source is set locks nothing in.
+    pub(crate) fn replaced(kind: HolderKind) -> bool {
         #[cfg(feature = "tenancy")]
-        if super::source::mode().replaces(kind) {
-            return Err(super::GrantRefusal::ManagedElsewhere);
+        {
+            super::source::peek().is_some_and(|m| m.replaces(kind))
         }
-        let _ = kind;
-        Ok(())
-    }
-
-    /// Whether `table` is a grant table an app source replaces: read-only, and refused on write.
-    #[cfg(feature = "tenancy")]
-    pub(crate) fn managed_elsewhere(table: &str) -> bool {
-        is_grant_table(table).is_some_and(|k| writable(k).is_err())
+        #[cfg(not(feature = "tenancy"))]
+        {
+            let _ = kind;
+            false
+        }
     }
 
     /// A grant read that failed: the database, or the app's source.
@@ -308,6 +309,16 @@ mod read {
             codenames.retain(|c| !self.denied.contains(c));
             codenames
         }
+
+        /// The framework grants and `extra`, less the framework denials;
+        /// nothing for an inactive holder.
+        fn framework_effective(mut self, mut extra: Vec<String>) -> Effective {
+            if !self.active {
+                return Effective::default();
+            }
+            extra.append(&mut self.granted);
+            Effective::new(self.superuser, self.allowed(extra))
+        }
     }
 
     impl Effective {
@@ -321,36 +332,48 @@ mod read {
             // Fixes the mode on the first read, active holder or not.
             #[cfg(feature = "tenancy")]
             let mode = super::source::mode();
-            let mut rows = Rows::of(Self::rows(holder, pool).await?);
+            let rows = Rows::of(Self::rows(holder, pool).await?);
             if !rows.active {
                 return Ok(Self::default());
             }
             #[cfg(feature = "tenancy")]
             if let Some((source, replace)) = mode.source_for(holder.kind()) {
                 let q = super::GrantQuery::new(holder.id(), holder.kind(), pool);
-                let mut from = source.codenames(&q).await.map_err(ReadError::Source)?;
-                if !replace {
-                    from.append(&mut rows.granted);
-                    from = rows.allowed(from);
+                let from = source.codenames(&q).await.map_err(ReadError::Source)?;
+                if replace {
+                    return Ok(Self::new(rows.superuser, from));
                 }
-                return Ok(Self::new(rows.superuser, from));
+                return Ok(rows.framework_effective(from));
             }
-            let granted = std::mem::take(&mut rows.granted);
-            Ok(Self::new(rows.superuser, rows.allowed(granted)))
+            Ok(rows.framework_effective(Vec::new()))
         }
 
-        /// The framework tables alone, on `exec`: for a check inside a
-        /// transaction, where an app source cannot be asked.
+        /// The framework tables on `exec` and `extra`, the source's codenames
+        /// read before: for a check inside a transaction, where a source cannot be asked.
         pub(crate) async fn read_tables<'c, E: crate::sql::SqlExecutor<'c>>(
             holder: Holder,
             exec: E,
+            extra: Vec<String>,
         ) -> Result<Self, crate::sql::ExecError> {
-            let mut rows = Rows::of(Self::rows(holder, exec).await?);
-            if !rows.active {
-                return Ok(Self::default());
+            Ok(Rows::of(Self::rows(holder, exec).await?).framework_effective(extra))
+        }
+
+        /// What a source that joins the framework tables grants an active
+        /// `holder` on `pool`; nothing, and no read, in any other mode.
+        pub(crate) async fn source_codenames(
+            holder: Holder,
+            pool: &crate::sql::Pool,
+        ) -> Result<Vec<String>, ReadError> {
+            #[cfg(feature = "tenancy")]
+            if let Some((source, false)) = super::source::mode().source_for(holder.kind()) {
+                if !Rows::of(Self::rows(holder, pool).await?).active {
+                    return Ok(Vec::new());
+                }
+                let q = super::GrantQuery::new(holder.id(), holder.kind(), pool);
+                return source.codenames(&q).await.map_err(ReadError::Source);
             }
-            let granted = std::mem::take(&mut rows.granted);
-            Ok(Self::new(rows.superuser, rows.allowed(granted)))
+            let _ = (holder, pool);
+            Ok(Vec::new())
         }
 
         /// One statement: the active holder's row, its role grants and its

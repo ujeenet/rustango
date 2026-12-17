@@ -80,11 +80,11 @@ use crate::core::{
 use crate::sql::Auto;
 use crate::Model;
 
+use crate::auth::grants::{replaced, Effective, Holder, RequestPerms};
 pub use crate::auth::grants::{
     set_grant_source, GrantQuery, GrantSource, GrantSourceError, HolderKind, PermissionSource,
     PermissionSourceError,
 };
-use crate::auth::grants::{Effective, Holder, RequestPerms};
 use crate::auth::user::User;
 use crate::tenancy::TenancyError;
 
@@ -443,7 +443,9 @@ pub async fn create_role(
     description: &str,
     pool: &crate::sql::Pool,
 ) -> Result<RoleId, TenancyError> {
-    builtin_grants_writable()?;
+    if replaced(HolderKind::TenantUser) {
+        return Err(GrantRefusal::ManagedElsewhere.into());
+    }
     let mut role = Role {
         id: Auto::default(),
         name: name.to_owned(),
@@ -471,7 +473,9 @@ pub async fn get_or_create_role(
     description: &str,
     pool: &crate::sql::Pool,
 ) -> Result<RoleId, TenancyError> {
-    builtin_grants_writable()?;
+    if replaced(HolderKind::TenantUser) {
+        return Err(GrantRefusal::ManagedElsewhere.into());
+    }
     if let Some(id) = managed_role_by_name(name, pool).await? {
         return Ok(id);
     }
@@ -523,7 +527,9 @@ pub async fn get_or_create_role(
 /// # Errors
 /// [`TenancyError::Validation`] when no role has the name, or a database error.
 pub async fn adopt_role(name: &str, pool: &crate::sql::Pool) -> Result<RoleId, TenancyError> {
-    builtin_grants_writable()?;
+    if replaced(HolderKind::TenantUser) {
+        return Err(GrantRefusal::ManagedElsewhere.into());
+    }
     let name_s = name.to_owned();
     in_write_tx(pool, move |tx| {
         Box::pin(async move {
@@ -657,7 +663,8 @@ pub async fn has_all_perms(
     Ok(codenames.iter().all(|c| held.has(c)))
 }
 
-/// The `(id, name)` of each role `uid` belongs to, on every backend.
+/// The `(id, name)` of each role `uid` belongs to, on every backend; none
+/// while an app source replaces the framework tables.
 ///
 /// Reuses
 /// [`user_roles_qs`] and projects to `(id, name)` pairs.
@@ -690,7 +697,7 @@ pub enum Grantor {
 }
 
 pub use crate::auth::grants::GrantRefusal;
-use crate::auth::grants::{check_grants, By, GrantChange, GrantCheckError};
+use crate::auth::grants::{check_grants, Acting, By, GrantChange, GrantCheckError};
 
 impl From<Grantor> for By {
     fn from(g: Grantor) -> Self {
@@ -713,10 +720,15 @@ impl From<GrantCheckError> for TenancyError {
 /// The rule for a change to the tenant grant tables.
 async fn judge(
     tx: &mut crate::sql::PoolTx<'_>,
-    by: Grantor,
+    acting: &Acting,
     change: GrantChange,
 ) -> Result<(), GrantCheckError> {
-    check_grants(tx, by.into(), HolderKind::TenantUser, &[change]).await
+    check_grants(tx, acting, HolderKind::TenantUser, &[change]).await
+}
+
+/// `by`, with what a source that joins the tables grants it, read before the write's tx.
+async fn acting(by: Grantor, pool: &crate::sql::Pool) -> Result<Acting, TenancyError> {
+    Ok(Acting::read(by.into(), pool).await?)
 }
 
 /// Whether any framework grant table on `pool` holds a row: left over while
@@ -725,11 +737,37 @@ async fn judge(
 /// # Errors
 /// A database error.
 pub(crate) async fn builtin_grants_held(pool: &crate::sql::Pool) -> Result<bool, TenancyError> {
-    use crate::sql::ExistsPool as _;
-    Ok(Role::objects().exists(pool).await?
-        || RolePermission::objects().exists(pool).await?
-        || UserRole::objects().exists(pool).await?
-        || UserPermission::objects().exists(pool).await?)
+    for model in HolderKind::TenantUser.tables().grant_models() {
+        let any = crate::core::CountQuery::exists(crate::core::SelectQuery::new(model));
+        if crate::sql::count_rows_on(pool, &any).await? > 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The `check --deploy` error for framework grant rows left on `pool` while
+/// an app source replaces them; `slug` names the tenant, `None` the one database.
+pub(crate) async fn leftover_grants(pool: &crate::sql::Pool, slug: Option<&str>) -> Option<String> {
+    if !replaced(HolderKind::TenantUser) {
+        return None;
+    }
+    let what = slug.map_or_else(|| "the database".to_owned(), |s| format!("tenant `{s}`"));
+    let fix = slug.map_or_else(
+        || "clear-builtin-grants".to_owned(),
+        |s| format!("clear-builtin-grants {s}"),
+    );
+    match builtin_grants_held(pool).await {
+        Ok(false) => None,
+        Ok(true) => Some(format!(
+            "{what}: the framework grant tables hold rows, but grants come from the app's \
+             permission source; run `{fix}`"
+        )),
+        Err(e) => Some(format!(
+            "could not check the grant tables of {what}: {}",
+            e.refusal().as_deref().unwrap_or("database error")
+        )),
+    }
 }
 
 /// Empty the framework grant tables on `pool`, each row audited; returns the
@@ -739,7 +777,7 @@ pub(crate) async fn builtin_grants_held(pool: &crate::sql::Pool) -> Result<bool,
 /// # Errors
 /// [`TenancyError::Validation`] without a replacing source, or a database error.
 pub async fn clear_builtin_grants(pool: &crate::sql::Pool) -> Result<u64, TenancyError> {
-    if builtin_grants_writable().is_ok() {
+    if !replaced(HolderKind::TenantUser) {
         return Err(TenancyError::Validation(
             "the framework grant tables are in use; clear them only under GrantSource::replace"
                 .into(),
@@ -750,29 +788,16 @@ pub async fn clear_builtin_grants(pool: &crate::sql::Pool) -> Result<u64, Tenanc
     in_write_tx(pool, move |tx| {
         Box::pin(async move {
             let mut entries = Vec::new();
-            let user_perms = UserPermission::objects().fetch_on(&mut *tx).await?;
-            let user_roles = UserRole::objects().fetch_on(&mut *tx).await?;
-            let role_perms = RolePermission::objects().fetch_on(&mut *tx).await?;
-            let roles = Role::objects().fetch_on(&mut *tx).await?;
-            let ids = (user_perms.iter().map(|r| (UserPermission::SCHEMA, &r.id)))
-                .chain(user_roles.iter().map(|r| (UserRole::SCHEMA, &r.id)))
-                .chain(role_perms.iter().map(|r| (RolePermission::SCHEMA, &r.id)))
-                .chain(roles.iter().map(|r| (Role::SCHEMA, &r.id)));
-            for (model, id) in ids {
-                let op = crate::orm::audit::AuditOp::Delete;
-                let none = serde_json::json!({});
-                entries.push(grant_entry(model.table, id, op, Grantor::System, none));
-            }
-            for model in [
-                UserPermission::SCHEMA,
-                UserRole::SCHEMA,
-                RolePermission::SCHEMA,
-                Role::SCHEMA,
-            ] {
-                let all = DeleteQuery {
-                    model,
-                    where_clause: WhereExpr::And(Vec::new()),
-                };
+            for model in HolderKind::TenantUser.tables().grant_models() {
+                let id = model.field("id").into_iter().collect::<Vec<_>>();
+                let q = crate::core::SelectQuery::new(model);
+                for row in crate::sql::select_rows_as_json_tx(tx, &q, &id).await? {
+                    let pk = Auto::Set(row["id"].as_i64().unwrap_or_default());
+                    let op = crate::orm::audit::AuditOp::Delete;
+                    let none = serde_json::json!({});
+                    entries.push(grant_entry(model.table, &pk, op, Grantor::System, none));
+                }
+                let all = DeleteQuery::new(model, WhereExpr::And(Vec::new()));
                 let n = crate::sql::delete_tx(&all, tx).await?;
                 count.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
             }
@@ -781,11 +806,6 @@ pub async fn clear_builtin_grants(pool: &crate::sql::Pool) -> Result<u64, Tenanc
     })
     .await?;
     Ok(removed.load(std::sync::atomic::Ordering::Relaxed))
-}
-
-/// Refused for every grantor while an app source replaces the framework tables.
-fn builtin_grants_writable() -> Result<(), GrantRefusal> {
-    crate::auth::grants::writable(HolderKind::TenantUser)
 }
 
 /// Run `write` in a write transaction on `pool`: committed on success.
@@ -906,13 +926,14 @@ pub async fn grant_role_perm(
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
     let codename = codename.to_owned();
+    let acting = acting(by, pool).await?;
     in_write_tx(pool, move |tx| {
         Box::pin(async move {
             let change = GrantChange::RolePerm {
                 role: role_id.into(),
                 codename: codename.clone(),
             };
-            judge(tx, by, change).await?;
+            judge(tx, &acting, change).await?;
             let query = InsertQuery {
                 model: RolePermission::SCHEMA,
                 columns: vec!["role_id", "codename"],
@@ -960,13 +981,14 @@ pub async fn revoke_role_perm(
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
     let codename = codename.to_owned();
+    let acting = acting(by, pool).await?;
     in_write_tx(pool, move |tx| {
         Box::pin(async move {
             let change = GrantChange::RolePerm {
                 role: role_id.into(),
                 codename: codename.clone(),
             };
-            judge(tx, by, change).await?;
+            judge(tx, &acting, change).await?;
             let gone = role_perm_rows(tx, role_id, &codename).await?;
             let query = DeleteQuery {
                 model: RolePermission::SCHEMA,
@@ -1014,13 +1036,15 @@ pub async fn assign_role(
     role_id: RoleId,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
+    let acting = acting(by, pool).await?;
     in_write_tx(pool, move |tx| {
-        Box::pin(assign_role_tx(tx, by, user_id, role_id))
+        Box::pin(async move { assign_role_in(tx, by, &acting, user_id, role_id).await })
     })
     .await
 }
 
-/// [`assign_role`] inside an open transaction.
+/// [`assign_role`] inside an open transaction. A user grantor is judged by the
+/// framework tables alone here: an app source is read on a pool, not in `tx`.
 ///
 /// # Errors
 /// As [`assign_role`].
@@ -1030,11 +1054,21 @@ pub async fn assign_role_tx(
     user_id: UserId,
     role_id: RoleId,
 ) -> Result<(), TenancyError> {
+    assign_role_in(tx, by, &Acting::tables_only(by.into()), user_id, role_id).await
+}
+
+async fn assign_role_in(
+    tx: &mut crate::sql::PoolTx<'_>,
+    by: Grantor,
+    acting: &Acting,
+    user_id: UserId,
+    role_id: RoleId,
+) -> Result<(), TenancyError> {
     let change = GrantChange::Membership {
         user: user_id,
         role: role_id.into(),
     };
-    judge(tx, by, change).await?;
+    judge(tx, acting, change).await?;
     let query = InsertQuery {
         model: UserRole::SCHEMA,
         columns: vec!["user_id", "role_id"],
@@ -1058,7 +1092,8 @@ pub async fn assign_role_tx(
     emit_grants(tx, entries).await
 }
 
-/// [`remove_role`] inside an open transaction.
+/// [`remove_role`] inside an open transaction. A user grantor is judged by the
+/// framework tables alone here: an app source is read on a pool, not in `tx`.
 ///
 /// # Errors
 /// As [`remove_role`].
@@ -1068,11 +1103,21 @@ pub async fn remove_role_tx(
     user_id: UserId,
     role_id: RoleId,
 ) -> Result<(), TenancyError> {
+    remove_role_in(tx, by, &Acting::tables_only(by.into()), user_id, role_id).await
+}
+
+async fn remove_role_in(
+    tx: &mut crate::sql::PoolTx<'_>,
+    by: Grantor,
+    acting: &Acting,
+    user_id: UserId,
+    role_id: RoleId,
+) -> Result<(), TenancyError> {
     let change = GrantChange::Membership {
         user: user_id,
         role: role_id.into(),
     };
-    judge(tx, by, change).await?;
+    judge(tx, acting, change).await?;
     let gone = user_role_rows(tx, user_id, role_id).await?;
     let query = DeleteQuery {
         model: UserRole::SCHEMA,
@@ -1111,8 +1156,9 @@ pub async fn remove_role(
     role_id: RoleId,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
+    let acting = acting(by, pool).await?;
     in_write_tx(pool, move |tx| {
-        Box::pin(remove_role_tx(tx, by, user_id, role_id))
+        Box::pin(async move { remove_role_in(tx, by, &acting, user_id, role_id).await })
     })
     .await
 }
@@ -1130,13 +1176,14 @@ pub async fn set_user_perm(
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
     let codename = codename.to_owned();
+    let acting = acting(by, pool).await?;
     in_write_tx(pool, move |tx| {
         Box::pin(async move {
             let change = GrantChange::UserPerm {
                 user: user_id,
                 codename: codename.clone(),
             };
-            judge(tx, by, change).await?;
+            judge(tx, &acting, change).await?;
             let query = InsertQuery {
                 model: UserPermission::SCHEMA,
                 columns: vec!["user_id", "codename", "granted", "data"],
@@ -1206,13 +1253,14 @@ pub async fn clear_user_perm(
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
     let codename = codename.to_owned();
+    let acting = acting(by, pool).await?;
     in_write_tx(pool, move |tx| {
         Box::pin(async move {
             let change = GrantChange::UserPerm {
                 user: user_id,
                 codename: codename.clone(),
             };
-            judge(tx, by, change).await?;
+            judge(tx, &acting, change).await?;
             let gone = user_perm_rows(tx, user_id, &codename).await?;
             let query = DeleteQuery {
                 model: UserPermission::SCHEMA,
@@ -1248,7 +1296,8 @@ pub async fn clear_user_perm(
     .await
 }
 
-/// The roles `user_id` belongs to, by name, on every backend.
+/// The roles `user_id` belongs to, by name, on every backend. None while an
+/// app source replaces the framework tables: leftover roles grant nothing.
 ///
 /// # Errors
 /// Driver / SQL failures from the SELECT.
@@ -1257,6 +1306,9 @@ pub async fn user_roles_qs(
     pool: &crate::sql::Pool,
 ) -> Result<Vec<Role>, crate::sql::ExecError> {
     use crate::sql::FetcherPool as _;
+    if replaced(HolderKind::TenantUser) {
+        return Ok(Vec::new());
+    }
     let role_ids = UserRole::objects()
         .filter("user_id", user_id.get())
         .values_list_flat("role_id")
@@ -1268,9 +1320,11 @@ pub async fn user_roles_qs(
         .await
 }
 
-/// Every codename granted to `uid` by roles or per-user rows, on every
-/// backend. A superuser gets only those explicit grants here, though
-/// [`has_perm`] passes them on every codename. An inactive user holds none.
+/// Every codename `uid` holds, byte-sorted, from the process's grant source:
+/// the framework's roles and per-user rows, the app's [`PermissionSource`],
+/// or both less framework denials. A superuser gets only those explicit
+/// grants here, though [`has_perm`] passes them on every codename. An
+/// inactive user holds none.
 ///
 /// # Errors
 /// Driver / SQL failures.

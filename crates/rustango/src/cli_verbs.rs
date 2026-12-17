@@ -36,6 +36,7 @@ pub(crate) const SINGLE_DB_VERBS: &[&str] = &[
     "create-admin",
     "set-admin-active",
     "reset-admin-totp",
+    "clear-builtin-grants",
     "create-admin-role",
     "grant-admin-role",
     "revoke-admin-role",

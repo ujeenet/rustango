@@ -152,6 +152,11 @@ pub fn set_grant_source(source: GrantSource) -> Result<(), GrantSourceError> {
     install_into(&GRANT_SOURCE, source)
 }
 
+/// The mode if one is fixed, without fixing it.
+pub(crate) fn peek() -> Option<&'static Mode> {
+    GRANT_SOURCE.get().map(|i| &i.mode)
+}
+
 /// The process's mode; the first call without a source fixes the framework tables.
 pub(crate) fn mode() -> &'static Mode {
     mode_of(&GRANT_SOURCE)

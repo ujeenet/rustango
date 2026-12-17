@@ -191,14 +191,14 @@ async fn one_tenant<DB: TenantDb>(
             .push(check::stale_warning(&format!("tenant `{}`", org.slug), n)),
         Err(e) => out.warnings.push(check::tenant_error(&org.slug, e)),
     }
-    if crate::auth::sso::policy::roles_managed_elsewhere()
+    if crate::auth::grants::replaced(crate::auth::grants::HolderKind::TenantUser)
         && crate::auth::sso::policy::landing::LandingRules::load(&tenant, Some(&org.slug))
             .await
             .needs_roles()
     {
         out.warnings.push(format!(
             "[sso] tenant `{}`: a landing rule matches a role, but grants come from the app's \
-             permission source, so it never matches — match a claim instead",
+             permission source, so the rule is skipped — match a claim instead",
             org.slug
         ));
     }

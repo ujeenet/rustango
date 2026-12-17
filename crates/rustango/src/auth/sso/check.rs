@@ -164,8 +164,8 @@ pub enum Risk {
     /// A multi-tenant Microsoft row with a role map or required claims and
     /// no `allowed_idp_tenants`: those claims are ignored until it pins one.
     UnpinnedDirectoryClaims,
-    /// Default roles, a role map or role claims, while an app permission
-    /// source replaces the framework roles: syncing them is refused.
+    /// Default roles, a role map, role claims or an override's allowed
+    /// roles, while an app permission source replaces the framework roles.
     RolesManagedElsewhere,
 }
 
@@ -238,7 +238,8 @@ async fn risks<P: Model + Send>(pool: &Pool, source: LinkSource) -> Result<Vec<R
         if source == LinkSource::Shared && signs_up {
             push(Risk::SharedSignup);
         }
-        if super::policy::roles_managed_elsewhere()
+        #[cfg(feature = "tenancy")]
+        if crate::auth::grants::replaced(crate::auth::grants::HolderKind::TenantUser)
             && (set("default_roles") || set("role_claims") || claims_set(r.get("role_map")))
         {
             push(Risk::RolesManagedElsewhere);
@@ -264,7 +265,32 @@ fn claims_set(v: Option<&crate::core::SqlValue>) -> bool {
 /// Driver failures, or a table missing the policy columns.
 #[cfg(feature = "tenancy")]
 pub async fn tenant_risks(tenant: &Pool) -> Result<Vec<Risky>, ExecError> {
-    risks::<super::SsoProvider>(tenant, LinkSource::Tenant).await
+    let mut out = risks::<super::SsoProvider>(tenant, LinkSource::Tenant).await?;
+    out.extend(override_roles(tenant).await?);
+    Ok(out)
+}
+
+/// Shared-provider overrides that allow roles, while an app source replaces them.
+#[cfg(feature = "tenancy")]
+async fn override_roles(tenant: &Pool) -> Result<Vec<Risky>, ExecError> {
+    use super::policy::SsoSharedOverride;
+    use crate::sql::FetcherPool as _;
+    let replaced = crate::auth::grants::replaced(crate::auth::grants::HolderKind::TenantUser);
+    if !replaced || !try_table_exists_here(tenant, SsoSharedOverride::SCHEMA.table).await? {
+        return Ok(Vec::new());
+    }
+    let rows = QuerySet::<SsoSharedOverride>::new()
+        .exclude("allowed_roles__isnull", true)
+        .exclude("allowed_roles", "")
+        .fetch(tenant)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| Risky {
+            slug: r.shared_slug,
+            why: Risk::RolesManagedElsewhere,
+        })
+        .collect())
 }
 
 /// The registry's shared providers with a [`Risk`].
@@ -306,8 +332,8 @@ fn risk_text(why: Risk) -> &'static str {
              (no roles synced, required claims refuse) — set allowed_idp_tenants"
         }
         Risk::RolesManagedElsewhere => {
-            "sets default_roles, role_map or role_claims, but grants come from the app's \
-             permission source, so its sign-ins are refused — clear them"
+            "sets default_roles, role_map, role_claims or allowed_roles, but grants come from \
+             the app's permission source, so its sign-ins are refused — clear them"
         }
     }
 }
@@ -410,7 +436,7 @@ async fn console_closed(rows: &[Candidate], tenant: &Pool) -> Result<Vec<Strande
         .collect();
     // The app's source decides console access, not roles.
     if signs_up.is_empty()
-        || super::policy::roles_managed_elsewhere()
+        || crate::auth::grants::replaced(crate::auth::grants::HolderKind::TenantUser)
         || !super::policy::landing::LandingRules::load(tenant, None)
             .await
             .is_empty()
