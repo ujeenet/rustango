@@ -103,6 +103,7 @@ lassen.
 | `pool_max_lifetime_secs` | `RUSTANGO_DB_MAX_LIFETIME_SECS` | 30 min (Treiber) | Schließt Verbindungen ab diesem Alter, unabhängig von der Nutzung. |
 | `pool_test_before_acquire` | `RUSTANGO_DB_TEST_BEFORE_ACQUIRE` | `false` | Pingt jede Verbindung vor dem Ausleihen an. Ist es aus, werden nur Verbindungen angepingt, die länger als `RUSTANGO_DB_IDLE_PING_SECS` untätig waren. |
 | `pool_idle_ping_secs` | `RUSTANGO_DB_IDLE_PING_SECS` | 30 | Bei abgeschaltetem Ping wird eine Verbindung, die mindestens so lange untätig war, vor der Herausgabe angepingt. |
+| `sqlite_synchronous` | `RUSTANGO_DB_SQLITE_SYNCHRONOUS` | `normal` unter WAL | Nur SQLite: `off`, `normal`, `full` oder `extra`. Siehe unten. |
 
 Der Pool ist rustangos eigener (`rustango::sql::DbPool`), über den Treibern von
 sqlx. Eine Verbindung geht ohne Ping an ihn zurück. Eine, deren Abfrage
@@ -186,6 +187,13 @@ Lese-, aber nie Schreibparallelität. Eine In-Memory-Datenbank ist eine
 einzige Datenbank für alle Verbindungen des Pools: `sqlite::memory:` und
 `?mode=memory` schalten beide den Shared Cache ein. Nur `cache=private`
 gibt jeder Verbindung eine eigene leere Datenbank.
+
+**SQLite-Commits unter WAL laufen mit `synchronous = NORMAL`**, solange
+Sie `sqlite_synchronous` nicht setzen. Ein Commit spart sich dann sein
+`fsync`, Schreibzugriffe werden deutlich schneller. Ein Absturz der App
+verliert nichts. Ein Stromausfall oder Absturz des Betriebssystems kann
+die letzten Commits verlieren, beschädigt die Datei aber nicht. Setzen Sie
+`full`, wenn jeder bestätigte Schreibvorgang einen Stromausfall überstehen muss.
 
 **PostgreSQL und MySQL** erzwingen beide ein serverseitiges
 Verbindungslimit. Bemessen Sie Ihre Pools an diesem Budget über alle

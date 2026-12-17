@@ -304,6 +304,9 @@ pub struct DatabaseSettings {
     /// With the ping off, ping a connection idle at least this many
     /// seconds before handing it out. `None` means 30.
     pub pool_idle_ping_secs: Option<u64>,
+    /// SQLite `synchronous`: `"off"`, `"normal"`, `"full"` or `"extra"`.
+    /// `None` means `"normal"` under WAL; see [`crate::sql::PoolTuning::sqlite_synchronous`].
+    pub sqlite_synchronous: Option<crate::sql::SqliteSynchronous>,
 }
 
 impl DatabaseSettings {
@@ -323,6 +326,7 @@ impl DatabaseSettings {
             max_lifetime: self.pool_max_lifetime_secs.map(Duration::from_secs),
             test_before_acquire: self.pool_test_before_acquire.unwrap_or(false),
             idle_ping_after: self.pool_idle_ping_secs.map(Duration::from_secs),
+            sqlite_synchronous: self.sqlite_synchronous,
         }
     }
 }
@@ -1191,6 +1195,7 @@ impl std::fmt::Debug for DatabaseSettings {
             .field("pool_max_lifetime_secs", &self.pool_max_lifetime_secs)
             .field("pool_test_before_acquire", &self.pool_test_before_acquire)
             .field("pool_idle_ping_secs", &self.pool_idle_ping_secs)
+            .field("sqlite_synchronous", &self.sqlite_synchronous)
             .finish()
     }
 }
@@ -1274,6 +1279,21 @@ mod tests {
             set.pool_tuning().idle_ping_after,
             Some(std::time::Duration::from_secs(90))
         );
+    }
+
+    /// `[database].sqlite_synchronous` reaches the tuning; junk fails the parse.
+    #[test]
+    fn sqlite_synchronous_parses_into_the_tuning() {
+        use crate::sql::SqliteSynchronous;
+        let unset: DatabaseSettings = toml::from_str("").expect("valid TOML");
+        assert_eq!(unset.pool_tuning().sqlite_synchronous, None);
+        let set: DatabaseSettings =
+            toml::from_str("sqlite_synchronous = \"full\"").expect("valid TOML");
+        assert_eq!(
+            set.pool_tuning().sqlite_synchronous,
+            Some(SqliteSynchronous::Full)
+        );
+        assert!(toml::from_str::<DatabaseSettings>("sqlite_synchronous = \"fast\"").is_err());
     }
 
     /// `{:?}` of the whole settings prints no secret.

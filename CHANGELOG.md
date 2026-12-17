@@ -7,6 +7,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Changed
 
 - **Breaking:** rustango has its own connection pool (`sql::DbPool`, with `PgPool` / `MySqlPool` / `SqlitePool` and `*PoolOptions`, `DbConn`, `DbTx`) over sqlx's drivers. A connection goes back without sqlx's release ping, which doubled every query's round trips. One whose query was cancelled mid-exchange, or whose transaction was dropped open, is closed instead of reused; one dropped between rows is pinged, which drains it, then kept. See UPGRADING.md.
+- SQLite pools under WAL commit with `synchronous = NORMAL`, skipping the per-commit `fsync`; `[database] sqlite_synchronous` / `RUSTANGO_DB_SQLITE_SYNCHRONOUS` override it. See UPGRADING.md.
 
 ## [0.96.0] — 2026-12-16
 

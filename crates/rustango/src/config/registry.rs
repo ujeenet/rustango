@@ -132,6 +132,7 @@ pub(crate) const KEYS: &[Key] = &[
     key("database.pool_max_lifetime_secs", F),
     key("database.pool_test_before_acquire", F),
     key("database.pool_idle_ping_secs", F),
+    key("database.sqlite_synchronous", F),
     key("admin.allowed_tables", ADMIN),
     key("admin.read_only_tables", ADMIN),
     key("admin.title", ADMIN),

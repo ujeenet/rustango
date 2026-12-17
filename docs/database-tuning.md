@@ -98,6 +98,7 @@ load.
 | `pool_max_lifetime_secs` | `RUSTANGO_DB_MAX_LIFETIME_SECS` | 30 min (driver) | Close a connection this old regardless of use. |
 | `pool_test_before_acquire` | `RUSTANGO_DB_TEST_BEFORE_ACQUIRE` | `false` | Ping each connection before a checkout. Off, only connections idle past `RUSTANGO_DB_IDLE_PING_SECS` are pinged. |
 | `pool_idle_ping_secs` | `RUSTANGO_DB_IDLE_PING_SECS` | 30 | With the ping off, ping a connection idle at least this long before handing it out. |
+| `sqlite_synchronous` | `RUSTANGO_DB_SQLITE_SYNCHRONOUS` | `normal` under WAL | SQLite only: `off`, `normal`, `full` or `extra`. See below. |
 
 The pool is rustango's own (`rustango::sql::DbPool`), over sqlx's drivers. A
 connection goes back to it without a ping. One whose query was cancelled
@@ -176,6 +177,12 @@ write concurrency. An in-memory database is one database shared by every
 connection of the pool: `sqlite::memory:` and `?mode=memory` both turn on
 the shared cache. Only `cache=private` gives each connection its own
 empty database.
+
+**SQLite commits under WAL use `synchronous = NORMAL`** unless you set
+`sqlite_synchronous`. A commit then skips its `fsync`, so writes are much
+faster. An app crash loses nothing. A power cut or OS crash can lose the
+last commits, but does not corrupt the file. Set `full` when every
+acknowledged write must survive a power cut.
 
 **PostgreSQL and MySQL** both enforce a server-side connection limit.
 Size your pools against that budget across all replicas, and remember

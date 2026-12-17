@@ -273,7 +273,7 @@ pub(crate) use pool::PoolRole;
 pub(crate) use pool::TenantPlace;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::{checkout_check, tuning as pool_tuning};
-pub use pool::{configure_pools, Pool, PoolError, PoolTuning};
+pub use pool::{configure_pools, Pool, PoolError, PoolTuning, SqliteSynchronous};
 /// A Postgres [`DbPool`].
 #[cfg(feature = "postgres")]
 pub type PgPool = DbPool<sqlx::Postgres>;

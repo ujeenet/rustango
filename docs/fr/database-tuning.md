@@ -103,6 +103,7 @@ concernés, plutôt que de vous laisser le découvrir sous charge.
 | `pool_max_lifetime_secs` | `RUSTANGO_DB_MAX_LIFETIME_SECS` | 30 min (driver) | Ferme les connexions de cet âge, utilisées ou non. |
 | `pool_test_before_acquire` | `RUSTANGO_DB_TEST_BEFORE_ACQUIRE` | `false` | Ping chaque connexion avant de la remettre. Désactivé, seules les connexions inactives depuis plus de `RUSTANGO_DB_IDLE_PING_SECS` sont pingées. |
 | `pool_idle_ping_secs` | `RUSTANGO_DB_IDLE_PING_SECS` | 30 | Ping désactivé, ping une connexion inactive depuis au moins cette durée avant de la remettre. |
+| `sqlite_synchronous` | `RUSTANGO_DB_SQLITE_SYNCHRONOUS` | `normal` sous WAL | SQLite seulement : `off`, `normal`, `full` ou `extra`. Voir plus bas. |
 
 Le pool est celui de rustango (`rustango::sql::DbPool`), au-dessus des drivers
 de sqlx. Une connexion y revient sans ping. Une dont la requête a été
@@ -187,6 +188,13 @@ dire la même chose. SQLite sérialise les écrivains globalement — un seul
 connexions du pool : `sqlite::memory:` et `?mode=memory` activent tous
 deux le cache partagé. Seul `cache=private` donne à chaque connexion sa
 propre base vide.
+
+**Sous WAL, les commits SQLite utilisent `synchronous = NORMAL`** sauf si
+vous définissez `sqlite_synchronous`. Un commit évite alors son `fsync`, et
+les écritures sont bien plus rapides. Un plantage de l'application ne perd
+rien. Une coupure de courant ou un plantage du système peut perdre les
+derniers commits, sans corrompre le fichier. Choisissez `full` si chaque
+écriture confirmée doit survivre à une coupure de courant.
 
 **PostgreSQL et MySQL** imposent tous deux une limite de connexions côté
 serveur. Dimensionnez vos pools dans ce budget, toutes répliques
