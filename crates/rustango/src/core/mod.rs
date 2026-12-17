@@ -39,7 +39,8 @@ pub use column::{
     __PkKey,
 };
 pub use error::{BoundedDmlReason, QueryError};
-pub use expr::{BinOp, CaseBranch, Expr, JsonPathStep, ScalarFn, VectorMetric, F};
+pub(crate) use expr::is_safe_json_key;
+pub use expr::{BinOp, CaseBranch, Expr, JsonAs, JsonPathStep, ScalarFn, VectorMetric, F};
 pub use field_type::{ArrayElem, FieldType, RangeElem};
 pub use identity::{AgentId, UserId};
 pub(crate) use query::check_value_type;

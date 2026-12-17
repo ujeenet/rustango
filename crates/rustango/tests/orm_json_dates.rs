@@ -17,7 +17,7 @@
 #[cfg(any(feature = "postgres", feature = "sqlite", feature = "mysql"))]
 mod scenarios {
     use rustango::core::funcs::{json_array_length, json_path, json_path_indexed};
-    use rustango::core::{Expr, JsonPathStep, Op, SqlValue, WhereExpr, F};
+    use rustango::core::{Expr, JsonAs, JsonPathStep, Op, SqlValue, WhereExpr, F};
     use rustango::query::{DateKind, DateTimeKind};
     use rustango::sql::{
         fetch_dates_pool, fetch_datetimes_pool, raw_execute_pool, ExecError, FetcherPool as _,
@@ -57,7 +57,7 @@ mod scenarios {
     pub async fn check_nested_key_traversal(pool: &Pool) {
         let rows: Vec<Doc> = Doc::objects()
             .where_raw(WhereExpr::ExprCompare {
-                lhs: json_path(F("data"), &["meta", "kind"], true),
+                lhs: json_path(F("data"), &["meta", "kind"], JsonAs::Text),
                 op: Op::Eq,
                 rhs: Expr::Literal(SqlValue::String("post".into())),
             })
@@ -78,7 +78,7 @@ mod scenarios {
                         JsonPathStep::Index(0),
                         JsonPathStep::Key("name".into()),
                     ],
-                    true,
+                    JsonAs::Text,
                 ),
                 op: Op::Eq,
                 rhs: Expr::Literal(SqlValue::String("x".into())),
@@ -148,7 +148,7 @@ mod scenarios {
     pub async fn check_json_array_length(pool: &Pool) {
         let rows: Vec<Doc> = Doc::objects()
             .where_raw(WhereExpr::ExprCompare {
-                lhs: json_array_length(json_path(F("data"), &["tags"], false)),
+                lhs: json_array_length(json_path(F("data"), &["tags"], JsonAs::Json)),
                 op: Op::Gte,
                 rhs: Expr::Literal(SqlValue::I64(2)),
             })
@@ -168,7 +168,7 @@ mod scenarios {
                 lhs: json_path_indexed(
                     F("data"),
                     [JsonPathStep::Key("tags".into()), JsonPathStep::Index(-1)],
-                    true,
+                    JsonAs::Text,
                 ),
                 op: Op::Eq,
                 rhs: Expr::Literal(SqlValue::String("c".into())),

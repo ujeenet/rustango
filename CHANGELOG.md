@@ -28,6 +28,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - `ApiError` fields are private; read them with `status()`, `code()`, `message()` and `details()`.
 - An unknown path and a wrong method now answer with an error body (`Allow` kept on the 405), not an empty one; a panic 500, auth-gate refusals, the IP filter 403 and the admin Basic-auth 401 are JSON.
+- JSON key-path lookups: `filter("data__user__age__gte", 18)`, typed by the value, with the same missing-key and null answers on every backend. `ViewSet::filter_json_paths` and `ListView::filter_json_paths` open listed paths to query strings, parsed to a declared type.
+
+### Changed
+
+- `Expr::JsonPath` and `funcs::json_path` take a `JsonAs` instead of `as_text: bool`; its `String`, `Number` and `Bool` reads type a comparison. On PostgreSQL the path keys are inlined, so an expression index on the same path matches.
 
 ### Fixed
 

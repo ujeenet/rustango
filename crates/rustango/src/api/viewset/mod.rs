@@ -924,6 +924,8 @@ pub struct ViewSet {
     filter_backends: Vec<std::sync::Arc<dyn ViewSetFilter>>,
     /// Query keys on a filter field that a backend reads: not a lookup typo.
     backend_params: Vec<String>,
+    /// Typed JSON key paths a query key may filter on, matched on the full path.
+    filter_json_paths: Vec<(String, crate::core::JsonAs)>,
     /// Per-action request throttles. Default: unthrottled.
     throttle: ViewSetThrottle,
     /// When set, list / retrieve / create responses render each row
@@ -1049,6 +1051,7 @@ impl ViewSet {
             pagination: PaginationStyle::PageNumber,
             filter_backends: Vec::new(),
             backend_params: Vec::new(),
+            filter_json_paths: Vec::new(),
             throttle: ViewSetThrottle::default(),
             serializer: None,
             max_page_size: 100,
@@ -1336,6 +1339,28 @@ impl ViewSet {
     #[must_use]
     pub fn throttle_all(mut self, max: u32, window_secs: u64) -> Self {
         self.throttle = ViewSetThrottle::all(max, window_secs);
+        self
+    }
+
+    /// JSON key paths that can be filtered via query params, each with the
+    /// JSON type its value is parsed to: `?data__count__gt=5`. Only a
+    /// listed path (plus one lookup) filters; `filter_fields(&["data"])`
+    /// opens none. A value that does not parse is a `400`.
+    ///
+    /// # Panics
+    /// When a path's first segment is not a JSON field, a key is outside
+    /// `[A-Za-z0-9_]` or looks like a lookup, or the type is not
+    /// `String`, `Number` or `Bool`.
+    #[must_use]
+    pub fn filter_json_paths(mut self, paths: &[(&str, crate::core::JsonAs)]) -> Self {
+        for (path, as_) in paths {
+            if let Err(e) =
+                crate::query::list_params::check_json_filter_path(self.schema, path, *as_)
+            {
+                panic!("ViewSet filter_json_paths: {e}");
+            }
+            self.filter_json_paths.push(((*path).to_owned(), *as_));
+        }
         self
     }
 
@@ -3293,11 +3318,8 @@ fn build_lookup_filter(
         "endswith" => escaped_like("%", "", raw, false),
         "iendswith" => escaped_like("%", "", raw, true),
         "isnull" => {
-            let is_null = match raw.to_ascii_lowercase().as_str() {
-                "true" | "1" | "yes" => true,
-                "false" | "0" | "no" => false,
-                _ => return Err(FilterError::Invalid("expects `true` or `false`".into())),
-            };
+            let is_null = crate::query::list_params::parse_bool_param(raw)
+                .ok_or_else(|| FilterError::Invalid("expects `true` or `false`".into()))?;
             predicate(Op::IsNull, SqlValue::Bool(is_null))
         }
         _ => return Err(FilterError::UnknownLookup),
@@ -3421,6 +3443,29 @@ async fn run_list(
         // `list_params::is_reserved_list_key` is the single source of
         // truth, shared with template_views.
         if crate::query::list_params::is_reserved_list_key(param_key) {
+            continue;
+        }
+        if let Some(built) = crate::query::list_params::json_path_filter(
+            state.vs.schema,
+            &state.vs.filter_json_paths,
+            param_key,
+            raw_val,
+            true,
+        ) {
+            match built {
+                Ok(Some(predicate)) => {
+                    if let WhereExpr::ExprCompare {
+                        rhs: crate::core::Expr::Literal(SqlValue::List(items)),
+                        ..
+                    } = &predicate
+                    {
+                        in_values += items.len();
+                    }
+                    filters.push(predicate);
+                }
+                Ok(None) => {}
+                Err(e) => return json_error(StatusCode::BAD_REQUEST, &e),
+            }
             continue;
         }
         let (field_name, lookup) = match param_key.split_once("__") {

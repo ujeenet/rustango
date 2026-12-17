@@ -440,6 +440,8 @@ pub struct ListView {
     fields: Option<Vec<String>>,
     order_by: Vec<(String, bool)>,
     filter_fields: Vec<String>,
+    /// Typed JSON key paths, matched on the full path; see [`ListView::filter_json_paths`].
+    filter_json_paths: Vec<(String, crate::core::JsonAs)>,
     search_fields: Vec<String>,
     /// Allowlist for `?ordering=col` / `?ordering=-col` overrides.
     /// Empty = no override allowed; the builder-side `order_by`
@@ -844,6 +846,7 @@ impl ListView {
             fields: None,
             order_by: Vec::new(),
             filter_fields: Vec::new(),
+            filter_json_paths: Vec::new(),
             search_fields: Vec::new(),
             ordering_fields: Vec::new(),
             bulk_actions_enabled: false,
@@ -958,6 +961,25 @@ impl ListView {
     #[must_use]
     pub fn filter_fields(mut self, names: &[&str]) -> Self {
         self.filter_fields = names.iter().map(|s| (*s).to_owned()).collect();
+        self
+    }
+
+    /// JSON key paths that can be filtered with `?data__status=open`, each
+    /// with the JSON type its value is parsed to (exact match only). Only a
+    /// listed path filters; a value that does not parse is a `400`.
+    ///
+    /// # Panics
+    /// As [`crate::api::viewset::ViewSet::filter_json_paths`].
+    #[must_use]
+    pub fn filter_json_paths(mut self, paths: &[(&str, crate::core::JsonAs)]) -> Self {
+        for (path, as_) in paths {
+            if let Err(e) =
+                crate::query::list_params::check_json_filter_path(self.schema, path, *as_)
+            {
+                panic!("ListView filter_json_paths: {e}");
+            }
+            self.filter_json_paths.push(((*path).to_owned(), *as_));
+        }
         self
     }
 
@@ -1416,9 +1438,13 @@ async fn list_queries(
     (page_size, offset): (i64, i64),
 ) -> Result<(SelectQuery, crate::core::CountQuery), Response> {
     // Search predicates are folded into where_clause by build_list_where.
-    let mut where_clause =
-        build_list_where(vs.schema, &vs.filter_fields, &vs.search_fields, params)
-            .map_err(|e| bad_request(e.to_string()))?;
+    let mut where_clause = build_list_where(
+        vs.schema,
+        (&vs.filter_fields, &vs.filter_json_paths),
+        &vs.search_fields,
+        params,
+    )
+    .map_err(|e| bad_request(e.to_string()))?;
     for scope in row_scope(vs.schema, parts) {
         where_clause.push_and(scope);
     }
@@ -3492,6 +3518,28 @@ fn resolve_active_order(
     Ok((resolved, String::new()))
 }
 
+/// Why a ListView filter was refused, as a `400`.
+#[derive(Debug)]
+enum ListFilterError {
+    Nul(crate::query::list_params::NulInValue),
+    Json(String),
+}
+
+impl From<crate::query::list_params::NulInValue> for ListFilterError {
+    fn from(e: crate::query::list_params::NulInValue) -> Self {
+        Self::Nul(e)
+    }
+}
+
+impl std::fmt::Display for ListFilterError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Nul(e) => e.fmt(f),
+            Self::Json(e) => f.write_str(e),
+        }
+    }
+}
+
 /// Build the `WHERE` clause for a [`ListView`] handler from URL
 /// query parameters + the configured `filter_fields` /
 /// `search_fields` allowlists.
@@ -3516,10 +3564,10 @@ fn resolve_active_order(
 /// injection).
 fn build_list_where(
     schema: &'static ModelSchema,
-    filter_fields: &[String],
+    (filter_fields, json_paths): (&[String], &[(String, crate::core::JsonAs)]),
     search_fields: &[String],
     params: &HashMap<String, String>,
-) -> Result<WhereExpr, crate::query::list_params::NulInValue> {
+) -> Result<WhereExpr, ListFilterError> {
     use crate::core::Filter;
     use crate::query::list_params::reject_nul;
 
@@ -3534,6 +3582,17 @@ fn build_list_where(
         // `list_params::is_reserved_list_key` so any drift falls
         // out automatically.
         if crate::query::list_params::is_reserved_list_key(key) {
+            continue;
+        }
+        let built = crate::query::list_params::json_path_filter(
+            schema,
+            json_paths,
+            key,
+            reject_nul(val)?,
+            false,
+        );
+        if let Some(built) = built {
+            predicates.extend(built.map_err(ListFilterError::Json)?);
             continue;
         }
         if !filter_fields.iter().any(|f| f == key) {
@@ -5731,7 +5790,8 @@ mod tests {
     #[test]
     fn build_list_where_empty_params_returns_empty_and() {
         let s = schema_two_fields();
-        let where_clause = build_list_where(s, &["title".into()], &[], &HashMap::new()).unwrap();
+        let where_clause =
+            build_list_where(s, (&["title".into()], &[]), &[], &HashMap::new()).unwrap();
         match where_clause {
             WhereExpr::And(v) => assert!(v.is_empty()),
             other => panic!("expected empty And, got {other:?}"),
@@ -5745,7 +5805,7 @@ mod tests {
         let s = schema_two_fields();
         let mut params = HashMap::new();
         params.insert("title".to_owned(), "Hello".to_owned());
-        let where_clause = build_list_where(s, &["title".into()], &[], &params).unwrap();
+        let where_clause = build_list_where(s, (&["title".into()], &[]), &[], &params).unwrap();
         match where_clause {
             WhereExpr::Predicate(f) => {
                 assert_eq!(f.column, "title");
@@ -5762,7 +5822,7 @@ mod tests {
         let s = schema_two_fields();
         let mut params = HashMap::new();
         params.insert("category".to_owned(), "tech".to_owned()); // not in allowlist
-        let where_clause = build_list_where(s, &["title".into()], &[], &params).unwrap();
+        let where_clause = build_list_where(s, (&["title".into()], &[]), &[], &params).unwrap();
         match where_clause {
             WhereExpr::And(v) => assert!(v.is_empty()),
             other => panic!("expected empty And, got {other:?}"),
@@ -5778,10 +5838,46 @@ mod tests {
         params.insert("page".to_owned(), "2".to_owned());
         params.insert("page_size".to_owned(), "50".to_owned());
         let where_clause =
-            build_list_where(s, &["page".into(), "page_size".into()], &[], &params).unwrap();
+            build_list_where(s, (&["page".into(), "page_size".into()], &[]), &[], &params).unwrap();
         match where_clause {
             WhereExpr::And(v) => assert!(v.is_empty()),
             other => panic!("expected empty And, got {other:?}"),
+        }
+    }
+
+    /// A schema whose `title` field is JSON, for `filter_json_paths`.
+    fn schema_with_json() -> &'static ModelSchema {
+        let base = schema_with_bounds();
+        let mut fields = base.fields.to_vec();
+        fields[1].ty = FieldType::Json;
+        Box::leak(Box::new(ModelSchema {
+            fields: Box::leak(fields.into_boxed_slice()),
+            ..*base
+        }))
+    }
+
+    /// Only a declared JSON path filters, parsed to its type; a bad value is an error.
+    #[test]
+    fn build_list_where_json_paths_match_the_full_path() {
+        use crate::core::JsonAs;
+        let s = schema_with_json();
+        let paths = [("title__n".to_owned(), JsonAs::Number)];
+        let run = |k: &str, v: &str| {
+            let params = HashMap::from([(k.to_owned(), v.to_owned())]);
+            build_list_where(s, (&["title".into()], &paths), &[], &params)
+        };
+        match run("title__n", "5").unwrap() {
+            WhereExpr::And(v) => assert!(matches!(v.as_slice(), [WhereExpr::ExprCompare { .. }])),
+            WhereExpr::ExprCompare { .. } => {}
+            other => panic!("expected a key-path predicate, got {other:?}"),
+        }
+        assert!(run("title__n", "five").is_err());
+        // An undeclared deeper key and a lookup (exact only here) do not filter.
+        for k in ["title__m", "title__n__x", "title__n__gt"] {
+            match run(k, "5").unwrap() {
+                WhereExpr::And(v) => assert!(v.is_empty(), "{k}"),
+                other => panic!("{k}: {other:?}"),
+            }
         }
     }
 
@@ -5792,7 +5888,7 @@ mod tests {
         let s = schema_two_fields();
         let mut params = HashMap::new();
         params.insert("search".to_owned(), "Hello".to_owned());
-        let where_clause = build_list_where(s, &[], &["title".into()], &params).unwrap();
+        let where_clause = build_list_where(s, (&[], &[]), &["title".into()], &params).unwrap();
         match where_clause {
             WhereExpr::Predicate(f) => {
                 assert_eq!(f.column, "title");
@@ -5818,7 +5914,7 @@ mod tests {
         params.insert("search".to_owned(), "world".to_owned()); // search
         let where_clause = build_list_where(
             s,
-            &["title".into()],
+            (&["title".into()], &[]),
             &["title".into(), "score".into()],
             &params,
         )
@@ -5852,7 +5948,7 @@ mod tests {
         let s = schema_two_fields();
         let mut params = HashMap::new();
         params.insert("search".to_owned(), String::new());
-        let where_clause = build_list_where(s, &[], &["title".into()], &params).unwrap();
+        let where_clause = build_list_where(s, (&[], &[]), &["title".into()], &params).unwrap();
         match where_clause {
             WhereExpr::And(v) => assert!(v.is_empty()),
             other => panic!("expected empty And, got {other:?}"),
