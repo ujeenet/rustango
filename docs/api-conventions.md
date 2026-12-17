@@ -229,6 +229,8 @@ use rustango::http::{Json, Path};
 async fn update(Path(id): Path<i64>, Json(body): Json<NewPost>) -> Result<Json<Post>, ApiError> { /* … */ }
 ```
 
+Returned, `Json` sends the same bytes and `Content-Type` as `axum::Json`, at lower cost; a value that cannot serialize is a 500 `ApiError`.
+
 On a router you serve yourself, mount the renderer after every route:
 
 ```rust
