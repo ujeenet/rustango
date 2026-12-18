@@ -436,7 +436,9 @@ fn drift_lines(
         if col.nullable != f.nullable && !(backfilled && col.nullable) {
             differs("nullability", null(col.nullable), null(f.nullable));
         }
-        if let (Some(db), Some(want), "string") = (col.max_length, f.max_length, f.ty.as_str()) {
+        let db_len = super::v2::typemap::field_type_of(dialect, &col.raw_type, &col.facts)
+            .and_then(|m| m.max_length);
+        if let (Some(db), Some(want), "string") = (db_len, f.max_length, f.ty.as_str()) {
             if i64::from(db) != i64::from(want) {
                 differs("max_length", &db.to_string(), &want.to_string());
             }

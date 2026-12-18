@@ -1272,6 +1272,35 @@ fn request_names() -> Option<SchemaNames> {
     None
 }
 
+/// `ModelSchema::table_schema` of a runtime model read from a schema-mode
+/// tenant: the writer qualifies it with the running task's tenant schema.
+#[cfg(feature = "dyn_models")]
+pub(crate) const TENANT_SCHEMA_MARK: &str = "\u{1}tenant";
+
+#[cfg(feature = "dyn_models")]
+tokio::task_local! {
+    /// The tenant schema a runtime model's statements run in.
+    static TENANT_SCHEMA: std::sync::Arc<str>;
+}
+
+/// Run `fut` with `schema` for every [`TENANT_SCHEMA_MARK`] table it writes.
+#[cfg(feature = "dyn_models")]
+pub(crate) async fn in_tenant_schema<F: std::future::Future>(
+    schema: Option<std::sync::Arc<str>>,
+    fut: F,
+) -> F::Output {
+    match schema {
+        Some(s) => TENANT_SCHEMA.scope(s, fut).await,
+        None => fut.await,
+    }
+}
+
+/// The schema [`in_tenant_schema`] set for this task.
+#[cfg(feature = "dyn_models")]
+pub(crate) fn running_tenant_schema() -> Option<std::sync::Arc<str>> {
+    TENANT_SCHEMA.try_with(Clone::clone).ok()
+}
+
 /// Run `f` (a synchronous compile) with `names` for every aliased table
 /// it writes. `None` leaves the current names.
 pub(crate) fn render_in<R>(names: Option<SchemaNames>, f: impl FnOnce() -> R) -> R {

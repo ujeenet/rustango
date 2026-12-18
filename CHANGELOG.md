@@ -38,6 +38,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `PermissionSourceError` wraps a source failure that is not SQL as `TenancyError::PermissionSource`.
 - `rustango::async_trait` re-exports the macro the crate's async traits need, so an app implements `PermissionSource` or `Cache` without its own `async-trait` dependency. Under `replace`, the admin's grant-table pages and 403s say permissions come from the app's permission source, and a missing permission is asked for there instead of as a role.
 - Docs: the pool types and their defaults (database tuning), the error format reference with a custom renderer, before/after snippets in UPGRADING, and a benchmarks section for 0.96.0 and 0.97.0 against Laravel for Rust 0.4.0.
+- Runtime models (`dyn_models`, in `batteries`): `DynModel` reflects a table, or checks a `DynModelSpec` against it, and runs the ORM on it: `DynQuerySet` lookups, strict `DynRow`s, typed JSON writes, `viewset`. `DynRouter` serves tables a resolver allows (`DynTables`, `DynSpecs`), with one 404 for refused names; it checks the caller (`DynAccess`) before resolving. Schema-mode tenants are always schema-qualified; every call checks its pool. REST writes refuse unknown keys, and a fractional decimal is sent as a string.
+- JSON rows read a PostgreSQL `timestamp` as UTC and a MySQL unsigned integer in its field's type, instead of `null`.
 
 ### Changed
 
@@ -55,6 +57,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - SQLite's memory statistics are off by default, set once at boot by `configure_pools` (`sqlite_memory_stats` keeps them): each SQLite allocation took a process-wide lock, which made list queries wait on it.
 - A file-backed SQLite pool checkpoints its WAL on its own connection: passive every second while over 4 MB, truncating past 64 MB (`sqlite_checkpoint_ms`, `0` = off), so steady writes no longer grow the WAL without bound. `journal_size_limit` is set under WAL.
 - Tenant SQLite pools build their options like the registry pool: WAL, `synchronous`, the checkpoint.
+- `inspectdb` maps column types with the same type map as reflected models: MySQL `enum` is `String`, `tinyint unsigned` is `i16`, PG domains and enums are refused with a TODO, and SQLite reads declared names (`BOOLEAN`, `DATETIME`, `UUID`, `JSON`) before affinity.
 
 ### Fixed
 

@@ -196,6 +196,8 @@ untouched.
 - `[auth.jwt] issuer` and `audience` load again (they failed to load since 0.62.0) and now do something: tokens carry them and a token with another `iss` or `aud` is refused, so tokens minted before you set them stop verifying. `auth_routes::Config` and `JwtSettings` have the new fields; `batteries` now includes `email-smtp`.
 - `TracingService`'s response future is the named `tracing_layer::TracingFuture`, not a boxed one. New projects from `cargo rustango new` use mimalloc in the server binary through a default `mimalloc` feature; remove it from `default` for the system allocator.
 - The server builds route layers once per route, not per request: a per-request layer that kept state across requests (e.g. `ConcurrencyLimitLayer`) now actually shares it.
+- `dyn_models` is in `batteries`. `SqlExecutor` has a new hidden default method. `DynModelError` and the other `dynmodel` types are new and `#[non_exhaustive]`.
+- `inspectdb` output can differ for some column types (MySQL `enum` and unsigned ints, PG domains, untyped SQLite columns); diff the generated models before you replace yours.
 
 ### Before and after
 

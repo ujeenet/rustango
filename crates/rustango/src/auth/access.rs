@@ -413,31 +413,48 @@ pub(crate) async fn lacking_cascade_perms(
 /// # Panics
 /// On either; the router builders call it before mounting a route.
 pub(crate) fn require_decided(surface: &str, table: &str, routes: &[(&str, &Gate)], fix: &str) {
+    if let Err(why) = decided(surface, table, routes, fix) {
+        panic!("{why}");
+    }
+}
+
+/// [`require_decided`] as a value, for surfaces mounted while serving.
+pub(crate) fn decided(
+    surface: &str,
+    table: &str,
+    routes: &[(&str, &Gate)],
+    fix: &str,
+) -> Result<(), String> {
     let open: Vec<&str> = routes
         .iter()
         .filter(|(_, g)| **g == Gate::Undecided)
         .map(|(action, _)| *action)
         .collect();
-    assert!(
-        open.is_empty(),
-        "{surface} `{table}`: {open:?} would serve any caller, and nothing says that is \
-         intended; {fix}"
-    );
-    assert!(
-        !routes.iter().any(
-            |(_, g)| matches!(g, Gate::Codenames { all, any } if all.is_empty() && any.is_empty())
-        ),
-        "{surface} `{table}`: an empty codename list would let any signed-in user in; \
-         name the codenames, or call `.login_required()` if that is intended"
-    );
+    if !open.is_empty() {
+        return Err(format!(
+            "{surface} `{table}`: {open:?} would serve any caller, and nothing says that is \
+             intended; {fix}"
+        ));
+    }
+    if routes
+        .iter()
+        .any(|(_, g)| matches!(g, Gate::Codenames { all, any } if all.is_empty() && any.is_empty()))
+    {
+        return Err(format!(
+            "{surface} `{table}`: an empty codename list would let any signed-in user in; \
+             name the codenames, or call `.login_required()` if that is intended"
+        ));
+    }
     let needs_users = routes
         .iter()
         .any(|(_, g)| matches!(g, Gate::SignedIn | Gate::Codenames { .. }));
-    assert!(
-        cfg!(feature = "tenancy") || !needs_users,
-        "{surface} `{table}`: permission codenames need the `tenancy` feature; on a \
-         single-database app {fix}"
-    );
+    if !cfg!(feature = "tenancy") && needs_users {
+        return Err(format!(
+            "{surface} `{table}`: permission codenames need the `tenancy` feature; on a \
+             single-database app {fix}"
+        ));
+    }
+    Ok(())
 }
 
 /// Whose tenant the request's credential is bound to, against the tenant

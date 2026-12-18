@@ -326,6 +326,12 @@ pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
         None
     }
 
+    /// The address of the pool this executor runs on, when it knows it.
+    #[doc(hidden)]
+    fn pool_addr(&self) -> Option<usize> {
+        None
+    }
+
     /// Compile with this executor's schema names.
     #[doc(hidden)]
     fn render<R>(&self, f: impl FnOnce(&'static dyn Dialect) -> R) -> R {
@@ -741,6 +747,10 @@ impl<'c> SqlExecutor<'c> for &'c Pool {
         Some(crate::sql::schema_alias::for_pool(self))
     }
 
+    fn pool_addr(&self) -> Option<usize> {
+        Some(crate::sql::PoolId::addr_of(self))
+    }
+
     fn own_name(&self) -> Option<String> {
         crate::sql::schema_alias::tagged_tenant(self)
     }
@@ -1043,6 +1053,10 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolTx<'_> {
 
     fn own_name(&self) -> Option<String> {
         PoolTx::own_name(self)
+    }
+
+    fn pool_addr(&self) -> Option<usize> {
+        Some(self.pool_id().addr())
     }
 
     fetch_rows_or_count!(me => &mut *me);
@@ -1418,6 +1432,10 @@ macro_rules! tenant_conn_executor {
 
             fn own_name(&self) -> Option<String> {
                 crate::sql::tenant_conn::TenantConn::own_name(self)
+            }
+
+            fn pool_addr(&self) -> Option<usize> {
+                Some(self.pool_id().addr())
             }
 
             fetch_rows_or_count!(me => &mut *me);

@@ -67,7 +67,7 @@ default = ["postgres", "manage", "admin", "config", "serializer", "runserver", "
 #
 # `cargo rustango new` emits exactly that. Keeping the list here rather than in
 # the generated manifest means it can't rot out of sync with `default`.
-batteries = ["manage", "admin", "config", "forms", "serializer", "cache", "signals", "email", "storage", "scheduler", "secrets", "totp", "webhook", "webhook-delivery", "api_keys", "passwords", "signed_url", "notifications", "casts", "jobs", "jobs-postgres", "auth_flows", "sse", "websocket", "oauth2", "http-client", "compression", "openapi", "csp-nonce", "sessions", "hmac-auth", "jwt", "uploads", "storage-s3", "storage-azure", "media", "runserver", "template_views", "email-smtp"]
+batteries = ["manage", "admin", "config", "forms", "serializer", "cache", "signals", "email", "storage", "scheduler", "secrets", "totp", "webhook", "webhook-delivery", "api_keys", "passwords", "signed_url", "notifications", "casts", "jobs", "jobs-postgres", "auth_flows", "sse", "websocket", "oauth2", "http-client", "compression", "openapi", "csp-nonce", "sessions", "hmac-auth", "jwt", "uploads", "storage-s3", "storage-azure", "media", "runserver", "template_views", "email-smtp", "dyn_models"]
 # `tls-rustls` (→ rustls-ring + webpki roots, no openssl — matching the
 # reqwest / lettre stance) is folded in because a NETWORK database backend
 # is useless without it: every managed Postgres (Supabase, Neon, RDS,
@@ -356,6 +356,9 @@ storage = ["_async_trait", "dep:bytes"]
 # Empty list, not dead config — still gates `rustango::scheduler`. Carried
 # `dep:tokio` until tokio became unconditional.
 scheduler = []
+
+# Models for tables known only at runtime: reflected or from a checked spec.
+dyn_models = ["forms", "_async_trait"]
 
 # Secrets manager (`rustango::crypto::secrets`) — Secrets trait + EnvSecrets +
 # InMemorySecrets. Vault / AWS / GCP plug in via the trait.

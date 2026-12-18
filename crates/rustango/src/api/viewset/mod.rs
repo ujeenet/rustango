@@ -120,7 +120,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::IntoResponse as _;
 use axum::response::Response;
@@ -776,6 +776,14 @@ impl OwnedBy {
     }
 }
 
+#[cfg(all(feature = "tenancy", feature = "dyn_models"))]
+impl OwnedBy {
+    /// The owner column.
+    pub(crate) fn column_name(&self) -> &'static str {
+        self.column
+    }
+}
+
 #[cfg(feature = "tenancy")]
 impl ViewSetFilter for OwnedBy {
     fn filter(
@@ -958,6 +966,10 @@ pub struct ViewSet {
     related_joins: Vec<crate::core::Join>,
     /// Relations a serializer's `many` fields load. See [`ViewSet::prefetch_related`].
     prefetch: Vec<Prefetch>,
+    /// A runtime model's pool, the only one it serves, and its tenant
+    /// schema; its rows decode strictly.
+    #[cfg(feature = "dyn_models")]
+    pinned: Option<(crate::sql::PoolRef, Option<Arc<str>>)>,
 }
 
 /// One relation [`ViewSet::prefetch_related`] loads.
@@ -1068,6 +1080,8 @@ impl ViewSet {
             strict_bodies: false,
             related_joins: Vec::new(),
             prefetch: Vec::new(),
+            #[cfg(feature = "dyn_models")]
+            pinned: None,
         };
         vs.assert_known_names("fields", fields.iter().copied(), false);
         vs
@@ -1614,6 +1628,12 @@ impl ViewSet {
         self
     }
 
+    /// [`Self::action_gates`] for a runtime model's mount.
+    #[cfg(feature = "dyn_models")]
+    pub(crate) fn gates(&self) -> Vec<(&'static str, crate::auth::access::Gate)> {
+        self.action_gates()
+    }
+
     /// Each mounted action's rule. Reads without codenames are public; a
     /// write without them is undecided unless acknowledged.
     fn action_gates(&self) -> Vec<(&'static str, crate::auth::access::Gate)> {
@@ -1678,7 +1698,41 @@ impl ViewSet {
     /// If a write action has no codenames and neither [`Self::read_only`]
     /// nor [`Self::allow_anonymous`] is set; [`Self::tenant_router`] too.
     pub fn router(self, prefix: &str, pool: impl Into<crate::sql::Pool>) -> Router {
-        Self::router_with_source(self, prefix, PoolSource::StaticPool(pool.into()))
+        let pool = pool.into();
+        #[cfg(feature = "dyn_models")]
+        if let Some((pin, _)) = &self.pinned {
+            assert!(
+                pin.is(&pool),
+                "ViewSet `{}`: a runtime model serves only the pool it was read from",
+                self.schema.table
+            );
+        }
+        let throttle = Arc::new(ThrottleStore::new(MAX_THROTTLE_KEYS));
+        Self::router_with_source(self, prefix, PoolSource::StaticPool(pool), throttle)
+    }
+
+    /// A ViewSet over a runtime model, bound to its pool.
+    #[cfg(feature = "dyn_models")]
+    pub(crate) fn pinned(mut self, pool: crate::sql::PoolRef, schema: Option<Arc<str>>) -> Self {
+        self.pinned = Some((pool, schema));
+        self
+    }
+
+    /// Mount a pinned ViewSet that takes each request's pool and tenant
+    /// from [`PinnedRequest`], so the mount holds no pool.
+    #[cfg(feature = "dyn_models")]
+    pub(crate) fn router_pinned(self, prefix: &str, throttle: Arc<ThrottleStore>) -> Router {
+        assert!(self.pinned.is_some(), "router_pinned on an unpinned ViewSet");
+        Self::router_with_source(self, prefix, PoolSource::Pinned, throttle)
+    }
+
+    /// Strict cells for a runtime model.
+    fn cells(&self) -> crate::sql::CellDecode {
+        #[cfg(feature = "dyn_models")]
+        if self.pinned.is_some() {
+            return crate::sql::CellDecode::STRICT;
+        }
+        crate::sql::CellDecode::LENIENT
     }
 
     /// Build a router that resolves the database connection per
@@ -1717,10 +1771,22 @@ impl ViewSet {
     #[cfg(feature = "tenancy")]
     #[must_use]
     pub fn tenant_router(self, prefix: &str) -> Router {
-        Self::router_with_source(self, prefix, PoolSource::Tenant)
+        #[cfg(feature = "dyn_models")]
+        assert!(
+            self.pinned.is_none(),
+            "ViewSet `{}`: a runtime model is read per tenant; mount it with `DynRouter::tenant_router`",
+            self.schema.table
+        );
+        let throttle = Arc::new(ThrottleStore::new(MAX_THROTTLE_KEYS));
+        Self::router_with_source(self, prefix, PoolSource::Tenant, throttle)
     }
 
-    fn router_with_source(self, prefix: &str, pool_source: PoolSource) -> Router {
+    fn router_with_source(
+        self,
+        prefix: &str,
+        pool_source: PoolSource,
+        throttle_store: Arc<ThrottleStore>,
+    ) -> Router {
         self.assert_cursor_is_rendered();
         let prefetch_tables = self.assert_related_rows_are_unhooked();
         self.assert_no_credential_fields();
@@ -1736,7 +1802,7 @@ impl ViewSet {
         let state = Arc::new(ViewSetState {
             pool_source,
             vs: self.clone(),
-            throttle_store: Arc::new(ThrottleStore::new(MAX_THROTTLE_KEYS)),
+            throttle_store,
             prefetch_tables,
         });
         let prefix = prefix.trim_end_matches('/').to_owned();
@@ -1765,10 +1831,29 @@ impl ViewSet {
             item_route = item_route.delete(handle_destroy);
         }
 
-        Router::new()
+        let router = Router::new()
             .route(&collection, collection_route)
             .route(&item, item_route)
-            .with_state(state)
+            .with_state(state);
+        // A schema-mode tenant's runtime model names its schema in every
+        // statement; an error from a moved table marks the response.
+        #[cfg(feature = "dyn_models")]
+        if let Some((_, schema)) = self.pinned {
+            return router.layer(axum::middleware::from_fn(
+                move |req: axum::extract::Request, next: axum::middleware::Next| {
+                    let schema = schema.clone();
+                    async move {
+                        let run = crate::sql::schema_alias::in_tenant_schema(schema, next.run(req));
+                        let (mut resp, stale) = crate::sql::watch_stale(run).await;
+                        if stale {
+                            resp.extensions_mut().insert(StaleSchema);
+                        }
+                        resp
+                    }
+                },
+            ));
+        }
+        router
     }
 }
 
@@ -1786,6 +1871,23 @@ enum PoolSource {
     /// `TenantPools::acquire` does.
     #[cfg(feature = "tenancy")]
     Tenant,
+    /// A runtime model's pool and tenant, from [`PinnedRequest`].
+    #[cfg(feature = "dyn_models")]
+    Pinned,
+}
+
+/// On a response whose request met a table that moved under its model.
+#[cfg(feature = "dyn_models")]
+#[derive(Clone, Copy)]
+pub(crate) struct StaleSchema;
+
+/// The pool, and tenant, `DynRouter` resolved for one request.
+#[cfg(feature = "dyn_models")]
+#[derive(Clone)]
+pub(crate) struct PinnedRequest {
+    pub(crate) pool: crate::sql::Pool,
+    #[cfg(feature = "tenancy")]
+    pub(crate) org: Option<Arc<crate::core::tenant::Org>>,
 }
 
 #[derive(Clone)]
@@ -1825,12 +1927,18 @@ impl ThrottleWindow {
 }
 
 /// Fixed-window counters with a bounded key count.
-struct ThrottleStore {
+pub(crate) struct ThrottleStore {
     cap: usize,
     windows: Mutex<HashMap<String, ThrottleWindow>>,
 }
 
 impl ThrottleStore {
+    /// The store one `DynRouter` shares across its mounts.
+    #[cfg(feature = "dyn_models")]
+    pub(crate) fn shared() -> Arc<Self> {
+        Arc::new(Self::new(MAX_THROTTLE_KEYS))
+    }
+
     fn new(cap: usize) -> Self {
         Self {
             cap: cap.max(1),
@@ -1926,6 +2034,8 @@ impl Scope {
 struct AcquiredConn {
     pool: Pool,
     scope: Scope,
+    /// Strict for a runtime model: a bad cell is a 500, not a `null`.
+    cells: crate::sql::CellDecode,
 }
 
 impl AcquiredConn {
@@ -1934,11 +2044,15 @@ impl AcquiredConn {
         q: &SelectQuery,
         fields: &[&'static crate::core::FieldSchema],
     ) -> Result<Vec<Value>, crate::sql::ExecError> {
-        crate::sql::select_rows_as_json(q, fields, &self.pool).await
+        crate::sql::select_rows_as_json_with(&self.pool, q, fields, self.cells)
+            .await
+            .inspect_err(crate::sql::note_stale)
     }
 
     async fn count_rows(&mut self, q: &CountQuery) -> Result<i64, crate::sql::ExecError> {
-        crate::sql::count_rows_pool(q, &self.pool).await
+        crate::sql::count_rows_pool(q, &self.pool)
+            .await
+            .inspect_err(crate::sql::note_stale)
     }
 
     async fn select_one_as_json(
@@ -1946,7 +2060,7 @@ impl AcquiredConn {
         q: &SelectQuery,
         fields: &[&'static crate::core::FieldSchema],
     ) -> Result<Option<Value>, crate::sql::ExecError> {
-        let mut rows = crate::sql::select_rows_as_json(q, fields, &self.pool).await?;
+        let mut rows = self.select_rows_as_json(q, fields).await?;
         Ok(rows.pop())
     }
 
@@ -2166,6 +2280,13 @@ impl ViewSetState {
     async fn resolve(&self, parts: &axum::http::request::Parts) -> Result<Scope, Response> {
         match &self.pool_source {
             PoolSource::StaticPool(_) => Ok(Scope::Static),
+            #[cfg(feature = "dyn_models")]
+            PoolSource::Pinned => match parts.extensions.get::<PinnedRequest>() {
+                #[cfg(feature = "tenancy")]
+                Some(PinnedRequest { org: Some(org), .. }) => Ok(Scope::Tenant(org.clone())),
+                Some(_) => Ok(Scope::Static),
+                None => Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "no pinned pool")),
+            },
             #[cfg(feature = "tenancy")]
             PoolSource::Tenant => {
                 use crate::tenancy::extractors::TenantRejection;
@@ -2189,6 +2310,14 @@ impl ViewSetState {
     ) -> Result<AcquiredConn, Response> {
         let pool = match (&self.pool_source, &scope) {
             (PoolSource::StaticPool(pool), _) => pool.clone(),
+            #[cfg(feature = "dyn_models")]
+            (PoolSource::Pinned, _) => {
+                let pin = self.vs.pinned.as_ref().map(|(p, _)| p);
+                match parts.extensions.get::<PinnedRequest>() {
+                    Some(r) if pin.is_some_and(|p| p.is(&r.pool)) => r.pool.clone(),
+                    _ => return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "no pinned pool")),
+                }
+            }
             #[cfg(feature = "tenancy")]
             (PoolSource::Tenant, scope) => {
                 use crate::tenancy::extractors::TenantRejection;
@@ -2202,7 +2331,8 @@ impl ViewSetState {
                 }
             }
         };
-        Ok(AcquiredConn { pool, scope })
+        let cells = self.vs.cells();
+        Ok(AcquiredConn { pool, scope, cells })
     }
 
     /// Permission gate for `need`; an empty one skips the check.
@@ -2456,7 +2586,10 @@ fn json_error(status: StatusCode, msg: &str) -> Response {
 }
 
 /// A 500 whose cause is logged under `context`, not sent.
-fn json_server_error(context: &str, e: &dyn std::fmt::Display) -> Response {
+fn json_server_error<E: std::fmt::Display + 'static>(context: &str, e: &E) -> Response {
+    if let Some(e) = (e as &dyn std::any::Any).downcast_ref::<crate::sql::ExecError>() {
+        crate::sql::note_stale(e);
+    }
     crate::http::api_errors::ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, context, e)
         .into_response()
 }
@@ -4370,9 +4503,30 @@ fn cursor_value_of(row: &Value, field_name: &str) -> Option<String> {
         .or_else(|| v.as_str().map(std::borrow::ToOwned::to_owned))
 }
 
+/// The item route's key: its last path parameter, so a mount under other
+/// parameters (a `DynRouter` dispatch, a nested prefix) still reads it.
+struct ItemPk(String);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ItemPk {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let raw = <axum::extract::RawPathParams as axum::extract::FromRequestParts<S>>::from_request_parts(parts, state)
+            .await
+            .map_err(axum::response::IntoResponse::into_response)?;
+        match raw.iter().last() {
+            Some((_, v)) => Ok(Self(v.to_owned())),
+            None => Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "an item route without a key")),
+        }
+    }
+}
+
 async fn handle_retrieve(
     State(state): State<Arc<ViewSetState>>,
-    Path(pk_raw): Path<String>,
+    ItemPk(pk_raw): ItemPk,
     req: axum::extract::Request,
 ) -> Response {
     let (parts, _body, mut acq) =
@@ -4881,6 +5035,7 @@ async fn insert_admitted(
 /// (an audit write) is a logged `500`.
 /// Field rules are checked before the write, by `WriteSet::check`.
 fn write_failure(context: &str, e: &crate::sql::ExecError) -> (StatusCode, String) {
+    crate::sql::note_stale(e);
     if e.is_transient() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -5216,7 +5371,7 @@ async fn fetch_many_by_pk_scoped(
 
 async fn handle_update(
     State(state): State<Arc<ViewSetState>>,
-    Path(pk_raw): Path<String>,
+    ItemPk(pk_raw): ItemPk,
     req: axum::extract::Request,
 ) -> Response {
     update_inner(state, pk_raw, req, false).await
@@ -5224,7 +5379,7 @@ async fn handle_update(
 
 async fn handle_partial_update(
     State(state): State<Arc<ViewSetState>>,
-    Path(pk_raw): Path<String>,
+    ItemPk(pk_raw): ItemPk,
     req: axum::extract::Request,
 ) -> Response {
     update_inner(state, pk_raw, req, true).await
@@ -5464,7 +5619,7 @@ async fn update_inner(
 
 async fn handle_destroy(
     State(state): State<Arc<ViewSetState>>,
-    Path(pk_raw): Path<String>,
+    ItemPk(pk_raw): ItemPk,
     req: axum::extract::Request,
 ) -> Response {
     let (parts, _body, mut acq) =

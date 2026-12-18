@@ -370,6 +370,30 @@ impl<DB: Database> Clone for DbPool<DB> {
     }
 }
 
+/// A handle that does not keep the pool open; its address stays reserved.
+#[cfg(feature = "dyn_models")]
+pub(crate) struct WeakDbPool<DB: Database>(Weak<Shared<DB>>);
+
+#[cfg(feature = "dyn_models")]
+impl<DB: Database> Clone for WeakDbPool<DB> {
+    fn clone(&self) -> Self {
+        Self(Weak::clone(&self.0))
+    }
+}
+
+#[cfg(feature = "dyn_models")]
+impl<DB: Database> WeakDbPool<DB> {
+    #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
+    pub(crate) fn upgrade(&self) -> Option<DbPool<DB>> {
+        self.0.upgrade().map(|shared| DbPool { shared })
+    }
+
+    /// The same address as [`DbPool::addr`] of the pool it came from.
+    pub(crate) fn addr(&self) -> usize {
+        Weak::as_ptr(&self.0).addr()
+    }
+}
+
 impl<DB: Database> fmt::Debug for DbPool<DB> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DbPool")
@@ -523,6 +547,11 @@ impl<DB: Database> DbPool<DB> {
     /// The address of the state every clone shares: the pool's identity.
     pub(crate) fn addr(&self) -> usize {
         Arc::as_ptr(&self.shared).addr()
+    }
+
+    #[cfg(feature = "dyn_models")]
+    pub(crate) fn downgrade(&self) -> WeakDbPool<DB> {
+        WeakDbPool(Arc::downgrade(&self.shared))
     }
 
     /// Check out a connection: an idle one if any, else a new one.

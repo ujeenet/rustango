@@ -712,6 +712,24 @@ impl ExecError {
         )
     }
 
+    /// The table or a column is not what the model was read as: a missing
+    /// table or column, or a cell that does not decode.
+    #[cfg(all(feature = "dyn_models", any(feature = "admin", feature = "tenancy")))]
+    pub(crate) fn is_stale_schema(&self) -> bool {
+        if self.is_row_decode()
+            || matches!(self, Self::Driver(sqlx::Error::ColumnNotFound(_) | sqlx::Error::TypeNotFound { .. }))
+        {
+            return true;
+        }
+        let Self::Driver(sqlx::Error::Database(db)) = self else {
+            return false;
+        };
+        // PG and MySQL SQLSTATEs; SQLite has one code for every error, so its text.
+        matches!(db.code().as_deref(), Some("42P01" | "42703" | "42S02" | "42S22"))
+            || (db.code().as_deref() == Some("1")
+                && ["no such table", "no such column"].iter().any(|m| db.message().starts_with(m)))
+    }
+
     /// A deadlock the database broke by aborting this transaction:
     /// MySQL 1213, PG 40P01.
     pub(crate) fn is_deadlock(&self) -> bool {
@@ -1002,6 +1020,33 @@ pub fn is_pg_dup_object_error(_e: &crate::sql::sqlx::Error) -> bool {
     false
 }
 
+#[cfg(all(feature = "dyn_models", any(feature = "admin", feature = "tenancy")))]
+tokio::task_local! {
+    static STALE_SCHEMA: std::cell::Cell<bool>;
+}
+
+/// Run `fut`, and say whether it met an error [`ExecError::is_stale_schema`].
+#[cfg(all(feature = "dyn_models", any(feature = "admin", feature = "tenancy")))]
+pub(crate) async fn watch_stale<F: std::future::Future>(fut: F) -> (F::Output, bool) {
+    STALE_SCHEMA
+        .scope(std::cell::Cell::new(false), async {
+            let out = fut.await;
+            (out, STALE_SCHEMA.with(std::cell::Cell::get))
+        })
+        .await
+}
+
+/// Record `e` for the [`watch_stale`] around this task; a no-op outside one.
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+pub(crate) fn note_stale(e: &ExecError) {
+    #[cfg(feature = "dyn_models")]
+    if e.is_stale_schema() {
+        let _ = STALE_SCHEMA.try_with(|c| c.set(true));
+    }
+    #[cfg(not(feature = "dyn_models"))]
+    let _ = e;
+}
+
 #[cfg(test)]
 mod mysql_duplicate_tests {
     use super::mysql_duplicate_decision as decide;
@@ -1209,3 +1254,4 @@ mod permission_denied_tests {
         }
     }
 }
+

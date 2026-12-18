@@ -98,6 +98,8 @@ const UNBACKED: &[(&str, usize)] = &[
     ("roadmap.md", 0),
     // The schema-alias guide: one Rust model example, the rest is TOML, prose and links.
     ("schema-aliases.md", 1),
+    // Runtime models: reflected tables; the examples need a live catalog.
+    ("runtime-models.md", 5),
     // Video links and short descriptions, no Rust examples.
     ("videos.md", 0),
 ];

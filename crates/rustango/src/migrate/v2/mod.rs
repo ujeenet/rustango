@@ -33,6 +33,7 @@ pub(crate) mod state;
 pub(crate) mod step;
 pub(crate) mod system;
 pub mod testing;
+pub(crate) mod typemap;
 
 pub use step::{
     Batch, HistError, HistQuery, HistRow, HistTable, Progress, StepCtx, StepError, StepFn,
