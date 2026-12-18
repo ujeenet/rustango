@@ -2234,11 +2234,16 @@ async fn heartbeats(
     if let Err(e) = beat().await {
         tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
     }
-    if let Err(e) = ledger.touch(pool).await {
-        tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
-    }
+    // The first ledger beat too: awaited alone, it would stop the file
+    // beats while it waits out the unit's write lock.
+    let ledger_beats = async {
+        if let Err(e) = ledger.touch(pool).await {
+            tracing::warn!(target: "rustango::migrate", error = %e, "heartbeat failed");
+        }
+        beat_every(every, || ledger.touch(pool)).await
+    };
     tokio::select! {
-        never = beat_every(every, || ledger.touch(pool)) => never,
+        never = ledger_beats => never,
         never = beat_every(every, beat) => never,
     }
 }

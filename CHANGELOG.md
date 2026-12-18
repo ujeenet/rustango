@@ -75,6 +75,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Engine v2 refuses a pending MySQL `raw_sql` trigger or function (`MV2-E038`) before any statement when the binary log is on, `log_bin_trust_function_creators` is off and the login lacks `SUPER`, instead of failing midway with error 1419; the message gives the fix. Postgres and SQLite are unaffected.
 - PostgreSQL `IN` lists of integers bind as one `bigint[]`, so a connection that cached the statement for another integer type no longer fails with "binary data has array element type".
 - A SQLite table rebuild that drops an indexed column no longer re-creates that index, which became an index on a constant string.
+- On SQLite, a migrate run keeps its beat file fresh while its first ledger beat waits behind its own long unit, so a booting app waits on it instead of calling it hung.
 
 ### Security
 

@@ -309,7 +309,7 @@ impl<DB: Database> PoolLife for Shared<DB> {
     }
 }
 
-/// Open connections, counted on create and on drop.
+/// Open connections, counted from the start of their connect to their drop.
 struct Counts {
     size: AtomicU32,
     changed: Notify,
@@ -321,6 +321,18 @@ impl Counted {
     fn new(counts: &Arc<Counts>) -> Self {
         counts.size.fetch_add(1, Ordering::AcqRel);
         Self(Arc::clone(counts))
+    }
+
+    /// A slot only while fewer than `limit` are open or opening: one atomic
+    /// step, so no checkout's connect slips in between the check and the count.
+    fn reserve(counts: &Arc<Counts>, limit: u32) -> Option<Self> {
+        counts
+            .size
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < limit).then_some(n + 1)
+            })
+            .ok()?;
+        Some(Self(Arc::clone(counts)))
     }
 }
 
@@ -536,8 +548,9 @@ impl<DB: Database> DbPool<DB> {
         &self.shared.options
     }
 
-    /// Open connections, idle or checked out, and discarded ones still
-    /// closing; those hold no slot, so this can briefly pass the max.
+    /// Open connections, idle or checked out, ones still connecting, and
+    /// discarded ones still closing; those hold no slot, so this can briefly
+    /// pass the max.
     #[must_use]
     pub fn size(&self) -> u32 {
         self.shared.counts.size.load(Ordering::Acquire)
@@ -593,11 +606,13 @@ impl<DB: Database> DbPool<DB> {
         loop {
             let idle = shared.lock_idle().pop();
             let Some(idle) = idle else {
+                // Counted while it connects, so the top-up sees it.
+                let counted = Counted::new(&shared.counts);
                 let raw = shared.open(deadline).await?;
                 conn.live = Some(Live {
                     raw,
                     created: Instant::now(),
-                    _counted: Counted::new(&shared.counts),
+                    _counted: counted,
                 });
                 conn.state = State::Clean;
                 return Ok(conn);
@@ -931,7 +946,10 @@ impl<DB: Database> Shared<DB> {
             drop(_counted);
         }
         let max = self.options.max_connections;
-        while self.counts.size.load(Ordering::Acquire) < min.min(max) && !self.is_closed() {
+        while !self.is_closed() {
+            let Some(counted) = Counted::reserve(&self.counts, min.min(max)) else {
+                return;
+            };
             let Ok(permit) = self.permits.try_acquire() else {
                 return;
             };
@@ -940,7 +958,7 @@ impl<DB: Database> Shared<DB> {
                 Ok(raw) => self.release(Live {
                     raw,
                     created: Instant::now(),
-                    _counted: Counted::new(&self.counts),
+                    _counted: counted,
                 }),
                 Err(error) => {
                     tracing::warn!(target: "rustango::sql::pool", %error, "could not open a connection for min_connections");

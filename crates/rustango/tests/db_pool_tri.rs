@@ -188,6 +188,36 @@ async fn min_above_max_is_capped(pool: &Pool) {
     });
 }
 
+/// The `min_connections` top-up never opens past the max while a checkout's
+/// own connect is still in flight.
+async fn a_slow_connect_keeps_the_top_up_under_the_max(pool: &Pool) {
+    typed!(pool, |p, _slow| {
+        // Only this task's first connect is slow: the checkout's, never
+        // the top-up's, which runs on a task of its own.
+        let first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let me = tokio::task::try_id();
+        let small = options(p)
+            .max_connections(2)
+            .min_connections(2)
+            .after_connect(move |_conn| {
+                let slow = tokio::task::try_id() == me
+                    && first.swap(false, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move {
+                    if slow {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                    Ok(())
+                })
+            })
+            .connect_with((*p.connect_options()).clone())
+            .await
+            .expect("connect");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(small.size() <= 2, "{}", small.size());
+        small.close().await;
+    });
+}
+
 /// `close` returns while connections come back on other threads.
 async fn close_returns_while_connections_come_back(pool: &Pool) {
     typed!(pool, |p, _slow| {
@@ -380,6 +410,7 @@ tri_dialect_test! {
         a_cancel_after_raw_use_discards_the_connection,
         a_stream_dropped_between_rows_keeps_its_connection,
         min_above_max_is_capped,
+        a_slow_connect_keeps_the_top_up_under_the_max,
         close_returns_while_connections_come_back,
         a_finished_query_keeps_its_connection,
         a_dropped_transaction_rolls_back,
