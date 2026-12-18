@@ -40,7 +40,7 @@ impl JobsInit {
         self
     }
 
-    /// The serving pool: the app's database, or the registry with tenancy.
+    /// The app's database pool. `Cli::jobs` is refused under tenancy (`JobsUnderTenancy`).
     #[must_use]
     pub fn pool(&self) -> &crate::sql::Pool {
         &self.pool

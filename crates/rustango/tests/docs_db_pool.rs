@@ -66,14 +66,41 @@ mod sqlite {
     /// The defaults table on the page.
     #[test]
     fn the_published_defaults_hold() {
+        let page = include_str!("../../../docs/database-tuning.md");
+        let row = |method: &str| -> String {
+            let cell = format!("| `{method}` |");
+            let line = page
+                .lines()
+                .find(|l| l.starts_with(&cell))
+                .unwrap_or_else(|| panic!("no `{method}` row on the page"));
+            line[cell.len()..]
+                .split('|')
+                .next()
+                .unwrap()
+                .trim()
+                .to_owned()
+        };
+        let human = |d: Duration| match d.as_secs() {
+            s if s >= 60 && s % 60 == 0 => format!("{} min", s / 60),
+            s => format!("{s} s"),
+        };
         let o = SqlitePoolOptions::new();
-        assert_eq!(o.get_max_connections(), 10);
-        assert_eq!(o.get_min_connections(), 0);
-        assert_eq!(o.get_acquire_timeout(), Duration::from_secs(30));
-        assert_eq!(o.get_idle_timeout(), Some(Duration::from_secs(600)));
-        assert_eq!(o.get_max_lifetime(), Some(Duration::from_secs(1800)));
-        assert!(!o.get_test_before_acquire());
-        assert_eq!(o.get_idle_ping_after(), Duration::from_secs(30));
+        assert_eq!(
+            row("max_connections(n)"),
+            o.get_max_connections().to_string()
+        );
+        assert_eq!(
+            row("min_connections(n)"),
+            o.get_min_connections().to_string()
+        );
+        assert_eq!(row("acquire_timeout(d)"), human(o.get_acquire_timeout()));
+        assert_eq!(row("idle_timeout(d)"), human(o.get_idle_timeout().unwrap()));
+        assert_eq!(row("max_lifetime(d)"), human(o.get_max_lifetime().unwrap()));
+        assert_eq!(
+            row("test_before_acquire(on)"),
+            format!("`{}`", o.get_test_before_acquire())
+        );
+        assert_eq!(row("idle_ping_after(d)"), human(o.get_idle_ping_after()));
         assert_eq!(
             o.max_connections(0).get_max_connections(),
             1,

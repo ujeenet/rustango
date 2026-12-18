@@ -239,11 +239,11 @@ use rustango::http::error_format::{ErrorFormat, ErrorFormatRouterExt};
 let app = routes.error_format(ErrorFormat::ProblemDetails);
 ```
 
-Derselbe unbekannte Pfad in jedem Format (`title` ist der Fehlercode):
+Derselbe unbekannte Pfad in jedem Format (`title` ist der Statustext, oder der Fehlercode, wenn er davon abweicht):
 
 ```text
 Rustango        404 application/json          {"error":"not_found","message":"not found","status":404}
-ProblemDetails  404 application/problem+json  {"type":"about:blank","title":"not_found","status":404,"detail":"not found","instance":"/nope"}
+ProblemDetails  404 application/problem+json  {"type":"about:blank","title":"Not Found","status":404,"detail":"not found","instance":"/nope"}
 ```
 
 Ein eigener Renderer gibt einen beliebigen Body zurück. Dieser sendet Klartext:

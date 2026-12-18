@@ -548,17 +548,7 @@ cargo run -- list-admin-roles --user bob
 The verbs are in [manage](manage.md). Roles can also be edited in the admin
 itself.
 
-To wire it in code:
-
-```rust
-use rustango::admin::access::ConsoleAccess;
-
-let admin = rustango::admin::Builder::new(pool.clone())
-    .with_session_auth(secret)
-    .console_access(ConsoleAccess::AccessAdmin)
-    .staff_tables(["invoice"]) // an app model with `access = "admin_only"`
-    .build();
-```
+In code, call `admin::Builder::new(pool).with_session_auth(secret).console_access(ConsoleAccess::AccessAdmin).staff_tables(["invoice"])` before `build()` (`ConsoleAccess` is in `rustango::admin::access`; `invoice` stands for an app model with `access = "admin_only"`).
 
 **Errors.** A table the user may not view or write answers 403 with
 `AdminError::MissingPermission { table, action }`. A grant a staff user may

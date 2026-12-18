@@ -555,17 +555,7 @@ cargo run -- list-admin-roles --user bob
 Die Befehle stehen in [manage](manage.md). Rollen lassen sich auch im Admin
 selbst bearbeiten.
 
-So verdrahtest du es im Code:
-
-```rust
-use rustango::admin::access::ConsoleAccess;
-
-let admin = rustango::admin::Builder::new(pool.clone())
-    .with_session_auth(secret)
-    .console_access(ConsoleAccess::AccessAdmin)
-    .staff_tables(["invoice"]) // ein App-Model mit `access = "admin_only"`
-    .build();
-```
+Im Code rufen Sie `admin::Builder::new(pool).with_session_auth(secret).console_access(ConsoleAccess::AccessAdmin).staff_tables(["invoice"])` vor `build()` auf (`ConsoleAccess` liegt in `rustango::admin::access`; `invoice` steht für ein App-Model mit `access = "admin_only"`).
 
 **Fehler.** Eine Tabelle, die der Benutzer nicht sehen oder schreiben darf,
 antwortet 403 mit `AdminError::MissingPermission { table, action }`. Ein Grant,

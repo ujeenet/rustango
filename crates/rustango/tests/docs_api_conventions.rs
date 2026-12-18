@@ -105,10 +105,7 @@ mod gated {
             (StatusCode::NOT_FOUND, "application/json")
         );
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(
-            v,
-            serde_json::json!({"error": "not_found", "message": "not found", "status": 404})
-        );
+        assert_eq!(v, page_body("Rustango "));
 
         let (s, ct, body) = send(
             routes().error_format(ErrorFormat::ProblemDetails),
@@ -122,11 +119,17 @@ mod gated {
             (StatusCode::NOT_FOUND, "application/problem+json")
         );
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(
-            v,
-            serde_json::json!({"type": "about:blank", "title": "not_found", "status": 404,
-                               "detail": "not found", "instance": "/nope"})
-        );
+        assert_eq!(v, page_body("ProblemDetails "));
+    }
+
+    /// The JSON body the page prints on the line for `format`.
+    fn page_body(format: &str) -> serde_json::Value {
+        let page = include_str!("../../../docs/api-conventions.md");
+        let line = page
+            .lines()
+            .find(|l| l.starts_with(format) && l.contains(" 404 "))
+            .unwrap_or_else(|| panic!("no `{format}` line on the page"));
+        serde_json::from_str(&line[line.find('{').expect("a JSON body")..]).expect("page JSON")
     }
 
     /// A bad body through `rustango::http::Json` is an error in the format.

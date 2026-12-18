@@ -556,17 +556,7 @@ cargo run -- list-admin-roles --user bob
 Los comandos están en [manage](manage.md). Los roles también se editan en el
 propio admin.
 
-Para conectarlo en código:
-
-```rust
-use rustango::admin::access::ConsoleAccess;
-
-let admin = rustango::admin::Builder::new(pool.clone())
-    .with_session_auth(secret)
-    .console_access(ConsoleAccess::AccessAdmin)
-    .staff_tables(["invoice"]) // un modelo de la app con `access = "admin_only"`
-    .build();
-```
+En código, llama a `admin::Builder::new(pool).with_session_auth(secret).console_access(ConsoleAccess::AccessAdmin).staff_tables(["invoice"])` antes de `build()` (`ConsoleAccess` está en `rustango::admin::access`; `invoice` es un modelo de la app con `access = "admin_only"`).
 
 **Errores.** Una tabla que el usuario no puede ver o escribir responde 403 con
 `AdminError::MissingPermission { table, action }`. Una concesión que un usuario
