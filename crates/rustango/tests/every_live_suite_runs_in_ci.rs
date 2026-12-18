@@ -503,10 +503,12 @@ fn lib_modules_with_a_mysql_arm() -> BTreeSet<String> {
                 continue;
             }
             let text = std::fs::read_to_string(&p).unwrap_or_default();
+            // The two-tenant fixture reaches MySQL too.
             let reaches = code_lines(&text).any(|l| {
                 l.contains("Backend::MySql")
                     || l.contains("live_url(\"MYSQL_TEST_URL\"")
                     || l.contains("MySql if \"mysql\"")
+                    || l.contains("TwoTenants::<sqlx::MySql>")
             });
             if reaches {
                 out.insert(lib_module_path(&src, &p));

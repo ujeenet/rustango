@@ -124,7 +124,7 @@ einzige async-Methode, die die `Parts` der Anfrage inspiziert und
 `Option<AuthenticatedUser>` zurückgibt):
 
 ```rust
-use async_trait::async_trait;   // add `async-trait` to your Cargo.toml
+use rustango::async_trait;
 use axum::http::request::Parts;
 use rustango::sql::Pool;
 use rustango::auth::AuthenticatedUser;
@@ -248,7 +248,9 @@ Grantor).
 
 Eine abgelehnte Änderung liefert `TenancyError::GrantRefused(GrantRefusal)`. Die
 Varianten von `GrantRefusal` sind `NotHeld { codename }`, `OwnGrants`,
-`Unidentified`, `Managed { name }` und `Unmanaged { name }`. Der Admin wendet
+`Unidentified`, `Managed { name }`, `Unmanaged { name }`, `ManagedElsewhere`
+(eine App-Quelle ersetzt die Framework-Tabellen) und `UnknownCodename { codename }`
+(kein Model und keine View des Admins hat ihn). Der Admin wendet
 dieselbe Regel an und antwortet mit 403 (`AdminError::GrantRefused`).
 
 ```rust
@@ -289,6 +291,72 @@ let editor: RoleId = adopt_role("editor", &pool).await?;
 
 `adopt_role` liefert `TenancyError::Validation`, wenn keine Rolle so heißt. Die
 CLI-Form ist `manage adopt-role <tenant> <name>`; siehe [manage](manage.md).
+
+### Berechtigungen aus eigenen Tabellen
+
+Eine App mit eigenen Rollentabellen kann die Engine diese lesen lassen, ohne
+Kopie. Implementieren Sie `PermissionSource` und übergeben Sie es an
+`Cli::with_grant_source`, oder rufen Sie `set_grant_source` auf, bevor etwas
+eine Berechtigung liest:
+
+```rust
+use rustango::auth::permissions::{GrantQuery, GrantSource, PermissionSource};
+use rustango::tenancy::TenancyError;
+
+struct AppGrants;
+
+#[rustango::async_trait]
+impl PermissionSource for AppGrants {
+    async fn codenames(&self, q: &GrantQuery<'_>) -> Result<Vec<String>, TenancyError> {
+        let rows = AppGrant::objects()
+            .filter("user_id", q.user().get())
+            .fetch(q.pool())
+            .await?;
+        Ok(rows.into_iter().map(|g| g.codename).collect())
+    }
+}
+
+Cli::new().with_grant_source(GrantSource::replace(AppGrants)).run().await?;
+```
+
+- `GrantSource::replace`: nur die Quelle zählt. Die Grant-Helfer, die
+  Grant-Tabellen im Admin und die Rollen-Befehle lehnen mit
+  `GrantRefusal::ManagedElsewhere` ab. SSO-Rolleneinstellungen
+  (`default_roles`, `role_map`, `role_claims`, `allowed_roles`) und
+  Landing-Regeln nach Rolle werden beim Speichern abgelehnt; `check --deploy` meldet
+  alte. Es nennt auch jeden Tenant, dessen Framework-Grant-Tabellen
+  noch Zeilen haben; `clear-builtin-grants <tenant>` (auf einer einzelnen Datenbank ohne Tenant) leert sie.
+- `GrantSource::alongside`: die Framework-Tabellen und die Quelle zählen
+  beide. Eine Framework-Verweigerung pro Benutzer gewinnt weiterhin. Ein
+  Benutzer darf vergeben, was die Quelle ihm gewährt; `assign_role_tx` /
+  `remove_role_tx` zählen nur die Framework-Tabellen.
+
+In beiden Modi:
+
+- Nur aus `q.pool()` lesen, dem Pool des Tenants. Die App-Grant-Tabelle liegt
+  in jedem Tenant, nie in einer geteilten Alias-Tabelle: eine `UserId` gilt nur
+  in ihrem Tenant.
+- Ein inaktiver Benutzer hat nichts, und die Quelle wird nicht gefragt.
+  Superuser kommt aus `rustango_users.is_superuser`, nie aus der Quelle.
+- Ein Fehler der Quelle erlaubt nie: Gates antworten mit 503.
+- Einmal setzen, vor dem ersten Lesen einer Berechtigung. Spätere Aufrufe
+  liefern `GrantSourceError::AfterFirstRead` oder `AlreadySet`.
+- Admin-Mitarbeiter (`admin-staff`) nutzen immer ihre eigenen Tabellen.
+- `TwoTenants::assert_source_is_tenant_scoped` prüft, dass eine Quelle den übergebenen Pool liest.
+- Eine langsame Quelle hält ihre Anfrage auf; hänge `middleware::request_timeout` als Grenze ein.
+
+**Fehler.** Ein SQL-Fehler wird mit `?` zu `TenancyError`. Wickle jeden anderen
+Fehler (ein Cache, LDAP, HTTP) als
+`TenancyError::PermissionSource(PermissionSourceError::new(e))` ein. So oder so
+schlägt die Prüfung geschlossen fehl.
+
+**Tenancy.** Im Datenbank-Modus ist `q.pool()` die eigene Datenbank des Tenants.
+Im Schema-Modus ist es der Pool des Tenants, dessen Login-Rolle keine
+Registry-Tabellen lesen kann; eine Quelle, die eine liest, schlägt also geschlossen
+fehl. Auf einer einzelnen Datenbank (ohne Tenancy) ist es der Pool der App.
+
+**Backends.** Die Quelle läuft auf PostgreSQL, MySQL und SQLite gleich. Ihre
+Codenamen werden exakt verglichen, egal welche Kollation die Spalte hat.
 
 ### Mehrere Codenamen prüfen
 

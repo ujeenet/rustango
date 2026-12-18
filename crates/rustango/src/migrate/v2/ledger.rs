@@ -2423,7 +2423,7 @@ mod plan_writer {
 
     #[tokio::test]
     async fn claim_and_state_keep_the_plan_writers_version() {
-        let pool: Pool = sqlx::sqlite::SqlitePoolOptions::new()
+        let pool: Pool = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await

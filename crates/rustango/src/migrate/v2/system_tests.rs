@@ -8,6 +8,7 @@ use super::*;
     feature = "admin",
     feature = "sso",
     feature = "admin-sso",
+    feature = "admin-staff",
     feature = "media",
     feature = "passkey",
     feature = "mcp",
@@ -85,10 +86,60 @@ fn backfilled_columns_add_bare_then_default_then_copy_then_not_null() {
     }
 }
 
+/// The staff chain makes its four tables after the admin users, then seeds
+/// the managed `staff` role: one statement per op, after every table.
+#[cfg(feature = "admin-staff")]
+#[test]
+fn the_staff_chain_seeds_its_role_after_its_tables() {
+    let (_, _, text) = FILES
+        .iter()
+        .find(|(a, _, _)| *a == "rustango_admin_staff")
+        .expect("rustango_admin_staff");
+    let v: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(
+        v["depends_on"],
+        serde_json::json!(["rustango_admin_user:0001_initial"])
+    );
+    let ops = v["operations"].as_array().unwrap();
+    let kinds: Vec<&str> = ops.iter().map(|o| o["op"].as_str().unwrap()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "adopt_table",
+            "adopt_table",
+            "adopt_table",
+            "adopt_table",
+            "data_sql",
+            "data_sql"
+        ]
+    );
+    let role = ops[4]["up"]["any"].as_str().unwrap();
+    assert!(
+        !role.contains(';') && role.contains("WHERE NOT EXISTS"),
+        "{role}"
+    );
+    {
+        let op = &ops[5];
+        for b in ["postgres", "mysql", "sqlite"] {
+            let up = op["up"][b].as_str().unwrap();
+            assert!(!up.contains(';'), "one statement per op: {up}");
+            assert!(
+                up.contains("WHERE NOT EXISTS") || up.contains("AND NOT EXISTS"),
+                "{up}"
+            );
+            // MySQL's collation folds case: the name compares byte for byte.
+            assert_eq!(b == "mysql", up.contains("AS BINARY"), "{b}: {up}");
+        }
+    }
+    let access = ops[5]["up"]["postgres"].as_str().unwrap();
+    assert!(access.contains("= TRUE"), "only the managed role: {access}");
+}
+
 /// Deployed ledgers store these ids: a rename here is a new app.
 const SHIPPED_APPS: &[&str] = &[
     "rustango_admin_joined",
     "rustango_admin_sso",
+    "rustango_admin_staff",
     "rustango_admin_user",
     "rustango_audit",
     "rustango_auth_joined",
@@ -135,6 +186,10 @@ const SHIPPED_CHECKSUMS: &[(&str, &str)] = &[
     (
         "rustango_admin_sso",
         "1964a19e3e3ca653651c14eeab056ee2b12ec8029caed592805f9209b841643f",
+    ),
+    (
+        "rustango_admin_staff",
+        "ff564dfc65d1859188652ce43918c992fc895b7fc48a3482f4281cd2342349ef",
     ),
     (
         "rustango_admin_user",
@@ -307,6 +362,7 @@ fn shipped_system_app_ids_never_change() {
     feature = "admin",
     feature = "sso",
     feature = "admin-sso",
+    feature = "admin-staff",
     feature = "media",
     feature = "passkey",
     feature = "mcp",

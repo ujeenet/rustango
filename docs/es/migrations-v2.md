@@ -430,6 +430,7 @@ escribe un [`move_table`](migrations-v2-operations.md#move_table).
 | `MV2-E035` | Un archivo que ubica (o mueve) una tabla, cargado para una base SQLite, o un archivo `every_database` que lo hace. |
 | `MV2-E036` | Un modelo ubicado que la regla no puede servir: un `schema` que su map no tiene, un modelo gestionado en un nombre compartido, una FK hacia un nombre compartido, o un proyecto con tenancy sin regla. |
 | `MV2-E037` | Un `create_table` o `move_table` hacia un esquema que ya tiene un nombre necesario (la tabla; en Postgres su clave, secuencia e índices; en MySQL sus checks y FK), o un traslado MySQL de una tabla con triggers. Rechazado antes de cualquier sentencia. |
+| `MV2-E038` | Solo MySQL: un `raw_sql` pendiente que crea un trigger o una función, ejecutado por un login sin `SUPER` mientras `@@log_bin` está activo y `log_bin_trust_function_creators` inactivo (el error 1419 del servidor). No se ejecuta nada. Solución: `SET PERSIST log_bin_trust_function_creators = ON` (en RDS o Azure, el grupo de parámetros gestionado), o ejecutar con un login que tenga `SUPER`. |
 
 ## Ajustes de `[migrate]`
 

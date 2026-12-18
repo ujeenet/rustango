@@ -1569,7 +1569,7 @@ impl InlinePlan {
     }
 
     /// Whether the plan writes any row of `table`.
-    #[cfg(feature = "tenancy")]
+    #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
     pub(crate) fn writes(&self, table: &str) -> bool {
         self.targets
             .iter()
@@ -2522,7 +2522,7 @@ mod tests {
     async fn parent_content_type_lookup_is_cached() {
         use crate::core::Model as _;
         let pool = Pool::Sqlite(
-            crate::sql::sqlx::SqlitePool::connect("sqlite::memory:")
+            crate::sql::SqlitePool::connect("sqlite::memory:")
                 .await
                 .unwrap(),
         );

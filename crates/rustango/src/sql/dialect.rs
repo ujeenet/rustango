@@ -1138,6 +1138,12 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         sql.push_str(placeholder);
     }
 
+    /// `col = rhs` comparing text byte for byte, whatever the collation.
+    #[doc(hidden)]
+    fn exact_text_eq(&self, col: &str, rhs: &str) -> String {
+        format!("{col} = {rhs}")
+    }
+
     /// POSIX regex match, for the `__regex` and `__iregex` lookups.
     ///
     /// The default is Postgres' `~`, `!~`, `~*` and `!~*`. MySQL and
@@ -1637,6 +1643,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// create schemas in the current database.
     #[doc(hidden)]
     fn schema_privileges_sql(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// One row, two integers: whether the server writes a binary log, and
+    /// whether it lets a login without `SUPER` create triggers and
+    /// functions anyway (MySQL's `log_bin_trust_function_creators`).
+    #[doc(hidden)]
+    fn binlog_routine_trust_sql(&self) -> Option<&'static str> {
         None
     }
 

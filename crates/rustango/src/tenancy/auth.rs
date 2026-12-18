@@ -394,7 +394,7 @@ pub(crate) async fn check_operator_password(
 /// right placeholder + identifier-quoting rules per dialect.
 ///
 /// `pool` must point at the tenant's storage:
-/// * Database-mode (any backend): a cached `sqlx::Pool<DB>` for the
+/// * Database-mode (any backend): a cached `rustango::sql::DbPool<DB>` for the
 ///   tenant DB.
 /// * Schema-mode (PG-only by language): a short-lived `PgPool` whose
 ///   `after_connect` set `search_path` to the tenant's schema —

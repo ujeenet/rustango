@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use rustango::migrate::{
     self, file, Migration, Operation, SchemaChange, SchemaSnapshot, TableSnapshot,
 };
-use rustango::sql::sqlx::{self, Row};
+use rustango::sql::sqlx::Row;
 use rustango::sql::Pool;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -65,7 +65,9 @@ async fn squash_reconciles_on_mysql_without_colliding() {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = sqlx::MySqlPool::connect(&url).await.expect("connect mysql");
+    let my = rustango::sql::MySqlPool::connect(&url)
+        .await
+        .expect("connect mysql");
     let pool = Pool::Mysql(my.clone());
 
     // Unique names so parallel runs / reruns don't collide.
@@ -157,7 +159,9 @@ async fn migrate_to_reconciles_a_squash_on_mysql() {
         eprintln!("skipping — set MYSQL_TEST_URL");
         return;
     };
-    let my = sqlx::MySqlPool::connect(&url).await.expect("connect mysql");
+    let my = rustango::sql::MySqlPool::connect(&url)
+        .await
+        .expect("connect mysql");
     let pool = Pool::Mysql(my.clone());
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let pid = std::process::id();

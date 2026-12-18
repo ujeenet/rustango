@@ -17,9 +17,9 @@ fn url() -> Option<String> {
     std::env::var("DATABASE_URL").ok()
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = url()?;
-    Some(sqlx::PgPool::connect(&url).await.expect("connect"))
+    Some(rustango::sql::PgPool::connect(&url).await.expect("connect"))
 }
 
 // §4.56 — embed_migrations! covered in chapter01; here we re-assert

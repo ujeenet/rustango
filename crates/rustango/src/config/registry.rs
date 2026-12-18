@@ -68,8 +68,6 @@ pub(crate) const REMOVED: &[(&str, &str)] = &[
         "admin.session_timeout_minutes",
         "the admin has no idle timeout; remove it",
     ),
-    ("auth.jwt.issuer", "tokens carry no `iss`; remove it"),
-    ("auth.jwt.audience", "tokens carry no `aud`; remove it"),
 ];
 
 /// `[routes]` keys only a tenancy app reads: set on a single-database app,
@@ -132,6 +130,9 @@ pub(crate) const KEYS: &[Key] = &[
     key("database.pool_max_lifetime_secs", F),
     key("database.pool_test_before_acquire", F),
     key("database.pool_idle_ping_secs", F),
+    key("database.sqlite_synchronous", F),
+    key("database.sqlite_memory_stats", F),
+    key("database.sqlite_checkpoint_ms", F),
     key("admin.allowed_tables", ADMIN),
     key("admin.read_only_tables", ADMIN),
     key("admin.title", ADMIN),
@@ -190,6 +191,8 @@ pub(crate) const KEYS: &[Key] = &[
     key("server.routes", F),
     key("auth.jwt.access_ttl_secs", JWT),
     key("auth.jwt.refresh_ttl_secs", JWT),
+    key("auth.jwt.issuer", JWT),
+    key("auth.jwt.audience", JWT),
     key("auth.argon2_memory_kib", F),
     key("auth.argon2_iterations", F),
     key("auth.argon2_parallelism", F),
@@ -270,6 +273,7 @@ pub(crate) const KEYS: &[Key] = &[
     key("errors.enabled", F),
     key("errors.templates", F),
     key("errors.htmx_target", F),
+    key("errors.format", F),
 ];
 
 /// The row for `path`, or for the map it sits in (`storage.disks.x.y`).

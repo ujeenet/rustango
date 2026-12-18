@@ -15,6 +15,8 @@ i18n -> admin: i18n admin editor uses admin session/CSRF
 auth::object_permissions -> admin: actor reads AdminSession
 auth::object_permissions -> mcp: actor reads McpAgent
 panic_guard -> middleware::request_id: panic log carries RequestId
+panic_guard -> http::error_format: the panic 500 is tagged for the error renderer
+panic_guard -> http::api_errors: the tag carries the panic 500 as an ApiError
 auth::permissions -> tenancy: the engine returns TenancyError
 orm::signals -> middleware::real_ip: public signals::auth::meta_from_parts (admin) reads the client IP the real_ip layer stored
 templates::views -> tenancy::extractors: SessionUser/TenantScope extractors live in the app layer
@@ -29,3 +31,9 @@ auth::flows -> tenancy: the Tenant extractor's backend bound is tenancy's Tenant
 media -> tenancy: MediaPerms reads grants on the request's tenant pool, as require_perm does
 jobs -> tenancy: the tenant job runner fans out over TenantPools and scopes runs to a tenant
 jobs -> tenancy::extractors: TenantBound seals jobs to the Tenant/TenantScope extractors
+auth::grants -> admin: staff grant tables and AdminUser live in admin
+auth::grants -> tenancy: a source returns TenancyError
+auth::permissions -> admin: ACCESS_ADMIN_CODENAME is defined with the admin access rule
+dynmodel -> tenancy: a tenant router resolves the request's org pool
+dynmodel -> tenancy::extractors: a tenant router refuses with TenantRejection
+migrate -> admin: the system chain seeds the managed staff role

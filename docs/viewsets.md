@@ -677,6 +677,7 @@ fields responses render and bodies may write. Every other method returns `Self`:
 | `read_only()` | GET-only. |
 | `allow_anonymous()` | Writes without codenames are intended; without it they refuse to mount. |
 | `accept_forms()` | Also read urlencoded write bodies (default: JSON only, else `415`). |
+| `strict_bodies(true)` | A write body (JSON or form) with an unknown or read-only top-level key is a `400` naming each key (default: ignored). Keys inside a JSON field are not checked. |
 | `permissions(ViewSetPerms::default().with_list(…))` / `permissions_for_model::<T>()` | Per-action codename gates; both need `tenancy`. |
 | `cursor_pagination("id")` / `cursor_pagination_desc("id")` | Keyset pagination (skips `COUNT(*)`). Any totally-ordered NOT NULL column: integer, timestamp, date, uuid or string. |
 | `limit_offset_pagination()` | `?limit=&offset=` windowing. |
@@ -687,6 +688,18 @@ fields responses render and bodies may write. Every other method returns `Self`:
 | `view_hook_scan_cap(n)` | Most rows a list reads to run the `"view"` hook (default 2 000, the admin's is 10 000; at most 100 000); past it a page or offset list is a `400` (cursor lists keep working). A serializer `nested` / `many` / `slug` field onto a table with a `view` hook panics at mount, unless `skip_object_permissions()`; queryset scopes apply to the related rows. |
 | `router(prefix, pool)` | Mount tri-dialect (PG / SQLite / MySQL). |
 | `tenant_router(prefix)` | *(tenancy)* mount with per-request tenant resolution. |
+
+With `strict_bodies(true)`, a `POST {"title": "Hi", "titel": "x", "id": 9}`
+(`id` is read-only) answers:
+
+```text
+400 {"error":"bad_request","message":"invalid input","status":400,
+     "details":{"titel":["unknown or read-only field"],"id":["unknown or read-only field"]}}
+```
+
+Every offending key gets the same message, so a refusal does not say which
+columns exist. A key a codename locks still answers `403`. It works the same
+on every backend and in both tenant modes.
 
 ---
 
@@ -716,6 +729,18 @@ An empty value is no filter. An unknown lookup or a value that does not parse
 is a `400` naming the param; with a `filter_backend` registered, an unknown
 lookup is left to the backend. The LIKE lookups need a string field. Fields not
 in `filter_fields` are ignored.
+
+**JSON key paths** — `filter_fields(&["data"])` opens no key inside `data`.
+List each path with the JSON type its value is parsed to:
+
+```rust
+.filter_json_paths(&[("data__status", JsonAs::String), ("data__count", JsonAs::Number)])
+```
+
+`?data__status=open`, `?data__count__gt=5` and `?data__count__in=1,2` then
+filter as the ORM's [key-path lookups](orm.md#key-path-lookups) do. Only the
+listed path plus one lookup matches; a deeper key is not a filter. A value
+that does not parse to the declared type is a `400`.
 
 **Search** — `?search=term` matches `search_fields` with a case-insensitive OR.
 
@@ -906,8 +931,11 @@ layer in full: reads public, writes need a Bearer token.
 (`OwnedBy`, `WritePin`), is what stops a row moving to another owner. On a
 tenant route, a credential bound to another tenant than the routed one, or to
 no tenant, is a `403`: its user id is not this tenant's.
-`auth::object_permissions::Actor::of(&parts)` tells a hook who is asking (an admin
-session, a user token, an agent, nobody); `auth::object_permissions::is_superuser`
+`auth::object_permissions::Actor::of(&parts)` tells a hook who is asking: a
+tenant user (`TenantUser`: a tenant admin session or a user token), a
+bare-admin session (`AdminUser`, its id a `rustango_admin_users` row), an
+operator, an agent, or nobody. A hook that matches on `Actor` needs an
+`AdminUser` arm. `auth::object_permissions::is_superuser`
 is the superuser rule, and an agent token is never a superuser.
 `rustango_api_keys`, `rustango_agents`, `rustango_agent_grants`, the agent skill
 tables, `rustango_operators`,

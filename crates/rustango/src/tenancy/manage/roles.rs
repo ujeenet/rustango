@@ -1,5 +1,5 @@
 //! `create-role`, `adopt-role`, `assign-role`, `revoke-role`, `list-roles`,
-//! `grant-perm`, `revoke-perm`, `create-api-key` manage verbs.
+//! `grant-perm`, `revoke-perm`, `create-api-key`, `clear-builtin-grants` manage verbs.
 //!
 //! v0.38 — fully tri-dialect via `TenantPools<DB>` generics +
 //! `_pool` ORM helpers + `scoped_pool` for schema-mode-aware
@@ -71,6 +71,31 @@ pub(super) async fn adopt_role_cmd<W: Write + Send, DB: TenantDb>(
     let pool = tenant_pool_for_slug(pools, &slug).await?;
     let id = permissions::adopt_role(&name, &pool).await?;
     writeln!(w, "role `{name}` (id={id}) on tenant `{slug}` is managed")?;
+    Ok(())
+}
+
+// ------------------------------------------------------------------ clear-builtin-grants
+
+pub(super) async fn clear_builtin_grants_cmd<W: Write + Send, DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    args: &[String],
+    w: &mut W,
+) -> Result<(), TenancyError> {
+    const USAGE: &str = "clear-builtin-grants <slug>";
+    let slug = parse(
+        args,
+        &Spec {
+            verb: "clear-builtin-grants",
+            usage: USAGE,
+            switches: &[],
+            valued: &[],
+            max_positionals: 1,
+        },
+    )?
+    .required(0, USAGE)?;
+    let pool = tenant_pool_for_slug(pools, &slug).await?;
+    let n = permissions::clear_builtin_grants(&pool).await?;
+    writeln!(w, "removed {n} framework grant row(s) on tenant `{slug}`")?;
     Ok(())
 }
 

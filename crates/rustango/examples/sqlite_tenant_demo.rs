@@ -31,7 +31,7 @@ use axum::middleware;
 use axum::routing::get;
 use axum::Router;
 use rustango::core::tenant::Org;
-use rustango::sql::{sqlx, Auto, CounterPool as _};
+use rustango::sql::{Auto, CounterPool as _};
 use rustango::tenancy::extractors::{TenantContext, TenantScope};
 use rustango::tenancy::{
     operator_console::SessionSecret, ChainResolver, OrgResolver, TenancyError, TenantPools,
@@ -109,7 +109,7 @@ async fn whoami(t: TenantScope) -> Result<String, (axum::http::StatusCode, Strin
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The registry is itself SQLite: a pure-SQLite stack, no Postgres anywhere.
-    let registry = sqlx::SqlitePool::connect_lazy("sqlite::memory:")?;
+    let registry = rustango::sql::SqlitePool::connect_lazy("sqlite::memory:")?;
     let pools = Arc::new(
         TenantPools::new(registry)
             // `{slug}` expansion produces a unique in-memory DB per

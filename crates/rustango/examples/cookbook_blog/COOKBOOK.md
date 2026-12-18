@@ -1627,7 +1627,7 @@ use rustango::sql::sqlx;
 use rustango::tenancy::{TenantDb, TenantPools, TenantPoolsConfig};
 use std::time::Duration;
 
-fn tuned_pools<DB: TenantDb>(registry_pool: sqlx::Pool<DB>) -> TenantPools<DB> {
+fn tuned_pools<DB: TenantDb>(registry_pool: rustango::sql::DbPool<DB>) -> TenantPools<DB> {
     let cfg = TenantPoolsConfig::default()
         .with_max_cached_database_pools(64)
         .with_database_pool_max_connections(8)
@@ -1666,7 +1666,7 @@ let routes = RouteConfig::legacy();     // /__login, /__admin, /__static__, /__b
 //     ..RouteConfig::default()
 // };
 
-let registry = sqlx::SqlitePool::connect("sqlite://registry.db?mode=rwc").await?;
+let registry = rustango::sql::SqlitePool::connect("sqlite://registry.db?mode=rwc").await?;
 rustango::server::Builder::from_pool(registry, "sqlite://registry.db?mode=rwc", "localhost")
     .routes(routes)
     .serve("0.0.0.0:8080")
@@ -2850,11 +2850,11 @@ What:        Anonymous `sqlite::memory:` is the fastest way to spin
              `max_connections = 1` if you want one DB per pool
              (default sqlx behavior would open multiple anonymous
              DBs as connections come up).
-API:         `sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:")`
+API:         `rustango::sql::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:")`
 Recipe (cookbook test pattern):
 ```rust,ignore
 async fn fresh_pool() -> Pool {
-    let sqlite = sqlx::sqlite::SqlitePoolOptions::new()
+    let sqlite = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:").await.unwrap();
     let pool: Pool = sqlite.into();
@@ -2935,7 +2935,7 @@ When `from_env` is too rigid (custom `SqlitePoolOptions`,
 tests):
 
 ```rust,ignore
-let sqlx_pool = sqlx::sqlite::SqlitePoolOptions::new()
+let sqlx_pool = rustango::sql::SqlitePoolOptions::new()
     .max_connections(1).connect("sqlite::memory:").await?;
 let pool: rustango::sql::Pool = sqlx_pool.into();
 let app = AppBuilder::from_pool(pool).bootstrap(&[…]).await?;
@@ -2948,9 +2948,9 @@ combine with the existing dialect features:
 
 ```toml
 [dependencies]
-rustango = { version = "0.96", features = ["sqlite"] }
+rustango = { version = "0.97", features = ["sqlite"] }
 # or both at once:
-rustango = { version = "0.96", features = ["postgres", "sqlite"] }
+rustango = { version = "0.97", features = ["postgres", "sqlite"] }
 ```
 
 The macro emits per-backend trait impls only when the feature is
@@ -3417,7 +3417,7 @@ UPDATE`, `INSERT … RETURNING`) translated to portable equivalents.
 
 ```toml
 # Tri-dialect media
-rustango = { version = "0.96", default-features = false, features = ["sqlite", "media", "storage"] }
+rustango = { version = "0.97", default-features = false, features = ["sqlite", "media", "storage"] }
 ```
 
 ```rust,ignore
@@ -3479,7 +3479,7 @@ your framework-exposed **tools** over JSON-RPC 2.0 / Streamable HTTP.
 
 ```toml
 # Cargo.toml
-rustango = { version = "0.96", features = ["mcp"] }
+rustango = { version = "0.97", features = ["mcp"] }
 # mcp pulls tenancy + sse + serializer + openapi automatically.
 ```
 

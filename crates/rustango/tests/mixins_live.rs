@@ -55,16 +55,16 @@ fn lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        sqlx::PgPool::connect(&url)
+        rustango::sql::PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn setup_post(pool: &sqlx::PgPool) {
+async fn setup_post(pool: &rustango::sql::PgPool) {
     let _ = sqlx::query(r#"DROP TABLE IF EXISTS "rustango_mixin_post""#)
         .execute(pool)
         .await;
@@ -82,7 +82,7 @@ async fn setup_post(pool: &sqlx::PgPool) {
     .unwrap();
 }
 
-async fn setup_uuid(pool: &sqlx::PgPool) {
+async fn setup_uuid(pool: &rustango::sql::PgPool) {
     let _ = sqlx::query(r#"DROP TABLE IF EXISTS "rustango_mixin_uuid""#)
         .execute(pool)
         .await;

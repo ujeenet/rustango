@@ -7,10 +7,10 @@
 use std::time::Duration;
 
 use rustango::cache::{Cache, DatabaseCache};
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::Pool;
 
 async fn make_pool() -> Pool {
-    let p = sqlx::SqlitePool::connect("sqlite::memory:")
+    let p = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite memory");
     Pool::Sqlite(p)

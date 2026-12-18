@@ -155,6 +155,207 @@ untouched.
 
 ## Unreleased
 
+## 0.97.0
+
+- **rustango runs its own connection pool.** `Pool`'s variants hold `rustango::sql::PgPool` / `MySqlPool` / `SqlitePool` (`DbPool<DB>`), not sqlx's pools. Replace `sqlx::PgPool` with `rustango::sql::PgPool`, `sqlx::postgres::PgPoolOptions` with `rustango::sql::PgPoolOptions` (same builder names), `sqlx::Pool<DB>` with `rustango::sql::DbPool<DB>`, and `sqlx::pool::PoolConnection<DB>` with `DbConn<DB>`. `From<sqlx::PgPool> for Pool` (and the MySQL/SQLite ones) is gone: build pools with `Pool::connect*` or the rustango options, which convert with `From`. `as_postgres()` / `as_mysql()` / `as_sqlite()` still borrow the typed pool: it is a sqlx executor (`query(..).fetch_all(pg)`), and `acquire()` hands out a `DbConn` that derefs to `&mut sqlx::PgConnection`. `begin()` returns a `DbTx` (deref to the driver connection, `commit` / `rollback`); `TxConn`'s variants hold one. `after_connect` closures take one argument (`|conn|`); `before_acquire` / `after_release` are gone (use `test_before_acquire` / `idle_ping_after`). `PgListener::connect_with` needs a sqlx pool: build a one-connection `sqlx::postgres::PgPoolOptions` pool from `pg.connect_options()`. `sqlx::Acquire` is not implemented: call `pool.acquire()` / `conn.begin()`, and run queries in a `DbTx` through `&mut *tx`. Prefer `&mut conn` over `&mut *conn`: only the first is tracked, the second gets a ping on release. Close a connection after a raw `BEGIN` with `conn.close_on_drop()`. An in-memory SQLite pool keeps one extra connection open, however it was built, so the database outlives a discarded connection. `size()` counts a discarded connection until its close finishes. `min_connections` above `max_connections` is capped.
+- **SQLite under WAL now commits with `synchronous = NORMAL`**, not `FULL`. An app crash loses nothing, but a power cut or OS crash can lose the last commits. Set `[database] sqlite_synchronous = "full"` (or `RUSTANGO_DB_SQLITE_SYNCHRONOUS=full`) to keep the old behaviour. `PoolTuning` and `DatabaseSettings` gain a `sqlite_synchronous` field.
+- **SQLite memory statistics are off** once `configure_pools` runs at boot (`Cli::with_settings` calls it) before any rustango SQLite pool opens: `sqlite3_memory_used` reads 0 and a soft heap limit does not apply. Set `[database] sqlite_memory_stats = true` (or `RUSTANGO_DB_SQLITE_MEMORY_STATS=true`) to keep them. An app that opens SQLite itself before that can build with `LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0`.
+- **File-backed SQLite pools checkpoint their WAL**: every second while it is over 4 MB, without the write lock; past 64 MB they truncate it, which holds writers back for up to 100 ms. That costs one connection and one thread per pool while writes happen. Tune it with `[database] sqlite_checkpoint_ms` / `RUSTANGO_DB_SQLITE_CHECKPOINT_MS`, `0` to turn it off. A deferred transaction (plain `BEGIN`) that reads and then writes can get `database is locked` during a truncate: begin it with `BEGIN IMMEDIATE`, as `atomic()` and `tx()` already do. `PoolTuning` gains `sqlite_memory_stats` and `sqlite_checkpoint`, `DatabaseSettings` gains `sqlite_memory_stats` and `sqlite_checkpoint_ms`.
+- **Tenant SQLite databases switch to WAL, permanently** (WAL is stored in the file), with `synchronous = NORMAL`, and gain `-wal` and `-shm` files. Back them up with `VACUUM INTO` or the SQLite backup API, or checkpoint first: copying the main file alone misses recent commits. WAL needs shared memory, so keep SQLite files off NFS and SMB.
+- **SQLite refuses double-quoted strings.** Once a rustango SQLite pool is built, every SQLite connection the process opens reads `"x"` only as a name, so raw SQL with a double-quoted string now fails with `no such column`. Quote strings with single quotes:
+
+  ```rust
+  // before: worked on SQLite only
+  raw_execute_pool(r#"UPDATE t SET state = "done""#, vec![], &pool).await?;
+  // after
+  raw_execute_pool("UPDATE t SET state = 'done'", vec![], &pool).await?;
+  ```
+- **The prod tier refuses state kept in one process.** Before it migrates, `runserver` and `server::Builder::serve` stop when the account lockout counts per process or in a `NullCache` and a login route is mounted (the admin with session auth, `JwtAuth`, or tenancy): set `[cache] backend = "redis"` or call `cache::configure_shared` (a `DatabaseCache` works) before `run()`. An app that mounts no login is no longer refused. `JwtLifecycle::with_jti_store`, `JwtBackend::with_jti_store`, `auth_routes::JwtAuth::new` and `TenantAdminBuilder::build` panic on an `InMemoryJtiStore`. A `console` or `memory` mailer given to `Cli` (or named in `[mail] backend`) stops the boot; off prod it warns.
+- **`Cli::jobs` and `Cli::scheduler` are refused with `Cli::tenancy`** (`JobsUnderTenancy`, `SchedulerUnderTenancy`): their pool would be the registry, which workers never write. Use `Cli::tenant_jobs`. `Mailer` has a new default method, `is_process_local`.
+- **A `[mail] backend` is built at every boot** by `Cli`, so a bad smtp or file config stops the boot, and handlers get `Extension<BoxedMailer>`. With tenancy and `[mail] from_address` the same mailer mails a new tenant's first admin, as `Builder::first_admin_mailer` does.
+- **Queued emails are sealed** (`EmailJob` is `PayloadCodec::Sealed`), so a database queue needs `RUSTANGO_SECRET_KEY` (32+ bytes on prod) to dispatch one; on prod a queue with the email job registered refuses to start without it. A plain email row an older release queued is never run by the new one: drain the email queue first, or keep an old worker up until it has; otherwise the row dead-letters after `MAX_ATTEMPTS`. `email` now turns on `_aead`.
+- **`ApiError` fields are private.** Use `status()`, `code()`, `message()` and `details()` instead of `.status`, `.code`, `.message`, `.details`.
+- **Framework errors have one format, on by default.** Under `Cli`, `AppBuilder` and the tenancy `Builder`, these bodies change:
+  - an unknown path (404) and a wrong method (405, `Allow` kept): empty → error JSON;
+  - a panic 500, the request-timeout 504 and the default CSRF 403: plain text → JSON;
+  - the rejections of the form, path and JSON extractors of the admin, generated views and tenancy pages: plain text → JSON;
+  - the auth gates (`login_required_or_401`, `user_passes_test_or_403`, `permission_required_or_403`, `superuser_required_or_403`): empty 401/403/500/503 → JSON;
+  - the generated views' access rules (401/403/503), their object-permission 403, their 404 (a hidden object and a missing one send the same body) and 400s, the IP filter 403, the admin Basic-auth 401 (`WWW-Authenticate` kept) and the SSO invite page 403: plain text or empty → JSON. These are JSON even on a router without the renderer.
+  - An app's 5xx `ApiError` message is replaced by fixed text (such as `internal server error`) unless `RUSTANGO_DISCLOSE_ERRORS` is on; `details` is kept. The framework's fixed 503/504 messages stay: maintenance still says `under maintenance`, the timeout `request handler exceeded the configured timeout`.
+
+  Pick RFC 7807 with `[errors] format = "problem"`, `Cli::error_format` or `AppBuilder::error_format`; an unknown `format` value refuses boot. On your own router, `ErrorFormatRouterExt::error_format`. To get the format on bad bodies in your handlers, extract with `rustango::http::{Json, Form, Query, Path}`. `ProblemDetails` no longer needs `admin`. Responses your handlers build without `ApiError`, and your router's own `.fallback()`, are unchanged.
+- **`json_path` takes a `JsonAs`.** Replace `true` with `JsonAs::Text` and `false` with `JsonAs::Json`; a `JsonPath { as_text, .. }` pattern becomes `JsonPath { as_, .. }`. PostgreSQL now inlines the keys (`data -> 'a'`), so tests that match the SQL text or count binds need updating.
+- **A `filter` key that starts with a JSON field is a key path.** `filter("data__x", ..)` used to fail with `UnknownLookup`; it now filters on key `x`.
+- **Bare-admin sessions are `Actor::AdminUser`**, superusers included, in the admin and on routes behind its session gate; no longer `Actor::TenantUser`. Object-permission hooks that match on the actor need the new arm.
+- **A table a signed-in user may not view answers 403, not 404**, in the tenant admin and under `admin::Builder::with_user_perms` with session auth, naming `{table}.view`. Without a login it stays 404. Tests or clients that expect 404 there should expect 403. Unserved tables, admin-only tables other than the role and grant tables, and models with `permissions = false` still answer 404.
+- **MySQL trigger and function migrations need `SUPER` or a trusting server.** With the binary log on and `log_bin_trust_function_creators` off, a run by a login without `SUPER` that has a pending `raw_sql` trigger or function is refused (`MV2-E038`) before it applies anything. Set `log_bin_trust_function_creators = ON` (managed parameter group on RDS/Azure) or run as a login with `SUPER`.
+- A claims hook (`extra_claims`, `issue_pair_with`) that sets `iss` or `aud` now fails with `ReservedClaim`, like `sub`; `with_issuer("")` / `with_audience("")` are no longer stamped as `""`.
+- `run-workers` is a new `manage` verb, so a `register_command!` named `run-workers` now fails at startup. It needs an engine v2 project unless `[migrate] boot = "off"`. `run-server` takes `--no-scheduler`.
+- `Job` has a new associated const `PAYLOAD` (default `Plain`); `PayloadCodec` is new. After a key rotation run `reseal-jobs --apply` (tenancy: also part of `reseal-tenant-secrets`) before unsetting `RUSTANGO_SECRET_KEY_PREVIOUS`.
+- A bare-admin sign-in the rule refuses (non-superusers by default) now gets no cookie and an error on the login form, instead of a session that sees 403s.
+- Under `with_user_perms` or a staff role, a write the user may not make is a 403 naming `{table}.{action}`, not the read-only page.
+- `GrantRefusal::UnknownCodename` and `GrantRefusal::ManagedElsewhere` are new variants; `TenancyError::PermissionSource` is new.
+- `user_permissions` returns codenames in byte order on every backend, not the database's collation order.
+- Under `GrantSource::alongside`, `assign_role_tx` / `remove_role_tx` judge a user grantor by the framework tables alone (no pool to ask the source); use `assign_role` / `remove_role` to count source grants.
+- A failed permission read in the tenant admin is a 503, not a 500.
+- The admin's no-access message no longer wraps the codename in backticks; tests matching the old text need updating.
+- Admin staff never clean the audit log, even with `rustango_audit_log.clean_feed`: cleanup stays superuser-only.
+- `admin-staff` adds four tables: run `migrate` (engine v2 runs the system app `rustango_admin_staff`, which seeds the `staff` role). Engine v1 projects run `makemigrations` and create the role with `create-admin-role staff --perm auth.access_admin`.
+- `ConsoleAccess::AnyActiveUser` on a session-auth admin panics at `build()` on the prod tier; use `AccessAdmin`.
+- `ConsoleAccess` is now `rustango::admin::access::ConsoleAccess`; the `tenancy::admin` path still works.
+- `[auth.jwt] issuer` and `audience` load again (they failed to load since 0.62.0) and now do something: tokens carry them and a token with another `iss` or `aud` is refused, so tokens minted before you set them stop verifying. `auth_routes::Config` and `JwtSettings` have the new fields; `batteries` now includes `email-smtp`.
+- `TracingService`'s response future is the named `tracing_layer::TracingFuture`, not a boxed one. New projects from `cargo rustango new` use mimalloc in the server binary through a default `mimalloc` feature; remove it from `default` for the system allocator.
+- The server builds route layers once per route, not per request: a per-request layer that kept state across requests (e.g. `ConcurrencyLimitLayer`) now actually shares it.
+- `dyn_models` is in `batteries`. `SqlExecutor` has a new hidden default method. `DynModelError` and the other `dynmodel` types are new and `#[non_exhaustive]`.
+- `inspectdb` output can differ for some column types (MySQL `enum` and unsigned ints, PG domains, untyped SQLite columns); diff the generated models before you replace yours.
+
+### Before and after
+
+**The pool.**
+
+```rust
+// before
+let pg = sqlx::postgres::PgPoolOptions::new()
+    .max_connections(20)
+    .after_connect(|conn, _meta| Box::pin(async move { /* … */ Ok(()) }))
+    .connect(&url).await?;
+let pool: Pool = pg.into();
+let mut tx = pg.begin().await?;
+sqlx::query("…").execute(&mut *tx).await?;
+
+// after
+let pg = rustango::sql::PgPoolOptions::new()
+    .max_connections(20)
+    .after_connect(|conn| Box::pin(async move { /* … */ Ok(()) }))
+    .connect(&url).await?;
+let pool: Pool = pg.clone().into();
+let mut tx = pg.begin().await?; // a DbTx
+sqlx::query("…").execute(&mut *tx).await?;
+```
+
+```rust
+// before: fn takes sqlx's types
+async fn report(pg: &sqlx::PgPool) { let mut c: sqlx::pool::PoolConnection<sqlx::Postgres> = pg.acquire().await?; }
+// after
+async fn report(pg: &rustango::sql::PgPool) { let mut c: rustango::sql::DbConn<sqlx::Postgres> = pg.acquire().await?; }
+```
+
+```rust
+// before: PgListener from the app pool
+let listener = PgListener::connect_with(&pg).await?;
+// after: a one-connection sqlx pool on the same options
+let own = sqlx::postgres::PgPoolOptions::new()
+    .max_connections(1)
+    .connect_lazy_with((*pg.connect_options()).clone());
+let listener = PgListener::connect_with(&own).await?;
+```
+
+**`ApiError` fields.**
+
+```rust
+// before
+if err.status == StatusCode::NOT_FOUND { log(&err.code, &err.message); }
+// after
+if err.status() == StatusCode::NOT_FOUND { log(err.code(), err.message()); }
+```
+
+**`json_path`.**
+
+```rust
+// before
+json_path(F("data"), &["type"], true)
+json_path(F("data"), &["meta"], false)
+// after
+json_path(F("data"), &["type"], JsonAs::Text)
+json_path(F("data"), &["meta"], JsonAs::Json)
+```
+
+**Error bodies.** An unknown path used to send an empty 404; it now sends:
+
+```text
+before  404  (empty body)
+after   404  {"error":"not_found","message":"not found","status":404}
+```
+
+A client that matched on an empty or plain-text body reads the JSON `error`
+code instead. To send RFC 7807 bodies:
+
+```toml
+[errors]
+format = "problem"
+```
+
+**`Actor` matches.**
+
+```rust
+// before
+match Actor::of(&parts) { Actor::TenantUser { id, .. } => owner == id, _ => false }
+// after: bare-admin sessions are their own variant
+match Actor::of(&parts) {
+    Actor::TenantUser { id, .. } => owner == id,
+    Actor::AdminUser { is_superuser, .. } => is_superuser,
+    _ => false,
+}
+```
+
+**A table the user may not view.** A test that expected 404 for a signed-in
+user without `{table}.view` expects 403:
+
+```rust
+// before
+assert_eq!(res.status(), StatusCode::NOT_FOUND);
+// after
+assert_eq!(res.status(), StatusCode::FORBIDDEN);
+```
+
+**SQLite durability.** To keep the old `fsync` on every commit:
+
+```toml
+[database]
+sqlite_synchronous = "full"   # before 0.97.0 this was the default under WAL
+```
+
+**Per-process state on the prod tier.**
+
+```toml
+# before: the prod tier booted with a per-process lockout and a console mailer
+# after: give it a shared cache and a real mailer
+[cache]
+backend = "redis"
+
+[mail]
+backend = "smtp"
+```
+
+**Queued emails.** Set `RUSTANGO_SECRET_KEY` (32+ bytes on prod) on every
+worker and web pod before you deploy, and drain the email queue with the old
+release first.
+
+**JWT `iss` / `aud`.** A claims hook that set them now fails; set them in
+config instead:
+
+```rust
+// before: a hook returned {"iss": …} in its map
+config.extra_claims = Some(Arc::new(|_cx| {
+    let mut m = serde_json::Map::new();
+    m.insert("iss".into(), "https://api.example.com".into());
+    m
+}));
+// after: the issuer is config, the hook keeps only your own claims
+config.issuer = Some("https://api.example.com".into());
+// or, on a JwtLifecycle / JwtBackend you build: .with_issuer("https://api.example.com")
+```
+
+```toml
+# or in settings
+[auth.jwt]
+issuer = "https://api.example.com"
+```
+
+- **A template view `success_url` that is not a same-site path is read as a route name.** `CreateView`, `UpdateView` and `DeleteView` now refuse to mount on a name no `register_url!` holds, so an absolute URL (`https://…`) or a bare relative one (`thanks`) panics at router build. Use a `/…` path or register a name. On an update or delete a name may use only `{pk}` / `{id}`.
+
+## 0.96.0
+
 - **SSO provider rows have a `pages` column** (`SsoProvider`, `SharedSsoProvider`, `SsoSharedOverride`), and `SharedSsoProvider` a `central_callback` column. Run `makemigrations` and `migrate`; engine v2 runs the system steps `rustango_sso_provider_pages`, `rustango_sso_policy_pages`, `rustango_tenancy_sso_registry_pages` and `rustango_tenancy_sso_registry_central`. Until then every row is offered on every page. Struct literals need the fields (`..::new(..)` covers it); `ResolvedProvider` gains `label`, `sort_order` and `pages`, `SharedOverride` gains `pages`, `OAuth2Flow` gains `page`, `HandoffError` gains variants.
 - A sign-in page is a `LoginPage`, not a string: `MemberAuthConfig::with_page(LoginPage::new("staff")?)`, and `list_providers` / `resolve_provider` / `redeem_app_code` take one. `SsoSignIn.identity` is an `Option` (none after a central sign-in). `HostError::IsCentralSso` is new.
 - **`tenancy::sso` is gated on `tenancy` + `sso`, not `admin-sso`.** A build with `tenancy` and `sso` but no `admin-sso` now has the `SharedSsoProvider` model, so its registry gets the `rustango_shared_sso_providers` table on the next `migrate-registry` (engine v2: the `rustango_tenancy_sso_registry` step); boot waits for it.

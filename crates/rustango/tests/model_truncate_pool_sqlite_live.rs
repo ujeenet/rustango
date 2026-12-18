@@ -17,7 +17,7 @@ pub struct Post {
 }
 
 async fn make_pool() -> Pool {
-    let p = sqlx::SqlitePool::connect("sqlite::memory:")
+    let p = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite memory");
     sqlx::query(
@@ -82,11 +82,11 @@ pub struct FarNote {
 
 /// One connection with `mtr_far` attached; both tables there and here, a row each.
 async fn far_pool() -> Pool {
-    let p = rustango::sql::sqlx::sqlite::SqlitePoolOptions::new()
+    let p = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .idle_timeout(None)
         .max_lifetime(None)
-        .after_connect(|conn, _| {
+        .after_connect(|conn| {
             Box::pin(async move {
                 sqlx::query("ATTACH DATABASE ':memory:' AS mtr_far")
                     .execute(conn)

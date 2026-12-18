@@ -34,14 +34,17 @@ tracing = "0.1"
 tera = { version = "2.4", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dotenvy = "0.15"
+mimalloc = { version = "0.1", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 # Backend switch: `default` picks the one `cargo run` uses; switch with
-# e.g. `cargo run --no-default-features --features sqlite`.
+# e.g. `cargo run --no-default-features --features sqlite,mimalloc`.
 [features]
-default = ["postgres"]
+default = ["postgres", "mimalloc"]
 postgres = ["rustango/postgres"]
 sqlite = ["rustango/sqlite"]
 mysql = ["rustango/mysql"]
+# mimalloc as the global allocator (src/main.rs); drop it to use the system one.
+mimalloc = ["dep:mimalloc"]

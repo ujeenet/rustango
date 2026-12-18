@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{header, HeaderValue, Request, StatusCode};
+use axum::http::{header, HeaderValue, Request};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
@@ -69,7 +69,8 @@ async fn basic_auth_middleware(
 }
 
 fn challenge() -> Response {
-    let mut resp = (StatusCode::UNAUTHORIZED, "Authentication required").into_response();
+    let mut resp =
+        crate::http::api_errors::ApiError::unauthorized("authentication required").into_response();
     resp.headers_mut().insert(
         header::WWW_AUTHENTICATE,
         HeaderValue::from_static(r#"Basic realm="Rustango Admin""#),
@@ -99,6 +100,7 @@ pub fn protect_with_csrf(router: Router) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
     use axum::routing::get;
     use tower::ServiceExt as _;
 
@@ -110,6 +112,23 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         app.clone().oneshot(req).await.unwrap().status()
+    }
+
+    /// The challenge is in the app's error format and keeps its header.
+    #[tokio::test]
+    async fn the_challenge_is_in_the_error_format() {
+        use crate::http::error_format::{ErrorFormat, ErrorFormatRouterExt as _};
+        let app = Router::new()
+            .route("/", get(|| async { challenge() }))
+            .error_format(ErrorFormat::ProblemDetails);
+        let req = Request::builder().uri("/").body(Body::empty()).unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        assert!(res.headers().contains_key(header::WWW_AUTHENTICATE));
+        assert_eq!(
+            res.headers()[header::CONTENT_TYPE],
+            "application/problem+json"
+        );
     }
 
     /// [`call`] from one client address.

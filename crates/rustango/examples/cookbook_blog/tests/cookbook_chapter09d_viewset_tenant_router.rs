@@ -53,11 +53,11 @@ fn url() -> Option<String> {
     std::env::var("DATABASE_URL").ok()
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
-    Some(sqlx::PgPool::connect(&url()?).await.expect("connect"))
+async fn pool() -> Option<rustango::sql::PgPool> {
+    Some(rustango::sql::PgPool::connect(&url()?).await.expect("connect"))
 }
 
-async fn fresh_author_table(pool: &sqlx::PgPool) {
+async fn fresh_author_table(pool: &rustango::sql::PgPool) {
     sqlx::query("DROP TABLE IF EXISTS cookbook_author CASCADE")
         .execute(pool)
         .await
@@ -79,7 +79,7 @@ async fn fresh_author_table(pool: &sqlx::PgPool) {
 /// Build the test fixture: registry tables + Org row + Author table +
 /// `TenantContext` + `tenant_router`-mounted axum::Router. Returns the
 /// slug to put in the `x-org` header and the pool for direct seeding.
-async fn fixture() -> Option<(String, sqlx::PgPool, axum::Router)> {
+async fn fixture() -> Option<(String, rustango::sql::PgPool, axum::Router)> {
     let pool = pool().await?;
     let registry_url = url()?;
 

@@ -91,7 +91,7 @@ fn sql_text(c: &mut Criterion) {
     {
         let _guard = rt.enter();
         let pg = Pool::Postgres(
-            rustango::sql::sqlx::postgres::PgPoolOptions::new()
+            rustango::sql::PgPoolOptions::new()
                 .connect_lazy("postgres://u@db.internal:5432/app?hostaddr=10.0.0.5")
                 .unwrap(),
         );

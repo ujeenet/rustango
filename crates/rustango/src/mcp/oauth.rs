@@ -133,7 +133,7 @@ pub(crate) fn oauth_token<T: Into<TenantScope>>(
     State(state): State<AuthedMcpState>,
     ip: ClientIp,
     headers: HeaderMap,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<OAuthTokenForm>,
+    crate::http::Form(form): crate::http::Form<OAuthTokenForm>,
 ) -> impl std::future::Future<Output = Response> + Send {
     oauth_token_in(t.into(), state, ip, headers, form)
 }

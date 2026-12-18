@@ -96,7 +96,7 @@ async fn tenants(ns: &str) -> (Arc<TenantContext<sqlx::Sqlite>>, Pool, Pool) {
         dbs.push(pool);
     }
     let pools = Arc::new(
-        TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"))
+        TenantPools::new(rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"))
             .url_template(&template),
     );
     let ctx = Arc::new(TenantContext::new(

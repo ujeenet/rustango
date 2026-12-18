@@ -2886,7 +2886,7 @@ async fn pool_of(url: &str, max: u32) -> Pool {
         Some("postgres" | "postgresql") => sqlx_pg(url, max, timeout).await,
         #[cfg(feature = "mysql")]
         Some("mysql") => Pool::from(
-            rustango::sql::sqlx::mysql::MySqlPoolOptions::new()
+            rustango::sql::MySqlPoolOptions::new()
                 .max_connections(max)
                 .acquire_timeout(timeout)
                 .connect(url)
@@ -2895,7 +2895,7 @@ async fn pool_of(url: &str, max: u32) -> Pool {
         ),
         #[cfg(feature = "sqlite")]
         Some("sqlite") => Pool::from(
-            rustango::sql::sqlx::sqlite::SqlitePoolOptions::new()
+            rustango::sql::SqlitePoolOptions::new()
                 .max_connections(max)
                 .acquire_timeout(timeout)
                 .connect(url)
@@ -2909,7 +2909,7 @@ async fn pool_of(url: &str, max: u32) -> Pool {
 #[cfg(feature = "postgres")]
 async fn sqlx_pg(url: &str, max: u32, timeout: std::time::Duration) -> Pool {
     Pool::from(
-        rustango::sql::sqlx::postgres::PgPoolOptions::new()
+        rustango::sql::PgPoolOptions::new()
             .max_connections(max)
             .acquire_timeout(timeout)
             .connect(url)
@@ -3127,13 +3127,13 @@ async fn silent_server_fails_the_lock_in_time() {
         let timeout = std::time::Duration::from_secs(1);
         let pool: Pool = match url.split(':').next() {
             #[cfg(feature = "postgres")]
-            Some("postgres") => rustango::sql::sqlx::postgres::PgPoolOptions::new()
+            Some("postgres") => rustango::sql::PgPoolOptions::new()
                 .acquire_timeout(timeout)
                 .connect_lazy(&url)
                 .expect("lazy pool")
                 .into(),
             #[cfg(feature = "mysql")]
-            Some("mysql") => rustango::sql::sqlx::mysql::MySqlPoolOptions::new()
+            Some("mysql") => rustango::sql::MySqlPoolOptions::new()
                 .acquire_timeout(timeout)
                 .connect_lazy(&url)
                 .expect("lazy pool")

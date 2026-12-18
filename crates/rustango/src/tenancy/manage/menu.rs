@@ -716,7 +716,9 @@ mod tests {
 
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+        let pool = crate::sql::SqlitePool::connect(&url)
+            .await
+            .expect("connect");
         let pools = TenantPools::<sqlx::Sqlite>::new(pool);
         let migrations = tempfile::tempdir().expect("migrations");
 
@@ -763,7 +765,9 @@ mod tests {
     #[tokio::test]
     async fn the_menu_offers_the_project_engine_verbs() {
         use crate::sql::sqlx;
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let pool = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
         let pools = TenantPools::<sqlx::Sqlite>::new(pool);
         let project = tempfile::tempdir().expect("tempdir");
         let dir = project.path().join("migrations");
@@ -824,7 +828,9 @@ mod tests {
 
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+        let pool = crate::sql::SqlitePool::connect(&url)
+            .await
+            .expect("connect");
         let pools = TenantPools::<sqlx::Sqlite>::new(pool);
         let migrations = tempfile::tempdir().expect("migrations");
 
@@ -874,7 +880,9 @@ mod tests {
 
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+        let pool = crate::sql::SqlitePool::connect(&url)
+            .await
+            .expect("connect");
         let pools = TenantPools::<sqlx::Sqlite>::new(pool);
         let migrations = tempfile::tempdir().expect("migrations");
 

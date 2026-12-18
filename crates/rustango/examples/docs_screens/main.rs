@@ -79,7 +79,7 @@ async fn admin_app(dir: &Path) -> Res<axum::Router> {
 
 async fn console_app(dir: &Path) -> Res<axum::Router> {
     let url = format!("sqlite://{}?mode=rwc", dir.join("registry.db").display());
-    let pool = sqlx::SqlitePool::connect(&url).await?;
+    let pool = rustango::sql::SqlitePool::connect(&url).await?;
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(pool));
     let migrations = dir.join("migrations");
     std::fs::create_dir_all(&migrations)?;

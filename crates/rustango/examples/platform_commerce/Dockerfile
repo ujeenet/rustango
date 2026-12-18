@@ -8,8 +8,8 @@
 # The image runs on the prod tier, which needs RUSTANGO_SESSION_SECRET
 # (`openssl rand -base64 32`) and RUSTANGO_SECRET_KEY (`openssl rand -base64 48`).
 #
-# Pick a non-default backend at build time:
-#   docker build --build-arg FEATURES=sqlite --build-arg NO_DEFAULT=1 .
+# Pick a non-default backend at build time (NO_DEFAULT drops mimalloc unless listed):
+#   docker build --build-arg FEATURES=sqlite,mimalloc --build-arg NO_DEFAULT=1 .
 
 FROM rust:1-bookworm AS builder
 # The image's own toolchain, not rust-toolchain.toml's `stable`.

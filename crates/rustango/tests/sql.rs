@@ -181,6 +181,16 @@ fn pg_in_lists_of_any_length_share_one_statement() {
     assert_eq!(two.sql, five.sql);
 }
 
+/// A cached statement keeps the array type it was first bound with, so
+/// every int list binds as int8[].
+#[test]
+fn pg_int_in_lists_bind_one_array_type() {
+    let narrow = in_stmt(&Postgres, Op::In, vec![SqlValue::I32(1), SqlValue::I32(2)]);
+    let wide = in_stmt(&Postgres, Op::In, i64s(&[1, 2]));
+    assert_eq!(narrow.sql, wide.sql);
+    assert_eq!(narrow.params(), vec![SqlValue::Array(i64s(&[1, 2]))]);
+}
+
 #[test]
 fn pg_in_list_with_null_or_mixed_types_keeps_in() {
     for list in [

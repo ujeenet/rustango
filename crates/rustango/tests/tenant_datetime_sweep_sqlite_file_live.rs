@@ -24,8 +24,10 @@ use rustango::sql::sqlx::{self, Row};
 use rustango::tenancy::TenantPools;
 
 fn pools(template: &str) -> TenantPools<sqlx::Sqlite> {
-    TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy registry"))
-        .url_template(template)
+    TenantPools::new(
+        rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy registry"),
+    )
+    .url_template(template)
 }
 use tempfile::TempDir;
 

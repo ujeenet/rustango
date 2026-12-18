@@ -911,8 +911,11 @@ Vérifications `--deploy` supplémentaires (durcissement pour la production) :
 - ⚠️ Avertissements de cohérence `RUSTANGO_APEX_DOMAIN` / `RUSTANGO_BIND` pour la tenancy + le binding non-loopback
 - ⚠️ Des réglages laissés aux valeurs de dev dans le tier prod : `[security] headers_preset`, `secure_cookies = false`, `hsts_max_age_secs = 0`, `allowed_hosts` vide ou `"*"`, `"*"` dans `cors_allowed_origins`, `csrf_trusted_origins` vide, pas de `secure_ssl_redirect` ; `[server] request_timeout_secs` et `max_body_bytes` non définis ; un `[auth] argon2_memory_kib` bas ; un `[auth.jwt] access_ttl_secs` au-delà d'une heure ; `[mail] backend` non défini ou `console`
 - ⚠️ Un routeur admin sans authentification, un store de verrouillage des connexions local au processus, la collation et le fuseau horaire de la base, des modèles dont la base n'a pas le `required_db_vendor` ou les `required_db_features`, et des providers SSO qui refuseraient tout utilisateur
+- ✅ Sous `GrantSource::replace` : aucune table d'attribution du framework n'a encore de lignes (sur une base unique, ou dans chaque tenant, inactifs compris) ; `clear-builtin-grants` les vide. Les réglages de rôles SSO et les règles d'atterrissage par rôle qu'il refuserait sont aussi signalés
+- ✅ Un job scellé enregistré a une `RUSTANGO_SECRET_KEY` (32+ octets en prod)
+- ⚠️ Des lignes de job qui ont encore besoin de `RUSTANGO_SECRET_KEY_PREVIOUS` (lancez `reseal-jobs --apply`)
 
-`RUSTANGO_SECRET_KEY` est une autre clé : elle chiffre les secrets stockés comme les secrets client SSO. Quand le provisionnement des tenants est monté, `check --deploy` avertit si elle manque ou fait moins de 32 octets.
+`RUSTANGO_SECRET_KEY` est une autre clé : elle chiffre les secrets stockés comme les secrets client SSO et les payloads de jobs scellés (e-mails en file compris ; voir [jobs](jobs.md#la-file-persistante-production)). Tant que `RUSTANGO_SECRET_KEY_PREVIOUS` est défini, `check --deploy` avertit des lignes de job qui en ont encore besoin, jusqu'à ce que `reseal-jobs --apply` soit lancé. Quand le provisionnement des tenants est monté, `check --deploy` avertit si elle manque ou fait moins de 32 octets.
 
 Renvoie un code de sortie non nul en cas de constat de **niveau erreur** (idéal pour les gates de CI). Les avertissements ne déclenchent pas d'échec mais s'affichent dans la sortie.
 

@@ -329,7 +329,7 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "cargo-rustango"
-version = "0.96.0"
+version = "0.97.0"
 dependencies = [
  "toml",
 ]
@@ -2121,7 +2121,7 @@ dependencies = [
 
 [[package]]
 name = "rustango"
-version = "0.96.0"
+version = "0.97.0"
 dependencies = [
  "argon2",
  "async-stream",
@@ -2152,6 +2152,7 @@ dependencies = [
  "libc",
  "libsqlite3-sys",
  "password-hash",
+ "pin-project-lite",
  "rand 0.8.8",
  "redis",
  "regex",
@@ -2171,6 +2172,9 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "sqlx-core",
+ "sqlx-mysql",
+ "sqlx-postgres",
+ "sqlx-sqlite",
  "stats_alloc",
  "subtle",
  "tempfile",
@@ -2193,7 +2197,7 @@ dependencies = [
 
 [[package]]
 name = "rustango-macros"
-version = "0.96.0"
+version = "0.97.0"
 dependencies = [
  "prettyplease",
  "proc-macro-crate",

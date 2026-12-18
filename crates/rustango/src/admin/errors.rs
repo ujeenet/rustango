@@ -44,6 +44,12 @@ pub enum AdminError {
         table: String,
         action: &'static str,
     },
+    /// The user may use this admin but lacks `{table}.{action}`.
+    /// Renders as a 403 naming that permission.
+    MissingPermission {
+        table: String,
+        action: &'static str,
+    },
     /// A hard delete would reach rows of `table` this user may not
     /// `action` (`delete`, or `change` for a set FK). Renders as a 403 naming the table.
     CascadeForbidden {
@@ -53,10 +59,10 @@ pub enum AdminError {
     Form(FormError),
     /// A role or grant change the anti-escalation rule refused, with why.
     /// Renders as a 403.
-    #[cfg(feature = "tenancy")]
+    #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
     GrantRefused {
         table: String,
-        refusal: crate::auth::permissions::GrantRefusal,
+        refusal: crate::auth::grants::GrantRefusal,
     },
     /// The request is malformed or names something the admin refuses,
     /// such as an action the model does not have. Renders as a 400.
@@ -214,14 +220,27 @@ impl IntoResponse for AdminError {
                     .with_details(json!({ "table": table, "pk": pk })),
             ),
             Self::ReadOnly { table } => page_message(
-                "This table is read-only in the admin.",
+                if crate::auth::grants::managed_elsewhere(&table) {
+                    "This table is read-only — permissions come from the app's permission source."
+                } else {
+                    "This table is read-only in the admin."
+                },
                 ApiError::forbidden("table is read-only").with_details(json!({ "table": table })),
             ),
             Self::Forbidden { table, action } => page_message(
-                "You don't have permission for this. Ask an admin for a role that includes it.",
+                &format!("You don't have permission for this. {}", ask_hint()),
                 ApiError::forbidden("permission denied")
                     .with_details(json!({ "table": table, "action": action })),
             ),
+            Self::MissingPermission { table, action } => {
+                let codename = format!("{table}.{action}");
+                page_message(
+                    &format!("You need the `{codename}` permission. {}", ask_hint()),
+                    ApiError::forbidden("permission denied").with_details(
+                        json!({ "table": table, "action": action, "codename": codename }),
+                    ),
+                )
+            }
             Self::CascadeForbidden { table, action } => {
                 let msg = crate::auth::object_permissions::cascade::refusal_message(&table, action);
                 page_message(
@@ -230,7 +249,7 @@ impl IntoResponse for AdminError {
                         .with_details(json!({ "table": table, "action": action })),
                 )
             }
-            #[cfg(feature = "tenancy")]
+            #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
             Self::GrantRefused { table, refusal } => {
                 let msg = refusal.to_string();
                 page_message(
@@ -264,6 +283,16 @@ impl IntoResponse for AdminError {
 }
 
 /// The JSON body, plus words for an error page to show a browser.
+/// Where to ask for a missing permission: the app's source when it replaces
+/// this request's grant tables, else an admin role.
+fn ask_hint() -> &'static str {
+    if super::access::grants_from_source() {
+        "Ask for it in the app's permission source."
+    } else {
+        "Ask an admin for a role that includes it."
+    }
+}
+
 fn page_message(message: &str, body: ApiError) -> Response {
     (crate::http::error_pages::Message::new(message), body).into_response()
 }

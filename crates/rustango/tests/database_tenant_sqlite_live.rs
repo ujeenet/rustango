@@ -28,7 +28,9 @@ use rustango::tenancy::{ChainResolver, OrgResolver, TenantPools};
 
 /// Pools on an in-memory registry the resolvers here never read.
 fn pools() -> TenantPools<sqlx::Sqlite> {
-    TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite pool"))
+    TenantPools::new(
+        rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite pool"),
+    )
 }
 use tower::ServiceExt;
 

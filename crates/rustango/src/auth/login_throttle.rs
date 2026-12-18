@@ -218,7 +218,8 @@ impl LoginRefused {
                 )
             }
             Self::Busy => {
-                let mut resp = crate::http::api_errors::ApiError::service_unavailable(
+                let mut resp = crate::http::api_errors::ApiError::fixed(
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
                     "login is busy, try again",
                 )
                 .into_response();

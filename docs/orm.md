@@ -1657,24 +1657,72 @@ Query JSON contents:
 ```rust
 use rustango::core::{Expr, Op, SqlValue, WhereExpr};
 use rustango::core::funcs::json_path;
-use rustango::core::F;
+use rustango::core::{JsonAs, F};
 
 let with_email = Event::objects()
     .where_(Event::data.json_contains(serde_json::json!({"email_set": true})))
     .fetch(&pool).await?;
 
-// Path extract — `json_path(F("data"), &["type"], true)` builds the
+// Path extract — `json_path(F("data"), &["type"], JsonAs::Text)` builds the
 // `data ->> 'type'` text-extract LHS; compare it via `where_raw`.
 let typed = Event::objects()
     .where_raw(WhereExpr::ExprCompare {
-        lhs: json_path(F("data"), &["type"], true),
+        lhs: json_path(F("data"), &["type"], JsonAs::Text),
         op: Op::Eq,
         rhs: Expr::Literal(SqlValue::String("user.created".into())),
     })
     .fetch(&pool).await?;
+
+// Key-path lookups (see below): typed by the value.
+let adults = Event::objects()
+    .filter("data__user__age__gte", 18_i64)
+    .filter("data__status", "open")
+    .exclude("data__flags__beta", true)
+    .fetch(&pool).await?;
 ```
 
 Read/write Rust types via `serde_json::from_value` / `to_value`.
+
+### Key-path lookups
+
+`filter` reads into a JSON field with `__`: the middle segments are keys and
+the last is a lookup when it names one. The value's type picks how the key is
+compared: a number compares as a JSON number, a string as a JSON string, a bool
+as `true` / `false`.
+
+The example above shows the form: `filter("data__user__age__gte", 18_i64)`,
+`filter("data__status", "open")` or `exclude("data__flags__beta", true)`.
+
+Lookups: `exact`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `not_in`, `isnull`,
+the string ones (`iexact`, `contains`, `icontains`, `startswith`, …) on a
+string value, and `contains` with a JSON value. A digit segment is a key
+(`data__0__name`). A key named like a lookup (`data__gt__x`) needs
+`funcs::json_path(F("data"), &["gt", "x"], JsonAs::Number)`. `JsonAs::Json`
+and `Text` read a value; `String`, `Number` and `Bool` only type a comparison.
+
+| lookup | missing key | JSON null | other JSON type |
+|---|---|---|---|
+| `isnull=true` | match | match | no |
+| `isnull=false` | no | no | match |
+| `exact`, `ne`, `gt`, … | no | no | no |
+
+`ne` means the key holds a value of that type that differs. A key-path test
+is never NULL (JSON-valued `exact`, `ne` and `contains` included), so `exclude` returns exactly the rows `filter` does not. An empty `not_in` list matches every row.
+
+Backend notes:
+
+- `exact` and `ne` on strings are case-sensitive everywhere; the `i*` lookups fold case on both sides.
+- MySQL stores a JSON decimal as a double, and SQLite reads every non-integer as a double; integers compare exactly on all backends. MySQL and MariaDB compare the bound number as `DECIMAL(65,30)`; one with more than 35 integer or 30 fractional digits is refused with an error instead of matching rounded.
+- SQLite reads invalid JSON text as a missing key instead of raising.
+- String ranges (`gt` on a string) follow the column collation on PostgreSQL and byte order elsewhere.
+
+Indexes that serve these lookups:
+
+| backend | `exact` | ranges and `in` |
+|---|---|---|
+| PostgreSQL | `CREATE INDEX ON event USING gin (data)` | `CREATE INDEX ON event ((data -> 'user' -> 'age'))`; strings: `((data -> 'user' ->> 'name'))` |
+| MySQL / MariaDB | no index matches the key path; add an indexed generated column for the key and filter on that column | same |
+| SQLite | `CREATE INDEX ON event (json_extract(data, '$.user.age'))` | same |
 
 Backends differ in two places:
 

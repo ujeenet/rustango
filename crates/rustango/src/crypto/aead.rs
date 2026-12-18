@@ -2,8 +2,11 @@
 //!
 //! Shared by the `EncryptedString` cast and sealed tenant secrets, so the
 //! two cannot drift. Stored form: base64(`nonce(24) ‖ ciphertext+tag`).
-// `_aead` alone seals nothing; only `casts` and `tenancy` call it.
-#![cfg_attr(not(any(feature = "casts", feature = "tenancy")), allow(dead_code))]
+// `_aead` alone seals nothing; only `casts`, `tenancy` and `jobs` call it.
+#![cfg_attr(
+    not(any(feature = "casts", feature = "tenancy", feature = "jobs")),
+    allow(dead_code)
+)]
 
 use base64::Engine as _;
 use chacha20poly1305::aead::{Aead, Payload};
@@ -69,6 +72,8 @@ pub(crate) fn set_test_key() {
 }
 
 /// Why sealing or opening failed. Callers word their own message.
+// Sealed jobs read only the variant, never its text.
+#[cfg_attr(not(any(feature = "casts", feature = "tenancy")), allow(dead_code))]
 #[derive(Debug)]
 pub(crate) enum AeadError {
     MissingKey,
@@ -181,9 +186,68 @@ impl<'a> AeadKey<'a> {
     }
 
     fn cipher(self) -> XChaCha20Poly1305 {
-        // SHA-256 of the secret, so any length works.
-        cipher_for(&Sha256::digest(self.0.as_bytes()))
+        derived(self.0).cipher
     }
+}
+
+/// What one secret derives: its cipher and its public key id.
+#[derive(Clone)]
+struct Derived {
+    cipher: XChaCha20Poly1305,
+    kid: String,
+}
+
+/// Secrets one thread keeps derived: current and previous during a
+/// rotation, plus room for a test swapping keys.
+const DERIVED_SLOTS: usize = 4;
+
+thread_local! {
+    // Per thread, so no lock is shared. Perf: a hit is a scan of at most 4
+    // entries and a 32-byte copy; a miss adds two SHA-256 runs (`benches/aead_key.rs`).
+    static DERIVED: std::cell::RefCell<Vec<(String, Derived)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static DERIVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn derived(secret: &str) -> Derived {
+    DERIVED.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((_, d)) = cache.iter().find(|(s, _)| s == secret) {
+            return d.clone();
+        }
+        let d = derive(secret);
+        if cache.len() == DERIVED_SLOTS {
+            cache.remove(0);
+        }
+        cache.push((secret.to_owned(), d.clone()));
+        d
+    })
+}
+
+/// SHA-256 of the secret, so any length works.
+fn derive(secret: &str) -> Derived {
+    #[cfg(test)]
+    DERIVES.with(|n| n.set(n.get() + 1));
+    let key = Sha256::digest(secret.as_bytes());
+    let id = Sha256::new()
+        .chain_update(b"rustango.kid.v1")
+        .chain_update(key)
+        .finalize();
+    Derived {
+        cipher: cipher_for(&key),
+        kid: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&id[..8]),
+    }
+}
+
+/// A short public id for `secret`: 8 bytes of a hash of its derived key,
+/// one-way, so a stored value names its key without revealing it.
+#[cfg_attr(not(feature = "jobs"), allow(dead_code))]
+pub(crate) fn key_id(secret: &str) -> String {
+    derived(secret).kid
 }
 
 /// The cipher under a 32-byte key. Array conversions, not generic-array's
@@ -194,6 +258,7 @@ fn cipher_for(key: &[u8]) -> XChaCha20Poly1305 {
 }
 
 /// Encrypt `plaintext`, binding `aad` (empty for the cast).
+#[cfg_attr(not(any(feature = "casts", feature = "tenancy")), allow(dead_code))]
 pub(crate) fn encrypt(plaintext: &[u8], aad: &[u8]) -> Result<String, AeadError> {
     warn_blank_previous(std::env::var(PREVIOUS_KEY_VAR).ok().as_deref());
     encrypt_with(env_key().as_deref(), plaintext, aad)
@@ -425,6 +490,26 @@ mod tests {
             base64::engine::general_purpose::STANDARD.encode([nonce.as_slice(), &ct].concat());
         assert!(decrypt_either(Some(""), None, &stored, b"").is_err());
         assert_eq!(decrypt_either(KEY, Some(""), &stored, b"").unwrap(), b"old");
+    }
+
+    /// Mid-rotation both keys stay derived: alternating them derives each once.
+    #[test]
+    fn the_current_and_previous_keys_stay_cached() {
+        let before = DERIVES.with(std::cell::Cell::get);
+        for _ in 0..50 {
+            let _ = derived("cache-current-key");
+            let _ = derived("cache-previous-key");
+        }
+        assert_eq!(DERIVES.with(std::cell::Cell::get) - before, 2);
+    }
+
+    /// One id per key, stable, and not the key.
+    #[test]
+    fn a_key_id_names_one_key() {
+        assert_eq!(key_id("kid-key-one"), key_id("kid-key-one"));
+        assert_ne!(key_id("kid-key-one"), key_id("kid-key-two"));
+        assert_eq!(key_id("kid-key-one").len(), 11);
+        assert!(!key_id("kid-key-one").contains("kid-key"));
     }
 
     #[test]

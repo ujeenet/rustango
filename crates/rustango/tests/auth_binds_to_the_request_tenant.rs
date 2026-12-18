@@ -125,8 +125,10 @@ async fn tenant_db(url: &str, user: Option<(&str, &str)>) -> rustango::sql::Pool
 /// A tenant context over `template`, resolving `<slug>.localhost`.
 fn context(template: &str) -> Arc<TenantContext<sqlx::Sqlite>> {
     let pools = Arc::new(
-        TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"))
-            .url_template(template),
+        TenantPools::new(
+            rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
+        )
+        .url_template(template),
     );
     Arc::new(TenantContext::new(
         pools,
@@ -254,8 +256,10 @@ impl OrgResolver for PortSlugResolver {
 fn port_app(ns: &str) -> (Router, String) {
     let template = format!("sqlite:file:xtenant_{ns}_{{slug}}?mode=memory&cache=shared");
     let pools = Arc::new(
-        TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"))
-            .url_template(&template),
+        TenantPools::new(
+            rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
+        )
+        .url_template(&template),
     );
     let ctx = Arc::new(TenantContext::new(
         pools,
@@ -401,8 +405,10 @@ async fn alpha_without_perm_tables(ns: &str) -> (Router, String, rustango::sql::
 async fn a_viewset_permission_read_error_is_a_503() {
     let (_, template, _alpha) = alpha_without_perm_tables("vsperm").await;
     let pools = Arc::new(
-        TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"))
-            .url_template(&template),
+        TenantPools::new(
+            rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
+        )
+        .url_template(&template),
     );
     let ctx = Arc::new(TenantContext::new(
         pools,
@@ -460,8 +466,10 @@ async fn a_decorator_permission_read_error_is_a_503() {
     );
     let cookie = format!("{COOKIE_NAME}={}", encode(&secret, &payload));
     let pools = Arc::new(
-        TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"))
-            .url_template(&template),
+        TenantPools::new(
+            rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
+        )
+        .url_template(&template),
     );
     let ctx = Arc::new(TenantContext::new(
         pools,
@@ -506,7 +514,7 @@ async fn optional_auth_leaves_no_backend_scope_behind() {
     let ctx = Arc::new(TenantContext::new(
         Arc::new(
             TenantPools::new(
-                sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
+                rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
             )
             .url_template(template),
         ),

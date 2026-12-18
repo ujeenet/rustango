@@ -41,7 +41,17 @@ pub fn url_encode(s: &str) -> String {
 #[must_use]
 #[cfg(any(feature = "serializer", feature = "template_views"))]
 pub(crate) fn fill_pk_segment(template: &str, pk: &str) -> String {
-    template.replace("{pk}", &url_encode(pk))
+    template.replace("{pk}", &encode_segment(pk))
+}
+
+/// `s` as one path segment: [`url_encode`], with an all-dot value encoded
+/// too, so `..` cannot become a dot segment a browser collapses.
+#[must_use]
+pub(crate) fn encode_segment(s: &str) -> String {
+    if !s.is_empty() && s.bytes().all(|b| b == b'.') {
+        return "%2E".repeat(s.len());
+    }
+    url_encode(s)
 }
 
 /// Decode a `application/x-www-form-urlencoded` string.

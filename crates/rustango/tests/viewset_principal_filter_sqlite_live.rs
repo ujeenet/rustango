@@ -80,7 +80,7 @@ fn deny(schema: &'static ModelSchema) -> Vec<WhereExpr> {
 }
 
 async fn router() -> axum::Router {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -257,7 +257,7 @@ mod owned_by {
     use tower::ServiceExt as _;
 
     async fn router(backend: OwnedBy) -> axum::Router {
-        let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+        let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite pool");
         sqlx::query(

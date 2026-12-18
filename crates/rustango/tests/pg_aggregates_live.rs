@@ -27,16 +27,16 @@ pub struct Post {
     pub tag: String,
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        sqlx::PgPool::connect(&url)
+        rustango::sql::PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn fresh(pool: &sqlx::PgPool) {
+async fn fresh(pool: &rustango::sql::PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "pgal_post" CASCADE"#)
         .execute(pool)
         .await
@@ -62,7 +62,7 @@ async fn fresh(pool: &sqlx::PgPool) {
     }
 }
 
-async fn cleanup(pool: &sqlx::PgPool) {
+async fn cleanup(pool: &rustango::sql::PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "pgal_post" CASCADE"#)
         .execute(pool)
         .await

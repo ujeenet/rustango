@@ -37,7 +37,7 @@ Eso es casi siempre lo que quieres, y por eso el comando de instalación de arri
 Conviene saberlo cuando quieres deliberadamente una versión anterior — para que coincida con un proyecto que ya está en ella, o para reproducir un reporte. Fija el generador, no el proyecto:
 
 ```sh
-cargo install cargo-rustango --version 0.96.0
+cargo install cargo-rustango --version 0.97.0
 ```
 
 Comprueba cuál tienes con `cargo rustango --version`. Actualizarlo más adelante es el mismo comando con `--force`, y solo afecta a los proyectos que generes después — la fijación de un proyecto existente es una línea en su propio `Cargo.toml`, que editas tú.
@@ -139,12 +139,13 @@ Una plantilla enciende un conjunto razonable; `--features` añade las opciones q
 |---|---|
 | `csrf` | Middleware de protección CSRF para POST de formularios |
 | `sso` / `admin-sso` | Inicio de sesión único OIDC, para usuarios de la app / para el sitio de admin |
+| `admin-staff` | Logins de admin para staff, limitados por roles |
 | `passkey` | Autenticación WebAuthn / passkey |
 | `jwt-asym` / `jwt-jwks` | JWT RS256 / ES256 / verificación con una URL JWKS en caché |
 | `cache-redis` / `cache-page` | Backend de caché Redis / caché de páginas completas |
 | `jobs` / `jobs-postgres` | Cola de trabajos en segundo plano, en proceso / respaldada por la base de datos y por tanto resistente a reinicios |
-| `scheduler` | Tareas en segundo plano a intervalos fijos |
-| `email-smtp` | Transporte SMTP para el framework de email |
+| `scheduler` | Tareas en segundo plano a intervalos fijos (ya en `fullstack` y `tenant`; para `api`) |
+| `email-smtp` | Transporte SMTP para el framework de email (ya en `fullstack` y `tenant`; para `api`) |
 | `mcp` | Servidor Model Context Protocol para agentes de IA (solo plantilla tenant) |
 | `http2` | Servir HTTP/2 sin cifrar (h2c) junto a HTTP/1 |
 | `static-files` / `security-headers` | Servir archivos estáticos con nombres de assets con hash / cabeceras de seguridad y constructor de CSP, sin el admin |
@@ -165,7 +166,7 @@ cargo rgo new shop --alias rgo
 
 ```toml
 [dependencies]
-rgo = { package = "rustango", version = "0.96", default-features = false, features = ["batteries"] }
+rgo = { package = "rustango", version = "0.97", default-features = false, features = ["batteries"] }
 
 [features]
 postgres = ["rgo/postgres"]
@@ -262,7 +263,7 @@ Los archivos de dev y staging definen un `[brand] tagline` de `dev` y `staging`.
 
 ### Ajustes que no surten efecto por sí solos
 
-No todas las claves las lee el framework. Las claves sin efecto se eliminaron en 0.62.0 (`[sso]`, `[auth.jwt] issuer` / `audience`, `[admin] primary_color` / `csrf_cookie_secure` / `session_timeout_minutes`); un archivo o variable `RUSTANGO__*` que aún defina una no carga y nombra qué usar en su lugar.
+No todas las claves las lee el framework. Las claves sin efecto se eliminaron en 0.62.0 (`[sso]`, `[admin] primary_color` / `csrf_cookie_secure` / `session_timeout_minutes`); un archivo o variable `RUSTANGO__*` que aún defina una no carga y nombra qué usar en su lugar.
 
 | Clave | Estado |
 |---|---|

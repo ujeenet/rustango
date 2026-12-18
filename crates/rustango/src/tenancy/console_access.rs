@@ -14,52 +14,7 @@ use crate::auth::login_throttle::LoginAttempt;
 use crate::core::tenant::{Org, TenantSlug};
 use crate::orm::signals::auth::AuthRequestMeta;
 
-/// Who may enter the tenant console. Operators who open it from the
-/// operator console always enter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum ConsoleAccess {
-    /// Superusers and holders of `auth.access_admin`.
-    #[default]
-    AccessAdmin,
-    /// Superusers only, whatever their roles grant.
-    SuperusersOnly,
-    /// Any active user, limited to their table permissions.
-    AnyActiveUser,
-}
-
-/// What a rule needs to decide for one user.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Verdict {
-    Enter,
-    Refuse,
-    /// Enter only while the user holds this codename.
-    Needs(&'static str),
-}
-
-impl ConsoleAccess {
-    /// The rule `require_access_admin(required)` meant.
-    #[must_use]
-    pub(crate) const fn from_required(required: bool) -> Self {
-        if required {
-            Self::AccessAdmin
-        } else {
-            Self::AnyActiveUser
-        }
-    }
-
-    /// The rule for an active user; the codename read is the caller's.
-    #[must_use]
-    pub(crate) const fn verdict(self, is_superuser: bool) -> Verdict {
-        match (self, is_superuser) {
-            (Self::AnyActiveUser, _) | (_, true) => Verdict::Enter,
-            (Self::SuperusersOnly, false) => Verdict::Refuse,
-            (Self::AccessAdmin, false) => {
-                Verdict::Needs(crate::auth::permissions::ACCESS_ADMIN_CODENAME)
-            }
-        }
-    }
-}
+pub use crate::admin::access::ConsoleAccess;
 
 /// Why [`console_access`] kept a user out.
 #[derive(Debug, thiserror::Error)]
@@ -81,24 +36,24 @@ pub(crate) async fn console_access(
     pool: &crate::sql::Pool,
     user: &User,
 ) -> Result<(), ConsoleRefused> {
+    use crate::admin::access::{resolve, AccessRefused, SignedIn};
     let Some(&uid) = user.id.get().filter(|_| user.active) else {
         return Err(ConsoleRefused::NoAccess);
     };
-    let codename = match rule.verdict(user.is_superuser) {
-        Verdict::Enter => return Ok(()),
-        Verdict::Refuse => return Err(ConsoleRefused::NoAccess),
-        Verdict::Needs(c) => c,
+    let who = if user.is_superuser {
+        SignedIn::Superuser
+    } else if rule.verdict(false) == crate::admin::access::Verdict::Enter {
+        // A sign-in needs no codenames: a rule that admits anyone reads none.
+        return Ok(());
+    } else {
+        SignedIn::Staff(crate::auth::grants::Holder::TenantUser(
+            crate::core::UserId::new(uid),
+        ))
     };
-    match crate::auth::permissions::has_perm(
-        crate::auth::permissions::UserId::new(uid),
-        codename,
-        pool,
-    )
-    .await
-    {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(ConsoleRefused::NoAccess),
-        Err(e) => Err(ConsoleRefused::Storage(e)),
+    match resolve(rule, who, &mut axum::http::Extensions::new(), pool).await {
+        Ok(_) => Ok(()),
+        Err(AccessRefused::NoAccess { .. }) => Err(ConsoleRefused::NoAccess),
+        Err(AccessRefused::Unavailable(e)) => Err(ConsoleRefused::Storage(e.into())),
     }
 }
 
@@ -272,21 +227,8 @@ pub(crate) fn session_cookie(
 
 #[cfg(test)]
 mod tests {
-    use super::{leads_to_console, ConsoleAccess, Verdict};
+    use super::leads_to_console;
     use crate::tenancy::routes::RouteConfig;
-
-    #[test]
-    fn each_rule_decides_once() {
-        use ConsoleAccess::*;
-        let codename = crate::auth::permissions::ACCESS_ADMIN_CODENAME;
-        assert_eq!(AccessAdmin.verdict(false), Verdict::Needs(codename));
-        assert_eq!(AccessAdmin.verdict(true), Verdict::Enter);
-        assert_eq!(SuperusersOnly.verdict(false), Verdict::Refuse);
-        assert_eq!(SuperusersOnly.verdict(true), Verdict::Enter);
-        assert_eq!(AnyActiveUser.verdict(false), Verdict::Enter);
-        assert_eq!(ConsoleAccess::from_required(true), AccessAdmin);
-        assert_eq!(ConsoleAccess::from_required(false), AnyActiveUser);
-    }
 
     /// Only a landing under the admin opens the console, however it is spelled.
     #[test]

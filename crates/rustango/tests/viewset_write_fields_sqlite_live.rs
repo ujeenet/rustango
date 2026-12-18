@@ -46,8 +46,8 @@ struct DocSerializer {
     pub title: String,
 }
 
-async fn pool() -> sqlx::SqlitePool {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+async fn pool() -> rustango::sql::SqlitePool {
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -73,7 +73,7 @@ async fn pool() -> sqlx::SqlitePool {
     sq
 }
 
-async fn row(sq: &sqlx::SqlitePool, id: i64) -> Option<(i64, String, i64)> {
+async fn row(sq: &rustango::sql::SqlitePool, id: i64) -> Option<(i64, String, i64)> {
     sqlx::query_as("SELECT owner_id, title, salary FROM vs_wf_doc WHERE id = ?")
         .bind(id)
         .fetch_optional(sq)
@@ -81,7 +81,7 @@ async fn row(sq: &sqlx::SqlitePool, id: i64) -> Option<(i64, String, i64)> {
         .expect("read")
 }
 
-async fn count(sq: &sqlx::SqlitePool) -> i64 {
+async fn count(sq: &rustango::sql::SqlitePool) -> i64 {
     sqlx::query_scalar("SELECT COUNT(*) FROM vs_wf_doc")
         .fetch_one(sq)
         .await
@@ -199,7 +199,7 @@ async fn a_form_body_is_415_unless_accept_forms() {
     assert_eq!(row(&sq, 1).await, Some((1, "g".into(), 30)));
 }
 
-fn owned(sq: &sqlx::SqlitePool) -> axum::Router {
+fn owned(sq: &rustango::sql::SqlitePool) -> axum::Router {
     ViewSet::for_model(Doc::SCHEMA, DOC_FIELDS)
         .allow_anonymous()
         .filter_backend(OwnedBy::column("owner_id"))
@@ -394,8 +394,8 @@ pub struct Item {
     pub updated_at: Auto<chrono::DateTime<chrono::Utc>>,
 }
 
-async fn item_pool() -> sqlx::SqlitePool {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+async fn item_pool() -> rustango::sql::SqlitePool {
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -416,7 +416,7 @@ async fn item_pool() -> sqlx::SqlitePool {
     sq
 }
 
-fn items(sq: &sqlx::SqlitePool) -> axum::Router {
+fn items(sq: &rustango::sql::SqlitePool) -> axum::Router {
     ViewSet::for_model(Item::SCHEMA, ITEM_FIELDS)
         .allow_anonymous()
         .accept_forms()
@@ -476,7 +476,7 @@ async fn model_validation_failure_is_a_422_field_error() {
     assert!(v["details"]["status"].is_array(), "{v}");
 }
 
-async fn updated_at(sq: &sqlx::SqlitePool, id: i64) -> String {
+async fn updated_at(sq: &rustango::sql::SqlitePool, id: i64) -> String {
     sqlx::query_scalar("SELECT updated_at FROM vs_wf_item WHERE id = ?")
         .bind(id)
         .fetch_one(sq)

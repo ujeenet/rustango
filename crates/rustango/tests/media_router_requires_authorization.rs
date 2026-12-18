@@ -56,7 +56,7 @@ async fn manager() -> MediaManager {
     // `min_connections(2)` opens both eagerly, so a seed on one and a
     // read on the other would fail loudly if the pool did not share a
     // single database. `an_authorized_read_still_works` is that control.
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+    let pool = rustango::sql::SqlitePoolOptions::new()
         .min_connections(2)
         .max_connections(2)
         .connect("sqlite::memory:")

@@ -116,7 +116,7 @@ impl Scheduler {
     /// `AuditSource::Custom("cron:sweep".into())`. Outside any scope that
     /// is `System` and UTC. There is no session or tenant: a scheduled sweep
     /// over per-tenant tables must fan out explicitly with
-    /// [`crate::tenancy::for_each_tenant`] (#1226), and a
+    /// [`crate::tenancy::for_each_tenant`], and a
     /// once-per-cluster guard should be scoped per tenant with
     /// `CacheScope::for_tenant(cache, &tenant).locks()`.
     pub fn every<F, Fut>(&self, name: &str, period: Duration, job: F)

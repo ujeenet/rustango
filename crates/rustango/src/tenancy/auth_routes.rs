@@ -88,10 +88,14 @@ pub struct Config {
     /// `tenant` claim the router always sets. Every refresh runs
     /// it again on the user's current row.
     ///
-    /// Returning a reserved name (`sub`, `exp`, `iat`, `jti`, `typ`, `kind`)
+    /// Returning a reserved name (`sub`, `exp`, `iat`, `jti`, `typ`, `iss`, `aud`, `kind`)
     /// fails the login with a 500 rather than silently dropping it;
     /// `tenant`, `org_id`, `pwf`, `sat` and `fam` are the router's own.
     pub extra_claims: Option<ClaimsHook>,
+    /// `iss` written into every token and required on verify. Default none.
+    pub issuer: Option<String>,
+    /// `aud` written into every token and required on verify. Default none.
+    pub audience: Option<String>,
     /// The sign-in page `POST {prefix}/sso/redeem` takes one-time codes
     /// from ([`crate::tenancy::sso_handoff`]). Default
     /// [`LoginPage::MEMBER`](crate::auth::sso::policy::LoginPage::MEMBER).
@@ -119,6 +123,8 @@ with_setters!(Config {
     with_session_secret => session_secret: Option<Vec<u8>>,
     with_jti_store => jti_store: Option<Arc<dyn crate::auth::jti_store::JtiStore>>,
     with_extra_claims => extra_claims: Option<ClaimsHook>,
+    with_issuer => issuer: Option<String>,
+    with_audience => audience: Option<String>,
 });
 
 /// Builds the per-login custom claims for [`Config::extra_claims`].
@@ -152,6 +158,8 @@ impl std::fmt::Debug for Config {
             .field("session_secret", &self.session_secret.is_some())
             .field("jti_store", &self.jti_store.is_some())
             .field("extra_claims", &self.extra_claims.is_some())
+            .field("issuer", &self.issuer)
+            .field("audience", &self.audience)
             .finish()
     }
 }
@@ -171,6 +179,8 @@ impl Default for Config {
             session_secret: None,
             jti_store: None,
             extra_claims: None,
+            issuer: None,
+            audience: None,
             #[cfg(feature = "sso")]
             sso_page: crate::auth::sso::policy::LoginPage::MEMBER,
         }
@@ -226,6 +236,14 @@ impl Config {
         let jwt = JwtLifecycle::new(secret)
             .with_access_ttl(self.access_ttl_secs)
             .with_refresh_ttl(self.refresh_ttl_secs);
+        let jwt = match &self.issuer {
+            Some(iss) => jwt.with_issuer(iss),
+            None => jwt,
+        };
+        let jwt = match &self.audience {
+            Some(aud) => jwt.with_audience(aud),
+            None => jwt,
+        };
         match &self.jti_store {
             Some(store) => jwt.with_jti_store(Arc::clone(store)),
             None => jwt,
@@ -238,7 +256,7 @@ impl Config {
     /// defaults (15 min access, 7 days refresh) so partial config
     /// stays forward-compatible.
     ///
-    /// It reads `access_ttl_secs` and `refresh_ttl_secs`.
+    /// It reads `access_ttl_secs`, `refresh_ttl_secs`, `issuer` and `audience`.
     ///
     /// ```ignore
     /// let cfg = rustango::config::Settings::load_from_env()?;
@@ -258,6 +276,21 @@ impl Config {
         }
         if let Some(v) = s.refresh_ttl_secs {
             self.refresh_ttl_secs = i64::try_from(v).unwrap_or(i64::MAX);
+        }
+        // An empty value is no value: it would stamp and demand `""`.
+        if let Some(v) = s
+            .issuer
+            .as_deref()
+            .and_then(crate::auth::jwt::TokenIdentity::non_empty)
+        {
+            self.issuer = Some(v);
+        }
+        if let Some(v) = s
+            .audience
+            .as_deref()
+            .and_then(crate::auth::jwt::TokenIdentity::non_empty)
+        {
+            self.audience = Some(v);
         }
         self
     }
@@ -300,8 +333,9 @@ struct AuthState {
 }
 
 impl JwtAuth {
-    /// Build from `cfg`. Panics on a signing key under 32 bytes, so a
-    /// misconfigured deployment refuses to start.
+    /// Build from `cfg`. Panics on a signing key under 32 bytes, or on the
+    /// prod tier with an in-memory `jti_store`, so a misconfigured
+    /// deployment refuses to start.
     #[must_use]
     pub fn new(cfg: Config) -> Self {
         assert!(
@@ -312,20 +346,11 @@ impl JwtAuth {
             cfg.refresh_reuse_grace_secs >= 0,
             "auth_routes::Config::refresh_reuse_grace_secs must be >= 0",
         );
+        crate::auth::account_lockout::mark_login_mounted();
         let key = cfg.signing_key();
         let pwf_secret = key.clone();
         let jwt = cfg.build_jwt_with(key);
-        if jwt.jti_store_is_process_local() {
-            static WARNED: std::sync::Once = std::sync::Once::new();
-            WARNED.call_once(|| {
-                tracing::warn!(
-                    target: "rustango::tenancy",
-                    "JWT revocation uses an in-memory store: a logged-out token still works on \
-                     other replicas and after a restart; leave `auth_routes::Config::jti_store` \
-                     unset to keep revocations in the registry"
-                );
-            });
-        }
+        crate::auth::jti_store::require_shared_store(jwt.jti_store(), "auth_routes::JwtAuth::new");
         Self(Arc::new(AuthState {
             jwt,
             pwf_secret,
@@ -1705,6 +1730,27 @@ mod tests {
         }
     }
 
+    /// On the prod tier an in-memory revocation store does not build.
+    #[test]
+    fn an_in_memory_jti_store_does_not_build_on_prod() {
+        let mut env = crate::error::test_env::lock();
+        let build = || {
+            std::panic::catch_unwind(|| {
+                JwtAuth::new(Config {
+                    session_secret: Some(vec![7; 32]),
+                    jti_store: Some(Arc::new(crate::auth::jti_store::InMemoryJtiStore::new())),
+                    ..Config::default()
+                })
+            })
+        };
+        env.set("RUSTANGO_ENV", "prod");
+        let err = build().err().expect("refused on prod");
+        let msg = err.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(msg.contains("JWT revocation store"), "{msg}");
+        env.set("RUSTANGO_ENV", "dev");
+        assert!(build().is_ok());
+    }
+
     /// A logout the JTI store did not record answers 503, not 204: the
     /// token stays valid, so the client must not think it logged out.
     #[cfg(feature = "sqlite")]
@@ -2506,5 +2552,44 @@ mod tests {
         let cfg = Config::default().with_jwt_settings(&s);
         assert_eq!(cfg.access_ttl_secs, 900); // 15 min
         assert_eq!(cfg.refresh_ttl_secs, 7 * 86400); // 7 days
+    }
+
+    /// `[auth.jwt] issuer` / `audience` reach the lifecycle: tokens carry them
+    /// and a token with other ones is refused.
+    #[cfg(feature = "config")]
+    #[test]
+    fn with_jwt_settings_sets_issuer_and_audience() {
+        let mut s = crate::config::JwtSettings::default();
+        s.issuer = Some("acme".into());
+        s.audience = Some("api".into());
+        let key = Some(b"router-smoke-test-secret-32-byte".to_vec());
+        let cfg = Config::default().with_jwt_settings(&s);
+        let cfg = Config {
+            session_secret: key.clone(),
+            ..cfg
+        };
+        assert_eq!(cfg.issuer.as_deref(), Some("acme"));
+        let jwt = cfg.build_jwt();
+        let claims = crate::auth::jwt::decode_unverified(
+            &jwt.issue_pair(crate::core::UserId::new(1)).access,
+        )
+        .unwrap();
+        assert_eq!(claims.get::<String>("iss").as_deref(), Some("acme"));
+        assert_eq!(claims.get::<String>("aud").as_deref(), Some("api"));
+        // A lifecycle of the same key without them issues tokens this one refuses.
+        let other = Config {
+            session_secret: key,
+            ..Default::default()
+        }
+        .build_jwt();
+        assert!(jwt
+            .decode_signed(&other.issue_pair(crate::core::UserId::new(1)).access)
+            .is_none());
+        assert!(jwt
+            .decode_signed(&jwt.issue_pair(crate::core::UserId::new(1)).access)
+            .is_some());
+        // An empty setting is none.
+        s.issuer = Some(String::new());
+        assert_eq!(Config::default().with_jwt_settings(&s).issuer, None);
     }
 }

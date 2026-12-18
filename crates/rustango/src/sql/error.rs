@@ -26,6 +26,12 @@ pub enum SqlError {
     #[error("`Op::JsonHasAnyKey` / `Op::JsonHasAllKeys` require `SqlValue::List` of strings")]
     JsonKeysRequiresList,
 
+    /// A [`crate::core::JsonAs`] `String`, `Number` or `Bool` path used
+    /// outside a comparison, or compared with a value or op of another type.
+    #[error("typed JSON path: {reason}")]
+    #[non_exhaustive]
+    TypedJsonPath { reason: &'static str },
+
     /// `Op::JsonContains` / `Op::JsonContainedBy` require `SqlValue::Json`.
     #[error("`Op::JsonContains` / `Op::JsonContainedBy` require `SqlValue::Json`")]
     JsonOpRequiresJson,
@@ -706,6 +712,31 @@ impl ExecError {
         )
     }
 
+    /// The table or a column is not what the model was read as: a missing
+    /// table or column, or a cell that does not decode.
+    #[cfg(all(feature = "dyn_models", any(feature = "admin", feature = "tenancy")))]
+    pub(crate) fn is_stale_schema(&self) -> bool {
+        if self.is_row_decode()
+            || matches!(
+                self,
+                Self::Driver(sqlx::Error::ColumnNotFound(_) | sqlx::Error::TypeNotFound { .. })
+            )
+        {
+            return true;
+        }
+        let Self::Driver(sqlx::Error::Database(db)) = self else {
+            return false;
+        };
+        // PG and MySQL SQLSTATEs; SQLite has one code for every error, so its text.
+        matches!(
+            db.code().as_deref(),
+            Some("42P01" | "42703" | "42S02" | "42S22")
+        ) || (db.code().as_deref() == Some("1")
+            && ["no such table", "no such column"]
+                .iter()
+                .any(|m| db.message().starts_with(m)))
+    }
+
     /// A deadlock the database broke by aborting this transaction:
     /// MySQL 1213, PG 40P01.
     pub(crate) fn is_deadlock(&self) -> bool {
@@ -996,6 +1027,33 @@ pub fn is_pg_dup_object_error(_e: &crate::sql::sqlx::Error) -> bool {
     false
 }
 
+#[cfg(all(feature = "dyn_models", any(feature = "admin", feature = "tenancy")))]
+tokio::task_local! {
+    static STALE_SCHEMA: std::cell::Cell<bool>;
+}
+
+/// Run `fut`, and say whether it met an error [`ExecError::is_stale_schema`].
+#[cfg(all(feature = "dyn_models", any(feature = "admin", feature = "tenancy")))]
+pub(crate) async fn watch_stale<F: std::future::Future>(fut: F) -> (F::Output, bool) {
+    STALE_SCHEMA
+        .scope(std::cell::Cell::new(false), async {
+            let out = fut.await;
+            (out, STALE_SCHEMA.with(std::cell::Cell::get))
+        })
+        .await
+}
+
+/// Record `e` for the [`watch_stale`] around this task; a no-op outside one.
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+pub(crate) fn note_stale(e: &ExecError) {
+    #[cfg(feature = "dyn_models")]
+    if e.is_stale_schema() {
+        let _ = STALE_SCHEMA.try_with(|c| c.set(true));
+    }
+    #[cfg(not(feature = "dyn_models"))]
+    let _ = e;
+}
+
 #[cfg(test)]
 mod mysql_duplicate_tests {
     use super::mysql_duplicate_decision as decide;
@@ -1029,7 +1087,7 @@ mod refusal_tests {
     #[tokio::test]
     async fn a_sqlite_restrict_refusal_is_a_foreign_key_refusal() {
         // One connection: each `:memory:` connection is its own database.
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        let pool = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -1070,7 +1128,7 @@ mod not_null_column_tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_sqlite_not_null_refusal_names_its_column() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        let pool = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await

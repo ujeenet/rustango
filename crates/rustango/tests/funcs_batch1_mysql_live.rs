@@ -39,7 +39,7 @@ fn serial_lock() -> &'static tokio::sync::Mutex<()> {
 
 async fn pool() -> Option<Pool> {
     let url = std::env::var("MYSQL_TEST_URL").ok()?;
-    let mp = sqlx::mysql::MySqlPoolOptions::new()
+    let mp = rustango::sql::MySqlPoolOptions::new()
         .max_connections(2)
         .connect(&url)
         .await

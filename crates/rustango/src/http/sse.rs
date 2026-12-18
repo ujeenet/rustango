@@ -438,8 +438,10 @@ mod pg {
         }
     }
 
-    async fn listen(pg: &sqlx::PgPool, channel: &str) -> Result<PgListener, BusError> {
-        let mut listener = PgListener::connect_with(pg)
+    async fn listen(pg: &crate::sql::PgPool, channel: &str) -> Result<PgListener, BusError> {
+        // A listener keeps its own connection, on the pool's options and hook.
+        let own = crate::sql::pg_listener_pool(pg);
+        let mut listener = PgListener::connect_with(&own)
             .await
             .map_err(|e| BusError::Db(e.to_string()))?;
         listener
@@ -452,7 +454,7 @@ mod pg {
     /// Deliver each notification locally. A lost connection is
     /// re-opened, then every subscriber is told to resync.
     async fn feed<K, T>(
-        pg: sqlx::PgPool,
+        pg: crate::sql::PgPool,
         channel: String,
         local: KeyedEventBus<K, T>,
         bump: watch::Sender<u64>,

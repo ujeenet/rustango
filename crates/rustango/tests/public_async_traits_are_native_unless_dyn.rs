@@ -10,12 +10,20 @@ use rust_files::rust_files;
 /// `file:Trait` of public traits that keep `#[async_trait]`, with the `dyn` use.
 const DYN_TRAITS: &[(&str, &str)] = &[
     (
+        "src/auth/grants/source.rs:PermissionSource",
+        "`GrantSource` holds `Arc<dyn PermissionSource>`, picked at runtime",
+    ),
+    (
         "src/cache/mod.rs:Cache",
         "shared as `BoxedCache` (`Arc<dyn Cache>`)",
     ),
     (
         "src/crypto/secrets.rs:Secrets",
         "shared as `BoxedSecrets` (`Arc<dyn Secrets>`)",
+    ),
+    (
+        "src/dynmodel/router.rs:DynResolve",
+        "`DynRouter` holds `Arc<dyn DynResolve>`",
     ),
     (
         "src/email/mod.rs:Mailer",

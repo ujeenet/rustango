@@ -312,7 +312,7 @@ Kalte Pool-Aufbauten sind begrenzt: höchstens 16 gleichzeitig
 darüber erhält eine Anfrage ein 503 mit `Retry-After`. `0` hebt eine Grenze auf.
 
 Generischer Tenancy-Code nimmt `DB: TenantDb`, ein versiegeltes Trait für Postgres,
-MySQL und SQLite (wie `sized` oben). `DB::into_pool(p)` macht aus einem `sqlx::Pool<DB>`
+MySQL und SQLite (wie `sized` oben). `DB::into_pool(p)` macht aus einem `rustango::sql::DbPool<DB>`
 ein `rustango::sql::Pool`. `pools.scoped_pool(&org)` gibt den Pool eines Tenants
 zurück, `pools.acquire(&org)` hält eine seiner Verbindungen und `pools.ddl_pool(&org)`
 darf seine Tabellen ändern; alle drei verweigern einen Tenant in Wartung. Ein

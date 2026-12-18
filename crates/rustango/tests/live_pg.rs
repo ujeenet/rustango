@@ -32,9 +32,9 @@ fn live_lock() -> &'static Mutex<()> {
 
 /// Connect, drop+recreate the table, and seed three rows via the derive's
 /// `.insert()`. Returns `None` if `DATABASE_URL` is unset (offline).
-async fn fresh_pool() -> Option<sqlx::PgPool> {
+async fn fresh_pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    let pool = sqlx::PgPool::connect(&url)
+    let pool = rustango::sql::PgPool::connect(&url)
         .await
         .expect("connect to DATABASE_URL");
 
@@ -81,7 +81,7 @@ fn seed() -> Vec<LiveUser> {
     ]
 }
 
-async fn count(pool: &sqlx::PgPool) -> i64 {
+async fn count(pool: &rustango::sql::PgPool) -> i64 {
     use sqlx::Row;
     let row = sqlx::query("SELECT COUNT(*) FROM rustango_live_user")
         .fetch_one(pool)
@@ -313,9 +313,9 @@ pub struct BoundedUser {
     age: i32,
 }
 
-async fn fresh_bounded_pool() -> Option<sqlx::PgPool> {
+async fn fresh_bounded_pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    let pool = sqlx::PgPool::connect(&url)
+    let pool = rustango::sql::PgPool::connect(&url)
         .await
         .expect("connect to DATABASE_URL");
 

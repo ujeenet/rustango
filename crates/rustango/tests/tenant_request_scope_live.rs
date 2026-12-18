@@ -2,6 +2,7 @@
     feature = "tenancy",
     feature = "sessions",
     feature = "sqlite",
+    feature = "cache-page",
     feature = "testkit"
 ))]
 //! One `RequestTenant` per request, on its own host and under apex +
@@ -476,11 +477,11 @@ async fn sqlite_database_mode_scopes_by_the_request_tenant() {
     rustango::testkit::reset_org_cache();
     let tmp = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
+    let pool = rustango::sql::SqlitePool::connect(&url).await.unwrap();
     let pools = TenantPools::<sqlx::Sqlite>::new(pool.clone());
     migrate_registry(&pools, &url).await;
     let root: BoxedCache = Arc::new(InMemoryCache::new());
-    let boot = |pool: sqlx::SqlitePool, url: String| {
+    let boot = |pool: rustango::sql::SqlitePool, url: String| {
         let root = root.clone();
         boot_log(async move {
             rustango::server::Builder::from_pool(pool, url, "localhost")
@@ -520,7 +521,7 @@ async fn pg_schema_mode_scopes_by_the_request_tenant() {
     let _g = lock().lock().await;
     rustango::testkit::reset_org_cache();
     let db = scratch_db::ScratchDb::create(&admin, "tenant_sessions_flags").await;
-    let pool = sqlx::PgPool::connect(db.url()).await.unwrap();
+    let pool = rustango::sql::PgPool::connect(db.url()).await.unwrap();
     let pools = TenantPools::<sqlx::Postgres>::new(pool.clone());
     migrate_registry(&pools, db.url()).await;
     for slug in ["acme", "globex"] {
@@ -554,7 +555,7 @@ async fn mysql_database_mode_scopes_by_the_request_tenant() {
     let _g = lock().lock().await;
     rustango::testkit::reset_org_cache();
     let db = scratch_db::ScratchDb::create(&admin, "rustango_req_tenant").await;
-    let pool = sqlx::MySqlPool::connect(db.url()).await.unwrap();
+    let pool = rustango::sql::MySqlPool::connect(db.url()).await.unwrap();
     let pools = TenantPools::<sqlx::MySql>::new(pool.clone());
     migrate_registry(&pools, db.url()).await;
     for slug in ["acme", "globex"] {

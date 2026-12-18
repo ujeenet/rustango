@@ -77,7 +77,7 @@ async fn whoami(SessionUser(user): SessionUser) -> impl IntoResponse {
 
 #[tokio::test]
 async fn session_user_anon_path_returns_none_on_sqlite() {
-    let registry = sqlx::SqlitePool::connect("sqlite::memory:")
+    let registry = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry pool");
     let pools: Arc<TenantPools<sqlx::Sqlite>> = Arc::new(TenantPools::new(registry));
@@ -144,7 +144,7 @@ async fn a_password_change_in_the_login_second_ends_that_session() {
     let secret = rustango::tenancy::session::SessionSecret::from_bytes(
         b"test_tenant_session_secret_32by!".to_vec(),
     );
-    let registry = sqlx::SqlitePool::connect("sqlite::memory:")
+    let registry = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry pool");
     let mut org = fake_sqlite_org();
@@ -239,7 +239,7 @@ async fn an_impersonation_cookie_never_signs_in_user_zero() {
     );
     let mut org = fake_sqlite_org();
     org.database_url = Some(url.into());
-    let registry = sqlx::SqlitePool::connect("sqlite::memory:")
+    let registry = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry pool");
     let app = app_with(
@@ -266,7 +266,7 @@ async fn an_impersonation_cookie_never_signs_in_user_zero() {
 /// Mount `handler` behind a `TenantContext` on `registry`, resolving `org`.
 fn app_with<H, T>(
     handler: H,
-    registry: sqlx::SqlitePool,
+    registry: rustango::sql::SqlitePool,
     org: Org,
     session_secret: rustango::tenancy::session::SessionSecret,
     operator_secret: rustango::tenancy::session::SessionSecret,
@@ -319,7 +319,7 @@ async fn session_operator_ends_on_a_same_second_password_change() {
     }
 
     let registry =
-        sqlx::SqlitePool::connect("sqlite:file:session_op_1338?mode=memory&cache=shared")
+        rustango::sql::SqlitePool::connect("sqlite:file:session_op_1338?mode=memory&cache=shared")
             .await
             .expect("registry pool");
     let reg = rustango::sql::Pool::from(registry.clone());
@@ -387,7 +387,9 @@ async fn current_member_ends_on_a_same_second_password_change() {
     );
     let app = app_with(
         member,
-        sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap(),
+        rustango::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap(),
         {
             let mut o = fake_sqlite_org();
             o.database_url = Some(url.into());
@@ -467,7 +469,9 @@ async fn a_member_logout_ends_member_and_tenant_sessions() {
     );
     let app = app_with(
         both,
-        sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap(),
+        rustango::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap(),
         {
             let mut o = fake_sqlite_org();
             o.database_url = Some(url.into());
@@ -536,7 +540,7 @@ async fn session_operator_ends_at_the_logout_cutoff() {
     }
 
     let registry =
-        sqlx::SqlitePool::connect("sqlite:file:session_op_1855?mode=memory&cache=shared")
+        rustango::sql::SqlitePool::connect("sqlite:file:session_op_1855?mode=memory&cache=shared")
             .await
             .expect("registry pool");
     let reg = rustango::sql::Pool::from(registry.clone());
@@ -579,7 +583,7 @@ async fn session_operator_ends_at_the_logout_cutoff() {
 
 #[tokio::test]
 async fn session_user_malformed_cookie_returns_none_on_sqlite() {
-    let registry = sqlx::SqlitePool::connect("sqlite::memory:")
+    let registry = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry pool");
     let pools: Arc<TenantPools<sqlx::Sqlite>> = Arc::new(TenantPools::new(registry));

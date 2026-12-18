@@ -60,6 +60,9 @@ rustango::register_template_context_processor!(|_parts| {
     [("cp_tenant".to_owned(), serde_json::json!("proc"))].into()
 });
 
+// Names reverse to their pattern as registered: no tenant prefix is added.
+rustango::register_url!("scope-note-detail", "/notes/{id}");
+
 const SECRET: &[u8] = b"scope1746-tenant-secret-32-bytes!!";
 const CSRF: &str = "scope1746-csrf-token-scope1746-csrf-token-x";
 
@@ -122,7 +125,11 @@ fn retag_tx_action() -> rustango::templates::views::BulkActionTxFn {
 /// The tenant app, its seeding pool, and the `(visible, hidden)` PKs.
 async fn app(name: &str) -> (Router, Pool, Vec<i64>, Vec<i64>) {
     let url = db_url(name);
-    let pool = Pool::Sqlite(sqlx::SqlitePool::connect(&url).await.expect("tenant db"));
+    let pool = Pool::Sqlite(
+        rustango::sql::SqlitePool::connect(&url)
+            .await
+            .expect("tenant db"),
+    );
     rustango::testkit::create_tables_for::<Note>(&pool)
         .await
         .expect("notes table");
@@ -154,7 +161,7 @@ async fn app(name: &str) -> (Router, Pool, Vec<i64>, Vec<i64>) {
         o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         o.database_url = Some(url);
     });
-    let registry = sqlx::SqlitePool::connect("sqlite::memory:")
+    let registry = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry");
     let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
@@ -205,6 +212,13 @@ async fn app(name: &str) -> (Router, Pool, Vec<i64>, Vec<i64>) {
                 .template("form.html")
                 .success_url("/notes")
                 .tenant_router("/notes", t.clone()),
+        )
+        .merge(
+            UpdateView::for_model(Note::SCHEMA, &["tag", "visible"])
+                .allow_anonymous()
+                .template("form.html")
+                .success_url("scope-note-detail")
+                .tenant_router("/nnotes", t.clone()),
         )
         .merge(
             DeleteView::for_model(Note::SCHEMA)
@@ -484,4 +498,29 @@ async fn tenant_detail_stamps_the_csrf_token() {
     let (app, _, shown, _) = app("csrf").await;
     let (status, body) = send(&app, Method::GET, &format!("/notes/{}", shown[0]), None).await;
     assert_eq!((status, body.as_str()), (StatusCode::OK, "tag=a csrf"));
+}
+
+/// A tenant update redirects by name to the registered pattern.
+#[tokio::test]
+async fn tenant_update_redirects_by_name() {
+    let (app, pool, shown, _) = app("named").await;
+    let s = shown[0];
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/nnotes/{s}/edit"))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::COOKIE, format!("rustango_csrf={CSRF}"))
+                .body(Body::from(format!("_csrf={CSRF}&tag=n&visible=true")))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        resp.headers()[header::LOCATION],
+        format!("/notes/{s}").as_str()
+    );
+    assert_eq!(row(&pool, s).await.unwrap().tag, "n");
 }

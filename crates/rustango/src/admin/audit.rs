@@ -176,9 +176,9 @@ impl AppState {
     /// A table with a queryset or `view` hook is superuser-only in the feed:
     /// a deleted row's snapshot has no row left to re-scope per entry (#2342).
     pub(crate) fn audit_reader(&self) -> Option<AuditReader<'_>> {
-        let tables = match &self.config.user_perms {
+        let tables = match self.grant.codenames() {
             None => None,
-            Some(perms) if AuditPerm::View.granted_by(perms) => Some(
+            Some(perms) if AuditPerm::View.held_by(|c| self.grant.has(c)) => Some(
                 perms
                     .iter()
                     .filter_map(|c| c.strip_suffix(".view"))
@@ -194,13 +194,10 @@ impl AppState {
         })
     }
 
-    /// `true` for a superuser or a holder of [`AuditPerm::Delete`].
-    /// Cleanup is not table-scoped: it trims every table's rows.
+    /// `true` for a superuser or a holder of [`AuditPerm::Delete`]; never
+    /// for admin staff. Cleanup is not table-scoped: it trims every table's rows.
     pub(crate) fn can_clean_audit(&self) -> bool {
-        self.config
-            .user_perms
-            .as_ref()
-            .is_none_or(|p| AuditPerm::Delete.granted_by(p))
+        !self.grant.is_staff() && AuditPerm::Delete.held_by(|c| self.grant.has(c))
     }
 }
 
@@ -453,7 +450,7 @@ pub(crate) async fn audit_log_view(
 /// entry, so the trail records that it ran.
 pub(crate) async fn audit_cleanup_submit(
     state: AppState,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<HashMap<String, String>>,
+    crate::http::Form(form): crate::http::Form<HashMap<String, String>>,
 ) -> Result<Response, AdminError> {
     if !state.can_clean_audit() {
         return Err(audit_forbidden("delete"));

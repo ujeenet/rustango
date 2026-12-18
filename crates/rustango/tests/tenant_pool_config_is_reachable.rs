@@ -42,7 +42,7 @@ fn the_defaults_are_the_ones_the_issue_describes() {
 #[tokio::test]
 async fn tenant_pools_carries_a_supplied_config() {
     let pool =
-        rustango::sql::sqlx::PgPool::connect_lazy("postgres://user:pw@127.0.0.1:1/never_connected")
+        rustango::sql::PgPool::connect_lazy("postgres://user:pw@127.0.0.1:1/never_connected")
             .expect("lazy pool needs no server");
 
     let pools = TenantPools::new(pool).config(non_default());
@@ -55,7 +55,7 @@ async fn tenant_pools_carries_a_supplied_config() {
 #[tokio::test]
 async fn server_builder_applies_the_config() {
     let pool =
-        rustango::sql::sqlx::PgPool::connect_lazy("postgres://user:pw@127.0.0.1:1/never_connected")
+        rustango::sql::PgPool::connect_lazy("postgres://user:pw@127.0.0.1:1/never_connected")
             .expect("lazy pool needs no server");
 
     let builder = rustango::server::Builder::<sqlx::Postgres>::from_pool(

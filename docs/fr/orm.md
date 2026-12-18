@@ -1649,24 +1649,74 @@ Interroger le contenu JSON :
 ```rust
 use rustango::core::{Expr, Op, SqlValue, WhereExpr};
 use rustango::core::funcs::json_path;
-use rustango::core::F;
+use rustango::core::{JsonAs, F};
 
 let with_email = Event::objects()
     .where_(Event::data.json_contains(serde_json::json!({"email_set": true})))
     .fetch(&pool).await?;
 
-// Path extract — `json_path(F("data"), &["type"], true)` builds the
+// Path extract — `json_path(F("data"), &["type"], JsonAs::Text)` builds the
 // `data ->> 'type'` text-extract LHS; compare it via `where_raw`.
 let typed = Event::objects()
     .where_raw(WhereExpr::ExprCompare {
-        lhs: json_path(F("data"), &["type"], true),
+        lhs: json_path(F("data"), &["type"], JsonAs::Text),
         op: Op::Eq,
         rhs: Expr::Literal(SqlValue::String("user.created".into())),
     })
     .fetch(&pool).await?;
+
+// Lookups par chemin de clés (voir plus bas) : typés par la valeur.
+let adults = Event::objects()
+    .filter("data__user__age__gte", 18_i64)
+    .filter("data__status", "open")
+    .exclude("data__flags__beta", true)
+    .fetch(&pool).await?;
 ```
 
 Lisez/écrivez des types Rust via `serde_json::from_value` / `to_value`.
+
+### Lookups par chemin de clés
+
+`filter` lit dans un champ JSON avec `__` : les segments du milieu sont des
+clés, et le dernier est un lookup quand il en nomme un. Le type de la valeur
+choisit comment la clé est comparée : un nombre comme nombre JSON, une chaîne
+comme chaîne JSON, un booléen comme `true` / `false`.
+
+L'exemple ci-dessus montre la forme : `filter("data__user__age__gte", 18_i64)`,
+`filter("data__status", "open")` ou `exclude("data__flags__beta", true)`.
+
+Lookups : `exact`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `not_in`, `isnull`,
+les lookups de chaîne (`iexact`, `contains`, `icontains`, `startswith`, …) sur une
+valeur chaîne, et `contains` avec une valeur JSON. Un segment de chiffres est une
+clé (`data__0__name`). Une clé nommée comme un lookup (`data__gt__x`) demande
+`funcs::json_path(F("data"), &["gt", "x"], JsonAs::Number)`. `JsonAs::Json` et
+`Text` lisent une valeur ; `String`, `Number` et `Bool` ne font que typer une comparaison.
+
+| lookup | clé absente | JSON null | autre type JSON |
+|---|---|---|---|
+| `isnull=true` | correspond | correspond | non |
+| `isnull=false` | non | non | correspond |
+| `exact`, `ne`, `gt`, … | non | non | non |
+
+`ne` signifie que la clé contient une valeur de ce type qui diffère. Un test de
+chemin de clés n'est jamais NULL (`exact`, `ne` et `contains` à valeur JSON
+compris), donc `exclude` renvoie exactement les lignes que `filter` ne renvoie
+pas. Une liste `not_in` vide correspond à toutes les lignes.
+
+Notes par backend :
+
+- `exact` et `ne` sur des chaînes sont sensibles à la casse partout ; les lookups `i*` replient la casse des deux côtés.
+- MySQL stocke un décimal JSON comme un double, et SQLite lit tout non-entier comme un double ; les entiers se comparent exactement sur tous les backends. MySQL et MariaDB comparent le nombre lié en `DECIMAL(65,30)` ; un nombre de plus de 35 chiffres entiers ou 30 décimales est refusé avec une erreur au lieu de correspondre arrondi.
+- SQLite lit un texte JSON invalide comme une clé absente au lieu de lever une erreur.
+- Les plages de chaînes (`gt` sur une chaîne) suivent la collation de la colonne sur PostgreSQL et l'ordre des octets ailleurs.
+
+Index qui servent ces lookups :
+
+| backend | `exact` | plages et `in` |
+|---|---|---|
+| PostgreSQL | `CREATE INDEX ON event USING gin (data)` | `CREATE INDEX ON event ((data -> 'user' -> 'age'))` ; chaînes : `((data -> 'user' ->> 'name'))` |
+| MySQL / MariaDB | aucun index ne correspond au chemin de clés ; ajoutez une colonne générée indexée pour la clé et filtrez sur cette colonne | idem |
+| SQLite | `CREATE INDEX ON event (json_extract(data, '$.user.age'))` | idem |
 
 Les backends diffèrent à deux endroits :
 

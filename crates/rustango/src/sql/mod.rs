@@ -11,10 +11,10 @@
 //! the backend with a Cargo feature and the `DATABASE_URL` scheme.
 //!
 //! - **Connect with [`Pool::connect`].** It reads the URL scheme and
-//!   builds the right pool. Prefer it over `sqlx::PgPool::connect(...)`, which
+//!   builds the right pool. Prefer it over `rustango::sql::PgPool::connect(...)`, which
 //!   only exists when the `postgres` feature is on.
 //! - **[`Pool`]** is the enum every rustango API takes (`&Pool`). A
-//!   concrete `sqlx::PgPool` / `SqlitePool` / `MySqlPool` converts into it
+//!   concrete `rustango::sql::PgPool` / `SqlitePool` / `MySqlPool` converts into it
 //!   with `From`, so you can pass either.
 //! - **Enable one backend feature** (`postgres`, `mysql`, or `sqlite`) for a
 //!   single-database app. Enable several to build one binary that serves any
@@ -55,16 +55,30 @@ pub mod model_shortcuts;
 // tri-dialect *emission* test impossible to compile unless the binary
 // also linked all three drivers, which is the opposite of the point.
 // `postgres` was always ungated; these two now match it.
+mod db_pool;
 #[cfg(feature = "tenancy")]
 pub(crate) mod logins;
 pub(crate) mod mysql;
 #[cfg(feature = "tenancy")]
 mod mysql_logins;
 mod pool;
+#[cfg(all(feature = "sqlite", feature = "tenancy"))]
+pub(crate) use pool::sqlite_connect_options;
+#[cfg(feature = "sqlite")]
+mod sqlite_checkpoint;
+// The crate's `unsafe`: SQLite calls on the raw C API, one module each.
+#[cfg(feature = "sqlite")]
+#[allow(unsafe_code)]
+mod sqlite_dqs;
+#[cfg(feature = "sqlite")]
+#[allow(unsafe_code)]
+mod sqlite_memstatus;
 #[cfg(all(feature = "mysql", feature = "tenancy"))]
 pub(crate) use pool::mysql_connect_options;
 #[cfg(all(feature = "postgres", feature = "tenancy"))]
 pub(crate) use pool::pg_dial_host;
+#[cfg(all(feature = "postgres", feature = "sse"))]
+pub(crate) use pool::pg_listener_pool;
 pub(crate) mod postgres;
 #[cfg(feature = "tenancy")]
 mod postgres_logins;
@@ -108,6 +122,10 @@ pub(crate) use dialect::split_qualified;
 #[doc(hidden)]
 pub use dialect::ListBind;
 pub use dialect::{Dialect, DialectKind, TableTarget};
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+pub(crate) use error::note_stale;
+#[cfg(all(feature = "dyn_models", any(feature = "admin", feature = "tenancy")))]
+pub(crate) use error::watch_stale;
 pub(crate) use error::{driver_message, from_driver, is_permission_denied};
 pub use error::{is_mysql_dup_index_error, is_pg_dup_object_error, ExecError, SqlError};
 #[cfg(any(feature = "template_views", feature = "admin", feature = "tenancy"))]
@@ -156,13 +174,16 @@ pub(crate) use executor::select_stored_uuids;
 pub(crate) use executor::{
     bulk_insert_pks_tx, compile_bulk_update_batches, count_rows_on, count_stmt_on,
     execute_batches_tx, fetch_in_chunks, fetch_select_in_chunks, fetch_values_list_on, inserted_pk,
-    rows_per_batch, run_delete_statements_tx, truncate_refusal, truncate_tx, write_tx,
+    rows_per_batch, run_delete_statements_tx, truncate_refusal, truncate_refused, truncate_tx,
+    write_tx,
 };
 pub(crate) use executor::{caught, in_block, refuse_ddl_in_block, Ddl};
 #[cfg(feature = "serializer")]
 pub(crate) use executor::{check_prefetch_related, prefetch_related_of};
 pub(crate) use executor::{ensure_indexes, index_names, BootIndex};
 // Only the ViewSet's serializer render path reads hidden parents as unloaded.
+#[cfg(feature = "dyn_models")]
+pub(crate) use executor::rows_as_json_strict_on;
 #[cfg(all(feature = "serializer", any(feature = "admin", feature = "tenancy")))]
 pub(crate) use executor::select_rows_scoped_related;
 pub(crate) use executor::{in_migration_step, migration_step};
@@ -202,7 +223,7 @@ pub use executor::{
 // For the framework modules that open joined writes or read through the executor.
 #[allow(unused_imports)]
 pub(crate) use executor::WriteTx;
-#[cfg(feature = "tenancy")]
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 pub(crate) use executor::{run_on, RowRef};
 #[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) use executor::{select_one_row_as_json_tx, select_rows_as_json_tx};
@@ -250,6 +271,7 @@ pub mod __macro_internals {
     }
 }
 
+pub use db_pool::{DbConn, DbPool, DbPoolOptions, DbTx};
 /// The per-dialect binders, so nothing outside `executor` copies them.
 #[cfg(feature = "mysql")]
 pub(crate) use executor::bind_my;
@@ -266,12 +288,34 @@ pub use mysql::MySql;
 pub(crate) use pool::tag_role;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::tag_tenant_database;
+#[cfg(feature = "dyn_models")]
+pub(crate) use pool::tenant_schema_of;
 pub(crate) use pool::PoolId;
+#[cfg(feature = "dyn_models")]
+pub(crate) use pool::PoolRef;
 pub(crate) use pool::PoolRole;
 pub(crate) use pool::TenantPlace;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::{checkout_check, tuning as pool_tuning};
-pub use pool::{configure_pools, Pool, PoolError, PoolTuning};
+pub use pool::{configure_pools, Pool, PoolError, PoolTuning, SqliteCheckpoint, SqliteSynchronous};
+/// A Postgres [`DbPool`].
+#[cfg(feature = "postgres")]
+pub type PgPool = DbPool<sqlx::Postgres>;
+/// Options for a [`PgPool`].
+#[cfg(feature = "postgres")]
+pub type PgPoolOptions = DbPoolOptions<sqlx::Postgres>;
+/// A MySQL [`DbPool`].
+#[cfg(feature = "mysql")]
+pub type MySqlPool = DbPool<sqlx::MySql>;
+/// Options for a [`MySqlPool`].
+#[cfg(feature = "mysql")]
+pub type MySqlPoolOptions = DbPoolOptions<sqlx::MySql>;
+/// A SQLite [`DbPool`].
+#[cfg(feature = "sqlite")]
+pub type SqlitePool = DbPool<sqlx::Sqlite>;
+/// Options for a [`SqlitePool`].
+#[cfg(feature = "sqlite")]
+pub type SqlitePoolOptions = DbPoolOptions<sqlx::Sqlite>;
 pub use postgres::Postgres;
 /// The canonical `SQLite` timestamp encoder. Gated because its only
 /// caller is the `SQLite` bind path, which needs the driver linked.

@@ -603,7 +603,7 @@ mod db_cmd_tests {
         let db = format!("rustango_restore_{}", std::process::id());
         let (base, _) = url.rsplit_once('/').expect("DATABASE_URL names a database");
         let private = format!("{base}/{db}");
-        let admin = sqlx::PgPool::connect(&url).await.expect("connect");
+        let admin = crate::sql::PgPool::connect(&url).await.expect("connect");
         let drop_db = format!(r#"DROP DATABASE IF EXISTS "{db}" WITH (FORCE)"#);
         crate::testkit::sql::query(&drop_db)
             .execute(&admin)
@@ -613,7 +613,9 @@ mod db_cmd_tests {
             .execute(&admin)
             .await
             .unwrap();
-        let p = sqlx::PgPool::connect(&private).await.expect("private db");
+        let p = crate::sql::PgPool::connect(&private)
+            .await
+            .expect("private db");
         for sql in ["CREATE TABLE keep (id int)", "INSERT INTO keep VALUES (1)"] {
             sqlx::query(sql).execute(&p).await.unwrap();
         }

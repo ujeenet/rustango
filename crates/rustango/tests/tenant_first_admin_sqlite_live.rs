@@ -47,7 +47,9 @@ impl Env {
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
         let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(
-            sqlx::SqlitePool::connect(&url).await.expect("registry"),
+            rustango::sql::SqlitePool::connect(&url)
+                .await
+                .expect("registry"),
         ));
         let migrations = tmp.path().join("migrations");
         std::fs::create_dir_all(&migrations).unwrap();

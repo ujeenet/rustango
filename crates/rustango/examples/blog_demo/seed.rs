@@ -15,10 +15,7 @@ use std::sync::Arc;
 
 use rustango::auth::passwords as password;
 use rustango::core::tenant::StorageMode;
-use rustango::sql::{
-    sqlx::{self, PgPool},
-    Auto, ForeignKey,
-};
+use rustango::sql::{sqlx, Auto, ForeignKey, PgPool};
 use rustango::tenancy::{
     manage::api::{
         create_operator_if_missing, create_tenant_if_missing, create_user_if_missing,

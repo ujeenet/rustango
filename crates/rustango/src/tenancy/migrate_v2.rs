@@ -355,7 +355,7 @@ async fn open_mysql(
     if let Some(m) = login {
         opts = opts.username(&m.user).password(&m.password);
     }
-    let mut po = sqlx::mysql::MySqlPoolOptions::new().max_connections(2);
+    let mut po = crate::sql::MySqlPoolOptions::new().max_connections(2);
     if let Some(t) = timeout {
         po = po.acquire_timeout(t);
     }
@@ -370,10 +370,10 @@ async fn open_postgres(
     timeout: Option<std::time::Duration>,
 ) -> Result<crate::sql::Pool, TenancyError> {
     let mut opts: sqlx::postgres::PgConnectOptions = url.parse()?;
-    let mut po = sqlx::postgres::PgPoolOptions::new().max_connections(2);
+    let mut po = crate::sql::PgPoolOptions::new().max_connections(2);
     if let Some(m) = login {
         opts = opts.username(&m.user).password(&m.password);
-        po = po.after_connect(|conn, _| {
+        po = po.after_connect(|conn| {
             Box::pin(async move {
                 use sqlx::Executor as _;
                 conn.execute(sqlx::raw_sql(MIGRATOR_PATH)).await.map(drop)
@@ -393,7 +393,7 @@ async fn open_sqlite(
     timeout: Option<std::time::Duration>,
 ) -> Result<crate::sql::Pool, TenancyError> {
     let url = super::pools::ensure_sqlite_creates(url);
-    let mut po = sqlx::sqlite::SqlitePoolOptions::new().max_connections(2);
+    let mut po = crate::sql::SqlitePoolOptions::new().max_connections(2);
     if let Some(t) = timeout {
         po = po.acquire_timeout(t);
     }
@@ -430,8 +430,8 @@ async fn schema_only_pool(
     registry_url: &str,
     path: &super::pools::TenantSearchPath,
     timeout: std::time::Duration,
-) -> Result<sqlx::PgPool, TenancyError> {
-    let options = sqlx::postgres::PgPoolOptions::new()
+) -> Result<crate::sql::PgPool, TenancyError> {
+    let options = crate::sql::PgPoolOptions::new()
         .max_connections(2)
         .acquire_timeout(timeout);
     path.connect(

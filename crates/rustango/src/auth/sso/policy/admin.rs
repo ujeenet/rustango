@@ -190,7 +190,7 @@ async fn bulk_get(
 ) -> axum::response::Response {
     use axum::response::{Html, IntoResponse};
     if !may_invite(&req) {
-        return axum::http::StatusCode::FORBIDDEN.into_response();
+        return crate::http::api_errors::ApiError::forbidden("permission denied").into_response();
     }
     Html(bulk_page(None)).into_response()
 }
@@ -202,7 +202,7 @@ async fn bulk_post(
     use axum::http::StatusCode;
     use axum::response::{Html, IntoResponse, Redirect};
     if !may_invite(&req) {
-        return StatusCode::FORBIDDEN.into_response();
+        return crate::http::api_errors::ApiError::forbidden("permission denied").into_response();
     }
     let invited_by =
         crate::admin::session::from_extensions(req.extensions()).and_then(|s| s.user_id);

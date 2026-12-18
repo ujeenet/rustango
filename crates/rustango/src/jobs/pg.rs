@@ -110,6 +110,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use tokio::sync::{Mutex, Notify};
 
+use super::sealed::{Aad, Stored};
 use super::{
     DeadLetterFn, Dispatch, Enqueued, HandlerRegistry, Job, JobCtx, JobDeadLetter, JobError, JobId,
     JobQueue, JobRegistry, JobSink, LeaseLoss, Next, Registered, Running, StopSignal, UniqueKey,
@@ -122,6 +123,12 @@ use crate::sql::{BootIndex, DialectKind, Pool};
 ///
 /// Cheap to clone; the state is all behind `Arc`. Workers start only
 /// when you call [`PgJobQueue::start`].
+///
+/// Rows are not bound to a tenant: for one queue per tenant use
+/// `TenantJobs` (`tenancy` feature).
+///
+/// `start` panics on the prod tier when a sealed job is
+/// registered and `RUSTANGO_SECRET_KEY` is missing or short.
 pub struct PgJobQueue {
     pool: Pool,
     core: QueueCore,
@@ -792,7 +799,7 @@ impl JobSink for PgJobQueue {
     async fn enqueue<T: Job>(&self, payload: &T, opts: Dispatch) -> Result<Enqueued, JobError> {
         let notify = self.notify.clone();
         self.core
-            .enqueue_on(&self.pool, &self.shape, payload, opts, move || {
+            .enqueue_on(&self.pool, &self.shape, payload, opts, None, move || {
                 notify.notify_one();
             })
             .await
@@ -813,6 +820,11 @@ impl JobQueue for PgJobQueue {
         // Before any dispatch inside a block can need it.
         if let Err(e) = self.shape.get(&self.pool).await {
             tracing::error!(target: "rustango::jobs::pg", error = %e, "job queue start");
+        }
+        if let Some(problem) = super::sealed::key_problem(&*self.core.registry.lock().await) {
+            // `start` cannot return an error, so prod stops at boot here.
+            assert!(!problem.refuse, "job queue start: {}", problem.message);
+            tracing::error!(target: "rustango::jobs::pg", "{}", problem.message);
         }
         let (mut run, stop) = Running::new();
         for n in 0..self.worker_count {
@@ -867,13 +879,15 @@ impl JobQueue for PgJobQueue {
 
 impl QueueCore {
     /// Insert `payload` on `pool`; `wake` runs once it is visible, after
-    /// the commit inside a block. The stored context names `pool`'s tenant.
+    /// the commit inside a block. The stored context names `pool`'s tenant;
+    /// a sealed payload is bound to `tenant`, the org id its workers run as.
     pub(crate) async fn enqueue_on<T: Job>(
         &self,
         pool: &Pool,
         shape: &TableShape,
         payload: &T,
         opts: Dispatch,
+        tenant: Option<i64>,
         wake: impl FnOnce() + Send + 'static,
     ) -> Result<Enqueued, JobError> {
         use crate::core::SqlValue;
@@ -888,6 +902,10 @@ impl QueueCore {
             })?;
         }
         let value = serde_json::to_value(payload).map_err(|e| JobError::Queue(e.to_string()))?;
+        // The queue a worker claims it from: `QueueFilter::of` below refuses a mismatch.
+        let value = super::sealed::store::<T>(value, || {
+            Aad::new(T::NAME, self.queue_name.as_deref(), tenant)
+        })?;
         let max_attempts = i32::try_from(super::max_attempts(payload)).unwrap_or(i32::MAX);
         let dialect = pool.dialect();
         // Whole µs, as every backend stores it, so the id returned here is
@@ -1585,7 +1603,11 @@ async fn run_one(
         ctx.with_tenant(tenant.map(|t| super::tenant::JobTenant::new(t.clone(), pool.clone())));
     // The stored context outside, the running pool's scope inside: stored
     // alias names never override the tenant the job runs on.
-    let handler = run_scope(pool, tenant, (entry.handler)(job.payload.clone(), ctx));
+    let stored = Stored::Row {
+        value: job.payload.clone(),
+        aad: Aad::new(&job.name, worker.queue_name.as_deref(), org_id(tenant)),
+    };
+    let handler = run_scope(pool, tenant, (entry.handler)(stored, ctx));
     let run = job.context.clone().install(handler);
     let (outcome, held) = run_with_heartbeat(pool, worker, job.id, loss, run).await;
     if !held {
@@ -1612,6 +1634,14 @@ async fn run_one(
 type RunTenant = crate::core::tenant::TenantSlug;
 #[cfg(not(feature = "tenancy"))]
 type RunTenant = std::convert::Infallible;
+
+/// The org id a sealed payload of this run is bound to.
+fn org_id(tenant: Option<&RunTenant>) -> Option<i64> {
+    #[cfg(feature = "tenancy")]
+    return tenant.map(|t| t.org_id);
+    #[cfg(not(feature = "tenancy"))]
+    tenant.map(|t| match *t {})
+}
 
 /// The innermost scope of a run on `pool`: its tenant's (audit and alias
 /// names), else a tagged pool's alias names, else none.
@@ -1969,6 +1999,189 @@ async fn spend_attempts(pool: &Pool, worker: &Worker, id: i64, error: &str) {
     );
 }
 
+/// Sealed payloads in `rustango_jobs` and `rustango_jobs_failed`, by the
+/// key that opens them.
+#[cfg(feature = "_aead")]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SealedRows {
+    pub(crate) current: usize,
+    /// Open only under `RUSTANGO_SECRET_KEY_PREVIOUS`.
+    pub(crate) previous: usize,
+    pub(crate) resealed: usize,
+    /// Claimed by a worker between the read and the write; run again later.
+    pub(crate) skipped: usize,
+    /// Neither key opens them, or not JSON; a worker dead-letters them.
+    pub(crate) unreadable: usize,
+}
+
+#[cfg(feature = "_aead")]
+impl SealedRows {
+    /// One line for `reseal-jobs` and `reseal-tenant-secrets`.
+    pub(crate) fn summary(&self, apply: bool) -> String {
+        let unreadable = match self.unreadable {
+            0 => String::new(),
+            n => format!(", {n} unreadable (neither key opens, or not JSON)"),
+        };
+        if apply {
+            format!(
+                "{} re-sealed, {} skipped (claimed meanwhile){unreadable}",
+                self.resealed, self.skipped
+            )
+        } else {
+            format!("{} under the previous key{unreadable}", self.previous)
+        }
+    }
+
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+    pub(crate) fn add(&mut self, other: Self) {
+        self.current += other.current;
+        self.previous += other.previous;
+        self.resealed += other.resealed;
+        self.skipped += other.skipped;
+        self.unreadable += other.unreadable;
+    }
+}
+
+/// Rows read per page while re-sealing.
+#[cfg(feature = "_aead")]
+const RESEAL_PAGE: usize = 500;
+
+/// Rows re-sealed per UPDATE: 3 binds each, under every backend's bind limit.
+#[cfg(feature = "_aead")]
+const RESEAL_BATCH: usize = 100;
+
+/// Count the sealed job payloads on `pool` by key and, with `apply`, seal
+/// again under the current key those only the previous key opens. `tenant`
+/// is the org id the tenant workers bind them to. A table not there is skipped.
+///
+/// # Errors
+/// [`JobError::Store`] when a read or write fails.
+#[cfg(feature = "_aead")]
+pub(crate) async fn reseal_rows(
+    pool: &Pool,
+    tenant: Option<i64>,
+    apply: bool,
+) -> Result<SealedRows, JobError> {
+    use super::sealed::{reseal, Resealed};
+    use crate::core::{FieldType, SqlValue};
+    let mut out = SealedRows::default();
+    let d = pool.dialect();
+    // Raw, as every query in this file: the job tables have no Model, and
+    // their columns are read at runtime.
+    let text = d.cast_type(FieldType::String).unwrap_or("TEXT");
+    for table in ["rustango_jobs", "rustango_jobs_failed"] {
+        let cols = match own_table(pool, table).await {
+            Ok(cols) => cols,
+            Err(JobError::TableMissing { .. }) => continue,
+            Err(e) => return Err(e),
+        };
+        let queue = if cols.contains_key("queue_name") {
+            "queue_name"
+        } else {
+            "NULL"
+        };
+        // Text, as the workers read it: one row that is not JSON is counted, not fatal.
+        let select = format!(
+            "SELECT id, name, CAST(payload AS {text}), {queue} FROM {table} \
+             WHERE id > {} ORDER BY id LIMIT {RESEAL_PAGE}",
+            d.placeholder(1)
+        );
+        // A claimed row is left: its worker opens it under either key.
+        let unclaimed = if table == "rustango_jobs" {
+            " AND locked_at IS NULL"
+        } else {
+            ""
+        };
+        let mut after = 0i64;
+        loop {
+            type Row = (i64, String, Option<String>, Option<String>);
+            let rows: Vec<Row> =
+                crate::sql::raw_query_pool(&select, vec![SqlValue::I64(after)], pool)
+                    .await
+                    .map_err(JobError::Store)?;
+            let Some(last) = rows.last() else { break };
+            after = last.0;
+            let mut fresh_rows = Vec::new();
+            for (id, name, payload, queue) in rows {
+                let Some(payload) = payload.and_then(|p| serde_json::from_str::<Value>(&p).ok())
+                else {
+                    out.unreadable += 1;
+                    continue;
+                };
+                match reseal(&payload, &Aad::new(&name, queue.as_deref(), tenant)) {
+                    Resealed::Plain => {}
+                    Resealed::Current => out.current += 1,
+                    Resealed::Unreadable => out.unreadable += 1,
+                    Resealed::Previous(fresh) => {
+                        out.previous += 1;
+                        fresh_rows.push((id, fresh));
+                    }
+                }
+            }
+            if !apply {
+                continue;
+            }
+            for batch in fresh_rows.chunks(RESEAL_BATCH) {
+                let wrote = reseal_batch(pool, table, unclaimed, batch).await?;
+                out.resealed += wrote;
+                out.skipped += batch.len() - wrote;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// One UPDATE writing each row's re-sealed payload; returns the rows written.
+#[cfg(feature = "_aead")]
+async fn reseal_batch(
+    pool: &Pool,
+    table: &str,
+    unclaimed: &str,
+    rows: &[(i64, Value)],
+) -> Result<usize, JobError> {
+    use crate::core::SqlValue;
+    let d = pool.dialect();
+    let mut sql = format!("UPDATE {table} SET payload = CASE id");
+    let mut binds = Vec::with_capacity(rows.len() * 3);
+    for (i, (id, fresh)) in rows.iter().enumerate() {
+        let (when, then) = (d.placeholder(2 * i + 1), d.placeholder(2 * i + 2));
+        sql.push_str(&format!(" WHEN {when} THEN {then}"));
+        binds.push(SqlValue::I64(*id));
+        binds.push(SqlValue::Json(fresh.clone()));
+    }
+    let first = 2 * rows.len();
+    let ids: Vec<String> = (1..=rows.len()).map(|i| d.placeholder(first + i)).collect();
+    binds.extend(rows.iter().map(|(id, _)| SqlValue::I64(*id)));
+    sql.push_str(&format!(" END WHERE id IN ({}){unclaimed}", ids.join(", ")));
+    let wrote = crate::sql::raw_execute_pool(&sql, binds, pool)
+        .await
+        .map_err(JobError::Store)?;
+    Ok(usize::try_from(wrote).unwrap_or(usize::MAX).min(rows.len()))
+}
+
+/// For `check --deploy`: a warning while `RUSTANGO_SECRET_KEY_PREVIOUS` is
+/// set and sealed job payloads on `pool` (`label`) still need it.
+#[cfg(feature = "_aead")]
+pub(crate) async fn previous_key_audit(
+    pool: &Pool,
+    tenant: Option<i64>,
+    label: &str,
+) -> Option<String> {
+    use crate::crypto::aead::PREVIOUS_KEY_VAR;
+    std::env::var_os(PREVIOUS_KEY_VAR)?;
+    match reseal_rows(pool, tenant, false).await {
+        Ok(rows) if rows.previous == 0 => None,
+        Ok(rows) => Some(format!(
+            "{label}: {} sealed job payload(s) open only under {PREVIOUS_KEY_VAR}; \
+             run `reseal-jobs --apply` before unsetting it",
+            rows.previous
+        )),
+        Err(e) => Some(format!(
+            "{label}: could not read the sealed job payloads: {e}"
+        )),
+    }
+}
+
 /// Best-effort hostname with no extra dependency: read the env var
 /// most container runtimes set.
 fn hostname() -> Option<String> {
@@ -2007,7 +2220,7 @@ mod tests {
         #[cfg(feature = "postgres")]
         {
             Pool::Postgres(
-                sqlx::postgres::PgPoolOptions::new()
+                crate::sql::PgPoolOptions::new()
                     .max_connections(1)
                     .connect_lazy("postgres://localhost:1/none")
                     .expect("lazy pool"),
@@ -2016,7 +2229,7 @@ mod tests {
         #[cfg(all(not(feature = "postgres"), feature = "sqlite"))]
         {
             Pool::Sqlite(
-                sqlx::sqlite::SqlitePoolOptions::new()
+                crate::sql::SqlitePoolOptions::new()
                     .max_connections(1)
                     .connect_lazy("sqlite::memory:")
                     .expect("lazy pool"),
@@ -2025,7 +2238,7 @@ mod tests {
         #[cfg(all(not(feature = "postgres"), not(feature = "sqlite"), feature = "mysql"))]
         {
             Pool::Mysql(
-                sqlx::mysql::MySqlPoolOptions::new()
+                crate::sql::MySqlPoolOptions::new()
                     .max_connections(1)
                     .connect_lazy("mysql://localhost:1/none")
                     .expect("lazy pool"),
@@ -2097,7 +2310,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn heartbeat_waits_beside_a_job_holding_the_connection() {
-        let sqlite = sqlx::sqlite::SqlitePoolOptions::new()
+        let sqlite = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_secs(5))
             .connect("sqlite::memory:")
@@ -2130,7 +2343,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn skewed_host_clocks_do_not_reclaim_a_live_lease() {
-        let sqlite = sqlx::sqlite::SqlitePoolOptions::new()
+        let sqlite = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -2171,7 +2384,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_zero_reclaim_frees_a_lease_taken_in_the_same_tick() {
-        let sqlite = sqlx::sqlite::SqlitePoolOptions::new()
+        let sqlite = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await

@@ -125,7 +125,7 @@ fn pct(v: &[Duration], p: f64) -> f64 {
 async fn pool_with(url: &str, max: u32) -> Pool {
     match url.split(':').next() {
         Some("postgres") => Pool::Postgres(
-            rustango::sql::sqlx::postgres::PgPoolOptions::new()
+            rustango::sql::PgPoolOptions::new()
                 .max_connections(max)
                 .acquire_timeout(Duration::from_secs(60))
                 .connect(url)
@@ -134,7 +134,7 @@ async fn pool_with(url: &str, max: u32) -> Pool {
         ),
         #[cfg(feature = "mysql")]
         Some("mysql") => Pool::Mysql(
-            rustango::sql::sqlx::mysql::MySqlPoolOptions::new()
+            rustango::sql::MySqlPoolOptions::new()
                 .max_connections(max)
                 .acquire_timeout(Duration::from_secs(60))
                 .connect(url)
@@ -149,7 +149,7 @@ async fn pool_with(url: &str, max: u32) -> Pool {
                 .journal_mode(rustango::sql::sqlx::sqlite::SqliteJournalMode::Wal)
                 .busy_timeout(Duration::from_secs(30));
             Pool::Sqlite(
-                rustango::sql::sqlx::sqlite::SqlitePoolOptions::new()
+                rustango::sql::SqlitePoolOptions::new()
                     .max_connections(max)
                     .connect_with(opts)
                     .await

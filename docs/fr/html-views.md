@@ -33,6 +33,7 @@ Chaque type de vue (`ListView`, `DetailView`, `CreateView`, `UpdateView`,
 - [Les cinq vues de modèle](#les-cinq-vues-de-modèle)
 - [ListView](#listview) · [DetailView](#detailview)
 - [CreateView, UpdateView, DeleteView](#createview-updateview-deleteview)
+- [Liens entre les pages avec des URL nommées](#liens-entre-les-pages-avec-des-url-nommées)
 - [Le contexte Tera](#le-contexte-tera) · [Filtres et vérifications de templates](#filtres-et-vérifications-de-templates)
 - [TemplateView et RedirectView](#templateview-et-redirectview)
 - [Mono-locataire vs multi-locataire](#mono-locataire-vs-multi-locataire)
@@ -139,6 +140,7 @@ let app = ListView::for_model(Post::SCHEMA)
     .page_size(20)                       // rows per page (?page=N to navigate)
     .order_by("published_at", true)      // default sort, true = DESC
     .filter_fields(&["status", "author_id"])  // ?status=published
+    .filter_json_paths(&[("meta__lang", JsonAs::String)])  // ?meta__lang=en, exact seulement
     .search_fields(&["title", "body"])        // ?search=rust
     .allow_anonymous()                        // a public page
     .router("/posts", Arc::new(tera), pool);
@@ -151,7 +153,7 @@ estampille pour vous :
 <h1>Posts ({{ total }})</h1>
 {% for post in object_list %}
   <article>
-    <h2><a href="/posts/{{ post.id }}">{{ post.title }}</a></h2>
+    <h2><a href="{{ url(name='post-detail', id=post.id) }}">{{ post.title }}</a></h2>
     <p>{{ post.body }}</p>
   </article>
 {% endfor %}
@@ -160,6 +162,8 @@ estampille pour vous :
 page {{ page }} / {{ total_pages }}
 {% if has_next %}<a href="?page={{ page + 1 }}">next →</a>{% endif %}
 ```
+
+`post-detail` est un nom de route ; voir [Liens entre les pages](#liens-entre-les-pages-avec-des-url-nommées).
 
 `?page=`, `?status=` et `?search=` fonctionnent de la même façon que sur une liste
 ViewSet — la différence tient uniquement au fait que le résultat est une page rendue plutôt qu'une
@@ -335,6 +339,104 @@ let app = axum::Router::new()
     .merge(UpdateView::for_model(Post::SCHEMA, &["title", "body"]).permissions_for_model().success_url("/posts").tenant_router("/posts", tera.clone()))
     .merge(DeleteView::for_model(Post::SCHEMA).permissions_for_model().success_url("/posts").tenant_router("/posts", tera));
 ```
+
+---
+
+## Liens entre les pages avec des URL nommées
+
+Les pages d'un modèle se lient entre elles : la liste vers chaque ligne, une
+ligne vers ses pages de modification et de suppression, un formulaire enregistré
+vers la nouvelle ligne. Donnez un nom à chaque page une seule fois avec
+`register_url!`, à côté des vues, et construisez chaque lien à partir du nom. Si
+vous changez un préfixe, tous les liens suivent. [Noms d'URL & reverse](urls.md)
+décrit toute l'API.
+
+```rust
+use rustango::register_url;
+
+register_url!("post-list", "/posts");
+register_url!("post-create", "/posts/new");
+register_url!("post-detail", "/posts/{id}");
+register_url!("post-update", "/posts/{id}/edit");
+register_url!("post-delete", "/posts/{id}/delete");
+```
+
+`register_url!` nomme seulement un motif ; il ne monte pas de route. Gardez les
+motifs égaux au préfixe passé à `.router(...)`.
+
+**Dans les templates**, `url(name=..., <param>=...)` construit le lien.
+`html_tera()` a déjà la fonction. La page de liste :
+
+```html
+<a href="{{ url(name='post-create') }}">New post</a>
+{% for post in object_list %}
+  <a href="{{ url(name='post-detail', id=post.id) }}">{{ post.title }}</a>
+{% endfor %}
+```
+
+La page de détail et la confirmation de suppression :
+
+```html
+<a href="{{ url(name='post-update', id=object.id) }}">Edit</a>
+<a href="{{ url(name='post-delete', id=object.id) }}">Delete</a>
+<a href="{{ url(name='post-list') }}">All posts</a>
+```
+
+```html
+<form method="post">
+  {{ csrf_input | safe }}
+  <p>Delete "{{ object.title }}"?</p>
+  <button>Delete</button>
+  <a href="{{ url(name='post-detail', id=object.id) }}">Cancel</a>
+</form>
+```
+
+**Après un enregistrement**, `success_url` accepte aussi un nom. Une création
+peut envoyer le navigateur vers la page de la nouvelle ligne :
+
+```rust
+CreateView::for_model(Post::SCHEMA, &["title", "body", "author_id"])
+    .success_url("post-detail")    // /posts/<the new id>
+    .permissions_for_model()
+    .tenant_router("/posts", tera.clone());
+UpdateView::for_model(Post::SCHEMA, &["title", "body"])
+    .success_url("post-detail")    // back to the edited post
+    .permissions_for_model()
+    .tenant_router("/posts", tera.clone());
+DeleteView::for_model(Post::SCHEMA)
+    .success_url("post-list")
+    .permissions_for_model()
+    .tenant_router("/posts", tera);
+```
+
+Comment `success_url` est lu :
+
+- Un chemin du même site (`/posts`, `/posts/{pk}`) reste un chemin, comme avant.
+  Tout le reste est un nom de route.
+- Les paramètres du nom sont remplis depuis la ligne. `{pk}` est la clé
+  primaire, tout comme `{id}` (ou le champ `id`, si le modèle en a un). Tout
+  autre `{champ}` prend la valeur de ce champ dans la ligne enregistrée, à la
+  création seulement : après une modification ou une suppression, seule la clé
+  primaire est connue.
+- Les valeurs sont encodées en pourcentage : un `/` dans une valeur reste dans
+  son segment.
+- Sous `tenant_router`, un nom donne son motif enregistré tel quel : aucun
+  préfixe de locataire n'est ajouté. Cela convient à la résolution par hôte ou
+  sous-domaine. Avec un préfixe de chemin, utilisez plutôt un chemin relatif
+  comme `./{pk}`.
+
+Les erreurs échouent en mode fermé. Le navigateur ne reçoit jamais un nom brut
+comme `Location` :
+
+| Problème | Détecté | Résultat |
+|---|---|---|
+| Le nom n'est pas enregistré (une faute de frappe, ou une URL externe comme `https://…`) | à la construction du routeur | panic qui nomme la vue et le nom |
+| Un paramètre ne correspond à aucun champ (`{slug}` sur un modèle sans `slug`) | à la construction du routeur | panic |
+| Un paramètre autre que `{pk}` / `{id}` sur `UpdateView` ou `DeleteView` | à la construction du routeur | panic |
+| Un paramètre est vide (NULL) dans la ligne enregistrée | après l'insertion | 500 journalisé, sans `Location` ; la ligne est enregistrée |
+| L'URL remplie quitte le site (une valeur `{*rest}` qui commence par `/`) | après l'écriture | 500 journalisé, sans `Location` |
+| Un nom avec paramètres sur un modèle à clé primaire composite | à la construction du routeur | panic |
+| Un appel `url(...)` invalide dans un template (nom inconnu, paramètre manquant) | au rendu de la page | 500 journalisé |
 
 ---
 

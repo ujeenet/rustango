@@ -52,7 +52,7 @@ pub struct Tag {
 
 async fn fresh_pool() -> Pool {
     let pool = Pool::Sqlite(
-        sqlx::SqlitePool::connect("sqlite::memory:")
+        rustango::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite pool"),
     );

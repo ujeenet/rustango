@@ -37,7 +37,7 @@ Das ist fast immer das, was du willst, und genau deshalb ist der Installationsbe
 Wissen solltest du es, wenn du bewusst ein älteres Release willst — um zu einem Projekt zu passen, das bereits darauf läuft, oder um einen Fehlerbericht zu reproduzieren. Pinne den Generator, nicht das Projekt:
 
 ```sh
-cargo install cargo-rustango --version 0.96.0
+cargo install cargo-rustango --version 0.97.0
 ```
 
 Welchen du hast, prüfst du mit `cargo rustango --version`. Später aktualisieren ist derselbe Befehl mit `--force`, und das wirkt sich nur auf Projekte aus, die du danach generierst — der Pin eines bestehenden Projekts ist eine Zeile in dessen eigener `Cargo.toml`, die du selbst änderst.
@@ -143,12 +143,13 @@ Eine Vorlage schaltet einen sinnvollen Satz ein; `--features` ergänzt die Opt-i
 |---|---|
 | `csrf` | CSRF-Schutz-Middleware für Formular-POSTs |
 | `sso` / `admin-sso` | OIDC Single Sign-on, für App-Benutzer / für die Admin-Site |
+| `admin-staff` | Admin-Logins für Staff, begrenzt durch Rollen |
 | `passkey` | WebAuthn-/Passkey-Authentifizierung |
 | `jwt-asym` / `jwt-jwks` | RS256-/ES256-JWTs / Prüfung gegen eine zwischengespeicherte JWKS-URL |
 | `cache-redis` / `cache-page` | Redis-Cache-Backend / Caching ganzer Seiten |
 | `jobs` / `jobs-postgres` | Hintergrund-Job-Queue, prozessintern / datenbankgestützt und damit neustartfest |
-| `scheduler` | Hintergrundaufgaben in festen Intervallen |
-| `email-smtp` | SMTP-Transport für das E-Mail-Framework |
+| `scheduler` | Hintergrundaufgaben in festen Intervallen (in `fullstack` und `tenant` schon enthalten; für `api`) |
+| `email-smtp` | SMTP-Transport für das E-Mail-Framework (in `fullstack` und `tenant` schon enthalten; für `api`) |
 | `mcp` | Model-Context-Protocol-Server für KI-Agenten (nur Tenant-Template) |
 | `http2` | Klartext-HTTP/2 (h2c) neben HTTP/1 bereitstellen |
 | `static-files` / `security-headers` | Auslieferung statischer Dateien mit gehashten Asset-Namen / Security-Header und CSP-Builder, ohne Admin |
@@ -169,7 +170,7 @@ cargo rgo new shop --alias rgo
 
 ```toml
 [dependencies]
-rgo = { package = "rustango", version = "0.96", default-features = false, features = ["batteries"] }
+rgo = { package = "rustango", version = "0.97", default-features = false, features = ["batteries"] }
 
 [features]
 postgres = ["rgo/postgres"]
@@ -266,7 +267,7 @@ Die Dev- und Staging-Dateien setzen eine `[brand] tagline` von `dev` bzw. `stagi
 
 ### Einstellungen, die nicht von selbst wirken
 
-Nicht jeden Schlüssel liest das Framework. Schlüssel ohne Wirkung wurden in 0.62.0 entfernt (`[sso]`, `[auth.jwt] issuer` / `audience`, `[admin] primary_color` / `csrf_cookie_secure` / `session_timeout_minutes`); eine Datei oder `RUSTANGO__*`-Variable, die noch einen setzt, lädt nicht und nennt den Ersatz.
+Nicht jeden Schlüssel liest das Framework. Schlüssel ohne Wirkung wurden in 0.62.0 entfernt (`[sso]`, `[admin] primary_color` / `csrf_cookie_secure` / `session_timeout_minutes`); eine Datei oder `RUSTANGO__*`-Variable, die noch einen setzt, lädt nicht und nennt den Ersatz.
 
 | Schlüssel | Status |
 |---|---|

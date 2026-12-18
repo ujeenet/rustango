@@ -683,6 +683,7 @@ Felder, die Antworten zeigen und Bodies schreiben dürfen. Jede weitere Methode 
 | `read_only()` | Nur GET. |
 | `allow_anonymous()` | Schreibzugriffe ohne Codenamen sind gewollt; ohne es verweigern sie das Einhängen. |
 | `accept_forms()` | Liest auch urlencoded-Bodies (Standard: nur JSON, sonst `415`). |
+| `strict_bodies(true)` | Ein Schreib-Body (JSON oder Formular) mit unbekanntem oder schreibgeschütztem Schlüssel auf oberster Ebene ist ein `400`, der jeden Schlüssel nennt (Standard: ignoriert). Schlüssel in einem JSON-Feld werden nicht geprüft. |
 | `permissions(ViewSetPerms::default().with_list(…))` / `permissions_for_model::<T>()` | Codename-Gates pro Aktion; beide brauchen `tenancy`. |
 | `cursor_pagination("id")` / `cursor_pagination_desc("id")` | Keyset-Paginierung (überspringt `COUNT(*)`). Jede total geordnete NOT-NULL-Spalte: Integer, Timestamp, Datum, UUID oder String. |
 | `limit_offset_pagination()` | `?limit=&offset=`-Fensterung. |
@@ -693,6 +694,18 @@ Felder, die Antworten zeigen und Bodies schreiben dürfen. Jede weitere Methode 
 | `view_hook_scan_cap(n)` | Höchstens so viele Zeilen liest eine Liste für den `"view"`-Hook (Standard 2 000, im Admin 10 000; höchstens 100 000); darüber ist eine Seiten- oder Offset-Liste ein `400` (Cursor-Listen funktionieren weiter). Ein Serializer-Feld `nested` / `many` / `slug` auf eine Tabelle mit `view`-Hook lässt das Einhängen paniken, außer mit `skip_object_permissions()`; Queryset-Scopes gelten für die verwandten Zeilen. |
 | `router(prefix, pool)` | Tri-dialektfähig einbinden (PG / SQLite / MySQL). |
 | `tenant_router(prefix)` | *(Mandantenfähigkeit)* mit Mandantenauflösung pro Anfrage einbinden. |
+
+Mit `strict_bodies(true)` antwortet ein `POST {"title": "Hi", "titel": "x", "id": 9}`
+(`id` ist schreibgeschützt):
+
+```text
+400 {"error":"bad_request","message":"invalid input","status":400,
+     "details":{"titel":["unknown or read-only field"],"id":["unknown or read-only field"]}}
+```
+
+Jeder betroffene Schlüssel bekommt dieselbe Meldung, sodass eine Ablehnung nicht
+verrät, welche Spalten es gibt. Ein Schlüssel, den ein Codename sperrt, antwortet
+weiter mit `403`. Es arbeitet auf jedem Backend und in beiden Tenant-Modi gleich.
 
 ---
 
@@ -719,6 +732,18 @@ gefolgt von einem Vergleich (`created_at__date__gte=2026-01-01`). Kein Suffix = 
 Ein reines Datum auf einem Datetime-`__gte` / `__lte` deckt den ganzen UTC-Tag ab.
 
 Ein leerer Wert ist kein Filter. Ein unbekannter Lookup oder ein Wert, der sich nicht parsen lässt, ist ein `400`, das den Parameter nennt; ist ein `filter_backend` registriert, bleibt ein unbekannter Lookup dem Backend überlassen. Die LIKE-Lookups brauchen ein String-Feld. Felder, die nicht in `filter_fields` stehen, werden ignoriert.
+
+**JSON-Schlüsselpfade** — `filter_fields(&["data"])` öffnet keinen Schlüssel in `data`.
+Liste jeden Pfad mit dem JSON-Typ, in den sein Wert geparst wird:
+
+```rust
+.filter_json_paths(&[("data__status", JsonAs::String), ("data__count", JsonAs::Number)])
+```
+
+`?data__status=open`, `?data__count__gt=5` und `?data__count__in=1,2` filtern dann
+wie die [Schlüsselpfad-Lookups](orm.md#lookups-auf-schlüsselpfaden) des ORM. Nur der
+gelistete Pfad plus ein Lookup passt; ein tieferer Schlüssel ist kein Filter. Ein
+Wert, der sich nicht in den deklarierten Typ parsen lässt, ist ein `400`.
 
 **Suche** — `?search=term` durchsucht `search_fields` mit einem Groß-/Kleinschreibung-unabhängigen ODER.
 
@@ -891,7 +916,10 @@ eine solche Schicht vollständig: Lesen öffentlich, Schreiben mit Bearer-Token.
 fehlen in Seite und `count`, ab `view_hook_scan_cap` ist eine Seiten- oder
 Offset-Liste ein `400`: Queryset-Scope ergänzen oder Cursor-Paginierung nutzen). Queryset-Scopes schränken jedes Lesen und Schreiben ein; ein Schreiben, dessen Zeile sie verließe, ist ein `403`, ebenso ein Create oder Update, das der `view`-Hook verbergen würde. Hooks lesen die Zeile gesperrt in der Schreib-Transaktion; ein Credential eines anderen Mandanten ist ein `403`.
 `change` prüft nur die gespeicherte Zeile. `auth::object_permissions::Actor::of(&parts)`
-sagt einem Hook, wer fragt; ein Agent-Token ist nie Superuser.
+sagt einem Hook, wer fragt: ein Tenant-Benutzer (`TenantUser`: eine Tenant-Admin-Session
+oder ein Benutzer-Token), eine Session des reinen Admins (`AdminUser`, ihre ID eine
+Zeile von `rustango_admin_users`), ein Operator, ein Agent oder niemand. Ein Hook,
+der auf `Actor` matcht, braucht einen `AdminUser`-Arm. Ein Agent-Token ist nie Superuser.
 `rustango_api_keys`, `rustango_agents`, `rustango_agent_grants`, `rustango_operators`,
 `rustango_admin_users`, die Rechte-Tabellen
 (`rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles`, `rustango_user_permissions`)

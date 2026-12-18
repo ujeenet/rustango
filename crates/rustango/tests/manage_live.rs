@@ -57,9 +57,9 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    Some(sqlx::PgPool::connect(&url).await.unwrap())
+    Some(rustango::sql::PgPool::connect(&url).await.unwrap())
 }
 
 fn fresh_dir(label: &str) -> PathBuf {
@@ -72,7 +72,7 @@ fn fresh_dir(label: &str) -> PathBuf {
     p
 }
 
-async fn drop_schema(pool: &sqlx::PgPool, name: &str) {
+async fn drop_schema(pool: &rustango::sql::PgPool, name: &str) {
     let sql = format!(r#"DROP SCHEMA IF EXISTS "{name}" CASCADE"#);
     rustango::testkit::sql::query(&sql)
         .execute(pool)
@@ -398,7 +398,7 @@ async fn migrate_tenants_seeds_reserved_perms_in_a_database_mode_tenant() {
     let (out, res) = run(&pools, &url, &dir, &["migrate-tenants"]).await;
     res.unwrap_or_else(|e| panic!("{e}: {out}"));
 
-    let tenant = sqlx::PgPool::connect(&tenant_url).await.unwrap();
+    let tenant = rustango::sql::PgPool::connect(&tenant_url).await.unwrap();
     let (seeded,): (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM rustango_permissions WHERE codename = 'auth.access_admin'",
     )

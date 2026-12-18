@@ -14,14 +14,14 @@ use axum::extract::ConnectInfo;
 use axum::http::{header, Request, StatusCode};
 use rustango::admin::{AdminUser, Builder};
 use rustango::auth::signed_cookie::SessionSecret;
-use rustango::sql::{sqlx, FetcherPool as _, Pool};
+use rustango::sql::{FetcherPool as _, Pool};
 use tower::ServiceExt as _;
 
 const CSRF: &str = "cccccccccccccccccccccccccccccccc";
 
 async fn pool() -> Option<Pool> {
     let url = std::env::var("MYSQL_TEST_URL").ok()?;
-    let p = sqlx::MySqlPool::connect(&url)
+    let p = rustango::sql::MySqlPool::connect(&url)
         .await
         .expect("MYSQL_TEST_URL");
     // Test-only DDL: reset the tables the admin creates on first use.

@@ -304,6 +304,15 @@ pub struct DatabaseSettings {
     /// With the ping off, ping a connection idle at least this many
     /// seconds before handing it out. `None` means 30.
     pub pool_idle_ping_secs: Option<u64>,
+    /// SQLite `synchronous`: `"off"`, `"normal"`, `"full"` or `"extra"`.
+    /// `None` means `"normal"` under WAL; see [`crate::sql::PoolTuning::sqlite_synchronous`].
+    pub sqlite_synchronous: Option<crate::sql::SqliteSynchronous>,
+    /// Keep SQLite's memory statistics on. `None` means off: each allocation
+    /// then skips a process-wide lock.
+    pub sqlite_memory_stats: Option<bool>,
+    /// Milliseconds between WAL checkpoints of a file-backed SQLite pool;
+    /// `0` turns them off. `None` means 1000.
+    pub sqlite_checkpoint_ms: Option<u64>,
 }
 
 impl DatabaseSettings {
@@ -323,6 +332,11 @@ impl DatabaseSettings {
             max_lifetime: self.pool_max_lifetime_secs.map(Duration::from_secs),
             test_before_acquire: self.pool_test_before_acquire.unwrap_or(false),
             idle_ping_after: self.pool_idle_ping_secs.map(Duration::from_secs),
+            sqlite_synchronous: self.sqlite_synchronous,
+            sqlite_memory_stats: self.sqlite_memory_stats.unwrap_or(false),
+            sqlite_checkpoint: self
+                .sqlite_checkpoint_ms
+                .map(crate::sql::SqliteCheckpoint::from_millis),
         }
     }
 }
@@ -814,11 +828,17 @@ pub struct JwtSettings {
     pub access_ttl_secs: Option<u64>,
     /// Refresh-token TTL in seconds. Default `604800` (7 days).
     pub refresh_ttl_secs: Option<u64>,
+    /// `iss` written into every token and required on verify. Unset: none.
+    pub issuer: Option<String>,
+    /// `aud` written into every token and required on verify. Unset: none.
+    pub audience: Option<String>,
 }
 
 with_setters!(JwtSettings {
     with_access_ttl_secs => access_ttl_secs: Option<u64>,
     with_refresh_ttl_secs => refresh_ttl_secs: Option<u64>,
+    with_issuer => issuer: Option<String>,
+    with_audience => audience: Option<String>,
 });
 
 /// Display strings for the operator console, and the plain admin's
@@ -876,7 +896,8 @@ with_setters!(BrandSettings {
     with_theme_mode => theme_mode: Option<String>,
 });
 
-/// `[errors]`: HTML pages for 4xx/5xx responses. Read by `Cli` and
+/// `[errors]`: HTML pages for 4xx/5xx responses, and the body format of
+/// framework errors. Read by `Cli` and
 /// `rustango::http::error_pages::ErrorPagesLayer::from_settings`.
 ///
 /// ```toml
@@ -884,6 +905,7 @@ with_setters!(BrandSettings {
 /// enabled = true             # default false
 /// templates = "templates"    # template root holding errors/404.html etc.
 /// htmx_target = "#flash"     # HX-Retarget for htmx errors; "" sends none
+/// format = "problem"         # "rustango" (default) or "problem"
 /// ```
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
@@ -895,12 +917,16 @@ pub struct ErrorsSettings {
     pub templates: Option<String>,
     /// CSS selector htmx errors are swapped into. Default `"#flash"`.
     pub htmx_target: Option<String>,
+    /// Body format of framework errors: `"rustango"` (default) or
+    /// `"problem"` (RFC 7807). Another value refuses boot.
+    pub format: Option<String>,
 }
 
 with_setters!(ErrorsSettings {
     with_enabled => enabled: Option<bool>,
     with_templates => templates: Option<String>,
     with_htmx_target => htmx_target: Option<String>,
+    with_format => format: Option<String>,
 });
 
 /// Security headers, CSP and CORS. The defaults match
@@ -1191,6 +1217,9 @@ impl std::fmt::Debug for DatabaseSettings {
             .field("pool_max_lifetime_secs", &self.pool_max_lifetime_secs)
             .field("pool_test_before_acquire", &self.pool_test_before_acquire)
             .field("pool_idle_ping_secs", &self.pool_idle_ping_secs)
+            .field("sqlite_synchronous", &self.sqlite_synchronous)
+            .field("sqlite_memory_stats", &self.sqlite_memory_stats)
+            .field("sqlite_checkpoint_ms", &self.sqlite_checkpoint_ms)
             .finish()
     }
 }
@@ -1273,6 +1302,44 @@ mod tests {
         assert_eq!(
             set.pool_tuning().idle_ping_after,
             Some(std::time::Duration::from_secs(90))
+        );
+    }
+
+    /// `[database].sqlite_synchronous` reaches the tuning; junk fails the parse.
+    #[test]
+    fn sqlite_synchronous_parses_into_the_tuning() {
+        use crate::sql::SqliteSynchronous;
+        let unset: DatabaseSettings = toml::from_str("").expect("valid TOML");
+        assert_eq!(unset.pool_tuning().sqlite_synchronous, None);
+        let set: DatabaseSettings =
+            toml::from_str("sqlite_synchronous = \"full\"").expect("valid TOML");
+        assert_eq!(
+            set.pool_tuning().sqlite_synchronous,
+            Some(SqliteSynchronous::Full)
+        );
+        assert!(toml::from_str::<DatabaseSettings>("sqlite_synchronous = \"fast\"").is_err());
+    }
+
+    /// The SQLite memory-statistics and checkpoint keys reach the tuning.
+    #[test]
+    fn sqlite_memory_stats_and_checkpoint_parse_into_the_tuning() {
+        use crate::sql::SqliteCheckpoint;
+        use std::time::Duration;
+        let unset: DatabaseSettings = toml::from_str("").expect("valid TOML");
+        assert!(!unset.pool_tuning().sqlite_memory_stats);
+        assert_eq!(unset.pool_tuning().sqlite_checkpoint, None);
+        let set: DatabaseSettings =
+            toml::from_str("sqlite_memory_stats = true\nsqlite_checkpoint_ms = 250")
+                .expect("valid TOML");
+        assert!(set.pool_tuning().sqlite_memory_stats);
+        assert_eq!(
+            set.pool_tuning().sqlite_checkpoint,
+            Some(SqliteCheckpoint::Every(Duration::from_millis(250)))
+        );
+        let off: DatabaseSettings = toml::from_str("sqlite_checkpoint_ms = 0").expect("valid TOML");
+        assert_eq!(
+            off.pool_tuning().sqlite_checkpoint,
+            Some(SqliteCheckpoint::Off)
         );
     }
 

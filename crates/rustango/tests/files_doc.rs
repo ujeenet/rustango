@@ -333,7 +333,7 @@ async fn the_avatar_example_saves_the_key_and_replaces_the_old_file() {
     use rustango::storage::BoxedStorage;
     use tower::ServiceExt as _;
 
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+    let pool = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await

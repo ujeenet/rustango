@@ -470,6 +470,8 @@ pub use row_to_json::row_to_json;
 pub use row_to_json::row_to_json_my;
 #[cfg(feature = "sqlite")]
 pub use row_to_json::row_to_json_sqlite;
+#[cfg(feature = "dyn_models")]
+pub(crate) use row_to_json::rows_as_json_strict_on;
 pub(crate) use row_to_json::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
 pub use row_to_json::{select_one_row_as_json, select_rows_as_json};
 #[cfg(any(feature = "admin", feature = "template_views"))]
@@ -2163,7 +2165,7 @@ pub(crate) async fn truncate_tx(
     model: &'static crate::core::ModelSchema,
     mode: TruncateMode,
 ) -> Result<u64, ExecError> {
-    refuse_temp(model)?;
+    truncate_refused(model, mode)?;
     let table = model.table;
     // A plain truncate is a `DELETE` through the writer: a `schema = "…"`
     // model names its own table there, and a shared name stays read-only.
@@ -2172,10 +2174,7 @@ pub(crate) async fn truncate_tx(
             let all = DeleteQuery::new(model, crate::core::WhereExpr::And(Vec::new()));
             Some(tx.render(|d| d.compile_delete(&all))?)
         }
-        TruncateMode::Cascade => {
-            refuse_qualified(model, "truncate_cascade")?;
-            None
-        }
+        TruncateMode::Cascade => None,
     };
     for link in crate::sql::m2m::generic_m2m_truncate_links(table) {
         let stmt = tx.render(|d| d.compile_delete(&link))?;
@@ -2227,6 +2226,19 @@ pub async fn truncate(
 
 /// A pool has no temp table: refuse before a raw-name statement could hit
 /// a real table of the same name.
+/// A truncate `model` can never run; checked before a transaction opens,
+/// since a dropped pool transaction discards its connection.
+pub(crate) fn truncate_refused(
+    model: &'static crate::core::ModelSchema,
+    mode: TruncateMode,
+) -> Result<(), ExecError> {
+    refuse_temp(model)?;
+    match mode {
+        TruncateMode::Plain => Ok(()),
+        TruncateMode::Cascade => refuse_qualified(model, "truncate_cascade"),
+    }
+}
+
 fn refuse_temp(model: &'static crate::core::ModelSchema) -> Result<(), ExecError> {
     if model.temporary {
         return Err(crate::sql::TempTableError::OnWrongConnection { table: model.table }.into());
@@ -2271,6 +2283,7 @@ async fn run_truncate(
     model: &'static crate::core::ModelSchema,
     mode: TruncateMode,
 ) -> Result<u64, ExecError> {
+    truncate_refused(model, mode)?;
     let mut tx = write_tx(pool).await?;
     let affected = truncate_tx(&mut tx, model, mode).await?;
     tx.commit()
@@ -3778,7 +3791,7 @@ mod pool_dispatch_tests {
     #[cfg(feature = "mysql")]
     #[tokio::test]
     async fn mysql_pool_dispatch_uses_mysql_dialect() {
-        let my = sqlx::mysql::MySqlPoolOptions::new()
+        let my = crate::sql::MySqlPoolOptions::new()
             .max_connections(1)
             .connect_lazy("mysql://user:pass@localhost:1/none")
             .unwrap();
@@ -3793,7 +3806,7 @@ mod pool_dispatch_tests {
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn postgres_pool_dispatch_uses_postgres_dialect() {
-        let pg = sqlx::postgres::PgPoolOptions::new()
+        let pg = crate::sql::PgPoolOptions::new()
             .max_connections(1)
             .connect_lazy("postgres://localhost:1/none")
             .unwrap();
