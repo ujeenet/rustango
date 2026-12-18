@@ -2,6 +2,7 @@
     feature = "tenancy",
     feature = "sessions",
     feature = "sqlite",
+    feature = "cache-page",
     feature = "testkit"
 ))]
 //! One `RequestTenant` per request, on its own host and under apex +

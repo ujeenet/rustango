@@ -18,8 +18,10 @@ use std::time::{Duration, Instant};
 
 use axum::{routing::get, Extension, Router};
 use rustango::email::{BoxedMailer, Email, FileMailer};
+#[cfg(feature = "tenancy")]
+use rustango::jobs::TenantJobs;
 use rustango::jobs::{
-    DatabaseJobQueue, Job, JobCtx, JobError, JobQueue, JobRegistry, JobSink, JobsInit, TenantJobs,
+    DatabaseJobQueue, Job, JobCtx, JobError, JobQueue, JobRegistry, JobSink, JobsInit,
 };
 use rustango::manage::Cli;
 use serde::{Deserialize, Serialize};
@@ -122,11 +124,13 @@ async fn child() {
     let mailer: BoxedMailer = Arc::new(FileMailer::new(out.join("mail")));
     let _ = GIVEN.set(mailer.clone());
     let tenancy = mode == "tenancy";
-    let routes = Router::new()
-        .route(
-            "/tenant-jobs",
-            get(|Extension(_): Extension<TenantJobs>| async { "present" }),
-        )
+    let routes = Router::new();
+    #[cfg(feature = "tenancy")]
+    let routes = routes.route(
+        "/tenant-jobs",
+        get(|Extension(_): Extension<TenantJobs>| async { "present" }),
+    );
+    let routes = routes
         .route(
             "/send",
             get(|Extension(q): Extension<Arc<Logged>>| async move {
@@ -155,6 +159,7 @@ async fn child() {
         .migrate_on_boot(false)
         .mailer(mailer)
         .on_shutdown(move || async move { append(&log, "hook") });
+    #[cfg(feature = "tenancy")]
     let cli = if tenancy {
         cli.tenancy()
             .tenant_jobs(TenantJobs::new())
@@ -162,6 +167,8 @@ async fn child() {
     } else {
         cli.jobs(move |init| build(init, queue_log)).api(routes)
     };
+    #[cfg(not(feature = "tenancy"))]
+    let cli = cli.jobs(move |init| build(init, queue_log)).api(routes);
     if let Err(e) = cli.run_with_args(vec!["runserver".into()]).await {
         eprintln!("{e}");
         std::process::exit(3);
@@ -271,6 +278,7 @@ async fn case(backend: rustango::testkit::matrix::Backend, mode: &str) {
         return;
     };
     // A tenancy server resolves hosts against an empty registry.
+    #[cfg(feature = "tenancy")]
     if mode == "tenancy" {
         let pool = rustango::sql::Pool::connect(&url).await.unwrap();
         // Another suite's hosts reference the orgs table: drop them first.

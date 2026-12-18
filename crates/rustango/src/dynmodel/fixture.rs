@@ -18,6 +18,8 @@ pub(crate) struct Pair {
 
 /// Every pair this build can make here; arms without a server skip.
 pub(crate) async fn pairs(test: &str) -> Vec<Pair> {
+    // Nothing is pushed on a MySQL-only build.
+    #[allow(unused_mut)]
     let mut out = Vec::new();
     #[cfg(feature = "sqlite")]
     out.push(untagged_sqlite().await);
