@@ -248,13 +248,19 @@ pub fn resolve_url(
     spec: &str,
     params: &std::collections::HashMap<&str, String>,
 ) -> Result<String, crate::http::urls::ReverseError> {
+    match same_site_url(spec) {
+        Some(url) => Ok(url),
+        None => crate::http::urls::reverse(spec, params),
+    }
+}
+
+/// `spec` as a same-site URL, or `None` when [`resolve_url`] reads it as a
+/// route name; an off-site URL is never same-site.
+pub(crate) fn same_site_url(spec: &str) -> Option<String> {
     if spec.starts_with("./") || spec.starts_with("../") {
-        return Ok(spec.to_owned());
+        return Some(spec.to_owned());
     }
-    if let Some(path) = crate::auth::decorators::safe_next(spec) {
-        return Ok(path);
-    }
-    crate::http::urls::reverse(spec, params)
+    crate::auth::decorators::safe_next(spec)
 }
 
 /// Resolve a route name and params into a URL and return a `302 Found`

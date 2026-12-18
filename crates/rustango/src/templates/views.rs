@@ -534,6 +534,8 @@ macro_rules! cbv_setters {
     (@one success_url) => {
         /// URL the browser is redirected to after a successful POST.
         /// Default `/`. Typical: the list view's URL (`/posts`).
+        /// `CreateView`, `UpdateView` and `DeleteView` also take a
+        /// `register_url!` name, checked when the router is built.
         #[must_use]
         pub fn success_url(mut self, url: impl Into<String>) -> Self {
             self.success_url = url.into();
@@ -1857,8 +1859,10 @@ impl DeleteView {
     pub fn router(self, prefix: &str, tera: Arc<Tera>, pool: Pool) -> Router<()> {
         self.refuse_credentials("DeleteView");
         let (schema, access) = (self.schema, self.access.clone());
+        let success = SuccessTarget::new(&self.success_url, schema, "DeleteView", true);
         let state = Arc::new(DeleteViewState {
             vs: self,
+            success,
             tera,
             pool: pool.clone(),
         });
@@ -1887,7 +1891,12 @@ impl DeleteView {
     pub fn tenant_router(self, prefix: &str, tera: Arc<Tera>) -> Router<()> {
         self.refuse_credentials("DeleteView");
         let (schema, access) = (self.schema, self.access.clone());
-        let state = Arc::new(TenantDeleteViewState { vs: self, tera });
+        let success = SuccessTarget::new(&self.success_url, schema, "DeleteView", true);
+        let state = Arc::new(TenantDeleteViewState {
+            vs: self,
+            success,
+            tera,
+        });
         let path = mount_path(prefix, "/{pk}/delete");
         let router = csrf_protected(
             Router::new()
@@ -1905,6 +1914,7 @@ impl DeleteView {
 #[derive(Clone)]
 struct DeleteViewState {
     vs: DeleteView,
+    success: SuccessTarget,
     tera: Arc<Tera>,
     pool: Pool,
 }
@@ -1941,11 +1951,16 @@ async fn handle_delete_submit(
     parts: Parts,
     Path(pk): Path<String>,
 ) -> Response {
-    delete_submit(&state.vs, &state.pool, &parts, &pk).await
+    delete_submit((&state.vs, &state.success), &state.pool, &parts, &pk).await
 }
 
 /// The DeleteView POST shared by the static and tenant routers.
-async fn delete_submit(vs: &DeleteView, pool: &Pool, parts: &Parts, pk: &str) -> Response {
+async fn delete_submit(
+    (vs, success): (&DeleteView, &SuccessTarget),
+    pool: &Pool,
+    parts: &Parts,
+    pk: &str,
+) -> Response {
     let Some(pk_field) = vs.schema.primary_key() else {
         return template_error(&format!(
             "model `{}` has no primary key — DeleteView can't delete by PK",
@@ -1982,15 +1997,9 @@ async fn delete_submit(vs: &DeleteView, pool: &Pool, parts: &Parts, pk: &str) ->
     };
     match deleted {
         Ok(0) => not_found(),
-        Ok(_) => {
-            // Note: typically `{pk}` in a delete success_url
-            // doesn't make sense — the row is gone. We support it
-            // anyway for symmetry with Create/Update; users with
-            // soft-delete models might want to redirect to the
-            // tombstone page.
-            let target = substitute_pk(&vs.success_url, pk);
-            axum::response::Redirect::to(&target).into_response()
-        }
+        // `{pk}` still fills after a delete: a soft-delete model may
+        // redirect to its tombstone page.
+        Ok(_) => success.after_write(pk),
         Err(e) => delete_failed(&e),
     }
 }
@@ -2132,7 +2141,7 @@ impl CreateView {
         let state = Arc::new(FormViewState {
             schema: self.schema,
             template: self.template.clone(),
-            success_url: self.success_url.clone(),
+            success: SuccessTarget::new(&self.success_url, self.schema, "CreateView", false),
             fields: self.fields.clone(),
             context_fields: Vec::new(),
             tera,
@@ -2166,7 +2175,7 @@ impl CreateView {
         let state = Arc::new(TenantFormViewState {
             schema: self.schema,
             template: self.template,
-            success_url: self.success_url,
+            success: SuccessTarget::new(&self.success_url, self.schema, "CreateView", false),
             fields: self.fields,
             context_fields: Vec::new(),
             tera,
@@ -2301,7 +2310,7 @@ impl UpdateView {
         let state = Arc::new(FormViewState {
             schema: self.schema,
             template: self.template.clone(),
-            success_url: self.success_url.clone(),
+            success: SuccessTarget::new(&self.success_url, self.schema, "UpdateView", true),
             fields: self.fields.clone(),
             context_fields: self.context_fields.clone(),
             tera,
@@ -2335,7 +2344,7 @@ impl UpdateView {
         let state = Arc::new(TenantFormViewState {
             schema: self.schema,
             template: self.template,
-            success_url: self.success_url,
+            success: SuccessTarget::new(&self.success_url, self.schema, "UpdateView", true),
             fields: self.fields,
             context_fields: self.context_fields,
             tera,
@@ -2377,7 +2386,7 @@ pub type Validator =
 struct FormViewState {
     schema: &'static ModelSchema,
     template: String,
-    success_url: String,
+    success: SuccessTarget,
     fields: Vec<String>,
     /// [`UpdateView::context_fields`]; empty on a CreateView.
     context_fields: Vec<String>,
@@ -2507,7 +2516,7 @@ fn field_type_label(ty: crate::core::FieldType) -> &'static str {
 /// Substitute the `{pk}` placeholder in a `success_url` with a
 /// known PK string. Used by `UpdateView` / `DeleteView` where the
 /// PK is already in scope from the URL path — no row read
-/// required. The `CreateView` equivalent is [`fill_success_url`],
+/// required. The `CreateView` equivalent is [`saved_values`],
 /// which reads the saved row.
 ///
 /// No-op when the placeholder isn't present.
@@ -2519,16 +2528,15 @@ fn substitute_pk(template: &str, pk: &str) -> String {
     crate::http::url_codec::fill_pk_segment(template, pk)
 }
 
-/// `template` filled from the saved row: `{pk}` and the PK as written (not
+/// Each placeholder's value on the saved row: the PK as written (not
 /// `MySQL`'s `LAST_INSERT_ID()` for a client-set one), every other
 /// field read back by PK, so each type decodes as its backend stores it.
-async fn fill_success_url(
+async fn saved_values<'t>(
     pool: &Pool,
-    template: &str,
-    fields: &[(&str, &'static crate::core::FieldSchema)],
+    fields: &[(&'t str, &'static crate::core::FieldSchema)],
     query: &crate::core::InsertQuery,
     row: &crate::sql::InsertReturningPool,
-) -> Result<String, String> {
+) -> Result<Vec<(&'t str, String)>, String> {
     let schema = query.model;
     let pk_field = schema
         .primary_key()
@@ -2548,7 +2556,7 @@ async fn fill_success_url(
             .map_err(|e| e.to_string())?
             .ok_or("the saved row cannot be read back")?
     };
-    let mut out = template.to_owned();
+    let mut out = Vec::with_capacity(fields.len());
     for (name, field) in fields {
         let v = if field.primary_key {
             pk.to_display_string()
@@ -2561,12 +2569,118 @@ async fn fill_success_url(
                 Some(other) => other.to_string(),
             }
         };
-        out = out.replace(
-            &format!("{{{name}}}"),
-            &crate::http::url_codec::url_encode(&v),
-        );
+        out.push((*name, v));
     }
     Ok(out)
+}
+
+/// Where a write view redirects after a POST, checked when its router is built.
+#[derive(Clone, Debug)]
+enum SuccessTarget {
+    /// A same-site path; its placeholders are filled as they always were.
+    Path(String),
+    /// A `register_url!` name, with the field that fills each of its params.
+    Route {
+        name: String,
+        params: Vec<(&'static str, &'static FieldSchema)>,
+    },
+}
+
+impl SuccessTarget {
+    /// `spec` read as [`resolve_url`](crate::http::shortcuts::resolve_url)
+    /// does: a same-site path, else a route name.
+    ///
+    /// # Panics
+    /// On a name no `register_url!` holds, or a param the view cannot fill:
+    /// after an update or delete (`pk_only`) only the primary key is known.
+    fn new(spec: &str, schema: &'static ModelSchema, view: &str, pk_only: bool) -> Self {
+        if crate::http::shortcuts::same_site_url(spec).is_some() {
+            return Self::Path(spec.to_owned());
+        }
+        let keys = crate::http::urls::route_params(spec)
+            .unwrap_or_else(|e| panic!("{view} success_url `{spec}` is no same-site path: {e}"));
+        let params: Vec<_> = keys
+            .into_iter()
+            .map(|key| {
+                let field = placeholder_field(schema, key).filter(|f| !pk_only || f.primary_key);
+                let field = field.unwrap_or_else(|| {
+                    let known = if pk_only {
+                        "`{pk}` or `{id}` (the primary key)"
+                    } else {
+                        "a field"
+                    };
+                    panic!(
+                        "{view} success_url `{spec}`: `{{{key}}}` must be {known} of `{}`",
+                        schema.table
+                    )
+                });
+                (key, field)
+            })
+            .collect();
+        assert!(
+            params.is_empty() || schema.primary_key().is_some(),
+            "{view} success_url `{spec}` needs a primary key on `{}` to fill its params",
+            schema.table
+        );
+        Self::Route {
+            name: spec.to_owned(),
+            params,
+        }
+    }
+
+    /// The fields to read back after an insert.
+    fn fields<'a>(
+        &'a self,
+        schema: &'static ModelSchema,
+    ) -> Result<Vec<(&'a str, &'static FieldSchema)>, String> {
+        match self {
+            Self::Path(t) => success_url_fields(t, schema),
+            Self::Route { params, .. } => Ok(params.clone()),
+        }
+    }
+
+    /// The URL with each param's value; a route reverses (and encodes) them.
+    fn fill(&self, values: &[(&str, String)]) -> Result<String, String> {
+        match self {
+            Self::Path(t) => {
+                let mut out = t.clone();
+                for (name, v) in values {
+                    let encoded = crate::http::url_codec::url_encode(v);
+                    out = out.replace(&format!("{{{name}}}"), &encoded);
+                }
+                Ok(out)
+            }
+            Self::Route { name, .. } => {
+                let params = values.iter().map(|(k, v)| (*k, v.clone())).collect();
+                crate::http::urls::reverse(name, &params).map_err(|e| e.to_string())
+            }
+        }
+    }
+
+    /// The redirect after an update or delete, where only the PK is known.
+    fn after_write(&self, pk: &str) -> Response {
+        let url = match self {
+            Self::Path(t) => Ok(substitute_pk(t, pk)),
+            Self::Route { params, .. } => {
+                let values: Vec<_> = params.iter().map(|(k, _)| (*k, pk.to_owned())).collect();
+                self.fill(&values)
+            }
+        };
+        match url {
+            Ok(url) => axum::response::Redirect::to(&url).into_response(),
+            Err(e) => template_error(&format!("success_url: {e}")),
+        }
+    }
+}
+
+/// The field a `success_url` `{name}` reads: `{pk}` is the primary key, and so
+/// is `{id}` on a model with no `id` field.
+fn placeholder_field(schema: &'static ModelSchema, name: &str) -> Option<&'static FieldSchema> {
+    match name {
+        "pk" => schema.primary_key(),
+        "id" => schema.field("id").or_else(|| schema.primary_key()),
+        _ => schema.field(name),
+    }
 }
 
 /// Where a create goes when its `success_url` cannot be filled: the path
@@ -2617,19 +2731,14 @@ fn success_url_fields<'t>(
 ) -> Result<Vec<(&'t str, &'static crate::core::FieldSchema)>, String> {
     let mut out = Vec::new();
     for name in parse_success_url_placeholders(template) {
-        let field = if name == "pk" {
-            schema.primary_key().ok_or_else(|| {
-                "success_url contains `{pk}` placeholder but the model has no primary key"
-                    .to_owned()
-            })?
-        } else {
-            schema.field(name).ok_or_else(|| {
-                format!(
-                    "success_url placeholder `{{{name}}}` does not match any field on `{}`",
-                    schema.table
-                )
-            })?
-        };
+        let field = placeholder_field(schema, name).ok_or_else(|| match name {
+            "pk" => "success_url contains `{pk}` placeholder but the model has no primary key"
+                .to_owned(),
+            _ => format!(
+                "success_url placeholder `{{{name}}}` does not match any field on `{}`",
+                schema.table
+            ),
+        })?;
         out.push((name, field));
     }
     if !out.is_empty() && schema.primary_key().is_none() {
@@ -2707,7 +2816,7 @@ async fn handle_create_post(
     match create_insert(
         (&state.pool, &parts),
         state.schema,
-        &state.success_url,
+        &state.success,
         columns,
         values,
     )
@@ -2757,14 +2866,15 @@ fn delete_failed(e: &crate::sql::ExecError) -> Response {
 async fn create_insert(
     (pool, parts): (&Pool, &Parts),
     schema: &'static ModelSchema,
-    success_url: &str,
+    success: &SuccessTarget,
     columns: Vec<&'static str>,
     values: Vec<SqlValue>,
 ) -> Result<String, WriteFailed> {
     let check = WrittenCheck::created(schema, parts).map_err(WriteFailed::Error)?;
     hidden_fk((pool, None, parts), schema, (&columns, &values), None).await?;
     // Placeholders are checked now; their values are read after the write.
-    let fields = success_url_fields(success_url, schema)
+    let fields = success
+        .fields(schema)
         .map_err(|e| WriteFailed::Error(template_error(&e)))?;
     // An audited create needs the new PK for its audit row (#1821).
     let audited_pk = schema
@@ -2807,22 +2917,30 @@ async fn create_insert(
             .map(Some)
     };
     match result {
-        Ok(Some(row)) if !fields.is_empty() => {
-            // The row is saved: a failure here must not 500 into a re-submit.
-            match fill_success_url(pool, success_url, &fields, &insert_q, &row).await {
-                Ok(url) => Ok(url),
-                Err(e) => {
+        Ok(row) => {
+            let values = match row.filter(|_| !fields.is_empty()) {
+                Some(row) => saved_values(pool, &fields, &insert_q, &row).await,
+                None => Ok(Vec::new()),
+            };
+            match (values.and_then(|v| success.fill(&v)), success) {
+                (Ok(url), _) => Ok(url),
+                // The row is saved: a path does not 500 into a re-submit.
+                (Err(e), SuccessTarget::Path(t)) => {
                     tracing::warn!(
                         target: "rustango::template_views",
                         table = schema.table,
                         error = %e,
                         "success_url not filled after the insert; redirecting to its fixed part"
                     );
-                    Ok(success_url_fallback(success_url))
+                    Ok(success_url_fallback(t))
+                }
+                // A name has no fixed part to fall back to.
+                (Err(e), SuccessTarget::Route { name, .. }) => {
+                    let msg = format!("success_url `{name}` not filled after the insert: {e}");
+                    Err(WriteFailed::Error(template_error(&msg)))
                 }
             }
         }
-        Ok(_) => Ok(success_url.to_owned()),
         Err(e) if e.is_unique_violation() => Err(WriteFailed::Refused(
             duplicate_errors(
                 pool,
@@ -3098,10 +3216,7 @@ async fn handle_update_post(
     let at = (&state.pool, &parts);
     match update_row(at, state.schema, columns, values, (pk_field, key)).await {
         Ok(0) => not_found(),
-        Ok(_) => {
-            let target = substitute_pk(&state.success_url, &pk);
-            axum::response::Redirect::to(&target).into_response()
-        }
+        Ok(_) => state.success.after_write(&pk),
         Err(WriteFailed::Refused(errors)) => {
             state
                 .page()
@@ -5192,6 +5307,7 @@ mod tenant {
     #[derive(Clone)]
     pub(super) struct TenantDeleteViewState {
         pub(super) vs: DeleteView,
+        pub(super) success: super::SuccessTarget,
         pub(super) tera: Arc<Tera>,
     }
 
@@ -5229,7 +5345,7 @@ mod tenant {
         Path(pk): Path<String>,
         t: TenantScope,
     ) -> Response {
-        super::delete_submit(&state.vs, t.pool(), &parts, &pk).await
+        super::delete_submit((&state.vs, &state.success), t.pool(), &parts, &pk).await
     }
 
     // ---------- CreateView / UpdateView ----------
@@ -5238,7 +5354,7 @@ mod tenant {
     pub(super) struct TenantFormViewState {
         pub(super) schema: &'static ModelSchema,
         pub(super) template: String,
-        pub(super) success_url: String,
+        pub(super) success: super::SuccessTarget,
         pub(super) fields: Vec<String>,
         pub(super) context_fields: Vec<String>,
         pub(super) tera: Arc<Tera>,
@@ -5293,7 +5409,7 @@ mod tenant {
         let insert = super::create_insert(
             (t.pool(), &parts),
             state.schema,
-            &state.success_url,
+            &state.success,
             columns,
             values,
         );
@@ -5357,10 +5473,7 @@ mod tenant {
         let at = (t.pool(), &parts);
         match super::update_row(at, state.schema, columns, values, (pk_field, key)).await {
             Ok(0) => not_found(),
-            Ok(_) => {
-                let target = super::substitute_pk(&state.success_url, &pk);
-                axum::response::Redirect::to(&target).into_response()
-            }
+            Ok(_) => state.success.after_write(&pk),
             Err(super::WriteFailed::Refused(errors)) => {
                 let page = state.page();
                 page.rerender_update(t.pool(), &pk, &form, &errors, &parts)
@@ -6427,7 +6540,7 @@ mod tests {
     }
 
     /// `substitute_pk` is the simpler sibling of
-    /// `fill_success_url` — used by Update/DeleteView where
+    /// `saved_values` — used by Update/DeleteView where
     /// the PK is already in scope from the URL.
     #[test]
     fn substitute_pk_replaces_placeholder() {
@@ -6503,6 +6616,54 @@ mod tests {
         let err = success_url_fields("/posts/{nope}", s).unwrap_err();
         assert!(err.contains("`{nope}`"), "got: {err}");
         assert!(err.contains("posts"), "got: {err}");
+    }
+
+    crate::register_url!("__test_tv_post", "/p/{id}");
+    crate::register_url!("__test_tv_post_title", "/p/{pk}/{title}");
+
+    /// A path stays a path; anything else must be a registered name.
+    #[test]
+    fn success_target_reads_a_path_or_a_name() {
+        let s = schema_two_fields();
+        let path = SuccessTarget::new("/posts/{pk}", s, "CreateView", false);
+        assert!(matches!(path, SuccessTarget::Path(ref p) if p == "/posts/{pk}"));
+        let route = SuccessTarget::new("__test_tv_post_title", s, "CreateView", false);
+        let fields = route.fields(s).unwrap();
+        let cols: Vec<_> = fields.iter().map(|(k, f)| (*k, f.column)).collect();
+        assert_eq!(cols, vec![("pk", "id"), ("title", "title")]);
+        let values = [("pk", "7".to_owned()), ("title", "a b/c".to_owned())];
+        assert_eq!(route.fill(&values).unwrap(), "/p/7/a%20b%2Fc");
+    }
+
+    #[test]
+    #[should_panic(expected = "no URL registered for name `__test_tv_nope`")]
+    fn success_target_refuses_an_unknown_name() {
+        SuccessTarget::new("__test_tv_nope", schema_two_fields(), "CreateView", false);
+    }
+
+    #[test]
+    #[should_panic(expected = "no URL registered")]
+    fn success_target_refuses_an_off_site_url() {
+        SuccessTarget::new("//evil.example/x", schema_two_fields(), "CreateView", false);
+    }
+
+    /// After an update only the URL's PK is known.
+    #[test]
+    #[should_panic(expected = "`{title}` must be `{pk}` or `{id}`")]
+    fn update_success_target_takes_only_the_pk() {
+        SuccessTarget::new(
+            "__test_tv_post_title",
+            schema_two_fields(),
+            "UpdateView",
+            true,
+        );
+    }
+
+    #[test]
+    fn update_success_target_fills_the_pk_by_name() {
+        let t = SuccessTarget::new("__test_tv_post", schema_two_fields(), "UpdateView", true);
+        let resp = t.after_write("4 2");
+        assert_eq!(resp.headers()["location"], "/p/4%202");
     }
 
     /// An unfilled `success_url` falls back to its fixed part, never a 500.

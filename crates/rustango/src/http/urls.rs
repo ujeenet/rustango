@@ -167,11 +167,40 @@ pub fn duplicates() -> Vec<&'static str> {
 /// - [`ReverseError::MissingParam`] if a placeholder has no value.
 /// - [`ReverseError::UnexpectedParam`] if `params` has an extra key.
 pub fn reverse(name: &str, params: &HashMap<&str, String>) -> Result<String, ReverseError> {
-    let route = inventory::iter::<NamedRoute>
+    substitute(name, route(name)?.pattern, params)
+}
+
+/// The route `name` resolves to: the first registered, as [`duplicates`] warns.
+fn route(name: &str) -> Result<&'static NamedRoute, ReverseError> {
+    inventory::iter::<NamedRoute>
         .into_iter()
         .find(|r| r.name == name)
-        .ok_or_else(|| ReverseError::UnknownName(name.to_owned()))?;
-    substitute(name, route.pattern, params)
+        .ok_or_else(|| ReverseError::UnknownName(name.to_owned()))
+}
+
+/// The param keys [`reverse`] needs for `name`, in pattern order.
+#[cfg(feature = "template_views")]
+pub(crate) fn route_params(name: &str) -> Result<Vec<&'static str>, ReverseError> {
+    let mut rest = route(name)?.pattern;
+    let mut out = Vec::new();
+    while let Some(start) = rest.find('{') {
+        let after = &rest[start + 1..];
+        let end = after
+            .find('}')
+            .ok_or_else(|| ReverseError::MalformedPattern {
+                name: name.to_owned(),
+                detail: format!("unclosed placeholder starting at `{{{after}`"),
+            })?;
+        let key = untyped(&after[..end]);
+        out.push(key.strip_prefix('*').unwrap_or(key));
+        rest = &after[end + 1..];
+    }
+    Ok(out)
+}
+
+/// A placeholder without its type annotation: `int:id` is `id`.
+fn untyped(placeholder: &str) -> &str {
+    placeholder.split(':').next_back().unwrap_or(placeholder)
 }
 
 /// Same as [`reverse`], but with `String` keys, for JSON and template
@@ -180,10 +209,7 @@ pub fn reverse(name: &str, params: &HashMap<&str, String>) -> Result<String, Rev
 /// # Errors
 /// As [`reverse`].
 pub fn reverse_owned(name: &str, params: &HashMap<String, String>) -> Result<String, ReverseError> {
-    let route = inventory::iter::<NamedRoute>
-        .into_iter()
-        .find(|r| r.name == name)
-        .ok_or_else(|| ReverseError::UnknownName(name.to_owned()))?;
+    let route = route(name)?;
     let borrowed: HashMap<&str, String> = params
         .iter()
         .map(|(k, v)| (k.as_str(), v.clone()))
@@ -595,7 +621,7 @@ fn substitute(
         }
         // Drop a type annotation like `{int:id}`, so a pattern
         // copied from a router works as written.
-        let key = placeholder.split(':').next_back().unwrap_or(&placeholder);
+        let key = untyped(&placeholder);
         // `{*rest}` is a catch-all: keyed `rest` (or the old `*rest`), its `/` kept.
         let (key, wildcard) = match key.strip_prefix('*') {
             Some(bare) if !params.contains_key(key) => (bare, true),

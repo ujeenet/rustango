@@ -344,6 +344,8 @@ config.issuer = Some("https://api.example.com".into());
 issuer = "https://api.example.com"
 ```
 
+- **A template view `success_url` that is not a same-site path is read as a route name.** `CreateView`, `UpdateView` and `DeleteView` now refuse to mount on a name no `register_url!` holds, so an absolute URL (`https://…`) or a bare relative one (`thanks`) panics at router build. Use a `/…` path or register a name. On an update or delete a name may use only `{pk}` / `{id}`.
+
 ## 0.96.0
 
 - **SSO provider rows have a `pages` column** (`SsoProvider`, `SharedSsoProvider`, `SsoSharedOverride`), and `SharedSsoProvider` a `central_callback` column. Run `makemigrations` and `migrate`; engine v2 runs the system steps `rustango_sso_provider_pages`, `rustango_sso_policy_pages`, `rustango_tenancy_sso_registry_pages` and `rustango_tenancy_sso_registry_central`. Until then every row is offered on every page. Struct literals need the fields (`..::new(..)` covers it); `ResolvedProvider` gains `label`, `sort_order` and `pages`, `SharedOverride` gains `pages`, `OAuth2Flow` gains `page`, `HandoffError` gains variants.

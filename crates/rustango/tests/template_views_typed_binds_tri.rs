@@ -13,7 +13,6 @@ use axum::http::{header, Method, Request, StatusCode};
 use rustango::sql::{Auto, ForeignKey, Pool};
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::{tri_dialect_test, Model};
-#[cfg(feature = "sqlite")]
 use tera::Tera;
 use tower::ServiceExt as _;
 
@@ -149,6 +148,12 @@ pub struct Badge {
 const STORY_FIELDS: &[&str] = &["title", "note", "featured"];
 const EVENT_FIELDS: &[&str] = &["day", "at", "token", "meta", "done", "author_id", "note"];
 
+// Route names the form views redirect to, and the list links with.
+rustango::register_url!("tvnamed-event", "/events/{id}");
+rustango::register_url!("tvnamed-event-edit", "/events/{pk}/edit");
+rustango::register_url!("tvnamed-event-note", "/notes/{note}");
+rustango::register_url!("tvnamed-tag", "/tags/{code}");
+
 const CSRF: &str = "tv1915-csrf-token-tv1915-csrf-token-tv1915x";
 const UUID_A: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const FORM: &str = "application/x-www-form-urlencoded";
@@ -172,6 +177,10 @@ fn app(pool: &Pool) -> axum::Router {
     t.add_raw_templates(vec![
         ("form.html", "form {{ form.errors | json_encode() | safe }}"),
         ("list.html", "rows={{ object_list | length }}"),
+        (
+            "links.html",
+            "{% for e in object_list %}{{ url(name='tvnamed-event', id=e.id) }};{% endfor %}",
+        ),
         ("detail.html", "event"),
         (
             "pins.html",
@@ -323,7 +332,44 @@ fn app(pool: &Pool) -> axum::Router {
                 .allow_anonymous()
                 .template("pins.html")
                 .with_fk_display(true)
-                .router("/pins", t, pool.clone()),
+                .router("/pins", t.clone(), pool.clone()),
+        )
+        .merge(named_app(pool, t))
+}
+
+/// Views that redirect and link by route name.
+fn named_app(pool: &Pool, t: Arc<Tera>) -> axum::Router {
+    CreateView::for_model(Event::SCHEMA, EVENT_FIELDS)
+        .allow_anonymous()
+        .template("form.html")
+        .success_url("tvnamed-event")
+        .router("/nmevents", t.clone(), pool.clone())
+        .merge(
+            UpdateView::for_model(Event::SCHEMA, EVENT_FIELDS)
+                .allow_anonymous()
+                .template("form.html")
+                .success_url("tvnamed-event-edit")
+                .router("/nmevents", t.clone(), pool.clone()),
+        )
+        .merge(
+            CreateView::for_model(Event::SCHEMA, EVENT_FIELDS)
+                .allow_anonymous()
+                .template("form.html")
+                .success_url("tvnamed-event-note")
+                .router("/nnevents", t.clone(), pool.clone()),
+        )
+        .merge(
+            CreateView::for_model(Tag::SCHEMA, &["code", "name"])
+                .allow_anonymous()
+                .template("form.html")
+                .success_url("tvnamed-tag")
+                .router("/ntags", t.clone(), pool.clone()),
+        )
+        .merge(
+            ListView::for_model(Event::SCHEMA)
+                .allow_anonymous()
+                .template("links.html")
+                .router("/nlist", t, pool.clone()),
         )
 }
 
@@ -362,6 +408,72 @@ async fn create_view_fills_typed_placeholders(pool: &Pool) {
     let (status, to) = post_location(pool, "/ptags/new", "code=go&name=Go").await;
     assert!(status.is_redirection(), "{status} {to}");
     assert_eq!(to, "/tags/go", "the natural pk as written");
+}
+
+/// A route-name `success_url` redirects to the saved row's page; a param
+/// the row cannot fill is a 500, never a raw name in `Location`.
+async fn success_url_by_name_fills_from_the_row(pool: &Pool) {
+    let (status, to) = post_location(pool, "/nmevents/new", &form("2026-10-01", 3, false)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "create: {to}");
+    let pk = *events(pool).await[0].id.get().expect("pk");
+    assert_eq!(to, format!("/events/{pk}"), "`{{id}}` is the new row's pk");
+    let edit = format!("/nmevents/{pk}/edit");
+    let (status, to) = post_location(pool, &edit, &form("2026-10-02", 3, false)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "update: {to}");
+    assert_eq!(to, format!("/events/{pk}/edit"));
+    let (status, to) = post_location(pool, "/ntags/new", "code=a%2Fb&name=Go").await;
+    assert_eq!(
+        (status, to.as_str()),
+        (StatusCode::SEE_OTHER, "/tags/a%2Fb")
+    );
+    let (status, to) = post_location(pool, "/nnevents/new", &form("2026-10-03", 3, false)).await;
+    assert_eq!(
+        status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "a NULL param: {to}"
+    );
+    assert_eq!(to, "", "no Location on a 500");
+}
+
+/// An unregistered name, or a param an update cannot fill, refuses to mount.
+async fn a_bad_success_url_name_refuses_to_mount(pool: &Pool) {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    let t = Arc::new(rustango::templates::extensions::html_tera());
+    let create = |spec: &'static str| {
+        let (t, pool) = (t.clone(), pool.clone());
+        catch_unwind(AssertUnwindSafe(move || {
+            CreateView::for_model(Event::SCHEMA, EVENT_FIELDS)
+                .allow_anonymous()
+                .success_url(spec)
+                .router("/x", t, pool)
+        }))
+        .is_ok()
+    };
+    assert!(!create("tvnamed-nope"), "an unknown name");
+    assert!(!create("https://evil.example/x"), "an off-site URL");
+    assert!(create("/events"), "a path");
+    assert!(create("tvnamed-event-note"), "a field param on a create");
+    let update = catch_unwind(AssertUnwindSafe(|| {
+        UpdateView::for_model(Event::SCHEMA, EVENT_FIELDS)
+            .allow_anonymous()
+            .success_url("tvnamed-event-note")
+            .router("/x", t.clone(), pool.clone())
+    }));
+    assert!(update.is_err(), "an update knows only the pk");
+}
+
+/// `url()` in a list template links every row by name.
+async fn list_template_links_rows_by_name(pool: &Pool) {
+    for day in ["2026-10-04", "2026-10-05"] {
+        let (status, to) = post_location(pool, "/events/new", &form(day, 3, false)).await;
+        assert!(status.is_redirection(), "{status} {to}");
+    }
+    let (status, body) = send(pool, Method::GET, "/nlist", "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for e in events(pool).await {
+        let pk = e.id.get().expect("pk");
+        assert!(body.contains(&format!("/events/{pk};")), "{body}");
+    }
 }
 
 async fn send(pool: &Pool, method: Method, uri: &str, body: &str) -> (StatusCode, String) {
@@ -1107,5 +1219,8 @@ tri_dialect_test! {
         huge_page_is_an_empty_page,
         create_view_writes_natural_and_v7_pks,
         create_view_fills_typed_placeholders,
+        success_url_by_name_fills_from_the_row,
+        a_bad_success_url_name_refuses_to_mount,
+        list_template_links_rows_by_name,
     ],
 }
