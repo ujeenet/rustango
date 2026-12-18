@@ -141,10 +141,14 @@ let api = DynRouter::new(specs).tenant_router("/api/custom");
   lit aucun catalogue. Par défaut il faut le codename de l'action (401 sans
   session, 403 sans codename). Les vues à d'autres codenames prennent
   `.access(DynAccess::SignedIn)`, les vues `public_reads` `.access(DynAccess::Public)`.
+  `Public` lance le résolveur pour chaque appelant : placez une limite de
+  débit devant.
 - Les vues sont mises en cache par pool et par table (`cache_cap`, 1024 par
   défaut). Après un `ALTER TABLE`, appelez `DynRouter::invalidate`, ou
   incrémentez la version de la ligne de spec ; une erreur d'une table
   modifiée (colonne absente, cellule illisible) retire aussi l'entrée.
+  `invalidate` n'agit que dans ce processus : les autres réplicas voient
+  une nouvelle table au plus 5 secondes après.
 - `TableSpec` est votre propre modèle avec les champs `name`, `spec` (JSON
   ou texte) et `version`, et `impl DynSpecSource for TableSpec {}`.
 

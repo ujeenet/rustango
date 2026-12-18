@@ -63,6 +63,20 @@ impl std::fmt::Debug for DynView {
     }
 }
 
+/// `{table}.view` / `add` / `change` / `delete`; written out, as
+/// `auth::permissions::model_codenames` needs `tenancy`.
+fn default_perms(table: &str) -> ViewSetPerms {
+    let [add, change, delete, view] = ["add", "change", "delete", "view"].map(|a| format!("{table}.{a}"));
+    ViewSetPerms {
+        list: vec![view.clone()],
+        retrieve: vec![view],
+        create: vec![add],
+        update: vec![change],
+        destroy: vec![delete],
+        ..ViewSetPerms::default()
+    }
+}
+
 fn owned(names: &[&str]) -> Vec<String> {
     names.iter().map(|&s| s.to_owned()).collect()
 }
@@ -72,8 +86,6 @@ impl DynView {
     /// [`DynModelError::UnknownField`] or [`DynModelError::CredentialField`].
     pub fn new(model: &DynModel, fields: &[&str]) -> Result<Self, DynModelError> {
         model.check_fields(fields)?;
-        // `auth::permissions::model_codenames`, which needs `tenancy`.
-        let [add, change, delete, view] = ["add", "change", "delete", "view"].map(|a| format!("{}.{a}", model.table()));
         Ok(Self {
             model: model.clone(),
             fields: owned(fields),
@@ -81,14 +93,7 @@ impl DynView {
             search: Vec::new(),
             ordering: None,
             json_paths: Vec::new(),
-            perms: ViewSetPerms {
-                list: vec![view.clone()],
-                retrieve: vec![view],
-                create: vec![add],
-                update: vec![change],
-                destroy: vec![delete],
-                ..ViewSetPerms::default()
-            },
+            perms: default_perms(model.table()),
             read_only: false,
             #[cfg(feature = "tenancy")]
             owned_by: None,
@@ -211,6 +216,17 @@ impl DynView {
         std::ptr::eq(self.model.schema(), other.model.schema())
             && self.version == other.version
             && self.model.target.same(&other.model.target)
+    }
+
+    /// The codenames `new` set, which `DynAccess::Codenames` checks up front.
+    fn has_default_perms(&self) -> bool {
+        let (p, d) = (&self.perms, default_perms(self.model.table()));
+        [(&p.list, &d.list), (&p.retrieve, &d.retrieve), (&p.create, &d.create), (&p.update, &d.update), (&p.destroy, &d.destroy)]
+            .iter()
+            .all(|(a, b)| a == b)
+            && [&p.list_any, &p.retrieve_any, &p.create_any, &p.update_any, &p.destroy_any]
+                .iter()
+                .all(|v| v.is_empty())
     }
 
     /// Every name was checked when set, so no builder below panics.
@@ -402,7 +418,8 @@ impl DynRouter {
     }
 
     /// Forget `table`'s view on `pool`, for every tenant on it: the next
-    /// request reads the catalog.
+    /// request reads the catalog. Only this process: other replicas see a
+    /// new table within `MISS_TTL` (5 s), and a changed one on its first error.
     pub fn invalidate(&self, pool: &Pool, table: &str) {
         let addr = PoolId::addr_of(pool);
         let mut cache = self.lock();
@@ -411,7 +428,8 @@ impl DynRouter {
         cache.misses.retain(|k, _| !(k.0 == addr && k.2 == table));
     }
 
-    /// Mount on one pool.
+    /// Mount on one pool. Mounts of one router share a throttle budget
+    /// per table name, across pools too.
     pub fn router(&self, prefix: &str, pool: impl Into<Pool>) -> Router {
         self.mount(prefix, Source::Static(pool.into()))
     }
@@ -501,13 +519,11 @@ impl DynRouter {
         };
         let view = match self.resolver.resolve(table, parts, pool, cached.as_ref()).await {
             Ok(Some(view)) => view,
-            Ok(None) => {
-                self.missed(key);
-                return Ok(None);
-            }
+            // A refusal may depend on the caller, who is not in the key: never cached.
+            Ok(None) => return Ok(None),
             Err(e) => {
                 if e.is_unknown_table() {
-                    self.missed(key);
+                    self.missed(key, generation);
                 }
                 return Err(e);
             }
@@ -525,6 +541,14 @@ impl DynRouter {
             return Ok(Some(m.router.clone()));
         }
         let router = mount_view(&view, &format!("{prefix}/{table}"), &self.throttle)?;
+        if self.access == DynAccess::Codenames && !view.has_default_perms() {
+            tracing::warn!(
+                target: "rustango::dyn_models",
+                table,
+                "the view sets its own codenames, but the router still requires `{table}.<action>` first; \
+                 use `DynAccess::SignedIn` (or `Public` for public reads)"
+            );
+        }
         // An invalidation ran while this resolved: serve, but keep nothing.
         if cache.generation != generation {
             return Ok(Some(router));
@@ -552,15 +576,23 @@ impl DynRouter {
         Ok(Some(router))
     }
 
-    /// Remember that `key` resolved to nothing.
-    fn missed(&self, key: &Key) {
+    /// Remember that `key` names no table, unless an invalidation ran
+    /// since `generation` was read: the table may exist by now.
+    fn missed(&self, key: &Key, generation: u64) {
         let mut cache = self.lock();
+        if cache.generation != generation {
+            return;
+        }
         cache.entries.remove(key);
         if cache.misses.len() >= MISS_CAP {
             cache.misses.retain(|_, at| at.elapsed() < MISS_TTL);
-            if cache.misses.len() >= MISS_CAP {
-                cache.misses.clear();
-            }
+        }
+        // Still full: the oldest go, so a flood cannot clear every entry.
+        while cache.misses.len() >= MISS_CAP {
+            let Some(old) = cache.misses.iter().min_by_key(|(_, at)| **at).map(|(k, _)| k.clone()) else {
+                break;
+            };
+            cache.misses.remove(&old);
         }
         cache.misses.insert(key.clone(), Instant::now());
     }
@@ -647,10 +679,50 @@ impl From<DynModelError> for ApiError {
             DynModelError::InternLimit { .. } => {
                 Self::logged(StatusCode::SERVICE_UNAVAILABLE, "dyn_models", e)
             }
-            DynModelError::Form(_)
-            | DynModelError::UnknownField { .. }
-            | DynModelError::NotFilterable { .. } => Self::bad_request(e.to_string()),
+            // Fixed text: the field list is the server's, and the table name is not the client's to learn.
+            DynModelError::UnknownField { .. } => Self::bad_request("unknown field"),
+            DynModelError::Form(_) | DynModelError::NotFilterable { .. } => Self::bad_request(e.to_string()),
             other => Self::logged(StatusCode::INTERNAL_SERVER_ERROR, "dyn_models", other),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Nothing;
+
+    #[async_trait::async_trait]
+    impl DynResolve for Nothing {
+        async fn resolve(&self, _: &str, _: &Parts, _: &Pool, _: Option<&DynView>) -> Result<Option<DynView>, DynModelError> {
+            Ok(None)
+        }
+    }
+
+    fn key(i: usize) -> Key {
+        (1, None, format!("t{i}"))
+    }
+
+    /// A full miss cache drops its oldest entry, not every entry.
+    #[test]
+    fn a_full_miss_cache_drops_the_oldest() {
+        let r = DynRouter::new(Nothing);
+        for i in 0..=MISS_CAP {
+            r.missed(&key(i), 0);
+        }
+        let cache = r.lock();
+        assert_eq!(cache.misses.len(), MISS_CAP);
+        assert!(!cache.misses.contains_key(&key(0)), "the oldest stayed");
+        assert!(cache.misses.contains_key(&key(1)) && cache.misses.contains_key(&key(MISS_CAP)));
+    }
+
+    /// A miss read before an invalidation is not kept.
+    #[test]
+    fn a_miss_from_before_an_invalidation_is_not_kept() {
+        let r = DynRouter::new(Nothing);
+        r.lock().generation += 1;
+        r.missed(&key(0), 0);
+        assert!(r.lock().misses.is_empty());
     }
 }

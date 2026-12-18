@@ -479,6 +479,110 @@ async fn a_resolve_that_raced_invalidate_is_not_cached() {
     assert_eq!(router.cached(), 0, "a view read before the invalidate was cached");
 }
 
+/// Resolves, then holds its answer until the test lets it go; only the first call.
+#[cfg(feature = "sqlite")]
+struct Late {
+    inner: DynTables,
+    armed: std::sync::atomic::AtomicBool,
+    entered: std::sync::Arc<tokio::sync::Notify>,
+    go: std::sync::Arc<tokio::sync::Notify>,
+}
+
+#[cfg(feature = "sqlite")]
+#[async_trait::async_trait]
+impl DynResolve for Late {
+    async fn resolve(
+        &self,
+        name: &str,
+        req: &axum::http::request::Parts,
+        pool: &Pool,
+        cached: Option<&DynView>,
+    ) -> Result<Option<DynView>, DynModelError> {
+        let got = self.inner.resolve(name, req, pool, cached).await;
+        if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.entered.notify_one();
+            self.go.notified().await;
+        }
+        got
+    }
+}
+
+/// A "no such table" read before an `invalidate` is not remembered: the
+/// table made meanwhile serves on the next request.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_miss_that_raced_invalidate_is_not_cached() {
+    let pool = crate::testkit::matrix::sqlite_file_pool().await;
+    drop_table(&pool, "dyn_late").await;
+    let (entered, go) = (std::sync::Arc::default(), std::sync::Arc::default());
+    let late = Late {
+        inner: DynTables::allow(&[("dyn_late", &["id"])]).unwrap().view(public),
+        armed: true.into(),
+        entered: std::sync::Arc::clone(&entered),
+        go: std::sync::Arc::clone(&go),
+    };
+    let router = open_router(late);
+    let app = router.router("/api", pool.clone());
+    let first = {
+        let app = app.clone();
+        tokio::spawn(async move { send(&app, "/api/dyn_late").await.0 })
+    };
+    entered.notified().await;
+    create(&pool, "dyn_late", &[("id", "INTEGER PRIMARY KEY")]).await;
+    router.invalidate(&pool, "dyn_late");
+    go.notify_one();
+    assert_eq!(first.await.unwrap(), StatusCode::NOT_FOUND);
+    assert_eq!(send(&app, "/api/dyn_late").await.0, StatusCode::OK, "a stale miss hid the new table");
+}
+
+/// Refuses anonymous callers, then answers as `inner`.
+#[cfg(all(feature = "sqlite", feature = "tenancy"))]
+struct SignedOnly(DynTables);
+
+#[cfg(all(feature = "sqlite", feature = "tenancy"))]
+#[async_trait::async_trait]
+impl DynResolve for SignedOnly {
+    async fn resolve(
+        &self,
+        name: &str,
+        req: &axum::http::request::Parts,
+        pool: &Pool,
+        cached: Option<&DynView>,
+    ) -> Result<Option<DynView>, DynModelError> {
+        if req.extensions.get::<crate::auth::AuthenticatedUser>().is_none() {
+            return Ok(None);
+        }
+        self.0.resolve(name, req, pool, cached).await
+    }
+}
+
+/// A resolver's refusal of one caller is not cached for the next one.
+#[cfg(all(feature = "sqlite", feature = "tenancy"))]
+#[tokio::test]
+async fn a_refusal_for_one_caller_is_not_cached() {
+    let pool = crate::testkit::matrix::sqlite_file_pool().await;
+    create(&pool, "dyn_so", &[("id", "INTEGER PRIMARY KEY")]).await;
+    let tables = DynTables::allow(&[("dyn_so", &["id"])]).unwrap().view(public);
+    let app = open_router(SignedOnly(tables)).router("/api", pool.clone());
+    assert_eq!(send(&app, "/api/dyn_so").await.0, StatusCode::NOT_FOUND);
+    let (s, body) = call(&app, "GET", "/api/dyn_so", None).await;
+    assert_eq!(s, StatusCode::OK, "an anonymous probe hid the table from a signed-in user: {body}");
+}
+
+/// A 400 for an unknown field names no table.
+#[tokio::test]
+async fn an_unknown_field_names_no_table() {
+    use axum::response::IntoResponse as _;
+    let e = DynModelError::UnknownField {
+        table: "secret_tbl".to_owned(),
+        field: "x".to_owned(),
+    };
+    let res = crate::http::api_errors::ApiError::from(e).into_response();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(res.into_body(), 1 << 16).await.unwrap();
+    assert!(!String::from_utf8_lossy(&body).contains("secret_tbl"));
+}
+
 /// `dyn_w` with every column, soft-deleted by `gone_at`, writable by anyone.
 #[cfg(feature = "tenancy")]
 struct Soft;
@@ -701,7 +805,10 @@ async fn access_is_checked_before_resolving<DB: crate::tenancy::TenantDb>(
     use crate::testkit::two_tenants::Side;
     let defs = [("id", "BIGINT PRIMARY KEY"), ("n", "BIGINT NULL")];
     let id = table_and_user(tt, Side::A, "dyn_ac", &defs, &["dyn_ac.view"]).await;
-    let other = table_and_user(tt, Side::B, "dyn_ac", &defs, &["dyn_ac.view"]).await;
+    // B's user holds nothing: a read in the wrong schema refuses A's user.
+    let other = table_and_user(tt, Side::B, "dyn_ac", &defs, &[]).await;
+    let none = tt.seed_users(Side::A, &["dyn-a-none"], "a-long-test-password").await.unwrap().remove(0);
+    let none = *none.id.get().unwrap();
     let (a, b) = (tt.org(Side::A), tt.org(Side::B));
     let n = std::sync::Arc::default();
     let counted = |n: &std::sync::Arc<_>| Counted {
@@ -714,6 +821,7 @@ async fn access_is_checked_before_resolving<DB: crate::tenancy::TenantDb>(
         ("GET", "/api/dyn_ac", None, StatusCode::UNAUTHORIZED),
         ("GET", "/api/dyn_nope", None, StatusCode::UNAUTHORIZED),
         ("GET", "/api/dyn_nope", user, StatusCode::FORBIDDEN),
+        ("GET", "/api/dyn_ac", Some((none, a, false)), StatusCode::FORBIDDEN),
         ("POST", "/api/dyn_ac", user, StatusCode::FORBIDDEN),
         ("DELETE", "/api/dyn_ac/1", user, StatusCode::FORBIDDEN),
         ("GET", "/api/dyn_ac", Some((other, b, false)), StatusCode::FORBIDDEN),
