@@ -43,7 +43,7 @@ The honest reading: on features, Rustango is in the same class as Django and Rai
 
 ## Ergonomics, side by side
 
-Many teams know Laravel best, so this section puts Laravel 12 code next to Rustango code for the same everyday jobs. The Laravel code comes from the [Laravel 12 docs](https://laravel.com/docs/12.x). Each pair is short on purpose; the linked guides have the full story.
+Many teams know Laravel best, so this section puts Laravel 13 code next to Rustango code for the same everyday jobs. The Laravel code comes from the [Laravel 13 docs](https://laravel.com/docs/13.x). Each pair is short on purpose; the linked guides have the full story.
 
 ### A model and its migration
 
@@ -55,10 +55,9 @@ php artisan make:model Post --migration
 
 ```php
 // app/Models/Post.php
+#[Fillable(['title', 'body', 'status', 'author_id'])]
 class Post extends Model
 {
-    protected $fillable = ['title', 'body', 'status', 'author_id'];
-
     public function author(): BelongsTo
     {
         return $this->belongsTo(Author::class);
@@ -171,8 +170,8 @@ See the [ORM guide](orm.md).
 public function rules(): array
 {
     return [
-        'title' => 'required|unique:posts|max:255',
-        'body' => 'required',
+        'title' => ['required', 'unique:posts', 'max:255'],
+        'body' => ['required'],
     ];
 }
 ```
@@ -384,7 +383,7 @@ Models are tenant tables unless they say `scope = "registry"`. Migrations run fo
 
 ### Deploy
 
-**Laravel.** A server with PHP 8.2 or newer and its extensions, a web server such as Nginx in front of PHP-FPM, `php artisan optimize` at deploy time, queue workers under Supervisor, and the scheduler's cron entry. Or a managed platform such as Laravel Cloud.
+**Laravel.** A server with PHP 8.3 or newer and its extensions, a web server such as Nginx in front of PHP-FPM, `php artisan optimize` at deploy time, queue workers under Supervisor, and the scheduler's cron entry. Or a managed platform such as Laravel Cloud.
 
 **Rustango.** One binary:
 
@@ -401,7 +400,7 @@ There is no PHP runtime, web server or worker process manager to set up. Ship th
 - **Ecosystem.** There is a Laravel package for almost anything. With Rustango you will more often write it yourself or use a general Rust crate.
 - **No compile step.** Change a PHP file and reload the page. Rust rebuilds the binary: minutes the first time, seconds for a change. Rustango has no built-in auto-reload.
 - **Docs and learning material.** Laravel's docs are larger and older, and there are many more books, courses and answers online.
-- **Front-end starter kits.** Laravel has starter kits for React, Vue and Svelte with Inertia. Rustango renders HTML with templates and does not ship a JavaScript front end.
+- **Front-end starter kits.** Laravel has starter kits for React, Vue and Svelte with Inertia, and one for Livewire. Rustango renders HTML with templates and does not ship a JavaScript front end.
 
 ## Why we build it this way
 
