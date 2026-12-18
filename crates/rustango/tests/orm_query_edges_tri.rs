@@ -203,6 +203,15 @@ pub struct Code {
     pub code: String,
 }
 
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "oqe_faded", app = "oqe")]
+pub struct Faded {
+    #[rustango(primary_key)]
+    pub id: i64,
+    #[rustango(max_length = 20)]
+    pub label: String,
+}
+
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::{drop_table, fresh_table};
     for t in [
@@ -234,9 +243,39 @@ async fn setup(pool: &Pool) {
     fresh_table::<Ev>(pool).await;
     fresh_table::<Renamed>(pool).await;
     fresh_table::<Code>(pool).await;
+    fresh_table::<Faded>(pool).await;
     rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
+}
+
+/// A read naming a dropped column fails; SQLite no longer returns its name as the value.
+async fn a_dropped_column_is_an_error(pool: &Pool) {
+    Faded {
+        id: 1,
+        label: "kept".into(),
+    }
+    .insert(pool)
+    .await
+    .expect("insert");
+    let d = pool.dialect();
+    let sql = format!(
+        "ALTER TABLE {} DROP COLUMN {}",
+        d.quote_ident("oqe_faded"),
+        d.quote_ident("label")
+    );
+    rustango::sql::raw_execute_pool(&sql, Vec::new(), pool)
+        .await
+        .expect("drop column");
+    let got = Faded::objects().fetch(pool).await;
+    assert!(got.is_err(), "read a dropped column: {got:?}");
+    let got = Faded::objects().filter("label", "label").count(pool).await;
+    assert!(got.is_err(), "filtered on a dropped column: {got:?}");
+    let got = Faded::objects()
+        .order_by(&[("label", false)])
+        .fetch(pool)
+        .await;
+    assert!(got.is_err(), "ordered by a dropped column: {got:?}");
 }
 
 /// `get` loads the parent by the `on` column, not by a PK equal to the key.
@@ -1447,5 +1486,6 @@ tri_dialect_test! {
         where_not_in_past_the_bind_cap,
         latest_and_earliest_skip_nulls,
         last_of_a_slice,
+        a_dropped_column_is_an_error,
     ],
 }

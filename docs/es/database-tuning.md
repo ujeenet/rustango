@@ -201,6 +201,13 @@ app que abre SQLite por su cuenta antes, o que nunca llama a
 `configure_pools`, puede compilar SQLite con
 `LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0`.
 
+**SQLite lee `"x"` solo como nombre.** Por defecto, SQLite toma un nombre
+entre comillas dobles que no es una columna como la cadena `'x'`, así que
+una consulta sobre una columna borrada devolvería el nombre como valor.
+Cuando se construye un pool de SQLite de rustango, rustango lo desactiva en
+cada conexión SQLite del proceso: esa consulta falla con `no such column`.
+En SQL crudo, ponga las cadenas entre comillas simples.
+
 **Un pool de SQLite sobre archivo hace checkpoint de su WAL.** Con
 escrituras continuas, el checkpoint propio de SQLite nunca encuentra un
 momento para reiniciar el WAL, y el archivo crece sin límite. Cada segundo,

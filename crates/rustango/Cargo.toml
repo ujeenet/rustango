@@ -32,8 +32,8 @@ exclude = ["examples/", "tests/"]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
-# The workspace lints, but `unsafe_code` is `deny`, not `forbid`: the one
-# `sqlite3_config` call in `sql/sqlite_memstatus.rs` allows it. Keep in sync.
+# The workspace lints, but `unsafe_code` is `deny`, not `forbid`: the SQLite
+# C calls in `sql/sqlite_memstatus.rs` and `sql/sqlite_dqs.rs` allow it. Keep in sync.
 [lints.rust]
 unsafe_code = "deny"
 unexpected_cfgs = { level = "deny", check-cfg = ['cfg(target_os, values("qnx"))'] }

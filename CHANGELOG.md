@@ -55,6 +55,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - SQLite's memory statistics are off by default, set once at boot by `configure_pools` (`sqlite_memory_stats` keeps them): each SQLite allocation took a process-wide lock, which made list queries wait on it.
 - A file-backed SQLite pool checkpoints its WAL on its own connection: passive every second while over 4 MB, truncating past 64 MB (`sqlite_checkpoint_ms`, `0` = off), so steady writes no longer grow the WAL without bound. `journal_size_limit` is set under WAL.
 - Tenant SQLite pools build their options like the registry pool: WAL, `synchronous`, the checkpoint.
+- SQLite no longer reads a double-quoted name that is not a column as a string: a query naming a dropped or renamed column fails with `no such column` instead of returning the name as the value. Raw SQL must quote strings with single quotes. See UPGRADING.md.
 
 ### Fixed
 
@@ -67,6 +68,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `ensure-tenant-roles` and `--adopt` refuse when another tenant cannot be read (its grants could not be taken back), and read every tenant once per run.
 - Engine v2 refuses a pending MySQL `raw_sql` trigger or function (`MV2-E038`) before any statement when the binary log is on, `log_bin_trust_function_creators` is off and the login lacks `SUPER`, instead of failing midway with error 1419; the message gives the fix. Postgres and SQLite are unaffected.
 - PostgreSQL `IN` lists of integers bind as one `bigint[]`, so a connection that cached the statement for another integer type no longer fails with "binary data has array element type".
+- A SQLite table rebuild that drops an indexed column no longer re-creates that index, which became an index on a constant string.
 
 ### Security
 

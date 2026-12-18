@@ -231,6 +231,24 @@ impl TableRebuild {
             .await?;
             inline.extend(names.into_iter().filter(|n| !keep.contains(n)));
         }
+        // An index on a column the rebuild leaves behind goes with it.
+        let gone: Vec<&String> = live
+            .iter()
+            .filter(|c| self.target.field(c).is_none())
+            .collect();
+        if !gone.is_empty() {
+            let cols: Vec<(String, Option<String>)> = sqlx::query_as(
+                "SELECT il.name, ii.name FROM pragma_index_list(?) il, pragma_index_info(il.name) ii",
+            )
+            .bind(self.table())
+            .fetch_all(&mut *tx.tx)
+            .await?;
+            inline.extend(
+                cols.into_iter()
+                    .filter(|(_, c)| c.as_ref().is_some_and(|c| gone.contains(&c)))
+                    .map(|(n, _)| n),
+            );
+        }
         let before = self.orphans(tx).await?;
         saved.retain(|(n, _)| !inline.contains(n));
         swap(

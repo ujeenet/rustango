@@ -64,9 +64,12 @@ mod mysql_logins;
 mod pool;
 #[cfg(all(feature = "sqlite", feature = "tenancy"))]
 pub(crate) use pool::sqlite_connect_options;
-// The crate's only `unsafe`: one `sqlite3_config` call.
 #[cfg(feature = "sqlite")]
 mod sqlite_checkpoint;
+// The crate's `unsafe`: SQLite calls on the raw C API, one module each.
+#[cfg(feature = "sqlite")]
+#[allow(unsafe_code)]
+mod sqlite_dqs;
 #[cfg(feature = "sqlite")]
 #[allow(unsafe_code)]
 mod sqlite_memstatus;

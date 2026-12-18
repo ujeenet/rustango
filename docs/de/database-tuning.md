@@ -204,6 +204,14 @@ lesen. Eine App, die SQLite vorher selbst öffnet oder `configure_pools` nie
 aufruft, kann SQLite stattdessen mit
 `LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0` bauen.
 
+**SQLite liest `"x"` nur als Namen.** Standardmäßig nimmt SQLite einen
+Namen in doppelten Anführungszeichen, der keine Spalte ist, als String
+`'x'`; eine Abfrage auf eine gelöschte Spalte gäbe dann den Namen als Wert
+zurück. Sobald ein SQLite-Pool von rustango gebaut ist, schaltet rustango
+das auf jeder SQLite-Verbindung des Prozesses ab: so eine Abfrage scheitert
+mit `no such column`. Setzen Sie Strings in rohem SQL in einfache
+Anführungszeichen.
+
 **Ein dateibasierter SQLite-Pool checkpointet sein WAL.** Bei dauernden
 Schreibzugriffen findet der eigene Checkpoint von SQLite nie einen Moment,
 das WAL zurückzusetzen, und die Datei wächst ohne Grenze. Jede Sekunde,
