@@ -326,13 +326,20 @@ impl Counted {
     /// A slot only while fewer than `limit` are open or opening: one atomic
     /// step, so no checkout's connect slips in between the check and the count.
     fn reserve(counts: &Arc<Counts>, limit: u32) -> Option<Self> {
-        counts
-            .size
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < limit).then_some(n + 1)
-            })
-            .ok()?;
-        Some(Self(Arc::clone(counts)))
+        // A CAS loop: `fetch_update` is deprecated on newer toolchains, `try_update` is past the MSRV.
+        let mut n = counts.size.load(Ordering::Acquire);
+        loop {
+            if n >= limit {
+                return None;
+            }
+            match counts
+                .size
+                .compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return Some(Self(Arc::clone(counts))),
+                Err(now) => n = now,
+            }
+        }
     }
 }
 
