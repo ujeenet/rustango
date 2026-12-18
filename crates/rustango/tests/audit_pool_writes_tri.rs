@@ -279,11 +279,6 @@ async fn save_partial_audits_only_its_fields(pool: &Pool) {
 }
 
 async fn failed_pre_read_fails_the_save(pool: &Pool) {
-    // SQLite reads a missing double-quoted column as a string literal,
-    // so its pre-read cannot be made to fail this way.
-    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
-        return;
-    }
     let mut stamp = Stamp {
         id: Auto::default(),
         title: "old".into(),

@@ -192,6 +192,13 @@ SQLite pool was opened before. Set `sqlite_memory_stats = true` if you read
 calls `configure_pools`, can build SQLite with
 `LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0` instead.
 
+**SQLite reads `"x"` only as a name.** By default SQLite takes a
+double-quoted name that is not a column as the string `'x'`, so a query
+naming a dropped column would return the name as its value. rustango turns
+that off on every SQLite connection the process opens once a rustango SQLite
+pool is built: such a query fails with `no such column`. In raw SQL, quote
+strings with single quotes.
+
 **A file-backed SQLite pool checkpoints its WAL.** Under steady writes
 SQLite's own checkpoint never finds a moment to reset the WAL, so the file
 grows without limit. Every second, while the WAL is over 4 MB, the pool

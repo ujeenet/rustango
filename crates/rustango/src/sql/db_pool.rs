@@ -429,6 +429,11 @@ impl<DB: Database> DbPool<DB> {
         options.min_connections = options.min_connections.min(options.max_connections);
         let max = options.max_connections as usize;
         let keep_one_open = in_memory(&connect_options);
+        // Before the first connect, so every SQLite connection from here on is covered.
+        #[cfg(feature = "sqlite")]
+        if (&connect_options as &dyn std::any::Any).is::<sqlx::sqlite::SqliteConnectOptions>() {
+            crate::sql::sqlite_dqs::forbid_on_new_connections();
+        }
         #[cfg(feature = "sqlite")]
         let wal = sqlite_file(&connect_options)
             .then(|| {
