@@ -203,7 +203,7 @@ de la petición o del tenant):
 | `owned_by(OwnedBy)` | ninguno | Limitar las filas a su dueño (`tenancy`). |
 | `with_version(n)` | `0` | Una versión nueva vuelve a montar la vista. |
 
-**`DynRouter`**: `new(resolver)`, `cache_cap(n)` (1024 vistas por defecto, sale
+**`DynRouter`**: `new(resolver)`, `access(DynAccess)` (por defecto `Codenames`; `SignedIn`, `Public`), `cache_cap(n)` (1024 vistas por defecto, sale
 la usada hace más tiempo), `invalidate(&pool, table)`, `router(prefix, pool)`,
 `tenant_router(prefix)`. Una tabla ausente se recuerda 5 segundos.
 `DynTables::allow`, `all_columns` (cada columna que no es credencial, también las

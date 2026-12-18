@@ -197,7 +197,7 @@ tenant data):
 | `owned_by(OwnedBy)` | none | Scope rows to their owner (`tenancy`). |
 | `with_version(n)` | `0` | A new version remounts the view. |
 
-**`DynRouter`**: `new(resolver)`, `cache_cap(n)` (default 1024 views, least
+**`DynRouter`**: `new(resolver)`, `access(DynAccess)` (default `Codenames`; `SignedIn`, `Public`), `cache_cap(n)` (default 1024 views, least
 recently used goes), `invalidate(&pool, table)`, `router(prefix, pool)`,
 `tenant_router(prefix)`. A missing table is remembered for 5 seconds.
 `DynTables::allow`, `all_columns` (every non-credential column, new ones too)

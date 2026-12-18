@@ -206,7 +206,7 @@ Tenant-Daten):
 | `owned_by(OwnedBy)` | keine | Zeilen auf ihren Besitzer begrenzen (`tenancy`). |
 | `with_version(n)` | `0` | Eine neue Version hängt die View neu ein. |
 
-**`DynRouter`**: `new(resolver)`, `cache_cap(n)` (Standard 1024 Views, die am
+**`DynRouter`**: `new(resolver)`, `access(DynAccess)` (Standard `Codenames`; `SignedIn`, `Public`), `cache_cap(n)` (Standard 1024 Views, die am
 längsten unbenutzte fällt raus), `invalidate(&pool, table)`, `router(prefix, pool)`,
 `tenant_router(prefix)`. Eine fehlende Tabelle wird 5 Sekunden gemerkt.
 `DynTables::allow`, `all_columns` (jede Spalte außer Zugangsdaten, neue auch) und

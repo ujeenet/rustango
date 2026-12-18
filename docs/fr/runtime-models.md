@@ -204,7 +204,7 @@ des données de requête ou de tenant) :
 | `owned_by(OwnedBy)` | aucun | Limiter les lignes à leur propriétaire (`tenancy`). |
 | `with_version(n)` | `0` | Une nouvelle version remonte la vue. |
 
-**`DynRouter`** : `new(resolver)`, `cache_cap(n)` (1024 vues par défaut, la
+**`DynRouter`** : `new(resolver)`, `access(DynAccess)` (`Codenames` par défaut ; `SignedIn`, `Public`), `cache_cap(n)` (1024 vues par défaut, la
 moins récemment utilisée part), `invalidate(&pool, table)`, `router(prefix, pool)`,
 `tenant_router(prefix)`. Une table absente est mémorisée 5 secondes.
 `DynTables::allow`, `all_columns` (chaque colonne hors identifiants, les nouvelles
