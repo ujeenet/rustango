@@ -314,7 +314,7 @@ mod grant_source_snippet {
 
     struct AppGrants;
 
-    #[async_trait::async_trait]
+    #[rustango::async_trait]
     impl PermissionSource for AppGrants {
         async fn codenames(&self, q: &GrantQuery<'_>) -> Result<Vec<String>, TenancyError> {
             let rows = AppGrant::objects()

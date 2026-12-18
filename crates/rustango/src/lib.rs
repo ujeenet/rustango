@@ -400,6 +400,11 @@ pub use rustango_macros::TextEnum;
 #[doc(hidden)]
 pub use inventory;
 
+/// Implement the crate's async traits (`PermissionSource`, `Cache`, …) without
+/// your own `async-trait` dependency: `#[rustango::async_trait]`.
+#[cfg(feature = "_async_trait")]
+pub use async_trait::async_trait;
+
 /// Server-assigned PK wrapper. `id: Auto<i64>` → `BIGSERIAL`. See
 /// [`sql::Auto`] for details.
 pub use sql::Auto;

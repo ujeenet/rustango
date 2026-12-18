@@ -86,8 +86,20 @@ async fn builtin_grants_are_not_cleared<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert!(matches!(err, TenancyError::Validation(_)), "{err:?}");
 }
 
+/// The framework tables still count: no source wording, and roles are the hint.
+async fn admin_keeps_role_wording<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let pool = prepare(tt).await;
+    let [list, read_only, missing] = admin_pages(&pool).await;
+    assert!(!list.contains(SOURCE_WORDING), "{list}");
+    assert!(!read_only.contains(SOURCE_WORDING), "{read_only}");
+    assert!(read_only.contains("read-only"), "{read_only}");
+    assert!(!missing.contains(SOURCE_WORDING), "{missing}");
+    assert!(missing.contains(ROLE_HINT), "{missing}");
+}
+
 rustango::two_tenants_test! {
     scenarios: [
+        admin_keeps_role_wording,
         builtin_grants_are_not_cleared,
         both_stores_count,
         framework_denial_wins,

@@ -220,20 +220,22 @@ impl IntoResponse for AdminError {
                     .with_details(json!({ "table": table, "pk": pk })),
             ),
             Self::ReadOnly { table } => page_message(
-                "This table is read-only in the admin.",
+                if crate::auth::grants::managed_elsewhere(&table) {
+                    "This table is read-only — permissions come from the app's permission source."
+                } else {
+                    "This table is read-only in the admin."
+                },
                 ApiError::forbidden("table is read-only").with_details(json!({ "table": table })),
             ),
             Self::Forbidden { table, action } => page_message(
-                "You don't have permission for this. Ask an admin for a role that includes it.",
+                &format!("You don't have permission for this. {}", ask_hint()),
                 ApiError::forbidden("permission denied")
                     .with_details(json!({ "table": table, "action": action })),
             ),
             Self::MissingPermission { table, action } => {
                 let codename = format!("{table}.{action}");
                 page_message(
-                    &format!(
-                        "You need the `{codename}` permission. Ask an admin for a role that includes it."
-                    ),
+                    &format!("You need the `{codename}` permission. {}", ask_hint()),
                     ApiError::forbidden("permission denied").with_details(
                         json!({ "table": table, "action": action, "codename": codename }),
                     ),
@@ -281,6 +283,16 @@ impl IntoResponse for AdminError {
 }
 
 /// The JSON body, plus words for an error page to show a browser.
+/// Where to ask for a missing permission: the app's source when it replaces
+/// this request's grant tables, else an admin role.
+fn ask_hint() -> &'static str {
+    if super::access::grants_from_source() {
+        "Ask for it in the app's permission source."
+    } else {
+        "Ask an admin for a role that includes it."
+    }
+}
+
 fn page_message(message: &str, body: ApiError) -> Response {
     (crate::http::error_pages::Message::new(message), body).into_response()
 }

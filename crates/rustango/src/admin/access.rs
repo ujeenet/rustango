@@ -172,6 +172,20 @@ pub(crate) enum AdminRequest {
     TenantUsers,
 }
 
+tokio::task_local! {
+    /// The request's [`AdminRequest`], so its error pages know whose grants apply.
+    pub(crate) static REQUEST_USERS: AdminRequest;
+}
+
+/// Whether the current admin request's users take grants from an app source
+/// that replaces the framework tables; admin-staff logins never do.
+pub(crate) fn grants_from_source() -> bool {
+    REQUEST_USERS
+        .try_with(|u| *u == AdminRequest::TenantUsers)
+        .unwrap_or(false)
+        && crate::auth::grants::tenant_grants_replaced()
+}
+
 /// Who a session says is signed in, after the live row check.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SignedIn {

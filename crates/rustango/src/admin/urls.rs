@@ -1128,7 +1128,7 @@ pub(crate) async fn mark_admin_request(
         req.extensions_mut().insert(grant);
     }
     req.extensions_mut().insert(users);
-    next.run(req).await
+    super::access::REQUEST_USERS.scope(users, next.run(req)).await
 }
 
 /// Per-request state: the pool plus the resolved `Config`. It is
@@ -1203,11 +1203,8 @@ impl Config {
     /// Read-only for everyone, whatever they hold; grant tables too while an
     /// app source replaces them.
     pub(crate) fn read_only(&self, table: &str) -> bool {
-        #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
-        if crate::auth::grants::is_grant_table(table).is_some_and(crate::auth::grants::replaced) {
-            return true;
-        }
-        self.read_only_all || self.read_only_tables.contains(table)
+        crate::auth::grants::managed_elsewhere(table)
+            || self.read_only_all || self.read_only_tables.contains(table)
     }
 }
 

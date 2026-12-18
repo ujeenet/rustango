@@ -123,7 +123,7 @@ rien : la déconnexion écrit dans l'un et la vérification lit l'autre. Voir
 qui inspecte les `Parts` de la requête et renvoie `Option<AuthenticatedUser>`) :
 
 ```rust
-use async_trait::async_trait;   // add `async-trait` to your Cargo.toml
+use rustango::async_trait;
 use axum::http::request::Parts;
 use rustango::sql::Pool;
 use rustango::auth::AuthenticatedUser;
@@ -302,7 +302,7 @@ use rustango::tenancy::TenancyError;
 
 struct AppGrants;
 
-#[async_trait::async_trait]
+#[rustango::async_trait]
 impl PermissionSource for AppGrants {
     async fn codenames(&self, q: &GrantQuery<'_>) -> Result<Vec<String>, TenancyError> {
         let rows = AppGrant::objects()

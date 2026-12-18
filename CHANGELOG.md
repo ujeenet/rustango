@@ -36,6 +36,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `batteries` includes `email-smtp`, so `[mail] backend = "smtp"` works in a scaffolded app.
 - `sql::SqliteSynchronous` and `sql::SqliteCheckpoint` set SQLite's `synchronous` pragma and the WAL checkpoint in code, through `PoolTuning`.
 - `PermissionSourceError` wraps a source failure that is not SQL as `TenancyError::PermissionSource`.
+- `rustango::async_trait` re-exports the macro the crate's async traits need, so an app implements `PermissionSource` or `Cache` without its own `async-trait` dependency. Under `replace`, the admin's grant-table pages and 403s say permissions come from the app's permission source, and a missing permission is asked for there instead of as a role.
 - Docs: the pool types and their defaults (database tuning), the error format reference with a custom renderer, before/after snippets in UPGRADING, and a benchmarks section for 0.96.0 and 0.97.0 against Laravel for Rust 0.4.0.
 
 ### Changed

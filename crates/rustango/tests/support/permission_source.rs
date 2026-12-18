@@ -200,6 +200,59 @@ pub async fn list(app: &axum::Router) -> StatusCode {
     app.clone().oneshot(req).await.unwrap().status()
 }
 
+/// Wording only replace mode shows: grant tables and missing permissions
+/// point at the app's source.
+pub const SOURCE_WORDING: &str = "permission source";
+/// The hint a missing permission gives when the framework tables count.
+pub const ROLE_HINT: &str = "Ask an admin for a role";
+
+async fn admin_html(app: axum::Router, method: &str, uri: &str) -> (StatusCode, String) {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("accept", "text/html")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("title=x"))
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    let status = res.status();
+    // An error's words ride as a `Message` until the app's error-page layer renders them.
+    let message = res
+        .extensions()
+        .get::<rustango::http::error_pages::Message>()
+        .map(|m| m.0.clone())
+        .unwrap_or_default();
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        format!("{message}\n{}", String::from_utf8_lossy(&body)),
+    )
+}
+
+/// A grant table's list page, its read-only 403, and a missing-permission 403.
+pub async fn admin_pages(pool: &Pool) -> [String; 3] {
+    let admin = || rustango::admin::Builder::new(pool.clone()).admin_prefix("");
+    let table = UserPermission::SCHEMA.table;
+    let (status, list) = admin_html(admin().build(), "GET", &format!("/{table}")).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let (status, read_only) = admin_html(
+        admin().read_only([table]).build(),
+        "POST",
+        &format!("/{table}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{read_only}");
+    let perms = admin()
+        .with_user_perms(["psrc_doc.view".to_owned()])
+        .build();
+    let (status, missing) = admin_html(perms, "POST", &format!("/{}", Doc::SCHEMA.table)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{missing}");
+    assert!(missing.contains("psrc_doc.add"), "{missing}");
+    [list, read_only, missing]
+}
+
 // ------------------------------------------------------------ shared scenarios
 
 /// An inactive user holds nothing, and the source is not asked.

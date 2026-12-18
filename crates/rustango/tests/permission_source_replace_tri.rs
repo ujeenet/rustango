@@ -105,6 +105,25 @@ async fn admin_grant_tables_are_read_only<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert_eq!(framework_rows(&pool).await, before, "no row written");
 }
 
+/// The admin says grant tables and missing permissions are managed in the app's source.
+async fn admin_names_the_source<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let pool = prepare(tt).await;
+    let [list, read_only, missing] = admin_pages(&pool).await;
+    let wrong: Vec<&str> = [
+        ("list", list.contains(SOURCE_WORDING)),
+        ("read-only 403", read_only.contains(SOURCE_WORDING)),
+        ("missing-permission 403", missing.contains(SOURCE_WORDING)),
+        ("no role hint", !missing.contains(ROLE_HINT)),
+    ]
+    .into_iter()
+    .filter_map(|(page, ok)| (!ok).then_some(page))
+    .collect();
+    assert!(
+        wrong.is_empty(),
+        "{wrong:?}\n{list}\n{read_only}\n{missing}"
+    );
+}
+
 /// Leftover framework roles are not listed: they grant nothing, and role landing rules skip them.
 async fn leftover_roles_are_not_listed<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let pool = prepare(tt).await;
@@ -260,6 +279,7 @@ rustango::two_tenants_test! {
     scenarios: [
         grant_writers_are_refused,
         admin_grant_tables_are_read_only,
+        admin_names_the_source,
         leftover_rows_are_cleared,
         leftover_roles_are_not_listed,
         check_reports_leftover_rows,

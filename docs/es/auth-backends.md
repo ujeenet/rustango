@@ -119,7 +119,7 @@ Escribe un backend personalizado implementando el trait (un único método async
 que inspecciona los `Parts` de la petición y devuelve `Option<AuthenticatedUser>`):
 
 ```rust
-use async_trait::async_trait;   // add `async-trait` to your Cargo.toml
+use rustango::async_trait;
 use axum::http::request::Parts;
 use rustango::sql::Pool;
 use rustango::auth::AuthenticatedUser;
@@ -299,7 +299,7 @@ use rustango::tenancy::TenancyError;
 
 struct AppGrants;
 
-#[async_trait::async_trait]
+#[rustango::async_trait]
 impl PermissionSource for AppGrants {
     async fn codenames(&self, q: &GrantQuery<'_>) -> Result<Vec<String>, TenancyError> {
         let rows = AppGrant::objects()

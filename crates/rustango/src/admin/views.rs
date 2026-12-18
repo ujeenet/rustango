@@ -997,6 +997,7 @@ pub(crate) async fn table_view(
         "total_label": row_total.map(|t| t.label(("row", "rows"))).unwrap_or_default(),
         "count_capped": over_cap,
         "read_only": read_only,
+        "managed_elsewhere": crate::auth::grants::managed_elsewhere(model.table),
         "can_add": may_add(&state, &parts, model.table),
         "has_searchable": !search_columns.is_empty(),
         // An empty `search_help_text` hides the caption.

@@ -90,6 +90,31 @@ pub(crate) use read::{
     all_grant_tables, is_grant_table, replaced, Holder, ReadError, RequestPerms,
 };
 
+/// Whether an app source manages `table`'s grants: the admin keeps it read-only.
+pub(crate) fn managed_elsewhere(table: &str) -> bool {
+    #[cfg(feature = "tenancy")]
+    {
+        is_grant_table(table).is_some_and(replaced)
+    }
+    #[cfg(not(feature = "tenancy"))]
+    {
+        let _ = table;
+        false
+    }
+}
+
+/// Whether an app source replaces tenant users' grant tables.
+pub(crate) fn tenant_grants_replaced() -> bool {
+    #[cfg(feature = "tenancy")]
+    {
+        replaced(HolderKind::TenantUser)
+    }
+    #[cfg(not(feature = "tenancy"))]
+    {
+        false
+    }
+}
+
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
 mod guard;
 #[cfg(any(feature = "tenancy", feature = "admin-staff"))]
