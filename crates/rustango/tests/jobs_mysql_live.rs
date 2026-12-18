@@ -221,6 +221,16 @@ async fn claims_take_no_gap_locks_on_mysql() {
     else {
         unreachable!()
     };
+    // A claim is a few round trips, shorter than `innodb_trx`'s 0.1 s
+    // refresh, so a sample could miss every one: a slow claim `UPDATE`
+    // keeps each claim open across samples (dropped with the table).
+    sqlx::raw_sql(
+        "CREATE TRIGGER rustango_jobs_slow_claim BEFORE UPDATE ON rustango_jobs \
+         FOR EACH ROW DO SLEEP(0.25)",
+    )
+    .execute(my)
+    .await
+    .expect("slow-claim trigger");
     let busy = chrono::Utc::now();
     for _ in 0..3 {
         sqlx::query(

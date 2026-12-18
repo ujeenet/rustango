@@ -474,6 +474,9 @@ async fn a_hidden_table_names_the_missing_permission(pool: &Pool) {
 /// number of statements, however many models they may view.
 async fn the_grant_is_read_once_per_request(pool: &Pool) {
     use rustango::sql::query_counter::QueryCounter;
+    // The host poll is its own registry read once 5 s pass; a slow run
+    // would count it in a page. Pin the grant's cost, not the poll's.
+    std::env::set_var("RUSTANGO_HOST_GEN_CHECK_SECS", "0");
     for site in sites(pool).await {
         let admin = (site.admin_for)(ConsoleAccess::default());
         let count = |cookie: String| {
