@@ -142,6 +142,13 @@ motor v2 e indican el verbo `dbmigrate` que toca.
 
 Los dos verbos de caché necesitan la característica `cache`; sin ella no aparecen en `--help` y lo dicen al ejecutarlos.
 
+### Trabajos y workers
+
+| Verbo | Qué hace |
+|---|---|
+| `run-workers` | Ejecuta lo que registró `Cli::jobs`, `Cli::scheduler` o `Cli::tenant_jobs`, sin servidor HTTP. Ver [`run-workers`](#run-workers) |
+| `reseal-jobs [--apply]` | Vuelve a sellar los payloads de trabajos sellados con la `RUSTANGO_SECRET_KEY` actual (`jobs-postgres`); un ensayo sin `--apply`. Con tenancy cubre el registro y cada tenant |
+
 ### Introspección
 
 | Verbo | Qué hace |
@@ -172,6 +179,7 @@ Los dos verbos de caché necesitan la característica `cache`; sin ella no apare
 | `reset-operator-totp <username>` | Quita el dispositivo de dos factores de un operador tras perder el teléfono. Auditado en el registry con origen `cli` |
 | `create-role` / `adopt-role` / `assign-role` / `revoke-role` / `list-roles` | Roles |
 | `grant-perm` / `revoke-perm` | Permisos por codename |
+| `clear-builtin-grants [<slug>]` | Con `GrantSource::replace`, vacía las tablas de concesión del framework de un tenant (sin slug en una base única) |
 | `seed-permissions [--slug <s>]` | Siembra las filas de permisos por defecto |
 | `create-api-key` | Emite una clave de API |
 | `revoke-passkey <slug> <username> [--credential <id>]` | Borra una passkey de un usuario de tenant, o todas (característica `passkey`) |
@@ -192,6 +200,7 @@ Los dos verbos de caché necesitan la característica `cache`; sin ella no apare
 | `prewarm-pools` | Abre los pools de tenants antes de la primera petición |
 | `ensure-tenant-roles [--tenant <slug>] [--check \| --adopt \| --rotate \| --rotate-generation \| --discard-old]` | El login propio de cada tenant: crearlo, comprobarlo, adoptarlo o rotarlo |
 | `run-server` / `runserver` | Ejecuta el servidor multi-tenant |
+| `run-workers` | Ejecuta las colas de trabajos y el planificador sin servidor HTTP |
 | `init` / `init-tenancy` / `wizard` / `menu` / `actions` | Puntos de entrada de configuración e interactivos |
 
 **Primer administrador.** `create-tenant <slug> … --admin-email <e> [--admin-username <u>]`
@@ -1078,7 +1087,7 @@ cargo run                        # implicit
 cargo run -- runserver           # explicit
 ```
 
-`--bind <addr>` gana a `RUSTANGO_BIND` y `[server] bind`; en un proyecto tenancy, `--apex <domain>` gana a `RUSTANGO_APEX_DOMAIN` y `[tenancy] apex_domain`. Cualquier otro flag se rechaza. El servidor registra en INFO la dirección en la que escucha.
+`--bind <addr>` gana a `RUSTANGO_BIND` y `[server] bind`; en un proyecto tenancy, `--apex <domain>` gana a `RUSTANGO_APEX_DOMAIN` y `[tenancy] apex_domain`. `--no-scheduler` deja apagado el planificador de `Cli::scheduler`. Cualquier otro flag se rechaza. El servidor registra en INFO la dirección en la que escucha.
 
 Con SIGTERM deja de aceptar conexiones y da a las abiertas
 `[server] shutdown_timeout_secs` (20 por defecto) para terminar; luego cierra el
@@ -1142,6 +1151,17 @@ sondas y el orden del despliegue.
 | 75 | Parado con trabajo pendiente: SIGTERM, `--max-duration`, `max_batches_per_run`. | Ejecutar de nuevo; reanuda. |
 
 Un Job los lee en su `podFailurePolicy`: vea [Desplegar en Kubernetes](deploying-kubernetes.md#códigos-de-salida).
+
+### `run-workers`
+
+Ejecuta lo que registran `Cli::jobs` y `Cli::scheduler` (base única) o `Cli::tenant_jobs` (tenancy), sin
+listener HTTP. Espera las migraciones como `[migrate] boot = "wait"` (motor v2;
+`"off"` se salta la espera), nunca las aplica y se detiene con SIGTERM. No acepta
+opciones. Ver [Trabajos](jobs.md#run-workers-el-mismo-binario-sin-http).
+
+```bash
+cargo run -- run-workers
+```
 
 ### `create-tenant <slug> [options]`
 
@@ -1764,6 +1784,9 @@ réplicas, cada pod guarda su propia copia:
   `cache::configure_shared(cache)` al arrancar. Sin ella cuentan por proceso, así
   que el límite real es el límite por el número de réplicas, y el arranque registra
   un aviso que nombra cada uno. Un almacén con su propia caché la conserva.
+  En el tier prod el bloqueo de cuentas debe ser compartido: `runserver` y
+  `server::Builder::serve` no arrancan cuando cuenta por proceso o en una
+  `NullCache`. Instala la caché antes de `run()`, no en un hook de arranque.
 - **Bloqueos.** Un `DistributedLock` sobre la caché en memoria solo bloquea un
   proceso.
 - **Caídas de la caché.** Ante un error de caché, estas comprobaciones dejan pasar
@@ -1772,8 +1795,15 @@ réplicas, cada pod guarda su propia copia:
   `IdempotencyLayer` la rechaza en su lugar: `429` desde un limitador, `503` en otro
   caso. Deny cambia disponibilidad por protección: quien pueda romper la caché
   bloquea entonces esas solicitudes.
-- **Revocación de JWT.** El `InMemoryJtiStore` por defecto no avisa a otras
-  réplicas de un token revocado. Instale un store compartido con `with_jti_store`.
+- **Revocación de JWT.** Compartida por defecto: `auth_routes` y el router MCP
+  guardan los tokens revocados en el registro. Un `InMemoryJtiStore` que instalas
+  no avisa a otras réplicas, así que el tier prod lo rechaza en
+  `auth_routes::JwtAuth` y como `impersonation_jti_store` del admin de tenant.
+- **Correo y trabajos.** `Cli::mailer` (si no, `[mail] backend`) es un mailer por
+  proceso, que reciben los handlers como `Extension<BoxedMailer>` y `Cli::jobs`; el
+  tier prod rechaza uno `console` o `memory`. `Cli::jobs` (no con `Cli::tenancy`)
+  construye la cola de la app sobre el pool que sirve después de que el arranque lo
+  migre ([trabajos](jobs.md#un-trabajo-que-lee-la-base-de-datos)).
 - **Overrides de i18n.** Cada proceso tiene su propia copia. Las otras réplicas
   ven un cambio después de llamar a `refresh_overrides` ([i18n](i18n.md)).
 - **MCP.** El bus de notificaciones y el registro de cancelaciones viven en un
@@ -1799,6 +1829,8 @@ Con SIGTERM el servidor:
 4. Espera a las conexiones abiertas hasta `[server] shutdown_timeout_secs`
    (20 por defecto; `server::Builder::drain_timeout` en código), luego registra
    un aviso y cierra el resto.
+5. Detiene el planificador, la cola de `Cli::jobs` y los workers de
+   `Cli::tenant_jobs`, en ese orden, y luego ejecuta `Cli::on_shutdown`.
 
 Kubernetes saca un pod que se detiene de su Service un poco después de enviar
 SIGTERM, así que aún llegan algunas conexiones nuevas y se rechazan. Añada un

@@ -239,6 +239,41 @@ use rustango::http::error_format::{ErrorFormat, ErrorFormatRouterExt};
 let app = routes.error_format(ErrorFormat::ProblemDetails);
 ```
 
+The same unknown path in each format (`title` is the status phrase, or the error code when that differs from it):
+
+```text
+Rustango        404 application/json          {"error":"not_found","message":"not found","status":404}
+ProblemDetails  404 application/problem+json  {"type":"about:blank","title":"Not Found","status":404,"detail":"not found","instance":"/nope"}
+```
+
+A custom renderer returns any body. This one sends plain text:
+
+```rust
+use axum::response::{IntoResponse, Response};
+use rustango::http::api_errors::ApiError;
+use rustango::http::error_format::{ErrorContext, ErrorFormat, ErrorRenderer};
+
+struct PlainText;
+
+impl ErrorRenderer for PlainText {
+    fn render(&self, err: &ApiError, _cx: &ErrorContext<'_>) -> Response {
+        format!("{} {}", err.code(), err.message()).into_response()
+    }
+}
+
+let app = routes.error_format(ErrorFormat::custom(PlainText));
+```
+
+**Where to set it.** `Cli::error_format` wins over `[errors] format`; a warning is logged when both are set. `AppBuilder::error_format` and `server::Builder::error_format` (tenancy) take the same value. The default is `ErrorFormat::Rustango`.
+
+**Errors.** An `[errors] format` other than `"rustango"` or `"problem"` stops the boot with `UnknownErrorFormat`.
+
+**Features.** `ErrorFormat` and `ApiError` need only axum. The extractors `rustango::http::{Json, Form, Query, Path}` need `admin` or `template_views` (both in `default` and `batteries`).
+
+**Tenancy.** The tenancy `Builder` mounts the renderer outermost on the whole app, so every tenant's routes and admin answer in one format. It is set per process, not per tenant.
+
+The format does not depend on the database backend.
+
 ---
 
 ## Module naming

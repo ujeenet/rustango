@@ -107,10 +107,7 @@ descubras bajo carga.
 | `sqlite_checkpoint_ms` | `RUSTANGO_DB_SQLITE_CHECKPOINT_MS` | 1000 | Solo SQLite: cada cuánto un pool sobre archivo hace checkpoint de su WAL; `0` lo desactiva. Ver abajo. |
 
 El pool es el propio de rustango (`rustango::sql::DbPool`), sobre los drivers
-de sqlx. Una conexión vuelve a él sin ping. Una cuya consulta se canceló
-mientras el driver esperaba al servidor se cierra, así que nadie la recibe
-después; una que quedó entre filas de un resultado, o que se usó con un
-`&mut *conn` sin más, recibe antes un ping.
+de sqlx. Una conexión vuelve a él sin ping; ver [Los tipos de pool](#los-tipos-de-pool).
 
 Dejar un parámetro sin configurar no es lo mismo que ponerlo a cero. Sin
 configurar significa *se aplica el valor por defecto del driver*: el
@@ -220,6 +217,123 @@ servidor. Dimensiona tus pools contra ese presupuesto sumando todas las
 réplicas, y recuerda que los *poolers* como PgBouncer cambian las
 cuentas.
 PgBouncer mantiene un pool de servidor por usuario, y los tenants en modo esquema inician sesión con sus propios roles, así que limita el total con `max_db_connections`, no solo con `default_pool_size`.
+
+## Los tipos de pool
+
+`rustango::sql::Pool`, el handle que toma cada llamada del ORM, contiene el pool
+propio de rustango sobre los drivers de sqlx. Solo necesitas el pool tipado
+cuando llamas a sqlx tú mismo, tienes una conexión cruda o construyes un pool a mano.
+
+| Tipo | Qué es |
+|---|---|
+| `DbPool<DB>` | El pool. Clonarlo es barato y lo comparte. `&DbPool` ejecuta consultas de sqlx. |
+| `PgPool` / `MySqlPool` / `SqlitePool` | `DbPool` para un backend (feature `postgres` / `mysql` / `sqlite`). |
+| `DbPoolOptions<DB>` (`PgPoolOptions`, …) | El builder. Los mismos nombres de métodos que `PoolOptions` de sqlx. |
+| `DbConn<DB>` | Una conexión prestada. Se desreferencia a la conexión del driver (`sqlx::PgConnection`, …) y vuelve al pool al soltarla. |
+| `DbTx<'_, DB>` | Una transacción sobre una conexión: `commit()` o `rollback()`. Se desreferencia a la conexión del driver. |
+
+`Pool::connect(url)` y `Pool::connect_from_env()` construyen el pool con los
+ajustes de `[database]` de arriba. Para construir uno tú mismo, usa las opciones
+y convierte el resultado en un `Pool` con `From`:
+
+```rust
+use std::time::Duration;
+use rustango::sql::{Pool, SqlitePool, SqlitePoolOptions};
+
+let typed: SqlitePool = SqlitePoolOptions::new()
+    .max_connections(4)
+    .acquire_timeout(Duration::from_secs(5))
+    // Se ejecuta en cada conexión nueva. Un error la descarta y lo intenta de nuevo.
+    .after_connect(|conn| Box::pin(async move {
+        sqlx::query("PRAGMA foreign_keys = ON").execute(&mut *conn).await?;
+        Ok(())
+    }))
+    .connect("sqlite::memory:")
+    .await?;
+
+// `&typed` es un ejecutor de sqlx.
+let (one,): (i64,) = sqlx::query_as("SELECT 1").fetch_one(&typed).await?;
+
+// Una conexión para varias consultas. Pasa `&mut conn`, no `&mut *conn`.
+let mut conn = typed.acquire().await?;
+sqlx::query("CREATE TABLE note (id INTEGER PRIMARY KEY, body TEXT)").execute(&mut conn).await?;
+drop(conn);
+
+// Una transacción: sus consultas van por `&mut *tx`.
+let mut tx = typed.begin().await?;
+sqlx::query("INSERT INTO note (body) VALUES ('hi')").execute(&mut *tx).await?;
+tx.commit().await?;
+
+// El ORM toma el `Pool`; `as_sqlite()` vuelve a prestar el pool tipado.
+let pool = Pool::from(typed);
+assert!(pool.as_sqlite().is_some());
+```
+
+Un pool construido así solo recibe lo que dice su URL. `Pool::connect` y las
+variantes tipadas `Pool::connect_postgres` / `connect_mysql` / `connect_sqlite`
+también aplican los ajustes de `[database]` y, en SQLite, activan las claves
+foráneas, un busy timeout de 5 s, WAL para un archivo y el ajuste `synchronous`.
+Úsalas salvo que necesites un hook o un tamaño propio.
+
+**Opciones y sus valores por defecto.** `DbPoolOptions::new()` parte de estos.
+`Pool::connect` cambia el timeout de adquisición a 5 s y aplica los ajustes de
+`[database]` encima.
+
+| Método | Por defecto | Qué hace |
+|---|---|---|
+| `max_connections(n)` | 10 | Máximo de conexiones abiertas a la vez. `0` se lee como 1. |
+| `min_connections(n)` | 0 | Conexiones que se mantienen abiertas en reposo. Limitado a `max_connections`. |
+| `acquire_timeout(d)` | 30 s | Cuánto espera un préstamo, incluidas la cola y la conexión. |
+| `idle_timeout(d)` | 10 min | Cierra una conexión inactiva durante este tiempo. `None` la mantiene. |
+| `max_lifetime(d)` | 30 min | Cierra una conexión de esta edad. `None` la mantiene. |
+| `test_before_acquire(on)` | `false` | Hace ping a cada conexión antes de un préstamo. |
+| `idle_ping_after(d)` | 30 s | Sin la prueba, solo hace ping a una conexión inactiva durante este tiempo. |
+| `after_connect(f)` | ninguno | Ejecuta `f(&mut conn)` en cada conexión nueva. |
+
+`connect(url)` abre `min_connections` (al menos una), así que una dirección mala
+falla ahí. `connect_lazy(url)` conecta en el primer uso. En el pool, `size()`,
+`num_idle()`, `options()`, `connect_options()`, `set_connect_options(..)` (las
+conexiones nuevas usan credenciales nuevas), `try_acquire()` y `close()` hacen lo
+que dice su nombre.
+
+**Devolver una conexión.** Una conexión vuelve sin ping, lo que reduce a la mitad
+los viajes de ida y vuelta de una consulta corta. Se cierra en lugar de reutilizarse cuando:
+
+- su consulta se canceló mientras el driver esperaba al servidor;
+- una `DbTx` se soltó sin `commit` ni `rollback` (en una conexión propia; una
+  prestada hace el rollback en su siguiente uso);
+- llamaste a `conn.close_on_drop()`. Llámalo tras un `BEGIN` crudo, o después de
+  cambiar estado de sesión (`SET ...`) que el siguiente llamador no debe ver.
+
+Una que quedó entre filas de un resultado, o que se usó con un `&mut *conn` sin
+más, recibe antes un ping, que la vacía. `conn.detach()` saca la conexión del
+driver del pool para siempre.
+
+**Errores.** `acquire` y `begin` devuelven `sqlx::Error`: `PoolTimedOut` tras el
+timeout de adquisición, `PoolClosed` tras `close()`, o el error de conexión del
+driver. `Pool::connect` devuelve `PoolError`: `UnsupportedScheme`,
+`FeatureNotEnabled` (el backend de la URL no está compilado) o `Connect` (con un
+`ConnectDiagnosis`).
+
+**Qué cambia respecto al pool de sqlx.** `after_connect` toma un argumento
+(`|conn|`). No hay `before_acquire` ni `after_release`: usa
+`test_before_acquire` o `idle_ping_after`. `sqlx::Acquire` no está implementado:
+llama a `pool.acquire()` o `conn.begin()`. `From<sqlx::PgPool> for Pool` ya no
+existe. Ver [UPGRADING](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md).
+
+**Backends.**
+
+- PostgreSQL: `sqlx::postgres::PgListener` necesita un pool de sqlx. Constrúyele
+  un pool `sqlx::postgres::PgPoolOptions` con una conexión a partir de `pg.connect_options()`.
+- MySQL: nada cambia.
+- SQLite: un pool en memoria mantiene una conexión extra abierta, para que la
+  base sobreviva a las conexiones que sueltas. Un pool sobre archivo ejecuta el
+  checkpoint del WAL descrito arriba.
+
+**Tenancy.** Los pools de tenant también son `DbPool`, construidos desde
+`TenantPoolsConfig`, no desde `[database]`. `TenantDb::into_pool` convierte un
+`DbPool<DB>` en un `Pool`. Si cambias tú mismo estado de sesión en una conexión
+de tenant cruda, llama a `close_on_drop()` para que un préstamo posterior no lo herede.
 
 ## Las opciones de conexión son otra cosa
 

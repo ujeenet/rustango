@@ -245,7 +245,9 @@ grantor).
 
 A refused change returns `TenancyError::GrantRefused(GrantRefusal)`. The
 `GrantRefusal` variants are `NotHeld { codename }`, `OwnGrants`,
-`Unidentified`, `Managed { name }`, `Unmanaged { name }` and `ManagedElsewhere`. The admin applies the
+`Unidentified`, `Managed { name }`, `Unmanaged { name }`, `ManagedElsewhere`
+(an app source replaces the framework tables) and `UnknownCodename { codename }`
+(no model or view the admin serves has it). The admin applies the
 same rule and answers 403 (`AdminError::GrantRefused`).
 
 ```rust
@@ -315,7 +317,7 @@ Cli::new().with_grant_source(GrantSource::replace(AppGrants)).run().await?;
   admin's grant tables and the role verbs refuse with
   `GrantRefusal::ManagedElsewhere`. SSO role settings (`default_roles`,
   `role_map`, `role_claims`, `allowed_roles`) and role landing rules are
-  refused on save, and `sso check` reports old ones. `check --deploy` names
+  refused on save, and `check --deploy` reports old ones. It also names
   each tenant whose framework grant tables still hold rows;
   `clear-builtin-grants <tenant>` (no tenant on a single database) empties them.
 - `GrantSource::alongside`: the framework tables and the source both count.
@@ -333,6 +335,20 @@ In both modes:
   `GrantSourceError::AfterFirstRead` or `AlreadySet`.
 - Admin staff (`admin-staff`) always use their own tables.
 - `TwoTenants::assert_source_is_tenant_scoped` checks a source reads the pool it is given.
+- A slow source holds its request; mount `middleware::request_timeout` for a bound.
+
+**Errors.** A SQL error converts into `TenancyError` with `?`. Wrap any other
+failure (a cache, LDAP, HTTP) as
+`TenancyError::PermissionSource(PermissionSourceError::new(e))`. Either way the
+check fails closed.
+
+**Tenancy.** In database mode `q.pool()` is the tenant's own database. In
+schema mode it is the tenant's pool, whose login role cannot read registry
+tables, so a source that reads one fails closed. On a single database
+(no tenancy) it is the app's pool.
+
+**Backends.** The source runs the same on PostgreSQL, MySQL and SQLite. Its
+codenames are compared exactly, whatever the column collation.
 
 ### Checking more than one codename
 

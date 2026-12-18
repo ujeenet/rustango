@@ -590,6 +590,23 @@ cargo run -- list-admin-roles --user bob
 Les commandes sont dans [manage](manage.md). Les rôles se modifient aussi dans
 l'admin lui-même.
 
+En code, appelez `admin::Builder::new(pool).with_session_auth(secret).console_access(ConsoleAccess::AccessAdmin).staff_tables(["invoice"])` avant `build()` (`ConsoleAccess` est dans `rustango::admin::access` ; `invoice` désigne un modèle de l'app avec `access = "admin_only"`).
+
+**Erreurs.** Une table que l'utilisateur ne peut pas voir ou écrire répond 403
+avec `AdminError::MissingPermission { table, action }`. Une attribution qu'un
+utilisateur staff ne peut pas faire est refusée avec `GrantRefusal` (`NotHeld`,
+`OwnGrants`, `UnknownCodename`, `Managed`, …), affiché sur le formulaire.
+`ConsoleAccess::AnyActiveUser` avec l'auth par session panique au `build()` sur le tier prod.
+
+**Tenancy.** `admin-staff` est pour l'admin nu et ses `rustango_admin_users`.
+L'admin de tenant utilise les rôles et attributions propres à chaque tenant
+([Permissions](auth-backends.md#permissions--require_perm)) ; `console_access` y
+prend les mêmes valeurs `ConsoleAccess`.
+
+**Backends.** Les quatre tables et les contrôles sont les mêmes sur PostgreSQL,
+MySQL et SQLite. Les codenames se comparent exactement, donc `Post.view` n'est
+pas `post.view`.
+
 ---
 
 ## Thème et image de marque

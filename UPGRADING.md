@@ -197,6 +197,149 @@ untouched.
 - `TracingService`'s response future is the named `tracing_layer::TracingFuture`, not a boxed one. New projects from `cargo rustango new` use mimalloc in the server binary through a default `mimalloc` feature; remove it from `default` for the system allocator.
 - The server builds route layers once per route, not per request: a per-request layer that kept state across requests (e.g. `ConcurrencyLimitLayer`) now actually shares it.
 
+### Before and after
+
+**The pool.**
+
+```rust
+// before
+let pg = sqlx::postgres::PgPoolOptions::new()
+    .max_connections(20)
+    .after_connect(|conn, _meta| Box::pin(async move { /* … */ Ok(()) }))
+    .connect(&url).await?;
+let pool: Pool = pg.into();
+let mut tx = pg.begin().await?;
+sqlx::query("…").execute(&mut *tx).await?;
+
+// after
+let pg = rustango::sql::PgPoolOptions::new()
+    .max_connections(20)
+    .after_connect(|conn| Box::pin(async move { /* … */ Ok(()) }))
+    .connect(&url).await?;
+let pool: Pool = pg.clone().into();
+let mut tx = pg.begin().await?; // a DbTx
+sqlx::query("…").execute(&mut *tx).await?;
+```
+
+```rust
+// before: fn takes sqlx's types
+async fn report(pg: &sqlx::PgPool) { let mut c: sqlx::pool::PoolConnection<sqlx::Postgres> = pg.acquire().await?; }
+// after
+async fn report(pg: &rustango::sql::PgPool) { let mut c: rustango::sql::DbConn<sqlx::Postgres> = pg.acquire().await?; }
+```
+
+```rust
+// before: PgListener from the app pool
+let listener = PgListener::connect_with(&pg).await?;
+// after: a one-connection sqlx pool on the same options
+let own = sqlx::postgres::PgPoolOptions::new()
+    .max_connections(1)
+    .connect_lazy_with((*pg.connect_options()).clone());
+let listener = PgListener::connect_with(&own).await?;
+```
+
+**`ApiError` fields.**
+
+```rust
+// before
+if err.status == StatusCode::NOT_FOUND { log(&err.code, &err.message); }
+// after
+if err.status() == StatusCode::NOT_FOUND { log(err.code(), err.message()); }
+```
+
+**`json_path`.**
+
+```rust
+// before
+json_path(F("data"), &["type"], true)
+json_path(F("data"), &["meta"], false)
+// after
+json_path(F("data"), &["type"], JsonAs::Text)
+json_path(F("data"), &["meta"], JsonAs::Json)
+```
+
+**Error bodies.** An unknown path used to send an empty 404; it now sends:
+
+```text
+before  404  (empty body)
+after   404  {"error":"not_found","message":"not found","status":404}
+```
+
+A client that matched on an empty or plain-text body reads the JSON `error`
+code instead. To send RFC 7807 bodies:
+
+```toml
+[errors]
+format = "problem"
+```
+
+**`Actor` matches.**
+
+```rust
+// before
+match Actor::of(&parts) { Actor::TenantUser { id, .. } => owner == id, _ => false }
+// after: bare-admin sessions are their own variant
+match Actor::of(&parts) {
+    Actor::TenantUser { id, .. } => owner == id,
+    Actor::AdminUser { is_superuser, .. } => is_superuser,
+    _ => false,
+}
+```
+
+**A table the user may not view.** A test that expected 404 for a signed-in
+user without `{table}.view` expects 403:
+
+```rust
+// before
+assert_eq!(res.status(), StatusCode::NOT_FOUND);
+// after
+assert_eq!(res.status(), StatusCode::FORBIDDEN);
+```
+
+**SQLite durability.** To keep the old `fsync` on every commit:
+
+```toml
+[database]
+sqlite_synchronous = "full"   # before 0.97.0 this was the default under WAL
+```
+
+**Per-process state on the prod tier.**
+
+```toml
+# before: the prod tier booted with a per-process lockout and a console mailer
+# after: give it a shared cache and a real mailer
+[cache]
+backend = "redis"
+
+[mail]
+backend = "smtp"
+```
+
+**Queued emails.** Set `RUSTANGO_SECRET_KEY` (32+ bytes on prod) on every
+worker and web pod before you deploy, and drain the email queue with the old
+release first.
+
+**JWT `iss` / `aud`.** A claims hook that set them now fails; set them in
+config instead:
+
+```rust
+// before: a hook returned {"iss": …} in its map
+config.extra_claims = Some(Arc::new(|_cx| {
+    let mut m = serde_json::Map::new();
+    m.insert("iss".into(), "https://api.example.com".into());
+    m
+}));
+// after: the issuer is config, the hook keeps only your own claims
+config.issuer = Some("https://api.example.com".into());
+// or, on a JwtLifecycle / JwtBackend you build: .with_issuer("https://api.example.com")
+```
+
+```toml
+# or in settings
+[auth.jwt]
+issuer = "https://api.example.com"
+```
+
 ## 0.96.0
 
 - **SSO provider rows have a `pages` column** (`SsoProvider`, `SharedSsoProvider`, `SsoSharedOverride`), and `SharedSsoProvider` a `central_callback` column. Run `makemigrations` and `migrate`; engine v2 runs the system steps `rustango_sso_provider_pages`, `rustango_sso_policy_pages`, `rustango_tenancy_sso_registry_pages` and `rustango_tenancy_sso_registry_central`. Until then every row is offered on every page. Struct literals need the fields (`..::new(..)` covers it); `ResolvedProvider` gains `label`, `sort_order` and `pages`, `SharedOverride` gains `pages`, `OAuth2Flow` gains `page`, `HandoffError` gains variants.

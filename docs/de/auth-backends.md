@@ -248,7 +248,9 @@ Grantor).
 
 Eine abgelehnte Änderung liefert `TenancyError::GrantRefused(GrantRefusal)`. Die
 Varianten von `GrantRefusal` sind `NotHeld { codename }`, `OwnGrants`,
-`Unidentified`, `Managed { name }`, `Unmanaged { name }` und `ManagedElsewhere`. Der Admin wendet
+`Unidentified`, `Managed { name }`, `Unmanaged { name }`, `ManagedElsewhere`
+(eine App-Quelle ersetzt die Framework-Tabellen) und `UnknownCodename { codename }`
+(kein Model und keine View des Admins hat ihn). Der Admin wendet
 dieselbe Regel an und antwortet mit 403 (`AdminError::GrantRefused`).
 
 ```rust
@@ -321,8 +323,8 @@ Cli::new().with_grant_source(GrantSource::replace(AppGrants)).run().await?;
   Grant-Tabellen im Admin und die Rollen-Befehle lehnen mit
   `GrantRefusal::ManagedElsewhere` ab. SSO-Rolleneinstellungen
   (`default_roles`, `role_map`, `role_claims`, `allowed_roles`) und
-  Landing-Regeln nach Rolle werden beim Speichern abgelehnt; `sso check` meldet
-  alte. `check --deploy` nennt jeden Tenant, dessen Framework-Grant-Tabellen
+  Landing-Regeln nach Rolle werden beim Speichern abgelehnt; `check --deploy` meldet
+  alte. Es nennt auch jeden Tenant, dessen Framework-Grant-Tabellen
   noch Zeilen haben; `clear-builtin-grants <tenant>` (auf einer einzelnen Datenbank ohne Tenant) leert sie.
 - `GrantSource::alongside`: die Framework-Tabellen und die Quelle zählen
   beide. Eine Framework-Verweigerung pro Benutzer gewinnt weiterhin. Ein
@@ -341,6 +343,20 @@ In beiden Modi:
   liefern `GrantSourceError::AfterFirstRead` oder `AlreadySet`.
 - Admin-Mitarbeiter (`admin-staff`) nutzen immer ihre eigenen Tabellen.
 - `TwoTenants::assert_source_is_tenant_scoped` prüft, dass eine Quelle den übergebenen Pool liest.
+- Eine langsame Quelle hält ihre Anfrage auf; hänge `middleware::request_timeout` als Grenze ein.
+
+**Fehler.** Ein SQL-Fehler wird mit `?` zu `TenancyError`. Wickle jeden anderen
+Fehler (ein Cache, LDAP, HTTP) als
+`TenancyError::PermissionSource(PermissionSourceError::new(e))` ein. So oder so
+schlägt die Prüfung geschlossen fehl.
+
+**Tenancy.** Im Datenbank-Modus ist `q.pool()` die eigene Datenbank des Tenants.
+Im Schema-Modus ist es der Pool des Tenants, dessen Login-Rolle keine
+Registry-Tabellen lesen kann; eine Quelle, die eine liest, schlägt also geschlossen
+fehl. Auf einer einzelnen Datenbank (ohne Tenancy) ist es der Pool der App.
+
+**Backends.** Die Quelle läuft auf PostgreSQL, MySQL und SQLite gleich. Ihre
+Codenamen werden exakt verglichen, egal welche Kollation die Spalte hat.
 
 ### Mehrere Codenamen prüfen
 

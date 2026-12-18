@@ -263,7 +263,7 @@ Los archivos de dev y staging definen un `[brand] tagline` de `dev` y `staging`.
 
 ### Ajustes que no surten efecto por sí solos
 
-No todas las claves las lee el framework. Las claves sin efecto se eliminaron en 0.62.0 (`[sso]`, `[auth.jwt] issuer` / `audience`, `[admin] primary_color` / `csrf_cookie_secure` / `session_timeout_minutes`); un archivo o variable `RUSTANGO__*` que aún defina una no carga y nombra qué usar en su lugar.
+No todas las claves las lee el framework. Las claves sin efecto se eliminaron en 0.62.0 (`[sso]`, `[admin] primary_color` / `csrf_cookie_secure` / `session_timeout_minutes`); un archivo o variable `RUSTANGO__*` que aún defina una no carga y nombra qué usar en su lugar.
 
 | Clave | Estado |
 |---|---|

@@ -702,6 +702,18 @@ que las respuestas muestran y los bodies pueden escribir. Cada otro método devu
 | `router(prefix, pool)` | Monta tri-dialecto (PG / SQLite / MySQL). |
 | `tenant_router(prefix)` | *(tenencia)* monta con resolución de inquilino por petición. |
 
+Con `strict_bodies(true)`, un `POST {"title": "Hi", "titel": "x", "id": 9}`
+(`id` es de solo lectura) responde:
+
+```text
+400 {"error":"bad_request","message":"invalid input","status":400,
+     "details":{"titel":["unknown or read-only field"],"id":["unknown or read-only field"]}}
+```
+
+Cada clave culpable recibe el mismo mensaje, así que un rechazo no dice qué
+columnas existen. Una clave que bloquea un codename sigue respondiendo `403`.
+Funciona igual en cada backend y en ambos modos de tenant.
+
 ---
 
 ## Filtrado, búsqueda y ordenación
@@ -731,6 +743,18 @@ Un valor vacío no filtra. Un lookup desconocido o un valor que no se puede
 interpretar es un `400` que nombra el parámetro; con un `filter_backend`
 registrado, un lookup desconocido se deja al backend. Los lookups LIKE necesitan
 un campo de texto. Los campos que no están en `filter_fields` se ignoran.
+
+**Rutas de claves JSON** — `filter_fields(&["data"])` no abre ninguna clave dentro de `data`.
+Lista cada ruta con el tipo JSON al que se interpreta su valor:
+
+```rust
+.filter_json_paths(&[("data__status", JsonAs::String), ("data__count", JsonAs::Number)])
+```
+
+`?data__status=open`, `?data__count__gt=5` y `?data__count__in=1,2` filtran
+entonces como los [lookups por ruta de claves](orm.md#lookups-por-ruta-de-claves)
+del ORM. Solo coincide la ruta listada más un lookup; una clave más profunda no
+es un filtro. Un valor que no se interpreta al tipo declarado es un `400`.
 
 **Búsqueda** — `?search=term` coincide con `search_fields` mediante un OR sin
 distinción de mayúsculas.
@@ -912,7 +936,10 @@ también con soft delete); `view` en listas (las filas ocultas salen de la pági
 y del `count`; por encima de `view_hook_scan_cap`, una lista por página u offset
 es un `400`: añade un scope de queryset o usa paginación por cursor). Los scopes de queryset acotan cada lectura y escritura; una escritura cuya fila saldría de ellos es un `403`, igual que una creación o actualización que el hook `view` ocultaría. Los hooks leen la fila bloqueada en la transacción de escritura; una credencial de otro tenant es un `403`. `change` solo
 comprueba la fila guardada. `auth::object_permissions::Actor::of(&parts)` le dice a un
-hook quién pregunta; un token de agente nunca es superuser. `ViewSet::for_model`
+hook quién pregunta: un usuario de tenant (`TenantUser`: una sesión del admin de
+tenant o un token de usuario), una sesión del admin simple (`AdminUser`, su id una
+fila de `rustango_admin_users`), un operador, un agente o nadie. Un hook que hace
+`match` sobre `Actor` necesita un brazo `AdminUser`. Un token de agente nunca es superuser. `ViewSet::for_model`
 y las cinco vistas de plantilla rechazan `rustango_api_keys`, `rustango_agents`, `rustango_agent_grants`,
 `rustango_operators`, `rustango_admin_users`, las tablas de permisos
 (`rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles`, `rustango_user_permissions`)

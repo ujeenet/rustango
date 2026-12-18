@@ -427,10 +427,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .await
 }
 ```
-Avec `Cli::tenancy()` le pool est celui du registre. Pour du travail dans la base
-de chaque tenant, utilisez [`Cli::tenant_jobs`](#les-tâches-en-multi-tenancy) ;
-`runserver` refuse les deux ensemble. Sur le tier prod, un mailer `console` ou
-`memory` arrête le démarrage.
+`Cli::jobs` est pour une app à une seule base : avec `Cli::tenancy()` il est
+refusé (`JobsUnderTenancy`), car sa table de tâches serait dans le registre, où
+les workers n'écrivent jamais. Pour du travail dans la base de chaque tenant,
+utilisez [`Cli::tenant_jobs`](#les-tâches-en-multi-tenancy). Sur le tier prod, un
+mailer `console` ou `memory` arrête le démarrage.
 
 ---
 
@@ -447,6 +448,46 @@ worker distincte.
 cargo run                 # starts the server AND the in-process workers
 cargo run -- make:job WelcomeEmail   # scaffold a new job type
 ```
+
+### `run-workers`, le même binaire sans HTTP
+
+Un binaire qui enregistre sa file avec `Cli::jobs` (ou `Cli::tenant_jobs` avec
+`Cli::tenancy()`) et, sans tenancy, son planificateur avec `Cli::scheduler` peut
+lancer seulement ceux-ci :
+
+```bash
+cargo run -- run-workers
+```
+
+Il ne prend pas d'options. Il ne migre jamais : il attend que la base (sous
+tenancy, le registre et chaque tenant) ait chaque migration de ce binaire, puis
+démarre la file et le planificateur, sans ouvrir de port. Il faut un projet en
+moteur v2 ; en moteur v1, ou pour ne pas attendre, posez `[migrate] boot = "off"`.
+`[migrate] database_url` sert à l'attente comme au démarrage. Les hooks `seed` et
+`before_serve` ne s'exécutent pas. Il journalise `workers running` chaque minute
+sur `rustango::workers`. Il n'écrit rien dans le registre : les vérifications de
+démarrage qu'il lance ne font que lire.
+
+Sur SIGTERM il arrête le planificateur, puis la ou les files (les tâches en cours
+finissent dans le délai d'arrêt de la file), puis lance `on_shutdown`. Sans file
+ni planificateur enregistrés, il sort en erreur. `runserver` démarre aussi le
+planificateur sauf s'il reçoit `--no-scheduler` ; donnez donc l'option aux pods web
+quand les workers tournent ailleurs :
+
+```rust
+Cli::new()
+    .jobs(|init| async move { /* construire la file */ })
+    .scheduler(|init| {
+        let s = Scheduler::new();
+        s.every("sweep", Duration::from_secs(300), || async { /* .. */ });
+        s
+    })
+```
+
+`Cli::scheduler` est refusé avec `Cli::tenancy()` (`SchedulerUnderTenancy`) : son
+pool serait celui du registre. Le `every` du planificateur compte depuis le
+démarrage de chaque processus ; lancez donc un seul pod `run-workers` pour lui, ou
+protégez la tâche avec `once_per_period`.
 
 ### Un processus worker dédié (production)
 
@@ -702,11 +743,56 @@ queue.start().await;
 queue.dispatch(&WelcomeEmail { to: "ada@example.com".into() }).await?;
 ```
 
-**Les payloads sont stockés en clair.** `rustango_jobs` et
-`rustango_jobs_failed` gardent le payload tel que vous l'avez passé, et un e-mail
-en file porte son corps, liens de réinitialisation de mot de passe compris. Gardez
-les secrets hors des payloads (passez un id et chargez le secret dans `run`) et
-limitez qui peut lire ces tables.
+**Les payloads sont du JSON simple sauf si la tâche est scellée.** `rustango_jobs`
+et `rustango_jobs_failed` gardent le payload d'une tâche simple tel que vous
+l'avez passé. Pour une tâche qui porte un secret, comme un lien de
+réinitialisation, scellez-la :
+
+```rust,ignore
+use rustango::jobs::{Job, JobError, PayloadCodec};
+
+impl Job for SendReset {
+    const NAME: &'static str = "send_reset";
+    const PAYLOAD: PayloadCodec = PayloadCodec::Sealed;
+    async fn run(&self) -> Result<(), JobError> { /* ... */ Ok(()) }
+}
+```
+
+Un payload scellé est stocké comme `{"$rustango_sealed":1,"kid":"…","ct":"…"}`,
+chiffré sous `RUSTANGO_SECRET_KEY` et lié au `NAME` de la tâche, au nom de sa
+file et, sur les workers de tenant, à l'org id du tenant. `kid` est un id à sens
+unique de la clé, jamais la clé. La tâche e-mail du framework est scellée.
+
+- Le dispatch échoue quand la clé n'est pas définie, ou fait moins de 32 octets en
+  prod. En prod, démarrer une file avec une tâche scellée et une telle clé échoue
+  (`PgJobQueue::start` panique, `TenantJobs::start` renvoie une erreur) ; hors prod
+  une erreur est journalisée. `check --deploy` le signale.
+- Une ligne déplacée vers un autre type de tâche, une autre file ou un autre
+  tenant, ou modifiée, échoue avec `Fatal("sealed payload failed authentication")`
+  et part en dead-letter.
+- Une ligne sous une clé que le worker n'a pas (un autre pod en pleine rotation)
+  est réessayée, pas exécutée, pour qu'un worker qui a cette clé la prenne.
+- L'id de ligne n'est pas lié : quelqu'un qui peut écrire dans la table peut
+  copier une ligne scellée et la faire exécuter à nouveau. Sceller cache le
+  payload ; cela n'empêche pas les rejeux.
+- Les lignes de `PgJobQueue` ne sont liées à aucun tenant. Pour une file par
+  tenant, utilisez `TenantJobs`.
+- Une ligne simple pour une tâche scellée (mise en file par une version plus
+  ancienne) n'est jamais exécutée : elle est réessayée, pour qu'un worker de
+  cette version puisse encore la prendre, et après `MAX_ATTEMPTS` elle part en dead-letter.
+- `last_error` contient un texte fixe, jamais le payload, et `on_dead_letter`
+  reçoit `{"$rustango_sealed":1}`. Les lignes mortes restent scellées.
+- Le nom de la tâche et la clé unique restent en clair. La file en mémoire garde
+  les payloads en mémoire et ne les scelle pas.
+- Sceller demande la feature `email` ; une tâche scellée ne compile pas dans un
+  build sans elle.
+- Cela fonctionne de la même façon sur PostgreSQL, MySQL et SQLite.
+
+Après une rotation de clé, posez l'ancienne clé dans
+`RUSTANGO_SECRET_KEY_PREVIOUS` pour que les workers ouvrent encore les anciennes
+lignes, puis lancez `manage reseal-jobs --apply` (tenancy : `reseal-jobs` ou
+`reseal-tenant-secrets` couvre le registre et chaque tenant). `check --deploy`
+avertit tant que des lignes ont besoin de l'ancienne clé.
 
 **Dispatcher dans une transaction.** Dans un bloc `atomic` sur le pool propre
 de la file, `dispatch` rejoint le bloc : la tâche est annulée avec lui, et aucun
@@ -1073,6 +1159,41 @@ les workers de tenant). Les deux files ont `on_dead_letter` et
 `reclaim_stuck_jobs` et `purge_failed_jobs`.
 `jobs::inmemory_from_settings(&settings.jobs)` construit une `InMemoryJobQueue`
 avec `[jobs] concurrency` workers (4 par défaut).
+
+**Constantes de `Job`**
+
+| Constante | Défaut | Ce qu'elle fait |
+|---|---|---|
+| `NAME` | obligatoire | Envoie une ligne à son handler. Unique par file. |
+| `MAX_ATTEMPTS` | `5` | Une exécution plus quatre réessais, puis dead-letter. |
+| `PAYLOAD` | `PayloadCodec::Plain` | `PayloadCodec::Sealed` chiffre le payload ([payloads scellés](#la-file-persistante-production)). |
+
+**Hooks de `Cli`**
+
+| Méthode | Feature | Ce qu'elle fait |
+|---|---|---|
+| `Cli::jobs(\|init\| ..)` | `jobs` | Construit la file de l'app une fois que le démarrage a migré la base. Les handlers reçoivent `Extension<Arc<Q>>`. |
+| `Cli::scheduler(\|init\| ..)` | `jobs` + `scheduler` | Enregistre un `Scheduler` ; démarré après la file, arrêté avant elle. |
+| `Cli::mailer(m)` | `email` | L'unique mailer du processus ; sinon `[mail] backend` le construit. Les handlers reçoivent `Extension<BoxedMailer>`. |
+| `Cli::tenant_jobs(jobs)` | `tenancy` + `jobs-postgres` | Des workers pour chaque tenant actif ([plus bas](#les-tâches-en-multi-tenancy)). |
+
+`JobsInit` donne au builder `pool()`, `mailer()` (`email`), `settings()`
+(`config`) et `tier()`, un `env::Tier` lu dans `RUSTANGO_ENV` (`dev` s'il n'est
+pas défini, `production` lu comme `prod`). Le builder renvoie un
+`JobsInitError` : `Table(ExecError)` quand la table des tâches échoue, ou
+`JobsInitError::other(e)` pour tout le reste ; les deux arrêtent le démarrage.
+
+| Erreur | Quand |
+|---|---|
+| `JobsUnderTenancy` | `Cli::jobs` avec `Cli::tenancy()`. |
+| `SchedulerUnderTenancy` | `Cli::scheduler` avec `Cli::tenancy()`. |
+| `WorkersError::NothingToRun` | `run-workers` sans file ni planificateur enregistrés. |
+| `WorkersError::NeedsEngineV2` | `run-workers` sur un projet en moteur v1 sans `[migrate] boot = "off"`. |
+
+Un mailer dont `Mailer::is_process_local()` vaut `true` (`ConsoleMailer`,
+`InMemoryMailer`) garde le courrier dans le processus. Sur le tier prod, `Cli` le
+refuse ; ailleurs il journalise un avertissement. Un mailer que vous écrivez
+renvoie `false` par défaut.
 
 ---
 

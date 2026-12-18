@@ -689,6 +689,18 @@ fields responses render and bodies may write. Every other method returns `Self`:
 | `router(prefix, pool)` | Mount tri-dialect (PG / SQLite / MySQL). |
 | `tenant_router(prefix)` | *(tenancy)* mount with per-request tenant resolution. |
 
+With `strict_bodies(true)`, a `POST {"title": "Hi", "titel": "x", "id": 9}`
+(`id` is read-only) answers:
+
+```text
+400 {"error":"bad_request","message":"invalid input","status":400,
+     "details":{"titel":["unknown or read-only field"],"id":["unknown or read-only field"]}}
+```
+
+Every offending key gets the same message, so a refusal does not say which
+columns exist. A key a codename locks still answers `403`. It works the same
+on every backend and in both tenant modes.
+
 ---
 
 ## Filtering, search and ordering
@@ -919,8 +931,11 @@ layer in full: reads public, writes need a Bearer token.
 (`OwnedBy`, `WritePin`), is what stops a row moving to another owner. On a
 tenant route, a credential bound to another tenant than the routed one, or to
 no tenant, is a `403`: its user id is not this tenant's.
-`auth::object_permissions::Actor::of(&parts)` tells a hook who is asking (an admin
-session, a user token, an agent, nobody); `auth::object_permissions::is_superuser`
+`auth::object_permissions::Actor::of(&parts)` tells a hook who is asking: a
+tenant user (`TenantUser`: a tenant admin session or a user token), a
+bare-admin session (`AdminUser`, its id a `rustango_admin_users` row), an
+operator, an agent, or nobody. A hook that matches on `Actor` needs an
+`AdminUser` arm. `auth::object_permissions::is_superuser`
 is the superuser rule, and an agent token is never a superuser.
 `rustango_api_keys`, `rustango_agents`, `rustango_agent_grants`, the agent skill
 tables, `rustango_operators`,

@@ -55,7 +55,7 @@ pub enum PoolError {
 
     /// URL didn't start with a recognized scheme (`postgres://`,
     /// `postgresql://`, `mysql://`, or `sqlite:`). Holds the scheme
-    /// only: the rest of the URL can carry a password (#2172).
+    /// only: the rest of the URL can carry a password.
     #[error("{} — expected postgres://, mysql://, or sqlite:", scheme_problem(.0))]
     UnsupportedScheme(String),
 
@@ -84,7 +84,7 @@ fn scheme_problem(scheme: &str) -> String {
 }
 
 impl PoolError {
-    /// The scheme, or empty when the text before `:` is not one (#2172).
+    /// The scheme, or empty when the text before `:` is not one.
     fn unsupported_scheme(url: &str) -> Self {
         let scheme = match url.split_once(':') {
             Some((s, _))
@@ -269,7 +269,7 @@ impl Pool {
             .map_err(|f| match f {
                 ConnectFail::Driver(d) => d,
                 // Operators read this, so no Cargo advice and no raw
-                // URL, which can carry a password (#1335).
+                // URL, which can carry a password.
                 ConnectFail::Pool(PoolError::FeatureNotEnabled { scheme, .. }) => {
                     ConnectDiagnosis::new(
                         ConnectFault::Other,
@@ -2095,7 +2095,7 @@ mod tests {
         }
     }
 
-    /// #2172 — the error keeps the scheme, never the password.
+    /// The error keeps the scheme, never the password.
     #[tokio::test]
     async fn an_unsupported_scheme_error_drops_the_password() {
         let errs = [
@@ -2123,7 +2123,7 @@ mod tests {
         assert!(matches!(err, PoolError::UnsupportedScheme(_)));
     }
 
-    /// Operators read this diagnosis in the console; Cargo is not theirs (#1335).
+    /// Operators read this diagnosis in the console; Cargo is not theirs.
     #[cfg(any(not(feature = "postgres"), not(feature = "mysql")))]
     #[tokio::test]
     async fn a_diagnosis_for_a_missing_backend_names_no_cargo_feature() {

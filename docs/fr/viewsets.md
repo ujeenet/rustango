@@ -698,6 +698,18 @@ que les réponses affichent et que les bodies peuvent écrire. Chaque autre mét
 | `router(prefix, pool)` | Monter en tri-dialecte (PG / SQLite / MySQL). |
 | `tenant_router(prefix)` | *(multi-location)* monter avec résolution du locataire par requête. |
 
+Avec `strict_bodies(true)`, un `POST {"title": "Hi", "titel": "x", "id": 9}`
+(`id` est en lecture seule) répond :
+
+```text
+400 {"error":"bad_request","message":"invalid input","status":400,
+     "details":{"titel":["unknown or read-only field"],"id":["unknown or read-only field"]}}
+```
+
+Chaque clé fautive reçoit le même message, donc un refus ne dit pas quelles
+colonnes existent. Une clé verrouillée par un codename répond toujours `403`.
+Cela fonctionne de la même façon sur chaque backend et dans les deux modes de tenant.
+
 ---
 
 ## Filtrage, recherche et tri
@@ -727,6 +739,18 @@ Une valeur vide n'est pas un filtre. Un lookup inconnu ou une valeur qui ne se
 parse pas est une `400` qui nomme le paramètre ; avec un `filter_backend`
 enregistré, un lookup inconnu est laissé au backend. Les lookups LIKE demandent
 un champ chaîne. Les champs absents de `filter_fields` sont ignorés.
+
+**Chemins de clés JSON** — `filter_fields(&["data"])` n'ouvre aucune clé dans `data`.
+Listez chaque chemin avec le type JSON dans lequel sa valeur est analysée :
+
+```rust
+.filter_json_paths(&[("data__status", JsonAs::String), ("data__count", JsonAs::Number)])
+```
+
+`?data__status=open`, `?data__count__gt=5` et `?data__count__in=1,2` filtrent
+alors comme les [lookups par chemin de clés](orm.md#lookups-par-chemin-de-clés) de
+l'ORM. Seul le chemin listé plus un lookup correspond ; une clé plus profonde
+n'est pas un filtre. Une valeur qui ne s'analyse pas dans le type déclaré donne une `400`.
 
 **Recherche** — `?search=term` fait correspondre `search_fields` avec un OU insensible à la casse.
 
@@ -910,7 +934,10 @@ queryset restreignent chaque lecture et écriture ; une écriture dont la ligne 
 sortirait donne un `403`, comme une création ou une mise à jour que le hook `view` masquerait. Les hooks lisent la ligne verrouillée dans la
 transaction d'écriture ; un identifiant d'un autre tenant donne un `403`. `change` ne vérifie que la
 ligne stockée. `auth::object_permissions::Actor::of(&parts)` indique à un hook qui
-demande ; un jeton d'agent n'est jamais superuser. `ViewSet::for_model` et les
+demande : un utilisateur de tenant (`TenantUser` : une session d'admin de tenant ou
+un jeton d'utilisateur), une session de l'admin nu (`AdminUser`, son id une ligne
+de `rustango_admin_users`), un opérateur, un agent ou personne. Un hook qui fait un
+`match` sur `Actor` a besoin d'un bras `AdminUser`. Un jeton d'agent n'est jamais superuser. `ViewSet::for_model` et les
 cinq vues de template refusent `rustango_api_keys`, `rustango_agents`, `rustango_agent_grants`,
 `rustango_operators`, `rustango_admin_users`, les tables de droits
 (`rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles`, `rustango_user_permissions`)

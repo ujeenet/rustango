@@ -202,9 +202,77 @@ async fn handler() -> Result<Json<Post>, ApiError> {
 
 Ne mettez pas `e.to_string()` dans `ApiError::internal` : cela envoie l'erreur de base de données au client. `ApiError::logged` journalise la cause d'un 5xx et envoie un message générique (sauf si `RUSTANGO_DISCLOSE_ERRORS` l'autorise).
 
-`ApiError` implémente `IntoResponse`, si bien que le retourner produit automatiquement sa forme JSON : `{"error": <machine code>, "message": …, "status": …, "details": …}`.
+`ApiError` implémente `IntoResponse`, si bien que le retourner produit automatiquement sa forme JSON : `{"error": <machine code>, "message": …, "status": …, "details": …}`. Lisez ses parties avec `status()`, `code()`, `message()` et `details()`.
 
 Les erreurs JSON du framework lui-même utilisent la même forme : ViewSets, rejets de tenant et de `Principal`, media, endpoints JSON de l'admin, limites de corps, limites de débit et mode maintenance. Un `5xx` journalise sa cause et envoie un `message` générique. Voir [ViewSets — formes de réponse en erreur](viewsets.md#formes-de-réponse-en-erreur).
+
+### Un seul format d'erreur
+
+Chaque erreur à laquelle le framework répond lui-même utilise un seul format : un chemin inconnu (404), une mauvaise méthode (405, avec `Allow`), un corps refusé (400/413/415/422), le limiteur de débit (429, avec `Retry-After`), le CSRF (403), les gardes d'auth (`login_required_or_401`, `permission_required_or_403` et les règles d'accès des vues générées : 401/403/503), le filtre IP (403), l'auth Basic de l'admin (401, avec `WWW-Authenticate`), les erreurs de ViewSet, la limite de corps (413), le timeout de requête (504), un panic (500), la maintenance (503), et chaque `ApiError` qu'un handler retourne. `Cli`, `AppBuilder` et le `Builder` de tenancy montent le rendu. Choisissez le format une fois :
+
+```toml
+[errors]
+format = "problem"   # ou en code : Cli::new().error_format(ErrorFormat::ProblemDetails)
+```
+
+- `ErrorFormat::Rustango` (par défaut) : le JSON d'`ApiError` ci-dessus.
+- `ErrorFormat::ProblemDetails` : RFC 7807 `application/problem+json`, `type` = `about:blank`, `instance` = le chemin de la requête (jamais la query).
+- `ErrorFormat::custom(renderer)` : votre `ErrorRenderer`. Il reçoit l'`ApiError` et un `ErrorContext` avec seulement la méthode, la route trouvée, l'id de requête et l'en-tête `Accept`, et retourne le corps. Seuls son corps, `Content-Type` et `Vary` sont utilisés ; le statut et les autres en-têtes restent ceux du framework. Un rendu qui choisit son corps selon `Accept` doit poser `Vary: Accept`, sinon un cache peut servir le format d'un client à un autre.
+
+Une réponse que votre handler construit sans `ApiError`, comme un simple `StatusCode::NOT_FOUND` ou un 400 en texte brut, passe telle quelle, tout comme le `.fallback()` de votre routeur. Le message 5xx d'une app est remplacé par un texte fixe sauf si `RUSTANGO_DISCLOSE_ERRORS` est actif ; les messages fixes du framework, comme `under maintenance`, sont gardés, et `details` est gardé. Avec `[errors] enabled`, navigateurs et htmx reçoivent toujours la page d'erreur HTML.
+
+Les corps de requête invalides reçoivent le format si vous extrayez avec `rustango::http::{Json, Form, Query, Path}` au lieu de ceux d'axum. Ils fonctionnent comme ceux d'axum, répondent à un rejet par un `ApiError` marqué, et refusent un octet NUL par un 400 :
+
+```rust
+use rustango::http::{Json, Path};
+
+async fn update(Path(id): Path<i64>, Json(body): Json<NewPost>) -> Result<Json<Post>, ApiError> { /* … */ }
+```
+
+Retourné, `Json` envoie les mêmes octets et le même `Content-Type` qu'`axum::Json`, pour moins cher ; une valeur qui ne se sérialise pas donne un `ApiError` 500.
+
+Sur un routeur que vous servez vous-même, montez le rendu après toutes les routes :
+
+```rust
+use rustango::http::error_format::{ErrorFormat, ErrorFormatRouterExt};
+
+let app = routes.error_format(ErrorFormat::ProblemDetails);
+```
+
+Le même chemin inconnu dans chaque format (`title` est le libellé du statut, ou le code d'erreur s'il en diffère) :
+
+```text
+Rustango        404 application/json          {"error":"not_found","message":"not found","status":404}
+ProblemDetails  404 application/problem+json  {"type":"about:blank","title":"Not Found","status":404,"detail":"not found","instance":"/nope"}
+```
+
+Un rendu personnalisé retourne n'importe quel corps. Celui-ci envoie du texte brut :
+
+```rust
+use axum::response::{IntoResponse, Response};
+use rustango::http::api_errors::ApiError;
+use rustango::http::error_format::{ErrorContext, ErrorFormat, ErrorRenderer};
+
+struct PlainText;
+
+impl ErrorRenderer for PlainText {
+    fn render(&self, err: &ApiError, _cx: &ErrorContext<'_>) -> Response {
+        format!("{} {}", err.code(), err.message()).into_response()
+    }
+}
+
+let app = routes.error_format(ErrorFormat::custom(PlainText));
+```
+
+**Où le régler.** `Cli::error_format` l'emporte sur `[errors] format` ; un avertissement est journalisé si les deux sont posés. `AppBuilder::error_format` et `server::Builder::error_format` (tenancy) prennent la même valeur. Le défaut est `ErrorFormat::Rustango`.
+
+**Erreurs.** Un `[errors] format` autre que `"rustango"` ou `"problem"` arrête le démarrage avec `UnknownErrorFormat`.
+
+**Features.** `ErrorFormat` et `ApiError` n'ont besoin que d'axum. Les extracteurs `rustango::http::{Json, Form, Query, Path}` ont besoin d'`admin` ou de `template_views` (tous deux dans `default` et `batteries`).
+
+**Tenancy.** Le `Builder` de tenancy monte le rendu tout à l'extérieur de toute l'app, donc les routes et l'admin de chaque tenant répondent dans un seul format. Il vaut par processus, pas par tenant.
+
+Le format ne dépend pas du backend de base de données.
 
 ---
 
