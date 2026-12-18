@@ -162,3 +162,86 @@ let api = DynRouter::new(specs).tenant_router("/api/custom");
 Hors périmètre : DDL, vues, clés composites, chemins de relations,
 `select_related` / `prefetch_related` et OpenAPI pour ces tables. Les clés
 étrangères s'affichent comme des ids.
+
+## Référence
+
+**Features.** `dyn_models` (dans `batteries`). `DynRouter`, `DynView`,
+`DynTables`, `DynSpecs` et `DynModel::viewset` demandent aussi `admin` ou
+`tenancy` ; `DynRouter::tenant_router` et `DynView::owned_by` demandent `tenancy`.
+
+**`ReflectOptions`** (toutes vides par défaut ; code seulement, jamais depuis
+des données de requête ou de tenant) :
+
+| Méthode | Ce qu'elle fait |
+|---|---|
+| `secret(&[..])` | Cacher ces colonnes comme identifiants. |
+| `not_secret(&[..])` | Servir ces colonnes même si leurs noms ressemblent à des identifiants. |
+| `skip(&[..])` | Laisser ces colonnes de côté. |
+| `read_only(&[..])` | Ne jamais écrire ces colonnes. |
+| `soft_delete(col)` | Les lignes où cet horodatage nullable est posé comptent comme supprimées. |
+| `ty(col, FieldType)` | Lire `col` dans ce type, quand son type réel peut le contenir. |
+| `in_schema(logical)` | Lire la table dans un schéma logique (alias de schéma). |
+
+**Types de spec** (`DynType`, en snake case dans le JSON) : `i16`, `i32`,
+`i64`, `f32`, `f64`, `bool`, `string`, `date_time`, `date`, `time`, `uuid`,
+`json`, `decimal`, `binary`. Une `DynColumn` a `nullable`, `primary_key`,
+`max_length` et `secret`.
+
+**`DynQuerySet`** : `filter`, `exclude`, `filter_op`, `where_raw`, `search`,
+`order_by_asc`, `order_by_desc`, `limit`, `offset`, `with_secrets`, puis
+`fetch`, `first`, `count`, `exists` ou `delete` (chacun avec une forme `_on`).
+`DynModel` ajoute `get`, `insert`, `update` et `delete` par clé.
+
+**`DynView`** (construit avec `DynView::new(&model, &fields)`) :
+
+| Méthode | Défaut | Ce qu'elle fait |
+|---|---|---|
+| `filter_fields`, `search_fields`, `ordering_fields` | aucun | Filtres de query string, `?search=`, `?ordering=`. |
+| `filter_json_paths(&[(path, JsonAs)])` | aucun | Chemins de clés JSON ouverts à la query string. |
+| `permissions(ViewSetPerms)` | `{table}.view` / `add` / `change` / `delete` | Codenames par action. |
+| `read_only()` | écritures permises | GET seulement. |
+| `public_reads()` | les lectures demandent `view` | Lectures sans codename. Une vue avec une action sans codename ne se monte pas (`Undecided`) sauf si elle est `read_only()` avec `public_reads()`. |
+| `owned_by(OwnedBy)` | aucun | Limiter les lignes à leur propriétaire (`tenancy`). |
+| `with_version(n)` | `0` | Une nouvelle version remonte la vue. |
+
+**`DynRouter`** : `new(resolver)`, `cache_cap(n)` (1024 vues par défaut, la
+moins récemment utilisée part), `invalidate(&pool, table)`, `router(prefix, pool)`,
+`tenant_router(prefix)`. Une table absente est mémorisée 5 secondes.
+`DynTables::allow`, `all_columns` (chaque colonne hors identifiants, les nouvelles
+aussi) et `view(hook)` ; `DynSpecs::new::<S>(prefix)`, `options(..)` et `view(hook)`.
+`DynSpecSource` lit les champs `name`, `spec` et `version` ; redéfinissez
+`NAME_FIELD`, `SPEC_FIELD` ou `VERSION_FIELD` pour d'autres noms.
+
+**Erreurs** (`DynModelError`, `#[non_exhaustive]`) :
+
+| Variante | Quand |
+|---|---|
+| `InvalidName` | Un nom de table, de colonne ou de préfixe qui n'est pas un identifiant simple. |
+| `NotFound` | Pas de telle table sur ce pool. |
+| `RegisteredTable` / `ReservedTable` | Une table d'un modèle dérivé, ou une table du framework, temporaire ou SQLite. |
+| `UnsupportedType` | Un type de colonne qu'aucun type de champ ne porte ; utilisez `skip`. |
+| `NoSinglePrimaryKey` | Pas de clé primaire sur une seule colonne. |
+| `SpecMismatch { column, why }` | Une colonne de spec ou une option en désaccord avec la colonne réelle (`why` est un `SpecMismatchKind` : `Missing`, `Duplicate`, `Type`, `Nullable`, `PrimaryKey`, `MaxLength`, `Spec`, `SoftDelete`). |
+| `UnknownField` | Un champ que le modèle n'a pas. |
+| `InternLimit` | Le budget de 16 Mio pour de nouvelles formes est épuisé. |
+| `NotFilterable` | Un filtre ou un tri simple sur une colonne JSON, binaire ou propre à PostgreSQL. |
+| `WrongTarget` | Le pool n'est pas celui d'où le modèle a été lu. |
+| `UntaggedTenantPool` | Un pool de tenant en mode schéma qui ne nomme pas son schéma. |
+| `CredentialField` | Une vue ou une écriture qui nomme une colonne d'identifiants. |
+| `SharedSchemaWrite` | Un modèle inscriptible dans un alias de schéma partagé. |
+| `JsonPath` | Un chemin de clés JSON invalide. |
+| `Undecided` | Une vue avec une action sans codename qui n'est pas publique. |
+| `SearchOnDelete` | `delete` sur un query set qui utilise `search`. |
+| `Catalog`, `Form`, `SchemaAlias`, `Query`, `Exec` | La lecture du catalogue, une valeur écrite, la carte d'alias, la requête ou le SQL a échoué. |
+
+En REST, une table refusée ou inconnue donne le même 404 qu'un chemin que rien
+ne sert, et une cellule qui ne se décode pas un 500, les deux dans le
+[format d'erreur](api-conventions.md) de l'app.
+
+**Backends.**
+
+- PostgreSQL : tenants en mode schéma ; `timestamp` se lit en UTC et est en
+  lecture seule ; les enums, domaines et `inet` ne sont pas pris en charge.
+- MySQL : tenants en mode base ; les entiers non signés se lisent dans le type
+  signé plus large suivant ; `SET` n'est pas pris en charge.
+- SQLite : une colonne sans type n'est pas prise en charge ; les alias de schéma sont refusés.

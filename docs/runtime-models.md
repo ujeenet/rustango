@@ -155,3 +155,86 @@ let api = DynRouter::new(specs).tenant_router("/api/custom");
 Out of scope: DDL, views, composite keys, relation spans,
 `select_related` / `prefetch_related` and OpenAPI for runtime tables.
 Foreign keys render as ids.
+
+## Reference
+
+**Features.** `dyn_models` (in `batteries`). `DynRouter`, `DynView`,
+`DynTables`, `DynSpecs` and `DynModel::viewset` also need `admin` or
+`tenancy`; `DynRouter::tenant_router` and `DynView::owned_by` need `tenancy`.
+
+**`ReflectOptions`** (all empty by default; code only, never from request or
+tenant data):
+
+| Method | What it does |
+|---|---|
+| `secret(&[..])` | Hide these columns as credentials. |
+| `not_secret(&[..])` | Serve these columns although their names look like credentials. |
+| `skip(&[..])` | Leave these columns out. |
+| `read_only(&[..])` | Never write these columns. |
+| `soft_delete(col)` | Rows with this nullable timestamp set count as deleted. |
+| `ty(col, FieldType)` | Read `col` as this type, when its live type can hold it. |
+| `in_schema(logical)` | Read the table in a logical schema (schema aliases). |
+
+**Spec types** (`DynType`, written in snake case in JSON): `i16`, `i32`,
+`i64`, `f32`, `f64`, `bool`, `string`, `date_time`, `date`, `time`, `uuid`,
+`json`, `decimal`, `binary`. A `DynColumn` has `nullable`, `primary_key`,
+`max_length` and `secret`.
+
+**`DynQuerySet`**: `filter`, `exclude`, `filter_op`, `where_raw`, `search`,
+`order_by_asc`, `order_by_desc`, `limit`, `offset`, `with_secrets`, then
+`fetch`, `first`, `count`, `exists` or `delete` (each with an `_on` form).
+`DynModel` adds `get`, `insert`, `update` and `delete` by key.
+
+**`DynView`** (built with `DynView::new(&model, &fields)`):
+
+| Method | Default | What it does |
+|---|---|---|
+| `filter_fields`, `search_fields`, `ordering_fields` | none | Query-string filters, `?search=`, `?ordering=`. |
+| `filter_json_paths(&[(path, JsonAs)])` | none | JSON key paths open to the query string. |
+| `permissions(ViewSetPerms)` | `{table}.view` / `add` / `change` / `delete` | Codenames per action. |
+| `read_only()` | writes allowed | GET only. |
+| `public_reads()` | reads need `view` | Reads with no codename. A view with no codename on an action fails to mount (`Undecided`) unless it is `read_only()` with `public_reads()`. |
+| `owned_by(OwnedBy)` | none | Scope rows to their owner (`tenancy`). |
+| `with_version(n)` | `0` | A new version remounts the view. |
+
+**`DynRouter`**: `new(resolver)`, `cache_cap(n)` (default 1024 views, least
+recently used goes), `invalidate(&pool, table)`, `router(prefix, pool)`,
+`tenant_router(prefix)`. A missing table is remembered for 5 seconds.
+`DynTables::allow`, `all_columns` (every non-credential column, new ones too)
+and `view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` and `view(hook)`.
+`DynSpecSource` reads the fields `name`, `spec` and `version`; override
+`NAME_FIELD`, `SPEC_FIELD` or `VERSION_FIELD` for other names.
+
+**Errors** (`DynModelError`, `#[non_exhaustive]`):
+
+| Variant | When |
+|---|---|
+| `InvalidName` | A table, column or prefix that is not a plain identifier. |
+| `NotFound` | No such table on this pool. |
+| `RegisteredTable` / `ReservedTable` | A table a derived model owns, or a framework, temporary or SQLite table. |
+| `UnsupportedType` | A column type no field type carries; `skip` it. |
+| `NoSinglePrimaryKey` | No single-column primary key. |
+| `SpecMismatch { column, why }` | A spec column or an option that disagrees with the live column (`why` is a `SpecMismatchKind`: `Missing`, `Duplicate`, `Type`, `Nullable`, `PrimaryKey`, `MaxLength`, `Spec`, `SoftDelete`). |
+| `UnknownField` | A field the model does not have. |
+| `InternLimit` | The 16 MiB budget for new shapes is spent. |
+| `NotFilterable` | A plain filter or order on a JSON, binary or PostgreSQL-only column. |
+| `WrongTarget` | The pool is not the one the model was read from. |
+| `UntaggedTenantPool` | A schema-mode tenant pool that does not name its schema. |
+| `CredentialField` | A view or write that names a credential column. |
+| `SharedSchemaWrite` | A writable model in a shared schema alias. |
+| `JsonPath` | A bad JSON key path. |
+| `Undecided` | A view with an action that has no codename and is not public. |
+| `SearchOnDelete` | `delete` on a query set that uses `search`. |
+| `Catalog`, `Form`, `SchemaAlias`, `Query`, `Exec` | The catalog read, a write value, the alias map, the query or the SQL failed. |
+
+Over REST, a refused or unknown table is the same 404 as a path nothing
+serves, and a cell that does not decode is a 500, both in the app's
+[error format](api-conventions.md#one-error-format).
+
+**Backends.**
+
+- PostgreSQL: schema-mode tenants; `timestamp` reads as UTC and is read-only;
+  enums, domains and `inet` are unsupported.
+- MySQL: database-mode tenants; unsigned integers read in the next wider
+  signed type; `SET` is unsupported.
+- SQLite: an untyped column is unsupported; schema aliases are refused.

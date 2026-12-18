@@ -165,3 +165,85 @@ let api = DynRouter::new(specs).tenant_router("/api/custom");
 Nicht enthalten: DDL, Views, zusammengesetzte Schlüssel, Relationspfade,
 `select_related` / `prefetch_related` und OpenAPI für Laufzeit-Tabellen.
 Fremdschlüssel erscheinen als IDs.
+
+## Referenz
+
+**Features.** `dyn_models` (in `batteries`). `DynRouter`, `DynView`,
+`DynTables`, `DynSpecs` und `DynModel::viewset` brauchen zusätzlich `admin` oder
+`tenancy`; `DynRouter::tenant_router` und `DynView::owned_by` brauchen `tenancy`.
+
+**`ReflectOptions`** (standardmäßig alle leer; nur Code, nie aus Anfrage- oder
+Tenant-Daten):
+
+| Methode | Was sie tut |
+|---|---|
+| `secret(&[..])` | Diese Spalten als Zugangsdaten verbergen. |
+| `not_secret(&[..])` | Diese Spalten ausliefern, obwohl ihre Namen nach Zugangsdaten aussehen. |
+| `skip(&[..])` | Diese Spalten weglassen. |
+| `read_only(&[..])` | Diese Spalten nie schreiben. |
+| `soft_delete(col)` | Zeilen mit gesetztem nullbarem Zeitstempel gelten als gelöscht. |
+| `ty(col, FieldType)` | `col` als diesen Typ lesen, wenn sein Live-Typ ihn halten kann. |
+| `in_schema(logical)` | Die Tabelle in einem logischen Schema lesen (Schema-Aliase). |
+
+**Spec-Typen** (`DynType`, in JSON in snake case): `i16`, `i32`, `i64`, `f32`,
+`f64`, `bool`, `string`, `date_time`, `date`, `time`, `uuid`, `json`, `decimal`,
+`binary`. Eine `DynColumn` hat `nullable`, `primary_key`, `max_length` und `secret`.
+
+**`DynQuerySet`**: `filter`, `exclude`, `filter_op`, `where_raw`, `search`,
+`order_by_asc`, `order_by_desc`, `limit`, `offset`, `with_secrets`, dann
+`fetch`, `first`, `count`, `exists` oder `delete` (jeweils mit einer `_on`-Form).
+`DynModel` ergänzt `get`, `insert`, `update` und `delete` per Schlüssel.
+
+**`DynView`** (gebaut mit `DynView::new(&model, &fields)`):
+
+| Methode | Standard | Was sie tut |
+|---|---|---|
+| `filter_fields`, `search_fields`, `ordering_fields` | keine | Filter in der Query, `?search=`, `?ordering=`. |
+| `filter_json_paths(&[(path, JsonAs)])` | keine | JSON-Schlüsselpfade, die die Query öffnen darf. |
+| `permissions(ViewSetPerms)` | `{table}.view` / `add` / `change` / `delete` | Codenamen pro Aktion. |
+| `read_only()` | Schreiben erlaubt | Nur GET. |
+| `public_reads()` | Lesen braucht `view` | Lesen ohne Codenamen. Eine View mit einer Aktion ohne Codenamen lässt sich nicht einhängen (`Undecided`), außer sie ist `read_only()` mit `public_reads()`. |
+| `owned_by(OwnedBy)` | keine | Zeilen auf ihren Besitzer begrenzen (`tenancy`). |
+| `with_version(n)` | `0` | Eine neue Version hängt die View neu ein. |
+
+**`DynRouter`**: `new(resolver)`, `cache_cap(n)` (Standard 1024 Views, die am
+längsten unbenutzte fällt raus), `invalidate(&pool, table)`, `router(prefix, pool)`,
+`tenant_router(prefix)`. Eine fehlende Tabelle wird 5 Sekunden gemerkt.
+`DynTables::allow`, `all_columns` (jede Spalte außer Zugangsdaten, neue auch) und
+`view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` und `view(hook)`.
+`DynSpecSource` liest die Felder `name`, `spec` und `version`; überschreibe
+`NAME_FIELD`, `SPEC_FIELD` oder `VERSION_FIELD` für andere Namen.
+
+**Fehler** (`DynModelError`, `#[non_exhaustive]`):
+
+| Variante | Wann |
+|---|---|
+| `InvalidName` | Ein Tabellen-, Spalten- oder Präfixname, der kein einfacher Bezeichner ist. |
+| `NotFound` | Keine solche Tabelle auf diesem Pool. |
+| `RegisteredTable` / `ReservedTable` | Eine Tabelle eines abgeleiteten Models, oder eine Framework-, temporäre oder SQLite-Tabelle. |
+| `UnsupportedType` | Ein Spaltentyp, den kein Feldtyp trägt; `skip` die Spalte. |
+| `NoSinglePrimaryKey` | Kein einspaltiger Primärschlüssel. |
+| `SpecMismatch { column, why }` | Eine Spec-Spalte oder Option, die nicht zur Live-Spalte passt (`why` ist ein `SpecMismatchKind`: `Missing`, `Duplicate`, `Type`, `Nullable`, `PrimaryKey`, `MaxLength`, `Spec`, `SoftDelete`). |
+| `UnknownField` | Ein Feld, das das Model nicht hat. |
+| `InternLimit` | Das Budget von 16 MiB für neue Formen ist verbraucht. |
+| `NotFilterable` | Ein einfacher Filter oder eine Sortierung auf einer JSON-, Binär- oder nur-PostgreSQL-Spalte. |
+| `WrongTarget` | Der Pool ist nicht der, aus dem das Model gelesen wurde. |
+| `UntaggedTenantPool` | Ein Tenant-Pool im Schema-Modus, der sein Schema nicht nennt. |
+| `CredentialField` | Eine View oder ein Schreibvorgang, der eine Zugangsdaten-Spalte nennt. |
+| `SharedSchemaWrite` | Ein schreibbares Model in einem geteilten Schema-Alias. |
+| `JsonPath` | Ein ungültiger JSON-Schlüsselpfad. |
+| `Undecided` | Eine View mit einer Aktion ohne Codenamen, die nicht öffentlich ist. |
+| `SearchOnDelete` | `delete` auf einem Queryset, das `search` nutzt. |
+| `Catalog`, `Form`, `SchemaAlias`, `Query`, `Exec` | Lesen des Katalogs, ein Schreibwert, die Alias-Map, die Abfrage oder das SQL ist gescheitert. |
+
+Über REST ist eine abgelehnte oder unbekannte Tabelle derselbe 404 wie ein Pfad,
+den nichts bedient, und eine Zelle, die sich nicht dekodieren lässt, ein 500,
+beide im [Fehlerformat](api-conventions.md) der App.
+
+**Backends.**
+
+- PostgreSQL: Tenants im Schema-Modus; `timestamp` liest als UTC und ist
+  schreibgeschützt; Enums, Domains und `inet` werden nicht unterstützt.
+- MySQL: Tenants im Datenbank-Modus; vorzeichenlose Ganzzahlen werden im
+  nächstbreiteren vorzeichenbehafteten Typ gelesen; `SET` wird nicht unterstützt.
+- SQLite: eine untypisierte Spalte wird nicht unterstützt; Schema-Aliase werden abgelehnt.
