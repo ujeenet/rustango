@@ -178,36 +178,43 @@ impl<DB: Database> DbPoolOptions<DB> {
         self
     }
 
+    /// The `max_connections` set.
     #[must_use]
     pub fn get_max_connections(&self) -> u32 {
         self.max_connections
     }
 
+    /// The `min_connections` set.
     #[must_use]
     pub fn get_min_connections(&self) -> u32 {
         self.min_connections
     }
 
+    /// The `acquire_timeout` set.
     #[must_use]
     pub fn get_acquire_timeout(&self) -> Duration {
         self.acquire_timeout
     }
 
+    /// The `idle_timeout` set; `None` keeps idle connections.
     #[must_use]
     pub fn get_idle_timeout(&self) -> Option<Duration> {
         self.idle_timeout
     }
 
+    /// The `max_lifetime` set; `None` keeps old connections.
     #[must_use]
     pub fn get_max_lifetime(&self) -> Option<Duration> {
         self.max_lifetime
     }
 
+    /// Whether every checkout pings.
     #[must_use]
     pub fn get_test_before_acquire(&self) -> bool {
         self.test_before_acquire
     }
 
+    /// The idle time after which a checkout pings.
     #[must_use]
     pub fn get_idle_ping_after(&self) -> Duration {
         self.idle_ping_after

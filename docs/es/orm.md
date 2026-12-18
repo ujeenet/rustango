@@ -1664,9 +1664,59 @@ let typed = Event::objects()
         rhs: Expr::Literal(SqlValue::String("user.created".into())),
     })
     .fetch(&pool).await?;
+
+// Lookups por ruta de claves (ver abajo): tipados por el valor.
+let adults = Event::objects()
+    .filter("data__user__age__gte", 18_i64)
+    .filter("data__status", "open")
+    .exclude("data__flags__beta", true)
+    .fetch(&pool).await?;
 ```
 
 Lee/escribe tipos de Rust vía `serde_json::from_value` / `to_value`.
+
+### Lookups por ruta de claves
+
+`filter` lee dentro de un campo JSON con `__`: los segmentos del medio son
+claves, y el último es un lookup cuando nombra uno. El tipo del valor elige
+cómo se compara la clave: un número como número JSON, un string como string
+JSON, un bool como `true` / `false`.
+
+El ejemplo de arriba muestra la forma: `filter("data__user__age__gte", 18_i64)`,
+`filter("data__status", "open")` o `exclude("data__flags__beta", true)`.
+
+Lookups: `exact`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `not_in`, `isnull`,
+los de string (`iexact`, `contains`, `icontains`, `startswith`, …) con un valor
+string, y `contains` con un valor JSON. Un segmento de dígitos es una clave
+(`data__0__name`). Una clave que se llama como un lookup (`data__gt__x`) necesita
+`funcs::json_path(F("data"), &["gt", "x"], JsonAs::Number)`. `JsonAs::Json` y
+`Text` leen un valor; `String`, `Number` y `Bool` solo tipan una comparación.
+
+| lookup | clave ausente | JSON null | otro tipo JSON |
+|---|---|---|---|
+| `isnull=true` | coincide | coincide | no |
+| `isnull=false` | no | no | coincide |
+| `exact`, `ne`, `gt`, … | no | no | no |
+
+`ne` significa que la clave tiene un valor de ese tipo que es distinto. Una
+prueba de ruta de claves nunca es NULL (incluidos `exact`, `ne` y `contains` con
+valor JSON), así que `exclude` devuelve exactamente las filas que `filter` no
+devuelve. Una lista `not_in` vacía coincide con todas las filas.
+
+Notas por backend:
+
+- `exact` y `ne` sobre strings distinguen mayúsculas en todas partes; los lookups `i*` las pliegan en ambos lados.
+- MySQL guarda un decimal JSON como double, y SQLite lee todo no entero como double; los enteros se comparan exactamente en todos los backends. MySQL y MariaDB comparan el número enlazado como `DECIMAL(65,30)`; uno con más de 35 dígitos enteros o 30 decimales se rechaza con un error en lugar de coincidir redondeado.
+- SQLite lee un texto JSON no válido como clave ausente en lugar de lanzar un error.
+- Los rangos de strings (`gt` sobre un string) siguen la collation de la columna en PostgreSQL y el orden de bytes en los demás.
+
+Índices que sirven a estos lookups:
+
+| backend | `exact` | rangos e `in` |
+|---|---|---|
+| PostgreSQL | `CREATE INDEX ON event USING gin (data)` | `CREATE INDEX ON event ((data -> 'user' -> 'age'))`; strings: `((data -> 'user' ->> 'name'))` |
+| MySQL / MariaDB | ningún índice sirve a la ruta de claves; añade una columna generada indexada para la clave y filtra sobre esa columna | igual |
+| SQLite | `CREATE INDEX ON event (json_extract(data, '$.user.age'))` | igual |
 
 Los backends difieren en dos puntos:
 

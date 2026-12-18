@@ -112,14 +112,18 @@ zum Beispiel `Config::default().with_access_ttl_secs(600)`. Die `Config`-Felder:
 | `refresh_per_minute` | `30` | Refreshes pro Benutzer und Minute in diesem Prozess; darüber ein 429; `0` schaltet das ab |
 | `session_secret` | `None` | expliziter Signierschlüssel statt `RUSTANGO_SESSION_SECRET` |
 | `jti_store` | `None` | Sperr-Store; `None` ist ein `DbJtiStore` auf der Registry der Anfrage |
+| `issuer` | `None` | `iss`, in jeden Token geschrieben und beim Prüfen verlangt |
+| `audience` | `None` | `aud`, in jeden Token geschrieben und beim Prüfen verlangt |
 | `extra_claims` | `None` | Hook, der beim Login und bei jedem Refresh Claims in beide Tokens schreibt |
 
 `extra_claims` bekommt einen `ClaimsContext` (`user_id`, `username`,
 `is_superuser`, `tenant_slug`). Liefert er einen reservierten Namen (`sub`,
-`exp`, `iat`, `jti`, `typ`, `kind`), scheitert der Login mit `500`; `tenant`,
+`exp`, `iat`, `jti`, `typ`, `iss`, `aud`, `kind`), scheitert der Login mit `500`; `tenant`,
 `org_id`, `pwf`, `sat` und `fam` gehören dem Router. Mit dem Feature `config` liest
-`Config::with_jwt_settings(&settings.auth.jwt)` die Werte `access_ttl_secs` und
-`refresh_ttl_secs` aus `[auth.jwt]`. Mehr Schlüssel hat dieser Abschnitt nicht.
+`Config::with_jwt_settings(&settings.auth.jwt)` die Werte `access_ttl_secs`,
+`refresh_ttl_secs`, `issuer` und `audience` aus `[auth.jwt]`. Mehr Schlüssel hat
+dieser Abschnitt nicht. Ein selbst gebautes `JwtBackend` nimmt auch
+`with_issuer` / `with_audience`.
 
 Die Endpunkte laufen im Tenant-Kontext, hängen Sie sie also in einer
 Tenancy-App ein. Für einen anderen Tenant-Datenbanktyp als den Standard nutzen
@@ -365,7 +369,7 @@ Token kostet also keinen Roundtrip.
 
 Betten Sie `roles` / `scope` direkt in den Token ein, sodass die
 Verifizierung keine DB-Abfrage benötigt. Die Namen, die das Framework schreibt
-und denen es vertraut (`sub`, `exp`, `iat`, `jti`, `typ`, `tenant`, `org_id`,
+und denen es vertraut (`sub`, `exp`, `iat`, `jti`, `typ`, `iss`, `aud`, `tenant`, `org_id`,
 `kind`, `pwf`, `sat`, `fam`), werden mit `JwtIssueError::ReservedClaim`
 abgelehnt. An einen Tenant binden Sie einen Token mit
 `issue_pair_for_tenant(user_id, &tenant, custom)` oder `issue_access_for_tenant`:

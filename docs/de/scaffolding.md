@@ -267,7 +267,7 @@ Die Dev- und Staging-Dateien setzen eine `[brand] tagline` von `dev` bzw. `stagi
 
 ### Einstellungen, die nicht von selbst wirken
 
-Nicht jeden Schlüssel liest das Framework. Schlüssel ohne Wirkung wurden in 0.62.0 entfernt (`[sso]`, `[auth.jwt] issuer` / `audience`, `[admin] primary_color` / `csrf_cookie_secure` / `session_timeout_minutes`); eine Datei oder `RUSTANGO__*`-Variable, die noch einen setzt, lädt nicht und nennt den Ersatz.
+Nicht jeden Schlüssel liest das Framework. Schlüssel ohne Wirkung wurden in 0.62.0 entfernt (`[sso]`, `[admin] primary_color` / `csrf_cookie_secure` / `session_timeout_minutes`); eine Datei oder `RUSTANGO__*`-Variable, die noch einen setzt, lädt nicht und nennt den Ersatz.
 
 | Schlüssel | Status |
 |---|---|

@@ -137,6 +137,10 @@ Praktische Konsequenzen:
 - **`security_headers` am äußersten**, damit die Header auf *jede* Response
   gestempelt werden, auch auf solche, die von einem inneren Layer
   kurzgeschlossen werden (ein 429, ein 403).
+- **`Cli`, `AppBuilder` und der Tenancy-`Builder` rendern Framework-Fehler am äußersten**,
+  direkt innerhalb der Request-ID: ein 404, 405, 413, 429, 403, 504 oder eine
+  Panic-500 aus jedem Layer wird im [Fehlerformat](api-conventions.md#ein-fehlerformat)
+  der App gesendet. Antworten deiner eigenen Layer gehen durch, außer sie geben `ApiError` zurück.
 
 ---
 
@@ -216,7 +220,9 @@ Ein Request mit Mandanten-Kontext, aber ohne aufgelösten Mandanten zählt in ei
 Buckets.
 `.on_limited(|info, req| ..)` an `RateLimitLayer` und `CacheRateLimitLayer`
 formt den `429`-Body; `Retry-After` und die `x-ratelimit-*`-Header werden ergänzt,
-falls du sie weglässt. Ohne Hook bleibt der Body die Fehlerform des Frameworks.
+falls du sie weglässt. Ohne Hook ist der Body ein Framework-Fehler im
+[Fehlerformat](api-conventions.md#ein-fehlerformat) der App; ein `on_limited`-Body
+wird so gesendet, wie du ihn gebaut hast.
 
 ```rust
 use rustango::middleware::rate_limit::{KeyBy, RateLimitLayer, RateLimitRouterExt};

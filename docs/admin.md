@@ -548,6 +548,33 @@ cargo run -- list-admin-roles --user bob
 The verbs are in [manage](manage.md). Roles can also be edited in the admin
 itself.
 
+To wire it in code:
+
+```rust
+use rustango::admin::access::ConsoleAccess;
+
+let admin = rustango::admin::Builder::new(pool.clone())
+    .with_session_auth(secret)
+    .console_access(ConsoleAccess::AccessAdmin)
+    .staff_tables(["invoice"]) // an app model with `access = "admin_only"`
+    .build();
+```
+
+**Errors.** A table the user may not view or write answers 403 with
+`AdminError::MissingPermission { table, action }`. A grant a staff user may
+not make is refused with `GrantRefusal` (`NotHeld`, `OwnGrants`,
+`UnknownCodename`, `Managed`, …), shown on the form. `ConsoleAccess::AnyActiveUser`
+with session auth panics at `build()` on the prod tier.
+
+**Tenancy.** `admin-staff` is for the bare admin and its `rustango_admin_users`.
+The tenant admin uses each tenant's own roles and grants
+([Permissions](auth-backends.md#permissions-require_perm)); `console_access` there takes the
+same `ConsoleAccess` values.
+
+**Backends.** The four tables and the checks are the same on PostgreSQL,
+MySQL and SQLite. Codenames compare exactly, so `Post.view` is not
+`post.view`.
+
 ---
 
 ## Theming and branding

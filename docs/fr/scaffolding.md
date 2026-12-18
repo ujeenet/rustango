@@ -263,7 +263,7 @@ Les fichiers dev et staging définissent un `[brand] tagline` valant `dev` et `s
 
 ### Paramètres sans effet par eux-mêmes
 
-Toutes les clés ne sont pas lues par le framework. Les clés sans effet ont été supprimées en 0.62.0 (`[sso]`, `[auth.jwt] issuer` / `audience`, `[admin] primary_color` / `csrf_cookie_secure` / `session_timeout_minutes`) ; un fichier ou une variable `RUSTANGO__*` qui en définit encore une ne se charge pas et indique quoi utiliser à la place.
+Toutes les clés ne sont pas lues par le framework. Les clés sans effet ont été supprimées en 0.62.0 (`[sso]`, `[admin] primary_color` / `csrf_cookie_secure` / `session_timeout_minutes`) ; un fichier ou une variable `RUSTANGO__*` qui en définit encore une ne se charge pas et indique quoi utiliser à la place.
 
 | Clé | Statut |
 |---|---|

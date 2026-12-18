@@ -244,7 +244,9 @@ grantor).
 
 Un cambio rechazado devuelve `TenancyError::GrantRefused(GrantRefusal)`. Las
 variantes de `GrantRefusal` son `NotHeld { codename }`, `OwnGrants`,
-`Unidentified`, `Managed { name }`, `Unmanaged { name }` y `ManagedElsewhere`. El admin aplica la
+`Unidentified`, `Managed { name }`, `Unmanaged { name }`, `ManagedElsewhere`
+(una fuente de la app sustituye las tablas del framework) y `UnknownCodename { codename }`
+(ningún modelo ni vista del admin lo tiene). El admin aplica la
 misma regla y responde 403 (`AdminError::GrantRefused`).
 
 ```rust
@@ -315,8 +317,8 @@ Cli::new().with_grant_source(GrantSource::replace(AppGrants)).run().await?;
   las tablas de concesión en el admin y los comandos de roles rechazan con
   `GrantRefusal::ManagedElsewhere`. Los ajustes de roles SSO
   (`default_roles`, `role_map`, `role_claims`, `allowed_roles`) y las reglas de
-  aterrizaje por rol se rechazan al guardar; `sso check` informa de los
-  antiguos. `check --deploy` nombra cada tenant cuyas tablas de concesión del
+  aterrizaje por rol se rechazan al guardar; `check --deploy` informa de los
+  antiguos. También nombra cada tenant cuyas tablas de concesión del
   framework aún tienen filas; `clear-builtin-grants <tenant>` (sin tenant en una base única) las vacía.
 - `GrantSource::alongside`: cuentan las tablas del framework y la fuente. Una
   denegación por usuario del framework sigue ganando. Un usuario puede conceder
@@ -335,6 +337,20 @@ En ambos modos:
   posteriores devuelven `GrantSourceError::AfterFirstRead` o `AlreadySet`.
 - El personal del admin (`admin-staff`) siempre usa sus propias tablas.
 - `TwoTenants::assert_source_is_tenant_scoped` comprueba que una fuente lee el pool recibido.
+- Una fuente lenta retiene su petición; monta `middleware::request_timeout` para acotarla.
+
+**Errores.** Un error SQL se convierte en `TenancyError` con `?`. Envuelve
+cualquier otro fallo (una caché, LDAP, HTTP) como
+`TenancyError::PermissionSource(PermissionSourceError::new(e))`. En ambos casos la
+comprobación falla cerrada.
+
+**Tenancy.** En modo base de datos `q.pool()` es la base propia del tenant. En
+modo esquema es el pool del tenant, cuyo rol de login no puede leer tablas del
+registro, así que una fuente que lee una falla cerrada. En una base única (sin
+tenancy) es el pool de la app.
+
+**Backends.** La fuente funciona igual en PostgreSQL, MySQL y SQLite. Sus
+codenames se comparan exactamente, sea cual sea la collation de la columna.
 
 ### Comprobar varios codenames
 

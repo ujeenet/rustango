@@ -141,6 +141,13 @@ project and name the `dbmigrate` verb to use.
 
 The two cache verbs need the `cache` feature; without it they are left out of `--help` and say so when run.
 
+### Jobs and workers
+
+| Verb | What it does |
+|---|---|
+| `run-workers` | Run what `Cli::jobs`, `Cli::scheduler` or `Cli::tenant_jobs` registered, with no HTTP server. See [`run-workers`](#run-workers) |
+| `reseal-jobs [--apply]` | Re-seal sealed job payloads with the current `RUSTANGO_SECRET_KEY` (`jobs-postgres`); a dry run without `--apply`. Under tenancy it covers the registry and every tenant |
+
 ### Introspection
 
 | Verb | What it does |
@@ -171,6 +178,7 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 | `reset-operator-totp <username>` | Remove an operator's two-factor device after a lost phone. Audited on the registry with source `cli` |
 | `create-role` / `adopt-role` / `assign-role` / `revoke-role` / `list-roles` | Roles |
 | `grant-perm` / `revoke-perm` | Permissions by codename |
+| `clear-builtin-grants [<slug>]` | Under `GrantSource::replace`, empty the framework grant tables of a tenant (no slug on a single database) |
 | `seed-permissions [--slug <s>]` | Seed the default permission rows |
 | `create-api-key` | Issue an API key |
 | `revoke-passkey <slug> <username> [--credential <id>]` | Delete one of a tenant user's passkeys, or all of them (`passkey` feature) |

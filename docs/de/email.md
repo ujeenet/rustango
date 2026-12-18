@@ -345,6 +345,9 @@ dich. `register_email_job` gibt einer Job-Queue einen Handler, der deinen Mailer
 hält. `dispatch_email` stellt eine `Email` in die Queue. Es validiert die E-Mail
 vorher, und nur ein `Transport`-Fehler wird wiederholt. Anhänge werden als base64
 eingereiht.
+Auf einer Datenbank-Queue wird die E-Mail unter `RUSTANGO_SECRET_KEY` versiegelt,
+sodass `rustango_jobs` nie ihren Text oder ihre Links im Klartext hält; siehe
+[versiegelte Payloads](jobs.md#die-persistente-queue-produktion).
 
 Hier ist das Kontaktformular aus [Aus einem Handler senden](#aus-einem-handler-senden),
 umgebaut, sodass es die E-Mail einreiht. Die Route hält jetzt die Queue statt des

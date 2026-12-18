@@ -346,6 +346,9 @@ défaut) le fait pour vous. `register_email_job` donne à une file de tâches un
 handler qui garde votre mailer. `dispatch_email` met un `Email` dans la file. Il
 valide d'abord l'e-mail, et seul un échec `Transport` est relancé. Les octets des
 pièces jointes sont mis en file en base64.
+Sur une file en base, l'e-mail est scellé sous `RUSTANGO_SECRET_KEY`, donc
+`rustango_jobs` ne garde jamais son corps ni ses liens en clair ; voir
+[payloads scellés](jobs.md#la-file-persistante-production).
 
 Voici le formulaire de contact de [Envoyer depuis un handler](#envoyer-depuis-un-handler),
 modifié pour mettre l'e-mail en file. La route garde maintenant la file au lieu du

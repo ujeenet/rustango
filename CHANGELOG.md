@@ -34,11 +34,14 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `iss` and `aud` are reserved claim names; an empty `with_issuer` / `with_audience` is no value, as in `[auth.jwt]`.
 - `GRANT ALL PRIVILEGES ON *.*` counts as `SUPER` for the engine v2 trigger/function check (`MV2-E038`), and every statement of a raw MySQL `up` is checked, not only the first.
 - `batteries` includes `email-smtp`, so `[mail] backend = "smtp"` works in a scaffolded app.
+- `sql::SqliteSynchronous` and `sql::SqliteCheckpoint` set SQLite's `synchronous` pragma and the WAL checkpoint in code, through `PoolTuning`.
+- `PermissionSourceError` wraps a source failure that is not SQL as `TenancyError::PermissionSource`.
+- Docs: the pool types and their defaults (database tuning), the error format reference with a custom renderer, before/after snippets in UPGRADING, and a benchmarks section for 0.96.0 and 0.97.0 against Laravel for Rust 0.4.0.
 
 ### Changed
 
 - `user_permissions` and the admin user panel list codenames in byte order on every backend.
-- Under `GrantSource::replace` the framework grant writers, the admin's grant tables and the role verbs refuse with `GrantRefusal::ManagedElsewhere`; SSO role settings (`allowed_roles` included) and role landing rules are refused on save, `sso check` reports them, and role landing rules are skipped. `user_roles` and `user_roles_qs` return no roles.
+- Under `GrantSource::replace` the framework grant writers, the admin's grant tables and the role verbs refuse with `GrantRefusal::ManagedElsewhere`; SSO role settings (`allowed_roles` included) and role landing rules are refused on save, `check --deploy` reports them, and role landing rules are skipped. `user_roles` and `user_roles_qs` return no roles.
 - A failed permission read in the tenant admin answers 503, not 500.
 - A write a scoped user may not make answers 403 naming `{table}.{action}` instead of a read-only page.
 - A bare-admin sign-in the access rule refuses gets no session; the login form says why.
@@ -47,7 +50,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `ConsoleAccess` lives at `admin::access` (still re-exported at `tenancy::admin`), with `ACCESS_ADMIN_CODENAME`. The admin's 403 page says which permission is missing, or that only superusers may enter.
 - Faster request path: the CSP nonce comes from a thread-local CSPRNG and is drawn only when read, security headers are parsed once at mount, and the security-header, CSP-nonce, request-id and panic-guard layers are plain tower services with no boxed future or service clone per request.
 - The server builds its routes once instead of per request, the access log and request span are plain tower services, a disabled span reads no clock, and `Shutdown` costs one reference count per request.
-- The server binary of `cargo rustango new` projects uses mimalloc as the global allocator through a `mimalloc` feature, on by default.
+- The server binary of `cargo rustango new` projects, and of the example apps, uses mimalloc as the global allocator through a `mimalloc` feature, on by default.
 - SQLite's memory statistics are off by default, set once at boot by `configure_pools` (`sqlite_memory_stats` keeps them): each SQLite allocation took a process-wide lock, which made list queries wait on it.
 - A file-backed SQLite pool checkpoints its WAL on its own connection: passive every second while over 4 MB, truncating past 64 MB (`sqlite_checkpoint_ms`, `0` = off), so steady writes no longer grow the WAL without bound. `journal_size_limit` is set under WAL.
 - Tenant SQLite pools build their options like the registry pool: WAL, `synchronous`, the checkpoint.

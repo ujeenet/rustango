@@ -755,6 +755,7 @@ key, never the key. The framework's email job is sealed.
   memory and does not seal them.
 - Sealing needs the `email` feature; a sealed job in a build without it does
   not compile.
+- It works the same on PostgreSQL, MySQL and SQLite.
 
 After a key rotation, set the old key as `RUSTANGO_SECRET_KEY_PREVIOUS` so
 workers still open older rows, then run `manage reseal-jobs --apply` (tenancy:
@@ -1110,6 +1111,41 @@ be picked up). Import the trait whose method you call. `TenantJobs` is a
 `purge_failed_jobs`.
 `jobs::inmemory_from_settings(&settings.jobs)` builds an `InMemoryJobQueue` with
 `[jobs] concurrency` workers (default 4).
+
+**`Job` constants**
+
+| Constant | Default | What it does |
+|---|---|---|
+| `NAME` | required | Routes a row to its handler. Unique per queue. |
+| `MAX_ATTEMPTS` | `5` | One run plus four retries, then dead-letter. |
+| `PAYLOAD` | `PayloadCodec::Plain` | `PayloadCodec::Sealed` encrypts the payload ([sealed payloads](#the-persistent-queue-production)). |
+
+**`Cli` hooks**
+
+| Method | Feature | What it does |
+|---|---|---|
+| `Cli::jobs(\|init\| ..)` | `jobs` | Builds the app's queue once boot has migrated the database. Handlers get `Extension<Arc<Q>>`. |
+| `Cli::scheduler(\|init\| ..)` | `jobs` + `scheduler` | Registers a `Scheduler`; started after the queue, stopped before it. |
+| `Cli::mailer(m)` | `email` | The process's one mailer; else `[mail] backend` builds it. Handlers get `Extension<BoxedMailer>`. |
+| `Cli::tenant_jobs(jobs)` | `tenancy` + `jobs-postgres` | Workers for every active tenant ([below](#jobs-under-multi-tenancy)). |
+
+`JobsInit` gives the builder `pool()`, `mailer()` (`email`), `settings()`
+(`config`) and `tier()`, an `env::Tier` read from `RUSTANGO_ENV` (`dev` when
+unset, `production` read as `prod`). The builder returns a
+`JobsInitError`: `Table(ExecError)` when the jobs table fails, or
+`JobsInitError::other(e)` for anything else; either stops the boot.
+
+| Error | When |
+|---|---|
+| `JobsUnderTenancy` | `Cli::jobs` with `Cli::tenancy()`. |
+| `SchedulerUnderTenancy` | `Cli::scheduler` with `Cli::tenancy()`. |
+| `WorkersError::NothingToRun` | `run-workers` with no queue and no scheduler registered. |
+| `WorkersError::NeedsEngineV2` | `run-workers` on an engine v1 project without `[migrate] boot = "off"`. |
+
+A mailer whose `Mailer::is_process_local()` is `true` (`ConsoleMailer`,
+`InMemoryMailer`) keeps mail in the process. On the prod tier `Cli` refuses
+it; elsewhere it logs a warning. A mailer you write returns `false` by
+default.
 
 ---
 

@@ -344,6 +344,9 @@ lo hace por ti. `register_email_job` le da a una cola de trabajos un handler que
 guarda tu mailer. `dispatch_email` pone un `Email` en la cola. Primero valida el
 correo, y solo un fallo de `Transport` se reintenta. Los bytes de los adjuntos se
 encolan como base64.
+En una cola en base de datos el correo se sella con `RUSTANGO_SECRET_KEY`, así
+que `rustango_jobs` nunca guarda su cuerpo ni sus enlaces en claro; ver
+[payloads sellados](jobs.md#la-cola-persistente-producción).
 
 Este es el formulario de contacto de [Enviar desde un handler](#enviar-desde-un-handler),
 cambiado para encolar el correo. Ahora la ruta guarda la cola en vez del mailer:

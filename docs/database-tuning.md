@@ -103,10 +103,7 @@ load.
 | `sqlite_checkpoint_ms` | `RUSTANGO_DB_SQLITE_CHECKPOINT_MS` | 1000 | SQLite only: how often a file-backed pool checkpoints its WAL; `0` turns it off. See below. |
 
 The pool is rustango's own (`rustango::sql::DbPool`), over sqlx's drivers. A
-connection goes back to it without a ping. One whose query was cancelled
-while the driver waited on the server is closed instead, so the next caller
-never gets it; one left between rows of a result, or used through a bare
-`&mut *conn`, is pinged first.
+connection goes back to it without a ping; see [The pool types](#the-pool-types).
 
 Leaving a knob unset is not the same as setting it to zero. Unset means
 *the driver's own default applies* — the behaviour you had before the
@@ -211,6 +208,124 @@ that connection poolers such as PgBouncer change the arithmetic.
 PgBouncer keeps one server pool per user, and schema tenants log in as
 their own roles, so cap the total with `max_db_connections`, not
 `default_pool_size` alone.
+
+## The pool types
+
+`rustango::sql::Pool`, the handle every ORM call takes, holds rustango's own
+pool over sqlx's drivers. You need the typed pool only when you call sqlx
+yourself, hold a raw connection, or build a pool by hand.
+
+| Type | What it is |
+|---|---|
+| `DbPool<DB>` | The pool. Cloning is cheap and shares it. `&DbPool` runs sqlx queries. |
+| `PgPool` / `MySqlPool` / `SqlitePool` | `DbPool` for one backend (feature `postgres` / `mysql` / `sqlite`). |
+| `DbPoolOptions<DB>` (`PgPoolOptions`, …) | The builder. Same method names as sqlx's `PoolOptions`. |
+| `DbConn<DB>` | One checked-out connection. Derefs to the driver connection (`sqlx::PgConnection`, …) and goes back to the pool on drop. |
+| `DbTx<'_, DB>` | A transaction on one connection: `commit()` or `rollback()`. Derefs to the driver connection. |
+
+`Pool::connect(url)` and `Pool::connect_from_env()` build the pool with the
+`[database]` settings above. To build one yourself, use the options and turn
+the result into a `Pool` with `From`:
+
+```rust
+use std::time::Duration;
+use rustango::sql::{Pool, SqlitePool, SqlitePoolOptions};
+
+let typed: SqlitePool = SqlitePoolOptions::new()
+    .max_connections(4)
+    .acquire_timeout(Duration::from_secs(5))
+    // Runs on each new connection. An error drops it and tries again.
+    .after_connect(|conn| Box::pin(async move {
+        sqlx::query("PRAGMA foreign_keys = ON").execute(&mut *conn).await?;
+        Ok(())
+    }))
+    .connect("sqlite::memory:")
+    .await?;
+
+// `&typed` is a sqlx executor.
+let (one,): (i64,) = sqlx::query_as("SELECT 1").fetch_one(&typed).await?;
+
+// One connection for several queries. Pass `&mut conn`, not `&mut *conn`.
+let mut conn = typed.acquire().await?;
+sqlx::query("CREATE TABLE note (id INTEGER PRIMARY KEY, body TEXT)").execute(&mut conn).await?;
+drop(conn);
+
+// A transaction: run its queries through `&mut *tx`.
+let mut tx = typed.begin().await?;
+sqlx::query("INSERT INTO note (body) VALUES ('hi')").execute(&mut *tx).await?;
+tx.commit().await?;
+
+// The ORM takes the `Pool`; `as_sqlite()` borrows the typed pool back.
+let pool = Pool::from(typed);
+assert!(pool.as_sqlite().is_some());
+```
+
+A pool built this way gets only what its URL says. `Pool::connect` and the
+typed `Pool::connect_postgres` / `connect_mysql` / `connect_sqlite` also apply
+the `[database]` settings, and on SQLite turn on foreign keys, a 5 s busy
+timeout, WAL for a file and the `synchronous` setting. Use them unless you
+need a hook or a size of your own.
+
+**Options and their defaults.** `DbPoolOptions::new()` starts from these.
+`Pool::connect` changes the acquire timeout to 5 s and applies the
+`[database]` settings on top.
+
+| Method | Default | What it does |
+|---|---|---|
+| `max_connections(n)` | 10 | Most connections open at once. `0` is read as 1. |
+| `min_connections(n)` | 0 | Connections kept open while idle. Capped at `max_connections`. |
+| `acquire_timeout(d)` | 30 s | How long a checkout waits, queueing and connecting included. |
+| `idle_timeout(d)` | 10 min | Close a connection idle this long. `None` keeps it. |
+| `max_lifetime(d)` | 30 min | Close a connection this old. `None` keeps it. |
+| `test_before_acquire(on)` | `false` | Ping every connection before a checkout. |
+| `idle_ping_after(d)` | 30 s | With the test off, ping only a connection idle this long. |
+| `after_connect(f)` | none | Run `f(&mut conn)` on each new connection. |
+
+`connect(url)` opens `min_connections` (at least one), so a bad address fails
+there. `connect_lazy(url)` connects on first use. On the pool, `size()`,
+`num_idle()`, `options()`, `connect_options()`, `set_connect_options(..)`
+(new connections use new credentials), `try_acquire()` and `close()` work as
+their names say.
+
+**Returning a connection.** A connection goes back without a ping, which
+halves the round trips of a short query. It is closed instead of reused when:
+
+- its query was cancelled while the driver waited on the server;
+- a `DbTx` was dropped without `commit` or `rollback` (on an owned
+  connection; a borrowed one rolls back on its next use);
+- you called `conn.close_on_drop()`. Call it after a raw `BEGIN`, or after you
+  change session state (`SET ...`) the next caller must not see.
+
+One left between rows of a result, or used through a bare `&mut *conn`, is
+pinged first, which drains it. `conn.detach()` takes the driver connection out
+of the pool for good.
+
+**Errors.** `acquire` and `begin` return `sqlx::Error`: `PoolTimedOut` past
+the acquire timeout, `PoolClosed` after `close()`, or the driver's connect
+error. `Pool::connect` returns `PoolError`: `UnsupportedScheme`,
+`FeatureNotEnabled` (the URL's backend is not compiled in) or `Connect`
+(with a `ConnectDiagnosis`).
+
+**What changed from sqlx's pool.** `after_connect` takes one argument
+(`|conn|`). There is no `before_acquire` or `after_release`: use
+`test_before_acquire` or `idle_ping_after`. `sqlx::Acquire` is not
+implemented: call `pool.acquire()` or `conn.begin()`. `From<sqlx::PgPool> for
+Pool` is gone. See [UPGRADING](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md).
+
+**Backends.**
+
+- PostgreSQL: `sqlx::postgres::PgListener` needs a sqlx pool. Build a
+  one-connection `sqlx::postgres::PgPoolOptions` pool from
+  `pg.connect_options()` for it.
+- MySQL: nothing differs.
+- SQLite: an in-memory pool keeps one extra connection open, so the
+  database outlives the connections you drop. A file-backed pool runs the
+  WAL checkpoint described above.
+
+**Tenancy.** Tenant pools are `DbPool`s too, built from `TenantPoolsConfig`,
+not from `[database]`. `TenantDb::into_pool` turns a `DbPool<DB>` into a
+`Pool`. If you change session state on a raw tenant connection yourself,
+call `close_on_drop()` so a later checkout does not inherit it.
 
 ## Connection options, which are a different thing
 

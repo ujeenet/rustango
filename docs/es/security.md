@@ -914,8 +914,11 @@ Comprobaciones adicionales de `--deploy` (endurecimiento para producción):
 - ⚠️ Advertencias de coherencia de `RUSTANGO_APEX_DOMAIN` / `RUSTANGO_BIND` para la tenencia + el enlace no de loopback
 - ⚠️ Ajustes con valores de dev en el tier prod: `[security] headers_preset`, `secure_cookies = false`, `hsts_max_age_secs = 0`, `allowed_hosts` vacío o `"*"`, `"*"` en `cors_allowed_origins`, `csrf_trusted_origins` vacío, sin `secure_ssl_redirect`; `[server] request_timeout_secs` y `max_body_bytes` sin fijar; un `[auth] argon2_memory_kib` bajo; un `[auth.jwt] access_ttl_secs` de más de una hora; `[mail] backend` sin fijar o `console`
 - ⚠️ Un router de admin sin autenticación, un almacén de bloqueo de logins local al proceso, la collation y la zona horaria de la base de datos, modelos cuyo `required_db_vendor` o `required_db_features` le faltan a la base, y proveedores SSO que rechazarían a todo usuario
+- ✅ Con `GrantSource::replace`: ninguna tabla de concesión del framework tiene aún filas (en una base única, o en cada tenant, inactivos incluidos); `clear-builtin-grants` las vacía. También se informan los ajustes de roles SSO y las reglas de aterrizaje por rol que rechazaría
+- ✅ Un job sellado registrado tiene una `RUSTANGO_SECRET_KEY` (32+ bytes en prod)
+- ⚠️ Filas de jobs que aún necesitan `RUSTANGO_SECRET_KEY_PREVIOUS` (ejecuta `reseal-jobs --apply`)
 
-`RUSTANGO_SECRET_KEY` es otra clave: cifra los secretos guardados, como los secretos de cliente SSO. Con el aprovisionamiento de tenants montado, `check --deploy` avisa si falta o tiene menos de 32 bytes.
+`RUSTANGO_SECRET_KEY` es otra clave: cifra los secretos guardados, como los secretos de cliente SSO y los payloads de jobs sellados (correos en cola incluidos; ver [jobs](jobs.md#la-cola-persistente-producción)). Mientras `RUSTANGO_SECRET_KEY_PREVIOUS` esté fijada, `check --deploy` avisa de las filas de jobs que aún la necesitan hasta que se ejecute `reseal-jobs --apply`. Con el aprovisionamiento de tenants montado, `check --deploy` avisa si falta o tiene menos de 32 bytes.
 
 Devuelve un código de salida distinto de cero ante cualquier hallazgo de **nivel de error** (bueno para las puertas de CI). Las advertencias no provocan un fallo pero aparecen en la salida.
 
