@@ -50,15 +50,14 @@ macro_rules! begin_tx {
             fn begin_tx(
                 &mut self,
             ) -> futures_util::future::BoxFuture<'_, Result<TxConn<'_>, sqlx::Error>> {
-                use sqlx::Connection as _;
                 Box::pin(async move { Ok(TxConn::$variant(self.begin().await?)) })
             }
         }
     };
 }
-begin_tx!("postgres", sqlx::PgConnection, Postgres);
-begin_tx!("mysql", sqlx::MySqlConnection, Mysql);
-begin_tx!("sqlite", sqlx::SqliteConnection, Sqlite);
+begin_tx!("postgres", crate::sql::DbConn<sqlx::Postgres>, Postgres);
+begin_tx!("mysql", crate::sql::DbConn<sqlx::MySql>, Mysql);
+begin_tx!("sqlite", crate::sql::DbConn<sqlx::Sqlite>, Sqlite);
 
 /// What [`PoolTx::status`] found on the server.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -90,11 +89,11 @@ pub(crate) fn pg_status(probe: Result<(), sqlx::Error>) -> TxStatus {
 #[non_exhaustive]
 pub enum TxConn<'a> {
     #[cfg(feature = "postgres")]
-    Postgres(sqlx::Transaction<'a, sqlx::Postgres>),
+    Postgres(crate::sql::DbTx<'a, sqlx::Postgres>),
     #[cfg(feature = "mysql")]
-    Mysql(sqlx::Transaction<'a, sqlx::MySql>),
+    Mysql(crate::sql::DbTx<'a, sqlx::MySql>),
     #[cfg(feature = "sqlite")]
-    Sqlite(sqlx::Transaction<'a, sqlx::Sqlite>),
+    Sqlite(crate::sql::DbTx<'a, sqlx::Sqlite>),
 }
 
 impl<'a> PoolTx<'a> {

@@ -908,8 +908,11 @@ Zusätzliche `--deploy`-Prüfungen (Produktionshärtung):
 - ⚠️ `RUSTANGO_APEX_DOMAIN` / `RUSTANGO_BIND` Plausibilitätswarnungen für Tenancy + Nicht-Loopback-Binding
 - ⚠️ Einstellungen mit Dev-Werten im Prod-Tier: `[security] headers_preset`, `secure_cookies = false`, `hsts_max_age_secs = 0`, leeres oder `"*"` `allowed_hosts`, `"*"` in `cors_allowed_origins`, leeres `csrf_trusted_origins`, kein `secure_ssl_redirect`; `[server] request_timeout_secs` und `max_body_bytes` nicht gesetzt; ein niedriges `[auth] argon2_memory_kib`; ein `[auth.jwt] access_ttl_secs` über einer Stunde; `[mail] backend` nicht gesetzt oder `console`
 - ⚠️ Ein Admin-Router ohne Authentifizierung, ein Login-Sperr-Store pro Prozess, Kollation und Zeitzone der Datenbank, Modelle, deren `required_db_vendor` oder `required_db_features` der Datenbank fehlen, und SSO-Anbieter, die jeden Benutzer abweisen würden
+- ✅ Unter `GrantSource::replace`: keine Framework-Grant-Tabelle hat noch Zeilen (auf einer einzelnen Datenbank oder in jedem Tenant, auch inaktiven); `clear-builtin-grants` leert sie. SSO-Rolleneinstellungen und Landing-Regeln nach Rolle, die es ablehnen würde, werden auch gemeldet
+- ✅ Ein registrierter versiegelter Job hat einen `RUSTANGO_SECRET_KEY` (32+ Bytes auf prod)
+- ⚠️ Job-Zeilen, die noch `RUSTANGO_SECRET_KEY_PREVIOUS` brauchen (`reseal-jobs --apply` ausführen)
 
-`RUSTANGO_SECRET_KEY` ist ein anderer Schlüssel: er verschlüsselt gespeicherte Secrets wie SSO-Client-Secrets. Ist die Tenant-Provisionierung eingehängt, warnt `check --deploy`, wenn er fehlt oder kürzer als 32 Bytes ist.
+`RUSTANGO_SECRET_KEY` ist ein anderer Schlüssel: er verschlüsselt gespeicherte Secrets wie SSO-Client-Secrets und versiegelte Job-Payloads (auch eingereihte E-Mails; siehe [Jobs](jobs.md#die-persistente-queue-produktion)). Solange `RUSTANGO_SECRET_KEY_PREVIOUS` gesetzt ist, warnt `check --deploy` vor Job-Zeilen, die ihn noch brauchen, bis `reseal-jobs --apply` läuft. Ist die Tenant-Provisionierung eingehängt, warnt `check --deploy`, wenn er fehlt oder kürzer als 32 Bytes ist.
 
 Gibt bei jedem Befund auf **Error-Level** einen Exit-Code ungleich null zurück (gut für CI-Gates). Warnungen lösen kein Fehlschlagen aus, erscheinen aber in der Ausgabe.
 

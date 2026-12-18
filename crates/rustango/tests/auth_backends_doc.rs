@@ -184,7 +184,7 @@ fn app() -> Router {
     let ctx = Arc::new(TenantContext::new(
         Arc::new(
             TenantPools::new(
-                sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
+                rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
             )
             .url_template(SOLE_TENANT_URL),
         ),
@@ -290,4 +290,42 @@ async fn require_perm_gates_by_codename() {
     // anonymous → 401 (auth runs before the permission check).
     let (status, _) = call(&app, "/admin", None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// The `PermissionSource` snippet: compiled here, installed and run by the
+/// `permission_source_*` suites (one source per process).
+#[cfg(feature = "manage")]
+#[allow(dead_code)]
+mod grant_source_snippet {
+    use rustango::auth::permissions::{GrantQuery, GrantSource, PermissionSource};
+    use rustango::manage::Cli;
+    use rustango::sql::{Auto, FetcherPool as _};
+    use rustango::tenancy::TenancyError;
+
+    #[derive(rustango::Model, Debug, Clone)]
+    #[rustango(table = "doc_app_grant")]
+    pub struct AppGrant {
+        #[rustango(primary_key)]
+        pub id: Auto<i64>,
+        pub user_id: i64,
+        #[rustango(max_length = 100)]
+        pub codename: String,
+    }
+
+    struct AppGrants;
+
+    #[rustango::async_trait]
+    impl PermissionSource for AppGrants {
+        async fn codenames(&self, q: &GrantQuery<'_>) -> Result<Vec<String>, TenancyError> {
+            let rows = AppGrant::objects()
+                .filter("user_id", q.user().get())
+                .fetch(q.pool())
+                .await?;
+            Ok(rows.into_iter().map(|g| g.codename).collect())
+        }
+    }
+
+    fn cli() -> Cli {
+        Cli::new().with_grant_source(GrantSource::replace(AppGrants))
+    }
 }

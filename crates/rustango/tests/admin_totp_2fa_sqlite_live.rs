@@ -14,13 +14,13 @@
 
 use rustango::admin::totp_store;
 use rustango::auth::totp::{self, TotpSecret};
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::Pool;
 
 async fn pool() -> Pool {
     // Pin to one connection: a `sqlite::memory:` DB is per-connection, so
     // a multi-connection pool could route the seed and a later query to
     // different (empty) databases.
-    let p = sqlx::sqlite::SqlitePoolOptions::new()
+    let p = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await

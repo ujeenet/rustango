@@ -37,7 +37,7 @@ That is almost always what you want, and it is why the install command above is 
 It is worth knowing when you deliberately want an older release — to match a project already on it, or to reproduce a report. Pin the generator, not the project:
 
 ```sh
-cargo install cargo-rustango --version 0.96.0
+cargo install cargo-rustango --version 0.97.0
 ```
 
 Check which one you have with `cargo rustango --version`. Upgrading later is the same command with `--force`, and it only affects projects you generate afterwards — an existing project's pin is a line in its own `Cargo.toml`, which you edit yourself.
@@ -139,12 +139,13 @@ A template turns on a sensible set; `--features` adds the opt-ins none of them r
 |---|---|
 | `csrf` | CSRF protection middleware for form POSTs |
 | `sso` / `admin-sso` | OIDC single sign-on, for application users / for the admin site |
+| `admin-staff` | Admin logins for staff, limited by roles |
 | `passkey` | WebAuthn / passkey authentication |
 | `jwt-asym` / `jwt-jwks` | RS256 / ES256 JWTs / verification against a cached JWKS URL |
 | `cache-redis` / `cache-page` | Redis cache backend / whole-page response caching |
 | `jobs` / `jobs-postgres` | Background job queue, in-process / database-backed so it survives restarts |
-| `scheduler` | Fixed-interval background tasks |
-| `email-smtp` | SMTP transport for the email framework |
+| `scheduler` | Fixed-interval background tasks (already in `fullstack` and `tenant`; for `api`) |
+| `email-smtp` | SMTP transport for the email framework (already in `fullstack` and `tenant`; for `api`) |
 | `mcp` | Model Context Protocol server for AI agents (tenant template only) |
 | `http2` | Serve cleartext HTTP/2 (h2c) next to HTTP/1 |
 | `static-files` / `security-headers` | Static file serving with hashed asset names / security headers and the CSP builder, without the admin |
@@ -165,7 +166,7 @@ cargo rgo new shop --alias rgo
 
 ```toml
 [dependencies]
-rgo = { package = "rustango", version = "0.96", default-features = false, features = ["batteries"] }
+rgo = { package = "rustango", version = "0.97", default-features = false, features = ["batteries"] }
 
 [features]
 postgres = ["rgo/postgres"]
@@ -262,7 +263,7 @@ The dev and staging files set a `[brand] tagline` of `dev` and `staging`. To cha
 
 ### Settings that do not take effect on their own
 
-Not every key is read by the framework. Keys that did nothing were removed in 0.62.0 (`[sso]`, `[auth.jwt] issuer` / `audience`, `[admin] primary_color` / `csrf_cookie_secure` / `session_timeout_minutes`); a file or `RUSTANGO__*` var that still sets one fails to load and names what to use instead.
+Not every key is read by the framework. Keys that did nothing were removed in 0.62.0 (`[sso]`, `[admin] primary_color` / `csrf_cookie_secure` / `session_timeout_minutes`); a file or `RUSTANGO__*` var that still sets one fails to load and names what to use instead.
 
 | Key | Status |
 |---|---|

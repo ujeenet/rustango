@@ -15,7 +15,7 @@ use axum::http::{header, Request, StatusCode};
 use rustango::admin::{totp_store, AdminUser, Builder};
 use rustango::auth::signed_cookie::SessionSecret;
 use rustango::auth::totp::TotpSecret;
-use rustango::sql::{sqlx, FetcherPool as _, Pool};
+use rustango::sql::{FetcherPool as _, Pool};
 use tower::ServiceExt as _;
 
 // `Builder::build()` merges the login/protected routes at the router
@@ -29,7 +29,7 @@ async fn seed() -> (Pool, TotpSecret) {
     // (empty) DB than the one we seed on. Pinning to one connection keeps
     // the seed + every request on the same in-memory database. (Passes
     // locally either way, but CI's timing can open a second connection.)
-    let p = sqlx::sqlite::SqlitePoolOptions::new()
+    let p = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
@@ -41,9 +41,10 @@ async fn seed() -> (Pool, TotpSecret) {
         .unwrap();
     totp_store::ensure_table(&pool).await.unwrap();
 
-    // Two users: "alice" (2FA-enrolled, confirmed) and "bob" (no 2FA).
-    for (name, su) in [("alice", true), ("bob", false)] {
-        let mut u = AdminUser::new_with_password(name, "correct horse", su).unwrap();
+    // Two superusers (only they sign in by default): "alice" (2FA-enrolled,
+    // confirmed) and "bob" (no 2FA).
+    for name in ["alice", "bob"] {
+        let mut u = AdminUser::new_with_password(name, "correct horse", true).unwrap();
         u.insert(&pool).await.unwrap();
     }
     let alice_id = AdminUser::objects()
@@ -596,7 +597,7 @@ async fn wrong_password_never_reaches_the_totp_step() {
 /// works before anyone has opened the enroll page.
 #[tokio::test]
 async fn fresh_install_login_works_without_the_enroll_page() {
-    let p = sqlx::sqlite::SqlitePoolOptions::new()
+    let p = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await

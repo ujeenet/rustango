@@ -63,7 +63,7 @@ pub async fn race_the_drop<F: std::future::Future>(
         .execute(&mut hold)
         .await
         .unwrap();
-    let watcher = sqlx::PgPool::connect(admin_url).await.unwrap();
+    let watcher = rustango::sql::PgPool::connect(admin_url).await.unwrap();
     let seen = async {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while std::time::Instant::now() < deadline {

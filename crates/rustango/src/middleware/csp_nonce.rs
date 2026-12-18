@@ -43,17 +43,13 @@
 //!
 //! [`CSP_NONCE_PLACEHOLDER`]: crate::middleware::csp_nonce::CSP_NONCE_PLACEHOLDER
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::header::{HeaderName, HeaderValue};
+use axum::http::header::HeaderValue;
 use axum::http::Response;
-use axum::middleware::Next;
 use axum::Router;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine;
-use rand::{rngs::OsRng, RngCore};
 
 /// Put this in your CSP wherever the per-request nonce should go,
 /// inside the source list of `script-src`, `style-src` and so on:
@@ -71,22 +67,55 @@ const PLACEHOLDER_TOKEN: &str = "__RUSTANGO_NONCE__";
 
 /// Per-request nonce. Stored in `request.extensions` by the middleware;
 /// pull it out via `axum::Extension<Nonce>` in your handler.
+///
+/// Drawn on first read, so a response that never uses it costs no
+/// randomness. Every clone of one request's nonce reads the same value.
 #[derive(Debug, Clone)]
 pub struct Nonce {
-    value: Arc<String>,
+    inner: Arc<LazyNonce>,
+}
+
+#[derive(Debug)]
+struct LazyNonce {
+    bytes: usize,
+    value: OnceLock<String>,
 }
 
 impl Nonce {
+    fn lazy(bytes: usize) -> Self {
+        Self {
+            inner: Arc::new(LazyNonce {
+                bytes,
+                value: OnceLock::new(),
+            }),
+        }
+    }
+
     #[must_use]
     pub fn value(&self) -> &str {
-        &self.value
+        self.inner
+            .value
+            .get_or_init(|| generate_nonce(self.inner.bytes))
+    }
+
+    /// The value if something already read it; never draws one.
+    #[cfg_attr(not(feature = "cache-page"), allow(dead_code))]
+    pub(crate) fn drawn(&self) -> Option<&str> {
+        self.inner.value.get().map(String::as_str)
     }
 
     #[must_use]
     pub fn into_string(self) -> String {
-        Arc::try_unwrap(self.value).unwrap_or_else(|arc| (*arc).clone())
+        let _ = self.value();
+        Arc::try_unwrap(self.inner).map_or_else(
+            |arc| arc.value.get().cloned().unwrap_or_default(),
+            |n| n.value.into_inner().unwrap_or_default(),
+        )
     }
 }
+
+const MIN_BYTES: usize = 8;
+const MAX_BYTES: usize = 64;
 
 /// CSP nonce middleware configuration.
 #[derive(Clone, Debug)]
@@ -115,7 +144,7 @@ impl CspNonceLayer {
     /// Override the nonce byte length. Min 8, max 64.
     #[must_use]
     pub fn bytes(mut self, n: usize) -> Self {
-        self.bytes = n.clamp(8, 64);
+        self.bytes = n.clamp(MIN_BYTES, MAX_BYTES);
         self
     }
 }
@@ -140,7 +169,10 @@ pub fn current() -> Option<String> {
 #[cfg(all(test, feature = "admin"))]
 pub(crate) async fn scoped<F: std::future::Future>(nonce: &str, f: F) -> F::Output {
     let nonce = Nonce {
-        value: Arc::new(nonce.to_owned()),
+        inner: Arc::new(LazyNonce {
+            bytes: 0,
+            value: OnceLock::from(nonce.to_owned()),
+        }),
     };
     CURRENT_NONCE.scope(nonce, f).await
 }
@@ -156,40 +188,81 @@ pub(crate) fn nonce_attr() -> String {
 
 impl<S: Clone + Send + Sync + 'static> CspNonceRouterExt for Router<S> {
     fn csp_nonce(self, layer: CspNonceLayer) -> Self {
-        let cfg = Arc::new(layer);
-        self.layer(axum::middleware::from_fn(
-            move |mut req: Request<Body>, next: Next| {
-                let cfg = cfg.clone();
-                async move {
-                    let nonce = Nonce {
-                        value: Arc::new(generate_nonce(cfg.bytes)),
-                    };
-                    req.extensions_mut().insert(nonce.clone());
-                    let mut response = CURRENT_NONCE.scope(nonce.clone(), next.run(req)).await;
-                    substitute_nonce(&mut response, nonce.value());
-                    response
-                }
-            },
-        ))
+        // Clamped here too: the field and `with_bytes` skip the setter's clamp.
+        self.layer(NonceLayer {
+            bytes: layer.bytes.clamp(MIN_BYTES, MAX_BYTES),
+        })
+    }
+}
+
+/// The tower layer behind [`CspNonceRouterExt::csp_nonce`].
+#[derive(Clone, Copy)]
+struct NonceLayer {
+    bytes: usize,
+}
+
+impl<S> tower::Layer<S> for NonceLayer {
+    type Service = NonceService<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        NonceService {
+            inner,
+            bytes: self.bytes,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct NonceService<S> {
+    inner: S,
+    bytes: usize,
+}
+
+impl<S> tower::Service<Request<Body>> for NonceService<S>
+where
+    S: tower::Service<Request<Body>, Response = Response<Body>>,
+{
+    type Response = Response<Body>;
+    type Error = S::Error;
+    type Future = crate::middleware::after::After<
+        tokio::task::futures::TaskLocalFuture<Nonce, S::Future>,
+        Nonce,
+        Response<Body>,
+    >;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, mut req: Request<Body>) -> Self::Future {
+        // A nested layer reuses the outer nonce, so page and header agree.
+        let nonce = match req.extensions().get::<Nonce>() {
+            Some(outer) => outer.clone(),
+            None => {
+                let n = Nonce::lazy(self.bytes);
+                req.extensions_mut().insert(n.clone());
+                n
+            }
+        };
+        // In scope for the inner `call` and every poll of its future.
+        let inner = CURRENT_NONCE.sync_scope(nonce.clone(), || self.inner.call(req));
+        let scoped = CURRENT_NONCE.scope(nonce.clone(), inner);
+        crate::middleware::after::After::new(scoped, nonce, substitute_nonce)
     }
 }
 
 fn generate_nonce(byte_len: usize) -> String {
-    let mut buf = vec![0u8; byte_len];
-    // Use OsRng. A guessable nonce lets an attacker write an inline
+    // A CSPRNG: a guessable nonce lets an attacker write an inline
     // script that the strict CSP would then run.
-    OsRng.fill_bytes(&mut buf);
-    URL_SAFE_NO_PAD.encode(&buf)
+    crate::crypto::random::token_b64url(byte_len)
 }
 
-fn substitute_nonce(response: &mut Response<Body>, nonce: &str) {
-    for name in [
-        "content-security-policy",
-        "content-security-policy-report-only",
-    ] {
-        let Ok(name) = HeaderName::try_from(name) else {
-            continue;
-        };
+#[allow(clippy::needless_pass_by_value)] // the `After` step owns its state
+fn substitute_nonce(nonce: Nonce, response: &mut Response<Body>) {
+    use axum::http::header::{CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY_REPORT_ONLY};
+    for name in [CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY_REPORT_ONLY] {
         let Some(existing) = response.headers().get(&name) else {
             continue;
         };
@@ -197,7 +270,7 @@ fn substitute_nonce(response: &mut Response<Body>, nonce: &str) {
         if !s.contains(PLACEHOLDER_TOKEN) {
             continue;
         }
-        let replaced = s.replace(PLACEHOLDER_TOKEN, nonce);
+        let replaced = s.replace(PLACEHOLDER_TOKEN, nonce.value());
         if let Ok(hv) = HeaderValue::from_str(&replaced) {
             response.headers_mut().insert(name, hv);
         }
@@ -207,7 +280,7 @@ fn substitute_nonce(response: &mut Response<Body>, nonce: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::header::HeaderValue;
+    use axum::http::header::{HeaderName, HeaderValue};
     use axum::http::Request;
     use axum::routing::get;
     use axum::Extension;
@@ -380,5 +453,100 @@ mod tests {
             csp.contains(&format!("'nonce-{body_nonce}'")),
             "header CSP should embed the same nonce the handler saw\nCSP: {csp}\nbody: {body}"
         );
+    }
+
+    #[tokio::test]
+    async fn task_local_extension_and_header_share_one_lazy_nonce() {
+        // `current()` reads the task-local copy; the header must match it.
+        async fn h() -> ([(&'static str, &'static str); 1], String) {
+            let n = current().unwrap();
+            ([("content-security-policy", CSP_NONCE_PLACEHOLDER)], n)
+        }
+        let app = Router::new()
+            .route("/", get(h))
+            .csp_nonce(CspNonceLayer::default());
+        let resp = app
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let csp = resp.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        let body = std::str::from_utf8(&bytes).unwrap();
+        assert_eq!(body.len(), 22);
+        assert_eq!(csp, format!("'nonce-{body}'"));
+    }
+
+    #[tokio::test]
+    async fn an_unread_nonce_is_never_drawn() {
+        let seen = Arc::new(std::sync::Mutex::new(None::<Nonce>));
+        let keep = seen.clone();
+        let app = Router::new()
+            .route(
+                "/",
+                get(move |Extension(n): Extension<Nonce>| {
+                    *keep.lock().unwrap() = Some(n);
+                    async { "ok" }
+                }),
+            )
+            .csp_nonce(CspNonceLayer::default());
+        app.oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let n = seen.lock().unwrap().take().unwrap();
+        assert!(n.inner.value.get().is_none(), "no CSP placeholder, no read");
+        assert_eq!(n.value().len(), 22);
+    }
+
+    #[tokio::test]
+    async fn nested_layers_share_one_nonce() {
+        async fn h(Extension(n): Extension<Nonce>) -> ([(&'static str, &'static str); 1], String) {
+            (
+                [("content-security-policy", CSP_NONCE_PLACEHOLDER)],
+                n.value().to_owned(),
+            )
+        }
+        let app = Router::new()
+            .route("/", get(h))
+            .csp_nonce(CspNonceLayer::default())
+            .csp_nonce(CspNonceLayer::default());
+        let resp = app
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let csp = resp.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        let body = std::str::from_utf8(&bytes).unwrap();
+        assert_eq!(csp, format!("'nonce-{body}'"));
+    }
+
+    #[tokio::test]
+    async fn a_tiny_byte_count_is_clamped_at_mount() {
+        async fn h(Extension(n): Extension<Nonce>) -> String {
+            n.value().to_owned()
+        }
+        for bytes in [0, 3] {
+            let mut layer = CspNonceLayer::default();
+            layer.bytes = bytes;
+            let app = Router::new().route("/", get(h)).csp_nonce(layer);
+            let resp = app
+                .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let body = axum::body::to_bytes(resp.into_body(), 1 << 16)
+                .await
+                .unwrap();
+            // 8 bytes -> 11 base64url chars.
+            assert_eq!(body.len(), 11, "bytes = {bytes}");
+        }
     }
 }

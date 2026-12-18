@@ -144,6 +144,13 @@ moteur v2 et indiquent le verbe `dbmigrate` à utiliser.
 
 Les deux verbes de cache demandent la fonctionnalité `cache` ; sans elle, ils sont absents de `--help` et le disent quand on les lance.
 
+### Tâches et workers
+
+| Verbe | Ce qu'il fait |
+|---|---|
+| `run-workers` | Lance ce que `Cli::jobs`, `Cli::scheduler` ou `Cli::tenant_jobs` a enregistré, sans serveur HTTP. Voir [`run-workers`](#run-workers) |
+| `reseal-jobs [--apply]` | Rescelle les payloads de tâches scellés avec la `RUSTANGO_SECRET_KEY` actuelle (`jobs-postgres`) ; un essai à blanc sans `--apply`. Sous tenancy, couvre le registre et chaque tenant |
+
 ### Introspection
 
 | Verbe | Ce qu'il fait |
@@ -155,6 +162,9 @@ Les deux verbes de cache demandent la fonctionnalité `cache` ; sans elle, ils s
 | `reset-password <username>` / `change-password <username>` | Définit le mot de passe d'un utilisateur admin (base unique) ; `change-password` vérifie d'abord l'actuel. Mêmes options de mot de passe que `create-admin` |
 | `set-admin-active <username> --on\|--off` | Désactive un utilisateur admin (ses sessions prennent fin) ou le réactive |
 | `reset-admin-totp <username>` | Supprime l'appareil à deux facteurs d'un utilisateur admin après la perte du téléphone. Audité avec la source `cli` |
+| `create-admin-role <name> [--perm <codename>]...` | (`admin-staff`) Crée un rôle staff avec ces permissions. Les codenames inconnus sont refusés. Le relancer ne change rien |
+| `grant-admin-role <username> <role>` / `revoke-admin-role <username> <role>` | (`admin-staff`) Ajoute un utilisateur admin à un rôle ou l'en retire. `create-admin --role <name>` le fait à la création |
+| `list-admin-roles [--user <username>]` | (`admin-staff`) Affiche chaque rôle et ses permissions, ou les rôles d'un utilisateur |
 | `about` / `version` / `--version` | Informations de build et de version |
 | `docs` | Ouvre la documentation |
 
@@ -171,6 +181,7 @@ Les deux verbes de cache demandent la fonctionnalité `cache` ; sans elle, ils s
 | `reset-operator-totp <username>` | Supprime l'appareil à deux facteurs d'un opérateur après la perte du téléphone. Audité dans le registry avec la source `cli` |
 | `create-role` / `adopt-role` / `assign-role` / `revoke-role` / `list-roles` | Rôles |
 | `grant-perm` / `revoke-perm` | Permissions par codename |
+| `clear-builtin-grants [<slug>]` | Sous `GrantSource::replace`, vide les tables d'attribution du framework d'un tenant (sans slug sur une base unique) |
 | `seed-permissions [--slug <s>]` | Initialise les lignes de permission par défaut |
 | `create-api-key` | Émet une clé d'API |
 | `revoke-passkey <slug> <username> [--credential <id>]` | Supprime une passkey d'un utilisateur de tenant, ou toutes (fonctionnalité `passkey`) |
@@ -191,6 +202,7 @@ Les deux verbes de cache demandent la fonctionnalité `cache` ; sans elle, ils s
 | `prewarm-pools` | Ouvre les pools de tenants avant la première requête |
 | `ensure-tenant-roles [--tenant <slug>] [--check \| --adopt \| --rotate \| --rotate-generation \| --discard-old]` | Le login propre de chaque tenant : le créer, le vérifier, l'adopter ou le faire tourner |
 | `run-server` / `runserver` | Lance le serveur multi-tenant |
+| `run-workers` | Lance les files de tâches et le planificateur sans serveur HTTP |
 | `init` / `init-tenancy` / `wizard` / `menu` / `actions` | Points d'entrée de configuration et interactifs |
 
 **Premier administrateur.** `create-tenant <slug> … --admin-email <e> [--admin-username <u>]`
@@ -892,7 +904,7 @@ Affiche la version du framework **Rustango**.
 
 ```bash
 $ cargo run -- version
-rustango 0.96.0
+rustango 0.97.0
 ```
 
 ### `about`
@@ -905,7 +917,7 @@ support en cas de problème.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.96.0
+  version:        0.97.0
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local
@@ -1113,7 +1125,7 @@ cargo run                        # implicit
 cargo run -- runserver           # explicit
 ```
 
-`--bind <addr>` l'emporte sur `RUSTANGO_BIND` et `[server] bind` ; dans un projet tenancy, `--apex <domain>` l'emporte sur `RUSTANGO_APEX_DOMAIN` et `[tenancy] apex_domain`. Tout autre flag est refusé. Le serveur journalise en INFO l'adresse où il écoute.
+`--bind <addr>` l'emporte sur `RUSTANGO_BIND` et `[server] bind` ; dans un projet tenancy, `--apex <domain>` l'emporte sur `RUSTANGO_APEX_DOMAIN` et `[tenancy] apex_domain`. `--no-scheduler` laisse éteint le planificateur de `Cli::scheduler`. Tout autre flag est refusé. Le serveur journalise en INFO l'adresse où il écoute.
 
 Sur SIGTERM, il n'accepte plus de connexions et laisse aux connexions ouvertes
 `[server] shutdown_timeout_secs` (20 par défaut) pour finir, puis ferme le reste.
@@ -1178,6 +1190,17 @@ le Job, les sondes et l'ordre du déploiement.
 | 75 | Arrêté avec du travail en attente : SIGTERM, `--max-duration`, `max_batches_per_run`. | Relancer ; il reprend. |
 
 Un Job les lit dans sa `podFailurePolicy` : voir [Déployer sur Kubernetes](deploying-kubernetes.md#codes-de-sortie).
+
+### `run-workers`
+
+Lance ce qu'enregistrent `Cli::jobs` et `Cli::scheduler` (base unique) ou `Cli::tenant_jobs` (tenancy), sans
+écouteur HTTP. Il attend les migrations comme `[migrate] boot = "wait"` (moteur v2 ;
+`"off"` saute l'attente), ne les applique jamais et s'arrête sur SIGTERM. Il ne
+prend pas d'options. Voir [Tâches](jobs.md#run-workers-le-même-binaire-sans-http).
+
+```bash
+cargo run -- run-workers
+```
 
 ### `create-tenant <slug> [options]`
 
@@ -1505,6 +1528,16 @@ version sans `managed`, lancez-le une fois pour chaque rôle qu'ils nomment.
 cargo run -- adopt-role acme editor
 ```
 
+### `clear-builtin-grants <tenant>`
+
+Vide les tables d'attribution du framework (sur une base unique : `clear-builtin-grants`, sans tenant) tant que `GrantSource::replace` est
+défini : elles n'accordent alors rien. Chaque ligne supprimée est auditée.
+`check --deploy` nomme les tenants concernés.
+
+```bash
+cargo run -- clear-builtin-grants acme
+```
+
 ### `list-roles <tenant>`
 
 Liste les rôles définis dans un tenant donné.
@@ -1814,6 +1847,9 @@ deux réplicas ou plus, chaque pod garde sa propre copie :
   processus : la vraie limite est la limite fois le nombre de réplicas, et le
   démarrage journalise un avertissement qui nomme chacun. Un magasin doté de son
   propre cache le garde.
+  Sur le tier prod, le verrouillage des comptes doit être partagé : `runserver` et
+  `server::Builder::serve` refusent de démarrer quand il compte par processus ou
+  dans un `NullCache`. Installez le cache avant `run()`, pas dans un hook de démarrage.
 - **Verrous.** Un `DistributedLock` sur le cache en mémoire ne verrouille qu'un
   processus.
 - **Pannes du cache.** Sur une erreur de cache, ces contrôles laissent passer la
@@ -1822,8 +1858,15 @@ deux réplicas ou plus, chaque pod garde sa propre copie :
   `IdempotencyLayer` refuse à la place : `429` pour un limiteur, `503` sinon. Deny
   échange la disponibilité contre la protection : qui peut casser le cache bloque
   alors ces requêtes.
-- **Révocation JWT.** Le `InMemoryJtiStore` par défaut ne signale pas un token
-  révoqué aux autres réplicas. Installez un store partagé avec `with_jti_store`.
+- **Révocation JWT.** Partagée par défaut : `auth_routes` et le routeur MCP
+  gardent les tokens révoqués dans le registre. Un `InMemoryJtiStore` que vous
+  installez ne prévient pas les autres réplicas, donc le tier prod le refuse dans
+  `auth_routes::JwtAuth` et comme `impersonation_jti_store` de l'admin de tenant.
+- **Courriel et tâches.** `Cli::mailer` (sinon `[mail] backend`) est un mailer par
+  processus, donné aux handlers comme `Extension<BoxedMailer>` et à `Cli::jobs` ; le
+  tier prod refuse un mailer `console` ou `memory`. `Cli::jobs` (pas avec
+  `Cli::tenancy`) construit la file de l'app sur le pool servi une fois que le
+  démarrage l'a migré ([tâches](jobs.md#une-tâche-qui-lit-la-base-de-données)).
 - **Surcharges i18n.** Chaque processus a sa propre copie. Les autres réplicas
   voient une modification après avoir appelé `refresh_overrides`
   ([i18n](i18n.md)).
@@ -1850,6 +1893,8 @@ Sur SIGTERM, le serveur :
 4. Attend les connexions ouvertes jusqu'à `[server] shutdown_timeout_secs`
    (20 par défaut ; `server::Builder::drain_timeout` dans le code), puis journalise
    un avertissement et ferme le reste.
+5. Arrête le planificateur, la file de `Cli::jobs` et les workers de
+   `Cli::tenant_jobs`, dans cet ordre, puis lance `Cli::on_shutdown`.
 
 Kubernetes retire un pod qui s'arrête de son Service un peu après l'envoi de
 SIGTERM : quelques nouvelles connexions arrivent encore et sont refusées. Ajoutez

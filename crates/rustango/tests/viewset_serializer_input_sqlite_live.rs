@@ -52,7 +52,7 @@ impl ItemSerializer {
 }
 
 async fn router() -> axum::Router {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -241,7 +241,7 @@ struct WidgetSerializer {
 }
 
 async fn widget_router() -> axum::Router {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -413,7 +413,7 @@ struct DocSerializer {
 }
 
 async fn doc_router() -> axum::Router {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -618,7 +618,7 @@ impl SpanSerializer {
 }
 
 async fn span_router() -> axum::Router {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(
@@ -714,7 +714,7 @@ impl AcctSerializer {
 
 #[tokio::test]
 async fn patch_skips_an_absent_write_only_field() {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(

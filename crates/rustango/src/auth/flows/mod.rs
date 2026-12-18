@@ -1161,8 +1161,9 @@ mod tests {
     #[cfg(all(feature = "tenancy", feature = "sqlite", feature = "testkit"))]
     #[tokio::test]
     async fn confirm_through_a_tenant_checks_its_scope() {
-        use crate::sql::sqlx;
-        let sq = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let sq = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
         let pool = crate::sql::Pool::from(sq.clone());
         crate::testkit::create_tables_for::<crate::auth::User>(&pool)
             .await
@@ -1200,8 +1201,9 @@ mod tests {
     #[cfg(all(feature = "tenancy", feature = "sqlite", feature = "testkit"))]
     #[tokio::test]
     async fn confirm_through_a_tenant_scope_checks_its_scope() {
-        use crate::sql::sqlx;
-        let sq = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let sq = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
         let pool = crate::sql::Pool::from(sq.clone());
         crate::testkit::create_tables_for::<crate::auth::User>(&pool)
             .await

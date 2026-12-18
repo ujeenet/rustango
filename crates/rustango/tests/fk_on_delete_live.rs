@@ -144,7 +144,7 @@ async fn cascade_deletes_dependent_rows_at_runtime() {
     // actions to fire. Verify the migration writer's `ON DELETE
     // CASCADE` clause actually causes child rows to disappear when
     // the parent is removed.
-    let pool = sqlx::SqlitePool::connect("sqlite::memory:")
+    let pool = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("pool");
     sqlx::query("PRAGMA foreign_keys=ON")
@@ -310,7 +310,7 @@ fn dialects() -> Vec<(&'static str, &'static dyn rustango::sql::Dialect)> {
 async fn sqlite_actually_cascades_the_delete() {
     use rustango::sql::Pool;
 
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+    let pool = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await

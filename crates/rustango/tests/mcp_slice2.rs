@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::Pool;
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
 use rustango::tenancy::{
     authenticate_agent, create_agent, list_agents, rotate_agent_secret, AgentError,
@@ -22,7 +22,7 @@ use rustango::tenancy::{
 
 async fn sqlite_pool() -> Pool {
     let pool = Pool::Sqlite(
-        sqlx::SqlitePool::connect("sqlite::memory:")
+        rustango::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite memory pool"),
     );

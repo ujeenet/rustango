@@ -38,17 +38,14 @@
 //! [`RequestIdLayer::always_generate`]: crate::middleware::request_id::RequestIdLayer::always_generate
 //! [`record`]: crate::middleware::request_id::record
 
-use std::sync::Arc;
-
 use axum::body::Body;
 use axum::extract::{FromRequestParts, Request};
-use axum::http::header::HeaderValue;
+use axum::http::header::{HeaderName, HeaderValue};
 use axum::http::request::Parts;
 use axum::http::Response;
-use axum::middleware::Next;
 use axum::Router;
 
-const HEADER_NAME: &str = "x-request-id";
+const HEADER_NAME: HeaderName = HeaderName::from_static("x-request-id");
 
 /// Settings for the request-ID middleware.
 #[derive(Clone)]
@@ -94,13 +91,64 @@ pub trait RequestIdRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> RequestIdRouterExt for Router<S> {
     fn request_id(self, layer: RequestIdLayer) -> Self {
-        let cfg = Arc::new(layer);
-        self.layer(axum::middleware::from_fn(
-            move |req: Request<Body>, next: Next| {
-                let cfg = cfg.clone();
-                async move { handle(cfg, req, next).await }
-            },
-        ))
+        self.layer(IdLayer::from(layer))
+    }
+}
+
+/// The tower layer behind [`RequestIdRouterExt::request_id`].
+#[derive(Clone, Copy)]
+pub(crate) struct IdLayer {
+    always_generate: bool,
+}
+
+impl From<RequestIdLayer> for IdLayer {
+    fn from(layer: RequestIdLayer) -> Self {
+        Self {
+            always_generate: layer.always_generate,
+        }
+    }
+}
+
+impl<S> tower::Layer<S> for IdLayer {
+    type Service = IdService<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        IdService {
+            inner,
+            always_generate: self.always_generate,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct IdService<S> {
+    inner: S,
+    always_generate: bool,
+}
+
+impl<S> tower::Service<Request<Body>> for IdService<S>
+where
+    S: tower::Service<Request<Body>, Response = Response<Body>>,
+{
+    type Response = Response<Body>;
+    type Error = S::Error;
+    type Future = crate::middleware::after::After<S::Future, Issued, Response<Body>>;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, mut req: Request<Body>) -> Self::Future {
+        use crate::middleware::after::After;
+        match issue(self.always_generate, &mut req) {
+            // Recorded on first poll, so a span that only instruments the
+            // future still gets the id; no span makes it a no-op.
+            Some(issued) => After::new(self.inner.call(req), issued, finish)
+                .on_first_poll(|i| record(i.value.to_str().unwrap_or_default())),
+            None => After::passthrough(self.inner.call(req)),
+        }
     }
 }
 
@@ -130,7 +178,15 @@ struct FromHeader;
 #[derive(Clone)]
 struct Replaced(String);
 
-async fn handle(cfg: Arc<RequestIdLayer>, mut req: Request<Body>, next: Next) -> Response<Body> {
+/// The id this layer put on the request, for the response side.
+pub(crate) struct Issued {
+    /// The id as the header value: built once, not copied again at the end.
+    value: HeaderValue,
+    replaces: bool,
+}
+
+/// Put the id on the request; `None` when an outer layer's id stands.
+fn issue(always_generate: bool, req: &mut Request<Body>) -> Option<Issued> {
     // A second mounted layer reuses the outer one's id, so the extension,
     // span and header carry one value. Only `always_generate` over an id
     // taken from a header replaces it: it was asked to trust no upstream.
@@ -138,25 +194,24 @@ async fn handle(cfg: Arc<RequestIdLayer>, mut req: Request<Body>, next: Next) ->
         .extensions()
         .get::<RequestId>()
         .is_some_and(|r| !r.0.is_empty());
-    let replaces =
-        inherited && cfg.always_generate && req.extensions().get::<FromHeader>().is_some();
+    let replaces = inherited && always_generate && req.extensions().get::<FromHeader>().is_some();
     if inherited && !replaces {
-        return next.run(req).await;
+        return None;
     }
     // Any client can send the header, so only a trusted proxy's is kept.
     let trusted = req
         .extensions()
         .get::<crate::middleware::real_ip::TrustedPeer>()
         .is_some();
-    let from_header = !cfg.always_generate
+    let from_header = !always_generate
         && trusted
         && req
             .headers()
-            .get(HEADER_NAME)
+            .get(&HEADER_NAME)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|s| !s.is_empty() && is_safe(s));
     let id = if from_header {
-        req.headers()[HEADER_NAME]
+        req.headers()[&HEADER_NAME]
             .to_str()
             .unwrap_or_default()
             .to_owned()
@@ -164,29 +219,32 @@ async fn handle(cfg: Arc<RequestIdLayer>, mut req: Request<Body>, next: Next) ->
         generate_id()
     };
 
-    // Put the id on the enclosing request span so every event during
-    // this request carries it. Without that span this is a no-op and
-    // the extractor below still works.
-    record(&id);
-
     req.extensions_mut().remove::<FromHeader>();
     if from_header {
         req.extensions_mut().insert(FromHeader);
     }
-    req.extensions_mut().insert(RequestId(id.clone()));
-    let mut response = next.run(req).await;
+    // Ids are visible ASCII (generated, or `is_safe`), so this always parses.
+    let value = HeaderValue::from_str(&id).ok();
+    req.extensions_mut().insert(RequestId(id));
+    Some(Issued {
+        value: value?,
+        replaces,
+    })
+}
+
+fn finish(issued: Issued, response: &mut Response<Body>) {
+    let Issued { value, replaces } = issued;
     // An inner layer that replaced the id wins over this one's.
-    let id = response
-        .extensions()
-        .get::<Replaced>()
-        .map_or(id, |r| r.0.clone());
-    if let Ok(v) = HeaderValue::from_str(&id) {
-        response.headers_mut().insert(HEADER_NAME, v);
-    }
+    let value = match response.extensions().get::<Replaced>() {
+        Some(r) => HeaderValue::from_str(&r.0).ok(),
+        None => Some(value),
+    };
+    let Some(value) = value else { return };
     if replaces {
+        let id = value.to_str().unwrap_or_default().to_owned();
         response.extensions_mut().insert(Replaced(id));
     }
-    response
+    response.headers_mut().insert(HEADER_NAME, value);
 }
 
 /// Record `id` on the current request span.
@@ -200,11 +258,7 @@ pub fn record(id: &str) {
 
 /// Generate a 16-byte URL-safe random ID.
 fn generate_id() -> String {
-    use base64::Engine;
-    use rand::RngCore;
-    let mut bytes = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut bytes);
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    crate::crypto::random::token_b64url(16)
 }
 
 /// Accept at most 128 visible ASCII characters, no quote or backslash,
@@ -394,6 +448,36 @@ mod tests {
             .instrument(span)
             .await
             .unwrap();
+        assert_eq!(buf.contents().matches("request_id=").count(), 1);
+    }
+
+    /// A span that only instruments the future, not the `call`, still
+    /// gets the id.
+    #[cfg(feature = "runtime")]
+    #[tokio::test]
+    async fn the_id_reaches_a_span_that_only_instruments_the_future() {
+        use tower::{Layer as _, Service as _};
+        use tracing::Instrument as _;
+        let buf = crate::testkit::CaptureWriter::default();
+        let sub = tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_ansi(false)
+            .finish();
+        let _g = tracing::subscriber::set_default(sub);
+        let mut svc = IdLayer {
+            always_generate: false,
+        }
+        .layer(tower::service_fn(|_: Request<Body>| async {
+            tracing::info!(target: "rustango::request_id::tests", "in handler");
+            Ok::<_, std::convert::Infallible>(Response::new(Body::empty()))
+        }));
+        let fut = svc.call(Request::builder().uri("/").body(Body::empty()).unwrap());
+        let span = tracing::info_span!(
+            target: "rustango::request_id::tests",
+            "req",
+            request_id = tracing::field::Empty
+        );
+        fut.instrument(span).await.unwrap();
         assert_eq!(buf.contents().matches("request_id=").count(), 1);
     }
 

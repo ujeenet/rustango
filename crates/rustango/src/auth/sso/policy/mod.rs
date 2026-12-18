@@ -1354,9 +1354,44 @@ pub(crate) fn admin_normalise<'a>(
                 *v = SqlValue::Json(parsed);
             }
         }
-        Ok(())
+        refuse_roles_managed_elsewhere(values)
     })();
     Box::pin(async move { out })
+}
+
+/// Role settings sync framework roles, which grant nothing while an app
+/// source replaces them: refused on save.
+#[cfg(feature = "admin")]
+fn refuse_roles_managed_elsewhere(
+    values: &[(&'static str, crate::core::SqlValue)],
+) -> Result<(), String> {
+    #[cfg(feature = "tenancy")]
+    let replaced = crate::auth::grants::replaced(crate::auth::grants::HolderKind::TenantUser);
+    #[cfg(not(feature = "tenancy"))]
+    let replaced = false;
+    if !replaced {
+        return Ok(());
+    }
+    let set = values.iter().find(|(c, v)| {
+        ROLE_COLUMNS.contains(c) && !matches!(v, crate::core::SqlValue::Null) && !empty_map(v)
+    });
+    match set {
+        Some((col, _)) => Err(format!(
+            "{}: grants come from the app's permission source; leave it empty",
+            col.replace('_', " ")
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The policy columns that name framework roles.
+#[cfg(feature = "admin")]
+pub(crate) const ROLE_COLUMNS: [&str; 4] =
+    ["default_roles", "allowed_roles", "role_claims", "role_map"];
+
+#[cfg(feature = "admin")]
+fn empty_map(v: &crate::core::SqlValue) -> bool {
+    matches!(v, crate::core::SqlValue::Json(j) if j.as_object().is_some_and(serde_json::Map::is_empty))
 }
 
 #[cfg(feature = "admin")]

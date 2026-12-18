@@ -1649,24 +1649,75 @@ JSON-Inhalte abfragen:
 ```rust
 use rustango::core::{Expr, Op, SqlValue, WhereExpr};
 use rustango::core::funcs::json_path;
-use rustango::core::F;
+use rustango::core::{JsonAs, F};
 
 let with_email = Event::objects()
     .where_(Event::data.json_contains(serde_json::json!({"email_set": true})))
     .fetch(&pool).await?;
 
-// Path extract — `json_path(F("data"), &["type"], true)` builds the
+// Path extract — `json_path(F("data"), &["type"], JsonAs::Text)` builds the
 // `data ->> 'type'` text-extract LHS; compare it via `where_raw`.
 let typed = Event::objects()
     .where_raw(WhereExpr::ExprCompare {
-        lhs: json_path(F("data"), &["type"], true),
+        lhs: json_path(F("data"), &["type"], JsonAs::Text),
         op: Op::Eq,
         rhs: Expr::Literal(SqlValue::String("user.created".into())),
     })
     .fetch(&pool).await?;
+
+// Lookups auf Schlüsselpfaden (siehe unten): typisiert durch den Wert.
+let adults = Event::objects()
+    .filter("data__user__age__gte", 18_i64)
+    .filter("data__status", "open")
+    .exclude("data__flags__beta", true)
+    .fetch(&pool).await?;
 ```
 
 Lies/schreibe Rust-Typen über `serde_json::from_value` / `to_value`.
+
+### Lookups auf Schlüsselpfaden
+
+`filter` liest mit `__` in ein JSON-Feld hinein: die mittleren Segmente sind
+Schlüssel, und das letzte ist ein Lookup, wenn es einen benennt. Der Typ des
+Werts bestimmt, wie der Schlüssel verglichen wird: eine Zahl als JSON-Zahl, ein
+String als JSON-String, ein Bool als `true` / `false`.
+
+Das Beispiel oben zeigt die Form: `filter("data__user__age__gte", 18_i64)`,
+`filter("data__status", "open")` oder `exclude("data__flags__beta", true)`.
+
+Lookups: `exact`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `not_in`, `isnull`,
+die String-Lookups (`iexact`, `contains`, `icontains`, `startswith`, …) bei einem
+String-Wert, und `contains` mit einem JSON-Wert. Ein Segment aus Ziffern ist ein
+Schlüssel (`data__0__name`). Ein Schlüssel, der wie ein Lookup heißt
+(`data__gt__x`), braucht `funcs::json_path(F("data"), &["gt", "x"], JsonAs::Number)`.
+`JsonAs::Json` und `Text` lesen einen Wert; `String`, `Number` und `Bool` typisieren
+nur einen Vergleich.
+
+| Lookup | fehlender Schlüssel | JSON null | anderer JSON-Typ |
+|---|---|---|---|
+| `isnull=true` | Treffer | Treffer | nein |
+| `isnull=false` | nein | nein | Treffer |
+| `exact`, `ne`, `gt`, … | nein | nein | nein |
+
+`ne` heißt: der Schlüssel hält einen Wert dieses Typs, der abweicht. Ein
+Schlüsselpfad-Test ist nie NULL (auch JSON-wertiges `exact`, `ne` und `contains`),
+also liefert `exclude` genau die Zeilen, die `filter` nicht liefert. Eine leere
+`not_in`-Liste trifft jede Zeile.
+
+Hinweise zu den Backends:
+
+- `exact` und `ne` auf Strings beachten überall Groß-/Kleinschreibung; die `i*`-Lookups falten sie auf beiden Seiten.
+- MySQL speichert eine JSON-Dezimalzahl als Double, und SQLite liest jede Nicht-Ganzzahl als Double; Ganzzahlen vergleichen auf allen Backends exakt. MySQL und MariaDB vergleichen die gebundene Zahl als `DECIMAL(65,30)`; eine mit mehr als 35 Ganzzahl- oder 30 Nachkommastellen wird mit einem Fehler abgelehnt, statt gerundet zu treffen.
+- SQLite liest ungültigen JSON-Text als fehlenden Schlüssel, statt einen Fehler zu werfen.
+- String-Bereiche (`gt` auf einem String) folgen auf PostgreSQL der Spalten-Kollation und sonst der Byte-Reihenfolge.
+
+Indizes, die diese Lookups bedienen:
+
+| Backend | `exact` | Bereiche und `in` |
+|---|---|---|
+| PostgreSQL | `CREATE INDEX ON event USING gin (data)` | `CREATE INDEX ON event ((data -> 'user' -> 'age'))`; Strings: `((data -> 'user' ->> 'name'))` |
+| MySQL / MariaDB | kein Index passt auf den Schlüsselpfad; lege eine indizierte generierte Spalte für den Schlüssel an und filtere auf diese Spalte | ebenso |
+| SQLite | `CREATE INDEX ON event (json_extract(data, '$.user.age'))` | ebenso |
 
 Backends unterscheiden sich an zwei Stellen:
 

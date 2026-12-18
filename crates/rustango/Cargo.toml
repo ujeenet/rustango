@@ -32,8 +32,15 @@ exclude = ["examples/", "tests/"]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
-[lints]
-workspace = true
+# The workspace lints, but `unsafe_code` is `deny`, not `forbid`: the SQLite
+# C calls in `sql/sqlite_memstatus.rs` and `sql/sqlite_dqs.rs` allow it. Keep in sync.
+[lints.rust]
+unsafe_code = "deny"
+unexpected_cfgs = { level = "deny", check-cfg = ['cfg(target_os, values("qnx"))'] }
+
+[lints.clippy]
+all      = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
 
 [features]
 # Out of the box: Postgres, the ORM, auto-admin (with forms, passwords, cache,
@@ -60,14 +67,14 @@ default = ["postgres", "manage", "admin", "config", "serializer", "runserver", "
 #
 # `cargo rustango new` emits exactly that. Keeping the list here rather than in
 # the generated manifest means it can't rot out of sync with `default`.
-batteries = ["manage", "admin", "config", "forms", "serializer", "cache", "signals", "email", "storage", "scheduler", "secrets", "totp", "webhook", "webhook-delivery", "api_keys", "passwords", "signed_url", "notifications", "casts", "jobs", "jobs-postgres", "auth_flows", "sse", "websocket", "oauth2", "http-client", "compression", "openapi", "csp-nonce", "sessions", "hmac-auth", "jwt", "uploads", "storage-s3", "storage-azure", "media", "runserver", "template_views"]
+batteries = ["manage", "admin", "config", "forms", "serializer", "cache", "signals", "email", "storage", "scheduler", "secrets", "totp", "webhook", "webhook-delivery", "api_keys", "passwords", "signed_url", "notifications", "casts", "jobs", "jobs-postgres", "auth_flows", "sse", "websocket", "oauth2", "http-client", "compression", "openapi", "csp-nonce", "sessions", "hmac-auth", "jwt", "uploads", "storage-s3", "storage-azure", "media", "runserver", "template_views", "email-smtp", "dyn_models"]
 # `tls-rustls` (→ rustls-ring + webpki roots, no openssl — matching the
 # reqwest / lettre stance) is folded in because a NETWORK database backend
 # is useless without it: every managed Postgres (Supabase, Neon, RDS,
 # Cloud SQL, …) mandates TLS, and sqlx built with no TLS backend cannot
 # honour `sslmode=require` — the handshake just fails. SQLite deliberately
 # stays TLS-free (local file, no socket).
-postgres = ["sqlx/postgres", "sqlx/tls-rustls"]
+postgres = ["sqlx/postgres", "sqlx/tls-rustls", "dep:sqlx-postgres"]
 
 # Unified `cargo run` / `cargo run -- <verb>` dispatcher. Pulls the
 # minimum axum + tokio surface so bare-API projects (without admin)
@@ -98,7 +105,7 @@ _failpoints = []
 # Serializer) works against MySQL through the same `&Pool` API as
 # Postgres. Schema-mode tenancy remains Postgres-only by language
 # semantics (`SET search_path` has no MySQL equivalent).
-mysql = ["sqlx/mysql", "sqlx/tls-rustls"]
+mysql = ["sqlx/mysql", "sqlx/tls-rustls", "dep:sqlx-mysql"]
 
 # SQLite 3.35+ backend. Fully tri-dialect since v0.38: every framework
 # surface works against a file-backed or in-memory SQLite DB through
@@ -108,7 +115,7 @@ mysql = ["sqlx/mysql", "sqlx/tls-rustls"]
 # don't have to remember the SQLite-default-off FK pragma.
 # Bundled SQLite with unlock-notify, as sqlx 0.8 built it; extension loading
 # and deserialize stay off. `libsqlite3-sys` 0.39+ carries SQLite 3.54.
-sqlite = ["sqlx/sqlite-bundled", "sqlx/sqlite-unlock-notify", "dep:libsqlite3-sys"]
+sqlite = ["sqlx/sqlite-bundled", "sqlx/sqlite-unlock-notify", "dep:libsqlite3-sys", "dep:sqlx-sqlite"]
 
 # ---------------------------------------------------------------------
 # Internal capability features (#1208). Not for downstream use — enable a
@@ -130,7 +137,8 @@ sqlite = ["sqlx/sqlite-bundled", "sqlx/sqlite-unlock-notify", "dep:libsqlite3-sy
 _rand         = ["dep:rand"]
 _tera         = ["dep:tera"]
 _tower        = ["dep:tower"]
-_axum         = ["dep:axum", "dep:hyper", "dep:hyper-util", "_tower"]
+# `axum/matched-path`: the error renderer reports the route that matched.
+_axum         = ["dep:axum", "axum/matched-path", "dep:hyper", "dep:hyper-util", "_tower"]
 _async_trait  = ["dep:async-trait"]
 # reqwest with rustls on ring and the webpki roots, never aws-lc.
 _reqwest      = ["dep:reqwest", "dep:rustls", "dep:webpki-root-certs"]
@@ -199,7 +207,8 @@ signals = []
 # Email backends (`rustango::email`) — Mailer trait + ConsoleMailer +
 # InMemoryMailer + NullMailer. SMTP and external transports plug in via
 # the trait.
-email = ["_async_trait", "_base64", "dep:idna"]
+# `_aead`: a queued email is sealed in `rustango_jobs`, and so can any job.
+email = ["_async_trait", "_base64", "dep:idna", "_aead"]
 
 # Production SMTP backend (`rustango::email::SmtpMailer`, issue #48).
 # Implies `email`. Pulls `lettre` with rustls TLS (no openssl).
@@ -348,6 +357,9 @@ storage = ["_async_trait", "dep:bytes"]
 # `dep:tokio` until tokio became unconditional.
 scheduler = []
 
+# Models for tables known only at runtime: reflected or from a checked spec.
+dyn_models = ["forms", "_async_trait"]
+
 # Secrets manager (`rustango::crypto::secrets`) — Secrets trait + EnvSecrets +
 # InMemorySecrets. Vault / AWS / GCP plug in via the trait.
 secrets = ["_async_trait"]
@@ -458,6 +470,10 @@ admin = [
 # brings `oauth2` + `casts`.
 admin-sso = ["admin", "sso"]
 
+# Staff logins for the bare admin (`rustango::admin::staff`): non-superuser
+# admin users held to roles and codenames in four tables of their own.
+admin-staff = ["admin"]
+
 # SSO core (`rustango::auth::sso`) — the admin-INDEPENDENT OpenID Connect /
 # social-OAuth handshake plumbing (`ResolvedSso`, `build_provider`,
 # `verified_email`, …) plus the DB-backed `SsoProvider` model
@@ -549,7 +565,7 @@ runserver = ["_axum"]
 
 [dependencies]
 # Proc-macros — separate by Rust language requirement.
-rustango-macros = { version = "=0.96.0", path = "../rustango-macros" }
+rustango-macros = { version = "=0.97.0", path = "../rustango-macros" }
 
 # Always-on: core ORM + query layer + SQL writer + migration runner.
 chrono       = { workspace = true }
@@ -561,7 +577,12 @@ serde_json   = { workspace = true }
 sqlx         = { workspace = true }
 # Exactly sqlx's own version: `TransactionManager` (held-connection tx control)
 # is no longer re-exported. A test checks the pin against Cargo.lock.
-sqlx-core    = { version = "=0.9.1", default-features = false }
+sqlx-core    = { version = "=0.9.1", default-features = false, features = ["offline"] }
+# `offline` on every driver: `sqlx::Executor::describe` then always exists, so
+# `DbPool`'s executor impl compiles whether or not an app turns on `sqlx/macros`.
+sqlx-postgres = { version = "=0.9.1", default-features = false, features = ["offline"], optional = true }
+sqlx-mysql    = { version = "=0.9.1", default-features = false, features = ["offline"], optional = true }
+sqlx-sqlite   = { version = "=0.9.1", default-features = false, features = ["offline"], optional = true }
 # Only to require the release with the RUSTSEC-2026-0459 fix.
 libsqlite3-sys = { version = ">=0.39, <0.41", default-features = false, optional = true }
 thiserror    = { workspace = true }
@@ -628,6 +649,8 @@ tokio            = { workspace = true, features = ["time"] }
 # Already linked through sqlx; `check --deploy` walks tenants with `buffer_unordered`.
 futures-util     = { version = "0.3", default-features = false, features = ["alloc"] }
 tower            = { workspace = true, optional = true }
+# Already linked through tokio; named futures for the hot request layers.
+pin-project-lite = "0.2"
 tokio-util       = { version = "0.7", features = ["io"], optional = true }
 redis            = { workspace = true, optional = true }
 # Already linked through axum/redis; `Cache::get_bytes` hands out `Bytes`.
@@ -799,3 +822,20 @@ required-features = ["sqlite", "tenancy"]
 name              = "sql_text"
 harness           = false
 required-features = ["sqlite"]
+
+# Seal and open per key, and the previous key mid-rotation.
+[[bench]]
+name              = "aead_key"
+harness           = false
+required-features = ["casts"]
+
+# A 50-row JSON response, axum::Json against http::Json.
+[[bench]]
+name              = "json_response"
+harness           = false
+required-features = ["admin"]
+
+[[bench]]
+name              = "http_layers"
+harness           = false
+required-features = ["manage", "csp-nonce"]

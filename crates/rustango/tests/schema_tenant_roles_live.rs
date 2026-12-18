@@ -10,7 +10,8 @@ mod scratch_db;
 use rustango::auth::signed_cookie::SessionSecret;
 use rustango::core::tenant::Org;
 use rustango::core::Column as _;
-use rustango::sql::sqlx::{self, PgPool};
+use rustango::sql::sqlx;
+use rustango::sql::PgPool;
 use rustango::tenancy::{TenantPools, TenantPoolsConfig};
 use scratch_db::ScratchDb;
 
@@ -19,14 +20,14 @@ trait ScopedPg {
     async fn scoped_pg(
         &self,
         org: &rustango::core::tenant::Org,
-    ) -> Result<rustango::sql::sqlx::PgPool, rustango::tenancy::TenancyError>;
+    ) -> Result<rustango::sql::PgPool, rustango::tenancy::TenancyError>;
 }
 
 impl ScopedPg for rustango::tenancy::TenantPools<rustango::sql::sqlx::Postgres> {
     async fn scoped_pg(
         &self,
         org: &rustango::core::tenant::Org,
-    ) -> Result<rustango::sql::sqlx::PgPool, rustango::tenancy::TenancyError> {
+    ) -> Result<rustango::sql::PgPool, rustango::tenancy::TenancyError> {
         let pool = self.scoped_pool(org).await?;
         Ok(pool.as_postgres().expect("a Postgres tenant").clone())
     }
@@ -575,7 +576,7 @@ async fn a_generation_bump_moves_the_schema_role_password() {
             .clone()
             .username(login.login().name().as_str())
             .password(login.current().expose());
-        async move { sqlx::PgPool::connect_with(opts).await.is_ok() }
+        async move { rustango::sql::PgPool::connect_with(opts).await.is_ok() }
     };
     assert!(
         connects(LoginGeneration::new(1).unwrap()).await,

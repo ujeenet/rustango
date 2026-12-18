@@ -226,14 +226,60 @@ pub enum Expr {
     /// JSON path extraction — `<source> -> 'k1' -> 'k2' ->> 'k3'` on
     /// PG, `JSON_UNQUOTE(JSON_EXTRACT(<source>, '$."k1"."k2"."k3"'))` on
     /// MySQL, `json_extract(<source>, '$.k1.k2.k3')` on SQLite.
-    /// `as_text = true` asks for the unwrapped text form; `false`
-    /// keeps the JSON-typed form for further chaining.
-    /// With `as_text`, a JSON null reads as SQL NULL on every backend.
+    /// [`JsonAs`] picks how the value is read.
     JsonPath {
         source: Box<Expr>,
         path: Vec<JsonPathStep>,
-        as_text: bool,
+        as_: JsonAs,
     },
+}
+
+/// How an [`Expr::JsonPath`] reads the value it reaches.
+///
+/// `String`, `Number` and `Bool` type a comparison: it matches only a value
+/// of that JSON type, never a missing key, a JSON null or another type.
+/// They read nothing on their own, so a projection of one is an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum JsonAs {
+    /// The JSON value itself, for chaining or JSON equality.
+    Json,
+    /// Any scalar unquoted as text (PG's `->>`); a JSON null reads as NULL.
+    Text,
+    /// A JSON string, compared as text.
+    String,
+    /// A JSON number, compared by value.
+    Number,
+    /// A JSON `true` or `false`.
+    Bool,
+}
+
+impl JsonAs {
+    /// Whether a comparison on this read matches only one JSON type.
+    #[must_use]
+    pub fn is_typed(self) -> bool {
+        matches!(self, Self::String | Self::Number | Self::Bool)
+    }
+
+    /// The JSON type a scalar compares as; `None` for NULL, lists and the rest.
+    #[must_use]
+    pub(crate) fn of_value(v: &super::SqlValue) -> Option<Self> {
+        use super::SqlValue as V;
+        match v {
+            V::I16(_) | V::I32(_) | V::I64(_) | V::F32(_) | V::F64(_) | V::Decimal(_) => {
+                Some(Self::Number)
+            }
+            V::String(_) => Some(Self::String),
+            V::Bool(_) => Some(Self::Bool),
+            _ => None,
+        }
+    }
+}
+
+/// Whether `k` may be inlined as a JSON object key: `[A-Za-z0-9_]`, non-empty.
+#[must_use]
+pub(crate) fn is_safe_json_key(k: &str) -> bool {
+    !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// One step of a [`Expr::JsonPath`] traversal. A key looks up an

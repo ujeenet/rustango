@@ -38,8 +38,8 @@ fn shared_mem(name: &str) -> String {
 }
 
 /// Registry with `rustango_orgs` materialized and the given orgs seeded.
-async fn registry_with(orgs: &[Org]) -> sqlx::SqlitePool {
-    let pool: sqlx::SqlitePool = sqlx::SqlitePool::connect("sqlite::memory:")
+async fn registry_with(orgs: &[Org]) -> rustango::sql::SqlitePool {
+    let pool: rustango::sql::SqlitePool = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry pool");
     let erased = rustango::sql::Pool::Sqlite(pool.clone());

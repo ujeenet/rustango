@@ -2230,7 +2230,7 @@ async fn a_schema_tenant_never_reads_public_rules(pool: &Pool) {
 #[cfg(feature = "postgres")]
 #[allow(irrefutable_let_patterns)]
 async fn public_rules_body(pool: Pool) {
-    use rustango::sql::sqlx::postgres::PgPoolOptions;
+    use rustango::sql::PgPoolOptions;
     let Pool::Postgres(pg) = &pool else { return };
     empty_landing_rules(pool.clone()).await;
     landing_rule(&pool, 0, "any", None, "/public-leak").await;
@@ -2242,7 +2242,7 @@ async fn public_rules_body(pool: Pool) {
     let path = format!("SET search_path TO \"{schema}\", public");
     let scoped = PgPoolOptions::new()
         .max_connections(2)
-        .after_connect(move |conn, _| {
+        .after_connect(move |conn| {
             let path = path.clone();
             Box::pin(async move {
                 rustango::testkit::sql::query(&path).execute(conn).await?;

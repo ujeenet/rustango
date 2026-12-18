@@ -1310,7 +1310,8 @@ async fn cancelled_run_releases_lock_mysql() {
 /// Finding 3 — a framework table the project created and later dropped is
 /// the system chain's again, on a fresh database and on one that has it.
 async fn owned_table_dropped_later(backend: Backend) {
-    let (table, column) = ("rustango_admin_users", "sessions_revoked_at");
+    // No framework table references it: MySQL refuses to drop a referenced one.
+    let (table, column) = ("rustango_audit_log", "changes");
     for heal in [false, true] {
         let tmp = tempfile::tempdir().unwrap();
         let Some((pool, _, _db)) = fresh(backend, tmp.path(), "drop").await else {
@@ -1772,7 +1773,7 @@ async fn waiters_leave_the_pool_free(backend: Backend) {
         #[cfg(feature = "postgres")]
         Backend::Postgres => {
             use sqlx::Connection as _;
-            let opts = sqlx::postgres::PgPoolOptions::new().max_connections(N);
+            let opts = rustango::sql::PgPoolOptions::new().max_connections(N);
             let pool = opts.acquire_timeout(wait).connect(&url).await.unwrap();
             let mut outside = sqlx::PgConnection::connect(&url).await.unwrap();
             sqlx::query("SELECT pg_advisory_lock($1)")
@@ -1788,7 +1789,7 @@ async fn waiters_leave_the_pool_free(backend: Backend) {
         #[cfg(feature = "mysql")]
         Backend::Mysql => {
             use sqlx::Connection as _;
-            let opts = sqlx::mysql::MySqlPoolOptions::new().max_connections(N);
+            let opts = rustango::sql::MySqlPoolOptions::new().max_connections(N);
             let pool = opts.acquire_timeout(wait).connect(&url).await.unwrap();
             let mut outside = sqlx::MySqlConnection::connect(&url).await.unwrap();
             sqlx::query(MY_HOLD_LOCK)

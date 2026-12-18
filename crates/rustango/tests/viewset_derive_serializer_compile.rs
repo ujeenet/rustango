@@ -55,6 +55,6 @@ pub struct PostViewSet;
 /// Compile-only: the derive must emit a `router(prefix, PgPool)` that
 /// wires `.serializer::<PostSerializer>()`. Never called.
 #[allow(dead_code)]
-fn _router_signature_compiles(pool: rustango::sql::sqlx::PgPool) -> axum::Router {
+fn _router_signature_compiles(pool: rustango::sql::PgPool) -> axum::Router {
     PostViewSet::router("/api/posts", pool)
 }

@@ -21,7 +21,9 @@ pub struct Patient {
 async fn make_pool() -> Pool {
     // Key required for the encrypted cast.
     std::env::set_var("RUSTANGO_SECRET_KEY", "sqlite-live-secret");
-    let p = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+    let p = rustango::sql::SqlitePool::connect("sqlite::memory:")
+        .await
+        .unwrap();
     sqlx::query(
         "CREATE TABLE cast_patient (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, ssn TEXT NOT NULL)",
     )

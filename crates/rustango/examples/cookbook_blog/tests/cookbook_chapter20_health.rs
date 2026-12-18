@@ -14,13 +14,12 @@
 //! Run: `cargo test --test cookbook_chapter20_health`
 
 use rustango::http::health::HealthRouter;
-use rustango::sql::sqlx;
 use rustango::testkit::client::TestClient;
 
 /// A lazy pool validates the URL but never opens a connection; paired with
 /// `.skip_db_probe()` the readiness handler never touches a DB.
-fn lazy_pool() -> sqlx::PgPool {
-    sqlx::PgPool::connect_lazy("postgres://u:p@localhost/db").unwrap()
+fn lazy_pool() -> rustango::sql::PgPool {
+    rustango::sql::PgPool::connect_lazy("postgres://u:p@localhost/db").unwrap()
 }
 
 // §20.148 — `/health` is liveness: 200 with `{"status":"ok"}`, no probes.

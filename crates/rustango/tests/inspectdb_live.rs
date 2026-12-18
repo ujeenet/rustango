@@ -24,12 +24,12 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    Some(sqlx::PgPool::connect(&url).await.unwrap())
+    Some(rustango::sql::PgPool::connect(&url).await.unwrap())
 }
 
-async fn fresh_fixture(pool: &sqlx::PgPool) {
+async fn fresh_fixture(pool: &rustango::sql::PgPool) {
     // Drop in dependency order so the FK doesn't block.
     for tbl in ["inspectdb_post", "inspectdb_author"] {
         rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS {tbl} CASCADE"))

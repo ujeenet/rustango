@@ -31,10 +31,10 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        sqlx::postgres::PgPoolOptions::new()
+        rustango::sql::PgPoolOptions::new()
             .max_connections(2)
             .connect(&url)
             .await
@@ -83,7 +83,7 @@ async fn brand_asset_url_uses_direct_url_when_storage_has_one() {
 
 /// Seed an operator + a schema-mode org and log in. Returns
 /// `(app, cookie, slug, username)`.
-async fn seed_and_login(pool: &sqlx::PgPool) -> (axum::Router, String, String, String) {
+async fn seed_and_login(pool: &rustango::sql::PgPool) -> (axum::Router, String, String, String) {
     // Seed an operator + an org. Pre-hashed password = "letmein".
     let username = format!(
         "brand_op_{}",
@@ -176,7 +176,7 @@ async fn upload(
     app.clone().oneshot(req).await.unwrap().status()
 }
 
-async fn logo_path(pool: &sqlx::PgPool, slug: &str) -> Option<String> {
+async fn logo_path(pool: &rustango::sql::PgPool, slug: &str) -> Option<String> {
     Org::objects()
         .where_(Org::slug.eq(slug.to_owned()))
         .fetch_on(pool)

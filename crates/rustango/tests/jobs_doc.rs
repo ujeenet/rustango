@@ -392,6 +392,60 @@ mod app_main {
     // doc-snippet:end
 }
 
+/// "A job that reads the database".
+#[cfg(all(
+    feature = "batteries",
+    any(feature = "postgres", feature = "mysql", feature = "sqlite")
+))]
+#[allow(dead_code)]
+#[rustfmt::skip]
+mod cli_jobs {
+    use super::app as myblog;
+
+    // doc-snippet:start
+    // src/main.rs
+    use myblog::blog::models::Post;
+    use myblog::welcome_email::WelcomeEmail;
+    use rustango::email::Email;
+    use rustango::jobs::{DatabaseJobQueue, JobError, JobRegistry, JobsInitError};
+    use rustango::sql::FetcherPool;
+
+    async fn run() -> Result<(), Box<dyn std::error::Error>> {
+        rustango::manage::Cli::new()
+            .with_settings_from_env() // [mail] backend builds the app's one mailer
+            // Runs once the database is migrated, with the server's pool.
+            .jobs(|init| async move {
+                DatabaseJobQueue::ensure_table(init.pool()).await?;
+                let queue = DatabaseJobQueue::with_workers(init.pool().clone(), 4);
+                let pool = init.pool().clone();
+                let mailer = init.mailer().cloned()
+                    .ok_or_else(|| JobsInitError::other("set [mail] backend"))?;
+                queue
+                    .register_with(move |job: WelcomeEmail, _ctx| {
+                        let (pool, mailer) = (pool.clone(), mailer.clone());
+                        async move {
+                            let posts = Post::objects()
+                                .fetch(&pool)
+                                .await
+                                .map_err(|e| JobError::Retryable(e.to_string()))?;
+                            Email::new()
+                                .to(job.to)
+                                .subject("Welcome")
+                                .body(format!("There are {} posts waiting for you.", posts.len()))
+                                .send(&*mailer)
+                                .await
+                                .map_err(|e| JobError::Retryable(e.to_string()))
+                        }
+                    })
+                    .await;
+                Ok(queue)
+            })
+            .run()
+            .await
+    }
+    // doc-snippet:end
+}
+
 /// "A dedicated worker process (production)".
 #[cfg(all(
     feature = "batteries",

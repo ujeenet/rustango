@@ -50,9 +50,9 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    Some(sqlx::PgPool::connect(&url).await.unwrap())
+    Some(rustango::sql::PgPool::connect(&url).await.unwrap())
 }
 
 fn fresh_dir(label: &str) -> PathBuf {
@@ -82,7 +82,7 @@ fn snapshot_with_table(table: &str) -> rmig::SchemaSnapshot {
     rmig::SchemaSnapshot::new(vec![table])
 }
 
-async fn drop_schema(pool: &sqlx::PgPool, name: &str) {
+async fn drop_schema(pool: &rustango::sql::PgPool, name: &str) {
     let sql = format!(r#"DROP SCHEMA IF EXISTS "{name}" CASCADE"#);
     rustango::testkit::sql::query(&sql)
         .execute(pool)
@@ -90,7 +90,7 @@ async fn drop_schema(pool: &sqlx::PgPool, name: &str) {
         .unwrap();
 }
 
-async fn drop_table_in_public(pool: &sqlx::PgPool, table: &str) {
+async fn drop_table_in_public(pool: &rustango::sql::PgPool, table: &str) {
     let sql = format!(r#"DROP TABLE IF EXISTS public."{table}" CASCADE"#);
     rustango::testkit::sql::query(&sql)
         .execute(pool)
@@ -98,7 +98,7 @@ async fn drop_table_in_public(pool: &sqlx::PgPool, table: &str) {
         .unwrap();
 }
 
-async fn delete_ledger_entry_in_public(pool: &sqlx::PgPool, name: &str) {
+async fn delete_ledger_entry_in_public(pool: &rustango::sql::PgPool, name: &str) {
     // Best-effort: the user-migration ledger (`public.__rustango_migrations__`)
     // may not exist yet when this test runs in isolation (no sibling binary
     // has created it). A missing ledger simply means there's nothing to
@@ -109,7 +109,7 @@ async fn delete_ledger_entry_in_public(pool: &sqlx::PgPool, name: &str) {
         .await;
 }
 
-async fn table_exists_in_schema(pool: &sqlx::PgPool, schema: &str, table: &str) -> bool {
+async fn table_exists_in_schema(pool: &rustango::sql::PgPool, schema: &str, table: &str) -> bool {
     let sql =
         "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2)";
     let row: (bool,) = sqlx::query_as(sql)
@@ -121,7 +121,11 @@ async fn table_exists_in_schema(pool: &sqlx::PgPool, schema: &str, table: &str) 
     row.0
 }
 
-async fn ledger_entry_count_in_schema(pool: &sqlx::PgPool, schema: &str, name: &str) -> i64 {
+async fn ledger_entry_count_in_schema(
+    pool: &rustango::sql::PgPool,
+    schema: &str,
+    name: &str,
+) -> i64 {
     let sql = format!(r#"SELECT COUNT(*) FROM "{schema}".__rustango_migrations__ WHERE name = $1"#);
     let row: (i64,) = rustango::testkit::sql::query_as(&sql)
         .bind(name)
@@ -484,7 +488,7 @@ async fn tenants_after_the_registry_restore_the_schema() {
     };
     let db = ScratchDb::create(&base_url, "rustango_1988_tenants").await;
     let url = db.url().to_owned();
-    let pg = sqlx::PgPool::connect(&url).await.unwrap();
+    let pg = rustango::sql::PgPool::connect(&url).await.unwrap();
     let pools = TenantPools::new(pg.clone());
     let boot = fresh_dir("1988_boot");
     migrate_registry(&pools, &boot).await.unwrap();
@@ -549,7 +553,7 @@ async fn schema_mode_tenants_share_citext() {
         .await
         .unwrap();
     let fresh_url = format!("{}/{db}", url.rsplit_once('/').unwrap().0);
-    let pool = sqlx::PgPool::connect(&fresh_url).await.unwrap();
+    let pool = rustango::sql::PgPool::connect(&fresh_url).await.unwrap();
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let schemas = [unique("ci_a"), unique("ci_b")];

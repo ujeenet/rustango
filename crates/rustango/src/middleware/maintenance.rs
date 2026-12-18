@@ -92,7 +92,8 @@ impl MaintenanceFlag {
 pub struct MaintenanceLayer {
     flag: MaintenanceFlag,
     retry_after: Duration,
-    body: Arc<String>,
+    /// `None` is the framework's tagged `503`; a custom body is sent as is.
+    body: Option<Arc<String>>,
     allow_paths: Arc<HashSet<String>>,
 }
 
@@ -104,11 +105,7 @@ impl MaintenanceLayer {
         Self {
             flag,
             retry_after: Duration::from_secs(60),
-            body: Arc::new(
-                crate::http::api_errors::ApiError::service_unavailable("under maintenance")
-                    .to_json()
-                    .to_string(),
-            ),
+            body: None,
             allow_paths: Arc::new(HashSet::new()),
         }
     }
@@ -123,7 +120,7 @@ impl MaintenanceLayer {
     /// `application/json` and is not validated, so pass valid JSON.
     #[must_use]
     pub fn body(mut self, body: impl Into<String>) -> Self {
-        self.body = Arc::new(body.into());
+        self.body = Some(Arc::new(body.into()));
         self
     }
 
@@ -167,15 +164,24 @@ async fn handle(cfg: Arc<MaintenanceLayer>, req: Request<Body>, next: Next) -> R
 
 fn build_503(cfg: &MaintenanceLayer) -> Response<Body> {
     let secs = cfg.retry_after.as_secs().to_string();
-    let mut resp = Response::builder()
-        .status(StatusCode::SERVICE_UNAVAILABLE)
-        .body(Body::from((*cfg.body).clone()))
-        .unwrap_or_else(|_| Response::new(Body::empty()));
+    let mut resp = match &cfg.body {
+        Some(body) => {
+            let mut resp = Response::new(Body::from((**body).clone()));
+            *resp.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            resp
+        }
+        None => {
+            axum::response::IntoResponse::into_response(crate::http::api_errors::ApiError::fixed(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "under maintenance",
+            ))
+        }
+    };
     let h = resp.headers_mut();
-    h.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
     if let Ok(v) = HeaderValue::from_str(&secs) {
         h.insert(header::RETRY_AFTER, v);
     }

@@ -21,7 +21,7 @@ les templates avec `{{ url(...) }}`, et dans les redirections avec
 ## Table des matières
 - [Enregistrer une URL nommée](#enregistrer-une-url-nommée)
 - [Reverse en Rust](#reverse-en-rust) · [Reverse dans les templates](#reverse-dans-les-templates)
-- [Rediriger par nom](#rediriger-par-nom) · [Namespacing](#namespacing)
+- [Rediriger par nom](#rediriger-par-nom) · [Avec les vues template](#avec-les-vues-template) · [Namespacing](#namespacing)
 - [Inspecter la carte des URL](#inspecter-la-carte-des-url) · [Erreurs](#erreurs)
 - [Motifs regex & chemins typés](#motifs-regex--chemins-typés) · [Notes & limites](#notes-et-limites)
 
@@ -147,6 +147,25 @@ et `//evil.example` ne sont pas des noms de route et échouent avec `UnknownName
 Pour rediriger exprès vers une URL absolue, vérifiez-la avec
 `rustango::http::urls::url_has_allowed_host_and_scheme(url, &allowed_hosts, require_https)`
 et passez-la directement à `redirect`.
+
+---
+
+## Avec les vues template
+
+`CreateView`, `UpdateView` et `DeleteView` acceptent un nom de route comme
+`success_url`, lu comme `resolve_url` lit une valeur : un chemin du même site
+reste un chemin, tout le reste est un nom. `.success_url("post-detail")` sur un
+`CreateView` envoie le navigateur vers la page de la nouvelle ligne. Les `{pk}`
+et `{id}` du nom prennent la clé primaire de la ligne, et tout autre `{champ}`
+prend la valeur de ce champ dans la ligne enregistrée (à la création seulement ;
+après une modification ou une suppression, seule la clé est connue).
+
+Un nom non enregistré, une URL externe ou un paramètre que la vue ne peut pas
+remplir arrête la construction du routeur avec un panic. Un paramètre NULL dans
+la ligne enregistrée donne un 500 journalisé. Le navigateur ne reçoit jamais un
+nom brut comme `Location`. Les templates font leurs liens avec `url(...)` comme
+ci-dessus. [Vues HTML](html-views.md#liens-entre-les-pages-avec-des-url-nommées)
+montre l'exemple complet.
 
 ---
 

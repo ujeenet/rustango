@@ -39,9 +39,9 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    Some(sqlx::PgPool::connect(&url).await.unwrap())
+    Some(rustango::sql::PgPool::connect(&url).await.unwrap())
 }
 
 fn secret() -> SessionSecret {
@@ -67,7 +67,7 @@ async fn body_text(resp: axum::response::Response) -> String {
 
 /// Insert a tenant Org pointing at the registry DB (database mode is
 /// the simplest setup for tests — same Postgres backs both layers).
-async fn seed_db_mode_tenant(pool: &sqlx::PgPool, slug: &str, url: &str) -> Org {
+async fn seed_db_mode_tenant(pool: &rustango::sql::PgPool, slug: &str, url: &str) -> Org {
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = slug.to_owned();
         o.display_name = slug.to_owned();
@@ -82,7 +82,7 @@ async fn seed_db_mode_tenant(pool: &sqlx::PgPool, slug: &str, url: &str) -> Org 
 /// Recreate the tenant `rustango_users` table directly in `public`
 /// (the test's Org points at the registry DB, so `public` is the
 /// "tenant schema"). Drops + creates so the test starts clean.
-async fn reset_users_table(pool: &sqlx::PgPool) {
+async fn reset_users_table(pool: &rustango::sql::PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "rustango_users" CASCADE"#)
         .execute(pool)
         .await
@@ -96,7 +96,12 @@ async fn reset_users_table(pool: &sqlx::PgPool) {
     .unwrap();
 }
 
-async fn insert_user(pool: &sqlx::PgPool, username: &str, password: &str, is_superuser: bool) {
+async fn insert_user(
+    pool: &rustango::sql::PgPool,
+    username: &str,
+    password: &str,
+    is_superuser: bool,
+) {
     let hash = rustango::auth::passwords::hash(password).unwrap();
     sqlx::query(
         r#"INSERT INTO "rustango_users" (username, password_hash, is_superuser, active, created_at) VALUES ($1, $2, $3, true, NOW())"#,

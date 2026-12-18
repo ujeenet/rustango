@@ -39,6 +39,7 @@
 //! - `forms`, `render`, `auth`: value parsing, HTML rendering, HTTP
 //!   Basic auth middleware.
 
+pub mod access;
 mod action;
 mod audit;
 mod auth;
@@ -68,6 +69,9 @@ pub mod sso;
 /// from the admin UI.
 #[cfg(feature = "admin-sso")]
 pub mod sso_provider;
+/// Staff logins: roles and codenames for non-superuser admin users.
+#[cfg(feature = "admin-staff")]
+pub mod staff;
 /// Storage for admin TOTP (two-factor) devices. Without the `totp`
 /// feature there is no 2FA challenge.
 #[cfg(feature = "totp")]
@@ -94,6 +98,10 @@ pub use inlines::{InlineAdmin, InlineAdminGeneric, InlineFormPanel, InlineKind, 
 pub use manage_admin::reset_admin_totp_cmd;
 pub use manage_admin::{
     change_password_cmd, create_admin_cmd, reset_password_cmd, set_admin_active_cmd,
+};
+#[cfg(feature = "admin-staff")]
+pub use manage_admin::{
+    create_admin_role_cmd, grant_admin_role_cmd, list_admin_roles_cmd, revoke_admin_role_cmd,
 };
 pub use queryset_hooks::QuerySetHookFn;
 pub use session::{AdminSession, AdminSessionSecret};

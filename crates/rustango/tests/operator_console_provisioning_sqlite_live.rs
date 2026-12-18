@@ -65,7 +65,9 @@ async fn boot_wrapped(provisioner_url: Option<&str>, wrap: Wrap) -> Booted {
     let env = Some(FAIL_AT.read().await);
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+    let pool = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .expect("connect");
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(pool));
     let migrations = tempfile::tempdir().expect("migrations dir");
 
@@ -220,7 +222,9 @@ async fn the_org_list_links_to_the_create_page() {
 async fn the_org_list_hides_the_link_without_a_provisioner() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+    let pool = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .expect("connect");
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(pool));
     let migrations = tempfile::tempdir().expect("migrations dir");
     let mut buf: Vec<u8> = Vec::new();
@@ -976,7 +980,9 @@ async fn the_org_list_links_to_the_run_index() {
 async fn the_routes_do_not_exist_without_a_provisioner() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+    let pool = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .expect("connect");
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(pool));
     let app = OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random()).router();
 
@@ -1010,13 +1016,14 @@ mod through_the_builder {
     use super::{body_of, unique};
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use rustango::sql::sqlx;
     use tower::ServiceExt;
 
-    async fn registry() -> (sqlx::SqlitePool, String, tempfile::TempDir) {
+    async fn registry() -> (rustango::sql::SqlitePool, String, tempfile::TempDir) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+        let pool = rustango::sql::SqlitePool::connect(&url)
+            .await
+            .expect("connect");
         (pool, url, tmp)
     }
 
@@ -1108,7 +1115,9 @@ mod through_the_builder {
 
 /// Drop a registry table under the console, so its queries fail in the driver.
 async fn drop_registry_table(b: &Booted, table: &str) {
-    let raw = sqlx::SqlitePool::connect(&b.registry_url).await.unwrap();
+    let raw = rustango::sql::SqlitePool::connect(&b.registry_url)
+        .await
+        .unwrap();
     rustango::testkit::sql::query(&format!("DROP TABLE {table}"))
         .execute(&raw)
         .await

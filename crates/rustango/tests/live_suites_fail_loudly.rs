@@ -4,7 +4,7 @@
 //!
 //! ```ignore
 //! let url = std::env::var("DATABASE_URL").ok()?;   // unset -> skip, correct
-//! sqlx::PgPool::connect(&url).await.ok()           // set-but-broken -> skip, BUG
+//! rustango::sql::PgPool::connect(&url).await.ok()           // set-but-broken -> skip, BUG
 //! ```
 //!
 //! Unset means "no database configured here", and skipping is right. Set

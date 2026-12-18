@@ -36,9 +36,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustango::media::{MediaManager, MediaStatus, SaveOpts, UploadIntent};
+use rustango::sql::PgPool;
 use rustango::storage::s3::{S3Config, S3Credentials, S3Storage};
 use rustango::storage::{BoxedStorage, StorageRegistry};
-use sqlx::PgPool;
 
 const DISK_NAME: &str = "media-live";
 

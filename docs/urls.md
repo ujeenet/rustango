@@ -20,7 +20,7 @@ pattern once, then build the URL by name everywhere** — in Rust with
 ## Table of contents
 - [Register a named URL](#register-a-named-url)
 - [Reverse in Rust](#reverse-in-rust) · [Reverse in templates](#reverse-in-templates)
-- [Redirect by name](#redirect-by-name) · [Namespacing](#namespacing)
+- [Redirect by name](#redirect-by-name) · [With template views](#with-template-views) · [Namespacing](#namespacing)
 - [Inspect the URL map](#inspect-the-url-map) · [Errors](#errors)
 - [Regex & typed path patterns](#regex--typed-path-patterns) · [Notes & limits](#notes-and-limits)
 
@@ -145,6 +145,23 @@ plain `302`.)
 to an absolute URL on purpose, check it with
 `rustango::http::urls::url_has_allowed_host_and_scheme(url, &allowed_hosts, require_https)`
 and pass it to `redirect` directly.
+
+---
+
+## With template views
+
+`CreateView`, `UpdateView` and `DeleteView` take a route name as `success_url`,
+read the way `resolve_url` reads a spec: a same-site path stays a path, and
+anything else is a name. `.success_url("post-detail")` on a `CreateView` sends
+the browser to the new row's page. The name's `{pk}` and `{id}` take the row's
+primary key, and any other `{field}` takes that field's value from the saved
+row (on a create only; after an update or a delete only the key is known).
+
+A name that is not registered, an off-site URL, or a param the view cannot fill
+stops the router build with a panic. A param that is NULL on the saved row is a
+logged 500. The browser never gets a raw name as its `Location`. Templates link
+with `url(...)` as above. [HTML views](html-views.md#links-between-pages-named-urls)
+has the full example.
 
 ---
 

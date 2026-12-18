@@ -33,6 +33,7 @@ Die einzelnen View-Typen (`ListView`, `DetailView`, `CreateView`, `UpdateView`,
 - [Die fünf Modell-Views](#die-fünf-modell-views)
 - [ListView](#listview) · [DetailView](#detailview)
 - [CreateView, UpdateView, DeleteView](#createview-updateview-deleteview)
+- [Links zwischen Seiten: benannte URLs](#links-zwischen-seiten-benannte-urls)
 - [Der Tera-Kontext](#der-tera-kontext) · [Filter und Template-Prüfungen](#filter-und-template-prüfungen)
 - [TemplateView und RedirectView](#templateview-und-redirectview)
 - [Single-Tenant vs Multi-Tenant](#single-tenant-vs-multi-tenant)
@@ -135,6 +136,7 @@ let app = ListView::for_model(Post::SCHEMA)
     .page_size(20)                       // rows per page (?page=N to navigate)
     .order_by("published_at", true)      // default sort, true = DESC
     .filter_fields(&["status", "author_id"])  // ?status=published
+    .filter_json_paths(&[("meta__lang", JsonAs::String)])  // ?meta__lang=en, nur exakt
     .search_fields(&["title", "body"])        // ?search=rust
     .allow_anonymous()                        // a public page
     .router("/posts", Arc::new(tera), pool);
@@ -147,7 +149,7 @@ die der View für dich einstempelt:
 <h1>Posts ({{ total }})</h1>
 {% for post in object_list %}
   <article>
-    <h2><a href="/posts/{{ post.id }}">{{ post.title }}</a></h2>
+    <h2><a href="{{ url(name='post-detail', id=post.id) }}">{{ post.title }}</a></h2>
     <p>{{ post.body }}</p>
   </article>
 {% endfor %}
@@ -156,6 +158,8 @@ die der View für dich einstempelt:
 page {{ page }} / {{ total_pages }}
 {% if has_next %}<a href="?page={{ page + 1 }}">next →</a>{% endif %}
 ```
+
+`post-detail` ist ein Routenname; siehe [Links zwischen Seiten](#links-zwischen-seiten-benannte-urls).
 
 `?page=`, `?status=` und `?search=` funktionieren genauso wie bei einer
 ViewSet-Liste — der Unterschied liegt allein darin, dass das Ergebnis eine gerenderte Seite statt
@@ -331,6 +335,101 @@ let app = axum::Router::new()
     .merge(UpdateView::for_model(Post::SCHEMA, &["title", "body"]).permissions_for_model().success_url("/posts").tenant_router("/posts", tera.clone()))
     .merge(DeleteView::for_model(Post::SCHEMA).permissions_for_model().success_url("/posts").tenant_router("/posts", tera));
 ```
+
+---
+
+## Links zwischen Seiten: benannte URLs
+
+Die Seiten eines Modells verlinken aufeinander: die Liste auf jede Zeile, eine
+Zeile auf ihre Bearbeiten- und Löschen-Seite, ein gespeichertes Formular auf die
+neue Zeile. Gib jeder Seite einmal mit `register_url!` einen Namen, direkt neben
+den Views, und baue jeden Link aus dem Namen. Änderst du ein Präfix, folgen alle
+Links. [URL-Namen & Reverse](urls.md) beschreibt die ganze API.
+
+```rust
+use rustango::register_url;
+
+register_url!("post-list", "/posts");
+register_url!("post-create", "/posts/new");
+register_url!("post-detail", "/posts/{id}");
+register_url!("post-update", "/posts/{id}/edit");
+register_url!("post-delete", "/posts/{id}/delete");
+```
+
+`register_url!` benennt nur ein Muster; es mountet keine Route. Halte die
+Muster gleich dem Präfix, das du an `.router(...)` gibst.
+
+**In Templates** baut `url(name=..., <param>=...)` den Link. `html_tera()` hat
+die Funktion schon. Die Listenseite:
+
+```html
+<a href="{{ url(name='post-create') }}">New post</a>
+{% for post in object_list %}
+  <a href="{{ url(name='post-detail', id=post.id) }}">{{ post.title }}</a>
+{% endfor %}
+```
+
+Die Detailseite und die Löschbestätigung:
+
+```html
+<a href="{{ url(name='post-update', id=object.id) }}">Edit</a>
+<a href="{{ url(name='post-delete', id=object.id) }}">Delete</a>
+<a href="{{ url(name='post-list') }}">All posts</a>
+```
+
+```html
+<form method="post">
+  {{ csrf_input | safe }}
+  <p>Delete "{{ object.title }}"?</p>
+  <button>Delete</button>
+  <a href="{{ url(name='post-detail', id=object.id) }}">Cancel</a>
+</form>
+```
+
+**Nach dem Speichern** nimmt auch `success_url` einen Namen. Ein Create kann den
+Browser auf die Seite der neuen Zeile schicken:
+
+```rust
+CreateView::for_model(Post::SCHEMA, &["title", "body", "author_id"])
+    .success_url("post-detail")    // /posts/<the new id>
+    .permissions_for_model()
+    .tenant_router("/posts", tera.clone());
+UpdateView::for_model(Post::SCHEMA, &["title", "body"])
+    .success_url("post-detail")    // back to the edited post
+    .permissions_for_model()
+    .tenant_router("/posts", tera.clone());
+DeleteView::for_model(Post::SCHEMA)
+    .success_url("post-list")
+    .permissions_for_model()
+    .tenant_router("/posts", tera);
+```
+
+So wird `success_url` gelesen:
+
+- Ein Pfad auf derselben Site (`/posts`, `/posts/{pk}`) gilt wie bisher als Pfad.
+  Alles andere ist ein Routenname.
+- Die Parameter des Namens werden aus der Zeile gefüllt. `{pk}` ist der
+  Primärschlüssel, ebenso `{id}` (oder das Feld `id`, wenn das Modell eines hat).
+  Jedes andere `{feld}` nimmt den Wert dieses Felds aus der gespeicherten Zeile,
+  nur bei einem Create: nach einem Update oder Delete ist nur der Primärschlüssel
+  bekannt.
+- Werte werden prozentkodiert, ein `/` in einem Wert bleibt also in seinem Segment.
+- Unter `tenant_router` ergibt ein Name sein registriertes Muster unverändert:
+  Es wird kein Tenant-Präfix ergänzt. Das passt zu Host- und Subdomain-Tenancy.
+  Bei Pfadpräfix-Tenancy nimm stattdessen einen relativen Pfad wie `./{pk}`.
+
+Fehler schlagen geschlossen fehl. Der Browser bekommt nie einen rohen Namen als
+`Location`:
+
+| Problem | Erkannt | Ergebnis |
+|---|---|---|
+| Der Name ist nicht registriert (ein Tippfehler oder eine fremde URL wie `https://…`) | beim Bauen des Routers | Panic mit View und Name |
+| Ein Parameter passt zu keinem Feld (`{slug}` bei einem Modell ohne `slug`) | beim Bauen des Routers | Panic |
+| Ein anderer Parameter als `{pk}` / `{id}` bei `UpdateView` oder `DeleteView` | beim Bauen des Routers | Panic |
+| Ein Parameter ist in der gespeicherten Zeile leer (NULL) | nach dem Insert | geloggter 500, keine `Location`; die Zeile ist gespeichert |
+| Die gefüllte URL verlässt die Site (ein `{*rest}`-Wert, der mit `/` beginnt) | nach dem Schreiben | geloggter 500, keine `Location` |
+| Ein Name mit Parametern bei einem Modell mit zusammengesetztem Primärschlüssel | beim Bauen des Routers | Panic |
+| Ein fehlerhafter `url(...)`-Aufruf im Template (unbekannter Name, fehlender Parameter) | beim Rendern | geloggter 500 |
 
 ---
 

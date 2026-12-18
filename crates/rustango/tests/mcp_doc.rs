@@ -17,7 +17,7 @@ use rustango::mcp::{
     call_tool, issue_agent_token, list_tools, verify_agent_token, CancelToken, McpAgent,
     McpContext, McpError, ProgressReporter,
 };
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::Pool;
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
 use rustango::tenancy::{create_agent, create_skill, grant_skill, resolve_agent_grants};
 use serde_json::{json, Value};
@@ -96,7 +96,11 @@ async fn initialize_handshake_over_http() {
 
 #[tokio::test]
 async fn agent_lists_and_calls_only_its_granted_tools() {
-    let pool = Pool::Sqlite(sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap());
+    let pool = Pool::Sqlite(
+        rustango::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap(),
+    );
     rustango::testkit::migrate_framework(&pool)
         .await
         .expect("migrate framework");
@@ -191,7 +195,11 @@ async fn agent_lists_and_calls_only_its_granted_tools() {
 
 #[tokio::test]
 async fn ungranted_agent_sees_nothing_and_is_refused() {
-    let pool = Pool::Sqlite(sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap());
+    let pool = Pool::Sqlite(
+        rustango::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap(),
+    );
     rustango::testkit::migrate_framework(&pool)
         .await
         .expect("migrate framework");

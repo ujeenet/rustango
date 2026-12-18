@@ -37,7 +37,7 @@ fn serial_lock() -> &'static tokio::sync::Mutex<()> {
 async fn mysql_pool() -> Option<Pool> {
     // Skips without a URL, unless the run requires mysql.
     let url = rustango::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql")?;
-    let mp = sqlx::mysql::MySqlPoolOptions::new()
+    let mp = rustango::sql::MySqlPoolOptions::new()
         .max_connections(5)
         .connect(&url)
         .await
@@ -221,6 +221,18 @@ async fn claims_take_no_gap_locks_on_mysql() {
     else {
         unreachable!()
     };
+    // A claim is a few round trips, shorter than `innodb_trx`'s 0.1 s
+    // refresh, so a sample could miss every one: a slow claim `UPDATE`
+    // keeps each claim open across samples (dropped with the table).
+    // Only a claim sets `locked_by` on a free row.
+    sqlx::raw_sql(
+        "CREATE TRIGGER rustango_jobs_slow_claim BEFORE UPDATE ON rustango_jobs \
+         FOR EACH ROW DO IF(OLD.locked_by IS NULL AND NEW.locked_by IS NOT NULL, \
+         SLEEP(0.25), 0)",
+    )
+    .execute(my)
+    .await
+    .expect("slow-claim trigger");
     let busy = chrono::Utc::now();
     for _ in 0..3 {
         sqlx::query(
@@ -239,10 +251,14 @@ async fn claims_take_no_gap_locks_on_mysql() {
     let mut slowest = Duration::ZERO;
     let started = std::time::Instant::now();
     while started.elapsed() < Duration::from_secs(2) {
+        // Claims only: a finish's `DELETE` or this test's inserts run
+        // autocommit at the session's own level.
         let seen: Vec<String> = sqlx::query_scalar(
             "SELECT t.trx_isolation_level FROM information_schema.innodb_trx t \
              JOIN information_schema.processlist p ON p.id = t.trx_mysql_thread_id \
-             WHERE p.db = DATABASE() AND p.id <> CONNECTION_ID()",
+             WHERE p.db = DATABASE() AND p.id <> CONNECTION_ID() \
+             AND (t.trx_query LIKE '%SLEEP(0.25)%' \
+                  OR t.trx_query LIKE '%attempt = attempt + 1%')",
         )
         .fetch_all(my)
         .await

@@ -19,7 +19,77 @@ Artículos con gráficos (en inglés):
 [Benchmark Round 2: Rust, Go and the Rust Frameworks, Profiled](https://im-fullstack.dev/blog/benchmark-round-2-rust-go-rust-frameworks-profiled)
 y [ronda 1](https://im-fullstack.dev/blog/fair-benchmark-rust-go-python-laravel-wordpress).
 
-> **Qué Rustango.** Las dos rondas usaron Rustango 0.60.x (sqlx 0.8, Tera 1). La versión actual, 0.95.0, usa sqlx 0.9 y Tera 2 y no se midió de nuevo: lee las cifras como una guía, no como sus valores.
+> **Qué Rustango.** Las dos rondas usaron Rustango 0.60.x (sqlx 0.8, Tera 1). Las versiones posteriores no se midieron de nuevo con el blog: lee esas cifras como una guía. La sección siguiente mide 0.96.0 y 0.97.0 con otro banco.
+
+## 0.97.0 frente a Laravel for Rust 0.4.0
+
+Un segundo banco, ejecutado el 16 y 17 de diciembre de 2026, compara
+Rustango 0.96.0, Rustango 0.97.0 y
+[Laravel for Rust](https://github.com/laravel/rust) 0.4.0 en pequeños
+endpoints JSON:
+
+| Endpoint | Hace |
+|---|---|
+| `plaintext` | `Hello, World!` como texto, sin base de datos |
+| `json` | `{"message": "Hello, World!"}`, sin base de datos |
+| `db` | una fila por una clave primaria aleatoria |
+| `queries` | 20 filas, una consulta cada una |
+| `list` | 50 filas de una categoría aleatoria, ordenadas por score |
+| `create` | inserta una fila desde un cuerpo JSON y la devuelve |
+| `session` | lee el usuario con sesión desde una cookie de sesión y carga su fila |
+
+**Método.**
+
+- Host: Apple M3 Pro. El generador de carga (`oha`) corre en la misma
+  máquina; las ejecuciones de las aplicaciones se intercalan.
+- 64 conexiones, 2 ejecuciones × 10 s por endpoint y aplicación, tras un
+  breve calentamiento; las tablas muestran la mediana. Solo cuentan las
+  respuestas 2xx.
+- PostgreSQL 16 y MySQL 8.4 en Docker; SQLite en un archivo local.
+- 4 hilos de Tokio por aplicación y un pool de 16 conexiones (SQLite: el
+  valor por defecto de Rustango).
+- El banco compila ambas aplicaciones en modo release, carga una base de
+  datos para las dos, comprueba la forma de cada respuesta antes de medir y
+  escribe un archivo de resultados por ejecución.
+- La máquina no estaba del todo libre: cuente con un ruido de ±3 %.
+
+### PostgreSQL: peticiones por segundo (más alto es mejor)
+
+| Endpoint | 0.96.0 | 0.97.0 | Laravel for Rust |
+|---|--:|--:|--:|
+| plaintext | 165 643 | 196 230 | 190 296 |
+| json | 167 793 | 193 430 | 194 002 |
+| db | 11 422 | 21 311 | 21 343 |
+| queries | 598 | 1 158 | 1 113 |
+| list | 10 405 | 17 200 | 17 492 |
+| create | 10 530 | 16 273 | 16 173 |
+| session | 3 945 | 7 210 | 6 713 |
+
+Memoria (RSS) bajo carga: 19–25 MiB para 0.97.0, 23–32 MiB para Laravel for
+Rust.
+
+### MySQL: Rustango 0.96.0 → 0.97.0, peticiones por segundo
+
+| Endpoint | 0.96.0 | 0.97.0 |
+|---|--:|--:|
+| db | 10 715 | 20 315 |
+| queries | 557 | 1 092 |
+| list | 8 731 | 12 347 |
+| create | 7 012 | 6 739 |
+
+En MySQL, `create` está limitado por el vaciado a disco de InnoDB en cada
+commit, no por la aplicación.
+
+### SQLite: Rustango 0.96.0 → 0.97.0, peticiones por segundo
+
+| Endpoint | 0.96.0 | 0.97.0 |
+|---|--:|--:|
+| db | 90 504 | 133 879 |
+| queries | 7 886 | 14 154 |
+| list | 5 241 | 57 085 |
+| create | 15 604 | 29 007 |
+
+---
 
 ## Resumen
 
@@ -325,8 +395,12 @@ de base de datos dentro de cada worker, no una vez para todos.**
 
 Dos costes aparecen en cada app de Rust: el renderizado de Tera (cerca del
 18–20 % de la CPU en las páginas sin caché) y malloc de glibc (cerca del 12 %).
-Un asignador más rápido como mimalloc o jemalloc podría reducir el segundo;
-no está probado.
+Un asignador más rápido como mimalloc o jemalloc puede reducir el segundo.
+El binario del servidor de los proyectos de `cargo rustango new` usa mimalloc con la feature `mimalloc`,
+activa por defecto; quítela de `default` para usar el asignador del sistema.
+En una medición ruidosa en macOS redujo la CPU por petición plaintext/JSON
+un 17 % aprox. (de 21 a 17,5 µs) con 2–3 MiB más de RSS. La ganancia en Linux (glibc) aún no está
+medida.
 
 ### Runtimes interpretados (ronda 1)
 

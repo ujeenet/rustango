@@ -1,6 +1,7 @@
 //! Backing test for `docs/html-views.md` — the CreateView example and its
 //! `posts_form.html`, read from every locale: the documented field list
 //! can insert the docs' `Post`, and a write the database refuses is shown.
+//! Also the named-URL section: its names, `url()` links and `success_url`.
 //!
 //! Run: `cargo test -p rustango --features sqlite --test html_views_create_doc`
 
@@ -122,5 +123,68 @@ async fn the_documented_create_view_inserts_and_shows_a_refusal() {
             body.contains("class=\"error\""),
             "{locale}: the refusal is not shown: {body}"
         );
+    }
+}
+
+/// The route names the named-URL section registers, as published.
+const NAMES: &str = r#"register_url!("post-list", "/posts");
+register_url!("post-create", "/posts/new");
+register_url!("post-detail", "/posts/{id}");
+register_url!("post-update", "/posts/{id}/edit");
+register_url!("post-delete", "/posts/{id}/delete");"#;
+rustango::register_url!("post-list", "/posts");
+rustango::register_url!("post-create", "/posts/new");
+rustango::register_url!("post-detail", "/posts/{id}");
+rustango::register_url!("post-update", "/posts/{id}/edit");
+rustango::register_url!("post-delete", "/posts/{id}/delete");
+
+/// The ```html block that loops over `object_list` with `url()`.
+fn links_template(md: &str) -> String {
+    md.split("```html\n")
+        .skip(1)
+        .map(|b| &b[..b.find("```").unwrap()])
+        .find(|b| b.contains("url(name='post-create')"))
+        .expect("the named-URL list template")
+        .to_owned()
+}
+
+#[tokio::test]
+async fn the_documented_named_urls_link_and_redirect() {
+    for locale in ["", "de", "es", "fr"] {
+        let md = page(locale);
+        assert!(md.contains(NAMES), "{locale}: the documented names changed");
+        assert!(md.contains(".success_url(\"post-detail\")"), "{locale}");
+        let mut tera = rustango::templates::extensions::html_tera();
+        tera.add_raw_template("posts_list.html", &links_template(&md))
+            .unwrap();
+        let app = CreateView::for_model(Post::SCHEMA, &["title", "body", "author_id"])
+            .allow_anonymous()
+            .success_url("post-detail")
+            .router("/posts", Arc::new(tera.clone()), pool().await);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/posts/new")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .header(header::COOKIE, format!("rustango_csrf={CSRF}"))
+                    .body(Body::from(format!(
+                        "_csrf={CSRF}&title=Hello&body=b&author_id=1"
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{locale}");
+        assert_eq!(resp.headers()[header::LOCATION], "/posts/1", "{locale}");
+
+        let mut ctx = rustango::templates::tera::Context::new();
+        ctx.insert(
+            "object_list",
+            &serde_json::json!([{"id": 1, "title": "Hello"}]),
+        );
+        let html = tera.render("posts_list.html", &ctx).unwrap();
+        assert!(html.contains(r#"href="/posts/new""#), "{locale}: {html}");
+        assert!(html.contains(r#"href="/posts/1""#), "{locale}: {html}");
     }
 }

@@ -128,11 +128,12 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::cache` | Backends de caché |
 | `rustango::cache_page` | Middleware de caché de página |
 | `rustango::cors` | Decisiones de política CORS |
+| `rustango::dyn_models` | Modelos en tiempo de ejecución: una vista con sus propios codenames que la comprobación de codenames del router sigue bloqueando |
 | `rustango::email::smtp` | Transporte SMTP |
 | `rustango::email_jobs` | Dos colas en una tabla de jobs con mailers distintos |
 | `rustango::error` | La causa de un 5xx, que el cuerpo de la respuesta omite |
 | `rustango::errors` | Una plantilla de página de error que no se renderizó, o un directorio de plantillas que no cargó |
-| `rustango::auth` | Comprobaciones de permisos que fallaron por un error de base de datos |
+| `rustango::http::errors` | Un error del framework renderizado en el formato de error de la app (`debug`) |
 | `rustango::auth_flows` | Enlaces de autenticación de un solo uso rechazados por el caché |
 | `rustango::aead` | Una clave secreta anterior vacía, o una clave de desarrollo que no se puede guardar |
 | `rustango::hmac_auth` | Configuración de la autenticación HMAC de peticiones |
@@ -160,6 +161,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::sessions` | Fallos del almacén de sesiones en `SessionLayer` |
 | `rustango::shutdown` | Manejo de señales y hooks de apagado |
 | `rustango::sql` | Ejecución de consultas |
+| `rustango::sql::pool` | Pool de conexiones: pings fallidos, errores de `after_connect`, checkpoints WAL de SQLite |
 | `rustango::sql::lock` | Cláusulas de bloqueo de fila |
 | `rustango::sql::temp` | Limpieza de tablas temporales de una `TempConn` sin terminar |
 | `rustango::sso` | Enlace de cuentas SSO |
@@ -185,6 +187,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::tenancy::sweep` | Barridos de retención |
 | `rustango::tenancy::totp` | Dispositivos de dos factores de los usuarios del tenant y paso del código |
 | `rustango::viewset` | ViewSets montados con escrituras abiertas |
+| `rustango::workers` | `run-workers`: arranque y un latido periódico |
 
 Los cambios en la consola van también a
 `rustango::tenancy::operator_console::action`, un evento por cambio;

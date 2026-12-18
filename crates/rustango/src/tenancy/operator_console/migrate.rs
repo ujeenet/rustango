@@ -31,7 +31,7 @@ pub(super) async fn migrate_all(
 pub(super) async fn migrate_one(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::forms::NulFreePath(slug): crate::forms::NulFreePath<String>,
+    crate::http::Path(slug): crate::http::Path<String>,
 ) -> Response<Body> {
     start(&state, &op, Some(slug)).await
 }

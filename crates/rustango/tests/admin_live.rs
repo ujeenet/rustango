@@ -79,9 +79,9 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    Some(sqlx::PgPool::connect(&url).await.expect("connect"))
+    Some(rustango::sql::PgPool::connect(&url).await.expect("connect"))
 }
 
 async fn body_string(resp: axum::response::Response) -> String {
@@ -96,7 +96,7 @@ fn detail_value<'a>(body: &'a str, label: &str) -> Option<&'a str> {
     Some(dd.split_once("</dd>")?.0.trim())
 }
 
-async fn seed(pool: &sqlx::PgPool) {
+async fn seed(pool: &rustango::sql::PgPool) {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
     for user in [
@@ -774,7 +774,7 @@ async fn list_view_has_new_link_and_per_row_view_link() {
 
 // ============================================================ pagination
 
-async fn seed_n(pool: &sqlx::PgPool, n: i64) {
+async fn seed_n(pool: &rustango::sql::PgPool, n: i64) {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
     for i in 1..=n {
@@ -1322,7 +1322,7 @@ async fn show_only_and_read_only_compose() {
 
 // ============================================================ FK display
 
-async fn seed_blog(pool: &sqlx::PgPool) {
+async fn seed_blog(pool: &rustango::sql::PgPool) {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
     AdminUser {
@@ -1750,7 +1750,7 @@ async fn pager_links_preserve_search_and_filters() {
 // Per-model `#[rustango(admin(...))]` attribute drives `list_display`,
 // `search_fields`, `list_per_page`, and `ordering` on the list view.
 
-async fn seed_admin_showcase(pool: &sqlx::PgPool) {
+async fn seed_admin_showcase(pool: &rustango::sql::PgPool) {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
     for (id, name, color, notes) in [

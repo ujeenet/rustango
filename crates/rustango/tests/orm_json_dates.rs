@@ -17,7 +17,7 @@
 #[cfg(any(feature = "postgres", feature = "sqlite", feature = "mysql"))]
 mod scenarios {
     use rustango::core::funcs::{json_array_length, json_path, json_path_indexed};
-    use rustango::core::{Expr, JsonPathStep, Op, SqlValue, WhereExpr, F};
+    use rustango::core::{Expr, JsonAs, JsonPathStep, Op, SqlValue, WhereExpr, F};
     use rustango::query::{DateKind, DateTimeKind};
     use rustango::sql::{
         fetch_dates_pool, fetch_datetimes_pool, raw_execute_pool, ExecError, FetcherPool as _,
@@ -57,7 +57,7 @@ mod scenarios {
     pub async fn check_nested_key_traversal(pool: &Pool) {
         let rows: Vec<Doc> = Doc::objects()
             .where_raw(WhereExpr::ExprCompare {
-                lhs: json_path(F("data"), &["meta", "kind"], true),
+                lhs: json_path(F("data"), &["meta", "kind"], JsonAs::Text),
                 op: Op::Eq,
                 rhs: Expr::Literal(SqlValue::String("post".into())),
             })
@@ -78,7 +78,7 @@ mod scenarios {
                         JsonPathStep::Index(0),
                         JsonPathStep::Key("name".into()),
                     ],
-                    true,
+                    JsonAs::Text,
                 ),
                 op: Op::Eq,
                 rhs: Expr::Literal(SqlValue::String("x".into())),
@@ -148,7 +148,7 @@ mod scenarios {
     pub async fn check_json_array_length(pool: &Pool) {
         let rows: Vec<Doc> = Doc::objects()
             .where_raw(WhereExpr::ExprCompare {
-                lhs: json_array_length(json_path(F("data"), &["tags"], false)),
+                lhs: json_array_length(json_path(F("data"), &["tags"], JsonAs::Json)),
                 op: Op::Gte,
                 rhs: Expr::Literal(SqlValue::I64(2)),
             })
@@ -168,7 +168,7 @@ mod scenarios {
                 lhs: json_path_indexed(
                     F("data"),
                     [JsonPathStep::Key("tags".into()), JsonPathStep::Index(-1)],
-                    true,
+                    JsonAs::Text,
                 ),
                 op: Op::Eq,
                 rhs: Expr::Literal(SqlValue::String("c".into())),
@@ -308,7 +308,7 @@ mod pg_live {
         // the two the same outcome, so this suite reported green
         // against a port nothing was listening on (#1434).
         let url = std::env::var("DATABASE_URL").ok()?;
-        let pg = sqlx::PgPool::connect(&url)
+        let pg = rustango::sql::PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}"));
         for sql in [
@@ -360,7 +360,7 @@ mod sqlite_live {
     use super::scenarios;
 
     async fn fresh_pool() -> Pool {
-        let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+        let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite mem pool");
         sqlx::query(
@@ -418,7 +418,7 @@ mod mysql_live {
         // Set-but-unreachable is a broken database and must fail —
         // same reasoning as the PG arm above (#1434).
         let url = std::env::var("MYSQL_TEST_URL").ok()?;
-        let my = sqlx::MySqlPool::connect(&url)
+        let my = rustango::sql::MySqlPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("MYSQL_TEST_URL is set but unreachable ({url}): {e}"));
         for sql in [

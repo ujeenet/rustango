@@ -958,8 +958,11 @@ Additional `--deploy` (production-hardening) checks:
 - ⚠️ `RUSTANGO_APEX_DOMAIN` / `RUSTANGO_BIND` sanity warnings for tenancy + non-loopback binding
 - ⚠️ Settings left at dev values in the prod tier: `[security] headers_preset`, `secure_cookies = false`, `hsts_max_age_secs = 0`, empty or `"*"` `allowed_hosts`, `"*"` in `cors_allowed_origins`, empty `csrf_trusted_origins`, no `secure_ssl_redirect`; `[server] request_timeout_secs` and `max_body_bytes` unset; a low `[auth] argon2_memory_kib`; an `[auth.jwt] access_ttl_secs` over an hour; `[mail] backend` unset or `console`
 - ⚠️ An admin router with no authentication, a login lockout store that is per process, the database collation and time zone, models whose `required_db_vendor` or `required_db_features` the database lacks, and SSO providers that would refuse every user
+- ✅ Under `GrantSource::replace`: no framework grant table still holds rows (on a single database, or in each tenant, inactive ones too); `clear-builtin-grants` empties them. SSO role settings and role landing rules it would refuse are reported too
+- ✅ A registered sealed job has a `RUSTANGO_SECRET_KEY` (32+ bytes on prod)
+- ⚠️ Job rows that still need `RUSTANGO_SECRET_KEY_PREVIOUS` (run `reseal-jobs --apply`)
 
-`RUSTANGO_SECRET_KEY` is a different key: it encrypts stored secrets such as SSO client secrets. When tenant provisioning is mounted, `check --deploy` warns if it is missing or shorter than 32 bytes.
+`RUSTANGO_SECRET_KEY` is a different key: it encrypts stored secrets such as SSO client secrets and sealed job payloads (queued emails included; see [jobs](jobs.md#the-persistent-queue-production)). While `RUSTANGO_SECRET_KEY_PREVIOUS` is set, `check --deploy` warns about job rows that still need it until `reseal-jobs --apply` runs. When tenant provisioning is mounted, `check --deploy` warns if it is missing or shorter than 32 bytes.
 
 Returns non-zero exit on any **error-level** finding (good for CI gates). Warnings don't trigger failure but show in output.
 

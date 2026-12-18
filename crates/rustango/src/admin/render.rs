@@ -229,6 +229,63 @@ pub(crate) fn render_input_with_widget(
     render_input_default(field, value, pk_locked)
 }
 
+/// A `<select>` of `(value, label)` options for `field`; a stored value
+/// outside them stays selected, so a save keeps it.
+pub(crate) fn render_select<'o>(
+    field: &FieldSchema,
+    value: &str,
+    pk_locked: bool,
+    required: &str,
+    options: impl Iterator<Item = (&'o str, &'o str)>,
+) -> String {
+    let name = escape(field.name);
+    let val = escape(value);
+    let disabled = if pk_locked { " disabled" } else { "" };
+    let mut out = format!(r#"<select name="{name}" id="{name}"{required}{disabled}>"#);
+    if field.nullable {
+        out.push_str(r#"<option value=""></option>"#);
+    }
+    let mut seen = false;
+    let mut body = String::new();
+    for (v, label) in options {
+        let selected = if value == v {
+            seen = true;
+            " selected"
+        } else {
+            ""
+        };
+        let _ = write!(
+            body,
+            r#"<option value="{}"{selected}>{}</option>"#,
+            escape(v),
+            escape(label)
+        );
+    }
+    if !value.is_empty() && !seen {
+        let _ = write!(out, r#"<option value="{val}" selected>{val}</option>"#);
+    }
+    out.push_str(&body);
+    out.push_str("</select>");
+    out
+}
+
+/// The codename picker of a staff grant row: every codename this admin knows.
+pub(crate) fn render_codename_picker(
+    field: &FieldSchema,
+    value: &str,
+    locked: bool,
+    known: &std::collections::BTreeSet<String>,
+) -> String {
+    let required = if locked { "" } else { " required" };
+    render_select(
+        field,
+        value,
+        locked,
+        required,
+        known.iter().map(|c| (c.as_str(), c.as_str())),
+    )
+}
+
 /// A `password`-widget input: always empty, `required` only when asked.
 pub(crate) fn render_secret_input(field: &FieldSchema, locked: bool, required: bool) -> String {
     let name = escape(field.name);
@@ -273,26 +330,7 @@ fn render_input_default(field: &FieldSchema, value: &str, pk_locked: bool) -> St
     // FieldType. The option values are emitted as-is and the admin form
     // parser already accepts the string back through the field's column.
     if let Some(choices) = field.choices {
-        let disabled = if pk_locked { " disabled" } else { "" };
-        let mut out = format!(r#"<select name="{name}" id="{name}"{required}{disabled}>"#);
-        if field.nullable {
-            out.push_str(r#"<option value=""></option>"#);
-        }
-        // A stored value outside `choices` stays selected, so a save keeps it.
-        if !value.is_empty() && !choices.iter().any(|(v, _)| *v == value) {
-            let _ = write!(out, r#"<option value="{val}" selected>{val}</option>"#);
-        }
-        for (v, label) in choices {
-            let v_esc = escape(v);
-            let label_esc = escape(label);
-            let selected = if value == *v { " selected" } else { "" };
-            let _ = write!(
-                out,
-                r#"<option value="{v_esc}"{selected}>{label_esc}</option>"#
-            );
-        }
-        out.push_str("</select>");
-        return out;
+        return render_select(field, value, pk_locked, required, choices.iter().copied());
     }
 
     match field.ty {

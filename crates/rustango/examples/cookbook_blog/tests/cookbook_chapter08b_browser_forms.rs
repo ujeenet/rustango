@@ -33,7 +33,7 @@ async fn db_url() -> Option<String> {
 
 async fn reset_db() {
     let Some(base) = url() else { return };
-    let admin_pool = sqlx::PgPool::connect(&base)
+    let admin_pool = rustango::sql::PgPool::connect(&base)
         .await
         .expect("connect to admin db");
     // Terminate any lingering connections to the test DB before DROP,

@@ -128,3 +128,58 @@ fn jwt_custom_claim_decodes_in_place() {
     );
     typed_read_costs_one_decode(|| c.get_custom("tags"), &tags());
 }
+
+/// Allocations of one request through `app`, after a warm-up one.
+#[cfg(feature = "_http_layers")]
+fn request_allocs(app: axum::Router) -> usize {
+    use tower::ServiceExt as _;
+    let app = app.with_state::<()>(());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let call = || {
+        let req = axum::http::Request::builder()
+            .uri("/")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        rt.block_on(app.clone().oneshot(req)).unwrap()
+    };
+    drop(call());
+    allocs(call).0
+}
+
+/// With no subscriber listening, the request span adds no allocation.
+#[cfg(feature = "_http_layers")]
+#[test]
+fn a_disabled_request_span_allocates_nothing() {
+    use axum::routing::get;
+    let _serial = serial();
+    let app = || axum::Router::new().route("/", get(|| async { "ok" }));
+    // Every `Router::layer` costs axum a boxed clone and a boxed future.
+    let bare = request_allocs(app().layer(tower::layer::util::Identity::new()));
+    let traced =
+        request_allocs(app().layer(rustango::middleware::tracing_layer::TracingLayer::new()));
+    assert_eq!(
+        traced,
+        bare,
+        "the span layer allocated {} times",
+        traced - bare
+    );
+}
+
+/// The access log costs its tenant slot and no boxed future or service clone.
+#[cfg(feature = "_http_layers")]
+#[test]
+fn the_access_log_allocates_only_its_tenant_slot() {
+    use axum::routing::get;
+    use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt as _};
+    let _serial = serial();
+    let app = || axum::Router::new().route("/", get(|| async { "ok" }));
+    let bare = request_allocs(app().layer(tower::layer::util::Identity::new()));
+    let logged = request_allocs(app().access_log(AccessLogLayer::default()));
+    assert_eq!(
+        logged,
+        bare + 1,
+        "the access log allocated {logged} vs {bare}"
+    );
+}

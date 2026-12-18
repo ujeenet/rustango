@@ -18,14 +18,14 @@ trait ScopedPg {
     async fn scoped_pg(
         &self,
         org: &rustango::core::tenant::Org,
-    ) -> Result<rustango::sql::sqlx::PgPool, rustango::tenancy::TenancyError>;
+    ) -> Result<rustango::sql::PgPool, rustango::tenancy::TenancyError>;
 }
 
 impl ScopedPg for rustango::tenancy::TenantPools<rustango::sql::sqlx::Postgres> {
     async fn scoped_pg(
         &self,
         org: &rustango::core::tenant::Org,
-    ) -> Result<rustango::sql::sqlx::PgPool, rustango::tenancy::TenancyError> {
+    ) -> Result<rustango::sql::PgPool, rustango::tenancy::TenancyError> {
         let pool = self.scoped_pool(org).await?;
         Ok(pool.as_postgres().expect("a Postgres tenant").clone())
     }
@@ -42,17 +42,17 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        sqlx::PgPool::connect(&url)
+        rustango::sql::PgPool::connect(&url)
             .await
             .expect("connect to DATABASE_URL"),
     )
 }
 
 async fn seed_org(
-    pool: &sqlx::PgPool,
+    pool: &rustango::sql::PgPool,
     slug: &str,
     mode: StorageMode,
     schema_name: Option<&str>,
@@ -75,14 +75,14 @@ async fn seed_org(
 }
 
 /// A migrated tenant schema: a tenant pool refuses a bare one.
-async fn create_schema(pool: &sqlx::PgPool, name: &str) {
+async fn create_schema(pool: &rustango::sql::PgPool, name: &str) {
     let url = std::env::var("DATABASE_URL").unwrap();
     rustango::testkit::migrate_schema(&TenantPools::new(pool.clone()), name, &url)
         .await
         .unwrap();
 }
 
-async fn drop_schema(pool: &sqlx::PgPool, name: &str) {
+async fn drop_schema(pool: &rustango::sql::PgPool, name: &str) {
     let sql = format!(r#"DROP SCHEMA IF EXISTS "{name}" CASCADE"#);
     rustango::testkit::sql::query(&sql)
         .execute(pool)
@@ -217,7 +217,7 @@ async fn schema_mode_acquire_resets_search_path_on_release() {
     let Some(url) = std::env::var("DATABASE_URL").ok() else {
         return;
     };
-    let pool = sqlx::postgres::PgPoolOptions::new()
+    let pool = rustango::sql::PgPoolOptions::new()
         .max_connections(1)
         .connect(&url)
         .await
@@ -283,7 +283,7 @@ async fn released_registry_connection_does_not_read_tenant_rows() {
     let Some(url) = std::env::var("DATABASE_URL").ok() else {
         return;
     };
-    let pool = sqlx::postgres::PgPoolOptions::new()
+    let pool = rustango::sql::PgPoolOptions::new()
         .max_connections(1)
         .connect(&url)
         .await
@@ -784,7 +784,7 @@ async fn scoped_pool_past_the_cap_still_serves_every_tenant() {
 
 /// Backends this database currently has open, excluding the counting
 /// query's own connection.
-async fn backend_count(pool: &sqlx::PgPool) -> i64 {
+async fn backend_count(pool: &rustango::sql::PgPool) -> i64 {
     sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM pg_stat_activity \
          WHERE datname = current_database() AND pid <> pg_backend_pid()",
@@ -917,7 +917,7 @@ async fn a_tenant_takes_its_connection_on_first_use() {
     };
     let admin = pool().await.unwrap();
     create_schema(&admin, "acme_tp_lazy").await;
-    let registry = sqlx::postgres::PgPoolOptions::new()
+    let registry = rustango::sql::PgPoolOptions::new()
         .max_connections(8)
         .connect(&url)
         .await
@@ -955,7 +955,7 @@ async fn schema_mode_tenants_using_pool_do_not_starve_it() {
     };
     let admin = pool().await.unwrap();
     create_schema(&admin, "acme_tp_many").await;
-    let registry = sqlx::postgres::PgPoolOptions::new()
+    let registry = rustango::sql::PgPoolOptions::new()
         .max_connections(16)
         .connect(&url)
         .await
@@ -1102,7 +1102,7 @@ async fn a_busy_schema_tenant_does_not_block_other_tenants() {
     for s in ["acme_tp_busy", "globex_tp_busy"] {
         create_schema(&admin, s).await;
     }
-    let registry = sqlx::postgres::PgPoolOptions::new()
+    let registry = rustango::sql::PgPoolOptions::new()
         .max_connections(2)
         .acquire_timeout(Duration::from_secs(2))
         .connect(&url)
@@ -1169,7 +1169,7 @@ async fn uncached_schema_tenant_holds_a_registry_connection() {
     };
     let admin = pool().await.unwrap();
     create_schema(&admin, "acme_tp_nocache").await;
-    let registry = sqlx::postgres::PgPoolOptions::new()
+    let registry = rustango::sql::PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(Duration::from_secs(2))
         .connect(&url)
@@ -1213,7 +1213,7 @@ async fn uncached_schema_tenant_leaves_no_session_state() {
     };
     let admin = pool().await.unwrap();
     create_schema(&admin, "acme_tp_state").await;
-    let registry = sqlx::postgres::PgPoolOptions::new()
+    let registry = rustango::sql::PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(Duration::from_secs(2))
         .connect(&url)
@@ -1275,7 +1275,7 @@ async fn uncached_schema_tenants_do_not_share_prepared_statements() {
             .await
             .unwrap();
     }
-    let registry = sqlx::postgres::PgPoolOptions::new()
+    let registry = rustango::sql::PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(Duration::from_secs(5))
         .connect(&url)

@@ -33,7 +33,7 @@ pub struct Widget {
 }
 
 async fn seeded_pool() -> Pool {
-    let p = sqlx::sqlite::SqlitePoolOptions::new()
+    let p = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await

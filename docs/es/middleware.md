@@ -137,6 +137,10 @@ Consecuencias prácticas:
 - **`security_headers` en el nivel más externo** para que las cabeceras se
   estampen en *cada* respuesta, incluidas las cortocircuitadas por un layer
   interno (un 429, un 403).
+- **`Cli`, `AppBuilder` y el `Builder` de tenancy renderizan los errores del framework en lo más externo**,
+  justo dentro del id de petición: un 404, 405, 413, 429, 403, 504 o un 500 de
+  panic de cualquier layer se envía en el [formato de error](api-conventions.md#un-formato-de-error)
+  de la app. Las respuestas de tus propios layers pasan sin cambios salvo que devuelvan `ApiError`.
 
 ---
 
@@ -213,7 +217,9 @@ tenant al que está ligada la credencial, si no el de la petición. Una petició
 tenancy montado pero sin tenant resuelto cuenta en sus propios buckets.
 `.on_limited(|info, req| ..)` en `RateLimitLayer` y `CacheRateLimitLayer` da
 forma al cuerpo del `429`; `Retry-After` y las cabeceras `x-ratelimit-*` se
-añaden si las omites. Sin hook, el cuerpo sigue siendo el error del framework.
+añaden si las omites. Sin hook, el cuerpo es un error del framework, enviado
+en el [formato de error](api-conventions.md#un-formato-de-error) de la app; un
+cuerpo `on_limited` se envía tal como lo construiste.
 
 ```rust
 use rustango::middleware::rate_limit::{KeyBy, RateLimitLayer, RateLimitRouterExt};

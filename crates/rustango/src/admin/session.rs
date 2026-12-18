@@ -29,14 +29,10 @@ pub fn current() -> Option<AdminSession> {
     CURRENT_SESSION.try_with(|s| s.clone()).ok()
 }
 
-/// Request marker the admin router adds: `true` under `with_user_perms`.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct PermsScoped(pub(crate) bool);
-
-/// The one "acts as superuser" rule for admin writes: no per-user perm set
-/// and, when signed in, a superuser session. No login means full access.
-pub(crate) fn acting_superuser(perms_scoped: bool) -> bool {
-    !perms_scoped && current().is_none_or(|s| s.is_superuser)
+/// The one "acts as superuser" rule for admin writes: a grant not scoped
+/// to codenames and, when signed in, a superuser session.
+pub(crate) fn acting_superuser(grant: &super::access::AdminGrant) -> bool {
+    !grant.is_scoped() && current().is_none_or(|s| s.is_superuser)
 }
 
 /// The request's session: the extension, else the task-local. A
@@ -318,17 +314,27 @@ mod tests {
         CookieUser::new(user_id, username, is_superuser)
     }
 
-    /// Both halves of the rule: the perm set and the session (#2520).
+    /// Both halves of the rule: the grant and the session.
     #[tokio::test]
-    async fn acting_superuser_needs_no_perm_set_and_a_superuser_session() {
-        assert!(acting_superuser(false), "no login is full access");
-        assert!(!acting_superuser(true));
-        let under = |su: bool, scoped: bool| {
-            CURRENT_SESSION.scope(session(1, "u", su), async move { acting_superuser(scoped) })
+    async fn acting_superuser_needs_an_unscoped_grant_and_a_superuser_session() {
+        use super::super::access::AdminGrant;
+        assert!(
+            acting_superuser(&AdminGrant::Ungated),
+            "no login is full access"
+        );
+        assert!(!acting_superuser(&AdminGrant::none()));
+        let under = |su: bool, grant: AdminGrant| {
+            CURRENT_SESSION.scope(session(1, "u", su), async move { acting_superuser(&grant) })
         };
-        assert!(under(true, false).await);
-        assert!(!under(false, false).await, "a non-superuser session");
-        assert!(!under(true, true).await, "with_user_perms wins");
+        assert!(under(true, AdminGrant::Full).await);
+        assert!(
+            !under(false, AdminGrant::Full).await,
+            "a non-superuser session"
+        );
+        assert!(
+            !under(true, AdminGrant::none()).await,
+            "a scoped grant wins"
+        );
     }
 
     #[test]

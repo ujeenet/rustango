@@ -8,7 +8,7 @@
 //! Wrap a pool you already have:
 //!
 //! ```ignore
-//! let pg: sqlx::PgPool = sqlx::PgPool::connect(&url).await?;
+//! let pg = rustango::sql::PgPoolOptions::new().max_connections(20).connect(&url).await?;
 //! let pool: rustango::sql::Pool = pg.into();
 //! ```
 //!
@@ -33,6 +33,7 @@ use std::time::Duration;
 use crate::env::{database_url_from_env, EnvError};
 
 use super::connect_diagnosis::{ConnectDiagnosis, ConnectFault};
+use super::db_pool::DbPoolOptions;
 use super::Dialect;
 
 /// Why a connect attempt failed, before it becomes whichever error
@@ -54,7 +55,7 @@ pub enum PoolError {
 
     /// URL didn't start with a recognized scheme (`postgres://`,
     /// `postgresql://`, `mysql://`, or `sqlite:`). Holds the scheme
-    /// only: the rest of the URL can carry a password (#2172).
+    /// only: the rest of the URL can carry a password.
     #[error("{} — expected postgres://, mysql://, or sqlite:", scheme_problem(.0))]
     UnsupportedScheme(String),
 
@@ -83,7 +84,7 @@ fn scheme_problem(scheme: &str) -> String {
 }
 
 impl PoolError {
-    /// The scheme, or empty when the text before `:` is not one (#2172).
+    /// The scheme, or empty when the text before `:` is not one.
     fn unsupported_scheme(url: &str) -> Self {
         let scheme = match url.split_once(':') {
             Some((s, _))
@@ -99,18 +100,18 @@ impl PoolError {
     }
 }
 
-/// A wrapper around any sqlx pool rustango supports. Cloning is
-/// cheap: sqlx already keeps the pool behind an `Arc`.
+/// A connection pool on any backend rustango supports. Cloning is
+/// cheap: the pool sits behind an `Arc`.
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum Pool {
     #[cfg(feature = "postgres")]
-    Postgres(sqlx::PgPool),
+    Postgres(super::PgPool),
     #[cfg(feature = "mysql")]
-    Mysql(sqlx::MySqlPool),
+    Mysql(super::MySqlPool),
     /// SQLite, either file-backed or `:memory:`.
     #[cfg(feature = "sqlite")]
-    Sqlite(sqlx::SqlitePool),
+    Sqlite(super::SqlitePool),
 }
 
 /// Identity of a pool: the address of the pool state its clones share.
@@ -137,8 +138,19 @@ impl PoolId {
         &self.0
     }
 
-    fn key(&self) -> *const () {
+    fn key(&self) -> usize {
         key_of(&self.0)
+    }
+
+    /// The shared pool state's address, as [`SqlExecutor::pool_addr`] reports it.
+    ///
+    /// [`SqlExecutor::pool_addr`]: crate::sql::SqlExecutor
+    pub(crate) fn addr(&self) -> usize {
+        self.key()
+    }
+
+    pub(crate) fn addr_of(pool: &Pool) -> usize {
+        key_of(pool)
     }
 
     pub(crate) fn same(&self, other: &Self) -> bool {
@@ -163,70 +175,117 @@ impl PoolId {
     }
 }
 
-fn key_of(pool: &Pool) -> *const () {
-    match pool {
-        #[cfg(feature = "postgres")]
-        Pool::Postgres(p) => std::ptr::from_ref(p.options()).cast(),
-        #[cfg(feature = "mysql")]
-        Pool::Mysql(p) => std::ptr::from_ref(p.options()).cast(),
-        #[cfg(feature = "sqlite")]
-        Pool::Sqlite(p) => std::ptr::from_ref(p.options()).cast(),
+/// A pool's identity that does not keep it open: a cache of runtime
+/// models must not hold an evicted tenant pool. The weak handle keeps the
+/// address from being reused, so `addr` still names one pool.
+#[cfg(feature = "dyn_models")]
+#[derive(Clone)]
+pub(crate) enum PoolRef {
+    #[cfg(feature = "postgres")]
+    Postgres(super::db_pool::WeakDbPool<sqlx::Postgres>),
+    #[cfg(feature = "mysql")]
+    Mysql(super::db_pool::WeakDbPool<sqlx::MySql>),
+    #[cfg(feature = "sqlite")]
+    Sqlite(super::db_pool::WeakDbPool<sqlx::Sqlite>),
+}
+
+#[cfg(feature = "dyn_models")]
+impl PoolRef {
+    pub(crate) fn of(pool: &Pool) -> Self {
+        match pool {
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => Self::Postgres(p.downgrade()),
+            #[cfg(feature = "mysql")]
+            Pool::Mysql(p) => Self::Mysql(p.downgrade()),
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(p) => Self::Sqlite(p.downgrade()),
+        }
+    }
+
+    pub(crate) fn addr(&self) -> usize {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(p) => p.addr(),
+            #[cfg(feature = "mysql")]
+            Self::Mysql(p) => p.addr(),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(p) => p.addr(),
+        }
+    }
+
+    /// `true` when `pool` is a clone of this one.
+    #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
+    pub(crate) fn is(&self, pool: &Pool) -> bool {
+        self.addr() == key_of(pool)
+    }
+
+    #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        self.addr() == other.addr()
+    }
+
+    #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
+    /// `true` once the pool is closed or dropped.
+    pub(crate) fn is_closed(&self) -> bool {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(p) => p.upgrade().is_none_or(|p| p.is_closed()),
+            #[cfg(feature = "mysql")]
+            Self::Mysql(p) => p.upgrade().is_none_or(|p| p.is_closed()),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(p) => p.upgrade().is_none_or(|p| p.is_closed()),
+        }
     }
 }
 
-/// Apply [`tuning`] to any backend's `PoolOptions`.
-///
-/// A macro, not a function: sqlx's three `PoolOptions` types share
-/// the same method names but no trait.
-#[allow(unused_macros)]
-macro_rules! tuned {
-    ($opts:expr) => {{
-        let t = tuning();
-        let mut o = $opts.acquire_timeout(
-            t.acquire_timeout
-                .unwrap_or_else(|| Duration::from_secs(ACQUIRE_TIMEOUT_DEFAULT_SECS)),
-        );
-        if let Some(n) = t.max_connections {
-            o = o.max_connections(n);
-        }
-        if let Some(n) = t.min_connections {
-            o = o.min_connections(n);
-        }
-        // These two take an `Option` where `None` means "no bound",
-        // which is not what an unset setting means, so skip them.
-        if t.idle_timeout.is_some() {
-            o = o.idle_timeout(t.idle_timeout);
-        }
-        if t.max_lifetime.is_some() {
-            o = o.max_lifetime(t.max_lifetime);
-        }
-        checkout_check(o, &t)
-    }};
+fn key_of(pool: &Pool) -> usize {
+    match pool {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(p) => p.addr(),
+        #[cfg(feature = "mysql")]
+        Pool::Mysql(p) => p.addr(),
+        #[cfg(feature = "sqlite")]
+        Pool::Sqlite(p) => p.addr(),
+    }
+}
+
+/// Apply [`tuning`] to a pool's options: every framework-built pool goes
+/// through here.
+fn tuned<DB: sqlx::Database>(o: DbPoolOptions<DB>) -> DbPoolOptions<DB> {
+    let t = tuning();
+    let mut o = o.acquire_timeout(
+        t.acquire_timeout
+            .unwrap_or_else(|| Duration::from_secs(ACQUIRE_TIMEOUT_DEFAULT_SECS)),
+    );
+    if let Some(n) = t.max_connections {
+        o = o.max_connections(n);
+    }
+    if let Some(n) = t.min_connections {
+        o = o.min_connections(n);
+    }
+    // `None` here means "unset", not "no bound": keep the default.
+    if t.idle_timeout.is_some() {
+        o = o.idle_timeout(t.idle_timeout);
+    }
+    if t.max_lifetime.is_some() {
+        o = o.max_lifetime(t.max_lifetime);
+    }
+    checkout_check(o, &t)
 }
 
 /// How a connection is checked before checkout. Every pool goes through
 /// here, tenant pools included.
 pub(crate) fn checkout_check<DB: sqlx::Database>(
-    o: sqlx::pool::PoolOptions<DB>,
+    o: DbPoolOptions<DB>,
     t: &PoolTuning,
-) -> sqlx::pool::PoolOptions<DB> {
-    if t.test_before_acquire {
-        return o.test_before_acquire(true);
-    }
-    // Ping only a connection idle long enough for a server or load
-    // balancer to have dropped it; the hot path pays nothing.
-    let after = t
-        .idle_ping_after
-        .unwrap_or(Duration::from_secs(IDLE_PING_DEFAULT_SECS));
-    o.test_before_acquire(false)
-        .before_acquire(move |conn, meta| {
-            Box::pin(async move {
-                if meta.idle_for >= after {
-                    sqlx::Connection::ping(conn).await?;
-                }
-                Ok(true)
-            })
-        })
+) -> DbPoolOptions<DB> {
+    // Without the per-checkout ping, ping only a connection idle long
+    // enough for a server or load balancer to have dropped it.
+    o.test_before_acquire(t.test_before_acquire)
+        .idle_ping_after(
+            t.idle_ping_after
+                .unwrap_or(Duration::from_secs(IDLE_PING_DEFAULT_SECS)),
+        )
 }
 
 impl Pool {
@@ -284,7 +343,7 @@ impl Pool {
             .map_err(|f| match f {
                 ConnectFail::Driver(d) => d,
                 // Operators read this, so no Cargo advice and no raw
-                // URL, which can carry a password (#1335).
+                // URL, which can carry a password.
                 ConnectFail::Pool(PoolError::FeatureNotEnabled { scheme, .. }) => {
                     ConnectDiagnosis::new(
                         ConnectFault::Other,
@@ -315,7 +374,7 @@ impl Pool {
         match scheme.as_str() {
             #[cfg(feature = "postgres")]
             "postgres" | "postgresql" => {
-                let pool = sqlx::postgres::PgPoolOptions::new()
+                let pool = super::PgPoolOptions::new()
                     .acquire_timeout(timeout)
                     .connect(url)
                     .await
@@ -330,7 +389,7 @@ impl Pool {
             #[cfg(feature = "mysql")]
             "mysql" => {
                 let diagnose = |e: sqlx::Error| ConnectFail::Driver(ConnectDiagnosis::of(url, &e));
-                let pool = sqlx::mysql::MySqlPoolOptions::new()
+                let pool = super::MySqlPoolOptions::new()
                     .acquire_timeout(timeout)
                     .connect_with(mysql_connect_options(url).map_err(diagnose)?)
                     .await
@@ -344,8 +403,9 @@ impl Pool {
             })),
             #[cfg(feature = "sqlite")]
             "sqlite" => {
-                let opts = sqlite_connect_options(url).map_err(ConnectFail::Pool)?;
-                let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                let opts = sqlite_connect_options(url)
+                    .map_err(|e| ConnectFail::Driver(ConnectDiagnosis::of(url, &e)))?;
+                let pool = super::SqlitePoolOptions::new()
                     .acquire_timeout(timeout)
                     .connect_with(opts)
                     .await
@@ -383,7 +443,7 @@ impl Pool {
             "postgres" | "postgresql" => {
                 let opts =
                     admin_pg_options(url, database).map_err(|e| ConnectDiagnosis::of(url, &e))?;
-                let pool = sqlx::postgres::PgPoolOptions::new()
+                let pool = super::PgPoolOptions::new()
                     .max_connections(1)
                     .acquire_timeout(timeout)
                     .connect_with(opts)
@@ -396,10 +456,10 @@ impl Pool {
                 let opts = admin_mysql_options(url, database)
                     .map_err(|e| ConnectDiagnosis::of(url, &e))?;
                 let setup = super::mysql::MySql.admin_session_sql();
-                let pool = sqlx::mysql::MySqlPoolOptions::new()
+                let pool = super::MySqlPoolOptions::new()
                     .max_connections(1)
                     .acquire_timeout(timeout)
-                    .after_connect(move |conn, _| {
+                    .after_connect(move |conn| {
                         Box::pin(async move {
                             if let Some(sql) = setup {
                                 sqlx::Executor::execute(conn, sql).await?;
@@ -438,7 +498,7 @@ impl Pool {
             #[cfg(feature = "postgres")]
             Self::Postgres(p) => {
                 let opts = (*p.connect_options()).clone();
-                let pool = sqlx::postgres::PgPoolOptions::new()
+                let pool = super::PgPoolOptions::new()
                     .max_connections(1)
                     .acquire_timeout(timeout)
                     .connect_with(opts.username(user).password(password))
@@ -448,7 +508,7 @@ impl Pool {
             #[cfg(feature = "mysql")]
             Self::Mysql(p) => {
                 let opts = (*p.connect_options()).clone();
-                let pool = sqlx::mysql::MySqlPoolOptions::new()
+                let pool = super::MySqlPoolOptions::new()
                     .max_connections(1)
                     .acquire_timeout(timeout)
                     .connect_with(opts.username(user).password(password))
@@ -553,7 +613,7 @@ impl Pool {
     #[cfg(feature = "_http_layers")]
     #[must_use]
     pub(crate) fn is_saturated(&self) -> bool {
-        fn full<DB: sqlx::Database>(p: &sqlx::Pool<DB>) -> bool {
+        fn full<DB: sqlx::Database>(p: &super::DbPool<DB>) -> bool {
             p.num_idle() == 0 && p.size() >= p.options().get_max_connections()
         }
         match self {
@@ -625,7 +685,7 @@ impl Pool {
     /// What tells this pool's schema apart within its database, the same
     /// in every process: the connect options and the tagged schema.
     #[cfg(all(feature = "postgres", feature = "sse"))]
-    pub(crate) fn pg_schema_scope(pg: &sqlx::PgPool) -> String {
+    pub(crate) fn pg_schema_scope(pg: &super::PgPool) -> String {
         let o = pg.connect_options();
         let options = o.get_options().unwrap_or_default();
         // A `search_path` option already tells the schema apart: the tag part
@@ -638,11 +698,12 @@ impl Pool {
         format!("{options}|{}", tag.unwrap_or_default())
     }
 
-    /// Borrow as a `PgPool` for code that needs Postgres itself.
-    /// `None` on any other backend.
+    /// Borrow as a [`PgPool`](super::PgPool) for code that needs Postgres
+    /// itself: it runs sqlx queries, and `acquire()` hands out a connection
+    /// that derefs to `&mut sqlx::PgConnection`. `None` on any other backend.
     #[must_use]
     #[cfg(feature = "postgres")]
-    pub fn as_postgres(&self) -> Option<&sqlx::PgPool> {
+    pub fn as_postgres(&self) -> Option<&super::PgPool> {
         match self {
             Pool::Postgres(p) => Some(p),
             #[cfg(feature = "mysql")]
@@ -655,7 +716,7 @@ impl Pool {
     /// Borrow as a `MySqlPool`. [`Self::as_postgres`] for MySQL.
     #[must_use]
     #[cfg(feature = "mysql")]
-    pub fn as_mysql(&self) -> Option<&sqlx::MySqlPool> {
+    pub fn as_mysql(&self) -> Option<&super::MySqlPool> {
         match self {
             #[cfg(feature = "postgres")]
             Pool::Postgres(_) => None,
@@ -668,7 +729,7 @@ impl Pool {
     /// Borrow as a `SqlitePool`. [`Self::as_postgres`] for SQLite.
     #[must_use]
     #[cfg(feature = "sqlite")]
-    pub fn as_sqlite(&self) -> Option<&sqlx::SqlitePool> {
+    pub fn as_sqlite(&self) -> Option<&super::SqlitePool> {
         match self {
             #[cfg(feature = "postgres")]
             Pool::Postgres(_) => None,
@@ -681,25 +742,24 @@ impl Pool {
     // ---- typed constructors ----
     //
     // These are the only places a backend pool is built; everything
-    // else routes through them. That is what makes the `tuned!` macro
+    // else routes through them. That is what makes `tuned`
     // work: one edit reaches every pool in the process.
     //
     // They are public because some callers need the typed pool —
-    // `TenantPools<DB>` takes `sqlx::Pool<DB>`, not the enum — and
-    // would otherwise call sqlx directly and skip every option the
-    // framework applies.
+    // `TenantPools<DB>` takes `DbPool<DB>`, not the enum — and would
+    // otherwise skip every option the framework applies.
 
     /// Connect to Postgres and return the typed pool.
     ///
-    /// Prefer [`Self::connect`] unless you need `sqlx::PgPool`
-    /// itself. Use this over `PgPool::connect`, which applies none of
-    /// the framework's pool options.
+    /// Prefer [`Self::connect`] unless you need the typed pool itself.
+    /// Use this over `PgPool::connect`, which applies none of the
+    /// framework's pool options.
     ///
     /// # Errors
     /// As [`Self::connect`].
     #[cfg(feature = "postgres")]
-    pub async fn connect_postgres(url: &str) -> Result<sqlx::PgPool, PoolError> {
-        tuned!(sqlx::postgres::PgPoolOptions::new())
+    pub async fn connect_postgres(url: &str) -> Result<super::PgPool, PoolError> {
+        tuned(super::PgPoolOptions::new())
             .connect(url)
             .await
             .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))
@@ -711,8 +771,8 @@ impl Pool {
     /// # Errors
     /// As [`Self::connect`].
     #[cfg(feature = "postgres")]
-    pub fn connect_postgres_lazy(url: &str) -> Result<sqlx::PgPool, PoolError> {
-        tuned!(sqlx::postgres::PgPoolOptions::new())
+    pub fn connect_postgres_lazy(url: &str) -> Result<super::PgPool, PoolError> {
+        tuned(super::PgPoolOptions::new())
             .connect_lazy(url)
             .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))
     }
@@ -722,9 +782,9 @@ impl Pool {
     /// # Errors
     /// As [`Self::connect`].
     #[cfg(feature = "mysql")]
-    pub async fn connect_mysql(url: &str) -> Result<sqlx::MySqlPool, PoolError> {
+    pub async fn connect_mysql(url: &str) -> Result<super::MySqlPool, PoolError> {
         let diagnose = |e: sqlx::Error| PoolError::Connect(ConnectDiagnosis::of(url, &e));
-        tuned!(sqlx::mysql::MySqlPoolOptions::new())
+        tuned(super::MySqlPoolOptions::new())
             .connect_with(mysql_connect_options(url).map_err(diagnose)?)
             .await
             .map_err(diagnose)
@@ -735,10 +795,10 @@ impl Pool {
     /// # Errors
     /// As [`Self::connect`].
     #[cfg(feature = "mysql")]
-    pub fn connect_mysql_lazy(url: &str) -> Result<sqlx::MySqlPool, PoolError> {
+    pub fn connect_mysql_lazy(url: &str) -> Result<super::MySqlPool, PoolError> {
         let opts = mysql_connect_options(url)
             .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))?;
-        Ok(tuned!(sqlx::mysql::MySqlPoolOptions::new()).connect_lazy_with(opts))
+        Ok(tuned(super::MySqlPoolOptions::new()).connect_lazy_with(opts))
     }
 
     /// Connect to SQLite. This also applies the framework's pragmas
@@ -748,9 +808,10 @@ impl Pool {
     /// # Errors
     /// As [`Self::connect`].
     #[cfg(feature = "sqlite")]
-    pub async fn connect_sqlite(url: &str) -> Result<sqlx::SqlitePool, PoolError> {
-        let opts = sqlite_connect_options(url)?;
-        tuned!(sqlx::sqlite::SqlitePoolOptions::new())
+    pub async fn connect_sqlite(url: &str) -> Result<super::SqlitePool, PoolError> {
+        let opts = sqlite_connect_options(url)
+            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))?;
+        tuned(super::SqlitePoolOptions::new())
             .connect_with(opts)
             .await
             .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))
@@ -761,9 +822,10 @@ impl Pool {
     /// # Errors
     /// As [`Self::connect`].
     #[cfg(feature = "sqlite")]
-    pub fn connect_sqlite_lazy(url: &str) -> Result<sqlx::SqlitePool, PoolError> {
-        let opts = sqlite_connect_options(url)?;
-        Ok(tuned!(sqlx::sqlite::SqlitePoolOptions::new()).connect_lazy_with(opts))
+    pub fn connect_sqlite_lazy(url: &str) -> Result<super::SqlitePool, PoolError> {
+        let opts = sqlite_connect_options(url)
+            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))?;
+        Ok(tuned(super::SqlitePoolOptions::new()).connect_lazy_with(opts))
     }
 
     // ---- internal connect helpers ----
@@ -848,6 +910,12 @@ pub const MAX_LIFETIME_ENV: &str = "RUSTANGO_DB_MAX_LIFETIME_SECS";
 pub const TEST_BEFORE_ACQUIRE_ENV: &str = "RUSTANGO_DB_TEST_BEFORE_ACQUIRE";
 /// See [`PoolTuning::idle_ping_after`].
 pub const IDLE_PING_ENV: &str = "RUSTANGO_DB_IDLE_PING_SECS";
+/// `off`, `normal`, `full` or `extra`. See [`PoolTuning::sqlite_synchronous`].
+pub const SQLITE_SYNCHRONOUS_ENV: &str = "RUSTANGO_DB_SQLITE_SYNCHRONOUS";
+/// `true`/`false`. See [`PoolTuning::sqlite_memory_stats`].
+pub const SQLITE_MEMORY_STATS_ENV: &str = "RUSTANGO_DB_SQLITE_MEMORY_STATS";
+/// Milliseconds, `0` = off. See [`PoolTuning::sqlite_checkpoint`].
+pub const SQLITE_CHECKPOINT_ENV: &str = "RUSTANGO_DB_SQLITE_CHECKPOINT_MS";
 
 /// How every pool this process opens is sized and timed.
 ///
@@ -903,6 +971,86 @@ pub struct PoolTuning {
     /// With `test_before_acquire` off, ping a connection idle at least
     /// this long before handing it out. `None` means 30 s.
     pub idle_ping_after: Option<Duration>,
+    /// SQLite `synchronous` pragma. `None` means `Normal` under WAL (a power
+    /// cut can lose the last commits, a crash cannot) and SQLite's `Full` otherwise.
+    pub sqlite_synchronous: Option<SqliteSynchronous>,
+    /// Keep SQLite's memory statistics on. Off by default, set by
+    /// [`configure_pools`]: every SQLite allocation then skips one process-wide lock.
+    pub sqlite_memory_stats: bool,
+    /// How often a file-backed SQLite pool checkpoints its WAL. `None` means
+    /// every second; without it sustained writes grow the WAL without bound.
+    pub sqlite_checkpoint: Option<SqliteCheckpoint>,
+}
+
+/// The WAL checkpoint a file-backed SQLite pool runs in the background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SqliteCheckpoint {
+    /// Look at the WAL this often: copy it past 4 MB, truncate it past 64 MB.
+    Every(Duration),
+    /// No background checkpoint: only SQLite's own, which cannot reset a busy WAL.
+    Off,
+}
+
+impl SqliteCheckpoint {
+    /// From milliseconds, `0` meaning [`Self::Off`]: the `[database]` and env form.
+    #[must_use]
+    pub fn from_millis(ms: u64) -> Self {
+        if ms == 0 {
+            Self::Off
+        } else {
+            Self::Every(Duration::from_millis(ms))
+        }
+    }
+
+    /// The period in force, `None` when off.
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
+    pub(crate) fn period(setting: Option<Self>) -> Option<Duration> {
+        match setting.unwrap_or(Self::Every(Duration::from_secs(1))) {
+            Self::Every(d) if !d.is_zero() => Some(d),
+            _ => None,
+        }
+    }
+}
+
+/// SQLite's `synchronous` pragma: how often a commit waits for `fsync`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum SqliteSynchronous {
+    /// Never fsync: an OS crash or power cut can corrupt the database.
+    Off,
+    /// Under WAL, fsync at checkpoints only: a power cut can lose the last commits.
+    Normal,
+    /// Fsync every commit.
+    Full,
+    /// `Full`, plus fsync the directory after a rollback journal is deleted.
+    Extra,
+}
+
+impl std::str::FromStr for SqliteSynchronous {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, ()> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" => Ok(Self::Off),
+            "normal" => Ok(Self::Normal),
+            "full" => Ok(Self::Full),
+            "extra" => Ok(Self::Extra),
+            _ => Err(()),
+        }
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl From<SqliteSynchronous> for sqlx::sqlite::SqliteSynchronous {
+    fn from(s: SqliteSynchronous) -> Self {
+        match s {
+            SqliteSynchronous::Off => Self::Off,
+            SqliteSynchronous::Normal => Self::Normal,
+            SqliteSynchronous::Full => Self::Full,
+            SqliteSynchronous::Extra => Self::Extra,
+        }
+    }
 }
 
 static TUNING: std::sync::OnceLock<PoolTuning> = std::sync::OnceLock::new();
@@ -919,8 +1067,17 @@ static POOLS_BEFORE_CONFIG: std::sync::atomic::AtomicUsize = std::sync::atomic::
 ///
 /// Env vars beat the values passed here, so a deploy can override
 /// without a config change.
+///
+/// With `sqlite`, the first call also turns SQLite's memory statistics off
+/// (unless [`PoolTuning::sqlite_memory_stats`]), so call it at boot before
+/// anything uses SQLite. If rustango has opened SQLite already it skips that.
 pub fn configure_pools(from_settings: PoolTuning) -> bool {
-    let installed = TUNING.set(merge_env_over(from_settings)).is_ok();
+    let merged = merge_env_over(from_settings);
+    let installed = TUNING.set(merged).is_ok();
+    #[cfg(feature = "sqlite")]
+    if installed {
+        super::sqlite_memstatus::configure_at_boot(merged.sqlite_memory_stats);
+    }
     let missed = POOLS_BEFORE_CONFIG.load(std::sync::atomic::Ordering::Relaxed);
     if installed && missed > 0 {
         tracing::warn!(
@@ -951,6 +1108,15 @@ pub(crate) fn tuning() -> PoolTuning {
     }
 }
 
+/// [`tuning`] for one setting of an already counted pool: never counts.
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
+pub(crate) fn current_tuning() -> PoolTuning {
+    TUNING
+        .get()
+        .copied()
+        .unwrap_or_else(|| merge_env_over(PoolTuning::default()))
+}
+
 /// Overlay the env vars onto `base`, warning about values that do not
 /// parse rather than failing a boot over a typo'd knob.
 fn merge_env_over(base: PoolTuning) -> PoolTuning {
@@ -974,7 +1140,37 @@ fn merge_env_over(base: PoolTuning) -> PoolTuning {
         max_lifetime: env_secs(MAX_LIFETIME_ENV).or(base.max_lifetime),
         test_before_acquire: env_bool(TEST_BEFORE_ACQUIRE_ENV).unwrap_or(base.test_before_acquire),
         idle_ping_after: env_secs(IDLE_PING_ENV).or(base.idle_ping_after),
+        sqlite_synchronous: env_sqlite_synchronous().or(base.sqlite_synchronous),
+        sqlite_memory_stats: env_bool(SQLITE_MEMORY_STATS_ENV).unwrap_or(base.sqlite_memory_stats),
+        sqlite_checkpoint: env_checkpoint().or(base.sqlite_checkpoint),
     }
+}
+
+/// Milliseconds, `0` for off; junk is ignored with a warning.
+fn env_checkpoint() -> Option<SqliteCheckpoint> {
+    let raw = std::env::var(SQLITE_CHECKPOINT_ENV).ok()?;
+    let parsed = raw.trim().parse().ok().map(SqliteCheckpoint::from_millis);
+    if parsed.is_none() {
+        tracing::warn!(
+            target: "rustango::sql",
+            value = %raw,
+            "{SQLITE_CHECKPOINT_ENV} must be a whole number of milliseconds (0 = off); ignoring it"
+        );
+    }
+    parsed
+}
+
+fn env_sqlite_synchronous() -> Option<SqliteSynchronous> {
+    let raw = std::env::var(SQLITE_SYNCHRONOUS_ENV).ok()?;
+    let parsed = raw.parse().ok();
+    if parsed.is_none() {
+        tracing::warn!(
+            target: "rustango::sql",
+            value = %raw,
+            "{SQLITE_SYNCHRONOUS_ENV} must be off, normal, full or extra; ignoring it"
+        );
+    }
+    parsed
 }
 
 /// `v` unless it is zero, which [`parse_env`] also refuses: a zero bound
@@ -1048,6 +1244,20 @@ fn without_database(url: &str) -> String {
         Some(q) => format!("{head}{host}?{q}"),
         None => format!("{head}{host}"),
     }
+}
+
+/// A one-connection sqlx pool on `pg`'s options and hook: sqlx opens a
+/// `PgListener` only from its own pool, which it also reconnects through.
+#[cfg(all(feature = "postgres", feature = "sse"))]
+pub(crate) fn pg_listener_pool(pg: &super::PgPool) -> sqlx::PgPool {
+    let mut own = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .max_lifetime(None)
+        .idle_timeout(None);
+    if let Some(hook) = pg.after_connect_hook() {
+        own = own.after_connect(move |conn, _| hook(conn));
+    }
+    own.connect_lazy_with((*pg.connect_options()).clone())
 }
 
 /// The admin's Postgres options: `database`, else the maintenance one;
@@ -1148,24 +1358,47 @@ pub(crate) fn mysql_connect_options(
 /// - `journal_mode = WAL` for a file-backed database, so readers do
 ///   not block writers. Skipped for in-memory databases, where WAL
 ///   quietly falls back to MEMORY mode.
+/// - `synchronous` from [`PoolTuning::sqlite_synchronous`], else
+///   `NORMAL` under WAL: commits skip the per-commit `fsync`.
+/// - `journal_size_limit` under WAL, so a reset WAL file shrinks back.
+///
+/// Registry and tenant pools both come through here. Once this has run,
+/// [`configure_pools`] leaves SQLite's memory statistics alone.
 ///
 /// The URL passes through `ensure_sqlite_rwc_default` first, so a
 /// missing file is created on connect.
 ///
 /// # Errors
-/// [`PoolError::Connect`] if the URL can't be parsed as a SQLite URL.
+/// The driver's error if the URL can't be parsed as a SQLite URL.
 #[cfg(feature = "sqlite")]
 pub(crate) fn sqlite_connect_options(
     url: &str,
-) -> Result<sqlx::sqlite::SqliteConnectOptions, PoolError> {
+) -> Result<sqlx::sqlite::SqliteConnectOptions, sqlx::Error> {
+    super::sqlite_memstatus::note_sqlite_used();
+    sqlite_options_with(url, current_tuning().sqlite_synchronous)
+}
+
+#[cfg(feature = "sqlite")]
+fn sqlite_options_with(
+    url: &str,
+    sync: Option<SqliteSynchronous>,
+) -> Result<sqlx::sqlite::SqliteConnectOptions, sqlx::Error> {
     use std::str::FromStr;
     let url_with_default = ensure_sqlite_rwc_default(url);
-    let mut opts = sqlx::sqlite::SqliteConnectOptions::from_str(&url_with_default)
-        .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))?
+    let mut opts = sqlx::sqlite::SqliteConnectOptions::from_str(&url_with_default)?
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(5));
-    if !url_with_default.contains(":memory:") && !url_with_default.contains("mode=memory") {
-        opts = opts.journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+    let wal = !url_with_default.contains(":memory:") && !url_with_default.contains("mode=memory");
+    if wal {
+        opts = opts
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .pragma(
+                "journal_size_limit",
+                super::sqlite::WAL_SIZE_LIMIT.to_string(),
+            );
+    }
+    if let Some(s) = sync.or(wal.then_some(SqliteSynchronous::Normal)) {
+        opts = opts.synchronous(s.into());
     }
     Ok(opts)
 }
@@ -1247,32 +1480,32 @@ impl std::fmt::Debug for Pool {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             #[cfg(feature = "postgres")]
-            Pool::Postgres(_) => f.write_str("Pool::Postgres(<sqlx::PgPool>)"),
+            Pool::Postgres(_) => f.write_str("Pool::Postgres(<PgPool>)"),
             #[cfg(feature = "mysql")]
-            Pool::Mysql(_) => f.write_str("Pool::Mysql(<sqlx::MySqlPool>)"),
+            Pool::Mysql(_) => f.write_str("Pool::Mysql(<MySqlPool>)"),
             #[cfg(feature = "sqlite")]
-            Pool::Sqlite(_) => f.write_str("Pool::Sqlite(<sqlx::SqlitePool>)"),
+            Pool::Sqlite(_) => f.write_str("Pool::Sqlite(<SqlitePool>)"),
         }
     }
 }
 
 #[cfg(feature = "postgres")]
-impl From<sqlx::PgPool> for Pool {
-    fn from(p: sqlx::PgPool) -> Self {
+impl From<super::PgPool> for Pool {
+    fn from(p: super::PgPool) -> Self {
         Pool::Postgres(p)
     }
 }
 
 #[cfg(feature = "mysql")]
-impl From<sqlx::MySqlPool> for Pool {
-    fn from(p: sqlx::MySqlPool) -> Self {
+impl From<super::MySqlPool> for Pool {
+    fn from(p: super::MySqlPool) -> Self {
         Pool::Mysql(p)
     }
 }
 
 #[cfg(feature = "sqlite")]
-impl From<sqlx::SqlitePool> for Pool {
-    fn from(p: sqlx::SqlitePool) -> Self {
+impl From<super::SqlitePool> for Pool {
+    fn from(p: super::SqlitePool) -> Self {
         Pool::Sqlite(p)
     }
 }
@@ -1293,6 +1526,9 @@ mod tuning_tests {
             ACQUIRE_TIMEOUT_ENV,
             TEST_BEFORE_ACQUIRE_ENV,
             IDLE_PING_ENV,
+            SQLITE_SYNCHRONOUS_ENV,
+            SQLITE_MEMORY_STATS_ENV,
+            SQLITE_CHECKPOINT_ENV,
         ] {
             g.remove(k);
         }
@@ -1326,6 +1562,9 @@ mod tuning_tests {
             max_lifetime: Some(Duration::from_secs(1800)),
             test_before_acquire: true,
             idle_ping_after: Some(Duration::from_secs(45)),
+            sqlite_synchronous: Some(SqliteSynchronous::Full),
+            sqlite_memory_stats: true,
+            sqlite_checkpoint: Some(SqliteCheckpoint::Off),
         };
         assert_eq!(merge_env_over(from_toml), from_toml);
     }
@@ -1419,6 +1658,83 @@ mod tuning_tests {
         let t = merge_env_over(PoolTuning::default());
         assert_eq!(t.idle_timeout, Some(Duration::from_secs(300)));
         assert_eq!(t.idle_ping_after, Some(Duration::from_secs(20)));
+    }
+
+    #[test]
+    fn the_sqlite_synchronous_env_beats_settings_and_ignores_junk() {
+        let mut g = env_lock();
+        let full = PoolTuning {
+            sqlite_synchronous: Some(SqliteSynchronous::Full),
+            ..PoolTuning::default()
+        };
+        g.set(SQLITE_SYNCHRONOUS_ENV, "OFF");
+        assert_eq!(
+            merge_env_over(full).sqlite_synchronous,
+            Some(SqliteSynchronous::Off)
+        );
+        g.set(SQLITE_SYNCHRONOUS_ENV, "fast");
+        assert_eq!(
+            merge_env_over(full).sqlite_synchronous,
+            Some(SqliteSynchronous::Full)
+        );
+    }
+
+    #[test]
+    fn the_sqlite_checkpoint_and_memory_stats_envs_parse() {
+        let mut g = env_lock();
+        assert_eq!(SqliteCheckpoint::period(None), Some(Duration::from_secs(1)));
+        g.set(SQLITE_CHECKPOINT_ENV, "0");
+        let t = merge_env_over(PoolTuning::default());
+        assert_eq!(
+            SqliteCheckpoint::period(t.sqlite_checkpoint),
+            None,
+            "0 is off"
+        );
+        g.set(SQLITE_CHECKPOINT_ENV, "250");
+        let t = merge_env_over(PoolTuning::default());
+        assert_eq!(
+            SqliteCheckpoint::period(t.sqlite_checkpoint),
+            Some(Duration::from_millis(250))
+        );
+        g.set(SQLITE_CHECKPOINT_ENV, "soon");
+        assert_eq!(
+            merge_env_over(PoolTuning::default()).sqlite_checkpoint,
+            None
+        );
+        assert!(!merge_env_over(PoolTuning::default()).sqlite_memory_stats);
+        g.set(SQLITE_MEMORY_STATS_ENV, "on");
+        assert!(merge_env_over(PoolTuning::default()).sqlite_memory_stats);
+    }
+
+    /// The `synchronous` each connection runs with: `NORMAL` (1) under WAL unless
+    /// configured, SQLite's own `FULL` (2) otherwise.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_wal_sqlite_pool_commits_with_synchronous_normal() {
+        async fn level(url: &str, sync: Option<SqliteSynchronous>) -> i64 {
+            let pool = crate::sql::SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(sqlite_options_with(url, sync).unwrap())
+                .await
+                .unwrap();
+            sqlx::query_scalar("PRAGMA synchronous")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = format!("sqlite://{}", dir.path().join("s.db").display());
+        assert_eq!(level(&file, None).await, 1, "WAL default");
+        assert_eq!(
+            level(&file, Some(SqliteSynchronous::Full)).await,
+            2,
+            "override"
+        );
+        assert_eq!(
+            level("sqlite::memory:", None).await,
+            2,
+            "no WAL, SQLite's default"
+        );
     }
 
     /// The settings must reach the pool, not merely parse. A lazy
@@ -1565,6 +1881,16 @@ pub(crate) enum TenantPlace {
     Database(String),
 }
 
+/// A schema-mode tenant pool's schema, from its tag.
+#[cfg(feature = "dyn_models")]
+pub(crate) fn tenant_schema_of(pool: &Pool) -> Option<String> {
+    pool.with_role(|r| match r {
+        #[cfg(feature = "postgres")]
+        Some(PoolRole::Tenant(TenantPlace::Schema(s))) => Some(s.clone()),
+        _ => None,
+    })
+}
+
 impl TenantPlace {
     /// The schema or database name.
     pub(crate) fn name(&self) -> &str {
@@ -1593,7 +1919,7 @@ fn options_key<T>(opts: &std::sync::Arc<T>) -> usize {
 
 /// Record that `pool` serves `role`; a later tag of the same pool wins.
 #[cfg(feature = "tenancy")]
-pub(crate) fn tag_role<DB: sqlx::Database>(pool: &sqlx::Pool<DB>, role: PoolRole) {
+pub(crate) fn tag_role<DB: sqlx::Database>(pool: &super::DbPool<DB>, role: PoolRole) {
     let opts = pool.connect_options();
     let weak: std::sync::Weak<dyn std::any::Any + Send + Sync> =
         std::sync::Arc::downgrade(&opts) as std::sync::Weak<_>;
@@ -1767,15 +2093,16 @@ mod tests {
         let base: sqlx::postgres::PgConnectOptions =
             "postgres://u@127.0.0.1:1/reg".parse().unwrap();
         let tenant = |schema: &str| PoolRole::Tenant(TenantPlace::Schema(schema.to_owned()));
-        let startup =
-            sqlx::PgPool::connect_lazy_with(base.clone().options([("search_path", "\"acme\"")]));
+        let startup = crate::sql::PgPool::connect_lazy_with(
+            base.clone().options([("search_path", "\"acme\"")]),
+        );
         let before = Pool::pg_schema_scope(&startup);
         tag_role(&startup, tenant("acme"));
         assert_eq!(Pool::pg_schema_scope(&startup), before);
-        let set_form = sqlx::PgPool::connect_lazy_with(base.clone());
+        let set_form = crate::sql::PgPool::connect_lazy_with(base.clone());
         tag_role(&set_form, tenant("acme"));
         assert_eq!(Pool::pg_schema_scope(&set_form), "|acme");
-        let db_tenant = sqlx::PgPool::connect_lazy_with(base);
+        let db_tenant = crate::sql::PgPool::connect_lazy_with(base);
         tag_role(
             &db_tenant,
             PoolRole::Tenant(TenantPlace::Database("reg".into())),
@@ -1783,7 +2110,7 @@ mod tests {
         assert_eq!(Pool::pg_schema_scope(&db_tenant), "|");
         // Two schema tenants on one `SET`-form base still key apart.
         let other =
-            sqlx::PgPool::connect_lazy_with("postgres://u@127.0.0.1:1/reg".parse().unwrap());
+            crate::sql::PgPool::connect_lazy_with("postgres://u@127.0.0.1:1/reg".parse().unwrap());
         tag_role(&other, tenant("globex"));
         assert_ne!(
             Pool::Postgres(set_form).scope_key(),
@@ -1852,7 +2179,7 @@ mod tests {
         }
     }
 
-    /// #2172 — the error keeps the scheme, never the password.
+    /// The error keeps the scheme, never the password.
     #[tokio::test]
     async fn an_unsupported_scheme_error_drops_the_password() {
         let errs = [
@@ -1880,7 +2207,7 @@ mod tests {
         assert!(matches!(err, PoolError::UnsupportedScheme(_)));
     }
 
-    /// Operators read this diagnosis in the console; Cargo is not theirs (#1335).
+    /// Operators read this diagnosis in the console; Cargo is not theirs.
     #[cfg(any(not(feature = "postgres"), not(feature = "mysql")))]
     #[tokio::test]
     async fn a_diagnosis_for_a_missing_backend_names_no_cargo_feature() {
@@ -1930,7 +2257,7 @@ mod tests {
     async fn from_pg_pool_wraps() {
         // `connect_lazy` does not dial, but sqlx still spawns on the
         // current Tokio runtime, so this needs `#[tokio::test]`.
-        let pg = sqlx::postgres::PgPoolOptions::new()
+        let pg = crate::sql::PgPoolOptions::new()
             .max_connections(1)
             .connect_lazy("postgres://localhost:1/none")
             .unwrap();
@@ -1944,7 +2271,7 @@ mod tests {
     #[cfg(feature = "mysql")]
     #[tokio::test]
     async fn from_mysql_pool_wraps() {
-        let my = sqlx::mysql::MySqlPoolOptions::new()
+        let my = crate::sql::MySqlPoolOptions::new()
             .max_connections(1)
             .connect_lazy("mysql://user:pass@localhost:1/none")
             .unwrap();
@@ -1967,7 +2294,7 @@ mod tests {
     #[tokio::test]
     async fn sqlite_from_pool_dispatches_to_sqlite_dialect() {
         // A hand-built `Pool::Sqlite` gets the right dialect too.
-        let sqlite_pool = sqlx::sqlite::SqlitePoolOptions::new()
+        let sqlite_pool = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect_lazy("sqlite::memory:")
             .unwrap();
@@ -1988,7 +2315,7 @@ mod tests {
     #[tokio::test]
     async fn mysql_pool_dialect_is_mysql() {
         // The dialect must be MySQL's even with no server to reach.
-        let my = sqlx::mysql::MySqlPoolOptions::new()
+        let my = crate::sql::MySqlPoolOptions::new()
             .max_connections(1)
             .connect_lazy("mysql://user:pass@localhost:1/none")
             .unwrap();

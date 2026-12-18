@@ -469,6 +469,19 @@ pub trait Mailer: Send + Sync + 'static {
     /// Send `email`. Implementations should validate before transmitting
     /// (the helper [`Email::validate`] is the canonical check).
     async fn send(&self, email: &Email) -> Result<(), MailError>;
+
+    /// `true` when mail stays in this process (printed or captured), so it
+    /// never reaches anyone. The prod tier refuses such a mailer in `Cli`.
+    fn is_process_local(&self) -> bool {
+        false
+    }
+}
+
+impl crate::weak_store::Backing for dyn Mailer + '_ {
+    fn weakness(&self) -> Option<crate::weak_store::Weakness> {
+        self.is_process_local()
+            .then_some(crate::weak_store::Weakness::ProcessLocal)
+    }
 }
 
 /// `Arc<dyn Mailer>` alias.
@@ -482,6 +495,10 @@ pub struct ConsoleMailer;
 
 #[async_trait]
 impl Mailer for ConsoleMailer {
+    fn is_process_local(&self) -> bool {
+        true
+    }
+
     async fn send(&self, email: &Email) -> Result<(), MailError> {
         validate_like_smtp(email)?;
         println!("============= [ConsoleMailer] outgoing =============");
@@ -568,6 +585,10 @@ impl InMemoryMailer {
 
 #[async_trait]
 impl Mailer for InMemoryMailer {
+    fn is_process_local(&self) -> bool {
+        true
+    }
+
     async fn send(&self, email: &Email) -> Result<(), MailError> {
         validate_like_smtp(email)?;
         if self.require_from && email.from.is_none() {

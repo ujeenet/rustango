@@ -9,10 +9,7 @@ use axum::response::Response;
 use axum::Router;
 use tera::{Context, Tera};
 
-use super::{accepts_html, error_words, KeepBody, Message};
-
-/// Largest plain-text error body read for its message.
-const MAX_MESSAGE_BYTES: usize = 2048;
+use super::{accepts_html, error_words, KeepBody, Message, MAX_MESSAGE_BYTES};
 
 /// Configuration of the error-pages layer. Mount it with
 /// [`ErrorPagesRouterExt::error_pages`], or hand it to
@@ -290,6 +287,10 @@ async fn handle(cfg: &ErrorPagesLayer, req: Request<Body>, next: Next) -> Respon
     }
 
     let (mut parts, body) = res.into_parts();
+    // The page wins over the error format.
+    parts
+        .extensions
+        .remove::<crate::http::error_format::FrameworkError>();
     let (title, default_message) = error_words(status);
     let message = match parts.extensions.remove::<Message>() {
         Some(Message(m)) if shows_message => m,
@@ -374,15 +375,7 @@ async fn handle(cfg: &ErrorPagesLayer, req: Request<Body>, next: Next) -> Respon
 
 /// The old body's length, encoding, validators and range go with it.
 fn set_body_headers(headers: &mut HeaderMap, content_type: &'static str) {
-    for h in [
-        header::CONTENT_LENGTH,
-        header::CONTENT_ENCODING,
-        header::ETAG,
-        header::LAST_MODIFIED,
-        header::CONTENT_RANGE,
-    ] {
-        headers.remove(h);
-    }
+    super::strip_body_headers(headers);
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
 }
 
@@ -578,7 +571,7 @@ mod tests {
             let secret = || SessionSecret::from_bytes(vec![7; 32]);
             let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
                 pools: Arc::new(TenantPools::new(
-                    sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
+                    crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
                 )),
                 resolver: ChainResolver::new(),
                 session_secret: secret(),

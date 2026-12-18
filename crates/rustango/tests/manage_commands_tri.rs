@@ -618,7 +618,6 @@ async fn clearsessions_finds_the_cache_table_through_the_search_path(pool: &Pool
     let _ = pool;
     #[cfg(feature = "postgres")]
     if let Pool::Postgres(pg) = pool {
-        use rustango::sql::sqlx;
         let table = cache_table("cc_public");
         let schema = cache_table("cc_tenant");
         cache_verb(pool, "createcachetable", &table).await;
@@ -632,7 +631,7 @@ async fn clearsessions_finds_the_cache_table_through_the_search_path(pool: &Pool
             .clone()
             .options([("search_path", format!("{schema},public"))]);
         let scoped = Pool::Postgres(
-            sqlx::postgres::PgPoolOptions::new()
+            rustango::sql::PgPoolOptions::new()
                 .max_connections(1)
                 .connect_with(opts)
                 .await

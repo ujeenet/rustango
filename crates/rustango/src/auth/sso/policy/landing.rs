@@ -168,8 +168,15 @@ impl LandingRules {
         who: &Signer<'_>,
         check: impl Fn(&str) -> Option<String>,
     ) -> Option<String> {
+        // Framework roles grant nothing while an app source replaces them.
+        #[cfg(feature = "tenancy")]
+        let roles_count =
+            !crate::auth::grants::replaced(crate::auth::grants::HolderKind::TenantUser);
+        #[cfg(not(feature = "tenancy"))]
+        let roles_count = true;
         self.rules
             .iter()
+            .filter(|r| roles_count || !matches!(r.matcher, LandingMatch::Role(_)))
             .filter(|r| r.matcher.matches(who))
             .find_map(|r| {
                 let to = check(&r.url);
@@ -210,6 +217,18 @@ pub(crate) fn admin_landing_rule<'a>(
             m,
             landing_path(&get(values, "landing_url").unwrap_or_default())?,
         ))
+    });
+    #[cfg(feature = "tenancy")]
+    let roles_replaced = crate::auth::grants::replaced(crate::auth::grants::HolderKind::TenantUser);
+    #[cfg(not(feature = "tenancy"))]
+    let roles_replaced = false;
+    let checked = checked.and_then(|(m, url)| match m {
+        LandingMatch::Role(_) if roles_replaced => Err(
+            "match_kind: `role` rules read framework roles, but grants come from the app's \
+             permission source; match a claim instead"
+                .to_owned(),
+        ),
+        m => Ok((m, url)),
     });
     let out = checked.map(|(m, url)| {
         let (kind, name, value) = match m {
@@ -496,7 +515,12 @@ mod tests {
                 .into_parts()
                 .0;
             p.extensions
-                .insert(crate::admin::session::PermsScoped(scoped));
+                .insert(crate::admin::access::AdminRequest::TenantUsers);
+            p.extensions.insert(if scoped {
+                crate::admin::access::AdminGrant::none()
+            } else {
+                crate::admin::access::AdminGrant::Ungated
+            });
             p
         };
         for action in ["add", "change", "delete", "view"] {

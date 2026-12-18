@@ -100,7 +100,7 @@ macro_rules! pk_or_404 {
     ($pool:expr, $schema:expr, $field:expr, $raw:expr) => {
         match $crate::templates::views::stored_pk($pool, $schema, $field, $raw).await {
             Ok(Some(v)) => v,
-            Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
+            Ok(None) => return not_found(),
             Err(e) => return template_error(&format!("read key: {e}")),
         }
     };
@@ -235,7 +235,17 @@ impl WrittenCheck {
 }
 
 fn refused() -> Response {
-    (StatusCode::FORBIDDEN, "permission denied").into_response()
+    crate::http::api_errors::ApiError::forbidden("permission denied").into_response()
+}
+
+/// Missing and hidden alike: one body, so a hidden row cannot be told apart.
+fn not_found() -> Response {
+    crate::http::api_errors::ApiError::not_found("not found").into_response()
+}
+
+/// A bad request, in the app's error format.
+fn bad_request(message: impl Into<String>) -> Response {
+    crate::http::api_errors::ApiError::bad_request(message).into_response()
 }
 
 /// Missing or hidden is a 404, refused a 403.
@@ -243,7 +253,7 @@ fn refused() -> Response {
 fn verdict(v: Option<crate::auth::object_permissions::Verdict>) -> Result<(), Response> {
     use crate::auth::object_permissions::Verdict;
     match v {
-        None | Some(Verdict::Hidden) => Err((StatusCode::NOT_FOUND, "not found").into_response()),
+        None | Some(Verdict::Hidden) => Err(not_found()),
         Some(Verdict::Refused) => Err(refused()),
         Some(Verdict::Allowed) => Ok(()),
     }
@@ -260,7 +270,6 @@ async fn item_object(
     fields: &[&'static FieldSchema],
     action: Option<&'static str>,
 ) -> Result<Value, Response> {
-    let not_found = || (StatusCode::NOT_FOUND, "not found").into_response();
     let key = match stored_pk(pool, schema, lookup, raw).await {
         Ok(Some(v)) => v,
         Ok(None) => return Err(not_found()),
@@ -314,12 +323,10 @@ async fn hide_from_list(
                 where_clause.push_and(WhereExpr::Predicate(f));
                 Ok(())
             }
-            Ok(ViewHookRows::TooMany) => Err((
-                StatusCode::BAD_REQUEST,
+            Ok(ViewHookRows::TooMany) => Err(bad_request(
                 "this list matches more rows than its \"view\" hook can scan; narrow it \
                  with filters, register a queryset scope, or raise view_hook_scan_cap",
-            )
-                .into_response()),
+            )),
             Err(e) => Err(template_error(&format!("view hook rows: {e}"))),
         }
     }
@@ -433,6 +440,8 @@ pub struct ListView {
     fields: Option<Vec<String>>,
     order_by: Vec<(String, bool)>,
     filter_fields: Vec<String>,
+    /// Typed JSON key paths, matched on the full path; see [`ListView::filter_json_paths`].
+    filter_json_paths: Vec<(String, crate::core::JsonAs)>,
     search_fields: Vec<String>,
     /// Allowlist for `?ordering=col` / `?ordering=-col` overrides.
     /// Empty = no override allowed; the builder-side `order_by`
@@ -525,6 +534,8 @@ macro_rules! cbv_setters {
     (@one success_url) => {
         /// URL the browser is redirected to after a successful POST.
         /// Default `/`. Typical: the list view's URL (`/posts`).
+        /// `CreateView`, `UpdateView` and `DeleteView` also take a
+        /// `register_url!` name, checked when the router is built.
         #[must_use]
         pub fn success_url(mut self, url: impl Into<String>) -> Self {
             self.success_url = url.into();
@@ -837,6 +848,7 @@ impl ListView {
             fields: None,
             order_by: Vec::new(),
             filter_fields: Vec::new(),
+            filter_json_paths: Vec::new(),
             search_fields: Vec::new(),
             ordering_fields: Vec::new(),
             bulk_actions_enabled: false,
@@ -899,7 +911,7 @@ impl ListView {
         let offset = crate::query::list_params::page_offset(page, page_size);
         crate::query::list_params::check_offset(offset, self.max_offset)
             .map(|offset| (page, page_size, offset))
-            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()).into_response())
+            .map_err(|e| bad_request(e.to_string()))
     }
 
     /// Add an `ORDER BY` clause. Call multiple times for tie-breakers.
@@ -951,6 +963,25 @@ impl ListView {
     #[must_use]
     pub fn filter_fields(mut self, names: &[&str]) -> Self {
         self.filter_fields = names.iter().map(|s| (*s).to_owned()).collect();
+        self
+    }
+
+    /// JSON key paths that can be filtered with `?data__status=open`, each
+    /// with the JSON type its value is parsed to (exact match only). Only a
+    /// listed path filters; a value that does not parse is a `400`.
+    ///
+    /// # Panics
+    /// As [`crate::api::viewset::ViewSet::filter_json_paths`].
+    #[must_use]
+    pub fn filter_json_paths(mut self, paths: &[(&str, crate::core::JsonAs)]) -> Self {
+        for (path, as_) in paths {
+            if let Err(e) =
+                crate::query::list_params::check_json_filter_path(self.schema, path, *as_)
+            {
+                panic!("ListView filter_json_paths: {e}");
+            }
+            self.filter_json_paths.push(((*path).to_owned(), *as_));
+        }
         self
     }
 
@@ -1409,9 +1440,13 @@ async fn list_queries(
     (page_size, offset): (i64, i64),
 ) -> Result<(SelectQuery, crate::core::CountQuery), Response> {
     // Search predicates are folded into where_clause by build_list_where.
-    let mut where_clause =
-        build_list_where(vs.schema, &vs.filter_fields, &vs.search_fields, params)
-            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()).into_response())?;
+    let mut where_clause = build_list_where(
+        vs.schema,
+        (&vs.filter_fields, &vs.filter_json_paths),
+        &vs.search_fields,
+        params,
+    )
+    .map_err(|e| bad_request(e.to_string()))?;
     for scope in row_scope(vs.schema, parts) {
         where_clause.push_and(scope);
     }
@@ -1482,11 +1517,11 @@ async fn handle_list_action(
     let (parts, body) = req.into_parts();
     let form = match read_repeating_form(body).await {
         Ok(f) => f,
-        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => return bad_request(e),
     };
     let (action, raws) = match parse_bulk_action_form(&form) {
         Ok(v) => v,
-        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => return bad_request(e),
     };
     let Some(pk_field) = state.vs.schema.primary_key() else {
         return template_error(&format!(
@@ -1570,16 +1605,12 @@ async fn handle_list_action(
         }
         Ok(())
     } else {
-        return (
-            StatusCode::BAD_REQUEST,
-            format!("unknown action `{action}`"),
-        )
-            .into_response();
+        return bad_request(format!("unknown action `{action}`"));
     };
 
     match result {
         Ok(()) => axum::response::Redirect::to(&dispatch_path).into_response(),
-        Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
+        Err(msg) => bad_request(msg),
     }
 }
 
@@ -1828,8 +1859,10 @@ impl DeleteView {
     pub fn router(self, prefix: &str, tera: Arc<Tera>, pool: Pool) -> Router<()> {
         self.refuse_credentials("DeleteView");
         let (schema, access) = (self.schema, self.access.clone());
+        let success = SuccessTarget::new(&self.success_url, schema, "DeleteView", true);
         let state = Arc::new(DeleteViewState {
             vs: self,
+            success,
             tera,
             pool: pool.clone(),
         });
@@ -1858,7 +1891,12 @@ impl DeleteView {
     pub fn tenant_router(self, prefix: &str, tera: Arc<Tera>) -> Router<()> {
         self.refuse_credentials("DeleteView");
         let (schema, access) = (self.schema, self.access.clone());
-        let state = Arc::new(TenantDeleteViewState { vs: self, tera });
+        let success = SuccessTarget::new(&self.success_url, schema, "DeleteView", true);
+        let state = Arc::new(TenantDeleteViewState {
+            vs: self,
+            success,
+            tera,
+        });
         let path = mount_path(prefix, "/{pk}/delete");
         let router = csrf_protected(
             Router::new()
@@ -1876,6 +1914,7 @@ impl DeleteView {
 #[derive(Clone)]
 struct DeleteViewState {
     vs: DeleteView,
+    success: SuccessTarget,
     tera: Arc<Tera>,
     pool: Pool,
 }
@@ -1912,11 +1951,16 @@ async fn handle_delete_submit(
     parts: Parts,
     Path(pk): Path<String>,
 ) -> Response {
-    delete_submit(&state.vs, &state.pool, &parts, &pk).await
+    delete_submit((&state.vs, &state.success), &state.pool, &parts, &pk).await
 }
 
 /// The DeleteView POST shared by the static and tenant routers.
-async fn delete_submit(vs: &DeleteView, pool: &Pool, parts: &Parts, pk: &str) -> Response {
+async fn delete_submit(
+    (vs, success): (&DeleteView, &SuccessTarget),
+    pool: &Pool,
+    parts: &Parts,
+    pk: &str,
+) -> Response {
     let Some(pk_field) = vs.schema.primary_key() else {
         return template_error(&format!(
             "model `{}` has no primary key — DeleteView can't delete by PK",
@@ -1952,16 +1996,10 @@ async fn delete_submit(vs: &DeleteView, pool: &Pool, parts: &Parts, pk: &str) ->
         }
     };
     match deleted {
-        Ok(0) => (StatusCode::NOT_FOUND, "not found").into_response(),
-        Ok(_) => {
-            // Note: typically `{pk}` in a delete success_url
-            // doesn't make sense — the row is gone. We support it
-            // anyway for symmetry with Create/Update; users with
-            // soft-delete models might want to redirect to the
-            // tombstone page.
-            let target = substitute_pk(&vs.success_url, pk);
-            axum::response::Redirect::to(&target).into_response()
-        }
+        Ok(0) => not_found(),
+        // `{pk}` still fills after a delete: a soft-delete model may
+        // redirect to its tombstone page.
+        Ok(_) => success.after_write(pk),
         Err(e) => delete_failed(&e),
     }
 }
@@ -2103,7 +2141,7 @@ impl CreateView {
         let state = Arc::new(FormViewState {
             schema: self.schema,
             template: self.template.clone(),
-            success_url: self.success_url.clone(),
+            success: SuccessTarget::new(&self.success_url, self.schema, "CreateView", false),
             fields: self.fields.clone(),
             context_fields: Vec::new(),
             tera,
@@ -2137,7 +2175,7 @@ impl CreateView {
         let state = Arc::new(TenantFormViewState {
             schema: self.schema,
             template: self.template,
-            success_url: self.success_url,
+            success: SuccessTarget::new(&self.success_url, self.schema, "CreateView", false),
             fields: self.fields,
             context_fields: Vec::new(),
             tera,
@@ -2272,7 +2310,7 @@ impl UpdateView {
         let state = Arc::new(FormViewState {
             schema: self.schema,
             template: self.template.clone(),
-            success_url: self.success_url.clone(),
+            success: SuccessTarget::new(&self.success_url, self.schema, "UpdateView", true),
             fields: self.fields.clone(),
             context_fields: self.context_fields.clone(),
             tera,
@@ -2306,7 +2344,7 @@ impl UpdateView {
         let state = Arc::new(TenantFormViewState {
             schema: self.schema,
             template: self.template,
-            success_url: self.success_url,
+            success: SuccessTarget::new(&self.success_url, self.schema, "UpdateView", true),
             fields: self.fields,
             context_fields: self.context_fields,
             tera,
@@ -2348,7 +2386,7 @@ pub type Validator =
 struct FormViewState {
     schema: &'static ModelSchema,
     template: String,
-    success_url: String,
+    success: SuccessTarget,
     fields: Vec<String>,
     /// [`UpdateView::context_fields`]; empty on a CreateView.
     context_fields: Vec<String>,
@@ -2478,7 +2516,7 @@ fn field_type_label(ty: crate::core::FieldType) -> &'static str {
 /// Substitute the `{pk}` placeholder in a `success_url` with a
 /// known PK string. Used by `UpdateView` / `DeleteView` where the
 /// PK is already in scope from the URL path — no row read
-/// required. The `CreateView` equivalent is [`fill_success_url`],
+/// required. The `CreateView` equivalent is [`saved_values`],
 /// which reads the saved row.
 ///
 /// No-op when the placeholder isn't present.
@@ -2490,16 +2528,15 @@ fn substitute_pk(template: &str, pk: &str) -> String {
     crate::http::url_codec::fill_pk_segment(template, pk)
 }
 
-/// `template` filled from the saved row: `{pk}` and the PK as written (not
+/// Each placeholder's value on the saved row: the PK as written (not
 /// `MySQL`'s `LAST_INSERT_ID()` for a client-set one), every other
 /// field read back by PK, so each type decodes as its backend stores it.
-async fn fill_success_url(
+async fn saved_values<'t>(
     pool: &Pool,
-    template: &str,
-    fields: &[(&str, &'static crate::core::FieldSchema)],
+    fields: &[(&'t str, &'static crate::core::FieldSchema)],
     query: &crate::core::InsertQuery,
     row: &crate::sql::InsertReturningPool,
-) -> Result<String, String> {
+) -> Result<Vec<(&'t str, String)>, String> {
     let schema = query.model;
     let pk_field = schema
         .primary_key()
@@ -2519,7 +2556,7 @@ async fn fill_success_url(
             .map_err(|e| e.to_string())?
             .ok_or("the saved row cannot be read back")?
     };
-    let mut out = template.to_owned();
+    let mut out = Vec::with_capacity(fields.len());
     for (name, field) in fields {
         let v = if field.primary_key {
             pk.to_display_string()
@@ -2532,12 +2569,133 @@ async fn fill_success_url(
                 Some(other) => other.to_string(),
             }
         };
-        out = out.replace(
-            &format!("{{{name}}}"),
-            &crate::http::url_codec::url_encode(&v),
-        );
+        out.push((*name, v));
     }
     Ok(out)
+}
+
+/// Where a write view redirects after a POST, checked when its router is built.
+#[derive(Clone, Debug)]
+enum SuccessTarget {
+    /// A same-site path; its placeholders are filled as they always were.
+    Path(String),
+    /// A `register_url!` name, with the field that fills each of its params.
+    Route {
+        name: String,
+        params: Vec<(&'static str, &'static FieldSchema)>,
+    },
+}
+
+impl SuccessTarget {
+    /// `spec` read as [`resolve_url`](crate::http::shortcuts::resolve_url)
+    /// does: a same-site path, else a route name.
+    ///
+    /// # Panics
+    /// On a name no `register_url!` holds, or a param the view cannot fill:
+    /// after an update or delete (`pk_only`) only the primary key is known.
+    fn new(spec: &str, schema: &'static ModelSchema, view: &str, pk_only: bool) -> Self {
+        if let Some(path) = crate::http::shortcuts::same_site_url(spec) {
+            // `{id}` is the key there too, as on a name.
+            let id_is_pk = placeholder_field(schema, "id").is_some_and(|f| f.primary_key);
+            return Self::Path(if pk_only && id_is_pk {
+                path.replace("{id}", "{pk}")
+            } else {
+                path
+            });
+        }
+        let keys = crate::http::urls::route_params(spec)
+            .unwrap_or_else(|e| panic!("{view} success_url `{spec}` is no same-site path: {e}"));
+        let params: Vec<_> = keys
+            .into_iter()
+            .map(|key| {
+                let field = placeholder_field(schema, key).filter(|f| !pk_only || f.primary_key);
+                let field = field.unwrap_or_else(|| {
+                    let known = if pk_only {
+                        "`{pk}` or `{id}` (the primary key)"
+                    } else {
+                        "a field"
+                    };
+                    panic!(
+                        "{view} success_url `{spec}`: `{{{key}}}` must be {known} of `{}`",
+                        schema.table
+                    )
+                });
+                (key, field)
+            })
+            .collect();
+        let pks = schema.fields.iter().filter(|f| f.primary_key).count();
+        assert!(
+            params.is_empty() || pks == 1,
+            "{view} success_url `{spec}` needs one primary key column on `{}` to fill its params",
+            schema.table
+        );
+        Self::Route {
+            name: spec.to_owned(),
+            params,
+        }
+    }
+
+    /// The fields to read back after an insert.
+    fn fields<'a>(
+        &'a self,
+        schema: &'static ModelSchema,
+    ) -> Result<Vec<(&'a str, &'static FieldSchema)>, String> {
+        match self {
+            Self::Path(t) => success_url_fields(t, schema),
+            Self::Route { params, .. } => Ok(params.clone()),
+        }
+    }
+
+    /// The URL with each param's value; a route reverses (and encodes) them.
+    /// A value that turns it off-site (a `{*rest}` of `/evil.example`) is an error.
+    fn fill(&self, values: &[(&str, String)]) -> Result<String, String> {
+        let url = match self {
+            Self::Path(t) => {
+                let mut out = t.clone();
+                for (name, v) in values {
+                    let encoded = crate::http::url_codec::encode_segment(v);
+                    out = out.replace(&format!("{{{name}}}"), &encoded);
+                }
+                out
+            }
+            Self::Route { name, .. } => {
+                let params = values.iter().map(|(k, v)| (*k, v.clone())).collect();
+                crate::http::urls::reverse(name, &params).map_err(|e| e.to_string())?
+            }
+        };
+        same_site(url)
+    }
+
+    /// The redirect after an update or delete, where only the PK is known.
+    fn after_write(&self, pk: &str) -> Response {
+        let url = match self {
+            Self::Path(t) => same_site(substitute_pk(t, pk)),
+            Self::Route { params, .. } => {
+                let values: Vec<_> = params.iter().map(|(k, _)| (*k, pk.to_owned())).collect();
+                self.fill(&values)
+            }
+        };
+        match url {
+            Ok(url) => axum::response::Redirect::to(&url).into_response(),
+            Err(e) => template_error(&format!("success_url: {e}")),
+        }
+    }
+}
+
+/// `url` when it stays on this site; the last check before a `Location`.
+fn same_site(url: String) -> Result<String, String> {
+    crate::http::shortcuts::same_site_url(&url)
+        .ok_or_else(|| format!("`{url}` is not a same-site URL"))
+}
+
+/// The field a `success_url` `{name}` reads: `{pk}` is the primary key, and so
+/// is `{id}` on a model with no `id` field.
+fn placeholder_field(schema: &'static ModelSchema, name: &str) -> Option<&'static FieldSchema> {
+    match name {
+        "pk" => schema.primary_key(),
+        "id" => schema.field("id").or_else(|| schema.primary_key()),
+        _ => schema.field(name),
+    }
 }
 
 /// Where a create goes when its `success_url` cannot be filled: the path
@@ -2588,19 +2746,14 @@ fn success_url_fields<'t>(
 ) -> Result<Vec<(&'t str, &'static crate::core::FieldSchema)>, String> {
     let mut out = Vec::new();
     for name in parse_success_url_placeholders(template) {
-        let field = if name == "pk" {
-            schema.primary_key().ok_or_else(|| {
-                "success_url contains `{pk}` placeholder but the model has no primary key"
-                    .to_owned()
-            })?
-        } else {
-            schema.field(name).ok_or_else(|| {
-                format!(
-                    "success_url placeholder `{{{name}}}` does not match any field on `{}`",
-                    schema.table
-                )
-            })?
-        };
+        let field = placeholder_field(schema, name).ok_or_else(|| match name {
+            "pk" => "success_url contains `{pk}` placeholder but the model has no primary key"
+                .to_owned(),
+            _ => format!(
+                "success_url placeholder `{{{name}}}` does not match any field on `{}`",
+                schema.table
+            ),
+        })?;
         out.push((name, field));
     }
     if !out.is_empty() && schema.primary_key().is_none() {
@@ -2654,7 +2807,7 @@ async fn handle_create_get(
 async fn handle_create_post(
     State(state): State<Arc<FormViewState>>,
     parts: Parts,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
+    crate::http::Form(form): crate::http::Form,
 ) -> Response {
     let form = canonical_form(state.schema, form);
     let (mut columns, mut values, mut errors) = parse_request_form(
@@ -2678,7 +2831,7 @@ async fn handle_create_post(
     match create_insert(
         (&state.pool, &parts),
         state.schema,
-        &state.success_url,
+        &state.success,
         columns,
         values,
     )
@@ -2728,14 +2881,15 @@ fn delete_failed(e: &crate::sql::ExecError) -> Response {
 async fn create_insert(
     (pool, parts): (&Pool, &Parts),
     schema: &'static ModelSchema,
-    success_url: &str,
+    success: &SuccessTarget,
     columns: Vec<&'static str>,
     values: Vec<SqlValue>,
 ) -> Result<String, WriteFailed> {
     let check = WrittenCheck::created(schema, parts).map_err(WriteFailed::Error)?;
     hidden_fk((pool, None, parts), schema, (&columns, &values), None).await?;
     // Placeholders are checked now; their values are read after the write.
-    let fields = success_url_fields(success_url, schema)
+    let fields = success
+        .fields(schema)
         .map_err(|e| WriteFailed::Error(template_error(&e)))?;
     // An audited create needs the new PK for its audit row (#1821).
     let audited_pk = schema
@@ -2778,22 +2932,30 @@ async fn create_insert(
             .map(Some)
     };
     match result {
-        Ok(Some(row)) if !fields.is_empty() => {
-            // The row is saved: a failure here must not 500 into a re-submit.
-            match fill_success_url(pool, success_url, &fields, &insert_q, &row).await {
-                Ok(url) => Ok(url),
-                Err(e) => {
+        Ok(row) => {
+            let values = match row.filter(|_| !fields.is_empty()) {
+                Some(row) => saved_values(pool, &fields, &insert_q, &row).await,
+                None => Ok(Vec::new()),
+            };
+            match (values.and_then(|v| success.fill(&v)), success) {
+                (Ok(url), _) => Ok(url),
+                // The row is saved: a path does not 500 into a re-submit.
+                (Err(e), SuccessTarget::Path(t)) => {
                     tracing::warn!(
                         target: "rustango::template_views",
                         table = schema.table,
                         error = %e,
                         "success_url not filled after the insert; redirecting to its fixed part"
                     );
-                    Ok(success_url_fallback(success_url))
+                    Ok(success_url_fallback(t))
+                }
+                // A name has no fixed part to fall back to.
+                (Err(e), SuccessTarget::Route { name, .. }) => {
+                    let msg = format!("success_url `{name}` not filled after the insert: {e}");
+                    Err(WriteFailed::Error(template_error(&msg)))
                 }
             }
         }
-        Ok(_) => Ok(success_url.to_owned()),
         Err(e) if e.is_unique_violation() => Err(WriteFailed::Refused(
             duplicate_errors(
                 pool,
@@ -3043,7 +3205,7 @@ async fn handle_update_post(
     State(state): State<Arc<FormViewState>>,
     Path(pk): Path<String>,
     parts: Parts,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
+    crate::http::Form(form): crate::http::Form,
 ) -> Response {
     let form = canonical_form(state.schema, form);
     let Some(pk_field) = state.schema.primary_key() else {
@@ -3068,11 +3230,8 @@ async fn handle_update_post(
     let key = pk_or_404!(&state.pool, state.schema, pk_field, &pk);
     let at = (&state.pool, &parts);
     match update_row(at, state.schema, columns, values, (pk_field, key)).await {
-        Ok(0) => (StatusCode::NOT_FOUND, "not found").into_response(),
-        Ok(_) => {
-            let target = substitute_pk(&state.success_url, &pk);
-            axum::response::Redirect::to(&target).into_response()
-        }
+        Ok(0) => not_found(),
+        Ok(_) => state.success.after_write(&pk),
         Err(WriteFailed::Refused(errors)) => {
             state
                 .page()
@@ -3489,6 +3648,28 @@ fn resolve_active_order(
     Ok((resolved, String::new()))
 }
 
+/// Why a ListView filter was refused, as a `400`.
+#[derive(Debug)]
+enum ListFilterError {
+    Nul(crate::query::list_params::NulInValue),
+    Json(String),
+}
+
+impl From<crate::query::list_params::NulInValue> for ListFilterError {
+    fn from(e: crate::query::list_params::NulInValue) -> Self {
+        Self::Nul(e)
+    }
+}
+
+impl std::fmt::Display for ListFilterError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Nul(e) => e.fmt(f),
+            Self::Json(e) => f.write_str(e),
+        }
+    }
+}
+
 /// Build the `WHERE` clause for a [`ListView`] handler from URL
 /// query parameters + the configured `filter_fields` /
 /// `search_fields` allowlists.
@@ -3513,10 +3694,10 @@ fn resolve_active_order(
 /// injection).
 fn build_list_where(
     schema: &'static ModelSchema,
-    filter_fields: &[String],
+    (filter_fields, json_paths): (&[String], &[(String, crate::core::JsonAs)]),
     search_fields: &[String],
     params: &HashMap<String, String>,
-) -> Result<WhereExpr, crate::query::list_params::NulInValue> {
+) -> Result<WhereExpr, ListFilterError> {
     use crate::core::Filter;
     use crate::query::list_params::reject_nul;
 
@@ -3531,6 +3712,17 @@ fn build_list_where(
         // `list_params::is_reserved_list_key` so any drift falls
         // out automatically.
         if crate::query::list_params::is_reserved_list_key(key) {
+            continue;
+        }
+        let built = crate::query::list_params::json_path_filter(
+            schema,
+            json_paths,
+            key,
+            reject_nul(val)?,
+            false,
+        );
+        if let Some(built) = built {
+            predicates.extend(built.map_err(ListFilterError::Json)?);
             continue;
         }
         if !filter_fields.iter().any(|f| f == key) {
@@ -3870,7 +4062,7 @@ async fn coerce_selected_pks(
                 .map_err(|e| e.to_string())
         })
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| (StatusCode::BAD_REQUEST, e).into_response())?;
+        .map_err(bad_request)?;
     crate::sql::stored_keys(pool, schema, pk_field, keys)
         .await
         .map(|keys| keys.into_iter().flatten().collect())
@@ -4820,7 +5012,7 @@ where
 async fn handle_form_view_post<F>(
     State(state): State<Arc<StandaloneFormViewState<F>>>,
     parts: Parts,
-    crate::forms::NulFreeForm(payload): crate::forms::NulFreeForm,
+    crate::http::Form(payload): crate::http::Form,
 ) -> Response
 where
     F: crate::forms::Form,
@@ -4968,11 +5160,11 @@ mod tenant {
         let (parts, body) = req.into_parts();
         let form = match super::read_repeating_form(body).await {
             Ok(f) => f,
-            Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+            Err(e) => return bad_request(e),
         };
         let (action, raws) = match super::parse_bulk_action_form(&form) {
             Ok(v) => v,
-            Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+            Err(e) => return bad_request(e),
         };
         let Some(pk_field) = state.vs.schema.primary_key() else {
             return template_error(&format!(
@@ -5079,16 +5271,12 @@ mod tenant {
             }
             Ok(())
         } else {
-            return (
-                StatusCode::BAD_REQUEST,
-                format!("unknown action `{action}`"),
-            )
-                .into_response();
+            return bad_request(format!("unknown action `{action}`"));
         };
 
         match result {
             Ok(()) => axum::response::Redirect::to(&dispatch_path).into_response(),
-            Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
+            Err(msg) => bad_request(msg),
         }
     }
 
@@ -5134,6 +5322,7 @@ mod tenant {
     #[derive(Clone)]
     pub(super) struct TenantDeleteViewState {
         pub(super) vs: DeleteView,
+        pub(super) success: super::SuccessTarget,
         pub(super) tera: Arc<Tera>,
     }
 
@@ -5171,7 +5360,7 @@ mod tenant {
         Path(pk): Path<String>,
         t: TenantScope,
     ) -> Response {
-        super::delete_submit(&state.vs, t.pool(), &parts, &pk).await
+        super::delete_submit((&state.vs, &state.success), t.pool(), &parts, &pk).await
     }
 
     // ---------- CreateView / UpdateView ----------
@@ -5180,7 +5369,7 @@ mod tenant {
     pub(super) struct TenantFormViewState {
         pub(super) schema: &'static ModelSchema,
         pub(super) template: String,
-        pub(super) success_url: String,
+        pub(super) success: super::SuccessTarget,
         pub(super) fields: Vec<String>,
         pub(super) context_fields: Vec<String>,
         pub(super) tera: Arc<Tera>,
@@ -5214,7 +5403,7 @@ mod tenant {
         State(state): State<Arc<TenantFormViewState>>,
         parts: Parts,
         t: TenantScope,
-        crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
+        crate::http::Form(form): crate::http::Form,
     ) -> Response {
         let form = super::canonical_form(state.schema, form);
         let (mut columns, mut values, mut errors) = super::parse_request_form(
@@ -5235,7 +5424,7 @@ mod tenant {
         let insert = super::create_insert(
             (t.pool(), &parts),
             state.schema,
-            &state.success_url,
+            &state.success,
             columns,
             values,
         );
@@ -5273,7 +5462,7 @@ mod tenant {
         Path(pk): Path<String>,
         parts: Parts,
         t: TenantScope,
-        crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
+        crate::http::Form(form): crate::http::Form,
     ) -> Response {
         let form = super::canonical_form(state.schema, form);
         let Some(pk_field) = state.schema.primary_key() else {
@@ -5298,11 +5487,8 @@ mod tenant {
         let key = pk_or_404!(t.pool(), state.schema, pk_field, &pk);
         let at = (t.pool(), &parts);
         match super::update_row(at, state.schema, columns, values, (pk_field, key)).await {
-            Ok(0) => (StatusCode::NOT_FOUND, "not found").into_response(),
-            Ok(_) => {
-                let target = super::substitute_pk(&state.success_url, &pk);
-                axum::response::Redirect::to(&target).into_response()
-            }
+            Ok(0) => not_found(),
+            Ok(_) => state.success.after_write(&pk),
             Err(super::WriteFailed::Refused(errors)) => {
                 let page = state.page();
                 page.rerender_update(t.pool(), &pk, &form, &errors, &parts)
@@ -5327,6 +5513,30 @@ use tenant::{
 mod tests {
     use super::*;
     use crate::core::FieldType;
+
+    /// A hidden object answers byte for byte like a missing one, in the format.
+    #[cfg(feature = "admin")]
+    #[tokio::test]
+    async fn hidden_and_missing_are_the_same_404() {
+        use crate::auth::object_permissions::Verdict;
+        let body = |r: Response| async move {
+            assert_eq!(r.status(), StatusCode::NOT_FOUND);
+            let tag = r
+                .extensions()
+                .get::<crate::http::error_format::FrameworkError>()
+                .expect("tagged")
+                .0
+                .code()
+                .to_owned();
+            assert_eq!(tag, "not_found");
+            axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap()
+        };
+        let missing = body(verdict(None).unwrap_err()).await;
+        let hidden = body(verdict(Some(Verdict::Hidden)).unwrap_err()).await;
+        let bad_key = body(not_found()).await;
+        assert_eq!(missing, hidden);
+        assert_eq!(missing, bad_key);
+    }
 
     /// No template view serves a table only the admin or its own flow writes.
     #[cfg(feature = "admin")]
@@ -5708,7 +5918,8 @@ mod tests {
     #[test]
     fn build_list_where_empty_params_returns_empty_and() {
         let s = schema_two_fields();
-        let where_clause = build_list_where(s, &["title".into()], &[], &HashMap::new()).unwrap();
+        let where_clause =
+            build_list_where(s, (&["title".into()], &[]), &[], &HashMap::new()).unwrap();
         match where_clause {
             WhereExpr::And(v) => assert!(v.is_empty()),
             other => panic!("expected empty And, got {other:?}"),
@@ -5722,7 +5933,7 @@ mod tests {
         let s = schema_two_fields();
         let mut params = HashMap::new();
         params.insert("title".to_owned(), "Hello".to_owned());
-        let where_clause = build_list_where(s, &["title".into()], &[], &params).unwrap();
+        let where_clause = build_list_where(s, (&["title".into()], &[]), &[], &params).unwrap();
         match where_clause {
             WhereExpr::Predicate(f) => {
                 assert_eq!(f.column, "title");
@@ -5739,7 +5950,7 @@ mod tests {
         let s = schema_two_fields();
         let mut params = HashMap::new();
         params.insert("category".to_owned(), "tech".to_owned()); // not in allowlist
-        let where_clause = build_list_where(s, &["title".into()], &[], &params).unwrap();
+        let where_clause = build_list_where(s, (&["title".into()], &[]), &[], &params).unwrap();
         match where_clause {
             WhereExpr::And(v) => assert!(v.is_empty()),
             other => panic!("expected empty And, got {other:?}"),
@@ -5755,10 +5966,46 @@ mod tests {
         params.insert("page".to_owned(), "2".to_owned());
         params.insert("page_size".to_owned(), "50".to_owned());
         let where_clause =
-            build_list_where(s, &["page".into(), "page_size".into()], &[], &params).unwrap();
+            build_list_where(s, (&["page".into(), "page_size".into()], &[]), &[], &params).unwrap();
         match where_clause {
             WhereExpr::And(v) => assert!(v.is_empty()),
             other => panic!("expected empty And, got {other:?}"),
+        }
+    }
+
+    /// A schema whose `title` field is JSON, for `filter_json_paths`.
+    fn schema_with_json() -> &'static ModelSchema {
+        let base = schema_with_bounds();
+        let mut fields = base.fields.to_vec();
+        fields[1].ty = FieldType::Json;
+        Box::leak(Box::new(ModelSchema {
+            fields: Box::leak(fields.into_boxed_slice()),
+            ..*base
+        }))
+    }
+
+    /// Only a declared JSON path filters, parsed to its type; a bad value is an error.
+    #[test]
+    fn build_list_where_json_paths_match_the_full_path() {
+        use crate::core::JsonAs;
+        let s = schema_with_json();
+        let paths = [("title__n".to_owned(), JsonAs::Number)];
+        let run = |k: &str, v: &str| {
+            let params = HashMap::from([(k.to_owned(), v.to_owned())]);
+            build_list_where(s, (&["title".into()], &paths), &[], &params)
+        };
+        match run("title__n", "5").unwrap() {
+            WhereExpr::And(v) => assert!(matches!(v.as_slice(), [WhereExpr::ExprCompare { .. }])),
+            WhereExpr::ExprCompare { .. } => {}
+            other => panic!("expected a key-path predicate, got {other:?}"),
+        }
+        assert!(run("title__n", "five").is_err());
+        // An undeclared deeper key and a lookup (exact only here) do not filter.
+        for k in ["title__m", "title__n__x", "title__n__gt"] {
+            match run(k, "5").unwrap() {
+                WhereExpr::And(v) => assert!(v.is_empty(), "{k}"),
+                other => panic!("{k}: {other:?}"),
+            }
         }
     }
 
@@ -5769,7 +6016,7 @@ mod tests {
         let s = schema_two_fields();
         let mut params = HashMap::new();
         params.insert("search".to_owned(), "Hello".to_owned());
-        let where_clause = build_list_where(s, &[], &["title".into()], &params).unwrap();
+        let where_clause = build_list_where(s, (&[], &[]), &["title".into()], &params).unwrap();
         match where_clause {
             WhereExpr::Predicate(f) => {
                 assert_eq!(f.column, "title");
@@ -5795,7 +6042,7 @@ mod tests {
         params.insert("search".to_owned(), "world".to_owned()); // search
         let where_clause = build_list_where(
             s,
-            &["title".into()],
+            (&["title".into()], &[]),
             &["title".into(), "score".into()],
             &params,
         )
@@ -5829,7 +6076,7 @@ mod tests {
         let s = schema_two_fields();
         let mut params = HashMap::new();
         params.insert("search".to_owned(), String::new());
-        let where_clause = build_list_where(s, &[], &["title".into()], &params).unwrap();
+        let where_clause = build_list_where(s, (&[], &[]), &["title".into()], &params).unwrap();
         match where_clause {
             WhereExpr::And(v) => assert!(v.is_empty()),
             other => panic!("expected empty And, got {other:?}"),
@@ -6308,7 +6555,7 @@ mod tests {
     }
 
     /// `substitute_pk` is the simpler sibling of
-    /// `fill_success_url` — used by Update/DeleteView where
+    /// `saved_values` — used by Update/DeleteView where
     /// the PK is already in scope from the URL.
     #[test]
     fn substitute_pk_replaces_placeholder() {
@@ -6384,6 +6631,119 @@ mod tests {
         let err = success_url_fields("/posts/{nope}", s).unwrap_err();
         assert!(err.contains("`{nope}`"), "got: {err}");
         assert!(err.contains("posts"), "got: {err}");
+    }
+
+    crate::register_url!("__test_tv_post", "/p/{id}");
+    crate::register_url!("__test_tv_post_title", "/p/{pk}/{title}");
+
+    /// A path stays a path; anything else must be a registered name.
+    #[test]
+    fn success_target_reads_a_path_or_a_name() {
+        let s = schema_two_fields();
+        let path = SuccessTarget::new("/posts/{pk}", s, "CreateView", false);
+        assert!(matches!(path, SuccessTarget::Path(ref p) if p == "/posts/{pk}"));
+        let route = SuccessTarget::new("__test_tv_post_title", s, "CreateView", false);
+        let fields = route.fields(s).unwrap();
+        let cols: Vec<_> = fields.iter().map(|(k, f)| (*k, f.column)).collect();
+        assert_eq!(cols, vec![("pk", "id"), ("title", "title")]);
+        let values = [("pk", "7".to_owned()), ("title", "a b/c".to_owned())];
+        assert_eq!(route.fill(&values).unwrap(), "/p/7/a%20b%2Fc");
+    }
+
+    #[test]
+    #[should_panic(expected = "no URL registered for name `__test_tv_nope`")]
+    fn success_target_refuses_an_unknown_name() {
+        SuccessTarget::new("__test_tv_nope", schema_two_fields(), "CreateView", false);
+    }
+
+    #[test]
+    #[should_panic(expected = "is no same-site path: no URL registered")]
+    fn success_target_refuses_an_off_site_url() {
+        assert!(crate::http::shortcuts::same_site_url("//evil.example/x").is_none());
+        SuccessTarget::new("//evil.example/x", schema_two_fields(), "CreateView", false);
+    }
+
+    /// A control character after `./` would panic `Redirect::to` on every POST.
+    #[test]
+    #[should_panic(expected = "is no same-site path")]
+    fn success_target_refuses_a_control_character() {
+        assert!(crate::http::shortcuts::same_site_url("./\tx").is_none());
+        SuccessTarget::new("./\tx", schema_two_fields(), "UpdateView", true);
+    }
+
+    crate::register_url!("__test_tv_rest", "/{*title}");
+
+    /// A catch-all value that starts with `/` would leave the site.
+    #[test]
+    fn a_filled_url_that_leaves_the_site_is_an_error() {
+        let s = schema_two_fields();
+        let t = SuccessTarget::new("__test_tv_rest", s, "CreateView", false);
+        let err = t
+            .fill(&[("title", "/evil.example/x".to_owned())])
+            .unwrap_err();
+        assert!(err.contains("not a same-site URL"), "{err}");
+        assert_eq!(t.fill(&[("title", "a/b".to_owned())]).unwrap(), "/a/b");
+    }
+
+    /// An all-dot value is no dot segment.
+    #[test]
+    fn a_dot_value_stays_one_segment() {
+        let s = schema_two_fields();
+        let path = SuccessTarget::new("/p/{title}", s, "CreateView", false);
+        assert_eq!(
+            path.fill(&[("title", "..".to_owned())]).unwrap(),
+            "/p/%2E%2E"
+        );
+        let route = SuccessTarget::new("__test_tv_post_title", s, "CreateView", false);
+        let values = [("pk", "1".to_owned()), ("title", ".".to_owned())];
+        assert_eq!(route.fill(&values).unwrap(), "/p/1/%2E");
+        let resp = SuccessTarget::new("/p/{pk}", s, "UpdateView", true).after_write("..");
+        assert_eq!(resp.headers()["location"], "/p/%2E%2E");
+    }
+
+    /// `{id}` in an update path is the key, as on a name.
+    #[test]
+    fn update_path_fills_id_with_the_pk() {
+        let t = SuccessTarget::new("/p/{id}/edit", schema_two_fields(), "UpdateView", true);
+        assert_eq!(t.after_write("7").headers()["location"], "/p/7/edit");
+    }
+
+    /// A name's params need exactly one key column.
+    #[test]
+    #[should_panic(expected = "needs one primary key column")]
+    fn success_target_refuses_a_composite_key() {
+        let s = schema_two_fields();
+        let mut fields = s.fields.to_vec();
+        fields[1].primary_key = true;
+        let fields: &'static [FieldSchema] = Box::leak(fields.into_boxed_slice());
+        let two: &'static ModelSchema = Box::leak(Box::new(ModelSchema { fields, ..*s }));
+        SuccessTarget::new("__test_tv_post", two, "UpdateView", true);
+    }
+
+    /// The stored path is the checked one, trimmed.
+    #[test]
+    fn success_target_stores_the_checked_path() {
+        let t = SuccessTarget::new(" /posts ", schema_two_fields(), "CreateView", false);
+        assert!(matches!(t, SuccessTarget::Path(ref p) if p == "/posts"));
+    }
+
+    /// After an update only the URL's PK is known.
+    #[test]
+    #[should_panic(expected = "`{title}` must be `{pk}` or `{id}`")]
+    fn update_success_target_takes_only_the_pk() {
+        SuccessTarget::new(
+            "__test_tv_post_title",
+            schema_two_fields(),
+            "UpdateView",
+            true,
+        );
+    }
+
+    #[test]
+    fn update_success_target_fills_the_pk_by_name() {
+        let t = SuccessTarget::new("__test_tv_post", schema_two_fields(), "UpdateView", true);
+        let resp = t.after_write("4 2");
+        assert_eq!(resp.headers()["location"], "/p/4%202");
     }
 
     /// An unfilled `success_url` falls back to its fixed part, never a 500.

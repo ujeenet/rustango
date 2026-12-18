@@ -15,8 +15,9 @@ use std::path::{Path, PathBuf};
 mod test_mods;
 use test_mods::{block_end, without_test_mods};
 
-/// The call that makes a builder decided.
-const DECIDED: &str = "require_decided(";
+/// The calls that make a builder decided: the check, or its non-panicking
+/// twin for surfaces mounted while serving.
+const DECIDED: &[&str] = &["require_decided(", "access::decided("];
 
 /// `(file under src/, impl type or "", fn, why it needs no decision)`.
 const EXEMPT: &[(&str, &str, &str, &str)] = &[
@@ -487,7 +488,7 @@ fn analyze(src: &str) -> BTreeMap<(String, String), bool> {
     // Same-file `(impl, fn)`s that reach the decision, to a fixed point. A
     // bare call resolves to a free fn, `self.` / `Self::` to the caller's impl.
     let reaches = |b: &str, ty: &str, decided: &BTreeSet<(&str, &str)>| {
-        b.contains(DECIDED)
+        DECIDED.iter().any(|d| b.contains(d))
             || decided.iter().any(|&(dty, dname)| {
                 (dty.is_empty() && calls(b, dname, Via::Free))
                     || (!dty.is_empty() && dty == ty && calls(b, dname, Via::Own))

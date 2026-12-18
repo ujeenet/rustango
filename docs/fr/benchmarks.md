@@ -19,7 +19,77 @@ Articles avec graphiques (en anglais) :
 [Benchmark Round 2: Rust, Go and the Rust Frameworks, Profiled](https://im-fullstack.dev/blog/benchmark-round-2-rust-go-rust-frameworks-profiled)
 et [campagne 1](https://im-fullstack.dev/blog/fair-benchmark-rust-go-python-laravel-wordpress).
 
-> **Quelle version de Rustango.** Les deux manches ont tourné avec Rustango 0.60.x (sqlx 0.8, Tera 1). La version actuelle, 0.95.0, utilise sqlx 0.9 et Tera 2 et n'a pas été mesurée de nouveau : lisez les chiffres comme un repère, pas comme ses valeurs.
+> **Quelle version de Rustango.** Les deux manches ont tourné avec Rustango 0.60.x (sqlx 0.8, Tera 1). Les versions suivantes n'ont pas été remesurées sur le blog : lisez ces chiffres comme un repère. La section suivante mesure 0.96.0 et 0.97.0 sur un autre banc.
+
+## 0.97.0 face à Laravel for Rust 0.4.0
+
+Un second banc, lancé les 16 et 17 décembre 2026, compare Rustango 0.96.0,
+Rustango 0.97.0 et [Laravel for Rust](https://github.com/laravel/rust) 0.4.0
+sur de petits points d'accès JSON :
+
+| Point d'accès | Fait |
+|---|---|
+| `plaintext` | `Hello, World!` en texte, sans base de données |
+| `json` | `{"message": "Hello, World!"}`, sans base de données |
+| `db` | une ligne par une clé primaire aléatoire |
+| `queries` | 20 lignes, une requête chacune |
+| `list` | 50 lignes d'une catégorie aléatoire, triées par score |
+| `create` | insère une ligne depuis un corps JSON et la renvoie |
+| `session` | lit l'utilisateur connecté depuis un cookie de session, puis charge sa ligne |
+
+**Méthode.**
+
+- Hôte : Apple M3 Pro. Le générateur de charge (`oha`) tourne sur la même
+  machine ; les passes des applications alternent.
+- 64 connexions, 2 passes × 10 s par point d'accès et par application, après
+  un court échauffement ; les tableaux donnent la médiane. Seules les
+  réponses 2xx comptent.
+- PostgreSQL 16 et MySQL 8.4 dans Docker ; SQLite dans un fichier local.
+- 4 threads Tokio par application et un pool de 16 connexions (SQLite : la
+  valeur par défaut de Rustango).
+- Le banc compile les deux applications en mode release, remplit une base
+  pour les deux, vérifie la forme de chaque réponse avant de mesurer et écrit
+  un fichier de résultats par passe.
+- La machine n'était pas entièrement au repos : comptez environ ±3 % de
+  bruit.
+
+### PostgreSQL : requêtes par seconde (plus haut est meilleur)
+
+| Point d'accès | 0.96.0 | 0.97.0 | Laravel for Rust |
+|---|--:|--:|--:|
+| plaintext | 165 643 | 196 230 | 190 296 |
+| json | 167 793 | 193 430 | 194 002 |
+| db | 11 422 | 21 311 | 21 343 |
+| queries | 598 | 1 158 | 1 113 |
+| list | 10 405 | 17 200 | 17 492 |
+| create | 10 530 | 16 273 | 16 173 |
+| session | 3 945 | 7 210 | 6 713 |
+
+Mémoire (RSS) sous charge : 19–25 Mio pour 0.97.0, 23–32 Mio pour Laravel for
+Rust.
+
+### MySQL : Rustango 0.96.0 → 0.97.0, requêtes par seconde
+
+| Point d'accès | 0.96.0 | 0.97.0 |
+|---|--:|--:|
+| db | 10 715 | 20 315 |
+| queries | 557 | 1 092 |
+| list | 8 731 | 12 347 |
+| create | 7 012 | 6 739 |
+
+Sous MySQL, `create` est limité par la synchronisation disque d'InnoDB à chaque commit, pas par
+l'application.
+
+### SQLite : Rustango 0.96.0 → 0.97.0, requêtes par seconde
+
+| Point d'accès | 0.96.0 | 0.97.0 |
+|---|--:|--:|
+| db | 90 504 | 133 879 |
+| queries | 7 886 | 14 154 |
+| list | 5 241 | 57 085 |
+| create | 15 604 | 29 007 |
+
+---
 
 ## Résumé
 
@@ -328,7 +398,12 @@ de base de données dans chaque worker, pas une fois pour tous les workers.**
 Deux coûts apparaissent dans chaque application Rust : le rendu Tera
 (environ 18 à 20 % du CPU sur les pages non cachées) et malloc de la glibc
 (environ 12 %). Un allocateur plus rapide comme mimalloc ou jemalloc pourrait
-réduire le second ; ce n'est pas testé.
+réduire le second.
+Le binaire serveur des projets créés par `cargo rustango new` utilise mimalloc via la feature
+`mimalloc`, active par défaut ; retirez-la de `default` pour l'allocateur système.
+Sur une mesure macOS bruitée, elle réduit le CPU par requête plaintext/JSON
+d'environ 17 % (21 à 17,5 µs) pour 2 à 3 Mio de RSS en plus. Le gain sous Linux (glibc) n'est pas
+encore mesuré.
 
 ### Runtimes interprétés (campagne 1)
 

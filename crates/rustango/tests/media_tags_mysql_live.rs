@@ -37,7 +37,7 @@ fn live_lock() -> &'static Mutex<()> {
 
 async fn manager_or_skip() -> Option<(MediaManager, Pool)> {
     let url = std::env::var("MYSQL_TEST_URL").ok()?;
-    let p = sqlx::MySqlPool::connect(&url)
+    let p = rustango::sql::MySqlPool::connect(&url)
         .await
         .expect("connect to MYSQL_TEST_URL");
 

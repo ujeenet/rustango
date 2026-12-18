@@ -112,14 +112,18 @@ champs de `Config` :
 | `refresh_per_minute` | `30` | rafraîchissements par utilisateur et par minute dans ce processus ; au-delà un 429 ; `0` le désactive |
 | `session_secret` | `None` | clé de signature explicite au lieu de `RUSTANGO_SESSION_SECRET` |
 | `jti_store` | `None` | magasin de révocation ; `None` est un `DbJtiStore` sur le registre de la requête |
+| `issuer` | `None` | `iss` écrit dans chaque token et exigé à la vérification |
+| `audience` | `None` | `aud` écrit dans chaque token et exigé à la vérification |
 | `extra_claims` | `None` | hook qui ajoute des claims aux deux tokens au login et à chaque rafraîchissement |
 
 `extra_claims` reçoit un `ClaimsContext` (`user_id`, `username`,
 `is_superuser`, `tenant_slug`). Renvoyer un nom réservé (`sub`, `exp`, `iat`,
-`jti`, `typ`, `kind`) fait échouer le login en `500` ; `tenant`, `org_id`,
+`jti`, `typ`, `iss`, `aud`, `kind`) fait échouer le login en `500` ; `tenant`, `org_id`,
 `pwf`, `sat` et `fam` appartiennent au routeur. Avec la fonctionnalité `config`,
-`Config::with_jwt_settings(&settings.auth.jwt)` lit `access_ttl_secs` et
-`refresh_ttl_secs` depuis `[auth.jwt]`. Cette section n'a pas d'autres clés.
+`Config::with_jwt_settings(&settings.auth.jwt)` lit `access_ttl_secs`,
+`refresh_ttl_secs`, `issuer` et `audience` depuis `[auth.jwt]`. Cette section
+n'a pas d'autres clés. Un `JwtBackend` que vous construisez prend aussi
+`with_issuer` / `with_audience`.
 
 Les endpoints s'exécutent dans le contexte du tenant, montez-les donc dans une
 application tenancy. Pour un type de base tenant autre que celui par défaut,
@@ -365,7 +369,7 @@ coûte donc aucun aller-retour.
 
 Intégrez `roles` / `scope` directement dans le token pour que la
 vérification ne nécessite aucune consultation de BD. Les noms que le framework
-écrit et auxquels il se fie (`sub`, `exp`, `iat`, `jti`, `typ`, `tenant`,
+écrit et auxquels il se fie (`sub`, `exp`, `iat`, `jti`, `typ`, `iss`, `aud`, `tenant`,
 `org_id`, `kind`, `pwf`, `sat`, `fam`) sont rejetés avec
 `JwtIssueError::ReservedClaim`. Pour lier un token à un tenant, utilisez
 `issue_pair_for_tenant(user_id, &tenant, custom)` ou `issue_access_for_tenant` :

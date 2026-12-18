@@ -10,14 +10,14 @@
 #![allow(irrefutable_let_patterns)]
 
 use rustango::mcp::{list_tools, McpAgent};
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::Pool;
 use rustango::tenancy::{
     create_agent, create_skill, grant_skill, list_skills, resolve_agent_grants, revoke_skill, Agent,
 };
 
 async fn pool() -> Pool {
     let pool = Pool::Sqlite(
-        sqlx::SqlitePool::connect("sqlite::memory:")
+        rustango::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite"),
     );

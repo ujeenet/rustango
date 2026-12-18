@@ -433,6 +433,7 @@ bien qu'un seul fichier sert chaque tenant. Changer le `schema` d'un modèle
 | `MV2-E035` | Un fichier qui place (ou déplace) une table, chargé pour une base SQLite, ou un fichier `every_database` qui le fait. |
 | `MV2-E036` | Un modèle placé que la règle ne peut pas servir : un `schema` absent de sa map, un modèle géré sur un nom partagé, une FK vers un nom partagé, ou un projet tenancy sans règle. |
 | `MV2-E037` | Un `create_table` ou `move_table` vers un schéma qui détient déjà un nom nécessaire (la table ; sur Postgres sa clé, sa séquence et ses index ; sur MySQL ses checks et FK), ou un déplacement MySQL d'une table avec triggers. Refusé avant toute instruction. |
+| `MV2-E038` | MySQL seulement : un `raw_sql` en attente qui crée un trigger ou une fonction, lancé par un login sans `SUPER` alors que `@@log_bin` est actif et `log_bin_trust_function_creators` inactif (l'erreur 1419 du serveur). Rien ne s'exécute. Correction : `SET PERSIST log_bin_trust_function_creators = ON` (sur RDS ou Azure, le groupe de paramètres géré), ou lancer avec un login qui a `SUPER`. |
 
 ## Réglages `[migrate]`
 

@@ -126,7 +126,7 @@ async fn purge_deletes_the_tenants_media_objects() {
     let dir = tempfile::tempdir().unwrap();
     let path = |n: &str| dir.path().join(n);
     let url = |n: &str| format!("sqlite://{}?mode=rwc", path(n).display());
-    let registry = rustango::sql::sqlx::SqlitePool::connect(&url("reg.db"))
+    let registry = rustango::sql::SqlitePool::connect(&url("reg.db"))
         .await
         .unwrap();
     let reg = Pool::Sqlite(registry.clone());
@@ -1026,7 +1026,7 @@ async fn schema_purge_refuses_a_reserved_schema() {
         .unwrap();
     let url = rustango::testkit::matrix::Backend::Postgres.url().unwrap();
     let private =
-        rustango::sql::sqlx::PgPool::connect(&format!("{}/{db}", url.rsplit_once('/').unwrap().0))
+        rustango::sql::PgPool::connect(&format!("{}/{db}", url.rsplit_once('/').unwrap().0))
             .await
             .unwrap();
     let registry = Pool::from(private.clone());
@@ -1093,7 +1093,7 @@ where
         .unwrap();
     let url = rustango::testkit::matrix::Backend::Postgres.url().unwrap();
     let private =
-        rustango::sql::sqlx::PgPool::connect(&format!("{}/{db}", url.rsplit_once('/').unwrap().0))
+        rustango::sql::PgPool::connect(&format!("{}/{db}", url.rsplit_once('/').unwrap().0))
             .await
             .unwrap();
     let registry = Pool::from(private.clone());

@@ -13,7 +13,7 @@ use rustango::orm::signals::migrate::{
     clear_all, connect_post_migrate, connect_pre_migrate, receiver_count, PostMigrateContext,
     PreMigrateContext,
 };
-use rustango::sql::{sqlx, Auto, Pool};
+use rustango::sql::{Auto, Pool};
 use rustango::Model;
 use tokio::sync::Mutex;
 
@@ -38,7 +38,7 @@ pub struct Widget {
 }
 
 async fn fresh_pool() -> Pool {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     Pool::Sqlite(sq)

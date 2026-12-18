@@ -51,7 +51,7 @@ use tracing::{info, warn};
 
 use crate::core::Column as _;
 #[cfg(feature = "postgres")]
-use crate::sql::sqlx::PgPool;
+use crate::sql::PgPool;
 
 use super::error::TenancyError;
 use super::pools::TenantPools;
@@ -1546,9 +1546,7 @@ mod schema_pool_tests {
         let Ok(url) = std::env::var("DATABASE_URL") else {
             return;
         };
-        let pg = crate::sql::sqlx::PgPool::connect(&url)
-            .await
-            .expect("registry");
+        let pg = crate::sql::PgPool::connect(&url).await.expect("registry");
         let s = format!("origin_{}", std::process::id());
         let q = crate::sql::quote_with(&s, '"');
         let _ = crate::testkit::sql::query(&format!("DROP SCHEMA IF EXISTS {q} CASCADE"))
@@ -1606,9 +1604,7 @@ mod schema_pool_tests {
         let Ok(url) = std::env::var("DATABASE_URL") else {
             return;
         };
-        let pg = crate::sql::sqlx::PgPool::connect(&url)
-            .await
-            .expect("registry");
+        let pg = crate::sql::PgPool::connect(&url).await.expect("registry");
         let s = format!("origin_v2_{}", std::process::id());
         let q = crate::sql::quote_with(&s, '"');
         let _ = crate::testkit::sql::query(&format!("DROP SCHEMA IF EXISTS {q} CASCADE"))

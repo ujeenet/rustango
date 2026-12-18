@@ -16,7 +16,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use rustango::migrate::{
     self, file, Migration, Operation, SchemaChange, SchemaSnapshot, TableSnapshot,
 };
-use rustango::sql::sqlx::{PgPool, Row};
+use rustango::sql::sqlx::Row;
+use rustango::sql::PgPool;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 const LEDGER: &str = "__rustango_migrations__";

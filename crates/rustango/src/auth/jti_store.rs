@@ -155,6 +155,26 @@ pub trait JtiStore: Send + Sync {
     }
 }
 
+impl crate::weak_store::Backing for dyn JtiStore + '_ {
+    fn weakness(&self) -> Option<crate::weak_store::Weakness> {
+        self.is_process_local()
+            .then_some(crate::weak_store::Weakness::ProcessLocal)
+    }
+}
+
+/// Panic on the prod tier when `store` keeps revocations in one process;
+/// `who` names the entry point. Every path that takes a store calls this.
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+pub(crate) fn require_shared_store(store: &dyn JtiStore, who: &str) {
+    if let Err(e) = crate::weak_store::require_shared(
+        crate::weak_store::SecurityStore::JtiStore,
+        store,
+        &crate::env::Tier::current(),
+    ) {
+        panic!("{who}: {e}");
+    }
+}
+
 /// In-process JTI store, for one process only. Its entries are lost on
 /// restart and not shared with other processes, so a revoked `jti` can
 /// still be replayed there.

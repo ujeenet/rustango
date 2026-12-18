@@ -24,7 +24,7 @@ use rustango::tenancy::{
 use tower::ServiceExt as _;
 
 async fn registry() -> Pool {
-    let pool: Pool = sqlx::sqlite::SqlitePoolOptions::new()
+    let pool: Pool = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
@@ -259,7 +259,9 @@ async fn authority_keys_the_page_without_a_host_header() {
 async fn server_builder_keys_the_page_on_the_tenant() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let sq = sqlx::SqlitePool::connect(&url).await.expect("connect");
+    let sq = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .expect("connect");
     let pool = Pool::Sqlite(sq.clone());
     rustango::testkit::create_tables_for::<Org>(&pool)
         .await

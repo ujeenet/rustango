@@ -26,16 +26,16 @@ One `#[derive(Model)]` is the whole contract — from it Rustango emits typed qu
 ```toml
 [dependencies]
 # Postgres (default)
-rustango = "0.96"
+rustango = "0.97"
 
 # SQLite — file-backed or in-memory
-rustango = { version = "0.96", default-features = false, features = ["sqlite", "tenancy", "admin", "manage"] }
+rustango = { version = "0.97", default-features = false, features = ["sqlite", "tenancy", "admin", "manage"] }
 
 # MySQL 8+
-rustango = { version = "0.96", default-features = false, features = ["mysql", "tenancy", "admin", "manage"] }
+rustango = { version = "0.97", default-features = false, features = ["mysql", "tenancy", "admin", "manage"] }
 ```
 
-Every capability is a cargo feature you can turn off. Renaming the dep works too — `#[derive(Model)]` resolves the crate root via `proc-macro-crate`, so `orm = { package = "rustango", version = "0.96" }` needs no extra wiring.
+Every capability is a cargo feature you can turn off. Renaming the dep works too — `#[derive(Model)]` resolves the crate root via `proc-macro-crate`, so `orm = { package = "rustango", version = "0.97" }` needs no extra wiring.
 
 **Moving between versions?** Rustango is `0.x`, so a minor bump is allowed to break things and several have. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) has the per-version notes and a checklist — including the two that bite regardless of version: a session secret that can stop a booting app, and a generated system migration that has to reach production.
 
@@ -317,7 +317,7 @@ Everything else is a cargo feature.
 `default` is `postgres` plus the ORM, admin, config, serializers, `manage`,
 `runserver`, template views and email. `features = ["batteries"]` turns on
 the rest of the list below except the ones you opt into by name: `mysql`, `sqlite`, `tenancy`,
-`csrf`, `sso`, `admin-sso`, `passkey`, `cache-redis`, `cache-page`,
+`csrf`, `sso`, `admin-sso`, `admin-staff`, `passkey`, `cache-redis`, `cache-page`,
 `email-smtp`, `mcp`, `testkit` and `test_utils`.
 
 **Backends** — pick one; every framework surface works the same on all three.
@@ -375,6 +375,7 @@ the rest of the list below except the ones you opt into by name: `mysql`, `sqlit
 |---|---|
 | `admin` | The auto-admin site. |
 | `admin-sso` | OIDC single sign-on for admins. |
+| `admin-staff` | Admin logins for staff, limited by roles. |
 
 **Auth & security**
 

@@ -107,9 +107,7 @@ async fn engine_v2_refuses_a_placed_file_on_sqlite() {
     let pool = rustango::sql::Pool::connect(&url).await.unwrap();
     let e = dbmigrate(&pool, &dir, "apply").await.unwrap_err();
     assert!(e.contains("MV2-E035"), "{e}");
-    let lite = rustango::sql::sqlx::SqlitePool::connect(&url)
-        .await
-        .unwrap();
+    let lite = rustango::sql::SqlitePool::connect(&url).await.unwrap();
     let tables: Vec<(String,)> =
         rustango::sql::sqlx::query_as("SELECT name FROM sqlite_master WHERE name = 'sai_far'")
             .fetch_all(&lite)
@@ -127,9 +125,7 @@ async fn engine_v2_fleet_runs_beside_a_model_in_another_database() {
         "sqlite:{}?mode=rwc",
         tmp.path().join("reg.sqlite").display()
     );
-    let pool = rustango::sql::sqlx::SqlitePool::connect(&url)
-        .await
-        .unwrap();
+    let pool = rustango::sql::SqlitePool::connect(&url).await.unwrap();
     rustango::server::Builder::<rustango::sql::sqlx::Sqlite>::from_pool(pool, url, "localhost")
         .migrate(&dir)
         .await
@@ -200,9 +196,7 @@ fn engine_v2_boot_migrates_and_serves_beside_a_placed_model() {
         .unwrap()
         .block_on(async {
             let url = format!("sqlite:{}", db.display());
-            let lite = rustango::sql::sqlx::SqlitePool::connect(&url)
-                .await
-                .unwrap();
+            let lite = rustango::sql::SqlitePool::connect(&url).await.unwrap();
             rustango::sql::sqlx::query_as("SELECT name FROM sqlite_master WHERE name = 'sai_near'")
                 .fetch_all(&lite)
                 .await

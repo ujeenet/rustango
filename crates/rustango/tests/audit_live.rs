@@ -37,7 +37,7 @@ pub struct AuditedPost {
     pub body: String,
 }
 
-async fn setup_post(pool: &sqlx::PgPool) {
+async fn setup_post(pool: &rustango::sql::PgPool) {
     let _ = sqlx::query(r#"DROP TABLE IF EXISTS "rustango_audit_post""#)
         .execute(pool)
         .await;
@@ -59,16 +59,16 @@ fn lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        sqlx::PgPool::connect(&url)
+        rustango::sql::PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
 }
 
-async fn reset(pool: &sqlx::PgPool) {
+async fn reset(pool: &rustango::sql::PgPool) {
     sqlx::query(r#"DROP TABLE IF EXISTS "rustango_audit_log" CASCADE"#)
         .execute(pool)
         .await
@@ -309,7 +309,7 @@ pub struct AuditedPaper {
     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-async fn setup_paper(pool: &sqlx::PgPool) {
+async fn setup_paper(pool: &rustango::sql::PgPool) {
     let _ = sqlx::query(r#"DROP TABLE IF EXISTS "rustango_audit_paper""#)
         .execute(pool)
         .await;
@@ -714,7 +714,7 @@ fn audit_source_token_is_stable() {
 
 /// Rolled-back transactions in `db` once none of its backends remain:
 /// a backend flushes its stats on exit, before it leaves `pg_stat_activity`.
-async fn settled_rollbacks(admin: &sqlx::PgPool, db: &str) -> i64 {
+async fn settled_rollbacks(admin: &rustango::sql::PgPool, db: &str) -> i64 {
     let mut live: i64 = -1;
     for _ in 0..100 {
         live = sqlx::query_scalar("SELECT COUNT(*) FROM pg_stat_activity WHERE datname = $1")

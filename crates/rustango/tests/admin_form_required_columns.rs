@@ -48,3 +48,17 @@ async fn a_read_only_table_is_not_refused() {
         .read_only(["adm_omit_post"])
         .build();
 }
+
+/// Fixed perms that cannot add to the table build, as they did before.
+#[tokio::test]
+async fn fixed_perms_without_add_are_not_refused() {
+    let _ = Builder::new(pool().await)
+        .with_user_perms(["adm_omit_post.view".to_owned()])
+        .build();
+}
+
+#[tokio::test]
+async fn fixed_perms_with_add_are_refused() {
+    let builder = Builder::new(pool().await).with_user_perms(["adm_omit_post.add".to_owned()]);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| builder.build())).is_err());
+}

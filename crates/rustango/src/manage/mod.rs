@@ -56,6 +56,8 @@
 //! ```
 
 #[cfg(feature = "manage")]
+pub(crate) mod app_services;
+#[cfg(feature = "manage")]
 pub(crate) mod boot_gate;
 // The migrate CLI dispatcher. `migrate::run` takes a `&crate::sql::Pool`
 // and routes each verb to its companion in `crate::migrate::runner`.
@@ -68,6 +70,8 @@ mod exit;
 pub mod migrate;
 #[cfg(feature = "manage")]
 mod serve_args;
+#[cfg(feature = "manage")]
+pub(crate) mod workers;
 
 #[cfg(feature = "manage")]
 pub use cli::*;
@@ -78,3 +82,5 @@ pub use command::{CommandContext, CommandError, CommandFuture};
 pub use command::{CommandEntry, __command_future};
 #[cfg(feature = "manage")]
 pub use exit::exit_code;
+#[cfg(feature = "manage")]
+pub use workers::{JobsUnderTenancy, SchedulerUnderTenancy, WorkersError};

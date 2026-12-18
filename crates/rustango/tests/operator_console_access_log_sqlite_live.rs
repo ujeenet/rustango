@@ -47,7 +47,9 @@ fn assert_one_redacted(lines: &[String]) {
 async fn built(observability: Option<Option<AccessLogLayer>>) -> (axum::Router, tempfile::TempDir) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+    let pool = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .expect("connect");
     let mut b = Builder::from_pool(pool, url, "localhost");
     if let Some(layer) = observability {
         b = b.observability(layer);

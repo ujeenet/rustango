@@ -381,16 +381,60 @@ das mit zwei Aufrufen. Siehe
 
 ### Ein Job, der die Datenbank liest
 
-In `main.rs` kann ein Job den Datenbank-Pool des Servers nicht halten. `Cli` öffnet
-diesen Pool erst, wenn der Server startet, und das ist nach dem Bau deiner Queue.
-Du hast zwei Möglichkeiten:
+`Cli::jobs` baut die Queue, sobald `runserver` die Datenbank migriert hat, so dass
+ein Job den Pool des Servers halten kann. Der Builder bekommt ein `JobsInit`: den
+Pool, den einen Mailer der App (`Cli::mailer`, sonst `[mail] backend`), die
+Einstellungen und den Tier. `Cli` startet die Queue, gibt sie Handlern als
+`Extension<Arc<DatabaseJobQueue>>` und ruft ihr `shutdown()` nach dem Drain auf,
+vor `on_shutdown`:
 
-- Lege die Daten ins Payload, so wie `WelcomeEmail` die Adresse. Der Handler kann
-  die Datenbank lesen: Eine mit `nest_with` eingehängte Route bekommt den Pool,
-  wie in [Erste Schritte, Schritt 12b](getting-started.md#12b-die-routen-einhängen).
-- Lass den Job in einem [Worker-Prozess](#ein-dedizierter-worker-prozess-produktion)
-  laufen. Er öffnet seinen eigenen Pool, und `register_with` kann den Pool neben
-  dem Mailer halten.
+```rust
+// src/main.rs
+use myblog::blog::models::Post;
+use myblog::welcome_email::WelcomeEmail;
+use rustango::email::Email;
+use rustango::jobs::{DatabaseJobQueue, JobError, JobRegistry, JobsInitError};
+use rustango::sql::FetcherPool;
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    rustango::manage::Cli::new()
+        .with_settings_from_env() // [mail] backend builds the app's one mailer
+        // Runs once the database is migrated, with the server's pool.
+        .jobs(|init| async move {
+            DatabaseJobQueue::ensure_table(init.pool()).await?;
+            let queue = DatabaseJobQueue::with_workers(init.pool().clone(), 4);
+            let pool = init.pool().clone();
+            let mailer = init.mailer().cloned()
+                .ok_or_else(|| JobsInitError::other("set [mail] backend"))?;
+            queue
+                .register_with(move |job: WelcomeEmail, _ctx| {
+                    let (pool, mailer) = (pool.clone(), mailer.clone());
+                    async move {
+                        let posts = Post::objects()
+                            .fetch(&pool)
+                            .await
+                            .map_err(|e| JobError::Retryable(e.to_string()))?;
+                        Email::new()
+                            .to(job.to)
+                            .subject("Welcome")
+                            .body(format!("There are {} posts waiting for you.", posts.len()))
+                            .send(&*mailer)
+                            .await
+                            .map_err(|e| JobError::Retryable(e.to_string()))
+                    }
+                })
+                .await;
+            Ok(queue)
+        })
+        .run()
+        .await
+}
+```
+`Cli::jobs` ist für eine App mit einer Datenbank: mit `Cli::tenancy()` wird es
+abgelehnt (`JobsUnderTenancy`), weil seine Job-Tabelle in der Registry läge, in
+die Worker nie schreiben. Für Arbeit in der Datenbank jedes Tenants nimm
+[`Cli::tenant_jobs`](#jobs-unter-multi-tenancy). Auf dem Prod-Tier stoppt ein
+`console`- oder `memory`-Mailer den Start.
 
 ---
 
@@ -406,6 +450,46 @@ Queue**; es gibt keinen separaten Worker-Befehl.
 cargo run                 # starts the server AND the in-process workers
 cargo run -- make:job WelcomeEmail   # scaffold a new job type
 ```
+
+### `run-workers`, dasselbe Binary ohne HTTP
+
+Ein Binary, das seine Queue mit `Cli::jobs` (oder `Cli::tenant_jobs` mit
+`Cli::tenancy()`) und, ohne Tenancy, seinen Scheduler mit `Cli::scheduler`
+registriert, kann nur diese laufen lassen:
+
+```bash
+cargo run -- run-workers
+```
+
+Es nimmt keine Flags. Es migriert nie: Es wartet, bis die Datenbank (unter
+Tenancy die Registry und jeder Tenant) jede Migration dieses Binarys hat, startet
+dann die Queue und den Scheduler und bindet keinen Port. Das braucht ein Projekt
+mit Engine v2; auf Engine v1, oder um das Warten zu überspringen, setze
+`[migrate] boot = "off"`. `[migrate] database_url` wird für das Warten wie beim
+Start genutzt. Die Hooks `seed` und `before_serve` laufen nicht. Es loggt jede
+Minute `workers running` auf `rustango::workers`. Es schreibt nichts in die
+Registry: Die Startprüfungen, die es ausführt, lesen nur.
+
+Bei SIGTERM stoppt es den Scheduler, dann die Queue oder Queues (laufende Jobs
+enden innerhalb der Shutdown-Frist der Queue), dann führt es `on_shutdown` aus.
+Ohne registrierte Queue und ohne Scheduler endet es mit einem Fehler.
+`runserver` startet den Scheduler auch, außer es bekommt `--no-scheduler`; gib
+Web-Pods also das Flag, wenn Worker woanders laufen:
+
+```rust
+Cli::new()
+    .jobs(|init| async move { /* die Queue bauen */ })
+    .scheduler(|init| {
+        let s = Scheduler::new();
+        s.every("sweep", Duration::from_secs(300), || async { /* .. */ });
+        s
+    })
+```
+
+`Cli::scheduler` wird mit `Cli::tenancy()` abgelehnt (`SchedulerUnderTenancy`):
+sein Pool wäre der der Registry. `every` des Schedulers tickt ab dem eigenen Start
+jedes Prozesses, lass also einen `run-workers`-Pod dafür laufen oder schütze die
+Aufgabe mit `once_per_period`.
 
 ### Ein dedizierter Worker-Prozess (Produktion)
 
@@ -659,11 +743,58 @@ queue.start().await;
 queue.dispatch(&WelcomeEmail { to: "ada@example.com".into() }).await?;
 ```
 
-**Payloads werden als Klartext gespeichert.** `rustango_jobs` und
-`rustango_jobs_failed` halten das Payload so, wie du es übergeben hast, und eine
-eingereihte E-Mail trägt ihren Text, auch Links zum Zurücksetzen von Passwörtern.
-Halte Geheimnisse aus Payloads heraus (übergib eine ID und lade das Geheimnis in
-`run`) und begrenze, wer diese Tabellen lesen darf.
+**Payloads sind einfaches JSON, außer der Job ist versiegelt.** `rustango_jobs` und
+`rustango_jobs_failed` halten das Payload eines einfachen Jobs so, wie du es
+übergeben hast. Versiegle einen Job, der ein Geheimnis trägt, etwa einen
+Link zum Zurücksetzen:
+
+```rust,ignore
+use rustango::jobs::{Job, JobError, PayloadCodec};
+
+impl Job for SendReset {
+    const NAME: &'static str = "send_reset";
+    const PAYLOAD: PayloadCodec = PayloadCodec::Sealed;
+    async fn run(&self) -> Result<(), JobError> { /* ... */ Ok(()) }
+}
+```
+
+Ein versiegeltes Payload wird als `{"$rustango_sealed":1,"kid":"…","ct":"…"}`
+gespeichert, verschlüsselt unter `RUSTANGO_SECRET_KEY` und gebunden an den
+`NAME` des Jobs, den Namen seiner Queue und, bei Tenant-Workern, die Org-ID des
+Tenants. `kid` ist eine Einweg-ID des Schlüssels, nie der Schlüssel. Der
+E-Mail-Job des Frameworks ist versiegelt.
+
+- Dispatch scheitert, wenn der Schlüssel fehlt oder auf prod kürzer als 32 Bytes ist.
+  Auf prod scheitert der Start einer Queue mit einem versiegelten Job und so einem
+  Schlüssel (`PgJobQueue::start` paniert, `TenantJobs::start` gibt einen Fehler
+  zurück); außerhalb von prod wird ein Fehler geloggt. `check --deploy` meldet es.
+- Eine Zeile, die zu einer anderen Job-Art, Queue oder einem anderen Tenant
+  verschoben oder bearbeitet wurde, scheitert mit
+  `Fatal("sealed payload failed authentication")` und landet im Dead-Letter.
+- Eine Zeile unter einem Schlüssel, den der Worker nicht hat (ein anderer Pod
+  mitten in der Rotation), wird erneut versucht, nicht ausgeführt, sodass ein
+  Worker mit diesem Schlüssel sie nehmen kann.
+- Die Zeilen-ID ist nicht gebunden: Wer in die Tabelle schreiben kann, kann eine
+  versiegelte Zeile kopieren und erneut laufen lassen. Versiegeln verbirgt das
+  Payload; es verhindert keine Wiederholungen.
+- `PgJobQueue`-Zeilen sind an keinen Tenant gebunden. Für eine Queue pro Tenant
+  nimm `TenantJobs`.
+- Eine einfache Zeile für einen versiegelten Job (von einem älteren Release
+  eingereiht) läuft nie: Sie wird erneut versucht, sodass ein Worker dieses
+  Releases sie noch nehmen kann, und nach `MAX_ATTEMPTS` landet sie im Dead-Letter.
+- `last_error` hält festen Text, nie das Payload, und `on_dead_letter` bekommt
+  `{"$rustango_sealed":1}`. Tote Zeilen bleiben versiegelt.
+- Job-Name und Unique-Key bleiben im Klartext. Die In-Memory-Queue hält Payloads
+  im Speicher und versiegelt sie nicht.
+- Versiegeln braucht das Feature `email`; ein versiegelter Job kompiliert in
+  einem Build ohne es nicht.
+- Es arbeitet auf PostgreSQL, MySQL und SQLite gleich.
+
+Setze nach einer Schlüsselrotation den alten Schlüssel als
+`RUSTANGO_SECRET_KEY_PREVIOUS`, damit Worker ältere Zeilen noch öffnen, und führe
+dann `manage reseal-jobs --apply` aus (Tenancy: `reseal-jobs` oder
+`reseal-tenant-secrets` deckt die Registry und jeden Tenant ab). `check --deploy`
+warnt, solange Zeilen noch den alten Schlüssel brauchen.
 
 **Dispatch innerhalb einer Transaktion.** Innerhalb eines `atomic`-Blocks auf dem
 eigenen Pool der Queue tritt `dispatch` dem Block bei: Der Job wird mit ihm
@@ -1031,6 +1162,40 @@ ist eine `JobRegistry`, und `TenantJobs::on` liefert einen `JobSink`.
 `poll_interval`, `heartbeat_interval`, `queue_name`, `reclaim_stuck_after`, `no_reclaim`,
 `reclaim_stuck_jobs` und `purge_failed_jobs`. `jobs::inmemory_from_settings(&settings.jobs)` baut eine
 `InMemoryJobQueue` mit `[jobs] concurrency` Workern (Standard 4).
+
+**`Job`-Konstanten**
+
+| Konstante | Standard | Was sie tut |
+|---|---|---|
+| `NAME` | Pflicht | Leitet eine Zeile an ihren Handler. Eindeutig pro Queue. |
+| `MAX_ATTEMPTS` | `5` | Ein Lauf plus vier Wiederholungen, dann Dead-Letter. |
+| `PAYLOAD` | `PayloadCodec::Plain` | `PayloadCodec::Sealed` verschlüsselt das Payload ([versiegelte Payloads](#die-persistente-queue-produktion)). |
+
+**`Cli`-Hooks**
+
+| Methode | Feature | Was sie tut |
+|---|---|---|
+| `Cli::jobs(\|init\| ..)` | `jobs` | Baut die Queue der App, sobald der Start die Datenbank migriert hat. Handler bekommen `Extension<Arc<Q>>`. |
+| `Cli::scheduler(\|init\| ..)` | `jobs` + `scheduler` | Registriert einen `Scheduler`; gestartet nach der Queue, gestoppt vor ihr. |
+| `Cli::mailer(m)` | `email` | Der eine Mailer des Prozesses; sonst baut `[mail] backend` ihn. Handler bekommen `Extension<BoxedMailer>`. |
+| `Cli::tenant_jobs(jobs)` | `tenancy` + `jobs-postgres` | Worker für jeden aktiven Tenant ([unten](#jobs-unter-multi-tenancy)). |
+
+`JobsInit` gibt dem Builder `pool()`, `mailer()` (`email`), `settings()`
+(`config`) und `tier()`, ein `env::Tier` aus `RUSTANGO_ENV` (`dev`, wenn nicht
+gesetzt, `production` gilt als `prod`). Der Builder gibt einen `JobsInitError`
+zurück: `Table(ExecError)`, wenn die Job-Tabelle scheitert, oder
+`JobsInitError::other(e)` für alles andere; beides stoppt den Start.
+
+| Fehler | Wann |
+|---|---|
+| `JobsUnderTenancy` | `Cli::jobs` mit `Cli::tenancy()`. |
+| `SchedulerUnderTenancy` | `Cli::scheduler` mit `Cli::tenancy()`. |
+| `WorkersError::NothingToRun` | `run-workers` ohne registrierte Queue und ohne Scheduler. |
+| `WorkersError::NeedsEngineV2` | `run-workers` in einem Engine-v1-Projekt ohne `[migrate] boot = "off"`. |
+
+Ein Mailer, dessen `Mailer::is_process_local()` `true` ist (`ConsoleMailer`,
+`InMemoryMailer`), hält Mail im Prozess. Auf dem Prod-Tier lehnt `Cli` ihn ab;
+sonst loggt es eine Warnung. Ein eigener Mailer gibt standardmäßig `false` zurück.
 
 ---
 

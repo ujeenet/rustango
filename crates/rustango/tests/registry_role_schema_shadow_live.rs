@@ -18,7 +18,9 @@ async fn cli_refuses_a_registry_shadowed_by_a_role_schema() {
         return;
     };
     let db = ScratchDb::create(&admin, "rustango_role_shadow").await;
-    let raw = sqlx::PgPool::connect(db.url()).await.expect("connect");
+    let raw = rustango::sql::PgPool::connect(db.url())
+        .await
+        .expect("connect");
     let pools = TenantPools::<sqlx::Postgres>::new(raw.clone());
     let migrations = tempfile::tempdir().expect("migrations dir");
     let run = |args: &[&str]| {

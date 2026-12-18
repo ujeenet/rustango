@@ -52,6 +52,7 @@
         <section class="user-roles-panel">
             <h2>Roles &amp; permissions</h2>
             <div class="user-roles-grid">
+                {% if not user_roles_panel.from_source %}
                 <div>
                     <h3>Roles</h3>
                     {% if user_roles_panel.roles | length == 0 %}
@@ -69,6 +70,7 @@
                         </ul>
                     {% endif %}
                 </div>
+                {% endif %}
                 <div>
                     <h3>Effective permissions</h3>
                     {% if user_roles_panel.permissions | length == 0 %}
@@ -90,12 +92,16 @@
             </div>
             <p class="user-roles-help">
                 <small>
+                    {% if user_roles_panel.from_source %}
+                    Permissions come from the app's permission source; change them there.
+                    {% else %}
                     Manage role memberships in
                     <a href="{{ admin_prefix }}/rustango_user_roles">User roles</a>;
                     manage per-user overrides in
                     <a href="{{ admin_prefix }}/rustango_user_permissions">User permissions</a>;
                     manage role-level grants in
                     <a href="{{ admin_prefix }}/rustango_role_permissions">Role permissions</a>.
+                    {% endif %}
                 </small>
             </p>
         </section>

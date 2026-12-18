@@ -123,11 +123,12 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::cache` | Cache backends |
 | `rustango::cache_page` | Page-cache middleware |
 | `rustango::cors` | CORS policy decisions |
+| `rustango::dyn_models` | Runtime models: a view whose own codenames the router's codename check still gates |
 | `rustango::email::smtp` | SMTP transport |
 | `rustango::email_jobs` | Two queues on one jobs table given different mailers |
 | `rustango::error` | The cause behind a 5xx, which the response body withholds |
 | `rustango::errors` | An error-page template that failed to render, or a template dir that did not load |
-| `rustango::auth` | Permission checks that failed on a database error |
+| `rustango::http::errors` | A framework error rendered in the app's error format (`debug`) |
 | `rustango::auth_flows` | Single-use auth links refused by the cache |
 | `rustango::aead` | A blank previous secret key, or a dev secret key that cannot be saved |
 | `rustango::hmac_auth` | HMAC request auth setup |
@@ -155,6 +156,7 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::sessions` | Session store failures in `SessionLayer` |
 | `rustango::shutdown` | Signal handling and shutdown hooks |
 | `rustango::sql` | Query execution |
+| `rustango::sql::pool` | Connection pool: failed pings, `after_connect` errors, SQLite WAL checkpoints |
 | `rustango::sql::lock` | Row-lock clauses |
 | `rustango::sql::temp` | Temp-table cleanup of an unfinished `TempConn` |
 | `rustango::sso` | SSO account linking |
@@ -180,6 +182,7 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::tenancy::sweep` | Retention sweeps |
 | `rustango::tenancy::totp` | Tenant users' two-factor devices and code step |
 | `rustango::viewset` | ViewSets mounted with open write actions |
+| `rustango::workers` | `run-workers`: start and a periodic heartbeat |
 
 Console changes also go to `rustango::tenancy::operator_console::action`,
 one event per change, so `RUST_LOG=rustango::tenancy::operator_console::action=info`

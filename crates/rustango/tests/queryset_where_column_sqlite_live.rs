@@ -21,7 +21,7 @@ pub struct Reservation {
 }
 
 async fn make_pool() -> Pool {
-    let p = sqlx::SqlitePool::connect("sqlite::memory:")
+    let p = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite memory");
     sqlx::query(

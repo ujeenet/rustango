@@ -35,7 +35,7 @@ pub struct Post {
 /// `cfg(feature = "sqlite")`, but the compiler still wants every
 /// arm of the `Pool` enum handled. An `#[allow(irrefutable_let_patterns)]`
 /// here would be slightly more honest but `if let` is cleaner.
-fn sqlite_pool(pool: &Pool) -> &sqlx::SqlitePool {
+fn sqlite_pool(pool: &Pool) -> &rustango::sql::SqlitePool {
     #[allow(irrefutable_let_patterns)]
     if let Pool::Sqlite(s) = pool {
         s

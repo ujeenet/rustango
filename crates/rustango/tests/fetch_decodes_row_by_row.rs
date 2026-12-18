@@ -34,7 +34,7 @@ pub struct Strict {
 #[tokio::test]
 async fn fetch_decodes_each_row_before_the_next_arrives() {
     let pool = Pool::Sqlite(
-        sqlx::sqlite::SqlitePoolOptions::new()
+        rustango::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await

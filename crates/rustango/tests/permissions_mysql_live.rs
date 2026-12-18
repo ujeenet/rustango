@@ -45,7 +45,7 @@ pub struct Post {
 
 async fn mysql_pool_or_skip() -> Option<Pool> {
     let url = std::env::var("MYSQL_TEST_URL").ok()?;
-    let p = sqlx::MySqlPool::connect(&url)
+    let p = rustango::sql::MySqlPool::connect(&url)
         .await
         .expect("connect to MYSQL_TEST_URL");
     // Each test gets a clean slate — drop the per-test tables.

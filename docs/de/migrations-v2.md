@@ -433,6 +433,7 @@ schreibt das eine [`move_table`](migrations-v2-operations.md#move_table).
 | `MV2-E035` | Eine Datei, die eine Tabelle platziert (oder verschiebt), beim Laden für eine SQLite-Datenbank, oder eine `every_database`-Datei, die das tut. |
 | `MV2-E036` | Ein platziertes Modell, das die Regel nicht bedienen kann: ein `schema`, das ihre Map nicht hat, ein verwaltetes Modell auf einem geteilten Namen, ein FK auf einen geteilten Namen oder ein Tenancy-Projekt ohne Regel. |
 | `MV2-E037` | Ein `create_table` oder `move_table` in ein Schema, das einen benötigten Namen schon hält (die Tabelle; auf Postgres ihren Schlüssel, ihre Sequenz und Indizes; auf MySQL ihre Checks und FKs), oder eine MySQL-Verschiebung einer Tabelle mit Triggern. Abgelehnt vor jeder Anweisung. |
+| `MV2-E038` | Nur MySQL: ein ausstehendes `raw_sql`, das einen Trigger oder eine Funktion anlegt, ausgeführt von einem Login ohne `SUPER`, während `@@log_bin` an und `log_bin_trust_function_creators` aus ist (Server-Fehler 1419). Nichts läuft. Lösung: `SET PERSIST log_bin_trust_function_creators = ON` (auf RDS oder Azure die verwaltete Parametergruppe) oder als Login mit `SUPER` ausführen. |
 
 ## `[migrate]`-Einstellungen
 

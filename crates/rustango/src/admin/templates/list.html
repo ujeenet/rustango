@@ -16,7 +16,9 @@
   <span>{{ total_label }}</span>
 {% endif %}
   <span class="dot"></span><code>{{ model.table }}</code>
-{% if read_only %}
+{% if managed_elsewhere %}
+  <span class="dot"></span><span class="badge b-neutral">read-only — permissions come from the app's permission source</span>
+{% elif read_only %}
   <span class="dot"></span><span class="badge b-neutral">read-only</span>
 {% endif %}
 {% if trashed %}

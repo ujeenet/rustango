@@ -91,7 +91,8 @@ async fn handler(mut t: Tenant<sqlx::Sqlite>) -> impl IntoResponse {
 fn build_app(ns: &str) -> Router {
     let template = format!("sqlite:file:purestack_{ns}_{{slug}}?mode=memory&cache=shared");
     // Registry pool is itself SQLite — proves zero PG anywhere.
-    let registry = sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite pool");
+    let registry =
+        rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite pool");
     let pools = Arc::new(TenantPools::new(registry).url_template(&template));
 
     let resolver = ChainResolver::new().push(HostResolver);

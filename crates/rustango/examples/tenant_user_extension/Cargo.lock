@@ -1572,7 +1572,7 @@ dependencies = [
 
 [[package]]
 name = "rustango"
-version = "0.96.0"
+version = "0.97.0"
 dependencies = [
  "argon2",
  "async-stream",
@@ -1597,6 +1597,7 @@ dependencies = [
  "libc",
  "libsqlite3-sys",
  "password-hash",
+ "pin-project-lite",
  "rand 0.8.8",
  "regex",
  "rpassword",
@@ -1608,6 +1609,9 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "sqlx-core",
+ "sqlx-mysql",
+ "sqlx-postgres",
+ "sqlx-sqlite",
  "subtle",
  "tempfile",
  "tera",
@@ -1625,7 +1629,7 @@ dependencies = [
 
 [[package]]
 name = "rustango-macros"
-version = "0.96.0"
+version = "0.97.0"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

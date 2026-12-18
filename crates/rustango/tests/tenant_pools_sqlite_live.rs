@@ -24,7 +24,7 @@ fn fake_db_org(slug: &str, url: &str) -> Org {
 
 #[tokio::test]
 async fn tenant_pools_sqlite_constructs_and_acquires() {
-    let registry: sqlx::SqlitePool = sqlx::SqlitePool::connect("sqlite::memory:")
+    let registry: rustango::sql::SqlitePool = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry pool");
     let pools: TenantPools<sqlx::Sqlite> = TenantPools::new(registry);
@@ -51,7 +51,7 @@ async fn tenant_pools_sqlite_constructs_and_acquires() {
 
 #[tokio::test]
 async fn tenant_pools_sqlite_rejects_schema_mode() {
-    let registry: sqlx::SqlitePool = sqlx::SqlitePool::connect("sqlite::memory:")
+    let registry: rustango::sql::SqlitePool = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry pool");
     let pools: TenantPools<sqlx::Sqlite> = TenantPools::new(registry);
@@ -75,7 +75,7 @@ async fn tenant_pools_sqlite_rejects_schema_mode() {
 
 #[tokio::test]
 async fn tenant_pools_sqlite_cache_persists() {
-    let registry: sqlx::SqlitePool = sqlx::SqlitePool::connect("sqlite::memory:")
+    let registry: rustango::sql::SqlitePool = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry pool");
     let pools: TenantPools<sqlx::Sqlite> = TenantPools::new(registry);
@@ -118,7 +118,7 @@ async fn tenant_pools_sqlite_cache_persists() {
 /// served, and the cache stays bounded.
 #[tokio::test]
 async fn database_cache_evicts_the_idle_tenant_instead_of_refusing() {
-    let registry: sqlx::SqlitePool = sqlx::SqlitePool::connect("sqlite::memory:")
+    let registry: rustango::sql::SqlitePool = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry pool");
     let cfg = rustango::tenancy::TenantPoolsConfig::default().with_max_cached_database_pools(2);
@@ -178,8 +178,10 @@ async fn marker(pools: &TenantPools<sqlx::Sqlite>, org: &Org) -> String {
         .expect("marker")
 }
 
-async fn seed_marker(url: &str, name: &str) -> sqlx::SqlitePool {
-    let db = sqlx::SqlitePool::connect(url).await.expect("tenant db");
+async fn seed_marker(url: &str, name: &str) -> rustango::sql::SqlitePool {
+    let db = rustango::sql::SqlitePool::connect(url)
+        .await
+        .expect("tenant db");
     sqlx::query("CREATE TABLE marker (name TEXT)")
         .execute(&db)
         .await
@@ -197,7 +199,9 @@ async fn seed_marker(url: &str, name: &str) -> sqlx::SqlitePool {
 /// re-inserted by a build that raced an invalidate, too.
 #[tokio::test]
 async fn cached_pool_follows_a_database_url_change_without_invalidate() {
-    let registry = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+    let registry = rustango::sql::SqlitePool::connect("sqlite::memory:")
+        .await
+        .unwrap();
     let pools: TenantPools<sqlx::Sqlite> = TenantPools::new(registry);
     let old_url = "sqlite:file:tenant_pools_moved_old?mode=memory&cache=shared";
     let new_url = "sqlite:file:tenant_pools_moved_new?mode=memory&cache=shared";

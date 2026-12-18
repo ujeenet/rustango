@@ -14,9 +14,9 @@ fn url() -> Option<String> {
     std::env::var("DATABASE_URL").ok()
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = url()?;
-    Some(sqlx::PgPool::connect(&url).await.expect("connect"))
+    Some(rustango::sql::PgPool::connect(&url).await.expect("connect"))
 }
 
 // §5.71 / §5.66 / §5.68 / §5.70 / §5.74 / §5.73 — schema-per-tenant
@@ -154,7 +154,7 @@ async fn provision_two_tenants_then_resolve_and_lazy_pool() {
 
 // ---------------- helpers ----------------
 
-async fn cleanup_tenants(registry: &sqlx::PgPool, slugs: &[&str]) {
+async fn cleanup_tenants(registry: &rustango::sql::PgPool, slugs: &[&str]) {
     for slug in slugs {
         let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"DROP SCHEMA IF EXISTS "{slug}" CASCADE"#

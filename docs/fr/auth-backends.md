@@ -123,7 +123,7 @@ rien : la déconnexion écrit dans l'un et la vérification lit l'autre. Voir
 qui inspecte les `Parts` de la requête et renvoie `Option<AuthenticatedUser>`) :
 
 ```rust
-use async_trait::async_trait;   // add `async-trait` to your Cargo.toml
+use rustango::async_trait;
 use axum::http::request::Parts;
 use rustango::sql::Pool;
 use rustango::auth::AuthenticatedUser;
@@ -247,7 +247,9 @@ grantor).
 
 Un changement refusé renvoie `TenancyError::GrantRefused(GrantRefusal)`. Les
 variantes de `GrantRefusal` sont `NotHeld { codename }`, `OwnGrants`,
-`Unidentified`, `Managed { name }` et `Unmanaged { name }`. L'admin applique la
+`Unidentified`, `Managed { name }`, `Unmanaged { name }`, `ManagedElsewhere`
+(une source de l'app remplace les tables du framework) et `UnknownCodename { codename }`
+(aucun modèle ni vue de l'admin ne l'a). L'admin applique la
 même règle et répond 403 (`AdminError::GrantRefused`).
 
 ```rust
@@ -287,6 +289,72 @@ let editor: RoleId = adopt_role("editor", &pool).await?;
 
 `adopt_role` renvoie `TenancyError::Validation` quand aucun rôle ne porte ce
 nom. La forme CLI est `manage adopt-role <tenant> <name>` ; voir [manage](manage.md).
+
+### Permissions depuis vos propres tables
+
+Une app qui a ses propres tables de rôles peut laisser le moteur les lire, sans
+copie. Implémentez `PermissionSource` et passez-le à `Cli::with_grant_source`,
+ou appelez `set_grant_source` avant toute lecture de permission :
+
+```rust
+use rustango::auth::permissions::{GrantQuery, GrantSource, PermissionSource};
+use rustango::tenancy::TenancyError;
+
+struct AppGrants;
+
+#[rustango::async_trait]
+impl PermissionSource for AppGrants {
+    async fn codenames(&self, q: &GrantQuery<'_>) -> Result<Vec<String>, TenancyError> {
+        let rows = AppGrant::objects()
+            .filter("user_id", q.user().get())
+            .fetch(q.pool())
+            .await?;
+        Ok(rows.into_iter().map(|g| g.codename).collect())
+    }
+}
+
+Cli::new().with_grant_source(GrantSource::replace(AppGrants)).run().await?;
+```
+
+- `GrantSource::replace` : seule la source compte. Les fonctions d'attribution,
+  les tables d'attribution dans l'admin et les commandes de rôles refusent avec
+  `GrantRefusal::ManagedElsewhere`. Les réglages de rôles SSO
+  (`default_roles`, `role_map`, `role_claims`, `allowed_roles`) et les règles
+  d'atterrissage par rôle sont refusés à l'enregistrement ; `check --deploy` signale
+  les anciens. Il nomme aussi chaque tenant dont les tables
+  d'attribution du framework ont encore des lignes ;
+  `clear-builtin-grants <tenant>` (sans tenant sur une base unique) les vide.
+- `GrantSource::alongside` : les tables du framework et la source comptent
+  toutes les deux. Un refus par utilisateur du framework gagne toujours. Un
+  utilisateur peut accorder ce que la source lui accorde ; `assign_role_tx` /
+  `remove_role_tx` ne comptent que les tables du framework.
+
+Dans les deux modes :
+
+- Lisez seulement depuis `q.pool()`, le pool du tenant. Gardez la table
+  d'attribution de l'app dans chaque tenant, jamais dans une table d'alias
+  partagée : un `UserId` n'est valable que dans son tenant.
+- Un utilisateur inactif n'a rien, et la source n'est pas interrogée. Le
+  superuser vient de `rustango_users.is_superuser`, jamais de la source.
+- Une erreur de la source n'autorise jamais : les gates répondent 503.
+- Définissez-la une fois, avant la première lecture de permission. Les appels
+  suivants renvoient `GrantSourceError::AfterFirstRead` ou `AlreadySet`.
+- Le personnel admin (`admin-staff`) utilise toujours ses propres tables.
+- `TwoTenants::assert_source_is_tenant_scoped` vérifie qu'une source lit le pool reçu.
+- Une source lente retient sa requête ; montez `middleware::request_timeout` pour la borner.
+
+**Erreurs.** Une erreur SQL se convertit en `TenancyError` avec `?`. Enveloppez
+tout autre échec (un cache, LDAP, HTTP) en
+`TenancyError::PermissionSource(PermissionSourceError::new(e))`. Dans les deux cas
+le contrôle échoue fermé.
+
+**Tenancy.** En mode base, `q.pool()` est la base propre du tenant. En mode
+schéma, c'est le pool du tenant, dont le rôle de login ne peut pas lire les
+tables du registre ; une source qui en lit une échoue donc fermé. Sur une base
+unique (sans tenancy), c'est le pool de l'app.
+
+**Backends.** La source fonctionne de la même façon sur PostgreSQL, MySQL et
+SQLite. Ses codenames se comparent exactement, quelle que soit la collation de la colonne.
 
 ### Vérifier plusieurs codenames
 
