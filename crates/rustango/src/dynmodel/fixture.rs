@@ -46,7 +46,6 @@ async fn untagged_sqlite() -> Pair {
 
 #[cfg(feature = "postgres")]
 async fn untagged_pg_schemas(test: &str) -> Option<Pair> {
-    use std::str::FromStr as _;
     let admin = crate::testkit::matrix::Backend::Postgres.admin_url(test)?;
     let db = crate::testkit::matrix::ScratchDb::create(&admin, "rgo_dyn_fx").await;
     let setup = Pool::connect(db.url()).await.expect("connect scratch db");
@@ -56,16 +55,13 @@ async fn untagged_pg_schemas(test: &str) -> Option<Pair> {
             .expect("create schema");
     }
     setup.close().await;
-    let on = |schema: &'static str| {
-        let opts = sqlx::postgres::PgConnectOptions::from_str(db.url())
-            .expect("scratch url")
-            .options([("search_path", schema)]);
-        crate::sql::PgPoolOptions::new()
-            .max_connections(2)
-            .connect_with(opts)
+    // `search_path` rides in the URL, so the shared constructor builds the pool.
+    let on = |schema: &str| {
+        let sep = if db.url().contains('?') { '&' } else { '?' };
+        format!("{}{sep}options=-c%20search_path%3D{schema}", db.url())
     };
-    let a = Pool::from(on("fx_a").await.expect("connect fx_a"));
-    let b = Pool::from(on("fx_b").await.expect("connect fx_b"));
+    let a = Pool::connect(&on("fx_a")).await.expect("connect fx_a");
+    let b = Pool::connect(&on("fx_b")).await.expect("connect fx_b");
     Some(Pair {
         label: "pg untagged schemas",
         ddl: [a.clone(), b.clone()],

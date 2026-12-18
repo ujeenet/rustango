@@ -305,7 +305,7 @@ impl DynQuerySet {
             return Err(DynModelError::SearchOnDelete);
         }
         let delete = self.qs.compile_delete()?;
-        let run = crate::sql::__macro_internals::delete_on(&delete, exec);
+        let run = crate::sql::executor::delete_on(&delete, exec);
         Ok(self.model.scoped(run).await?)
     }
 }

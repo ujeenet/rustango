@@ -17,12 +17,20 @@ fn every_locale_carries_the_compiled_snippets() {
     let full = cfg!(all(
         feature = "tenancy",
         feature = "jobs-postgres",
-        feature = "scheduler"
+        feature = "scheduler",
+        feature = "serializer",
+        feature = "manage"
     ));
     println!("why-rustango snippets compiled in full: {full}");
 }
 
-#[cfg(all(feature = "tenancy", feature = "jobs-postgres", feature = "scheduler"))]
+#[cfg(all(
+    feature = "tenancy",
+    feature = "jobs-postgres",
+    feature = "scheduler",
+    feature = "serializer",
+    feature = "manage"
+))]
 mod blog {
     // doc-snippet:start
     use chrono::{DateTime, Utc};

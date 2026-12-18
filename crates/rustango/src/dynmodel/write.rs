@@ -133,7 +133,7 @@ impl DynModel {
                 .unzip();
         let mut q = InsertQuery::new(self.schema, columns, values);
         q.returning = vec![self.pk.column];
-        let insert = crate::sql::__macro_internals::insert_returning_on(q.clone(), exec.again());
+        let insert = crate::sql::executor::insert_returning_on(q.clone(), exec.again());
         let returning = self.scoped(insert).await?;
         let pk = crate::sql::inserted_pk(&q, &returning, self.pk)?;
         self.objects()
@@ -226,7 +226,7 @@ impl DynModel {
             }
             None => {
                 let q = DeleteQuery::new(self.schema, where_clause);
-                self.scoped(crate::sql::__macro_internals::delete_on(&q, exec.again()))
+                self.scoped(crate::sql::executor::delete_on(&q, exec.again()))
                     .await?
             }
         };
