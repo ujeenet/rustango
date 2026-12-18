@@ -46,6 +46,11 @@ fn public(v: DynView) -> Result<DynView, DynModelError> {
     Ok(v.read_only().public_reads())
 }
 
+/// A router whose resolver runs for anonymous callers, for `public` views.
+fn open_router(resolver: impl DynResolve) -> DynRouter {
+    DynRouter::new(resolver).access(DynAccess::Public)
+}
+
 /// Refused, invalid, unlisted and missing tables answer the 404 of an
 /// unmatched path, byte for byte, without SQL; reads need codenames.
 #[tokio::test]
@@ -59,7 +64,7 @@ async fn refused_and_unknown_tables_are_one_plain_404() {
         create(&pool, "dyn_r", &[("id", "INTEGER PRIMARY KEY"), ("n", "INTEGER NULL")]).await;
         create(&pool, "dyn_unlisted", &[("id", "INTEGER PRIMARY KEY")]).await;
         let tables = DynTables::allow(&[("dyn_r", &["id", "n"]), ("dyn_missing", &["id"])]).unwrap();
-        let app = DynRouter::new(tables).router("/api", pool.clone());
+        let app = open_router(tables).router("/api", pool.clone());
         let unmatched = send(&app, "/nowhere/at/all").await;
         assert_eq!(unmatched.0, StatusCode::NOT_FOUND);
         for uri in [
@@ -86,7 +91,7 @@ async fn refused_and_unknown_tables_are_one_plain_404() {
             "{b:?}: anonymous read must be refused by default, got {status}"
         );
         let open = DynTables::allow(&[("dyn_r", &["id", "n"])]).unwrap().view(public);
-        let app = DynRouter::new(open).router("/api", pool.clone());
+        let app = open_router(open).router("/api", pool.clone());
         let (status, body) = send(&app, "/api/dyn_r").await;
         assert_eq!(status, StatusCode::OK, "{b:?}: {}", String::from_utf8_lossy(&body));
         for t in ["dyn_r", "dyn_unlisted"] {
@@ -129,14 +134,14 @@ async fn listed_columns_and_invalidate() {
             v.search_fields(&["title"]).map(|v| v.read_only().public_reads())
         }
         let listed = DynTables::allow(&[("dyn_l", &["id", "title"])]).unwrap().view(view);
-        let app = DynRouter::new(listed).router("/api", pool.clone());
+        let app = open_router(listed).router("/api", pool.clone());
         let (_, body) = send(&app, "/api/dyn_l?search=50%25").await;
         let got = rows(&body);
         assert_eq!(got.len(), 1, "{b:?}: % is literal: {got:?}");
         assert!(got[0].get("ssn").is_none(), "{b:?}: unlisted column served");
 
         let all = DynTables::allow(&[]).unwrap().all_columns(&["dyn_l"]).unwrap().view(public);
-        let router = DynRouter::new(all);
+        let router = open_router(all);
         let app = router.router("/api", pool.clone());
         let (_, body) = send(&app, "/api/dyn_l").await;
         assert!(rows(&body)[0].get("extra").is_none());
@@ -212,7 +217,7 @@ async fn specs_need_the_prefix_and_follow_the_version() {
         put(3, "ud_bad", serde_json::json!([id_col, col("zz")]), 1).await;
         create(&pool, "ud_bad", &[("id", "BIGINT PRIMARY KEY")]).await;
         let specs = DynSpecs::new::<SpecRow>("ud_").unwrap().view(public);
-        let app = DynRouter::new(specs).router("/api", pool.clone());
+        let app = open_router(specs).router("/api", pool.clone());
         let (status, body) = send(&app, "/api/ud_notes").await;
         assert_eq!(status, StatusCode::OK, "{b:?}: {}", String::from_utf8_lossy(&body));
         let row = &rows(&body)[0];
@@ -248,7 +253,7 @@ async fn one_router_per_pool_never_crosses() {
             create(pool, "dyn_x", &[("id", "INTEGER PRIMARY KEY"), (col, "INTEGER NULL")]).await;
         }
         let tables = DynTables::allow(&[]).unwrap().all_columns(&["dyn_x"]).unwrap().view(public);
-        let router = DynRouter::new(tables);
+        let router = open_router(tables);
         for (pool, col, other) in [(&p.a, "only_a", "only_b"), (&p.b, "only_b", "only_a")] {
             exec(
                 pool,
@@ -396,7 +401,7 @@ async fn the_view_cache_does_not_keep_a_pool_open() {
     let pool = crate::testkit::matrix::sqlite_file_pool().await;
     create(&pool, "dyn_ev", &[("id", "INTEGER PRIMARY KEY")]).await;
     let tables = DynTables::allow(&[]).unwrap().all_columns(&["dyn_ev"]).unwrap().view(public);
-    let router = DynRouter::new(tables);
+    let router = open_router(tables);
     let app = router.router("/api", pool.clone());
     assert_eq!(send(&app, "/api/dyn_ev").await.0, StatusCode::OK);
     assert_eq!(router.cached(), 1);
@@ -428,6 +433,28 @@ impl DynResolve for Held {
     }
 }
 
+/// Counts resolves, then answers as `inner`.
+#[cfg(feature = "tenancy")]
+struct Counted {
+    inner: DynTables,
+    n: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[cfg(feature = "tenancy")]
+#[async_trait::async_trait]
+impl DynResolve for Counted {
+    async fn resolve(
+        &self,
+        name: &str,
+        req: &axum::http::request::Parts,
+        pool: &Pool,
+        cached: Option<&DynView>,
+    ) -> Result<Option<DynView>, DynModelError> {
+        self.n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.resolve(name, req, pool, cached).await
+    }
+}
+
 /// A view resolved across an `invalidate` serves that request but is not kept.
 #[cfg(feature = "sqlite")]
 #[tokio::test]
@@ -440,7 +467,7 @@ async fn a_resolve_that_raced_invalidate_is_not_cached() {
         entered: std::sync::Arc::clone(&entered),
         go: std::sync::Arc::clone(&go),
     };
-    let router = DynRouter::new(held);
+    let router = open_router(held);
     let app = router.router("/api", pool.clone());
     let req = tokio::spawn(async move { send(&app, "/api/dyn_rc").await.0 });
     entered.notified().await;
@@ -595,7 +622,247 @@ async fn tenant_router_checks_the_callers_tenant<DB: crate::tenancy::TenantDb>(
     }
 }
 
+/// A request to `app` on `host`'s routes, as `who`: a user id, the tenant
+/// its token is bound to, and the superuser bit.
+async fn as_user(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    host: &crate::core::tenant::Org,
+    who: Option<(i64, &crate::core::tenant::Org, bool)>,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("x-org", &host.slug)
+        .header("content-type", "application/json")
+        .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+        .unwrap();
+    if let Some((id, bound, superuser)) = who {
+        req.extensions_mut().insert(
+            crate::auth::AuthenticatedUser::new(crate::auth::UserId::new(id), "dyn-owner".to_owned())
+                .superuser(superuser),
+        );
+        req.extensions_mut()
+            .insert(crate::core::tenant::TenantSlug::of(bound).expect("saved org"));
+    }
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
+}
+
+/// `tt`'s routes for `resolver`, resolving tenants by the `x-org` header.
+fn tenant_app<DB: crate::tenancy::TenantDb>(
+    tt: &crate::testkit::two_tenants::TwoTenants<DB>,
+    router: &DynRouter,
+) -> Router {
+    use crate::tenancy::{session::SessionSecret, ChainResolver, HeaderResolver};
+    let ctx = std::sync::Arc::new(crate::tenancy::extractors::TenantContext::new(
+        std::sync::Arc::clone(tt.pools()),
+        ChainResolver::new().push(HeaderResolver::default()),
+        SessionSecret::from_bytes(vec![3; 32]),
+        SessionSecret::from_bytes(vec![4; 32]),
+    ));
+    router.tenant_router("/api").layer(axum::Extension(ctx))
+}
+
+/// `table` with `defs` on side A, and a user there holding `codenames`.
+async fn table_and_user<DB: crate::tenancy::TenantDb>(
+    tt: &crate::testkit::two_tenants::TwoTenants<DB>,
+    side: crate::testkit::two_tenants::Side,
+    table: &str,
+    defs: &[(&str, &str)],
+    codenames: &[&str],
+) -> i64 {
+    use crate::auth::permissions::{set_user_perm, Grantor};
+    let ddl = tt.pools().ddl_pool(tt.org(side)).await.unwrap();
+    create(&ddl, table, defs).await;
+    let pool = tt.pool(side).await.unwrap();
+    let name = format!("dyn-{side:?}-{table}").to_lowercase();
+    let u = tt.seed_users(side, &[name.as_str()], "a-long-test-password").await.unwrap().remove(0);
+    let id = *u.id.get().unwrap();
+    for c in codenames {
+        set_user_perm(Grantor::System, crate::auth::UserId::new(id), c, true, &pool).await.unwrap();
+    }
+    id
+}
+
+/// Anonymous callers, callers without the action's codename and foreign
+/// tokens are refused before the resolver runs; the codenames are read
+/// once per request, shared by the router and the view.
+async fn access_is_checked_before_resolving<DB: crate::tenancy::TenantDb>(
+    tt: &crate::testkit::two_tenants::TwoTenants<DB>,
+) {
+    use std::sync::atomic::Ordering;
+    use crate::testkit::two_tenants::Side;
+    let defs = [("id", "BIGINT PRIMARY KEY"), ("n", "BIGINT NULL")];
+    let id = table_and_user(tt, Side::A, "dyn_ac", &defs, &["dyn_ac.view"]).await;
+    let other = table_and_user(tt, Side::B, "dyn_ac", &defs, &["dyn_ac.view"]).await;
+    let (a, b) = (tt.org(Side::A), tt.org(Side::B));
+    let n = std::sync::Arc::default();
+    let counted = |n: &std::sync::Arc<_>| Counted {
+        inner: DynTables::allow(&[("dyn_ac", &["id", "n"])]).unwrap(),
+        n: std::sync::Arc::clone(n),
+    };
+    let app = tenant_app(tt, &DynRouter::new(counted(&n)));
+    let user = Some((id, a, false));
+    for (method, uri, who, want) in [
+        ("GET", "/api/dyn_ac", None, StatusCode::UNAUTHORIZED),
+        ("GET", "/api/dyn_nope", None, StatusCode::UNAUTHORIZED),
+        ("GET", "/api/dyn_nope", user, StatusCode::FORBIDDEN),
+        ("POST", "/api/dyn_ac", user, StatusCode::FORBIDDEN),
+        ("DELETE", "/api/dyn_ac/1", user, StatusCode::FORBIDDEN),
+        ("GET", "/api/dyn_ac", Some((other, b, false)), StatusCode::FORBIDDEN),
+    ] {
+        let body = (method == "POST").then(|| serde_json::json!({"id": 1}));
+        let (s, _) = as_user(&app, method, uri, a, who, body).await;
+        assert_eq!(s, want, "{method} {uri} as {who:?}");
+    }
+    assert_eq!(n.load(Ordering::SeqCst), 0, "a refused caller ran the resolver");
+    assert_eq!(as_user(&app, "GET", "/api/dyn_ac", a, user, None).await.0, StatusCode::OK);
+    assert_eq!(n.load(Ordering::SeqCst), 1);
+
+    let signed_in = tenant_app(tt, &DynRouter::new(counted(&n)).access(DynAccess::SignedIn));
+    assert_eq!(as_user(&signed_in, "GET", "/api/dyn_ac", a, None, None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(n.load(Ordering::SeqCst), 1, "SignedIn ran the resolver for an anonymous caller");
+
+    // A superuser reads no codenames; a user reads them once.
+    let pool = tt.pool(Side::A).await.unwrap();
+    let (_, read) = QueryCounter::scope(async {
+        let perms = crate::auth::access::RequestPerms::default();
+        let r = perms.get(crate::auth::grants::Holder::TenantUser(crate::auth::UserId::new(id)), &pool).await;
+        (r.unwrap(), QueryCounter::current())
+    })
+    .await;
+    assert!(read > 0, "the codename read ran no counted query");
+    let mut counts = Vec::new();
+    for su in [true, false] {
+        as_user(&app, "GET", "/api/dyn_ac", a, Some((id, a, su)), None).await;
+        let (s, q) = QueryCounter::scope(async {
+            let r = as_user(&app, "GET", "/api/dyn_ac", a, Some((id, a, su)), None).await;
+            (r.0, QueryCounter::current())
+        })
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        counts.push(q);
+    }
+    assert_eq!(counts[1] - counts[0], read, "codenames read more than once per request");
+    for side in [Side::A, Side::B] {
+        drop_table(&tt.pools().ddl_pool(tt.org(side)).await.unwrap(), "dyn_ac").await;
+    }
+}
+
+fn owned(v: DynView) -> Result<DynView, DynModelError> {
+    v.owned_by(crate::api::viewset::OwnedBy::column("owner_id"))
+}
+
+/// `owned_by` scopes reads to the caller's rows and pins the owner on create.
+async fn owned_by_scopes_rows_to_the_caller<DB: crate::tenancy::TenantDb>(
+    tt: &crate::testkit::two_tenants::TwoTenants<DB>,
+) {
+    use crate::testkit::two_tenants::Side;
+    let defs = [("id", "BIGINT PRIMARY KEY"), ("owner_id", "BIGINT NULL"), ("n", "BIGINT NULL")];
+    let id = table_and_user(tt, Side::A, "dyn_own", &defs, &["dyn_own.view", "dyn_own.add"]).await;
+    let pool = tt.pool(Side::A).await.unwrap();
+    let t = pool.dialect().quote_ident("dyn_own");
+    exec(&pool, &format!("INSERT INTO {t} VALUES (1, {id}, 1), (2, {}, 2)", id + 1000)).await;
+    let tables = DynTables::allow(&[("dyn_own", &["id", "owner_id", "n"])]).unwrap().view(owned);
+    let app = tenant_app(tt, &DynRouter::new(tables));
+    let a = tt.org(Side::A);
+    let user = Some((id, a, false));
+    let (s, body) = as_user(&app, "GET", "/api/dyn_own", a, user, None).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let ids: Vec<i64> = rows(body.to_string().as_bytes()).iter().filter_map(|r| r["id"].as_i64()).collect();
+    assert_eq!(ids, [1], "another owner's row was listed");
+    assert_eq!(as_user(&app, "GET", "/api/dyn_own/2", a, user, None).await.0, StatusCode::NOT_FOUND);
+    let (s, body) = as_user(&app, "POST", "/api/dyn_own", a, user, Some(serde_json::json!({"id": 3, "n": 3}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    assert_eq!(body["owner_id"].as_i64(), Some(id), "the owner was not pinned: {body}");
+    drop_table(&tt.pools().ddl_pool(a).await.unwrap(), "dyn_own").await;
+}
+
+/// Removes the alias rule when a test ends, even on a panic.
+struct AliasRule;
+
+impl Drop for AliasRule {
+    fn drop(&mut self) {
+        crate::sql::schema_alias::uninstall_for_tests();
+    }
+}
+
+/// One alias names each tenant's own sibling: a model reflected through a
+/// tenant's pool reads that tenant's columns and rows.
+async fn aliases_resolve_per_tenant<DB: crate::tenancy::TenantDb>(
+    tt: &crate::testkit::two_tenants::TwoTenants<DB>,
+) {
+    use crate::sql::DialectKind;
+    use crate::testkit::two_tenants::Side;
+    let pools = [tt.pool(Side::A).await.unwrap(), tt.pool(Side::B).await.unwrap()];
+    if pools[0].dialect().kind() == DialectKind::Sqlite {
+        return; // No aliases; `sqlite_aliases_are_refused_without_sql`.
+    }
+    let names: Vec<String> = pools
+        .iter()
+        .map(|p| crate::sql::schema_alias::pool_target_name(p).expect("a tenant's place"))
+        .collect();
+    let rule = crate::tenancy::SchemaAliasRule::new(
+        &format!("(?P<prefix>{}|{})", names[0], names[1]),
+        crate::tenancy::NoTenant::Logical,
+        [("dw", "{prefix}_dw")],
+    )
+    .unwrap();
+    crate::sql::schema_alias::uninstall_for_tests();
+    crate::tenancy::install_schema_aliases(rule).unwrap();
+    let _rule = AliasRule;
+    for (side, name, col) in [(Side::A, &names[0], "only_a"), (Side::B, &names[1], "only_b")] {
+        let ddl = tt.pools().ddl_pool(tt.org(side)).await.unwrap();
+        let d = ddl.dialect();
+        let dw = d.quote_ident(&format!("{name}_dw"));
+        let at = format!("{dw}.{}", d.quote_ident("dyn_facts"));
+        let mut sql = Vec::new();
+        if d.kind() == DialectKind::Postgres {
+            sql.push(format!("DROP SCHEMA IF EXISTS {dw} CASCADE"));
+            sql.push(format!("CREATE SCHEMA {dw}"));
+        } else {
+            sql.push(format!("DROP DATABASE IF EXISTS {dw}"));
+            sql.push(format!("CREATE DATABASE {dw}"));
+        }
+        sql.push(format!("CREATE TABLE {at} ({} BIGINT PRIMARY KEY, {} BIGINT NULL)", d.quote_ident("id"), d.quote_ident(col)));
+        sql.push(format!("INSERT INTO {at} VALUES (1, 7)"));
+        if d.kind() == DialectKind::Postgres {
+            // Schema-mode tenants log in as their own role.
+            sql.push(format!("GRANT USAGE ON SCHEMA {dw} TO PUBLIC"));
+            sql.push(format!("GRANT SELECT ON {at} TO PUBLIC"));
+        }
+        for q in sql {
+            exec(&ddl, &q).await;
+        }
+    }
+    for (pool, col, other) in [(&pools[0], "only_a", "only_b"), (&pools[1], "only_b", "only_a")] {
+        let opts = ReflectOptions::default().in_schema("dw");
+        let m = DynModel::reflect_with(&DynIdent::new("dyn_facts").unwrap(), opts, pool).await.unwrap();
+        let cols: Vec<&str> = m.columns().map(|f| f.name).collect();
+        assert!(cols.contains(&col) && !cols.contains(&other), "{col}: {cols:?}");
+        assert_eq!(m.objects().fetch(pool).await.unwrap().len(), 1, "{col}");
+    }
+    for (side, name) in [(Side::A, &names[0]), (Side::B, &names[1])] {
+        let ddl = tt.pools().ddl_pool(tt.org(side)).await.unwrap();
+        let d = ddl.dialect();
+        let dw = d.quote_ident(&format!("{name}_dw"));
+        let drop = if d.kind() == DialectKind::Postgres { "SCHEMA" } else { "DATABASE" };
+        let cascade = if d.kind() == DialectKind::Postgres { " CASCADE" } else { "" };
+        exec(&ddl, &format!("DROP {drop} IF EXISTS {dw}{cascade}")).await;
+    }
+}
+
 crate::two_tenants_test! {
-    scenarios: [tenant_router_checks_the_callers_tenant],
+    scenarios: [
+        tenant_router_checks_the_callers_tenant,
+        access_is_checked_before_resolving,
+        owned_by_scopes_rows_to_the_caller,
+        aliases_resolve_per_tenant,
+    ],
 }
 }

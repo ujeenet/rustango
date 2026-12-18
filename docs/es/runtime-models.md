@@ -98,8 +98,9 @@ orders.delete(7_i64, &pool).await?;
   siendo una cadena vacía). Las columnas de solo lectura, generadas, de
   credenciales y de clave automática nunca se escriben; nombrar una es un
   error. Envíe un decimal con fracción como cadena (`"12.50"`).
-- Las filas borradas lógicamente quedan ocultas, y `delete` en un modelo
-  con borrado lógico marca la columna.
+- Las filas borradas lógicamente quedan ocultas. Solo `DynModel::delete(pk)`
+  (y el DELETE de REST) marca la columna; `DynQuerySet::delete` borra de
+  verdad las filas que coinciden, también en un modelo con borrado lógico.
 - Cada llamada comprueba, antes de cualquier SQL, que el pool es aquel del
   que se leyó el modelo (`WrongTarget`). Las formas `_on` toman una
   transacción del pool o una conexión de tenant.
@@ -135,6 +136,10 @@ let api = DynRouter::new(specs).tenant_router("/api/custom");
   `change` / `delete`, salvo que la vista diga otra cosa
   (`DynView::permissions`, `public_reads`, `read_only`). Dé forma a cada
   vista con un hook: `DynTables::view(|v| v.filter_fields(&["status"]))`.
+- El router comprueba al llamante antes del resolver; un llamante rechazado
+  no lee el catálogo. Por defecto pide el codename de la acción (401 sin
+  sesión, 403 sin codename). Las vistas con otros codenames usan
+  `.access(DynAccess::SignedIn)`; las vistas `public_reads`, `.access(DynAccess::Public)`.
 - Las vistas se guardan en caché por pool y tabla (`cache_cap`, 1024 por
   defecto). Tras un `ALTER TABLE`, llame a `DynRouter::invalidate` o suba
   la versión de la fila de spec; un error de una tabla cambiada (columna

@@ -271,11 +271,84 @@ struct Cache {
     generation: u64,
 }
 
+/// Who reaches the resolver. Checked before any catalog read, so a caller
+/// it refuses costs no resolve; the view's own codenames still apply after.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DynAccess {
+    /// The codename [`DynView::new`] sets for the request's action:
+    /// `{table}.view`, `add`, `change` or `delete`.
+    #[default]
+    Codenames,
+    /// Any signed-in caller; for views with other codenames.
+    SignedIn,
+    /// Anyone, for `public_reads` views: the resolver runs for every caller.
+    Public,
+}
+
+impl DynAccess {
+    /// The refusal for a caller this level does not let through.
+    async fn refuse(self, parts: &mut Parts, pool: &Pool, org: &ReqOrg, table: &str) -> Option<Response> {
+        use crate::auth::access::{check_codenames, Need, Outcome, RequestPerms};
+        if self == Self::Public {
+            return None;
+        }
+        let caller = match caller_of(parts, org) {
+            Ok(c) => c,
+            Err(refused) => return refused.refusal(),
+        };
+        let outcome = match self {
+            Self::SignedIn if caller.is_some() => Outcome::Allow,
+            Self::SignedIn => Outcome::Unauthenticated,
+            _ => {
+                let all = [format!("{table}.{}", action(&parts.method))];
+                // Installed, so the view's own check reuses this read.
+                let perms = RequestPerms::install(&mut parts.extensions);
+                check_codenames(Need { all: &all, any: &[] }, caller.as_ref(), pool, &perms).await
+            }
+        };
+        outcome.refusal()
+    }
+}
+
+/// The `DynView::new` action a method needs.
+fn action(method: &axum::http::Method) -> &'static str {
+    use axum::http::Method;
+    match *method {
+        Method::POST => "add",
+        Method::PUT | Method::PATCH => "change",
+        Method::DELETE => "delete",
+        _ => "view",
+    }
+}
+
+/// The signed-in caller on this pool, as the view will see it.
+#[cfg(feature = "tenancy")]
+fn caller_of(
+    parts: &Parts,
+    org: &ReqOrg,
+) -> Result<Option<crate::auth::access::Caller>, crate::auth::access::Outcome> {
+    use crate::auth::access::Caller;
+    match org {
+        Some(org) => Caller::on_tenant(parts, org),
+        None => Caller::on_fixed(parts),
+    }
+}
+
+#[cfg(not(feature = "tenancy"))]
+fn caller_of(
+    parts: &Parts,
+    _: &ReqOrg,
+) -> Result<Option<crate::auth::access::Caller>, crate::auth::access::Outcome> {
+    crate::auth::access::Caller::on_fixed(parts)
+}
+
 /// Serves `{prefix}/{table}` and `{prefix}/{table}/{pk}` for whatever the
 /// resolver allows. Cheap to clone; clones share the view cache.
 #[derive(Clone)]
 pub struct DynRouter {
     resolver: Arc<dyn DynResolve>,
+    access: DynAccess,
     cache: Arc<Mutex<Cache>>,
     cap: usize,
     /// One throttle budget for every view, so a remount resets nothing.
@@ -308,9 +381,17 @@ impl DynRouter {
         Self {
             resolver: Arc::new(resolver),
             cache: Arc::default(),
+            access: DynAccess::default(),
             cap: 1024,
             throttle: ThrottleStore::shared(),
         }
+    }
+
+    /// Who reaches the resolver (default [`DynAccess::Codenames`]).
+    #[must_use]
+    pub fn access(mut self, access: DynAccess) -> Self {
+        self.access = access;
+        self
     }
 
     /// Most views kept mounted (default 1024); the least recently used goes.
@@ -371,6 +452,9 @@ impl DynRouter {
             Ok(p) => p,
             Err(resp) => return resp,
         };
+        if let Some(refused) = self.access.refuse(&mut parts, &pool, &org, &table).await {
+            return refused;
+        }
         let key = (PoolId::addr_of(&pool), slug(&org), table);
         let router = match self.view_router(&key, &parts, &pool, prefix).await {
             Ok(Some(r)) => r,

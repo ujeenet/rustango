@@ -99,8 +99,9 @@ orders.delete(7_i64, &pool).await?;
   Auto-Schlüsselspalten werden nie geschrieben; wer eine nennt, bekommt
   einen Fehler. Eine Dezimalzahl mit Nachkommastellen kommt als String
   (`"12.50"`).
-- Soft-gelöschte Zeilen sind verborgen, und `delete` auf einem
-  Soft-Delete-Model setzt die Spalte.
+- Soft-gelöschte Zeilen sind verborgen. Nur `DynModel::delete(pk)` (und
+  das REST-DELETE) setzt die Spalte; `DynQuerySet::delete` löscht die
+  passenden Zeilen wirklich, auch auf einem Soft-Delete-Model.
 - Jeder Aufruf prüft vor jedem SQL, dass der Pool der ist, aus dem das
   Model gelesen wurde (`WrongTarget`). Die `_on`-Formen nehmen eine
   Pool-Transaktion oder eine Mandantenverbindung.
@@ -138,6 +139,10 @@ let api = DynRouter::new(specs).tenant_router("/api/custom");
   `change` / `delete`, außer die View legt anderes fest
   (`DynView::permissions`, `public_reads`, `read_only`). Jede View lässt
   sich mit einem Hook formen: `DynTables::view(|v| v.filter_fields(&["status"]))`.
+- Der Router prüft den Aufrufer, bevor der Resolver läuft; ein abgewiesener
+  Aufrufer liest keinen Katalog. Standard ist der Codename der Aktion (401
+  ohne Sitzung, 403 ohne Codename). Views mit anderen Codenamen nehmen
+  `.access(DynAccess::SignedIn)`, `public_reads`-Views `.access(DynAccess::Public)`.
 - Views werden pro Pool und Tabelle zwischengespeichert (`cache_cap`,
   Standard 1024). Rufen Sie nach einem `ALTER TABLE`
   `DynRouter::invalidate` auf oder erhöhen Sie die Version der Spec-Zeile;

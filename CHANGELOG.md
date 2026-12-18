@@ -34,7 +34,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `iss` and `aud` are reserved claim names; an empty `with_issuer` / `with_audience` is no value, as in `[auth.jwt]`.
 - `GRANT ALL PRIVILEGES ON *.*` counts as `SUPER` for the engine v2 trigger/function check (`MV2-E038`), and every statement of a raw MySQL `up` is checked, not only the first.
 - `batteries` includes `email-smtp`, so `[mail] backend = "smtp"` works in a scaffolded app.
-- Runtime models (`dyn_models`, in `batteries`): `DynModel` reflects a table, or checks a `DynModelSpec` against it, and runs the ORM on it: `DynQuerySet` lookups, strict `DynRow`s, typed JSON writes, `viewset`. `DynRouter` serves tables a resolver allows (`DynTables`, `DynSpecs`), with one 404 for refused names. Schema-mode tenants are always schema-qualified; every call checks its pool. REST writes refuse unknown keys, and a fractional decimal is sent as a string.
+- Runtime models (`dyn_models`, in `batteries`): `DynModel` reflects a table, or checks a `DynModelSpec` against it, and runs the ORM on it: `DynQuerySet` lookups, strict `DynRow`s, typed JSON writes, `viewset`. `DynRouter` serves tables a resolver allows (`DynTables`, `DynSpecs`), with one 404 for refused names; it checks the caller (`DynAccess`) before resolving. Schema-mode tenants are always schema-qualified; every call checks its pool. REST writes refuse unknown keys, and a fractional decimal is sent as a string.
 - JSON rows read a PostgreSQL `timestamp` as UTC and a MySQL unsigned integer in its field's type, instead of `null`.
 
 ### Changed

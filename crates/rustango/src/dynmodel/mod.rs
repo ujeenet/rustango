@@ -26,7 +26,7 @@ pub use row::DynRow;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use resolvers::{DynSpecSource, DynSpecs, DynTables, ViewHook};
 #[cfg(any(feature = "admin", feature = "tenancy"))]
-pub use router::{DynResolve, DynRouter, DynView};
+pub use router::{DynAccess, DynResolve, DynRouter, DynView};
 pub use spec::{DynColumn, DynModelSpec, DynType, ReflectOptions};
 
 #[cfg(test)]

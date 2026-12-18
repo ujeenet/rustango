@@ -92,8 +92,9 @@ orders.delete(7_i64, &pool).await?;
 - Writes take JSON values as typed (`""` stays an empty string). Read-only,
   generated, credential and auto key columns are never written; naming one
   is an error. Send a fractional decimal as a string (`"12.50"`).
-- Soft-deleted rows are hidden, and `delete` on a soft-delete model stamps
-  the column.
+- Soft-deleted rows are hidden. Only `DynModel::delete(pk)` (and the REST
+  DELETE) stamps the column; `DynQuerySet::delete` removes the matching rows
+  for real, even on a soft-delete model.
 - Every call checks that the pool is the one the model was read from
   (`WrongTarget`), before any SQL. The `_on` forms take a pool transaction
   or a tenant connection.
@@ -129,6 +130,11 @@ let api = DynRouter::new(specs).tenant_router("/api/custom");
   codenames unless the view says otherwise (`DynView::permissions`,
   `public_reads`, `read_only`). Shape every view with a hook:
   `DynTables::view(|v| v.filter_fields(&["status"]))`.
+- The router checks the caller before the resolver runs, so a refused
+  caller reads no catalog: by default it needs the action's codename (401
+  without a session, 403 without the codename). Views with other codenames
+  take `.access(DynAccess::SignedIn)`; `public_reads` views take
+  `.access(DynAccess::Public)`.
 - Views are cached per pool and table (`cache_cap`, default 1024). After an
   `ALTER TABLE`, call `DynRouter::invalidate`, or bump the spec row's
   version; an error from a changed table (a missing column, a cell that

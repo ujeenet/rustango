@@ -99,8 +99,9 @@ orders.delete(7_i64, &pool).await?;
   chaîne vide). Les colonnes en lecture seule, générées, d'identifiants et
   de clé automatique ne sont jamais écrites ; en nommer une est une erreur.
   Envoyez un décimal fractionnaire en chaîne (`"12.50"`).
-- Les lignes en soft delete sont masquées, et `delete` sur un modèle en
-  soft delete renseigne la colonne.
+- Les lignes en soft delete sont masquées. Seul `DynModel::delete(pk)` (et
+  le DELETE REST) renseigne la colonne ; `DynQuerySet::delete` supprime
+  vraiment les lignes trouvées, même sur un modèle en soft delete.
 - Chaque appel vérifie, avant tout SQL, que le pool est celui d'où le
   modèle a été lu (`WrongTarget`). Les formes `_on` prennent une
   transaction de pool ou une connexion de tenant.
@@ -136,6 +137,10 @@ let api = DynRouter::new(specs).tenant_router("/api/custom");
   `change` / `delete`, sauf si la vue en décide autrement
   (`DynView::permissions`, `public_reads`, `read_only`). Façonnez chaque vue
   avec un hook : `DynTables::view(|v| v.filter_fields(&["status"]))`.
+- Le routeur vérifie l'appelant avant le résolveur ; un appelant refusé ne
+  lit aucun catalogue. Par défaut il faut le codename de l'action (401 sans
+  session, 403 sans codename). Les vues à d'autres codenames prennent
+  `.access(DynAccess::SignedIn)`, les vues `public_reads` `.access(DynAccess::Public)`.
 - Les vues sont mises en cache par pool et par table (`cache_cap`, 1024 par
   défaut). Après un `ALTER TABLE`, appelez `DynRouter::invalidate`, ou
   incrémentez la version de la ligne de spec ; une erreur d'une table
