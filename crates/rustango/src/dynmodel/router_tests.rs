@@ -655,14 +655,7 @@ async fn http_writes_soft_delete_and_a_moved_column() {
         let (_, body) = call(&app, "GET", "/api/dyn_w", None).await;
         assert!(rows(body.to_string().as_bytes()).is_empty(), "{b:?}: a soft-deleted row is listed: {body}");
         assert_eq!(router.cached(), 1);
-        if d.kind() == crate::sql::DialectKind::Sqlite {
-            // SQLite reads a missing double-quoted column as a string literal:
-            // a changed type, which no longer decodes, moves the table instead.
-            create(&pool, "dyn_w", &[("id", "BIGINT PRIMARY KEY"), ("title", "INTEGER NULL"), ("gone_at", ts)]).await;
-            exec(&pool, "INSERT INTO \"dyn_w\" (\"id\", \"title\") VALUES (5, 7)").await;
-        } else {
-            exec(&pool, &format!("ALTER TABLE {} DROP COLUMN {}", d.quote_ident("dyn_w"), d.quote_ident("title"))).await;
-        }
+        exec(&pool, &format!("ALTER TABLE {} DROP COLUMN {}", d.quote_ident("dyn_w"), d.quote_ident("title"))).await;
         let (s, _) = call(&app, "GET", "/api/dyn_w", None).await;
         assert!(s.is_server_error() || s.is_client_error(), "{b:?}: {s}");
         assert_eq!(router.cached(), 0, "{b:?}: a moved column keeps its view");
