@@ -8,6 +8,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - Engine v1 on PostgreSQL and SQLite no longer skips a new index whose name another index already holds; the migration fails naming it, as on MySQL.
 
+### Documentation
+
+- Migrations page (all locales): engine v1 on PostgreSQL drops a referenced table with `CASCADE` and loses a project table's foreign key without a warning; use engine v2 or drop that foreign key first.
+
 ## [0.97.0] — 2026-12-18
 
 ### Breaking changes

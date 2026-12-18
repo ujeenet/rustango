@@ -207,6 +207,10 @@ Tabelle und Spalte und führen nichts aus. Mit `--accept-data-loss`
 (`downgrade --accept-data-loss`, `migrate <target> --accept-data-loss`) oder im
 Code `Builder::new().accept_data_loss(true)` wird trotzdem zurückgerollt.
 
+## Eine Tabelle löschen, auf die andere verweisen
+
+Auf PostgreSQL löscht Engine v1 eine Tabelle mit `CASCADE`. Ein Fremdschlüssel aus einer eigenen Tabelle auf die gelöschte Tabelle wird ohne Warnung entfernt, und keine spätere Migration legt ihn wieder an. Auf MySQL schlägt das Löschen mit einem Fehler fehl. Nutzen Sie [Engine v2](migrations-v2.md), die das Löschen verweigert und den Fremdschlüssel nennt, oder löschen Sie diesen Fremdschlüssel zuerst in einer früheren Migration.
+
 ## Migrate-Signale
 
 Receiver von `rustango::orm::signals::migrate::connect_pre_migrate` und
