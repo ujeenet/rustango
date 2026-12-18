@@ -651,7 +651,8 @@ fn substitute(
             });
         }
     }
-    Ok(out)
+    // A `{*rest}` value starting with `/` must not make a `//host` link.
+    Ok(escape_leading_slashes(&out))
 }
 
 #[cfg(test)]
@@ -698,6 +699,17 @@ mod tests {
     }
 
     crate::register_url!("__test_wildcard", "/files/{*rest}");
+    crate::register_url!("__test_bare_wildcard", "/{*rest}");
+
+    #[test]
+    fn reverse_never_returns_a_protocol_relative_url() {
+        for v in ["/evil.example/x", "\\evil.example/x"] {
+            let url = reverse("__test_bare_wildcard", &params(&[("rest", v)])).unwrap();
+            assert!(!url.starts_with("//") && !url.starts_with("/\\"), "{url}");
+            let owned = HashMap::from([("rest".to_owned(), v.to_owned())]);
+            assert_eq!(reverse_owned("__test_bare_wildcard", &owned).unwrap(), url);
+        }
+    }
 
     /// A `{*rest}` catch-all takes `rest` and keeps its `/` separators.
     #[test]
@@ -895,6 +907,16 @@ mod tera_tests {
     register_url!("__test_tag_home", "/");
     register_url!("__test_tag_post", "/posts/{id}");
     register_url!("__test_tag_users_posts", "/users/{user_id}/posts/{post_id}");
+    register_url!("__test_tag_rest", "/{*rest}");
+
+    #[test]
+    fn url_tag_never_renders_a_protocol_relative_link() {
+        let out = render(
+            &setup(),
+            "{{ url(name='__test_tag_rest', rest='/evil.example/x') }}",
+        );
+        assert_eq!(out, "/%2Fevil.example/x");
+    }
 
     fn setup() -> tera::Tera {
         let mut tera = tera::Tera::default();
