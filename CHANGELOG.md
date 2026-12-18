@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+
+- Engine v1 on PostgreSQL and SQLite no longer skips a new index whose name another index already holds; the migration fails naming it, as on MySQL.
+
 ## [0.97.0] — 2026-12-18
 
 ### Breaking changes

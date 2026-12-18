@@ -2055,11 +2055,8 @@ fn render_changes_split_inner(
                 include,
             } => {
                 let unique_kw = if *unique { "UNIQUE " } else { "" };
-                let if_not_exists = if dialect.supports_create_index_if_not_exists() {
-                    "IF NOT EXISTS "
-                } else {
-                    ""
-                };
+                // No `IF NOT EXISTS`: it skipped an index whose name another
+                // index holds, as MySQL never did. `ensure` adds it back.
                 let cols = columns
                     .iter()
                     .map(|c| dialect.quote_ident(c))
@@ -2131,7 +2128,7 @@ fn render_changes_split_inner(
                     String::new()
                 };
                 out.immediate.push(format!(
-                    "CREATE {unique_kw}INDEX {if_not_exists}{} ON {}{} ({cols}){include_suffix}{where_suffix}",
+                    "CREATE {unique_kw}INDEX {} ON {}{} ({cols}){include_suffix}{where_suffix}",
                     dialect.quote_ident(name),
                     // In the table's schema, not whatever `search_path` finds first.
                     at.quoted(dialect, table),
