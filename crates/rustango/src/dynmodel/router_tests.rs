@@ -412,12 +412,14 @@ async fn the_view_cache_does_not_keep_a_pool_open() {
 }
 
 /// Resolves only after the test lets it, so an `invalidate` can land mid-resolve.
+#[cfg(feature = "sqlite")]
 struct Held {
     inner: DynTables,
     entered: std::sync::Arc<tokio::sync::Notify>,
     go: std::sync::Arc<tokio::sync::Notify>,
 }
 
+#[cfg(feature = "sqlite")]
 #[async_trait::async_trait]
 impl DynResolve for Held {
     async fn resolve(

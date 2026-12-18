@@ -1,5 +1,8 @@
 //! Names, guards, reflection, specs and interning, on every backend here.
 
+// Most cases need SQLite; a build without it uses part of the imports.
+#![cfg_attr(not(feature = "sqlite"), allow(unused_imports))]
+
 use super::model;
 use super::*;
 use crate::core::FieldType as F;

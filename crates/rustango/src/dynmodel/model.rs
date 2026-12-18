@@ -668,7 +668,7 @@ fn spec_shape(
 }
 
 /// A model over a derived schema, for parity tests.
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 pub(super) fn over(schema: &'static ModelSchema, pool: &Pool) -> DynModel {
     DynModel {
         schema,
@@ -679,7 +679,7 @@ pub(super) fn over(schema: &'static ModelSchema, pool: &Pool) -> DynModel {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 pub(super) fn interner() -> &'static Interner {
     &DYN
 }
