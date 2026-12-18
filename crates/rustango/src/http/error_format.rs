@@ -4,8 +4,10 @@
 //!
 //! Such responses carry an internal tag. One layer, outermost on the
 //! `Cli`, `AppBuilder` and tenancy routers, renders every tagged response
-//! in the chosen [`ErrorFormat`]; on a router of your own, mount it with
-//! [`ErrorFormatRouterExt::error_format`]. An untagged response, such as
+//! in the chosen [`ErrorFormat`](crate::http::error_format::ErrorFormat);
+//! on a router of your own, mount it with
+//! [`ErrorFormatRouterExt::error_format`](crate::http::error_format::ErrorFormatRouterExt::error_format).
+//! An untagged response, such as
 //! a handler's own bare `404`, passes through untouched. Pick the format
 //! with `Cli::error_format(ErrorFormat::ProblemDetails)` or
 //! `[errors] format = "problem"`.

@@ -273,6 +273,10 @@ async fn case(backend: rustango::testkit::matrix::Backend, mode: &str) {
     // A tenancy server resolves hosts against an empty registry.
     if mode == "tenancy" {
         let pool = rustango::sql::Pool::connect(&url).await.unwrap();
+        // Another suite's hosts reference the orgs table: drop them first.
+        use rustango::core::Model as _;
+        rustango::testkit::matrix::drop_table(&pool, rustango::tenancy::OrgHost::SCHEMA.table)
+            .await;
         rustango::testkit::matrix::fresh_table::<rustango::core::tenant::Org>(&pool).await;
         pool.close().await;
     }

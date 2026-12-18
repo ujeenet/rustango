@@ -1310,7 +1310,8 @@ async fn cancelled_run_releases_lock_mysql() {
 /// Finding 3 — a framework table the project created and later dropped is
 /// the system chain's again, on a fresh database and on one that has it.
 async fn owned_table_dropped_later(backend: Backend) {
-    let (table, column) = ("rustango_admin_users", "sessions_revoked_at");
+    // No framework table references it: MySQL refuses to drop a referenced one.
+    let (table, column) = ("rustango_audit_log", "changes");
     for heal in [false, true] {
         let tmp = tempfile::tempdir().unwrap();
         let Some((pool, _, _db)) = fresh(backend, tmp.path(), "drop").await else {

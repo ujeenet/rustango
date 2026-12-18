@@ -208,6 +208,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("auth::decorators", L3),
     ("auth::flows", L3),
     ("auth::permissions", L3),
+    ("auth::grants", L3),
     ("auth::principal", L3),
     ("auth::user", L3),
     ("auth::object_permissions", L3),
@@ -259,6 +260,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("middleware::access_log", L3),
     ("middleware::tracing_layer", L3),
     ("middleware::server_timing", L3),
+    ("middleware::after", L3),
     ("cache::page", L3),
     ("metrics", L3),
     // templates::

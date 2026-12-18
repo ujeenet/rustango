@@ -554,6 +554,7 @@ async fn a_password_change_then_logout_completes(_: &Pool) {}
 
 /// A one-connection pool on `pool`'s database (a new file on SQLite).
 async fn single_connection(pool: &Pool) -> (Pool, Option<tempfile::TempDir>) {
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
     use rustango::testkit::matrix::Backend;
     let wait = std::time::Duration::from_secs(3);
     match kind(pool) {

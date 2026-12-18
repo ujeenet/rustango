@@ -890,13 +890,24 @@ impl Cli {
     /// `shutdown()` after the drain, before [`Cli::on_shutdown`]. Refused
     /// with [`Cli::tenancy`] (a queue in the registry): use [`Cli::tenant_jobs`].
     ///
-    /// ```ignore
-    /// Cli::new().jobs(|init| async move {
+    /// ```no_run
+    /// use rustango::jobs::{DatabaseJobQueue, Job, JobError, JobRegistry as _};
+    /// use rustango::manage::Cli;
+    ///
+    /// #[derive(serde::Serialize, serde::Deserialize)]
+    /// struct SendWelcome { user_id: i64 }
+    ///
+    /// impl Job for SendWelcome {
+    ///     const NAME: &'static str = "send_welcome";
+    ///     async fn run(&self) -> Result<(), JobError> { Ok(()) }
+    /// }
+    ///
+    /// let _cli = Cli::new().jobs(|init| async move {
     ///     DatabaseJobQueue::ensure_table(init.pool()).await?;
     ///     let queue = DatabaseJobQueue::new(init.pool().clone());
     ///     queue.register::<SendWelcome>().await;
     ///     Ok(queue)
-    /// })
+    /// });
     /// ```
     #[cfg(feature = "jobs")]
     #[must_use]
@@ -916,12 +927,16 @@ impl Cli {
     /// before the queue. `run-server --no-scheduler` leaves it off. Refused with
     /// [`Cli::tenancy`]: its pool would be the registry's.
     ///
-    /// ```ignore
-    /// Cli::new().scheduler(|_init| {
+    /// ```no_run
+    /// use std::time::Duration;
+    /// use rustango::manage::Cli;
+    /// use rustango::scheduler::Scheduler;
+    ///
+    /// let _cli = Cli::new().scheduler(|_init| {
     ///     let s = Scheduler::new();
     ///     s.every("sweep", Duration::from_secs(300), || async { /* ... */ });
     ///     s
-    /// })
+    /// });
     /// ```
     #[cfg(all(feature = "jobs", feature = "scheduler"))]
     #[must_use]

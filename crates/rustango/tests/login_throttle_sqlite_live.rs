@@ -44,7 +44,8 @@ async fn app_with(users: &[(&str, bool)]) -> (axum::Router, Pool) {
         .await
         .unwrap();
     for (name, active) in users {
-        let mut u = AdminUser::new_with_password(*name, "right-pass", false).unwrap();
+        // Superusers: the default access rule signs in no one else.
+        let mut u = AdminUser::new_with_password(*name, "right-pass", true).unwrap();
         u.active = *active;
         u.insert(&pool).await.unwrap();
     }

@@ -130,12 +130,12 @@ la racine `rustango::`, donc `RUST_LOG=rustango=warn` les atteint tous :
 | `rustango::cache` | Backends de cache |
 | `rustango::cache_page` | Middleware de cache de page |
 | `rustango::cors` | Décisions de politique CORS |
+| `rustango::dyn_models` | Modèles à l'exécution : une vue avec ses propres codenames que le contrôle de codenames du routeur bloque encore |
 | `rustango::email::smtp` | Transport SMTP |
 | `rustango::email_jobs` | Deux files sur une table de jobs avec des mailers différents |
 | `rustango::error` | La cause d'une 5xx, que le corps de la réponse ne divulgue pas |
 | `rustango::errors` | Un template de page d'erreur dont le rendu a échoué, ou un répertoire de templates non chargé |
 | `rustango::http::errors` | Une erreur du framework rendue dans le format d'erreur de l'app (`debug`) |
-| `rustango::auth` | Vérifications de permission échouées sur une erreur de base de données |
 | `rustango::auth_flows` | Liens d'authentification à usage unique refusés par le cache |
 | `rustango::aead` | Une clé secrète précédente vide, ou une clé de dev impossible à enregistrer |
 | `rustango::hmac_auth` | Configuration de l'authentification HMAC des requêtes |
@@ -163,6 +163,7 @@ la racine `rustango::`, donc `RUST_LOG=rustango=warn` les atteint tous :
 | `rustango::sessions` | Échecs du stockage de sessions dans `SessionLayer` |
 | `rustango::shutdown` | Gestion des signaux et hooks d'arrêt |
 | `rustango::sql` | Exécution des requêtes |
+| `rustango::sql::pool` | Pool de connexions : pings échoués, erreurs de `after_connect`, checkpoints WAL SQLite |
 | `rustango::sql::lock` | Clauses de verrou de ligne |
 | `rustango::sql::temp` | Nettoyage des tables temporaires d'une `TempConn` inachevée |
 | `rustango::sso` | Liaison de comptes SSO |
@@ -188,6 +189,7 @@ la racine `rustango::`, donc `RUST_LOG=rustango=warn` les atteint tous :
 | `rustango::tenancy::sweep` | Balayages de rétention |
 | `rustango::tenancy::totp` | Appareils à deux facteurs des utilisateurs du tenant et étape du code |
 | `rustango::viewset` | ViewSets montés avec des écritures ouvertes |
+| `rustango::workers` | `run-workers` : démarrage et signal de vie périodique |
 
 Les modifications faites dans la console vont aussi vers
 `rustango::tenancy::operator_console::action`, un événement par modification ;

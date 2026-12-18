@@ -166,6 +166,8 @@ pub enum Risk {
     UnpinnedDirectoryClaims,
     /// Default roles, a role map, role claims or an override's allowed
     /// roles, while an app permission source replaces the framework roles.
+    /// Only a tenancy build has a permission source.
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     RolesManagedElsewhere,
 }
 

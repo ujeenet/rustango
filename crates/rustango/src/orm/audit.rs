@@ -2165,6 +2165,7 @@ pub async fn truncate_with_audit(
     mode: crate::sql::TruncateMode,
 ) -> Result<u64, crate::sql::ExecError> {
     let entity_table = model.table;
+    crate::sql::truncate_refused(model, mode)?;
     let mut tx = crate::sql::write_tx(pool).await?;
     let affected = crate::sql::truncate_tx(&mut tx, model, mode).await?;
     let entry = PendingEntry {

@@ -3540,12 +3540,33 @@ async fn a_password_change_keeps_the_session_expiry() {
 }
 
 /// A bare-admin user linked through an `sso_only` provider is refused a
-/// password; a superuser is not.
+/// password; a superuser is not. Non-superusers sign in only under a staff rule.
+#[cfg(feature = "admin-staff")]
 #[tokio::test]
 async fn bare_admin_password_login_honours_sso_only() {
     use rustango::admin::AdminUser;
     let _g = SUITE.lock().await;
-    let (app, pool, _idp) = bare_admin().await;
+    let (_, pool, _idp) = bare_admin().await;
+    {
+        use rustango::admin::staff::{
+            AdminRole, AdminRolePermission, AdminUserPermission, AdminUserRole,
+        };
+        use rustango::testkit::create_tables_for;
+        create_tables_for::<AdminRole>(&pool).await.unwrap();
+        create_tables_for::<AdminRolePermission>(&pool)
+            .await
+            .unwrap();
+        create_tables_for::<AdminUserRole>(&pool).await.unwrap();
+        create_tables_for::<AdminUserPermission>(&pool)
+            .await
+            .unwrap();
+    }
+    let app = rustango::admin::Builder::new(pool.clone())
+        .with_session_auth(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7u8; 32],
+        ))
+        .console_access(rustango::admin::access::ConsoleAccess::AnyActiveUser)
+        .build();
     let mut ed = AdminUser::new_with_password("ed", "pw-123456789", false).unwrap();
     ed.insert(&pool).await.unwrap();
     let key = rustango::auth::sso::resolve_by_slug(&pool, "corp", String::new())

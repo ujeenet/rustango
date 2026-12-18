@@ -41,9 +41,10 @@ async fn seed() -> (Pool, TotpSecret) {
         .unwrap();
     totp_store::ensure_table(&pool).await.unwrap();
 
-    // Two users: "alice" (2FA-enrolled, confirmed) and "bob" (no 2FA).
-    for (name, su) in [("alice", true), ("bob", false)] {
-        let mut u = AdminUser::new_with_password(name, "correct horse", su).unwrap();
+    // Two superusers (only they sign in by default): "alice" (2FA-enrolled,
+    // confirmed) and "bob" (no 2FA).
+    for name in ["alice", "bob"] {
+        let mut u = AdminUser::new_with_password(name, "correct horse", true).unwrap();
         u.insert(&pool).await.unwrap();
     }
     let alice_id = AdminUser::objects()

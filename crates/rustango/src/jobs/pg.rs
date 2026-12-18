@@ -127,9 +127,8 @@ use crate::sql::{BootIndex, DialectKind, Pool};
 /// Rows are not bound to a tenant: for one queue per tenant use
 /// `TenantJobs` (`tenancy` feature).
 ///
-/// # Panics
-/// `start` panics on the prod tier when a sealed job is registered and
-/// `RUSTANGO_SECRET_KEY` is missing or short.
+/// `start` panics on the prod tier when a sealed job is
+/// registered and `RUSTANGO_SECRET_KEY` is missing or short.
 pub struct PgJobQueue {
     pool: Pool,
     core: QueueCore,

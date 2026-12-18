@@ -1385,6 +1385,7 @@ fn refuse_roles_managed_elsewhere(
 }
 
 /// The policy columns that name framework roles.
+#[cfg(feature = "admin")]
 pub(crate) const ROLE_COLUMNS: [&str; 4] =
     ["default_roles", "allowed_roles", "role_claims", "role_map"];
 

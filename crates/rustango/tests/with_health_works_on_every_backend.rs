@@ -73,9 +73,10 @@ fn fn_body(name: &str) -> String {
     code_only(&rest[..end])
 }
 
-/// `Cli::runserver` and the boot helper its paths hand over to.
+/// `Cli::serve` (`runserver`, and `run-workers` with the web role) and the
+/// boot helper its paths hand over to.
 fn runserver_body() -> String {
-    format!("{}\n{}", fn_body("runserver"), fn_body("serve_after_boot"))
+    format!("{}\n{}", fn_body("serve"), fn_body("serve_after_boot"))
 }
 
 /// Every serving path assembles its router in one place.
@@ -87,21 +88,23 @@ fn runserver_body() -> String {
 fn every_serving_path_goes_through_one_assembly() {
     let body = runserver_body();
 
-    let binds = body.matches("bind_announced(").count();
-    let assembles = body.matches("self.assemble_app(").count();
+    let first_bind = body.find("bind_announced(");
+    let first_assembly = body.find("self.assemble_app(");
 
     assert!(
-        binds > 0,
+        first_bind.is_some(),
         "found no listener bind in `runserver`, so this test is reading the \
          wrong text — fix the markers before trusting a pass.\n\n{body}"
     );
-    assert_eq!(
-        assembles, binds,
-        "`runserver` binds {binds} listener(s) but calls `assemble_app` \
-         {assembles} time(s). A serving path that assembles its own router \
-         will drift from the others — that is #1457, where one of three \
-         paths never mounted the health endpoints and stayed 404 through \
-         the first fix. Route the new path through `assemble_app`.\n\n{body}"
+    // One assembly before every bind serves them all; a router built
+    // anywhere else in these paths is the drift.
+    assert!(
+        first_assembly.is_some_and(|a| Some(a) < first_bind) && !body.contains("Router::new("),
+        "`runserver` binds a listener before calling `assemble_app`, or \
+         builds a router of its own. A serving path that assembles its own \
+         router will drift from the others — that is #1457, where one of \
+         three paths never mounted the health endpoints and stayed 404 \
+         through the first fix. Route the new path through `assemble_app`.\n\n{body}"
     );
 }
 

@@ -127,12 +127,12 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::cache` | Cache-Backends |
 | `rustango::cache_page` | Page-Cache-Middleware |
 | `rustango::cors` | CORS-Entscheidungen |
+| `rustango::dyn_models` | Laufzeitmodelle: eine View mit eigenen Codenames, die die Codename-Prüfung des Routers trotzdem sperrt |
 | `rustango::email::smtp` | SMTP-Transport |
 | `rustango::email_jobs` | Zwei Queues auf einer Jobs-Tabelle mit verschiedenen Mailern |
 | `rustango::error` | Die Ursache eines 5xx, die der Response-Body zurückhält |
 | `rustango::errors` | Ein Fehlerseiten-Template, das nicht renderte, oder ein Template-Verzeichnis, das nicht lud |
 | `rustango::http::errors` | Ein Framework-Fehler, im Fehlerformat der App gerendert (`debug`) |
-| `rustango::auth` | Rechteprüfungen, die an einem Datenbankfehler scheiterten |
 | `rustango::auth_flows` | Vom Cache abgewiesene Einmal-Auth-Links |
 | `rustango::aead` | Ein leerer vorheriger Geheimschlüssel oder ein Dev-Schlüssel, der sich nicht speichern lässt |
 | `rustango::hmac_auth` | Einrichtung der HMAC-Request-Authentifizierung |
@@ -160,6 +160,7 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::sessions` | Fehler des Session-Stores in `SessionLayer` |
 | `rustango::shutdown` | Signalbehandlung und Shutdown-Hooks |
 | `rustango::sql` | Query-Ausführung |
+| `rustango::sql::pool` | Verbindungspool: fehlgeschlagene Pings, Fehler in `after_connect`, SQLite-WAL-Checkpoints |
 | `rustango::sql::lock` | Row-Lock-Klauseln |
 | `rustango::sql::temp` | Aufräumen der Temp-Tabellen einer unfertigen `TempConn` |
 | `rustango::sso` | SSO-Kontoverknüpfung |
@@ -185,6 +186,7 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::tenancy::sweep` | Aufbewahrungs-Sweeps |
 | `rustango::tenancy::totp` | Zwei-Faktor-Geräte der Tenant-Benutzer und Code-Schritt |
 | `rustango::viewset` | ViewSets mit offenen Schreibaktionen |
+| `rustango::workers` | `run-workers`: Start und ein regelmäßiges Lebenszeichen |
 
 Änderungen in der Konsole gehen zusätzlich an
 `rustango::tenancy::operator_console::action`, ein Event pro Änderung; mit

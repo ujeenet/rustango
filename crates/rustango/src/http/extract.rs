@@ -1,15 +1,21 @@
 //! Request extractors that answer a bad request in the app's error
 //! format: `Json`, `Form`, `Query` and `Path`, as axum's, but every
-//! rejection is a tagged [`ApiError`](super::api_errors::ApiError) the
+//! rejection is a tagged [`ApiError`](crate::http::api_errors::ApiError) the
 //! error renderer answers like any other framework error.
 //!
 //! A NUL byte in any key, value or segment is a `400` before it reaches
 //! a query (Postgres would answer it with a `500`).
 //!
-//! ```ignore
+//! ```no_run
+//! use axum::response::IntoResponse;
 //! use rustango::http::{Json, Path};
 //!
-//! async fn update(Path(id): Path<i64>, Json(body): Json<NewPost>) -> impl IntoResponse { /* … */ }
+//! #[derive(serde::Deserialize)]
+//! struct NewPost { title: String }
+//!
+//! async fn update(Path(id): Path<i64>, Json(body): Json<NewPost>) -> impl IntoResponse {
+//!     format!("{id}: {}", body.title)
+//! }
 //! ```
 //!
 //! `Json` is also a response, byte for byte what `axum::Json` sends.

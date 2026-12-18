@@ -388,9 +388,10 @@ async fn signed_in_as(superuser: bool) -> (axum::Router, String, String) {
     rustango::testkit::create_tables_for::<CsrfNote>(&pool)
         .await
         .unwrap();
-    let mut u = AdminUser::new_with_password("alice", "correct-horse", superuser).unwrap();
+    // Only a superuser signs in; a non-superuser session is one demoted after sign-in.
+    let mut u = AdminUser::new_with_password("alice", "correct-horse", true).unwrap();
     u.insert(&pool).await.unwrap();
-    let app = app_with_session_auth(pool);
+    let app = app_with_session_auth(pool.clone());
     let token = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee".to_owned();
     let resp = app
         .clone()
@@ -416,6 +417,10 @@ async fn signed_in_as(superuser: bool) -> (axum::Router, String, String) {
         .and_then(|c| c.split(';').next())
         .expect("login sets the session cookie")
         .to_owned();
+    if !superuser {
+        u.is_superuser = false;
+        u.save(&pool).await.unwrap();
+    }
     (app, format!("rustango_csrf={token}; {session}"), token)
 }
 

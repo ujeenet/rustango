@@ -7,12 +7,18 @@
 //! the driver was mid-exchange is closed, never reused; one left between
 //! rows of a result is pinged (which drains it) before it goes back.
 //!
-//! ```ignore
+//! ```no_run
+//! # #[cfg(feature = "postgres")]
+//! # async fn f(url: &str) -> Result<(), Box<dyn std::error::Error>> {
+//! use rustango::sql::sqlx;
 //! use rustango::sql::{PgPool, PgPoolOptions};
 //!
-//! let pool: PgPool = PgPoolOptions::new().max_connections(20).connect(&url).await?;
+//! let pool: PgPool = PgPoolOptions::new().max_connections(20).connect(url).await?;
 //! let row: (i64,) = sqlx::query_as("SELECT 1").fetch_one(&pool).await?;
 //! let mut conn = pool.acquire().await?; // derefs to `&mut sqlx::PgConnection`
+//! # let _ = (row, &mut conn);
+//! # Ok(())
+//! # }
 //! ```
 
 use std::fmt;
@@ -1660,9 +1666,20 @@ mod tests {
                 pool.close().await;
             }
             drop(pool);
-            for f in ["w.db", "w.db-wal", "w.db-shm"] {
-                let _ = std::fs::remove_file(dir.path().join(f));
+            // Windows refuses to delete a file a closing connection still holds.
+            for _ in 0..100 {
+                for f in ["w.db", "w.db-wal", "w.db-shm"] {
+                    let _ = std::fs::remove_file(dir.path().join(f));
+                }
+                if !dir.path().join("w.db").exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
+            assert!(
+                !dir.path().join("w.db").exists(),
+                "not deleted (close: {close})"
+            );
             tokio::time::sleep(Duration::from_millis(200)).await;
             assert!(
                 !dir.path().join("w.db").exists(),

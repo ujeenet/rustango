@@ -198,7 +198,6 @@ pub(crate) const TENANCY_VERBS: &[&str] = &[
     "actions",
     "create-role",
     "adopt-role",
-    "clear-builtin-grants",
     "list-roles",
     "assign-role",
     "revoke-role",

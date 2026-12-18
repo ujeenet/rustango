@@ -1,10 +1,10 @@
 //! Staff logins for the bare admin: roles and codenames for non-superuser
-//! [`AdminUser`](super::AdminUser)s, in four tables of their own.
+//! [`AdminUser`](crate::admin::AdminUser)s, in four tables of their own.
 //!
-//! [`Builder::console_access`](super::Builder::console_access) lets them in;
+//! [`Builder::console_access`](crate::admin::Builder::console_access) lets them in;
 //! each then sees only the models their codenames name. Admin-only tables
 //! (admin users, SSO setup) stay superuser-only unless listed in
-//! [`Builder::staff_tables`](super::Builder::staff_tables).
+//! [`Builder::staff_tables`](crate::admin::Builder::staff_tables).
 
 use crate::core::Model as _;
 use crate::sql::{Auto, FetcherPool as _};
