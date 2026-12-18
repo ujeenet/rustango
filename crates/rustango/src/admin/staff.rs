@@ -304,7 +304,11 @@ pub fn admin_codenames(serves: impl Fn(&str) -> bool) -> std::collections::BTree
     ]);
     for e in crate::core::inventory::iter::<crate::core::ModelEntry> {
         if serves(e.schema.table) {
-            out.extend(crate::auth::grants::model_codenames(e.schema).into_iter().map(|(c, _)| c));
+            out.extend(
+                crate::auth::grants::model_codenames(e.schema)
+                    .into_iter()
+                    .map(|(c, _)| c),
+            );
         }
     }
     for v in crate::core::inventory::iter::<super::AdminCustomView> {

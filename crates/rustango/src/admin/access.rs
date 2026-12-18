@@ -300,7 +300,10 @@ mod tests {
     #[test]
     fn a_refusal_names_what_is_missing() {
         let named = AccessRefused::by_rule(ConsoleAccess::AccessAdmin).message();
-        assert!(named.contains("the auth.access_admin permission"), "{named}");
+        assert!(
+            named.contains("the auth.access_admin permission"),
+            "{named}"
+        );
         let strict = AccessRefused::by_rule(ConsoleAccess::SuperusersOnly).message();
         assert!(strict.contains("only superusers"), "{strict}");
     }

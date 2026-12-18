@@ -150,7 +150,9 @@ async fn reflect_reads_every_portable_type_and_the_key() {
             // As the type map reads what each dialect writes.
             let want = match (kind, *ty) {
                 (DialectKind::Mysql, F::Uuid) => F::String,
-                (DialectKind::Sqlite, F::DateTime | F::Date | F::Time | F::Uuid | F::Json) => F::String,
+                (DialectKind::Sqlite, F::DateTime | F::Date | F::Time | F::Uuid | F::Json) => {
+                    F::String
+                }
                 (DialectKind::Sqlite, F::I16 | F::I32 | F::Bool) => F::I64,
                 (DialectKind::Sqlite, F::F32) => F::F64,
                 (_, t) => t,

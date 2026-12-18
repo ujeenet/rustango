@@ -96,21 +96,37 @@ fn the_staff_chain_seeds_its_role_after_its_tables() {
         .find(|(a, _, _)| *a == "rustango_admin_staff")
         .expect("rustango_admin_staff");
     let v: serde_json::Value = serde_json::from_str(text).unwrap();
-    assert_eq!(v["depends_on"], serde_json::json!(["rustango_admin_user:0001_initial"]));
+    assert_eq!(
+        v["depends_on"],
+        serde_json::json!(["rustango_admin_user:0001_initial"])
+    );
     let ops = v["operations"].as_array().unwrap();
     let kinds: Vec<&str> = ops.iter().map(|o| o["op"].as_str().unwrap()).collect();
     assert_eq!(
         kinds,
-        ["adopt_table", "adopt_table", "adopt_table", "adopt_table", "data_sql", "data_sql"]
+        [
+            "adopt_table",
+            "adopt_table",
+            "adopt_table",
+            "adopt_table",
+            "data_sql",
+            "data_sql"
+        ]
     );
     let role = ops[4]["up"]["any"].as_str().unwrap();
-    assert!(!role.contains(';') && role.contains("WHERE NOT EXISTS"), "{role}");
+    assert!(
+        !role.contains(';') && role.contains("WHERE NOT EXISTS"),
+        "{role}"
+    );
     {
         let op = &ops[5];
         for b in ["postgres", "mysql", "sqlite"] {
             let up = op["up"][b].as_str().unwrap();
             assert!(!up.contains(';'), "one statement per op: {up}");
-            assert!(up.contains("WHERE NOT EXISTS") || up.contains("AND NOT EXISTS"), "{up}");
+            assert!(
+                up.contains("WHERE NOT EXISTS") || up.contains("AND NOT EXISTS"),
+                "{up}"
+            );
             // MySQL's collation folds case: the name compares byte for byte.
             assert_eq!(b == "mysql", up.contains("AS BINARY"), "{b}: {up}");
         }

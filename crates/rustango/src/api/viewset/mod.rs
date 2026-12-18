@@ -1722,7 +1722,10 @@ impl ViewSet {
     /// from [`PinnedRequest`], so the mount holds no pool.
     #[cfg(feature = "dyn_models")]
     pub(crate) fn router_pinned(self, prefix: &str, throttle: Arc<ThrottleStore>) -> Router {
-        assert!(self.pinned.is_some(), "router_pinned on an unpinned ViewSet");
+        assert!(
+            self.pinned.is_some(),
+            "router_pinned on an unpinned ViewSet"
+        );
         Self::router_with_source(self, prefix, PoolSource::Pinned, throttle)
     }
 
@@ -2285,7 +2288,10 @@ impl ViewSetState {
                 #[cfg(feature = "tenancy")]
                 Some(PinnedRequest { org: Some(org), .. }) => Ok(Scope::Tenant(org.clone())),
                 Some(_) => Ok(Scope::Static),
-                None => Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "no pinned pool")),
+                None => Err(json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "no pinned pool",
+                )),
             },
             #[cfg(feature = "tenancy")]
             PoolSource::Tenant => {
@@ -2315,7 +2321,12 @@ impl ViewSetState {
                 let pin = self.vs.pinned.as_ref().map(|(p, _)| p);
                 match parts.extensions.get::<PinnedRequest>() {
                     Some(r) if pin.is_some_and(|p| p.is(&r.pool)) => r.pool.clone(),
-                    _ => return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "no pinned pool")),
+                    _ => {
+                        return Err(json_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "no pinned pool",
+                        ))
+                    }
                 }
             }
             #[cfg(feature = "tenancy")]
@@ -4519,7 +4530,10 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ItemPk {
             .map_err(axum::response::IntoResponse::into_response)?;
         match raw.iter().last() {
             Some((_, v)) => Ok(Self(v.to_owned())),
-            None => Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "an item route without a key")),
+            None => Err(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "an item route without a key",
+            )),
         }
     }
 }

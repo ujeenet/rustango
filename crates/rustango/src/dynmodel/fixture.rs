@@ -83,7 +83,10 @@ async fn tenants(test: &str, out: &mut Vec<Pair>) {
         let a = tt.pool(Side::A).await.expect("tenant a pool");
         let b = tt.pool(Side::B).await.expect("tenant b pool");
         let ddl = |s| tt.pools().ddl_pool(tt.org(s));
-        let ddl = [ddl(Side::A).await.expect("ddl a"), ddl(Side::B).await.expect("ddl b")];
+        let ddl = [
+            ddl(Side::A).await.expect("ddl a"),
+            ddl(Side::B).await.expect("ddl b"),
+        ];
         Pair {
             label,
             a,

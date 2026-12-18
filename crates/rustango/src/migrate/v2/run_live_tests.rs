@@ -8502,7 +8502,10 @@ async fn the_staff_seed_grants_only_the_managed_staff_role(b: B) {
             .into_iter()
             .map(|p| p.codename)
             .collect();
-        assert!(held.is_empty(), "{b:?}: `{name}` (managed: {managed}) got {held:?}");
+        assert!(
+            held.is_empty(),
+            "{b:?}: `{name}` (managed: {managed}) got {held:?}"
+        );
     }
 }
 

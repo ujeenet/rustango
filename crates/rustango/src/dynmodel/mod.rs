@@ -8,11 +8,11 @@ mod error;
 mod ident;
 mod model;
 mod query;
-mod row;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod resolvers;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod router;
+mod row;
 mod spec;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod view;
@@ -22,11 +22,11 @@ pub use error::{CatalogFailure, DynModelError, SpecMismatchKind};
 pub use ident::DynIdent;
 pub use model::DynModel;
 pub use query::DynQuerySet;
-pub use row::DynRow;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use resolvers::{DynSpecSource, DynSpecs, DynTables, ViewHook};
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub use router::{DynAccess, DynResolve, DynRouter, DynView};
+pub use row::DynRow;
 pub use spec::{DynColumn, DynModelSpec, DynType, ReflectOptions};
 
 #[cfg(test)]

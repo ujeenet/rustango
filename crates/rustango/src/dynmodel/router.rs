@@ -66,7 +66,8 @@ impl std::fmt::Debug for DynView {
 /// `{table}.view` / `add` / `change` / `delete`; written out, as
 /// `auth::permissions::model_codenames` needs `tenancy`.
 fn default_perms(table: &str) -> ViewSetPerms {
-    let [add, change, delete, view] = ["add", "change", "delete", "view"].map(|a| format!("{table}.{a}"));
+    let [add, change, delete, view] =
+        ["add", "change", "delete", "view"].map(|a| format!("{table}.{a}"));
     ViewSetPerms {
         list: vec![view.clone()],
         retrieve: vec![view],
@@ -221,12 +222,24 @@ impl DynView {
     /// The codenames `new` set, which `DynAccess::Codenames` checks up front.
     fn has_default_perms(&self) -> bool {
         let (p, d) = (&self.perms, default_perms(self.model.table()));
-        [(&p.list, &d.list), (&p.retrieve, &d.retrieve), (&p.create, &d.create), (&p.update, &d.update), (&p.destroy, &d.destroy)]
+        [
+            (&p.list, &d.list),
+            (&p.retrieve, &d.retrieve),
+            (&p.create, &d.create),
+            (&p.update, &d.update),
+            (&p.destroy, &d.destroy),
+        ]
+        .iter()
+        .all(|(a, b)| a == b)
+            && [
+                &p.list_any,
+                &p.retrieve_any,
+                &p.create_any,
+                &p.update_any,
+                &p.destroy_any,
+            ]
             .iter()
-            .all(|(a, b)| a == b)
-            && [&p.list_any, &p.retrieve_any, &p.create_any, &p.update_any, &p.destroy_any]
-                .iter()
-                .all(|v| v.is_empty())
+            .all(|v| v.is_empty())
     }
 
     /// Every name was checked when set, so no builder below panics.
@@ -249,8 +262,11 @@ impl DynView {
             vs = vs.ordering_fields(&names(o));
         }
         if !self.json_paths.is_empty() {
-            let paths: Vec<(&str, JsonAs)> =
-                self.json_paths.iter().map(|(p, a)| (p.as_str(), *a)).collect();
+            let paths: Vec<(&str, JsonAs)> = self
+                .json_paths
+                .iter()
+                .map(|(p, a)| (p.as_str(), *a))
+                .collect();
             vs = vs.filter_json_paths(&paths);
         }
         if self.read_only {
@@ -304,7 +320,13 @@ pub enum DynAccess {
 
 impl DynAccess {
     /// The refusal for a caller this level does not let through.
-    async fn refuse(self, parts: &mut Parts, pool: &Pool, org: &ReqOrg, table: &str) -> Option<Response> {
+    async fn refuse(
+        self,
+        parts: &mut Parts,
+        pool: &Pool,
+        org: &ReqOrg,
+        table: &str,
+    ) -> Option<Response> {
         use crate::auth::access::{check_codenames, Need, Outcome, RequestPerms};
         if self == Self::Public {
             return None;
@@ -320,7 +342,16 @@ impl DynAccess {
                 let all = [format!("{table}.{}", action(&parts.method))];
                 // Installed, so the view's own check reuses this read.
                 let perms = RequestPerms::install(&mut parts.extensions);
-                check_codenames(Need { all: &all, any: &[] }, caller.as_ref(), pool, &perms).await
+                check_codenames(
+                    Need {
+                        all: &all,
+                        any: &[],
+                    },
+                    caller.as_ref(),
+                    pool,
+                    &perms,
+                )
+                .await
             }
         };
         outcome.refusal()
@@ -373,7 +404,9 @@ pub struct DynRouter {
 
 impl std::fmt::Debug for DynRouter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DynRouter").field("cap", &self.cap).finish_non_exhaustive()
+        f.debug_struct("DynRouter")
+            .field("cap", &self.cap)
+            .finish_non_exhaustive()
     }
 }
 
@@ -464,7 +497,13 @@ impl DynRouter {
             .route(&format!("{prefix}/{{dyn_table}}/{{pk}}"), any(handler))
     }
 
-    async fn dispatch(&self, source: &Source, prefix: &str, table: String, req: Request) -> Response {
+    async fn dispatch(
+        &self,
+        source: &Source,
+        prefix: &str,
+        table: String,
+        req: Request,
+    ) -> Response {
         let (mut parts, body) = req.into_parts();
         let (pool, org) = match pool_of(source, &parts).await {
             Ok(p) => p,
@@ -478,7 +517,9 @@ impl DynRouter {
             Ok(Some(r)) => r,
             // Refused looks like unknown: no table oracle.
             Ok(None) => return crate::http::error_format::not_found_response(),
-            Err(e) if e.is_unknown_table() => return crate::http::error_format::not_found_response(),
+            Err(e) if e.is_unknown_table() => {
+                return crate::http::error_format::not_found_response()
+            }
             Err(e @ DynModelError::InternLimit { .. }) => return ApiError::from(e).into_response(),
             // A resolver's or a view's failure is the server's, never the client's.
             Err(e) => {
@@ -512,12 +553,23 @@ impl DynRouter {
         let table = key.2.as_str();
         let (cached, generation) = {
             let cache = self.lock();
-            if cache.misses.get(key).is_some_and(|at| at.elapsed() < MISS_TTL) {
+            if cache
+                .misses
+                .get(key)
+                .is_some_and(|at| at.elapsed() < MISS_TTL)
+            {
                 return Ok(None);
             }
-            (cache.entries.get(key).map(|m| m.view.clone()), cache.generation)
+            (
+                cache.entries.get(key).map(|m| m.view.clone()),
+                cache.generation,
+            )
         };
-        let view = match self.resolver.resolve(table, parts, pool, cached.as_ref()).await {
+        let view = match self
+            .resolver
+            .resolve(table, parts, pool, cached.as_ref())
+            .await
+        {
             Ok(Some(view)) => view,
             // A refusal may depend on the caller, who is not in the key: never cached.
             Ok(None) => return Ok(None),
@@ -553,7 +605,9 @@ impl DynRouter {
         if cache.generation != generation {
             return Ok(Some(router));
         }
-        cache.entries.retain(|_, m| !m.view.model.target.is_closed());
+        cache
+            .entries
+            .retain(|_, m| !m.view.model.target.is_closed());
         while cache.entries.len() >= self.cap {
             let Some(old) = cache
                 .entries
@@ -589,7 +643,12 @@ impl DynRouter {
         }
         // Still full: the oldest go, so a flood cannot clear every entry.
         while cache.misses.len() >= MISS_CAP {
-            let Some(old) = cache.misses.iter().min_by_key(|(_, at)| **at).map(|(k, _)| k.clone()) else {
+            let Some(old) = cache
+                .misses
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(k, _)| k.clone())
+            else {
                 break;
             };
             cache.misses.remove(&old);
@@ -604,10 +663,15 @@ impl DynRouter {
 }
 
 /// Mount one view; its access is decided before it serves.
-fn mount_view(view: &DynView, path: &str, throttle: &Arc<ThrottleStore>) -> Result<Router, DynModelError> {
+fn mount_view(
+    view: &DynView,
+    path: &str,
+    throttle: &Arc<ThrottleStore>,
+) -> Result<Router, DynModelError> {
     let vs = view.viewset();
     let gates = vs.gates();
-    let routes: Vec<(&str, &crate::auth::access::Gate)> = gates.iter().map(|(a, g)| (*a, g)).collect();
+    let routes: Vec<(&str, &crate::auth::access::Gate)> =
+        gates.iter().map(|(a, g)| (*a, g)).collect();
     crate::auth::access::decided("DynRouter", view.model.table(), &routes, UNDECIDED_FIX)
         .map_err(|why| DynModelError::Undecided { why })?;
     Ok(vs.router_pinned(path, throttle.clone()))
@@ -626,7 +690,10 @@ fn slug(_: &ReqOrg) -> Option<String> {
     None
 }
 
-#[cfg_attr(not(feature = "tenancy"), allow(clippy::let_unit_value, unused_variables))]
+#[cfg_attr(
+    not(feature = "tenancy"),
+    allow(clippy::let_unit_value, unused_variables)
+)]
 fn pinned_request(pool: Pool, org: ReqOrg) -> PinnedRequest {
     PinnedRequest {
         pool,
@@ -646,7 +713,8 @@ async fn pool_of(source: &Source, parts: &Parts) -> Result<(Pool, ReqOrg), Respo
         #[cfg(feature = "tenancy")]
         Source::Tenant => {
             use crate::tenancy::extractors::TenantRejection;
-            let org = match crate::tenancy::middleware::request_org(parts, &parts.extensions).await {
+            let org = match crate::tenancy::middleware::request_org(parts, &parts.extensions).await
+            {
                 Some(Ok(Some(org))) => org,
                 Some(Ok(None)) => return Err(TenantRejection::NotFound.into_response()),
                 Some(Err(e)) => return Err(TenantRejection::from(e).into_response()),
@@ -661,7 +729,10 @@ async fn pool_of(source: &Source, parts: &Parts) -> Result<(Pool, ReqOrg), Respo
                     let e = DynModelError::UntaggedTenantPool {
                         tenant: org.slug.clone(),
                     };
-                    Err(ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "dyn_models", e).into_response())
+                    Err(
+                        ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "dyn_models", e)
+                            .into_response(),
+                    )
                 }
                 Some(Ok(pool)) => Ok((pool, Some(org))),
                 Some(Err(e)) => Err(TenantRejection::from(e).into_response()),
@@ -681,7 +752,9 @@ impl From<DynModelError> for ApiError {
             }
             // Fixed text: the field list is the server's, and the table name is not the client's to learn.
             DynModelError::UnknownField { .. } => Self::bad_request("unknown field"),
-            DynModelError::Form(_) | DynModelError::NotFilterable { .. } => Self::bad_request(e.to_string()),
+            DynModelError::Form(_) | DynModelError::NotFilterable { .. } => {
+                Self::bad_request(e.to_string())
+            }
             other => Self::logged(StatusCode::INTERNAL_SERVER_ERROR, "dyn_models", other),
         }
     }
@@ -695,7 +768,13 @@ mod tests {
 
     #[async_trait::async_trait]
     impl DynResolve for Nothing {
-        async fn resolve(&self, _: &str, _: &Parts, _: &Pool, _: Option<&DynView>) -> Result<Option<DynView>, DynModelError> {
+        async fn resolve(
+            &self,
+            _: &str,
+            _: &Parts,
+            _: &Pool,
+            _: Option<&DynView>,
+        ) -> Result<Option<DynView>, DynModelError> {
             Ok(None)
         }
     }

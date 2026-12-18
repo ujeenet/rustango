@@ -10,12 +10,12 @@ use crate::core::{
 };
 use std::sync::Arc;
 
-use crate::migrate::v2::catalog::{read_table, LiveColumn, LiveTable};
-use crate::migrate::v2::render::TableRef;
-use crate::sql::SchemaAliasError;
-use crate::migrate::v2::typemap::{compatible, Mapped};
 use super::query::not_filterable;
 use super::DynQuerySet;
+use crate::migrate::v2::catalog::{read_table, LiveColumn, LiveTable};
+use crate::migrate::v2::render::TableRef;
+use crate::migrate::v2::typemap::{compatible, Mapped};
+use crate::sql::SchemaAliasError;
 use crate::sql::{DialectKind, Pool, PoolRef, SqlExecutor};
 
 /// Every runtime schema in the process; identical shapes share one.
@@ -84,11 +84,7 @@ impl DynModel {
         Self::interned(place.finish(shape)?, pool, place.own)
     }
 
-    fn interned(
-        shape: Shape,
-        pool: &Pool,
-        own: Option<Arc<str>>,
-    ) -> Result<Self, DynModelError> {
+    fn interned(shape: Shape, pool: &Pool, own: Option<Arc<str>>) -> Result<Self, DynModelError> {
         let json = serde_json::to_vec(&shape).expect("a shape always serialises");
         let key = crate::core::intern::key(&[b"dyn", &json]);
         let schema = DYN.get_or_build(key, |leak| Ok::<_, ()>(shape.build(&key, leak)));
@@ -148,7 +144,8 @@ impl DynModel {
         &self,
         secrets: bool,
     ) -> impl Iterator<Item = &'static FieldSchema> + '_ {
-        self.columns().filter(move |f| secrets || !f.is_credential())
+        self.columns()
+            .filter(move |f| secrets || !f.is_credential())
     }
 
     /// `exec` runs on the pool this model was read from.
@@ -197,8 +194,8 @@ impl DynModel {
             return Ok(None);
         };
         let next = segs.next();
-        let key_path = f.ty == FieldType::Json
-            && next.is_some_and(|s| !crate::query::is_lookup_suffix(s));
+        let key_path =
+            f.ty == FieldType::Json && next.is_some_and(|s| !crate::query::is_lookup_suffix(s));
         if !not_filterable(self.kind, f.ty) || key_path || next == Some("isnull") {
             return Ok(Some(f));
         }

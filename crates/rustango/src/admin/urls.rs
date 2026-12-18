@@ -1128,7 +1128,9 @@ pub(crate) async fn mark_admin_request(
         req.extensions_mut().insert(grant);
     }
     req.extensions_mut().insert(users);
-    super::access::REQUEST_USERS.scope(users, next.run(req)).await
+    super::access::REQUEST_USERS
+        .scope(users, next.run(req))
+        .await
 }
 
 /// Per-request state: the pool plus the resolved `Config`. It is
@@ -1204,7 +1206,8 @@ impl Config {
     /// app source replaces them.
     pub(crate) fn read_only(&self, table: &str) -> bool {
         crate::auth::grants::managed_elsewhere(table)
-            || self.read_only_all || self.read_only_tables.contains(table)
+            || self.read_only_all
+            || self.read_only_tables.contains(table)
     }
 }
 

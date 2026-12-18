@@ -717,7 +717,10 @@ impl ExecError {
     #[cfg(all(feature = "dyn_models", any(feature = "admin", feature = "tenancy")))]
     pub(crate) fn is_stale_schema(&self) -> bool {
         if self.is_row_decode()
-            || matches!(self, Self::Driver(sqlx::Error::ColumnNotFound(_) | sqlx::Error::TypeNotFound { .. }))
+            || matches!(
+                self,
+                Self::Driver(sqlx::Error::ColumnNotFound(_) | sqlx::Error::TypeNotFound { .. })
+            )
         {
             return true;
         }
@@ -725,9 +728,13 @@ impl ExecError {
             return false;
         };
         // PG and MySQL SQLSTATEs; SQLite has one code for every error, so its text.
-        matches!(db.code().as_deref(), Some("42P01" | "42703" | "42S02" | "42S22"))
-            || (db.code().as_deref() == Some("1")
-                && ["no such table", "no such column"].iter().any(|m| db.message().starts_with(m)))
+        matches!(
+            db.code().as_deref(),
+            Some("42P01" | "42703" | "42S02" | "42S22")
+        ) || (db.code().as_deref() == Some("1")
+            && ["no such table", "no such column"]
+                .iter()
+                .any(|m| db.message().starts_with(m)))
     }
 
     /// A deadlock the database broke by aborting this transaction:
@@ -1254,4 +1261,3 @@ mod permission_denied_tests {
         }
     }
 }
-

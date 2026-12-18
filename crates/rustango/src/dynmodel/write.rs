@@ -61,7 +61,11 @@ impl DynModel {
 
     /// `pk = value` on a live row, type-checked as a filter is.
     fn by_pk(&self, pk: SqlValue) -> Result<WhereExpr, DynModelError> {
-        Ok(self.objects().filter(self.pk.name, pk).compile()?.where_clause)
+        Ok(self
+            .objects()
+            .filter(self.pk.name, pk)
+            .compile()?
+            .where_clause)
     }
 
     /// The live row with this key.
@@ -124,7 +128,9 @@ impl DynModel {
             .collect();
         let read = |f: &FieldSchema| read_member(f, members.get(f.name), Encoding::Json);
         let (columns, values): (Vec<_>, Vec<_>) =
-            collect_insert_values_with(self.schema, &skip, read)?.into_iter().unzip();
+            collect_insert_values_with(self.schema, &skip, read)?
+                .into_iter()
+                .unzip();
         let mut q = InsertQuery::new(self.schema, columns, values);
         q.returning = vec![self.pk.column];
         let insert = crate::sql::__macro_internals::insert_returning_on(q.clone(), exec.again());
@@ -193,7 +199,11 @@ impl DynModel {
     ///
     /// # Errors
     /// As [`super::DynQuerySet::delete`].
-    pub async fn delete(&self, pk: impl Into<SqlValue>, pool: &Pool) -> Result<bool, DynModelError> {
+    pub async fn delete(
+        &self,
+        pk: impl Into<SqlValue>,
+        pool: &Pool,
+    ) -> Result<bool, DynModelError> {
         self.delete_on(pk, pool).await
     }
 
@@ -216,7 +226,8 @@ impl DynModel {
             }
             None => {
                 let q = DeleteQuery::new(self.schema, where_clause);
-                self.scoped(crate::sql::__macro_internals::delete_on(&q, exec.again())).await?
+                self.scoped(crate::sql::__macro_internals::delete_on(&q, exec.again()))
+                    .await?
             }
         };
         Ok(n > 0)

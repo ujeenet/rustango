@@ -1524,7 +1524,8 @@ mod tests {
                 .unwrap()
                 .into_parts()
                 .0;
-            p.extensions.insert(crate::admin::access::AdminRequest::TenantUsers);
+            p.extensions
+                .insert(crate::admin::access::AdminRequest::TenantUsers);
             p.extensions.insert(if scoped {
                 crate::admin::access::AdminGrant::none()
             } else {

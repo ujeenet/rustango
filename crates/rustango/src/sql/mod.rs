@@ -119,11 +119,11 @@ pub(crate) use dialect::split_qualified;
 #[doc(hidden)]
 pub use dialect::ListBind;
 pub use dialect::{Dialect, DialectKind, TableTarget};
-pub(crate) use error::{driver_message, from_driver, is_permission_denied};
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub(crate) use error::note_stale;
 #[cfg(all(feature = "dyn_models", any(feature = "admin", feature = "tenancy")))]
 pub(crate) use error::watch_stale;
+pub(crate) use error::{driver_message, from_driver, is_permission_denied};
 pub use error::{is_mysql_dup_index_error, is_pg_dup_object_error, ExecError, SqlError};
 #[cfg(any(feature = "template_views", feature = "admin", feature = "tenancy"))]
 pub(crate) use error::{Refusal, STILL_REFERENCED};
@@ -178,12 +178,12 @@ pub(crate) use executor::{caught, in_block, refuse_ddl_in_block, Ddl};
 pub(crate) use executor::{check_prefetch_related, prefetch_related_of};
 pub(crate) use executor::{ensure_indexes, index_names, BootIndex};
 // Only the ViewSet's serializer render path reads hidden parents as unloaded.
+#[cfg(feature = "dyn_models")]
+pub(crate) use executor::rows_as_json_strict_on;
 #[cfg(all(feature = "serializer", any(feature = "admin", feature = "tenancy")))]
 pub(crate) use executor::select_rows_scoped_related;
 pub(crate) use executor::{in_migration_step, migration_step};
 pub(crate) use executor::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
-#[cfg(feature = "dyn_models")]
-pub(crate) use executor::rows_as_json_strict_on;
 // The executor's entry points. `FetcherPool` & co are derive-implemented:
 // prefer `QuerySet<T>: FetcherPool<T>` as a bound.
 pub use executor::{
@@ -284,11 +284,11 @@ pub use mysql::MySql;
 pub(crate) use pool::tag_role;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::tag_tenant_database;
+#[cfg(feature = "dyn_models")]
+pub(crate) use pool::tenant_schema_of;
 pub(crate) use pool::PoolId;
 #[cfg(feature = "dyn_models")]
 pub(crate) use pool::PoolRef;
-#[cfg(feature = "dyn_models")]
-pub(crate) use pool::tenant_schema_of;
 pub(crate) use pool::PoolRole;
 pub(crate) use pool::TenantPlace;
 #[cfg(feature = "tenancy")]

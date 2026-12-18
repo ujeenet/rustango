@@ -60,9 +60,6 @@ mod manage_admin;
 mod notice;
 pub mod queryset_hooks;
 pub mod session;
-/// Staff logins: roles and codenames for non-superuser admin users.
-#[cfg(feature = "admin-staff")]
-pub mod staff;
 /// OpenID Connect and social-OAuth login for the admin. The core is
 /// shared with the tenant admin. It signs in by `(provider, sub)` link and
 /// never creates an account.
@@ -72,6 +69,9 @@ pub mod sso;
 /// from the admin UI.
 #[cfg(feature = "admin-sso")]
 pub mod sso_provider;
+/// Staff logins: roles and codenames for non-superuser admin users.
+#[cfg(feature = "admin-staff")]
+pub mod staff;
 /// Storage for admin TOTP (two-factor) devices. Without the `totp`
 /// feature there is no 2FA challenge.
 #[cfg(feature = "totp")]

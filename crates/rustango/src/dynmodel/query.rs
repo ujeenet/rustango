@@ -3,7 +3,9 @@
 
 use super::model::Refused;
 use super::{DynModel, DynModelError, DynRow};
-use crate::core::{FieldSchema, FieldType, Model, ModelSchema, Op, SearchClause, SelectQuery, SqlValue, WhereExpr};
+use crate::core::{
+    FieldSchema, FieldType, Model, ModelSchema, Op, SearchClause, SelectQuery, SqlValue, WhereExpr,
+};
 use crate::query::QuerySet;
 use crate::sql::{DialectKind, Pool, SqlExecutor};
 
@@ -51,7 +53,11 @@ impl DynQuerySet {
     }
 
     /// Keep the first refusal; remember a credential field it names.
-    fn check<T>(&mut self, r: Result<T, Refused>, field: impl FnOnce(&T) -> Option<&'static FieldSchema>) -> bool {
+    fn check<T>(
+        &mut self,
+        r: Result<T, Refused>,
+        field: impl FnOnce(&T) -> Option<&'static FieldSchema>,
+    ) -> bool {
         match r {
             Ok(v) => {
                 if let Some(f) = field(&v).filter(|f| f.is_credential()) {
@@ -180,7 +186,12 @@ impl DynQuerySet {
         }
         let mut select = self.qs.compile()?;
         select.search = self.search.map(|(cols, q)| SearchClause::new(cols, q));
-        select.projection = Some(self.model.read_fields(self.secrets).map(|f| f.column).collect());
+        select.projection = Some(
+            self.model
+                .read_fields(self.secrets)
+                .map(|f| f.column)
+                .collect(),
+        );
         Ok((select, self.model))
     }
 
@@ -244,7 +255,9 @@ impl DynQuerySet {
         self.model.check_target(&exec)?;
         let (select, model) = self.compile_parts()?;
         let count = crate::core::CountQuery::from_select(select);
-        Ok(model.scoped(crate::sql::count_rows_on(exec, &count)).await?)
+        Ok(model
+            .scoped(crate::sql::count_rows_on(exec, &count))
+            .await?)
     }
 
     /// # Errors
@@ -259,7 +272,9 @@ impl DynQuerySet {
         self.model.check_target(&exec)?;
         let (select, model) = self.compile_parts()?;
         let exists = crate::core::CountQuery::exists(select);
-        let n = model.scoped(crate::sql::count_rows_on(exec, &exists)).await?;
+        let n = model
+            .scoped(crate::sql::count_rows_on(exec, &exists))
+            .await?;
         Ok(n > 0)
     }
 

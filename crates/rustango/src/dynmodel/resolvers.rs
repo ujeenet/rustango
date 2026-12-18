@@ -42,7 +42,8 @@ impl DynTables {
                 DynIdent::parse("column", (*c).to_owned())?;
             }
             let cols = cols.iter().map(|&c| c.to_owned()).collect();
-            out.tables.insert((*table).to_owned(), Columns::Listed(cols));
+            out.tables
+                .insert((*table).to_owned(), Columns::Listed(cols));
         }
         Ok(out)
     }
@@ -175,7 +176,11 @@ impl DynSpecs {
     }
 
     /// The spec named `name` and its version.
-    async fn load(&self, name: &str, pool: &Pool) -> Result<Option<(DynModelSpec, i64)>, DynModelError> {
+    async fn load(
+        &self,
+        name: &str,
+        pool: &Pool,
+    ) -> Result<Option<(DynModelSpec, i64)>, DynModelError> {
         let [n, s, v] = self.fields;
         let field = |f| self.model.field(f).expect("checked in `new`");
         let fields = [field(s), field(v)];
@@ -196,7 +201,9 @@ impl DynSpecs {
             other => serde_json::from_value(other.clone()),
         }
         .map_err(|e| bad(e.to_string()))?;
-        let version = row[v].as_i64().ok_or_else(|| bad("version is no integer".into()))?;
+        let version = row[v]
+            .as_i64()
+            .ok_or_else(|| bad("version is no integer".into()))?;
         Ok(Some((spec, version)))
     }
 }

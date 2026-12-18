@@ -64,7 +64,11 @@ async fn golden_chains_compile_alike() {
     use crate::core::Model as _;
     let pool = Backend::Sqlite.pool().await.unwrap();
     let dm = super::model::over(Golden::SCHEMA, &pool);
-    let dialects: [&dyn Dialect; 3] = [&crate::sql::Postgres, &crate::sql::MySql, &crate::sql::Sqlite];
+    let dialects: [&dyn Dialect; 3] = [
+        &crate::sql::Postgres,
+        &crate::sql::MySql,
+        &crate::sql::Sqlite,
+    ];
     macro_rules! same {
         ($($chain:tt)*) => {{
             let mut a = crate::query::QuerySet::<Golden>::new()$($chain)*.compile().unwrap();
@@ -197,18 +201,43 @@ async fn reflected_tables_query_like_derived_ones() {
         .await
         .unwrap();
         let ids = |rows: Vec<DynRow>| -> Vec<i64> {
-            rows.iter().map(|r| r.get("id").unwrap().as_i64().unwrap()).collect()
+            rows.iter()
+                .map(|r| r.get("id").unwrap().as_i64().unwrap())
+                .collect()
         };
         let all = m.objects().order_by_asc("id").fetch(&pool).await.unwrap();
         assert_eq!(ids(all.clone()), [1, 2, 3], "{b:?}: soft-deleted hidden");
-        assert!(all[0].get("password_hash").is_none(), "{b:?}: credential read");
-        let with = m.objects().with_secrets().first(&pool).await.unwrap().unwrap();
+        assert!(
+            all[0].get("password_hash").is_none(),
+            "{b:?}: credential read"
+        );
+        let with = m
+            .objects()
+            .with_secrets()
+            .first(&pool)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(with.get("password_hash").unwrap(), "secret", "{b:?}");
-        assert_eq!(with.get("data").unwrap(), &serde_json::json!({"a": 1}), "{b:?}");
+        assert_eq!(
+            with.get("data").unwrap(),
+            &serde_json::json!({"a": 1}),
+            "{b:?}"
+        );
 
-        let lit = m.objects().search(&["title"], "50%").fetch(&pool).await.unwrap();
+        let lit = m
+            .objects()
+            .search(&["title"], "50%")
+            .fetch(&pool)
+            .await
+            .unwrap();
         assert_eq!(ids(lit), [1], "{b:?}: % is literal");
-        let us = m.objects().filter("title__contains", "_").fetch(&pool).await.unwrap();
+        let us = m
+            .objects()
+            .filter("title__contains", "_")
+            .fetch(&pool)
+            .await
+            .unwrap();
         assert_eq!(ids(us), [3], "{b:?}: _ is literal");
         let page = m
             .objects()
@@ -220,11 +249,29 @@ async fn reflected_tables_query_like_derived_ones() {
             .await
             .unwrap();
         assert_eq!(ids(page), [1], "{b:?}");
-        let path = m.objects().filter("data__a__gt", 3_i64).fetch(&pool).await.unwrap();
+        let path = m
+            .objects()
+            .filter("data__a__gt", 3_i64)
+            .fetch(&pool)
+            .await
+            .unwrap();
         assert_eq!(ids(path), [2], "{b:?}: JSON key path");
-        assert_eq!(m.objects().exclude("views", 9_i64).count(&pool).await.unwrap(), 2);
-        assert!(!m.objects().filter("id", 4_i64).exists(&pool).await.unwrap(), "{b:?}");
-        assert_eq!(m.objects().filter("id", 3_i64).delete(&pool).await.unwrap(), 1);
+        assert_eq!(
+            m.objects()
+                .exclude("views", 9_i64)
+                .count(&pool)
+                .await
+                .unwrap(),
+            2
+        );
+        assert!(
+            !m.objects().filter("id", 4_i64).exists(&pool).await.unwrap(),
+            "{b:?}"
+        );
+        assert_eq!(
+            m.objects().filter("id", 3_i64).delete(&pool).await.unwrap(),
+            1
+        );
         assert_eq!(m.objects().count(&pool).await.unwrap(), 2, "{b:?}");
         drop_table(&pool, "dyn_q").await;
     }
@@ -271,7 +318,13 @@ async fn legacy_types_decode_through_the_driver_type() {
         )
         .await;
         let m = DynModel::reflect(&id("dyn_legacy"), &pool).await.unwrap();
-        let row = m.objects().filter("id", 4_000_000_000_i64).first(&pool).await.unwrap().unwrap();
+        let row = m
+            .objects()
+            .filter("id", 4_000_000_000_i64)
+            .first(&pool)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(row.get("id").unwrap(), 4_000_000_000_i64);
         assert_eq!(row.get("small").unwrap(), 65535);
         let past = m.objects().filter("id", 2_i64).fetch(&pool).await;
@@ -376,11 +429,17 @@ async fn writes_bind_typed_json_and_skip_unwritable_columns() {
         )
         .await
         .unwrap();
-        let row = m.insert(&obj(json!({"name": "", "n": 3})), &pool).await.unwrap();
+        let row = m
+            .insert(&obj(json!({"name": "", "n": 3})), &pool)
+            .await
+            .unwrap();
         assert_eq!(row.get("name").unwrap(), "", "{b:?}: \"\" stays a string");
         let pk = row.get("id").unwrap().as_i64().unwrap();
         let evil = "x'); DROP TABLE dyn_w; --";
-        let row = m.insert(&obj(json!({"name": evil, "n": 1})), &pool).await.unwrap();
+        let row = m
+            .insert(&obj(json!({"name": evil, "n": 1})), &pool)
+            .await
+            .unwrap();
         assert_eq!(row.get("name").unwrap(), evil, "{b:?}");
         for (body, want) in [
             (json!({"n": "x"}), "form"),
@@ -398,13 +457,25 @@ async fn writes_bind_typed_json_and_skip_unwritable_columns() {
             };
             assert_eq!(got, want, "{b:?} {body}");
         }
-        let up = m.update(pk, &obj(json!({"n": 9})), &pool).await.unwrap().unwrap();
+        let up = m
+            .update(pk, &obj(json!({"n": 9})), &pool)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(up.get("n").unwrap(), 9, "{b:?}");
-        assert!(m.update(-1_i64, &obj(json!({"n": 9})), &pool).await.unwrap().is_none());
+        assert!(m
+            .update(-1_i64, &obj(json!({"n": 9})), &pool)
+            .await
+            .unwrap()
+            .is_none());
         assert!(m.delete(pk, &pool).await.unwrap(), "{b:?}");
         assert!(m.get(pk, &pool).await.unwrap().is_none(), "{b:?}");
         assert!(!m.delete(pk, &pool).await.unwrap(), "{b:?}");
-        assert_eq!(m.objects().count(&pool).await.unwrap(), 1, "{b:?}: table still there");
+        assert_eq!(
+            m.objects().count(&pool).await.unwrap(),
+            1,
+            "{b:?}: table still there"
+        );
         drop_table(&pool, "dyn_w").await;
     }
 }
@@ -418,7 +489,12 @@ async fn writes_run_only_on_the_models_pool() {
             let d = pool.dialect();
             exec(
                 pool,
-                &format!("CREATE TABLE {} ({}, {} INTEGER NULL)", d.quote_ident("dyn_wt"), auto_pk(d), d.quote_ident("n")),
+                &format!(
+                    "CREATE TABLE {} ({}, {} INTEGER NULL)",
+                    d.quote_ident("dyn_wt"),
+                    auto_pk(d),
+                    d.quote_ident("n")
+                ),
                 Vec::new(),
             )
             .await;
@@ -430,10 +506,20 @@ async fn writes_run_only_on_the_models_pool() {
             (r, QueryCounter::current())
         })
         .await;
-        assert!(matches!(res, Err(DynModelError::WrongTarget { .. })), "{}: {res:?}", p.label);
+        assert!(
+            matches!(res, Err(DynModelError::WrongTarget { .. })),
+            "{}: {res:?}",
+            p.label
+        );
         assert_eq!(n, 0, "{}", p.label);
-        assert!(matches!(m.delete(1_i64, &p.b).await, Err(DynModelError::WrongTarget { .. })));
-        assert!(matches!(m.update(1_i64, &body, &p.b).await, Err(DynModelError::WrongTarget { .. })));
+        assert!(matches!(
+            m.delete(1_i64, &p.b).await,
+            Err(DynModelError::WrongTarget { .. })
+        ));
+        assert!(matches!(
+            m.update(1_i64, &body, &p.b).await,
+            Err(DynModelError::WrongTarget { .. })
+        ));
         assert!(m.insert(&body, &p.a).await.is_ok(), "{}", p.label);
         for pool in &p.ddl {
             drop_table(pool, "dyn_wt").await;
@@ -457,7 +543,12 @@ async fn viewset_is_pinned_and_strict() {
         Vec::new(),
     )
     .await;
-    exec(&pool, r#"INSERT INTO "dyn_vs" VALUES (1, 5, 'x')"#, Vec::new()).await;
+    exec(
+        &pool,
+        r#"INSERT INTO "dyn_vs" VALUES (1, 5, 'x')"#,
+        Vec::new(),
+    )
+    .await;
     let m = DynModel::reflect(&id("dyn_vs"), &pool).await.unwrap();
     assert!(matches!(
         m.viewset(&["id", "nope"]),
@@ -480,7 +571,12 @@ async fn viewset_is_pinned_and_strict() {
     };
     let res = app.clone().oneshot(get()).await.unwrap();
     assert_eq!(res.status(), 200);
-    exec(&pool, r#"INSERT INTO "dyn_vs" VALUES (2, 'abc', NULL)"#, Vec::new()).await;
+    exec(
+        &pool,
+        r#"INSERT INTO "dyn_vs" VALUES (2, 'abc', NULL)"#,
+        Vec::new(),
+    )
+    .await;
     let res = app.oneshot(get()).await.unwrap();
     assert_eq!(res.status(), 500, "a bad cell is no null");
 }
@@ -584,15 +680,26 @@ async fn decimals_take_exact_text() {
         .await;
         let m = DynModel::reflect(&id("dyn_dec"), &pool).await.unwrap();
         let (r, n) = QueryCounter::scope(async {
-            let r = m.insert(&obj(serde_json::json!({"id": 1, "d": 0.1000000001})), &pool).await;
+            let r = m
+                .insert(&obj(serde_json::json!({"id": 1, "d": 0.1000000001})), &pool)
+                .await;
             (r, QueryCounter::current())
         })
         .await;
         assert!(matches!(r, Err(DynModelError::Form(_))), "{b:?}: {r:?}");
         assert_eq!(n, 0, "{b:?}");
-        let row = m.insert(&obj(serde_json::json!({"id": 2, "d": "0.1000000001"})), &pool).await.unwrap();
+        let row = m
+            .insert(
+                &obj(serde_json::json!({"id": 2, "d": "0.1000000001"})),
+                &pool,
+            )
+            .await
+            .unwrap();
         assert_eq!(row.get("d").unwrap(), "0.1000000001", "{b:?}");
-        let row = m.insert(&obj(serde_json::json!({"id": 3, "d": 5})), &pool).await.unwrap();
+        let row = m
+            .insert(&obj(serde_json::json!({"id": 3, "d": 5})), &pool)
+            .await
+            .unwrap();
         assert_eq!(row.get("d").unwrap(), "5.0000000000", "{b:?}");
         drop_table(&pool, "dyn_dec").await;
     }
@@ -616,21 +723,36 @@ async fn credentials_are_not_matched_without_secrets() {
     let raw = || WhereExpr::Predicate(Filter::new("password_hash", Op::Eq, "x"));
     let cases = [
         ("filter", m.objects().filter("password_hash", "x")),
-        ("lookup", m.objects().filter("password_hash__startswith", "x")),
+        (
+            "lookup",
+            m.objects().filter("password_hash__startswith", "x"),
+        ),
         ("exclude", m.objects().exclude("password_hash", "x")),
         ("order", m.objects().order_by_asc("password_hash")),
-        ("search", m.objects().search(&["name", "password_hash"], "x")),
-        ("where_raw", m.objects().where_raw(WhereExpr::Not(Box::new(raw())))),
+        (
+            "search",
+            m.objects().search(&["name", "password_hash"], "x"),
+        ),
+        (
+            "where_raw",
+            m.objects().where_raw(WhereExpr::Not(Box::new(raw()))),
+        ),
     ];
     for (what, qs) in cases {
         assert!(
-            matches!(qs.clone().compile(), Err(DynModelError::CredentialField { .. })),
+            matches!(
+                qs.clone().compile(),
+                Err(DynModelError::CredentialField { .. })
+            ),
             "{what}"
         );
         assert!(qs.with_secrets().compile().is_ok(), "{what} with secrets");
     }
     let del = m.objects().filter("password_hash", "x").delete(&pool).await;
-    assert!(matches!(del, Err(DynModelError::CredentialField { .. })), "{del:?}");
+    assert!(
+        matches!(del, Err(DynModelError::CredentialField { .. })),
+        "{del:?}"
+    );
     assert!(m.objects().filter("name", "x").compile().is_ok());
     drop_table(&pool, "dyn_cred").await;
 }
@@ -642,10 +764,21 @@ async fn credentials_are_not_matched_without_secrets() {
 async fn a_key_no_lookup_can_match_is_refused() {
     let pool = Backend::Sqlite.pool().await.unwrap();
     drop_table(&pool, "dyn_ukey").await;
-    exec(&pool, "CREATE TABLE \"dyn_ukey\" (\"id\" UUID PRIMARY KEY, \"x\" TEXT NULL)", Vec::new()).await;
+    exec(
+        &pool,
+        "CREATE TABLE \"dyn_ukey\" (\"id\" UUID PRIMARY KEY, \"x\" TEXT NULL)",
+        Vec::new(),
+    )
+    .await;
     let r = DynModel::reflect(&id("dyn_ukey"), &pool).await;
     assert!(
-        matches!(r, Err(DynModelError::SpecMismatch { why: SpecMismatchKind::KeyType, .. })),
+        matches!(
+            r,
+            Err(DynModelError::SpecMismatch {
+                why: SpecMismatchKind::KeyType,
+                ..
+            })
+        ),
         "{r:?}"
     );
     drop_table(&pool, "dyn_ukey").await;
@@ -682,9 +815,17 @@ async fn soft_delete_needs_a_writable_timestamp() {
         )
         .await;
         let refused = |r: &Result<DynModel, DynModelError>| {
-            matches!(r, Err(DynModelError::SpecMismatch { why: SpecMismatchKind::SoftDelete, .. }))
+            matches!(
+                r,
+                Err(DynModelError::SpecMismatch {
+                    why: SpecMismatchKind::SoftDelete,
+                    ..
+                })
+            )
         };
-        let opts = ReflectOptions::default().soft_delete("gone_at").read_only(&["gone_at"]);
+        let opts = ReflectOptions::default()
+            .soft_delete("gone_at")
+            .read_only(&["gone_at"]);
         let r = DynModel::reflect_with(&id("dyn_sd"), opts, &pool).await;
         assert!(refused(&r), "{b:?}: a read-only soft-delete column: {r:?}");
         if naive.is_some() {
@@ -693,7 +834,12 @@ async fn soft_delete_needs_a_writable_timestamp() {
             assert!(refused(&r), "{b:?}: a PG timestamp: {r:?}");
         }
         let ok = ReflectOptions::default().soft_delete("gone_at");
-        assert!(DynModel::reflect_with(&id("dyn_sd"), ok, &pool).await.is_ok(), "{b:?}");
+        assert!(
+            DynModel::reflect_with(&id("dyn_sd"), ok, &pool)
+                .await
+                .is_ok(),
+            "{b:?}"
+        );
         drop_table(&pool, "dyn_sd").await;
     }
 }

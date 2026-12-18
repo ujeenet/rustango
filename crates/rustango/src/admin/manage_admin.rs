@@ -63,9 +63,10 @@ pub async fn create_admin_cmd<W: Write + Send>(
             "--skip-validation" => skip_validation = true,
             #[cfg(feature = "admin-staff")]
             "--role" => {
-                let v = iter.next().filter(|v| !v.starts_with("--")).ok_or_else(|| {
-                    MigrateError::Validation("--role requires a value".into())
-                })?;
+                let v = iter
+                    .next()
+                    .filter(|v| !v.starts_with("--"))
+                    .ok_or_else(|| MigrateError::Validation("--role requires a value".into()))?;
                 roles.push(v.clone());
             }
             "--help" | "-h" => {
