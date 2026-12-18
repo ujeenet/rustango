@@ -225,7 +225,7 @@ async fn audit(state: &ConsoleState, op: &auth::Operator, name: &str, verb: &str
 pub(super) async fn create(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
+    crate::http::Form(form): crate::http::Form,
 ) -> Response<Body> {
     let name = form
         .get("name")
@@ -272,7 +272,7 @@ pub(super) async fn create(
 pub(super) async fn edit_form(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::forms::NulFreePath(name): crate::forms::NulFreePath<String>,
+    crate::http::Path(name): crate::http::Path<String>,
     Query(q): Query<MessagesQuery>,
 ) -> Response<Body> {
     match db_server::get(&state.registry, &name).await {
@@ -315,8 +315,8 @@ fn render_edit(
 pub(super) async fn edit_submit(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::forms::NulFreePath(name): crate::forms::NulFreePath<String>,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm,
+    crate::http::Path(name): crate::http::Path<String>,
+    crate::http::Form(form): crate::http::Form,
 ) -> Response<Body> {
     let row = match db_server::get(&state.registry, &name).await {
         Ok(r) => r,
@@ -371,7 +371,7 @@ pub(super) async fn edit_submit(
 pub(super) async fn delete(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::forms::NulFreePath(name): crate::forms::NulFreePath<String>,
+    crate::http::Path(name): crate::http::Path<String>,
 ) -> Response<Body> {
     // The deployment's resolver decides which tenants use the server; a
     // stand-in could miss one.
@@ -477,7 +477,7 @@ impl ServerProbe {
 pub(super) async fn test(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::forms::NulFreePath(name): crate::forms::NulFreePath<String>,
+    crate::http::Path(name): crate::http::Path<String>,
 ) -> Response<Body> {
     axum::Json(server_probe(&state, &op, &name).await).into_response()
 }

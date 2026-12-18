@@ -1,0 +1,763 @@
+//! `run-workers` as a child process, single-database (`Cli::jobs`) and
+//! tenancy (`Cli::tenant_jobs`), on each backend: the queue runs a job and
+//! the scheduler ticks with no listener, migrations are waited for and
+//! never applied, the registry is never written, and SIGTERM stops the
+//! scheduler, then the queue, then runs `on_shutdown`.
+
+#![cfg(all(
+    unix,
+    feature = "manage",
+    feature = "jobs-postgres",
+    feature = "scheduler",
+    feature = "testkit"
+))]
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use rustango::jobs::{
+    DatabaseJobQueue, Job, JobCtx, JobError, JobQueue, JobRegistry, JobSink, JobsInit, TenantJobs,
+};
+use rustango::manage::Cli;
+use rustango::scheduler::Scheduler;
+use serde::{Deserialize, Serialize};
+
+const CHILD: &str = "RUSTANGO_TEST_CLI_WORKERS_CHILD";
+const OUT: &str = "RUSTANGO_TEST_CLI_WORKERS_OUT";
+const DIR: &str = "RUSTANGO_TEST_CLI_WORKERS_DIR";
+const QUEUE: &str = "cli_workers_tri";
+
+#[derive(Serialize, Deserialize)]
+struct Ping;
+
+impl Job for Ping {
+    const NAME: &'static str = "cli_workers:ping";
+    async fn run(&self) -> Result<(), JobError> {
+        Ok(())
+    }
+}
+
+fn append(log: &Path, line: &str) {
+    use std::io::Write as _;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .unwrap();
+    writeln!(f, "{line}").unwrap();
+}
+
+/// The database queue, logging its `shutdown` so the order can be read.
+struct Logged {
+    queue: DatabaseJobQueue,
+    log: PathBuf,
+}
+
+impl JobRegistry for Logged {
+    async fn register<T: Job>(&self) {
+        self.queue.register::<T>().await;
+    }
+}
+
+impl JobSink for Logged {
+    async fn dispatch<T: Job>(&self, payload: &T) -> Result<(), JobError> {
+        self.queue.dispatch(payload).await
+    }
+}
+
+impl JobQueue for Logged {
+    async fn start(&self) {
+        self.queue.start().await;
+        append(&self.log, "queue-started");
+    }
+    async fn shutdown(&self) {
+        // Slow, so a scheduler still ticking would show between the two lines.
+        append(&self.log, "queue-stopping");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        self.queue.shutdown().await;
+        append(&self.log, "queue-stopped");
+    }
+    async fn pending_count(&self) -> usize {
+        self.queue.pending_count().await
+    }
+}
+
+/// The single-database scheduler: a `tick` line every 100 ms.
+fn tick_every(log: PathBuf) -> impl FnOnce(&JobsInit) -> Scheduler + Send + 'static {
+    move |_init| {
+        let s = Scheduler::new();
+        s.every("tick", Duration::from_millis(100), move || {
+            let log = log.clone();
+            async move { append(&log, "tick") }
+        });
+        s
+    }
+}
+
+/// What the cases below start: `CHILD` is `single`, `tenancy`, `wait`,
+/// `tenancy_wait`, `v1` (all `run-workers`), or `apply` / `tenancy_apply`
+/// (`dbmigrate apply`).
+#[tokio::test]
+#[ignore = "started by the cases below as a child process"]
+async fn child() {
+    let Ok(mode) = std::env::var(CHILD) else {
+        return;
+    };
+    let out = PathBuf::from(std::env::var(OUT).unwrap());
+    let log = out.join("log");
+    let dir = std::env::var_os(DIR).map(PathBuf::from);
+    let mut cli = Cli::new();
+    if let Some(dir) = dir {
+        cli = cli.migrations_dir(dir);
+    }
+    let applies = mode.ends_with("apply");
+    // The cases that start migrated skip the wait.
+    if !matches!(
+        mode.as_str(),
+        "wait" | "tenancy_wait" | "v1" | "apply" | "tenancy_apply"
+    ) {
+        cli = cli.migrate_on_boot(false);
+    }
+    if mode.starts_with("tenancy") {
+        cli = cli.tenancy();
+    }
+    if mode.starts_with("tenancy") && !applies {
+        let jobs = TenantJobs::new()
+            .idle_poll_max(Duration::from_millis(300))
+            .shutdown_grace(Duration::from_secs(1));
+        let ran = log.clone();
+        jobs.register_with(move |_: Ping, _ctx: JobCtx| {
+            let ran = ran.clone();
+            async move {
+                append(&ran, "tenant-job-ran");
+                Ok(())
+            }
+        })
+        .await;
+        cli = cli.tenant_jobs(jobs);
+    } else if !applies {
+        let queue_log = log.clone();
+        cli = cli
+            .jobs(move |init| async move {
+                DatabaseJobQueue::ensure_table(init.pool()).await?;
+                let queue = DatabaseJobQueue::new(init.pool().clone())
+                    .queue_name(QUEUE)
+                    .poll_interval(Duration::from_millis(50));
+                let ran = queue_log.clone();
+                queue
+                    .register_with(move |_: Ping, _ctx: JobCtx| {
+                        let ran = ran.clone();
+                        async move {
+                            append(&ran, "job-ran");
+                            Ok(())
+                        }
+                    })
+                    .await;
+                Ok(Logged {
+                    queue,
+                    log: queue_log,
+                })
+            })
+            .scheduler(tick_every(log.clone()));
+    }
+    let hook = log.clone();
+    let cli = cli.on_shutdown(move || async move { append(&hook, "hook") });
+    let args = if applies {
+        vec!["dbmigrate".to_owned(), "apply".to_owned()]
+    } else {
+        vec!["run-workers".to_owned()]
+    };
+    if let Err(e) = cli.run_with_args(args).await {
+        eprintln!("{e}");
+        std::process::exit(3);
+    }
+}
+
+async fn until<T>(what: &str, mut probe: impl AsyncFnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(v) = probe().await {
+            return v;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+struct Run {
+    child: std::process::Child,
+    out: tempfile::TempDir,
+    port: u16,
+    err: PathBuf,
+}
+
+impl Run {
+    fn start(url: &str, mode: &str, out: tempfile::TempDir, dir: Option<&Path>) -> Self {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let err = out.path().join("stderr");
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--ignored", "--exact", "child", "--nocapture"])
+            .env(CHILD, mode)
+            .env(OUT, out.path())
+            .env("DATABASE_URL", url)
+            .env("RUSTANGO_BIND", format!("127.0.0.1:{port}"))
+            .env("RUSTANGO_ENV", "dev")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(&err).unwrap());
+        if let Some(dir) = dir {
+            cmd.env(DIR, dir);
+        }
+        // Schema tenants: the child derives the fixture's tenant logins.
+        #[cfg(all(feature = "postgres", feature = "tenancy"))]
+        {
+            use base64::Engine as _;
+            let secret = base64::engine::general_purpose::STANDARD
+                .encode(rustango::testkit::two_tenants::ROLE_SECRET);
+            cmd.env("RUSTANGO_TENANT_ROLE_SECRET", secret);
+        }
+        Self {
+            child: cmd.spawn().unwrap(),
+            out,
+            port,
+            err,
+        }
+    }
+
+    fn stderr(&self) -> String {
+        std::fs::read_to_string(&self.err).unwrap_or_default()
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.out.path().join("log")).unwrap_or_default()
+    }
+
+    async fn exit(&mut self) -> std::process::ExitStatus {
+        until("the child to exit", async || self.child.try_wait().unwrap()).await
+    }
+
+    async fn sigterm_and_exit(&mut self) -> std::process::ExitStatus {
+        let killed = std::process::Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        self.exit().await
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+/// A job for the child's queue, put in the table before it starts.
+async fn dispatch_ping(url: &str) {
+    let pool = rustango::sql::Pool::connect(url).await.unwrap();
+    DatabaseJobQueue::ensure_table(&pool).await.unwrap();
+    DatabaseJobQueue::new(pool.clone())
+        .queue_name(QUEUE)
+        .allow_unregistered_dispatch()
+        .dispatch(&Ping)
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
+async fn workers_run_and_stop(url: &str, mode: &str) {
+    dispatch_ping(url).await;
+    let mut run = Run::start(url, mode, tempfile::tempdir().unwrap(), None);
+    until("the job and a scheduler tick", async || {
+        if let Ok(Some(s)) = run.child.try_wait() {
+            panic!("run-workers exited with {s}: {}", run.stderr());
+        }
+        let log = run.log();
+        (log.contains("job-ran") && log.contains("tick")).then_some(())
+    })
+    .await;
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", run.port))
+            .await
+            .is_err(),
+        "run-workers listens on {}",
+        run.port
+    );
+    let status = run.sigterm_and_exit().await;
+    assert_eq!(status.code(), Some(0), "{}", run.stderr());
+    let log = run.log();
+    let tail = log.lines().rev().take(2).collect::<Vec<_>>();
+    assert_eq!(
+        tail,
+        ["hook", "queue-stopped"],
+        "the queue stops before on_shutdown: {log}"
+    );
+    let lines = log.lines().collect::<Vec<_>>();
+    let stopping = lines.iter().position(|l| *l == "queue-stopping").unwrap();
+    assert!(
+        !lines[stopping..].contains(&"tick"),
+        "the scheduler stops before the queue: {log}"
+    );
+}
+
+/// A fresh database URL for `backend`, or `None` when it is not configured.
+async fn url(
+    backend: rustango::testkit::matrix::Backend,
+) -> Option<(String, Option<tempfile::TempDir>)> {
+    use rustango::testkit::matrix::Backend;
+    if backend == Backend::Sqlite {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.path().join("app.db").display());
+        return Some((url, Some(dir)));
+    }
+    let pool = backend.pool().await?;
+    pool.close().await;
+    Some((backend.url()?, None))
+}
+
+async fn case(backend: rustango::testkit::matrix::Backend) {
+    let Some((url, _dir)) = url(backend).await else {
+        backend.skip_arm("cli_workers_single");
+        return;
+    };
+    workers_run_and_stop(&url, "single").await;
+}
+
+/// A registry's tables, their row counts and (Postgres) their grants.
+async fn snapshot(pool: &rustango::sql::Pool) -> Vec<String> {
+    use rustango::sql::{sqlx, Pool};
+    let (tables, quote): (Vec<String>, fn(&str) -> String) = match pool {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(p) => (
+            sqlx::query_scalar(
+                "SELECT format('%I.%I', table_schema, table_name) FROM information_schema.tables \
+                 WHERE table_schema NOT IN ('pg_catalog', 'information_schema') ORDER BY 1",
+            )
+            .fetch_all(p)
+            .await
+            .unwrap(),
+            |t| t.to_owned(),
+        ),
+        #[cfg(feature = "mysql")]
+        Pool::Mysql(p) => (
+            sqlx::query_scalar(
+                "SELECT CAST(table_name AS CHAR) FROM information_schema.tables \
+                 WHERE table_schema = DATABASE() ORDER BY 1",
+            )
+            .fetch_all(p)
+            .await
+            .unwrap(),
+            |t| format!("`{t}`"),
+        ),
+        #[cfg(feature = "sqlite")]
+        Pool::Sqlite(p) => (
+            sqlx::query_scalar(
+                "SELECT name FROM sqlite_master WHERE type = 'table' \
+                 AND name NOT LIKE 'sqlite_%' ORDER BY 1",
+            )
+            .fetch_all(p)
+            .await
+            .unwrap(),
+            |t| format!("\"{t}\""),
+        ),
+        #[allow(unreachable_patterns)]
+        _ => unreachable!("a backend this test build lacks"),
+    };
+    let mut out = Vec::new();
+    for t in &tables {
+        let sql = format!("SELECT COUNT(*) FROM {}", quote(t));
+        let n: i64 = match pool {
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+                .fetch_one(p)
+                .await
+                .unwrap(),
+            #[cfg(feature = "mysql")]
+            Pool::Mysql(p) => sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+                .fetch_one(p)
+                .await
+                .unwrap(),
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(p) => sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+                .fetch_one(p)
+                .await
+                .unwrap(),
+            #[allow(unreachable_patterns)]
+            _ => unreachable!(),
+        };
+        out.push(format!("{t}: {n} rows"));
+    }
+    #[cfg(feature = "postgres")]
+    if let Pool::Postgres(p) = pool {
+        let grants: Vec<String> = sqlx::query_scalar(
+            "SELECT 'db ' || coalesce(datacl::text, '') FROM pg_database \
+               WHERE datname = current_database() \
+             UNION ALL SELECT 'ns ' || nspname || ' ' || coalesce(nspacl::text, '') \
+               FROM pg_namespace WHERE nspname NOT LIKE 'pg\\_%' AND nspname <> 'information_schema' \
+             UNION ALL SELECT 'rel ' || relname || ' ' || coalesce(relacl::text, '') \
+               FROM pg_class WHERE relkind = 'r' AND relnamespace IN \
+               (SELECT oid FROM pg_namespace WHERE nspname NOT IN ('pg_catalog', 'information_schema')) \
+             ORDER BY 1",
+        )
+        .fetch_all(p)
+        .await
+        .unwrap();
+        out.extend(grants);
+    }
+    out
+}
+
+/// Workers over a tenancy registry: a tenant's job runs, nothing listens, and the registry (tables, rows, grants) is
+/// exactly as it was.
+async fn tenancy_workers<DB: rustango::tenancy::TenantDb>(
+    tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
+) {
+    use rustango::jobs::pg::PgJobQueue;
+    use rustango::testkit::two_tenants::Side;
+    PgJobQueue::with_workers(tt.pool(Side::A).await.unwrap(), 0)
+        .allow_unregistered_dispatch()
+        .dispatch(&Ping)
+        .await
+        .unwrap();
+    let registry = tt.registry();
+    // Make a REVOKE on the registry visible: PUBLIC may open temp tables there.
+    #[cfg(feature = "postgres")]
+    if let rustango::sql::Pool::Postgres(p) = &registry {
+        let _ = rustango::sql::sqlx::query(
+            "DO $$ BEGIN EXECUTE format('GRANT TEMPORARY ON DATABASE %I TO PUBLIC', \
+             current_database()); END $$",
+        )
+        .execute(p)
+        .await;
+    }
+    // Schema tenants live in the registry database; their rows are the workers' to write.
+    let tenant_schemas: Vec<String> = [Side::A, Side::B]
+        .iter()
+        .filter_map(|&s| tt.org(s).schema_name.as_ref().map(|n| format!("{n}.")))
+        .collect();
+    let registry_only = |snap: Vec<String>| -> Vec<String> {
+        snap.into_iter()
+            .filter(|l| !tenant_schemas.iter().any(|p| l.starts_with(p.as_str())))
+            .collect()
+    };
+    let before = registry_only(snapshot(&registry).await);
+    let mut run = Run::start(
+        tt.registry_url(),
+        "tenancy",
+        tempfile::tempdir().unwrap(),
+        None,
+    );
+    let started = tokio::time::timeout(
+        Duration::from_secs(25),
+        until("a tenant's job", async || {
+            if let Ok(Some(s)) = run.child.try_wait() {
+                panic!("run-workers exited with {s}: {}", run.stderr());
+            }
+            run.log().contains("tenant-job-ran").then_some(())
+        }),
+    )
+    .await;
+    assert!(started.is_ok(), "no tenant job ran: {}", run.stderr());
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", run.port))
+            .await
+            .is_err(),
+        "run-workers listens on {}",
+        run.port
+    );
+    let status = run.sigterm_and_exit().await;
+    assert_eq!(status.code(), Some(0), "{}", run.stderr());
+    let log = run.log();
+    assert_eq!(log.lines().last(), Some("hook"), "{log}");
+    assert_eq!(
+        registry_only(snapshot(&registry).await),
+        before,
+        "run-workers wrote to the registry"
+    );
+}
+
+/// An engine v2 project with one table, for the wait cases.
+fn v2_project() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = serde_json::json!({"engine": 2, "format": 1, "id": "0001_t", "app": "project",
+        "parents": [], "target": "tenant", "operations": [{"op": "create_table", "v": 1,
+        "table": {"name": "cw_t", "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]});
+    std::fs::write(dir.join("0001_t.json"), file.to_string()).unwrap();
+    tmp
+}
+
+/// The workers hold while the database is behind, apply nothing, and
+/// start once another process has migrated.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_waits_for_migrations_and_never_applies_them() {
+    let (url, _db) = url(rustango::testkit::matrix::Backend::Sqlite)
+        .await
+        .unwrap();
+    dispatch_ping(&url).await;
+    let project = v2_project();
+    let dir = project.path().join("migrations");
+    let mut run = Run::start(&url, "wait", tempfile::tempdir().unwrap(), Some(&dir));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    if let Ok(Some(s)) = run.child.try_wait() {
+        panic!("run-workers exited with {s}: {}", run.stderr());
+    }
+    assert_eq!(
+        run.log(),
+        "",
+        "the workers started on a database that is behind"
+    );
+    let mut apply = Run::start(&url, "apply", tempfile::tempdir().unwrap(), Some(&dir));
+    assert_eq!(apply.exit().await.code(), Some(0), "{}", apply.stderr());
+    until("the workers to start", async || {
+        run.log().contains("job-ran").then_some(())
+    })
+    .await;
+    assert_eq!(
+        run.sigterm_and_exit().await.code(),
+        Some(0),
+        "{}",
+        run.stderr()
+    );
+}
+
+/// Without a ledger there is nothing to wait on: refused, and
+/// `[migrate] boot = "off"` is the way out (the other cases use it).
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_refuses_an_engine_v1_project() {
+    let (url, _db) = url(rustango::testkit::matrix::Backend::Sqlite)
+        .await
+        .unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    let mut run = Run::start(&url, "v1", tempfile::tempdir().unwrap(), Some(empty.path()));
+    let status = run.exit().await;
+    assert_eq!(status.code(), Some(3), "{}", run.stderr());
+    assert!(run.stderr().contains("engine v2"), "{}", run.stderr());
+}
+
+/// A binary that registered no queue and no scheduler has nothing to run.
+#[tokio::test]
+async fn nothing_to_run_is_an_error() {
+    let err = Cli::new()
+        .run_with_args(vec!["run-workers".into()])
+        .await
+        .expect_err("nothing to run");
+    assert!(
+        matches!(
+            err.downcast_ref::<rustango::manage::WorkersError>(),
+            Some(rustango::manage::WorkersError::NothingToRun { .. })
+        ),
+        "{err}"
+    );
+    let err = Cli::new()
+        .run_with_args(vec!["run-workers".into(), "--bind".into()])
+        .await
+        .expect_err("run-workers takes no flags");
+    assert!(err.to_string().contains("unknown argument"), "{err}");
+}
+
+/// A `Cli::jobs` queue would live in the registry: refused on both verbs.
+#[cfg(feature = "tenancy")]
+#[tokio::test]
+async fn jobs_under_tenancy_is_refused_on_both_verbs() {
+    for verb in ["run-workers", "runserver"] {
+        let err = Cli::new()
+            .tenancy()
+            .jobs(|_| async { Ok(rustango::jobs::InMemoryJobQueue::new()) })
+            .run_with_args(vec![verb.into()])
+            .await
+            .expect_err("a queue in the registry");
+        assert!(
+            err.downcast_ref::<rustango::manage::JobsUnderTenancy>()
+                .is_some(),
+            "{verb}: {err}"
+        );
+    }
+}
+
+/// `Cli::scheduler` would hand the registry pool to the scheduler: refused too.
+#[cfg(feature = "tenancy")]
+#[tokio::test]
+async fn scheduler_under_tenancy_is_refused_on_both_verbs() {
+    for verb in ["run-workers", "runserver"] {
+        let err = Cli::new()
+            .tenancy()
+            .scheduler(|_| Scheduler::new())
+            .run_with_args(vec![verb.into()])
+            .await
+            .expect_err("a scheduler on the registry pool");
+        assert!(
+            err.downcast_ref::<rustango::manage::SchedulerUnderTenancy>()
+                .is_some(),
+            "{verb}: {err}"
+        );
+    }
+}
+
+/// A database of this test's own: a file for SQLite, a scratch one elsewhere.
+async fn scratch(
+    backend: rustango::testkit::matrix::Backend,
+    name: &str,
+) -> Option<(
+    String,
+    Option<rustango::testkit::matrix::ScratchDb>,
+    Option<tempfile::TempDir>,
+)> {
+    use rustango::testkit::matrix::{live_url, Backend, ScratchDb};
+    let admin = match backend {
+        Backend::Sqlite => {
+            let (url, dir) = url(backend).await?;
+            return Some((url, None, dir));
+        }
+        Backend::Postgres => live_url("DATABASE_URL", "postgres")?,
+        _ => live_url("MYSQL_TEST_URL", "mysql")?,
+    };
+    let db = ScratchDb::create(&admin, name).await;
+    Some((db.url().to_owned(), Some(db), None))
+}
+
+/// Tenancy: the workers hold while a tenant is behind, migrate nothing
+/// (neither the tenant nor the registry), and start once another process
+/// has migrated the fleet.
+async fn tenancy_wait(backend: rustango::testkit::matrix::Backend, name: &str) {
+    use rustango::core::tenant::{BackendKind, StorageMode};
+    use rustango::jobs::pg::PgJobQueue;
+    let Some((registry_url, _reg_db, _reg_dir)) = scratch(backend, &format!("{name}_reg")).await
+    else {
+        backend.skip_arm(name);
+        return;
+    };
+    let (tenant_url, _tenant_db, _tenant_dir) =
+        scratch(backend, &format!("{name}_tenant")).await.unwrap();
+    let kind = match backend {
+        rustango::testkit::matrix::Backend::Sqlite => BackendKind::Sqlite,
+        rustango::testkit::matrix::Backend::Postgres => BackendKind::Postgres,
+        _ => BackendKind::MySql,
+    };
+    let project = v2_project();
+    let dir = project.path().join("migrations");
+    let apply = |url: &str| {
+        Run::start(
+            url,
+            "tenancy_apply",
+            tempfile::tempdir().unwrap(),
+            Some(&dir),
+        )
+    };
+    // The registry first, then a tenant that is behind.
+    let mut first = apply(&registry_url);
+    assert_eq!(first.exit().await.code(), Some(0), "{}", first.stderr());
+    let pool = rustango::sql::Pool::connect(&registry_url).await.unwrap();
+    let mut org = rustango::testkit::org_with(|o| {
+        o.slug = "waiting".into();
+        o.display_name = "waiting".into();
+        o.storage_mode = StorageMode::Database;
+        o.backend_kind = kind;
+        o.database_url = Some(tenant_url.clone());
+        o.schema_name = None;
+        o.host_pattern = None;
+        o.port = None;
+        o.path_prefix = None;
+    });
+    org.insert(&pool).await.unwrap();
+    let before = snapshot(&pool).await;
+    let mut run = Run::start(
+        &registry_url,
+        "tenancy_wait",
+        tempfile::tempdir().unwrap(),
+        Some(&dir),
+    );
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    if let Ok(Some(s)) = run.child.try_wait() {
+        panic!("run-workers exited with {s}: {}", run.stderr());
+    }
+    assert_eq!(snapshot(&pool).await, before, "the workers migrated");
+    let tenant = rustango::sql::Pool::connect(&tenant_url).await.unwrap();
+    assert!(
+        !snapshot(&tenant).await.iter().any(|l| l.contains("cw_t")),
+        "the workers migrated the tenant"
+    );
+    let mut second = apply(&registry_url);
+    assert_eq!(second.exit().await.code(), Some(0), "{}", second.stderr());
+    // Once the fleet is current, the workers start and run a tenant job.
+    PgJobQueue::with_workers(tenant.clone(), 0)
+        .allow_unregistered_dispatch()
+        .dispatch(&Ping)
+        .await
+        .unwrap();
+    assert_eq!(
+        run.log(),
+        "",
+        "the workers ran before the fleet was current"
+    );
+    until("the workers to start", async || {
+        run.log().contains("tenant-job-ran").then_some(())
+    })
+    .await;
+    assert_eq!(
+        run.sigterm_and_exit().await.code(),
+        Some(0),
+        "{}",
+        run.stderr()
+    );
+}
+
+#[cfg(all(feature = "sqlite", feature = "tenancy"))]
+#[tokio::test]
+async fn sqlite_tenancy_waits_for_the_fleet() {
+    tenancy_wait(rustango::testkit::matrix::Backend::Sqlite, "wait_sqlite").await;
+}
+
+#[cfg(all(feature = "postgres", feature = "tenancy"))]
+#[tokio::test]
+async fn postgres_tenancy_waits_for_the_fleet() {
+    tenancy_wait(rustango::testkit::matrix::Backend::Postgres, "wait_pg").await;
+}
+
+macro_rules! cases {
+    ($($feature:literal, $variant:ident, $single:ident;)*) => {$(
+        #[cfg(feature = $feature)]
+        #[tokio::test]
+        async fn $single() {
+            case(rustango::testkit::matrix::Backend::$variant).await;
+        }
+    )*};
+}
+
+cases! {
+    "sqlite", Sqlite, sqlite_single;
+    "postgres", Postgres, postgres_single;
+    "mysql", MySql, mysql_single;
+}
+
+macro_rules! tenancy_cases {
+    ($($feature:literal, $db:ty, $ctor:ident, $name:ident;)*) => {$(
+        #[cfg(all(feature = $feature, feature = "tenancy"))]
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn $name() {
+            let _guard = rustango::testkit::matrix::live_lock().lock().await;
+            let Some(tt) = rustango::testkit::two_tenants::TwoTenants::<$db>::$ctor(stringify!($name))
+                .await
+                .expect("two-tenant fixture")
+            else {
+                return;
+            };
+            tenancy_workers(&tt).await;
+        }
+    )*};
+}
+
+tenancy_cases! {
+    "sqlite", rustango::sql::sqlx::Sqlite, database, sqlite_tenancy;
+    "postgres", rustango::sql::sqlx::Postgres, database, postgres_tenancy;
+    // Schema tenants: workers boot without the REVOKEs on `public`.
+    "postgres", rustango::sql::sqlx::Postgres, schema, postgres_schema_tenancy;
+    "mysql", rustango::sql::sqlx::MySql, database, mysql_tenancy;
+}

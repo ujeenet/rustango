@@ -207,9 +207,7 @@ async fn pg_registry(
 ) {
     rustango::testkit::reset_org_cache();
     let db = scratch_db::ScratchDb::create(admin, "rustango_pur").await;
-    let raw = rustango::sql::sqlx::PgPool::connect(db.url())
-        .await
-        .unwrap();
+    let raw = rustango::sql::PgPool::connect(db.url()).await.unwrap();
     let cfg = rustango::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(roles);
     let pools = TenantPools::new(raw.clone()).config(cfg).login_secrets(
         rustango::tenancy::logins::LoginDeriver::new(
@@ -555,9 +553,7 @@ async fn my_registry(
 ) {
     rustango::testkit::reset_org_cache();
     let db = scratch_db::ScratchDb::create(admin, "rustango_pur").await;
-    let raw = rustango::sql::sqlx::MySqlPool::connect(db.url())
-        .await
-        .unwrap();
+    let raw = rustango::sql::MySqlPool::connect(db.url()).await.unwrap();
     let pools = TenantPools::new(raw.clone());
     manage(&pools, db.url(), &["migrate-registry"])
         .await

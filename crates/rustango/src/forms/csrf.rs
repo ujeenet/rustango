@@ -1154,13 +1154,17 @@ fn tokens_match(cookie: Option<&str>, submitted: Option<&str>) -> bool {
     }
 }
 
+/// Plain text, tagged so the error renderer answers it in the app's format.
 fn forbid_response(detail: &'static str) -> Response<Body> {
     let mut response = Response::new(Body::from(detail));
     *response.status_mut() = StatusCode::FORBIDDEN;
     response
         .headers_mut()
         .insert("Content-Type", HeaderValue::from_static("text/plain"));
-    response
+    crate::http::error_format::tagged(
+        response,
+        crate::http::api_errors::ApiError::new(StatusCode::FORBIDDEN, "csrf_failed", detail),
+    )
 }
 
 // ============================================================== template helpers (issue #15)

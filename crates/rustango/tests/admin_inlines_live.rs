@@ -29,10 +29,10 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        sqlx::PgPool::connect(&url)
+        rustango::sql::PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
@@ -71,7 +71,7 @@ register_admin_inline!(
     fields = &["title", "body"],
 );
 
-async fn fresh(pool: &sqlx::PgPool) {
+async fn fresh(pool: &rustango::sql::PgPool) {
     // Build only the tables this test cares about. The shared
     // migrate::drop_all + apply_all path is too slow to run in every
     // admin-live test.

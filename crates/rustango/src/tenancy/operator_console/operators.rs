@@ -227,7 +227,7 @@ async fn page(
 pub(super) async fn operator_create(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<CreateForm>,
+    crate::http::Form(form): crate::http::Form<CreateForm>,
 ) -> Response<Body> {
     let username = form.username.trim().to_owned();
     if username.is_empty() {
@@ -312,7 +312,7 @@ pub(super) async fn operator_set_active(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     Path(id): Path<i64>,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<ActiveForm>,
+    crate::http::Form(form): crate::http::Form<ActiveForm>,
 ) -> Response<Body> {
     let activate = form.active.is_some();
     let mut target = match one_operator(&state, &op, id).await {
@@ -362,7 +362,7 @@ pub(super) async fn operator_reset_password(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     Path(id): Path<i64>,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<ResetForm>,
+    crate::http::Form(form): crate::http::Form<ResetForm>,
 ) -> Response<Body> {
     // Your own password needs the current one, and the login throttle.
     let me = match super::operator_id(&op) {

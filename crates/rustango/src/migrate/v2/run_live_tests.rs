@@ -4661,21 +4661,21 @@ async fn pool_session_state_is_unchanged_after_migrate(b: B) {
     // A pool of two: every connection the run could have touched is checked.
     let pool: Pool = match b {
         #[cfg(feature = "postgres")]
-        B::Pg => sqlx::postgres::PgPoolOptions::new()
+        B::Pg => crate::sql::PgPoolOptions::new()
             .max_connections(2)
             .connect(&db.url)
             .await
             .unwrap()
             .into(),
         #[cfg(feature = "mysql")]
-        B::My => sqlx::mysql::MySqlPoolOptions::new()
+        B::My => crate::sql::MySqlPoolOptions::new()
             .max_connections(2)
             .connect(&db.url)
             .await
             .unwrap()
             .into(),
         #[cfg(feature = "sqlite")]
-        _ => sqlx::sqlite::SqlitePoolOptions::new()
+        _ => crate::sql::SqlitePoolOptions::new()
             .max_connections(2)
             .connect(&db.url)
             .await
@@ -6834,6 +6834,7 @@ per_backend!(
     a_view_is_not_read_as_a_table,
     a_hand_added_column_gets_its_missing_index,
     upgrade_from_0_69_runs_no_ddl,
+    the_staff_seed_grants_only_the_managed_staff_role,
     a_v1_upgrade_copies_joined_at,
     cli_apply_stops_on_a_shutdown,
     a_targeted_apply_resumes_a_stopped_file,
@@ -6872,6 +6873,7 @@ per_backend!(
     boot_wait_opens_once_another_pool_applies,
     boot_wait_waits_for_each_configured_database,
     a_failed_data_step_is_a_failure_not_a_refusal,
+    a_mysql_trigger_needs_super_under_the_binary_log,
 );
 
 // ---- bug hunt round 2 (item 31) ----
@@ -8471,6 +8473,39 @@ fn rustango_v1_system_chain(root: &Path, without: &[&str]) {
     }
 }
 
+/// The staff seed grants `auth.access_admin` only to the managed role named
+/// exactly `staff`: a hand-made `staff` or a managed `Staff` gets nothing.
+async fn the_staff_seed_grants_only_the_managed_staff_role(b: B) {
+    #[cfg(not(feature = "admin-staff"))]
+    let _ = b;
+    #[cfg(feature = "admin-staff")]
+    for (name, managed) in [("staff", false), ("Staff", true)] {
+        use crate::admin::staff::{AdminRole, AdminRolePermission};
+        use crate::sql::FetcherPool as _;
+        let Some(db) = fresh(b).await else { return };
+        let pool = &db.pool;
+        crate::admin::staff::ensure_tables(pool).await.unwrap();
+        // Admin roles are audited.
+        crate::orm::audit::ensure_table(pool).await.unwrap();
+        let mut role = AdminRole::new(name, "");
+        role.managed = managed;
+        role.insert(pool).await.unwrap();
+        let (_root, dir) = project();
+        migrate(pool, &dir, &opts())
+            .await
+            .unwrap_or_else(|e| panic!("{b:?} {name}: {e}"));
+        let held: Vec<String> = AdminRolePermission::objects()
+            .filter("role_id", *role.id.get().unwrap())
+            .fetch(pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|p| p.codename)
+            .collect();
+        assert!(held.is_empty(), "{b:?}: `{name}` (managed: {managed}) got {held:?}");
+    }
+}
+
 /// The 0.69.0 upgrade (13.1 row 7): adopt, then the first v2 run takes over
 /// every framework table with no DDL on a database built with every
 /// feature; one built without `sso`/`admin-sso` gets just those columns
@@ -8492,7 +8527,13 @@ async fn upgrade_from_0_69_runs_no_ddl(b: B) {
             .await
             .unwrap()
             .into_iter()
-            .filter(|r| !r.units().unwrap().is_empty())
+            // Data steps (the staff role seed) change no schema.
+            .filter(|r| {
+                r.units()
+                    .unwrap()
+                    .iter()
+                    .any(|u| u.kind != super::super::render::UnitKind::Data)
+            })
             .map(|r| r.app)
             .collect();
         // Only the email columns this build compiles have a system app.
@@ -8837,6 +8878,100 @@ async fn rollback_preflight_sees_narrowing_and_partial_uniques(b: B) {
         }
     }
     assert_eq!(rows(pool).await.len(), 3, "nothing ran");
+}
+
+/// A pending MySQL trigger, run by a login without `SUPER` while the binary
+/// log is on and function creators are not trusted, is refused before any
+/// statement (error 1419 otherwise); a login with `SUPER`, other backends and
+/// plans with no trigger are not affected.
+async fn a_mysql_trigger_needs_super_under_the_binary_log(b: B) {
+    let trigger = json!({"op": "raw_sql", "v": 1, "id": "rv_trg", "state": [],
+        "tx": "autocommit",
+        "probe": {"sql": {"mysql": "SELECT 1 FROM information_schema.triggers \
+                                    WHERE trigger_schema = DATABASE() \
+                                    AND trigger_name = 'rv_author_bi'",
+                          "postgres": null, "sqlite": null}},
+        "up": {"mysql": "CREATE TRIGGER rv_author_bi BEFORE INSERT ON rv_author \
+                         FOR EACH ROW SET NEW.name = 'x'",
+               "postgres": null, "sqlite": null}});
+    let trigger_dir = || {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("migrations");
+        put(
+            &dir,
+            "0001_trg",
+            &v2("0001_trg", &[], json!([author(), trigger.clone()])),
+        );
+        (root, dir)
+    };
+    // A login with SUPER (the test admin), and PG and SQLite, run it.
+    let Some(db) = fresh(b).await else { return };
+    let (_root, dir) = trigger_dir();
+    migrate(&db.pool, &dir, &opts()).await.unwrap();
+    if b != B::My {
+        return;
+    }
+    let Some(restricted) = fresh(b).await else {
+        return;
+    };
+    let (admin_url, name) = restricted.drop.clone().expect("a server database");
+    let admin = Pool::connect(&admin_url).await.unwrap();
+    let d = admin.dialect();
+    let vars: Vec<(i64, i64)> =
+        raw_query_pool(d.binlog_routine_trust_sql().unwrap(), Vec::new(), &admin)
+            .await
+            .unwrap();
+    if vars != [(1, 0)] {
+        eprintln!("binary log off or function creators trusted here: nothing to refuse");
+        return;
+    }
+    let user = format!("u_{}", name.trim_start_matches("rustango_v2run_"));
+    let account = format!("{}@'%'", d.quote_literal(&user));
+    for sql in [
+        format!("CREATE USER {account} IDENTIFIED BY 'pw'"),
+        format!("GRANT ALL ON {}.* TO {account}", d.quote_ident(&name)),
+    ] {
+        raw_execute_pool(&sql, Vec::new(), &admin).await.unwrap();
+    }
+    let (scheme_and_creds, rest) = restricted.url.rsplit_once('@').unwrap();
+    let scheme = scheme_and_creds.split("://").next().unwrap();
+    let limited = Pool::connect(&format!("{scheme}://{user}:pw@{rest}"))
+        .await
+        .unwrap();
+    let (_root2, dir2) = trigger_dir();
+    let refused = migrate(&limited, &dir2, &opts()).await;
+    let nothing_ran = rows_if_any(&restricted.pool).await.is_empty()
+        && columns(&restricted.pool, "rv_author").await.is_empty();
+    let (_root3, dir3) = project();
+    let control = migrate(&limited, &dir3, &opts()).await;
+    limited.close().await;
+    let _ = raw_execute_pool(&format!("DROP USER {account}"), Vec::new(), &admin).await;
+    admin.close().await;
+    let e = match refused {
+        Ok(rep) => panic!("expected a refusal, got {rep:?}"),
+        Err(e) => e,
+    };
+    assert_eq!(e.code(), Some(Code::BinlogRoutine), "{e}");
+    assert!(
+        e.to_string()
+            .contains("SET PERSIST log_bin_trust_function_creators = ON"),
+        "{e}"
+    );
+    assert!(nothing_ran, "the refused run left no ledger and no table");
+    assert!(
+        columns(&restricted.pool, "rv_author").await.len() > 2,
+        "the control ran: {control:?}"
+    );
+    control.unwrap();
+}
+
+/// The ledger's rows, none when its table is not there yet.
+async fn rows_if_any(pool: &Pool) -> Vec<String> {
+    Ledger::default_names()
+        .rows(pool)
+        .await
+        .map(|r| r.into_iter().map(|r| r.id).collect())
+        .unwrap_or_default()
 }
 
 /// Every static blocker is printed, not the first.

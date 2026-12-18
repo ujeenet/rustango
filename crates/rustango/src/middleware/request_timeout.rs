@@ -133,6 +133,8 @@ impl<S: Clone + Send + Sync + 'static> RequestTimeoutRouterExt for Router<S> {
     }
 }
 
+use axum::response::IntoResponse;
+
 async fn handle(cfg: &RequestTimeoutLayer, req: Request<Body>, next: Next) -> Response {
     let Some(timeout) = cfg.timeout_for(&req) else {
         return next.run(req).await;
@@ -145,16 +147,14 @@ async fn handle(cfg: &RequestTimeoutLayer, req: Request<Body>, next: Next) -> Re
                 timeout_secs = timeout.as_secs(),
                 "request handler exceeded timeout — returning 504",
             );
-            (
-                StatusCode::GATEWAY_TIMEOUT,
-                "request handler exceeded the configured timeout",
+            let message = "request handler exceeded the configured timeout";
+            crate::http::error_format::tagged(
+                (StatusCode::GATEWAY_TIMEOUT, message).into_response(),
+                crate::http::api_errors::ApiError::fixed(StatusCode::GATEWAY_TIMEOUT, message),
             )
-                .into_response()
         }
     }
 }
-
-use axum::response::IntoResponse;
 
 #[cfg(test)]
 mod tests {

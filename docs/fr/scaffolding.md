@@ -139,12 +139,13 @@ Un template active un ensemble raisonnable ; `--features` ajoute les options qu'
 |---|---|
 | `csrf` | Middleware de protection CSRF pour les POST de formulaires |
 | `sso` / `admin-sso` | Authentification unique OIDC, pour les utilisateurs / pour le site d'admin |
+| `admin-staff` | Connexions admin pour le staff, limitées par des rôles |
 | `passkey` | Authentification WebAuthn / passkey |
 | `jwt-asym` / `jwt-jwks` | JWT RS256 / ES256 / vérification via une URL JWKS mise en cache |
 | `cache-redis` / `cache-page` | Backend de cache Redis / mise en cache de pages entières |
 | `jobs` / `jobs-postgres` | File de tâches en arrière-plan, en processus / adossée à la base et donc résistante aux redémarrages |
-| `scheduler` | Tâches d'arrière-plan à intervalle fixe |
-| `email-smtp` | Transport SMTP pour le framework e-mail |
+| `scheduler` | Tâches d'arrière-plan à intervalle fixe (déjà dans `fullstack` et `tenant` ; pour `api`) |
+| `email-smtp` | Transport SMTP pour le framework e-mail (déjà dans `fullstack` et `tenant` ; pour `api`) |
 | `mcp` | Serveur Model Context Protocol pour les agents IA (modèle tenant uniquement) |
 | `http2` | Servir HTTP/2 en clair (h2c) à côté de HTTP/1 |
 | `static-files` / `security-headers` | Service de fichiers statiques avec noms d'assets hachés / en-têtes de sécurité et constructeur de CSP, sans l'admin |
@@ -262,7 +263,7 @@ Les fichiers dev et staging définissent un `[brand] tagline` valant `dev` et `s
 
 ### Paramètres sans effet par eux-mêmes
 
-Toutes les clés ne sont pas lues par le framework. Les clés sans effet ont été supprimées en 0.62.0 (`[sso]`, `[auth.jwt] issuer` / `audience`, `[admin] primary_color` / `csrf_cookie_secure` / `session_timeout_minutes`) ; un fichier ou une variable `RUSTANGO__*` qui en définit encore une ne se charge pas et indique quoi utiliser à la place.
+Toutes les clés ne sont pas lues par le framework. Les clés sans effet ont été supprimées en 0.62.0 (`[sso]`, `[admin] primary_color` / `csrf_cookie_secure` / `session_timeout_minutes`) ; un fichier ou une variable `RUSTANGO__*` qui en définit encore une ne se charge pas et indique quoi utiliser à la place.
 
 | Clé | Statut |
 |---|---|

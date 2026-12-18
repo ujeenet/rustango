@@ -34,6 +34,7 @@ const DEPENDENCIES: &[(&str, &str)] = &[
         r#"{ version = "0.3", features = ["env-filter"] }"#,
     ),
     ("dotenvy", r#""0.15""#),
+    ("mimalloc", r#"{ version = "0.1", optional = true }"#),
 ];
 
 /// The end of the axum feature list, and the same with `multipart` added.
@@ -118,12 +119,14 @@ edition = "2021"
 tokio = {{ version = "1", features = ["macros", "rt-multi-thread"] }}
 
 # Backend switch: `default` picks the one `cargo run` uses; switch with
-# e.g. `cargo run --no-default-features --features sqlite`.
+# e.g. `cargo run --no-default-features --features sqlite,mimalloc`.
 [features]
-default = ["{default_backend}"]
+default = ["{default_backend}", "mimalloc"]
 postgres = ["{krate}/postgres"]
 sqlite = ["{krate}/sqlite"]
 mysql = ["{krate}/mysql"]
+# mimalloc as the global allocator (src/main.rs); drop it to use the system one.
+mimalloc = ["dep:mimalloc"]
 
 # `#[derive(Model)]` expands `inventory`, whose 0.3.26 names `target_os = "qnx"`,
 # a value older rustc (1.94, 1.96) does not know.
@@ -495,8 +498,8 @@ pub fn dockerfile_prod(name: &str, template: Template, engine: Engine) -> String
 #
 {keys_note}
 #
-# Pick a non-default backend at build time:
-#   docker build --build-arg FEATURES=sqlite --build-arg NO_DEFAULT=1 .
+# Pick a non-default backend at build time (NO_DEFAULT drops mimalloc unless listed):
+#   docker build --build-arg FEATURES=sqlite,mimalloc --build-arg NO_DEFAULT=1 .
 
 FROM rust:1-bookworm AS builder
 # The image's own toolchain, not rust-toolchain.toml's `stable`.
@@ -847,8 +850,24 @@ pub fn main_rs(template: Template, name: &str) -> String {
         Template::Fullstack => MAIN_RS_FULLSTACK,
         Template::Tenant => MAIN_RS_TENANT,
     };
-    body.replace("{crate_name}", &crate_name(name))
+    body.replace("{crate_name}", &crate_name(name)).replacen(
+        MAIN_LINE,
+        &format!("{ALLOCATOR}{MAIN_LINE}"),
+        1,
+    )
 }
+
+/// The line every `main.rs` template has before `fn main`.
+const MAIN_LINE: &str = "// Errors print with Display, so a multi-line CLI error reads as lines.\n";
+
+/// The `mimalloc` feature's allocator: the system malloc is a large share of
+/// request CPU on macOS and glibc.
+const ALLOCATOR: &str = "// The `mimalloc` feature (on by default) swaps in a faster allocator.
+#[cfg(feature = \"mimalloc\")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+";
 
 /// [`main_rs`] plus the `Cli` calls the chosen `--features` need.
 pub fn main_rs_for(template: Template, name: &str, features: &[String]) -> String {

@@ -109,7 +109,7 @@ async fn delete_prefix_semantics_on_postgres() {
     let Ok(url) = std::env::var("DATABASE_URL") else {
         return;
     };
-    let pg = rustango::sql::sqlx::PgPool::connect(&url)
+    let pg = rustango::sql::PgPool::connect(&url)
         .await
         .expect("connect DATABASE_URL");
     assert_prefix_semantics(Pool::Postgres(pg), "rustango_cache_prefix_pg").await;
@@ -121,7 +121,7 @@ async fn delete_prefix_semantics_on_mysql() {
     let Ok(url) = std::env::var("MYSQL_TEST_URL") else {
         return;
     };
-    let my = rustango::sql::sqlx::MySqlPool::connect(&url)
+    let my = rustango::sql::MySqlPool::connect(&url)
         .await
         .expect("connect MYSQL_TEST_URL");
     assert_prefix_semantics(Pool::Mysql(my), "rustango_cache_prefix_my").await;

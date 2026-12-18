@@ -143,12 +143,13 @@ Eine Vorlage schaltet einen sinnvollen Satz ein; `--features` ergänzt die Opt-i
 |---|---|
 | `csrf` | CSRF-Schutz-Middleware für Formular-POSTs |
 | `sso` / `admin-sso` | OIDC Single Sign-on, für App-Benutzer / für die Admin-Site |
+| `admin-staff` | Admin-Logins für Staff, begrenzt durch Rollen |
 | `passkey` | WebAuthn-/Passkey-Authentifizierung |
 | `jwt-asym` / `jwt-jwks` | RS256-/ES256-JWTs / Prüfung gegen eine zwischengespeicherte JWKS-URL |
 | `cache-redis` / `cache-page` | Redis-Cache-Backend / Caching ganzer Seiten |
 | `jobs` / `jobs-postgres` | Hintergrund-Job-Queue, prozessintern / datenbankgestützt und damit neustartfest |
-| `scheduler` | Hintergrundaufgaben in festen Intervallen |
-| `email-smtp` | SMTP-Transport für das E-Mail-Framework |
+| `scheduler` | Hintergrundaufgaben in festen Intervallen (in `fullstack` und `tenant` schon enthalten; für `api`) |
+| `email-smtp` | SMTP-Transport für das E-Mail-Framework (in `fullstack` und `tenant` schon enthalten; für `api`) |
 | `mcp` | Model-Context-Protocol-Server für KI-Agenten (nur Tenant-Template) |
 | `http2` | Klartext-HTTP/2 (h2c) neben HTTP/1 bereitstellen |
 | `static-files` / `security-headers` | Auslieferung statischer Dateien mit gehashten Asset-Namen / Security-Header und CSP-Builder, ohne Admin |
@@ -266,7 +267,7 @@ Die Dev- und Staging-Dateien setzen eine `[brand] tagline` von `dev` bzw. `stagi
 
 ### Einstellungen, die nicht von selbst wirken
 
-Nicht jeden Schlüssel liest das Framework. Schlüssel ohne Wirkung wurden in 0.62.0 entfernt (`[sso]`, `[auth.jwt] issuer` / `audience`, `[admin] primary_color` / `csrf_cookie_secure` / `session_timeout_minutes`); eine Datei oder `RUSTANGO__*`-Variable, die noch einen setzt, lädt nicht und nennt den Ersatz.
+Nicht jeden Schlüssel liest das Framework. Schlüssel ohne Wirkung wurden in 0.62.0 entfernt (`[sso]`, `[admin] primary_color` / `csrf_cookie_secure` / `session_timeout_minutes`); eine Datei oder `RUSTANGO__*`-Variable, die noch einen setzt, lädt nicht und nennt den Ersatz.
 
 | Schlüssel | Status |
 |---|---|

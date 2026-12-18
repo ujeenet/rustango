@@ -105,14 +105,17 @@ server refuses to start. `Config` is `#[non_exhaustive]`: start from
 | `refresh_per_minute` | `30` | refreshes per user per minute in this process; past it a 429; `0` turns it off |
 | `session_secret` | `None` | explicit signing key instead of `RUSTANGO_SESSION_SECRET` |
 | `jti_store` | `None` | revocation store; `None` is a `DbJtiStore` on the request's registry |
+| `issuer` | `None` | `iss` written into every token and required on verify |
+| `audience` | `None` | `aud` written into every token and required on verify |
 | `extra_claims` | `None` | hook that adds claims to both tokens at login and on every refresh |
 
 `extra_claims` gets a `ClaimsContext` (`user_id`, `username`, `is_superuser`,
-`tenant_slug`). Returning a reserved name (`sub`, `exp`, `iat`, `jti`, `typ`, `kind`)
+`tenant_slug`). Returning a reserved name (`sub`, `exp`, `iat`, `jti`, `typ`, `iss`, `aud`, `kind`)
 fails the login with `500`; `tenant`, `org_id`, `pwf`, `sat` and `fam` are the
 router's own. With the `config` feature, `Config::with_jwt_settings(&settings.auth.jwt)`
-reads `access_ttl_secs` and `refresh_ttl_secs` from `[auth.jwt]`. Those are the
-only two keys in that section.
+reads `access_ttl_secs`, `refresh_ttl_secs`, `issuer` and `audience` from
+`[auth.jwt]`. Those are the only keys in that section. A `JwtBackend` you build
+yourself takes `with_issuer` / `with_audience` too.
 
 The endpoints run under the tenant context, so mount them in a tenancy app.
 For a tenant database type other than the default, use `router_for::<DB>()`
@@ -347,7 +350,7 @@ expired token never costs a round trip.
 
 Embed `roles` / `scope` directly in the token so verification needs no DB
 lookup. The names the framework writes and trusts (`sub`, `exp`, `iat`, `jti`,
-`typ`, `tenant`, `org_id`, `kind`, `pwf`, `sat`, `fam`) are rejected with
+`typ`, `iss`, `aud`, `tenant`, `org_id`, `kind`, `pwf`, `sat`, `fam`) are rejected with
 `JwtIssueError::ReservedClaim`. Bind a token to a tenant with
 `issue_pair_for_tenant(user_id, &tenant, custom)` or `issue_access_for_tenant`:
 

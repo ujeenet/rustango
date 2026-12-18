@@ -471,6 +471,8 @@ pub use row_to_json::row_to_json_my;
 #[cfg(feature = "sqlite")]
 pub use row_to_json::row_to_json_sqlite;
 pub(crate) use row_to_json::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
+#[cfg(feature = "dyn_models")]
+pub(crate) use row_to_json::rows_as_json_strict_on;
 pub use row_to_json::{select_one_row_as_json, select_rows_as_json};
 #[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) use row_to_json::{select_one_row_as_json_tx, select_rows_as_json_tx};
@@ -3778,7 +3780,7 @@ mod pool_dispatch_tests {
     #[cfg(feature = "mysql")]
     #[tokio::test]
     async fn mysql_pool_dispatch_uses_mysql_dialect() {
-        let my = sqlx::mysql::MySqlPoolOptions::new()
+        let my = crate::sql::MySqlPoolOptions::new()
             .max_connections(1)
             .connect_lazy("mysql://user:pass@localhost:1/none")
             .unwrap();
@@ -3793,7 +3795,7 @@ mod pool_dispatch_tests {
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn postgres_pool_dispatch_uses_postgres_dialect() {
-        let pg = sqlx::postgres::PgPoolOptions::new()
+        let pg = crate::sql::PgPoolOptions::new()
             .max_connections(1)
             .connect_lazy("postgres://localhost:1/none")
             .unwrap();

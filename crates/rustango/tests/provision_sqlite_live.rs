@@ -20,7 +20,7 @@ async fn registry() -> (TenantPools<sqlx::Sqlite>, String, tempfile::TempDir) {
     let tmpdir = tempfile::tempdir().expect("tempdir");
     let db_path = tmpdir.path().join("registry.db");
     let url = format!("sqlite://{}?mode=rwc", db_path.display());
-    let pool = sqlx::SqlitePool::connect(&url)
+    let pool = rustango::sql::SqlitePool::connect(&url)
         .await
         .expect("sqlite connect");
     (TenantPools::<sqlx::Sqlite>::new(pool), url, tmpdir)

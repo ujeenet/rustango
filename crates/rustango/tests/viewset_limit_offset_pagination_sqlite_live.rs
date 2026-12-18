@@ -24,7 +24,7 @@ pub struct Post {
 }
 
 async fn make_router_and_pool(page_size: usize) -> axum::Router {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(

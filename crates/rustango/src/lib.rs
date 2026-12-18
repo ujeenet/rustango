@@ -244,10 +244,19 @@ pub mod storage;
 
 pub mod env;
 
+#[cfg_attr(
+    not(any(feature = "cache", feature = "tenancy", feature = "manage")),
+    allow(dead_code)
+)]
+pub(crate) mod weak_store;
+
 pub mod i18n;
 
 #[cfg(feature = "scheduler")]
 pub mod scheduler;
+
+#[cfg(feature = "dyn_models")]
+pub mod dynmodel;
 
 pub mod text;
 
@@ -393,6 +402,11 @@ pub use rustango_macros::TextEnum;
 /// `inventory` is a thin wrapper around static `ctor`-style entries.
 #[doc(hidden)]
 pub use inventory;
+
+/// Implement the crate's async traits (`PermissionSource`, `Cache`, …) without
+/// your own `async-trait` dependency: `#[rustango::async_trait]`.
+#[cfg(feature = "_async_trait")]
+pub use async_trait::async_trait;
 
 /// Server-assigned PK wrapper. `id: Auto<i64>` → `BIGSERIAL`. See
 /// [`sql::Auto`] for details.

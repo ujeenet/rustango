@@ -86,7 +86,7 @@ async fn postgres_accepts_a_null_in_a_bigint_column() {
         eprintln!("DATABASE_URL not set — skipping the PG arm of the #1450 guard");
         return;
     };
-    let pg = sqlx::PgPool::connect(&url)
+    let pg = rustango::sql::PgPool::connect(&url)
         .await
         .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}"));
 

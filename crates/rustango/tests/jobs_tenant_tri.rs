@@ -976,7 +976,7 @@ async fn hanging_probe_holds_no_worker<DB: TenantDb>(tt: &TwoTenants<DB>, row: R
 
 /// `table` locked by a transaction left open.
 #[cfg(feature = "postgres")]
-async fn lock_pg(pg: rustango::sql::sqlx::PgPool, table: String) -> Held {
+async fn lock_pg(pg: rustango::sql::PgPool, table: String) -> Held {
     let mut tx = pg.begin().await.unwrap();
     rustango::sql::sqlx::query(rustango::sql::sqlx::AssertSqlSafe(format!(
         "LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"
@@ -991,7 +991,7 @@ async fn lock_pg(pg: rustango::sql::sqlx::PgPool, table: String) -> Held {
 #[allow(dead_code)]
 enum Held {
     #[cfg(feature = "postgres")]
-    Pg(rustango::sql::sqlx::Transaction<'static, rustango::sql::sqlx::Postgres>),
+    Pg(rustango::sql::DbTx<'static, rustango::sql::sqlx::Postgres>),
     #[cfg(feature = "mysql")]
     My(rustango::sql::sqlx::MySqlConnection),
 }

@@ -110,6 +110,7 @@ const LAYERS: &[(&str, Layer)] = &[
     // config, logging, private leaf helpers
     ("config", L0),
     ("env", L0),
+    ("weak_store", L0),
     ("logging", L0),
     ("text_file", L0),
     ("private_file", L0),
@@ -188,6 +189,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("api::pagination", L3),
     ("auth::access", L3),
     ("api::viewset", L3),
+    // reflected models and their routers
+    ("dynmodel", L3),
     ("fk_target", L3),
     // auth::
     ("auth::passwords", L3),
@@ -218,6 +221,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("http::error_pages", L3),
     ("http::api_errors", L3),
     ("http::problem_details", L3),
+    ("http::error_format", L3),
+    ("http::extract", L3),
     ("http::content_negotiation", L3),
     ("http::methods", L3),
     ("http::query_string", L3),

@@ -3,7 +3,7 @@
 #![allow(irrefutable_let_patterns)]
 
 use rustango::mcp::{call_tool, CancelToken, McpAgent, McpContext, McpError};
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::Pool;
 use serde_json::json;
 
 // A tool that reports progress and bails out if cancelled.
@@ -32,7 +32,7 @@ rustango::register_mcp_tool!(
 
 async fn ctx() -> McpContext {
     let pool = Pool::Sqlite(
-        sqlx::SqlitePool::connect("sqlite::memory:")
+        rustango::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite"),
     );

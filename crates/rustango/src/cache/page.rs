@@ -600,9 +600,7 @@ where
                 .extensions()
                 .get::<crate::middleware::csp_nonce::Nonce>()
                 .cloned();
-            let nonce = nonce
-                .as_ref()
-                .map(crate::middleware::csp_nonce::Nonce::value);
+            let nonce = nonce.as_ref();
 
             // Cache hit?
             if let Ok(Some(frame)) = cache.get_bytes(&key).await {
@@ -697,7 +695,8 @@ where
                 headers: parts.headers.clone(),
                 body: bytes.clone(),
             }
-            .without_nonce(nonce);
+            // Only a nonce already drawn can be in the page.
+            .without_nonce(nonce.and_then(crate::middleware::csp_nonce::Nonce::drawn));
             let Some(stored) = stored else {
                 let mut resp = Response::from_parts(parts, Body::from(bytes));
                 resp.headers_mut()
@@ -1170,9 +1169,10 @@ impl CachedPage {
 
     /// A stored page for this request: its nonce swapped back in.
     /// `None` (a miss) when the page needs a nonce the request lacks.
-    fn with_nonce(mut self, nonce: Option<&str>) -> Option<Self> {
+    fn with_nonce(mut self, nonce: Option<&crate::middleware::csp_nonce::Nonce>) -> Option<Self> {
         if let Some(token) = self.headers.remove(NONCE_MARK) {
-            self.swap(token.to_str().ok()?, nonce?);
+            // Drawn only here: a page without the mark needs no nonce.
+            self.swap(token.to_str().ok()?, nonce?.value());
         }
         Some(self)
     }

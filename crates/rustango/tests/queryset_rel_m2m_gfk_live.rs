@@ -280,7 +280,7 @@ mod sqlite_live {
     use rustango::sql::{sqlx, Pool};
 
     async fn pool() -> Pool {
-        let p = sqlx::SqlitePool::connect("sqlite::memory:")
+        let p = rustango::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite");
         for ddl in [
@@ -325,7 +325,9 @@ mod pg_live {
             eprintln!("DATABASE_URL unset — skipping PG M2M/GFK live test");
             return;
         };
-        let pg = sqlx::PgPool::connect(&url).await.expect("connect PG");
+        let pg = rustango::sql::PgPool::connect(&url)
+            .await
+            .expect("connect PG");
         for ddl in [
             "DROP TABLE IF EXISTS rmg_post_tags",
             "DROP TABLE IF EXISTS rmg_gcomment",
@@ -367,7 +369,9 @@ mod my_live {
             eprintln!("MYSQL_TEST_URL unset — skipping MySQL M2M/GFK live test");
             return;
         };
-        let my = sqlx::MySqlPool::connect(&url).await.expect("connect MySQL");
+        let my = rustango::sql::MySqlPool::connect(&url)
+            .await
+            .expect("connect MySQL");
         for ddl in [
             "DROP TABLE IF EXISTS rmg_post_tags",
             "DROP TABLE IF EXISTS rmg_gcomment",

@@ -73,7 +73,6 @@ const UNBACKED: &[(&str, usize)] = &[
     ("urls.md", 10),
     ("admin.md", 9),
     ("manage.md", 8),
-    ("api-conventions.md", 5),
     ("query-method.md", 4),
     ("operator-console.md", 1),
     // Prose and tables only: the case for Rustango, with no Rust examples to back.
@@ -83,7 +82,6 @@ const UNBACKED: &[(&str, usize)] = &[
     ("benchmarks.md", 0),
     // A table of links to the pages that hold the code; no examples of its own.
     ("common-tasks.md", 0),
-    ("database-tuning.md", 0),
     ("glossary.md", 0),
     ("migrations.md", 0),
     // Engine v2 guides. Prose, tables and JSON examples; the data-steps page holds four Rust examples.
@@ -100,6 +98,8 @@ const UNBACKED: &[(&str, usize)] = &[
     ("roadmap.md", 0),
     // The schema-alias guide: one Rust model example, the rest is TOML, prose and links.
     ("schema-aliases.md", 1),
+    // Runtime models: reflected tables; the examples need a live catalog.
+    ("runtime-models.md", 5),
     // Video links and short descriptions, no Rust examples.
     ("videos.md", 0),
 ];

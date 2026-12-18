@@ -139,6 +139,7 @@ let app = ListView::for_model(Post::SCHEMA)
     .page_size(20)                       // rows per page (?page=N to navigate)
     .order_by("published_at", true)      // default sort, true = DESC
     .filter_fields(&["status", "author_id"])  // ?status=published
+    .filter_json_paths(&[("meta__lang", JsonAs::String)])  // ?meta__lang=en, solo exacto
     .search_fields(&["title", "body"])        // ?search=rust
     .allow_anonymous()                        // a public page
     .router("/posts", Arc::new(tera), pool);

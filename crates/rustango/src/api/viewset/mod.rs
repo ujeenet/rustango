@@ -120,7 +120,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::IntoResponse as _;
 use axum::response::Response;
@@ -776,6 +776,14 @@ impl OwnedBy {
     }
 }
 
+#[cfg(all(feature = "tenancy", feature = "dyn_models"))]
+impl OwnedBy {
+    /// The owner column.
+    pub(crate) fn column_name(&self) -> &'static str {
+        self.column
+    }
+}
+
 #[cfg(feature = "tenancy")]
 impl ViewSetFilter for OwnedBy {
     fn filter(
@@ -924,6 +932,8 @@ pub struct ViewSet {
     filter_backends: Vec<std::sync::Arc<dyn ViewSetFilter>>,
     /// Query keys on a filter field that a backend reads: not a lookup typo.
     backend_params: Vec<String>,
+    /// Typed JSON key paths a query key may filter on, matched on the full path.
+    filter_json_paths: Vec<(String, crate::core::JsonAs)>,
     /// Per-action request throttles. Default: unthrottled.
     throttle: ViewSetThrottle,
     /// When set, list / retrieve / create responses render each row
@@ -950,10 +960,16 @@ pub struct ViewSet {
     related_filters: Vec<(String, std::sync::Arc<dyn ViewSetFilter>)>,
     /// The write bodies it reads. See [`ViewSet::accept_forms`].
     bodies: Bodies,
+    /// Refuse write bodies with unknown or read-only keys. See [`ViewSet::strict_bodies`].
+    strict_bodies: bool,
     /// FK joins a serializer render loads. See [`ViewSet::select_related`].
     related_joins: Vec<crate::core::Join>,
     /// Relations a serializer's `many` fields load. See [`ViewSet::prefetch_related`].
     prefetch: Vec<Prefetch>,
+    /// A runtime model's pool, the only one it serves, and its tenant
+    /// schema; its rows decode strictly.
+    #[cfg(feature = "dyn_models")]
+    pinned: Option<(crate::sql::PoolRef, Option<Arc<str>>)>,
 }
 
 /// One relation [`ViewSet::prefetch_related`] loads.
@@ -1049,6 +1065,7 @@ impl ViewSet {
             pagination: PaginationStyle::PageNumber,
             filter_backends: Vec::new(),
             backend_params: Vec::new(),
+            filter_json_paths: Vec::new(),
             throttle: ViewSetThrottle::default(),
             serializer: None,
             max_page_size: 100,
@@ -1060,8 +1077,11 @@ impl ViewSet {
             view_hook_scan_cap: crate::query::list_params::DEFAULT_VIEW_HOOK_SCAN_CAP,
             related_filters: Vec::new(),
             bodies: Bodies::Json,
+            strict_bodies: false,
             related_joins: Vec::new(),
             prefetch: Vec::new(),
+            #[cfg(feature = "dyn_models")]
+            pinned: None,
         };
         vs.assert_known_names("fields", fields.iter().copied(), false);
         vs
@@ -1339,6 +1359,28 @@ impl ViewSet {
         self
     }
 
+    /// JSON key paths that can be filtered via query params, each with the
+    /// JSON type its value is parsed to: `?data__count__gt=5`. Only a
+    /// listed path (plus one lookup) filters; `filter_fields(&["data"])`
+    /// opens none. A value that does not parse is a `400`.
+    ///
+    /// # Panics
+    /// When a path's first segment is not a JSON field, a key is outside
+    /// `[A-Za-z0-9_]` or looks like a lookup, or the type is not
+    /// `String`, `Number` or `Bool`.
+    #[must_use]
+    pub fn filter_json_paths(mut self, paths: &[(&str, crate::core::JsonAs)]) -> Self {
+        for (path, as_) in paths {
+            if let Err(e) =
+                crate::query::list_params::check_json_filter_path(self.schema, path, *as_)
+            {
+                panic!("ViewSet filter_json_paths: {e}");
+            }
+            self.filter_json_paths.push(((*path).to_owned(), *as_));
+        }
+        self
+    }
+
     /// Fields that can be filtered via query params (`?field=value`).
     pub fn filter_fields(mut self, fields: &[&str]) -> Self {
         self.assert_known_names("filter_fields", fields.iter().copied(), false);
@@ -1568,12 +1610,28 @@ impl ViewSet {
         self
     }
 
+    /// `true` answers `400` to a write body (JSON or form: create, update, PATCH)
+    /// whose top-level keys are unknown or read-only, naming each key.
+    /// Off by default: such keys are ignored. Keys inside a JSON field
+    /// are not checked.
+    #[must_use]
+    pub fn strict_bodies(mut self, on: bool) -> Self {
+        self.strict_bodies = on;
+        self
+    }
+
     /// Say that write actions without codenames are meant to be open to
     /// any caller that reaches this router; without it they refuse to mount.
     #[must_use]
     pub fn allow_anonymous(mut self) -> Self {
         self.allow_anonymous = true;
         self
+    }
+
+    /// [`Self::action_gates`] for a runtime model's mount.
+    #[cfg(feature = "dyn_models")]
+    pub(crate) fn gates(&self) -> Vec<(&'static str, crate::auth::access::Gate)> {
+        self.action_gates()
     }
 
     /// Each mounted action's rule. Reads without codenames are public; a
@@ -1640,7 +1698,41 @@ impl ViewSet {
     /// If a write action has no codenames and neither [`Self::read_only`]
     /// nor [`Self::allow_anonymous`] is set; [`Self::tenant_router`] too.
     pub fn router(self, prefix: &str, pool: impl Into<crate::sql::Pool>) -> Router {
-        Self::router_with_source(self, prefix, PoolSource::StaticPool(pool.into()))
+        let pool = pool.into();
+        #[cfg(feature = "dyn_models")]
+        if let Some((pin, _)) = &self.pinned {
+            assert!(
+                pin.is(&pool),
+                "ViewSet `{}`: a runtime model serves only the pool it was read from",
+                self.schema.table
+            );
+        }
+        let throttle = Arc::new(ThrottleStore::new(MAX_THROTTLE_KEYS));
+        Self::router_with_source(self, prefix, PoolSource::StaticPool(pool), throttle)
+    }
+
+    /// A ViewSet over a runtime model, bound to its pool.
+    #[cfg(feature = "dyn_models")]
+    pub(crate) fn pinned(mut self, pool: crate::sql::PoolRef, schema: Option<Arc<str>>) -> Self {
+        self.pinned = Some((pool, schema));
+        self
+    }
+
+    /// Mount a pinned ViewSet that takes each request's pool and tenant
+    /// from [`PinnedRequest`], so the mount holds no pool.
+    #[cfg(feature = "dyn_models")]
+    pub(crate) fn router_pinned(self, prefix: &str, throttle: Arc<ThrottleStore>) -> Router {
+        assert!(self.pinned.is_some(), "router_pinned on an unpinned ViewSet");
+        Self::router_with_source(self, prefix, PoolSource::Pinned, throttle)
+    }
+
+    /// Strict cells for a runtime model.
+    fn cells(&self) -> crate::sql::CellDecode {
+        #[cfg(feature = "dyn_models")]
+        if self.pinned.is_some() {
+            return crate::sql::CellDecode::STRICT;
+        }
+        crate::sql::CellDecode::LENIENT
     }
 
     /// Build a router that resolves the database connection per
@@ -1679,10 +1771,22 @@ impl ViewSet {
     #[cfg(feature = "tenancy")]
     #[must_use]
     pub fn tenant_router(self, prefix: &str) -> Router {
-        Self::router_with_source(self, prefix, PoolSource::Tenant)
+        #[cfg(feature = "dyn_models")]
+        assert!(
+            self.pinned.is_none(),
+            "ViewSet `{}`: a runtime model is read per tenant; mount it with `DynRouter::tenant_router`",
+            self.schema.table
+        );
+        let throttle = Arc::new(ThrottleStore::new(MAX_THROTTLE_KEYS));
+        Self::router_with_source(self, prefix, PoolSource::Tenant, throttle)
     }
 
-    fn router_with_source(self, prefix: &str, pool_source: PoolSource) -> Router {
+    fn router_with_source(
+        self,
+        prefix: &str,
+        pool_source: PoolSource,
+        throttle_store: Arc<ThrottleStore>,
+    ) -> Router {
         self.assert_cursor_is_rendered();
         let prefetch_tables = self.assert_related_rows_are_unhooked();
         self.assert_no_credential_fields();
@@ -1698,7 +1802,7 @@ impl ViewSet {
         let state = Arc::new(ViewSetState {
             pool_source,
             vs: self.clone(),
-            throttle_store: Arc::new(ThrottleStore::new(MAX_THROTTLE_KEYS)),
+            throttle_store,
             prefetch_tables,
         });
         let prefix = prefix.trim_end_matches('/').to_owned();
@@ -1727,10 +1831,29 @@ impl ViewSet {
             item_route = item_route.delete(handle_destroy);
         }
 
-        Router::new()
+        let router = Router::new()
             .route(&collection, collection_route)
             .route(&item, item_route)
-            .with_state(state)
+            .with_state(state);
+        // A schema-mode tenant's runtime model names its schema in every
+        // statement; an error from a moved table marks the response.
+        #[cfg(feature = "dyn_models")]
+        if let Some((_, schema)) = self.pinned {
+            return router.layer(axum::middleware::from_fn(
+                move |req: axum::extract::Request, next: axum::middleware::Next| {
+                    let schema = schema.clone();
+                    async move {
+                        let run = crate::sql::schema_alias::in_tenant_schema(schema, next.run(req));
+                        let (mut resp, stale) = crate::sql::watch_stale(run).await;
+                        if stale {
+                            resp.extensions_mut().insert(StaleSchema);
+                        }
+                        resp
+                    }
+                },
+            ));
+        }
+        router
     }
 }
 
@@ -1748,6 +1871,23 @@ enum PoolSource {
     /// `TenantPools::acquire` does.
     #[cfg(feature = "tenancy")]
     Tenant,
+    /// A runtime model's pool and tenant, from [`PinnedRequest`].
+    #[cfg(feature = "dyn_models")]
+    Pinned,
+}
+
+/// On a response whose request met a table that moved under its model.
+#[cfg(feature = "dyn_models")]
+#[derive(Clone, Copy)]
+pub(crate) struct StaleSchema;
+
+/// The pool, and tenant, `DynRouter` resolved for one request.
+#[cfg(feature = "dyn_models")]
+#[derive(Clone)]
+pub(crate) struct PinnedRequest {
+    pub(crate) pool: crate::sql::Pool,
+    #[cfg(feature = "tenancy")]
+    pub(crate) org: Option<Arc<crate::core::tenant::Org>>,
 }
 
 #[derive(Clone)]
@@ -1787,12 +1927,18 @@ impl ThrottleWindow {
 }
 
 /// Fixed-window counters with a bounded key count.
-struct ThrottleStore {
+pub(crate) struct ThrottleStore {
     cap: usize,
     windows: Mutex<HashMap<String, ThrottleWindow>>,
 }
 
 impl ThrottleStore {
+    /// The store one `DynRouter` shares across its mounts.
+    #[cfg(feature = "dyn_models")]
+    pub(crate) fn shared() -> Arc<Self> {
+        Arc::new(Self::new(MAX_THROTTLE_KEYS))
+    }
+
     fn new(cap: usize) -> Self {
         Self {
             cap: cap.max(1),
@@ -1888,6 +2034,8 @@ impl Scope {
 struct AcquiredConn {
     pool: Pool,
     scope: Scope,
+    /// Strict for a runtime model: a bad cell is a 500, not a `null`.
+    cells: crate::sql::CellDecode,
 }
 
 impl AcquiredConn {
@@ -1896,11 +2044,15 @@ impl AcquiredConn {
         q: &SelectQuery,
         fields: &[&'static crate::core::FieldSchema],
     ) -> Result<Vec<Value>, crate::sql::ExecError> {
-        crate::sql::select_rows_as_json(q, fields, &self.pool).await
+        crate::sql::select_rows_as_json_with(&self.pool, q, fields, self.cells)
+            .await
+            .inspect_err(crate::sql::note_stale)
     }
 
     async fn count_rows(&mut self, q: &CountQuery) -> Result<i64, crate::sql::ExecError> {
-        crate::sql::count_rows_pool(q, &self.pool).await
+        crate::sql::count_rows_pool(q, &self.pool)
+            .await
+            .inspect_err(crate::sql::note_stale)
     }
 
     async fn select_one_as_json(
@@ -1908,7 +2060,7 @@ impl AcquiredConn {
         q: &SelectQuery,
         fields: &[&'static crate::core::FieldSchema],
     ) -> Result<Option<Value>, crate::sql::ExecError> {
-        let mut rows = crate::sql::select_rows_as_json(q, fields, &self.pool).await?;
+        let mut rows = self.select_rows_as_json(q, fields).await?;
         Ok(rows.pop())
     }
 
@@ -2128,6 +2280,13 @@ impl ViewSetState {
     async fn resolve(&self, parts: &axum::http::request::Parts) -> Result<Scope, Response> {
         match &self.pool_source {
             PoolSource::StaticPool(_) => Ok(Scope::Static),
+            #[cfg(feature = "dyn_models")]
+            PoolSource::Pinned => match parts.extensions.get::<PinnedRequest>() {
+                #[cfg(feature = "tenancy")]
+                Some(PinnedRequest { org: Some(org), .. }) => Ok(Scope::Tenant(org.clone())),
+                Some(_) => Ok(Scope::Static),
+                None => Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "no pinned pool")),
+            },
             #[cfg(feature = "tenancy")]
             PoolSource::Tenant => {
                 use crate::tenancy::extractors::TenantRejection;
@@ -2151,6 +2310,14 @@ impl ViewSetState {
     ) -> Result<AcquiredConn, Response> {
         let pool = match (&self.pool_source, &scope) {
             (PoolSource::StaticPool(pool), _) => pool.clone(),
+            #[cfg(feature = "dyn_models")]
+            (PoolSource::Pinned, _) => {
+                let pin = self.vs.pinned.as_ref().map(|(p, _)| p);
+                match parts.extensions.get::<PinnedRequest>() {
+                    Some(r) if pin.is_some_and(|p| p.is(&r.pool)) => r.pool.clone(),
+                    _ => return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "no pinned pool")),
+                }
+            }
             #[cfg(feature = "tenancy")]
             (PoolSource::Tenant, scope) => {
                 use crate::tenancy::extractors::TenantRejection;
@@ -2164,7 +2331,8 @@ impl ViewSetState {
                 }
             }
         };
-        Ok(AcquiredConn { pool, scope })
+        let cells = self.vs.cells();
+        Ok(AcquiredConn { pool, scope, cells })
     }
 
     /// Permission gate for `need`; an empty one skips the check.
@@ -2260,7 +2428,13 @@ impl ViewSetState {
         #[cfg(feature = "tenancy")]
         {
             let perms = crate::auth::access::RequestPerms::of(&parts.extensions);
-            match perms.get(caller.id, &conn.pool).await {
+            match perms
+                .get(
+                    crate::auth::grants::Holder::TenantUser(caller.id),
+                    &conn.pool,
+                )
+                .await
+            {
                 Ok(held) => {
                     let (superuser, codenames) = held.parts();
                     SerializerContext::for_user(
@@ -2412,7 +2586,10 @@ fn json_error(status: StatusCode, msg: &str) -> Response {
 }
 
 /// A 500 whose cause is logged under `context`, not sent.
-fn json_server_error(context: &str, e: &dyn std::fmt::Display) -> Response {
+fn json_server_error<E: std::fmt::Display + 'static>(context: &str, e: &E) -> Response {
+    if let Some(e) = (e as &dyn std::any::Any).downcast_ref::<crate::sql::ExecError>() {
+        crate::sql::note_stale(e);
+    }
     crate::http::api_errors::ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, context, e)
         .into_response()
 }
@@ -2425,6 +2602,20 @@ fn json_form_errors(errs: &crate::forms::FormErrors) -> Response {
 
 /// [`json_form_errors`] with its own message.
 fn json_form_errors_msg(message: &str, errs: &crate::forms::FormErrors) -> Response {
+    crate::http::api_errors::ApiError::validation(message)
+        .with_details(form_errors_details(errs))
+        .into_response()
+}
+
+/// The `400` of a strict body, with each offending key in `details`.
+fn strict_refusal(message: &str, errs: &crate::forms::FormErrors) -> Response {
+    crate::http::api_errors::ApiError::bad_request(message)
+        .with_details(form_errors_details(errs))
+        .into_response()
+}
+
+/// The `details` object of a field-error response.
+fn form_errors_details(errs: &crate::forms::FormErrors) -> Value {
     let mut map = serde_json::Map::new();
     for (field, msgs) in errs.fields() {
         map.insert(field.clone(), json!(msgs));
@@ -2432,9 +2623,7 @@ fn json_form_errors_msg(message: &str, errs: &crate::forms::FormErrors) -> Respo
     if !errs.non_field().is_empty() {
         map.insert("non_field_errors".to_owned(), json!(errs.non_field()));
     }
-    crate::http::api_errors::ApiError::validation(message)
-        .with_details(Value::Object(map))
-        .into_response()
+    Value::Object(map)
 }
 
 /// Rename inbound form keys from serializer field names to model
@@ -2774,6 +2963,45 @@ impl WriteSet {
             return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
         }
         Ok(())
+    }
+
+    /// With `strict_bodies`, the top-level body keys this write would not
+    /// read. One message for all, so a refusal does not say which columns exist.
+    fn strict_offenders(
+        &self,
+        state: &ViewSetState,
+        form: &BodyMap,
+        kind: crate::core::WriteKind,
+    ) -> crate::forms::FormErrors {
+        let mut errs = crate::forms::FormErrors::default();
+        if !state.vs.strict_bodies {
+            return errs;
+        }
+        let types = body_types(state);
+        for key in form.keys() {
+            let read = types
+                .field(key)
+                .is_some_and(|f| self.is_writable(f.name) && f.accepts_input(kind));
+            // A codename-locked key has its own refusal (403).
+            if !read && !self.perm_locked.keys.iter().any(|n| n == key) {
+                errs.add(key, "unknown or read-only field");
+            }
+        }
+        errs
+    }
+
+    /// The `400` for [`Self::strict_offenders`], if there are any.
+    fn refuse_strict(
+        &self,
+        state: &ViewSetState,
+        form: &BodyMap,
+        kind: crate::core::WriteKind,
+    ) -> Result<(), Response> {
+        let errs = self.strict_offenders(state, form, kind);
+        if errs.fields().is_empty() {
+            return Ok(());
+        }
+        Err(strict_refusal("invalid input", &errs))
     }
 
     /// `true` when `form` carries a field this principal may not write.
@@ -3293,11 +3521,8 @@ fn build_lookup_filter(
         "endswith" => escaped_like("%", "", raw, false),
         "iendswith" => escaped_like("%", "", raw, true),
         "isnull" => {
-            let is_null = match raw.to_ascii_lowercase().as_str() {
-                "true" | "1" | "yes" => true,
-                "false" | "0" | "no" => false,
-                _ => return Err(FilterError::Invalid("expects `true` or `false`".into())),
-            };
+            let is_null = crate::query::list_params::parse_bool_param(raw)
+                .ok_or_else(|| FilterError::Invalid("expects `true` or `false`".into()))?;
             predicate(Op::IsNull, SqlValue::Bool(is_null))
         }
         _ => return Err(FilterError::UnknownLookup),
@@ -3421,6 +3646,29 @@ async fn run_list(
         // `list_params::is_reserved_list_key` is the single source of
         // truth, shared with template_views.
         if crate::query::list_params::is_reserved_list_key(param_key) {
+            continue;
+        }
+        if let Some(built) = crate::query::list_params::json_path_filter(
+            state.vs.schema,
+            &state.vs.filter_json_paths,
+            param_key,
+            raw_val,
+            true,
+        ) {
+            match built {
+                Ok(Some(predicate)) => {
+                    if let WhereExpr::ExprCompare {
+                        rhs: crate::core::Expr::Literal(SqlValue::List(items)),
+                        ..
+                    } = &predicate
+                    {
+                        in_values += items.len();
+                    }
+                    filters.push(predicate);
+                }
+                Ok(None) => {}
+                Err(e) => return json_error(StatusCode::BAD_REQUEST, &e),
+            }
             continue;
         }
         let (field_name, lookup) = match param_key.split_once("__") {
@@ -4255,9 +4503,30 @@ fn cursor_value_of(row: &Value, field_name: &str) -> Option<String> {
         .or_else(|| v.as_str().map(std::borrow::ToOwned::to_owned))
 }
 
+/// The item route's key: its last path parameter, so a mount under other
+/// parameters (a `DynRouter` dispatch, a nested prefix) still reads it.
+struct ItemPk(String);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ItemPk {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let raw = <axum::extract::RawPathParams as axum::extract::FromRequestParts<S>>::from_request_parts(parts, state)
+            .await
+            .map_err(axum::response::IntoResponse::into_response)?;
+        match raw.iter().last() {
+            Some((_, v)) => Ok(Self(v.to_owned())),
+            None => Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "an item route without a key")),
+        }
+    }
+}
+
 async fn handle_retrieve(
     State(state): State<Arc<ViewSetState>>,
-    Path(pk_raw): Path<String>,
+    ItemPk(pk_raw): ItemPk,
     req: axum::extract::Request,
 ) -> Response {
     let (parts, _body, mut acq) =
@@ -4766,6 +5035,7 @@ async fn insert_admitted(
 /// (an audit write) is a logged `500`.
 /// Field rules are checked before the write, by `WriteSet::check`.
 fn write_failure(context: &str, e: &crate::sql::ExecError) -> (StatusCode, String) {
+    crate::sql::note_stale(e);
     if e.is_transient() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -4797,6 +5067,9 @@ async fn create_one(
     collection: &str,
 ) -> Response {
     if let Err(resp) = write_set.refuse_perm_locked(json) {
+        return resp;
+    }
+    if let Err(resp) = write_set.refuse_strict(state, form, crate::core::WriteKind::Insert) {
         return resp;
     }
     if let Err(resp) = serializer_validate(state, json, None) {
@@ -4871,6 +5144,25 @@ async fn create_many(
     // Atomic validation: collect every (columns, values) up front
     // so a bad row near the end of the list doesn't leave half the
     // INSERTs committed: validate the whole list before any save.
+    // Strict bodies: every bad entry is named, not only the first.
+    let mut bad = crate::forms::FormErrors::default();
+    let mut bad_rows = Vec::new();
+    for (i, (row, _)) in rows.iter().enumerate() {
+        let errs = write_set.strict_offenders(state, row, crate::core::WriteKind::Insert);
+        for (key, msgs) in errs.fields() {
+            for m in msgs {
+                bad.add(format!("{i}.{key}"), m.clone());
+            }
+            bad_rows.push(i.to_string());
+        }
+    }
+    if !bad.fields().is_empty() {
+        bad_rows.dedup();
+        return strict_refusal(
+            &format!("invalid input in bulk entries {}", bad_rows.join(", ")),
+            &bad,
+        );
+    }
     let mut prepared: Vec<(Vec<(&'static str, SqlValue)>, RoutingClaims)> =
         Vec::with_capacity(rows.len());
     for (i, (row, json)) in rows.iter().enumerate() {
@@ -5079,7 +5371,7 @@ async fn fetch_many_by_pk_scoped(
 
 async fn handle_update(
     State(state): State<Arc<ViewSetState>>,
-    Path(pk_raw): Path<String>,
+    ItemPk(pk_raw): ItemPk,
     req: axum::extract::Request,
 ) -> Response {
     update_inner(state, pk_raw, req, false).await
@@ -5087,7 +5379,7 @@ async fn handle_update(
 
 async fn handle_partial_update(
     State(state): State<Arc<ViewSetState>>,
-    Path(pk_raw): Path<String>,
+    ItemPk(pk_raw): ItemPk,
     req: axum::extract::Request,
 ) -> Response {
     update_inner(state, pk_raw, req, true).await
@@ -5168,6 +5460,9 @@ async fn update_inner(
     };
     let json = write_json(&state, &form, json);
     if let Err(resp) = write_set.refuse_perm_locked(&json) {
+        return resp;
+    }
+    if let Err(resp) = write_set.refuse_strict(&state, &form, crate::core::WriteKind::Update) {
         return resp;
     }
 
@@ -5324,7 +5619,7 @@ async fn update_inner(
 
 async fn handle_destroy(
     State(state): State<Arc<ViewSetState>>,
-    Path(pk_raw): Path<String>,
+    ItemPk(pk_raw): ItemPk,
     req: axum::extract::Request,
 ) -> Response {
     let (parts, _body, mut acq) =
@@ -7107,6 +7402,36 @@ mod without_action_tests {
             let item = &paths.iter().find(|(p, _)| p == "/items/{pk}").unwrap().1;
             assert!(item.get.is_some() && item.put.is_some() && item.patch.is_some());
             assert!(item.delete.is_none());
+        }
+    }
+
+    /// A ViewSet's own error and its router's `405` use the app's format.
+    #[tokio::test]
+    async fn viewset_errors_use_the_error_format() {
+        use crate::http::error_format::{ErrorFormat, ErrorFormatRouterExt as _};
+        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let app = vs()
+            .without(WriteAction::Destroy)
+            .router("/items", pool)
+            .error_format(ErrorFormat::ProblemDetails);
+        let not_json = Request::post("/items")
+            .header(header::CONTENT_TYPE, "text/plain")
+            .body(axum::body::Body::from("x"))
+            .unwrap();
+        for (req, want) in [
+            (not_json, StatusCode::UNSUPPORTED_MEDIA_TYPE),
+            (
+                req(Method::DELETE, "/items/1"),
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+        ] {
+            let res = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), want);
+            assert_eq!(
+                res.headers()[header::CONTENT_TYPE],
+                "application/problem+json",
+                "{want}"
+            );
         }
     }
 

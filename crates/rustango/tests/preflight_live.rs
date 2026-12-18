@@ -132,7 +132,9 @@ mod sqlite {
             .expect("reachable");
         assert!(!ok.writes_verified);
 
-        let pool = sqlx::SqlitePool::connect(&url).await.expect("reconnect");
+        let pool = rustango::sql::SqlitePool::connect(&url)
+            .await
+            .expect("reconnect");
         let names: Vec<(String,)> =
             sqlx::query_as("SELECT name FROM sqlite_master WHERE type = 'table'")
                 .fetch_all(&pool)
@@ -159,7 +161,9 @@ mod sqlite {
             .await
             .expect("reachable");
 
-        let pool = sqlx::SqlitePool::connect(&url).await.expect("reconnect");
+        let pool = rustango::sql::SqlitePool::connect(&url)
+            .await
+            .expect("reconnect");
         let names: Vec<(String,)> =
             sqlx::query_as("SELECT name FROM sqlite_master WHERE type = 'table'")
                 .fetch_all(&pool)
@@ -278,7 +282,9 @@ mod pg {
             eprintln!("skipping: DATABASE_URL unset");
             return;
         };
-        let admin = sqlx::PgPool::connect(&url).await.expect("admin connect");
+        let admin = rustango::sql::PgPool::connect(&url)
+            .await
+            .expect("admin connect");
         // A role with LOGIN and nothing else. `public` in PG 15+ no
         // longer grants CREATE to everyone, which is what makes this
         // reproducible.

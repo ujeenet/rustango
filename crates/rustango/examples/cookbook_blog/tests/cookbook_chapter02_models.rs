@@ -16,16 +16,16 @@ fn url() -> Option<String> {
     std::env::var("DATABASE_URL").ok()
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = url()?;
     Some(
-        sqlx::PgPool::connect(&url)
+        rustango::sql::PgPool::connect(&url)
             .await
             .expect("connect to docker pg"),
     )
 }
 
-async fn fresh_schema(pool: &sqlx::PgPool) {
+async fn fresh_schema(pool: &rustango::sql::PgPool) {
     // Drop in dependency-safe order.
     for ddl in [
         "DROP TABLE IF EXISTS cookbook_post_tag CASCADE",

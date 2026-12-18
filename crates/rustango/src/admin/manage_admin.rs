@@ -1,6 +1,8 @@
 //! The admin-user CLI verbs for a project that uses
 //! `admin::Builder::with_session_auth`: `create-admin`, `reset-password`,
-//! `change-password`, `set-admin-active` and `reset-admin-totp`.
+//! `change-password`, `set-admin-active` and `reset-admin-totp`; with
+//! `admin-staff`, `create-admin-role`, `grant-admin-role`,
+//! `revoke-admin-role` and `list-admin-roles`.
 //!
 //! It takes a plain `&Pool`, with no tenancy resolver, writes to
 //! `rustango_admin_users` (creating the table if needed), and hashes
@@ -13,6 +15,8 @@
 //! cargo run -- create-admin alice --password-stdin         # scripts
 //! cargo run -- create-admin alice --generate               # mints a random one + prints
 //! cargo run -- create-admin alice --generate --superuser
+//! cargo run -- create-admin-role editors --perm post.view --perm post.change
+//! cargo run -- create-admin bob --generate --role staff --role editors
 //! ```
 
 use std::io::Write;
@@ -42,6 +46,8 @@ pub async fn create_admin_cmd<W: Write + Send>(
     let mut is_superuser = false;
     let mut password_stdin = false;
     let mut skip_validation = false;
+    #[cfg(feature = "admin-staff")]
+    let mut roles: Vec<String> = Vec::new();
 
     while let Some(token) = iter.next() {
         match token.as_str() {
@@ -55,11 +61,23 @@ pub async fn create_admin_cmd<W: Write + Send>(
             "--superuser" => is_superuser = true,
             "--password-stdin" => password_stdin = true,
             "--skip-validation" => skip_validation = true,
+            #[cfg(feature = "admin-staff")]
+            "--role" => {
+                let v = iter.next().filter(|v| !v.starts_with("--")).ok_or_else(|| {
+                    MigrateError::Validation("--role requires a value".into())
+                })?;
+                roles.push(v.clone());
+            }
             "--help" | "-h" => {
                 writeln!(
                     w,
                     "create-admin <username> [--password <p> | --password-stdin | --generate] \
-                     [--skip-validation] [--superuser]"
+                     [--skip-validation] [--superuser]{role}",
+                    role = if cfg!(feature = "admin-staff") {
+                        " [--role <name>]..."
+                    } else {
+                        ""
+                    }
                 )?;
                 return Ok(());
             }
@@ -121,6 +139,20 @@ pub async fn create_admin_cmd<W: Write + Send>(
     let snapshot = crate::migrate::SchemaSnapshot::from_models_forced(&[AdminUser::SCHEMA]);
     crate::migrate::apply_idempotent(pool, &snapshot).await?;
 
+    // Every role first, so a wrong name creates no account.
+    #[cfg(feature = "admin-staff")]
+    let roles = {
+        // Without `--role` the staff tables stay untouched.
+        if !roles.is_empty() {
+            super::staff::ensure_tables(pool).await?;
+        }
+        let mut found = Vec::with_capacity(roles.len());
+        for name in &roles {
+            found.push(staff_role(pool, "create-admin", name).await?);
+        }
+        found
+    };
+
     // ---- reject duplicate username -------------------------------
     use crate::core::{SelectQuery, SqlValue};
     let select = SelectQuery::by_pk(
@@ -149,6 +181,11 @@ pub async fn create_admin_cmd<W: Write + Send>(
         .await
         .map_err(|e| MigrateError::Validation(format!("insert failed: {e}")))?;
     let user_id = user.id.require()?;
+    #[cfg(feature = "admin-staff")]
+    for role in &roles {
+        join_role(pool, user_id, role).await?;
+        writeln!(w, "added `{username}` to role `{}`", role.name)?;
+    }
 
     writeln!(
         w,
@@ -165,12 +202,9 @@ pub async fn create_admin_cmd<W: Write + Send>(
 /// Small password generator: `n` chars of URL-safe base64. Local, so
 /// the bare admin compiles without `tenancy`.
 fn generate_password(n: usize) -> String {
-    use base64::Engine;
-    use rand::RngCore;
-    let mut buf = vec![0u8; n];
-    rand::thread_rng().fill_bytes(&mut buf);
-    let s = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&buf);
-    s.chars().take(n).collect()
+    let mut s = crate::crypto::random::token_b64url(n);
+    s.truncate(n);
+    s
 }
 
 // ---------- account verbs for an existing admin user ----------
@@ -442,5 +476,239 @@ async fn audit_account(pool: &Pool, user: &AdminUser, action: &str) -> Result<()
         serde_json::json!({ "action": action }),
     );
     crate::orm::audit::emit_one(pool, &entry).await?;
+    Ok(())
+}
+
+// ---------- admin-staff roles ----------
+
+/// The managed role `name`, as a CLI error when missing or unmanaged.
+#[cfg(feature = "admin-staff")]
+async fn staff_role(
+    pool: &Pool,
+    verb: &str,
+    name: &str,
+) -> Result<super::staff::AdminRole, MigrateError> {
+    super::staff::managed_role(name, pool)
+        .await
+        .map_err(|e| MigrateError::Validation(format!("{verb}: {e}")))
+}
+
+/// `role`'s id, as a CLI error for an unsaved row.
+#[cfg(feature = "admin-staff")]
+fn role_id(role: &super::staff::AdminRole) -> Result<i64, MigrateError> {
+    role.id
+        .get()
+        .copied()
+        .ok_or_else(|| MigrateError::Validation("admin role row has no id".into()))
+}
+
+/// Add `user_id` to `role`; `false` when already a member.
+#[cfg(feature = "admin-staff")]
+async fn join_role(
+    pool: &Pool,
+    user_id: i64,
+    role: &super::staff::AdminRole,
+) -> Result<bool, MigrateError> {
+    use super::staff::AdminUserRole;
+    use crate::sql::FetcherPool as _;
+    let rid = role_id(role)?;
+    let member = AdminUserRole::objects()
+        .filter("user_id", user_id)
+        .filter("role_id", rid)
+        .fetch(pool)
+        .await?;
+    if !member.is_empty() {
+        return Ok(false);
+    }
+    AdminUserRole::new(user_id, rid).insert(pool).await?;
+    Ok(true)
+}
+
+/// `create-admin-role <name> [--perm <codename>]...`: a managed role
+/// holding these codenames. Re-running adds only what is missing.
+///
+/// # Errors
+/// Bad arguments, a codename no compiled model has, an unmanaged role of
+/// that name, or a failed write.
+#[cfg(feature = "admin-staff")]
+pub async fn create_admin_role_cmd<W: Write + Send>(
+    pool: &Pool,
+    args: &[String],
+    w: &mut W,
+) -> Result<(), MigrateError> {
+    use super::staff::{AdminRole, AdminRolePermission};
+    const USAGE: &str = "create-admin-role <name> [--perm <codename>]...";
+    let parsed = parse(
+        args,
+        &Spec {
+            verb: "create-admin-role",
+            usage: USAGE,
+            switches: &[],
+            valued: &["--perm"],
+            max_positionals: 1,
+        },
+    )?;
+    let name = parsed.required(0, USAGE)?;
+    let perms = parsed.values("--perm");
+    let known = super::staff::admin_codenames(|_| true);
+    if let Some(bad) = perms.iter().find(|p| !known.contains(**p)) {
+        return Err(MigrateError::Validation(format!(
+            "create-admin-role: `{bad}` is not a permission of any model"
+        )));
+    }
+    super::staff::ensure_tables(pool).await?;
+    let role = match super::staff::managed_role(&name, pool).await {
+        Ok(role) => role,
+        Err(super::staff::StaffError::NoRole(_)) => {
+            let mut role = AdminRole::new(name.clone(), String::new());
+            role.managed = true;
+            role.insert(pool).await?;
+            writeln!(w, "created admin role `{name}`")?;
+            role
+        }
+        Err(e) => return Err(MigrateError::Validation(format!("create-admin-role: {e}"))),
+    };
+    let rid = role_id(&role)?;
+    let held = super::staff::role_codenames(rid, pool).await?;
+    for perm in perms {
+        if held.iter().any(|h| h == perm) {
+            writeln!(w, "`{name}` already has `{perm}`")?;
+            continue;
+        }
+        AdminRolePermission::new(rid, perm).insert(pool).await?;
+        writeln!(w, "granted `{perm}` to `{name}`")?;
+    }
+    Ok(())
+}
+
+/// `grant-admin-role <username> <role>`: add an admin user to a managed role.
+///
+/// # Errors
+/// Bad arguments, an unknown user or role, a failed write.
+#[cfg(feature = "admin-staff")]
+pub async fn grant_admin_role_cmd<W: Write + Send>(
+    pool: &Pool,
+    args: &[String],
+    w: &mut W,
+) -> Result<(), MigrateError> {
+    const USAGE: &str = "grant-admin-role <username> <role>";
+    let (user, role) = user_and_role(pool, "grant-admin-role", USAGE, args, true).await?;
+    if join_role(pool, admin_id(&user)?, &role).await? {
+        writeln!(w, "added `{}` to role `{}`", user.username, role.name)?;
+    } else {
+        writeln!(w, "`{}` is already in role `{}`", user.username, role.name)?;
+    }
+    Ok(())
+}
+
+/// `revoke-admin-role <username> <role>`: take an admin user out of a role.
+///
+/// # Errors
+/// Bad arguments, an unknown user or role, a failed write.
+#[cfg(feature = "admin-staff")]
+pub async fn revoke_admin_role_cmd<W: Write + Send>(
+    pool: &Pool,
+    args: &[String],
+    w: &mut W,
+) -> Result<(), MigrateError> {
+    use super::staff::AdminUserRole;
+    use crate::sql::FetcherPool as _;
+    const USAGE: &str = "revoke-admin-role <username> <role>";
+    // Any role: a member of a hand-made role can still be taken out.
+    let (user, role) = user_and_role(pool, "revoke-admin-role", USAGE, args, false).await?;
+    let rows = AdminUserRole::objects()
+        .filter("user_id", admin_id(&user)?)
+        .filter("role_id", role_id(&role)?)
+        .fetch(pool)
+        .await?;
+    if rows.is_empty() {
+        writeln!(w, "`{}` was not in role `{}`", user.username, role.name)?;
+        return Ok(());
+    }
+    for row in rows {
+        row.delete(pool).await?;
+    }
+    writeln!(w, "removed `{}` from role `{}`", user.username, role.name)?;
+    Ok(())
+}
+
+/// The admin user and role two positionals name; the role managed when `managed`.
+#[cfg(feature = "admin-staff")]
+async fn user_and_role(
+    pool: &Pool,
+    verb: &str,
+    usage: &str,
+    args: &[String],
+    managed: bool,
+) -> Result<(AdminUser, super::staff::AdminRole), MigrateError> {
+    let parsed = parse(
+        args,
+        &Spec {
+            verb,
+            usage,
+            switches: &[],
+            valued: &[],
+            max_positionals: 2,
+        },
+    )?;
+    let username = parsed.required(0, usage)?;
+    let role = parsed.required(1, usage)?;
+    super::staff::ensure_tables(pool).await?;
+    let user = admin_named(pool, verb, &username).await?;
+    let role = if managed {
+        staff_role(pool, verb, &role).await?
+    } else {
+        super::staff::role_named(&role, pool)
+            .await
+            .map_err(|e| MigrateError::Validation(format!("{verb}: {e}")))?
+    };
+    Ok((user, role))
+}
+
+/// `list-admin-roles [--user <username>]`: every role with its codenames,
+/// or one admin user's roles.
+///
+/// # Errors
+/// Bad arguments, an unknown user, a failed read.
+#[cfg(feature = "admin-staff")]
+pub async fn list_admin_roles_cmd<W: Write + Send>(
+    pool: &Pool,
+    args: &[String],
+    w: &mut W,
+) -> Result<(), MigrateError> {
+    use super::staff::AdminRole;
+    use crate::sql::FetcherPool as _;
+    const USAGE: &str = "list-admin-roles [--user <username>]";
+    let parsed = parse(
+        args,
+        &Spec {
+            verb: "list-admin-roles",
+            usage: USAGE,
+            switches: &[],
+            valued: &["--user"],
+            max_positionals: 0,
+        },
+    )?;
+    super::staff::ensure_tables(pool).await?;
+    let roles = match parsed.value("--user")? {
+        Some(name) => {
+            let user = admin_named(pool, "list-admin-roles", name).await?;
+            super::staff::roles_of(admin_id(&user)?, pool).await?
+        }
+        None => {
+            AdminRole::objects()
+                .order_by(&[("name", false)])
+                .fetch(pool)
+                .await?
+        }
+    };
+    if roles.is_empty() {
+        writeln!(w, "no admin roles")?;
+    }
+    for role in &roles {
+        let perms = super::staff::role_codenames(role_id(role)?, pool).await?;
+        let managed = if role.managed { " (managed)" } else { "" };
+        writeln!(w, "{}{managed}: {}", role.name, perms.join(", "))?;
+    }
     Ok(())
 }

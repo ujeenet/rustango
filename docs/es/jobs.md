@@ -374,15 +374,60 @@ dos llamadas. Mira
 
 ### Un trabajo que lee la base de datos
 
-En `main.rs` un trabajo no puede guardar el pool de base de datos del servidor.
-`Cli` abre ese pool cuando arranca el servidor, y eso ocurre después de construir
-tu cola. Tienes dos opciones:
+`Cli::jobs` construye la cola cuando `runserver` ya ha migrado la base de datos,
+así que un trabajo puede guardar el pool del servidor. El builder recibe un
+`JobsInit`: el pool, el único mailer de la app (`Cli::mailer`, si no
+`[mail] backend`), los ajustes y el tier. `Cli` arranca la cola, se la da a los
+handlers como `Extension<Arc<DatabaseJobQueue>>` y llama a su `shutdown()` tras
+el drenaje, antes de `on_shutdown`:
 
-- Pon los datos en el payload, como hace `WelcomeEmail` con la dirección. El
-  handler sí puede leer la base de datos: una ruta montada con `nest_with` recibe
-  el pool, como en [Primeros pasos, Paso 12b](getting-started.md#12b-montar-las-rutas).
-- Ejecuta el trabajo en un [proceso worker](#un-proceso-worker-dedicado-producción).
-  Abre su propio pool, y `register_with` puede guardar el pool junto al mailer.
+```rust
+// src/main.rs
+use myblog::blog::models::Post;
+use myblog::welcome_email::WelcomeEmail;
+use rustango::email::Email;
+use rustango::jobs::{DatabaseJobQueue, JobError, JobRegistry, JobsInitError};
+use rustango::sql::FetcherPool;
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    rustango::manage::Cli::new()
+        .with_settings_from_env() // [mail] backend builds the app's one mailer
+        // Runs once the database is migrated, with the server's pool.
+        .jobs(|init| async move {
+            DatabaseJobQueue::ensure_table(init.pool()).await?;
+            let queue = DatabaseJobQueue::with_workers(init.pool().clone(), 4);
+            let pool = init.pool().clone();
+            let mailer = init.mailer().cloned()
+                .ok_or_else(|| JobsInitError::other("set [mail] backend"))?;
+            queue
+                .register_with(move |job: WelcomeEmail, _ctx| {
+                    let (pool, mailer) = (pool.clone(), mailer.clone());
+                    async move {
+                        let posts = Post::objects()
+                            .fetch(&pool)
+                            .await
+                            .map_err(|e| JobError::Retryable(e.to_string()))?;
+                        Email::new()
+                            .to(job.to)
+                            .subject("Welcome")
+                            .body(format!("There are {} posts waiting for you.", posts.len()))
+                            .send(&*mailer)
+                            .await
+                            .map_err(|e| JobError::Retryable(e.to_string()))
+                    }
+                })
+                .await;
+            Ok(queue)
+        })
+        .run()
+        .await
+}
+```
+`Cli::jobs` es para una app de una sola base: con `Cli::tenancy()` se rechaza
+(`JobsUnderTenancy`), porque su tabla de trabajos estaría en el registro, donde
+los workers nunca escriben. Para trabajo en la base de cada tenant usa
+[`Cli::tenant_jobs`](#trabajos-con-multi-tenancy). En el tier prod un mailer
+`console` o `memory` detiene el arranque.
 
 ---
 
@@ -398,6 +443,46 @@ drena la cola**; no hay un comando worker aparte.
 cargo run                 # starts the server AND the in-process workers
 cargo run -- make:job WelcomeEmail   # scaffold a new job type
 ```
+
+### `run-workers`, el mismo binario sin HTTP
+
+Un binario que registra su cola con `Cli::jobs` (o `Cli::tenant_jobs` con
+`Cli::tenancy()`) y, sin tenancy, su planificador con `Cli::scheduler` puede
+ejecutar solo eso:
+
+```bash
+cargo run -- run-workers
+```
+
+No acepta opciones. Nunca migra: espera a que la base (con tenancy, el registro
+y cada tenant) tenga cada migración de este binario, luego arranca la cola y el
+planificador, sin abrir ningún puerto. Necesita un proyecto con motor v2; con el
+motor v1, o para no esperar, fija `[migrate] boot = "off"`.
+`[migrate] database_url` se usa para la espera como en el arranque. Los hooks `seed` y
+`before_serve` no se ejecutan. Registra `workers running` cada minuto en
+`rustango::workers`. No escribe nada en el registro: las comprobaciones de
+arranque que ejecuta solo leen.
+
+Con SIGTERM detiene el planificador, luego la cola o las colas (los trabajos en
+curso terminan dentro del plazo de apagado de la cola), y luego ejecuta
+`on_shutdown`. Sin cola ni planificador registrados, sale con un error.
+`runserver` también arranca el planificador salvo que reciba `--no-scheduler`;
+dale la opción a los pods web cuando los workers corren en otro sitio:
+
+```rust
+Cli::new()
+    .jobs(|init| async move { /* construir la cola */ })
+    .scheduler(|init| {
+        let s = Scheduler::new();
+        s.every("sweep", Duration::from_secs(300), || async { /* .. */ });
+        s
+    })
+```
+
+`Cli::scheduler` se rechaza con `Cli::tenancy()` (`SchedulerUnderTenancy`): su
+pool sería el del registro. El `every` del planificador cuenta desde el arranque
+de cada proceso, así que ejecuta un solo pod `run-workers` para él, o protege la
+tarea con `once_per_period`.
 
 ### Un proceso worker dedicado (producción)
 
@@ -651,11 +736,55 @@ queue.start().await;
 queue.dispatch(&WelcomeEmail { to: "ada@example.com".into() }).await?;
 ```
 
-**Los payloads se guardan como texto plano.** `rustango_jobs` y
-`rustango_jobs_failed` guardan el payload tal como lo pasaste, y un correo en cola
-lleva su cuerpo, enlaces de restablecimiento de contraseña incluidos. Mantén los
-secretos fuera de los payloads (pasa un id y carga el secreto en `run`) y limita
-quién puede leer estas tablas.
+**Los payloads son JSON simple salvo que el trabajo esté sellado.** `rustango_jobs`
+y `rustango_jobs_failed` guardan el payload de un trabajo simple tal como lo
+pasaste. Para un trabajo que lleva un secreto, como un enlace de
+restablecimiento, séllalo:
+
+```rust,ignore
+use rustango::jobs::{Job, JobError, PayloadCodec};
+
+impl Job for SendReset {
+    const NAME: &'static str = "send_reset";
+    const PAYLOAD: PayloadCodec = PayloadCodec::Sealed;
+    async fn run(&self) -> Result<(), JobError> { /* ... */ Ok(()) }
+}
+```
+
+Un payload sellado se guarda como `{"$rustango_sealed":1,"kid":"…","ct":"…"}`,
+cifrado con `RUSTANGO_SECRET_KEY` y ligado al `NAME` del trabajo, al nombre de su
+cola y, en los workers de tenant, al org id del tenant. `kid` es un id de un solo
+sentido de la clave, nunca la clave. El trabajo de correo del framework está sellado.
+
+- El despacho falla cuando la clave no está fijada, o tiene menos de 32 bytes en
+  prod. En prod, arrancar una cola con un trabajo sellado y una clave así falla
+  (`PgJobQueue::start` hace panic, `TenantJobs::start` devuelve un error); fuera de
+  prod se registra un error. `check --deploy` lo informa.
+- Una fila movida a otro tipo de trabajo, otra cola u otro tenant, o editada,
+  falla con `Fatal("sealed payload failed authentication")` y va a dead-letter.
+- Una fila bajo una clave que el worker no tiene (otro pod a mitad de rotación)
+  se reintenta, no se ejecuta, para que un worker con esa clave la tome.
+- El id de la fila no está ligado: quien puede escribir en la tabla puede copiar
+  una fila sellada y hacer que se ejecute de nuevo. Sellar oculta el payload; no
+  impide las repeticiones.
+- Las filas de `PgJobQueue` no están ligadas a un tenant. Para una cola por
+  tenant usa `TenantJobs`.
+- Una fila simple para un trabajo sellado (encolada por una versión anterior)
+  nunca se ejecuta: se reintenta, para que un worker de esa versión aún pueda
+  tomarla, y tras `MAX_ATTEMPTS` va a dead-letter.
+- `last_error` guarda texto fijo, nunca el payload, y `on_dead_letter` recibe
+  `{"$rustango_sealed":1}`. Las filas muertas siguen selladas.
+- El nombre del trabajo y la clave única quedan en claro. La cola en memoria
+  guarda los payloads en memoria y no los sella.
+- Sellar necesita la feature `email`; un trabajo sellado no compila en un build
+  sin ella.
+- Funciona igual en PostgreSQL, MySQL y SQLite.
+
+Tras una rotación de clave, fija la clave antigua como
+`RUSTANGO_SECRET_KEY_PREVIOUS` para que los workers aún abran las filas antiguas,
+y luego ejecuta `manage reseal-jobs --apply` (tenancy: `reseal-jobs` o
+`reseal-tenant-secrets` cubre el registro y cada tenant). `check --deploy` avisa
+mientras haya filas que necesiten la clave antigua.
 
 **Despachar dentro de una transacción.** Dentro de un bloque `atomic` sobre el
 propio pool de la cola, `dispatch` se une al bloque: el trabajo se revierte con
@@ -1021,6 +1150,41 @@ los workers de tenant). Ambas colas tienen `on_dead_letter` y
 `reclaim_stuck_jobs` y `purge_failed_jobs`.
 `jobs::inmemory_from_settings(&settings.jobs)` construye una `InMemoryJobQueue`
 con `[jobs] concurrency` workers (4 por defecto).
+
+**Constantes de `Job`**
+
+| Constante | Por defecto | Qué hace |
+|---|---|---|
+| `NAME` | obligatoria | Lleva una fila a su handler. Única por cola. |
+| `MAX_ATTEMPTS` | `5` | Una ejecución más cuatro reintentos, luego dead-letter. |
+| `PAYLOAD` | `PayloadCodec::Plain` | `PayloadCodec::Sealed` cifra el payload ([payloads sellados](#la-cola-persistente-producción)). |
+
+**Hooks de `Cli`**
+
+| Método | Feature | Qué hace |
+|---|---|---|
+| `Cli::jobs(\|init\| ..)` | `jobs` | Construye la cola de la app cuando el arranque ha migrado la base. Los handlers reciben `Extension<Arc<Q>>`. |
+| `Cli::scheduler(\|init\| ..)` | `jobs` + `scheduler` | Registra un `Scheduler`; se arranca después de la cola y se detiene antes. |
+| `Cli::mailer(m)` | `email` | El único mailer del proceso; si no, `[mail] backend` lo construye. Los handlers reciben `Extension<BoxedMailer>`. |
+| `Cli::tenant_jobs(jobs)` | `tenancy` + `jobs-postgres` | Workers para cada tenant activo ([abajo](#trabajos-con-multi-tenancy)). |
+
+`JobsInit` da al builder `pool()`, `mailer()` (`email`), `settings()`
+(`config`) y `tier()`, un `env::Tier` leído de `RUSTANGO_ENV` (`dev` si no está
+fijada, `production` se lee como `prod`). El builder devuelve un
+`JobsInitError`: `Table(ExecError)` cuando falla la tabla de trabajos, o
+`JobsInitError::other(e)` para todo lo demás; ambos detienen el arranque.
+
+| Error | Cuándo |
+|---|---|
+| `JobsUnderTenancy` | `Cli::jobs` con `Cli::tenancy()`. |
+| `SchedulerUnderTenancy` | `Cli::scheduler` con `Cli::tenancy()`. |
+| `WorkersError::NothingToRun` | `run-workers` sin cola ni planificador registrados. |
+| `WorkersError::NeedsEngineV2` | `run-workers` en un proyecto con motor v1 sin `[migrate] boot = "off"`. |
+
+Un mailer cuyo `Mailer::is_process_local()` es `true` (`ConsoleMailer`,
+`InMemoryMailer`) guarda el correo en el proceso. En el tier prod `Cli` lo
+rechaza; en otros registra un aviso. Un mailer que escribes devuelve `false`
+por defecto.
 
 ---
 

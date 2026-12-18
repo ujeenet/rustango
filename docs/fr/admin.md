@@ -38,7 +38,7 @@ macros d'enregistrement au niveau du module.
 - [Inlines](#inlines) · [Actions groupées](#actions-groupées) · [Piste d'audit](#piste-daudit)
 - [Colonnes calculées et filtres personnalisés](#colonnes-calculées-et-filtres-personnalisés)
 - [Vues personnalisées, querysets et permissions](#vues-personnalisées-querysets-et-permissions)
-- [Authentification](#authentification) · [Thème et image de marque](#thème-et-image-de-marque)
+- [Authentification](#authentification) · [Accès staff](#accès-staff) · [Thème et image de marque](#thème-et-image-de-marque)
 - [Référence `Builder`](#référence-builder) · [Référence des routes](#référence-des-routes)
 - [La référence de modèle (`__docs`)](#la-référence-de-modèle) · [Essayer l'exemple](#essayer-lexemple)
 
@@ -467,7 +467,7 @@ d'un modèle enregistré :
 Pour un contrôle d'accès plus grossier basé sur des codenames,
 `Builder::with_user_perms([...])` conditionne chaque table sur
 `{table}.view` / `.add` / `.change` / `.delete` : l'absence de `view` masque
-le modèle et renvoie une 404 sur les accès directs, l'absence de `change` le
+le modèle et renvoie une 403 nommant `{table}.view` à un utilisateur connecté (404 sans connexion) sur les accès directs, l'absence de `change` le
 rend en lecture seule, et l'absence de `add` / `delete` retire ces boutons.
 
 ---
@@ -532,6 +532,80 @@ Décocher **active** dans l'admin horodate aussi `sessions_revoked_at`. Une
 utilisez `rustango::auth::signed_cookie::deactivate::<AdminUser>(&pool, id)` (ou
 `Operator`, `User`), pour qu'une réactivation ultérieure ne ranime aucun ancien
 cookie.
+
+---
+
+## Accès staff
+
+Par défaut, seuls les superutilisateurs peuvent se connecter à un admin avec
+`with_session_auth`. Activez la feature `admin-staff` pour laisser entrer
+d'autres utilisateurs admin, chacun limité à ce que ses rôles accordent. Elle
+ajoute quatre tables (`rustango_admin_roles`, `rustango_admin_role_permissions`,
+`rustango_admin_user_roles`, `rustango_admin_user_permissions`) via l'app
+système `rustango_admin_staff` ; lancez `migrate` après l'avoir activée. Elle
+ne demande pas la tenancy.
+
+Choisissez qui entre avec `Builder::console_access(rule)` :
+
+| Règle | Qui se connecte |
+|---|---|
+| `ConsoleAccess::SuperusersOnly` | Les superutilisateurs seulement (par défaut). |
+| `ConsoleAccess::AccessAdmin` | Les superutilisateurs et les utilisateurs qui ont `auth.access_admin`. |
+| `ConsoleAccess::AnyActiveUser` | Tout utilisateur admin actif. Refusé par `build()` au niveau prod. |
+
+Un utilisateur refusé ne reçoit pas de cookie : le formulaire de connexion dit
+ce qui manque. `console_access` et `with_user_perms` fixent tous deux la façon
+dont l'admin vérifie l'accès ; le dernier appel l'emporte.
+
+Ce que voit un utilisateur staff :
+
+- Un modèle apparaît s'il a `{table}.view`. Un accès direct à un modèle caché
+  reçoit un 403 qui nomme le codename. Créer, modifier et supprimer demandent
+  `{table}.add` / `.change` / `.delete` ; une écriture refusée est un 403 qui
+  nomme `{table}.{action}`.
+- Sans rien de partagé, il voit « No models are shared with you yet ».
+- Un refus (`granted = false` sur une permission utilisateur) l'emporte sur
+  tout rôle.
+- Les changements valent dès la requête suivante ; pas besoin de se déconnecter.
+- Les tables réservées à l'admin (utilisateurs admin, réglages SSO, tables de
+  droits d'autres features) restent réservées aux superutilisateurs, quoi
+  qu'accorde un rôle. Listez celles que le staff peut atteindre avec
+  `Builder::staff_tables([...])`. Les tables de droits du staff s'atteignent
+  par codename, pour déléguer la gestion des rôles.
+- Un utilisateur staff ne peut pas accorder plus qu'il n'a, ni changer ses
+  propres droits, ni renommer ou supprimer un rôle géré. Les codenames que
+  l'admin ne connaît pas sont refusés ; les formulaires de permissions
+  proposent une liste des codenames connus.
+
+La migration crée un rôle géré `staff` qui a `auth.access_admin`. Gérez les
+rôles en ligne de commande (lancez d'abord `migrate` : les commandes créent les tables manquantes, mais seule la migration crée `staff`) :
+
+```bash
+cargo run -- create-admin-role editors --perm auth.access_admin --perm post.view --perm post.change
+cargo run -- create-admin alice --role editors
+cargo run -- grant-admin-role bob editors
+cargo run -- list-admin-roles --user bob
+```
+
+Les commandes sont dans [manage](manage.md). Les rôles se modifient aussi dans
+l'admin lui-même.
+
+En code, appelez `admin::Builder::new(pool).with_session_auth(secret).console_access(ConsoleAccess::AccessAdmin).staff_tables(["invoice"])` avant `build()` (`ConsoleAccess` est dans `rustango::admin::access` ; `invoice` désigne un modèle de l'app avec `access = "admin_only"`).
+
+**Erreurs.** Une table que l'utilisateur ne peut pas voir ou écrire répond 403
+avec `AdminError::MissingPermission { table, action }`. Une attribution qu'un
+utilisateur staff ne peut pas faire est refusée avec `GrantRefusal` (`NotHeld`,
+`OwnGrants`, `UnknownCodename`, `Managed`, …), affiché sur le formulaire.
+`ConsoleAccess::AnyActiveUser` avec l'auth par session panique au `build()` sur le tier prod.
+
+**Tenancy.** `admin-staff` est pour l'admin nu et ses `rustango_admin_users`.
+L'admin de tenant utilise les rôles et attributions propres à chaque tenant
+([Permissions](auth-backends.md#permissions--require_perm)) ; `console_access` y
+prend les mêmes valeurs `ConsoleAccess`.
+
+**Backends.** Les quatre tables et les contrôles sont les mêmes sur PostgreSQL,
+MySQL et SQLite. Les codenames se comparent exactement, donc `Post.view` n'est
+pas `post.view`.
 
 ---
 
@@ -709,6 +783,8 @@ sauf indication contraire) :
 | `skip_count_for([tables])` | Évite `COUNT(*)` sur les tables volumineuses (le pagineur affiche « Page N »). |
 | `view_hook_scan_cap(rows)` | Nombre de lignes que la liste parcourt via les hooks `view` avant de retenir le reste. Par défaut 10 000. |
 | `with_user_perms([codenames])` | Conditionne les tables sur `{table}.view/add/change/delete`. |
+| `console_access(rule)` | (`admin-staff`) Qui peut se connecter : `SuperusersOnly` (par défaut), `AccessAdmin`, `AnyActiveUser`. Voir [Accès staff](#accès-staff). |
+| `staff_tables([tables])` | (`admin-staff`) Tables réservées à l'admin que le staff peut atteindre par codename. |
 | `register_action(table, name, perm, handler)` | Enregistre un gestionnaire d'action groupée ; son `ActionCtx` porte la transaction d'écriture (les lignes d'audit sont validées avec elle), les lignes vérifiées et l'utilisateur. |
 | `with_session_auth(secret)` | Exige une connexion par cookie (`/login` + `/logout`). |
 | `logout_url(u)` | Cible POST du bouton Déconnexion de la barre latérale. Par défaut `{admin_prefix}/logout` ; les admins de tenant la pointent vers leur route de déconnexion tenancy. |

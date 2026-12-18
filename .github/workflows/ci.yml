@@ -392,6 +392,7 @@ jobs:
             --test env_override_spelling \
             --test every_ci_job_is_deduped \
             --test every_example_crate_is_built \
+            --test every_grant_read_goes_through_effective \
             --test every_live_suite_runs_in_ci \
             --test every_matches_is_asserted \
             --test every_serve_shuts_down_gracefully \
@@ -456,6 +457,7 @@ jobs:
       # exists to prevent. Executing also costs almost nothing here,
       # since these are lib unit tests with no database.
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite --lib
+      - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,dyn_models --lib
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features postgres --lib
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features mysql --lib
       - name: Failed tests as annotations
@@ -1441,7 +1443,7 @@ jobs:
       - run: |
           cargo nextest run --profile ci -p rustango \
             --no-default-features \
-            --features sqlite,batteries,tenancy,mcp,admin-sso,passkey,cache-redis,cache-page,email-smtp,http2,static-files,security-headers,test-client,testkit,test_utils,_failpoints,jwt-asym,jwt-jwks \
+            --features sqlite,batteries,tenancy,mcp,admin-sso,admin-staff,passkey,cache-redis,cache-page,email-smtp,http2,static-files,security-headers,test-client,testkit,test_utils,_failpoints,jwt-asym,jwt-jwks \
             --test '*_sqlite_live' \
             --test '*_tri' \
             --test sqlite_pragmas_live \
@@ -1660,9 +1662,10 @@ jobs:
         # Migrations engine v2 supports MySQL 8 only: on MariaDB its lib tests
         # and the replica harness are skipped, all but the one that checks it
         # refuses the server and the engine v1 FK repair test that lives there.
+        # Runtime models are untested on MariaDB yet: their lib tests skip too.
         include:
           - db: mariadb
-            v2_skip: " - (binary(=rustango) & test(/^(migrate::v2|tenancy::migrate_v2)::/) & not test(/a_mariadb_server_is_refused|v1_repairs_old_framework_fks/)) - binary(=migrate_v2_k8s_tri)"
+            v2_skip: " - (binary(=rustango) & test(/^(migrate::v2|tenancy::migrate_v2|dynmodel)::/) & not test(/a_mariadb_server_is_refused|v1_repairs_old_framework_fks/)) - binary(=migrate_v2_k8s_tri)"
     services:
       mysql:
         # GHCR mirror, see `postgres_test`.
@@ -1727,10 +1730,14 @@ jobs:
           -E '(binary(=jobs_mysql_live) |
           binary(=jobs_worker_survives_tri) |
           binary(=jobs_tenant_tri) |
+          binary(=cli_jobs_tri) |
+          binary(=cli_workers_tri) |
+          binary(=jobs_sealed_tri) |
           binary(=migrate_v2_k8s_tri) |
           binary(=mysql_live) |
           binary(=explain_pool_tri) |
           binary(=pool_acquire_ping_tri) |
+          binary(=db_pool_tri) |
           binary(=bulk_upsert_tri) |
           binary(=save_if_tri) |
           binary(=temp_tables_tri) |
@@ -1781,6 +1788,8 @@ jobs:
           binary(=testkit_matrix_forms_tri) |
           binary(=viewset_natural_pk_tri) |
           binary(=viewset_write_allowlist_tri) |
+          binary(=viewset_strict_bodies_tri) |
+          binary(=viewset_strict_bodies_guards_tri) |
           binary(=viewset_json_values_tri) |
           binary(=viewset_filters_tri) |
           binary(=viewset_serializer_patch_tri) |
@@ -1823,6 +1832,8 @@ jobs:
           (binary(=rustango) & test(/^migrate::v2::render_live_tests::/)) |
           (binary(=rustango) & test(/^migrate::v2::alias_live_tests::/)) |
           (binary(=rustango) & test(/^migrate::v2::run::live_tests::/)) |
+          (binary(=rustango) & test(/^migrate::v2::typemap::live_tests::/)) |
+          (binary(=rustango) & test(/^dynmodel::/)) |
           (binary(=rustango) & test(/^tenancy::migrate_v2::tests::/)) |
           (binary(=rustango) & test(/^tenancy::siblings::tests::/)) |
           (binary(=rustango) & test(/^sql::logins::live_tests::/)) |
@@ -1840,8 +1851,11 @@ jobs:
           binary(=admin_create_defaults_tri) |
           binary(=admin_self_deactivate_tri) |
           binary(=single_db_admin_tri) |
+          binary(=admin_staff_tri) |
           binary(=permissions_inactive_tri) |
           binary(=grant_escalation_tri) |
+          binary(=permission_source_alongside_tri) |
+          binary(=permission_source_replace_tri) |
           binary(=permissions_request_cache_tri) |
           binary(=viewset_superuser_fields_tri) |
           binary(=viewset_object_permissions_tri) |

@@ -1,0 +1,1716 @@
+//! rustango's connection pool: sqlx's drivers, one generic pool for every
+//! backend.
+//!
+//! sqlx's own pool pings each connection when it goes back, which doubles
+//! the round trips of every query. This one returns a connection as it is,
+//! and keeps it safe another way: a connection whose query was dropped while
+//! the driver was mid-exchange is closed, never reused; one left between
+//! rows of a result is pinged (which drains it) before it goes back.
+//!
+//! ```ignore
+//! use rustango::sql::{PgPool, PgPoolOptions};
+//!
+//! let pool: PgPool = PgPoolOptions::new().max_connections(20).connect(&url).await?;
+//! let row: (i64,) = sqlx::query_as("SELECT 1").fetch_one(&pool).await?;
+//! let mut conn = pool.acquire().await?; // derefs to `&mut sqlx::PgConnection`
+//! ```
+
+use std::fmt;
+use std::ops::{Deref, DerefMut};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::{Duration, Instant};
+
+use futures_util::future::BoxFuture;
+use futures_util::stream::BoxStream;
+use futures_util::TryStreamExt as _;
+use sqlx::{ConnectOptions as _, Connection as _, Database, Either, Error, Execute, Executor};
+use sqlx_core::ext::async_stream::{TryAsyncStream, Yielder};
+use sqlx_core::sql_str::{SqlSafeStr, SqlStr};
+use sqlx_core::transaction::TransactionManager;
+use tokio::sync::{Notify, Semaphore};
+
+#[cfg(feature = "sqlite")]
+use super::sqlite_checkpoint::{CheckpointPlan, CheckpointStats, PoolLife};
+
+type ConnOptions<DB> = <<DB as Database>::Connection as sqlx::Connection>::Options;
+
+/// A hook run on each new connection before the pool hands it out.
+type AfterConnect<DB> = Arc<
+    dyn for<'c> Fn(&'c mut <DB as Database>::Connection) -> BoxFuture<'c, Result<(), Error>>
+        + Send
+        + Sync,
+>;
+
+/// How long a graceful close may take before the socket is just dropped.
+pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How a [`DbPool`] is sized and timed. Built like sqlx's `PoolOptions`.
+#[non_exhaustive]
+pub struct DbPoolOptions<DB: Database> {
+    max_connections: u32,
+    min_connections: u32,
+    acquire_timeout: Duration,
+    idle_timeout: Option<Duration>,
+    max_lifetime: Option<Duration>,
+    test_before_acquire: bool,
+    idle_ping_after: Duration,
+    after_connect: Option<AfterConnect<DB>>,
+    /// Overrides the tuning's WAL checkpoint plan (tests).
+    #[cfg(feature = "sqlite")]
+    checkpoint: Option<CheckpointPlan>,
+}
+
+impl<DB: Database> Clone for DbPoolOptions<DB> {
+    fn clone(&self) -> Self {
+        Self {
+            after_connect: self.after_connect.clone(),
+            ..*self
+        }
+    }
+}
+
+impl<DB: Database> fmt::Debug for DbPoolOptions<DB> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DbPoolOptions")
+            .field("max_connections", &self.max_connections)
+            .field("min_connections", &self.min_connections)
+            .field("acquire_timeout", &self.acquire_timeout)
+            .field("idle_timeout", &self.idle_timeout)
+            .field("max_lifetime", &self.max_lifetime)
+            .field("test_before_acquire", &self.test_before_acquire)
+            .field("idle_ping_after", &self.idle_ping_after)
+            .field("after_connect", &self.after_connect.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<DB: Database> Default for DbPoolOptions<DB> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<DB: Database> DbPoolOptions<DB> {
+    /// sqlx's defaults, except that a checkout pings only a connection idle
+    /// for 30 s or more.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            max_connections: 10,
+            min_connections: 0,
+            acquire_timeout: Duration::from_secs(30),
+            idle_timeout: Some(Duration::from_secs(10 * 60)),
+            max_lifetime: Some(Duration::from_secs(30 * 60)),
+            test_before_acquire: false,
+            idle_ping_after: Duration::from_secs(30),
+            after_connect: None,
+            #[cfg(feature = "sqlite")]
+            checkpoint: None,
+        }
+    }
+
+    #[cfg(all(test, feature = "sqlite"))]
+    pub(crate) fn checkpoint_plan(mut self, plan: CheckpointPlan) -> Self {
+        self.checkpoint = Some(plan);
+        self
+    }
+
+    /// Most connections open at once. A zero is read as one.
+    #[must_use]
+    pub fn max_connections(mut self, n: u32) -> Self {
+        self.max_connections = n.max(1);
+        self
+    }
+
+    /// Connections kept open while idle; capped at `max_connections`.
+    #[must_use]
+    pub fn min_connections(mut self, n: u32) -> Self {
+        self.min_connections = n;
+        self
+    }
+
+    /// How long a checkout waits, queueing and connecting included.
+    #[must_use]
+    pub fn acquire_timeout(mut self, t: Duration) -> Self {
+        self.acquire_timeout = t;
+        self
+    }
+
+    /// Close a connection idle this long; `None` keeps it.
+    #[must_use]
+    pub fn idle_timeout(mut self, t: impl Into<Option<Duration>>) -> Self {
+        self.idle_timeout = t.into();
+        self
+    }
+
+    /// Close a connection this old; `None` keeps it.
+    #[must_use]
+    pub fn max_lifetime(mut self, t: impl Into<Option<Duration>>) -> Self {
+        self.max_lifetime = t.into();
+        self
+    }
+
+    /// Ping every connection before a checkout, not only idle ones.
+    #[must_use]
+    pub fn test_before_acquire(mut self, on: bool) -> Self {
+        self.test_before_acquire = on;
+        self
+    }
+
+    /// Ping a connection idle at least this long before handing it out.
+    #[must_use]
+    pub fn idle_ping_after(mut self, t: Duration) -> Self {
+        self.idle_ping_after = t;
+        self
+    }
+
+    /// Run `f` on each new connection; an error drops it and retries.
+    #[must_use]
+    pub fn after_connect<F>(mut self, f: F) -> Self
+    where
+        F: for<'c> Fn(&'c mut DB::Connection) -> BoxFuture<'c, Result<(), Error>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.after_connect = Some(Arc::new(f));
+        self
+    }
+
+    /// The `max_connections` set.
+    #[must_use]
+    pub fn get_max_connections(&self) -> u32 {
+        self.max_connections
+    }
+
+    /// The `min_connections` set.
+    #[must_use]
+    pub fn get_min_connections(&self) -> u32 {
+        self.min_connections
+    }
+
+    /// The `acquire_timeout` set.
+    #[must_use]
+    pub fn get_acquire_timeout(&self) -> Duration {
+        self.acquire_timeout
+    }
+
+    /// The `idle_timeout` set; `None` keeps idle connections.
+    #[must_use]
+    pub fn get_idle_timeout(&self) -> Option<Duration> {
+        self.idle_timeout
+    }
+
+    /// The `max_lifetime` set; `None` keeps old connections.
+    #[must_use]
+    pub fn get_max_lifetime(&self) -> Option<Duration> {
+        self.max_lifetime
+    }
+
+    /// Whether every checkout pings.
+    #[must_use]
+    pub fn get_test_before_acquire(&self) -> bool {
+        self.test_before_acquire
+    }
+
+    /// The idle time after which a checkout pings.
+    #[must_use]
+    pub fn get_idle_ping_after(&self) -> Duration {
+        self.idle_ping_after
+    }
+
+    /// Parse `url` and connect; see [`Self::connect_with`].
+    ///
+    /// # Errors
+    /// A parse error, or as [`Self::connect_with`].
+    pub async fn connect(self, url: &str) -> Result<DbPool<DB>, Error> {
+        self.connect_with(url.parse()?).await
+    }
+
+    /// Build the pool and open `min_connections` (at least one), so a
+    /// bad address fails here, not on the first query.
+    ///
+    /// # Errors
+    /// The driver's connect error, or `PoolTimedOut`.
+    pub async fn connect_with(self, options: ConnOptions<DB>) -> Result<DbPool<DB>, Error> {
+        let pool = self.connect_lazy_with(options);
+        let mut held = Vec::new();
+        for _ in 0..pool.shared.options.min_connections.max(1) {
+            held.push(pool.acquire().await?);
+        }
+        drop(held);
+        Ok(pool)
+    }
+
+    /// Parse `url`; connect on first use.
+    ///
+    /// # Errors
+    /// The URL's parse error.
+    pub fn connect_lazy(self, url: &str) -> Result<DbPool<DB>, Error> {
+        Ok(self.connect_lazy_with(url.parse()?))
+    }
+
+    /// Build the pool without connecting.
+    #[must_use]
+    pub fn connect_lazy_with(self, options: ConnOptions<DB>) -> DbPool<DB> {
+        DbPool::build(self, options)
+    }
+}
+
+/// `true` for SQLite options whose database lives only in memory: it is
+/// gone once its last connection closes.
+fn in_memory<O: 'static>(options: &O) -> bool {
+    #[cfg(feature = "sqlite")]
+    if let Some(o) =
+        (options as &dyn std::any::Any).downcast_ref::<sqlx::sqlite::SqliteConnectOptions>()
+    {
+        // sqlx has no getter, and `to_url_lossy` panics on in-memory options.
+        return format!("{o:?}").contains("in_memory: true");
+    }
+    let _ = options;
+    false
+}
+
+/// `true` for SQLite options naming a file, which can have a WAL.
+#[cfg(feature = "sqlite")]
+fn sqlite_file<O: 'static>(options: &O) -> bool {
+    (options as &dyn std::any::Any).is::<sqlx::sqlite::SqliteConnectOptions>()
+        && !in_memory(options)
+}
+
+/// A file-backed SQLite pool's WAL checkpointer, started on first use.
+#[cfg(feature = "sqlite")]
+struct WalCheckpointer {
+    plan: CheckpointPlan,
+    shutdown: Arc<Notify>,
+    started: AtomicBool,
+    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    stats: Arc<CheckpointStats>,
+}
+
+#[cfg(feature = "sqlite")]
+impl<DB: Database> PoolLife for Shared<DB> {
+    fn is_closed(&self) -> bool {
+        Shared::<DB>::is_closed(self)
+    }
+
+    fn sqlite_options(&self) -> Option<sqlx::sqlite::SqliteConnectOptions> {
+        let options = self.connect_options();
+        (&*options as &dyn std::any::Any)
+            .downcast_ref::<sqlx::sqlite::SqliteConnectOptions>()
+            .cloned()
+    }
+}
+
+/// Open connections, counted on create and on drop.
+struct Counts {
+    size: AtomicU32,
+    changed: Notify,
+}
+
+struct Counted(Arc<Counts>);
+
+impl Counted {
+    fn new(counts: &Arc<Counts>) -> Self {
+        counts.size.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::clone(counts))
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.size.fetch_sub(1, Ordering::AcqRel);
+        self.0.changed.notify_waiters();
+    }
+}
+
+struct Live<DB: Database> {
+    raw: DB::Connection,
+    created: Instant,
+    _counted: Counted,
+}
+
+struct Idle<DB: Database> {
+    live: Live<DB>,
+    since: Instant,
+}
+
+struct Shared<DB: Database> {
+    connect_options: std::sync::RwLock<Arc<ConnOptions<DB>>>,
+    options: DbPoolOptions<DB>,
+    /// One per connection a caller may hold or be opening.
+    permits: Semaphore,
+    /// A stack: the most recently used connection goes out first.
+    idle: Mutex<Vec<Idle<DB>>>,
+    counts: Arc<Counts>,
+    closed: AtomicBool,
+    reaper: AtomicBool,
+    /// Wakes background tasks on [`DbPool::close`].
+    #[cfg(feature = "sqlite")]
+    wal: Option<WalCheckpointer>,
+    /// Holds one connection open for the pool's life (in-memory SQLite).
+    keep_one_open: bool,
+    anchor: Mutex<Option<DB::Connection>>,
+}
+
+/// A pool of connections to one database.
+///
+/// Cloning is cheap and shares the pool. `&DbPool` is a `sqlx::Executor`;
+/// [`Self::acquire`] hands out a [`DbConn`] for several queries.
+pub struct DbPool<DB: Database> {
+    shared: Arc<Shared<DB>>,
+}
+
+impl<DB: Database> Clone for DbPool<DB> {
+    fn clone(&self) -> Self {
+        Self {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+}
+
+/// A handle that does not keep the pool open; its address stays reserved.
+#[cfg(feature = "dyn_models")]
+pub(crate) struct WeakDbPool<DB: Database>(Weak<Shared<DB>>);
+
+#[cfg(feature = "dyn_models")]
+impl<DB: Database> Clone for WeakDbPool<DB> {
+    fn clone(&self) -> Self {
+        Self(Weak::clone(&self.0))
+    }
+}
+
+#[cfg(feature = "dyn_models")]
+impl<DB: Database> WeakDbPool<DB> {
+    #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
+    pub(crate) fn upgrade(&self) -> Option<DbPool<DB>> {
+        self.0.upgrade().map(|shared| DbPool { shared })
+    }
+
+    /// The same address as [`DbPool::addr`] of the pool it came from.
+    pub(crate) fn addr(&self) -> usize {
+        Weak::as_ptr(&self.0).addr()
+    }
+}
+
+impl<DB: Database> fmt::Debug for DbPool<DB> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DbPool")
+            .field("size", &self.size())
+            .field("num_idle", &self.num_idle())
+            .field("is_closed", &self.is_closed())
+            .field("options", &self.shared.options)
+            .finish()
+    }
+}
+
+/// The state while a stream waits on its consumer: a ping can drain it.
+fn drainable(before: State) -> State {
+    match before {
+        State::Busy => State::Busy,
+        State::Clean | State::Unchecked => State::Unchecked,
+    }
+}
+
+/// What a checked-out connection is known to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    /// Every operation on it finished.
+    Clean,
+    /// An operation is in flight: dropped now, it is discarded.
+    Busy,
+    /// Handed out as a bare `&mut` connection; checked with a ping on release.
+    Unchecked,
+}
+
+impl<DB: Database> DbPool<DB> {
+    fn build(mut options: DbPoolOptions<DB>, connect_options: ConnOptions<DB>) -> Self {
+        options.min_connections = options.min_connections.min(options.max_connections);
+        let max = options.max_connections as usize;
+        let keep_one_open = in_memory(&connect_options);
+        #[cfg(feature = "sqlite")]
+        let wal = sqlite_file(&connect_options)
+            .then(|| {
+                options.checkpoint.or_else(|| {
+                    crate::sql::SqliteCheckpoint::period(
+                        crate::sql::pool::current_tuning().sqlite_checkpoint,
+                    )
+                    .map(CheckpointPlan::every)
+                })
+            })
+            .flatten()
+            .map(|plan| WalCheckpointer {
+                plan,
+                shutdown: Arc::new(Notify::new()),
+                started: AtomicBool::new(false),
+                task: Mutex::new(None),
+                stats: Arc::default(),
+            });
+        Self {
+            shared: Arc::new(Shared {
+                connect_options: std::sync::RwLock::new(Arc::new(connect_options)),
+                options,
+                permits: Semaphore::new(max),
+                idle: Mutex::new(Vec::with_capacity(max)),
+                counts: Arc::new(Counts {
+                    size: AtomicU32::new(0),
+                    changed: Notify::new(),
+                }),
+                closed: AtomicBool::new(false),
+                reaper: AtomicBool::new(false),
+                #[cfg(feature = "sqlite")]
+                wal,
+                keep_one_open,
+                anchor: Mutex::new(None),
+            }),
+        }
+    }
+
+    /// A pool with default options; see [`DbPoolOptions::connect`].
+    ///
+    /// # Errors
+    /// As [`DbPoolOptions::connect`].
+    pub async fn connect(url: &str) -> Result<Self, Error> {
+        DbPoolOptions::new().connect(url).await
+    }
+
+    /// See [`DbPoolOptions::connect_with`].
+    ///
+    /// # Errors
+    /// As [`DbPoolOptions::connect_with`].
+    pub async fn connect_with(options: ConnOptions<DB>) -> Result<Self, Error> {
+        DbPoolOptions::new().connect_with(options).await
+    }
+
+    /// See [`DbPoolOptions::connect_lazy`].
+    ///
+    /// # Errors
+    /// The URL's parse error.
+    pub fn connect_lazy(url: &str) -> Result<Self, Error> {
+        DbPoolOptions::new().connect_lazy(url)
+    }
+
+    /// See [`DbPoolOptions::connect_lazy_with`].
+    #[must_use]
+    pub fn connect_lazy_with(options: ConnOptions<DB>) -> Self {
+        DbPoolOptions::new().connect_lazy_with(options)
+    }
+
+    /// The options new connections are opened with.
+    #[must_use]
+    pub fn connect_options(&self) -> Arc<ConnOptions<DB>> {
+        self.shared.connect_options()
+    }
+
+    /// Open new connections with `options` (e.g. rotated credentials);
+    /// open ones keep theirs.
+    pub fn set_connect_options(&self, options: ConnOptions<DB>) {
+        *self
+            .shared
+            .connect_options
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Arc::new(options);
+    }
+
+    /// The `after_connect` hook, for a side pool on the same options.
+    #[cfg(all(feature = "sse", feature = "postgres"))]
+    pub(crate) fn after_connect_hook(&self) -> Option<AfterConnect<DB>> {
+        self.shared.options.after_connect.clone()
+    }
+
+    /// The pool's sizing and timing.
+    #[must_use]
+    pub fn options(&self) -> &DbPoolOptions<DB> {
+        &self.shared.options
+    }
+
+    /// Open connections, idle or checked out, and discarded ones still
+    /// closing; those hold no slot, so this can briefly pass the max.
+    #[must_use]
+    pub fn size(&self) -> u32 {
+        self.shared.counts.size.load(Ordering::Acquire)
+    }
+
+    /// Idle connections.
+    #[must_use]
+    pub fn num_idle(&self) -> usize {
+        self.shared.lock_idle().len()
+    }
+
+    /// `true` once [`Self::close`] was called.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.shared.closed.load(Ordering::Acquire)
+    }
+
+    /// The address of the state every clone shares: the pool's identity.
+    pub(crate) fn addr(&self) -> usize {
+        Arc::as_ptr(&self.shared).addr()
+    }
+
+    #[cfg(feature = "dyn_models")]
+    pub(crate) fn downgrade(&self) -> WeakDbPool<DB> {
+        WeakDbPool(Arc::downgrade(&self.shared))
+    }
+
+    /// Check out a connection: an idle one if any, else a new one.
+    ///
+    /// # Errors
+    /// `PoolTimedOut` past the acquire timeout, `PoolClosed`, or the
+    /// driver's connect error.
+    pub async fn acquire(&self) -> Result<DbConn<DB>, Error> {
+        let shared = &self.shared;
+        shared.start_reaper();
+        #[cfg(feature = "sqlite")]
+        shared.start_checkpointer();
+        let deadline = tokio::time::Instant::now() + shared.options.acquire_timeout;
+        match tokio::time::timeout_at(deadline, shared.permits.acquire()).await {
+            Ok(Ok(permit)) => permit.forget(),
+            Ok(Err(_)) => return Err(Error::PoolClosed),
+            Err(_) => return Err(Error::PoolTimedOut),
+        }
+        // From here `conn` holds the permit and gives it back on drop.
+        let mut conn = DbConn {
+            live: None,
+            state: State::Busy,
+            pool: Arc::clone(shared),
+        };
+        if self.is_closed() {
+            return Err(Error::PoolClosed);
+        }
+        loop {
+            let idle = shared.lock_idle().pop();
+            let Some(idle) = idle else {
+                let raw = shared.open(deadline).await?;
+                conn.live = Some(Live {
+                    raw,
+                    created: Instant::now(),
+                    _counted: Counted::new(&shared.counts),
+                });
+                conn.state = State::Clean;
+                return Ok(conn);
+            };
+            if shared.expired(&idle) {
+                shared.retire(idle.live);
+                continue;
+            }
+            let ping = shared.options.test_before_acquire
+                || idle.since.elapsed() >= shared.options.idle_ping_after;
+            conn.live = Some(idle.live);
+            if ping {
+                match tokio::time::timeout_at(deadline, conn.raw_mut().ping()).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        tracing::warn!(target: "rustango::sql::pool", %error, "an idle connection failed its ping; opening another");
+                        conn.live = None;
+                        continue;
+                    }
+                    Err(_) => return Err(Error::PoolTimedOut),
+                }
+            }
+            conn.state = State::Clean;
+            return Ok(conn);
+        }
+    }
+
+    /// An idle connection that needs no ping, or `None` at once.
+    #[must_use]
+    pub fn try_acquire(&self) -> Option<DbConn<DB>> {
+        let shared = &self.shared;
+        if self.is_closed() {
+            return None;
+        }
+        shared.permits.try_acquire().ok()?.forget();
+        let mut conn = DbConn {
+            live: None,
+            state: State::Clean,
+            pool: Arc::clone(shared),
+        };
+        let mut idle = shared.lock_idle();
+        let fresh = idle.last().is_some_and(|i| {
+            !shared.expired(i)
+                && !shared.options.test_before_acquire
+                && i.since.elapsed() < shared.options.idle_ping_after
+        });
+        if fresh {
+            conn.live = idle.pop().map(|i| i.live);
+            return Some(conn);
+        }
+        None
+    }
+
+    /// Begin a transaction on a checked-out connection.
+    ///
+    /// # Errors
+    /// As [`Self::acquire`], or the `BEGIN`'s error.
+    pub async fn begin(&self) -> Result<DbTx<'static, DB>, Error> {
+        DbTx::start(Hold::Owned(self.acquire().await?), None).await
+    }
+
+    /// [`Self::begin`] with its own statement, e.g. SQLite's `BEGIN IMMEDIATE`.
+    ///
+    /// # Errors
+    /// As [`Self::begin`].
+    pub async fn begin_with(&self, statement: impl SqlSafeStr) -> Result<DbTx<'static, DB>, Error> {
+        DbTx::start(
+            Hold::Owned(self.acquire().await?),
+            Some(statement.into_sql_str()),
+        )
+        .await
+    }
+
+    /// Refuse new checkouts, close idle connections, and wait until every
+    /// checked-out one is back (and closed).
+    pub async fn close(&self) {
+        let shared = &self.shared;
+        shared.closed.store(true, Ordering::Release);
+        shared.permits.close();
+        #[cfg(feature = "sqlite")]
+        if let Some(wal) = &shared.wal {
+            wal.shutdown.notify_waiters();
+            let task = wal
+                .task
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(task) = task {
+                let _ = tokio::time::timeout(CLOSE_TIMEOUT, task).await;
+            }
+        }
+        let anchor = shared
+            .anchor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(raw) = anchor {
+            close_gracefully::<DB>(raw).await;
+        }
+        loop {
+            let changed = shared.counts.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            // A release racing the flag may still have pushed one.
+            let idle = std::mem::take(&mut *shared.lock_idle());
+            for i in idle {
+                let Live { raw, _counted, .. } = i.live;
+                close_gracefully::<DB>(raw).await;
+                drop(_counted);
+            }
+            if shared.counts.size.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            changed.await;
+        }
+    }
+}
+
+async fn close_gracefully<DB: Database>(raw: DB::Connection) {
+    let _ = tokio::time::timeout(CLOSE_TIMEOUT, raw.close()).await;
+}
+
+impl<DB: Database> Shared<DB> {
+    fn connect_options(&self) -> Arc<ConnOptions<DB>> {
+        Arc::clone(
+            &self
+                .connect_options
+                .read()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
+    fn lock_idle(&self) -> std::sync::MutexGuard<'_, Vec<Idle<DB>>> {
+        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    fn too_old(&self, live: &Live<DB>) -> bool {
+        self.options
+            .max_lifetime
+            .is_some_and(|max| live.created.elapsed() >= max)
+    }
+
+    fn expired(&self, idle: &Idle<DB>) -> bool {
+        self.too_old(&idle.live)
+            || self
+                .options
+                .idle_timeout
+                .is_some_and(|max| idle.since.elapsed() >= max)
+    }
+
+    /// Close `live` off the caller's path; it counts in `size` until closed.
+    fn retire(&self, live: Live<DB>) {
+        let Live { raw, _counted, .. } = live;
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                close_gracefully::<DB>(raw).await;
+                drop(_counted);
+            });
+        }
+    }
+
+    /// A finished connection goes back on the stack, then its permit.
+    fn release(&self, live: Live<DB>) {
+        // Only a transaction begun through the pool shows here, not a raw `BEGIN`.
+        let in_tx =
+            <DB::TransactionManager as TransactionManager>::get_transaction_depth(&live.raw) > 0;
+        if self.too_old(&live) || in_tx {
+            return self.retire(live);
+        }
+        let mut idle = self.lock_idle();
+        // Under the lock: `close` drains after setting the flag, so none is stranded.
+        if self.is_closed() {
+            drop(idle);
+            return self.retire(live);
+        }
+        idle.push(Idle {
+            live,
+            since: Instant::now(),
+        });
+    }
+
+    /// A new connection, retried like sqlx's until `deadline` while the
+    /// server refuses or is starting up.
+    async fn open(&self, deadline: tokio::time::Instant) -> Result<DB::Connection, Error> {
+        if self.keep_one_open {
+            self.open_anchor(deadline).await?;
+        }
+        let mut backoff = Duration::from_millis(10);
+        let max_backoff = deadline
+            .saturating_duration_since(tokio::time::Instant::now())
+            .max(Duration::from_millis(50))
+            / 5;
+        loop {
+            let options = self.connect_options();
+            match tokio::time::timeout_at(deadline, options.connect()).await {
+                Ok(Ok(mut raw)) => match &self.options.after_connect {
+                    None => return Ok(raw),
+                    Some(hook) => match tokio::time::timeout_at(deadline, hook(&mut raw)).await {
+                        Ok(Ok(())) => return Ok(raw),
+                        Ok(Err(error)) => {
+                            tracing::error!(target: "rustango::sql::pool", %error, "error returned from after_connect");
+                            let _ = raw.close_hard().await;
+                        }
+                        Err(_) => return Err(Error::PoolTimedOut),
+                    },
+                },
+                Ok(Err(Error::Io(e))) if e.kind() == std::io::ErrorKind::ConnectionRefused => {}
+                Ok(Err(Error::Database(e))) if e.is_transient_in_connect_phase() => {}
+                Ok(Err(e)) => return Err(e),
+                Err(_) => return Err(Error::PoolTimedOut),
+            }
+            tokio::time::sleep_until((tokio::time::Instant::now() + backoff).min(deadline)).await;
+            if tokio::time::Instant::now() >= deadline {
+                return Err(Error::PoolTimedOut);
+            }
+            backoff = (backoff * 2).min(max_backoff);
+        }
+    }
+
+    /// The extra connection a `keep_one_open` pool holds, opened once.
+    async fn open_anchor(&self, deadline: tokio::time::Instant) -> Result<(), Error> {
+        if self
+            .anchor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+        {
+            return Ok(());
+        }
+        let options = self.connect_options();
+        let raw = match tokio::time::timeout_at(deadline, options.connect()).await {
+            Ok(r) => r?,
+            Err(_) => return Err(Error::PoolTimedOut),
+        };
+        let mut anchor = self.anchor.lock().unwrap_or_else(PoisonError::into_inner);
+        if anchor.is_none() && !self.is_closed() {
+            *anchor = Some(raw);
+        }
+        Ok(())
+    }
+
+    /// Start the idle reaper once, inside a runtime, when there is work for it.
+    fn start_reaper(self: &Arc<Self>) {
+        let o = &self.options;
+        if o.idle_timeout.is_none() && o.max_lifetime.is_none() && o.min_connections == 0 {
+            return;
+        }
+        if self.reaper.load(Ordering::Relaxed) || self.reaper.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            self.reaper.store(false, Ordering::Release);
+            return;
+        };
+        let period = [o.idle_timeout, o.max_lifetime]
+            .into_iter()
+            .flatten()
+            .min()
+            .map_or(Duration::from_secs(30), |d| d / 2)
+            .clamp(Duration::from_secs(1), Duration::from_secs(30));
+        let weak: Weak<Self> = Arc::downgrade(self);
+        rt.spawn(async move {
+            let mut tick = tokio::time::interval(period);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                let Some(shared) = weak.upgrade() else { return };
+                if shared.is_closed() {
+                    return;
+                }
+                shared.reap().await;
+            }
+        });
+    }
+
+    /// Start the WAL checkpointer once, inside a runtime, for a file-backed SQLite pool.
+    #[cfg(feature = "sqlite")]
+    fn start_checkpointer(self: &Arc<Self>) {
+        let Some(wal) = &self.wal else { return };
+        if self.is_closed()
+            || wal.started.load(Ordering::Relaxed)
+            || wal.started.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            wal.started.store(false, Ordering::Release);
+            return;
+        };
+        let life: Weak<dyn PoolLife> = Arc::downgrade(self) as Weak<dyn PoolLife>;
+        let task = rt.spawn(super::sqlite_checkpoint::run(
+            life,
+            Arc::clone(&wal.shutdown),
+            wal.plan,
+            Arc::clone(&wal.stats),
+        ));
+        *wal.task.lock().unwrap_or_else(PoisonError::into_inner) = Some(task);
+    }
+
+    /// Close expired idle connections, then top up to `min_connections`.
+    async fn reap(self: &Arc<Self>) {
+        let min = self.options.min_connections;
+        let expired: Vec<Idle<DB>> = {
+            let mut idle = self.lock_idle();
+            let mut open = self.counts.size.load(Ordering::Acquire);
+            let mut out = Vec::new();
+            // Oldest first; idle_timeout keeps `min`, max_lifetime does not.
+            let mut i = 0;
+            while i < idle.len() {
+                let too_old = self.too_old(&idle[i].live);
+                let idle_long = self
+                    .options
+                    .idle_timeout
+                    .is_some_and(|max| idle[i].since.elapsed() >= max);
+                if too_old || (idle_long && open > min) {
+                    out.push(idle.remove(i));
+                    open = open.saturating_sub(1);
+                } else {
+                    i += 1;
+                }
+            }
+            out
+        };
+        for i in expired {
+            let Live { raw, _counted, .. } = i.live;
+            close_gracefully::<DB>(raw).await;
+            drop(_counted);
+        }
+        let max = self.options.max_connections;
+        while self.counts.size.load(Ordering::Acquire) < min.min(max) && !self.is_closed() {
+            let Ok(permit) = self.permits.try_acquire() else {
+                return;
+            };
+            let deadline = tokio::time::Instant::now() + self.options.acquire_timeout;
+            match self.open(deadline).await {
+                Ok(raw) => self.release(Live {
+                    raw,
+                    created: Instant::now(),
+                    _counted: Counted::new(&self.counts),
+                }),
+                Err(error) => {
+                    tracing::warn!(target: "rustango::sql::pool", %error, "could not open a connection for min_connections");
+                    return;
+                }
+            }
+            drop(permit);
+        }
+    }
+}
+
+/// A connection checked out of a [`DbPool`]. Derefs to the driver
+/// connection; goes back to the pool on drop.
+///
+/// Queries run through `&mut DbConn` (or `&DbPool`) are tracked: one
+/// dropped mid-flight gets the connection discarded. Through a bare
+/// `&mut` driver connection (`&mut *conn`) they cannot be, so such a
+/// connection is pinged before it goes back: prefer `&mut conn`.
+pub struct DbConn<DB: Database> {
+    live: Option<Live<DB>>,
+    state: State,
+    pool: Arc<Shared<DB>>,
+}
+
+impl<DB: Database> fmt::Debug for DbConn<DB> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DbConn")
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<DB: Database> DbConn<DB> {
+    /// The driver connection, with no change to what is known of it.
+    fn raw_mut(&mut self) -> &mut DB::Connection {
+        &mut self.live.as_mut().expect("a checked-out connection").raw
+    }
+
+    /// Mark in flight; the returned state is restored by [`Self::settle`].
+    fn start(&mut self) -> State {
+        std::mem::replace(&mut self.state, State::Busy)
+    }
+
+    /// The operation ended: a database error leaves the protocol in step.
+    fn settle<T>(&mut self, before: State, result: &Result<T, Error>) {
+        self.state = match result {
+            Ok(_) | Err(Error::Database(_)) => before,
+            // Raised around the exchange, not inside it: a ping drains the rest.
+            Err(
+                Error::Encode(_)
+                | Error::Decode(_)
+                | Error::ColumnDecode { .. }
+                | Error::ColumnNotFound(_)
+                | Error::ColumnIndexOutOfBounds { .. }
+                | Error::TypeNotFound { .. }
+                | Error::RowNotFound
+                | Error::InvalidArgument(_),
+            ) => drainable(before),
+            Err(_) => State::Busy,
+        };
+    }
+
+    /// Discard this connection on drop instead of returning it, e.g.
+    /// after changing session state the next borrower must not see.
+    ///
+    /// Also call it after a raw `BEGIN`: only a transaction begun through
+    /// [`Self::begin`] is seen, and rolled back or discarded, on release.
+    pub fn close_on_drop(&mut self) {
+        self.state = State::Busy;
+    }
+
+    /// Run `op` on the driver connection, tracked like a query: dropped
+    /// part way, the connection is discarded.
+    ///
+    /// # Errors
+    /// `op`'s error.
+    pub(crate) async fn tracked<T, F>(&mut self, op: F) -> Result<T, Error>
+    where
+        F: for<'a> FnOnce(&'a mut DB::Connection) -> BoxFuture<'a, Result<T, Error>>,
+    {
+        let before = self.start();
+        let result = op(self.raw_mut()).await;
+        self.settle(before, &result);
+        result
+    }
+
+    /// Take the driver connection out of the pool for good; the pool
+    /// may open another in its place.
+    #[must_use]
+    pub fn detach(mut self) -> DB::Connection {
+        let Live { raw, _counted, .. } = self.live.take().expect("a checked-out connection");
+        raw
+    }
+
+    /// Close this connection now, telling the server.
+    ///
+    /// # Errors
+    /// The driver's close error.
+    pub async fn close(mut self) -> Result<(), Error> {
+        let Some(Live { raw, _counted, .. }) = self.live.take() else {
+            return Ok(());
+        };
+        let r = raw.close().await;
+        drop(_counted);
+        r
+    }
+
+    /// Ping an unchecked connection, then return or discard it.
+    async fn check_and_release(mut self) {
+        if let Ok(Ok(())) = tokio::time::timeout(CLOSE_TIMEOUT, self.raw_mut().ping()).await {
+            self.state = State::Clean;
+        } else {
+            tracing::warn!(target: "rustango::sql::pool", "a released connection failed its ping; closing it");
+        }
+    }
+}
+
+impl<DB: Database> Deref for DbConn<DB> {
+    type Target = DB::Connection;
+
+    fn deref(&self) -> &DB::Connection {
+        &self.live.as_ref().expect("a checked-out connection").raw
+    }
+}
+
+impl<DB: Database> DerefMut for DbConn<DB> {
+    fn deref_mut(&mut self) -> &mut DB::Connection {
+        if self.state == State::Clean {
+            self.state = State::Unchecked;
+        }
+        self.raw_mut()
+    }
+}
+
+impl<DB: Database> AsMut<DB::Connection> for DbConn<DB> {
+    fn as_mut(&mut self) -> &mut DB::Connection {
+        self
+    }
+}
+
+impl<DB: Database> Drop for DbConn<DB> {
+    fn drop(&mut self) {
+        if let Some(live) = self.live.take() {
+            match self.state {
+                State::Clean => self.pool.release(live),
+                State::Unchecked => {
+                    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                        // The permit travels with the connection being checked.
+                        let conn = DbConn {
+                            live: Some(live),
+                            state: State::Busy,
+                            pool: Arc::clone(&self.pool),
+                        };
+                        rt.spawn(conn.check_and_release());
+                        return;
+                    }
+                    drop(live);
+                }
+                State::Busy => self.pool.retire(live),
+            }
+        }
+        self.pool.permits.add_permits(1);
+    }
+}
+
+/// A transaction on a checked-out connection, owned (`DbTx<'static, DB>`
+/// from [`DbPool::begin`]) or borrowed ([`DbConn::begin`]). Derefs to the
+/// driver connection.
+///
+/// Dropped before [`Self::commit`] or [`Self::rollback`]: an owned
+/// connection is closed, which rolls back on the server; a borrowed one
+/// gets the rollback queued for its next use.
+pub struct DbTx<'a, DB: Database> {
+    hold: Hold<'a, DB>,
+    /// The connection's state before `BEGIN`, restored once it ends.
+    before: State,
+    /// Transaction depth before `BEGIN`.
+    depth: usize,
+    open: bool,
+}
+
+enum Hold<'a, DB: Database> {
+    Owned(DbConn<DB>),
+    Borrowed(&'a mut DbConn<DB>),
+}
+
+impl<DB: Database> fmt::Debug for DbTx<'_, DB> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DbTx")
+            .field("open", &self.open)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<DB: Database> DbConn<DB> {
+    /// Begin a transaction (a savepoint inside one) on this connection.
+    ///
+    /// # Errors
+    /// The `BEGIN`'s error.
+    pub async fn begin(&mut self) -> Result<DbTx<'_, DB>, Error> {
+        DbTx::start(Hold::Borrowed(self), None).await
+    }
+
+    /// [`Self::begin`] with its own statement, e.g. SQLite's `BEGIN IMMEDIATE`.
+    ///
+    /// # Errors
+    /// The `BEGIN`'s error.
+    pub async fn begin_with(&mut self, statement: impl SqlSafeStr) -> Result<DbTx<'_, DB>, Error> {
+        DbTx::start(Hold::Borrowed(self), Some(statement.into_sql_str())).await
+    }
+}
+
+impl<'a, DB: Database> DbTx<'a, DB> {
+    async fn start(mut hold: Hold<'a, DB>, statement: Option<SqlStr>) -> Result<Self, Error> {
+        let conn = hold.conn();
+        // `Busy` even from `Unchecked`: a ping must never pass an open transaction.
+        let before = conn.state;
+        conn.state = State::Busy;
+        let depth =
+            <DB::TransactionManager as TransactionManager>::get_transaction_depth(conn.raw_mut());
+        let begun =
+            <DB::TransactionManager as TransactionManager>::begin(conn.raw_mut(), statement).await;
+        if let Err(e) = begun {
+            if matches!(e, Error::Database(_)) && depth == 0 {
+                conn.state = before;
+            }
+            return Err(e);
+        }
+        Ok(Self {
+            hold,
+            before,
+            depth,
+            open: true,
+        })
+    }
+
+    fn raw(&mut self) -> &mut DB::Connection {
+        self.hold.conn().raw_mut()
+    }
+
+    /// Commit (or release the savepoint).
+    ///
+    /// # Errors
+    /// The `COMMIT`'s error; the transaction is then rolled back.
+    pub async fn commit(mut self) -> Result<(), Error> {
+        let r = <DB::TransactionManager as TransactionManager>::commit(self.raw()).await;
+        if r.is_err() {
+            let _ = <DB::TransactionManager as TransactionManager>::rollback(self.raw()).await;
+        }
+        self.finish();
+        r
+    }
+
+    /// Roll back (to the savepoint).
+    ///
+    /// # Errors
+    /// The `ROLLBACK`'s error; an owned connection is then discarded.
+    pub async fn rollback(mut self) -> Result<(), Error> {
+        let r = <DB::TransactionManager as TransactionManager>::rollback(self.raw()).await;
+        self.finish();
+        r
+    }
+
+    /// The connection is reusable only once the depth is back where it was.
+    fn finish(&mut self) {
+        let depth =
+            <DB::TransactionManager as TransactionManager>::get_transaction_depth(self.raw());
+        if depth == self.depth {
+            self.open = false;
+            let before = self.before;
+            self.hold.conn().state = before;
+        }
+    }
+}
+
+impl<DB: Database> Hold<'_, DB> {
+    fn conn(&mut self) -> &mut DbConn<DB> {
+        match self {
+            Hold::Owned(c) => c,
+            Hold::Borrowed(c) => c,
+        }
+    }
+}
+
+impl<DB: Database> Drop for DbTx<'_, DB> {
+    fn drop(&mut self) {
+        if !self.open {
+            return;
+        }
+        // Owned: stays `Busy`, so the connection is discarded.
+        if let Hold::Borrowed(conn) = &mut self.hold {
+            <DB::TransactionManager as TransactionManager>::start_rollback(conn.raw_mut());
+            // A queued ROLLBACK is sent with the next statement, or by the release ping.
+            conn.state = match self.before {
+                State::Clean => State::Unchecked,
+                other => other,
+            };
+        }
+    }
+}
+
+impl<DB: Database> Deref for DbTx<'_, DB> {
+    type Target = DB::Connection;
+
+    fn deref(&self) -> &DB::Connection {
+        match &self.hold {
+            Hold::Owned(c) => c,
+            Hold::Borrowed(c) => c,
+        }
+    }
+}
+
+impl<DB: Database> DerefMut for DbTx<'_, DB> {
+    fn deref_mut(&mut self) -> &mut DB::Connection {
+        // `Busy` until commit or rollback: no state to change.
+        self.raw()
+    }
+}
+
+impl<DB: Database> AsMut<DB::Connection> for DbTx<'_, DB> {
+    fn as_mut(&mut self) -> &mut DB::Connection {
+        self
+    }
+}
+
+impl<'p, DB: Database> Executor<'p> for &'_ DbPool<DB>
+where
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+{
+    type Database = DB;
+
+    fn fetch_many<'e, 'q: 'e, E>(
+        self,
+        query: E,
+    ) -> BoxStream<'e, Result<Either<DB::QueryResult, DB::Row>, Error>>
+    where
+        E: 'q + Execute<'q, DB>,
+    {
+        let pool = self.clone();
+        Box::pin(TryAsyncStream::new(move |yielder| async move {
+            let mut conn = pool.acquire().await?;
+            stream_steps(&mut conn, query, yielder).await
+        }))
+    }
+
+    fn fetch_optional<'e, 'q: 'e, E>(
+        self,
+        query: E,
+    ) -> BoxFuture<'e, Result<Option<DB::Row>, Error>>
+    where
+        E: 'q + Execute<'q, DB>,
+    {
+        let pool = self.clone();
+        Box::pin(async move {
+            let mut conn = pool.acquire().await?;
+            let before = conn.start();
+            let result = conn.raw_mut().fetch_optional(query).await;
+            conn.settle(before, &result);
+            result
+        })
+    }
+
+    fn prepare_with<'e>(
+        self,
+        sql: SqlStr,
+        parameters: &'e [DB::TypeInfo],
+    ) -> BoxFuture<'e, Result<DB::Statement, Error>>
+    where
+        'p: 'e,
+    {
+        let pool = self.clone();
+        Box::pin(async move {
+            let mut conn = pool.acquire().await?;
+            let before = conn.start();
+            let result = conn.raw_mut().prepare_with(sql, parameters).await;
+            conn.settle(before, &result);
+            result
+        })
+    }
+
+    #[doc(hidden)]
+    fn describe<'e>(self, sql: SqlStr) -> BoxFuture<'e, Result<sqlx::Describe<DB>, Error>> {
+        let pool = self.clone();
+        Box::pin(async move {
+            let mut conn = pool.acquire().await?;
+            let before = conn.start();
+            let result = conn.raw_mut().describe(sql).await;
+            conn.settle(before, &result);
+            result
+        })
+    }
+}
+
+// One impl per backend, not a blanket one: a blanket `&mut DbConn<DB>` impl
+// sends trait solving into overflow wherever `DB` is still being inferred.
+fn conn_fetch_many<'c, 'e, 'q: 'e, DB, E>(
+    conn: &'c mut DbConn<DB>,
+    query: E,
+) -> BoxStream<'e, Result<Either<DB::QueryResult, DB::Row>, Error>>
+where
+    'c: 'e,
+    DB: Database,
+    for<'a> &'a mut DB::Connection: Executor<'a, Database = DB>,
+    E: 'q + Execute<'q, DB>,
+{
+    Box::pin(TryAsyncStream::new(move |yielder| async move {
+        stream_steps(conn, query, yielder).await
+    }))
+}
+
+/// Run `query`, yielding each step. `Busy` only while the driver is
+/// awaited: a consumer that stops between rows leaves a drainable connection.
+async fn stream_steps<'q, DB, E>(
+    conn: &mut DbConn<DB>,
+    query: E,
+    yielder: Yielder<Either<DB::QueryResult, DB::Row>>,
+) -> Result<(), Error>
+where
+    DB: Database,
+    for<'a> &'a mut DB::Connection: Executor<'a, Database = DB>,
+    E: 'q + Execute<'q, DB>,
+{
+    let before = conn.start();
+    let result = {
+        let DbConn { live, state, .. } = &mut *conn;
+        let mut s = live
+            .as_mut()
+            .expect("a checked-out connection")
+            .raw
+            .fetch_many(query);
+        loop {
+            *state = State::Busy;
+            match s.try_next().await {
+                Ok(Some(v)) => {
+                    *state = drainable(before);
+                    yielder.r#yield(v).await;
+                }
+                Ok(None) => break Ok(()),
+                Err(e) => break Err(e),
+            }
+        }
+    };
+    conn.settle(before, &result);
+    result
+}
+
+macro_rules! conn_executor {
+    ($feature:literal, $db:ty) => {
+        #[cfg(feature = $feature)]
+        impl<'c> Executor<'c> for &'c mut DbConn<$db> {
+            type Database = $db;
+
+            fn fetch_many<'e, 'q: 'e, E>(
+                self,
+                query: E,
+            ) -> BoxStream<
+                'e,
+                Result<Either<<$db as Database>::QueryResult, <$db as Database>::Row>, Error>,
+            >
+            where
+                'c: 'e,
+                E: 'q + Execute<'q, $db>,
+            {
+                conn_fetch_many(self, query)
+            }
+
+            fn fetch_optional<'e, 'q: 'e, E>(
+                self,
+                query: E,
+            ) -> BoxFuture<'e, Result<Option<<$db as Database>::Row>, Error>>
+            where
+                'c: 'e,
+                E: 'q + Execute<'q, $db>,
+            {
+                Box::pin(async move {
+                    let before = self.start();
+                    let result = self.raw_mut().fetch_optional(query).await;
+                    self.settle(before, &result);
+                    result
+                })
+            }
+
+            fn prepare_with<'e>(
+                self,
+                sql: SqlStr,
+                parameters: &'e [<$db as Database>::TypeInfo],
+            ) -> BoxFuture<'e, Result<<$db as Database>::Statement, Error>>
+            where
+                'c: 'e,
+            {
+                Box::pin(async move {
+                    let before = self.start();
+                    let result = self.raw_mut().prepare_with(sql, parameters).await;
+                    self.settle(before, &result);
+                    result
+                })
+            }
+
+            #[doc(hidden)]
+            fn describe<'e>(self, sql: SqlStr) -> BoxFuture<'e, Result<sqlx::Describe<$db>, Error>>
+            where
+                'c: 'e,
+            {
+                Box::pin(async move {
+                    let before = self.start();
+                    let result = self.raw_mut().describe(sql).await;
+                    self.settle(before, &result);
+                    result
+                })
+            }
+        }
+    };
+}
+
+conn_executor!("postgres", sqlx::Postgres);
+conn_executor!("mysql", sqlx::MySql);
+conn_executor!("sqlite", sqlx::Sqlite);
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use sqlx::sqlite::SqliteConnectOptions;
+
+    #[test]
+    fn in_memory_sqlite_options_are_recognised() {
+        let parse = |url: &str| url.parse::<SqliteConnectOptions>().unwrap();
+        assert!(super::in_memory(&parse("sqlite::memory:")));
+        assert!(super::in_memory(&parse("sqlite://named.db?mode=memory")));
+        assert!(!super::in_memory(&parse("sqlite://file.db")));
+    }
+
+    use std::sync::atomic::Ordering;
+
+    use sqlx::{ConnectOptions as _, Connection as _};
+
+    use super::CheckpointPlan;
+
+    fn plan(
+        period_ms: u64,
+        skip_below: u64,
+        truncate_above: u64,
+        idle_ticks: u32,
+    ) -> CheckpointPlan {
+        CheckpointPlan {
+            period: Duration::from_millis(period_ms),
+            skip_below,
+            truncate_above,
+            idle_ticks,
+        }
+    }
+
+    /// A WAL file pool with no reaper, so the checkpointer is its only task.
+    async fn file_pool(dir: &std::path::Path, plan: CheckpointPlan) -> crate::sql::SqlitePool {
+        let url = format!("sqlite://{}", dir.join("w.db").display());
+        let pool = crate::sql::SqlitePoolOptions::new()
+            .max_connections(4)
+            .idle_timeout(None)
+            .max_lifetime(None)
+            .checkpoint_plan(plan)
+            .connect_with(crate::sql::pool::sqlite_connect_options(&url).unwrap())
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE t (v TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool
+    }
+
+    fn stats(pool: &crate::sql::SqlitePool) -> &super::CheckpointStats {
+        &pool
+            .shared
+            .wal
+            .as_ref()
+            .expect("a file pool checkpoints")
+            .stats
+    }
+
+    async fn write(pool: &crate::sql::SqlitePool, rows: usize) {
+        for _ in 0..rows {
+            sqlx::query("INSERT INTO t (v) VALUES (?)")
+                .bind("x".repeat(2000))
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// A reader holding its snapshot, so SQLite cannot reset the WAL.
+    async fn hold_snapshot(dir: &std::path::Path) -> sqlx::SqliteConnection {
+        let mut c = SqliteConnectOptions::new()
+            .filename(dir.join("w.db"))
+            .connect()
+            .await
+            .unwrap();
+        sqlx::query("BEGIN").execute(&mut c).await.unwrap();
+        let _: i64 = sqlx::query_scalar("SELECT count(*) FROM t")
+            .fetch_one(&mut c)
+            .await
+            .unwrap();
+        c
+    }
+
+    fn wal_len(dir: &std::path::Path) -> u64 {
+        std::fs::metadata(dir.join("w.db-wal")).map_or(0, |m| m.len())
+    }
+
+    /// Below the truncate threshold a tick is PASSIVE: it takes no write lock,
+    /// so a long reader does not turn it into a writer stall.
+    #[tokio::test]
+    async fn passive_ticks_do_not_block_writers() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = file_pool(dir.path(), plan(20, 0, u64::MAX, 1000)).await;
+        let reader = hold_snapshot(dir.path()).await;
+        let (mut total, mut slow) = (0u32, 0u32);
+        let end = std::time::Instant::now() + Duration::from_millis(1500);
+        while std::time::Instant::now() < end {
+            let t = std::time::Instant::now();
+            write(&pool, 1).await;
+            total += 1;
+            if t.elapsed() > Duration::from_millis(90) {
+                slow += 1;
+            }
+        }
+        drop(reader);
+        let s = stats(&pool);
+        assert!(s.passive.load(Ordering::Relaxed) > 0, "no tick ran");
+        assert_eq!(
+            s.truncate.load(Ordering::Relaxed),
+            0,
+            "truncated below the threshold"
+        );
+        assert!(
+            slow * 5 < total,
+            "{slow} of {total} writes waited on a checkpoint"
+        );
+        pool.close().await;
+    }
+
+    /// TRUNCATE only once the WAL passes the threshold; then the WAL is bounded.
+    #[tokio::test]
+    async fn the_checkpoint_truncates_only_above_the_threshold() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = file_pool(dir.path(), plan(20, 0, 4 << 20, 1000)).await;
+        let reader = hold_snapshot(dir.path()).await;
+        write(&pool, 32).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let s = stats(&pool);
+        assert!(s.passive.load(Ordering::Relaxed) > 0, "no passive tick");
+        assert_eq!(
+            s.truncate.load(Ordering::Relaxed),
+            0,
+            "truncated a {} byte WAL",
+            wal_len(dir.path())
+        );
+        write(&pool, 2000).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(
+            s.truncate.load(Ordering::Relaxed) > 0,
+            "never truncated a {} byte WAL",
+            wal_len(dir.path())
+        );
+        drop(reader);
+        let mut wal = wal_len(dir.path());
+        for _ in 0..50 {
+            if wal < 1 << 20 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            wal = wal_len(dir.path());
+        }
+        assert!(wal < 1 << 20, "WAL still {wal} bytes once the reader left");
+        pool.close().await;
+    }
+
+    /// `close` waits for the checkpointer, which closes its connection.
+    #[tokio::test(flavor = "current_thread")]
+    async fn close_waits_for_the_checkpointer() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = file_pool(dir.path(), plan(20, 0, u64::MAX, 1000)).await;
+        write(&pool, 10).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let s = Arc::clone(&pool.shared.wal.as_ref().unwrap().stats);
+        assert!(
+            s.open.load(Ordering::Relaxed),
+            "the checkpoint connection never opened"
+        );
+        // Detach every connection: `close` then has nothing else to wait on.
+        let mut detached = Vec::new();
+        while pool.num_idle() > 0 {
+            detached.push(pool.acquire().await.unwrap().detach());
+        }
+        assert_eq!(pool.size(), 0);
+        let closed = tokio::time::timeout(Duration::from_secs(2), pool.close()).await;
+        assert!(closed.is_ok(), "close hung on the checkpointer");
+        assert!(
+            s.stopped.load(Ordering::Relaxed),
+            "close returned before the checkpointer stopped"
+        );
+        assert!(!s.open.load(Ordering::Relaxed));
+        for c in detached {
+            c.close().await.unwrap();
+        }
+        assert_eq!(
+            tokio::runtime::Handle::current()
+                .metrics()
+                .num_alive_tasks(),
+            0
+        );
+    }
+
+    /// Once its pool is dropped or closed, the checkpointer never brings a deleted file back.
+    #[tokio::test]
+    async fn a_dropped_or_closed_pool_never_recreates_a_purged_file() {
+        for close in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let pool = file_pool(dir.path(), plan(20, 0, u64::MAX, 1000)).await;
+            write(&pool, 10).await;
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            if close {
+                pool.close().await;
+            }
+            drop(pool);
+            for f in ["w.db", "w.db-wal", "w.db-shm"] {
+                let _ = std::fs::remove_file(dir.path().join(f));
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(
+                !dir.path().join("w.db").exists(),
+                "recreated (close: {close})"
+            );
+        }
+    }
+
+    /// With nothing to checkpoint, the connection closes after the idle ticks.
+    #[tokio::test]
+    async fn an_idle_pool_closes_its_checkpoint_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = file_pool(dir.path(), plan(20, 1 << 30, u64::MAX, 3)).await;
+        write(&pool, 1).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let s = stats(&pool);
+        assert_eq!(
+            s.opened.load(Ordering::Relaxed),
+            1,
+            "opened once, to check the journal mode"
+        );
+        assert!(
+            !s.open.load(Ordering::Relaxed),
+            "still open after the idle ticks"
+        );
+        assert_eq!(
+            s.passive.load(Ordering::Relaxed) + s.truncate.load(Ordering::Relaxed),
+            0
+        );
+        pool.close().await;
+    }
+
+    /// A pool on a database not in WAL mode stops its checkpointer.
+    #[tokio::test]
+    async fn the_checkpointer_stops_without_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = SqliteConnectOptions::new()
+            .filename(dir.path().join("w.db"))
+            .create_if_missing(true);
+        let pool = crate::sql::SqlitePoolOptions::new()
+            .idle_timeout(None)
+            .max_lifetime(None)
+            .checkpoint_plan(plan(20, 0, u64::MAX, 1000))
+            .connect_with(opts)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let s = stats(&pool);
+        assert!(
+            s.stopped.load(Ordering::Relaxed),
+            "still checkpointing a rollback-journal database"
+        );
+        assert_eq!(s.passive.load(Ordering::Relaxed), 0);
+        pool.close().await;
+    }
+}

@@ -124,13 +124,13 @@ mod b_07a04651 {
 }
 
 // use rustango::sql::sqlx;
-mod b_73143c2c {
+mod b_28fd3bab {
     use crate::prelude::*;
     use rustango::sql::sqlx;
     use rustango::tenancy::{TenantDb, TenantPools, TenantPoolsConfig};
     use std::time::Duration;
 
-    fn tuned_pools<DB: TenantDb>(registry_pool: sqlx::Pool<DB>) -> TenantPools<DB> {
+    fn tuned_pools<DB: TenantDb>(registry_pool: rustango::sql::DbPool<DB>) -> TenantPools<DB> {
         let cfg = TenantPoolsConfig::default()
             .with_max_cached_database_pools(64)
             .with_database_pool_max_connections(8)
@@ -144,7 +144,7 @@ mod b_73143c2c {
 }
 
 // use rustango::tenancy::RouteConfig;
-mod b_bc699141 {
+mod b_da20c0e0 {
     use crate::prelude::*;
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
@@ -158,7 +158,7 @@ mod b_bc699141 {
             //     ..RouteConfig::default()
             // };
 
-            let registry = sqlx::SqlitePool::connect("sqlite://registry.db?mode=rwc").await?;
+            let registry = rustango::sql::SqlitePool::connect("sqlite://registry.db?mode=rwc").await?;
             rustango::server::Builder::from_pool(registry, "sqlite://registry.db?mode=rwc", "localhost")
                 .routes(routes)
                 .serve("0.0.0.0:8080")

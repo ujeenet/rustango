@@ -110,14 +110,9 @@ managers             = ["team@example.com"]
 `smtp_username` and `smtp_password` only take effect together. With neither, the
 mailer connects without logging in.
 
-The SMTP backend needs the `email-smtp` feature, which the scaffolded project does
-not turn on. Add it to the `rustango` line in your `Cargo.toml`:
-
-```toml
-rustango = { version = "…", default-features = false, features = ["batteries", "email-smtp"] }
-```
-
-Or pass `--features email-smtp` to `cargo rustango new`.
+The SMTP backend needs the `email-smtp` feature, which `batteries` (and so the `fullstack` and
+`tenant` templates) already turns on. With the `api` template, pass `--features email-smtp` to
+`cargo rustango new`, or add it to the `rustango` line in your `Cargo.toml`.
 
 ### Keep the SMTP password out of git
 
@@ -169,9 +164,11 @@ send_mail(
 
 ## Send from a handler
 
-The framework does not keep a mailer for you. You build one at boot with
-`from_settings` and give it to your routes as an axum `Extension`. A handler then
-takes it as an argument.
+With a `[mail] backend` set, or a mailer given to `Cli::mailer`, `runserver`
+builds one mailer per process and gives every handler `Extension<BoxedMailer>`;
+`Cli::jobs` gets the same one, so there is one SMTP pool. The prod tier refuses a
+`console` or `memory` mailer there. You can also build one with `from_settings`
+and give it to your routes yourself, as below. A handler takes it as an argument.
 
 This example adds a contact form to the app from [Getting started](getting-started.md).
 First the route, in a new file. Add `pub mod contact;` to `src/lib.rs`:
@@ -350,6 +347,9 @@ down).
 you. `register_email_job` gives a job queue a handler that holds your mailer.
 `dispatch_email` puts an `Email` on the queue. It validates the email first, and
 only a `Transport` failure retries. Attachment bytes are queued as base64.
+On a database queue the email is sealed under `RUSTANGO_SECRET_KEY`, so
+`rustango_jobs` never holds its body or links in plain text; see
+[sealed payloads](jobs.md#the-persistent-queue-production).
 
 Here is the contact form from [Send from a handler](#send-from-a-handler), changed
 to queue the email. The route now holds the queue instead of the mailer:

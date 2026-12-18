@@ -40,7 +40,7 @@ async fn fresh_pool() -> Pool {
     // Anonymous in-memory database — each connection sees its own DB
     // unless `cache=shared` is passed. We force max_connections=1 so
     // tests run on a single connection (and thus a single DB).
-    let sqlite = sqlx::sqlite::SqlitePoolOptions::new()
+    let sqlite = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
@@ -152,7 +152,7 @@ async fn pool_connect_sqlite_in_memory() {
 /// The bootstrap walk creates `unique_together` indexes too.
 #[tokio::test]
 async fn apply_all_pool_creates_unique_together() {
-    let sqlite = sqlx::sqlite::SqlitePoolOptions::new()
+    let sqlite = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await

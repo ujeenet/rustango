@@ -121,7 +121,7 @@ async fn app(slug: &str, name: &str) -> (Router, i64, i64, i64) {
     // Fresh every run — a leftover file from a previous run would carry its
     // rows into this one and quietly change what the assertions mean.
     let _ = std::fs::remove_file(db_path(name));
-    let seeder = sqlx::SqlitePool::connect(&db_url(name))
+    let seeder = rustango::sql::SqlitePool::connect(&db_url(name))
         .await
         .expect("tenant db");
     let pool = Pool::Sqlite(seeder);
@@ -145,7 +145,7 @@ async fn app(slug: &str, name: &str) -> (Router, i64, i64, i64) {
         n.insert(&pool).await.expect("seed note");
     }
 
-    let registry = sqlx::SqlitePool::connect("sqlite::memory:")
+    let registry = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry");
     // Revocations default to the registry.
@@ -206,7 +206,7 @@ async fn login(app: &Router, username: &str) -> String {
 /// A tenant database for `name`, opened outside the app.
 async fn tenant_pool(name: &str) -> Pool {
     Pool::Sqlite(
-        sqlx::SqlitePool::connect(&db_url(name))
+        rustango::sql::SqlitePool::connect(&db_url(name))
             .await
             .expect("tenant db"),
     )

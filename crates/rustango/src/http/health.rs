@@ -497,7 +497,7 @@ mod tests {
         #[cfg(feature = "postgres")]
         {
             return Pool::Postgres(
-                crate::sql::sqlx::postgres::PgPoolOptions::new()
+                crate::sql::PgPoolOptions::new()
                     .max_connections(1)
                     .connect_lazy("postgres://localhost:1/none")
                     .unwrap(),
@@ -506,7 +506,7 @@ mod tests {
         #[cfg(all(feature = "sqlite", not(feature = "postgres")))]
         {
             return Pool::Sqlite(
-                crate::sql::sqlx::sqlite::SqlitePoolOptions::new()
+                crate::sql::SqlitePoolOptions::new()
                     .max_connections(1)
                     .connect_lazy("sqlite::memory:")
                     .unwrap(),
@@ -515,7 +515,7 @@ mod tests {
         #[cfg(all(feature = "mysql", not(feature = "postgres"), not(feature = "sqlite")))]
         {
             return Pool::Mysql(
-                crate::sql::sqlx::mysql::MySqlPoolOptions::new()
+                crate::sql::MySqlPoolOptions::new()
                     .max_connections(1)
                     .connect_lazy("mysql://root@localhost:1/none")
                     .unwrap(),
@@ -676,7 +676,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn ready_when_every_connection_is_busy() {
-        let sqlite = crate::sql::sqlx::sqlite::SqlitePoolOptions::new()
+        let sqlite = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -703,7 +703,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn busy_pool_without_a_recent_ping_is_not_ready() {
-        let sqlite = crate::sql::sqlx::sqlite::SqlitePoolOptions::new()
+        let sqlite = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await

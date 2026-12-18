@@ -650,9 +650,9 @@ mod into_response {
                 for (err, want) in cases {
                     let what = format!("{err:?}");
                     let api = map_to_api_error(err);
-                    assert_eq!(api.status, want, "{what}");
+                    assert_eq!(api.status(), want, "{what}");
                     for marker in ["pg-prod-01", "5432", "STRIPE_SECRET_KEY"] {
-                        assert!(!api.message.contains(marker), "{what}: {}", api.message);
+                        assert!(!api.message().contains(marker), "{what}: {}", api.message());
                     }
                 }
             });

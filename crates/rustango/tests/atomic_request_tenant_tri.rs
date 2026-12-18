@@ -228,7 +228,7 @@ async fn scenario(app: &Router, a: &str, tenant: &Pool, table: &str) {
 }
 
 /// A tenant pool cache of 0 is refused at boot under `atomic_requests`.
-async fn refuses_an_uncached_pool<DB: TenantDb>(registry: sqlx::Pool<DB>, url: &str) {
+async fn refuses_an_uncached_pool<DB: TenantDb>(registry: rustango::sql::DbPool<DB>, url: &str) {
     let cfg = cap_one().with_max_cached_database_pools(0);
     let built = rustango::server::Builder::from_pool(registry, url, "localhost")
         .tenant_pools(cfg)
@@ -245,7 +245,7 @@ async fn sqlite_database_mode_runs_each_write_in_the_tenant_block() {
     rustango::testkit::reset_org_cache();
     let tmp = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let registry = sqlx::SqlitePool::connect(&url).await.unwrap();
+    let registry = rustango::sql::SqlitePool::connect(&url).await.unwrap();
     let builder = rustango::server::Builder::from_pool(registry.clone(), url.clone(), "localhost")
         .tenant_pools(cap_one())
         .atomic_requests(AtomicRequests::new());
@@ -293,7 +293,7 @@ async fn pg_schema_mode_runs_each_write_in_the_tenant_block() {
     let _g = lock().lock().await;
     rustango::testkit::reset_org_cache();
     let db = scratch_db::ScratchDb::create(&admin, "rustango_areq_tenant").await;
-    let registry = sqlx::PgPool::connect(db.url()).await.unwrap();
+    let registry = rustango::sql::PgPool::connect(db.url()).await.unwrap();
     let builder = rustango::server::Builder::from_pool(registry.clone(), db.url(), "localhost")
         .tenant_pools(cap_one())
         .atomic_requests(AtomicRequests::new());
@@ -337,7 +337,7 @@ async fn mysql_database_mode_runs_each_write_in_the_tenant_block() {
     let _g = lock().lock().await;
     rustango::testkit::reset_org_cache();
     let db = scratch_db::ScratchDb::create(&admin, "rustango_areq_reg").await;
-    let registry = sqlx::MySqlPool::connect(db.url()).await.unwrap();
+    let registry = rustango::sql::MySqlPool::connect(db.url()).await.unwrap();
     let builder = rustango::server::Builder::from_pool(registry.clone(), db.url(), "localhost")
         .tenant_pools(cap_one())
         .atomic_requests(AtomicRequests::new());

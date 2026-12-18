@@ -328,7 +328,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn open_pool() -> Result<Pool, Box<dyn std::error::Error>> {
     // Single-connection in-memory DB so every section sees the same
     // database. Default sqlx pool would open multiple anonymous DBs.
-    let sqlite = sqlx::sqlite::SqlitePoolOptions::new()
+    let sqlite = rustango::sql::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await?;

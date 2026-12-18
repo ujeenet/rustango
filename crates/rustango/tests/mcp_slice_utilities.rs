@@ -4,13 +4,13 @@
 
 use rustango::mcp::utilities::{complete, set_log_level};
 use rustango::mcp::{McpAgent, McpContext};
-use rustango::sql::{sqlx, Pool};
+use rustango::sql::Pool;
 use rustango::tenancy::{add_skill_resource, create_skill};
 use serde_json::json;
 
 async fn ctx(skills: &[&str]) -> McpContext {
     let pool = Pool::Sqlite(
-        sqlx::SqlitePool::connect("sqlite::memory:")
+        rustango::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite"),
     );

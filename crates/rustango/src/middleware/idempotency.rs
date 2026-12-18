@@ -549,7 +549,11 @@ fn too_large() -> Response<Body> {
 }
 
 fn unknown_tenant() -> Response<Body> {
-    let mut resp = ApiError::service_unavailable("tenant could not be resolved").into_response();
+    let mut resp = ApiError::fixed(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "tenant could not be resolved",
+    )
+    .into_response();
     resp.headers_mut().insert(
         axum::http::header::RETRY_AFTER,
         HeaderValue::from_static("1"),
@@ -1815,7 +1819,7 @@ mod tests {
         use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
         let ctx = StdArc::new(TenantContext {
             pools: StdArc::new(TenantPools::new(
-                sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
+                crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
             )),
             resolver: ChainResolver::new().push(XOrgResolver),
             session_secret: SessionSecret::from_bytes(vec![1; 32]),
@@ -1937,7 +1941,7 @@ mod tests {
         use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
         app.layer(axum::Extension(StdArc::new(TenantContext {
             pools: StdArc::new(TenantPools::new(
-                sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
+                crate::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
             )),
             resolver: ChainResolver::new().push(FailOrX),
             session_secret: SessionSecret::from_bytes(vec![1; 32]),

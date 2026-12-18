@@ -313,7 +313,7 @@ pub(crate) fn app_groups(state: &AppState) -> Vec<AppGroup> {
     groups
 }
 
-/// Resolve `table` to a `ModelSchema` or emit `AdminError::TableNotFound`.
+/// Resolve `table` to a `ModelSchema`, or the 404 / 403 [`AppState::hidden`] picks.
 /// Folds the `lookup_model(...).ok_or(AdminError::TableNotFound { table })`
 /// pattern repeated across every CRUD handler (issue #562). Takes
 /// `table` by reference so the caller can keep ownership for further
@@ -326,9 +326,7 @@ pub(crate) fn resolve_model(
     state: &AppState,
     table: &str,
 ) -> Result<&'static ModelSchema, crate::admin::errors::AdminError> {
-    lookup_model(state, table).ok_or_else(|| crate::admin::errors::AdminError::TableNotFound {
-        table: table.to_owned(),
-    })
+    lookup_model(state, table).ok_or_else(|| state.hidden(table))
 }
 
 /// Resolve `table` to a `ModelSchema` and parse `pk_raw` against the
@@ -869,6 +867,14 @@ pub(crate) fn render_form_with_inlines_and_picker(
             .collect()
     };
 
+    // A staff grant names a codename from a list, never free text.
+    #[cfg(feature = "admin-staff")]
+    let codename_picker = (crate::auth::grants::is_grant_table(model.table)
+        == Some(crate::auth::grants::HolderKind::AdminUser))
+    .then(|| state.codename_catalog());
+    #[cfg(not(feature = "admin-staff"))]
+    let codename_picker: Option<std::collections::BTreeSet<String>> = None;
+
     let row_for_field = |f: &'static FieldSchema| -> serde_json::Value {
         let is_secret = is_secret_field(&admin_cfg, f);
         let new_default = (prefill.is_none() && !pk_locked)
@@ -938,6 +944,8 @@ pub(crate) fn render_form_with_inlines_and_picker(
         } else if is_secret {
             // Required only on create: an empty edit keeps the stored value.
             render::render_secret_input(&shown, lock_input, !pk_locked)
+        } else if let Some(known) = codename_picker.as_ref().filter(|_| f.column == "codename") {
+            render::render_codename_picker(&shown, value, lock_input, known)
         } else {
             render::render_input_with_widget(&shown, value, lock_input, widget_override)
         };

@@ -11,7 +11,9 @@ use rustango::sql::sqlx::{self, Row};
 use rustango::tenancy::{TenancyError, TenantPools};
 
 fn pools() -> TenantPools<sqlx::Sqlite> {
-    TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy registry"))
+    TenantPools::new(
+        rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy registry"),
+    )
 }
 
 /// Whether `pool` is the one a table `marker` was made on (each

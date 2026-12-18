@@ -332,7 +332,7 @@ pub(super) async fn code_submit(
     ip: crate::auth::login_throttle::ClientIp,
     extensions: axum::http::Extensions,
     headers: HeaderMap,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<CodeInput>,
+    crate::http::Form(form): crate::http::Form<CodeInput>,
 ) -> Response<Body> {
     use crate::auth::login_throttle::LoginScope;
     use crate::orm::signals::auth::{
@@ -497,7 +497,7 @@ pub(super) async fn account_confirm(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     ip: crate::auth::login_throttle::ClientIp,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<AccountInput>,
+    crate::http::Form(form): crate::http::Form<AccountInput>,
 ) -> Response<Body> {
     let attempt = match begin(&op, &ip).await {
         Ok(a) => a,
@@ -546,7 +546,7 @@ pub(super) async fn account_disable(
     State(state): State<ConsoleState>,
     Extension(op): Extension<auth::Operator>,
     ip: crate::auth::login_throttle::ClientIp,
-    crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<AccountInput>,
+    crate::http::Form(form): crate::http::Form<AccountInput>,
 ) -> Response<Body> {
     let attempt = match begin(&op, &ip).await {
         Ok(a) => a,

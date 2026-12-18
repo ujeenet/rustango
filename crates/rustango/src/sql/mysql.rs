@@ -401,6 +401,13 @@ impl Dialect for MySql {
         Some("SHOW GRANTS")
     }
 
+    fn binlog_routine_trust_sql(&self) -> Option<&'static str> {
+        Some(
+            "SELECT CAST(@@GLOBAL.log_bin AS SIGNED), \
+             CAST(@@GLOBAL.log_bin_trust_function_creators AS SIGNED)",
+        )
+    }
+
     /// `user@host`; the host follows the last `@`.
     fn current_account_sql(&self) -> Option<&'static str> {
         Some("SELECT CAST(CURRENT_USER() AS CHAR)")
@@ -1077,6 +1084,11 @@ impl Dialect for MySql {
     /// MySQL's `REGEXP` is case-sensitive and has no insensitive
     /// form; the column's collation decides. As with ILIKE, the
     /// insensitive variants lowercase both sides instead.
+    /// The default collation folds case and accents: compare the bytes.
+    fn exact_text_eq(&self, col: &str, rhs: &str) -> String {
+        format!("{col} = CAST({rhs} AS BINARY)")
+    }
+
     /// The case flag rides in the pattern: REGEXP alone follows the column
     /// collation, and lowering the pattern turns `\D` into `\d`.
     /// ICU (MySQL) and PCRE (MariaDB) both read `(?i)` / `(?-i)`.

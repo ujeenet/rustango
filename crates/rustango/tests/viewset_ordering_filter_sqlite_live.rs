@@ -46,7 +46,7 @@ pub struct Post {
 const POST_FIELDS: &[&str] = &["id", "title", "rating", "secret_score"];
 
 async fn fresh_pool() -> Pool {
-    let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+    let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite pool");
     sqlx::query(

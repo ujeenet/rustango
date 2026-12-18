@@ -36,7 +36,7 @@ async fn pools_or_skip() -> Option<(TenantPools<sqlx::MySql>, String, Dbs)> {
         _registry: registry,
         _tenant: tenant,
     };
-    let pool = sqlx::MySqlPool::connect(&url)
+    let pool = rustango::sql::MySqlPool::connect(&url)
         .await
         .expect("connect to the scratch registry");
     Some((TenantPools::<sqlx::MySql>::new(pool), url, dbs))

@@ -31,9 +31,9 @@ fn save_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn fresh_pool() -> Option<sqlx::PgPool> {
+async fn fresh_pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    let pool = sqlx::PgPool::connect(&url)
+    let pool = rustango::sql::PgPool::connect(&url)
         .await
         .expect("connect to DATABASE_URL");
     sqlx::query("DROP TABLE IF EXISTS rustango_save_thing")

@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use rustango::migrate::{
     self, file, MigrateError, Migration, Operation, SchemaChange, SchemaSnapshot, TableSnapshot,
 };
-use rustango::sql::sqlx::{self, PgPool, Row};
+use rustango::sql::sqlx::{self, Row};
+use rustango::sql::PgPool;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 

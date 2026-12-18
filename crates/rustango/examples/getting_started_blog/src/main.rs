@@ -15,6 +15,11 @@
 // library target so `src/bin/*.rs` binaries can reach them.
 use getting_started_blog::urls;
 
+// The `mimalloc` feature (on by default) swaps in a faster allocator.
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 // Errors print with Display, so a multi-line CLI error reads as lines.
 #[rustango::main]
 async fn main() -> std::process::ExitCode {

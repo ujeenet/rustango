@@ -138,6 +138,11 @@ Conséquences pratiques :
 - **`security_headers` le plus à l'extérieur** afin que les en-têtes soient
   apposés sur *chaque* réponse, y compris celles court-circuitées par un layer
   interne (un 429, un 403).
+- **`Cli`, `AppBuilder` et le `Builder` de tenancy rendent les erreurs du framework tout à l'extérieur**,
+  juste à l'intérieur de l'id de requête : un 404, 405, 413, 429, 403, 504 ou un
+  500 de panic venant de n'importe quel layer est envoyé dans le
+  [format d'erreur](api-conventions.md#un-seul-format-derreur) de l'app. Les réponses de vos
+  propres layers passent telles quelles, sauf si elles retournent `ApiError`.
 
 ---
 
@@ -215,7 +220,9 @@ auquel l'identifiant est lié, sinon celui de la requête. Une requête avec ten
 montée mais sans tenant résolu compte dans ses propres buckets.
 `.on_limited(|info, req| ..)` sur `RateLimitLayer` et `CacheRateLimitLayer`
 façonne le corps du `429` ; `Retry-After` et les en-têtes `x-ratelimit-*` sont
-ajoutés si vous les omettez. Sans hook, le corps reste l'erreur du framework.
+ajoutés si vous les omettez. Sans hook, le corps est une erreur du framework,
+envoyée dans le [format d'erreur](api-conventions.md#un-seul-format-derreur) de
+l'app ; un corps `on_limited` est envoyé tel que vous l'avez construit.
 
 ```rust
 use rustango::middleware::rate_limit::{KeyBy, RateLimitLayer, RateLimitRouterExt};

@@ -158,8 +158,13 @@ pub type StopSignal = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + S
 /// Outside [`serve_until_drained`] it never fires.
 #[cfg(feature = "_axum")]
 #[derive(Clone, Debug, Default)]
-pub struct Shutdown {
-    stop: Option<tokio::sync::watch::Receiver<()>>,
+pub struct Shutdown(Option<std::sync::Arc<ConnHold>>);
+
+/// One per connection, so a request's copy costs one reference count.
+#[cfg(feature = "_axum")]
+#[derive(Debug)]
+struct ConnHold {
+    stop: tokio::sync::watch::Receiver<()>,
     /// Counts in the drain, like the connection that carried the request.
     _open: Option<tokio::sync::watch::Receiver<()>>,
     /// The connection's cap slot: an upgraded socket outlives the connection
@@ -174,21 +179,21 @@ impl Shutdown {
         open: tokio::sync::watch::Receiver<()>,
         slot: std::sync::Arc<tokio::sync::OwnedSemaphorePermit>,
     ) -> Self {
-        Self {
-            stop: Some(stop),
+        Self(Some(std::sync::Arc::new(ConnHold {
+            stop,
             _open: Some(open),
             _slot: Some(slot),
-        }
+        })))
     }
 
     /// A signal fired by `stop`, outside any server.
     #[cfg(all(test, feature = "mcp", feature = "sqlite", feature = "testkit"))]
     pub(crate) fn on(stop: tokio::sync::watch::Receiver<()>) -> Self {
-        Self {
-            stop: Some(stop),
+        Self(Some(std::sync::Arc::new(ConnHold {
+            stop,
             _open: None,
             _slot: None,
-        }
+        })))
     }
 
     /// The one in `extensions`, else one that never fires.
@@ -199,10 +204,10 @@ impl Shutdown {
 
     /// Resolves once the server stops accepting connections.
     pub async fn stopped(&self) {
-        match &self.stop {
+        match &self.0 {
             // A fresh clone has not seen the stop value, so a late call fires at once.
-            Some(stop) => {
-                let _ = stop.clone().changed().await;
+            Some(conn) => {
+                let _ = conn.stop.clone().changed().await;
             }
             None => std::future::pending().await,
         }
@@ -420,6 +425,8 @@ async fn serve_with(
     use hyper_util::rt::TokioIo;
     use tower::ServiceExt as _;
 
+    // Build the routes once: a bare `Router<()>` rebuilds each handler and its layers per request.
+    let app = app.with_state::<()>(());
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(());
     // Each connection holds a receiver; all dropped means all closed.
     let (open_tx, open_rx) = tokio::sync::watch::channel(());
@@ -630,6 +637,14 @@ mod tests {
         max_connections: usize,
     ) -> (std::net::SocketAddr, tokio::sync::oneshot::Sender<()>) {
         let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
+        serve_app(app, max_connections).await
+    }
+
+    /// Serve `app` like [`capped_server`].
+    async fn serve_app(
+        app: axum::Router,
+        max_connections: usize,
+    ) -> (std::net::SocketAddr, tokio::sync::oneshot::Sender<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop, on_stop) = tokio::sync::oneshot::channel::<()>();
@@ -647,6 +662,36 @@ mod tests {
             },
         ));
         (addr, stop)
+    }
+
+    /// The served router builds its routes once, not again per request.
+    #[tokio::test]
+    async fn route_layers_are_built_once_not_per_request() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        #[derive(Clone)]
+        struct Counting(std::sync::Arc<AtomicUsize>);
+        impl<S> tower::Layer<S> for Counting {
+            type Service = S;
+            fn layer(&self, inner: S) -> S {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                inner
+            }
+        }
+        let built = std::sync::Arc::new(AtomicUsize::new(0));
+        let app = axum::Router::new()
+            .route("/", axum::routing::get(|| async { "ok" }))
+            .layer(Counting(std::sync::Arc::clone(&built)));
+        let (addr, _stop) = serve_app(app, 10_000).await;
+        assert!(get(addr, "/").await.starts_with("HTTP/1.1 200"));
+        let once = built.load(Ordering::SeqCst);
+        for _ in 0..3 {
+            assert!(get(addr, "/").await.starts_with("HTTP/1.1 200"));
+        }
+        assert_eq!(
+            built.load(Ordering::SeqCst),
+            once,
+            "layers rebuilt per request"
+        );
     }
 
     /// Past `max_connections` a new connection waits until one closes; under it, none waits.

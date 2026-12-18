@@ -54,7 +54,7 @@ async fn registry_with_org() -> Pool {
     // answered from the previous test's data.
     rustango::testkit::reset_org_cache();
     let pool = Pool::Sqlite(
-        sqlx::SqlitePool::connect("sqlite::memory:")
+        rustango::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite"),
     );
@@ -237,7 +237,7 @@ async fn an_existing_registry_gains_the_table_on_a_plain_migrate() {
     std::fs::create_dir_all(dir.join("migrations")).expect("migrations dir");
     let db = dir.join("registry.db");
     let pool = Pool::Sqlite(
-        sqlx::SqlitePool::connect(&format!("sqlite:{}?mode=rwc", db.display()))
+        rustango::sql::SqlitePool::connect(&format!("sqlite:{}?mode=rwc", db.display()))
             .await
             .expect("sqlite"),
     );
@@ -323,7 +323,7 @@ async fn a_populated_host_table_survives_a_re_migrate() {
     std::fs::create_dir_all(dir.join("migrations")).expect("migrations dir");
     let db = dir.join("registry.db");
     let pool = Pool::Sqlite(
-        sqlx::SqlitePool::connect(&format!("sqlite:{}?mode=rwc", db.display()))
+        rustango::sql::SqlitePool::connect(&format!("sqlite:{}?mode=rwc", db.display()))
             .await
             .expect("sqlite"),
     );

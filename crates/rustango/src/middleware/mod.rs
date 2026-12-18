@@ -1,6 +1,10 @@
 //! HTTP middleware: tower layers for CORS, rate limits, request ids,
 //! security headers, logging, timeouts and dev tools.
 
+/// The named response future the hot layers share.
+#[cfg(any(feature = "_http_layers", feature = "csp-nonce", feature = "admin"))]
+pub(crate) mod after;
+
 /// CORS middleware — [`cors::CorsLayer`] for axum routers.
 #[cfg(feature = "_http_layers")]
 pub mod cors;

@@ -120,7 +120,7 @@ Write a custom backend by implementing the trait (one async method that inspects
 the request `Parts` and returns `Option<AuthenticatedUser>`):
 
 ```rust
-use async_trait::async_trait;   // add `async-trait` to your Cargo.toml
+use rustango::async_trait;
 use axum::http::request::Parts;
 use rustango::sql::Pool;
 use rustango::auth::AuthenticatedUser;
@@ -245,7 +245,9 @@ grantor).
 
 A refused change returns `TenancyError::GrantRefused(GrantRefusal)`. The
 `GrantRefusal` variants are `NotHeld { codename }`, `OwnGrants`,
-`Unidentified`, `Managed { name }` and `Unmanaged { name }`. The admin applies the
+`Unidentified`, `Managed { name }`, `Unmanaged { name }`, `ManagedElsewhere`
+(an app source replaces the framework tables) and `UnknownCodename { codename }`
+(no model or view the admin serves has it). The admin applies the
 same rule and answers 403 (`AdminError::GrantRefused`).
 
 ```rust
@@ -284,6 +286,69 @@ let editor: RoleId = adopt_role("editor", &pool).await?;
 
 `adopt_role` returns `TenancyError::Validation` when no role has that name. The
 CLI form is `manage adopt-role <tenant> <name>`; see [manage](manage.md).
+
+### Grants from your own tables
+
+An app with its own role tables can let the engine read them, with no copy.
+Implement `PermissionSource` and pass it to `Cli::with_grant_source`, or call
+`set_grant_source` before anything reads a permission:
+
+```rust
+use rustango::auth::permissions::{GrantQuery, GrantSource, PermissionSource};
+use rustango::tenancy::TenancyError;
+
+struct AppGrants;
+
+#[rustango::async_trait]
+impl PermissionSource for AppGrants {
+    async fn codenames(&self, q: &GrantQuery<'_>) -> Result<Vec<String>, TenancyError> {
+        let rows = AppGrant::objects()
+            .filter("user_id", q.user().get())
+            .fetch(q.pool())
+            .await?;
+        Ok(rows.into_iter().map(|g| g.codename).collect())
+    }
+}
+
+Cli::new().with_grant_source(GrantSource::replace(AppGrants)).run().await?;
+```
+
+- `GrantSource::replace`: only the source counts. The grant helpers, the
+  admin's grant tables and the role verbs refuse with
+  `GrantRefusal::ManagedElsewhere`. SSO role settings (`default_roles`,
+  `role_map`, `role_claims`, `allowed_roles`) and role landing rules are
+  refused on save, and `check --deploy` reports old ones. It also names
+  each tenant whose framework grant tables still hold rows;
+  `clear-builtin-grants <tenant>` (no tenant on a single database) empties them.
+- `GrantSource::alongside`: the framework tables and the source both count.
+  A framework per-user denial still wins. A user may grant what the source
+  grants them; `assign_role_tx` / `remove_role_tx` count the framework tables only.
+
+In both modes:
+
+- Read only from `q.pool()`, the tenant's pool. Keep the app grant table in
+  each tenant, never in a shared alias table: a `UserId` is local to its tenant.
+- An inactive user holds nothing, and the source is not asked. Superuser comes
+  from `rustango_users.is_superuser`, never from the source.
+- A source error never allows: gates answer 503.
+- Set it once, before the first permission read. Later calls return
+  `GrantSourceError::AfterFirstRead` or `AlreadySet`.
+- Admin staff (`admin-staff`) always use their own tables.
+- `TwoTenants::assert_source_is_tenant_scoped` checks a source reads the pool it is given.
+- A slow source holds its request; mount `middleware::request_timeout` for a bound.
+
+**Errors.** A SQL error converts into `TenancyError` with `?`. Wrap any other
+failure (a cache, LDAP, HTTP) as
+`TenancyError::PermissionSource(PermissionSourceError::new(e))`. Either way the
+check fails closed.
+
+**Tenancy.** In database mode `q.pool()` is the tenant's own database. In
+schema mode it is the tenant's pool, whose login role cannot read registry
+tables, so a source that reads one fails closed. On a single database
+(no tenancy) it is the app's pool.
+
+**Backends.** The source runs the same on PostgreSQL, MySQL and SQLite. Its
+codenames are compared exactly, whatever the column collation.
 
 ### Checking more than one codename
 

@@ -7,6 +7,7 @@ use std::pin::Pin;
 use axum::Router;
 
 use super::command::{CommandContext, CommandError};
+use super::workers::{Role, WorkersError};
 use super::{boot_gate, command, serve_args};
 
 /// Boxed seed-hook future. Keeps the public method signature simple
@@ -96,6 +97,19 @@ async fn boot_wait_v2(
         run::behind_head(pool, &project, &opts, "the database")
     })
     .await
+}
+
+/// Whether `dir` is an engine v2 project. A missing dir or a declared
+/// engine that disagrees is refused here, never booted as v1.
+async fn project_is_v2(
+    pool: &crate::sql::Pool,
+    dir: &std::path::Path,
+    declared: Option<crate::migrate::DeclaredEngine>,
+) -> Result<bool, crate::migrate::MigrateError> {
+    Ok(matches!(
+        crate::migrate::ProjectEngine::for_boot(pool, dir, declared).await?,
+        crate::migrate::ProjectEngine::V2 { .. }
+    ))
 }
 
 /// Wait mode reads the v2 ledgers; an engine v1 project has none.
@@ -225,6 +239,42 @@ async fn run_shutdown_hook(hook: Option<ShutdownFn>) {
     }
 }
 
+/// Stop the app's queue after the drain, before [`Cli::on_shutdown`].
+async fn stop_services(running: Option<super::app_services::RunningServices>) {
+    if let Some(running) = running {
+        running.stop().await;
+    }
+}
+
+/// Start the app's queue and scheduler, then hand `app`'s handlers the queue and mailer.
+async fn start_services(
+    app: Router,
+    pool: crate::sql::Pool,
+    services: Option<super::app_services::AppServices>,
+) -> Result<(Router, Option<super::app_services::RunningServices>), Box<dyn std::error::Error>> {
+    let Some(services) = services else {
+        return Ok((app, None));
+    };
+    let mut running = services
+        .start(pool)
+        .await
+        .map_err(|e| -> Box<dyn std::error::Error> { e })?;
+    Ok((running.layer(app), Some(running)))
+}
+
+/// After a server stopped: stop the app's services, then run `on_shutdown`
+/// unless the server failed.
+async fn finish_serve(
+    served: Result<(), Box<dyn std::error::Error>>,
+    running: Option<super::app_services::RunningServices>,
+    on_shutdown: Option<ShutdownFn>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    stop_services(running).await;
+    served?;
+    run_shutdown_hook(on_shutdown).await;
+    Ok(())
+}
+
 /// Which CSRF layer `runserver` mounts.
 #[cfg(feature = "csrf")]
 #[derive(Clone)]
@@ -338,6 +388,15 @@ pub struct Cli {
     /// See [`Cli::tenant_jobs`].
     #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
     tenant_jobs: Option<crate::jobs::TenantJobs>,
+    /// See [`Cli::jobs`].
+    #[cfg(feature = "jobs")]
+    jobs: Option<super::app_services::BuildQueue>,
+    /// See [`Cli::scheduler`].
+    #[cfg(all(feature = "jobs", feature = "scheduler"))]
+    scheduler: Option<super::app_services::BuildScheduler>,
+    /// See [`Cli::mailer`].
+    #[cfg(feature = "email")]
+    mailer: Option<crate::email::BoxedMailer>,
     /// `None` = `ChainSecretsResolver::standard()`. Set via [`Cli::with_secrets`].
     #[cfg(feature = "tenancy")]
     secrets: Option<std::sync::Arc<dyn crate::tenancy::SecretsResolver>>,
@@ -347,6 +406,9 @@ pub struct Cli {
     /// Set via [`Cli::require_sealed_secrets`].
     #[cfg(feature = "tenancy")]
     require_sealed_secrets: bool,
+    /// Set via [`Cli::with_grant_source`]; installed before any verb runs.
+    #[cfg(feature = "tenancy")]
+    grant_source: Option<crate::auth::permissions::GrantSource>,
     /// Mounts registered via [`Cli::with_static`] and [`Cli::with_uploads`],
     /// nested at `runserver` time as `Router::nest(prefix, static_router(files))`.
     /// Empty by default — projects that already mount their own
@@ -362,6 +424,8 @@ pub struct Cli {
     /// Set by [`Cli::with_trusted_proxies`]. Mounted outermost, so the
     /// access log and every per-IP limit see the client.
     real_ip: Option<crate::middleware::real_ip::RealIpLayer>,
+    /// Set by [`Cli::error_format`]; wins over `[errors] format`.
+    error_format: Option<crate::http::error_format::ErrorFormat>,
     /// When `true`, mounts [`crate::server::welcome::welcome_router`] at `/`
     /// at runserver time. Default off — projects that already have a
     /// root handler (or want a 404 on `/`) shouldn't have their route
@@ -421,17 +485,26 @@ impl Cli {
             tenant_pools: None,
             #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
             tenant_jobs: None,
+            #[cfg(feature = "jobs")]
+            jobs: None,
+            #[cfg(feature = "email")]
+            mailer: None,
+            #[cfg(all(feature = "jobs", feature = "scheduler"))]
+            scheduler: None,
             #[cfg(feature = "tenancy")]
             secrets: None,
             #[cfg(feature = "tenancy")]
             brand_storage: None,
             #[cfg(feature = "tenancy")]
             require_sealed_secrets: false,
+            #[cfg(feature = "tenancy")]
+            grant_source: None,
             #[cfg(feature = "_http_layers")]
             static_dirs: Vec::new(),
             #[cfg(feature = "csrf")]
             csrf: None,
             real_ip: None,
+            error_format: None,
             welcome_page: false,
             #[cfg(all(feature = "config", feature = "runtime"))]
             install_logging: false,
@@ -566,13 +639,49 @@ impl Cli {
     /// themselves. Under `Cli::tenancy` no pool is injected: handlers take
     /// the tenant's from the `Tenant` extractor.
     ///
-    /// `Extension<sqlx::PgPool>` is no longer injected: a handler asking for
+    /// `Extension<rustango::sql::PgPool>` is no longer injected: a handler asking for
     /// it answers 500 "Missing request extension". Extract
     /// `Extension<rustango::sql::Pool>` and call `pool.as_postgres()`.
     #[must_use]
     pub fn api(mut self, router: Router) -> Self {
         self.api = router;
         self
+    }
+
+    /// The body format of the errors the framework answers itself (an
+    /// unknown path, a wrong method, a rejected body, the rate limiter,
+    /// a panic). Wins over `[errors] format`; the default is
+    /// [`ErrorFormat::Rustango`](crate::http::error_format::ErrorFormat::Rustango).
+    #[must_use]
+    pub fn error_format(mut self, format: crate::http::error_format::ErrorFormat) -> Self {
+        self.error_format = Some(format);
+        self
+    }
+
+    /// [`Cli::error_format`], else `[errors] format`, else the default.
+    ///
+    /// # Errors
+    /// An `[errors] format` that names no format.
+    fn resolved_error_format(
+        &self,
+    ) -> Result<crate::http::error_format::ErrorFormat, crate::http::error_format::UnknownErrorFormat>
+    {
+        #[cfg(feature = "config")]
+        let setting = self
+            .settings_for_layers
+            .as_ref()
+            .and_then(|s| s.errors.format.as_deref())
+            .map(str::parse::<crate::http::error_format::ErrorFormat>)
+            .transpose()?;
+        #[cfg(not(feature = "config"))]
+        let setting = None;
+        if let (Some(_), Some(_)) = (&self.error_format, &setting) {
+            tracing::warn!(
+                target: "rustango::manage",
+                "[errors] format is ignored: the app already set Cli::error_format"
+            );
+        }
+        Ok(self.error_format.clone().or(setting).unwrap_or_default())
     }
 
     /// Nest, at `path`, a router built from the pool `runserver` opens.
@@ -775,6 +884,136 @@ impl Cli {
         self
     }
 
+    /// Build the app's job queue on the serving pool once boot has migrated
+    /// it. `runserver` starts it,
+    /// hands it to handlers as `Extension<Arc<Q>>`, and runs its
+    /// `shutdown()` after the drain, before [`Cli::on_shutdown`]. Refused
+    /// with [`Cli::tenancy`] (a queue in the registry): use [`Cli::tenant_jobs`].
+    ///
+    /// ```ignore
+    /// Cli::new().jobs(|init| async move {
+    ///     DatabaseJobQueue::ensure_table(init.pool()).await?;
+    ///     let queue = DatabaseJobQueue::new(init.pool().clone());
+    ///     queue.register::<SendWelcome>().await;
+    ///     Ok(queue)
+    /// })
+    /// ```
+    #[cfg(feature = "jobs")]
+    #[must_use]
+    pub fn jobs<Q, F, Fut>(mut self, build: F) -> Self
+    where
+        Q: crate::jobs::JobQueue + 'static,
+        F: FnOnce(crate::jobs::JobsInit) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Q, crate::jobs::JobsInitError>> + Send + 'static,
+    {
+        self.jobs = Some(super::app_services::erase_queue(build));
+        self
+    }
+
+    /// Register the app's scheduler. `build` gets the same [`JobsInit`](crate::jobs::JobsInit)
+    /// as [`Cli::jobs`] and returns the unstarted [`Scheduler`](crate::scheduler::Scheduler);
+    /// `runserver` and `run-workers` start it after the queue and stop it
+    /// before the queue. `run-server --no-scheduler` leaves it off. Refused with
+    /// [`Cli::tenancy`]: its pool would be the registry's.
+    ///
+    /// ```ignore
+    /// Cli::new().scheduler(|_init| {
+    ///     let s = Scheduler::new();
+    ///     s.every("sweep", Duration::from_secs(300), || async { /* ... */ });
+    ///     s
+    /// })
+    /// ```
+    #[cfg(all(feature = "jobs", feature = "scheduler"))]
+    #[must_use]
+    pub fn scheduler<F>(mut self, build: F) -> Self
+    where
+        F: FnOnce(&crate::jobs::JobsInit) -> crate::scheduler::Scheduler + Send + 'static,
+    {
+        self.scheduler = Some(Box::new(build));
+        self
+    }
+
+    /// The process's one mailer, so there is one SMTP pool: handlers take
+    /// `Extension<BoxedMailer>` and [`Cli::jobs`] gets it from
+    /// [`JobsInit::mailer`](crate::jobs::JobsInit::mailer). Without it a
+    /// set `[mail] backend` builds one. The prod tier refuses a mailer
+    /// that keeps mail in the process (`console`, `memory`).
+    #[cfg(feature = "email")]
+    #[must_use]
+    pub fn mailer(mut self, mailer: crate::email::BoxedMailer) -> Self {
+        self.mailer = Some(mailer);
+        self
+    }
+
+    /// [`Cli::mailer`], else the `[mail] backend` one; refused on prod
+    /// when it keeps mail in the process.
+    #[cfg(feature = "email")]
+    fn resolve_mailer(
+        &mut self,
+        tier: &crate::env::Tier,
+    ) -> Result<Option<crate::email::BoxedMailer>, Box<dyn std::error::Error>> {
+        let mailer = match self.mailer.take() {
+            Some(m) => Some(m),
+            #[cfg(feature = "config")]
+            None => match self
+                .settings_for_layers
+                .as_ref()
+                .filter(|s| s.mail.backend.is_some())
+            {
+                Some(s) => Some(crate::email::from_settings(&s.mail)?),
+                None => None,
+            },
+            #[cfg(not(feature = "config"))]
+            None => None,
+        };
+        if let Some(m) = &mailer {
+            crate::weak_store::require_shared(
+                crate::weak_store::SecurityStore::Mailer,
+                m.as_ref(),
+                tier,
+            )?;
+        }
+        Ok(mailer)
+    }
+
+    /// The queue and mailer to start after boot; `None` when neither is set.
+    #[allow(clippy::unnecessary_wraps, unused_mut)]
+    fn app_services(
+        &mut self,
+        tier: &crate::env::Tier,
+    ) -> Result<Option<super::app_services::AppServices>, Box<dyn std::error::Error>> {
+        let mut any = false;
+        #[cfg(feature = "jobs")]
+        let queue = self.jobs.take();
+        #[cfg(feature = "jobs")]
+        {
+            any |= queue.is_some();
+        }
+        #[cfg(all(feature = "jobs", feature = "scheduler"))]
+        let scheduler = self.scheduler.take();
+        #[cfg(all(feature = "jobs", feature = "scheduler"))]
+        {
+            any |= scheduler.is_some();
+        }
+        #[cfg(feature = "email")]
+        let mailer = self.resolve_mailer(tier)?;
+        #[cfg(feature = "email")]
+        {
+            any |= mailer.is_some();
+        }
+        Ok(any.then(|| super::app_services::AppServices {
+            #[cfg(feature = "jobs")]
+            queue,
+            #[cfg(all(feature = "jobs", feature = "scheduler"))]
+            scheduler,
+            #[cfg(feature = "email")]
+            mailer,
+            #[cfg(feature = "config")]
+            settings: self.settings_for_layers.clone(),
+            tier: tier.clone(),
+        }))
+    }
+
     /// Store tenant logos and favicons in `storage` instead of the per-pod
     /// local dir; see [`crate::server::Builder::brand_storage`].
     #[cfg(feature = "tenancy")]
@@ -791,6 +1030,15 @@ impl Cli {
     #[must_use]
     pub fn with_secrets(mut self, resolver: impl crate::tenancy::SecretsResolver) -> Self {
         self.secrets = Some(std::sync::Arc::new(resolver));
+        self
+    }
+
+    /// Read tenant users' codenames from `source`, in the server and every
+    /// verb. Installed before the verb runs; boot fails if a source is already set.
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn with_grant_source(mut self, source: crate::auth::permissions::GrantSource) -> Self {
+        self.grant_source = Some(source);
         self
     }
 
@@ -1268,6 +1516,12 @@ impl Cli {
         mut self,
         mut args: Vec<String>,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        // Before any verb can read a permission, which would fix the framework tables.
+        #[cfg(feature = "tenancy")]
+        if let Some(source) = self.grant_source.take() {
+            crate::auth::permissions::set_grant_source(source)
+                .map_err(|e| format!("refusing to start: {e}"))?;
+        }
         self.command_set = command::CommandSet::build(&self.commands)?;
         // The setting is the process default, so tasks the server spawns see it too.
         if let Some(t) = self.table_lock_setting()? {
@@ -1278,7 +1532,7 @@ impl Cli {
         let verb = args.first().map_or("", String::as_str);
         // A management verb's stdout is its output (`dumpdata > fx.json`),
         // so its logs go to stderr, also through `#[rustango::main]`'s subscriber.
-        if !crate::logging::is_server_verb(verb) {
+        if !crate::logging::is_long_running_verb(verb) {
             crate::logging::console_to_stderr();
         }
         #[cfg(feature = "config")]
@@ -1323,13 +1577,26 @@ impl Cli {
                 // hyphenated form fell through to `dispatch()` →
                 // `tenancy::manage::run_with_init`, which **silently
                 // skipped the `.seed()` hook**. Accept both forms.
-                v if crate::logging::is_server_verb(v) => {
-                    match self.take_serve_args(args.get(1..).unwrap_or_default())? {
+                v if crate::logging::is_long_running_verb(v) => {
+                    // One `serve` await for both verbs: two would double the future's size.
+                    let (role, rest) = (
+                        if v == "run-workers" {
+                            Role::Workers
+                        } else {
+                            Role::Server
+                        },
+                        args.get(1..).unwrap_or_default(),
+                    );
+                    let help = match role {
+                        Role::Server => self.take_serve_args(rest)?,
+                        Role::Workers => super::workers::parse_args(rest)?,
+                    };
+                    match help {
                         Some(help) => {
                             println!("{help}");
                             Ok(())
                         }
-                        None => self.runserver().await,
+                        None => self.serve(role).await,
                     }
                 }
                 _ => self.dispatch(args).await,
@@ -1387,7 +1654,17 @@ impl Cli {
     fn take_serve_args(&mut self, args: &[String]) -> Result<Option<String>, String> {
         match serve_args::parse(args, self.tenancy)? {
             serve_args::ServeArgs::Help(text) => Ok(Some(text)),
-            serve_args::ServeArgs::Serve { bind, apex } => {
+            serve_args::ServeArgs::Serve {
+                bind,
+                apex,
+                no_scheduler,
+            } => {
+                #[cfg(all(feature = "jobs", feature = "scheduler"))]
+                if no_scheduler {
+                    self.scheduler = None;
+                }
+                #[cfg(not(all(feature = "jobs", feature = "scheduler")))]
+                let _ = no_scheduler;
                 if let Some(bind) = bind {
                     self.bind = bind;
                 }
@@ -1428,7 +1705,7 @@ impl Cli {
     #[cfg(feature = "tenancy")]
     async fn run_tenancy_verb_to<DB: crate::tenancy::TenantDb, W: std::io::Write + Send>(
         &self,
-        registry: crate::sql::sqlx::Pool<DB>,
+        registry: crate::sql::DbPool<DB>,
         url: &str,
         args: Vec<String>,
         out: &mut W,
@@ -1817,6 +2094,8 @@ impl Cli {
         };
         #[cfg(feature = "_http_layers")]
         let api = mount_static_dirs(api, &self.static_dirs);
+        // After every route, nested ones included.
+        let api = crate::http::error_format::tag_framework_fallbacks(api);
         #[cfg(feature = "csrf")]
         let api = match self.csrf_layer() {
             Some(layer) => api.layer(layer),
@@ -1841,8 +2120,11 @@ impl Cli {
         // Health probes skip the Host check and the redirect when mounted.
         #[cfg(feature = "config")]
         let hp = self.health_endpoints;
+        // The error format renders outside every layer that answers an
+        // error, so a page wins; inside the request id.
         #[cfg(feature = "config")]
         let api = dress_errors(apply_settings_layers_or_warn(api, settings), settings, hp);
+        let api = crate::http::error_format::render_errors(api, self.resolved_error_format()?);
         let api = self.mount_observability(api);
         let api = match self.real_ip.clone() {
             Some(layer) => {
@@ -2043,7 +2325,9 @@ impl Cli {
         true
     }
 
-    async fn runserver(self) -> Result<(), Box<dyn std::error::Error>> {
+    /// `runserver`, or `run-workers`: the same boot, but the workers verb
+    /// waits for migrations, never migrates, and binds nothing.
+    async fn serve(mut self, role: Role) -> Result<(), Box<dyn std::error::Error>> {
         // Logging install lives in `run()` (the outermost dispatch
         // point) so the WorkerGuard outlives every runserver +
         // management-verb path uniformly.
@@ -2058,7 +2342,7 @@ impl Cli {
         #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
         if !self.tenancy && self.tenant_jobs.is_some() {
             return Err("Cli::tenant_jobs runs workers for every tenant and needs \
-                        .tenancy(); a single-database app starts a DatabaseJobQueue"
+                        .tenancy(); a single-database app uses Cli::jobs"
                 .into());
         }
         // axum panics on a root nest; `[admin] url_prefix = "/"` reaches here as "".
@@ -2073,14 +2357,38 @@ impl Cli {
             )
             .into());
         }
+        // Likewise the scheduler's `JobsInit` pool.
+        #[cfg(all(feature = "tenancy", feature = "jobs", feature = "scheduler"))]
+        if self.tenancy && self.scheduler.is_some() {
+            return Err(super::workers::SchedulerUnderTenancy.into());
+        }
+        // A `Cli::jobs` queue would live in the registry, which workers never write.
+        #[cfg(all(feature = "tenancy", feature = "jobs"))]
+        if self.tenancy && self.jobs.is_some() {
+            return Err(super::workers::JobsUnderTenancy.into());
+        }
         // Before the first login builds the lockout and throttle on it.
         #[cfg(all(feature = "config", feature = "cache"))]
         if let Some(s) = &self.settings_for_layers {
             crate::cache::install_shared_from_settings(&s.cache).await;
         }
+        // Before migrating, so a refused mailer stops the boot early.
+        let services = self.app_services(&crate::env::Tier::current())?;
+        if role == Role::Workers {
+            #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
+            let tenant = self.tenant_jobs.is_some();
+            #[cfg(not(all(feature = "tenancy", feature = "jobs-postgres")))]
+            let tenant = false;
+            if !tenant && !services.as_ref().is_some_and(|s| s.has_workers()) {
+                return Err(WorkersError::NothingToRun {
+                    register: super::workers::registrable(),
+                }
+                .into());
+            }
+        }
         #[cfg(feature = "tenancy")]
         if self.tenancy {
-            return self.runserver_tenancy().await;
+            return self.runserver_tenancy(services, role).await;
         }
         #[cfg(not(feature = "tenancy"))]
         if self.tenancy {
@@ -2094,7 +2402,7 @@ impl Cli {
         {
             let url = crate::env::database_url_or_advice()?;
             let pool = crate::sql::Pool::connect(&url).await?;
-            return self.serve_after_boot(pool).await;
+            return self.serve_after_boot(pool, services, role).await;
         }
         #[cfg(feature = "postgres")]
         {
@@ -2115,10 +2423,10 @@ impl Cli {
                 // necessary setup here rather than restructure the
                 // `#[cfg]` blocks at the top of the fn.
                 let pool = crate::sql::Pool::connect(&url).await?;
-                return self.serve_after_boot(pool).await;
+                return self.serve_after_boot(pool, services, role).await;
             }
             let pool = crate::sql::Pool::from(crate::sql::Pool::connect_postgres(&url).await?);
-            self.serve_after_boot(pool).await
+            self.serve_after_boot(pool, services, role).await
         } // end of #[cfg(feature = "postgres")] block for non-tenancy runserver
     }
 
@@ -2127,8 +2435,17 @@ impl Cli {
     async fn serve_after_boot(
         mut self,
         pool: crate::sql::Pool,
+        services: Option<super::app_services::AppServices>,
+        role: Role,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        if role == Role::Workers {
+            return self.workers_after_boot(pool, services).await;
+        }
         let drain = self.drain_timeout();
+        // Before migrating: a login route that counts per process stops the boot early.
+        let app = self.assemble_app(pool.clone())?;
+        #[cfg(feature = "admin")]
+        crate::auth::account_lockout::require_shared_if_mounted(&crate::env::Tier::current())?;
         let boot = self.boot_migrate()?;
         // Migrations, and wait mode's head check, on `[migrate] database_url`.
         let own = if boot == BootMigrate::Skip {
@@ -2137,17 +2454,8 @@ impl Cli {
             self.migrator_pool().await?
         };
         let migrator = own.clone().unwrap_or_else(|| pool.clone());
-        // A missing dir or a declared engine is refused here, never booted as v1.
         let v2 = boot != BootMigrate::Skip
-            && matches!(
-                crate::migrate::ProjectEngine::for_boot(
-                    &migrator,
-                    &self.migrations_dir,
-                    self.declared_engine()?
-                )
-                .await?,
-                crate::migrate::ProjectEngine::V2 { .. }
-            );
+            && project_is_v2(&migrator, &self.migrations_dir, self.declared_engine()?).await?;
         if boot == BootMigrate::Wait && !v2 {
             return Err(wait_needs_v2().into());
         }
@@ -2163,16 +2471,23 @@ impl Cli {
             run_boot_hooks(self.seed.take(), self.before_serve.take(), &pool)
                 .await
                 .map_err(|e| -> Box<dyn std::error::Error> { e })?;
-            let app = self.assemble_app(pool.clone())?;
-            let listener = crate::server::bind_announced(
-                &self.bind,
-                None,
-                crate::server::shutdown::AddrFrom::RunServer,
-            )
-            .await?;
-            crate::server::shutdown::serve_until_drained(listener, app, drain).await?;
-            run_shutdown_hook(self.on_shutdown).await;
-            return Ok(());
+            let (app, running) = start_services(app, pool, services).await?;
+            let served: Result<(), Box<dyn std::error::Error>> =
+                match crate::server::bind_announced(
+                    &self.bind,
+                    None,
+                    crate::server::shutdown::AddrFrom::RunServer,
+                )
+                .await
+                {
+                    Ok(listener) => {
+                        crate::server::shutdown::serve_until_drained(listener, app, drain)
+                            .await
+                            .map_err(Into::into)
+                    }
+                    Err(e) => Err(e.into()),
+                };
+            return finish_serve(served, running, self.on_shutdown.take()).await;
         }
         let gate = boot_gate::BootGate::default();
         let listener = crate::server::bind_announced(
@@ -2207,20 +2522,66 @@ impl Cli {
             run_boot_hooks(self.seed.take(), self.before_serve.take(), &pool)
                 .await
                 .map_err(|e| -> Box<dyn std::error::Error> { e })?;
-            self.assemble_app(pool.clone())
+            start_services(app, pool.clone(), services).await
         }
         .await;
         drop(on_signal);
-        match booted {
-            Ok(app) => gate.open(app),
+        let running = match booted {
+            Ok((app, running)) => {
+                gate.open(app);
+                running
+            }
             Err(e) => {
                 // `/ready` never turns true; the next start resumes.
                 serving.abort();
                 return Err(e);
             }
+        };
+        let served = serving
+            .await
+            .map_err(|e| -> Box<dyn std::error::Error> { e.into() })
+            .and_then(|r| r.map_err(Into::into));
+        finish_serve(served, running, self.on_shutdown.take()).await
+    }
+
+    /// `run-workers` on one database: wait for it to reach this binary's head
+    /// (never migrate), start the queue and scheduler, hold until a stop
+    /// signal, then stop them. The seed and `before_serve` hooks do not run.
+    fn workers_after_boot(
+        self,
+        pool: crate::sql::Pool,
+        services: Option<super::app_services::AppServices>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Box<dyn std::error::Error>>>>> {
+        Box::pin(self.workers_after_boot_inner(pool, services))
+    }
+
+    async fn workers_after_boot_inner(
+        mut self,
+        pool: crate::sql::Pool,
+        services: Option<super::app_services::AppServices>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let on_signal = crate::server::shutdown::StopOnSignal::listen();
+        if self.boot_migrate()? != BootMigrate::Skip {
+            let own = self.migrator_pool().await?;
+            let migrator = own.clone().unwrap_or_else(|| pool.clone());
+            if !project_is_v2(&migrator, &self.migrations_dir, self.declared_engine()?).await? {
+                return Err(WorkersError::NeedsEngineV2.into());
+            }
+            boot_wait_v2(&migrator, &self.migrations_dir, &on_signal.flag()).await?;
+            if let Some(own) = own {
+                own.close().await;
+            }
         }
-        serving.await??;
-        run_shutdown_hook(self.on_shutdown).await;
+        let running = match services {
+            Some(s) => Some(
+                s.start(pool)
+                    .await
+                    .map_err(|e| -> Box<dyn std::error::Error> { e })?,
+            ),
+            None => None,
+        };
+        super::workers::run_until_stopped(&on_signal.flag(), stop_services(running)).await;
+        run_shutdown_hook(self.on_shutdown.take()).await;
         Ok(())
     }
 
@@ -2228,7 +2589,11 @@ impl Cli {
     /// backend comes from the scheme, as for every tenancy verb, so a
     /// feature another crate turns on cannot change it.
     #[cfg(feature = "tenancy")]
-    async fn runserver_tenancy(self) -> Result<(), Box<dyn std::error::Error>> {
+    async fn runserver_tenancy(
+        self,
+        services: Option<super::app_services::AppServices>,
+        role: Role,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let url =
             crate::env::database_url_from_env().map_err(|e| -> Box<dyn std::error::Error> {
                 format!(
@@ -2242,11 +2607,20 @@ impl Cli {
         // build lacks names the feature instead of timing out.
         match open_registry(&url, true).await? {
             #[cfg(feature = "postgres")]
-            crate::sql::Pool::Postgres(_) => self.runserver_tenancy_on::<sqlx::Postgres>(url).await,
+            crate::sql::Pool::Postgres(_) => {
+                self.runserver_tenancy_on::<sqlx::Postgres>(url, services, role)
+                    .await
+            }
             #[cfg(feature = "mysql")]
-            crate::sql::Pool::Mysql(_) => self.runserver_tenancy_on::<sqlx::MySql>(url).await,
+            crate::sql::Pool::Mysql(_) => {
+                self.runserver_tenancy_on::<sqlx::MySql>(url, services, role)
+                    .await
+            }
             #[cfg(feature = "sqlite")]
-            crate::sql::Pool::Sqlite(_) => self.runserver_tenancy_on::<sqlx::Sqlite>(url).await,
+            crate::sql::Pool::Sqlite(_) => {
+                self.runserver_tenancy_on::<sqlx::Sqlite>(url, services, role)
+                    .await
+            }
         }
     }
 
@@ -2257,13 +2631,26 @@ impl Cli {
     async fn runserver_tenancy_on<DB: crate::tenancy::TenantDb>(
         mut self,
         registry_url: String,
+        services: Option<super::app_services::AppServices>,
+        role: Role,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        // Tenant logins are always mounted; refuse before the fleet migrates.
+        #[cfg(feature = "admin")]
+        if role == Role::Server {
+            crate::auth::account_lockout::require_shared_on(&crate::env::Tier::current())?;
+        }
         // Taken before `self` is picked apart below, so the hook still
         // runs on this path too (#1409): the tenancy server drains via
         // its own `shutdown_signal`.
         let on_shutdown = self.on_shutdown.take();
         let boot = self.boot_migrate()?;
+        // Workers never migrate: they wait for the fleet, unless boot is off.
+        let boot = match (role, boot) {
+            (Role::Workers, BootMigrate::Run { .. }) => BootMigrate::Wait,
+            _ => boot,
+        };
         let declared = self.declared_engine()?;
+        let error_format = self.resolved_error_format()?;
         let (migrations_dir, fleet_opts) = (self.migrations_dir.clone(), self.boot_fleet_options());
         // The registry and schema-mode tenants migrate on `[migrate] database_url`.
         let migrator = match self.migrator_url().filter(|_| boot != BootMigrate::Skip) {
@@ -2318,6 +2705,7 @@ impl Cli {
             builder = builder.with_apex(apex);
         }
         builder = self.tenancy_builder(builder, outer);
+        builder = builder.error_format(error_format);
         if self.health_endpoints {
             builder = builder.with_health();
         }
@@ -2347,19 +2735,29 @@ impl Cli {
         if let Some((pool, url)) = migrator {
             builder = builder.migrate_through(pool, url);
         }
+        // The one mailer also mails a new tenant's first admin: no second SMTP pool.
+        #[cfg(all(feature = "email", feature = "config"))]
+        if let Some((mailer, from)) = services.as_ref().and_then(|s| s.mailer.clone()).zip(
+            self.settings_for_layers
+                .as_ref()
+                .and_then(|s| s.mail.from_address.clone()),
+        ) {
+            builder = builder.first_admin_mailer(mailer, from);
+        }
+        builder = builder.app_services(services);
         // A v2 project migrates its registry and fleet before it serves (8.3),
         // or waits for another process to; a v1 one never migrates on boot.
         // It waits on a live holder's heartbeat, never a flat lock timeout (6.11).
         let fleet_boot = if boot == BootMigrate::Skip {
             None
         } else {
-            let engine =
-                crate::migrate::ProjectEngine::for_boot(&engine_pool, &migrations_dir, declared)
-                    .await?;
             match (
                 boot,
-                matches!(engine, crate::migrate::ProjectEngine::V2 { .. }),
+                project_is_v2(&engine_pool, &migrations_dir, declared).await?,
             ) {
+                (BootMigrate::Wait, false) if role == Role::Workers => {
+                    return Err(WorkersError::NeedsEngineV2.into())
+                }
                 (BootMigrate::Wait, false) => return Err(wait_needs_v2().into()),
                 (_, false) => None,
                 (BootMigrate::Wait, true) => {
@@ -2372,6 +2770,12 @@ impl Cli {
                 )),
             }
         };
+        if role == Role::Workers {
+            let fleet = fleet_boot.map(|(dir, opts, _)| (dir, opts));
+            builder.run_workers(fleet).await?;
+            run_shutdown_hook(on_shutdown).await;
+            return Ok(());
+        }
         let hooks = (self.seed.take(), self.before_serve.take());
         serve_tenancy(builder, &self.bind, fleet_boot, hooks).await?;
         run_shutdown_hook(on_shutdown).await;
@@ -2395,7 +2799,7 @@ async fn serve_tenancy<DB: crate::tenancy::TenantDb>(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let any = seed.is_some() || before_serve.is_some();
     // The builder's hook gets the registry pool; ours take it as `Pool`.
-    let hooks = move |registry: sqlx::Pool<DB>| async move {
+    let hooks = move |registry: crate::sql::DbPool<DB>| async move {
         run_boot_hooks(seed, before_serve, &DB::into_pool(registry)).await
     };
     match fleet_boot {
@@ -4592,7 +4996,9 @@ mod tests {
 
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+        let pool = crate::sql::SqlitePool::connect(&url)
+            .await
+            .expect("connect");
         let (_, outer) = apply_settings_layers(Router::new(), &s);
         let builder = crate::server::Builder::from_pool(pool, url, "localhost");
         let app = cli
@@ -4627,7 +5033,7 @@ mod tests {
     async fn tenancy_builder_hands_over_the_drain_timeout() {
         let mut s = crate::config::Settings::default();
         s.server.shutdown_timeout_secs = Some(7);
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:")
+        let pool = crate::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("connect");
         let builder = crate::server::Builder::from_pool(pool, "sqlite::memory:", "localhost");
@@ -4647,7 +5053,7 @@ mod tests {
         s.admin.url_prefix = Some("/backoffice/".into());
         s.routes.admin_url = Some("/control".into());
         s.server.request_timeout_secs = Some(9);
-        let pool = sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy");
+        let pool = crate::sql::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy");
         let builder = crate::server::Builder::from_pool(pool, "sqlite::memory:", "localhost");
         let cli = Cli::new().tenancy().with_settings(&s);
         assert_eq!(cli.routes.as_ref().unwrap().admin_url, "/backoffice");
@@ -4670,7 +5076,9 @@ mod tests {
         s.server.max_body_bytes = Some(64);
         let tmp = tempfile::tempdir().expect("tempdir");
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-        let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+        let pool = crate::sql::SqlitePool::connect(&url)
+            .await
+            .expect("connect");
         let builder = crate::server::Builder::from_pool(pool, url, "localhost");
         let app = Cli::new()
             .with_settings(&s)
@@ -4709,7 +5117,9 @@ mod tests {
         let (_iso, app) = rt.block_on(async {
             let iso = crate::tenancy::isolated_resolver().await;
             let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-            let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
+            let pool = crate::sql::SqlitePool::connect(&url)
+                .await
+                .expect("connect");
             let builder = crate::server::Builder::from_pool(pool, url, "localhost");
             let app = Cli::new()
                 .with_trusted_proxies(["10.0.0.0/8"])
@@ -5279,7 +5689,7 @@ mod assemble_app_tests {
         let api = Router::new()
             .route(
                 "/pg",
-                axum::routing::get(|_: axum::Extension<sqlx::PgPool>| async { "ok" }),
+                axum::routing::get(|_: axum::Extension<crate::sql::PgPool>| async { "ok" }),
             )
             .route(
                 "/any",
@@ -5584,10 +5994,8 @@ mod assemble_app_tests {
         assert_eq!(h["access-control-allow-origin"], "https://app.example");
         assert_eq!(h["x-content-type-options"], "nosniff");
         assert!(h.contains_key("x-frame-options"));
-        assert!(h["content-type"]
-            .to_str()
-            .unwrap()
-            .starts_with("text/plain"));
+        // In the error format.
+        assert_eq!(h["content-type"], "application/json");
     }
 
     /// #1703 — `[security] csp` runs the nonce layer: the header's
@@ -5837,7 +6245,7 @@ mod observability_without_admin_tests {
         for path in ["", "/"] {
             let err = Cli::new()
                 .nest_with(path, |_| Router::new())
-                .runserver()
+                .serve(Role::Server)
                 .await
                 .expect_err("a root nest must not serve");
             assert!(
@@ -5854,7 +6262,7 @@ mod observability_without_admin_tests {
         let _serial = serialized();
         let err = Cli::new()
             .tenant_jobs(crate::jobs::TenantJobs::new())
-            .runserver()
+            .serve(Role::Server)
             .await
             .expect_err("tenant jobs without tenancy must not serve");
         assert!(err.to_string().contains("needs .tenancy()"), "{err}");
@@ -5943,7 +6351,7 @@ mod observability_without_admin_tests {
             "sqlite:{}?mode=rwc",
             tmp.path().join("registry.db").display()
         );
-        let registry = sqlx::SqlitePool::connect(&url).await.unwrap();
+        let registry = crate::sql::SqlitePool::connect(&url).await.unwrap();
         let root = tmp.path().join("project");
         let dir = root.join("migrations");
         std::fs::create_dir_all(&dir).unwrap();
@@ -5988,5 +6396,483 @@ mod observability_without_admin_tests {
             () = ready => {}
         }
         assert!(SEEN.load(std::sync::atomic::Ordering::SeqCst));
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "sqlite",
+    feature = "manage",
+    any(feature = "email", feature = "admin", feature = "jobs")
+))]
+mod app_services_tests {
+    use super::*;
+
+    /// The prod tier refuses a mailer that keeps mail in the process,
+    /// given in code or by `[mail] backend`; a sending one boots.
+    #[cfg(all(feature = "email", feature = "config"))]
+    #[test]
+    fn prod_refuses_a_mailer_that_keeps_mail_in_the_process() {
+        use crate::email::{ConsoleMailer, FileMailer};
+        let prod = crate::env::Tier::new("prod");
+        let err = Cli::new()
+            .mailer(std::sync::Arc::new(ConsoleMailer))
+            .app_services(&prod)
+            .err()
+            .expect("a console mailer must not boot on prod");
+        assert!(err.to_string().contains("mailer keeps mail"), "{err}");
+        let mut s = crate::config::Settings::default();
+        s.mail.backend = Some("memory".into());
+        assert!(Cli::new().with_settings(&s).app_services(&prod).is_err());
+        let sends = Cli::new()
+            .mailer(std::sync::Arc::new(FileMailer::new("unused")))
+            .app_services(&prod)
+            .expect("a file mailer boots");
+        assert!(sends.is_some());
+        // No mailer and no queue: nothing to start.
+        assert!(Cli::new().app_services(&prod).unwrap().is_none());
+    }
+
+    /// A per-process lockout stops a prod boot that mounts a login route, and
+    /// only that one, before anything migrates.
+    #[cfg(feature = "admin")]
+    #[tokio::test]
+    async fn prod_refuses_a_per_process_lockout_when_a_login_is_mounted() {
+        let mut env = crate::error::test_env::lock();
+        env.set("RUSTANGO_ENV", "prod");
+        let prod = crate::env::Tier::current();
+        assert!(crate::auth::account_lockout::require_shared_if_mounted(&prod).is_ok());
+        crate::auth::account_lockout::mark_login_mounted();
+        let err = crate::auth::account_lockout::require_shared_if_mounted(&prod)
+            .expect_err("a per-process lockout must not boot on prod");
+        assert!(err.to_string().contains("account lockout"), "{err}");
+        env.set("RUSTANGO_ENV", "dev");
+        let dev = crate::env::Tier::current();
+        assert!(crate::auth::account_lockout::require_shared_if_mounted(&dev).is_ok());
+    }
+
+    /// `Cli::jobs` under `Cli::tenancy` is refused, with a typed error.
+    #[cfg(all(feature = "tenancy", feature = "jobs"))]
+    #[tokio::test]
+    async fn jobs_under_tenancy_is_refused() {
+        for role in [Role::Server, Role::Workers] {
+            let err = Cli::new()
+                .tenancy()
+                .jobs(|_| async { Ok(crate::jobs::InMemoryJobQueue::new()) })
+                .serve(role)
+                .await
+                .expect_err("a queue in the registry must not start");
+            assert!(
+                err.downcast_ref::<crate::manage::workers::JobsUnderTenancy>()
+                    .is_some(),
+                "{err}"
+            );
+        }
+    }
+
+    /// The queue gets the one mailer the handlers get, its dispatch runs,
+    /// and stopping the services shuts it down.
+    #[cfg(all(feature = "jobs", feature = "email"))]
+    #[tokio::test]
+    async fn one_mailer_reaches_the_queue_and_the_handlers() {
+        use crate::email::{BoxedMailer, Email, InMemoryMailer};
+        #[allow(unused_imports)]
+        use crate::jobs::{InMemoryJobQueue, Job, JobError, JobQueue, JobRegistry, JobSink};
+        use axum::{body::Body, http::Request, Extension};
+        use std::sync::{Arc, Mutex};
+        use tower::ServiceExt as _;
+
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Hello;
+        impl Job for Hello {
+            const NAME: &'static str = "cli_test:hello";
+            async fn run(&self) -> Result<(), JobError> {
+                Ok(())
+            }
+        }
+
+        let memory = Arc::new(InMemoryMailer::new());
+        let mailer: BoxedMailer = memory.clone();
+        let seen: Arc<Mutex<Option<BoxedMailer>>> = Arc::default();
+        let seen_in = Arc::clone(&seen);
+        let services = Cli::new()
+            .mailer(mailer.clone())
+            .jobs(move |init| async move {
+                let m = init.mailer().cloned().expect("the queue gets the mailer");
+                *seen_in.lock().unwrap() = Some(m.clone());
+                let q = InMemoryJobQueue::new();
+                q.register_with(move |_: Hello, _| {
+                    let m = m.clone();
+                    async move {
+                        Email::new()
+                            .to("ada@example.com")
+                            .subject("hi")
+                            .body("b")
+                            .send(&*m)
+                            .await
+                            .map_err(|e| JobError::Fatal(e.to_string()))
+                    }
+                })
+                .await;
+                Ok(q)
+            })
+            .app_services(&crate::env::Tier::new("dev"))
+            .unwrap()
+            .expect("a queue and a mailer");
+        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let mut running = services.start(pool).await.unwrap();
+        let app = running.layer(Router::new().route(
+            "/send",
+            axum::routing::get(
+                |Extension(q): Extension<Arc<InMemoryJobQueue>>,
+                 Extension(m): Extension<BoxedMailer>| async move {
+                    q.dispatch(&Hello).await.unwrap();
+                    m.is_process_local().to_string()
+                },
+            ),
+        ));
+        let res = app
+            .oneshot(Request::builder().uri("/send").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200);
+        let given = seen.lock().unwrap().clone().unwrap();
+        assert!(Arc::ptr_eq(&given, &mailer), "one mailer per process");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while memory.sent().is_empty() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(memory.sent().len(), 1, "the dispatch ran with the mailer");
+        running.stop().await;
+    }
+}
+
+/// Every framework error path through the single-tenant router, in each
+/// built-in format; the app's own responses untouched.
+#[cfg(all(test, feature = "sqlite", feature = "manage", feature = "config"))]
+mod error_format_tests {
+    use super::*;
+    use crate::http::error_format::ErrorFormat;
+    use axum::body::Body;
+    use axum::http::{header, Request, StatusCode};
+    use axum::response::Response;
+    use tower::ServiceExt as _;
+
+    fn serialized() -> std::sync::MutexGuard<'static, ()> {
+        super::tracing_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn routes() -> Router {
+        use crate::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt as _};
+        let limited = Router::new()
+            .route("/limited", axum::routing::get(|| async { "ok" }))
+            .rate_limit(RateLimitLayer::global(
+                1,
+                std::time::Duration::from_secs(60),
+            ));
+        Router::new()
+            .route("/posts/{id}", axum::routing::get(|| async { "post" }))
+            .route(
+                "/own",
+                axum::routing::get(|| async { StatusCode::NOT_FOUND }),
+            )
+            .route(
+                "/own400",
+                axum::routing::get(|| async { (StatusCode::BAD_REQUEST, "mine") }),
+            )
+            .route(
+                "/boom",
+                axum::routing::get(|| async {
+                    panic!("secret cause");
+                    #[allow(unreachable_code)]
+                    "never"
+                }),
+            )
+            .route(
+                "/slow",
+                axum::routing::get(|| async {
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    "late"
+                }),
+            )
+            .route("/upload", axum::routing::post(|| async { "ok" }))
+            .route(
+                "/invalid",
+                axum::routing::get(|| async {
+                    crate::http::api_errors::ApiError::validation("title is empty")
+                        .with_field("title")
+                }),
+            )
+            .merge(limited)
+            .merge(typed())
+    }
+
+    #[cfg(any(feature = "admin", feature = "template_views"))]
+    fn typed() -> Router {
+        Router::new().route(
+            "/typed",
+            axum::routing::post(
+                |crate::http::Json(v): crate::http::Json<serde_json::Value>| async move {
+                    v.to_string()
+                },
+            ),
+        )
+    }
+
+    #[cfg(not(any(feature = "admin", feature = "template_views")))]
+    fn typed() -> Router {
+        Router::new()
+    }
+
+    fn settings(format: Option<&str>) -> crate::config::Settings {
+        let mut s = crate::config::Settings::default();
+        s.server.request_timeout_secs = Some(1);
+        s.server.max_body_bytes = Some(16);
+        s.errors.format = format.map(str::to_owned);
+        s
+    }
+
+    async fn app(cli: Cli, format: Option<&str>) -> Router {
+        let pool = crate::sql::Pool::connect("sqlite::memory:")
+            .await
+            .expect("sqlite");
+        let mut cli = cli.api(routes());
+        cli.settings_for_layers = Some(settings(format));
+        cli.assemble_app(pool).expect("app")
+    }
+
+    async fn send(app: &Router, req: axum::http::request::Builder, body: Body) -> Response {
+        app.clone().oneshot(req.body(body).unwrap()).await.unwrap()
+    }
+
+    async fn body_of(res: Response) -> (StatusCode, axum::http::HeaderMap, String) {
+        let (parts, body) = res.into_parts();
+        let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+        (
+            parts.status,
+            parts.headers,
+            String::from_utf8_lossy(&bytes).into_owned(),
+        )
+    }
+
+    /// `(status, path, request)` for each framework error path.
+    fn cases() -> Vec<(u16, &'static str, axum::http::request::Builder, Body)> {
+        #[allow(unused_mut)]
+        let mut cases = vec![
+            (
+                404,
+                "/nope",
+                Request::get("/nope?token=s3cret"),
+                Body::empty(),
+            ),
+            (405, "/posts/1", Request::delete("/posts/1"), Body::empty()),
+            (500, "/boom", Request::get("/boom"), Body::empty()),
+            (504, "/slow", Request::get("/slow"), Body::empty()),
+            (
+                413,
+                "/upload",
+                Request::post("/upload").header(header::CONTENT_LENGTH, "64"),
+                Body::from(vec![b'x'; 64]),
+            ),
+            (422, "/invalid", Request::get("/invalid"), Body::empty()),
+        ];
+        // A rejected body through the public extractor.
+        #[cfg(any(feature = "admin", feature = "template_views"))]
+        cases.push((
+            415,
+            "/typed",
+            Request::post("/typed").header(header::CONTENT_TYPE, "text/plain"),
+            Body::from("{}"),
+        ));
+        cases
+    }
+
+    #[tokio::test]
+    async fn rustango_format_covers_every_path() {
+        let _serial = serialized();
+        let app = app(Cli::new(), None).await;
+        // The 413 and the 422 are this JSON already, renderer or not.
+        let cases = cases().into_iter().filter(|c| ![413, 422].contains(&c.0));
+        for (status, _, req, body) in cases {
+            let (got, headers, text) = body_of(send(&app, req, body).await).await;
+            assert_eq!(got.as_u16(), status, "{text}");
+            assert_eq!(
+                headers[header::CONTENT_TYPE],
+                "application/json",
+                "{status}"
+            );
+            let v: serde_json::Value = serde_json::from_str(&text).expect("json");
+            assert_eq!(v["status"], status, "{text}");
+            assert!(v["error"].is_string(), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn problem_format_covers_every_path() {
+        let _serial = serialized();
+        let app = app(Cli::new(), Some("problem")).await;
+        for (status, path, req, body) in cases() {
+            let (got, headers, text) = body_of(send(&app, req, body).await).await;
+            assert_eq!(got.as_u16(), status, "{text}");
+            assert_eq!(
+                headers[header::CONTENT_TYPE],
+                "application/problem+json",
+                "{status}"
+            );
+            let v: serde_json::Value = serde_json::from_str(&text).expect("json");
+            assert_eq!(v["type"], "about:blank", "{text}");
+            assert_eq!(v["status"], status, "{text}");
+            assert_eq!(v["instance"], path, "{text}");
+            assert!(!text.contains("s3cret"), "query echoed: {text}");
+            if status == 405 {
+                assert!(headers[header::ALLOW].to_str().unwrap().contains("GET"));
+            }
+            if status >= 500 {
+                assert!(!text.contains("secret cause"), "{text}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_rate_limit_429_keeps_retry_after() {
+        let _serial = serialized();
+        let app = app(Cli::new(), Some("problem")).await;
+        assert_eq!(
+            send(&app, Request::get("/limited"), Body::empty())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let (status, headers, text) =
+            body_of(send(&app, Request::get("/limited"), Body::empty()).await).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(headers.contains_key(header::RETRY_AFTER));
+        assert_eq!(headers[header::CONTENT_TYPE], "application/problem+json");
+        assert!(text.contains("retry_after"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn the_rustango_429_keeps_retry_after() {
+        let _serial = serialized();
+        let app = app(Cli::new(), None).await;
+        let _ = send(&app, Request::get("/limited"), Body::empty()).await;
+        let (status, headers, text) =
+            body_of(send(&app, Request::get("/limited"), Body::empty()).await).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(headers.contains_key(header::RETRY_AFTER));
+        assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+        let v: serde_json::Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(
+            (v["error"].as_str(), v["status"].as_u64()),
+            (Some("rate_limited"), Some(429))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_apps_own_responses_pass_through() {
+        let _serial = serialized();
+        let app = app(Cli::new(), Some("problem")).await;
+        let (status, headers, text) =
+            body_of(send(&app, Request::get("/own"), Body::empty()).await).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(headers.get(header::CONTENT_TYPE).is_none());
+        assert!(text.is_empty());
+        let (status, _, text) =
+            body_of(send(&app, Request::get("/own400"), Body::empty()).await).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(text, "mine");
+    }
+
+    #[tokio::test]
+    async fn code_wins_over_the_setting_and_a_bad_setting_refuses() {
+        let _serial = serialized();
+        let app = app(
+            Cli::new().error_format(ErrorFormat::Rustango),
+            Some("problem"),
+        )
+        .await;
+        let res = send(&app, Request::get("/nope"), Body::empty()).await;
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "application/json");
+
+        let pool = crate::sql::Pool::connect("sqlite::memory:")
+            .await
+            .expect("sqlite");
+        let mut cli = Cli::new();
+        cli.settings_for_layers = Some(settings(Some("xml")));
+        let err = cli.assemble_app(pool).err().expect("refused");
+        assert!(err.to_string().contains("xml"), "{err}");
+    }
+
+    #[cfg(feature = "csrf")]
+    #[tokio::test]
+    async fn the_csrf_403_is_rendered() {
+        let _serial = serialized();
+        let app = app(Cli::new().with_csrf(), Some("problem")).await;
+        let (status, headers, text) = body_of(
+            send(
+                &app,
+                Request::post("/upload").header("host", "api.example.com"),
+                Body::empty(),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(headers[header::CONTENT_TYPE], "application/problem+json");
+        assert!(text.contains("csrf_failed"), "{text}");
+    }
+
+    /// With error pages on, a browser still gets the page; an API client
+    /// gets the format, with the page layer's `Vary`.
+    #[cfg(feature = "template_views")]
+    #[tokio::test]
+    async fn browsers_keep_the_page_and_vary_is_kept() {
+        let _serial = serialized();
+        let pool = crate::sql::Pool::connect("sqlite::memory:")
+            .await
+            .expect("sqlite");
+        let mut s = settings(Some("problem"));
+        s.errors.enabled = Some(true);
+        let mut cli = Cli::new().api(routes());
+        cli.settings_for_layers = Some(s);
+        let app = cli.assemble_app(pool).expect("app");
+        for path in ["/nope", "/boom"] {
+            let (_, headers, text) = body_of(
+                send(
+                    &app,
+                    Request::get(path).header(header::ACCEPT, "text/html"),
+                    Body::empty(),
+                )
+                .await,
+            )
+            .await;
+            assert!(
+                headers[header::CONTENT_TYPE]
+                    .to_str()
+                    .unwrap()
+                    .starts_with("text/html"),
+                "{path}"
+            );
+            assert!(text.contains("<html"), "{path}");
+        }
+        let res = send(
+            &app,
+            Request::get("/nope").header(header::ACCEPT, "application/json"),
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(
+            res.headers()[header::CONTENT_TYPE],
+            "application/problem+json"
+        );
+        let vary: Vec<_> = res
+            .headers()
+            .get_all(header::VARY)
+            .iter()
+            .map(|v| v.to_str().unwrap().to_owned())
+            .collect();
+        assert!(vary.iter().any(|v| v.contains("Accept")), "{vary:?}");
     }
 }

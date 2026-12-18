@@ -279,10 +279,10 @@ fn repeated_select_related_joins_once() {
 #[cfg(feature = "sqlite")]
 mod sqlite_live {
     use super::Post;
-    use rustango::sql::{sqlx, FetcherPool as _, Pool};
+    use rustango::sql::{FetcherPool as _, Pool};
 
     async fn seeded_pool() -> Pool {
-        let sq = sqlx::SqlitePool::connect("sqlite::memory:")
+        let sq = rustango::sql::SqlitePool::connect("sqlite::memory:")
             .await
             .expect("sqlite mem pool");
         for ddl in [
@@ -354,7 +354,7 @@ mod sqlite_live {
 #[cfg(feature = "postgres")]
 mod pg_live {
     use super::Post;
-    use rustango::sql::{sqlx, FetcherPool as _, Pool};
+    use rustango::sql::{FetcherPool as _, Pool};
 
     const DDL: [&str; 8] = [
         "DROP TABLE IF EXISTS srm_post",
@@ -381,7 +381,9 @@ mod pg_live {
             eprintln!("DATABASE_URL unset — skipping PG multi-hop live test");
             return;
         };
-        let pg = sqlx::PgPool::connect(&url).await.expect("connect PG");
+        let pg = rustango::sql::PgPool::connect(&url)
+            .await
+            .expect("connect PG");
         for s in DDL.iter().chain(SEED.iter()) {
             rustango::testkit::sql::query(s)
                 .execute(&pg)
@@ -407,7 +409,7 @@ mod pg_live {
 #[cfg(feature = "mysql")]
 mod my_live {
     use super::Post;
-    use rustango::sql::{sqlx, FetcherPool as _, Pool};
+    use rustango::sql::{FetcherPool as _, Pool};
 
     #[tokio::test]
     async fn three_hop_select_related_stitches_nested_objects() {
@@ -415,7 +417,9 @@ mod my_live {
             eprintln!("MYSQL_TEST_URL unset — skipping MySQL multi-hop live test");
             return;
         };
-        let my = sqlx::MySqlPool::connect(&url).await.expect("connect MySQL");
+        let my = rustango::sql::MySqlPool::connect(&url)
+            .await
+            .expect("connect MySQL");
         let ddl = [
             "DROP TABLE IF EXISTS srm_post",
             "DROP TABLE IF EXISTS srm_author",

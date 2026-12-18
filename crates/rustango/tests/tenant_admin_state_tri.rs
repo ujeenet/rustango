@@ -497,8 +497,9 @@ async fn perms_stay_with_their_request(pool: &Pool) {
         let (status, body, _) = env
             .send("GET", &find(&boss), String::new(), &clerk_cookie)
             .await;
-        // No `{table}.view` hides the table, so it is a 404, not a 403.
-        assert_eq!(status, StatusCode::NOT_FOUND, "no-perm user: {body}");
+        // No `{table}.view`: a 403 naming it.
+        assert_eq!(status, StatusCode::FORBIDDEN, "no-perm user: {body}");
+        assert!(body.contains("rustango_users.view"), "{body}");
         assert!(!body.contains(&boss.username), "{body}");
         // Refused for lacking the perm, not for a dropped session.
         let (status, body, _) = env

@@ -32,7 +32,9 @@ async fn spatial_distance_dwithin_and_intersects() {
     let Some(url) = rustango::testkit::matrix::required_env("DATABASE_URL") else {
         return;
     };
-    let pg = sqlx::PgPool::connect(&url).await.expect("connect PG");
+    let pg = rustango::sql::PgPool::connect(&url)
+        .await
+        .expect("connect PG");
     if !rustango::testkit::matrix::pg_extension(&pg.clone().into(), "postgis").await {
         return;
     }

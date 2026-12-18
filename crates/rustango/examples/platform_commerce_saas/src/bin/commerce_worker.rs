@@ -34,7 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // backend this build selected. A tenancy build's registry dialect is
     // fixed at compile time, which is why the soak ships one SaaS image
     // per dialect.
-    let typed = rustango::sql::sqlx::Pool::<Db>::connect(&url).await?;
+    let typed = rustango::sql::DbPool::<Db>::connect(&url).await?;
     let registry = Pool::from(typed.clone());
     // The same sizing the server uses (#1456). Read from the library so
     // the two cannot disagree: a worker tier sized differently from the

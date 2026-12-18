@@ -25,10 +25,10 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     Some(
-        sqlx::PgPool::connect(&url)
+        rustango::sql::PgPool::connect(&url)
             .await
             .unwrap_or_else(|e| panic!("DATABASE_URL is set but unreachable ({url}): {e}")),
     )
@@ -78,7 +78,7 @@ pub struct Comment {
     pub body: String,
 }
 
-async fn fresh(pool: &sqlx::PgPool) {
+async fn fresh(pool: &rustango::sql::PgPool) {
     let p = rustango::sql::Pool::from(pool.clone());
     contenttypes::ensure_seeded(&p).await.unwrap();
     for t in ["gfklist_comment", "gfklist_article", "gfklist_post"] {

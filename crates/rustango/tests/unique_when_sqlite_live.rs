@@ -12,7 +12,7 @@ use rustango::sql::sqlx;
 
 #[tokio::test]
 async fn partial_unique_index_blocks_active_duplicates_on_sqlite() {
-    let p = sqlx::SqlitePool::connect("sqlite::memory:")
+    let p = rustango::sql::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("sqlite memory");
 

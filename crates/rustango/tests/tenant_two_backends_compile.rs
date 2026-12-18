@@ -27,6 +27,6 @@ fn two_backends_name_their_tenant_types() {
         .route("/sqlite", get(on_sqlite))
         .route("/any", get(any_backend));
     // The pool type fixes the backend, so these still infer.
-    let _ = |p: rustango::sql::sqlx::Pool<Postgres>| TenantPools::new(p);
+    let _ = |p: rustango::sql::DbPool<Postgres>| TenantPools::new(p);
     let _: Option<TenantContext<Sqlite>> = None;
 }

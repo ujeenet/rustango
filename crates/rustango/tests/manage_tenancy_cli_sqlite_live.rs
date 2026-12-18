@@ -11,7 +11,7 @@ use rustango::tenancy::TenantPools;
 
 struct Booted {
     pools: TenantPools<sqlx::Sqlite>,
-    raw: sqlx::SqlitePool,
+    raw: rustango::sql::SqlitePool,
     url: String,
     _tmp: tempfile::TempDir,
     migrations: tempfile::TempDir,
@@ -47,7 +47,9 @@ async fn boot() -> Booted {
     );
     let tmp = tempfile::tempdir().expect("tempdir");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
-    let raw = sqlx::SqlitePool::connect(&url).await.expect("connect");
+    let raw = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .expect("connect");
     let pools = TenantPools::<sqlx::Sqlite>::new(raw.clone());
     let migrations = tempfile::tempdir().expect("migrations dir");
     for m in [
@@ -387,7 +389,9 @@ async fn showmigrations_lists_tenant_system_steps() {
         "sqlite://{}?mode=rwc",
         b._tmp.path().join("acme.db").display()
     );
-    let tenant = sqlx::SqlitePool::connect(&url).await.expect("tenant db");
+    let tenant = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .expect("tenant db");
     sqlx::query("DELETE FROM __rustango_system_migrations__ WHERE name = ?")
         .bind(&step.name)
         .execute(&tenant)
@@ -534,7 +538,10 @@ async fn revoke_passkey_removes_the_users_credentials() {
         .expect("user");
     }
     let url = format!("sqlite://{}", b._tmp.path().join("acme.db").display());
-    let tenant: rustango::sql::Pool = sqlx::SqlitePool::connect(&url).await.unwrap().into();
+    let tenant: rustango::sql::Pool = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .unwrap()
+        .into();
     passkey::ensure_table(&tenant).await.unwrap();
     let user = |name: &'static str| {
         use rustango::auth::User;
@@ -607,7 +614,9 @@ async fn set_superuser_and_reset_password_write_the_row() {
     .await
     .expect("user");
     let url = format!("sqlite://{}", b._tmp.path().join("acme.db").display());
-    let tenant = sqlx::SqlitePool::connect(&url).await.expect("tenant db");
+    let tenant = rustango::sql::SqlitePool::connect(&url)
+        .await
+        .expect("tenant db");
     let is_super = || {
         sqlx::query_scalar::<_, bool>(
             "SELECT is_superuser FROM rustango_users WHERE username = 'bob'",

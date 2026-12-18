@@ -74,7 +74,9 @@ async fn boot() -> Env {
     let reg_url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
     let tenant_url = format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display());
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(
-        sqlx::SqlitePool::connect(&reg_url).await.expect("registry"),
+        rustango::sql::SqlitePool::connect(&reg_url)
+            .await
+            .expect("registry"),
     ));
     let migrations = dir.path().join("migrations");
     std::fs::create_dir_all(&migrations).unwrap();
@@ -511,7 +513,9 @@ async fn a_builder_serves_a_path_prefix_tenant_on_its_apex() {
     );
     op.insert(&env.registry).await.expect("seed operator");
 
-    let registry = sqlx::SqlitePool::connect(&env.reg_url).await.unwrap();
+    let registry = rustango::sql::SqlitePool::connect(&env.reg_url)
+        .await
+        .unwrap();
     let app = rustango::server::Builder::from_pool(registry, env.reg_url.clone(), "apex.test")
         .routes(RouteConfig::legacy())
         .into_router()
@@ -629,7 +633,9 @@ async fn builder_app(env: &Env) -> (Operator, axum::Router) {
         rustango::auth::passwords::hash("operator-password-1").unwrap(),
     );
     op.insert(&env.registry).await.expect("seed operator");
-    let registry = sqlx::SqlitePool::connect(&env.reg_url).await.unwrap();
+    let registry = rustango::sql::SqlitePool::connect(&env.reg_url)
+        .await
+        .unwrap();
     let app = rustango::server::Builder::from_pool(registry, env.reg_url.clone(), "apex.test")
         .routes(RouteConfig::legacy())
         .into_router()
@@ -741,7 +747,9 @@ async fn the_tenant_admin_names_itself_one_way_and_takes_the_org_color() {
     org.path_prefix = Some("/acme".into());
     org.save(&env.registry).await.expect("prefix org");
     rustango::tenancy::invalidate_org_cache();
-    let registry = sqlx::SqlitePool::connect(&env.reg_url).await.unwrap();
+    let registry = rustango::sql::SqlitePool::connect(&env.reg_url)
+        .await
+        .unwrap();
     let app = rustango::server::Builder::from_pool(registry, env.reg_url.clone(), "apex.test")
         .routes(RouteConfig::legacy())
         .admin_title("Acme Admin")
@@ -1607,7 +1615,7 @@ async fn a_read_only_table_refuses_writes_in_the_tenant_admin() {
     let create = |read_only: bool| {
         let reg_url = env.reg_url.clone();
         async move {
-            let registry = sqlx::SqlitePool::connect(&reg_url).await.unwrap();
+            let registry = rustango::sql::SqlitePool::connect(&reg_url).await.unwrap();
             let b = rustango::server::Builder::from_pool(registry, reg_url, "apex.test")
                 .routes(RouteConfig::legacy());
             let b = if read_only {

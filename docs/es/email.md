@@ -109,14 +109,9 @@ managers             = ["team@example.com"]
 `smtp_username` y `smtp_password` solo funcionan juntos. Sin ninguno de los dos,
 el mailer se conecta sin iniciar sesión.
 
-El backend SMTP necesita la característica `email-smtp`, que el proyecto generado
-no activa. Añádela a la línea `rustango` de tu `Cargo.toml`:
-
-```toml
-rustango = { version = "…", default-features = false, features = ["batteries", "email-smtp"] }
-```
-
-O pasa `--features email-smtp` a `cargo rustango new`.
+El backend SMTP necesita la característica `email-smtp`, que `batteries` (y así las plantillas
+`fullstack` y `tenant`) ya activa. Con la plantilla `api`, pasa `--features email-smtp` a
+`cargo rustango new` o añádela a la línea `rustango` de tu `Cargo.toml`.
 
 ### Mantén la contraseña SMTP fuera de git
 
@@ -168,9 +163,12 @@ send_mail(
 
 ## Enviar desde un handler
 
-El framework no guarda un mailer por ti. Lo construyes al arrancar con
-`from_settings` y se lo das a tus rutas como una `Extension` de axum. Después un
-handler lo recibe como argumento.
+Con un `[mail] backend` definido, o un mailer dado a `Cli::mailer`, `runserver`
+construye un mailer por proceso y da a cada handler `Extension<BoxedMailer>`;
+`Cli::jobs` recibe el mismo, así que hay un solo pool SMTP. El tier prod rechaza
+ahí un mailer `console` o `memory`. También puedes construirlo con
+`from_settings` y dárselo tú a tus rutas, como abajo. Un handler lo recibe como
+argumento.
 
 Este ejemplo añade un formulario de contacto a la aplicación de
 [Primeros pasos](getting-started.md). Primero la ruta, en un archivo nuevo. Añade
@@ -346,6 +344,9 @@ lo hace por ti. `register_email_job` le da a una cola de trabajos un handler que
 guarda tu mailer. `dispatch_email` pone un `Email` en la cola. Primero valida el
 correo, y solo un fallo de `Transport` se reintenta. Los bytes de los adjuntos se
 encolan como base64.
+En una cola en base de datos el correo se sella con `RUSTANGO_SECRET_KEY`, así
+que `rustango_jobs` nunca guarda su cuerpo ni sus enlaces en claro; ver
+[payloads sellados](jobs.md#la-cola-persistente-producción).
 
 Este es el formulario de contacto de [Enviar desde un handler](#enviar-desde-un-handler),
 cambiado para encolar el correo. Ahora la ruta guarda la cola en vez del mailer:

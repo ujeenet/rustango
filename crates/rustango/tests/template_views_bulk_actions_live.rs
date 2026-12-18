@@ -51,12 +51,12 @@ fn live_lock() -> &'static Mutex<()> {
     M.get_or_init(|| Mutex::new(()))
 }
 
-async fn pool() -> Option<sqlx::PgPool> {
+async fn pool() -> Option<rustango::sql::PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    Some(sqlx::PgPool::connect(&url).await.unwrap())
+    Some(rustango::sql::PgPool::connect(&url).await.unwrap())
 }
 
-async fn fresh_table(pool: &sqlx::PgPool) {
+async fn fresh_table(pool: &rustango::sql::PgPool) {
     sqlx::query("DROP TABLE IF EXISTS tv_bulk_widget CASCADE")
         .execute(pool)
         .await
@@ -86,7 +86,7 @@ fn tera() -> Arc<Tera> {
     Arc::new(t)
 }
 
-async fn seed_three(pool: &sqlx::PgPool) -> Vec<i64> {
+async fn seed_three(pool: &rustango::sql::PgPool) -> Vec<i64> {
     let mut ids = Vec::new();
     for label in ["alpha", "beta", "gamma"] {
         let id: i64 =
@@ -100,7 +100,7 @@ async fn seed_three(pool: &sqlx::PgPool) -> Vec<i64> {
     ids
 }
 
-fn build_app(pool: sqlx::PgPool) -> axum::Router {
+fn build_app(pool: rustango::sql::PgPool) -> axum::Router {
     let publish_handler: BulkActionFn = Arc::new(|pool, pks| {
         let pool = pool.clone();
         let pks = pks.to_vec();
