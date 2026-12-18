@@ -312,14 +312,16 @@ identifiants), `try_acquire()` et `close()` font ce que dit leur nom.
 les allers-retours d'une requête courte. Elle est fermée au lieu d'être réutilisée quand :
 
 - sa requête a été annulée pendant que le driver attendait le serveur ;
-- une `DbTx` a été droppée sans `commit` ni `rollback` (sur une connexion
-  possédée ; une empruntée fait le rollback à son prochain usage) ;
+- une `DbTx` a été droppée pendant son `commit` ou son `rollback` ;
 - vous avez appelé `conn.close_on_drop()`. Appelez-le après un `BEGIN` brut, ou
   après avoir changé un état de session (`SET ...`) que l'appelant suivant ne
   doit pas voir.
 
 Une laissée entre deux lignes d'un résultat, ou utilisée via un simple
-`&mut *conn`, reçoit d'abord un ping, qui la vide. `conn.detach()` retire la
+`&mut *conn`, reçoit d'abord un ping, qui la vide. Une `DbTx` droppée sans
+`commit` ni `rollback` est annulée par ce ping et la connexion est gardée : une
+base SQLite en mémoire ou attachée dessus survit ; un rollback qui échoue la
+ferme. `conn.detach()` retire la
 connexion du driver du pool pour de bon.
 
 **Erreurs.** `acquire` et `begin` renvoient `sqlx::Error` : `PoolTimedOut` après

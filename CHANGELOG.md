@@ -4,6 +4,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- A `DbTx` dropped without `commit` or `rollback` is rolled back by the release ping and its connection kept, so an in-memory or attached SQLite database on it survives; a failed rollback, or a commit or rollback cut off mid-exchange, still closes it.
+- Tenant pools never create a missing SQLite file, even with `mode=rwc` in the URL or `url_template`: a purged tenant gets `TenancyError::DatabaseMissing`, not a new empty database. Provisioning and tenant migrations still create the file.
+
 ## [0.97.0] — 2026-12-18
 
 ### Breaking changes

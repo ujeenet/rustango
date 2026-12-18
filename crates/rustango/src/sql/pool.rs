@@ -1820,6 +1820,7 @@ mod tuning_tests {
         {
             let config = crate::tenancy::TenantPoolsConfig::default();
             let p = crate::tenancy::build_database_pool::<sqlx::Sqlite>(
+                "t",
                 "sqlite::memory:",
                 &config,
                 config.database_pool_min_connections,

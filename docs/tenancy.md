@@ -332,6 +332,9 @@ can change its tables; all three refuse a tenant in maintenance. A database
 tenant with no `database_url` opens `TenantPools::url_template`'s URL, `{slug}`
 replaced by its slug. `TenantPools::<DB>::with_registry(pool)` takes a registry on
 another backend than the tenants, such as SQLite tenants listed in Postgres.
+A tenant pool opens a SQLite file and never creates one, even with `mode=rwc`
+in the URL or template: provisioning and the tenant's migrations create it. A
+missing file (such as a purged tenant's) fails with `TenancyError::DatabaseMissing`.
 
 A database tenant whose `backend_kind` is not the backend of the pools is refused with `TenancyError::BackendMismatch`; fix the row with `repair-tenant --backend` or route the tenant to a matching server. A pool that cannot connect fails with `PoolError::Connect`, which carries a `ConnectDiagnosis`: it names what to change and never shows the password. A SQLite tenant file that stays busy or locked past the acquire timeout gets that diagnosis.
 

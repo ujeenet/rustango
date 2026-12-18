@@ -307,13 +307,15 @@ que dice su nombre.
 los viajes de ida y vuelta de una consulta corta. Se cierra en lugar de reutilizarse cuando:
 
 - su consulta se canceló mientras el driver esperaba al servidor;
-- una `DbTx` se soltó sin `commit` ni `rollback` (en una conexión propia; una
-  prestada hace el rollback en su siguiente uso);
+- una `DbTx` se soltó mientras su `commit` o `rollback` estaba en curso;
 - llamaste a `conn.close_on_drop()`. Llámalo tras un `BEGIN` crudo, o después de
   cambiar estado de sesión (`SET ...`) que el siguiente llamador no debe ver.
 
 Una que quedó entre filas de un resultado, o que se usó con un `&mut *conn` sin
-más, recibe antes un ping, que la vacía. `conn.detach()` saca la conexión del
+más, recibe antes un ping, que la vacía. Una `DbTx` soltada sin `commit` ni
+`rollback` se revierte con ese ping y la conexión se conserva, así que una base
+SQLite en memoria o adjunta en ella sobrevive; un rollback fallido la cierra.
+`conn.detach()` saca la conexión del
 driver del pool para siempre.
 
 **Errores.** `acquire` y `begin` devuelven `sqlx::Error`: `PoolTimedOut` tras el

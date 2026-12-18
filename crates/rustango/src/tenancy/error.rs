@@ -112,6 +112,15 @@ pub enum TenancyError {
     #[non_exhaustive]
     MissingDatabaseUrl { slug: String },
 
+    /// A database-mode SQLite tenant whose file is not there (purged, or
+    /// never provisioned). A tenant pool never creates one.
+    #[error(
+        "tenancy validation: the database file of tenant `{slug}` does not exist; \
+         only provisioning creates it"
+    )]
+    #[non_exhaustive]
+    DatabaseMissing { slug: String },
+
     /// The tenant's `backend_kind` is not the backend this process serves.
     #[error(
         "tenancy validation: org `{slug}` is configured for backend `{org}` but this process \
@@ -208,6 +217,7 @@ impl TenancyError {
             Self::Validation(m) => Some(m.clone()),
             Self::SchemaModeUnsupported { .. }
             | Self::MissingDatabaseUrl { .. }
+            | Self::DatabaseMissing { .. }
             | Self::BackendMismatch { .. }
             | Self::BadOrgRow(_)
             | Self::OpenHeaderResolver { .. }

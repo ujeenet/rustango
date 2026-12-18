@@ -1414,6 +1414,22 @@ impl<DB: TenantDb> TenantPools<DB> {
 // ============================================================ generic methods (any backend)
 
 impl<DB: TenantDb> TenantPools<DB> {
+    /// Create `org`'s SQLite file when it is missing: for migrations, as a
+    /// tenant pool never creates one. Any other tenant is left as it is.
+    pub(crate) async fn create_sqlite_file(&self, org: &Org) -> Result<(), TenancyError> {
+        #[cfg(feature = "sqlite")]
+        if org.backend_kind == BackendKind::Sqlite && org.storage_mode == StorageMode::Database {
+            if let super::logins::PoolLogin::File(url) = self.pool_login(org).await? {
+                use sqlx::{ConnectOptions as _, Connection as _};
+                let options: sqlx::sqlite::SqliteConnectOptions =
+                    ensure_sqlite_creates(&url).parse()?;
+                options.connect().await?.close().await?;
+            }
+        }
+        let _ = org;
+        Ok(())
+    }
+
     /// Database-mode pool for `org`, maintenance not checked: for operator
     /// paths. Errors on schema-mode orgs and on another backend's tenant.
     pub(crate) async fn database_pool_for_org(
@@ -1785,22 +1801,17 @@ impl<DB: TenantDb> TenantPools<DB> {
     }
 
     /// Open a pool on `login`; when the server refuses its password, on the
-    /// previous secret's. `create = false` never makes a SQLite file.
+    /// previous secret's.
     async fn open_database_pool(
         &self,
         org: &Org,
         login: &super::logins::PoolLogin,
         config: &TenantPoolsConfig,
         min: u32,
-        create: bool,
     ) -> Result<crate::sql::DbPool<DB>, TenancyError> {
         let open = |url: String| async move {
-            let url = tag_org_url(org, &url).into_owned();
-            let url = match login {
-                super::logins::PoolLogin::File(_) if !create => sqlite_without_create(&url),
-                _ => url,
-            };
-            build_database_pool::<DB>(&url, config, min).await
+            let url = tag_org_url(org, &url);
+            build_database_pool::<DB>(&org.slug, &url, config, min).await
         };
         Ok(login.connect(&org.slug, open).await?)
     }
@@ -1933,7 +1944,7 @@ impl<DB: TenantDb> TenantPools<DB> {
                 PoolUse::Held => 0,
             };
             let pool = self
-                .open_database_pool(org, &login, &self.config, min, true)
+                .open_database_pool(org, &login, &self.config, min)
                 .await?;
             tracing::info!(
                 target: "rustango::tenancy::pools",
@@ -2122,9 +2133,7 @@ impl<DB: TenantDb> TenantPools<DB> {
                 let login = self.pool_login(org).await?;
                 let mut config = self.config.clone();
                 config.database_pool_max_connections = BACKGROUND_MAX_CONNECTIONS;
-                let pool = self
-                    .open_database_pool(org, &login, &config, 0, false)
-                    .await?;
+                let pool = self.open_database_pool(org, &login, &config, 0).await?;
                 Ok(BackgroundPool::own(DB::into_pool(pool)))
             }
             StorageMode::Schema => {
@@ -3305,26 +3314,55 @@ pub(crate) fn tenant_pool_options<DB: Database>(
 }
 
 /// Build a single database-mode tenant pool with the timeout /
-/// keepalive / lifetime settings from `config`. Generic over the
-/// backend — uses sqlx's generic `PoolOptions<DB>` so PG / MySQL /
-/// SQLite all build through the same code path.
+/// keepalive / lifetime settings from `config`, for every backend.
+/// A SQLite file is opened, never created: only provisioning makes one.
+///
+/// # Errors
+/// [`TenancyError::DatabaseMissing`] for a SQLite file that is not there.
 pub(crate) async fn build_database_pool<DB: TenantDb>(
+    slug: &str,
     url: &str,
     config: &TenantPoolsConfig,
     min: u32,
 ) -> Result<crate::sql::DbPool<DB>, TenancyError> {
     let opts = tenant_pool_options::<DB>(config, config.database_pool_max_connections, min);
-    let url = ensure_sqlite_creates(url);
-    let pool = opts.connect_with(DB::connect_options(&url)?).await?;
+    let url = sqlite_without_create(url);
+    let pool = match opts.connect_with(DB::connect_options(&url)?).await {
+        Ok(pool) => pool,
+        Err(e) => return Err(missing_sqlite_file(slug, &url, e)),
+    };
     crate::sql::tag_tenant_database(&DB::into_pool(pool.clone()));
     Ok(pool)
 }
 
-/// `url` with its `mode=` replaced by `rw`: open an existing file, never make one.
-/// An in-memory database has no file, so it is left as it is.
+/// `e`, from opening `url`, as [`TenancyError::DatabaseMissing`] when it is
+/// SQLite's "cannot open" (code 14) and the file is not there.
+fn missing_sqlite_file(slug: &str, url: &str, e: sqlx::Error) -> TenancyError {
+    let cannot_open = matches!(&e, sqlx::Error::Database(d)
+        if d.code().and_then(|c| c.parse::<i32>().ok()).is_some_and(|c| c & 0xff == 14));
+    #[cfg(feature = "sqlite")]
+    if cannot_open {
+        if let Ok(o) = url.parse::<sqlx::sqlite::SqliteConnectOptions>() {
+            if !o.get_filename().exists() {
+                return TenancyError::DatabaseMissing {
+                    slug: slug.to_owned(),
+                };
+            }
+        }
+    }
+    let _ = (slug, url, cannot_open);
+    TenancyError::from(e)
+}
+
+/// A SQLite `url` with its `mode=` replaced by `rw`: open an existing file,
+/// never make one. An in-memory database, or another backend's URL, is left
+/// as it is.
 fn sqlite_without_create(url: &str) -> String {
     let (base, query) = url.split_once('?').unwrap_or((url, ""));
-    if base.contains(":memory:") || query.split('&').any(|p| p == "mode=memory") {
+    if !base.starts_with("sqlite:")
+        || base.contains(":memory:")
+        || query.split('&').any(|p| p == "mode=memory")
+    {
         return url.to_owned();
     }
     let mut params: Vec<&str> = query
@@ -3352,8 +3390,13 @@ mod sqlite_without_create_tests {
     }
 
     #[test]
-    fn memory_databases_keep_their_mode() {
-        for url in ["sqlite::memory:", "sqlite:file:t?mode=memory&cache=shared"] {
+    fn memory_databases_and_other_backends_keep_their_url() {
+        for url in [
+            "sqlite::memory:",
+            "sqlite:file:t?mode=memory&cache=shared",
+            "postgres://u@h/db?sslmode=require",
+            "mysql://u@h/db",
+        ] {
             assert_eq!(sqlite_without_create(url), url);
         }
     }
@@ -3395,6 +3438,7 @@ fn tag_postgres_url<'a>(url: &'a str, tag: Option<&str>) -> std::borrow::Cow<'a,
 /// has no explicit `mode=` setting. sqlx-sqlite honors this exactly
 /// like `create_if_missing(true)`. `:memory:`, URIs that already
 /// pin `mode=`, and non-SQLite URLs pass through unchanged.
+#[cfg(feature = "sqlite")]
 pub(crate) fn ensure_sqlite_creates(url: &str) -> std::borrow::Cow<'_, str> {
     // SQLite scheme is `sqlite:` or `sqlite://`; PG is `postgres:`/
     // `postgresql:`; MySQL is `mysql:`/`mariadb:`. Match strictly so
@@ -3436,7 +3480,7 @@ mod tag_postgres_url_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod ensure_sqlite_creates_tests {
     use super::ensure_sqlite_creates;
 
@@ -3696,8 +3740,8 @@ mod tests {
             o.slug = "tpl".into();
             o.backend_kind = BackendKind::Sqlite;
         });
+        std::fs::File::create(dir.path().join("tpl.db")).unwrap();
         pools.scoped_pool(&org).await.expect("templated pool");
-        assert!(dir.path().join("tpl.db").exists());
         assert!(matches!(
             TenantPools::new(registry).scoped_pool(&org).await,
             Err(TenancyError::MissingDatabaseUrl { .. })
@@ -3710,6 +3754,50 @@ mod tests {
             pools.scoped_pool(&pg).await,
             Err(TenancyError::BackendMismatch { .. })
         ));
+    }
+
+    /// A tenant pool never creates a missing SQLite file, a `mode=rwc` URL's
+    /// or template's included: a purged tenant gets no new empty database.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_tenant_pool_never_creates_a_missing_sqlite_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = crate::sql::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let template = format!("sqlite:{}/{{slug}}.db?mode=rwc", dir.path().display());
+        let pools = TenantPools::new(registry).url_template(template);
+        let gone = |slug: &str, url: Option<String>| {
+            crate::testkit::org_with(|o| {
+                o.slug = slug.into();
+                o.backend_kind = BackendKind::Sqlite;
+                o.database_url = url;
+            })
+        };
+        let own = gone(
+            "own",
+            Some(format!(
+                "sqlite:{}?mode=rwc",
+                dir.path().join("own.db").display()
+            )),
+        );
+        let tpl = gone("tpl", None);
+        for org in [&own, &tpl] {
+            let missing = |r: Result<(), TenancyError>, what: &str| {
+                assert!(
+                    matches!(&r, Err(TenancyError::DatabaseMissing { slug }) if *slug == org.slug),
+                    "{what} of `{}`: {r:?}",
+                    org.slug
+                );
+            };
+            missing(pools.scoped_pool(org).await.map(drop), "scoped_pool");
+            missing(
+                pools.background_pool(org).await.map(drop),
+                "background_pool",
+            );
+            let file = dir.path().join(format!("{}.db", org.slug));
+            assert!(!file.exists(), "a tenant pool created {}", file.display());
+        }
     }
 
     /// Counts lookups and parks each one briefly, so concurrent misses overlap.

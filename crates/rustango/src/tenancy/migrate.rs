@@ -1005,7 +1005,8 @@ async fn run_for_one_tenant_db<DB: TenantDb>(
     // database-mode), apply migrations through `migrate`, then
     // run the audit/permission/contenttype/api-key DDL backfills
     // through the same backend-agnostic helpers the registry-side
-    // bootstrap uses.
+    // bootstrap uses. A tenant pool never creates its SQLite file; a migration does.
+    pools.create_sqlite_file(org).await?;
     let inner_pool = DB::into_pool((*pools.database_pool_for_org(org).await?).clone());
     // Read off the pool: resolving the tenant's URL again can be a vault call.
     *databases = tenant_databases(crate::sql::schema_alias::pool_target_name(&inner_pool));
@@ -1281,6 +1282,8 @@ async fn run_for_one_tenant(
             Ok(applied)
         }
         StorageMode::Database => {
+            // A tenant pool never creates its SQLite file; a migration does.
+            pools.create_sqlite_file(org).await?;
             // System-app migrations before user migrations (issue #1171).
             let dbpool: crate::sql::Pool =
                 (*pools.database_pool_for_org(org).await?).clone().into();

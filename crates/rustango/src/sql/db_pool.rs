@@ -1135,16 +1135,28 @@ impl<DB: Database> Drop for DbConn<DB> {
 /// from [`DbPool::begin`]) or borrowed ([`DbConn::begin`]). Derefs to the
 /// driver connection.
 ///
-/// Dropped before [`Self::commit`] or [`Self::rollback`]: an owned
-/// connection is closed, which rolls back on the server; a borrowed one
-/// gets the rollback queued for its next use.
+/// Dropped before [`Self::commit`] or [`Self::rollback`]: the rollback is
+/// queued and sent by the release ping, which keeps the connection (an
+/// in-memory SQLite database lives on it); a failed rollback, or a commit or
+/// rollback cut off mid-exchange, discards it.
 pub struct DbTx<'a, DB: Database> {
     hold: Hold<'a, DB>,
     /// The connection's state before `BEGIN`, restored once it ends.
     before: State,
     /// Transaction depth before `BEGIN`.
     depth: usize,
-    open: bool,
+    phase: Phase,
+}
+
+/// Where a [`DbTx`] is: what its drop must do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// Begun, not ended: a drop queues the rollback.
+    Open,
+    /// Its `COMMIT` or `ROLLBACK` is in flight: a drop discards the connection.
+    Ending,
+    /// Committed or rolled back.
+    Done,
 }
 
 enum Hold<'a, DB: Database> {
@@ -1155,7 +1167,7 @@ enum Hold<'a, DB: Database> {
 impl<DB: Database> fmt::Debug for DbTx<'_, DB> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DbTx")
-            .field("open", &self.open)
+            .field("phase", &self.phase)
             .finish_non_exhaustive()
     }
 }
@@ -1198,7 +1210,7 @@ impl<'a, DB: Database> DbTx<'a, DB> {
             hold,
             before,
             depth,
-            open: true,
+            phase: Phase::Open,
         })
     }
 
@@ -1211,6 +1223,7 @@ impl<'a, DB: Database> DbTx<'a, DB> {
     /// # Errors
     /// The `COMMIT`'s error; the transaction is then rolled back.
     pub async fn commit(mut self) -> Result<(), Error> {
+        self.phase = Phase::Ending;
         let r = <DB::TransactionManager as TransactionManager>::commit(self.raw()).await;
         if r.is_err() {
             let _ = <DB::TransactionManager as TransactionManager>::rollback(self.raw()).await;
@@ -1222,21 +1235,26 @@ impl<'a, DB: Database> DbTx<'a, DB> {
     /// Roll back (to the savepoint).
     ///
     /// # Errors
-    /// The `ROLLBACK`'s error; an owned connection is then discarded.
+    /// The `ROLLBACK`'s error; the drop then queues it again, and a failure
+    /// there discards the connection.
     pub async fn rollback(mut self) -> Result<(), Error> {
+        self.phase = Phase::Ending;
         let r = <DB::TransactionManager as TransactionManager>::rollback(self.raw()).await;
         self.finish();
         r
     }
 
-    /// The connection is reusable only once the depth is back where it was.
+    /// The connection is reusable only once the depth is back where it was;
+    /// else the drop queues one more rollback.
     fn finish(&mut self) {
         let depth =
             <DB::TransactionManager as TransactionManager>::get_transaction_depth(self.raw());
         if depth == self.depth {
-            self.open = false;
+            self.phase = Phase::Done;
             let before = self.before;
             self.hold.conn().state = before;
+        } else {
+            self.phase = Phase::Open;
         }
     }
 }
@@ -1252,18 +1270,15 @@ impl<DB: Database> Hold<'_, DB> {
 
 impl<DB: Database> Drop for DbTx<'_, DB> {
     fn drop(&mut self) {
-        if !self.open {
+        // `Ending` stays `Busy`: the connection is discarded.
+        if self.phase != Phase::Open {
             return;
         }
-        // Owned: stays `Busy`, so the connection is discarded.
-        if let Hold::Borrowed(conn) = &mut self.hold {
-            <DB::TransactionManager as TransactionManager>::start_rollback(conn.raw_mut());
-            // A queued ROLLBACK is sent with the next statement, or by the release ping.
-            conn.state = match self.before {
-                State::Clean => State::Unchecked,
-                other => other,
-            };
-        }
+        let before = self.before;
+        let conn = self.hold.conn();
+        <DB::TransactionManager as TransactionManager>::start_rollback(conn.raw_mut());
+        // Sent with the next statement or by the release ping; a failure discards it.
+        conn.state = drainable(before);
     }
 }
 

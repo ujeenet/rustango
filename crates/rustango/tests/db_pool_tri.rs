@@ -322,6 +322,63 @@ async fn a_dropped_transaction_rolls_back(pool: &Pool) {
     });
 }
 
+/// A transaction dropped open is rolled back on its connection, which is
+/// kept: it may hold the only copy of a temp table or an in-memory database.
+async fn a_dropped_transaction_keeps_its_connection(pool: &Pool) {
+    typed!(pool, |p, _slow| {
+        let small = one_conn!(p);
+        sqlx::query(MARK).execute(&small).await.unwrap();
+        let mut tx = small.begin().await.unwrap();
+        sqlx::query("INSERT INTO pool_mark (x) VALUES (1)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        drop(tx);
+        let rows = sqlx::query(SAME_CONN)
+            .fetch_all(&small)
+            .await
+            .expect("the dropped transaction's connection was discarded");
+        assert!(
+            rows.is_empty(),
+            "the dropped transaction was not rolled back"
+        );
+        // Not left inside a transaction: this commit is permanent.
+        sqlx::query("INSERT INTO pool_mark (x) VALUES (2)")
+            .execute(&small)
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query(SAME_CONN)
+                .fetch_all(&small)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!((small.size(), small.num_idle()), (1, 1));
+        small.close().await;
+    });
+}
+
+/// A commit cut off mid-exchange discards its connection: its outcome is unknown.
+async fn a_commit_cut_off_mid_exchange_discards_the_connection(pool: &Pool) {
+    use futures_util::FutureExt as _;
+    typed!(pool, |p, _slow| {
+        let small = one_conn!(p);
+        sqlx::query(MARK).execute(&small).await.unwrap();
+        let tx = small.begin().await.unwrap();
+        assert!(
+            tx.commit().now_or_never().is_none(),
+            "the commit finished on its first poll"
+        );
+        assert!(
+            sqlx::query(SAME_CONN).fetch_all(&small).await.is_err(),
+            "the connection of a cut-off commit was reused"
+        );
+        small.close().await;
+    });
+}
+
 /// With every connection out, a checkout waits `acquire_timeout`, then fails.
 async fn an_exhausted_pool_times_out(pool: &Pool) {
     typed!(pool, |p, _slow| {
@@ -414,6 +471,8 @@ tri_dialect_test! {
         close_returns_while_connections_come_back,
         a_finished_query_keeps_its_connection,
         a_dropped_transaction_rolls_back,
+        a_dropped_transaction_keeps_its_connection,
+        a_commit_cut_off_mid_exchange_discards_the_connection,
         an_exhausted_pool_times_out,
         a_connection_past_its_lifetime_is_replaced,
         close_waits_for_checked_out_connections,
@@ -444,4 +503,38 @@ async fn an_in_memory_database_outlives_a_discarded_connection() {
         .fetch_all(&small)
         .await
         .expect("the table outlived the discarded connection");
+}
+
+/// An ATTACHed in-memory database lives on one connection: a transaction
+/// dropped open must not take it with the connection.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn an_attached_memory_database_outlives_a_dropped_transaction() {
+    let small = rustango::sql::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    sqlx::query("ATTACH DATABASE ':memory:' AS aux")
+        .execute(&small)
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE aux.kept (id INT)")
+        .execute(&small)
+        .await
+        .unwrap();
+    let mut tx = small.begin().await.unwrap();
+    sqlx::query("INSERT INTO aux.kept (id) VALUES (1)")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    drop(tx);
+    let rows = sqlx::query("SELECT id FROM aux.kept")
+        .fetch_all(&small)
+        .await
+        .expect("the attached database outlived the dropped transaction");
+    assert!(
+        rows.is_empty(),
+        "the dropped transaction was not rolled back"
+    );
 }

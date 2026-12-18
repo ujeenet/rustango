@@ -298,13 +298,14 @@ their names say.
 halves the round trips of a short query. It is closed instead of reused when:
 
 - its query was cancelled while the driver waited on the server;
-- a `DbTx` was dropped without `commit` or `rollback` (on an owned
-  connection; a borrowed one rolls back on its next use);
+- a `DbTx` was dropped while its `commit` or `rollback` was in flight;
 - you called `conn.close_on_drop()`. Call it after a raw `BEGIN`, or after you
   change session state (`SET ...`) the next caller must not see.
 
 One left between rows of a result, or used through a bare `&mut *conn`, is
-pinged first, which drains it. `conn.detach()` takes the driver connection out
+pinged first, which drains it. A `DbTx` dropped without `commit` or `rollback`
+is rolled back by that ping and kept, so a SQLite in-memory or attached
+database on it survives; a failed rollback closes it. `conn.detach()` takes the driver connection out
 of the pool for good.
 
 **Errors.** `acquire` and `begin` return `sqlx::Error`: `PoolTimedOut` past
