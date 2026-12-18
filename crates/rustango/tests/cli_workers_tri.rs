@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rustango::jobs::{
-    DatabaseJobQueue, Job, JobCtx, JobError, JobQueue, JobRegistry, JobSink, JobsInit, TenantJobs,
+    DatabaseJobQueue, Job, JobCtx, JobError, JobQueue, JobRegistry, JobSink, JobsInit,
 };
 use rustango::manage::Cli;
 use rustango::scheduler::Scheduler;
@@ -94,6 +94,23 @@ fn tick_every(log: PathBuf) -> impl FnOnce(&JobsInit) -> Scheduler + Send + 'sta
     }
 }
 
+/// `Cli::tenant_jobs` with one job that logs `tenant-job-ran`.
+#[cfg(feature = "tenancy")]
+async fn with_tenant_jobs(cli: Cli, log: PathBuf) -> Cli {
+    let jobs = rustango::jobs::TenantJobs::new()
+        .idle_poll_max(Duration::from_millis(300))
+        .shutdown_grace(Duration::from_secs(1));
+    jobs.register_with(move |_: Ping, _ctx: JobCtx| {
+        let ran = log.clone();
+        async move {
+            append(&ran, "tenant-job-ran");
+            Ok(())
+        }
+    })
+    .await;
+    cli.tenant_jobs(jobs)
+}
+
 /// What the cases below start: `CHILD` is `single`, `tenancy`, `wait`,
 /// `tenancy_wait`, `v1` (all `run-workers`), or `apply` / `tenancy_apply`
 /// (`dbmigrate apply`).
@@ -122,19 +139,12 @@ async fn child() {
         cli = cli.tenancy();
     }
     if mode.starts_with("tenancy") && !applies {
-        let jobs = TenantJobs::new()
-            .idle_poll_max(Duration::from_millis(300))
-            .shutdown_grace(Duration::from_secs(1));
-        let ran = log.clone();
-        jobs.register_with(move |_: Ping, _ctx: JobCtx| {
-            let ran = ran.clone();
-            async move {
-                append(&ran, "tenant-job-ran");
-                Ok(())
-            }
-        })
-        .await;
-        cli = cli.tenant_jobs(jobs);
+        #[cfg(feature = "tenancy")]
+        {
+            cli = with_tenant_jobs(cli, log.clone()).await;
+        }
+        #[cfg(not(feature = "tenancy"))]
+        unreachable!("the tenancy modes are started only under the tenancy feature");
     } else if !applies {
         let queue_log = log.clone();
         cli = cli
@@ -327,6 +337,7 @@ async fn case(backend: rustango::testkit::matrix::Backend) {
 }
 
 /// A registry's tables, their row counts and (Postgres) their grants.
+#[cfg(feature = "tenancy")]
 async fn snapshot(pool: &rustango::sql::Pool) -> Vec<String> {
     use rustango::sql::{sqlx, Pool};
     let (tables, quote): (Vec<String>, fn(&str) -> String) = match pool {
@@ -412,6 +423,7 @@ async fn snapshot(pool: &rustango::sql::Pool) -> Vec<String> {
 
 /// Workers over a tenancy registry: a tenant's job runs, nothing listens, and the registry (tables, rows, grants) is
 /// exactly as it was.
+#[cfg(feature = "tenancy")]
 async fn tenancy_workers<DB: rustango::tenancy::TenantDb>(
     tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
 ) {
@@ -480,6 +492,7 @@ async fn tenancy_workers<DB: rustango::tenancy::TenantDb>(
 }
 
 /// An engine v2 project with one table, for the wait cases.
+#[cfg(any(feature = "sqlite", feature = "tenancy"))]
 fn v2_project() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
@@ -602,6 +615,7 @@ async fn scheduler_under_tenancy_is_refused_on_both_verbs() {
 }
 
 /// A database of this test's own: a file for SQLite, a scratch one elsewhere.
+#[cfg(feature = "tenancy")]
 async fn scratch(
     backend: rustango::testkit::matrix::Backend,
     name: &str,
@@ -626,6 +640,7 @@ async fn scratch(
 /// Tenancy: the workers hold while a tenant is behind, migrate nothing
 /// (neither the tenant nor the registry), and start once another process
 /// has migrated the fleet.
+#[cfg(feature = "tenancy")]
 async fn tenancy_wait(backend: rustango::testkit::matrix::Backend, name: &str) {
     use rustango::core::tenant::{BackendKind, StorageMode};
     use rustango::jobs::pg::PgJobQueue;

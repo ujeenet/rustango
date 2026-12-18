@@ -6421,6 +6421,8 @@ mod observability_without_admin_tests {
     any(feature = "email", feature = "admin", feature = "jobs")
 ))]
 mod app_services_tests {
+    // Unused when only the `admin` test is compiled in.
+    #[allow(unused_imports)]
     use super::*;
 
     /// The prod tier refuses a mailer that keeps mail in the process,
