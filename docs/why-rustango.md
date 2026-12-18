@@ -41,7 +41,399 @@ Everything beyond the ORM is a cargo feature, so a JSON-only API compiles the ad
 
 The honest reading: on features, Rustango is in the same class as Django and Rails, not ahead of them. It wins on speed, memory, compile-time safety and deployment, and against the other Rust options it wins on everything that comes in the box.
 
+## Ergonomics, side by side
+
+Many teams know Laravel best, so this section puts Laravel 13 code next to Rustango code for the same everyday jobs. The Laravel code comes from the [Laravel 13 docs](https://laravel.com/docs/13.x). Each pair is short on purpose; the linked guides have the full story.
+
+### A model and its migration
+
+**Laravel.** The model and the migration are two files. You keep them in step by hand, and every later change is a new migration you write.
+
+```bash
+php artisan make:model Post --migration
+```
+
+```php
+// app/Models/Post.php
+#[Fillable(['title', 'body', 'status', 'author_id'])]
+class Post extends Model
+{
+    public function author(): BelongsTo
+    {
+        return $this->belongsTo(Author::class);
+    }
+}
+
+// database/migrations/xxxx_create_posts_table.php
+Schema::create('posts', function (Blueprint $table) {
+    $table->id();
+    $table->string('title');
+    $table->text('body');
+    $table->string('status')->default('draft');
+    $table->foreignId('author_id')->constrained();
+    $table->timestamps();
+});
+```
+
+**Rustango.** The struct is the schema. The migration is generated: Rustango compares the models with the last snapshot and writes the difference.
+
+```rust
+use chrono::{DateTime, Utc};
+use rustango::sql::ForeignKey;
+use rustango::{Auto, Model};
+
+#[derive(Model, Clone, Debug)]
+#[rustango(table = "authors", display = "name")]
+pub struct Author {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 100)]
+    pub name: String,
+}
+
+#[derive(Model, Clone, Debug)]
+#[rustango(
+    table = "posts",
+    display = "title",
+    admin(list_display = "id, title, status", search_fields = "title, body")
+)]
+pub struct Post {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 200)]
+    pub title: String,
+    pub body: String,
+    #[rustango(max_length = 20, default = "'draft'")]
+    pub status: String,
+    pub author: ForeignKey<Author>,
+    #[rustango(auto_now_add)]
+    pub created_at: Auto<DateTime<Utc>>,
+}
+```
+
+```bash
+cargo run -- dbmigrate make    # writes the migration from the models
+cargo run -- dbmigrate apply
+```
+
+Add a field later and run `dbmigrate make` again: the change becomes the next migration. The same struct also drives the admin (the `admin(...)` line), the serializers and the API below. See [Models](models.md) and [Migrations](migrations.md).
+
+### Queries, relations and eager loading
+
+**Laravel.**
+
+```php
+$posts = Post::with('author')
+    ->where('status', 'published')
+    ->orderBy('created_at', 'desc')
+    ->limit(10)
+    ->get();
+
+foreach ($posts as $post) {
+    echo $post->author->name;
+}
+```
+
+**Rustango.**
+
+```rust
+use rustango::prelude::*;
+
+let posts = Post::objects()
+    .where_(Post::status.eq("published"))
+    .select_related(Post::author)
+    .order_by(Post::created_at.desc())
+    .limit(10)
+    .fetch(&pool)
+    .await?;
+
+for post in &posts {
+    // Loaded by the join above: no extra query per row.
+    let author = post.author.value().unwrap();
+    println!("{} by {}", post.title, author.name);
+}
+```
+
+The two read almost the same. The difference is when mistakes show up:
+
+- `Post::status` is a typed column. A typo, a value of the wrong type, or a column of another model does not compile. In Laravel, `'stauts'` fails only when the query runs, as a database error.
+- Without `with('author')`, Laravel loads each author on first use: one extra query per row. You can turn that into an error with `Model::preventLazyLoading()`. In Rustango a foreign key never loads by itself: `value()` is `None` until you `select_related` it or call `.get(&pool)`, so every query is visible in the code.
+
+See the [ORM guide](orm.md).
+
+### Request bodies and validation
+
+**Laravel.** A Form Request holds the rules, as strings:
+
+```php
+// php artisan make:request StorePostRequest
+public function rules(): array
+{
+    return [
+        'title' => ['required', 'unique:posts', 'max:255'],
+        'body' => ['required'],
+    ];
+}
+```
+
+**Rustango.** A serializer is a typed struct over the model:
+
+```rust
+use rustango::Serializer;
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostSerializer {
+    pub id: Auto<i64>,
+    #[serializer(validate = "title_min_3")]
+    pub title: String,
+    pub body: String,
+    pub author: ForeignKey<Author>,
+}
+
+impl PostSerializer {
+    fn title_min_3(t: &String) -> Result<(), String> {
+        if t.chars().count() < 3 {
+            Err("at least 3 characters".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+```
+
+- A body that does not parse into the struct, such as a value of the wrong type, is refused before your code runs.
+- Limits come from the model. `max_length = 200` on `Post::title` is checked on input with no extra line.
+- The serializer's fields are the whole write surface. A key it does not list is never written, and with `strict_bodies(true)` (next section) it is an error.
+
+Both frameworks answer a failed check with a `422`. Laravel sends `{"message": …, "errors": {field: [messages]}}`; Rustango sends:
+
+```text
+422 {"error":"validation_failed","message":"invalid input","status":422,
+     "details":{"title":["at least 3 characters"]}}
+```
+
+See [Serializers](serializers.md).
+
+### A REST resource
+
+**Laravel.** A route, a resource controller with one method per action that you fill in, and an API resource for the output:
+
+```php
+// php artisan make:controller PostController --model=Post --resource --requests
+Route::apiResource('posts', PostController::class);
+
+class PostResource extends JsonResource
+{
+    public function toArray(Request $request): array
+    {
+        return [
+            'id' => $this->id,
+            'title' => $this->title,
+            'body' => $this->body,
+        ];
+    }
+}
+```
+
+**Rustango.** One ViewSet gives the six REST endpoints (list, retrieve, create, update, partial update, delete) with filters, search and pagination:
+
+```rust
+use rustango::api::viewset::ViewSet;
+use rustango::prelude::*;
+
+let posts_api = ViewSet::for_model(Post::SCHEMA, &["id", "title", "body", "author"])
+    .serializer::<PostSerializer>()
+    .filter_fields(&["status", "author"])
+    .search_fields(&["title", "body"])
+    .permissions_for_model::<Post>()
+    .strict_bodies(true)
+    .tenant_router("/api/posts");
+```
+
+With `strict_bodies(true)`, a key the API does not write is a `400`, not silently dropped:
+
+```text
+400 {"error":"bad_request","message":"invalid input","status":400,
+     "details":{"titel":["unknown or read-only field"]}}
+```
+
+Every error the framework answers itself uses this one shape: 404, 405, 415, 422, 429, CSRF and the auth gates. Set `[errors] format = "problem"` to get RFC 7807 problem details instead. A ViewSet takes JSON bodies only; any other `Content-Type` is a `415`. `#[derive(ViewSet)]` sets the common options as attributes. See [ViewSets](viewsets.md) and [API conventions](api-conventions.md#one-error-format).
+
+### Who may do what
+
+**Laravel.** A policy class per model, and a check on the route:
+
+```php
+// php artisan make:policy PostPolicy --model=Post
+class PostPolicy
+{
+    public function update(User $user, Post $post): bool
+    {
+        return $user->id === $post->author_id;
+    }
+}
+
+Route::put('/post/{post}', function (Post $post) {
+    // ...
+})->can('update', 'post');
+```
+
+**Rustango.** Permissions are data. `permissions_for_model::<Post>()` in the ViewSet above asks for `posts.view` to read, and `posts.add`, `posts.change` and `posts.delete` to write. Codenames belong to roles, and you give roles to users in the admin or with `grant_role_perm` and `assign_role`. A ViewSet whose write actions name no codename refuses to mount, unless you mark it `read_only` or `allow_anonymous`.
+
+Where Laravel is better: a policy is plain code next to the model, easy to read and to test, and a per-row rule such as "only the author may edit" is one line. In Rustango that needs an object-permission hook, and codenames need the `tenancy` feature.
+
+### A queued job and the scheduler
+
+**Laravel.** A job class, a worker process kept alive by Supervisor, and a cron entry for the scheduler:
+
+```php
+// php artisan make:job ProcessPodcast
+class ProcessPodcast implements ShouldQueue
+{
+    use Queueable;
+
+    public function __construct(public Podcast $podcast) {}
+
+    public function handle(AudioProcessor $processor): void
+    {
+        // Process uploaded podcast...
+    }
+}
+
+ProcessPodcast::dispatch($podcast);
+
+// routes/console.php
+Schedule::job(new Heartbeat)->everyFiveMinutes();
+```
+
+```bash
+php artisan queue:work
+* * * * * cd /path-to-your-project && php artisan schedule:run >> /dev/null 2>&1
+```
+
+**Rustango.** A job is a struct, and the queue and the scheduler live in the same binary:
+
+```rust
+use rustango::jobs::{DatabaseJobQueue, Job, JobError, JobRegistry};
+use rustango::scheduler::Scheduler;
+use std::time::Duration;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct WelcomeEmail {
+    pub to: String,
+}
+
+impl Job for WelcomeEmail {
+    const NAME: &'static str = "welcome_email";
+
+    async fn run(&self) -> Result<(), JobError> {
+        tracing::info!(to = %self.to, "sending the welcome email");
+        Ok(())
+    }
+}
+```
+
+```rust
+rustango::manage::Cli::new()
+    .jobs(|init| async move {
+        let queue = DatabaseJobQueue::with_workers(init.pool().clone(), 4);
+        queue.register::<WelcomeEmail>().await;
+        Ok(queue)
+    })
+    .scheduler(|_init| {
+        let s = Scheduler::new();
+        s.every("cleanup", Duration::from_secs(3600), || async { /* ... */ });
+        s
+    })
+    .run()
+    .await
+```
+
+A handler dispatches with one call:
+
+```rust
+let to = "ada@example.com".to_owned();
+queue.dispatch(&WelcomeEmail { to }).await?;
+```
+
+`cargo run` serves HTTP and runs the workers and the scheduler in one process. `cargo run -- run-workers` runs only the workers and the scheduler, for a separate worker pod. There is no cron entry, and one process can serve HTTP and run the jobs. The queue table works on PostgreSQL, MySQL and SQLite. Under multi-tenancy, `Cli::tenant_jobs` runs workers for every tenant instead.
+
+Where Laravel is better: its scheduler has cron expressions and helpers such as `->daily()`; Rustango's has `every(period)` only. Laravel can also pass a model to a job and load it again when the job runs; a Rustango job payload is the plain JSON you put in it. See [Background jobs](jobs.md).
+
+### The admin
+
+**Laravel.** No admin in the framework. You add a package: [Nova](https://nova.laravel.com) (made by the Laravel team, paid, from $99 for one project) or [Filament](https://filamentphp.com) (open source).
+
+**Rustango.** The admin is built in and on by default. The `admin(...)` line on `Post` above sets its list columns and search; the admin also has filters, an audit log and permissions. It is a cargo feature, so a JSON-only API leaves it out. Nova and Filament are older products with more widgets and themes. See [Admin](admin.md).
+
+### Multi-tenancy
+
+**Laravel.** The framework docs have no tenancy chapter. Teams add a package, such as [Tenancy for Laravel](https://tenancyforlaravel.com), which supports one shared database or a database per tenant.
+
+**Rustango.** Tenancy is part of the framework:
+
+```bash
+cargo rustango new shop --template tenant
+cargo run -- create-tenant acme                                  # schema mode, on a Postgres registry
+cargo run -- create-tenant initech --mode database --database-url "postgres://..."
+```
+
+Models are tenant tables unless they say `scope = "registry"`. Migrations run for every tenant, `tenant_router` serves the request's tenant, and sessions, tokens and caches are bound to the tenant. Schema mode needs PostgreSQL; database mode works on all three databases. See [Multi-tenancy](tenancy.md).
+
+### Deploy
+
+**Laravel.** A server with PHP 8.3 or newer and its extensions, a web server such as Nginx in front of PHP-FPM, `php artisan optimize` at deploy time, queue workers under Supervisor, and the scheduler's cron entry. Or a managed platform such as Laravel Cloud.
+
+**Rustango.** One binary:
+
+```bash
+cargo build --release
+./target/release/myapp dbmigrate apply
+./target/release/myapp            # HTTP, workers and scheduler
+```
+
+There is no PHP runtime, web server or worker process manager to set up. Ship the binary with its `migrations/` folder and settings. See [Getting started: deploy](getting-started.md#step-18-deploy-to-production) and [Deploying on Kubernetes](deploying-kubernetes.md).
+
+### Where Laravel is ahead
+
+- **Ecosystem.** There is a Laravel package for almost anything. With Rustango you will more often write it yourself or use a general Rust crate.
+- **No compile step.** Change a PHP file and reload the page. Rust rebuilds the binary: minutes the first time, seconds for a change. Rustango has no built-in auto-reload.
+- **Docs and learning material.** Laravel's docs are larger and older, and there are many more books, courses and answers online.
+- **Front-end starter kits.** Laravel has starter kits for React, Vue and Svelte with Inertia, and one for Livewire. Rustango renders HTML with templates and does not ship a JavaScript front end.
+
+## Why we build it this way
+
+These are the rules behind the design. Each one is a feature you can use today.
+
+1. **One model is the single source of truth.** The struct defines the table, the migration, the admin, the serializer limits and the API fields. You change one place, and the rest follows on the next build and `dbmigrate make`.
+2. **Errors at compile time.** Typed columns, typed foreign keys and the derives turn a typo in a field, a wrong value type or a column of another model into a build error, not an error in production.
+3. **Secure and strict by default.** When in doubt, refuse. A ViewSet with open writes does not mount, bodies are JSON only, `strict_bodies` refuses unknown keys, and a `5xx` does not show its cause to the client unless you turn that on.
+4. **Batteries in, each one a cargo feature.** The admin, jobs, the scheduler, tenancy, OAuth2, S3 and the rest are in the box, but each is a feature. You compile only what you use.
+5. **One way to do each thing.** One `Pool` for every database, one error format, one `manage` command line. Where there are two ways (strict and relaxed queries), the guide says when to use each.
+6. **Multi-tenancy is first-class.** Tenants are a concern of the ORM, the migrations, the admin, the jobs and the caches, not a package on top. A model says if it is shared or per tenant.
+7. **Every backend through one abstraction.** PostgreSQL, MySQL and SQLite go through the same `sql::Pool` and the same ORM calls. Your code does not change when the database does; only schema-per-tenant needs PostgreSQL.
+8. **Speed without hand-written SQL.** Pages built on the ORM are measured against hand-written sqlx and against Laravel for Rust, and they keep up: see the benchmarks below.
+
 ## Benchmarks
+
+### 0.97.0 against Laravel for Rust 0.4.0
+
+[Laravel for Rust](https://github.com/laravel/rust) is a Rust web framework published by the Laravel organization; it is not PHP Laravel. On 16 and 17 December 2026 we measured Rustango 0.97.0 against Laravel for Rust 0.4.0 on small JSON endpoints, on PostgreSQL 16, 64 connections, 4 worker threads and a pool of 16 per app (requests per second, higher is better):
+
+| Endpoint | Rustango 0.97.0 | Laravel for Rust 0.4.0 |
+|---|--:|--:|
+| plaintext | 196 230 | 190 296 |
+| json | 193 430 | 194 002 |
+| db | 21 311 | 21 343 |
+| queries | 1 158 | 1 113 |
+| list | 17 200 | 17 492 |
+| create | 16 273 | 16 173 |
+| session | 7 210 | 6 713 |
+
+Memory under load: 19–25 MiB for Rustango 0.97.0, 23–32 MiB for Laravel for Rust. The two are level within the ±3% noise on most endpoints; Rustango is ahead on `session`. The method, the endpoints and the MySQL and SQLite numbers are in the [benchmark write-up](benchmarks.md#0970-vs-laravel-for-rust-040).
+
+### The blog benchmark (0.60.x)
 
 Every app served the same blog: 1 000 posts, 10 000 comments, the same HTML checked byte for byte, 4 CPUs, 16 database connections, 50 concurrent connections. The full method, the limits and the profiles are in the [benchmark write-up](benchmarks.md). Numbers from different rounds were measured separately, so each table stays within one round.
 

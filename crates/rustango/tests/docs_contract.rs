@@ -75,8 +75,8 @@ const UNBACKED: &[(&str, usize)] = &[
     ("manage.md", 8),
     ("query-method.md", 4),
     ("operator-console.md", 1),
-    // Prose and tables only: the case for Rustango, with no Rust examples to back.
-    ("why-rustango.md", 0),
+    // `why-rustango.md` came off with its Laravel comparison: `why_rustango_doc.rs`
+    // compiles the page's Rust examples.
     // `scaffolding.md` came off this list in #1421, which holds its
     // `--features` table to what `cargo rustango new --help` prints.
     ("benchmarks.md", 0),
