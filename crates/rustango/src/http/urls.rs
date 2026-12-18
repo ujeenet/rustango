@@ -167,11 +167,40 @@ pub fn duplicates() -> Vec<&'static str> {
 /// - [`ReverseError::MissingParam`] if a placeholder has no value.
 /// - [`ReverseError::UnexpectedParam`] if `params` has an extra key.
 pub fn reverse(name: &str, params: &HashMap<&str, String>) -> Result<String, ReverseError> {
-    let route = inventory::iter::<NamedRoute>
+    substitute(name, route(name)?.pattern, params)
+}
+
+/// The route `name` resolves to: the first registered, as [`duplicates`] warns.
+fn route(name: &str) -> Result<&'static NamedRoute, ReverseError> {
+    inventory::iter::<NamedRoute>
         .into_iter()
         .find(|r| r.name == name)
-        .ok_or_else(|| ReverseError::UnknownName(name.to_owned()))?;
-    substitute(name, route.pattern, params)
+        .ok_or_else(|| ReverseError::UnknownName(name.to_owned()))
+}
+
+/// The param keys [`reverse`] needs for `name`, in pattern order.
+#[cfg(feature = "template_views")]
+pub(crate) fn route_params(name: &str) -> Result<Vec<&'static str>, ReverseError> {
+    let mut rest = route(name)?.pattern;
+    let mut out = Vec::new();
+    while let Some(start) = rest.find('{') {
+        let after = &rest[start + 1..];
+        let end = after
+            .find('}')
+            .ok_or_else(|| ReverseError::MalformedPattern {
+                name: name.to_owned(),
+                detail: format!("unclosed placeholder starting at `{{{after}`"),
+            })?;
+        let key = untyped(&after[..end]);
+        out.push(key.strip_prefix('*').unwrap_or(key));
+        rest = &after[end + 1..];
+    }
+    Ok(out)
+}
+
+/// A placeholder without its type annotation: `int:id` is `id`.
+fn untyped(placeholder: &str) -> &str {
+    placeholder.split(':').next_back().unwrap_or(placeholder)
 }
 
 /// Same as [`reverse`], but with `String` keys, for JSON and template
@@ -180,10 +209,7 @@ pub fn reverse(name: &str, params: &HashMap<&str, String>) -> Result<String, Rev
 /// # Errors
 /// As [`reverse`].
 pub fn reverse_owned(name: &str, params: &HashMap<String, String>) -> Result<String, ReverseError> {
-    let route = inventory::iter::<NamedRoute>
-        .into_iter()
-        .find(|r| r.name == name)
-        .ok_or_else(|| ReverseError::UnknownName(name.to_owned()))?;
+    let route = route(name)?;
     let borrowed: HashMap<&str, String> = params
         .iter()
         .map(|(k, v)| (k.as_str(), v.clone()))
@@ -595,7 +621,7 @@ fn substitute(
         }
         // Drop a type annotation like `{int:id}`, so a pattern
         // copied from a router works as written.
-        let key = placeholder.split(':').next_back().unwrap_or(&placeholder);
+        let key = untyped(&placeholder);
         // `{*rest}` is a catch-all: keyed `rest` (or the old `*rest`), its `/` kept.
         let (key, wildcard) = match key.strip_prefix('*') {
             Some(bare) if !params.contains_key(key) => (bare, true),
@@ -608,11 +634,11 @@ fn substitute(
         if wildcard {
             let segments: Vec<String> = value
                 .split('/')
-                .map(crate::http::url_codec::url_encode)
+                .map(crate::http::url_codec::encode_segment)
                 .collect();
             out.push_str(&segments.join("/"));
         } else {
-            out.push_str(&crate::http::url_codec::url_encode(value));
+            out.push_str(&crate::http::url_codec::encode_segment(value));
         }
         used.insert(key.to_owned());
     }
@@ -625,7 +651,8 @@ fn substitute(
             });
         }
     }
-    Ok(out)
+    // A `{*rest}` value starting with `/` must not make a `//host` link.
+    Ok(escape_leading_slashes(&out))
 }
 
 #[cfg(test)]
@@ -672,6 +699,17 @@ mod tests {
     }
 
     crate::register_url!("__test_wildcard", "/files/{*rest}");
+    crate::register_url!("__test_bare_wildcard", "/{*rest}");
+
+    #[test]
+    fn reverse_never_returns_a_protocol_relative_url() {
+        for v in ["/evil.example/x", "\\evil.example/x"] {
+            let url = reverse("__test_bare_wildcard", &params(&[("rest", v)])).unwrap();
+            assert!(!url.starts_with("//") && !url.starts_with("/\\"), "{url}");
+            let owned = HashMap::from([("rest".to_owned(), v.to_owned())]);
+            assert_eq!(reverse_owned("__test_bare_wildcard", &owned).unwrap(), url);
+        }
+    }
 
     /// A `{*rest}` catch-all takes `rest` and keeps its `/` separators.
     #[test]
@@ -869,6 +907,16 @@ mod tera_tests {
     register_url!("__test_tag_home", "/");
     register_url!("__test_tag_post", "/posts/{id}");
     register_url!("__test_tag_users_posts", "/users/{user_id}/posts/{post_id}");
+    register_url!("__test_tag_rest", "/{*rest}");
+
+    #[test]
+    fn url_tag_never_renders_a_protocol_relative_link() {
+        let out = render(
+            &setup(),
+            "{{ url(name='__test_tag_rest', rest='/evil.example/x') }}",
+        );
+        assert_eq!(out, "/%2Fevil.example/x");
+    }
 
     fn setup() -> tera::Tera {
         let mut tera = tera::Tera::default();

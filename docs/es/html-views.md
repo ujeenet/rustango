@@ -34,6 +34,7 @@ Cada tipo de vista (`ListView`, `DetailView`, `CreateView`, `UpdateView`,
 - [Las cinco vistas de modelo](#las-cinco-vistas-de-modelo)
 - [ListView](#listview) · [DetailView](#detailview)
 - [CreateView, UpdateView, DeleteView](#createview-updateview-deleteview)
+- [Enlaces entre páginas: URLs con nombre](#enlaces-entre-páginas-urls-con-nombre)
 - [El contexto de Tera](#el-contexto-de-tera) · [Filtros y comprobaciones de plantillas](#filtros-y-comprobaciones-de-plantillas)
 - [TemplateView y RedirectView](#templateview-y-redirectview)
 - [Mono-inquilino vs multi-inquilino](#mono-inquilino-vs-multi-inquilino)
@@ -152,7 +153,7 @@ que la vista estampa por ti:
 <h1>Posts ({{ total }})</h1>
 {% for post in object_list %}
   <article>
-    <h2><a href="/posts/{{ post.id }}">{{ post.title }}</a></h2>
+    <h2><a href="{{ url(name='post-detail', id=post.id) }}">{{ post.title }}</a></h2>
     <p>{{ post.body }}</p>
   </article>
 {% endfor %}
@@ -161,6 +162,8 @@ que la vista estampa por ti:
 page {{ page }} / {{ total_pages }}
 {% if has_next %}<a href="?page={{ page + 1 }}">next →</a>{% endif %}
 ```
+
+`post-detail` es un nombre de ruta; consulta [Enlaces entre páginas](#enlaces-entre-páginas-urls-con-nombre).
 
 `?page=`, `?status=` y `?search=` funcionan igual que en un listado
 ViewSet — la diferencia es puramente que el resultado es una página renderizada en lugar de un
@@ -336,6 +339,103 @@ let app = axum::Router::new()
     .merge(UpdateView::for_model(Post::SCHEMA, &["title", "body"]).permissions_for_model().success_url("/posts").tenant_router("/posts", tera.clone()))
     .merge(DeleteView::for_model(Post::SCHEMA).permissions_for_model().success_url("/posts").tenant_router("/posts", tera));
 ```
+
+---
+
+## Enlaces entre páginas: URLs con nombre
+
+Las páginas de un modelo se enlazan entre sí: la lista con cada fila, una fila
+con sus páginas de edición y borrado, un formulario guardado con la fila nueva.
+Dale un nombre a cada página una sola vez con `register_url!`, junto a las
+vistas, y construye cada enlace a partir del nombre. Si cambias un prefijo, todos
+los enlaces lo siguen. [Nombres de URL y reverse](urls.md) describe la API
+completa.
+
+```rust
+use rustango::register_url;
+
+register_url!("post-list", "/posts");
+register_url!("post-create", "/posts/new");
+register_url!("post-detail", "/posts/{id}");
+register_url!("post-update", "/posts/{id}/edit");
+register_url!("post-delete", "/posts/{id}/delete");
+```
+
+`register_url!` solo nombra un patrón; no monta ninguna ruta. Mantén los
+patrones iguales al prefijo que pasas a `.router(...)`.
+
+**En los templates**, `url(name=..., <param>=...)` construye el enlace.
+`html_tera()` ya tiene la función. La página de lista:
+
+```html
+<a href="{{ url(name='post-create') }}">New post</a>
+{% for post in object_list %}
+  <a href="{{ url(name='post-detail', id=post.id) }}">{{ post.title }}</a>
+{% endfor %}
+```
+
+La página de detalle y la confirmación de borrado:
+
+```html
+<a href="{{ url(name='post-update', id=object.id) }}">Edit</a>
+<a href="{{ url(name='post-delete', id=object.id) }}">Delete</a>
+<a href="{{ url(name='post-list') }}">All posts</a>
+```
+
+```html
+<form method="post">
+  {{ csrf_input | safe }}
+  <p>Delete "{{ object.title }}"?</p>
+  <button>Delete</button>
+  <a href="{{ url(name='post-detail', id=object.id) }}">Cancel</a>
+</form>
+```
+
+**Después de guardar**, `success_url` también acepta un nombre. Una creación
+puede llevar al navegador a la página de la fila nueva:
+
+```rust
+CreateView::for_model(Post::SCHEMA, &["title", "body", "author_id"])
+    .success_url("post-detail")    // /posts/<the new id>
+    .permissions_for_model()
+    .tenant_router("/posts", tera.clone());
+UpdateView::for_model(Post::SCHEMA, &["title", "body"])
+    .success_url("post-detail")    // back to the edited post
+    .permissions_for_model()
+    .tenant_router("/posts", tera.clone());
+DeleteView::for_model(Post::SCHEMA)
+    .success_url("post-list")
+    .permissions_for_model()
+    .tenant_router("/posts", tera);
+```
+
+Cómo se lee `success_url`:
+
+- Una ruta del mismo sitio (`/posts`, `/posts/{pk}`) se usa como ruta, igual que
+  antes. Todo lo demás es un nombre de ruta.
+- Los parámetros del nombre se rellenan desde la fila. `{pk}` es la clave
+  primaria, y también `{id}` (o el campo `id`, si el modelo lo tiene). Cualquier
+  otro `{campo}` toma el valor de ese campo en la fila guardada, solo al crear:
+  después de una edición o un borrado solo se conoce la clave primaria.
+- Los valores se codifican con porcentajes, así que una `/` en un valor se queda
+  en su segmento.
+- Con `tenant_router`, un nombre da su patrón registrado tal cual: no se añade
+  ningún prefijo de inquilino. Eso encaja con la resolución por host o
+  subdominio. Con prefijo de ruta, usa en su lugar una ruta relativa como
+  `./{pk}`.
+
+Los errores fallan en modo cerrado. El navegador nunca recibe un nombre sin
+resolver como `Location`:
+
+| Problema | Se detecta | Resultado |
+|---|---|---|
+| El nombre no está registrado (una errata, o una URL externa como `https://…`) | al construir el router | panic que nombra la vista y el nombre |
+| Un parámetro no coincide con ningún campo (`{slug}` en un modelo sin `slug`) | al construir el router | panic |
+| Un parámetro distinto de `{pk}` / `{id}` en `UpdateView` o `DeleteView` | al construir el router | panic |
+| Un parámetro está vacío (NULL) en la fila guardada | después del insert | 500 registrado, sin `Location`; la fila queda guardada |
+| La URL rellenada sale del sitio (un valor `{*rest}` que empieza por `/`) | después de la escritura | 500 registrado, sin `Location` |
+| Un nombre con parámetros en un modelo con clave primaria compuesta | al construir el router | panic |
+| Una llamada `url(...)` incorrecta en un template (nombre desconocido, falta un parámetro) | al renderizar la página | 500 registrado |
 
 ---
 

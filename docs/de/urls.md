@@ -21,7 +21,7 @@ nimmt wahlweise einen Namen oder einen fertigen Pfad entgegen.
 ## Inhaltsverzeichnis
 - [Eine benannte URL registrieren](#eine-benannte-url-registrieren)
 - [Reverse in Rust](#reverse-in-rust) · [Reverse in Templates](#reverse-in-templates)
-- [Redirect per Name](#redirect-per-name) · [Namespacing](#namespacing)
+- [Redirect per Name](#redirect-per-name) · [Mit Template-Views](#mit-template-views) · [Namespacing](#namespacing)
 - [Die URL-Map inspizieren](#die-url-map-inspizieren) · [Fehler](#fehler)
 - [Regex & typisierte Pfadmuster](#regex--typisierte-pfadmuster) · [Hinweise & Grenzen](#hinweise-und-grenzen)
 
@@ -147,6 +147,26 @@ ein schlichtes `302` zurück.)
 gewollten Redirect auf eine absolute URL prüfen Sie sie mit
 `rustango::http::urls::url_has_allowed_host_and_scheme(url, &allowed_hosts, require_https)`
 und geben sie direkt an `redirect`.
+
+---
+
+## Mit Template-Views
+
+`CreateView`, `UpdateView` und `DeleteView` nehmen einen Routennamen als
+`success_url` und lesen ihn so, wie `resolve_url` eine Angabe liest: ein Pfad auf
+derselben Site bleibt ein Pfad, alles andere ist ein Name.
+`.success_url("post-detail")` an einem `CreateView` schickt den Browser auf die
+Seite der neuen Zeile. `{pk}` und `{id}` des Namens nehmen den Primärschlüssel
+der Zeile, jedes andere `{feld}` den Wert dieses Felds aus der gespeicherten
+Zeile (nur bei einem Create; nach einem Update oder Delete ist nur der Schlüssel
+bekannt).
+
+Ein nicht registrierter Name, eine fremde URL oder ein Parameter, den der View
+nicht füllen kann, stoppt das Bauen des Routers mit einem Panic. Ein Parameter,
+der in der gespeicherten Zeile NULL ist, ergibt einen geloggten 500. Der Browser
+bekommt nie einen rohen Namen als `Location`. Templates verlinken wie oben mit
+`url(...)`. [HTML-Views](html-views.md#links-zwischen-seiten-benannte-urls) zeigt
+das ganze Beispiel.
 
 ---
 

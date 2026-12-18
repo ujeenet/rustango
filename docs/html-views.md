@@ -33,6 +33,7 @@ templates.
 - [The five model views](#the-five-model-views)
 - [ListView](#listview) · [DetailView](#detailview)
 - [CreateView, UpdateView, DeleteView](#createview-updateview-deleteview)
+- [Links between pages: named URLs](#links-between-pages-named-urls)
 - [The Tera context](#the-tera-context) · [Filters and template checks](#filters-and-template-checks)
 - [TemplateView and RedirectView](#templateview-and-redirectview)
 - [Single-tenant vs multi-tenant](#single-tenant-vs-multi-tenant)
@@ -149,7 +150,7 @@ the view stamps for you:
 <h1>Posts ({{ total }})</h1>
 {% for post in object_list %}
   <article>
-    <h2><a href="/posts/{{ post.id }}">{{ post.title }}</a></h2>
+    <h2><a href="{{ url(name='post-detail', id=post.id) }}">{{ post.title }}</a></h2>
     <p>{{ post.body }}</p>
   </article>
 {% endfor %}
@@ -158,6 +159,8 @@ the view stamps for you:
 page {{ page }} / {{ total_pages }}
 {% if has_next %}<a href="?page={{ page + 1 }}">next →</a>{% endif %}
 ```
+
+`post-detail` is a route name; see [Links between pages](#links-between-pages-named-urls).
 
 `?page=`, `?status=` and `?search=` work the same as on a ViewSet list — the
 difference is purely that the result is a rendered page rather than a JSON
@@ -334,6 +337,99 @@ let app = axum::Router::new()
     .merge(UpdateView::for_model(Post::SCHEMA, &["title", "body"]).permissions_for_model().success_url("/posts").tenant_router("/posts", tera.clone()))
     .merge(DeleteView::for_model(Post::SCHEMA).permissions_for_model().success_url("/posts").tenant_router("/posts", tera));
 ```
+
+---
+
+## Links between pages: named URLs
+
+The pages of a model link to each other: the list to each row, a row to its
+edit and delete pages, a saved form to the new row. Give each page a name once
+with `register_url!`, next to the views, and build every link from the name.
+Change a prefix and every link follows. [URL names & reverse](urls.md) has the
+full API.
+
+```rust
+use rustango::register_url;
+
+register_url!("post-list", "/posts");
+register_url!("post-create", "/posts/new");
+register_url!("post-detail", "/posts/{id}");
+register_url!("post-update", "/posts/{id}/edit");
+register_url!("post-delete", "/posts/{id}/delete");
+```
+
+`register_url!` only names a pattern; it does not mount a route. Keep the
+patterns equal to the prefix you pass to `.router(...)`.
+
+**In templates**, `url(name=..., <param>=...)` builds the link. `html_tera()`
+has the function already. The list page:
+
+```html
+<a href="{{ url(name='post-create') }}">New post</a>
+{% for post in object_list %}
+  <a href="{{ url(name='post-detail', id=post.id) }}">{{ post.title }}</a>
+{% endfor %}
+```
+
+The detail page and the delete confirmation:
+
+```html
+<a href="{{ url(name='post-update', id=object.id) }}">Edit</a>
+<a href="{{ url(name='post-delete', id=object.id) }}">Delete</a>
+<a href="{{ url(name='post-list') }}">All posts</a>
+```
+
+```html
+<form method="post">
+  {{ csrf_input | safe }}
+  <p>Delete "{{ object.title }}"?</p>
+  <button>Delete</button>
+  <a href="{{ url(name='post-detail', id=object.id) }}">Cancel</a>
+</form>
+```
+
+**After a save**, `success_url` takes a name too. A create can send the browser
+to the new row's page:
+
+```rust
+CreateView::for_model(Post::SCHEMA, &["title", "body", "author_id"])
+    .success_url("post-detail")    // /posts/<the new id>
+    .permissions_for_model()
+    .tenant_router("/posts", tera.clone());
+UpdateView::for_model(Post::SCHEMA, &["title", "body"])
+    .success_url("post-detail")    // back to the edited post
+    .permissions_for_model()
+    .tenant_router("/posts", tera.clone());
+DeleteView::for_model(Post::SCHEMA)
+    .success_url("post-list")
+    .permissions_for_model()
+    .tenant_router("/posts", tera);
+```
+
+How `success_url` is read:
+
+- A same-site path (`/posts`, `/posts/{pk}`) is used as a path, as before.
+  Anything else is a route name.
+- The name's params are filled from the row. `{pk}` is the primary key, and so
+  is `{id}` (or the `id` field, when the model has one). Any other `{field}`
+  takes that field's value from the saved row, on a create only: after an
+  update or a delete only the primary key is known.
+- Values are percent-encoded, so a `/` in a value stays in its segment.
+- Under `tenant_router`, a name gives its registered pattern as is: no
+  tenant prefix is added. That fits host and subdomain tenancy. With
+  path-prefix tenancy, use a relative path such as `./{pk}` instead.
+
+Errors fail closed. The browser never gets a raw name as its `Location`:
+
+| Problem | Found | Result |
+|---|---|---|
+| The name is not registered (a typo, or an off-site URL such as `https://…`) | when the router is built | panic naming the view and the name |
+| A param matches no field (`{slug}` on a model without `slug`) | when the router is built | panic |
+| A param other than `{pk}` / `{id}` on `UpdateView` or `DeleteView` | when the router is built | panic |
+| A param is empty (NULL) on the saved row | after the insert | logged 500, no `Location`; the row is saved |
+| A filled URL leaves the site (a `{*rest}` value that starts with `/`) | after the write | logged 500, no `Location` |
+| A name with params on a model with a composite primary key | when the router is built | panic |
+| A bad `url(...)` call in a template (unknown name, missing param) | when the page renders | logged 500 |
 
 ---
 

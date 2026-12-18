@@ -21,7 +21,7 @@ acepta indistintamente un nombre o una ruta ya formada.
 ## Tabla de contenidos
 - [Registrar una URL con nombre](#registrar-una-url-con-nombre)
 - [Reverse en Rust](#reverse-en-rust) · [Reverse en templates](#reverse-en-templates)
-- [Redirigir por nombre](#redirigir-por-nombre) · [Namespacing](#namespacing)
+- [Redirigir por nombre](#redirigir-por-nombre) · [Con vistas de template](#con-vistas-de-template) · [Namespacing](#namespacing)
 - [Inspeccionar el mapa de URLs](#inspeccionar-el-mapa-de-urls) · [Errores](#errores)
 - [Patrones regex y de ruta tipados](#patrones-regex-y-de-ruta-tipados) · [Notas y límites](#notas-y-límites)
 
@@ -148,6 +148,25 @@ devuelve un simple `302`.)
 propósito a una URL absoluta, compruébala con
 `rustango::http::urls::url_has_allowed_host_and_scheme(url, &allowed_hosts, require_https)`
 y pásala directamente a `redirect`.
+
+---
+
+## Con vistas de template
+
+`CreateView`, `UpdateView` y `DeleteView` aceptan un nombre de ruta como
+`success_url`, leído como `resolve_url` lee un valor: una ruta del mismo sitio
+sigue siendo una ruta, y todo lo demás es un nombre. `.success_url("post-detail")`
+en un `CreateView` lleva al navegador a la página de la fila nueva. Los `{pk}` e
+`{id}` del nombre toman la clave primaria de la fila, y cualquier otro `{campo}`
+toma el valor de ese campo en la fila guardada (solo al crear; después de una
+edición o un borrado solo se conoce la clave).
+
+Un nombre sin registrar, una URL externa o un parámetro que la vista no puede
+rellenar detiene la construcción del router con un panic. Un parámetro NULL en
+la fila guardada da un 500 registrado. El navegador nunca recibe un nombre sin
+resolver como `Location`. Los templates enlazan con `url(...)` como arriba.
+[Vistas HTML](html-views.md#enlaces-entre-páginas-urls-con-nombre) muestra el
+ejemplo completo.
 
 ---
 

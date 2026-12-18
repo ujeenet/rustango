@@ -42,6 +42,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Docs: the pool types and their defaults (database tuning), the error format reference with a custom renderer, before/after snippets in UPGRADING, and a benchmarks section for 0.96.0 and 0.97.0 against Laravel for Rust 0.4.0.
 - Runtime models (`dyn_models`, in `batteries`): `DynModel` reflects a table, or checks a `DynModelSpec` against it, and runs the ORM on it: `DynQuerySet` lookups, strict `DynRow`s, typed JSON writes, `viewset`. `DynRouter` serves tables a resolver allows (`DynTables`, `DynSpecs`), with one 404 for refused names; it checks the caller (`DynAccess`) before resolving. Schema-mode tenants are always schema-qualified; every call checks its pool. REST writes refuse unknown keys, and a fractional decimal is sent as a string.
 - JSON rows read a PostgreSQL `timestamp` as UTC and a MySQL unsigned integer in its field's type, instead of `null`.
+- `CreateView`, `UpdateView` and `DeleteView` take a `register_url!` name as `success_url`: `.success_url("post-detail")` fills `{id}` / `{pk}` with the row's key and, on a create, `{field}` from the saved row. An unknown name refuses to mount.
 
 ### Changed
 
