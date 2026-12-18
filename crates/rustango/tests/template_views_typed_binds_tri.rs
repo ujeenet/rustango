@@ -153,6 +153,8 @@ rustango::register_url!("tvnamed-event", "/events/{id}");
 rustango::register_url!("tvnamed-event-edit", "/events/{pk}/edit");
 rustango::register_url!("tvnamed-event-note", "/notes/{note}");
 rustango::register_url!("tvnamed-tag", "/tags/{code}");
+rustango::register_url!("tvnamed-rest", "/{*note}");
+rustango::register_url!("tvnamed-doc", "/docs/{id}");
 
 const CSRF: &str = "tv1915-csrf-token-tv1915-csrf-token-tv1915x";
 const UUID_A: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
@@ -366,6 +368,20 @@ fn named_app(pool: &Pool, t: Arc<Tera>) -> axum::Router {
                 .router("/ntags", t.clone(), pool.clone()),
         )
         .merge(
+            CreateView::for_model(Event::SCHEMA, EVENT_FIELDS)
+                .allow_anonymous()
+                .template("form.html")
+                .success_url("tvnamed-rest")
+                .router("/wevents", t.clone(), pool.clone()),
+        )
+        .merge(
+            CreateView::for_model(Doc::SCHEMA, &["name"])
+                .allow_anonymous()
+                .template("form.html")
+                .success_url("tvnamed-doc")
+                .router("/ndocs", t.clone(), pool.clone()),
+        )
+        .merge(
             ListView::for_model(Event::SCHEMA)
                 .allow_anonymous()
                 .template("links.html")
@@ -433,6 +449,21 @@ async fn success_url_by_name_fills_from_the_row(pool: &Pool) {
         "a NULL param: {to}"
     );
     assert_eq!(to, "", "no Location on a 500");
+}
+
+/// A filled name never leaves the site; a uuid key fills `{id}`.
+async fn success_url_by_name_stays_on_the_site(pool: &Pool) {
+    let evil = format!("{}&note=%2Fevil.example%2Fx", form("2026-10-06", 3, false));
+    let (status, to) = post_location(pool, "/wevents/new", &evil).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "off-site: {to}");
+    assert_eq!(to, "", "no Location to another host");
+    let ok = format!("{}&note=a%2Fb", form("2026-10-07", 3, false));
+    let (status, to) = post_location(pool, "/wevents/new", &ok).await;
+    assert_eq!((status, to.as_str()), (StatusCode::SEE_OTHER, "/a/b"));
+    let (status, to) = post_location(pool, "/ndocs/new", "name=d").await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{to}");
+    let doc = Doc::objects().fetch(pool).await.expect("docs").remove(0);
+    assert_eq!(to, format!("/docs/{}", doc.id.get().expect("uuid pk")));
 }
 
 /// An unregistered name, or a param an update cannot fill, refuses to mount.
@@ -1220,6 +1251,7 @@ tri_dialect_test! {
         create_view_writes_natural_and_v7_pks,
         create_view_fills_typed_placeholders,
         success_url_by_name_fills_from_the_row,
+        success_url_by_name_stays_on_the_site,
         a_bad_success_url_name_refuses_to_mount,
         list_template_links_rows_by_name,
     ],

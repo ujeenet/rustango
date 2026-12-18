@@ -419,6 +419,10 @@ Cómo se lee `success_url`:
   después de una edición o un borrado solo se conoce la clave primaria.
 - Los valores se codifican con porcentajes, así que una `/` en un valor se queda
   en su segmento.
+- Con `tenant_router`, un nombre da su patrón registrado tal cual: no se añade
+  ningún prefijo de inquilino. Eso encaja con la resolución por host o
+  subdominio. Con prefijo de ruta, usa en su lugar una ruta relativa como
+  `./{pk}`.
 
 Los errores fallan en modo cerrado. El navegador nunca recibe un nombre sin
 resolver como `Location`:
@@ -429,6 +433,8 @@ resolver como `Location`:
 | Un parámetro no coincide con ningún campo (`{slug}` en un modelo sin `slug`) | al construir el router | panic |
 | Un parámetro distinto de `{pk}` / `{id}` en `UpdateView` o `DeleteView` | al construir el router | panic |
 | Un parámetro está vacío (NULL) en la fila guardada | después del insert | 500 registrado, sin `Location`; la fila queda guardada |
+| La URL rellenada sale del sitio (un valor `{*rest}` que empieza por `/`) | después de la escritura | 500 registrado, sin `Location` |
+| Un nombre con parámetros en un modelo con clave primaria compuesta | al construir el router | panic |
 | Una llamada `url(...)` incorrecta en un template (nombre desconocido, falta un parámetro) | al renderizar la página | 500 registrado |
 
 ---

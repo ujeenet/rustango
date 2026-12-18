@@ -634,11 +634,11 @@ fn substitute(
         if wildcard {
             let segments: Vec<String> = value
                 .split('/')
-                .map(crate::http::url_codec::url_encode)
+                .map(crate::http::url_codec::encode_segment)
                 .collect();
             out.push_str(&segments.join("/"));
         } else {
-            out.push_str(&crate::http::url_codec::url_encode(value));
+            out.push_str(&crate::http::url_codec::encode_segment(value));
         }
         used.insert(key.to_owned());
     }

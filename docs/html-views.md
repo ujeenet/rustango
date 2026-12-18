@@ -415,6 +415,9 @@ How `success_url` is read:
   takes that field's value from the saved row, on a create only: after an
   update or a delete only the primary key is known.
 - Values are percent-encoded, so a `/` in a value stays in its segment.
+- Under `tenant_router`, a name gives its registered pattern as is: no
+  tenant prefix is added. That fits host and subdomain tenancy. With
+  path-prefix tenancy, use a relative path such as `./{pk}` instead.
 
 Errors fail closed. The browser never gets a raw name as its `Location`:
 
@@ -424,6 +427,8 @@ Errors fail closed. The browser never gets a raw name as its `Location`:
 | A param matches no field (`{slug}` on a model without `slug`) | when the router is built | panic |
 | A param other than `{pk}` / `{id}` on `UpdateView` or `DeleteView` | when the router is built | panic |
 | A param is empty (NULL) on the saved row | after the insert | logged 500, no `Location`; the row is saved |
+| A filled URL leaves the site (a `{*rest}` value that starts with `/`) | after the write | logged 500, no `Location` |
+| A name with params on a model with a composite primary key | when the router is built | panic |
 | A bad `url(...)` call in a template (unknown name, missing param) | when the page renders | logged 500 |
 
 ---

@@ -255,8 +255,13 @@ pub fn resolve_url(
 }
 
 /// `spec` as a same-site URL, or `None` when [`resolve_url`] reads it as a
-/// route name; an off-site URL is never same-site.
+/// route name; an off-site URL is never same-site. This check wins: an
+/// absolute URL passes only through `url_has_allowed_host_and_scheme`, by hand.
 pub(crate) fn same_site_url(spec: &str) -> Option<String> {
+    // A control character breaks `Location` or leaves as `//host`.
+    if spec.chars().any(char::is_control) {
+        return None;
+    }
     if spec.starts_with("./") || spec.starts_with("../") {
         return Some(spec.to_owned());
     }

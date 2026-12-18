@@ -414,6 +414,9 @@ So wird `success_url` gelesen:
   nur bei einem Create: nach einem Update oder Delete ist nur der Primärschlüssel
   bekannt.
 - Werte werden prozentkodiert, ein `/` in einem Wert bleibt also in seinem Segment.
+- Unter `tenant_router` ergibt ein Name sein registriertes Muster unverändert:
+  Es wird kein Tenant-Präfix ergänzt. Das passt zu Host- und Subdomain-Tenancy.
+  Bei Pfadpräfix-Tenancy nimm stattdessen einen relativen Pfad wie `./{pk}`.
 
 Fehler schlagen geschlossen fehl. Der Browser bekommt nie einen rohen Namen als
 `Location`:
@@ -424,6 +427,8 @@ Fehler schlagen geschlossen fehl. Der Browser bekommt nie einen rohen Namen als
 | Ein Parameter passt zu keinem Feld (`{slug}` bei einem Modell ohne `slug`) | beim Bauen des Routers | Panic |
 | Ein anderer Parameter als `{pk}` / `{id}` bei `UpdateView` oder `DeleteView` | beim Bauen des Routers | Panic |
 | Ein Parameter ist in der gespeicherten Zeile leer (NULL) | nach dem Insert | geloggter 500, keine `Location`; die Zeile ist gespeichert |
+| Die gefüllte URL verlässt die Site (ein `{*rest}`-Wert, der mit `/` beginnt) | nach dem Schreiben | geloggter 500, keine `Location` |
+| Ein Name mit Parametern bei einem Modell mit zusammengesetztem Primärschlüssel | beim Bauen des Routers | Panic |
 | Ein fehlerhafter `url(...)`-Aufruf im Template (unbekannter Name, fehlender Parameter) | beim Rendern | geloggter 500 |
 
 ---

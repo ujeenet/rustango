@@ -420,6 +420,10 @@ Comment `success_url` est lu :
   primaire est connue.
 - Les valeurs sont encodées en pourcentage : un `/` dans une valeur reste dans
   son segment.
+- Sous `tenant_router`, un nom donne son motif enregistré tel quel : aucun
+  préfixe de locataire n'est ajouté. Cela convient à la résolution par hôte ou
+  sous-domaine. Avec un préfixe de chemin, utilisez plutôt un chemin relatif
+  comme `./{pk}`.
 
 Les erreurs échouent en mode fermé. Le navigateur ne reçoit jamais un nom brut
 comme `Location` :
@@ -430,6 +434,8 @@ comme `Location` :
 | Un paramètre ne correspond à aucun champ (`{slug}` sur un modèle sans `slug`) | à la construction du routeur | panic |
 | Un paramètre autre que `{pk}` / `{id}` sur `UpdateView` ou `DeleteView` | à la construction du routeur | panic |
 | Un paramètre est vide (NULL) dans la ligne enregistrée | après l'insertion | 500 journalisé, sans `Location` ; la ligne est enregistrée |
+| L'URL remplie quitte le site (une valeur `{*rest}` qui commence par `/`) | après l'écriture | 500 journalisé, sans `Location` |
+| Un nom avec paramètres sur un modèle à clé primaire composite | à la construction du routeur | panic |
 | Un appel `url(...)` invalide dans un template (nom inconnu, paramètre manquant) | au rendu de la page | 500 journalisé |
 
 ---

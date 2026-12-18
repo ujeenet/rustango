@@ -2594,8 +2594,14 @@ impl SuccessTarget {
     /// On a name no `register_url!` holds, or a param the view cannot fill:
     /// after an update or delete (`pk_only`) only the primary key is known.
     fn new(spec: &str, schema: &'static ModelSchema, view: &str, pk_only: bool) -> Self {
-        if crate::http::shortcuts::same_site_url(spec).is_some() {
-            return Self::Path(spec.to_owned());
+        if let Some(path) = crate::http::shortcuts::same_site_url(spec) {
+            // `{id}` is the key there too, as on a name.
+            let id_is_pk = placeholder_field(schema, "id").is_some_and(|f| f.primary_key);
+            return Self::Path(if pk_only && id_is_pk {
+                path.replace("{id}", "{pk}")
+            } else {
+                path
+            });
         }
         let keys = crate::http::urls::route_params(spec)
             .unwrap_or_else(|e| panic!("{view} success_url `{spec}` is no same-site path: {e}"));
@@ -2617,9 +2623,10 @@ impl SuccessTarget {
                 (key, field)
             })
             .collect();
+        let pks = schema.fields.iter().filter(|f| f.primary_key).count();
         assert!(
-            params.is_empty() || schema.primary_key().is_some(),
-            "{view} success_url `{spec}` needs a primary key on `{}` to fill its params",
+            params.is_empty() || pks == 1,
+            "{view} success_url `{spec}` needs one primary key column on `{}` to fill its params",
             schema.table
         );
         Self::Route {
@@ -2640,27 +2647,29 @@ impl SuccessTarget {
     }
 
     /// The URL with each param's value; a route reverses (and encodes) them.
+    /// A value that turns it off-site (a `{*rest}` of `/evil.example`) is an error.
     fn fill(&self, values: &[(&str, String)]) -> Result<String, String> {
-        match self {
+        let url = match self {
             Self::Path(t) => {
                 let mut out = t.clone();
                 for (name, v) in values {
-                    let encoded = crate::http::url_codec::url_encode(v);
+                    let encoded = crate::http::url_codec::encode_segment(v);
                     out = out.replace(&format!("{{{name}}}"), &encoded);
                 }
-                Ok(out)
+                out
             }
             Self::Route { name, .. } => {
                 let params = values.iter().map(|(k, v)| (*k, v.clone())).collect();
-                crate::http::urls::reverse(name, &params).map_err(|e| e.to_string())
+                crate::http::urls::reverse(name, &params).map_err(|e| e.to_string())?
             }
-        }
+        };
+        same_site(url)
     }
 
     /// The redirect after an update or delete, where only the PK is known.
     fn after_write(&self, pk: &str) -> Response {
         let url = match self {
-            Self::Path(t) => Ok(substitute_pk(t, pk)),
+            Self::Path(t) => same_site(substitute_pk(t, pk)),
             Self::Route { params, .. } => {
                 let values: Vec<_> = params.iter().map(|(k, _)| (*k, pk.to_owned())).collect();
                 self.fill(&values)
@@ -2671,6 +2680,12 @@ impl SuccessTarget {
             Err(e) => template_error(&format!("success_url: {e}")),
         }
     }
+}
+
+/// `url` when it stays on this site; the last check before a `Location`.
+fn same_site(url: String) -> Result<String, String> {
+    crate::http::shortcuts::same_site_url(&url)
+        .ok_or_else(|| format!("`{url}` is not a same-site URL"))
 }
 
 /// The field a `success_url` `{name}` reads: `{pk}` is the primary key, and so
@@ -6642,9 +6657,74 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "no URL registered")]
+    #[should_panic(expected = "is no same-site path: no URL registered")]
     fn success_target_refuses_an_off_site_url() {
+        assert!(crate::http::shortcuts::same_site_url("//evil.example/x").is_none());
         SuccessTarget::new("//evil.example/x", schema_two_fields(), "CreateView", false);
+    }
+
+    /// A control character after `./` would panic `Redirect::to` on every POST.
+    #[test]
+    #[should_panic(expected = "is no same-site path")]
+    fn success_target_refuses_a_control_character() {
+        assert!(crate::http::shortcuts::same_site_url("./\tx").is_none());
+        SuccessTarget::new("./\tx", schema_two_fields(), "UpdateView", true);
+    }
+
+    crate::register_url!("__test_tv_rest", "/{*title}");
+
+    /// A catch-all value that starts with `/` would leave the site.
+    #[test]
+    fn a_filled_url_that_leaves_the_site_is_an_error() {
+        let s = schema_two_fields();
+        let t = SuccessTarget::new("__test_tv_rest", s, "CreateView", false);
+        let err = t
+            .fill(&[("title", "/evil.example/x".to_owned())])
+            .unwrap_err();
+        assert!(err.contains("not a same-site URL"), "{err}");
+        assert_eq!(t.fill(&[("title", "a/b".to_owned())]).unwrap(), "/a/b");
+    }
+
+    /// An all-dot value is no dot segment.
+    #[test]
+    fn a_dot_value_stays_one_segment() {
+        let s = schema_two_fields();
+        let path = SuccessTarget::new("/p/{title}", s, "CreateView", false);
+        assert_eq!(
+            path.fill(&[("title", "..".to_owned())]).unwrap(),
+            "/p/%2E%2E"
+        );
+        let route = SuccessTarget::new("__test_tv_post_title", s, "CreateView", false);
+        let values = [("pk", "1".to_owned()), ("title", ".".to_owned())];
+        assert_eq!(route.fill(&values).unwrap(), "/p/1/%2E");
+        let resp = SuccessTarget::new("/p/{pk}", s, "UpdateView", true).after_write("..");
+        assert_eq!(resp.headers()["location"], "/p/%2E%2E");
+    }
+
+    /// `{id}` in an update path is the key, as on a name.
+    #[test]
+    fn update_path_fills_id_with_the_pk() {
+        let t = SuccessTarget::new("/p/{id}/edit", schema_two_fields(), "UpdateView", true);
+        assert_eq!(t.after_write("7").headers()["location"], "/p/7/edit");
+    }
+
+    /// A name's params need exactly one key column.
+    #[test]
+    #[should_panic(expected = "needs one primary key column")]
+    fn success_target_refuses_a_composite_key() {
+        let s = schema_two_fields();
+        let mut fields = s.fields.to_vec();
+        fields[1].primary_key = true;
+        let fields: &'static [FieldSchema] = Box::leak(fields.into_boxed_slice());
+        let two: &'static ModelSchema = Box::leak(Box::new(ModelSchema { fields, ..*s }));
+        SuccessTarget::new("__test_tv_post", two, "UpdateView", true);
+    }
+
+    /// The stored path is the checked one, trimmed.
+    #[test]
+    fn success_target_stores_the_checked_path() {
+        let t = SuccessTarget::new(" /posts ", schema_two_fields(), "CreateView", false);
+        assert!(matches!(t, SuccessTarget::Path(ref p) if p == "/posts"));
     }
 
     /// After an update only the URL's PK is known.
