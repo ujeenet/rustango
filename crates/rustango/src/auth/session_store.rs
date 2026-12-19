@@ -95,6 +95,11 @@ impl Generation {
             .unwrap_or_default()
     }
 
+    /// A stored generation row; 0 while there is none.
+    fn of(raw: Option<&str>) -> Self {
+        raw.map(Self::parse).unwrap_or_default()
+    }
+
     /// `true` when session `id`, carrying `mark`, is still live.
     fn admits(&self, id: &str, mark: &AuthMark) -> bool {
         mark.gen == self.gen || self.keep.as_deref() == Some(id)
@@ -260,6 +265,42 @@ pub struct SessionStore {
     cache: BoxedCache,
     space: crate::cache::keyspace::KeySpace,
     ttl: Arc<Duration>,
+    owners: Arc<OwnerHints>,
+}
+
+/// Most [`OwnerHints`] kept; past it they start over.
+const MAX_OWNER_HINTS: usize = 16_384;
+
+/// Session key to its user, so a load reads the user's generation in the
+/// same round trip. Only a guess: a missing or wrong one costs a second read.
+#[derive(Default)]
+struct OwnerHints(std::sync::Mutex<HashMap<String, String>>);
+
+impl OwnerHints {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn get(&self, key: &str) -> Option<String> {
+        self.map().get(key).cloned()
+    }
+
+    fn put(&self, key: String, user: &str) {
+        let mut map = self.map();
+        if map.get(&key).is_some_and(|u| u == user) {
+            return;
+        }
+        if map.len() >= MAX_OWNER_HINTS {
+            map.clear();
+        }
+        map.insert(key, user.to_owned());
+    }
+
+    fn forget(&self, key: &str) {
+        self.map().remove(key);
+    }
 }
 
 impl SessionStore {
@@ -269,6 +310,7 @@ impl SessionStore {
             cache,
             space: crate::cache::keyspace::KeySpace::Global,
             ttl: Arc::new(Duration::from_secs(DEFAULT_TTL_SECS)),
+            owners: Arc::default(),
         }
     }
 
@@ -336,7 +378,19 @@ impl SessionStore {
         if id.contains(':') {
             return Ok(None);
         }
-        let Some(raw) = self.cache.get(&self.cache_key(id)).await? else {
+        let key = self.cache_key(id);
+        let hint = self.owners.get(&key);
+        let (raw, hinted_gen) = match &hint {
+            // The session and its user's generation in one round trip.
+            Some(user) => {
+                let gen_key = self.user_key("gen", user);
+                let mut got = self.cache.get_many(&[&key, &gen_key]).await?;
+                (got.remove(&key), Some(got.remove(&gen_key)))
+            }
+            None => (self.cache.get(&key).await?, None),
+        };
+        let Some(raw) = raw else {
+            self.owners.forget(&key);
             return Ok(None);
         };
         let mut session: Session = match serde_json::from_str(&raw) {
@@ -345,7 +399,13 @@ impl SessionStore {
         };
         let mut gen = None;
         if let Some(mark) = session.get::<AuthMark>(AUTH_KEY) {
-            let g = self.generation(&mark.user).await?;
+            let g = match hinted_gen {
+                Some(raw) if hint.as_deref() == Some(mark.user.as_str()) => {
+                    Generation::of(raw.as_deref())
+                }
+                _ => self.generation(&mark.user).await?,
+            };
+            self.owners.put(key, &mark.user);
             if !g.admits(id, &mark) {
                 return Ok(None);
             }
@@ -393,6 +453,7 @@ impl SessionStore {
             },
         );
         let id = self.save(&session).await?;
+        self.owners.put(self.cache_key(&id), user);
         let mut index = self.live_index(user).await?;
         index.push(IndexEntry { id: id.clone(), at });
         // Oldest first: a client that never logs out cannot grow it without end.
@@ -456,6 +517,7 @@ impl SessionStore {
         }
         self.destroy(old).await?;
         if let Some(user) = session.user() {
+            self.owners.put(self.cache_key(&id), user.as_str());
             let mut index = self.read_index(user.as_str()).await?;
             if let Some(e) = index.iter_mut().find(|e| e.id == old) {
                 e.id.clone_from(&id);
@@ -560,12 +622,8 @@ impl SessionStore {
 
     /// The user's revocation generation; 0 until the first `revoke_all`.
     async fn generation(&self, user: &str) -> Result<Generation, SessionError> {
-        Ok(self
-            .cache
-            .get(&self.user_key("gen", user))
-            .await?
-            .map(|v| Generation::parse(&v))
-            .unwrap_or_default())
+        let raw = self.cache.get(&self.user_key("gen", user)).await?;
+        Ok(Generation::of(raw.as_deref()))
     }
 
     async fn read_index(&self, user: &str) -> Result<Vec<IndexEntry>, SessionError> {
@@ -623,7 +681,9 @@ impl SessionStore {
     /// # Errors
     /// A cache error.
     pub async fn destroy(&self, id: &str) -> Result<(), SessionError> {
-        self.cache.delete(&self.cache_key(id)).await?;
+        let key = self.cache_key(id);
+        self.cache.delete(&key).await?;
+        self.owners.forget(&key);
         Ok(())
     }
 

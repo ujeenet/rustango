@@ -295,7 +295,7 @@ pub trait SecurityHeadersRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> SecurityHeadersRouterExt for Router<S> {
     fn security_headers(self, layer: SecurityHeadersLayer) -> Self {
-        self.layer(OwnHeaders(Arc::new(own_headers(&layer))))
+        self.layer(OwnHeaders::from(layer))
     }
 }
 
@@ -303,7 +303,13 @@ type HeaderList = Arc<Vec<(HeaderName, HeaderValue)>>;
 
 /// The tower layer behind [`SecurityHeadersRouterExt::security_headers`].
 #[derive(Clone)]
-struct OwnHeaders(HeaderList);
+pub(crate) struct OwnHeaders(HeaderList);
+
+impl From<SecurityHeadersLayer> for OwnHeaders {
+    fn from(layer: SecurityHeadersLayer) -> Self {
+        Self(Arc::new(own_headers(&layer)))
+    }
+}
 
 impl<S> tower::Layer<S> for OwnHeaders {
     type Service = OwnHeadersService<S>;
@@ -316,7 +322,7 @@ impl<S> tower::Layer<S> for OwnHeaders {
 }
 
 #[derive(Clone)]
-struct OwnHeadersService<S> {
+pub(crate) struct OwnHeadersService<S> {
     inner: S,
     own: HeaderList,
 }

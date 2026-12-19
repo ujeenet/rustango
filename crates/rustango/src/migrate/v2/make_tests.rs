@@ -286,6 +286,74 @@ fn after_adopt_the_models_match() {
     }
 }
 
+/// `rustango_users` as a v1 chain creates it, and `mk_note` with an FK to
+/// it; `also` adds an FK to that framework table too.
+fn users_and_note(also: Option<&str>, fk_ty: &str) -> SchemaSnapshot {
+    let fk = |col: &str, to: &str| {
+        field(
+            col,
+            fk_ty,
+            json!({"fk": {"kind": "fk", "to": to, "on": "id", "on_delete": "CASCADE"}}),
+        )
+    };
+    let mut note = vec![id(), fk("owner_id", "rustango_users")];
+    note.extend(also.map(|to| fk("extra_id", to)));
+    serde_json::from_value(json!({"tables": [
+        {"name": "rustango_users", "model": "User", "fields": [id(),
+            field("email", "string", json!({"max_length": 100, "unique": true})),
+            field("active", "bool", json!({}))]},
+        {"name": "mk_note", "model": "MkNote", "fields": note},
+    ]}))
+    .unwrap()
+}
+
+/// After `adopt`, an FK to a framework table plans nothing; a new framework
+/// FK target plans just its extern; a retyped one is refused.
+fn adopted_framework_fks(b: Backend, tenancy: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    crate::migrate::make::make_migrations_from(&dir, &users_and_note(None, "i64"), None).unwrap();
+    super::super::adopt::adopt(&dir, b).unwrap();
+    let one = MakeOptions {
+        backends: vec![b],
+        tenancy,
+        ..MakeOptions::default()
+    };
+    let check = MakeOptions {
+        dry_run: true,
+        ..one.clone()
+    };
+    let made = make(&dir, &dir, &users_and_note(None, "i64"), &check).unwrap();
+    assert!(made.is_none(), "{b:?}: {:?}", made.map(|m| m.lines));
+    let e = make(&dir, &dir, &users_and_note(None, "i32"), &check).unwrap_err();
+    assert_eq!(e.code, Code::State, "{e}");
+    assert!(e.msg.contains("rustango_users.id"), "{e}");
+    let more = users_and_note(Some("rustango_roles"), "i64");
+    let made = make(&dir, &dir, &more, &one).unwrap().unwrap();
+    let externs: Vec<&String> = made
+        .lines
+        .iter()
+        .filter(|l| l.contains("extern_table"))
+        .collect();
+    assert_eq!(externs, ["+ extern_table rustango_roles"], "{b:?}");
+    let made = make(&dir, &dir, &more, &one).unwrap();
+    assert!(made.is_none(), "{b:?}: {:?}", made.map(|m| m.lines));
+}
+
+#[test]
+fn after_adopt_a_framework_fk_plans_nothing() {
+    for b in [Backend::Postgres, Backend::Mysql, Backend::Sqlite] {
+        adopted_framework_fks(b, false);
+    }
+}
+
+/// The reported shape: SQLite, database-mode tenancy, a tenant model with
+/// an FK to `rustango_users`.
+#[test]
+fn after_adopt_a_framework_fk_plans_nothing_under_tenancy() {
+    adopted_framework_fks(Backend::Sqlite, true);
+}
+
 #[test]
 fn a_drop_and_an_add_of_one_type_needs_rename_or_no_rename() {
     let tmp = tempfile::tempdir().unwrap();
