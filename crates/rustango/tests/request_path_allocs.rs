@@ -273,7 +273,7 @@ fn the_cli_stack_with_gates_allocation_budget() {
     let (stack, stack_bytes) = request_cost(&served, &rt, "/plaintext", &headers);
     let (extra, extra_bytes) = (stack - bare, stack_bytes - bare_bytes);
     assert!(
-        extra <= 999,
+        extra <= 36,
         "the Cli stack with gates allocated {extra} times ({extra_bytes} bytes) per request"
     );
 }
@@ -296,7 +296,7 @@ fn the_cli_stack_with_settings_allocation_budget() {
     let (stack, stack_bytes) = request_cost(&served, &rt, "/plaintext", &headers);
     let (extra, extra_bytes) = (stack - bare, stack_bytes - bare_bytes);
     assert!(
-        extra <= 999,
+        extra <= 110,
         "the Cli stack with settings allocated {extra} times ({extra_bytes} bytes) per request"
     );
 }
@@ -335,7 +335,7 @@ fn the_tenancy_stack_allocation_budget() {
     });
     let (cost, bytes) = request_cost(&app, &rt, "/health", &[("host", "localhost")]);
     assert!(
-        cost <= 9999,
+        cost <= 145,
         "a tenancy apex request allocated {cost} times ({bytes} bytes)"
     );
 }
