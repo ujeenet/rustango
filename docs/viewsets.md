@@ -787,6 +787,25 @@ bool, json or blob column panics at build time rather than failing per request.
 
 `page_size` / `limit` are clamped to `max_page_size` (default 100).
 
+### Paging by hand
+
+A hand-written endpoint or an HTML list can use the same helpers the ViewSet uses. `Paginator` knows only numbers, never rows: you give it the row count and the page size, then run the query yourself with the `limit` and `offset` it works out. A page number that is too small or too big is clamped, so a bad `?page=` never errors.
+
+```rust
+use rustango::api::pagination::{LinkHeaderBuilder, PageInfo, Paginator};
+
+let paginator = Paginator::new(137, 20);             // 137 rows, 20 per page: 7 pages
+let page = paginator.get_page(2);
+let (limit, offset) = (page.limit(), page.offset()); // 20 and 20
+
+// A `Link` header with first, prev, next and last, ready for an API response.
+let link = LinkHeaderBuilder::new("/api/posts")
+    .with_page_info(PageInfo::new(2, 7))
+    .build();
+```
+
+For an HTML pager, `paginator.get_elided_page_range(page.number, 3, 2)` gives the marks for `1 2 … 11 12 13 … 49 50`. For a very large table, `CursorPaginator` pages by a key instead of an offset; you write the `WHERE` yourself.
+
 ---
 
 ## Validation
