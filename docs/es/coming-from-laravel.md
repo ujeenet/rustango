@@ -65,7 +65,7 @@ Rustango también tiene los atajos al estilo Eloquent. Vienen de `use rustango::
 | `Post::count()` / `exists()` | `Post::count(&pool)` / `Post::exists(&pool)` |
 | `Post::pluck('title')` | `Post::pluck::<String>("title", &pool)` |
 | `Post::paginate(15)` | `Post::paginate(page, 15, &pool)`, las filas y el total |
-| `Post::chunk(100, fn)` | `Post::chunk(100, &pool, \|rows\| async move { .. })` |
+| `Post::chunk(100, fn)` | `Post::chunk(100, &pool, \|rows\| async move { Ok(()) })` |
 | `$post->increment('views')` | `post.increment("views", 1, &pool)` |
 | `$post->replicate()` | `post.replicate()` |
 | `$post->fresh()` / `refresh()` | `post.fresh(&pool)` / `post.refresh_from_db(&pool)` |
@@ -96,7 +96,7 @@ Un nombre de columna incorrecto no compila. Una relación nunca se carga sola: `
 | `php artisan migrate` | `manage dbmigrate apply` (motor v2) |
 | `php artisan migrate:rollback` | `manage dbmigrate down` |
 | `php artisan migrate:status` | `manage dbmigrate status` |
-| `php artisan db:seed` | `Cli::seed(\|pool\| ..)`, que se ejecuta en cada arranque de `runserver` |
+| `php artisan db:seed` | `Cli::seed(hook)`, que se ejecuta en cada arranque de `runserver` |
 
 El motor v2 es el motor actual: escribe la migración a partir de tus modelos, la comprueba y rechaza los pasos inseguros, como borrar una tabla a la que otras tablas hacen referencia. Mira [Migraciones (motor v2)](migrations-v2.md). Los verbos antiguos `makemigrations` / `migrate` son del motor v1; mira [Migraciones](migrations.md) y [Pasar al motor v2](migrations-v2-switch.md).
 
@@ -128,6 +128,9 @@ Todos los verbos están en la [referencia de `manage`](manage.md).
 Las plantillas usan [Tera](https://keats.github.io/tera/), un motor al estilo Jinja: `{{ title }}`, `{% for post in object_list %}`, `{% extends "base.html" %}`. La salida se escapa cuando cargas las plantillas con `html_tera_from_glob`. Las [vistas de plantilla](html-views.md) (`ListView`, `DetailView`, `CreateView`, `UpdateView`, `DeleteView`) se encargan de la paginación, el filtrado y los formularios de un modelo:
 
 ```rust
+use rustango::templates::views::ListView;
+use std::sync::Arc;
+
 let tera = rustango::templates::extensions::html_tera_from_glob("templates/**/*")?;
 let app = ListView::for_model(Post::SCHEMA)
     .page_size(20)
@@ -143,7 +146,7 @@ En una plantilla, `{{ url(name='post-detail', id=post.id) }}` es el ayudante `ro
 Un middleware es una capa de tower. Se añade con `router.layer(..)`. Para el código de la aplicación, la forma más corta es `from_fn`:
 
 ```rust
-use axum::middleware::{from_fn, Next};
+use axum::{body::Body, http::{HeaderValue, Request}, middleware::{from_fn, Next}, response::Response};
 
 async fn add_app_version(req: Request<Body>, next: Next) -> Response {
     let mut resp = next.run(req).await;
@@ -183,12 +186,15 @@ El [ejemplo de serializador](why-rustango.md#cuerpos-de-petición-y-validación)
 | Guards (`session`, `sanctum`) | Sesiones, JWT, claves de API y HMAC: [Sesiones](auth-sessions.md), [JWT](auth-jwt.md), [claves de API](auth-api-keys.md) |
 
 ```rust
+use axum::{routing::get, Router};
 use rustango::auth::decorators::login_required;
 
 let app = Router::new()
     .route("/dashboard", get(dash))
     .layer(login_required("/login"));   // anonymous → 302 /login?next=...
 ```
+
+Estos gates necesitan la feature `tenancy`.
 
 Una policy es código; un codename es un dato que puedes cambiar en tiempo de ejecución desde el admin. Una regla por fila como «solo el autor puede editar» necesita un gancho de permiso de objeto. Mira [Decoradores de acceso](auth-decorators.md) y [Seguridad](security.md).
 
@@ -199,7 +205,7 @@ Una policy es código; un codename es un dato que puedes cambiar en tiempo de ej
 | Una clase de job con `handle()` | Un struct que implementa `Job`, con `async fn run` |
 | `PostJob::dispatch($data)` | `queue.dispatch(&WelcomeEmail { to })` |
 | `queue:work` bajo Supervisor | `manage run-workers`, o los mismos workers dentro de `runserver` |
-| `Schedule::call(...)->hourly()` | `Scheduler::new()` y `s.every("name", period, \|\| async { .. })` |
+| `Schedule::call(...)->hourly()` | `Scheduler::new()` y `s.every("name", period, \|\| async { prune().await })` |
 | Tabla de jobs fallidos, `tries` | Reintentos con backoff y un `MAX_ATTEMPTS` por job |
 
 El job, la cola y el planificador se conectan en `Cli`, como en [Por qué Rustango](why-rustango.md#un-job-en-cola-y-el-planificador). El planificador solo tiene `every(period)`; no hay expresiones cron. Mira [Jobs en segundo plano](jobs.md).
@@ -211,7 +217,7 @@ El job, la cola y el planificador se conectan en `Cli`, como en [Por qué Rustan
 | `Mail::to($u)->send(new Welcome)` | `Email::new().to(..).subject(..).body(..).send(&mailer).await?` |
 | `Storage::put($path, $bytes)` | `store.save("avatars/7.png", &bytes).await?` |
 | `Storage::url($path)` | `store.url("avatars/7.png")` |
-| `Cache::remember($k, $ttl, fn)` | `get_or_set(&*cache, "k", \|\| async { .. }, Some(ttl))` |
+| `Cache::remember($k, $ttl, fn)` | `get_or_set(&*cache, "k", \|\| async { compute().await }, Some(ttl))` |
 | `Cache::get` / `put` / `forget` | `cache.get` / `cache.set` / `cache.delete` |
 
 ```rust
@@ -242,7 +248,7 @@ Los secretos quedan fuera de git: pon `RUSTANGO__MAIL__SMTP_PASSWORD` en `.env` 
 | Laravel | Rustango |
 |---|---|
 | `$this->get('/ping')->assertOk()` | `client.get("/ping").send().await` y `assert_eq!(res.status, 200)` |
-| `RefreshDatabase` / `DatabaseTransactions` | `with_rollback(&pool, \|..\| ..)`: las escrituras del test se deshacen |
+| `RefreshDatabase` / `DatabaseTransactions` | `with_rollback!(&pool, \|tx\| { .. })`: las escrituras del test se deshacen |
 | Pest / PHPUnit | `cargo test`, o `cargo nextest run` |
 
 ```rust
