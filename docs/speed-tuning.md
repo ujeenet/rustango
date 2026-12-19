@@ -16,6 +16,7 @@ of the time the database is the limit, not your Rust code.
 - [Measure first](#measure-first)
 - [The allocator: mimalloc](#the-allocator-mimalloc)
 - [The pool: when the database is the limit](#the-pool-when-the-database-is-the-limit)
+- [Ask once, not in a loop](#ask-once-not-in-a-loop)
 - [Worker threads](#worker-threads)
 - [SQLite for development](#sqlite-for-development)
 - [Middleware: what costs, what to keep](#middleware-what-costs-what-to-keep)
@@ -171,6 +172,29 @@ rustango::sql::configure_pools(rustango::sql::PoolTuning::default());
 
 It also turns off SQLite's memory statistics (see the next sections). The
 environment variables still work either way.
+
+## Ask once, not in a loop
+
+You have a list of ids and want the rows. Do not run one query per id. Each
+query is a trip to the database and back.
+
+It is like shopping: take the whole list to the shop once. Do not drive home
+after each tomato.
+
+```rust
+// Slow: 50 ids, 50 trips to the database.
+let mut products = Vec::new();
+for id in &ids {
+    products.extend(Product::objects().where_(Product::id.eq(*id)).fetch(&pool).await?);
+}
+
+// Fast: 50 ids, one trip.
+let products = Product::objects().where_(Product::id.is_in(ids)).fetch(&pool).await?;
+```
+
+The rows may come back in any order: add `.order_by(...)` if it matters. An
+empty list is fine and gives no rows. For related rows, use `select_related` or
+`prefetch_related`: see [the ORM guide](orm.md).
 
 ## Worker threads
 

@@ -16,6 +16,7 @@ messen. Spoiler: Meistens ist die Datenbank die Grenze, nicht Ihr Rust-Code.
 - [Zuerst messen](#zuerst-messen)
 - [Der Allocator: mimalloc](#der-allocator-mimalloc)
 - [Der Pool: wenn die Datenbank die Grenze ist](#der-pool-wenn-die-datenbank-die-grenze-ist)
+- [Einmal fragen, nicht in einer Schleife](#einmal-fragen-nicht-in-einer-schleife)
 - [Worker-Threads](#worker-threads)
 - [SQLite in der Entwicklung](#sqlite-in-der-entwicklung)
 - [Middleware: was kostet, was bleibt](#middleware-was-kostet-was-bleibt)
@@ -181,6 +182,30 @@ rustango::sql::configure_pools(rustango::sql::PoolTuning::default());
 
 Es schaltet auch die Speicherstatistik von SQLite ab (siehe die nächsten
 Abschnitte). Die Umgebungsvariablen wirken so oder so.
+
+## Einmal fragen, nicht in einer Schleife
+
+Du hast eine Liste von IDs und willst die Zeilen dazu. Starte nicht eine
+Abfrage pro ID. Jede Abfrage ist ein Weg zur Datenbank und zurück.
+
+Das ist wie beim Einkaufen: Nimm den ganzen Zettel einmal mit. Fahre nicht nach
+jeder Tomate nach Hause.
+
+```rust
+// Slow: 50 ids, 50 trips to the database.
+let mut products = Vec::new();
+for id in &ids {
+    products.extend(Product::objects().where_(Product::id.eq(*id)).fetch(&pool).await?);
+}
+
+// Fast: 50 ids, one trip.
+let products = Product::objects().where_(Product::id.is_in(ids)).fetch(&pool).await?;
+```
+
+Die Zeilen können in beliebiger Reihenfolge kommen: Nimm `.order_by(...)`, wenn
+sie wichtig ist. Eine leere Liste ist erlaubt und liefert keine Zeilen. Für
+verknüpfte Zeilen nimm `select_related` oder `prefetch_related`: siehe
+[ORM](orm.md).
 
 ## Worker-Threads
 

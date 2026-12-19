@@ -18,6 +18,7 @@ données, pas votre code Rust.
 - [Mesurer d'abord](#mesurer-dabord)
 - [L'allocateur : mimalloc](#lallocateur--mimalloc)
 - [Le pool : quand la base de données est la limite](#le-pool--quand-la-base-de-données-est-la-limite)
+- [Demander une fois, pas dans une boucle](#demander-une-fois-pas-dans-une-boucle)
 - [Les threads workers](#les-threads-workers)
 - [SQLite pour le développement](#sqlite-pour-le-développement)
 - [Middleware : ce qui coûte, ce qu'on garde](#middleware--ce-qui-coûte-ce-quon-garde)
@@ -182,6 +183,30 @@ rustango::sql::configure_pools(rustango::sql::PoolTuning::default());
 
 Cet appel coupe aussi les statistiques mémoire de SQLite (voir les sections
 suivantes). Les variables d'environnement marchent dans tous les cas.
+
+## Demander une fois, pas dans une boucle
+
+Vous avez une liste d'ids et vous voulez les lignes. Ne lancez pas une requête
+par id. Chaque requête est un aller-retour vers la base de données.
+
+C'est comme faire les courses : prenez toute la liste une seule fois. Ne rentrez
+pas chez vous après chaque tomate.
+
+```rust
+// Slow: 50 ids, 50 trips to the database.
+let mut products = Vec::new();
+for id in &ids {
+    products.extend(Product::objects().where_(Product::id.eq(*id)).fetch(&pool).await?);
+}
+
+// Fast: 50 ids, one trip.
+let products = Product::objects().where_(Product::id.is_in(ids)).fetch(&pool).await?;
+```
+
+Les lignes peuvent arriver dans n'importe quel ordre : ajoutez `.order_by(...)`
+si l'ordre compte. Une liste vide est acceptée et ne renvoie aucune ligne. Pour
+les lignes liées, utilisez `select_related` ou `prefetch_related` : voir
+[l'ORM](orm.md).
 
 ## Les threads workers
 

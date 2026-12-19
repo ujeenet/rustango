@@ -477,10 +477,10 @@ impl Notifiable for User {
 let ctx = NotificationContext::new()
     .with_mailer(mailer)
     .with_database(pool.clone(), "user_notifications");
-let result = notify(&user, &Welcome { name: "Alice".into() }, &ctx).await?;
+let result = notify(&user, &Welcome { name: "Alice".into() }, &ctx).await;
 ```
 
-A channel you did not set up in the context is skipped. The database channel inserts into the table you name, with the columns `notifiable_id` (bigint), `type` (text), `data` (JSON) and `created_at`; create that table in your own migration. `notification_id` returning `None` skips it for that user. The broadcast channel calls a function you give to `with_broadcast`; `notifications::slack::webhook_callback(url)` is one for a Slack webhook (needs `http-client`). `notify_many` sends one notification to a list of users. `result.delivered_count()` and `result.no_failures()` tell you what happened.
+A channel without a payload (`None`) is skipped. A payload for a channel you did not set up in the context is reported as failed; the other channels still run. The database channel inserts into the table you name, with the columns `notifiable_id` (bigint), `type` (text), `data` (JSON) and `created_at`; create that table in your own migration. `notification_id` returning `None` skips it for that user. The broadcast channel calls a function you give to `with_broadcast`; `notifications::slack::webhook_callback(url)` is one for a Slack webhook (needs `http-client`). `notify_many` sends one notification to a list of users. `result.delivered_count()` and `result.no_failures()` tell you what happened.
 
 ---
 

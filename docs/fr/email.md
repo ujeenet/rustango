@@ -479,10 +479,10 @@ impl Notifiable for User {
 let ctx = NotificationContext::new()
     .with_mailer(mailer)
     .with_database(pool.clone(), "user_notifications");
-let result = notify(&user, &Welcome { name: "Alice".into() }, &ctx).await?;
+let result = notify(&user, &Welcome { name: "Alice".into() }, &ctx).await;
 ```
 
-Un canal que vous n'avez pas configuré dans le contexte est ignoré. Le canal base de données insère dans la table que vous nommez, avec les colonnes `notifiable_id` (bigint), `type` (text), `data` (JSON) et `created_at` ; créez cette table dans votre propre migration. Si `notification_id` renvoie `None`, il est ignoré pour cet utilisateur. Le canal broadcast appelle une fonction que vous donnez à `with_broadcast` ; `notifications::slack::webhook_callback(url)` en est une pour un webhook Slack (demande `http-client`). `notify_many` envoie une notification à une liste d'utilisateurs. `result.delivered_count()` et `result.no_failures()` vous disent ce qui s'est passé.
+Un canal sans contenu (`None`) est ignoré. Un contenu pour un canal que vous n'avez pas configuré dans le contexte est signalé en échec ; les autres canaux s'exécutent quand même. Le canal base de données insère dans la table que vous nommez, avec les colonnes `notifiable_id` (bigint), `type` (text), `data` (JSON) et `created_at` ; créez cette table dans votre propre migration. Si `notification_id` renvoie `None`, il est ignoré pour cet utilisateur. Le canal broadcast appelle une fonction que vous donnez à `with_broadcast` ; `notifications::slack::webhook_callback(url)` en est une pour un webhook Slack (demande `http-client`). `notify_many` envoie une notification à une liste d'utilisateurs. `result.delivered_count()` et `result.no_failures()` vous disent ce qui s'est passé.
 
 ---
 
