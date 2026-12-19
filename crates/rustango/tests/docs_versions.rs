@@ -429,10 +429,22 @@ mod tests {
 /// false`, so no reader ever pins it.
 const PUBLISHED_CRATES: &[&str] = &["rustango-macros", "cargo-rustango", "rustango"];
 
+/// Add-on crates with a repository and version numbers of their own.
+const ADDON_CRATES: &[&str] = &["rustango-oidc-provider", "rustango-cms"];
+
+#[test]
+fn an_addon_pin_is_not_a_rustango_pin() {
+    let addon = "rustango-oidc-provider = { version = \"0.1\", features = [\"mysql\"] }";
+    assert!(install_pins(addon).is_empty());
+    let own = "rustango = { version = \"0.1\", features = [\"mysql\"] }";
+    assert_eq!(install_pins(own), [(1, "0.1".to_owned())]);
+}
+
 fn install_pins(text: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
-        if !line.contains("rustango") {
+        let name = line.split('=').next().unwrap_or_default().trim();
+        if !line.contains("rustango") || ADDON_CRATES.contains(&name) {
             continue;
         }
         // `rustango = "0.58"` and `rustango = { version = "0.58", … }`,

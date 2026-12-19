@@ -10,14 +10,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Performance
 
-- The `Cli` middleware stack makes 51 fewer allocations per request (88 to 37 on `GET /plaintext`) and uses about 10 % less CPU: its layers share two `Router::layer` calls, and the error format, Host check, HTTPS redirect and real-IP layers no longer box per request. Headers, CSP and error bodies are unchanged.
-- A signed-in request reads its session and its user's revocation generation in one statement, not two; `DatabaseCache::get_many` is one statement.
-- SQLite memory statistics are off on every rustango SQLite pool, also one opened before `configure_pools` (plain `Pool::connect`, a cache pool opened early).
 - Typed fetches decode the model's columns by position when the SELECT writer put them first, and on PostgreSQL and MySQL check column types once per result set, not per cell (row decode about 2x faster on PostgreSQL, 1.8x on MySQL). Projections, raw SQL and wrapped selects still decode by name.
 
 ### Fixed
 
-- `dbmigrate make` (and `make --check`) after `dbmigrate adopt` no longer plans an `extern_table` for a framework table such as `rustango_users` and fails with "already exists" when a model has an FK to it. Adopted checkpoints work as they are; no re-adopt needed.
 - `dbmigrate make` works when a model adds a foreign key to another column of a framework table the project already points at; it declares just the new column. Before, it failed with "already exists".
 - Engine v1 on PostgreSQL and SQLite no longer skips a new index whose name another index already holds; the migration fails naming it, as on MySQL.
 
@@ -25,7 +21,20 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - German, French and Spanish pages now carry the sections that were English-only (raw `_on` calls, in-list limits, password hasher chain, passkeys, session owners, API key ids, security-store warnings, two-tenant tests, CSP for WASM, sign-up approval and more); doc comments no longer cite old issue numbers.
 - Two new pages (all locales): running rustango on actix-web, and tuning its speed on axum.
+- Speed page (all locales): load many rows with one `is_in` query instead of a query per id.
 - New page "Recommended add-on crates" (all locales): the sign-in provider and the CMS, and which Rustango version each one needs.
+
+## [0.97.2] — 2026-12-19
+
+### Performance
+
+- A signed-in request reads its session and its user's revocation generation in one statement, not two; `DatabaseCache::get_many` is one statement.
+- SQLite memory statistics are off on every rustango SQLite pool, also one opened before `configure_pools` (plain `Pool::connect`, a cache pool opened early).
+- The `Cli` middleware stack makes 51 fewer allocations per request (88 to 37 on `GET /plaintext`) and uses about 10 % less CPU: its layers share two `Router::layer` calls, and the error format, Host check, HTTPS redirect and real-IP layers no longer box per request. Headers, CSP and error bodies are unchanged.
+
+### Fixed
+
+- `dbmigrate make` (and `make --check`) after `dbmigrate adopt` no longer plans an `extern_table` for a framework table such as `rustango_users` and fails with "already exists" when a model has an FK to it. Adopted checkpoints work as they are; no re-adopt needed.
 
 ## [0.97.1] — 2026-12-18
 

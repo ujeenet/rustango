@@ -22,6 +22,12 @@ const DECIDED: &[&str] = &["require_decided(", "access::decided("];
 /// `(file under src/, impl type or "", fn, why it needs no decision)`.
 const EXEMPT: &[(&str, &str, &str, &str)] = &[
     (
+        "manage/cli.rs",
+        "Cli",
+        "__served_router",
+        "testkit-only hook returning the router runserver assembles; each surface in it decides its access",
+    ),
+    (
         "api/api_version.rs",
         "VersionStrategy",
         "as_layer",
