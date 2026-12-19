@@ -23,6 +23,8 @@ página con el código. Las páginas parten de la aplicación de
 | Enviar un correo | Construye un `Email`, elige un mailer y llama a `email.send(&mailer)`. | [Enviar correo](email.md#paso-1--construye-un-correo) |
 | Ejecutar un trabajo en segundo plano | Implementa `Job`, regístralo en una cola, arranca la cola y llama a `dispatch` desde un handler. | [Trabajos en segundo plano](jobs.md#paso-1--definir-un-trabajo) |
 | Probar una vista | Envuelve tu router en un `TestClient` y envía peticiones en el proceso, sin servidor. | [Pruebas](testing.md#paso-1--controla-tu-aplicación-con-testclient) |
+| Hacer la app más rápida | Deja mimalloc activado, ajusta el pool a la base de datos y mide con `oha` antes y después. | [Hacer Rustango rápido en axum](speed-tuning.md) · [Ajuste de la base de datos](database-tuning.md) |
+| Usar el ORM desde actix-web | Desactiva las features por defecto, llama a `configure_pools` antes de `Pool::connect` y comparte un solo `Pool` con `web::Data`. | [Rustango con actix-web](actix-web.md) |
 | Desplegar | Define `RUSTANGO_ENV=prod`, ejecuta `dbmigrate apply` y `check --deploy`, y compila con `cargo build --release`. | [Primeros pasos, Paso 18](getting-started.md#paso-18-desplegar-a-producción) · [Auditar antes de desplegar](security.md#auditar-antes-de-desplegar) · [Desplegar en Kubernetes](deploying-kubernetes.md) |
 
 ## Más recetas: el recetario
