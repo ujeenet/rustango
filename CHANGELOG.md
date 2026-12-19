@@ -12,6 +12,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- `dbmigrate make` (and `make --check`) after `dbmigrate adopt` no longer plans an `extern_table` for a framework table such as `rustango_users` and fails with "already exists" when a model has an FK to it. Adopted checkpoints work as they are; no re-adopt needed.
 - Engine v1 on PostgreSQL and SQLite no longer skips a new index whose name another index already holds; the migration fails naming it, as on MySQL.
 
 ### Documentation
