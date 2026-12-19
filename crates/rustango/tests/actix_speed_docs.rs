@@ -78,6 +78,26 @@ async fn the_shop_runs_on_the_orm_without_axum() {
     assert_eq!(serde_json::to_value(&teapot).unwrap()["price_cents"], 1999);
     assert!(Product::find(999_i64, &pool).await.unwrap().is_none());
 
+    // The speed page, "Ask once, not in a loop": both ways give the same rows.
+    let ids = vec![1_i64, 2, 999];
+    let mut one_by_one = Vec::new();
+    for id in &ids {
+        let found = Product::objects().where_(Product::id.eq(*id));
+        one_by_one.extend(found.fetch(&pool).await.unwrap());
+    }
+    let mut at_once = Product::objects()
+        .where_(Product::id.is_in(ids))
+        .fetch(&pool)
+        .await
+        .unwrap();
+    at_once.sort_by_key(|p| p.id.get().copied());
+    let names = |rows: &[Product]| rows.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&at_once), ["Teapot", "Mug"]);
+    assert_eq!(names(&at_once), names(&one_by_one));
+    let none = Product::id.is_in(Vec::<i64>::new());
+    let none = Product::objects().where_(none).fetch(&pool).await.unwrap();
+    assert!(none.is_empty(), "an empty list matches no row");
+
     // Step 5: the cart lives in the database cache under a random id.
     let cache = DatabaseCache::new(pool.clone(), "shop_cache");
     cache.ensure_table().await.unwrap();

@@ -31,6 +31,7 @@ socket.
 - [Sending JSON, headers, and bodies](#sending-json-headers-and-bodies)
 - [Testing a real API](#testing-a-real-api)
 - [Database tests with rollback](#database-tests-with-rollback)
+- [Seeding with fixtures](#seeding-with-fixtures)
 - [Live suites, and why a green run may prove nothing](#live-suites-and-why-a-green-run-may-prove-nothing)
 - [Response assertion helpers](#response-assertion-helpers)
 - [See also](#see-also)
@@ -297,6 +298,26 @@ Run such tests one at a time behind a shared `tokio::sync::Mutex`.
 
 ---
 
+## Seeding with fixtures
+
+A fixture is a JSON file with rows to put in a table before a test, like laying out the chairs before a meeting. It is an array of objects, one per row.
+
+```rust
+use rustango::orm::fixtures::{load_all, Fixture};
+
+let users = Fixture::new("users").from_file("fixtures/users.json")?;
+let posts = Fixture::new("posts").from_value(serde_json::json!([
+    {"title": "Hello", "author_id": 1}
+]))?;
+
+// Parents first, so foreign keys hold. Returns the number of rows inserted.
+let n = load_all(&[("rustango_users", &users), ("blog_post", &posts)], &pool).await?;
+```
+
+`load_into(table, &pool)` loads a single fixture. All rows of one fixture go in one transaction. When a registered model owns the table, the keys must be its fields and the values are typed from them; values are always bound as parameters, never pasted into SQL. This is not the format of the `dumpdata` and `loaddata` verbs, which wrap each row as `{"model", "pk", "fields"}`; see [manage](manage.md).
+
+---
+
 ## Live suites, and why a green run may prove nothing
 
 Tests named `*_live.rs` talk to a real database. Most need nothing from you; the
@@ -312,8 +333,8 @@ you read a green result as coverage.
 | Variable | Suites | What they need |
 |---|---:|---|
 | *(none)* | 236 | Nothing — an in-memory or temp-file SQLite. Always run. |
-| `DATABASE_URL` | 251 | A reachable PostgreSQL server. |
-| `MYSQL_TEST_URL` | 184 | A reachable MySQL 8+ server. **Not** `DATABASE_URL`. |
+| `DATABASE_URL` | 253 | A reachable PostgreSQL server. |
+| `MYSQL_TEST_URL` | 186 | A reachable MySQL 8+ server. **Not** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 2 | A reachable Redis. |
 
 A suite reading two variables is counted under both, so the column does not sum

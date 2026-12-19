@@ -2,7 +2,7 @@
 //!
 //! ## Quick start
 //!
-//! ```ignore
+//! ```
 //! use rustango::i18n::{Translator, Locale};
 //! use std::collections::HashMap;
 //!
@@ -28,7 +28,7 @@
 //!
 //! ## Accept-Language negotiation
 //!
-//! ```ignore
+//! ```
 //! use rustango::i18n::negotiate_language;
 //!
 //! // Picks the best-matching locale present in the translator

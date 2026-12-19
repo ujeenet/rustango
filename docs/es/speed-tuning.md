@@ -16,6 +16,7 @@ siempre el límite es la base de datos, no su código Rust.
 - [Primero, medir](#primero-medir)
 - [El allocator: mimalloc](#el-allocator-mimalloc)
 - [El pool: cuando el límite es la base de datos](#el-pool-cuando-el-límite-es-la-base-de-datos)
+- [Pregunta una vez, no en un bucle](#pregunta-una-vez-no-en-un-bucle)
 - [Threads workers](#threads-workers)
 - [SQLite para desarrollo](#sqlite-para-desarrollo)
 - [Middleware: qué cuesta y qué conservar](#middleware-qué-cuesta-y-qué-conservar)
@@ -180,6 +181,29 @@ rustango::sql::configure_pools(rustango::sql::PoolTuning::default());
 
 También apaga las estadísticas de memoria de SQLite (vea las secciones
 siguientes). Las variables de entorno funcionan en los dos casos.
+
+## Pregunta una vez, no en un bucle
+
+Tiene una lista de ids y quiere sus filas. No lance una consulta por id. Cada
+consulta es un viaje de ida y vuelta a la base de datos.
+
+Es como hacer la compra: lleve la lista entera a la tienda una vez. No vuelva a
+casa después de cada tomate.
+
+```rust
+// Slow: 50 ids, 50 trips to the database.
+let mut products = Vec::new();
+for id in &ids {
+    products.extend(Product::objects().where_(Product::id.eq(*id)).fetch(&pool).await?);
+}
+
+// Fast: 50 ids, one trip.
+let products = Product::objects().where_(Product::id.is_in(ids)).fetch(&pool).await?;
+```
+
+Las filas pueden llegar en cualquier orden: añada `.order_by(...)` si le
+importa. Una lista vacía es válida y no devuelve filas. Para filas relacionadas,
+use `select_related` o `prefetch_related`: vea [el ORM](orm.md).
 
 ## Threads workers
 

@@ -335,8 +335,7 @@ pub trait Column: Copy + 'static {
         TypedFilter::scalar(Self::COLUMN, Op::IsNull, SqlValue::Bool(false))
     }
 
-    /// `column IN (v1, v2, …)`. An empty iterator is allowed here;
-    /// the SQL writer rejects it at compile time.
+    /// `column IN (v1, v2, …)`. An empty iterator matches no row.
     fn is_in<V, I>(self, values: I) -> TypedFilter<Self::Model>
     where
         V: Into<Self::Value>,

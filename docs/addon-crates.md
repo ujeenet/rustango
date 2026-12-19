@@ -1,0 +1,58 @@
+# Recommended add-on crates
+
+Rustango comes with a lot in the box. Some things are better as a separate crate: not every app needs them, and they can
+ship a fix on their own day. A **crate** is a Rust package. You add one line to `Cargo.toml`, and Cargo fetches it from
+[crates.io](https://crates.io), the public shop for Rust packages (everything is free, so a very good shop).
+
+Think of rustango as a kitchen. The stove and the fridge are built in. A waffle iron is an add-on: great if you make
+waffles, in the way if you don't.
+
+## The list
+
+| Crate | What it gives you | Version | Works with rustango |
+|---|---|---|---|
+| [`rustango-oidc-provider`](https://crates.io/crates/rustango-oidc-provider) | "Sign in with *Your App*": other apps use your app's accounts | 0.1 | 0.97 |
+| [`rustango-cms`](https://crates.io/crates/rustango-cms) | A page editor for content sites: page tree, live preview, headless API | 0.5 | 0.69 |
+
+**Check the last column first.** An add-on must be built for the rustango version your app uses. If the versions differ,
+Cargo downloads both copies of rustango, and your models do not fit the add-on's copy: the build stops with type errors.
+
+## rustango-oidc-provider
+
+**Use it when** you have an app with users and want other apps to share those accounts, for example a dashboard, a mobile
+app, or a tool such as Grafana. Your app becomes the place where people sign in, like the "Sign in with Google" button,
+but with your name on it.
+
+It speaks OpenID Connect (OIDC), the common standard for this, so the other apps need nothing special. Each tenant gets
+its own sign-in page settings, its own list of apps and its own keys.
+
+```toml
+[dependencies]
+rustango-oidc-provider = { version = "0.1", features = ["postgres"] }
+```
+
+Pick the same database as your app: `postgres`, `mysql` or `sqlite`. Then follow the crate's
+[step-by-step guide](https://github.com/ujeenet/rustango-oidc-provider/blob/main/docs/guide.md).
+
+**Do you want the other direction**, your users signing in *with* Google or Microsoft? You need no add-on: see
+[Single sign-on](sso.md).
+
+## rustango-cms
+
+**Use it when** editors, not developers, write the pages. It adds a tree of pages, typed page blocks, live preview and an
+API for separate frontends. See [cms.rustango.com](https://cms.rustango.com).
+
+The published version needs rustango 0.69, so start a content site on that version, or wait for the next CMS release.
+
+## Before you add any crate
+
+1. Look at its "Works with rustango" version.
+2. Read its changelog and its open issues.
+3. Run [`cargo audit`](https://crates.io/crates/cargo-audit). It tells you about known security problems in your
+   dependencies.
+
+Any crate made for [axum](https://docs.rs/axum) or [tower](https://docs.rs/tower) works too, because a rustango app is an
+axum app.
+
+Did you build an add-on? Open an issue on [GitHub](https://github.com/ujeenet/rustango/issues) and we will look at it for
+this list.

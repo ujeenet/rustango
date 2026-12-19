@@ -36,9 +36,29 @@ tenant's traffic from another's.
 - [Writing to a file](#writing-to-a-file)
 - [The access log](#the-access-log)
 - [Which tenant was that?](#which-tenant-was-that)
+- [Metrics for Prometheus](#metrics-for-prometheus)
 - [Request spans and OpenTelemetry](#request-spans-and-opentelemetry)
 - [Logging in tests](#logging-in-tests)
 - [Nothing is coming out](#nothing-is-coming-out)
+
+---
+
+## Metrics for Prometheus
+
+Prometheus is a tool that visits a page of numbers every few seconds and draws graphs from them. `MetricsRegistry` collects counters (numbers that only go up) and histograms (how long things took), and `metrics_router` serves them at `/metrics`.
+
+```rust
+use rustango::auth::access::RouteAccess;
+use rustango::metrics::{metrics_router, MetricsRegistry};
+
+let reg = MetricsRegistry::new();
+let app = axum::Router::new().merge(metrics_router(reg.clone(), RouteAccess::allow_anonymous()));
+
+reg.counter("http_requests_total", &[("path", "/api/posts"), ("status", "200")]).inc();
+reg.histogram("http_request_duration_seconds", &[("path", "/api/posts")]).observe(0.024);
+```
+
+You must say who may read `/metrics`. `RouteAccess::allow_anonymous()` lets anyone who reaches the port in, so serve it on an internal port; `RouteAccess::superuser()` (with `tenancy`) needs a signed-in superuser. The histogram buckets run from 5 ms to 10 s. There are no gauges that go down and no summaries: compute quantiles in Prometheus. `metrics_router` needs the `admin` feature.
 
 ---
 
@@ -414,6 +434,17 @@ stay masked either way, also inside a joined key (`secretary` contains
 `secret`), and a custom list cannot undo that. The request span's `url.query` is masked the same way.
 This covers **query strings only**; see
 [security.md](security.md#keeping-secrets-out-of-your-logs) for the rest.
+
+### Masking more query parameters from settings
+
+Does your app pass `?ref=abc` and you want that hidden too? Add the name to `[audit]` instead of changing code:
+
+```toml
+[audit]
+redact_query_params = ["ref", "invite"]
+```
+
+These names are added to the built-in list, never in place of it. Pass the loaded settings to the layer with `AccessLogLayer::default().with_audit_settings(&settings.audit)`. The request span's `url.query` uses the same list.
 
 ## Which tenant was that?
 

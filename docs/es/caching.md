@@ -32,6 +32,7 @@ igual, solo cambia la configuración.
 - [Valores JSON tipados](#valores-json-tipados)
 - [TTL y expiración](#ttl-y-expiración)
 - [Cambiar de backend](#cambiar-de-backend)
+- [Feature flags](#feature-flags)
 - [Caché con multi-tenancy](#caché-con-multi-tenancy)
 - [Caché de páginas completas](#caché-de-páginas-completas)
 - [Referencia](#referencia)
@@ -249,6 +250,44 @@ Las mismas llamadas `get` / `set` / `get_or_set` — solo cambió el constructor
 ---
 
 Los stores de seguridad (límites de login, bloqueo de cuentas, el limitador de tasa y el store de nonces HMAC) cuentan en la caché compartida, o por proceso si no la hay. Cada ruta de servicio incluida llama a `cache::warn_weak_stores()` al enlazar; registra una vez, con el target `rustango::security_stores`, cada store que cuenta por proceso o no guarda nada. Si sirves la app de otro modo, llámalo tú mismo después de construir la app.
+
+### Tiempos límite de Redis
+
+Un Redis que deja de responder no debe congelar tu app. Dos claves ponen un límite de tiempo (en milisegundos) al backend de Redis:
+
+```toml
+[cache]
+backend = "redis"
+redis_url = "redis://localhost"
+redis_connect_timeout_ms = 5000   # one connect attempt
+redis_command_timeout_ms = 2000   # one command, from send to reply
+```
+
+Si omites una clave, se usa el valor mostrado arriba. Una llamada de caché que agota el tiempo devuelve un error de caché, así que quien llama puede recurrir a la base de datos.
+
+---
+
+## Feature flags
+
+Un feature flag es un interruptor de encendido/apagado que giras en tiempo de ejecución, sin desplegar. Úsalo para publicar código apagado, encenderlo para unas pocas personas y luego para todos. `FeatureFlags` guarda los interruptores en cualquier `Cache`; usa Redis cuando todas las réplicas deban ver el mismo estado.
+
+```rust
+use rustango::cache::feature_flags::FeatureFlags;
+use rustango::cache::{BoxedCache, InMemoryCache};
+use std::sync::Arc;
+
+let cache: BoxedCache = Arc::new(InMemoryCache::new());
+let flags = FeatureFlags::new(cache);
+
+flags.enable_for_user("new_checkout", "u-42").await?; // one person
+flags.set_percentage("new_checkout", 25).await?;      // a quarter of everyone
+
+if flags.is_enabled_for("new_checkout", "u-7").await {
+    // new path
+}
+```
+
+Para un usuario gana la primera regla que se aplique: su propio override, luego el `enable` o `disable` global, luego el porcentaje. El porcentaje hace un hash del id de usuario, así que una persona se queda del mismo lado y no parpadea. `is_enabled(name)` lee solo el interruptor global. Los flags nunca caducan salvo que llames a `.ttl(duration)`. Con tenancy, `FeatureFlags::for_tenant(&slug)` mantiene separados los overrides por usuario de cada tenant.
 
 ---
 

@@ -39,6 +39,7 @@ vollständig in Rust.
 - [Der Job-Kontext: ID, Versuch, Stopp](#der-job-kontext-id-versuch-stopp)
 - [Der Dead-Letter-Handler](#der-dead-letter-handler)
 - [Die persistente Queue (Produktion)](#die-persistente-queue-produktion)
+- [Wer hat diesen Job gestartet?](#wer-hat-diesen-job-gestartet)
 - [Jobs unter Multi-Tenancy](#jobs-unter-multi-tenancy)
 - [Geplante Sweeps unter Multi-Tenancy](#geplante-sweeps-unter-multi-tenancy)
 - [Scheduler-Shutdown](#scheduler-shutdown)
@@ -841,6 +842,23 @@ ein Job, der seinen Worker abstürzen lässt, landet also im Dead-Letter, sobald
 
 Sowohl der Dispatch-and-Run-Fluss als auch `reclaim_stuck_jobs` werden per
 Dogfooding gegen SQLite in `jobs_sqlite_live.rs` erprobt.
+
+---
+
+## Wer hat diesen Job gestartet?
+
+Um eine Hintergrundaufgabe gibt es keine Anfrage. Ohne Hilfe würde eine Audit-Zeile, die ein Job schreibt, `system` sagen, und „wer hat diesen Kunden gelöscht?“ hätte keine Antwort. Deshalb tragen die Queues einen kleinen Schnappschuss der Anfrage mit dem Job: wer ihn ausgelöst hat (die Audit-Quelle), die Zeitzonen-Überschreibung und die Schemanamen des Tenants. `InMemoryJobQueue` nimmt ihn bei `dispatch`, der `Scheduler` bei `every()`, und die Postgres-Queue speichert ihn in der Spalte `context` von `rustango_jobs`.
+
+Eine Transaktion, ein CSRF-Token oder ein Log-Label wird nie kopiert: Sie gehören zu einer Anfrage. Für dein eigenes `tokio::spawn` trägst du den Schnappschuss von Hand mit:
+
+```rust
+use rustango::core::task_context::TaskContext;
+
+let ctx = TaskContext::capture(); // still on the request here
+tokio::spawn(ctx.install(async move {
+    // audit rows written here name the person who started the request
+}));
+```
 
 ---
 

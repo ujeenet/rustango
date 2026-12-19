@@ -15,7 +15,7 @@
 /// behavior, which doesn't expand `\n` / `\t` inside quoted-string
 /// productions.
 ///
-/// ```ignore
+/// ```
 /// use rustango::email::parseaddr;
 /// // Display name + address.
 /// assert_eq!(

@@ -35,6 +35,7 @@ toucher au code appelant.
 - [Templates](#templates)
 - [L'envoyer en dehors de la requête](#lenvoyer-en-dehors-de-la-requête)
 - [Référence](#référence)
+- [Notifications sur plusieurs canaux](#notifications-sur-plusieurs-canaux)
 - [Voir aussi](#voir-aussi)
 
 ---
@@ -445,6 +446,43 @@ type de tâche avec le mailer, voir
 **`MailError` :** `InvalidMessage` (incomplet) · `BadHeader` (injection CRLF) ·
 `Transport` (échec de backend/livraison, le seul que `EmailJob` réessaie) ·
 `Rejected` (le serveur SMTP refuse le message pour de bon) · `Config` (section `[mail]` invalide).
+
+---
+
+## Notifications sur plusieurs canaux
+
+Un événement, plusieurs destinations : « Alice s'est inscrite » peut envoyer un courriel, stocker une ligne, écrire une ligne de log et prévenir un salon de discussion. Écrivez la notification une fois, et `notify` l'envoie à chaque canal que vous avez rempli. Un canal qui échoue n'arrête pas les autres. Demande la feature `notifications`.
+
+```rust
+use rustango::email::Email;
+use rustango::notifications::{
+    notify, Notifiable, Notification, NotificationContext, NotificationDispatch,
+};
+
+struct Welcome { name: String }
+
+impl Notification<User> for Welcome {
+    fn build(&self, user: &User) -> NotificationDispatch {
+        NotificationDispatch {
+            email: Some(Email::new().to(&user.email).subject("Welcome!").body("Thanks for signing up.")),
+            database: Some(serde_json::json!({ "type": "user.welcome", "name": self.name })),
+            log: Some(format!("welcomed {}", user.email)),
+            broadcast: None,
+        }
+    }
+}
+
+impl Notifiable for User {
+    fn notification_id(&self) -> Option<i64> { Some(self.id) }
+}
+
+let ctx = NotificationContext::new()
+    .with_mailer(mailer)
+    .with_database(pool.clone(), "user_notifications");
+let result = notify(&user, &Welcome { name: "Alice".into() }, &ctx).await;
+```
+
+Un canal sans contenu (`None`) est ignoré. Un contenu pour un canal que vous n'avez pas configuré dans le contexte est signalé en échec ; les autres canaux s'exécutent quand même. Le canal base de données insère dans la table que vous nommez, avec les colonnes `notifiable_id` (bigint), `type` (text), `data` (JSON) et `created_at` ; créez cette table dans votre propre migration. Si `notification_id` renvoie `None`, il est ignoré pour cet utilisateur. Le canal broadcast appelle une fonction que vous donnez à `with_broadcast` ; `notifications::slack::webhook_callback(url)` en est une pour un webhook Slack (demande `http-client`). `notify_many` envoie une notification à une liste d'utilisateurs. `result.delivered_count()` et `result.no_failures()` vous disent ce qui s'est passé.
 
 ---
 

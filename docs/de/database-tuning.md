@@ -233,6 +233,13 @@ Repliken hinweg, und denken Sie daran, dass Connection-Pooler wie
 PgBouncer die Rechnung verändern.
 PgBouncer hält einen Server-Pool pro Benutzer, und Schema-Tenants melden sich als eigene Rollen an, also begrenzen Sie die Summe mit `max_db_connections`, nicht allein mit `default_pool_size`.
 
+**Das Backend benennen.** `[database] backend` nimmt `"postgres"`, `"mysql"` oder `"sqlite"`. Du brauchst es selten: Ohne Angabe wird das Backend aus dem URL-Schema gelesen. Es ist ein Versprechen, kein Schalter. Die URL entscheidet weiter, womit sich die App verbindet, und `check --deploy` meldet ein `backend`, das ihr widerspricht. Es warnt auch, wenn `backend` nicht `postgres` ist und das Feature `tenancy` an ist, weil Schema-Mode-Tenants Postgres brauchen.
+
+```toml
+[database]
+backend = "postgres"
+```
+
 ## Die Pool-Typen
 
 `rustango::sql::Pool`, das Handle, das jeder ORM-Aufruf nimmt, hält rustangos

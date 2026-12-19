@@ -33,6 +33,7 @@ nur die Konfiguration ändert sich.
 - [Typisierte JSON-Werte](#typisierte-json-werte)
 - [TTL und Ablauf](#ttl-und-ablauf)
 - [Backends tauschen](#backends-tauschen)
+- [Feature-Flags](#feature-flags)
 - [Caching unter Multi-Tenancy](#caching-unter-multi-tenancy)
 - [Ganze Seiten cachen](#ganze-seiten-cachen)
 - [Referenz](#referenz)
@@ -252,6 +253,44 @@ geändert.
 ---
 
 Die Sicherheits-Stores (Login-Limits, Kontosperre, der Rate Limiter und der HMAC-Nonce-Store) zählen im gemeinsamen Cache, sonst pro Prozess. Jeder eingebaute Serve-Pfad ruft beim Binden `cache::warn_weak_stores()` auf; es loggt einmal, unter dem Target `rustango::security_stores`, jeden Store, der pro Prozess zählt oder nichts speichert. Wenn du die App anders auslieferst, rufe es nach dem Bauen der App selbst auf.
+
+### Redis-Timeouts
+
+Ein Redis, das nicht mehr antwortet, soll deine App nicht einfrieren. Zwei Schlüssel setzen dem Redis-Backend ein Zeitlimit (in Millisekunden):
+
+```toml
+[cache]
+backend = "redis"
+redis_url = "redis://localhost"
+redis_connect_timeout_ms = 5000   # one connect attempt
+redis_command_timeout_ms = 2000   # one command, from send to reply
+```
+
+Lässt du einen Schlüssel weg, gilt der oben gezeigte Wert. Ein Cache-Aufruf, der die Zeit überschreitet, gibt einen Cache-Fehler zurück, sodass der Aufrufer auf die Datenbank ausweichen kann.
+
+---
+
+## Feature-Flags
+
+Ein Feature-Flag ist ein An/Aus-Schalter, den du zur Laufzeit ohne Deploy umlegst. So lieferst du Code ausgeschaltet aus, schaltest ihn für wenige Leute ein und dann für alle. `FeatureFlags` hält die Schalter in einem beliebigen `Cache`; nimm Redis, wenn jedes Replikat denselben Stand sehen muss.
+
+```rust
+use rustango::cache::feature_flags::FeatureFlags;
+use rustango::cache::{BoxedCache, InMemoryCache};
+use std::sync::Arc;
+
+let cache: BoxedCache = Arc::new(InMemoryCache::new());
+let flags = FeatureFlags::new(cache);
+
+flags.enable_for_user("new_checkout", "u-42").await?; // one person
+flags.set_percentage("new_checkout", 25).await?;      // a quarter of everyone
+
+if flags.is_enabled_for("new_checkout", "u-7").await {
+    // new path
+}
+```
+
+Für einen Nutzer gewinnt die erste Regel, die zutrifft: sein eigener Override, dann das globale `enable` oder `disable`, dann der Prozentsatz. Der Prozentsatz hasht die Nutzer-ID, sodass eine Person auf derselben Seite bleibt und nicht flackert. `is_enabled(name)` liest nur den globalen Schalter. Flags laufen nie ab, außer du rufst `.ttl(duration)` auf. Unter Tenancy hält `FeatureFlags::for_tenant(&slug)` die Overrides pro Nutzer für jeden Tenant getrennt.
 
 ---
 

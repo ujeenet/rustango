@@ -139,7 +139,7 @@ déconnecte.
 
 ```rust
 use std::time::Duration;
-use axum::{extract::{State, WebSocketUpgrade}, response::Response, routing::get, Router};
+use axum::{extract::{State, WebSocketUpgrade}, http::HeaderMap, response::Response, routing::get, Router};
 use rustango::{server::shutdown::Shutdown, http::sse::EventBus, http::ws::WsHub};
 use serde::{Serialize, Deserialize};
 
@@ -152,10 +152,11 @@ let hub = WsHub::new(bus).keepalive(Duration::from_secs(20));
 async fn ws_route(
     ws: WebSocketUpgrade,
     shutdown: Shutdown,
+    headers: HeaderMap,
     State(hub): State<WsHub<Tick>>,
 ) -> Response {
-    // Caps the frame reader at `max_message_bytes` before buffering.
-    hub.upgrade(ws, shutdown)
+    // Refuse un `Origin` étranger ; plafonne le lecteur de trames à `max_message_bytes`.
+    hub.upgrade(ws, shutdown, &headers)
 }
 
 let app = Router::new()
@@ -179,6 +180,9 @@ ws.onmessage = (e) => { const t = JSON.parse(e.data); console.log('tick', t.valu
 | `.on_message(fn(&str) -> Option<String>)` | aucun | gère le texte client→serveur ; renvoyez `Some(reply)` pour renvoyer un écho **à ce client uniquement** (appelez `hub.broadcast(..)` pour la diffusion) |
 | `.max_message_bytes(n)` | 1 MiB | ferme la connexion avec le code 1009 (trop grand) si un message client dépasse cette limite |
 | `.max_connections(n)` | aucune | sockets ouverts au plus ; au-delà `upgrade` répond 503 |
+| `.trusted_origins([..])` | aucun | origines, en plus de l'hôte propre de la requête, qui peuvent ouvrir un socket |
+
+Chaque socket ouvert occupe aussi l'une des places `RUSTANGO_MAX_CONNECTIONS` du serveur jusqu'à sa fermeture.
 
 **Les consommateurs lents** ne sont pas abandonnés en silence : un client à la traîne se voit dire
 qu'il a manqué `n` messages afin qu'il puisse se resynchroniser ou continuer : il
@@ -273,6 +277,8 @@ bus.publish(&user.id, &notification).await?;      // any process
   par processus (il est `Clone`), pas un par requête.
 
 ## Auth & multi-locataire
+
+Un navigateur envoie les cookies lors d'un handshake WebSocket inter-origine et la couche CSRF saute un GET, donc `WsHub::upgrade` vérifie lui-même l'`Origin` : il doit être l'hôte propre de la requête ou figurer dans `.trusted_origins(..)` (même syntaxe que `csrf_trusted_origins`, `https://*.example.com` inclus), sinon `403`. Un client qui n'envoie pas d'`Origin` (pas un navigateur) passe. Un `on_upgrade` écrit à la main n'a pas cette vérification : faites de même.
 
 Les routes SSE/WS sont des routes axum ordinaires — superposez-y votre auth habituelle
 (session, [JWT](auth-jwt-api.md), [clé d'API](auth-api-keys.md)) exactement comme vous le

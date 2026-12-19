@@ -39,6 +39,7 @@ cola de tareas, íntegramente en Rust.
 - [El contexto del trabajo: id, intento, parada](#el-contexto-del-trabajo-id-intento-parada)
 - [El handler dead-letter](#el-handler-dead-letter)
 - [La cola persistente (producción)](#la-cola-persistente-producción)
+- [¿Quién inició este job?](#quién-inició-este-job)
 - [Trabajos con multi-tenancy](#trabajos-con-multi-tenancy)
 - [Barridos programados con multi-tenancy](#barridos-programados-con-multi-tenancy)
 - [Apagado del scheduler](#apagado-del-scheduler)
@@ -830,6 +831,23 @@ worker sigue funcionando.
 
 Tanto el flujo dispatch-and-run como `reclaim_stuck_jobs` se prueban con
 dogfooding contra SQLite en `jobs_sqlite_live.rs`.
+
+---
+
+## ¿Quién inició este job?
+
+Una tarea en segundo plano no tiene petición a su alrededor. Sin ayuda, una fila de auditoría escrita por un job diría `system`, y «¿quién borró a este cliente?» no tendría respuesta. Por eso las colas llevan junto al job una pequeña instantánea de la petición: quién lo provocó (la fuente de auditoría), el override de zona horaria y los nombres de esquema del tenant. `InMemoryJobQueue` la toma en `dispatch`, el `Scheduler` en `every()`, y la cola de Postgres la guarda en la columna `context` de `rustango_jobs`.
+
+Una transacción, un token CSRF o una etiqueta de log nunca se copian: pertenecen a una sola petición. Para tu propio `tokio::spawn`, lleva la instantánea a mano:
+
+```rust
+use rustango::core::task_context::TaskContext;
+
+let ctx = TaskContext::capture(); // still on the request here
+tokio::spawn(ctx.install(async move {
+    // audit rows written here name the person who started the request
+}));
+```
 
 ---
 

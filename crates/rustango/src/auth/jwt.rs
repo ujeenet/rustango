@@ -20,7 +20,7 @@
 //!
 //! ## Quick start
 //!
-//! ```ignore
+//! ```
 //! use rustango::auth::jwt::{Claims, encode, decode};
 //! use std::time::Duration;
 //!

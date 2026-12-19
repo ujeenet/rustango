@@ -34,6 +34,7 @@ in dein Terminal zu echtem SMTP mit einer einzeiligen Änderung — der Aufrufco
 - [Templates](#templates)
 - [Sie außerhalb des Requests versenden](#sie-außerhalb-des-requests-versenden)
 - [Referenz](#referenz)
+- [Benachrichtigungen über mehrere Kanäle](#benachrichtigungen-über-mehrere-kanäle)
 - [Siehe auch](#siehe-auch)
 
 ---
@@ -443,6 +444,43 @@ einzureihen, siehe
 **`MailError`:** `InvalidMessage` (unvollständig) · `BadHeader` (CRLF-Injection) ·
 `Transport` (Backend-/Zustellungsfehler, als einziger von `EmailJob` wiederholt) ·
 `Rejected` (der SMTP-Server lehnt die Nachricht endgültig ab) · `Config` (fehlerhafter `[mail]`-Abschnitt).
+
+---
+
+## Benachrichtigungen über mehrere Kanäle
+
+Ein Ereignis, viele Orte: „Alice hat sich registriert“ kann eine E-Mail senden, eine Zeile speichern, eine Logzeile schreiben und einen Chatraum anpingen. Schreibe die Benachrichtigung einmal, und `notify` sendet sie an jeden Kanal, den du gefüllt hast. Ein Kanal, der fehlschlägt, stoppt die anderen nicht. Braucht das Feature `notifications`.
+
+```rust
+use rustango::email::Email;
+use rustango::notifications::{
+    notify, Notifiable, Notification, NotificationContext, NotificationDispatch,
+};
+
+struct Welcome { name: String }
+
+impl Notification<User> for Welcome {
+    fn build(&self, user: &User) -> NotificationDispatch {
+        NotificationDispatch {
+            email: Some(Email::new().to(&user.email).subject("Welcome!").body("Thanks for signing up.")),
+            database: Some(serde_json::json!({ "type": "user.welcome", "name": self.name })),
+            log: Some(format!("welcomed {}", user.email)),
+            broadcast: None,
+        }
+    }
+}
+
+impl Notifiable for User {
+    fn notification_id(&self) -> Option<i64> { Some(self.id) }
+}
+
+let ctx = NotificationContext::new()
+    .with_mailer(mailer)
+    .with_database(pool.clone(), "user_notifications");
+let result = notify(&user, &Welcome { name: "Alice".into() }, &ctx).await;
+```
+
+Ein Kanal ohne Inhalt (`None`) wird übersprungen. Inhalt für einen Kanal, den du im Kontext nicht eingerichtet hast, wird als fehlgeschlagen gemeldet; die anderen Kanäle laufen trotzdem. Der Datenbank-Kanal fügt in die Tabelle ein, die du nennst, mit den Spalten `notifiable_id` (bigint), `type` (text), `data` (JSON) und `created_at`; lege diese Tabelle in deiner eigenen Migration an. Gibt `notification_id` `None` zurück, wird er für diesen Nutzer übersprungen. Der Broadcast-Kanal ruft eine Funktion auf, die du an `with_broadcast` gibst; `notifications::slack::webhook_callback(url)` ist eine für einen Slack-Webhook (braucht `http-client`). `notify_many` sendet eine Benachrichtigung an eine Liste von Nutzern. `result.delivered_count()` und `result.no_failures()` sagen dir, was passiert ist.
 
 ---
 

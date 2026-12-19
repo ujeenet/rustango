@@ -1,0 +1,58 @@
+# Crates adicionales recomendados
+
+Rustango ya trae mucho. Algunas cosas están mejor en un crate aparte: no todas las apps las necesitan, y un arreglo puede
+salir el mismo día. Un **crate** es un paquete de Rust. Añades una línea a `Cargo.toml` y Cargo lo baja de
+[crates.io](https://crates.io), la tienda pública de paquetes de Rust (todo es gratis, así que es muy buena tienda).
+
+Piensa en rustango como una cocina. El horno y la nevera vienen montados. Una gofrera es un extra: genial si haces gofres,
+un estorbo si no.
+
+## La lista
+
+| Crate | Qué te da | Versión | Funciona con rustango |
+|---|---|---|---|
+| [`rustango-oidc-provider`](https://crates.io/crates/rustango-oidc-provider) | «Iniciar sesión con *Tu App*»: otras apps usan las cuentas de tu app | 0.1 | 0.97 |
+| [`rustango-cms`](https://crates.io/crates/rustango-cms) | Un editor de páginas para sitios de contenido: árbol de páginas, vista previa en vivo, API headless | 0.5 | 0.69 |
+
+**Mira primero la última columna.** Un extra tiene que estar hecho para la versión de rustango de tu app. Si las versiones
+son distintas, Cargo descarga las dos copias de rustango y tus modelos no encajan con la copia del extra: la compilación se
+detiene con errores de tipos.
+
+## rustango-oidc-provider
+
+**Úsalo cuando** tienes una app con usuarios y quieres que otras apps compartan esas cuentas, por ejemplo un panel, una app
+móvil o una herramienta como Grafana. Tu app pasa a ser el lugar donde la gente inicia sesión, como el botón «Iniciar sesión
+con Google», pero con tu nombre.
+
+Habla OpenID Connect (OIDC), el estándar habitual para esto, así que las otras apps no necesitan nada especial. Cada tenant
+tiene su propia configuración de inicio de sesión, su propia lista de apps y sus propias claves.
+
+```toml
+[dependencies]
+rustango-oidc-provider = { version = "0.1", features = ["postgres"] }
+```
+
+Elige la misma base de datos que tu app: `postgres`, `mysql` o `sqlite`. Después sigue la
+[guía paso a paso](https://github.com/ujeenet/rustango-oidc-provider/blob/main/docs/guide.md) del crate (en inglés).
+
+**¿Quieres la dirección contraria**, que tus usuarios entren *con* Google o Microsoft? No necesitas ningún extra: mira
+[Inicio de sesión único](sso.md).
+
+## rustango-cms
+
+**Úsalo cuando** las páginas las escriben editores y no programadores. Añade un árbol de páginas, bloques con tipos, vista
+previa en vivo y una API para frontends separados. Mira [cms.rustango.com](https://cms.rustango.com).
+
+La versión publicada necesita rustango 0.69, así que empieza el sitio con esa versión o espera la próxima versión del CMS.
+
+## Antes de añadir cualquier crate
+
+1. Mira con qué versión de rustango funciona.
+2. Lee su changelog y sus issues abiertos.
+3. Ejecuta [`cargo audit`](https://crates.io/crates/cargo-audit). Te avisa de problemas de seguridad conocidos en tus
+   dependencias.
+
+Cualquier crate hecho para [axum](https://docs.rs/axum) o [tower](https://docs.rs/tower) también sirve, porque una app de
+rustango es una app de axum.
+
+¿Has hecho un extra? Abre un issue en [GitHub](https://github.com/ujeenet/rustango/issues) y lo miraremos para esta lista.
