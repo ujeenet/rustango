@@ -90,6 +90,21 @@ async fn signed_in_request_runs_one_statement(pool: &Pool) {
     let _ = DatabaseCache::new(pool.clone(), table).drop_table().await;
 }
 
+/// A remembered owner that no longer matches the session never lends its
+/// generation: the session's real user was revoked, so it stays out.
+async fn stale_owner_hint_reads_the_real_generation(pool: &Pool) {
+    let table = "rustango_cache_session_hint";
+    let cache: BoxedCache = Arc::new(fresh(pool, table).await);
+    let store = SessionStore::new(cache);
+    let sid = store.login("u1", &Session::new()).await.unwrap();
+    let u2_sid = store.login("u2", &Session::new()).await.unwrap();
+    let as_u2 = store.load(&u2_sid).await.unwrap().unwrap();
+    store.save_with_id(&sid, &as_u2).await.unwrap();
+    store.revoke_all("u2", None).await.unwrap();
+    assert!(store.load(&sid).await.unwrap().is_none());
+    let _ = DatabaseCache::new(pool.clone(), table).drop_table().await;
+}
+
 /// `get_many` is one statement; it skips missing and expired keys and
 /// finds a long (hashed) key.
 async fn get_many_is_one_statement(pool: &Pool) {
@@ -123,5 +138,6 @@ tri_dialect_test! {
     scenarios: [
         signed_in_request_runs_one_statement,
         get_many_is_one_statement,
+        stale_owner_hint_reads_the_real_generation,
     ],
 }
