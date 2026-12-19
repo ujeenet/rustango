@@ -219,6 +219,13 @@ PgBouncer keeps one server pool per user, and schema tenants log in as
 their own roles, so cap the total with `max_db_connections`, not
 `default_pool_size` alone.
 
+**Naming the backend.** `[database] backend` takes `"postgres"`, `"mysql"` or `"sqlite"`. You rarely need it: left out, the backend is read from the URL scheme. It is a promise, not a switch. The URL still decides what the app connects to, and `check --deploy` reports a `backend` that disagrees with it. It also warns when `backend` is not `postgres` and the `tenancy` feature is on, because schema-mode tenants need Postgres.
+
+```toml
+[database]
+backend = "postgres"
+```
+
 ## The pool types
 
 `rustango::sql::Pool`, the handle every ORM call takes, holds rustango's own

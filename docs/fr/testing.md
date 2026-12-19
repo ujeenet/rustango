@@ -32,6 +32,7 @@ d'intégration complet sans quitter le processus.
 - [Envoyer du JSON, des en-têtes et des corps](#envoyer-du-json-des-en-têtes-et-des-corps)
 - [Tester une vraie API](#tester-une-vraie-api)
 - [Tests de base de données avec rollback](#tests-de-base-de-données-avec-rollback)
+- [Remplir avec des fixtures](#remplir-avec-des-fixtures)
 - [Suites live, et pourquoi une exécution verte peut ne rien prouver](#suites-live-et-pourquoi-une-exécution-verte-peut-ne-rien-prouver)
 - [Helpers d'assertion de réponse](#helpers-dassertion-de-réponse)
 - [Voir aussi](#voir-aussi)
@@ -285,6 +286,26 @@ Lancez ces tests un par un derrière un `tokio::sync::Mutex` partagé.
 | `testkit::settings` (`config`) | `with_overridden(settings, future)` : `Settings::load` renvoie `settings` dans la future |
 | `testkit::filter` | `tags!("slow")` en tête d'un test ; `RUSTANGO_TEST_TAGS` / `RUSTANGO_TEST_EXCLUDE_TAGS` choisissent ce qui tourne |
 | `testkit::sql` (`testkit`) | `query`, `query_as`, `query_scalar`, `raw_sql` : sqlx brut sur du texte SQL construit à l'exécution, que sqlx 0.9 refuse sans `AssertSqlSafe`. Pour les tests seulement ; gardez les valeurs dans des binds |
+
+---
+
+## Remplir avec des fixtures
+
+Une fixture est un fichier JSON de lignes à mettre dans une table avant un test, comme on installe les chaises avant une réunion. C'est un tableau d'objets, un par ligne.
+
+```rust
+use rustango::orm::fixtures::{load_all, Fixture};
+
+let users = Fixture::new("users").from_file("fixtures/users.json")?;
+let posts = Fixture::new("posts").from_value(serde_json::json!([
+    {"title": "Hello", "author_id": 1}
+]))?;
+
+// Parents first, so foreign keys hold. Returns the number of rows inserted.
+let n = load_all(&[("rustango_users", &users), ("blog_post", &posts)], &pool).await?;
+```
+
+`load_into(table, &pool)` charge une seule fixture. Toutes les lignes d'une fixture passent dans une transaction. Quand un modèle enregistré possède la table, les clés doivent être ses champs et les valeurs sont typées d'après eux ; les valeurs sont toujours liées comme paramètres, jamais collées dans le SQL. Ce n'est pas le format des verbes `dumpdata` et `loaddata`, qui enveloppent chaque ligne en `{"model", "pk", "fields"}` ; voir [manage](manage.md).
 
 ---
 

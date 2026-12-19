@@ -229,6 +229,13 @@ réplicas, y recuerda que los *poolers* como PgBouncer cambian las
 cuentas.
 PgBouncer mantiene un pool de servidor por usuario, y los tenants en modo esquema inician sesión con sus propios roles, así que limita el total con `max_db_connections`, no solo con `default_pool_size`.
 
+**Nombrar el backend.** `[database] backend` acepta `"postgres"`, `"mysql"` o `"sqlite"`. Rara vez lo necesitas: si lo omites, el backend se lee del esquema de la URL. Es una promesa, no un interruptor. La URL sigue decidiendo a qué se conecta la app, y `check --deploy` avisa de un `backend` que la contradice. También avisa cuando `backend` no es `postgres` y la feature `tenancy` está activa, porque los tenants en modo esquema necesitan Postgres.
+
+```toml
+[database]
+backend = "postgres"
+```
+
 ## Los tipos de pool
 
 `rustango::sql::Pool`, el handle que toma cada llamada del ORM, contiene el pool

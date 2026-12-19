@@ -39,6 +39,7 @@ en Rust.
 - [Le contexte de la tâche : id, tentative, arrêt](#le-contexte-de-la-tâche--id-tentative-arrêt)
 - [Le handler dead-letter](#le-handler-dead-letter)
 - [La file persistante (production)](#la-file-persistante-production)
+- [Qui a lancé ce job ?](#qui-a-lancé-ce-job-)
 - [Les tâches en multi-tenancy](#les-tâches-en-multi-tenancy)
 - [Les balayages planifiés en multi-tenancy](#les-balayages-planifiés-en-multi-tenancy)
 - [Arrêt du scheduler](#arrêt-du-scheduler)
@@ -839,6 +840,23 @@ panique est un échec `Retryable` ; le worker continue de tourner.
 
 Le flux dispatch-and-run et `reclaim_stuck_jobs` sont tous deux éprouvés en
 dogfooding contre SQLite dans `jobs_sqlite_live.rs`.
+
+---
+
+## Qui a lancé ce job ?
+
+Une tâche de fond n'a pas de requête autour d'elle. Sans aide, une ligne d'audit écrite par un job dirait `system`, et « qui a supprimé ce client ? » n'aurait pas de réponse. Les files transportent donc avec le job un petit instantané de la requête : qui l'a déclenché (la source d'audit), le décalage de fuseau horaire et les noms de schéma du tenant. `InMemoryJobQueue` le prend au `dispatch`, le `Scheduler` à `every()`, et la file Postgres le stocke dans la colonne `context` de `rustango_jobs`.
+
+Une transaction, un jeton CSRF ou une étiquette de log ne sont jamais copiés : ils appartiennent à une seule requête. Pour votre propre `tokio::spawn`, portez l'instantané à la main :
+
+```rust
+use rustango::core::task_context::TaskContext;
+
+let ctx = TaskContext::capture(); // still on the request here
+tokio::spawn(ctx.install(async move {
+    // audit rows written here name the person who started the request
+}));
+```
 
 ---
 

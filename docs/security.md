@@ -85,6 +85,23 @@ let app = router.security_headers(SecurityHeadersLayer::strict());
 
 Two more layers belong here. `host_validation::AllowedHostsLayer::new(["example.com", ".example.com"])` answers `400` to a request whose `Host` is not listed (`.example.com` also covers its subdomains). `ssl_redirect::SslRedirectLayer::new()` answers plain HTTP with a `301` to HTTPS; behind a TLS-terminating proxy add `.proxy_ssl_header("X-Forwarded-Proto", "https")`, or it redirects in a loop.
 
+### HTTPS redirect behind a proxy
+
+Most apps sit behind a load balancer that ends TLS (the HTTPS part). The app only sees plain HTTP, so it needs a hint about what the user really used. With the `Cli`, three settings mount the redirect for you. It is off by default.
+
+```toml
+[security]
+secure_ssl_redirect = true
+secure_proxy_ssl_header = ["X-Forwarded-Proto", "https"]
+secure_redirect_exempt = ["/health"]
+```
+
+- `secure_ssl_redirect` turns the redirect on.
+- `secure_proxy_ssl_header` is the header the proxy sets, and the value it holds when the user came in over HTTPS. It needs exactly two entries, name then value. Any other length is ignored.
+- `secure_redirect_exempt` lists path prefixes that stay on plain HTTP, such as a health check the load balancer calls.
+
+Leave out the header pair behind a proxy and every request looks like HTTP, so the app sends the user to HTTPS forever. It is a polite loop, but still a loop.
+
 ### Custom CSP
 
 ```rust

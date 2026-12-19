@@ -28,6 +28,7 @@ How the registry, tenants, storage modes and routing fit together is on
 - [Provisioning runs](#provisioning-runs)
 - [Database servers](#database-servers)
 - [Branding](#branding)
+- [Settings and environment variables](#settings-and-environment-variables)
 - [The three capability levels](#the-three-capability-levels)
 
 ---
@@ -374,6 +375,30 @@ The tenant admin and its sign-in page use these; `[brand]` does not reach
 them. Without `brand_name` the tenant's display name is shown, and without an
 uploaded logo the framework logo. The favicon shows on the tenant's sign-in and
 change-password pages. See [the admin's branding section](admin.md#the-tenant-admin).
+
+---
+
+## Settings and environment variables
+
+### Moving the built-in URLs
+
+The console, the tenant login and the admin live at plain paths. Move any of them in `[routes]`:
+
+```toml
+[routes]
+login_url = "/sign-in"
+brand_url = "/_assets/brand"
+impersonation_handoff_url = "/_enter"
+```
+
+The defaults are `/login`, `/logout`, `/admin`, `/audit`, `/_static`, `/_brand`, `/change-password`, `/account/totp` and `/_impersonation_handoff`. Old projects may have links to the `__`-prefixed names such as `/__login`. Set `legacy_preset = true` to get all of them back at once, then override single keys on top. A tenancy app reads `legacy_preset`, `login_url`, `logout_url`, `brand_url` and `impersonation_handoff_url`; on a single-database app they change nothing.
+
+### Environment variables
+
+| Variable | What it does |
+|---|---|
+| `RUSTANGO_TENANT_SCHEME` | The scheme (`https` or `http`) in links that send an operator into a tenant. Unset, it is `https` when cookies are `Secure` and the host is not loopback, else `http`. Set it to `https` in production: the handoff link carries a one-time login, and `check --deploy` warns when it is not `https`. |
+| `RUSTANGO_OPERATOR_IMPERSONATION_TTL_SECS` | How long an impersonation lasts, in whole seconds. Default 3600 (1 hour). `0` or text that is not a number stops the server at start-up. |
 
 ---
 

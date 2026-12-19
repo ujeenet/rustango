@@ -259,6 +259,8 @@ Les paramètres se chargent d'abord depuis `config/default.toml`, puis depuis `c
 
 L'environnement l'emporte toujours sur les fichiers. `RUSTANGO__SECTION__KEY` remplace `[section] key`, et quelques clés ont aussi une variable d'environnement propre qui passe avant les deux : `DATABASE_URL` (ou les variables `DB_*`) pour `[database] url`, `RUSTANGO_BIND` pour `[server] bind`, `RUSTANGO_APEX_DOMAIN` pour `[tenancy] apex_domain`. L'URL de la base vient donc de `DATABASE_URL` / `DB_*`, puis de `RUSTANGO__DATABASE__URL`, puis de `[database] url` ; le niveau prod refuse une URL venant d'un fichier de paramètres. `cargo run -- check --settings` liste chaque clé et l'origine de sa valeur, secrets masqués.
 
+Une clé que rien ne lit, souvent une faute de frappe comme `[server] bnd`, est ignorée avec un avertissement sur stderr, si bien qu'un ancien binaire peut encore lire un fichier plus récent. Pour en faire une erreur, lancez l'app avec `RUSTANGO_CONFIG_STRICT=1` (`true`, `yes` et `on` marchent aussi). Un script de déploiement est un bon endroit : une faute de frappe arrête alors la livraison au lieu de se cacher dans les logs.
+
 Les fichiers dev et staging définissent un `[brand] tagline` valant `dev` et `staging`. Pour le changer, ou pour définir votre propre nom et logo, voir [Identité visuelle](operator-console.md#identité-visuelle) et les [clés de configuration](admin.md#configuration--admin-et-brand) de l'admin.
 
 ### Paramètres sans effet par eux-mêmes

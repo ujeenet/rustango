@@ -30,6 +30,7 @@ JSON helpers. Swap the backend without touching a single call site.
 - [Typed JSON values](#typed-json-values)
 - [TTL and expiry](#ttl-and-expiry)
 - [Swapping backends](#swapping-backends)
+- [Feature flags](#feature-flags)
 - [Caching under multi-tenancy](#caching-under-multi-tenancy)
 - [Caching whole pages](#caching-whole-pages)
 - [Reference](#reference)
@@ -239,6 +240,44 @@ The security stores (login limits, account lockout, the rate limiter and the HMA
 cache, else per process. Every built-in serve path calls `cache::warn_weak_stores()` when it binds; it logs once, under
 the target `rustango::security_stores`, each store that counts per process or stores nothing. If you serve the app
 another way, call it yourself after building the app.
+
+### Redis timeouts
+
+A Redis that stops answering should not freeze your app. Two keys put a time limit (in milliseconds) on the Redis backend:
+
+```toml
+[cache]
+backend = "redis"
+redis_url = "redis://localhost"
+redis_connect_timeout_ms = 5000   # one connect attempt
+redis_command_timeout_ms = 2000   # one command, from send to reply
+```
+
+Leave a key out and the value above is used. A cache call that runs out of time returns a cache error, so the caller can fall back to the database.
+
+---
+
+## Feature flags
+
+A feature flag is an on/off switch you flip at run time, without a deploy. Use it to ship code switched off, turn it on for a few people, then for everyone. `FeatureFlags` keeps the switches in any `Cache`, so use Redis when every replica must see the same state.
+
+```rust
+use rustango::cache::feature_flags::FeatureFlags;
+use rustango::cache::{BoxedCache, InMemoryCache};
+use std::sync::Arc;
+
+let cache: BoxedCache = Arc::new(InMemoryCache::new());
+let flags = FeatureFlags::new(cache);
+
+flags.enable_for_user("new_checkout", "u-42").await?; // one person
+flags.set_percentage("new_checkout", 25).await?;      // a quarter of everyone
+
+if flags.is_enabled_for("new_checkout", "u-7").await {
+    // new path
+}
+```
+
+For one user the first rule that applies wins: their own override, then the global `enable` or `disable`, then the percentage. The percentage hashes the user id, so a person stays on the same side and does not flicker. `is_enabled(name)` reads the global switch only. Flags never expire unless you call `.ttl(duration)`. Under tenancy, `FeatureFlags::for_tenant(&slug)` keeps the per-user overrides apart for each tenant.
 
 ---
 

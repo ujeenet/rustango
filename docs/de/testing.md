@@ -31,6 +31,7 @@ Socket testbar.
 - [JSON, Header und Bodies senden](#json-header-und-bodies-senden)
 - [Eine echte API testen](#eine-echte-api-testen)
 - [Datenbanktests mit Rollback](#datenbanktests-mit-rollback)
+- [Mit Fixtures befüllen](#mit-fixtures-befüllen)
 - [Live-Suites, und warum ein grüner Lauf nichts beweisen muss](#live-suites-und-warum-ein-grüner-lauf-nichts-beweisen-muss)
 - [Response-Assertion-Helper](#response-assertion-helper)
 - [Siehe auch](#siehe-auch)
@@ -282,6 +283,26 @@ Body panict. Führe solche Tests nacheinander hinter einem gemeinsamen
 | `testkit::settings` (`config`) | `with_overridden(settings, future)`: `Settings::load` gibt in der Future `settings` zurück |
 | `testkit::filter` | `tags!("slow")` am Anfang eines Tests; `RUSTANGO_TEST_TAGS` / `RUSTANGO_TEST_EXCLUDE_TAGS` wählen aus, was läuft |
 | `testkit::sql` (`testkit`) | `query`, `query_as`, `query_scalar`, `raw_sql`: rohes sqlx auf zur Laufzeit gebautem SQL-Text, den sqlx 0.9 ohne `AssertSqlSafe` ablehnt. Nur für Tests; Werte gehören in Binds |
+
+---
+
+## Mit Fixtures befüllen
+
+Eine Fixture ist eine JSON-Datei mit Zeilen, die vor einem Test in eine Tabelle kommen, wie Stühle, die man vor einem Treffen aufstellt. Sie ist ein Array von Objekten, eines pro Zeile.
+
+```rust
+use rustango::orm::fixtures::{load_all, Fixture};
+
+let users = Fixture::new("users").from_file("fixtures/users.json")?;
+let posts = Fixture::new("posts").from_value(serde_json::json!([
+    {"title": "Hello", "author_id": 1}
+]))?;
+
+// Parents first, so foreign keys hold. Returns the number of rows inserted.
+let n = load_all(&[("rustango_users", &users), ("blog_post", &posts)], &pool).await?;
+```
+
+`load_into(table, &pool)` lädt eine einzelne Fixture. Alle Zeilen einer Fixture laufen in einer Transaktion. Besitzt ein registriertes Modell die Tabelle, müssen die Schlüssel seine Felder sein, und die Werte werden daraus typisiert; Werte werden immer als Parameter gebunden, nie in SQL eingefügt. Das ist nicht das Format der Verben `dumpdata` und `loaddata`, die jede Zeile als `{"model", "pk", "fields"}` verpacken; siehe [manage](manage.md).
 
 ---
 

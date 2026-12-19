@@ -584,6 +584,37 @@ keine still fehlende Disk. `public_endpoint` lässt vorsignierte URLs und
 `url()` auf die Adresse zeigen, die Browser erreichen, während Lesen und
 Schreiben weiter `endpoint` nutzen.
 
+### Schlüssel einer Disk
+
+`driver` entscheidet, welche der anderen Schlüssel zählen. Ein Schlüssel, den ein Treiber nicht nutzt, wird ignoriert.
+
+| Schlüssel | Treiber | Was er tut |
+|---|---|---|
+| `driver` | alle | `local`, `s3` oder `azure` |
+| `cdn` | alle | Basis-URL, die `StorageRegistry::cdn_url` vor einen Schlüssel setzt |
+| `root` | local | Ordner, in dem die Dateien liegen. Pflicht |
+| `base_url` | local | Öffentliches URL-Präfix, sodass Schlüssel `k` den Link `{base_url}/k` bekommt |
+| `bucket` | s3 | Bucket-Name. Pflicht |
+| `region` | s3 | Standard `us-east-1` |
+| `access_key_id` | s3 | Die Access-Key-ID |
+| `secret_access_key` | s3 | Das Geheimnis. Setze es mit einer Umgebungsvariable, nicht in der Datei |
+| `path_style` | s3 | `true` legt den Bucket in den Pfad (`https://host/bucket/key`) statt in den Host. MinIO und R2 brauchen es. Standard `false` |
+| `endpoint` | s3, azure | Ein Nicht-Standard-Server: MinIO, R2, Azurite |
+| `public_endpoint` | s3, azure | Die Adresse, die Browser erreichen, wenn sie nicht `endpoint` ist |
+| `account`, `account_key`, `container` | azure | Storage-Konto, sein Base64-Schlüssel (bitte per Umgebungsvariable) und der Blob-Container |
+
+Eine MinIO-Disk, mit dem Geheimnis außerhalb der Datei:
+
+```toml
+[storage.disks.media]
+driver            = "s3"
+bucket            = "media"
+endpoint          = "http://localhost:9000"
+path_style        = true
+access_key_id     = "minioadmin"
+# RUSTANGO__STORAGE__DISKS__MEDIA__SECRET_ACCESS_KEY=...
+```
+
 ---
 
 ## Die Mediathek

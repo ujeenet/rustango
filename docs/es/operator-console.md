@@ -29,6 +29,7 @@ enrutado está en [Multi-tenancy](tenancy.md).
 - [Ejecuciones de aprovisionamiento](#ejecuciones-de-aprovisionamiento)
 - [Servidores de bases de datos](#servidores-de-bases-de-datos)
 - [Marca](#marca)
+- [Ajustes y variables de entorno](#ajustes-y-variables-de-entorno)
 - [Los tres niveles de capacidad](#los-tres-niveles-de-capacidad)
 
 ---
@@ -391,6 +392,30 @@ El admin del tenant y su página de inicio de sesión usan estos valores;
 tenant, y sin logo subido, el logo del framework. El favicon aparece en las
 páginas de inicio de sesión y de cambio de contraseña del tenant. Ver
 [la sección de marca del admin](admin.md#el-admin-de-inquilino).
+
+---
+
+## Ajustes y variables de entorno
+
+### Mover las URL incorporadas
+
+La consola, el login de tenant y el admin viven en rutas simples. Mueve cualquiera en `[routes]`:
+
+```toml
+[routes]
+login_url = "/sign-in"
+brand_url = "/_assets/brand"
+impersonation_handoff_url = "/_enter"
+```
+
+Los valores por defecto son `/login`, `/logout`, `/admin`, `/audit`, `/_static`, `/_brand`, `/change-password`, `/account/totp` y `/_impersonation_handoff`. Los proyectos antiguos pueden tener enlaces a los nombres con prefijo `__`, como `/__login`. Pon `legacy_preset = true` para recuperarlos todos de golpe y luego cambia claves sueltas. Una app con tenancy lee `legacy_preset`, `login_url`, `logout_url`, `brand_url` e `impersonation_handoff_url`; en una app de una sola base de datos no cambian nada.
+
+### Variables de entorno
+
+| Variable | Qué hace |
+|---|---|
+| `RUSTANGO_TENANT_SCHEME` | El esquema (`https` o `http`) en los enlaces que llevan a un operador a un tenant. Sin definir, es `https` cuando las cookies son `Secure` y el host no es loopback, y `http` en otro caso. Ponlo en `https` en producción: el enlace de traspaso lleva un login de un solo uso, y `check --deploy` avisa si no es `https`. |
+| `RUSTANGO_OPERATOR_IMPERSONATION_TTL_SECS` | Cuánto dura una suplantación, en segundos enteros. Por defecto 3600 (1 hora). `0` o un texto que no es un número detiene el servidor al arrancar. |
 
 ---
 

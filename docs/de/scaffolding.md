@@ -263,6 +263,8 @@ Die Einstellungen laden zuerst `config/default.toml`, dann `config/<RUSTANGO_ENV
 
 Die Umgebung gewinnt immer über die Dateien. `RUSTANGO__SECTION__KEY` überschreibt `[section] key`, und einige Schlüssel haben zusätzlich eine eigene Umgebungsvariable, die über beiden steht: `DATABASE_URL` (oder die `DB_*`-Variablen) für `[database] url`, `RUSTANGO_BIND` für `[server] bind`, `RUSTANGO_APEX_DOMAIN` für `[tenancy] apex_domain`. Die Datenbank-URL kommt also aus `DATABASE_URL` / `DB_*`, dann `RUSTANGO__DATABASE__URL`, dann `[database] url`; die Prod-Stufe lehnt eine URL aus einer Einstellungsdatei ab. `cargo run -- check --settings` listet jeden Schlüssel und woher sein Wert kommt, Geheimnisse verborgen.
 
+Ein Schlüssel, den nichts liest, oft ein Tippfehler wie `[server] bnd`, wird mit einer Warnung auf stderr übersprungen, sodass eine ältere Binärdatei eine neuere Datei noch lesen kann. Soll daraus ein Fehler werden, starte die App mit `RUSTANGO_CONFIG_STRICT=1` (`true`, `yes` und `on` gehen auch). Ein Deploy-Skript ist ein guter Ort dafür: Ein Tippfehler stoppt dann den Release, statt sich in den Logs zu verstecken.
+
 Die Dev- und Staging-Dateien setzen eine `[brand] tagline` von `dev` bzw. `staging`. Um sie zu ändern oder deinen eigenen Namen und dein Logo zu setzen, siehe [Branding](operator-console.md#branding) und die [Konfigurationsschlüssel](admin.md#konfiguration-admin-und-brand) des Admins.
 
 ### Einstellungen, die nicht von selbst wirken

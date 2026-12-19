@@ -40,9 +40,29 @@ comment distinguer le trafic d'un locataire de celui d'un autre.
 - [Écrire dans un fichier](#écrire-dans-un-fichier)
 - [Le journal d'accès](#le-journal-daccès)
 - [C'était quel locataire ?](#cétait-quel-locataire-)
+- [Métriques pour Prometheus](#métriques-pour-prometheus)
 - [Spans de requête et OpenTelemetry](#spans-de-requête-et-opentelemetry)
 - [Journalisation dans les tests](#journalisation-dans-les-tests)
 - [Rien ne sort](#rien-ne-sort)
+
+---
+
+## Métriques pour Prometheus
+
+Prometheus est un outil qui visite une page de chiffres toutes les quelques secondes et en tire des graphiques. `MetricsRegistry` rassemble des compteurs (des nombres qui ne font que monter) et des histogrammes (combien de temps quelque chose a pris), et `metrics_router` les sert sur `/metrics`.
+
+```rust
+use rustango::auth::access::RouteAccess;
+use rustango::metrics::{metrics_router, MetricsRegistry};
+
+let reg = MetricsRegistry::new();
+let app = axum::Router::new().merge(metrics_router(reg.clone(), RouteAccess::allow_anonymous()));
+
+reg.counter("http_requests_total", &[("path", "/api/posts"), ("status", "200")]).inc();
+reg.histogram("http_request_duration_seconds", &[("path", "/api/posts")]).observe(0.024);
+```
+
+Vous devez dire qui peut lire `/metrics`. `RouteAccess::allow_anonymous()` laisse entrer quiconque atteint le port, servez-le donc sur un port interne ; `RouteAccess::superuser()` (avec `tenancy`) exige un superutilisateur connecté. Les buckets de l'histogramme vont de 5 ms à 10 s. Il n'y a ni gauges qui descendent ni summaries : calculez les quantiles dans Prometheus. `metrics_router` demande la feature `admin`.
 
 ---
 
@@ -428,6 +448,17 @@ y compris dans une clé collée (`secretary` contient `secret`) ; une liste pers
 Cela ne couvre **que les chaînes de requête** ; pour
 le reste, voir
 [security.md](security.md#garder-les-secrets-hors-de-vos-journaux).
+
+### Masquer d'autres paramètres de requête depuis les réglages
+
+Votre app transmet `?ref=abc` et vous voulez le cacher aussi ? Ajoutez le nom dans `[audit]` au lieu de changer le code :
+
+```toml
+[audit]
+redact_query_params = ["ref", "invite"]
+```
+
+Ces noms s'ajoutent à la liste intégrée, ils ne la remplacent jamais. Passez les réglages chargés à la couche avec `AccessLogLayer::default().with_audit_settings(&settings.audit)`. Le `url.query` du span de requête utilise la même liste.
 
 ## C'était quel locataire ?
 

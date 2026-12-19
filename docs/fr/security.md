@@ -84,6 +84,23 @@ let app = router.security_headers(SecurityHeadersLayer::strict());
 
 Deux autres couches ont leur place ici. `host_validation::AllowedHostsLayer::new(["example.com", ".example.com"])` répond `400` à une requête dont le `Host` n'est pas listé (`.example.com` couvre aussi ses sous-domaines). `ssl_redirect::SslRedirectLayer::new()` répond au HTTP simple par un `301` vers HTTPS ; derrière un proxy qui termine TLS, ajoutez `.proxy_ssl_header("X-Forwarded-Proto", "https")`, sinon il redirige en boucle.
 
+### Redirection HTTPS derrière un proxy
+
+La plupart des apps sont derrière un répartiteur de charge qui termine TLS (la partie HTTPS). L'app ne voit que du HTTP simple et a besoin d'un indice sur ce que l'utilisateur a vraiment utilisé. Avec le `Cli`, trois réglages montent la redirection pour vous. Elle est désactivée par défaut.
+
+```toml
+[security]
+secure_ssl_redirect = true
+secure_proxy_ssl_header = ["X-Forwarded-Proto", "https"]
+secure_redirect_exempt = ["/health"]
+```
+
+- `secure_ssl_redirect` active la redirection.
+- `secure_proxy_ssl_header` est l'en-tête que pose le proxy et la valeur qu'il porte quand l'utilisateur est venu en HTTPS. Il faut exactement deux entrées, le nom puis la valeur. Toute autre longueur est ignorée.
+- `secure_redirect_exempt` liste des préfixes de chemin qui restent en HTTP simple, comme un health check appelé par le répartiteur.
+
+Sans la paire d'en-tête derrière un proxy, chaque requête ressemble à du HTTP et l'app renvoie l'utilisateur vers HTTPS sans fin. Une boucle polie, mais une boucle.
+
 ### CSP personnalisé
 
 ```rust
