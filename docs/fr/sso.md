@@ -739,6 +739,14 @@ réponse partout.
 l'inscription n'est pas fermée, et avertit pour `signup_mode = open` sans
 `allowed_email_domains`, `allowed_hosted_domains` ni `allowed_idp_tenants`.
 
+### Inscription avec approbation
+
+Avec `signup_approval = required` sur le fournisseur (ou sur la `SsoSharedOverride` d'un tenant), l'inscription crée toujours l'utilisateur, son lien et l'usage de l'invitation, mais l'utilisateur est inactif et ne reçoit pas encore de rôles. Les rôles qu'il recevrait sont conservés dans une ligne `SsoPendingSignup`, et l'utilisateur voit « Votre compte est en attente d'approbation ». Tant qu'aucune décision n'est prise, chaque connexion de cet utilisateur est refusée avec la règle `pending_approval`, mot de passe compris, et auditée comme `sso_signup_pending`, non comme une connexion échouée.
+
+L'admin du tenant liste les inscriptions en attente sur `<admin>/__pending-signups`. L'accès est ouvert aux superutilisateurs, aux opérateurs et aux utilisateurs ayant la permission `sso.approve_signup` ; personne ne décide de sa propre inscription. **Approuver** active l'utilisateur et lui accorde exactement les rôles conservés. **Rejeter** supprime l'utilisateur et ses liens ; la ligne d'audit reste et l'inscription compte toujours pour `signups_per_hour`. Deux personnes qui décident en même temps ne peuvent pas gagner toutes les deux : la seconde reçoit « déjà décidé ». Depuis le code, appelez `auth::sso::approval::decide_signup`.
+
+Aucun e-mail n'est envoyé aux approbateurs. Branchez `sso_signed_up` et vérifiez `SignupRoles::Held` (voir plus bas) ; `sso_signup_decided` signale chaque décision. La colonne `email` est une copie prise à l'inscription.
+
 ## Signaux et le hook d'inscription
 
 Deux signaux dans `rustango::auth::sso::signals` (features `sso` et `signals`) :

@@ -262,6 +262,8 @@ tout autre tenant (replay cross-tenant → 401). Un secret tourné ou un agent
 désactivé fait refuser ses tokens à la requête suivante ; un JTI révoqué via le
 `JwtLifecycle` aussi.
 
+Le sujet d'un jeton d'agent est un `core::AgentId` (un `rustango_agents.id`), jamais un identifiant d'utilisateur. Lisez-le dans les claims vérifiés avec `claims.agent_id_in(&tenant)` : il renvoie l'`AgentId` uniquement pour un jeton d'agent lié à ce tenant, et sinon un `ClaimsError` (`NotAnAgentToken` pour un jeton d'utilisateur, une erreur de tenant pour celui d'un autre tenant). `user_id_in` en est le pendant et refuse un jeton d'agent avec `NotAUserToken`.
+
 ### Ce que voit le handler
 
 Un handler d'outil reçoit l'agent vérifié comme `ctx.agent`, un `McpAgent` :

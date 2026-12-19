@@ -306,6 +306,15 @@ actual (o no es argon2id v19). Tras un inicio de sesión con éxito:
   guarda en la columna `password_hash` de la fila, pero solo si esa columna aún
   contiene `stored`, y devuelve el hash que queda vigente.
 
+### Mover a los usuarios desde un formato de hash antiguo
+
+Una base de usuarios con hashes bcrypt o pbkdf2 pasa a argon2id al iniciar sesión, sin restablecer nada. Implementa `PasswordHasher` para el formato antiguo (`algorithm`, `hash`, `verify`, `identify`, y `needs_rehash` si su coste puede quedar bajo) y ponlo después de `Argon2idHasher` en una `PasswordHasherChain`. Instala la cadena una vez al arrancar con `Cli::password_hashers(chain)`, o con `auth::password_hashers::configure_password_hashers(chain)` en código.
+
+- El primer hasher escribe cada hash nuevo y genera cada actualización, así que debe ser argon2id: `configure_password_hashers` entra en pánico si no. Devuelve `false` y conserva la primera cadena si ya hay una instalada; `Cli::password_hashers` registra entonces una advertencia.
+- `verify` usa el primer hasher que reconoce el hash guardado. Cuando no es el primero, o el primero encuentra su hash por debajo del coste actual, una coincidencia trae un hash argon2id nuevo para guardar.
+- Todo inicio de sesión con contraseña incluido (tenant, admin del tenant, consola de operador, admin, JWT y HTTP Basic) verifica con la cadena y guarda esa actualización tras un inicio correcto. Sin cadena instalada, es solo `Argon2idHasher`.
+- Para tu propio login, `auth::passwords::verify_login(password, &stored).await?` ejecuta la cadena en la cola de hashing y devuelve un `VerifyOutcome`: `Match { needs_rehash: Some(new_hash) }` lleva el hash que se debe guardar. Un hash que ningún hasher lee es `PasswordError::Verify`.
+
 ---
 
 ## Notas y límites

@@ -292,6 +292,8 @@ Se compone con filtros `.where_()` previos — la lista `IN` se une con AND al W
 
 Hermano acotado por tenant: `in_bulk_on(column, ids, extract, &executor)` acepta cualquier `SqlExecutor` — combínalo con `tenant.conn().await?` para tenants en modo schema.
 
+Una sentencia admite como máximo 65535 binds (32766 en SQLite). `in_bulk`, `find_many`, `destroy` y los prefetch que reciben un pool reparten una lista larga de claves en varias sentencias. Cuando una lista no se puede dividir, la llamada devuelve `ExecError::InListUnsplittable { table, keys, max }`, donde `max` son los binds que quedan. Ocurre con una lista `IN` de un filtro de `QuerySet` que pasa del tope, con un prefetch o `in_bulk` cuyo límite u offset se aplicaría por lote, y con `in_bulk_on` con más claves de las que caben en una lista, ya que un executor ejecuta una sola sentencia. La sentencia no se envía. Ejecútala sobre un pool, o envía menos claves.
+
 ### Bloquear filas para actualización
 
 Bloquea las filas que seleccionas para que ninguna otra transacción pueda cambiarlas hasta que confirmes — la forma estándar de reclamar trabajo o prevenir actualizaciones perdidas. Llama a `.select_for_update()`; añade `SELECT … FOR UPDATE` (o una variante) y el bloqueo dura mientras dure la transacción circundante.
@@ -1848,6 +1850,8 @@ let rows = raw_query_pool::<(i64,)>(
 ).await?;
 let count = rows.first().map(|r| r.0).unwrap_or(0);
 ```
+
+`raw_query_on` y `raw_execute_on` aceptan los mismos argumentos pero se ejecutan sobre lo último que pasas: un `&Pool`, un `&mut PoolTx` o un `&mut PoolConn` que tienes de `pool.acquire().await?`. Usa una conexión retenida cuando varias sentencias deban compartir una sesión sin transacción: un advisory lock o `GET_LOCK` de MySQL alrededor de DDL, variables `SET`, tablas temporales. La conexión es tuya; nada más se ejecuta en ella entre tus llamadas.
 
 ---
 

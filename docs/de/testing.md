@@ -214,6 +214,25 @@ async fn a_signed_in_user_can_write_a_post() {
 
 Das Beispielprojekt prüft mit `tests/auth_flow.rs` jeden Fall aus Schritt 14 auf diese Weise.
 
+### Zwei Tenants, jeder Modus
+
+Ein tenantübergreifender Test braucht zwei Tenants mit unterschiedlichen Daten, sonst kann er nicht fehlschlagen. `testkit::two_tenants::TwoTenants` baut sie: eine eigene Registry, zwei migrierte Orgs mit verschiedenen IDs, und am Ende wird alles gelöscht. Der Datenbankmodus läuft auf jedem Backend, der Schema-Modus auf PostgreSQL, mit `hstore` in `public`. `two_tenants_test!` führt jede `async fn(&TwoTenants<DB>)` auf jedem Zweig aus, der gebaut und konfiguriert ist:
+
+```rust
+use rustango::testkit::two_tenants::{Side, TwoTenants};
+
+async fn notes_stay_home<DB: rustango::tenancy::TenantDb>(tt: &TwoTenants<DB>) {
+    tt.create_tables(&[Note::SCHEMA]).await.unwrap();
+    let mut note = Note { id: Auto::Unset, body: "a1".into() };
+    note.insert(&tt.pool(Side::A).await.unwrap()).await.unwrap();
+    assert!(tt.rows::<Note, String>(Side::B, "body").await.unwrap().is_empty());
+}
+
+rustango::two_tenants_test! { scenarios: [notes_stay_home] }
+```
+
+Das Fixture legt außerdem Nutzer an, vergleicht die Zeilen eines Tenants mit einer exakten Liste, prüft, dass eine Tabelle nicht in der Registry liegt, und prüft im Schema-Modus den Suchpfad eines Tenants. Braucht die Features `testkit` und `tenancy`.
+
 ---
 
 ## Datenbanktests mit Rollback

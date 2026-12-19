@@ -122,6 +122,12 @@ außerhalb eines Cargo-Projekts im Arbeitsverzeichnis. Sobald du
 export RUSTANGO_SECRET_KEY_PREVIOUS="$(base64 < var/.rustango_secret.key | tr -d "\n")"
 ```
 
+In PowerShell:
+
+```powershell
+$env:RUSTANGO_SECRET_KEY_PREVIOUS = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path "var/.rustango_secret.key")))
+```
+
 und versiegle sie dann neu wie unter [Rotation](#der-geheime-schlüssel-backup-und-rotation).
 
 ## 2. Den Server speichern

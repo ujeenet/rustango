@@ -90,7 +90,7 @@ pub struct Builder<DB: TenantDb> {
     /// that "routes added after `layer` is called will not have the
     /// middleware added". So the entire tenant-admin surface and the
     /// whole operator console served with no access log and no request
-    /// span, on the multi-tenant path #1480 was opened about.
+    /// span, on the multi-tenant path.
     ///
     /// Separate from `access_log` on purpose: `[logging] access_log =
     /// false` turns off the log, not the trace context.
@@ -107,14 +107,14 @@ pub struct Builder<DB: TenantDb> {
     /// rather than a list is what keeps the two in step: a default of
     /// `default_redact_params()` would silently drop a configured list
     /// whenever `observability()` was called without this setter,
-    /// which is #1610 again with the access log *on*.
+    /// the same silent drop, now with the access log *on*.
     span_redact: Option<Vec<String>>,
     /// Applied to the outermost router, so the tenant login, tenant
-    /// admin and operator console carry them too (#1699).
+    /// admin and operator console carry them too.
     #[cfg(feature = "admin")]
     security_headers: Option<crate::middleware::security_headers::SecurityHeadersLayer>,
     /// Same reason: the Host allowlist and HTTPS redirect must see the
-    /// tenant and console routes too (#1700).
+    /// tenant and console routes too.
     #[cfg(feature = "admin")]
     allowed_hosts: Option<crate::middleware::host_validation::AllowedHostsLayer>,
     #[cfg(feature = "admin")]
@@ -126,10 +126,10 @@ pub struct Builder<DB: TenantDb> {
     #[cfg(feature = "_http_layers")]
     pub(crate) request_timeout: Option<crate::middleware::request_timeout::RequestTimeoutLayer>,
     /// Outermost, so the access log and every throttle see its
-    /// `TrustedRealIp` (#1745).
+    /// `TrustedRealIp`.
     #[cfg(feature = "_http_layers")]
     real_ip: Option<crate::middleware::real_ip::RealIpLayer>,
-    /// Opt-in `X-Org`-style fallback after the host resolvers (#1856).
+    /// Opt-in `X-Org`-style fallback after the host resolvers.
     header_resolver: Option<HeaderResolver>,
     /// Serves requests that resolve no tenant; `None` routes them as before.
     unresolved: Option<ApiRouter>,
@@ -286,7 +286,7 @@ impl<DB: TenantDb> Builder<DB> {
     }
 
     /// Send these security headers on every response, the tenant
-    /// login, tenant admin and operator console included (#1699).
+    /// login, tenant admin and operator console included.
     /// `Cli` calls this for you from `[security]`.
     #[cfg(feature = "admin")]
     #[must_use]
@@ -299,7 +299,7 @@ impl<DB: TenantDb> Builder<DB> {
     }
 
     /// Refuse requests whose `Host` is not allowed, on every route
-    /// (#1700). `Cli` calls this from `[security] allowed_hosts`.
+    ///. `Cli` calls this from `[security] allowed_hosts`.
     #[cfg(feature = "admin")]
     #[must_use]
     pub fn allowed_hosts(
@@ -310,7 +310,7 @@ impl<DB: TenantDb> Builder<DB> {
         self
     }
 
-    /// Redirect plain HTTP to HTTPS on every route (#1700). `Cli`
+    /// Redirect plain HTTP to HTTPS on every route. `Cli`
     /// calls this from `[security] secure_ssl_redirect`.
     #[cfg(feature = "admin")]
     #[must_use]
@@ -416,7 +416,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// that — the admin is merged in afterwards and the operator
     /// console is a sibling — which is how the multi-tenant path ended
     /// up with the two surfaces that most need attribution being the
-    /// two that had none (#1480).
+    /// two that had none.
     ///
     /// `Cli` calls this for you from `[logging]`. A hand-built server also
     /// needs `security_headers`, `allowed_hosts` and `ssl_redirect`.
@@ -446,7 +446,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// [`Self::observability`]'s access-log layer, and
     /// `default_redact_params()` when there is no layer — so a
     /// configured list reaches the span whether or not `[logging]
-    /// access_log` is on (#1610). `Cli` calls this for you.
+    /// access_log` is on. `Cli` calls this for you.
     ///
     /// Reach for it only when the span should redact something the
     /// access log does not.
@@ -466,7 +466,7 @@ impl<DB: TenantDb> Builder<DB> {
         self
     }
 
-    /// Let operators **create** tenants from the console (#1322):
+    /// Let operators **create** tenants from the console:
     /// `GET`/`POST /orgs/new`, the connection probe, and the
     /// provisioning run view + SSE stream.
     ///
@@ -580,13 +580,13 @@ impl<DB: TenantDb> Builder<DB> {
     /// Read access, mirroring [`TenantPools::pool_config`]. Useful for
     /// asserting that a [`Builder::tenant_pools`] call actually reached
     /// the pools — a setter that stores a value nothing reads is the
-    /// shape of #1456, so being able to check is worth the method.
+    /// shape of that bug, so being able to check is worth the method.
     #[must_use]
     pub fn pools(&self) -> &Arc<TenantPools<DB>> {
         &self.pools
     }
 
-    /// Size the per-tenant connection pools (#1456).
+    /// Size the per-tenant connection pools.
     ///
     /// `from_pool` builds `TenantPools` with
     /// [`TenantPoolsConfig::default`](crate::tenancy::TenantPoolsConfig),
@@ -802,7 +802,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// Surfaces whatever the hook returns.
     ///
     /// The hook's error type is widened to `Box<dyn Error + Send +
-    /// Sync>` (PR #606) so seed closures can hold non-`Send` errors
+    /// Sync>` so seed closures can hold non-`Send` errors
     /// across `.await` boundaries without losing future-Send-ness.
     /// The return type stays the bare `Box<dyn Error>` shape that
     /// callers propagate through `?` chains; the boundary coercion
@@ -1213,10 +1213,10 @@ impl<DB: TenantDb> Builder<DB> {
         // `<sub>.<apex><handoff_url>?token=<...>`, and the tenant
         // admin redeems the token + sets a host-scoped cookie. No
         // cookie is set on the operator-console origin.
-        // #1322 — only when the deployment asked for it. See
+        // Only when the deployment asked for it. See
         // `with_tenant_provisioning` for why creating tenants is not
         // on by default.
-        // Runs are detached tasks; close the ones a stopped process left `running` (#1883).
+        // Runs are detached tasks; close the ones a stopped process left `running`.
         if self.provisioning_dir.is_some() {
             let registry = DB::into_pool(self.registry.clone());
             let after = self.stale_run_after;
@@ -1288,7 +1288,7 @@ impl<DB: TenantDb> Builder<DB> {
         .layer(Extension(link_apex));
         #[cfg(feature = "_http_layers")]
         let operator_admin = limits(operator_admin, self.body_limit, self.request_timeout);
-        // With an outer access log, it logs the console (#1788).
+        // With an outer access log, it logs the console.
         let operator_admin = if self.access_log.is_some() {
             operator_admin
         } else {
@@ -1387,7 +1387,7 @@ impl<DB: TenantDb> Builder<DB> {
             }
         }));
 
-        // Inside the security headers, so a panic's 500 carries them (#1541).
+        // Inside the security headers, so a panic's 500 carries them.
         let app = crate::panic_guard::catch_panics(app);
         // Outside the panic guard so its 500 is dressed; inside the CSP
         // nonce, so the page's inline style carries it.
@@ -1406,7 +1406,7 @@ impl<DB: TenantDb> Builder<DB> {
                 use crate::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
                 use crate::middleware::security_headers::SecurityHeadersRouterExt as _;
                 // Outside the headers, so it fills their nonce placeholder;
-                // the bundled pages nonce their inline tags (#1703).
+                // the bundled pages nonce their inline tags.
                 app.security_headers(layer)
                     .csp_nonce(CspNonceLayer::default())
             }
@@ -1455,7 +1455,7 @@ impl<DB: TenantDb> Builder<DB> {
         // branches are behind the Host dispatch, so tenant app, tenant
         // admin, operator console and the health endpoints all carry
         // it. Anything layered on the api router before it reached this
-        // builder covered only the api router (#1480).
+        // builder covered only the api router.
         let app = if self.observability {
             // Resolved here rather than at each setter, so the order
             // `observability()` and `span_redact()` are called in
@@ -2062,7 +2062,7 @@ fn limits(
     }
 }
 
-/// `PortResolver` reads this, never the client-sent URI port (#1856).
+/// `PortResolver` reads this, never the client-sent URI port.
 fn tag_listener_port(app: Router, listener: &tokio::net::TcpListener) -> std::io::Result<Router> {
     Ok(app.layer(Extension(ListenerPort(listener.local_addr()?.port()))))
 }
@@ -2561,7 +2561,7 @@ pub(crate) mod resolver_tests {
         assert_eq!(res.expect("the response waited on the lookup").0, 200);
     }
 
-    /// #1856 — without `.header_resolver()` a client `X-Org` picks no tenant.
+    /// Without `.header_resolver()` a client `X-Org` picks no tenant.
     #[tokio::test]
     async fn x_org_is_ignored_unless_opted_in() {
         let _iso = crate::tenancy::isolated_resolver().await;
@@ -2698,7 +2698,7 @@ pub(crate) mod resolver_tests {
         assert!(body.contains("CSRF token missing or mismatched"), "{body}");
     }
 
-    /// #1856 — handlers see the port the listener accepted on.
+    /// Handlers see the port the listener accepted on.
     #[tokio::test]
     async fn served_router_carries_the_listener_port() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2875,7 +2875,7 @@ mod span_redact_tests {
     /// Defaulting the field to `default_redact_params()` instead made
     /// a hand-built `Builder` drop a configured name unless the caller
     /// also remembered the setter: redacted in the access-log event
-    /// and in clear text on the span, same request (#1610).
+    /// and in clear text on the span, same request.
     #[test]
     fn without_an_explicit_list_the_span_follows_the_access_log() {
         let got = resolve_span_redact(None, Some(&layer_with("invite_token")));

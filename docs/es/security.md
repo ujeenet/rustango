@@ -300,6 +300,20 @@ let app = Router::new()
 
 `csrf::layer()` toma el flag `Secure` de la cookie de `rustango::auth::signed_cookie::secure_cookies()`: la política de arranque (`[security] secure_cookies`, que la ruta `manage` pone a `true` por defecto), si no `Secure` en el tier prod. Las CBV de `template_views` emiten su cookie con `forms::csrf::ensure_token`, que sigue la misma política. `csrf::with_config(CsrfConfig)` usa en su lugar `CsrfConfig::secure` (por defecto `true`); en `http://localhost` llama a `CsrfConfig::default().allow_insecure_for_dev()`, o el navegador descarta la cookie y cada POST recibe `403`. `with_config` fija también los nombres de cookie/cabecera y `trusted_origins` — orígenes extra permitidos junto al propio Host de la petición (`.trust_origin("https://app.example.com")`, se admiten comodines `*.example.com`). La comprobación de Origin se ejecuta aunque esté vacío: un `Origin` ajeno recibe `403`, y sobre TLS también un POST sin `Origin`. En las plantillas, `{{ csrf_token }}` te da el token en bruto y `{{ csrf_input }}` un `<input>` oculto listo para usar — escríbelo como `{{ csrf_input | safe }}`, porque Tera autoescapa las plantillas `.html`: sin el filtro la página renderiza un `<input …>` literal visible, el formulario no lleva campo `_csrf` y cada POST devuelve 403. Ambas variables solo están en el contexto para las CBV de `template_views` o después de llamar tú mismo a `forms::csrf::stamp_into_context` — un handler escrito a mano no tiene ninguna. Usa el patrón de cookie de doble envío. GET, HEAD, OPTIONS y TRACE son seguros, y también QUERY salvo que se active `require_csrf_on_query`. En cualquier otro método la capa comprueba la cabecera `X-CSRF-Token` (o el campo de formulario `_csrf`) contra la cookie `rustango_csrf`; una discrepancia devuelve `403 Forbidden`.
 
+**Rutas de API.** El rechazo es un `403` en texto plano por defecto. Llama a `.json_rejection()` en la capa para obtener la forma JSON de [`ApiError`](api-conventions.md) (`"error": "csrf_failed"`), o a `.reject_with(|failure| …)` para construir tu propia respuesta a partir de un `CsrfFailure` (`Origin` o `Token`).
+
+**Tokens ligados a la sesión.** Con una [`SessionLayer`](auth-sessions.md#la-capa-de-sesión), `SessionLayer::with_csrf(CsrfConfig)` comprueba el token contra uno guardado en la sesión en lugar de la cookie `rustango_csrf`, de modo que una cookie plantada desde un subdominio hermano no pasa. Entrega el token al cliente con `CurrentSession::csrf_token()` (por ejemplo desde una ruta `GET /api/csrf`) y envíalo de vuelta como `X-CSRF-Token` o como el campo de formulario `_csrf`. `login()` descarta el token, así que obtén uno nuevo tras iniciar sesión. La comprobación de Origin y las exenciones funcionan como arriba; móntala en tus propias rutas, no alrededor del admin, cuyos formularios llevan tokens de cookie.
+
+```rust
+use rustango::forms::csrf::CsrfConfig;
+use rustango::auth::session_store::{CurrentSession, SessionLayer, SessionStore};
+
+let api = Router::new()
+    .route("/api/csrf", get(|s: CurrentSession| async move { s.csrf_token() }))
+    .route("/api/messages", post(send_message))
+    .layer(SessionLayer::new(SessionStore::new(cache)).with_csrf(CsrfConfig::default()));
+```
+
 **Eximir endpoints recolectores.** `CsrfConfig::exempt_prefix("/path")` (repetible) omite la aplicación de CSRF para los métodos inseguros en peticiones cuya ruta comienza con el prefijo dado. Esto es para endpoints de solo anexado, sin estado de autenticación, alcanzados vía `navigator.sendBeacon` — por ejemplo, un recolector de analíticas — que no pueden establecer una cabecera `X-CSRF-Token` y, cuando la página se sirve desde una caché de CDN que elimina `Set-Cookie`, puede que no lleven ninguna cookie CSRF en absoluto. Mantén los prefijos estrechos y nunca eximas nada que lea o escriba estado de autenticación.
 
 **Formularios multipart.** El campo `_csrf` solo se lee de cuerpos `application/x-www-form-urlencoded`. Un formulario `multipart/form-data` (una subida) que lleva solo `{{ csrf_input | safe }}` se rechaza con `403`. Envía el token en la cabecera `X-CSRF-Token`, leído de la cookie `rustango_csrf` (no es `HttpOnly`):
@@ -614,6 +628,14 @@ Con la funcionalidad `totp`, el bare admin también tiene inicio de sesión en d
 La consola de operadores tiene el mismo segundo factor, opcional por operador u obligatorio para todos; vea [Inicio de sesión en dos pasos](operator-console.md#inicio-de-sesión-en-dos-pasos).
 
 **Códigos de recuperación** (códigos de respaldo de un solo uso para cuando un usuario pierde su teléfono) todavía no se incluyen. El patrón común es almacenar de 8 a 10 códigos hasheados por usuario y consumir uno cada vez que se usa.
+
+---
+
+### Passkeys
+
+La feature `passkey` añade WebAuthn. `RegistrationOptions` y `AuthenticationOptions` construyen el JSON para `navigator.credentials.create()` y `get()`; `verify_registration` y `verify_authentication` comprueban la respuesta del navegador. Conserva el desafío entre los dos pasos con `seal_challenge` y `open_challenge`; un desafío abierto no se puede usar dos veces.
+
+La verificación del usuario (un PIN o biometría, no solo un toque) es **obligatoria por defecto**: las opciones piden `userVerification: "required"`, y `UserVerification::default()` es `Required`. Pasa la misma política a `verify_registration` / `verify_authentication`; una llave de solo toque falla entonces con `PasskeyError::UserNotVerified`. `UserVerification::Preferred` y `Discouraged` son opcionales, con `.user_verification(..)` en las opciones.
 
 ---
 

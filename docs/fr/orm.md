@@ -292,6 +292,8 @@ Se compose avec les filtres `.where_()` précédents — la liste `IN` se joint 
 
 Variante limitée au tenant : `in_bulk_on(column, ids, extract, &executor)` prend n'importe quel `SqlExecutor` — à combiner avec `tenant.conn().await?` pour les tenants en mode schéma.
 
+Une instruction contient au plus 65535 binds (32766 sur SQLite). `in_bulk`, `find_many`, `destroy` et les prefetch donnés avec un pool répartissent une longue liste de clés sur plusieurs instructions. Quand une liste ne peut pas être scindée, l'appel renvoie `ExecError::InListUnsplittable { table, keys, max }`, `max` étant le nombre de binds restants. C'est le cas pour une liste `IN` d'un filtre `QuerySet` qui dépasse le plafond, pour un prefetch ou un `in_bulk` dont la limite ou le décalage s'appliquerait par lot, et pour `in_bulk_on` avec plus de clés qu'une liste n'en contient, car un exécuteur lance une seule instruction. L'instruction n'est pas envoyée. Lancez-la sur un pool, ou envoyez moins de clés.
+
 ### Verrouillage de lignes pour mise à jour
 
 Verrouille les lignes que vous sélectionnez pour qu'aucune autre transaction ne puisse les modifier jusqu'à votre commit — la manière standard de réclamer du travail ou d'éviter les mises à jour perdues. Appelez `.select_for_update()` ; cela ajoute `SELECT … FOR UPDATE` (ou une variante) et le verrou dure pendant la transaction englobante.
@@ -1848,6 +1850,8 @@ let rows = raw_query_pool::<(i64,)>(
 ).await?;
 let count = rows.first().map(|r| r.0).unwrap_or(0);
 ```
+
+`raw_query_on` et `raw_execute_on` prennent les mêmes arguments mais s'exécutent sur ce que vous passez en dernier : un `&Pool`, un `&mut PoolTx` ou un `&mut PoolConn` obtenu par `pool.acquire().await?`. Utilisez une connexion détenue quand des instructions doivent partager une même session sans transaction : un verrou consultatif ou `GET_LOCK` de MySQL autour d'un DDL, des variables `SET`, des tables temporaires. La connexion reste à vous ; rien d'autre n'y tourne entre vos appels.
 
 ---
 

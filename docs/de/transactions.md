@@ -407,6 +407,7 @@ Anweisung läuft auf dem, was du übergibst.
 - `rustango::sql::fetch_with_prefetch_on`
 - `rustango::sql::model_shortcuts::increment_one_on`
 - Queryset-Updates und -Löschungen: `.update().execute_on(..)`, `.delete_on(..)`
+- rohes SQL: `rustango::sql::raw_query_on` und `raw_execute_on`; mit einer gehaltenen `PoolConn` teilen die Anweisungen eine Sitzung ohne Transaktion (Advisory-Locks, `SET`-Variablen, temporäre Tabellen)
 
 ```rust
 use rustango::core::{BulkUpdateQuery, Model as _, SqlValue}; // `Model` brings `Account::SCHEMA` into scope

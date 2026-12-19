@@ -18,6 +18,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Testing page (all locales): a complete `test_pool()` (in-memory SQLite plus `apply_all`) and a signed-in test for a single-database app; getting-started Step 16 uses it instead of the development database.
 - Getting started (all locales): Step 15 shows the whole `main.rs` with the commented `with_trusted_proxies` line explained; Step 18 deploys the built binary, the generated Dockerfile or a systemd unit instead of `cargo run` on the server; the SQLite note covers `cargo test`.
 - HTML views page (all locales): a single-database section (where the pool and Tera come from, `templates/`, the `main.rs` mount, a hand-written create handler with the signed-in author), and a pager that keeps search and filters through `prev_page_url` / `next_page_url`.
+- German, French and Spanish pages now carry the sections that were English-only (raw `_on` calls, in-list limits, password hasher chain, passkeys, session owners, API key ids, security-store warnings, two-tenant tests, CSP for WASM, sign-up approval and more); doc comments no longer cite old issue numbers.
 
 ## [0.97.0] — 2026-12-18
 

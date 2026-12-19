@@ -261,6 +261,8 @@ anderen Tenant abgelehnt (Cross-Tenant-Replay → 401). Ein rotiertes Secret ode
 ein deaktivierter Agent lässt seine Tokens bei der nächsten Anfrage scheitern;
 eine über den `JwtLifecycle` widerrufene JTI ebenso.
 
+Das Subjekt eines Agent-Tokens ist eine `core::AgentId` (eine `rustango_agents.id`), nie eine Nutzer-ID. Lesen Sie sie aus verifizierten Claims mit `claims.agent_id_in(&tenant)`: Sie liefert die `AgentId` nur für einen Agent-Token, der an diesen Tenant gebunden ist, sonst einen `ClaimsError` (`NotAnAgentToken` für einen Nutzer-Token, einen Tenant-Fehler für den Token eines anderen Tenants). `user_id_in` ist das Gegenstück und weist einen Agent-Token mit `NotAUserToken` ab.
+
 ### Was der Handler sieht
 
 Ein Tool-Handler bekommt den geprüften Agent als `ctx.agent`, ein `McpAgent`:

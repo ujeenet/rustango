@@ -308,6 +308,15 @@ Anmeldung:
   auch in der Spalte `password_hash` der Zeile, aber nur wenn diese Spalte noch
   `stored` enthält, und liefert den jetzt gültigen Hash.
 
+### Nutzer von einem älteren Hash-Format migrieren
+
+Eine Nutzerbasis mit bcrypt- oder pbkdf2-Hashes wechselt beim Login auf argon2id, ohne Zurücksetzen. Implementieren Sie `PasswordHasher` für das alte Format (`algorithm`, `hash`, `verify`, `identify` und `needs_rehash`, falls sein Aufwand zu niedrig sein kann) und stellen Sie es in einer `PasswordHasherChain` hinter `Argon2idHasher`. Installieren Sie die Kette einmal beim Start mit `Cli::password_hashers(chain)` oder im Code mit `auth::password_hashers::configure_password_hashers(chain)`.
+
+- Der erste Hasher schreibt jeden neuen Hash und erzeugt jedes Upgrade, er muss also argon2id sein: `configure_password_hashers` löst sonst eine Panic aus. Ist schon eine Kette installiert, liefert es `false` und behält die erste; `Cli::password_hashers` loggt dann eine Warnung.
+- `verify` nutzt den ersten Hasher, der den gespeicherten Hash erkennt. Ist das nicht der erste, oder findet der erste seinen Hash unter dem heutigen Aufwand, liefert ein Treffer einen frischen argon2id-Hash zum Speichern mit.
+- Jeder eingebaute Passwort-Login (Tenant, Tenant-Admin, Operator-Konsole, Admin, JWT und HTTP Basic) prüft über die Kette und speichert dieses Upgrade nach erfolgreichem Login. Ohne installierte Kette gilt allein `Argon2idHasher`.
+- Für Ihren eigenen Login führt `auth::passwords::verify_login(password, &stored).await?` die Kette auf der Hash-Queue aus und liefert ein `VerifyOutcome`: `Match { needs_rehash: Some(new_hash) }` trägt den zu speichernden Hash. Ein Hash, den kein Hasher liest, ist `PasswordError::Verify`.
+
 ---
 
 ## Hinweise und Grenzen
