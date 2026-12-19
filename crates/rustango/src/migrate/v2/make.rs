@@ -472,6 +472,7 @@ fn make_target(
         }
     }
     let mut new = state_of(models, &known, &backends, &at)?;
+    keep_externs(&mut new, &old, &at)?;
     for t in new.tables.values_mut() {
         t.scope = target;
     }
@@ -1177,6 +1178,36 @@ fn one_owner(doc: &mut StateDoc, state: TableState, at: &str) -> Result<(), Load
             ),
         )),
     }
+}
+
+/// The chain's externs stay as declared (`adopt` names every column a v1
+/// chain touched; the models only their FK ends), plus any FK end they lack.
+/// An FK end of another type is refused; a table the models own is not kept.
+fn keep_externs(new: &mut StateDoc, old: &State, at: &str) -> Result<(), LoadError> {
+    for (name, kept) in &old.externs {
+        if new.tables.contains_key(&**name) {
+            continue;
+        }
+        let mut e = (**kept).clone();
+        for c in new.externs.get(&**name).map_or(&[][..], |x| &x.columns) {
+            match e.columns.iter().find(|k| k.name == c.name) {
+                Some(k) if k.ty != c.ty => {
+                    return Err(err(
+                        Code::State,
+                        at,
+                        format!(
+                            "`{name}.{}` is extern as `{}`; an FK to it is `{}`",
+                            c.name, k.ty, c.ty
+                        ),
+                    ))
+                }
+                Some(_) => {}
+                None => e.columns.push(c.clone()),
+            }
+        }
+        new.externs.insert(name.to_string(), e);
+    }
+    Ok(())
 }
 
 /// A framework table an FK points at is extern (design item 20).

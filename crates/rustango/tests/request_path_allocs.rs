@@ -183,3 +183,210 @@ fn the_access_log_allocates_only_its_tenant_slot() {
         "the access log allocated {logged} vs {bare}"
     );
 }
+
+/// Allocations and bytes of one `GET {uri}` with `headers` through `app`, after a warm-up.
+#[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
+fn request_cost(
+    app: &axum::Router,
+    rt: &tokio::runtime::Runtime,
+    uri: &str,
+    headers: &[(&str, &str)],
+) -> (usize, usize) {
+    use tower::ServiceExt as _;
+    let call = || {
+        let mut req = axum::http::Request::builder().uri(uri);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let res = rt
+            .block_on(
+                app.clone()
+                    .oneshot(req.body(axum::body::Body::empty()).unwrap()),
+            )
+            .unwrap();
+        assert_eq!(res.status(), 200);
+        res
+    };
+    drop(call());
+    let region = Region::new(GLOBAL);
+    drop(call());
+    let s = region.change();
+    (s.allocations + s.reallocations, s.bytes_allocated)
+}
+
+#[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
+fn plaintext_routes() -> axum::Router {
+    axum::Router::new().route(
+        "/plaintext",
+        axum::routing::get(|| async { "Hello, World!" }),
+    )
+}
+
+/// The served `Cli` router for `settings`, and the cost of a bare router.
+#[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
+fn cli_and_bare(
+    rt: &tokio::runtime::Runtime,
+    cli: rustango::manage::Cli,
+) -> (axum::Router, (usize, usize)) {
+    let pool = rt
+        .block_on(rustango::sql::Pool::connect("sqlite::memory:"))
+        .unwrap();
+    let served = cli.api(plaintext_routes()).__served_router(pool).unwrap();
+    let bare = request_cost(
+        &plaintext_routes(),
+        rt,
+        "/plaintext",
+        &[("host", "localhost")],
+    );
+    (served, bare)
+}
+
+#[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
+fn current_thread() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+/// The `Cli` stack with the Host check, the HTTPS redirect (passed: the
+/// trusted proxy says https) and the real-IP layer in the path.
+#[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
+#[test]
+fn the_cli_stack_with_gates_allocation_budget() {
+    let _serial = serial();
+    let rt = current_thread();
+    let mut s = rustango::config::Settings::default();
+    s.security.allowed_hosts = vec!["localhost".into()];
+    s.security.secure_ssl_redirect = Some(true);
+    s.security.secure_proxy_ssl_header = vec!["x-forwarded-proto".into(), "https".into()];
+    let cli = rustango::manage::Cli::new()
+        .with_settings(&s)
+        .with_trusted_proxies(["127.0.0.1/32"])
+        .unwrap();
+    let (served, (bare, bare_bytes)) = cli_and_bare(&rt, cli);
+    let headers = [
+        ("host", "localhost"),
+        ("x-forwarded-proto", "https"),
+        ("x-forwarded-for", "203.0.113.7"),
+    ];
+    let (stack, stack_bytes) = request_cost(&served, &rt, "/plaintext", &headers);
+    let (extra, extra_bytes) = (stack - bare, stack_bytes - bare_bytes);
+    assert!(
+        extra <= 36,
+        "the Cli stack with gates allocated {extra} times ({extra_bytes} bytes) per request"
+    );
+}
+
+/// The `Cli` stack with every `[server]`/`[security]` layer and error pages on.
+#[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
+#[test]
+fn the_cli_stack_with_settings_allocation_budget() {
+    let _serial = serial();
+    let rt = current_thread();
+    let mut s = rustango::config::Settings::default();
+    s.security.allowed_hosts = vec!["localhost".into()];
+    s.security.cors_allowed_origins = vec!["https://app.example".into()];
+    s.server.request_timeout_secs = Some(30);
+    s.server.max_body_bytes = Some(1 << 20);
+    s.errors.enabled = Some(true);
+    let cli = rustango::manage::Cli::new().with_settings(&s);
+    let (served, (bare, bare_bytes)) = cli_and_bare(&rt, cli);
+    let headers = [("host", "localhost"), ("origin", "https://app.example")];
+    let (stack, stack_bytes) = request_cost(&served, &rt, "/plaintext", &headers);
+    let (extra, extra_bytes) = (stack - bare, stack_bytes - bare_bytes);
+    assert!(
+        extra <= 110,
+        "the Cli stack with settings allocated {extra} times ({extra_bytes} bytes) per request"
+    );
+}
+
+/// The tenancy stack on the apex `/health`, with headers, Host check and limits on.
+#[cfg(all(
+    feature = "tenancy",
+    feature = "admin",
+    feature = "config",
+    feature = "manage",
+    feature = "sqlite"
+))]
+#[test]
+fn the_tenancy_stack_allocation_budget() {
+    use rustango::middleware::body_limit::BodyLimitLayer;
+    use rustango::middleware::host_validation::AllowedHostsLayer;
+    use rustango::middleware::request_timeout::RequestTimeoutLayer;
+    use rustango::middleware::security_headers::SecurityHeadersLayer;
+    let _serial = serial();
+    let rt = current_thread();
+    let tmp = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
+    let app = rt.block_on(async {
+        let pool = rustango::sql::SqlitePool::connect(&url).await.unwrap();
+        rustango::server::Builder::<rustango::sql::sqlx::Sqlite>::from_pool(pool, url, "localhost")
+            .api(plaintext_routes())
+            .with_health()
+            .observability(None)
+            .security_headers(SecurityHeadersLayer::strict())
+            .allowed_hosts(AllowedHostsLayer::new(["localhost"]))
+            .body_limit(BodyLimitLayer::new(1 << 20))
+            .request_timeout(RequestTimeoutLayer::new(std::time::Duration::from_secs(30)))
+            .into_router()
+            .await
+            .unwrap()
+    });
+    let (cost, bytes) = request_cost(&app, &rt, "/health", &[("host", "localhost")]);
+    assert!(
+        cost <= 145,
+        "a tenancy apex request allocated {cost} times ({bytes} bytes)"
+    );
+}
+
+/// Allocations and bytes of one `GET /plaintext` through `app`, after a warm-up.
+#[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
+fn plaintext_cost(app: axum::Router, rt: &tokio::runtime::Runtime) -> (usize, usize) {
+    use tower::ServiceExt as _;
+    let call = || {
+        let req = axum::http::Request::builder()
+            .uri("/plaintext")
+            .header("host", "localhost")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let res = rt.block_on(app.clone().oneshot(req)).unwrap();
+        assert_eq!(res.status(), 200);
+        res
+    };
+    drop(call());
+    let region = Region::new(GLOBAL);
+    drop(call());
+    let s = region.change();
+    (s.allocations + s.reallocations, s.bytes_allocated)
+}
+
+/// The `Cli` middleware stack's per-request cost over a bare router: its
+/// layers share two `Router::layer` calls, and none boxes per request.
+#[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
+#[test]
+fn the_cli_stack_allocation_budget() {
+    use axum::routing::get;
+    let _serial = serial();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let routes = || axum::Router::new().route("/plaintext", get(|| async { "Hello, World!" }));
+    let pool = rt
+        .block_on(rustango::sql::Pool::connect("sqlite::memory:"))
+        .unwrap();
+    let served = rustango::manage::Cli::new()
+        .with_settings(&rustango::config::Settings::default())
+        .api(routes())
+        .__served_router(pool)
+        .unwrap();
+    let (bare, bare_bytes) = plaintext_cost(routes(), &rt);
+    let (stack, stack_bytes) = plaintext_cost(served, &rt);
+    let (extra, extra_bytes) = (stack - bare, stack_bytes - bare_bytes);
+    // 26 today; 85 when each layer had its own `Router::layer` or `from_fn`.
+    assert!(
+        extra <= 30,
+        "the Cli stack allocated {extra} times ({extra_bytes} bytes) per request"
+    );
+}

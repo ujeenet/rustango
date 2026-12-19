@@ -155,6 +155,10 @@ untouched.
 
 ## Unreleased
 
+## 0.97.2
+
+- **SQLite memory statistics are off on every rustango SQLite pool**, not only when `configure_pools` ran first: the first SQLite open applies the env-only setting (`RUSTANGO_DB_SQLITE_MEMORY_STATS`). A `[database] sqlite_memory_stats = true` read after that open no longer takes effect; set the env var instead.
+
 ## 0.97.0
 
 - **rustango runs its own connection pool.** `Pool`'s variants hold `rustango::sql::PgPool` / `MySqlPool` / `SqlitePool` (`DbPool<DB>`), not sqlx's pools. Replace `sqlx::PgPool` with `rustango::sql::PgPool`, `sqlx::postgres::PgPoolOptions` with `rustango::sql::PgPoolOptions` (same builder names), `sqlx::Pool<DB>` with `rustango::sql::DbPool<DB>`, and `sqlx::pool::PoolConnection<DB>` with `DbConn<DB>`. `From<sqlx::PgPool> for Pool` (and the MySQL/SQLite ones) is gone: build pools with `Pool::connect*` or the rustango options, which convert with `From`. `as_postgres()` / `as_mysql()` / `as_sqlite()` still borrow the typed pool: it is a sqlx executor (`query(..).fetch_all(pg)`), and `acquire()` hands out a `DbConn` that derefs to `&mut sqlx::PgConnection`. `begin()` returns a `DbTx` (deref to the driver connection, `commit` / `rollback`); `TxConn`'s variants hold one. `after_connect` closures take one argument (`|conn|`); `before_acquire` / `after_release` are gone (use `test_before_acquire` / `idle_ping_after`). `PgListener::connect_with` needs a sqlx pool: build a one-connection `sqlx::postgres::PgPoolOptions` pool from `pg.connect_options()`. `sqlx::Acquire` is not implemented: call `pool.acquire()` / `conn.begin()`, and run queries in a `DbTx` through `&mut *tx`. Prefer `&mut conn` over `&mut *conn`: only the first is tracked, the second gets a ping on release. Close a connection after a raw `BEGIN` with `conn.close_on_drop()`. An in-memory SQLite pool keeps one extra connection open, however it was built, so the database outlives a discarded connection. `size()` counts a discarded connection until its close finishes. `min_connections` above `max_connections` is capped.

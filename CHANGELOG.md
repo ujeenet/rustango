@@ -4,6 +4,18 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.97.2] — 2026-12-19
+
+### Performance
+
+- A signed-in request reads its session and its user's revocation generation in one statement, not two; `DatabaseCache::get_many` is one statement.
+- SQLite memory statistics are off on every rustango SQLite pool, also one opened before `configure_pools` (plain `Pool::connect`, a cache pool opened early).
+- The `Cli` middleware stack makes 51 fewer allocations per request (88 to 37 on `GET /plaintext`) and uses about 10 % less CPU: its layers share two `Router::layer` calls, and the error format, Host check, HTTPS redirect and real-IP layers no longer box per request. Headers, CSP and error bodies are unchanged.
+
+### Fixed
+
+- `dbmigrate make` (and `make --check`) after `dbmigrate adopt` no longer plans an `extern_table` for a framework table such as `rustango_users` and fails with "already exists" when a model has an FK to it. Adopted checkpoints work as they are; no re-adopt needed.
+
 ## [0.97.1] — 2026-12-18
 
 ### Documentation

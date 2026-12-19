@@ -44,7 +44,6 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{Response, StatusCode};
-use axum::middleware::Next;
 use axum::Router;
 
 /// One allowed-host entry, pre-parsed so matching allocates nothing
@@ -181,24 +180,25 @@ pub trait AllowedHostsRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> AllowedHostsRouterExt for Router<S> {
     fn allowed_hosts(self, layer: AllowedHostsLayer) -> Self {
-        let cfg = Arc::new(layer);
-        self.layer(axum::middleware::from_fn(
-            move |req: Request<Body>, next: Next| {
-                let cfg = cfg.clone();
-                async move { handle(cfg, req, next).await }
-            },
-        ))
+        self.layer(crate::middleware::gate::GateLayer::new(layer))
     }
 }
 
-async fn handle(cfg: Arc<AllowedHostsLayer>, req: Request<Body>, next: Next) -> Response<Body> {
+impl crate::middleware::gate::Gate for AllowedHostsLayer {
+    fn check(&self, req: &mut Request<Body>) -> Option<Response<Body>> {
+        refuse(self, req)
+    }
+}
+
+/// The `400` for a Host not on the list, or `None` when it may pass.
+fn refuse(cfg: &AllowedHostsLayer, req: &Request<Body>) -> Option<Response<Body>> {
     if cfg.probes_exempt && crate::http::health::is_probe_path(req.uri().path()) {
-        return next.run(req).await;
+        return None;
     }
     // HTTP/2 sends `:authority`, not `Host`.
     let host = crate::http::urls::request_authority(req.headers(), req.uri()).unwrap_or("");
     if cfg.permits(host) {
-        next.run(req).await
+        None
     } else {
         let msg = format!(
             "DisallowedHost: rejected Host header {host:?} — \
@@ -206,7 +206,7 @@ async fn handle(cfg: Arc<AllowedHostsLayer>, req: Request<Body>, next: Next) -> 
         );
         let mut resp = Response::new(Body::from(msg));
         *resp.status_mut() = StatusCode::BAD_REQUEST;
-        resp
+        Some(resp)
     }
 }
 
