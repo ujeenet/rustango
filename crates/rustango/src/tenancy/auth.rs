@@ -130,9 +130,9 @@ redacted_debug!(Operator { id, username, active, created_at, password_changed_at
 // `password_changed_at`, which ends the user's older sessions.
 #[cfg(feature = "admin")]
 fn admin_hash_password<'a>(
-    values: &'a mut Vec<(&'static str, crate::core::SqlValue)>,
-    before: Option<&'a serde_json::Value>,
+    ctx: crate::admin::derived_fields::DeriveContext<'a>,
 ) -> crate::admin::derived_fields::DeriveFuture<'a> {
+    let crate::admin::derived_fields::DeriveContext { values, before, .. } = ctx;
     use crate::core::SqlValue;
     Box::pin(async move {
         let Some(plain) =
@@ -157,37 +157,31 @@ fn admin_hash_password<'a>(
 
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField {
-        table: "rustango_users",
-        derive: admin_hash_password,
-    }
+    crate::admin::derived_fields::AdminDerivedField::new("rustango_users", admin_hash_password)
 }
 
 // The registry admin serves operators too; never store their password raw.
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField {
-        table: "rustango_operators",
-        derive: admin_hash_password,
-    }
+    crate::admin::derived_fields::AdminDerivedField::new("rustango_operators", admin_hash_password)
 }
 
 // A deactivation in the admin ends the account's sessions.
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField {
-        table: "rustango_operators",
-        derive: crate::admin::derived_fields::revoke_on_deactivate,
-    }
+    crate::admin::derived_fields::AdminDerivedField::new(
+        "rustango_operators",
+        crate::admin::derived_fields::revoke_on_deactivate,
+    )
 }
 
 // Tenant users too.
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField {
-        table: "rustango_users",
-        derive: crate::admin::derived_fields::revoke_on_deactivate,
-    }
+    crate::admin::derived_fields::AdminDerivedField::new(
+        "rustango_users",
+        crate::admin::derived_fields::revoke_on_deactivate,
+    )
 }
 
 // One role must not grant superuser or take another account (#2521).

@@ -71,6 +71,7 @@ pub async fn get_prompt(ctx: &McpContext, params: Value) -> Result<Value, JsonRp
 // -------------------------------------------------------------- resources
 
 /// A resource registered at compile time.
+#[non_exhaustive]
 pub struct McpResource {
     /// The URI, which is what `resources/read` looks up.
     pub uri: &'static str,
@@ -80,6 +81,24 @@ pub struct McpResource {
     pub mime_type: &'static str,
     /// Builds the body.
     pub read: fn() -> String,
+}
+
+impl McpResource {
+    /// One registration, for `inventory::submit!`.
+    #[must_use]
+    pub const fn new(
+        uri: &'static str,
+        name: &'static str,
+        mime_type: &'static str,
+        read: fn() -> String,
+    ) -> Self {
+        Self {
+            uri,
+            name,
+            mime_type,
+            read,
+        }
+    }
 }
 
 inventory::collect!(McpResource);
@@ -192,17 +211,17 @@ fn internal(e: crate::tenancy::AgentError) -> JsonRpcError {
 macro_rules! register_mcp_resource {
     ($uri:expr, $name:expr, $mime:expr, $read:expr $(,)?) => {
         $crate::inventory::submit! {
-            $crate::mcp::McpResource {
-                uri: $uri,
-                name: $name,
-                mime_type: $mime,
-                read: {
+            $crate::mcp::McpResource::new(
+                $uri,
+                $name,
+                $mime,
+                {
                     fn __rustango_mcp_resource_read() -> ::std::string::String {
                         ($read)()
                     }
                     __rustango_mcp_resource_read
                 },
-            }
+            )
         }
     };
 }

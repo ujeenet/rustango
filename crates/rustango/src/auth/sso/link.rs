@@ -235,9 +235,9 @@ crate::auth::object_permissions::register_framework_object_permission!(
 // The admin writes `key_sha256` from the submitted issuer and subject.
 #[cfg(feature = "admin")]
 fn derive_key<'a>(
-    values: &'a mut Vec<(&'static str, crate::core::SqlValue)>,
-    before: Option<&'a serde_json::Value>,
+    ctx: crate::admin::derived_fields::DeriveContext<'a>,
 ) -> crate::admin::derived_fields::DeriveFuture<'a> {
+    let crate::admin::derived_fields::DeriveContext { values, before, .. } = ctx;
     use crate::admin::derived_fields::text;
     let issuer = text(values, before, "issuer").unwrap_or_default();
     let subject = text(values, before, "subject").unwrap_or_default();
@@ -251,10 +251,7 @@ fn derive_key<'a>(
 
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField {
-        table: "rustango_sso_links",
-        derive: derive_key,
-    }
+    crate::admin::derived_fields::AdminDerivedField::new("rustango_sso_links", derive_key)
 }
 
 /// Why an admin write to `table` may not store its `provider_source` in the

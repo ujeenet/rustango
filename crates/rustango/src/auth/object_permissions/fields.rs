@@ -14,6 +14,7 @@ pub enum AdminWrite {
 /// Fields only a superuser may write through the admin on `action`,
 /// collected via [`crate::register_admin_superuser_fields!`]. For anyone
 /// else they render locked and the write leaves them out.
+#[non_exhaustive]
 pub struct AdminSuperuserFields {
     /// Model table. Must equal `ModelSchema::table`.
     pub table: &'static str,
@@ -21,6 +22,22 @@ pub struct AdminSuperuserFields {
     pub action: AdminWrite,
     /// Field names.
     pub fields: &'static [&'static str],
+}
+
+impl AdminSuperuserFields {
+    /// One registration, for `inventory::submit!`.
+    #[must_use]
+    pub const fn new(
+        table: &'static str,
+        action: AdminWrite,
+        fields: &'static [&'static str],
+    ) -> Self {
+        Self {
+            table,
+            action,
+            fields,
+        }
+    }
 }
 
 inventory::collect!(AdminSuperuserFields);
@@ -85,11 +102,11 @@ macro_rules! register_admin_superuser_fields {
             }
         };
         $crate::inventory::submit! {
-            $crate::auth::object_permissions::AdminSuperuserFields {
-                table: <$model as $crate::core::Model>::SCHEMA.table,
-                action: $crate::auth::object_permissions::AdminWrite::$action,
-                fields: &[$(stringify!($field)),+],
-            }
+            $crate::auth::object_permissions::AdminSuperuserFields::new(
+                <$model as $crate::core::Model>::SCHEMA.table,
+                $crate::auth::object_permissions::AdminWrite::$action,
+                &[$(stringify!($field)),+],
+            )
         }
     };
 }

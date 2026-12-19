@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Breaking changes
+
+- The structs behind the `register_*!` macros are `#[non_exhaustive]` and built with `new`, so they can gain options after 1.0; an `AdminDerivedField` hook takes one `DeriveContext`. The macros are unchanged. See UPGRADING.md.
+
 ### Performance
 
 - The `Cli` middleware stack makes 51 fewer allocations per request (88 to 37 on `GET /plaintext`) and uses about 10 % less CPU: its layers share two `Router::layer` calls, and the error format, Host check, HTTPS redirect and real-IP layers no longer box per request. Headers, CSP and error bodies are unchanged.

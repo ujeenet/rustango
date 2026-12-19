@@ -69,11 +69,20 @@ pub type MigrationCallbackFn = fn(Pool) -> MigrationCallbackFut;
 /// One callback registration. Submit it with the
 /// [`register_migration_callback!`](crate::register_migration_callback)
 /// macro.
+#[non_exhaustive]
 pub struct MigrationCallback {
     /// Name used in migration JSON: `{"callback": {"name": "..."}}`.
     pub name: &'static str,
     /// The function the runner calls when it reaches this operation.
     pub forward: MigrationCallbackFn,
+}
+
+impl MigrationCallback {
+    /// One registration, for `inventory::submit!`.
+    #[must_use]
+    pub const fn new(name: &'static str, forward: MigrationCallbackFn) -> Self {
+        Self { name, forward }
+    }
 }
 
 inventory::collect!(MigrationCallback);
@@ -105,10 +114,10 @@ pub fn find(name: &str) -> Option<&'static MigrationCallback> {
 macro_rules! register_migration_callback {
     ($name:expr, $forward:expr) => {
         $crate::inventory::submit! {
-            $crate::migrate::callbacks::MigrationCallback {
-                name: $name,
-                forward: $forward,
-            }
+            $crate::migrate::callbacks::MigrationCallback::new(
+                $name,
+                $forward,
+            )
         }
     };
 }

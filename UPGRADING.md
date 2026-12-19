@@ -157,6 +157,21 @@ untouched.
 
 - **SQLite memory statistics are off on every rustango SQLite pool**, not only when `configure_pools` ran first: the first SQLite open applies the env-only setting (`RUSTANGO_DB_SQLITE_MEMORY_STATS`). A `[database] sqlite_memory_stats = true` read after that open no longer takes effect; set the env var instead.
 - **Engine v1 index names must be free.** A v1 `CreateIndex` on PostgreSQL or SQLite whose name an existing index holds now fails, as on MySQL, instead of leaving the column unindexed. Drop or rename the old index first.
+- **Registration structs are built with `new`.** The `register_*!` macros work as before. An app that fills a struct by hand for `inventory::submit!` gets a compile error: `AdminCustomView`, `AdminDerivedField`, `ComputedField`, `AdminListFilter`, `InlineAdmin`, `InlineAdminGeneric`, `AdminSuperuserFields`, `ObjectPermission`, `QuerySetScope`, `MigrationCallback`, `NamedRoute`, `McpTool`, `McpResource`, `ContextProcessor`, `TemplateFilter` and `TemplateFunction` are `#[non_exhaustive]`. Use the macro, or `Type::new(..)` with the required fields in their old order; the optional ones are methods (`ComputedField::new(..).link(f)`).
+- **An `AdminDerivedField` hook takes one `DeriveContext`**, not two arguments:
+
+  ```rust
+  // before
+  fn slug<'a>(
+      values: &'a mut Vec<(&'static str, SqlValue)>,
+      before: Option<&'a serde_json::Value>,
+  ) -> DeriveFuture<'a> { /* .. */ }
+  // after
+  fn slug<'a>(ctx: DeriveContext<'a>) -> DeriveFuture<'a> {
+      let DeriveContext { values, before, .. } = ctx;
+      /* .. */
+  }
+  ```
 
 ## 0.97.0
 
