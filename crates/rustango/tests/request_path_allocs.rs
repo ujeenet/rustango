@@ -183,3 +183,54 @@ fn the_access_log_allocates_only_its_tenant_slot() {
         "the access log allocated {logged} vs {bare}"
     );
 }
+
+/// Allocations and bytes of one `GET /plaintext` through `app`, after a warm-up.
+#[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
+fn plaintext_cost(app: axum::Router, rt: &tokio::runtime::Runtime) -> (usize, usize) {
+    use tower::ServiceExt as _;
+    let call = || {
+        let req = axum::http::Request::builder()
+            .uri("/plaintext")
+            .header("host", "localhost")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let res = rt.block_on(app.clone().oneshot(req)).unwrap();
+        assert_eq!(res.status(), 200);
+        res
+    };
+    drop(call());
+    let region = Region::new(GLOBAL);
+    drop(call());
+    let s = region.change();
+    (s.allocations + s.reallocations, s.bytes_allocated)
+}
+
+/// The `Cli` middleware stack's per-request cost over a bare router: its
+/// layers share two `Router::layer` calls, and none boxes per request.
+#[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
+#[test]
+fn the_cli_stack_allocation_budget() {
+    use axum::routing::get;
+    let _serial = serial();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let routes = || axum::Router::new().route("/plaintext", get(|| async { "Hello, World!" }));
+    let pool = rt
+        .block_on(rustango::sql::Pool::connect("sqlite::memory:"))
+        .unwrap();
+    let served = rustango::manage::Cli::new()
+        .with_settings(&rustango::config::Settings::default())
+        .api(routes())
+        .__served_router(pool)
+        .unwrap();
+    let (bare, bare_bytes) = plaintext_cost(routes(), &rt);
+    let (stack, stack_bytes) = plaintext_cost(served, &rt);
+    let (extra, extra_bytes) = (stack - bare, stack_bytes - bare_bytes);
+    // 26 today; 85 when each layer had its own `Router::layer` or `from_fn`.
+    assert!(
+        extra <= 30,
+        "the Cli stack allocated {extra} times ({extra_bytes} bytes) per request"
+    );
+}

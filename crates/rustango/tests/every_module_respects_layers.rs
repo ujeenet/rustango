@@ -261,6 +261,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("middleware::tracing_layer", L3),
     ("middleware::server_timing", L3),
     ("middleware::after", L3),
+    ("middleware::gate", L3),
     ("cache::page", L3),
     ("metrics", L3),
     // templates::

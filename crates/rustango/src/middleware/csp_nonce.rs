@@ -188,16 +188,22 @@ pub(crate) fn nonce_attr() -> String {
 
 impl<S: Clone + Send + Sync + 'static> CspNonceRouterExt for Router<S> {
     fn csp_nonce(self, layer: CspNonceLayer) -> Self {
+        self.layer(NonceLayer::from(layer))
+    }
+}
+
+impl From<CspNonceLayer> for NonceLayer {
+    fn from(layer: CspNonceLayer) -> Self {
         // Clamped here too: the field and `with_bytes` skip the setter's clamp.
-        self.layer(NonceLayer {
+        Self {
             bytes: layer.bytes.clamp(MIN_BYTES, MAX_BYTES),
-        })
+        }
     }
 }
 
 /// The tower layer behind [`CspNonceRouterExt::csp_nonce`].
 #[derive(Clone, Copy)]
-struct NonceLayer {
+pub(crate) struct NonceLayer {
     bytes: usize,
 }
 
@@ -212,7 +218,7 @@ impl<S> tower::Layer<S> for NonceLayer {
 }
 
 #[derive(Clone)]
-struct NonceService<S> {
+pub(crate) struct NonceService<S> {
     inner: S,
     bytes: usize,
 }

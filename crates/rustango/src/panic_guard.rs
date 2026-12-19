@@ -56,6 +56,9 @@ pub fn catch_panics(router: axum::Router) -> axum::Router {
     router.layer(service::CatchPanicsLayer)
 }
 
+#[cfg(feature = "manage")]
+pub(crate) use service::CatchPanicsLayer;
+
 #[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
 mod service {
     use super::{catch_unwind, panic_message, CatchUnwind};
@@ -66,7 +69,7 @@ mod service {
     use std::task::{Context, Poll};
 
     #[derive(Clone, Copy)]
-    pub(super) struct CatchPanicsLayer;
+    pub(crate) struct CatchPanicsLayer;
 
     impl<S> tower::Layer<S> for CatchPanicsLayer {
         type Service = CatchPanics<S>;
@@ -76,7 +79,7 @@ mod service {
     }
 
     #[derive(Clone)]
-    pub(super) struct CatchPanics<S> {
+    pub(crate) struct CatchPanics<S> {
         inner: S,
     }
 
@@ -128,7 +131,7 @@ mod service {
 
     pin_project_lite::pin_project! {
         #[project = PanicProj]
-        pub(super) enum PanicFuture<F> {
+        pub(crate) enum PanicFuture<F> {
             Running { #[pin] fut: CatchUnwind<F>, seen: Option<Seen> },
             Done { resp: Option<Response<Body>> },
         }
