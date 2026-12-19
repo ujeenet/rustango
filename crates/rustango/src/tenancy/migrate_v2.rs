@@ -1833,6 +1833,10 @@ impl Fleet<'_> {
                 }
             }
         };
+        // The last stage: the tables are all there.
+        if ran.is_ok() && !expand {
+            super::migrate::seed_tenant_rows(pool, &t.slug).await;
+        }
         let head = run::applied_ids(pool, &tenant_opts(t))
             .await
             .ok()

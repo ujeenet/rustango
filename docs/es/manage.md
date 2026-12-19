@@ -180,7 +180,7 @@ Los dos verbos de caché necesitan la característica `cache`; sin ella no apare
 | `create-role` / `adopt-role` / `assign-role` / `revoke-role` / `list-roles` | Roles |
 | `grant-perm` / `revoke-perm` | Permisos por codename |
 | `clear-builtin-grants [<slug>]` | Con `GrantSource::replace`, vacía las tablas de concesión del framework de un tenant (sin slug en una base única) |
-| `seed-permissions [--slug <s>]` | Siembra las filas de permisos por defecto |
+| `seed-permissions [--slug <s>]` | Añade a cada tenant las filas de permisos y de tipos de contenido que falten; se puede repetir |
 | `create-api-key` | Emite una clave de API |
 | `revoke-passkey <slug> <username> [--credential <id>]` | Borra una passkey de un usuario de tenant, o todas (característica `passkey`) |
 
