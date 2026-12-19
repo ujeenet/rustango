@@ -21,6 +21,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - German, French and Spanish pages now carry the sections that were English-only (raw `_on` calls, in-list limits, password hasher chain, passkeys, session owners, API key ids, security-store warnings, two-tenant tests, CSP for WASM, sign-up approval and more); doc comments no longer cite old issue numbers.
 - Two new pages (all locales): running rustango on actix-web, and tuning its speed on axum.
+- New page "Recommended add-on crates" (all locales): the sign-in provider and the CMS, and which Rustango version each one needs.
 
 ## [0.97.1] — 2026-12-18
 
