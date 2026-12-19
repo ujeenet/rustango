@@ -202,6 +202,10 @@ async fn login_post(Query(q): Query<HashMap<String, String>>, /* … */) -> Resp
 }
 ```
 
+Eine nackte URL ist eine `LoginRequiredConfig` mit dem Standardfeld `next`. Um einen anderen Query-Parameter zu benennen, übergeben Sie `login_required`, `user_passes_test` oder jedem anderen umleitenden Gatter eine Konfiguration:
+`LoginRequiredConfig::default().with_login_url("/signin".to_owned()).with_redirect_field("return_to".to_owned())`.
+Den Wert lesen Sie mit `extract_next_named(&query, "return_to")` zurück.
+
 `safe_next` akzeptiert nur gleichherkünftige, wurzelrelative Pfade — es weist
 absolute URLs, schema-relative `//host`, Backslash-Varianten, deren
 prozentkodierte Formen, Steuerzeichen und leere Werte zurück:

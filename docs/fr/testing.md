@@ -217,6 +217,25 @@ async fn a_signed_in_user_can_write_a_post() {
 
 Le projet d'exemple vérifie chaque cas de l'étape 14 de cette façon dans `tests/auth_flow.rs`.
 
+### Deux tenants, chaque mode
+
+Un test inter-tenants a besoin de deux tenants aux données différentes, sinon il ne peut pas échouer. `testkit::two_tenants::TwoTenants` les construit : son propre registre, deux orgs migrées aux ids distincts, et tout est supprimé à la fin. Le mode base de données tourne sur chaque backend, le mode schéma sur PostgreSQL, avec `hstore` dans `public`. `two_tenants_test!` exécute chaque `async fn(&TwoTenants<DB>)` sur chaque branche construite et configurée :
+
+```rust
+use rustango::testkit::two_tenants::{Side, TwoTenants};
+
+async fn notes_stay_home<DB: rustango::tenancy::TenantDb>(tt: &TwoTenants<DB>) {
+    tt.create_tables(&[Note::SCHEMA]).await.unwrap();
+    let mut note = Note { id: Auto::Unset, body: "a1".into() };
+    note.insert(&tt.pool(Side::A).await.unwrap()).await.unwrap();
+    assert!(tt.rows::<Note, String>(Side::B, "body").await.unwrap().is_empty());
+}
+
+rustango::two_tenants_test! { scenarios: [notes_stay_home] }
+```
+
+Le fixture crée aussi des utilisateurs, compare les lignes d'un tenant à une liste exacte, vérifie qu'une table n'est pas dans le registre et, en mode schéma, vérifie le chemin de recherche d'un tenant. Nécessite les fonctionnalités `testkit` et `tenancy`.
+
 ---
 
 ## Tests de base de données avec rollback

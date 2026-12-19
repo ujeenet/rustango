@@ -402,6 +402,7 @@ lo que pasas.
 - `rustango::sql::fetch_with_prefetch_on`
 - `rustango::sql::model_shortcuts::increment_one_on`
 - actualizaciones y borrados de queryset: `.update().execute_on(..)`, `.delete_on(..)`
+- SQL crudo: `rustango::sql::raw_query_on` y `raw_execute_on`; con una `PoolConn` retenida las sentencias comparten una sesión sin transacción (advisory locks, variables `SET`, tablas temporales)
 
 ```rust
 use rustango::core::{BulkUpdateQuery, Model as _, SqlValue}; // `Model` brings `Account::SCHEMA` into scope

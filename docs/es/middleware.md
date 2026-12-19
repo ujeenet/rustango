@@ -422,6 +422,23 @@ un año en `localhost`. Construye una CSP de forma fluida con `CspBuilder`
 segura con `.csp_report_only(true)` + `.csp_report_uri("/csp-report")` antes de
 aplicarla.
 
+### CSP para una app WebAssembly
+
+`CspBuilder::strict_wasm_app()` es una política estricta para una app WASM del mismo origen: `default-src 'none'`, `script-src 'self' 'wasm-unsafe-eval'` (el WASM se compila, el `eval` de JS no), sin script ni estilo en línea, imágenes y medios `blob:`, y `require-trusted-types-for 'script'`. Amplíala solo donde lo necesites:
+
+```rust
+use rustango::middleware::security_headers::CspBuilder;
+
+let csp = CspBuilder::strict_wasm_app()
+    // A storage bucket the client uploads to.
+    .add_source("connect-src", "https://bucket.example.com")
+    // Workers from `blob:` URLs, minted only by the `app-boot` Trusted Types policy.
+    .blob_workers("app-boot")
+    .build();
+```
+
+Usa `blob_workers` solo cuando el script del worker se obtiene con SRI y la política admite ese único blob. Una página con un import map en línea necesita su hash: construye la CSP por respuesta con `.script_hash(&import_map)`, pasando el texto del mapa que tu código incrusta (nunca texto leído de vuelta del HTML, que el marcado inyectado podría elegir), y colócala en esa respuesta. La capa conserva una cabecera CSP que el handler ya puso, así que la política estática sigue cubriendo todas las demás respuestas.
+
 ---
 
 ## Protección CSRF

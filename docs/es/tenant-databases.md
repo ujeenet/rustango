@@ -121,6 +121,12 @@ Cargo. Cuando definas `RUSTANGO_SECRET_KEY`, abre los valores que el archivo sel
 export RUSTANGO_SECRET_KEY_PREVIOUS="$(base64 < var/.rustango_secret.key | tr -d "\n")"
 ```
 
+En PowerShell:
+
+```powershell
+$env:RUSTANGO_SECRET_KEY_PREVIOUS = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path "var/.rustango_secret.key")))
+```
+
 y luego vuelve a sellarlos como en [rotación](#la-clave-secreta-copia-de-seguridad-y-rotación).
 
 ## 2. Guardar el servidor

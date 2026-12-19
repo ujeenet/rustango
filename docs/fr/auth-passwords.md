@@ -306,6 +306,15 @@ coût actuel (ou n'est pas argon2id v19). Après une connexion réussie :
   aussi dans la colonne `password_hash` de la ligne, mais seulement si cette
   colonne contient encore `stored`, et renvoie le hachage désormais en vigueur.
 
+### Faire migrer les utilisateurs depuis un ancien format de hash
+
+Une base d'utilisateurs avec des hashes bcrypt ou pbkdf2 passe à argon2id à la connexion, sans réinitialisation. Implémentez `PasswordHasher` pour l'ancien format (`algorithm`, `hash`, `verify`, `identify`, et `needs_rehash` si son coût peut être trop faible) et placez-le après `Argon2idHasher` dans une `PasswordHasherChain`. Installez la chaîne une fois au démarrage avec `Cli::password_hashers(chain)`, ou `auth::password_hashers::configure_password_hashers(chain)` dans le code.
+
+- Le premier hasher écrit chaque nouveau hash et produit chaque mise à niveau, il doit donc être argon2id : `configure_password_hashers` panique sinon. Il renvoie `false` et garde la première chaîne si une est déjà installée ; `Cli::password_hashers` journalise alors un avertissement.
+- `verify` utilise le premier hasher qui reconnaît le hash stocké. Quand ce n'est pas le premier, ou que le premier trouve son hash sous le coût actuel, une correspondance apporte un nouveau hash argon2id à stocker.
+- Chaque connexion par mot de passe intégrée (tenant, admin du tenant, console opérateur, admin, JWT et HTTP Basic) vérifie via la chaîne et stocke cette mise à niveau après une connexion réussie. Sans chaîne installée, c'est `Argon2idHasher` seul.
+- Pour votre propre connexion, `auth::passwords::verify_login(password, &stored).await?` exécute la chaîne sur la file de hachage et renvoie un `VerifyOutcome` : `Match { needs_rehash: Some(new_hash) }` porte le hash à stocker. Un hash qu'aucun hasher ne lit donne `PasswordError::Verify`.
+
 ---
 
 ## Remarques et limites

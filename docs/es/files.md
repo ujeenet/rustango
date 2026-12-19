@@ -373,6 +373,20 @@ cada router añadido con `nest_with`, y reemplaza el límite de 2 MiB de axum. U
 petición con un `Content-Length` mayor recibe `413 Payload Too Large` antes de que
 corra tu handler. Ponlo un poco por encima de tu mayor `max_bytes`.
 
+Para que una ruta acepte más que el resto, dale su propio tope y su propio timeout (`0` significa ninguno, para que una subida lenta no se corte en `request_timeout_secs`). La clave es el patrón de la ruta tal como la registraste, con el prefijo de nest incluido:
+
+```toml
+[server]
+max_body_bytes = 2097152
+request_timeout_secs = 30
+
+[server.routes."/api/uploads"]
+max_body_bytes = 1073741824   # 1 GiB on this route only
+request_timeout_secs = 0
+```
+
+En código son `BodyLimitLayer::new(n).route("/api/uploads", 1 << 30)` y `RequestTimeoutLayer::new(t).exempt("/api/uploads")` (o `.route(pattern, t)`). Con entradas de ruta y sin `max_body_bytes`, las demás rutas conservan los 2 MiB de axum. El timeout termina cuando el handler devuelve su respuesta, así que una descarga en streaming, un stream SSE o un WebSocket tras su upgrade nunca se corta.
+
 El `Cli` lee este ajuste solo cuando tiene tu configuración. El `main.rs` generado
 la pasa con `.with_loaded_settings(loaded)`. Sin esa llamada (o
 `.with_settings_from_env()`) el valor se ignora, y el servidor registra un aviso

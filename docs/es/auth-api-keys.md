@@ -204,6 +204,8 @@ mediante [`CurrentUser`](auth-backends.md).
 La clave vive en la base de datos de un tenant, así que solo funciona en ese
 tenant.
 
+Cuando una clave guardada probó la petición, `require_auth` deja su `auth::ApiKeyId` en las extensiones de la petición, y `HmacAuthLayer` hace lo mismo con el `keyId` firmado. Léelo para líneas de auditoría o un límite por clave (`KeyBy::ApiKey`): `ApiKeyId::as_str()` es un texto estable que difiere según el tipo de clave (`row:<id>` para una guardada, `hmac:<keyId>` para una firmada), nunca el secreto. El id de una clave guardada se repite entre tenants, así que combínalo con el tenant. Solo esas capas lo insertan, así que un handler puede fiarse de él.
+
 ---
 
 ## Notas de seguridad

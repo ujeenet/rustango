@@ -219,6 +219,25 @@ async fn a_signed_in_user_can_write_a_post() {
 
 El proyecto de ejemplo prueba cada caso del Paso 14 de esta manera en `tests/auth_flow.rs`.
 
+### Dos tenants, cada modo
+
+Una prueba entre tenants necesita dos tenants con datos distintos, o no puede fallar. `testkit::two_tenants::TwoTenants` los construye: su propio registro, dos orgs migradas con ids distintos, y todo se borra al final. El modo base de datos corre en cada backend; el modo esquema en PostgreSQL, con `hstore` en `public`. `two_tenants_test!` ejecuta cada `async fn(&TwoTenants<DB>)` en cada rama que esté compilada y configurada:
+
+```rust
+use rustango::testkit::two_tenants::{Side, TwoTenants};
+
+async fn notes_stay_home<DB: rustango::tenancy::TenantDb>(tt: &TwoTenants<DB>) {
+    tt.create_tables(&[Note::SCHEMA]).await.unwrap();
+    let mut note = Note { id: Auto::Unset, body: "a1".into() };
+    note.insert(&tt.pool(Side::A).await.unwrap()).await.unwrap();
+    assert!(tt.rows::<Note, String>(Side::B, "body").await.unwrap().is_empty());
+}
+
+rustango::two_tenants_test! { scenarios: [notes_stay_home] }
+```
+
+El fixture también crea usuarios, compara las filas de un tenant con una lista exacta, comprueba que una tabla no está en el registro y, en modo esquema, comprueba el search path de un tenant. Necesita las features `testkit` y `tenancy`.
+
 ---
 
 ## Pruebas de base de datos con reversión

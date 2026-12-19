@@ -201,6 +201,10 @@ async fn login_post(Query(q): Query<HashMap<String, String>>, /* … */) -> Resp
 }
 ```
 
+Una URL simple es una `LoginRequiredConfig` con el campo `next` por defecto. Para nombrar otro parámetro de consulta, pasa una configuración a `login_required`, `user_passes_test` o cualquier otra barrera que redirija:
+`LoginRequiredConfig::default().with_login_url("/signin".to_owned()).with_redirect_field("return_to".to_owned())`.
+Lee el valor de vuelta con `extract_next_named(&query, "return_to")`.
+
 `safe_next` solo acepta rutas del mismo origen, relativas a la raíz — rechaza las
 URL absolutas, las `//host` relativas al esquema, las variantes con barra
 invertida, sus formas codificadas en porcentaje, los caracteres de control y los

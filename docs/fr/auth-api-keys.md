@@ -210,6 +210,8 @@ l'utilisateur propriétaire, et l'injecte pour que vos handlers le lisent via
 La clé vit dans la base d'un seul tenant, elle ne marche donc que sur ce
 tenant.
 
+Quand une clé stockée a prouvé la requête, `require_auth` laisse son `auth::ApiKeyId` dans les extensions de la requête, et `HmacAuthLayer` fait de même pour le `keyId` signé. Lisez-le pour des lignes d'audit ou une limite par clé (`KeyBy::ApiKey`) : `ApiKeyId::as_str()` est un texte stable qui diffère selon le type de clé (`row:<id>` pour une clé stockée, `hmac:<keyId>` pour une clé signée), jamais le secret. L'id d'une clé stockée se répète d'un tenant à l'autre, associez-le donc au tenant. Seules ces couches l'insèrent, un handler peut donc s'y fier.
+
 ---
 
 ## Notes de sécurité

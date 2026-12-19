@@ -379,6 +379,20 @@ Une requête dont le `Content-Length` est plus grand reçoit
 `413 Payload Too Large` avant que votre handler ne s'exécute. Réglez-la un peu
 au-dessus de votre plus grand `max_bytes`.
 
+Pour qu'une route accepte plus que les autres, donnez-lui sa propre limite et son propre délai (`0` signifie aucun, pour qu'un envoi lent ne soit pas coupé à `request_timeout_secs`). La clé est le motif de la route tel que vous l'avez enregistré, préfixe de nest compris :
+
+```toml
+[server]
+max_body_bytes = 2097152
+request_timeout_secs = 30
+
+[server.routes."/api/uploads"]
+max_body_bytes = 1073741824   # 1 GiB on this route only
+request_timeout_secs = 0
+```
+
+Dans le code, ce sont `BodyLimitLayer::new(n).route("/api/uploads", 1 << 30)` et `RequestTimeoutLayer::new(t).exempt("/api/uploads")` (ou `.route(pattern, t)`). Avec des entrées de route et sans `max_body_bytes`, les autres routes gardent les 2 MiB d'axum. Le délai prend fin quand le handler renvoie sa réponse : un téléchargement en flux, un flux SSE ou un WebSocket après sa mise à niveau n'est donc jamais coupé.
+
 Le `Cli` ne lit ce réglage que s'il a votre configuration. Le `main.rs` généré la
 passe avec `.with_loaded_settings(loaded)`. Sans cet appel (ou
 `.with_settings_from_env()`), la valeur est ignorée, et le serveur journalise un
