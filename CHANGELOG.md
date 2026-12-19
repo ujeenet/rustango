@@ -12,6 +12,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - New page "Coming from Laravel" (all locales): each Laravel concept next to its Rustango one; linked from the getting-started and why-rustango pages.
 - Migrations page (all locales): engine v1 on PostgreSQL drops a referenced table with `CASCADE` and loses a project table's foreign key without a warning; use engine v2 or drop that foreign key first.
+- Account flows page (all locales): a complete single-database example of password reset, email verification and magic link, with routes, mail and the mount line.
+- Common tasks page (all locales): rows for email verification, one-time codes, S3 uploads from the browser and finishing a password reset, linking to the pages that hold the code.
+- Models page (all locales): the custom column types section (`Cast`, `CastValue`, `EncryptedString`) now says how the derive finds a cast; a test covers the custom cast example.
 
 ## [0.97.0] — 2026-12-18
 
