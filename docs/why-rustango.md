@@ -43,7 +43,7 @@ The honest reading: on features, Rustango is in the same class as Django and Rai
 
 ## Ergonomics, side by side
 
-Many teams know Laravel best, so this section puts Laravel 13 code next to Rustango code for the same everyday jobs. The Laravel code comes from the [Laravel 13 docs](https://laravel.com/docs/13.x). Each pair is short on purpose; the linked guides have the full story.
+Many teams know Laravel best, so this section puts Laravel 13 code next to Rustango code for the same everyday jobs. The Laravel code comes from the [Laravel 13 docs](https://laravel.com/docs/13.x). Each pair is short on purpose; the linked guides have the full story. Coming from Laravel? See [Coming from Laravel](coming-from-laravel.md) for a map of each Laravel idea to its Rustango one.
 
 ### A model and its migration
 

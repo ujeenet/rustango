@@ -6,6 +6,8 @@ Ce guide vous accompagne depuis un répertoire vide jusqu'à un blog déployé :
 
 > **Durée :** ~45 minutes pour la visite complète, ~10 minutes si vous voulez juste la voir fonctionner.
 >
+> **Vous venez de Laravel ?** [Vous venez de Laravel](coming-from-laravel.md) associe chaque idée de Laravel à son équivalent Rustango.
+>
 > **Version exécutable :** chaque étape ci-dessous est reproduite dans un exemple testé et compilable disponible dans [`crates/rustango/examples/getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog). Si une étape vous semble incorrecte, comparez-la à cet exemple.
 
 [![Construire un blog avec Rustango : générer la migration, l'appliquer, démarrer le serveur, et interroger l'API JSON — tout depuis un seul binaire](../img/getting-started.png)](../img/getting-started.png)

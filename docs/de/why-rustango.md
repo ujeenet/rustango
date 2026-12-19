@@ -43,7 +43,7 @@ Ehrlich gelesen: Bei den Funktionen spielt Rustango in derselben Klasse wie Djan
 
 ## Ergonomie im direkten Vergleich
 
-Viele Teams kennen Laravel am besten. Deshalb stellt dieser Abschnitt Code aus Laravel 13 neben Rustango-Code für dieselben Alltagsaufgaben. Der Laravel-Code stammt aus der [Laravel-13-Dokumentation](https://laravel.com/docs/13.x). Jedes Paar ist bewusst kurz; die verlinkten Anleitungen erzählen den Rest.
+Viele Teams kennen Laravel am besten. Deshalb stellt dieser Abschnitt Code aus Laravel 13 neben Rustango-Code für dieselben Alltagsaufgaben. Der Laravel-Code stammt aus der [Laravel-13-Dokumentation](https://laravel.com/docs/13.x). Jedes Paar ist bewusst kurz; die verlinkten Anleitungen erzählen den Rest. Von Laravel kommst du? [Von Laravel kommend](coming-from-laravel.md) ordnet jede Laravel-Idee der passenden Rustango-Idee zu.
 
 ### Ein Modell und seine Migration
 

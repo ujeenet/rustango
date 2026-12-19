@@ -43,7 +43,7 @@ La lectura honesta: en funciones, Rustango juega en la misma liga que Django y R
 
 ## La ergonomía, lado a lado
 
-Muchos equipos conocen mejor Laravel, así que esta sección pone código de Laravel 13 junto a código de Rustango para las mismas tareas de cada día. El código de Laravel viene de la [documentación de Laravel 13](https://laravel.com/docs/13.x). Cada pareja es corta a propósito; las guías enlazadas cuentan el resto.
+Muchos equipos conocen mejor Laravel, así que esta sección pone código de Laravel 13 junto a código de Rustango para las mismas tareas de cada día. El código de Laravel viene de la [documentación de Laravel 13](https://laravel.com/docs/13.x). Cada pareja es corta a propósito; las guías enlazadas cuentan el resto. ¿Vienes de Laravel? [Si vienes de Laravel](coming-from-laravel.md) asocia cada idea de Laravel con la de Rustango.
 
 ### Un modelo y su migración
 

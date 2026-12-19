@@ -10,6 +10,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Documentation
 
+- New page "Coming from Laravel" (all locales): each Laravel concept next to its Rustango one; linked from the getting-started and why-rustango pages.
 - Migrations page (all locales): engine v1 on PostgreSQL drops a referenced table with `CASCADE` and loses a project table's foreign key without a warning; use engine v2 or drop that foreign key first.
 
 ## [0.97.0] — 2026-12-18
