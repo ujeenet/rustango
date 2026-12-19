@@ -405,6 +405,7 @@ jobs:
             --test every_structural_guard_runs_in_ci \
             --test exported_code_has_no_feature_cfg \
             --test stability_promise \
+            --test issue_refs_in_comments_only_shrink \
             --test live_profile_stays_serial \
             --test live_suites_fail_loudly \
             --test macro_internals_stays_internal \
