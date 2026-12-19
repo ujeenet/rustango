@@ -1465,17 +1465,34 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for ArchiveNote {
 ::rustango::__rt::__impl_pg_from_row!(
     ArchiveNote, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?,
     note : ::rustango::__rt::sql::sqlx::Row::try_get(row, "note") ?, deleted_at :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "deleted_at") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "deleted_at") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, note :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "note") ?, deleted_at :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "deleted_at") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 1),
+    ::rustango::__rt::sql::column_takes:: < _, Option < chrono::DateTime < chrono::Utc >
+    > > (row, 2)]
 );
 ::rustango::__rt::__impl_my_from_row!(
     ArchiveNote, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?,
     note : ::rustango::__rt::sql::sqlx::Row::try_get(row, "note") ?, deleted_at :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "deleted_at") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "deleted_at") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, note :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "note") ?, deleted_at :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "deleted_at") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 1),
+    ::rustango::__rt::sql::column_takes:: < _, Option < chrono::DateTime < chrono::Utc >
+    > > (row, 2)]
 );
 ::rustango::__rt::__impl_sqlite_from_row!(
     ArchiveNote, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?,
     note : ::rustango::__rt::sql::sqlx::Row::try_get(row, "note") ?, deleted_at :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "deleted_at") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "deleted_at") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, note :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "note") ?, deleted_at :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "deleted_at") ? }
 );
 #[doc(hidden)]
 #[allow(non_camel_case_types, non_snake_case)]

@@ -18,12 +18,12 @@ use axum::{
     body::HttpBody as _,
     extract::{MatchedPath, Request},
     http::{header, HeaderValue, Method, StatusCode},
-    middleware::Next,
     response::{IntoResponse, Response},
     Json, Router,
 };
 
 use super::api_errors::ApiError;
+use crate::middleware::after::After;
 
 /// Tag on a response the framework answered: the renderer may replace
 /// its body with the app's format.
@@ -197,57 +197,114 @@ impl ErrorFormatRouterExt for Router {
 
 /// Render every tagged response of `router` in `format`.
 pub(crate) fn render_errors(router: Router, format: ErrorFormat) -> Router {
-    let format = Arc::new(format);
-    router.layer(axum::middleware::from_fn(
-        move |req: Request, next: Next| {
-            let format = format.clone();
-            async move { render(&format, req, next).await }
-        },
-    ))
+    router.layer(RenderErrorsLayer::new(format))
 }
 
-async fn render(format: &ErrorFormat, req: Request, next: Next) -> Response {
-    // A HEAD answer has no body to render.
-    if req.method() == Method::HEAD {
-        return next.run(req).await;
+/// The renderer as a tower layer, to stack with others under one
+/// `Router::layer`: no boxed service or future per request.
+#[derive(Clone)]
+pub(crate) struct RenderErrorsLayer(Arc<ErrorFormat>);
+
+impl RenderErrorsLayer {
+    pub(crate) fn new(format: ErrorFormat) -> Self {
+        Self(Arc::new(format))
     }
-    let method = req.method().clone();
-    let uri = req.uri().clone();
-    let accept = req.headers().get(header::ACCEPT).cloned();
-    let request_id = request_id_of(&req);
-    let res = next.run(req).await;
+}
+
+impl<S> tower::Layer<S> for RenderErrorsLayer {
+    type Service = RenderErrors<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        RenderErrors {
+            inner,
+            format: self.0.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct RenderErrors<S> {
+    inner: S,
+    format: Arc<ErrorFormat>,
+}
+
+/// The request side a render needs, kept until the response.
+pub(crate) struct Seen {
+    format: Arc<ErrorFormat>,
+    method: Method,
+    uri: axum::http::Uri,
+    accept: Option<HeaderValue>,
+    request_id: Option<String>,
+}
+
+impl<S> tower::Service<Request> for RenderErrors<S>
+where
+    S: tower::Service<Request, Response = Response>,
+{
+    type Response = Response;
+    type Error = S::Error;
+    type Future = After<S::Future, Seen, Response>;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), S::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: Request) -> Self::Future {
+        // A HEAD answer has no body to render.
+        if req.method() == Method::HEAD {
+            return After::passthrough(self.inner.call(req));
+        }
+        let seen = Seen {
+            format: self.format.clone(),
+            method: req.method().clone(),
+            uri: req.uri().clone(),
+            accept: req.headers().get(header::ACCEPT).cloned(),
+            request_id: request_id_of(&req),
+        };
+        After::new(self.inner.call(req), seen, render_step)
+    }
+}
+
+#[allow(clippy::needless_pass_by_value)] // the `After` step owns its state
+fn render_step(seen: Seen, res: &mut Response) {
     // An encoded body was rewritten by a layer inside; leave it.
     if res.extensions().get::<FrameworkError>().is_none()
         || res.headers().contains_key(header::CONTENT_ENCODING)
     {
-        return res;
+        return;
     }
+    *res = render(&seen, std::mem::take(res));
+}
+
+fn render(seen: &Seen, res: Response) -> Response {
     let (mut parts, _) = res.into_parts();
     let Some(FrameworkError(err)) = parts.extensions.remove::<FrameworkError>() else {
-        unreachable!("checked above")
+        unreachable!("checked by the caller")
     };
     let err = err.for_client();
     let routed = parts.extensions.remove::<Routed>();
     let cx = ErrorContext {
-        method: &method,
-        path: uri.path(),
+        method: &seen.method,
+        path: seen.uri.path(),
         matched_route: routed
             .as_ref()
             .and_then(|r| r.0.as_ref())
             .map(MatchedPath::as_str),
-        request_id: request_id.as_deref(),
-        accept: accept.as_ref().and_then(|v| v.to_str().ok()),
+        request_id: seen.request_id.as_deref(),
+        accept: seen.accept.as_ref().and_then(|v| v.to_str().ok()),
     };
     tracing::debug!(
         target: "rustango::http::errors",
         status = err.status().as_u16(),
         code = err.code(),
-        method = %method,
+        method = %seen.method,
         route = cx.matched_route.unwrap_or("-"),
         request_id = cx.request_id.unwrap_or("-"),
         "framework error"
     );
-    let renderer = format.renderer();
+    let renderer = seen.format.renderer();
     let (rendered, body) = renderer.render(&err, &cx).into_parts();
     super::error_pages::strip_body_headers(&mut parts.headers);
     // Only what the trait promises: the status and other headers stay ours.
@@ -280,19 +337,24 @@ fn request_id_of(_req: &Request) -> Option<String> {
 /// method on a route (its `Allow` header kept). Call it after every route
 /// and fallback is added. A fallback the app set is left alone.
 pub(crate) fn tag_framework_fallbacks(router: Router) -> Router {
+    match mark_framework_fallbacks(router) {
+        (router, Some(unmatched)) => router.layer(unmatched),
+        (router, None) => router,
+    }
+}
+
+/// [`tag_framework_fallbacks`], leaving the `404` tag layer to the caller
+/// so it can share one `Router::layer` with its neighbours.
+pub(crate) fn mark_framework_fallbacks(router: Router) -> (Router, Option<TagUnmatchedLayer>) {
     let default_fallback = has_default_fallback(&router);
     let router = router.method_not_allowed_fallback(method_not_allowed);
     // axum refuses a route layer on a router without routes.
     let router = if router.has_routes() {
-        router.route_layer(axum::middleware::from_fn(mark_routed))
+        router.route_layer(MarkRoutedLayer)
     } else {
         router
     };
-    if default_fallback {
-        router.layer(axum::middleware::map_response(tag_unmatched))
-    } else {
-        router
-    }
+    (router, default_fallback.then_some(TagUnmatchedLayer))
 }
 
 /// Whether `router` still has axum's own fallback. axum shows this only
@@ -309,23 +371,100 @@ async fn method_not_allowed() -> Response {
     )
 }
 
-async fn mark_routed(req: Request, next: Next) -> Response {
-    let matched = req.extensions().get::<MatchedPath>().cloned();
-    let mut res = next.run(req).await;
-    res.extensions_mut().insert(Routed(matched));
-    res
+/// Route layer: marks an error response of a matched route as the handler's own.
+#[derive(Clone, Copy)]
+struct MarkRoutedLayer;
+
+impl<S> tower::Layer<S> for MarkRoutedLayer {
+    type Service = MarkRouted<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        MarkRouted { inner }
+    }
 }
 
-async fn tag_unmatched(res: Response) -> Response {
+#[derive(Clone)]
+struct MarkRouted<S> {
+    inner: S,
+}
+
+impl<S> tower::Service<Request> for MarkRouted<S>
+where
+    S: tower::Service<Request, Response = Response>,
+{
+    type Response = Response;
+    type Error = S::Error;
+    type Future = After<S::Future, Option<MatchedPath>, Response>;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), S::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: Request) -> Self::Future {
+        let matched = req.extensions().get::<MatchedPath>().cloned();
+        After::new(self.inner.call(req), matched, mark_routed)
+    }
+}
+
+/// Only an error status is ever read for the mark (a 404, or a tagged
+/// error), so a success skips the extension map's allocation.
+fn mark_routed(matched: Option<MatchedPath>, res: &mut Response) {
+    if res.status().is_client_error() || res.status().is_server_error() {
+        res.extensions_mut().insert(Routed(matched));
+    }
+}
+
+/// Tags axum's default-fallback `404`; no boxed future per request.
+#[derive(Clone, Copy)]
+pub(crate) struct TagUnmatchedLayer;
+
+impl<S> tower::Layer<S> for TagUnmatchedLayer {
+    type Service = TagUnmatched<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        TagUnmatched { inner }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct TagUnmatched<S> {
+    inner: S,
+}
+
+impl<S> tower::Service<Request> for TagUnmatched<S>
+where
+    S: tower::Service<Request, Response = Response>,
+{
+    type Response = Response;
+    type Error = S::Error;
+    type Future = After<S::Future, (), Response>;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), S::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: Request) -> Self::Future {
+        After::new(self.inner.call(req), (), tag_unmatched)
+    }
+}
+
+#[allow(clippy::needless_pass_by_value)] // the `After` step owns its state
+fn tag_unmatched((): (), res: &mut Response) {
     let unmatched_empty = res.status() == StatusCode::NOT_FOUND
         && res.extensions().get::<Routed>().is_none()
         && res.extensions().get::<FrameworkError>().is_none()
         && !res.headers().contains_key(header::CONTENT_TYPE)
         && res.body().size_hint().exact() == Some(0);
-    if !unmatched_empty {
-        return res;
+    if unmatched_empty {
+        res.extensions_mut().insert(FrameworkError(ApiError::fixed(
+            StatusCode::NOT_FOUND,
+            "not found",
+        )));
     }
-    tagged(res, ApiError::fixed(StatusCode::NOT_FOUND, "not found"))
 }
 
 /// The framework's `404` for a path nothing serves: empty until rendered.

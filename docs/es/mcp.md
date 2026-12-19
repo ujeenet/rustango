@@ -187,7 +187,7 @@ sin token recibe `401`.
 // ← 200
 { "jsonrpc": "2.0", "id": 1, "result": {
     "protocolVersion": "2025-06-18",
-    "serverInfo": { "name": "rustango", "version": "0.97.0" },
+    "serverInfo": { "name": "rustango", "version": "0.97.1" },
     "capabilities": { "tools": { "listChanged": true }, "prompts": { "listChanged": true },
                       "resources": { "listChanged": true, "subscribe": false },
                       "logging": {}, "completions": {} } } }
@@ -262,6 +262,8 @@ Los tokens están fijados al tenant: un token emitido para `acme` se rechaza con
 cualquier otro tenant (replay entre tenants → 401). Rotar el secreto o desactivar
 el agente hace rechazar sus tokens en la siguiente petición; un JTI revocado con
 el `JwtLifecycle` también.
+
+El sujeto de un token de agente es un `core::AgentId` (un `rustango_agents.id`), nunca un id de usuario. Léelo de los claims verificados con `claims.agent_id_in(&tenant)`: devuelve el `AgentId` solo para un token de agente fijado a ese tenant, y un `ClaimsError` en otro caso (`NotAnAgentToken` para un token de usuario, un error de tenant para el de otro tenant). `user_id_in` es su contrapartida y rechaza un token de agente con `NotAUserToken`.
 
 ### Lo que ve el handler
 

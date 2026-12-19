@@ -58,6 +58,7 @@
 //! Under tenancy, put it on the registry pool and scope it per tenant with
 //! [`super::CacheScope::for_tenant`]: a schema tenant's role creates nothing.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -78,6 +79,9 @@ const HASHED_HEAD_BYTES: usize = MAX_RAW_KEY_BYTES - 1 - 64;
 
 /// Most rows one [`DatabaseCache::purge_expired`] statement deletes.
 pub const PURGE_BATCH: u64 = 1000;
+
+/// Most keys one `get_many` statement reads: twice as many binds stay under every limit.
+const GET_MANY_CHUNK: usize = 500;
 
 /// Default for [`DatabaseCache::purge_every`]: one batch outpaces the writes between two.
 pub const PURGE_EVERY: u32 = 256;
@@ -390,6 +394,12 @@ impl DatabaseCache {
             .unwrap_or(0)
     }
 
+    /// `>`, not `>=`, so an entry lives its full stated duration.
+    /// The other backends and `purge_expired` use `>` as well.
+    fn expired(expires: i64) -> bool {
+        expires != 0 && Self::now_unix_ms() > expires
+    }
+
     fn expires_for(ttl: Option<Duration>) -> i64 {
         ttl.map(|d| {
             let ms = i64::try_from(d.as_millis()).unwrap_or(i64::MAX);
@@ -413,13 +423,51 @@ impl Cache for DatabaseCache {
         let Some((value, expires)) = rows.into_iter().next() else {
             return Ok(None);
         };
-        // `>`, not `>=`, so an entry lives its full stated duration.
-        // The other backends and `purge_expired` use `>` as well.
-        if expires != 0 && Self::now_unix_ms() > expires {
+        if Self::expired(expires) {
             let _ = self.delete_if_expired(key).await;
             return Ok(None);
         }
         Ok(Some(value))
+    }
+
+    /// One statement per [`GET_MANY_CHUNK`] keys; a `CASE` names each row's key,
+    /// since MySQL's `VARBINARY` key does not decode as text.
+    async fn get_many(&self, keys: &[&str]) -> Result<HashMap<String, String>, CacheError> {
+        let dialect = self.pool.dialect();
+        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let mut out = HashMap::with_capacity(keys.len());
+        for chunk in keys.chunks(GET_MANY_CHUNK) {
+            let n = chunk.len();
+            let whens: String = (1..=n)
+                .map(|i| format!(" WHEN {} THEN '{}'", dialect.placeholder(i), i - 1))
+                .collect();
+            let ins: Vec<String> = (n + 1..=2 * n).map(|i| dialect.placeholder(i)).collect();
+            let sql = format!(
+                "SELECT CASE cache_key{whens} END, value, expires FROM {table} \
+                 WHERE cache_key IN ({})",
+                ins.join(", ")
+            );
+            let stored: Vec<SqlValue> = chunk
+                .iter()
+                .map(|k| StoredKey::new(k).into_value())
+                .collect();
+            let binds = [stored.clone(), stored].concat();
+            let rows: Vec<(String, String, i64)> = self
+                .read(&sql, binds)
+                .await
+                .map_err(|e| CacheError::Connection(format!("get_many: {e}")))?;
+            for (at, value, expires) in rows {
+                let Some(key) = at.parse::<usize>().ok().and_then(|i| chunk.get(i)) else {
+                    continue;
+                };
+                if Self::expired(expires) {
+                    let _ = self.delete_if_expired(key).await;
+                } else {
+                    out.insert((*key).to_owned(), value);
+                }
+            }
+        }
+        Ok(out)
     }
 
     async fn set(&self, key: &str, value: &str, ttl: Option<Duration>) -> Result<(), CacheError> {

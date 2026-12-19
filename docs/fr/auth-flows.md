@@ -27,6 +27,7 @@ de sorte que le serveur peut faire confiance à ses paramètres sans rien stocke
 - [Vérification de l'e-mail](#vérification-de-le-mail)
 - [Connexion par lien magique](#connexion-par-lien-magique)
 - [Tokens à usage unique](#tokens-à-usage-unique)
+- [Exemple complet : une seule base de données](#exemple-complet--une-seule-base-de-données)
 - [Ce que vous fournissez](#ce-que-vous-fournissez)
 - [Voir aussi](#voir-aussi)
 
@@ -215,6 +216,238 @@ Adossez-le à un cache **partagé** (Redis) en production, pour qu'un token ne p
 contre un réplica différent. La vérification échoue en mode fermé (une erreur de cache ou un `NullCache`
 refuse plutôt que de risquer un rejeu). C'est un `Cache::add` atomique ; un `Cache` maison
 doit implémenter `add` de façon atomique, comme tous les backends fournis.
+
+---
+
+## Exemple complet : une seule base de données
+
+Les trois flux pour une application à une seule base d'utilisateurs, comme le blog de
+[Prise en main, étape 14](getting-started.md#étape-14--inscription-connexion-et-authentification-jwt).
+L'exemple utilise le modèle `ApiUser` de cette étape, avec deux colonnes de plus : un `email`
+unique et un indicateur `verified`. Ajoutez-les, puis lancez `dbmigrate make` et `dbmigrate apply`.
+
+```rust
+#[rustango(max_length = 254, unique)]
+pub email: String,
+
+pub verified: bool,
+```
+
+Les routes partagent un seul état. `secret` est la clé de votre application, `base` votre adresse
+publique, et `cache` doit être partagé par tous les réplicas (voir
+[Tokens à usage unique](#tokens-à-usage-unique)).
+
+```rust
+use std::time::Duration;
+
+use axum::extract::{OriginalUri, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use rustango::auth::flows::{
+    confirm_password_reset_single_use_into, EmailVerification, LinkScope, LinkTarget,
+    MagicLink, PasswordReset, SingleDb,
+};
+use rustango::cache::BoxedCache;
+use rustango::email::{BoxedMailer, Email};
+use rustango::sql::Pool;
+use serde::Deserialize;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub pool: Pool,
+    pub cache: BoxedCache,
+    pub mailer: BoxedMailer,
+    pub secret: Vec<u8>,
+    pub base: String, // "https://app.example.com"
+}
+
+impl AppState {
+    fn scope(&self) -> LinkScope {
+        LinkScope::audience(SingleDb::new(&self.pool), "app")
+    }
+}
+
+#[derive(Deserialize)]
+pub struct EmailBody {
+    email: String,
+}
+
+#[derive(Deserialize)]
+pub struct ResetBody {
+    link: String, // le lien complet que l'utilisateur a ouvert
+    password: String,
+}
+```
+
+**La réinitialisation du mot de passe** demande deux routes. La première répond toujours `202`, pour que personne ne sache quels e-mails ont un compte :
+
+```rust
+pub async fn request_reset(
+    State(s): State<AppState>,
+    Json(body): Json<EmailBody>,
+) -> StatusCode {
+    let user = ApiUser::objects()
+        .where_(ApiUser::email.eq(body.email.trim().to_lowercase()))
+        .first(&s.pool)
+        .await;
+    if let Ok(Some(user)) = user {
+        let id = user.id.get().copied().unwrap_or_default();
+        let link = PasswordReset::issue(
+            &s.scope(),
+            &format!("{}/auth/reset", s.base), // une page avec le formulaire du nouveau mot de passe
+            id,
+            &s.secret,
+            Duration::from_secs(3600),
+        );
+        let mail = Email::new()
+            .to(user.email.as_str())
+            .subject("Reset your password")
+            .body(format!("Choose a new password: {link}"));
+        let _ = mail.send(&*s.mailer).await; // journalisez l'échec ici ; ne le dites pas à l'appelant
+    }
+    StatusCode::ACCEPTED
+}
+```
+
+La page derrière ce lien affiche un formulaire de nouveau mot de passe et envoie à la seconde route
+l'adresse sur laquelle elle a été ouverte, avec le nouveau mot de passe. La forme `_single_use_into`
+cible votre propre table et consomme le lien dès le premier usage :
+
+```rust
+pub async fn confirm_reset(
+    State(s): State<AppState>,
+    Json(body): Json<ResetBody>,
+) -> StatusCode {
+    let done = confirm_password_reset_single_use_into(
+        LinkTarget::audience(SingleDb::new(&s.pool), "app"),
+        &body.link,
+        &body.password,
+        &s.secret,
+        &s.cache,
+        "api_users",
+        "id",
+        "password_hash",
+    )
+    .await;
+    match done {
+        Ok(_) => StatusCode::NO_CONTENT,
+        // Mot de passe faible : le lien reste valable, demandez-en un meilleur.
+        Err(rustango::auth::flows::AuthFlowError::WeakPassword(_)) => StatusCode::UNPROCESSABLE_ENTITY,
+        // Expiré, rejoué, falsifié ou pour une autre portée.
+        Err(_) => StatusCode::BAD_REQUEST,
+    }
+}
+```
+
+**La vérification de l'e-mail** envoie le lien après l'inscription. Au clic, vérifiez que l'adresse est toujours celle de la ligne, puis posez l'indicateur :
+
+```rust
+pub async fn send_verification(s: &AppState, user: &ApiUser) {
+    let id = user.id.get().copied().unwrap_or_default();
+    let link = EmailVerification::issue(
+        &s.scope(),
+        &format!("{}/auth/verify", s.base),
+        id,
+        &user.email,
+        &s.secret,
+        Duration::from_secs(86_400),
+    );
+    let mail = Email::new()
+        .to(user.email.as_str())
+        .subject("Confirm your email")
+        .body(format!("Confirm your address: {link}"));
+    let _ = mail.send(&*s.mailer).await;
+}
+
+pub async fn verify_email(
+    State(s): State<AppState>,
+    OriginalUri(uri): OriginalUri,
+) -> StatusCode {
+    // Vérifiez l'URL publique complète, pas seulement le chemin.
+    let url = format!("{}{}", s.base, uri);
+    let Ok((id, email)) =
+        EmailVerification::verify_single_use(&s.scope(), &url, &s.secret, &s.cache).await
+    else {
+        return StatusCode::BAD_REQUEST;
+    };
+    // L'e-mail du lien doit encore être celui de la ligne.
+    let updated = ApiUser::objects()
+        .where_(ApiUser::id.eq(id))
+        .where_(ApiUser::email.eq(email))
+        .update()
+        .set_typed(ApiUser::verified.set(true))
+        .execute(&s.pool)
+        .await;
+    match updated {
+        Ok(n) if n > 0 => StatusCode::NO_CONTENT,
+        _ => StatusCode::BAD_REQUEST,
+    }
+}
+```
+
+**Le lien magique** a la même forme. Le clic prouve que l'utilisateur possède l'adresse : retrouvez
+l'utilisateur et démarrez une session ou un jeton, comme le gestionnaire de connexion de l'étape 14 :
+
+```rust
+pub async fn request_magic_link(
+    State(s): State<AppState>,
+    Json(body): Json<EmailBody>,
+) -> StatusCode {
+    let email = body.email.trim().to_lowercase();
+    if let Ok(Some(_)) = ApiUser::objects()
+        .where_(ApiUser::email.eq(email.clone()))
+        .first(&s.pool)
+        .await
+    {
+        let link = MagicLink::issue(
+            &s.scope(),
+            &format!("{}/auth/magic", s.base),
+            &email,
+            &s.secret,
+            Duration::from_secs(900),
+        );
+        let mail = Email::new()
+            .to(email.as_str())
+            .subject("Your sign-in link")
+            .body(format!("Sign in: {link}"));
+        let _ = mail.send(&*s.mailer).await;
+    }
+    StatusCode::ACCEPTED
+}
+
+pub async fn magic_login(
+    State(s): State<AppState>,
+    OriginalUri(uri): OriginalUri,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let url = format!("{}{}", s.base, uri);
+    let email = MagicLink::verify_single_use(&s.scope(), &url, &s.secret, &s.cache)
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let user = ApiUser::objects()
+        .where_(ApiUser::email.eq(email))
+        .first(&s.pool)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    // Émettez ici le jeton ou la session, comme le gestionnaire de connexion de l'étape 14.
+    Ok(Json(serde_json::json!({ "username": user.username })))
+}
+```
+
+Montez-les :
+
+```rust
+let app = Router::new()
+    .route("/auth/reset-request", post(request_reset))
+    .route("/auth/reset", post(confirm_reset))
+    .route("/auth/verify", get(verify_email))
+    .route("/auth/magic-request", post(request_magic_link))
+    .route("/auth/magic", get(magic_login))
+    .with_state(state);
+```
+
+Les appels de flux de ces routes sont exercés par [`auth_flows_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/auth_flows_doc.rs).
 
 ---
 

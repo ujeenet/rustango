@@ -2,8 +2,12 @@
 //! security headers, logging, timeouts and dev tools.
 
 /// The named response future the hot layers share.
-#[cfg(any(feature = "_http_layers", feature = "csp-nonce", feature = "admin"))]
+#[cfg(feature = "_axum")]
 pub(crate) mod after;
+
+/// The request-side check layer the guard layers share.
+#[cfg(feature = "_http_layers")]
+pub(crate) mod gate;
 
 /// CORS middleware — [`cors::CorsLayer`] for axum routers.
 #[cfg(feature = "_http_layers")]

@@ -1772,7 +1772,20 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Constrained {
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "slug") ?, code :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "code") ?, qty :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "qty") ?, created_at :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "created_at") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "created_at") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, tenant_id :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "tenant_id") ?, slug :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "slug") ?, code :
+    ::rustango::__rt::sql::try_get_at(row, at, 3, "code") ?, qty :
+    ::rustango::__rt::sql::try_get_at(row, at, 4, "qty") ?, created_at :
+    ::rustango::__rt::sql::try_get_at(row, at, 5, "created_at") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, i64 > (row, 1),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 2),
+    ::rustango::__rt::sql::column_takes:: < _, Option < String > > (row, 3),
+    ::rustango::__rt::sql::column_takes:: < _, i32 > (row, 4),
+    ::rustango::__rt::sql::column_takes:: < _, chrono::DateTime < chrono::Utc > > (row,
+    5)]
 );
 ::rustango::__rt::__impl_my_from_row!(
     Constrained, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?,
@@ -1780,7 +1793,20 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Constrained {
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "slug") ?, code :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "code") ?, qty :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "qty") ?, created_at :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "created_at") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "created_at") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, tenant_id :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "tenant_id") ?, slug :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "slug") ?, code :
+    ::rustango::__rt::sql::try_get_at(row, at, 3, "code") ?, qty :
+    ::rustango::__rt::sql::try_get_at(row, at, 4, "qty") ?, created_at :
+    ::rustango::__rt::sql::try_get_at(row, at, 5, "created_at") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, i64 > (row, 1),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 2),
+    ::rustango::__rt::sql::column_takes:: < _, Option < String > > (row, 3),
+    ::rustango::__rt::sql::column_takes:: < _, i32 > (row, 4),
+    ::rustango::__rt::sql::column_takes:: < _, chrono::DateTime < chrono::Utc > > (row,
+    5)]
 );
 ::rustango::__rt::__impl_sqlite_from_row!(
     Constrained, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?,
@@ -1788,7 +1814,13 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Constrained {
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "slug") ?, code :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "code") ?, qty :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "qty") ?, created_at :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "created_at") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "created_at") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, tenant_id :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "tenant_id") ?, slug :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "slug") ?, code :
+    ::rustango::__rt::sql::try_get_at(row, at, 3, "code") ?, qty :
+    ::rustango::__rt::sql::try_get_at(row, at, 4, "qty") ?, created_at :
+    ::rustango::__rt::sql::try_get_at(row, at, 5, "created_at") ? }
 );
 #[doc(hidden)]
 #[allow(non_camel_case_types, non_snake_case)]

@@ -974,8 +974,8 @@ pub struct PoolTuning {
     /// SQLite `synchronous` pragma. `None` means `Normal` under WAL (a power
     /// cut can lose the last commits, a crash cannot) and SQLite's `Full` otherwise.
     pub sqlite_synchronous: Option<SqliteSynchronous>,
-    /// Keep SQLite's memory statistics on. Off by default, set by
-    /// [`configure_pools`]: every SQLite allocation then skips one process-wide lock.
+    /// Keep SQLite's memory statistics on. Off by default, set by [`configure_pools`]
+    /// or the first SQLite open: every SQLite allocation then skips one process-wide lock.
     pub sqlite_memory_stats: bool,
     /// How often a file-backed SQLite pool checkpoints its WAL. `None` means
     /// every second; without it sustained writes grow the WAL without bound.
@@ -1069,14 +1069,14 @@ static POOLS_BEFORE_CONFIG: std::sync::atomic::AtomicUsize = std::sync::atomic::
 /// without a config change.
 ///
 /// With `sqlite`, the first call also turns SQLite's memory statistics off
-/// (unless [`PoolTuning::sqlite_memory_stats`]), so call it at boot before
-/// anything uses SQLite. If rustango has opened SQLite already it skips that.
+/// (unless [`PoolTuning::sqlite_memory_stats`]). If rustango opened SQLite
+/// first, that open already applied the env-only default.
 pub fn configure_pools(from_settings: PoolTuning) -> bool {
     let merged = merge_env_over(from_settings);
     let installed = TUNING.set(merged).is_ok();
     #[cfg(feature = "sqlite")]
     if installed {
-        super::sqlite_memstatus::configure_at_boot(merged.sqlite_memory_stats);
+        super::sqlite_memstatus::apply_once(merged.sqlite_memory_stats);
     }
     let missed = POOLS_BEFORE_CONFIG.load(std::sync::atomic::Ordering::Relaxed);
     if installed && missed > 0 {
@@ -1362,8 +1362,8 @@ pub(crate) fn mysql_connect_options(
 ///   `NORMAL` under WAL: commits skip the per-commit `fsync`.
 /// - `journal_size_limit` under WAL, so a reset WAL file shrinks back.
 ///
-/// Registry and tenant pools both come through here. Once this has run,
-/// [`configure_pools`] leaves SQLite's memory statistics alone.
+/// Registry and tenant pools both come through here. The first call
+/// applies [`PoolTuning::sqlite_memory_stats`] unless [`configure_pools`] did.
 ///
 /// The URL passes through `ensure_sqlite_rwc_default` first, so a
 /// missing file is created on connect.
@@ -1374,8 +1374,9 @@ pub(crate) fn mysql_connect_options(
 pub(crate) fn sqlite_connect_options(
     url: &str,
 ) -> Result<sqlx::sqlite::SqliteConnectOptions, sqlx::Error> {
-    super::sqlite_memstatus::note_sqlite_used();
-    sqlite_options_with(url, current_tuning().sqlite_synchronous)
+    let tuning = current_tuning();
+    super::sqlite_memstatus::apply_once(tuning.sqlite_memory_stats);
+    sqlite_options_with(url, tuning.sqlite_synchronous)
 }
 
 #[cfg(feature = "sqlite")]

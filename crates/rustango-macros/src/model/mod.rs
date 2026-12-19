@@ -354,6 +354,10 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         struct_name,
         &collected.from_row_inits,
         &collected.from_row_inits_my,
+        &collected.from_row_inits_at,
+        &collected.from_row_inits_at_my,
+        &collected.type_checks_at,
+        &collected.type_checks_at_my,
     );
     // A temp model adds no reverse accessors to its FK targets.
     let reverse_helpers = if container.temporary {

@@ -376,6 +376,20 @@ von axum. Ein Request mit größerem `Content-Length` bekommt
 `413 Payload Too Large`, bevor dein Handler läuft. Setze den Wert etwas über dein
 größtes `max_bytes`.
 
+Damit eine Route mehr annehmen darf als der Rest, gib ihr eine eigene Grenze und ein eigenes Timeout (`0` bedeutet keines, damit ein langsamer Upload nicht bei `request_timeout_secs` abgebrochen wird). Der Schlüssel ist das Routenmuster, wie du es registriert hast, einschließlich des nest-Präfixes:
+
+```toml
+[server]
+max_body_bytes = 2097152
+request_timeout_secs = 30
+
+[server.routes."/api/uploads"]
+max_body_bytes = 1073741824   # 1 GiB on this route only
+request_timeout_secs = 0
+```
+
+Im Code sind es `BodyLimitLayer::new(n).route("/api/uploads", 1 << 30)` und `RequestTimeoutLayer::new(t).exempt("/api/uploads")` (oder `.route(pattern, t)`). Mit Route-Einträgen und ohne `max_body_bytes` behalten die übrigen Routen die 2 MiB von axum. Das Timeout endet, wenn der Handler seine Response zurückgibt; ein gestreamter Download, ein SSE-Stream oder ein WebSocket nach dem Upgrade wird also nie abgebrochen.
+
 Der `Cli` liest diese Einstellung nur, wenn er deine Settings hat. Die
 gescaffoldete `main.rs` übergibt sie mit `.with_loaded_settings(loaded)`. Ohne
 diesen Aufruf (oder `.with_settings_from_env()`) wird der Wert ignoriert, und der

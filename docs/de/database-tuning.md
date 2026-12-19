@@ -7,7 +7,9 @@ Ihrer Last, und sie sind für die meisten Produktivsysteme in mindestens
 einem Punkt falsch.
 
 Diese Seite erklärt, was jeder Parameter bewirkt, was schiefgeht, wenn
-man ihn unangetastet lässt, und wo man ihn setzt.
+man ihn unangetastet lässt, und wo man ihn setzt. Das größere Bild (Allocator,
+Worker-Threads, Middleware, Messen) zeigt
+[Rustango auf axum schnell machen](speed-tuning.md).
 
 ## Warum überhaupt tunen
 
@@ -202,7 +204,9 @@ rustango schaltet sie beim Start ab, in `configure_pools` (das
 Setzen Sie `sqlite_memory_stats = true`, wenn Sie `sqlite3_memory_used`
 lesen. Eine App, die SQLite vorher selbst öffnet oder `configure_pools` nie
 aufruft, kann SQLite stattdessen mit
-`LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0` bauen.
+`LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0` bauen. Eine App ohne `Cli`, etwa
+[eine auf actix-web](actix-web.md#schritt-3-zuerst-die-pool-einstellungen), ruft
+`configure_pools` selbst vor ihrem ersten `Pool::connect` auf.
 
 **SQLite liest `"x"` nur als Namen.** Standardmäßig nimmt SQLite einen
 Namen in doppelten Anführungszeichen, der keine Spalte ist, als String

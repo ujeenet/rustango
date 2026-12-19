@@ -382,6 +382,7 @@ jobs:
             --test database_url_one_resolver \
             --test dialect_branches_use_kind \
             --test docs_links \
+            --test coming_from_laravel_doc \
             --test docs_contract \
             --test doctest_ignore_budget \
             --test docs_compile \
@@ -1770,6 +1771,7 @@ jobs:
           binary(=fk_target_column_tri) |
           binary(=orm_query_edges_tri) |
           binary(=orm_query_shapes_tri) |
+          binary(=orm_decode_position_tri) |
           binary(=orm_flavours_tri) |
           binary(=orm_claim_lock_tri) |
           binary(=orm_core_counts_tri) |
@@ -1900,6 +1902,7 @@ jobs:
           binary(=cache_delete_prefix_live) |
           binary(=cache_db_long_keys_tri) |
           binary(=cache_db_incr_tri) |
+          binary(=session_statements_tri) |
           binary(=tenant_cache_keys_tri) |
           binary(=tenant_registry_cache_tri) |
           binary(=tenant_mixed_registry_tri) |

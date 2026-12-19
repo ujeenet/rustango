@@ -31,11 +31,9 @@
 //! [`RealIp`]: crate::middleware::real_ip::RealIp
 
 use std::net::IpAddr;
-use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request};
-use axum::middleware::Next;
 use axum::Router;
 
 /// Resolved client IP. Stored in `request.extensions` by
@@ -313,35 +311,34 @@ pub trait RealIpRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> RealIpRouterExt for Router<S> {
     fn real_ip(self, layer: RealIpLayer) -> Self {
-        let cfg = Arc::new(layer);
-        self.layer(axum::middleware::from_fn(
-            move |mut req: Request<Body>, next: Next| {
-                let cfg = cfg.clone();
-                async move {
-                    let peer = req
-                        .extensions()
-                        .get::<ConnectInfo<std::net::SocketAddr>>()
-                        .map(|ci| ci.ip());
-                    // Trusted form, only if the peer is a named proxy.
-                    let trusted_peer = peer.is_some_and(|p| cfg.trusts(p));
-                    if trusted_peer {
-                        req.extensions_mut().insert(TrustedPeer);
-                    }
-                    let trusted = trusted_peer
-                        .then(|| cfg.resolve_trusted_hops(&req))
-                        .flatten();
-                    if let Some((ip, hops)) = trusted {
-                        req.extensions_mut().insert(RealIp(ip));
-                        req.extensions_mut().insert(TrustedRealIp(ip));
-                        req.extensions_mut().insert(TrustedHops(hops));
-                    } else if let Some(ip) = extract(&req, &cfg.strategy) {
-                        // The bare claim: fine for logs, never trusted.
-                        req.extensions_mut().insert(RealIp(ip));
-                    }
-                    next.run(req).await
-                }
-            },
-        ))
+        self.layer(crate::middleware::gate::GateLayer::new(layer))
+    }
+}
+
+/// Never answers: it only tags the request with the client IP.
+impl crate::middleware::gate::Gate for RealIpLayer {
+    fn check(&self, req: &mut Request<Body>) -> Option<axum::response::Response> {
+        let peer = req
+            .extensions()
+            .get::<ConnectInfo<std::net::SocketAddr>>()
+            .map(|ci| ci.ip());
+        // Trusted form, only if the peer is a named proxy.
+        let trusted_peer = peer.is_some_and(|p| self.trusts(p));
+        if trusted_peer {
+            req.extensions_mut().insert(TrustedPeer);
+        }
+        let trusted = trusted_peer
+            .then(|| self.resolve_trusted_hops(req))
+            .flatten();
+        if let Some((ip, hops)) = trusted {
+            req.extensions_mut().insert(RealIp(ip));
+            req.extensions_mut().insert(TrustedRealIp(ip));
+            req.extensions_mut().insert(TrustedHops(hops));
+        } else if let Some(ip) = extract(req, &self.strategy) {
+            // The bare claim: fine for logs, never trusted.
+            req.extensions_mut().insert(RealIp(ip));
+        }
+        None
     }
 }
 

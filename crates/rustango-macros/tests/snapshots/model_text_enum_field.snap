@@ -1401,17 +1401,32 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Task {
 ::rustango::__rt::__impl_pg_from_row!(
     Task, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?, status :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "status") ?, prev :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "prev") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "prev") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, status :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "status") ?, prev :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "prev") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, Status > (row, 1),
+    ::rustango::__rt::sql::column_takes:: < _, Option < Status > > (row, 2)]
 );
 ::rustango::__rt::__impl_my_from_row!(
     Task, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?, status :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "status") ?, prev :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "prev") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "prev") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, status :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "status") ?, prev :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "prev") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, Status > (row, 1),
+    ::rustango::__rt::sql::column_takes:: < _, Option < Status > > (row, 2)]
 );
 ::rustango::__rt::__impl_sqlite_from_row!(
     Task, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?, status :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "status") ?, prev :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "prev") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "prev") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, status :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "status") ?, prev :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "prev") ? }
 );
 #[doc(hidden)]
 #[allow(non_camel_case_types, non_snake_case)]

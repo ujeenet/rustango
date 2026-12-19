@@ -32,7 +32,6 @@ impl<F, T, R> After<F, T, R> {
     }
 
     /// No step: the response passes through untouched.
-    #[cfg_attr(not(feature = "_http_layers"), allow(dead_code))]
     pub(crate) fn passthrough(inner: F) -> Self {
         Self {
             inner,

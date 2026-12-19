@@ -191,9 +191,21 @@ fn claimed_versions(text: &str) -> Vec<(usize, String)> {
     // cannot adopt an unrelated `version:` further down the page.
     let mut in_fence = false;
     let mut fence_names_rustango = false;
+    // A section marked `<!-- measured-version -->` reports a benchmark of the
+    // version that was measured, on purpose; skipped up to the next heading.
+    let mut measured = false;
 
     for (idx, line) in text.lines().enumerate() {
         let lineno = idx + 1;
+        if !in_fence && line.starts_with('#') {
+            measured = false;
+        }
+        if line.trim() == "<!-- measured-version -->" {
+            measured = true;
+        }
+        if measured {
+            continue;
+        }
         if line.trim_start().starts_with("```") {
             in_fence = !in_fence;
             fence_names_rustango = false;
@@ -378,6 +390,9 @@ mod tests {
     #[test]
     fn prose_about_an_older_release_is_not_claimed() {
         assert!(claimed_versions("Introduced in 0.51.1; see the CHANGELOG.").is_empty());
+        let measured =
+            "## Bench\n<!-- measured-version -->\n| Rustango 0.44.0 |\n## Next\nrustango 0.44.0\n";
+        assert_eq!(claimed_versions(measured), vec![(5, "0.44.0".to_owned())]);
         assert!(claimed_versions("> **0.51.0 and 0.51.1 were yanked** — the").is_empty());
         assert!(claimed_versions("Why the split matters: before v0.24.2, a plain").is_empty());
         assert!(claimed_versions("## Tenant-pool tuning (v0.27.7+)").is_empty());

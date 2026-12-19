@@ -252,6 +252,10 @@ Les mêmes appels `get` / `set` / `get_or_set` — seul le constructeur a chang�
 
 ---
 
+Les stores de sécurité (limites de connexion, verrouillage de compte, limiteur de débit et store de nonces HMAC) comptent dans le cache partagé, sinon par processus. Chaque chemin de service intégré appelle `cache::warn_weak_stores()` au moment du bind ; il journalise une fois, sous la cible `rustango::security_stores`, chaque store qui compte par processus ou ne stocke rien. Si vous servez l'application autrement, appelez-le vous-même après avoir construit l'application.
+
+---
+
 ## La mise en cache en multi-tenancy
 
 `Cache` est un magasin plat indexé par `&str`, ce qui en multi-tenancy fait de

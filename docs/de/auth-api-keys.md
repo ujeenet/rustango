@@ -209,6 +209,8 @@ besitzenden Benutzer und injiziert ihn, damit Ihre Handler ihn über
 
 Der Schlüssel liegt in der Datenbank eines Tenants und gilt nur dort.
 
+Hat ein gespeicherter Schlüssel die Anfrage bewiesen, legt `require_auth` seine `auth::ApiKeyId` in den Request-Extensions ab, und `HmacAuthLayer` tut dasselbe für die signierte `keyId`. Lesen Sie sie für Audit-Zeilen oder ein Limit pro Schlüssel (`KeyBy::ApiKey`): `ApiKeyId::as_str()` ist ein stabiler Text, der je Schlüsselart verschieden ist (`row:<id>` für einen gespeicherten, `hmac:<keyId>` für einen signierten Schlüssel), nie das Geheimnis. Die ID eines gespeicherten Schlüssels wiederholt sich über Tenants hinweg, kombinieren Sie sie also mit dem Tenant. Nur diese Layer setzen sie, ein Handler kann ihr also vertrauen.
+
 ---
 
 ## Sicherheitshinweise

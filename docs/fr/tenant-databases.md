@@ -122,6 +122,12 @@ valeurs que le fichier a scellées :
 export RUSTANGO_SECRET_KEY_PREVIOUS="$(base64 < var/.rustango_secret.key | tr -d "\n")"
 ```
 
+Dans PowerShell :
+
+```powershell
+$env:RUSTANGO_SECRET_KEY_PREVIOUS = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path "var/.rustango_secret.key")))
+```
+
 puis rescellez-les comme dans [rotation](#la-clé-secrète--sauvegarde-et-rotation).
 
 ## 2. Enregistrer le serveur

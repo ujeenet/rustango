@@ -105,7 +105,8 @@ fn is_type_clash(err: &sqlx::Error, stmt: &str) -> bool {
         && err.as_database_error().and_then(|d| d.code()).as_deref() == Some("42710")
 }
 
-/// `CREATE TABLE x` -> `CREATE TABLE IF NOT EXISTS x`, on Postgres only.
+/// `CREATE TABLE x` -> `CREATE TABLE IF NOT EXISTS x`, on Postgres only;
+/// `CREATE [UNIQUE] INDEX` the same way.
 ///
 /// The point is PG's server log, not capability — all three backends
 /// accept the syntax. On MySQL the rewrite turns a cheap client-side
@@ -126,9 +127,11 @@ fn idempotent(stmt: &str, dialect: DialectKind) -> std::borrow::Cow<'_, str> {
              EXCEPTION WHEN duplicate_object OR duplicate_table THEN NULL; END $rustango$"
         ));
     }
-    if let Some(rest) = stmt.strip_prefix("CREATE TABLE ") {
-        if !rest.starts_with("IF NOT EXISTS") {
-            return std::borrow::Cow::Owned(format!("CREATE TABLE IF NOT EXISTS {rest}"));
+    for head in ["CREATE TABLE ", "CREATE INDEX ", "CREATE UNIQUE INDEX "] {
+        if let Some(rest) = stmt.strip_prefix(head) {
+            if !rest.starts_with("IF NOT EXISTS") {
+                return std::borrow::Cow::Owned(format!("{head}IF NOT EXISTS {rest}"));
+            }
         }
     }
     if is_add_column(stmt) && !stmt.contains(" ADD COLUMN IF NOT EXISTS ") {
@@ -878,6 +881,24 @@ mod tests {
         );
     }
 
+    /// The migration renderer no longer guards indexes; `ensure` still does.
+    #[test]
+    fn create_index_gains_if_not_exists_on_postgres() {
+        for (s, want) in [
+            (
+                r#"CREATE INDEX "i" ON "t" ("a")"#,
+                r#"CREATE INDEX IF NOT EXISTS "i" ON "t" ("a")"#,
+            ),
+            (
+                r#"CREATE UNIQUE INDEX "i" ON "t" ("a")"#,
+                r#"CREATE UNIQUE INDEX IF NOT EXISTS "i" ON "t" ("a")"#,
+            ),
+        ] {
+            assert_eq!(idempotent(s, DialectKind::Postgres), want);
+            assert_eq!(idempotent(want, DialectKind::Postgres), want);
+        }
+    }
+
     /// MySQL never had the logged ERROR this rewrite exists to silence,
     /// and on MySQL the rewritten statement succeeds and is binlogged —
     /// 3.4x slower for nothing.
@@ -918,7 +939,7 @@ mod tests {
         );
         assert_eq!(idempotent(s, DialectKind::Mysql), s);
         let idx = r#"CREATE UNIQUE INDEX "i" ON "t" ("a")"#;
-        assert_eq!(idempotent(idx, DialectKind::Postgres), idx);
+        assert_eq!(idempotent(idx, DialectKind::Mysql), idx);
     }
 
     /// A statement holding the tag would end the `DO` body early.

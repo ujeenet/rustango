@@ -4,7 +4,13 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 
+#[cfg(feature = "config")]
+use crate::middleware::gate::GateLayer;
 use axum::Router;
+#[cfg(feature = "config")]
+use tower::layer::util::{Identity, Stack};
+#[cfg(feature = "config")]
+use tower::util::Either;
 
 use super::command::{CommandContext, CommandError};
 use super::workers::{Role, WorkersError};
@@ -330,7 +336,7 @@ pub struct Cli {
     before_serve: Option<SeedFn>,
     /// Ran after graceful shutdown drains the server, before `run`
     /// returns. Set via [`Cli::on_shutdown`] — the only place a job
-    /// queue's `shutdown()` can actually execute (#1409).
+    /// queue's `shutdown()` can actually execute.
     on_shutdown: Option<ShutdownFn>,
     /// Routers built from the serving pool, by mount path.
     nested: Vec<(String, NestFn)>,
@@ -369,7 +375,7 @@ pub struct Cli {
     /// the whole stack.
     #[cfg(feature = "config")]
     settings_for_layers: Option<crate::config::Settings>,
-    /// A config that exists but does not load; `run` refuses to start (#1927).
+    /// A config that exists but does not load; `run` refuses to start.
     #[cfg(feature = "config")]
     settings_error: Option<crate::config::ConfigError>,
     /// When `true`, mounts `/health` + `/ready` endpoints on the
@@ -378,11 +384,11 @@ pub struct Cli {
     /// health endpoint shape (custom JSON, additional checks).
     health_endpoints: bool,
     /// Migrations dir handed to the operator console so it can
-    /// create tenants (#1322). `None` = the create routes are not
+    /// create tenants. `None` = the create routes are not
     /// mounted. See `Cli::with_tenant_provisioning`.
     provisioning_dir: Option<std::path::PathBuf>,
     /// Per-tenant pool sizing. `None` = `TenantPoolsConfig::default()`.
-    /// Set via [`Cli::with_tenant_pools`] (#1456).
+    /// Set via [`Cli::with_tenant_pools`].
     #[cfg(feature = "tenancy")]
     tenant_pools: Option<crate::tenancy::TenantPoolsConfig>,
     /// See [`Cli::tenant_jobs`].
@@ -685,7 +691,7 @@ impl Cli {
     }
 
     /// Nest, at `path`, a router built from the pool `runserver` opens.
-    /// Other verbs never build it, so they run without a database (#1216).
+    /// Other verbs never build it, so they run without a database.
     ///
     /// ```ignore
     /// Cli::new().api(urls::api()).nest_with("/admin", urls::admin_router)
@@ -765,7 +771,7 @@ impl Cli {
     /// returns — draining a job queue, flushing a metrics exporter,
     /// closing a pool.
     ///
-    /// This is where `queue.shutdown()` belongs (#1409). Putting it
+    /// This is where `queue.shutdown()` belongs. Putting it
     /// *after* `run()` — as `docs/jobs.md` used to — could never work:
     /// nothing handled SIGTERM, so the process was killed outright and
     /// no line after `run()` ever executed.
@@ -835,7 +841,7 @@ impl Cli {
         self
     }
 
-    /// Size the per-tenant connection pools (#1456).
+    /// Size the per-tenant connection pools.
     ///
     /// Until this existed, `TenantPoolsConfig` was public and
     /// documented but unreachable from here: every path built
@@ -1066,7 +1072,7 @@ impl Cli {
         self
     }
 
-    /// Let operators create tenants from the console (#1322) —
+    /// Let operators create tenants from the console —
     /// `/orgs/new`, the connection probe, and the provisioning run
     /// view + live stream.
     ///
@@ -1309,7 +1315,7 @@ impl Cli {
             crate::env::set_settings_database_url(url);
         }
 
-        // `[tenancy] apex_domain` was parsed and dropped (#1379).
+        // `[tenancy] apex_domain` was parsed and dropped.
         // Process-wide like the cookie policy below; env still wins.
         #[cfg(feature = "tenancy")]
         if let Some(apex) = s.tenancy.apex_domain.as_deref() {
@@ -1351,7 +1357,7 @@ impl Cli {
         // Call this as early as possible: a pool opened before it lands
         // runs on environment defaults, and `configure_pools` warns when
         // that has happened rather than leaving it to be discovered
-        // under load (#1373).
+        // under load.
         let _ = crate::sql::configure_pools(s.database.pool_tuning());
 
         // Settings.routes → RouteConfig. Build the right preset
@@ -1380,7 +1386,7 @@ impl Cli {
             s.security.secure_cookies.unwrap_or(true),
         );
 
-        // #1609 / #1732 — login limits and the hash-slot wait; code-side config wins.
+        // Login limits and the hash-slot wait; code-side config wins.
         apply_login_settings(&s.auth);
 
         // The error pages are a `template_views` layer; without it the key is inert.
@@ -1428,7 +1434,7 @@ impl Cli {
     ///
     /// With no `config/default.toml` the [`Cli`] warns and runs on its
     /// defaults (louder on the prod tier). Any other load error (bad TOML, a value of the wrong type, a bad
-    /// `RUSTANGO__*` override) makes [`Cli::run`] fail instead (#1927).
+    /// `RUSTANGO__*` override) makes [`Cli::run`] fail instead.
     #[cfg(feature = "config")]
     #[must_use]
     pub fn with_settings_from_env(self) -> Self {
@@ -1497,7 +1503,7 @@ impl Cli {
     /// Check a custom tenant user model at startup. Declaring the model on
     /// `rustango_users` is what selects it; this call panics if it lacks a
     /// [`REQUIRED_USER_COLUMNS`](crate::tenancy::REQUIRED_USER_COLUMNS)
-    /// column, instead of the first login failing (#1203).
+    /// column, instead of the first login failing.
     ///
     /// ```ignore
     /// rustango::manage::Cli::new()
@@ -1716,7 +1722,7 @@ impl Cli {
 
     /// The one place a tenancy verb gets its `TenantPools`, on every backend:
     /// the SQLite / MySQL arms each built their own and dropped
-    /// `with_tenant_pools` and `user_model` (#1456, #1914).
+    /// `with_tenant_pools` and `user_model`.
     #[cfg(feature = "tenancy")]
     async fn run_tenancy_verb_to<DB: crate::tenancy::TenantDb, W: std::io::Write + Send>(
         &self,
@@ -1759,7 +1765,7 @@ impl Cli {
     }
 
     /// Verbs that need no database at all, run before any pool is
-    /// constructed (#1216): `connect_lazy` validates the URL scheme against
+    /// constructed: `connect_lazy` validates the URL scheme against
     /// the enabled backends, so a stale `postgres://` in a SQLite-only build
     /// could not print `--help`. `None` when `args` names another verb.
     fn run_pool_free<W: std::io::Write>(
@@ -1910,7 +1916,7 @@ impl Cli {
     }
 
     /// Build, and drop, every [`Cli::nest_with`] router, so `check --deploy`
-    /// audits the admins `runserver` would mount (#1627).
+    /// audits the admins `runserver` would mount.
     fn build_nested(&mut self, pool: &crate::sql::Pool) -> Result<(), Box<dyn std::error::Error>> {
         for (_, build) in std::mem::take(&mut self.nested) {
             drop(build(pool.clone()).map_err(|e| -> Box<dyn std::error::Error> { e })?);
@@ -2071,10 +2077,10 @@ impl Cli {
     ///
     /// One function, because `runserver` has **three** serving paths —
     /// a non-Postgres build, a Postgres build on a `postgres://` URL,
-    /// and a multi-backend build on a non-PG URL (#560) — and each used
+    /// and a multi-backend build on a non-PG URL — and each used
     /// to assemble its own router from the same list of steps.
     ///
-    /// That duplication *was* #1457. One copy never read
+    /// That duplication once broke `/health`. One copy never read
     /// `health_endpoints`, so `/health` 404'd; the fix corrected two of
     /// the three, and the third — the one the soak fleet's own
     /// `--features postgres,mysql,sqlite` image takes on a `sqlite://`
@@ -2094,7 +2100,7 @@ impl Cli {
             api = with_trailing_slash_redirect(api, &path);
         }
         // `_http_layers`, not `admin`: the manage-only `api` template calls
-        // `.with_welcome()` / `.with_health()` too (#2013).
+        // `.with_welcome()` / `.with_health()` too.
         #[cfg(feature = "_http_layers")]
         let api = if self.welcome_page {
             try_mount_welcome(api)
@@ -2110,14 +2116,21 @@ impl Cli {
         #[cfg(feature = "_http_layers")]
         let api = mount_static_dirs(api, &self.static_dirs);
         // After every route, nested ones included.
-        let api = crate::http::error_format::tag_framework_fallbacks(api);
+        let (api, unmatched) = crate::http::error_format::mark_framework_fallbacks(api);
         #[cfg(feature = "csrf")]
-        let api = match self.csrf_layer() {
-            Some(layer) => api.layer(layer),
-            None => api,
-        };
-        // Inside CORS and the security headers, so a panic's 500 carries them (#1541).
-        let api = crate::panic_guard::catch_panics(api);
+        let csrf = self.csrf_layer();
+        #[cfg(not(feature = "csrf"))]
+        let csrf = None::<tower::layer::util::Identity>;
+        // One `Router::layer` for these: axum deep-clones every nested one per
+        // request. The panic guard sits inside CORS and the security headers,
+        // so a panic's 500 carries them. No layer outside reads the pool.
+        let api = api.layer(
+            tower::ServiceBuilder::new()
+                .layer(axum::Extension(pool))
+                .layer(crate::panic_guard::CatchPanicsLayer)
+                .option_layer(csrf)
+                .option_layer(unmatched),
+        );
         #[cfg(feature = "config")]
         let settings = self.settings_for_layers.as_ref();
         // This is the single-database app: the tenant-console routes do not exist.
@@ -2137,18 +2150,23 @@ impl Cli {
         let hp = self.health_endpoints;
         // The error format renders outside every layer that answers an
         // error, so a page wins; inside the request id.
+        #[cfg(not(feature = "config"))]
+        let api = (api, None::<std::convert::Infallible>);
         #[cfg(feature = "config")]
         let api = dress_errors(apply_settings_layers_or_warn(api, settings), settings, hp);
-        let api = crate::http::error_format::render_errors(api, self.resolved_error_format()?);
-        let api = self.mount_observability(api);
-        let api = match self.real_ip.clone() {
-            Some(layer) => {
-                use crate::middleware::real_ip::RealIpRouterExt as _;
-                api.real_ip(layer)
-            }
-            None => api,
-        };
-        Ok(api.layer(axum::Extension(pool)))
+        self.mount_observability(api)
+    }
+
+    /// The layered router `runserver` serves, for the request-path
+    /// allocation tests. Skips the boot gate and the app services, so it
+    /// is not a way to serve; `testkit` only.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn __served_router(
+        mut self,
+        pool: crate::sql::Pool,
+    ) -> Result<Router, Box<dyn std::error::Error>> {
+        self.assemble_app(pool)
     }
 
     /// CSRF, the panic guard and the `[server]`/`[security]` layers the api
@@ -2174,7 +2192,7 @@ impl Cli {
 
     /// Everything the tenancy builder must put on its outermost router:
     /// observability and the `[security]` outer layers, which layers on
-    /// the api router never reach (#1480, #1699, #1700). Both tenancy
+    /// the api router never reach. Both tenancy
     /// serving paths go through here.
     #[cfg(feature = "tenancy")]
     fn tenancy_builder<DB: crate::tenancy::TenantDb>(
@@ -2257,7 +2275,7 @@ impl Cli {
     ///
     /// Separate from [`Self::access_log_layer`] because the span needs
     /// the same redact list even when the log is off, and building it
-    /// a second way is how the two drifted apart (#1610).
+    /// a second way is how the two drifted apart.
     fn configured_access_log(&self) -> crate::middleware::access_log::AccessLogLayer {
         // Only a `TrustedRealIp` is logged, never a raw header.
         let log_layer = crate::middleware::access_log::AccessLogLayer::default()
@@ -2274,12 +2292,13 @@ impl Cli {
     ///
     /// Taken from the configured access log rather than recomputed, so
     /// `[audit] redact_query_params` reaches the span even with
-    /// `[logging] access_log = false` (#1610).
+    /// `[logging] access_log = false`.
     fn span_redact_params(&self) -> Vec<String> {
         self.configured_access_log().redact_query_params
     }
 
-    /// The per-request span and the access log.
+    /// The real-IP gate, the per-request span, the access log, the request
+    /// id, the error renderer and the `[security]` outer layers.
     ///
     /// Called from the `assemble_app` serving paths.
     /// `runserver_tenancy` does **not** call this: it hands
@@ -2294,13 +2313,13 @@ impl Cli {
     /// the access log's old home inside `apply_settings_layers`, so a
     /// multi-tenant app that called `.with_settings_from_env()` went
     /// from having a request log to having none — a regression in the
-    /// one project shape #1480 was opened about.
+    /// one project shape, the multi-tenant app.
     /// `every_serving_path_is_observable` pins it now.
     ///
     /// Mounting here rather than in the settings layers is still the
     /// point: that path only runs when the app calls
     /// `.with_settings_from_env()`, which the api template does not call,
-    /// so the tenant field would be unreachable there (#1480).
+    /// so the tenant field would be unreachable there.
     ///
     /// `TracingLayer` had a worse version of the same problem: it built
     /// a correct span carrying tenant, method, path and status, and
@@ -2310,18 +2329,33 @@ impl Cli {
     /// symptom.
     ///
     /// All three layers need `_http_layers`, which `manage` implies, so
-    /// the `api` template's build gets them too (#1514).
-    fn mount_observability(&self, api: Router) -> Router {
-        // Delegates: the mount itself lives in one place, shared with
-        // `server::Builder`. The two used to carry near-verbatim copies
-        // of the same three ordering rules and had already drifted into
-        // opposite relative order.
-        crate::middleware::access_log::mount_observability(
-            api,
-            self.access_log_layer(),
-            self.span_redact_params(),
-            self.request_id.clone(),
-        )
+    /// the `api` template's build gets them too.
+    fn mount_observability(
+        &self,
+        (api, outer): (Router, Outer),
+    ) -> Result<Router, Box<dyn std::error::Error>> {
+        #[cfg(feature = "config")]
+        let outer = OuterLayers::stack(outer);
+        #[cfg(not(feature = "config"))]
+        let outer = outer.map_or(tower::layer::util::Identity::new(), |n| match n {});
+        // One `Router::layer`, outermost first. The span stack itself lives in
+        // one place, shared with `server::Builder`.
+        let stack = tower::ServiceBuilder::new()
+            .option_layer(
+                self.real_ip
+                    .clone()
+                    .map(crate::middleware::gate::GateLayer::new),
+            )
+            .layer(crate::middleware::access_log::observability(
+                self.access_log_layer(),
+                self.span_redact_params(),
+                self.request_id.clone(),
+            ))
+            .layer(crate::http::error_format::RenderErrorsLayer::new(
+                self.resolved_error_format()?,
+            ))
+            .layer(outer);
+        Ok(api.layer(stack))
     }
 
     /// `[logging] access_log = false` turns the request log off.
@@ -2422,7 +2456,7 @@ impl Cli {
         #[cfg(feature = "postgres")]
         {
             let url = crate::env::database_url_or_advice()?;
-            // #560 — on a multi-backend build (e.g. `--features
+            // On a multi-backend build (e.g. `--features
             // postgres,sqlite`) this `cfg(postgres)` arm fires even
             // when `DATABASE_URL` is a `sqlite://` / `mysql://` URL.
             // `PgPool::connect(sqlite://…)` then fails with a cryptic
@@ -2655,7 +2689,7 @@ impl Cli {
             crate::auth::account_lockout::require_shared_on(&crate::env::Tier::current())?;
         }
         // Taken before `self` is picked apart below, so the hook still
-        // runs on this path too (#1409): the tenancy server drains via
+        // runs on this path too: the tenancy server drains via
         // its own `shutdown_signal`.
         let on_shutdown = self.on_shutdown.take();
         let boot = self.boot_migrate()?;
@@ -2693,7 +2727,7 @@ impl Cli {
             Some(layer) => api.layer(layer),
             None => api,
         };
-        // Inside CORS; the builder catches the admin and console routes (#1541).
+        // Inside CORS; the builder catches the admin and console routes.
         let api = crate::panic_guard::catch_panics(api);
         #[cfg(feature = "config")]
         let settings = self.settings_for_layers.as_ref();
@@ -2739,7 +2773,7 @@ impl Cli {
         if self.require_sealed_secrets {
             builder = builder.require_sealed_secrets();
         }
-        // #1456 — same reason as the dispatch path above.
+        // Same reason as the dispatch path above.
         if let Some(cfg) = self.tenant_pools.clone() {
             builder = builder.tenant_pools(cfg);
         }
@@ -2918,7 +2952,7 @@ fn mount_static_dirs(
 /// `default.toml` doesn't surprise the user with unexpected
 /// middleware.
 /// Apply the settings-driven layers, or — when no settings were installed —
-/// warn if the environment nonetheless *configures* some of them (#1192).
+/// warn if the environment nonetheless *configures* some of them.
 ///
 /// A setting that is absent is a bug you find; a setting that is present,
 /// parsed and ignored is a bug you ship. Without
@@ -3053,7 +3087,7 @@ fn apply_settings_layers(api: Router, s: &crate::config::Settings) -> (Router, O
     // `Cli::mount_observability`, which runs whether or not the app
     // calls `.with_settings_from_env()` — mounting it here made the
     // request log, and with it the tenant field, conditional on a
-    // builder call the api template does not make (#1480). The redact
+    // builder call the api template does not make. The redact
     // list from `[audit] redact_query_params` still reaches the layer;
     // `mount_observability` reads the same settings.
 
@@ -3063,12 +3097,39 @@ fn apply_settings_layers(api: Router, s: &crate::config::Settings) -> (Router, O
     }
 
     // The caller owns where these go: the whole router for one tenant,
-    // the builder's outermost router under tenancy (#1700).
+    // the builder's outermost router under tenancy.
     (app, outer_layers(&s.security))
 }
 
+/// The `[security]` outer layers the settings produced, if any.
+#[cfg(feature = "config")]
+type Outer = Option<OuterLayers>;
+#[cfg(not(feature = "config"))]
+type Outer = Option<std::convert::Infallible>;
+
+/// [`OuterLayers::stack`]: each step mounted or not.
+#[cfg(feature = "config")]
+type OuterStack = Stack<
+    Either<crate::middleware::security_headers::OwnHeaders, Identity>,
+    Stack<
+        Either<NonceStep, Identity>,
+        Stack<
+            Either<GateLayer<crate::middleware::ssl_redirect::SslRedirectLayer>, Identity>,
+            Stack<
+                Either<GateLayer<crate::middleware::host_validation::AllowedHostsLayer>, Identity>,
+                Identity,
+            >,
+        >,
+    >,
+>;
+
+#[cfg(all(feature = "config", feature = "admin"))]
+type NonceStep = crate::middleware::csp_nonce::NonceLayer;
+#[cfg(all(feature = "config", not(feature = "admin")))]
+type NonceStep = Identity;
+
 /// The `[security]` layers that must wrap every route, the tenant login,
-/// admin and operator console included (#1699, #1700).
+/// admin and operator console included.
 #[cfg(any(feature = "config", feature = "tenancy"))]
 #[must_use = "these must wrap the served router, or the server has none of them"]
 pub(crate) struct OuterLayers {
@@ -3079,27 +3140,30 @@ pub(crate) struct OuterLayers {
 
 #[cfg(any(feature = "config", feature = "tenancy"))]
 impl OuterLayers {
-    /// Innermost first: headers, the HTTPS redirect, then the Host
-    /// allowlist, so a bad Host is refused before it is redirected to.
+    /// Outermost first: the Host allowlist, the HTTPS redirect, then the
+    /// headers, so a bad Host is refused before it is redirected to. `None`
+    /// (no settings) mounts none of them.
     #[cfg(feature = "config")]
-    fn apply(self, mut app: Router) -> Router {
-        use crate::middleware::host_validation::AllowedHostsRouterExt as _;
-        use crate::middleware::security_headers::SecurityHeadersRouterExt as _;
-        use crate::middleware::ssl_redirect::SslRedirectRouterExt as _;
-        app = app.security_headers(self.headers);
-        // Fills the CSP nonce placeholder; the bundled admin nonces its tags (#1703).
+    fn stack(outer: Option<Self>) -> OuterStack {
+        let (hosts, ssl, headers) = match outer {
+            Some(o) => (o.allowed_hosts, o.ssl_redirect, Some(o.headers)),
+            None => (None, None, None),
+        };
+        // Fills the CSP nonce placeholder; the bundled admin nonces its tags.
         #[cfg(feature = "admin")]
-        {
-            use crate::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
-            app = app.csp_nonce(CspNonceLayer::default());
-        }
-        if let Some(l) = self.ssl_redirect {
-            app = app.ssl_redirect(l);
-        }
-        if let Some(l) = self.allowed_hosts {
-            app = app.allowed_hosts(l);
-        }
-        app
+        let nonce = headers.as_ref().map(|_| {
+            crate::middleware::csp_nonce::NonceLayer::from(
+                crate::middleware::csp_nonce::CspNonceLayer::default(),
+            )
+        });
+        #[cfg(not(feature = "admin"))]
+        let nonce = None::<tower::layer::util::Identity>;
+        tower::ServiceBuilder::new()
+            .option_layer(hosts.map(GateLayer::new))
+            .option_layer(ssl.map(GateLayer::new))
+            .option_layer(nonce)
+            .option_layer(headers.map(crate::middleware::security_headers::OwnHeaders::from))
+            .into_inner()
     }
 
     /// Let `/health` and `/ready` past the Host check and the redirect:
@@ -3129,16 +3193,6 @@ impl OuterLayers {
     }
 }
 
-/// Wrap the single-tenant router in the outer layers, when settings
-/// produced any.
-#[cfg(feature = "config")]
-fn wrap_outer((app, outer): (Router, Option<OuterLayers>)) -> Router {
-    match outer {
-        Some(o) => o.apply(app),
-        None => app,
-    }
-}
-
 /// The settings layers, with `/health` and `/ready` let past the Host check
 /// and the redirect when the server mounts them.
 #[cfg(feature = "config")]
@@ -3156,7 +3210,7 @@ fn exempt_probes_if(
     )
 }
 
-/// [`wrap_outer`] with the `[errors]` pages between the settings layers
+/// The settings layers with the `[errors]` pages between them
 /// and the outer ones: outside the timeout and body limit so their
 /// 408/413 are dressed, inside the security headers so the page gets
 /// the CSP nonce.
@@ -3165,7 +3219,7 @@ fn dress_errors(
     layered: (Router, Option<OuterLayers>),
     settings: Option<&crate::config::Settings>,
     probes: bool,
-) -> Router {
+) -> (Router, Option<OuterLayers>) {
     let (app, outer) = exempt_probes_if(probes, layered);
     #[cfg(feature = "template_views")]
     let app = match settings.and_then(crate::http::error_pages::ErrorPagesLayer::from_settings) {
@@ -3177,7 +3231,7 @@ fn dress_errors(
     };
     #[cfg(not(feature = "template_views"))]
     let _ = settings;
-    wrap_outer((app, outer))
+    (app, outer)
 }
 
 #[cfg(feature = "config")]
@@ -3240,7 +3294,7 @@ fn apply_login_settings(a: &crate::config::AuthSettings) {
         ) {
             Ok(p) if !configure_argon2_from_settings(p) => ignored("argon2_*"),
             Ok(_) => {}
-            // An invalid combination keeps the default cost (#1728).
+            // An invalid combination keeps the default cost.
             Err(e) => tracing::error!(
                 target: "rustango::manage",
                 error = %e,
@@ -3672,7 +3726,7 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), ["pre", "post"]);
     }
 
-    /// `runserver`'s auto-migrate applies the system chain, like `manage migrate` (#2056).
+    /// `runserver`'s auto-migrate applies the system chain, like `manage migrate`.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn auto_migrate_applies_the_system_chain() {
@@ -4379,7 +4433,7 @@ mod tests {
         assert!(!err.contains("pw"), "{err}");
     }
 
-    /// `with_tenant_pools` reaches a SQLite tenancy verb (#1914): cap 0
+    /// `with_tenant_pools` reaches a SQLite tenancy verb: cap 0
     /// skips the one tenant; the default config would warm it.
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[tokio::test]
@@ -4672,7 +4726,7 @@ mod tests {
         assert_eq!(crate::env::settings_database_url(), Some("sqlite::memory:"));
     }
 
-    /// `[tenancy] apex_domain` reaches the apex the server uses (#1379).
+    /// `[tenancy] apex_domain` reaches the apex the server uses.
     #[cfg(all(feature = "config", feature = "tenancy"))]
     #[test]
     fn with_settings_sets_the_tenancy_apex() {
@@ -4787,7 +4841,7 @@ mod tests {
     /// handle stays None — projects not using the layered loader
     /// pay no overhead.
     /// One bad value used to boot on Cli defaults — no allowed_hosts,
-    /// headers or login limits (#1927). Only a missing file falls back.
+    /// headers or login limits. Only a missing file falls back.
     #[cfg(feature = "config")]
     #[tokio::test]
     async fn a_bad_settings_value_fails_boot_but_a_missing_file_does_not() {
@@ -4844,7 +4898,7 @@ mod tests {
     /// settings without panicking on axum layer-stacking
     /// constraints. End-to-end header-presence assertions live in
     /// the per-module smoke tests for each layer.
-    /// #1192 — the detector must name exactly the layer-driving settings that
+    /// The detector must name exactly the layer-driving settings that
     /// are configured, and stay quiet when none are. A false positive would
     /// train people to ignore the warning; a false negative is the original bug.
     #[cfg(feature = "config")]
@@ -4905,7 +4959,7 @@ mod tests {
         assert!(inert_layer_settings(&s).is_empty());
     }
 
-    /// #1856 — `Cli::tenant_header` reaches the builder's resolver chain.
+    /// `Cli::tenant_header` reaches the builder's resolver chain.
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[tokio::test]
     async fn tenant_header_reaches_the_builder() {
@@ -4989,7 +5043,7 @@ mod tests {
         assert_eq!(admin_title_setting(&s).as_deref(), Some("Acme"));
     }
 
-    /// #1699, #1700 — what both tenancy paths hand the builder, checked
+    /// What both tenancy paths hand the builder, checked
     /// by request: headers, Host allowlist outermost, HTTPS redirect with
     /// its proxy header and exempt paths.
     #[cfg(all(feature = "tenancy", feature = "config", feature = "sqlite"))]
@@ -5112,7 +5166,7 @@ mod tests {
         }
     }
 
-    /// #2255 — `with_trusted_proxies` reaches the tenancy builder: the
+    /// `with_trusted_proxies` reaches the tenancy builder: the
     /// access log names the client behind the proxy, not the proxy.
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[test]
@@ -5182,7 +5236,7 @@ mod tests {
         let _ = apply_settings_layers(router, &s);
     }
 
-    /// PR #618 — `apply_settings_layers` mounts host_validation +
+    /// `apply_settings_layers` mounts host_validation +
     /// ssl_redirect when the new `SecuritySettings` fields are set.
     /// Smoke test: the layer chain composes without panicking when
     /// every new field is populated.
@@ -5246,7 +5300,7 @@ mod tests {
         );
     }
 
-    /// `with_uploads` serves uploaded HTML as a download, `with_static` inline (#1849).
+    /// `with_uploads` serves uploaded HTML as a download, `with_static` inline.
     #[cfg(feature = "_http_layers")]
     #[tokio::test]
     async fn with_uploads_downloads_html() {
@@ -5283,7 +5337,7 @@ mod tests {
     /// routes `GET /`. Pre-fix this aborted the process at boot
     /// for any tenancy project with a per-tenant `/` handler.
     // `try_mount_welcome` is `#[cfg(feature = "admin")]`, so these two follow
-    // it. Only visible once `postgres,manage` compiled at all (#1208).
+    // it. Only visible once `postgres,manage` compiled at all.
     #[cfg(feature = "admin")]
     #[test]
     fn try_mount_welcome_skips_on_root_collision_no_panic() {
@@ -5526,7 +5580,7 @@ mod tests {
     }
 }
 
-/// `Cli::with_health()` must reach every serving path (#1457).
+/// `Cli::with_health()` must reach every serving path.
 ///
 /// Tested on the assembled router rather than on the source text of one
 /// `runserver` arm. The source-slicing guard this replaces was wrong
@@ -5583,7 +5637,7 @@ mod assemble_app_tests {
     /// `RequestIdLayer` was mounted nowhere, and the module's docs told
     /// you to write `req_id = %id.0` on every call site by hand — which
     /// is both tedious and silently misses every event you did not write,
-    /// the ORM's included (#1480).
+    /// the ORM's included.
     ///
     /// Asserted on captured output rather than on the extension, because
     /// the extension was always there. What was missing is the id
@@ -5688,7 +5742,7 @@ mod assemble_app_tests {
         assert_eq!(
             status(&app, "/health").await,
             StatusCode::OK,
-            "`with_health()` set its flag and /health still 404s — that is #1457, \
+            "`with_health()` set its flag and /health still 404s — the old duplicated-router bug, \
              and it reaches every serving path because they all assemble here"
         );
         assert_eq!(status(&app, "/ready").await, StatusCode::OK);
@@ -5734,7 +5788,7 @@ mod assemble_app_tests {
         );
     }
 
-    /// #1700 — the single-tenant server keeps its `[security]` outer
+    /// The single-tenant server keeps its `[security]` outer
     /// layers: headers on, and a bad Host refused.
     #[cfg(feature = "config")]
     #[tokio::test]
@@ -5975,7 +6029,7 @@ mod assemble_app_tests {
         }
     }
 
-    /// #1541 — a panic's 500 still carries CORS and the security headers.
+    /// A panic's 500 still carries CORS and the security headers.
     #[cfg(feature = "config")]
     #[tokio::test]
     async fn a_panic_500_carries_cors_and_security_headers() {
@@ -6013,7 +6067,7 @@ mod assemble_app_tests {
         assert_eq!(h["content-type"], "application/json");
     }
 
-    /// #1703 — `[security] csp` runs the nonce layer: the header's
+    /// `[security] csp` runs the nonce layer: the header's
     /// placeholder becomes the nonce a handler renders.
     #[cfg(all(feature = "config", feature = "admin"))]
     #[tokio::test]
@@ -6052,7 +6106,7 @@ fn tracing_test_lock() -> &'static std::sync::Mutex<()> {
     M.get_or_init(|| std::sync::Mutex::new(()))
 }
 
-/// #1514 — the request id, span and access log reach a build without
+/// The request id, span and access log reach a build without
 /// `admin` (the `api` template's `manage` alone), not only the batteries ones.
 #[cfg(all(test, feature = "sqlite", feature = "manage"))]
 mod observability_without_admin_tests {
@@ -6126,7 +6180,7 @@ mod observability_without_admin_tests {
         );
     }
 
-    /// #2255 — behind a trusted proxy the per-IP limit and the access log
+    /// Behind a trusted proxy the per-IP limit and the access log
     /// key on the client; a forwarded header from any other peer is ignored.
     #[test]
     fn trusted_proxies_resolve_the_client_for_limits_and_the_log() {
@@ -6227,7 +6281,7 @@ mod observability_without_admin_tests {
         assert!(flagged, "the nested admin was never built for the audit");
     }
 
-    /// #2013 — `.with_welcome()` / `.with_health()` mount on a manage-only build.
+    /// `.with_welcome()` / `.with_health()` mount on a manage-only build.
     #[tokio::test]
     async fn welcome_and_health_mount_without_admin() {
         let _serial = serialized();

@@ -138,9 +138,15 @@ raccourci `GET`.
 comme le fait `main.rs` mais avec un pool de test — le motif que la plupart des tests `*_doc.rs` utilisent :
 
 ```rust
+/// A private, empty in-memory SQLite database with a table for every model.
+async fn test_pool() -> rustango::sql::Pool {
+    let pool = rustango::sql::Pool::connect("sqlite::memory:").await.unwrap();
+    rustango::migrate::apply_all(&pool).await.unwrap();
+    pool
+}
+
 async fn app() -> axum::Router {
-    let pool = test_pool().await;                 // a sqlite::memory: or test DB pool
-    PostViewSet::router("/api/posts", pool)
+    PostViewSet::router("/api/posts", test_pool().await)
 }
 
 #[tokio::test]
@@ -155,6 +161,8 @@ async fn create_then_list() {
     assert!(list.json_value()["results"].is_array());
 }
 ```
+
+`test_pool()` donne à chaque test sa propre base : une base SQLite privée, vide, en mémoire. `apply_all` crée une table pour chaque modèle que votre crate enregistre ; un test ne touche donc jamais votre base de développement et ne voit jamais les lignes d'un autre test. Il faut la fonctionnalité `sqlite` : un projet construit pour PostgreSQL lance `cargo test --no-default-features --features sqlite`. `apply_all` n'exécute pas votre dossier `migrations/` ; pour tester sur PostgreSQL ou MySQL, connectez-vous à une base de test séparée et appliquez-y les migrations.
 
 C'est le test [ViewSets](viewsets.md) de ce guide — le même `TestClient`.
 
@@ -172,6 +180,61 @@ tri_dialect_test! {
 Cela génère `tri_postgres::credits_the_balance`, `tri_mysql::credits_the_balance` et `tri_sqlite::credits_the_balance`, et ainsi de suite. Chaque test prend un verrou partagé, ouvre son backend, crée la table du modèle à partir de son schéma et appelle le scénario. `setup: path` à la place de `model:` exécute votre propre `async fn(&Pool)`, et `sqlite: file` donne à SQLite une base sur fichier.
 
 Les backends dépendent des features de **rustango**, pas de celles de votre app : un build de rustango sans `mysql` n'a aucun test MySQL, au lieu de tests qui sautent. Un backend compilé mais sans URL (`DATABASE_URL` pour PostgreSQL, `MYSQL_TEST_URL` pour MySQL) saute, et une URL définie mais injoignable fait échouer le test. SQLite tourne toujours, en mémoire. Utilisez `by_dialect!` dans un scénario pour une assertion qui diffère selon le backend ; elle ne compile pas s'il manque un bras. La macro demande la feature `testkit`.
+
+### Un test avec un utilisateur connecté (une seule base)
+
+Avec une seule base et la connexion JWT de [Prise en main](getting-started.md) (étape 14), il n'y a pas de session à forcer. Inscrivez-vous, connectez-vous et envoyez le jeton, comme le fait un vrai client. Ce test monte les routes de l'étape 14 sous `/api` et fixe sa propre clé de signature, car un test ne charge pas `.env` :
+
+```rust
+use rustango::testkit::client::TestClient;
+use serde_json::json;
+
+#[tokio::test]
+async fn a_signed_in_user_can_write_a_post() {
+    // The Step 14 signing key; a test loads no `.env`.
+    std::env::set_var("JWT_SECRET", "test-only-jwt-secret-at-least-32-bytes-long");
+    let app = axum::Router::new().nest("/api", myblog::urls::rest_api(test_pool().await));
+    let client = TestClient::new(app);
+    let credentials = json!({ "username": "ada", "password": "correct-Horse-battery-9" });
+
+    let registered = client.post("/api/register").json(&credentials).send().await;
+    assert_eq!(registered.status, 201);
+
+    let login = client.post("/api/login").json(&credentials).send().await;
+    assert_eq!(login.status, 200);
+    let token = login.json_value()["access_token"].as_str().unwrap().to_owned();
+
+    let created = client
+        .post("/api/posts")
+        .header("authorization", &format!("Bearer {token}"))
+        .json(&json!({ "title": "Hi", "content": "b" }))
+        .send()
+        .await;
+    assert_eq!(created.status, 201);
+    assert_eq!(created.json_value()["author_id"], registered.json_value()["id"]);
+}
+```
+
+Le projet d'exemple vérifie chaque cas de l'étape 14 de cette façon dans `tests/auth_flow.rs`.
+
+### Deux tenants, chaque mode
+
+Un test inter-tenants a besoin de deux tenants aux données différentes, sinon il ne peut pas échouer. `testkit::two_tenants::TwoTenants` les construit : son propre registre, deux orgs migrées aux ids distincts, et tout est supprimé à la fin. Le mode base de données tourne sur chaque backend, le mode schéma sur PostgreSQL, avec `hstore` dans `public`. `two_tenants_test!` exécute chaque `async fn(&TwoTenants<DB>)` sur chaque branche construite et configurée :
+
+```rust
+use rustango::testkit::two_tenants::{Side, TwoTenants};
+
+async fn notes_stay_home<DB: rustango::tenancy::TenantDb>(tt: &TwoTenants<DB>) {
+    tt.create_tables(&[Note::SCHEMA]).await.unwrap();
+    let mut note = Note { id: Auto::Unset, body: "a1".into() };
+    note.insert(&tt.pool(Side::A).await.unwrap()).await.unwrap();
+    assert!(tt.rows::<Note, String>(Side::B, "body").await.unwrap().is_empty());
+}
+
+rustango::two_tenants_test! { scenarios: [notes_stay_home] }
+```
+
+Le fixture crée aussi des utilisateurs, compare les lignes d'un tenant à une liste exacte, vérifie qu'une table n'est pas dans le registre et, en mode schéma, vérifie le chemin de recherche d'un tenant. Nécessite les fonctionnalités `testkit` et `tenancy`.
 
 ---
 

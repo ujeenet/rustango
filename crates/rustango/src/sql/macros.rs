@@ -59,13 +59,37 @@ macro_rules! __if_sqlite {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __impl_from_row_for {
-    ($row_ty:ty; $struct:ty, |$row:ident| { $($body:tt)* }) => {
+    ($row_ty:ty, $at:ident $(, $types:ident)?;
+     $struct:ty, |$row:ident| { $($body:tt)* }
+     at |$pos:ident| { $($at_body:tt)* }
+     $(types [ $($check:expr),* ])?) => {
         impl<'r> $crate::sql::sqlx::FromRow<'r, $row_ty> for $struct {
             fn from_row(
                 $row: &'r $row_ty,
             ) -> ::core::result::Result<Self, $crate::sql::sqlx::Error> {
                 ::core::result::Result::Ok(Self { $($body)* })
             }
+        }
+
+        impl $struct {
+            /// `from_row` reading field `i` from column `i`.
+            #[doc(hidden)]
+            #[allow(unused_variables)]
+            pub fn $at(
+                $row: &$row_ty,
+                $pos: $crate::__rt::sql::ByPosition,
+            ) -> ::core::result::Result<Self, $crate::sql::sqlx::Error> {
+                ::core::result::Result::Ok(Self { $($at_body)* })
+            }
+
+            $(
+            /// Whether each column the by-position decoder reads takes its field's type.
+            #[doc(hidden)]
+            #[allow(unused_variables)]
+            pub fn $types($row: &$row_ty) -> bool {
+                true $(&& $check)*
+            }
+            )?
         }
     };
 }
@@ -93,11 +117,29 @@ macro_rules! __impl_aliased_row_decoder_for {
 macro_rules! __impl_load_related_for {
     // The arms mutate `self.<field>`, and `self` is hygiene-tracked like any
     // other identifier, so the caller names the receiver `$self_`.
-    ($trait_:path, $method:ident, $row_ty:ty;
+    ($trait_:path, $method:ident, $schema:ident, $at:ident, $own_at:ident
+     $([types $types:ident = $own_types:ident])?, $row_ty:ty;
      $struct:ty, |$self_:ident, $row:ident, $field:ident, $alias:ident, $rest:ident, $next:ident| {
         $($arms:tt)*
     }) => {
         impl $trait_ for $struct {
+            fn $schema() -> ::core::option::Option<&'static $crate::__rt::core::ModelSchema> {
+                ::core::option::Option::Some(<Self as $crate::__rt::core::Model>::SCHEMA)
+            }
+
+            fn $at(
+                row: &$row_ty,
+                at: $crate::__rt::sql::ByPosition,
+            ) -> ::core::result::Result<Self, $crate::sql::sqlx::Error> {
+                Self::$own_at(row, at)
+            }
+
+            $(
+            fn $types(row: &$row_ty) -> bool {
+                Self::$own_types(row)
+            }
+            )?
+
             #[allow(unused_variables)]
             fn $method(
                 &mut self,
@@ -135,7 +177,9 @@ macro_rules! __impl_load_related_for {
 macro_rules! __impl_pg_from_row {
     ($($t:tt)*) => {
         $crate::__if_pg! {
-            $crate::__impl_from_row_for!($crate::sql::sqlx::postgres::PgRow; $($t)*);
+            $crate::__impl_from_row_for!(
+                $crate::sql::sqlx::postgres::PgRow, __rustango_decode_at_pg, __rustango_types_at_pg; $($t)*
+            );
         }
     };
 }
@@ -145,7 +189,9 @@ macro_rules! __impl_pg_from_row {
 macro_rules! __impl_my_from_row {
     ($($t:tt)*) => {
         $crate::__if_my! {
-            $crate::__impl_from_row_for!($crate::sql::sqlx::mysql::MySqlRow; $($t)*);
+            $crate::__impl_from_row_for!(
+                $crate::sql::sqlx::mysql::MySqlRow, __rustango_decode_at_my, __rustango_types_at_my; $($t)*
+            );
         }
     };
 }
@@ -155,7 +201,9 @@ macro_rules! __impl_my_from_row {
 macro_rules! __impl_sqlite_from_row {
     ($($t:tt)*) => {
         $crate::__if_sqlite! {
-            $crate::__impl_from_row_for!($crate::sql::sqlx::sqlite::SqliteRow; $($t)*);
+            $crate::__impl_from_row_for!(
+                $crate::sql::sqlx::sqlite::SqliteRow, __rustango_decode_at_sqlite; $($t)*
+            );
         }
     };
 }
@@ -203,6 +251,8 @@ macro_rules! __impl_pg_load_related {
         $crate::__if_pg! {
             $crate::__impl_load_related_for!(
                 $crate::__rt::sql::LoadRelated, __rustango_load_related,
+                __rustango_decode_schema, __rustango_from_row_at, __rustango_decode_at_pg
+                [types __rustango_types_at = __rustango_types_at_pg],
                 $crate::sql::sqlx::postgres::PgRow; $($t)*
             );
         }
@@ -216,6 +266,8 @@ macro_rules! __impl_my_load_related {
         $crate::__if_my! {
             $crate::__impl_load_related_for!(
                 $crate::__rt::sql::LoadRelatedMy, __rustango_load_related_my,
+                __rustango_decode_schema_my, __rustango_from_row_at_my, __rustango_decode_at_my
+                [types __rustango_types_at_my = __rustango_types_at_my],
                 $crate::sql::sqlx::mysql::MySqlRow; $($t)*
             );
         }
@@ -229,6 +281,7 @@ macro_rules! __impl_sqlite_load_related {
         $crate::__if_sqlite! {
             $crate::__impl_load_related_for!(
                 $crate::__rt::sql::LoadRelatedSqlite, __rustango_load_related_sqlite,
+                __rustango_decode_schema_sqlite, __rustango_from_row_at_sqlite, __rustango_decode_at_sqlite,
                 $crate::sql::sqlx::sqlite::SqliteRow; $($t)*
             );
         }

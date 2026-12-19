@@ -155,10 +155,12 @@ the view stamps for you:
   </article>
 {% endfor %}
 
-{% if has_prev %}<a href="?page={{ page - 1 }}">← prev</a>{% endif %}
+{% if prev_page_url %}<a href="{{ prev_page_url }}">← prev</a>{% endif %}
 page {{ page }} / {{ total_pages }}
-{% if has_next %}<a href="?page={{ page + 1 }}">next →</a>{% endif %}
+{% if next_page_url %}<a href="{{ next_page_url }}">next →</a>{% endif %}
 ```
+
+`prev_page_url` and `next_page_url` are query strings such as `?page=2&search=rust`. They keep the search, the filters, `?ordering=` and `?page_size=`, and are not set when there is no such page. Use them instead of writing `?page=` yourself: a hand-written link drops the filters when the reader turns the page.
 
 `post-detail` is a route name; see [Links between pages](#links-between-pages-named-urls).
 
@@ -242,7 +244,7 @@ that default.
 
 **Every listed field is user input.** Here the browser posts `author_id`, so any
 user can post as anyone. CreateView cannot set a field on the server yet: for a
-field the server owns (the signed-in author), write your own handler.
+field the server owns (the signed-in author), write your own handler. The [single-database example](#pages-in-a-single-database-app) below shows one.
 
 The form template (`posts_form.html`) is shared with UpdateView. `is_update`
 tells the two apart, and **`form`** carries both the fields and any validation
@@ -337,6 +339,119 @@ let app = axum::Router::new()
     .merge(UpdateView::for_model(Post::SCHEMA, &["title", "body"]).permissions_for_model().success_url("/posts").tenant_router("/posts", tera.clone()))
     .merge(DeleteView::for_model(Post::SCHEMA).permissions_for_model().success_url("/posts").tenant_router("/posts", tera));
 ```
+
+### Pages in a single-database app
+
+The Create, Update and Delete examples above use `.permissions_for_model()` and `.tenant_router(..)`, which need the `tenancy` feature. An app with one database mounts the same views with `.router(prefix, tera, pool)`. In a `Cli` app the two arguments come from here:
+
+- **The pool.** `Cli::nest_with` and `Cli::try_nest_with` call your function with the pool the server opened, so verbs such as `dbmigrate make` still run without a database.
+- **The Tera.** Build it once with `html_tera_from_glob`. The glob is relative to the folder the app runs in, so put `templates/` in the project root, next to `Cargo.toml`. The generated Dockerfile copies `migrations/` and `config/` but not `templates/`: add `COPY templates /app/templates`.
+
+This is a list page, a detail page and a "new post" form with its own handler, in `src/urls.rs`. The list and detail views are public. The form route has the Step 14 guard in front of it, so the handler can read the signed-in user, and the author comes from that user:
+
+```rust
+use std::sync::Arc;
+
+use axum::extract::{Extension, Form, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::from_fn_with_state;
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::get;
+use axum::Router;
+use rustango::core::Model as _;
+use rustango::prelude::*;
+use rustango::sql::Pool;
+use rustango::templates::tera::{Context, Tera, TeraResult};
+use rustango::templates::views::{DetailView, ListView};
+use serde::Deserialize;
+
+use crate::blog::auth::{require_user_for_writes, CurrentUser};
+use crate::blog::models::Post;
+
+#[derive(Clone)]
+struct Pages {
+    pool: Pool,
+    tera: Arc<Tera>,
+}
+
+#[derive(Deserialize)]
+struct NewPost {
+    title: String,
+    body: String,
+}
+
+/// The pages: a list, a detail page and a "new post" form.
+pub fn pages(pool: Pool) -> TeraResult<Router> {
+    let tera = Arc::new(rustango::templates::extensions::html_tera_from_glob("templates/**/*")?);
+    let state = Pages { pool: pool.clone(), tera: tera.clone() };
+
+    let new_post = Router::new()
+        .route("/posts/new", get(new_post_form).post(create_post))
+        .layer(from_fn_with_state(pool.clone(), require_user_for_writes))
+        .with_state(state);
+
+    Ok(new_post
+        .merge(ListView::for_model(Post::SCHEMA).allow_anonymous().router("/posts", tera.clone(), pool.clone()))
+        .merge(DetailView::for_model(Post::SCHEMA).allow_anonymous().router("/posts", tera, pool)))
+}
+
+/// `GET /blog/posts/new`: the form, with a CSRF token in the page.
+async fn new_post_form(State(pages): State<Pages>, headers: HeaderMap) -> Response {
+    let mut ctx = Context::new();
+    let set_cookie = rustango::forms::csrf::stamp_into_context(&headers, &mut ctx);
+    let Ok(html) = pages.tera.render("posts_new.html", &ctx) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let mut response = Html(html).into_response();
+    if let Some(cookie) = set_cookie {
+        if let Ok(value) = HeaderValue::from_str(&cookie) {
+            response.headers_mut().append(header::SET_COOKIE, value);
+        }
+    }
+    response
+}
+
+/// `POST /blog/posts/new`: the author is the signed-in user, never a form field.
+async fn create_post(
+    State(pages): State<Pages>,
+    Extension(user): Extension<CurrentUser>,
+    Form(form): Form<NewPost>,
+) -> Response {
+    let mut post = Post {
+        id: Auto::default(),
+        title: form.title,
+        body: form.body,
+        status: "draft".to_owned(),
+        author_id: user.id,
+        published_at: Auto::default(),
+        deleted_at: None,
+    };
+    match post.save(&pages.pool).await {
+        Ok(_) => Redirect::to("/blog/posts").into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+```
+
+The form, `templates/posts_new.html`:
+
+```html
+<form method="post">
+  {{ csrf_input | safe }}
+  <input name="title" required maxlength="200">
+  <textarea name="body" required></textarea>
+  <button>Create</button>
+</form>
+```
+
+Add one line to the `Cli` chain in `src/main.rs`. The pages answer at `/blog/posts`; `posts_list.html` and `posts_detail.html` sit in `templates/` beside the form:
+
+```rust
+.try_nest_with("/blog", urls::pages)
+```
+
+- A hand-written handler has no `csrf_input` until it calls `stamp_into_context`, and it must send back the cookie that call returns. The POST itself is checked by the CSRF layer (`Cli::with_csrf()`, `csrf` feature).
+- `require_user_for_writes` is the Bearer-token guard from Step 14, so it suits a client that can set a header (`fetch`, HTMX). A plain browser form sends no token: for those, put your session login in front of the route instead ([Sessions](auth-sessions.md)) and read the user from the request the same way.
 
 ---
 
@@ -542,7 +657,7 @@ Every model view ships two router constructors — same builder, pick the one th
 matches how your app manages database connections:
 
 - **`.router(prefix, tera, pool)`** — single-tenant; captures one pool at mount
-  time. This is what the examples above use.
+  time. The Create, Update and Delete examples above use `.tenant_router`; for one database see [Pages in a single-database app](#pages-in-a-single-database-app).
 - **`.tenant_router(prefix, tera)`** — multi-tenant; resolves a per-request
   connection from the [`Tenant`](tenancy.md#how-a-request-finds-its-tenant) extractor. Available with the
   `template_views` + `tenancy` features. Templates port between the two

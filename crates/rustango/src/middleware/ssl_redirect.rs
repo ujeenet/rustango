@@ -29,12 +29,9 @@
 //! [`SslRedirectLayer::exempt`]: crate::middleware::ssl_redirect::SslRedirectLayer::exempt
 //! [`SslRedirectLayer::proxy_ssl_header`]: crate::middleware::ssl_redirect::SslRedirectLayer::proxy_ssl_header
 
-use std::sync::Arc;
-
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderName, HeaderValue, Response, StatusCode};
-use axum::middleware::Next;
 use axum::Router;
 
 /// Redirect settings. Apply them with
@@ -150,20 +147,21 @@ pub trait SslRedirectRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> SslRedirectRouterExt for Router<S> {
     fn ssl_redirect(self, layer: SslRedirectLayer) -> Self {
-        let cfg = Arc::new(layer);
-        self.layer(axum::middleware::from_fn(
-            move |req: Request<Body>, next: Next| {
-                let cfg = cfg.clone();
-                async move { handle(cfg, req, next).await }
-            },
-        ))
+        self.layer(crate::middleware::gate::GateLayer::new(layer))
     }
 }
 
-async fn handle(cfg: Arc<SslRedirectLayer>, req: Request<Body>, next: Next) -> Response<Body> {
+impl crate::middleware::gate::Gate for SslRedirectLayer {
+    fn check(&self, req: &mut Request<Body>) -> Option<Response<Body>> {
+        redirect(self, req)
+    }
+}
+
+/// The `301` to HTTPS, or `None` when the request may pass.
+fn redirect(cfg: &SslRedirectLayer, req: &Request<Body>) -> Option<Response<Body>> {
     let probe = cfg.probes_exempt && crate::http::health::is_probe_path(req.uri().path());
-    if probe || cfg.is_secure(&req) || cfg.is_exempt(req.uri().path()) {
-        return next.run(req).await;
+    if probe || cfg.is_secure(req) || cfg.is_exempt(req.uri().path()) {
+        return None;
     }
     // Target URL: Host header, then path and query from the request.
     // HTTP/2 sends `:authority`, not `Host`.
@@ -172,7 +170,7 @@ async fn handle(cfg: Arc<SslRedirectLayer>, req: Request<Body>, next: Next) -> R
     else {
         let mut resp = Response::new(Body::from("invalid Host header"));
         *resp.status_mut() = StatusCode::BAD_REQUEST;
-        return resp;
+        return Some(resp);
     };
     let path_and_query = req
         .uri()
@@ -186,7 +184,7 @@ async fn handle(cfg: Arc<SslRedirectLayer>, req: Request<Body>, next: Next) -> R
     if let Ok(v) = HeaderValue::from_str(&location) {
         resp.headers_mut().insert(axum::http::header::LOCATION, v);
     }
-    resp
+    Some(resp)
 }
 
 #[cfg(test)]

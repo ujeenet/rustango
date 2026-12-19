@@ -248,6 +248,10 @@ Las mismas llamadas `get` / `set` / `get_or_set` — solo cambió el constructor
 
 ---
 
+Los stores de seguridad (límites de login, bloqueo de cuentas, el limitador de tasa y el store de nonces HMAC) cuentan en la caché compartida, o por proceso si no la hay. Cada ruta de servicio incluida llama a `cache::warn_weak_stores()` al enlazar; registra una vez, con el target `rustango::security_stores`, cada store que cuenta por proceso o no guarda nada. Si sirves la app de otro modo, llámalo tú mismo después de construir la app.
+
+---
+
 ## Caché con multi-tenancy
 
 `Cache` es un almacén plano indexado por `&str`, y con multi-tenancy eso

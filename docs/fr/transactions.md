@@ -403,6 +403,7 @@ bloc). L'instruction s'exécute sur ce que vous passez.
 - `rustango::sql::fetch_with_prefetch_on`
 - `rustango::sql::model_shortcuts::increment_one_on`
 - mises à jour et suppressions de queryset : `.update().execute_on(..)`, `.delete_on(..)`
+- SQL brut : `rustango::sql::raw_query_on` et `raw_execute_on` ; avec une `PoolConn` détenue, les instructions partagent une session sans transaction (verrous consultatifs, variables `SET`, tables temporaires)
 
 ```rust
 use rustango::core::{BulkUpdateQuery, Model as _, SqlValue}; // `Model` brings `Account::SCHEMA` into scope

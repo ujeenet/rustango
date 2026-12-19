@@ -1387,17 +1387,32 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Activity {
 ::rustango::__rt::__impl_pg_from_row!(
     Activity, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?,
     target_ct_id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "target_ct_id") ?,
-    target_pk : ::rustango::__rt::sql::sqlx::Row::try_get(row, "target_pk") ? }
+    target_pk : ::rustango::__rt::sql::sqlx::Row::try_get(row, "target_pk") ? } at | at |
+    { id : ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, target_ct_id :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "target_ct_id") ?, target_pk :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "target_pk") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, i64 > (row, 1),
+    ::rustango::__rt::sql::column_takes:: < _, i64 > (row, 2)]
 );
 ::rustango::__rt::__impl_my_from_row!(
     Activity, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?,
     target_ct_id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "target_ct_id") ?,
-    target_pk : ::rustango::__rt::sql::sqlx::Row::try_get(row, "target_pk") ? }
+    target_pk : ::rustango::__rt::sql::sqlx::Row::try_get(row, "target_pk") ? } at | at |
+    { id : ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, target_ct_id :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "target_ct_id") ?, target_pk :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "target_pk") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, i64 > (row, 1),
+    ::rustango::__rt::sql::column_takes:: < _, i64 > (row, 2)]
 );
 ::rustango::__rt::__impl_sqlite_from_row!(
     Activity, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?,
     target_ct_id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "target_ct_id") ?,
-    target_pk : ::rustango::__rt::sql::sqlx::Row::try_get(row, "target_pk") ? }
+    target_pk : ::rustango::__rt::sql::sqlx::Row::try_get(row, "target_pk") ? } at | at |
+    { id : ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, target_ct_id :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "target_ct_id") ?, target_pk :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "target_pk") ? }
 );
 #[doc(hidden)]
 #[allow(non_camel_case_types, non_snake_case)]

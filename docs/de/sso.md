@@ -729,6 +729,14 @@ kollidieren). Mit ASCII-Benutzernamen ist die Antwort überall gleich.
 blockierend und warnt bei `signup_mode = open` ohne
 `allowed_email_domains`, `allowed_hosted_domains` oder `allowed_idp_tenants`.
 
+### Registrierung mit Freigabe
+
+Mit `signup_approval = required` am Anbieter (oder an der `SsoSharedOverride` eines Tenants) legt die Registrierung weiter den Nutzer, seine Verknüpfung und die Nutzung der Einladung an, aber der Nutzer ist inaktiv und bekommt noch keine Rollen. Die Rollen, die er bekäme, liegen in einer `SsoPendingSignup`-Zeile, und der Nutzer sieht „Ihr Konto wartet auf Freigabe“. Bis zu einer Entscheidung wird jede Anmeldung dieses Nutzers mit der Regel `pending_approval` abgelehnt, auch per Passwort, und als `sso_signup_pending` auditiert, nicht als fehlgeschlagener Login.
+
+Der Tenant-Admin listet die wartenden Registrierungen unter `<admin>/__pending-signups`. Der Zugriff steht Superusern, Operatoren und Nutzern mit der Berechtigung `sso.approve_signup` offen; niemand entscheidet über die eigene Registrierung. **Freigeben** schaltet den Nutzer frei und vergibt genau die gespeicherten Rollen. **Ablehnen** löscht den Nutzer und seine Verknüpfungen; die Audit-Zeile bleibt, und die Registrierung zählt weiter für `signups_per_hour`. Zwei gleichzeitig Entscheidende können nicht beide gewinnen: Der Zweite bekommt „bereits entschieden“. Aus dem Code rufen Sie `auth::sso::approval::decide_signup` auf.
+
+Es gibt keine eingebaute Mail an die Freigebenden. Verbinden Sie `sso_signed_up` und prüfen Sie `SignupRoles::Held` (siehe unten); `sso_signup_decided` meldet jede Entscheidung. Die Spalte `email` ist eine bei der Registrierung gezogene Kopie.
+
 ## Signale und der Registrierungs-Hook
 
 Zwei Signale in `rustango::auth::sso::signals` (Features `sso` und `signals`):

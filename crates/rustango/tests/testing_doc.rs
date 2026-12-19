@@ -78,3 +78,59 @@ async fn custom_headers_are_sent() {
     assert_eq!(res.status, 200);
     assert_eq!(res.json_value()["ok"], 1);
 }
+
+/// The `test_pool()` the page defines, as published.
+#[cfg(feature = "sqlite")]
+async fn test_pool() -> rustango::sql::Pool {
+    let pool = rustango::sql::Pool::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    rustango::migrate::apply_all(&pool).await.unwrap();
+    pool
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn test_pool_opens_a_migrated_private_database() {
+    let first = test_pool().await;
+    let second = test_pool().await;
+    // A second call is a second database: the first one's tables are not shared.
+    rustango::sql::raw_execute_pool(
+        "CREATE TABLE only_in_first (id INTEGER)",
+        Vec::new(),
+        &first,
+    )
+    .await
+    .unwrap();
+    let again = rustango::sql::raw_execute_pool(
+        "CREATE TABLE only_in_first (id INTEGER)",
+        Vec::new(),
+        &second,
+    )
+    .await;
+    assert!(
+        again.is_ok(),
+        "the second pool must not see the first one's table"
+    );
+}
+
+/// Every locale of the page shows the same helper and the signed-in test.
+#[test]
+fn every_locale_shows_the_test_pool_and_the_signed_in_test() {
+    for dir in ["", "de/", "es/", "fr/"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs")
+            .join(format!("{dir}testing.md"));
+        let page = std::fs::read_to_string(&path).unwrap();
+        for want in [
+            "async fn test_pool() -> rustango::sql::Pool {",
+            "rustango::sql::Pool::connect(\"sqlite::memory:\")",
+            "rustango::migrate::apply_all(&pool)",
+            "async fn a_signed_in_user_can_write_a_post()",
+            "myblog::urls::rest_api(test_pool().await)",
+            "Bearer {token}",
+        ] {
+            assert!(page.contains(want), "{}: missing `{want}`", path.display());
+        }
+    }
+}

@@ -136,6 +136,8 @@ store.revoke(user_id, &key).await?;                 // one device
 store.revoke_all(user_id, session.id().as_deref()).await?; // all but this one
 ```
 
+El propietario es un `SessionOwner`: un `UserId` o cualquier clave que elija tu app, como `"op:1"` para un operador (`SessionOwner::from("op:1")`). Se guarda como texto, así que `UserId::new(1)` y `"op:1"` nunca comparten sesiones; `session.user()?.user_id()` lee un usuario de vuelta.
+
 El propietario es un `UserId` o cualquier clave que elija la aplicación, como
 `"op:1"` para un operador. Se guarda como texto, así que `UserId::new(1)` y
 `"op:1"` nunca comparten sesiones; `session.user()?.user_id()` recupera un

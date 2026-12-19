@@ -1690,21 +1690,46 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Comment {
     : ::rustango::__rt::sql::sqlx::Row::try_get(row, "post") ?, parent :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "parent") ?, author_id :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "author_id") ?, profile_id :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "profile_id") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "profile_id") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, post :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "post") ?, parent :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "parent") ?, author_id :
+    ::rustango::__rt::sql::try_get_at(row, at, 3, "author_id") ?, profile_id :
+    ::rustango::__rt::sql::try_get_at(row, at, 4, "profile_id") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, ForeignKey < Post > > (row, 1),
+    ::rustango::__rt::sql::column_takes:: < _, Option < ForeignKey < Comment > > > (row,
+    2), ::rustango::__rt::sql::column_takes:: < _, Option < i64 > > (row, 3),
+    ::rustango::__rt::sql::column_takes:: < _, i64 > (row, 4)]
 );
 ::rustango::__rt::__impl_my_from_row!(
     Comment, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?, post
     : ::rustango::__rt::sql::sqlx::Row::try_get(row, "post") ?, parent :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "parent") ?, author_id :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "author_id") ?, profile_id :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "profile_id") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "profile_id") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, post :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "post") ?, parent :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "parent") ?, author_id :
+    ::rustango::__rt::sql::try_get_at(row, at, 3, "author_id") ?, profile_id :
+    ::rustango::__rt::sql::try_get_at(row, at, 4, "profile_id") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, ForeignKey < Post > > (row, 1),
+    ::rustango::__rt::sql::column_takes:: < _, Option < ForeignKey < Comment > > > (row,
+    2), ::rustango::__rt::sql::column_takes:: < _, Option < i64 > > (row, 3),
+    ::rustango::__rt::sql::column_takes:: < _, i64 > (row, 4)]
 );
 ::rustango::__rt::__impl_sqlite_from_row!(
     Comment, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?, post
     : ::rustango::__rt::sql::sqlx::Row::try_get(row, "post") ?, parent :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "parent") ?, author_id :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "author_id") ?, profile_id :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "profile_id") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "profile_id") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, post :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "post") ?, parent :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "parent") ?, author_id :
+    ::rustango::__rt::sql::try_get_at(row, at, 3, "author_id") ?, profile_id :
+    ::rustango::__rt::sql::try_get_at(row, at, 4, "profile_id") ? }
 );
 #[doc(hidden)]
 #[allow(non_camel_case_types, non_snake_case)]

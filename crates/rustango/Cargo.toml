@@ -565,7 +565,7 @@ runserver = ["_axum"]
 
 [dependencies]
 # Proc-macros — separate by Rust language requirement.
-rustango-macros = { version = "=0.97.0", path = "../rustango-macros" }
+rustango-macros = { version = "=0.97.1", path = "../rustango-macros" }
 
 # Always-on: core ORM + query layer + SQL writer + migration runner.
 chrono       = { workspace = true }
@@ -818,6 +818,11 @@ harness           = false
 required-features = ["sqlite", "tenancy"]
 
 # SQL text handed to the driver per statement; in-memory SQLite.
+[[bench]]
+name              = "decode_rows"
+harness           = false
+required-features = ["postgres", "mysql", "testkit"]
+
 [[bench]]
 name              = "sql_text"
 harness           = false

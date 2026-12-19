@@ -251,6 +251,10 @@ geändert.
 
 ---
 
+Die Sicherheits-Stores (Login-Limits, Kontosperre, der Rate Limiter und der HMAC-Nonce-Store) zählen im gemeinsamen Cache, sonst pro Prozess. Jeder eingebaute Serve-Pfad ruft beim Binden `cache::warn_weak_stores()` auf; es loggt einmal, unter dem Target `rustango::security_stores`, jeden Store, der pro Prozess zählt oder nichts speichert. Wenn du die App anders auslieferst, rufe es nach dem Bauen der App selbst auf.
+
+---
+
 ## Caching unter Multi-Tenancy
 
 `Cache` ist ein flacher, `&str`-indizierter Store — und das macht unter

@@ -86,3 +86,86 @@ fn the_login_handler_on_the_passwords_page_is_the_example_one() {
         assert_in_sources(&[body], &format!("docs/{dir}auth-passwords.md"));
     }
 }
+
+const STEP_15: [(&str, &str); 4] = [
+    ("", "## Step 15:"),
+    ("de/", "## Schritt 15:"),
+    ("es/", "## Paso 15:"),
+    ("fr/", "## Étape 15 :"),
+];
+
+const STEP_16: [(&str, &str); 4] = [
+    ("", "## Step 16:"),
+    ("de/", "## Schritt 16:"),
+    ("es/", "## Paso 16:"),
+    ("fr/", "## Étape 16 :"),
+];
+
+const STEP_18: [(&str, &str); 4] = [
+    ("", "## Step 18:"),
+    ("de/", "## Schritt 18:"),
+    ("es/", "## Paso 18:"),
+    ("fr/", "## Étape 18 :"),
+];
+
+/// Step 15 shows the whole `main.rs`; apart from the middleware it is the
+/// example's, including the commented `with_trusted_proxies` line.
+#[test]
+fn step_15_main_rs_is_the_same_in_every_language_and_keeps_the_proxy_line() {
+    let docs = root().join("../../../../docs");
+    let en = rust_blocks(&read(docs.join("getting-started.md")), STEP_15[0].1);
+    assert_eq!(en.len(), 1, "Step 15 has one Rust block: the whole main.rs");
+    let proxy = r#"// .with_trusted_proxies(["10.0.0.0/8"])?"#;
+    assert!(en[0].contains(proxy));
+    assert!(read(root().join("src/main.rs")).contains(proxy));
+    for (dir, heading) in &STEP_15[1..] {
+        let page = read(docs.join(format!("{dir}getting-started.md")));
+        assert_eq!(rust_blocks(&page, heading), en, "docs/{dir}getting-started.md Step 15 code differs from English");
+    }
+}
+
+/// Step 16's tests build their own in-memory database the way `auth_flow.rs` does.
+#[test]
+fn step_16_tests_open_a_private_database_in_every_language() {
+    let docs = root().join("../../../../docs");
+    let en = rust_blocks(&read(docs.join("getting-started.md")), STEP_16[0].1);
+    assert_eq!(en.len(), 1, "Step 16 has one Rust block");
+    let flow = read(root().join("tests/auth_flow.rs"));
+    for want in [
+        r#"Pool::connect("sqlite::memory:")"#,
+        "rustango::migrate::apply_all(&pool)",
+    ] {
+        assert!(en[0].contains(want), "Step 16 lacks `{want}`");
+        assert!(flow.contains(want), "auth_flow.rs lacks `{want}`");
+    }
+    for (dir, heading) in &STEP_16[1..] {
+        let page = read(docs.join(format!("{dir}getting-started.md")));
+        assert_eq!(rust_blocks(&page, heading), en, "docs/{dir}getting-started.md Step 16 code differs from English");
+    }
+}
+
+/// What Step 18 says the generated Dockerfile does, the example's Dockerfile does.
+#[test]
+fn step_18_describes_the_dockerfile_it_ships() {
+    let dockerfile = read(root().join("Dockerfile"));
+    for want in [
+        "FROM rust:1-bookworm AS builder",
+        "FROM debian:bookworm-slim",
+        "COPY migrations /app/migrations",
+        "COPY config /app/config",
+        "USER 10001",
+        "ENV RUSTANGO_ENV=prod",
+        "EXPOSE 8080",
+        "http://127.0.0.1:8080/health",
+    ] {
+        assert!(dockerfile.contains(want), "Dockerfile lacks `{want}`");
+    }
+    assert!(!dockerfile.contains("COPY templates"), "the guide says the image does not copy templates/");
+    let docs = root().join("../../../../docs");
+    for (dir, _) in STEP_18 {
+        let page = read(docs.join(format!("{dir}getting-started.md")));
+        for want in ["rust:1-bookworm", "debian:bookworm-slim", "COPY templates /app/templates", "EnvironmentFile=/etc/myblog.env", "ExecStart=/opt/myblog/myblog"] {
+            assert!(page.contains(want), "docs/{dir}getting-started.md Step 18 lacks `{want}`");
+        }
+    }
+}

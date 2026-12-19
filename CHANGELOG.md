@@ -9,6 +9,35 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A `DbTx` dropped without `commit` or `rollback` is rolled back by the release ping and its connection kept, so an in-memory or attached SQLite database on it survives; a failed rollback, or a commit or rollback cut off mid-exchange, still closes it.
 - Tenant pools never create a missing SQLite file, even with `mode=rwc` in the URL or `url_template`: a purged tenant gets `TenancyError::DatabaseMissing`, not a new empty database. Provisioning and tenant migrations still create the file.
 
+### Performance
+
+- The `Cli` middleware stack makes 51 fewer allocations per request (88 to 37 on `GET /plaintext`) and uses about 10 % less CPU: its layers share two `Router::layer` calls, and the error format, Host check, HTTPS redirect and real-IP layers no longer box per request. Headers, CSP and error bodies are unchanged.
+- A signed-in request reads its session and its user's revocation generation in one statement, not two; `DatabaseCache::get_many` is one statement.
+- SQLite memory statistics are off on every rustango SQLite pool, also one opened before `configure_pools` (plain `Pool::connect`, a cache pool opened early).
+- Typed fetches decode the model's columns by position when the SELECT writer put them first, and on PostgreSQL and MySQL check column types once per result set, not per cell (row decode about 2x faster on PostgreSQL, 1.8x on MySQL). Projections, raw SQL and wrapped selects still decode by name.
+
+### Fixed
+
+- `dbmigrate make` (and `make --check`) after `dbmigrate adopt` no longer plans an `extern_table` for a framework table such as `rustango_users` and fails with "already exists" when a model has an FK to it. Adopted checkpoints work as they are; no re-adopt needed.
+- Engine v1 on PostgreSQL and SQLite no longer skips a new index whose name another index already holds; the migration fails naming it, as on MySQL.
+
+### Documentation
+
+- German, French and Spanish pages now carry the sections that were English-only (raw `_on` calls, in-list limits, password hasher chain, passkeys, session owners, API key ids, security-store warnings, two-tenant tests, CSP for WASM, sign-up approval and more); doc comments no longer cite old issue numbers.
+
+## [0.97.1] — 2026-12-18
+
+### Documentation
+
+- New page "Coming from Laravel" (all locales): each Laravel concept next to its Rustango one; linked from the getting-started and why-rustango pages.
+- Migrations page (all locales): engine v1 on PostgreSQL drops a referenced table with `CASCADE` and loses a project table's foreign key without a warning; use engine v2 or drop that foreign key first.
+- Account flows page (all locales): a complete single-database example of password reset, email verification and magic link, with routes, mail and the mount line.
+- Common tasks page (all locales): rows for email verification, one-time codes, S3 uploads from the browser and finishing a password reset, linking to the pages that hold the code.
+- Models page (all locales): the custom column types section (`Cast`, `CastValue`, `EncryptedString`) now says how the derive finds a cast; a test covers the custom cast example.
+- Testing page (all locales): a complete `test_pool()` (in-memory SQLite plus `apply_all`) and a signed-in test for a single-database app; getting-started Step 16 uses it instead of the development database.
+- Getting started (all locales): Step 15 shows the whole `main.rs` with the commented `with_trusted_proxies` line explained; Step 18 deploys the built binary, the generated Dockerfile or a systemd unit instead of `cargo run` on the server; the SQLite note covers `cargo test`.
+- HTML views page (all locales): a single-database section (where the pool and Tera come from, `templates/`, the `main.rs` mount, a hand-written create handler with the signed-in author), and a pager that keeps search and filters through `prev_page_url` / `next_page_url`.
+
 ## [0.97.0] — 2026-12-18
 
 ### Breaking changes

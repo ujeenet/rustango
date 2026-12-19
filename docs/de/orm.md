@@ -292,6 +292,8 @@ Komponiert mit vorherigen `.where_()`-Filtern — die `IN`-Liste wird per AND mi
 
 Mandantengebundenes Geschwister: `in_bulk_on(column, ids, extract, &executor)` nimmt jeden `SqlExecutor` — kombiniere es mit `tenant.conn().await?` für Schema-Modus-Mandanten.
 
+Eine Anweisung fasst höchstens 65535 Binds (32766 bei SQLite). `in_bulk`, `find_many`, `destroy` und Prefetches teilen mit einem Pool eine lange Schlüsselliste auf mehrere Anweisungen auf. Lässt sich eine Liste nicht teilen, liefert der Aufruf `ExecError::InListUnsplittable { table, keys, max }`, wobei `max` die verbleibenden Binds nennt. Das passiert bei einer `IN`-Liste in einem `QuerySet`-Filter, die über das Limit geht, bei einem Prefetch oder `in_bulk`, dessen Limit oder Offset je Batch gelten würde, und bei `in_bulk_on` mit mehr Schlüsseln, als eine Liste fasst, da ein Executor eine Anweisung ausführt. Die Anweisung wird nicht gesendet. Führe sie auf einem Pool aus oder sende weniger Schlüssel.
+
 ### Zeilen zum Aktualisieren sperren
 
 Sperre die Zeilen, die du auswählst, sodass keine andere Transaktion sie ändern kann, bis du committest — der Standardweg, um Arbeit zu beanspruchen oder verlorene Updates zu verhindern. Rufe `.select_for_update()` auf; es hängt `SELECT … FOR UPDATE` (oder eine Variante) an, und die Sperre dauert für die umgebende Transaktion.
@@ -1847,6 +1849,8 @@ let rows = raw_query_pool::<(i64,)>(
 ).await?;
 let count = rows.first().map(|r| r.0).unwrap_or(0);
 ```
+
+`raw_query_on` und `raw_execute_on` nehmen dieselben Argumente, laufen aber auf dem, was du zuletzt übergibst: ein `&Pool`, ein `&mut PoolTx` oder ein `&mut PoolConn`, den du mit `pool.acquire().await?` halten. Eine gehaltene Verbindung nutzt du, wenn Anweisungen ohne Transaktion eine Sitzung teilen müssen: ein Advisory-Lock oder MySQL-`GET_LOCK` um DDL, `SET`-Variablen, temporäre Tabellen. Die Verbindung gehört dir; zwischen deinen Aufrufen läuft nichts anderes darauf.
 
 ---
 

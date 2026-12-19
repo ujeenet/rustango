@@ -1075,15 +1075,25 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for BigOrder {
 }
 ::rustango::__rt::__impl_pg_from_row!(
     BigOrder, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?,
-    total : ::rustango::__rt::sql::sqlx::Row::try_get(row, "total") ? }
+    total : ::rustango::__rt::sql::sqlx::Row::try_get(row, "total") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, total :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "total") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, i64 > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, i64 > (row, 1)]
 );
 ::rustango::__rt::__impl_my_from_row!(
     BigOrder, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?,
-    total : ::rustango::__rt::sql::sqlx::Row::try_get(row, "total") ? }
+    total : ::rustango::__rt::sql::sqlx::Row::try_get(row, "total") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, total :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "total") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, i64 > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, i64 > (row, 1)]
 );
 ::rustango::__rt::__impl_sqlite_from_row!(
     BigOrder, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?,
-    total : ::rustango::__rt::sql::sqlx::Row::try_get(row, "total") ? }
+    total : ::rustango::__rt::sql::sqlx::Row::try_get(row, "total") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, total :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "total") ? }
 );
 #[doc(hidden)]
 #[allow(non_camel_case_types, non_snake_case)]
