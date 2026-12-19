@@ -1631,11 +1631,10 @@ mod tests {
             wal_len(dir.path())
         );
         drop(reader);
+        // A slow disk takes seconds here; a WAL that never shrinks still fails.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let mut wal = wal_len(dir.path());
-        for _ in 0..50 {
-            if wal < 1 << 20 {
-                break;
-            }
+        while wal >= 1 << 20 && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
             wal = wal_len(dir.path());
         }
@@ -1661,7 +1660,8 @@ mod tests {
             detached.push(pool.acquire().await.unwrap().detach());
         }
         assert_eq!(pool.size(), 0);
-        let closed = tokio::time::timeout(Duration::from_secs(2), pool.close()).await;
+        // Longer than `CLOSE_TIMEOUT`: a checkpointer that never stops fails `stopped` below.
+        let closed = tokio::time::timeout(super::CLOSE_TIMEOUT * 6, pool.close()).await;
         assert!(closed.is_ok(), "close hung on the checkpointer");
         assert!(
             s.stopped.load(Ordering::Relaxed),
