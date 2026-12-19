@@ -640,48 +640,40 @@ comparten host, así que una ruta funciona. Una URL completa a un CDN también.
 
 ### Colores, fuentes y tema
 
-Todos los colores viven en un único archivo de tokens, `styles/tokens.css`, como
-propiedades personalizadas CSS (`--rg-bg`, `--rg-fg`, `--rg-primary`, …), con el valor
-claro y el oscuro juntos (`light-dark()`). El admin, el inicio de sesión del inquilino,
-la consola de operador y las páginas de error solo leen estos tokens; ninguna otra hoja
-de estilo ni plantilla contiene un color, y un test falla si alguna lo hace. Un color de
-marca fija un solo token, `--rg-brand`; los tonos de hover, suaves y del modo oscuro se
-derivan de él en el archivo de tokens. Para cambiar colores, sobrescribe tokens en tu
-propio bloque `:root { … }`.
+Todas las páginas incorporadas comparten un tema: el admin, el login de tenant, la consola de operadores, las páginas de error, la página de bienvenida y las páginas de depuración. Son dos archivos en `styles/`:
 
-El tema sigue al sistema (`auto`) hasta que el usuario elige claro u oscuro con el botón
-de la barra superior; la elección queda en `localStorage`. Los tokens necesitan un
-navegador de 2024 o posterior (`light-dark()`, colores relativos).
+- `tokens.css` guarda cada token de diseño como propiedad personalizada de CSS: colores (`--rg-bg`, `--rg-fg`, `--rg-primary`, …, claro y oscuro juntos con `light-dark()`), fuentes (`--rg-font-body`, `--rg-font-head`, `--rg-font-mono`), tamaños de texto (`--rg-fs-xs` … `--rg-fs-2xl`), espaciado (`--rg-s1` … `--rg-s7`), radios (`--rg-r1` … `--rg-r4`), sombras (`--rg-shadow-1` … `-3`) y apilado (`--rg-z-*`).
+- `theme.css` guarda las reglas de los componentes y solo lee esos tokens.
 
-**Tu propio tema.** `[theme] css = "static/theme.css"`, `Builder::theme_css(css)`
-o `rustango::theme::set_css(css)` carga tu hoja después del tema integrado en
-cada página (admin, login del tenant, consola de operador, páginas de error,
-bienvenida y depuración). Los tokens redefinidos (`--rg-brand`, `--rg-r2`,
-`--rg-font-body`, …) se aplican en todas. `tokens.css` contiene también fuentes,
-tamaños (`--rg-fs-*`), espaciado (`--rg-s*`), radios (`--rg-r*`), sombras y
-`--rg-z-*`. `[brand] primary_color` sigue siendo el atajo de `--rg-brand`.
+Ninguna otra plantilla ni cadena de Rust contiene un bloque `<style>`, un atributo `style="…"` ni un color; un test falla si alguna lo hace.
 
-El CSS de las páginas es un archivo, `theme.css`, servido bajo la URL estática
-(`/__static__` por defecto) con sus fuentes: Instrument Sans, Red Hat Text y Spline Sans
-Mono, subconjunto latino, alojadas por el propio servidor bajo la SIL Open Font License
-(`fonts/OFL.txt` va al lado). Nada se carga de un CDN, y cada pila de fuentes recurre a
-las del sistema. Los enlaces llevan `?v=<hash>`, así que los archivos se guardan en
-caché un año y cada build nuevo recibe URLs nuevas. Si `static_url` apunta a otro host,
-sirve también `theme.css` y `fonts/` desde allí.
+**Tu propio tema.** Apunta `[theme] css` a una hoja de estilo, o llama a `Builder::theme_css(css)`, o a `rustango::theme::set_css(css)` en código. Se carga después del tema incorporado en cada página, así que cambiar un token restiliza todas:
 
-**CSP estricta.** La hoja de estilo y las fuentes son del mismo origen, así que
-`default-src 'self'` las cubre. Los tokens y el color de marca son un `<style>` inline y
-los scripts `<script>` inline, cada uno con el nonce de la petición. Ninguna página usa
-un atributo `style="…"` ni un manejador de eventos inline.
+```toml
+[theme]
+css = "static/theme.css"
+```
 
-Tras crear, guardar, borrar o una acción en lote, la página siguiente muestra una breve
-confirmación que se oculta a los cinco segundos. La redirección lleva un código fijo
-(`?_notice=saved`), nunca texto, así que un enlace manipulado solo puede mostrar uno de
-los mensajes previstos.
+```css
+/* static/theme.css */
+:root {
+  --rg-brand: #0f766e;
+  --rg-r2: 2px;
+  --rg-font-body: "Inter", system-ui, sans-serif;
+}
+```
 
-La página de inicio de sesión lista datos leídos de la configuración de este servidor:
-métodos de acceso, doble factor, opciones de la cookie de sesión y el registro de
-auditoría. Nunca muestra la versión; la página de inicio la muestra tras iniciar sesión.
+El archivo se lee una vez al arrancar y se sirve como `theme-override.css?v=<hash>` junto a `theme.css`; las páginas que incrustan el tema (páginas de error, bienvenida) lo incrustan también. Un archivo que contiene `</style` se rechaza. `[brand] primary_color` sigue siendo el atajo de `--rg-brand`; los tonos de hover, suave y oscuro se derivan de él. Las sobrescrituras de bloques de plantilla siguen funcionando encima.
+
+El tema sigue al sistema (`auto`) hasta que el usuario elige claro u oscuro con el botón de la barra superior; la elección se guarda en `localStorage`. Los tokens necesitan un navegador de 2024 o posterior (`light-dark()`, colores relativos).
+
+`theme.css` se sirve bajo la URL estática (`/__static__` por defecto) con sus fuentes: Instrument Sans, Red Hat Text y Spline Sans Mono, subconjunto latino, alojadas por ti bajo la SIL Open Font License (`fonts/OFL.txt` está junto a ellas). Nada se carga desde un CDN. Cada pila de fuentes cae a las fuentes del sistema. Los enlaces llevan `?v=<hash>`, así que los archivos se cachean un año y un build nuevo obtiene URL nuevas. Si apuntas `static_url` a otro host, sirve también desde allí `theme.css`, `theme-override.css` y `fonts/`.
+
+**CSP estricta.** Las hojas de estilo y las fuentes son del mismo origen, así que `default-src 'self'` las cubre. El color de marca es un `<style>` en línea y los scripts son etiquetas `<script>` en línea, cada uno con el nonce de la petición. Ninguna página usa un atributo `style="…"` ni un manejador de eventos en línea.
+
+Tras crear, guardar, borrar o una acción en bloque, la página siguiente muestra una breve confirmación que se oculta sola a los cinco segundos. La redirección lleva un código fijo (`?_notice=saved`), nunca texto, así que un enlace manipulado solo puede mostrar uno de los mensajes de serie.
+
+La página de inicio de sesión lista datos leídos de la configuración de este servidor: métodos de acceso, dos factores, las banderas de la cookie de sesión y el registro de auditoría. Nunca muestra la versión; la página de inicio la muestra tras iniciar sesión.
 
 ### El admin de inquilino
 

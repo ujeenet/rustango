@@ -579,6 +579,37 @@ not compiled in is an error naming the disk, not a silently missing disk.
 `public_endpoint` makes presigned URLs and `url()` point at the address browsers
 reach, while reads and writes keep using `endpoint`.
 
+### Keys of a disk
+
+`driver` decides which of the other keys count. A key a driver does not use is ignored.
+
+| Key | Driver | What it does |
+|---|---|---|
+| `driver` | all | `local`, `s3` or `azure` |
+| `cdn` | all | Base URL that `StorageRegistry::cdn_url` puts in front of a key |
+| `root` | local | Folder the files live in. Required |
+| `base_url` | local | Public URL prefix, so key `k` gets the link `{base_url}/k` |
+| `bucket` | s3 | Bucket name. Required |
+| `region` | s3 | Default `us-east-1` |
+| `access_key_id` | s3 | The access key id |
+| `secret_access_key` | s3 | The secret. Set it with an env var, not in the file |
+| `path_style` | s3 | `true` puts the bucket in the path (`https://host/bucket/key`) instead of the host. MinIO and R2 want it. Default `false` |
+| `endpoint` | s3, azure | A non-default server: MinIO, R2, Azurite |
+| `public_endpoint` | s3, azure | The address browsers reach, when it is not `endpoint` |
+| `account`, `account_key`, `container` | azure | Storage account, its base64 key (env var, please) and the blob container |
+
+A MinIO disk, with its secret kept out of the file:
+
+```toml
+[storage.disks.media]
+driver            = "s3"
+bucket            = "media"
+endpoint          = "http://localhost:9000"
+path_style        = true
+access_key_id     = "minioadmin"
+# RUSTANGO__STORAGE__DISKS__MEDIA__SECRET_ACCESS_KEY=...
+```
+
 ---
 
 ## The media library

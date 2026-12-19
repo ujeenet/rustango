@@ -36,6 +36,7 @@ failures.
 - [The job context: id, attempt, stop](#the-job-context-id-attempt-stop)
 - [The dead-letter handler](#the-dead-letter-handler)
 - [The persistent queue (production)](#the-persistent-queue-production)
+- [Who started this job?](#who-started-this-job)
 - [Jobs under multi-tenancy](#jobs-under-multi-tenancy)
 - [Scheduled sweeps under multi-tenancy](#scheduled-sweeps-under-multi-tenancy)
 - [Scheduler shutdown](#scheduler-shutdown)
@@ -801,6 +802,23 @@ panics is a `Retryable` failure; the worker keeps running.
 
 Both the dispatch-and-run flow and `reclaim_stuck_jobs` are dogfooded
 against SQLite in `jobs_sqlite_live.rs`.
+
+---
+
+## Who started this job?
+
+A background task has no request around it. Without help, an audit row written by a job would say `system`, and "who deleted this customer?" would have no answer. So the queues carry a small snapshot of the request along with the job: who triggered it (the audit source), the time zone override and the tenant's schema names. `InMemoryJobQueue` takes it at `dispatch`, the `Scheduler` at `every()`, and the Postgres queue stores it in the `context` column of `rustango_jobs`.
+
+A transaction, a CSRF token or a log label is never copied: those belong to one request. For your own `tokio::spawn`, carry the snapshot by hand:
+
+```rust
+use rustango::core::task_context::TaskContext;
+
+let ctx = TaskContext::capture(); // still on the request here
+tokio::spawn(ctx.install(async move {
+    // audit rows written here name the person who started the request
+}));
+```
 
 ---
 

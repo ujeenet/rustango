@@ -39,9 +39,29 @@ unterscheiden.
 - [In eine Datei schreiben](#in-eine-datei-schreiben)
 - [Das Access-Log](#das-access-log)
 - [Welcher Mandant war das?](#welcher-mandant-war-das)
+- [Metriken für Prometheus](#metriken-für-prometheus)
 - [Request-Spans und OpenTelemetry](#request-spans-und-opentelemetry)
 - [Logging in Tests](#logging-in-tests)
 - [Es kommt nichts heraus](#es-kommt-nichts-heraus)
+
+---
+
+## Metriken für Prometheus
+
+Prometheus ist ein Werkzeug, das alle paar Sekunden eine Seite voller Zahlen abruft und daraus Graphen zeichnet. `MetricsRegistry` sammelt Zähler (Zahlen, die nur steigen) und Histogramme (wie lange etwas dauerte), und `metrics_router` liefert sie unter `/metrics` aus.
+
+```rust
+use rustango::auth::access::RouteAccess;
+use rustango::metrics::{metrics_router, MetricsRegistry};
+
+let reg = MetricsRegistry::new();
+let app = axum::Router::new().merge(metrics_router(reg.clone(), RouteAccess::allow_anonymous()));
+
+reg.counter("http_requests_total", &[("path", "/api/posts"), ("status", "200")]).inc();
+reg.histogram("http_request_duration_seconds", &[("path", "/api/posts")]).observe(0.024);
+```
+
+Du musst festlegen, wer `/metrics` lesen darf. `RouteAccess::allow_anonymous()` lässt jeden hinein, der den Port erreicht, also biete ihn auf einem internen Port an; `RouteAccess::superuser()` (mit `tenancy`) verlangt einen angemeldeten Superuser. Die Histogramm-Buckets reichen von 5 ms bis 10 s. Es gibt keine Gauges, die sinken, und keine Summaries: Berechne Quantile in Prometheus. `metrics_router` braucht das Feature `admin`.
 
 ---
 
@@ -425,6 +445,17 @@ enthält, wortweise verglichen; also zählen `api_key`, `reset_token` und
 `signature` und `code` bleiben in jedem Fall maskiert, auch in einem
 zusammengesetzten Schlüssel (`secretary` enthält `secret`); eine eigene Liste hebt das nicht auf. Das `url.query` des Request-Spans wird genauso maskiert. Das betrifft **nur Query-Strings**; für den Rest siehe
 [security.md](security.md#secrets-aus-deinen-logs-heraushalten).
+
+### Weitere Query-Parameter aus den Einstellungen maskieren
+
+Gibt deine App `?ref=abc` weiter, und das soll auch verborgen werden? Trag den Namen in `[audit]` ein, statt Code zu ändern:
+
+```toml
+[audit]
+redact_query_params = ["ref", "invite"]
+```
+
+Diese Namen kommen zur eingebauten Liste hinzu, sie ersetzen sie nie. Übergib die geladenen Einstellungen mit `AccessLogLayer::default().with_audit_settings(&settings.audit)` an den Layer. Das `url.query` des Request-Spans nutzt dieselbe Liste.
 
 ## Welcher Mandant war das?
 

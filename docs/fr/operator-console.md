@@ -28,6 +28,7 @@ s'assemblent : voir [Multi-tenancy](tenancy.md).
 - [Exécutions de provisioning](#exécutions-de-provisioning)
 - [Serveurs de bases de données](#serveurs-de-bases-de-données)
 - [Identité visuelle](#identité-visuelle)
+- [Réglages et variables d'environnement](#réglages-et-variables-denvironnement)
 - [Les trois niveaux de capacité](#les-trois-niveaux-de-capacité)
 
 ---
@@ -385,6 +386,30 @@ L'admin du tenant et sa page de connexion les utilisent ; `[brand]` ne les
 atteint pas. Sans `brand_name`, le nom affiché du tenant est utilisé, et sans
 logo envoyé, le logo du framework. Le favicon s'affiche sur les pages de
 connexion et de changement de mot de passe du tenant. Voir [la section image de marque de l'admin](admin.md#ladmin-du-tenant).
+
+---
+
+## Réglages et variables d'environnement
+
+### Déplacer les URL intégrées
+
+La console, la connexion des locataires et l'admin vivent sur des chemins simples. Déplacez-en n'importe lequel dans `[routes]` :
+
+```toml
+[routes]
+login_url = "/sign-in"
+brand_url = "/_assets/brand"
+impersonation_handoff_url = "/_enter"
+```
+
+Les valeurs par défaut sont `/login`, `/logout`, `/admin`, `/audit`, `/_static`, `/_brand`, `/change-password`, `/account/totp` et `/_impersonation_handoff`. D'anciens projets peuvent avoir des liens vers les noms préfixés par `__`, comme `/__login`. Mettez `legacy_preset = true` pour tous les retrouver d'un coup, puis changez des clés isolées. Une app avec tenancy lit `legacy_preset`, `login_url`, `logout_url`, `brand_url` et `impersonation_handoff_url` ; sur une app à une seule base, elles ne changent rien.
+
+### Variables d'environnement
+
+| Variable | Ce qu'elle fait |
+|---|---|
+| `RUSTANGO_TENANT_SCHEME` | Le schéma (`https` ou `http`) des liens qui envoient un opérateur dans un locataire. Non défini, c'est `https` quand les cookies sont `Secure` et que l'hôte n'est pas loopback, sinon `http`. Mettez `https` en production : le lien de transfert porte une connexion à usage unique, et `check --deploy` avertit si ce n'est pas `https`. |
+| `RUSTANGO_OPERATOR_IMPERSONATION_TTL_SECS` | La durée d'une usurpation, en secondes entières. Par défaut 3600 (1 heure). `0` ou un texte qui n'est pas un nombre arrête le serveur au démarrage. |
 
 ---
 

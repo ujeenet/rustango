@@ -29,6 +29,7 @@ Wie Registry, Tenants, Speichermodi und Routing zusammenpassen, steht unter
 - [Provisioning-Läufe](#provisioning-läufe)
 - [Datenbankserver](#datenbankserver)
 - [Branding](#branding)
+- [Einstellungen und Umgebungsvariablen](#einstellungen-und-umgebungsvariablen)
 - [Die drei Fähigkeitsstufen](#die-drei-fähigkeitsstufen)
 
 ---
@@ -388,6 +389,30 @@ sie nicht. Ohne `brand_name` wird der Anzeigename des Tenants gezeigt, ohne
 hochgeladenes Logo das Framework-Logo. Das Favicon erscheint auf der Anmelde-
 und der Passwort-ändern-Seite des Tenants. Siehe
 [den Branding-Abschnitt des Admins](admin.md#der-tenant-admin).
+
+---
+
+## Einstellungen und Umgebungsvariablen
+
+### Die eingebauten URLs verschieben
+
+Die Konsole, der Tenant-Login und das Admin liegen unter einfachen Pfaden. Verschiebe jeden davon in `[routes]`:
+
+```toml
+[routes]
+login_url = "/sign-in"
+brand_url = "/_assets/brand"
+impersonation_handoff_url = "/_enter"
+```
+
+Die Standardwerte sind `/login`, `/logout`, `/admin`, `/audit`, `/_static`, `/_brand`, `/change-password`, `/account/totp` und `/_impersonation_handoff`. Alte Projekte haben vielleicht Links auf die Namen mit `__`-Präfix wie `/__login`. Setze `legacy_preset = true`, um alle auf einmal zurückzuholen, und überschreibe danach einzelne Schlüssel. Eine Tenancy-App liest `legacy_preset`, `login_url`, `logout_url`, `brand_url` und `impersonation_handoff_url`; bei einer App mit einer Datenbank ändern sie nichts.
+
+### Umgebungsvariablen
+
+| Variable | Was sie tut |
+|---|---|
+| `RUSTANGO_TENANT_SCHEME` | Das Schema (`https` oder `http`) in Links, die einen Operator in einen Tenant schicken. Ungesetzt ist es `https`, wenn Cookies `Secure` sind und der Host nicht Loopback ist, sonst `http`. Setze es in Produktion auf `https`: Der Übergabe-Link trägt einen einmaligen Login, und `check --deploy` warnt, wenn es nicht `https` ist. |
+| `RUSTANGO_OPERATOR_IMPERSONATION_TTL_SECS` | Wie lange eine Impersonation dauert, in ganzen Sekunden. Standard 3600 (1 Stunde). `0` oder Text, der keine Zahl ist, stoppt den Server beim Start. |
 
 ---
 
