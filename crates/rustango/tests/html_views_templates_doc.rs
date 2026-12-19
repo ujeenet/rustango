@@ -184,3 +184,55 @@ fn a_null_column_renders_as_documented() {
         "none"
     );
 }
+
+/// The list page's pager, read from every locale: it links with
+/// `prev_page_url` / `next_page_url`, so a search and the filters survive a
+/// page turn, and a missing page shows no link.
+#[test]
+fn the_pager_template_keeps_the_filters() {
+    for dir in ["", "de/", "es/", "fr/"] {
+        let name = format!("{dir}html-views.md");
+        let fence = template_fences(&name)
+            .into_iter()
+            .map(|(_, body)| body)
+            .find(|body| body.contains("prev_page_url"))
+            .unwrap_or_else(|| panic!("{name}: no pager template"));
+        assert!(!fence.contains("?page="), "{name}: a hand-written ?page= link");
+
+        // Only the pager lines: the rest of the list template needs rows.
+        let pager: String = fence
+            .lines()
+            .filter(|l| l.contains("_page_url"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(pager.contains("prev_page_url") && pager.contains("next_page_url"), "{name}");
+
+        let mut ctx = Context::new();
+        ctx.insert("prev_page_url", &Some("?search=rust&page=1".to_owned()));
+        ctx.insert("next_page_url", &Some("?search=rust&page=3".to_owned()));
+        let html = render(&pager, &ctx);
+        assert!(html.contains(r#"href="?search=rust&amp;page=1""#) || html.contains(r#"href="?search=rust&page=1""#), "{name}: {html}");
+        assert!(html.contains("page=3"), "{name}: {html}");
+
+        ctx.insert("prev_page_url", &None::<String>);
+        assert!(!render(&pager, &ctx).contains("page=1"), "{name}: link shown with no previous page");
+    }
+}
+
+/// The single-database section, in every locale, names the real calls.
+#[test]
+fn the_single_database_section_names_the_real_calls() {
+    for dir in ["", "de/", "es/", "fr/"] {
+        let name = format!("{dir}html-views.md");
+        let doc = page(&name);
+        for want in [
+            "html_tera_from_glob(\"templates/**/*\")",
+            ".try_nest_with(\"/blog\", urls::pages)",
+            "rustango::forms::csrf::stamp_into_context(&headers, &mut ctx)",
+            "author_id: user.id,",
+            "COPY templates /app/templates",
+        ] {
+            assert!(doc.contains(want), "{name}: missing `{want}`");
+        }
+    }
+}

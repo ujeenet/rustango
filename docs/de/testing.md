@@ -135,9 +135,15 @@ Browser und gibt die letzte Antwort mit der `(status, location)`-Kette zurück.
 so, wie es `main.rs` tut, aber mit einem Test-Pool — das Muster, das die meisten `*_doc.rs`-Tests verwenden:
 
 ```rust
+/// A private, empty in-memory SQLite database with a table for every model.
+async fn test_pool() -> rustango::sql::Pool {
+    let pool = rustango::sql::Pool::connect("sqlite::memory:").await.unwrap();
+    rustango::migrate::apply_all(&pool).await.unwrap();
+    pool
+}
+
 async fn app() -> axum::Router {
-    let pool = test_pool().await;                 // a sqlite::memory: or test DB pool
-    PostViewSet::router("/api/posts", pool)
+    PostViewSet::router("/api/posts", test_pool().await)
 }
 
 #[tokio::test]
@@ -152,6 +158,8 @@ async fn create_then_list() {
     assert!(list.json_value()["results"].is_array());
 }
 ```
+
+`test_pool()` gibt jedem Test seine eigene Datenbank: eine private, leere SQLite-Datenbank im Arbeitsspeicher. `apply_all` legt für jedes Modell, das deine Crate registriert, eine Tabelle an. So berührt ein Test nie deine Entwicklungsdatenbank und sieht nie die Zeilen eines anderen Tests. Dafür braucht es das Feature `sqlite`; ein Projekt für PostgreSQL führt also `cargo test --no-default-features --features sqlite` aus. `apply_all` führt deinen Ordner `migrations/` nicht aus; um auf PostgreSQL oder MySQL zu testen, verbinde dich mit einer eigenen Testdatenbank und wende die Migrationen dort an.
 
 Dies ist der [ViewSets](viewsets.md)-Test aus jenem Leitfaden — derselbe `TestClient`.
 
@@ -169,6 +177,42 @@ tri_dialect_test! {
 Das erzeugt `tri_postgres::credits_the_balance`, `tri_mysql::credits_the_balance` und `tri_sqlite::credits_the_balance` und so weiter. Jeder Test nimmt ein gemeinsames Lock, öffnet sein Backend, legt die Tabelle des Modells aus seinem Schema an und ruft das Szenario auf. `setup: path` anstelle von `model:` führt Ihre eigene `async fn(&Pool)` aus, und `sqlite: file` gibt SQLite eine dateibasierte Datenbank.
 
 Die Backends hängen an den Features von **rustango**, nicht an denen Ihrer App: Ein rustango-Build ohne `mysql` hat gar keine MySQL-Tests, statt Tests, die überspringen. Ein Backend, das gebaut ist, aber keine URL hat (`DATABASE_URL` für PostgreSQL, `MYSQL_TEST_URL` für MySQL), überspringt, und eine gesetzte, aber nicht erreichbare URL lässt den Test fehlschlagen. SQLite läuft immer, im Speicher. Nutzen Sie `by_dialect!` in einem Szenario für eine Assertion, die je Backend abweicht; ein fehlender Arm kompiliert nicht. Das Makro braucht das Feature `testkit`.
+
+### Ein Test mit angemeldetem Benutzer (eine Datenbank)
+
+Mit einer Datenbank und dem JWT-Login aus [Erste Schritte](getting-started.md) (Schritt 14) gibt es keine Session, die man erzwingen könnte. Registriere dich, melde dich an und sende das Token, so wie es ein echter Client tut. Dieser Test hängt die Routen aus Schritt 14 unter `/api` ein und setzt seinen eigenen Signierschlüssel, weil ein Test keine `.env` lädt:
+
+```rust
+use rustango::testkit::client::TestClient;
+use serde_json::json;
+
+#[tokio::test]
+async fn a_signed_in_user_can_write_a_post() {
+    // The Step 14 signing key; a test loads no `.env`.
+    std::env::set_var("JWT_SECRET", "test-only-jwt-secret-at-least-32-bytes-long");
+    let app = axum::Router::new().nest("/api", myblog::urls::rest_api(test_pool().await));
+    let client = TestClient::new(app);
+    let credentials = json!({ "username": "ada", "password": "correct-Horse-battery-9" });
+
+    let registered = client.post("/api/register").json(&credentials).send().await;
+    assert_eq!(registered.status, 201);
+
+    let login = client.post("/api/login").json(&credentials).send().await;
+    assert_eq!(login.status, 200);
+    let token = login.json_value()["access_token"].as_str().unwrap().to_owned();
+
+    let created = client
+        .post("/api/posts")
+        .header("authorization", &format!("Bearer {token}"))
+        .json(&json!({ "title": "Hi", "content": "b" }))
+        .send()
+        .await;
+    assert_eq!(created.status, 201);
+    assert_eq!(created.json_value()["author_id"], registered.json_value()["id"]);
+}
+```
+
+Das Beispielprojekt prüft mit `tests/auth_flow.rs` jeden Fall aus Schritt 14 auf diese Weise.
 
 ---
 

@@ -284,7 +284,7 @@ Un valor que no sean 32 bytes de base64 no se puede usar. Fuera del nivel prod, 
 > base de datos y SQLite es la feature por defecto. Si en cambio pasaste un
 > proyecto Postgres a SQLite, pon `DATABASE_URL=sqlite://myblog_dev.db?mode=rwc`
 > en `.env` y añade `--no-default-features --features sqlite` a cada `cargo run`
-> de abajo.
+> y `cargo test` de abajo.
 >
 > **¿Usas un Postgres nativo?** Ya está corriendo como servicio; solo comprueba
 > que `psql "$DATABASE_URL" -c "SELECT version();"` funciona y sigue adelante.
@@ -1232,25 +1232,55 @@ Dos cosas que quizá notes al probarlo:
 El middleware envuelve cada petición para añadir comportamiento transversal. Este va en `src/main.rs`: sustituye la línea `nest_with` de `/api` del Paso 14d, para que las capas envuelvan cada ruta bajo `/api`. Aquí apilas registro de acceso, límite de tasa, CORS y cabeceras de seguridad en una cadena. `Cli` ya monta los IDs de petición; configúralos con `Cli::request_id(..)`. Cada `.method(...)` añade una capa. Consulta la [guía de Middleware](middleware.md) para el catálogo completo de capas y las reglas de ordenamiento.
 
 ```rust
-use rustango::middleware::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt, CspBuilder};
+use myblog::urls;
+use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt};
 use rustango::middleware::cors::{CorsLayer, CorsRouterExt};
 use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
-use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt};
+use rustango::middleware::security_headers::{CspBuilder, SecurityHeadersLayer, SecurityHeadersRouterExt};
 use std::time::Duration;
 
-.nest_with("/api", |pool| urls::rest_api(pool)
-    .access_log(AccessLogLayer::default())                      // PII-redacted
-    .rate_limit(RateLimitLayer::per_ip(60, Duration::from_secs(60)))
-    .cors(CorsLayer::new()
-        .allow_origins(vec!["https://app.example.com"])
-        .allow_methods(vec!["GET", "POST", "PUT", "PATCH", "DELETE"]))
-    .security_headers(
-        SecurityHeadersLayer::strict()
-            .csp(CspBuilder::strict_starter().build()),
-    ))
+#[rustango::main]
+async fn main() -> std::process::ExitCode {
+    if let Err(e) = run().await {
+        eprintln!("Error: {e}");
+        return rustango::manage::exit_code(&*e);
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let _ = dotenvy::dotenv();
+    let loaded = rustango::config::Settings::load_from_env();
+    let settings = loaded.as_ref().cloned().unwrap_or_default();
+    let admin_settings = settings.clone();
+    rustango::manage::Cli::new()
+        .api(urls::api())
+        .try_nest_with(urls::admin_prefix(&settings), move |pool| {
+            urls::admin_router(pool, &admin_settings)
+        })
+        .nest_with("/api", |pool| urls::rest_api(pool)
+            .access_log(AccessLogLayer::default())                      // PII-redacted
+            .rate_limit(RateLimitLayer::per_ip(60, Duration::from_secs(60)))
+            .cors(CorsLayer::new()
+                .allow_origins(vec!["https://app.example.com"])
+                .allow_methods(vec!["GET", "POST", "PUT", "PATCH", "DELETE"]))
+            .security_headers(
+                SecurityHeadersLayer::strict()
+                    .csp(CspBuilder::strict_starter().build()),
+            ))
+        .with_health() // /health + /ready endpoints
+        // Behind a reverse proxy, name its address. Otherwise every client looks
+        // like the proxy, and the rate limit puts them all in one bucket:
+        // .with_trusted_proxies(["10.0.0.0/8"])?
+        .with_loaded_settings(loaded)
+        .run()
+        .await
+}
 ```
 
-El resto de la cadena del `Cli` queda igual. Cada petición a `/api` fluye ahora a través de la pila de middleware completa. `.with_welcome()` no hace nada aquí: el andamiaje ya enruta `/`, así que la página de bienvenida se omite con un aviso.
+Este es el `src/main.rs` completo: el archivo del Paso 14d, más los imports de middleware y las capas de la ruta `/api`. Cada petición a `/api` pasa ahora por toda la pila de middleware. `.with_welcome()` no hace nada aquí: el andamiaje ya enruta `/`, así que la página de bienvenida se omite con una advertencia.
+
+**Detrás de un proxy inverso**, quita el `//` de la línea `.with_trusted_proxies(..)` y nombra la dirección del proxy. Sin eso, cada petición parece venir del proxy, y `rate_limit` mete a todos los clientes en un solo cubo: comparten un único límite.
 
 ---
 
@@ -1264,7 +1294,7 @@ cargo run -- make:test PostSmoke      # generates tests/post_smoke.rs
 
 Los generadores `make:*` toman un nombre en PascalCase; `PostSmoke` se convierte en el archivo en snake_case `tests/post_smoke.rs`.
 
-Edita `tests/post_smoke.rs`. Las pruebas de integración viven en una crate separada, así que construyen ellas mismas el router bajo prueba, con el mismo `urls::rest_api` que `main.rs` monta en el Paso 14d:
+Edita `tests/post_smoke.rs`. Las pruebas de integración viven en una crate separada, así que construyen ellas mismas el router bajo prueba, con el mismo `urls::rest_api` que `main.rs` monta en el Paso 14d. También traen su propia base de datos: `test_pool()` abre una base SQLite privada, vacía y en memoria, y crea en ella una tabla para cada modelo. Tu base de desarrollo nunca se toca, y una prueba puede escribir con libertad:
 
 ```rust
 use myblog::urls;
@@ -1272,14 +1302,19 @@ use rustango::sql::Pool;
 use rustango::testkit::client::TestClient;
 use serde_json::json;
 
+/// A private, empty in-memory SQLite database with a table for every model.
+async fn test_pool() -> Pool {
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    rustango::migrate::apply_all(&pool).await.unwrap();
+    pool
+}
+
 async fn app() -> axum::Router {
     // A test in `tests/` is a separate crate and never runs `main`, so
-    // nothing has loaded `.env` for it. Without this line `DATABASE_URL`
-    // is unset and both tests panic before reaching the database.
+    // nothing has loaded `.env` for it. This line loads `JWT_SECRET` (Step 14b).
     let _ = dotenvy::dotenv();
 
-    let pool = Pool::connect(&std::env::var("DATABASE_URL").unwrap()).await.unwrap();
-    axum::Router::new().nest("/api", urls::rest_api(pool))
+    axum::Router::new().nest("/api", urls::rest_api(test_pool().await))
 }
 
 #[tokio::test]
@@ -1300,14 +1335,36 @@ async fn create_post_without_a_token_returns_401() {
         .send().await;
     assert_eq!(response.status, 401);
 }
+
+#[tokio::test]
+async fn a_signed_in_user_can_write_a_post() {
+    let client = TestClient::new(app().await);
+    let credentials = json!({ "username": "ada", "password": "correct-Horse-battery-9" });
+
+    let registered = client.post("/api/register").json(&credentials).send().await;
+    assert_eq!(registered.status, 201);
+
+    let login = client.post("/api/login").json(&credentials).send().await;
+    assert_eq!(login.status, 200);
+    let token = login.json_value()["access_token"].as_str().unwrap().to_owned();
+
+    let created = client.post("/api/posts")
+        .header("authorization", &format!("Bearer {token}"))
+        .json(&json!({ "title": "Hello", "content": "x" }))
+        .send().await;
+    assert_eq!(created.status, 201);
+    // The author is the signed-in user.
+    assert_eq!(created.json_value()["author_id"], registered.json_value()["id"]);
+}
 ```
 
-Dos cosas de este fragmento son fáciles de hacer mal:
+Tres cosas de este fragmento son fáciles de hacer mal:
 
-- **`dotenvy::dotenv()`** — si lo omites fallan *ambas* pruebas, antes de hacer ninguna petición.
+- **`dotenvy::dotenv()`** — si lo omites, el inicio de sesión falla, porque falta `JWT_SECRET`.
+- **`sqlite::memory:` necesita el backend SQLite.** Compila las pruebas con los mismos flags de features que `cargo run`; en un proyecto que cambiaste a SQLite son `--no-default-features --features sqlite`.
 - **`content`, no `body`** — el serializer acepta los dos aquí, porque `source = "body"` mantiene el nombre del modelo en la entrada, pero `content` es el nombre que tu API publica de verdad.
 
-La segunda prueba demuestra que el guardián del Paso 14 está en su sitio. Para probar una escritura con sesión, regístrate e inicia sesión primero con el mismo cliente y envía el token en una cabecera `authorization`. El [`tests/auth_flow.rs`](https://github.com/ujeenet/rustango/blob/develop/crates/rustango/examples/getting_started_blog/tests/auth_flow.rs) del proyecto de ejemplo lo hace para cada caso del Paso 14: registro, nombre repetido, inicio de sesión, contraseña incorrecta, usuario desconocido, tokens ausentes, alterados y caducados, y el autor tomado del token.
+La segunda prueba demuestra que el guardián del Paso 14 está en su sitio, y la tercera inicia sesión y escribe. El [`tests/auth_flow.rs`](https://github.com/ujeenet/rustango/blob/develop/crates/rustango/examples/getting_started_blog/tests/auth_flow.rs) del proyecto de ejemplo cubre cada caso del Paso 14: registro, nombre repetido, inicio de sesión, contraseña incorrecta, usuario desconocido, tokens ausentes, alterados y caducados, y el autor tomado del token.
 
 `Pool` es el pool multi-backend, y `router` acepta el pool de cualquier backend, así que este archivo compila sin cambios en PostgreSQL, MySQL y SQLite.
 
@@ -1316,17 +1373,10 @@ La segunda prueba demuestra que el guardián del Paso 14 está en su sitio. Para
 Ejecuta las pruebas:
 
 ```bash
-cargo test --test post_smoke
+cargo test --no-default-features --features sqlite --test post_smoke
 ```
 
-Estos tests usan la base de datos de `DATABASE_URL`, es decir, tu base de desarrollo, y todo lo que un test escribe se queda ahí. Antes de añadir tests que escriben, dales su propia base de datos. `dotenvy` nunca sustituye una variable ya definida, así que la de la línea de comandos gana a `.env`:
-
-```bash
-DATABASE_URL="sqlite://./myblog_test.db?mode=rwc" cargo run -- dbmigrate apply
-DATABASE_URL="sqlite://./myblog_test.db?mode=rwc" cargo test
-```
-
-Con Postgres, crea una segunda base de datos (`createdb myblog_test -O rustango`) y usa su URL igual.
+`apply_all` construye las tablas a partir de tus modelos; no ejecuta tus archivos de `migrations/`. Para probar en PostgreSQL o MySQL en su lugar, dale a `test_pool` una base de pruebas aparte, aplícale las migraciones con `dbmigrate apply` y nunca apuntes una prueba a tu base de desarrollo.
 
 ---
 
@@ -1357,7 +1407,7 @@ running rustango system check (deploy mode)...
 
 ## Paso 18: Desplegar a producción
 
-Cómo despliegas depende de tu plataforma (Fly, Railway, Kubernetes, ECS a secas, etc.). Los pasos del lado del framework son los mismos en todas partes; el flag `--release` compila un binario optimizado:
+Despliegas el binario que construye `cargo build --release`, más las dos carpetas que lee al ejecutarse: `migrations/` y `config/`. Constrúyelo una vez, en una máquina de build o en la imagen Docker generada. El servidor no necesita Rust ni tu código fuente. Los pasos del lado del framework son los mismos en todas las plataformas.
 
 Antes del primer despliegue, ajusta dos cosas en `config/prod_settings.toml`. El archivo ya tiene una sección `[security]`; añade ahí `allowed_hosts` y agrega una sección `[mail]`:
 
@@ -1372,27 +1422,72 @@ backend = "null"   # todavía sin correo; para SMTP, ver email.md
 
 Sin `allowed_hosts`, el servidor responde a cualquier cabecera `Host`. Sin backend de correo, los correos van a la consola y, en producción, eso imprime los enlaces de restablecimiento de contraseña en los logs. Con ambos, `check --deploy` en el nivel prod termina con `all checks passed`.
 
+Lleva esta estructura al servidor:
+
+```
+/opt/myblog/
+├── myblog          # target/release/myblog
+├── migrations/
+└── config/
+```
+
+En el servidor, define el entorno y ejecuta desde esa carpeta:
+
 ```bash
-# 1. Set production env
 export RUSTANGO_ENV=prod
 export DATABASE_URL=postgres://prod-host/myblog
 export RUSTANGO_SESSION_SECRET=$(openssl rand -base64 32)
 
-# 2. Run migrations (ship `migrations/` with the binary)
-cargo run --release -- dbmigrate apply
-
-# 3. Audit
-cargo run --release -- check --deploy
-
-# 4. Build binary
-cargo build --release
-
-# 5. Run with a process supervisor (systemd / docker / k8s)
-./target/release/myblog
+cd /opt/myblog
+./myblog dbmigrate apply     # run the migrations
+./myblog check --deploy      # audit the settings
+./myblog                     # serve (a supervisor does this for you, see below)
 ```
 
-`runserver` también aplica las migraciones pendientes al arrancar, así que el paso 2 es para un único servidor que
-despliega a mano. Con varias réplicas, o en Kubernetes, ejecute `./myblog dbmigrate apply` desde la imagen construida
+**Con Docker.** `cargo rustango new` escribió un `Dockerfile` de varias etapas. La primera etapa (`rust:1-bookworm`) construye el binario release. La última es `debian:bookworm-slim` con solo el binario, `migrations/` y `config/`; corre como usuario no root con `RUSTANGO_ENV=prod`, expone el puerto 8080 y comprueba `/health`, que monta `.with_health()`. Si tu app tiene una carpeta `templates/`, añade la línea `COPY templates /app/templates`. El comentario al principio del archivo muestra cómo construir para otro backend.
+
+```bash
+docker build -t myblog .
+docker run --rm -p 8080:8080 \
+  -e DATABASE_URL=postgres://prod-host/myblog \
+  -e RUSTANGO_SESSION_SECRET="$(openssl rand -base64 32)" \
+  myblog
+```
+
+**Con systemd.** Una unidad corta ejecuta el binario y lo reinicia si falla. Pon el entorno en un archivo que solo root pueda leer:
+
+```
+# /etc/myblog.env: one NAME=value per line, no `export`; chmod 600
+RUSTANGO_ENV=prod
+DATABASE_URL=postgres://prod-host/myblog
+RUSTANGO_SESSION_SECRET=...
+```
+
+```ini
+# /etc/systemd/system/myblog.service
+[Unit]
+Description=myblog
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=myblog
+WorkingDirectory=/opt/myblog
+EnvironmentFile=/etc/myblog.env
+ExecStart=/opt/myblog/myblog
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl enable --now myblog
+```
+
+Luego arráncalo. systemd lo detiene con SIGTERM, y el servidor termina antes sus peticiones abiertas. Para que solo un proxy inverso local lo alcance, añade `RUSTANGO_BIND=127.0.0.1:8080` al archivo de entorno.
+
+`runserver` también aplica las migraciones pendientes al arrancar, así que la línea `dbmigrate apply` de arriba es solo para un único servidor que despliegas a mano. Con varias réplicas, o en Kubernetes, ejecute `./myblog dbmigrate apply` desde la imagen construida
 como un Job previo al despliegue y arranque los pods de la app con `[migrate] boot = "wait"`: responden 503 en `/ready`
 hasta que el Job termina. Un Job que sale con 65 necesita una corrección; 69 y 75 salen bien al reintentar. Vea
 [Desplegar en Kubernetes](deploying-kubernetes.md).
@@ -1405,7 +1500,7 @@ $env:DATABASE_URL = "postgres://prod-host/myblog"
 $bytes = New-Object byte[] 32
 [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
 $env:RUSTANGO_SESSION_SECRET = [Convert]::ToBase64String($bytes)
-cargo run --release -- dbmigrate apply
+.\myblog.exe dbmigrate apply
 ```
 
 Si un modelo tiene un campo cifrado (`EncryptedString`), define también `RUSTANGO_SECRET_KEY` con 32 bytes aleatorios o más (`openssl rand -base64 48`) y haz una copia de seguridad: sin ella el servidor no arranca, y sin la misma clave los valores guardados no se pueden leer. El blog de esta guía no tiene ese campo, así que funciona sin ella.
