@@ -40,7 +40,6 @@ const CITED: &[(&str, &str)] = &[
     ("reverse", "fn"),
     ("register_url", "macro_rules!"),
     ("every", "fn"),
-    ("send_mail", "fn"),
     ("get_or_set", "fn"),
     ("with_rollback", "fn"),
     ("ModelShortcuts", "trait"),
@@ -52,7 +51,6 @@ const CITED: &[(&str, &str)] = &[
     ("Email", "struct"),
     ("TestClient", "struct"),
     ("ViewSet", "struct"),
-    ("DatabaseJobQueue", "type"),
 ];
 
 /// Verbs the page names, each a string literal in the CLI sources.

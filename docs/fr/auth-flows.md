@@ -222,7 +222,7 @@ doit implémenter `add` de façon atomique, comme tous les backends fournis.
 ## Exemple complet : une seule base de données
 
 Les trois flux pour une application à une seule base d'utilisateurs, comme le blog de
-[Prise en main, étape 14](getting-started.md#step-14-add-sign-up-login-and-jwt-authentication).
+[Prise en main, étape 14](getting-started.md#étape-14--inscription-connexion-et-authentification-jwt).
 L'exemple utilise le modèle `ApiUser` de cette étape, avec deux colonnes de plus : un `email`
 unique et un indicateur `verified`. Ajoutez-les, puis lancez `dbmigrate make` et `dbmigrate apply`.
 

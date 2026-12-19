@@ -223,7 +223,7 @@ alle mitgelieferten Backends tun das.
 ## Vollständiges Beispiel: eine Datenbank
 
 Alle drei Abläufe für eine App mit einer einzigen Benutzerdatenbank, etwa den Blog aus
-[Erste Schritte, Schritt 14](getting-started.md#step-14-add-sign-up-login-and-jwt-authentication).
+[Erste Schritte, Schritt 14](getting-started.md#schritt-14-registrierung-login-und-jwt-authentifizierung).
 Das Beispiel nutzt das Modell `ApiUser` aus diesem Schritt mit zwei weiteren Spalten: einer
 eindeutigen `email` und einem Flag `verified`. Fügen Sie sie hinzu und führen Sie dann
 `dbmigrate make` und `dbmigrate apply` aus.
