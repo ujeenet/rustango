@@ -27,6 +27,7 @@ firma HMAC añadida, de modo que el servidor puede confiar en sus parámetros si
 - [Verificación de correo electrónico](#verificación-de-correo-electrónico)
 - [Inicio de sesión por enlace mágico](#inicio-de-sesión-por-enlace-mágico)
 - [Tokens de un solo uso](#tokens-de-un-solo-uso)
+- [Ejemplo completo: una sola base de datos](#ejemplo-completo-una-sola-base-de-datos)
 - [Lo que aportas tú](#lo-que-aportas-tú)
 - [Véase también](#véase-también)
 
@@ -217,6 +218,238 @@ reproducirse contra una réplica distinta. La comprobación falla en modo cerrad
 o un `NullCache` rechaza en lugar de arriesgar una reproducción). La comprobación es un
 `Cache::add` atómico; un `Cache` propio debe implementar `add` de forma atómica, como hacen
 todos los backends incluidos.
+
+---
+
+## Ejemplo completo: una sola base de datos
+
+Los tres flujos para una app con una sola base de usuarios, como el blog de
+[Primeros pasos, paso 14](getting-started.md#step-14-add-sign-up-login-and-jwt-authentication).
+Usa el modelo `ApiUser` de ese paso con dos columnas más: un `email` único y un indicador
+`verified`. Añádelas y ejecuta `dbmigrate make` y `dbmigrate apply`.
+
+```rust
+#[rustango(max_length = 254, unique)]
+pub email: String,
+
+pub verified: bool,
+```
+
+Las rutas comparten un estado. `secret` es la clave de tu app, `base` tu dirección pública, y
+`cache` debe compartirse entre todas las réplicas (véase
+[Tokens de un solo uso](#tokens-de-un-solo-uso)).
+
+```rust
+use std::time::Duration;
+
+use axum::extract::{OriginalUri, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use rustango::auth::flows::{
+    confirm_password_reset_single_use_into, EmailVerification, LinkScope, LinkTarget,
+    MagicLink, PasswordReset, SingleDb,
+};
+use rustango::cache::BoxedCache;
+use rustango::email::{BoxedMailer, Email};
+use rustango::sql::Pool;
+use serde::Deserialize;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub pool: Pool,
+    pub cache: BoxedCache,
+    pub mailer: BoxedMailer,
+    pub secret: Vec<u8>,
+    pub base: String, // "https://app.example.com"
+}
+
+impl AppState {
+    fn scope(&self) -> LinkScope {
+        LinkScope::audience(SingleDb::new(&self.pool), "app")
+    }
+}
+
+#[derive(Deserialize)]
+pub struct EmailBody {
+    email: String,
+}
+
+#[derive(Deserialize)]
+pub struct ResetBody {
+    link: String, // el enlace completo que abrió el usuario
+    password: String,
+}
+```
+
+**El restablecimiento de contraseña** necesita dos rutas. La primera siempre responde `202`, para que nadie sepa qué correos tienen cuenta:
+
+```rust
+pub async fn request_reset(
+    State(s): State<AppState>,
+    Json(body): Json<EmailBody>,
+) -> StatusCode {
+    let user = ApiUser::objects()
+        .where_(ApiUser::email.eq(body.email.trim().to_lowercase()))
+        .first(&s.pool)
+        .await;
+    if let Ok(Some(user)) = user {
+        let id = user.id.get().copied().unwrap_or_default();
+        let link = PasswordReset::issue(
+            &s.scope(),
+            &format!("{}/auth/reset", s.base), // una página con el formulario de la nueva contraseña
+            id,
+            &s.secret,
+            Duration::from_secs(3600),
+        );
+        let mail = Email::new()
+            .to(user.email.as_str())
+            .subject("Reset your password")
+            .body(format!("Choose a new password: {link}"));
+        let _ = mail.send(&*s.mailer).await; // registra aquí un fallo; no se lo digas a quien llama
+    }
+    StatusCode::ACCEPTED
+}
+```
+
+La página tras ese enlace muestra un formulario de nueva contraseña y envía a la segunda ruta la
+dirección en la que se abrió, junto con la nueva contraseña. La forma `_single_use_into` apunta a tu
+propia tabla y consume el enlace en el primer uso:
+
+```rust
+pub async fn confirm_reset(
+    State(s): State<AppState>,
+    Json(body): Json<ResetBody>,
+) -> StatusCode {
+    let done = confirm_password_reset_single_use_into(
+        LinkTarget::audience(SingleDb::new(&s.pool), "app"),
+        &body.link,
+        &body.password,
+        &s.secret,
+        &s.cache,
+        "api_users",
+        "id",
+        "password_hash",
+    )
+    .await;
+    match done {
+        Ok(_) => StatusCode::NO_CONTENT,
+        // Contraseña débil: el enlace sigue valiendo, pide una mejor.
+        Err(rustango::auth::flows::AuthFlowError::WeakPassword(_)) => StatusCode::UNPROCESSABLE_ENTITY,
+        // Caducado, reutilizado, manipulado o de otro ámbito.
+        Err(_) => StatusCode::BAD_REQUEST,
+    }
+}
+```
+
+**La verificación de correo** envía el enlace tras el registro. Al hacer clic, comprueba que la dirección sigue siendo la de la fila y marca el indicador:
+
+```rust
+pub async fn send_verification(s: &AppState, user: &ApiUser) {
+    let id = user.id.get().copied().unwrap_or_default();
+    let link = EmailVerification::issue(
+        &s.scope(),
+        &format!("{}/auth/verify", s.base),
+        id,
+        &user.email,
+        &s.secret,
+        Duration::from_secs(86_400),
+    );
+    let mail = Email::new()
+        .to(user.email.as_str())
+        .subject("Confirm your email")
+        .body(format!("Confirm your address: {link}"));
+    let _ = mail.send(&*s.mailer).await;
+}
+
+pub async fn verify_email(
+    State(s): State<AppState>,
+    OriginalUri(uri): OriginalUri,
+) -> StatusCode {
+    // Verifica la URL pública completa, no solo la ruta.
+    let url = format!("{}{}", s.base, uri);
+    let Ok((id, email)) =
+        EmailVerification::verify_single_use(&s.scope(), &url, &s.secret, &s.cache).await
+    else {
+        return StatusCode::BAD_REQUEST;
+    };
+    // El correo del enlace debe seguir siendo el de la fila.
+    let updated = ApiUser::objects()
+        .where_(ApiUser::id.eq(id))
+        .where_(ApiUser::email.eq(email))
+        .update()
+        .set_typed(ApiUser::verified.set(true))
+        .execute(&s.pool)
+        .await;
+    match updated {
+        Ok(n) if n > 0 => StatusCode::NO_CONTENT,
+        _ => StatusCode::BAD_REQUEST,
+    }
+}
+```
+
+**El enlace mágico** tiene la misma forma. El clic demuestra que el usuario posee la dirección:
+busca al usuario e inicia una sesión o un token, como el manejador de login del paso 14:
+
+```rust
+pub async fn request_magic_link(
+    State(s): State<AppState>,
+    Json(body): Json<EmailBody>,
+) -> StatusCode {
+    let email = body.email.trim().to_lowercase();
+    if let Ok(Some(_)) = ApiUser::objects()
+        .where_(ApiUser::email.eq(email.clone()))
+        .first(&s.pool)
+        .await
+    {
+        let link = MagicLink::issue(
+            &s.scope(),
+            &format!("{}/auth/magic", s.base),
+            &email,
+            &s.secret,
+            Duration::from_secs(900),
+        );
+        let mail = Email::new()
+            .to(email.as_str())
+            .subject("Your sign-in link")
+            .body(format!("Sign in: {link}"));
+        let _ = mail.send(&*s.mailer).await;
+    }
+    StatusCode::ACCEPTED
+}
+
+pub async fn magic_login(
+    State(s): State<AppState>,
+    OriginalUri(uri): OriginalUri,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let url = format!("{}{}", s.base, uri);
+    let email = MagicLink::verify_single_use(&s.scope(), &url, &s.secret, &s.cache)
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let user = ApiUser::objects()
+        .where_(ApiUser::email.eq(email))
+        .first(&s.pool)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    // Emite aquí el token o la sesión, como el manejador de login del paso 14.
+    Ok(Json(serde_json::json!({ "username": user.username })))
+}
+```
+
+Móntalas:
+
+```rust
+let app = Router::new()
+    .route("/auth/reset-request", post(request_reset))
+    .route("/auth/reset", post(confirm_reset))
+    .route("/auth/verify", get(verify_email))
+    .route("/auth/magic-request", post(request_magic_link))
+    .route("/auth/magic", get(magic_login))
+    .with_state(state);
+```
+
+Las llamadas de flujo de estas rutas las ejercita [`auth_flows_doc.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/auth_flows_doc.rs).
 
 ---
 

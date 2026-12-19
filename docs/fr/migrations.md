@@ -207,6 +207,10 @@ et n'exécutent rien. Passez `--accept-data-loss` (`downgrade
 --accept-data-loss`, `migrate <target> --accept-data-loss`) ou, dans le code,
 `Builder::new().accept_data_loss(true)` pour annuler quand même.
 
+## Supprimer une table référencée par d'autres
+
+Sur PostgreSQL, le moteur v1 supprime une table avec `CASCADE`. Une clé étrangère d'une de vos tables vers la table supprimée est retirée sans avertissement, et aucune migration ultérieure ne la recrée. Sur MySQL, la suppression échoue avec une erreur. Utilisez le [moteur v2](migrations-v2.md), qui refuse la suppression et nomme la clé étrangère, ou supprimez d'abord cette clé étrangère dans une migration antérieure.
+
 ## Signaux de migration
 
 Les receivers `rustango::orm::signals::migrate::connect_pre_migrate` et
