@@ -23,6 +23,8 @@ et renvoie à la page qui contient le code. Les pages partent de l'application d
 | Envoyer un e-mail | Construisez un `Email`, choisissez un mailer et appelez `email.send(&mailer)`. | [Envoyer des e-mails](email.md#étape-1--construire-un-e-mail) |
 | Lancer une tâche d'arrière-plan | Implémentez `Job`, enregistrez-la sur une file, démarrez la file et appelez `dispatch` depuis un handler. | [Tâches d'arrière-plan](jobs.md#étape-1--définir-une-tâche) |
 | Tester une vue | Enveloppez votre routeur dans un `TestClient` et envoyez des requêtes dans le processus, sans serveur. | [Tests](testing.md#étape-1--pilotez-votre-application-avec-testclient) |
+| Rendre l'application plus rapide | Gardez mimalloc activé, dimensionnez le pool selon la base, et mesurez avec `oha` avant et après. | [Rendre Rustango rapide sur axum](speed-tuning.md) · [Réglage de la base de données](database-tuning.md) |
+| Utiliser l'ORM depuis actix-web | Coupez les features par défaut, appelez `configure_pools` avant `Pool::connect`, et partagez un seul `Pool` via `web::Data`. | [Rustango avec actix-web](actix-web.md) |
 | Déployer | Définissez `RUSTANGO_ENV=prod`, lancez `dbmigrate apply` et `check --deploy`, puis compilez avec `cargo build --release`. | [Bien démarrer, étape 18](getting-started.md#étape-18--déployer-en-production) · [Auditer avant de déployer](security.md#auditer-avant-de-déployer) · [Déployer sur Kubernetes](deploying-kubernetes.md) |
 
 ## Plus de recettes : le livre de recettes

@@ -6,7 +6,8 @@ chosen by the driver, not by your workload, and the defaults are wrong for
 most production deployments in at least one way.
 
 This page explains what each knob does, what goes wrong when it is left
-alone, and where to set it.
+alone, and where to set it. For the bigger picture (allocator, worker threads,
+middleware, how to measure), see [Making Rustango fast on axum](speed-tuning.md).
 
 ## Why tune at all
 
@@ -190,7 +191,9 @@ boot, in `configure_pools` (which `Cli::with_settings` calls), unless a
 SQLite pool was opened before. Set `sqlite_memory_stats = true` if you read
 `sqlite3_memory_used`. An app that opens SQLite itself before that, or never
 calls `configure_pools`, can build SQLite with
-`LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0` instead.
+`LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0` instead. An app without `Cli`, such as
+[one on actix-web](actix-web.md#step-3-pool-settings-come-first), calls
+`configure_pools` itself before its first `Pool::connect`.
 
 **SQLite reads `"x"` only as a name.** By default SQLite takes a
 double-quoted name that is not a column as the string `'x'`, so a query

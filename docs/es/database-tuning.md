@@ -7,7 +7,9 @@ elige el driver, no tu carga de trabajo, y en la mayoría de despliegues
 en producción son incorrectos en al menos un aspecto.
 
 Esta página explica qué hace cada parámetro, qué falla si lo dejas como
-está, y dónde configurarlo.
+está, y dónde configurarlo. Para el panorama completo (allocator, threads
+workers, middleware, cómo medir), mira
+[Hacer Rustango rápido en axum](speed-tuning.md).
 
 ## Por qué ajustarlo
 
@@ -199,7 +201,9 @@ llama `Cli::with_settings`), salvo que ya se hubiera abierto un pool de
 SQLite. Use `sqlite_memory_stats = true` si lee `sqlite3_memory_used`. Una
 app que abre SQLite por su cuenta antes, o que nunca llama a
 `configure_pools`, puede compilar SQLite con
-`LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0`.
+`LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0`. Una aplicación sin `Cli`, como
+[una en actix-web](actix-web.md#paso-3-primero-los-ajustes-del-pool), llama a
+`configure_pools` ella misma antes de su primer `Pool::connect`.
 
 **SQLite lee `"x"` solo como nombre.** Por defecto, SQLite toma un nombre
 entre comillas dobles que no es una columna como la cadena `'x'`, así que
