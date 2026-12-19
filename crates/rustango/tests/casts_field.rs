@@ -50,3 +50,27 @@ fn cast_wraps_and_derefs_logical_value() {
     assert_eq!(&*c, "hi");
     assert_eq!(c.into_inner(), "hi");
 }
+
+/// The custom cast shown in `docs/models.md`.
+mod custom {
+    use rustango::orm::casts::{Cast, CastError, CastValue};
+
+    pub enum Shout {}
+
+    impl CastValue for Shout {
+        type Value = String;
+        fn to_db(v: &String) -> String {
+            v.to_uppercase()
+        }
+        fn from_db(s: &str) -> Result<String, CastError> {
+            Ok(s.to_owned())
+        }
+    }
+
+    #[test]
+    fn a_custom_cast_converts_to_the_stored_form() {
+        let c: Cast<Shout> = Cast::new("hi".to_owned());
+        assert_eq!(<Shout as CastValue>::to_db(&c), "HI");
+        assert_eq!(Shout::from_db("HI").unwrap(), "HI");
+    }
+}

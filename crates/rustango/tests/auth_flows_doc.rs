@@ -173,3 +173,102 @@ async fn password_reset_rejects_weak_and_tampered() {
     .unwrap_err();
     assert!(matches!(err, AuthFlowError::InvalidSignature));
 }
+
+// ------------------------------------------- the complete single-database flows
+
+/// The "Complete example" section: reset with `_single_use_into`, email
+/// verification and a magic link, all with the `LinkScope::audience` scope.
+#[cfg(feature = "cache")]
+mod complete_example {
+    use super::*;
+    use rustango::auth::flows::{
+        confirm_password_reset_single_use_into, EmailVerification, MagicLink,
+    };
+    use rustango::cache::{BoxedCache, InMemoryCache};
+
+    fn scope(pool: &Pool) -> LinkScope {
+        LinkScope::audience(SingleDb::new(pool), "app")
+    }
+
+    #[tokio::test]
+    async fn reset_link_works_once() {
+        let pool = pool_with_user("OLD").await;
+        let cache: BoxedCache = std::sync::Arc::new(InMemoryCache::new());
+        let url = PasswordReset::issue(
+            &scope(&pool),
+            "https://app.example.com/auth/reset",
+            1,
+            SECRET,
+            Duration::from_secs(3600),
+        );
+        let go = || {
+            confirm_password_reset_single_use_into(
+                LinkTarget::audience(SingleDb::new(&pool), "app"),
+                &url,
+                "a-brand-new-strong-password",
+                SECRET,
+                &cache,
+                "users",
+                "id",
+                "password_hash",
+            )
+        };
+        assert_eq!(go().await.expect("first use"), 1);
+        assert!(stored_hash(&pool, 1).await.starts_with("$argon2"));
+        assert_eq!(go().await.unwrap_err(), AuthFlowError::AlreadyUsed);
+    }
+
+    #[tokio::test]
+    async fn verify_and_magic_link_round_trip() {
+        let pool = pool_with_user("OLD").await;
+        let cache: BoxedCache = std::sync::Arc::new(InMemoryCache::new());
+        let scope = scope(&pool);
+
+        let url = EmailVerification::issue(
+            &scope,
+            "https://app.example.com/auth/verify",
+            7,
+            "ada@example.com",
+            SECRET,
+            Duration::from_secs(86_400),
+        );
+        assert_eq!(
+            EmailVerification::verify_single_use(&scope, &url, SECRET, &cache)
+                .await
+                .unwrap(),
+            (7, "ada@example.com".to_owned())
+        );
+        assert_eq!(
+            EmailVerification::verify_single_use(&scope, &url, SECRET, &cache)
+                .await
+                .unwrap_err(),
+            AuthFlowError::AlreadyUsed
+        );
+
+        let url = MagicLink::issue(
+            &scope,
+            "https://app.example.com/auth/magic",
+            "ada@example.com",
+            SECRET,
+            Duration::from_secs(900),
+        );
+        assert_eq!(
+            MagicLink::verify_single_use(&scope, &url, SECRET, &cache)
+                .await
+                .unwrap(),
+            "ada@example.com"
+        );
+        // A reset link is not a magic link.
+        let reset = PasswordReset::issue(
+            &scope,
+            "https://app.example.com/r",
+            1,
+            SECRET,
+            Duration::from_secs(60),
+        );
+        assert!(matches!(
+            MagicLink::verify(&scope, &reset, SECRET),
+            Err(AuthFlowError::WrongPurpose(_))
+        ));
+    }
+}
