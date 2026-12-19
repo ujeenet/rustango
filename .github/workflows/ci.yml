@@ -794,6 +794,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          # A stale skip would hide the next duplicate. Root only: the
+          # examples share `deny.toml` but pull fewer crates.
+          command-arguments: "-D unmatched-skip"
 
   # The job above runs at the repo root, so it only ever sees the
   # workspace lockfile — `examples/` sits outside `members = ["crates/*"]`
