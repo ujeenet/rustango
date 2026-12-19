@@ -4,6 +4,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.97.2] — 2026-12-19
+
+### Fixed
+
+- `dbmigrate make` (and `make --check`) after `dbmigrate adopt` no longer plans an `extern_table` for a framework table such as `rustango_users` and fails with "already exists" when a model has an FK to it. Adopted checkpoints work as they are; no re-adopt needed.
+
 ## [0.97.1] — 2026-12-18
 
 ### Documentation
