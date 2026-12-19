@@ -248,11 +248,9 @@ impl AccessLogLayer {
 /// in the event and printed in clear text by the span on the same
 /// line.
 ///
-/// The `cfg` gate matches the callers: `Cli::mount_observability`
-/// needs `manage`, `server::Builder` needs `tenancy`. A build with
-/// neither has no caller, and `-D warnings` turns the dead code into
-/// a build failure.
-#[cfg(any(feature = "manage", feature = "tenancy"))]
+/// `server::Builder` mounts it; `Cli` stacks [`observability`] with its
+/// other outer layers instead.
+#[cfg(any(feature = "tenancy", all(test, feature = "manage")))]
 #[must_use]
 pub(crate) fn mount_observability(
     router: Router,
@@ -260,6 +258,29 @@ pub(crate) fn mount_observability(
     redact: Vec<String>,
     request_id: Option<crate::middleware::request_id::RequestIdLayer>,
 ) -> Router {
+    router.layer(observability(access_log, redact, request_id))
+}
+
+/// The three layers of [`mount_observability`], outermost first, to stack
+/// with others under one `Router::layer`.
+#[cfg(any(feature = "manage", feature = "tenancy"))]
+pub(crate) type Observability = tower::layer::util::Stack<
+    crate::middleware::request_id::IdLayer,
+    tower::layer::util::Stack<
+        tower::util::Either<AccessLog, tower::layer::util::Identity>,
+        tower::layer::util::Stack<
+            crate::middleware::tracing_layer::TracingLayer,
+            tower::layer::util::Identity,
+        >,
+    >,
+>;
+
+#[cfg(any(feature = "manage", feature = "tenancy"))]
+pub(crate) fn observability(
+    access_log: Option<AccessLogLayer>,
+    redact: Vec<String>,
+    request_id: Option<crate::middleware::request_id::RequestIdLayer>,
+) -> Observability {
     use crate::middleware::request_id::IdLayer;
     // One arm, not two. The span used to fall back to the default
     // list whenever the access log was off, so `[logging]
@@ -273,7 +294,7 @@ pub(crate) fn mount_observability(
         .option_layer(access_log.map(AccessLog::from))
         // `None` = the default layer; built here so no caller hand-rolls one.
         .layer(IdLayer::from(request_id.unwrap_or_default()));
-    router.layer(stack)
+    stack.into_inner()
 }
 
 /// Adds `.access_log(layer)` to a Router.
@@ -290,7 +311,7 @@ impl<S: Clone + Send + Sync + 'static> AccessLogRouterExt for Router<S> {
 
 /// The tower layer behind [`AccessLogRouterExt::access_log`].
 #[derive(Clone)]
-struct AccessLog {
+pub(crate) struct AccessLog {
     cfg: Arc<AccessLogLayer>,
     names: Arc<crate::secret_keys::SecretNames>,
 }
@@ -315,7 +336,7 @@ impl<S> tower::Layer<S> for AccessLog {
 }
 
 #[derive(Clone)]
-struct AccessLogService<S> {
+pub(crate) struct AccessLogService<S> {
     inner: S,
     log: AccessLog,
 }
@@ -323,7 +344,7 @@ struct AccessLogService<S> {
 type Slot = Arc<std::sync::OnceLock<crate::middleware::tenant_log::TenantLabel>>;
 
 /// The request side of one line, held until the response.
-struct Pending {
+pub(crate) struct Pending {
     log: AccessLog,
     started: Instant,
     method: axum::http::Method,

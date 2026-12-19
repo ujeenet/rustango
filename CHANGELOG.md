@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Performance
+
+- The `Cli` middleware stack makes 51 fewer allocations per request (88 to 37 on `GET /plaintext`) and uses about 10 % less CPU: its layers share two `Router::layer` calls, and the error format, Host check, HTTPS redirect and real-IP layers no longer box per request. Headers, CSP and error bodies are unchanged.
+
 ### Fixed
 
 - Engine v1 on PostgreSQL and SQLite no longer skips a new index whose name another index already holds; the migration fails naming it, as on MySQL.

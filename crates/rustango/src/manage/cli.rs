@@ -4,7 +4,13 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 
+#[cfg(feature = "config")]
+use crate::middleware::gate::GateLayer;
 use axum::Router;
+#[cfg(feature = "config")]
+use tower::layer::util::{Identity, Stack};
+#[cfg(feature = "config")]
+use tower::util::Either;
 
 use super::command::{CommandContext, CommandError};
 use super::workers::{Role, WorkersError};
@@ -2110,14 +2116,21 @@ impl Cli {
         #[cfg(feature = "_http_layers")]
         let api = mount_static_dirs(api, &self.static_dirs);
         // After every route, nested ones included.
-        let api = crate::http::error_format::tag_framework_fallbacks(api);
+        let (api, unmatched) = crate::http::error_format::mark_framework_fallbacks(api);
         #[cfg(feature = "csrf")]
-        let api = match self.csrf_layer() {
-            Some(layer) => api.layer(layer),
-            None => api,
-        };
-        // Inside CORS and the security headers, so a panic's 500 carries them.
-        let api = crate::panic_guard::catch_panics(api);
+        let csrf = self.csrf_layer();
+        #[cfg(not(feature = "csrf"))]
+        let csrf = None::<tower::layer::util::Identity>;
+        // One `Router::layer` for these: axum deep-clones every nested one per
+        // request. The panic guard sits inside CORS and the security headers,
+        // so a panic's 500 carries them. No layer outside reads the pool.
+        let api = api.layer(
+            tower::ServiceBuilder::new()
+                .layer(axum::Extension(pool))
+                .layer(crate::panic_guard::CatchPanicsLayer)
+                .option_layer(csrf)
+                .option_layer(unmatched),
+        );
         #[cfg(feature = "config")]
         let settings = self.settings_for_layers.as_ref();
         // This is the single-database app: the tenant-console routes do not exist.
@@ -2137,18 +2150,20 @@ impl Cli {
         let hp = self.health_endpoints;
         // The error format renders outside every layer that answers an
         // error, so a page wins; inside the request id.
+        #[cfg(not(feature = "config"))]
+        let api = (api, None::<std::convert::Infallible>);
         #[cfg(feature = "config")]
         let api = dress_errors(apply_settings_layers_or_warn(api, settings), settings, hp);
-        let api = crate::http::error_format::render_errors(api, self.resolved_error_format()?);
-        let api = self.mount_observability(api);
-        let api = match self.real_ip.clone() {
-            Some(layer) => {
-                use crate::middleware::real_ip::RealIpRouterExt as _;
-                api.real_ip(layer)
-            }
-            None => api,
-        };
-        Ok(api.layer(axum::Extension(pool)))
+        self.mount_observability(api)
+    }
+
+    /// The router `runserver` serves, for the request-path allocation tests.
+    #[doc(hidden)]
+    pub fn __served_router(
+        mut self,
+        pool: crate::sql::Pool,
+    ) -> Result<Router, Box<dyn std::error::Error>> {
+        self.assemble_app(pool)
     }
 
     /// CSRF, the panic guard and the `[server]`/`[security]` layers the api
@@ -2279,7 +2294,8 @@ impl Cli {
         self.configured_access_log().redact_query_params
     }
 
-    /// The per-request span and the access log.
+    /// The real-IP gate, the per-request span, the access log, the request
+    /// id, the error renderer and the `[security]` outer layers.
     ///
     /// Called from the `assemble_app` serving paths.
     /// `runserver_tenancy` does **not** call this: it hands
@@ -2311,17 +2327,32 @@ impl Cli {
     ///
     /// All three layers need `_http_layers`, which `manage` implies, so
     /// the `api` template's build gets them too.
-    fn mount_observability(&self, api: Router) -> Router {
-        // Delegates: the mount itself lives in one place, shared with
-        // `server::Builder`. The two used to carry near-verbatim copies
-        // of the same three ordering rules and had already drifted into
-        // opposite relative order.
-        crate::middleware::access_log::mount_observability(
-            api,
-            self.access_log_layer(),
-            self.span_redact_params(),
-            self.request_id.clone(),
-        )
+    fn mount_observability(
+        &self,
+        (api, outer): (Router, Outer),
+    ) -> Result<Router, Box<dyn std::error::Error>> {
+        #[cfg(feature = "config")]
+        let outer = OuterLayers::stack(outer);
+        #[cfg(not(feature = "config"))]
+        let outer = outer.map_or(tower::layer::util::Identity::new(), |n| match n {});
+        // One `Router::layer`, outermost first. The span stack itself lives in
+        // one place, shared with `server::Builder`.
+        let stack = tower::ServiceBuilder::new()
+            .option_layer(
+                self.real_ip
+                    .clone()
+                    .map(crate::middleware::gate::GateLayer::new),
+            )
+            .layer(crate::middleware::access_log::observability(
+                self.access_log_layer(),
+                self.span_redact_params(),
+                self.request_id.clone(),
+            ))
+            .layer(crate::http::error_format::RenderErrorsLayer::new(
+                self.resolved_error_format()?,
+            ))
+            .layer(outer);
+        Ok(api.layer(stack))
     }
 
     /// `[logging] access_log = false` turns the request log off.
@@ -3067,6 +3098,33 @@ fn apply_settings_layers(api: Router, s: &crate::config::Settings) -> (Router, O
     (app, outer_layers(&s.security))
 }
 
+/// The `[security]` outer layers the settings produced, if any.
+#[cfg(feature = "config")]
+type Outer = Option<OuterLayers>;
+#[cfg(not(feature = "config"))]
+type Outer = Option<std::convert::Infallible>;
+
+/// [`OuterLayers::stack`]: each step mounted or not.
+#[cfg(feature = "config")]
+type OuterStack = Stack<
+    Either<crate::middleware::security_headers::OwnHeaders, Identity>,
+    Stack<
+        Either<NonceStep, Identity>,
+        Stack<
+            Either<GateLayer<crate::middleware::ssl_redirect::SslRedirectLayer>, Identity>,
+            Stack<
+                Either<GateLayer<crate::middleware::host_validation::AllowedHostsLayer>, Identity>,
+                Identity,
+            >,
+        >,
+    >,
+>;
+
+#[cfg(all(feature = "config", feature = "admin"))]
+type NonceStep = crate::middleware::csp_nonce::NonceLayer;
+#[cfg(all(feature = "config", not(feature = "admin")))]
+type NonceStep = Identity;
+
 /// The `[security]` layers that must wrap every route, the tenant login,
 /// admin and operator console included.
 #[cfg(any(feature = "config", feature = "tenancy"))]
@@ -3079,27 +3137,30 @@ pub(crate) struct OuterLayers {
 
 #[cfg(any(feature = "config", feature = "tenancy"))]
 impl OuterLayers {
-    /// Innermost first: headers, the HTTPS redirect, then the Host
-    /// allowlist, so a bad Host is refused before it is redirected to.
+    /// Outermost first: the Host allowlist, the HTTPS redirect, then the
+    /// headers, so a bad Host is refused before it is redirected to. `None`
+    /// (no settings) mounts none of them.
     #[cfg(feature = "config")]
-    fn apply(self, mut app: Router) -> Router {
-        use crate::middleware::host_validation::AllowedHostsRouterExt as _;
-        use crate::middleware::security_headers::SecurityHeadersRouterExt as _;
-        use crate::middleware::ssl_redirect::SslRedirectRouterExt as _;
-        app = app.security_headers(self.headers);
+    fn stack(outer: Option<Self>) -> OuterStack {
+        let (hosts, ssl, headers) = match outer {
+            Some(o) => (o.allowed_hosts, o.ssl_redirect, Some(o.headers)),
+            None => (None, None, None),
+        };
         // Fills the CSP nonce placeholder; the bundled admin nonces its tags.
         #[cfg(feature = "admin")]
-        {
-            use crate::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
-            app = app.csp_nonce(CspNonceLayer::default());
-        }
-        if let Some(l) = self.ssl_redirect {
-            app = app.ssl_redirect(l);
-        }
-        if let Some(l) = self.allowed_hosts {
-            app = app.allowed_hosts(l);
-        }
-        app
+        let nonce = headers.as_ref().map(|_| {
+            crate::middleware::csp_nonce::NonceLayer::from(
+                crate::middleware::csp_nonce::CspNonceLayer::default(),
+            )
+        });
+        #[cfg(not(feature = "admin"))]
+        let nonce = None::<tower::layer::util::Identity>;
+        tower::ServiceBuilder::new()
+            .option_layer(hosts.map(GateLayer::new))
+            .option_layer(ssl.map(GateLayer::new))
+            .option_layer(nonce)
+            .option_layer(headers.map(crate::middleware::security_headers::OwnHeaders::from))
+            .into_inner()
     }
 
     /// Let `/health` and `/ready` past the Host check and the redirect:
@@ -3129,16 +3190,6 @@ impl OuterLayers {
     }
 }
 
-/// Wrap the single-tenant router in the outer layers, when settings
-/// produced any.
-#[cfg(feature = "config")]
-fn wrap_outer((app, outer): (Router, Option<OuterLayers>)) -> Router {
-    match outer {
-        Some(o) => o.apply(app),
-        None => app,
-    }
-}
-
 /// The settings layers, with `/health` and `/ready` let past the Host check
 /// and the redirect when the server mounts them.
 #[cfg(feature = "config")]
@@ -3156,7 +3207,7 @@ fn exempt_probes_if(
     )
 }
 
-/// [`wrap_outer`] with the `[errors]` pages between the settings layers
+/// The settings layers with the `[errors]` pages between them
 /// and the outer ones: outside the timeout and body limit so their
 /// 408/413 are dressed, inside the security headers so the page gets
 /// the CSP nonce.
@@ -3165,7 +3216,7 @@ fn dress_errors(
     layered: (Router, Option<OuterLayers>),
     settings: Option<&crate::config::Settings>,
     probes: bool,
-) -> Router {
+) -> (Router, Option<OuterLayers>) {
     let (app, outer) = exempt_probes_if(probes, layered);
     #[cfg(feature = "template_views")]
     let app = match settings.and_then(crate::http::error_pages::ErrorPagesLayer::from_settings) {
@@ -3177,7 +3228,7 @@ fn dress_errors(
     };
     #[cfg(not(feature = "template_views"))]
     let _ = settings;
-    wrap_outer((app, outer))
+    (app, outer)
 }
 
 #[cfg(feature = "config")]
