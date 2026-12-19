@@ -2,50 +2,34 @@
 //!
 //! With them on, every SQLite allocation and free takes one process-wide
 //! mutex; under load every connection's worker thread and every row drop
-//! queue on it. An app that opens SQLite itself before rustango's boot can
+//! queue on it. An app that opens SQLite itself before rustango does can
 //! build SQLite with `LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0` instead,
 //! which needs no runtime call.
 
 use std::ffi::c_int;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
-/// What the boot call did.
+/// What the first call did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MemStats {
     /// Turned off.
     Off,
     /// Kept on by the setting.
     On,
-    /// rustango had opened SQLite already: not touched.
-    Skipped,
     /// SQLite was already initialized (`SQLITE_MISUSE`): left as it was.
     AlreadyStarted,
 }
 
 static STATE: OnceLock<MemStats> = OnceLock::new();
 
-/// Set once rustango builds SQLite options: from then on a connection may be open.
-static SQLITE_USED: AtomicBool = AtomicBool::new(false);
-
-/// Note that rustango is about to open SQLite.
-pub(crate) fn note_sqlite_used() {
-    SQLITE_USED.store(true, Ordering::Release);
-}
-
-/// Apply the setting once, at boot ([`crate::sql::configure_pools`]).
-pub(crate) fn configure_at_boot(keep_stats: bool) -> MemStats {
+/// Apply the setting once: at [`crate::sql::configure_pools`] or at
+/// rustango's first SQLite open, whichever comes first.
+pub(crate) fn apply_once(keep_stats: bool) -> MemStats {
     *STATE.get_or_init(|| {
-        if SQLITE_USED.load(Ordering::Acquire) {
-            tracing::debug!(
-                target: "rustango::sql",
-                "a SQLite pool was opened before configure_pools; memory statistics left on"
-            );
-            return MemStats::Skipped;
-        }
-        // SAFETY: configure_pools runs at boot, before the app uses SQLite (its
-        // documented contract), and rustango has opened no SQLite connection yet
-        // (checked above), so no other thread is inside SQLite.
+        // SAFETY: every rustango SQLite open calls this first, and `get_or_init`
+        // holds other callers until it returns, so no rustango thread is inside
+        // SQLite. An app that uses
+        // SQLite on its own threads first gets `SQLITE_MISUSE` (left as is).
         unsafe { configure(keep_stats) }
     })
 }
@@ -71,7 +55,7 @@ unsafe fn configure(keep_stats: bool) -> MemStats {
             tracing::debug!(
                 target: "rustango::sql",
                 rc,
-                "SQLite was initialized before configure_pools; memory statistics left as they were"
+                "SQLite was initialized before rustango opened it; memory statistics left as they were"
             );
             MemStats::AlreadyStarted
         }
@@ -80,7 +64,7 @@ unsafe fn configure(keep_stats: bool) -> MemStats {
 
 #[cfg(test)]
 mod tests {
-    use super::{configure_at_boot, MemStats, STATE};
+    use super::{MemStats, STATE};
 
     /// Most bytes SQLite counted in use so far: stays 0 while the statistics are off.
     fn memory_highwater() -> i64 {
@@ -110,25 +94,28 @@ mod tests {
             return;
         }
         use_sqlite().await;
+        assert_off();
+    }
+
+    /// A pool opened without `configure_pools` gets the default too.
+    #[tokio::test]
+    async fn a_pool_opened_before_boot_turns_them_off() {
+        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_master")
+            .fetch_one(pool.as_sqlite().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
+        assert_off();
+    }
+
+    fn assert_off() {
         match STATE.get() {
             Some(MemStats::AlreadyStarted) => {}
             state => {
-                assert_eq!(
-                    state,
-                    Some(&MemStats::Off),
-                    "configure_pools did not set it"
-                );
+                assert_eq!(state, Some(&MemStats::Off), "the setting was not applied");
                 assert_eq!(memory_highwater(), 0, "SQLite still counts its memory");
             }
-        }
-    }
-
-    /// A pool opened before boot config: the call is skipped, never raced.
-    #[tokio::test]
-    async fn a_pool_opened_before_boot_skips_the_call() {
-        use_sqlite().await;
-        if crate::sql::configure_pools(crate::sql::PoolTuning::default()) {
-            assert_eq!(configure_at_boot(false), MemStats::Skipped);
         }
     }
 }
