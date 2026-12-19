@@ -12,6 +12,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - New page "Coming from Laravel" (all locales): each Laravel concept next to its Rustango one; linked from the getting-started and why-rustango pages.
 - Migrations page (all locales): engine v1 on PostgreSQL drops a referenced table with `CASCADE` and loses a project table's foreign key without a warning; use engine v2 or drop that foreign key first.
+- Testing page (all locales): a complete `test_pool()` (in-memory SQLite plus `apply_all`) and a signed-in test for a single-database app; getting-started Step 16 uses it instead of the development database.
+- Getting started (all locales): Step 15 shows the whole `main.rs` with the commented `with_trusted_proxies` line explained; Step 18 deploys the built binary, the generated Dockerfile or a systemd unit instead of `cargo run` on the server; the SQLite note covers `cargo test`.
+- HTML views page (all locales): a single-database section (where the pool and Tera come from, `templates/`, the `main.rs` mount, a hand-written create handler with the signed-in author), and a pager that keeps search and filters through `prev_page_url` / `next_page_url`.
 
 ## [0.97.0] — 2026-12-18
 
