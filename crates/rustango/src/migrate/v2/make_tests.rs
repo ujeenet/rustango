@@ -347,6 +347,47 @@ fn after_adopt_a_framework_fk_plans_nothing() {
     }
 }
 
+/// An FK to another column of a declared extern adds just that column, and
+/// the chain then loads and plans nothing more.
+#[test]
+fn a_new_fk_column_widens_a_declared_extern() {
+    let note = |also: bool| -> SchemaSnapshot {
+        let fk = |col: &str, ty: &str, on: &str| {
+            field(
+                col,
+                ty,
+                json!({"max_length": 100, "fk": {"kind": "fk", "to": "rustango_users",
+                    "on": on, "on_delete": "CASCADE"}}),
+            )
+        };
+        let mut fields = vec![id(), fk("owner_id", "i64", "id")];
+        fields.extend(also.then(|| fk("owner_name", "string", "username")));
+        serde_json::from_value(json!({"tables": [
+            {"name": "mk_note", "model": "MkNote", "fields": fields},
+        ]}))
+        .unwrap()
+    };
+    for b in [Backend::Postgres, Backend::Mysql, Backend::Sqlite] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        let opts = MakeOptions {
+            backends: vec![b],
+            ..MakeOptions::default()
+        };
+        make(&dir, &dir, &note(false), &opts).unwrap().unwrap();
+        let made = make(&dir, &dir, &note(true), &opts).unwrap().unwrap();
+        assert!(
+            made.lines
+                .iter()
+                .any(|l| l == "+ extern_table rustango_users (username)"),
+            "{b:?}: {:?}",
+            made.lines
+        );
+        let again = make(&dir, &dir, &note(true), &opts).unwrap();
+        assert!(again.is_none(), "{b:?}: {:?}", again.map(|m| m.lines));
+    }
+}
+
 /// The reported shape: SQLite, database-mode tenancy, a tenant model with
 /// an FK to `rustango_users`.
 #[test]

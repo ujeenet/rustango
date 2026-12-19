@@ -109,14 +109,14 @@ project and name the `dbmigrate` verb to use.
 | `sqlmigrate <name>` | Print the SQL a migration would run, without running it |
 | `forget-pending <name>` | Delete an un-applied migration JSON no later file builds on |
 | `add-data-op --sql <SQL> [--reverse-sql <SQL>] [--scope <s>]` | Append a hand-written data operation |
-| `inspectdb [--schema <s>] [--table <t>]` | Read a live schema and emit `#[derive(Model)]` source |
+| `inspectdb [--schema <s>] [--table <t>] [--crate <name>]` | Read a live schema and emit `#[derive(Model)]` source. `--crate <name>` renames the framework crate in the emitted `use` lines. |
 
 ### Data
 
 | Verb | What it does |
 |---|---|
-| `dumpdata` | Export rows as JSON fixtures. Floats keep every bit; a JSON column holding JSON `null` is written `{"$json": null}`, apart from SQL NULL (`null`) |
-| `loaddata <fixture.json> [--fail-fast]` | Load JSON fixtures back in. A failed or partial load is not rolled back |
+| `dumpdata [--model <name>]... [--exclude <name>]... [--indent <N>] [--output <file>]` | Export rows as JSON fixtures. Floats keep every bit; a JSON column holding JSON `null` is written `{"$json": null}`, apart from SQL NULL (`null`). `--model` and `--exclude` take `app.Model` or a bare model name and can repeat. `--indent 0` writes one line (default 2). `--output` writes UTF-8 to a file. With tenancy, `--tenant <slug>` picks one tenant's models; without it you get the registry's. |
+| `loaddata <fixture.json> [--fail-fast]` | Load JSON fixtures back in. A failed or partial load is not rolled back. With tenancy, `--tenant <slug>` loads into that tenant; without it the registry's models are loaded. |
 | `flush [--yes] [--app <label>] [--model <name>]` | Wipe every model table; the flags limit the set. Unmanaged models and views are skipped. Postgres uses `TRUNCATE … RESTART IDENTITY` and fails if a table outside the filter references a target (an `ON DELETE CASCADE` link from it still empties it on MySQL / SQLite); MySQL / SQLite delete rows in one transaction, children first, and keep id counters. A tenancy project needs `--tenant <slug>` and clears only that tenant |
 | `prune [--model <name>] [--except <name>] [--pretend]` | Streaming bulk delete; `--pretend` reports without deleting |
 | `db:dump` / `db:restore` / `db:info` | PostgreSQL dump (`pg_dump`) / restore (`psql`) / show the configured database |
@@ -137,7 +137,7 @@ project and name the `dbmigrate` verb to use.
 |---|---|
 | `createcachetable` / `create-cache-table` `[--table <name>]` | Create the cache table (and the session table when sessions go to the DB) |
 | `clear-cache [--table <name>]` / `clearsessions` | Empty it; returns the number of rows deleted. With no table yet, reports that nothing needs clearing |
-| `sendtestemail --to <addr>` | Send a fixed test email through the configured backend |
+| `sendtestemail --to <addr> [--from <addr>] [--subject <text>]` | Send a fixed test email through the configured backend. `--from` defaults to `[mail] from_address`, `--subject` to `rustango: test email`. |
 
 The two cache verbs need the `cache` feature; without it they are left out of `--help` and say so when run.
 
@@ -155,7 +155,7 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 | `showmodels [--format plain\|json] [--app <label>]` | Every registered model, sorted for deterministic output |
 | `showurls [--format plain\|json]` | Every named route, sorted |
 | `check [--deploy]` | Health checks, model changes no migration holds, and migrations not yet applied; `--deploy` adds the production audits |
-| `create-admin` | Bootstrap an `AdminUser` row for projects using `admin::Builder::with_session_auth`. **Not** tenancy-gated — it takes a plain `&Pool` and writes `rustango_admin_users`, creating the table if absent. The only way to get a first admin login on a non-tenancy project |
+| `create-admin` | Bootstrap an `AdminUser` row for projects using `admin::Builder::with_session_auth`. **Not** tenancy-gated — it takes a plain `&Pool` and writes `rustango_admin_users`, creating the table if absent. The only way to get a first admin login on a non-tenancy project. Set the password with `--password <p>`, `--password-stdin` (keeps it out of shell history) or `--generate`, or get a prompt. `--skip-validation` skips the strength rules; `--superuser` makes a superuser. |
 | `reset-password <username>` / `change-password <username>` | Set a single-database admin user's password; `change-password` checks the current one first. Same password flags as `create-admin` |
 | `set-admin-active <username> --on\|--off` | Turn an admin user off (their sessions end) or back on |
 | `reset-admin-totp <username>` | Remove an admin user's two-factor device after a lost phone. Audited with source `cli` |
@@ -169,7 +169,7 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 
 | Verb | What it does |
 |---|---|
-| `create-superuser` / `set-superuser` | Create a superuser, or promote an existing user |
+| `create-superuser <slug> <username>` / `set-superuser <slug> <username> [--on\|--off]` | Create a superuser, or promote an existing user. `--off` demotes the user; `--on` is the default. |
 | `create-user` / `create-operator` | Create a tenant user or an operator |
 | `reset-password` / `change-password` | Tenant-user password recovery. `change-password` takes the current password from `--current-stdin` or `RUSTANGO_CURRENT_PASSWORD` off a terminal; `--current` in argv warns |
 | `set-password-link <slug> <username>` | Print a single-use link for the user to set their own password |
@@ -192,7 +192,7 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 | `check-tenants` / `repair-tenant <slug> [--storage-mode <m>] [--backend <b>]` | List registry rows whose storage mode or backend cannot be read / rewrite one of those values (moves no data) |
 | `drop-tenant` / `purge-tenant` | Deactivate (reversible) / destroy (not) |
 | `migrate-tenants` / `migrate-registry` | Engine v1: apply migrations across tenants, or to the registry. On engine v2, `dbmigrate apply` does both |
-| `migrate-tenant-storage <slug> --to schema\|database` | Move a tenant between storage modes |
+| `migrate-tenant-storage <slug> --to schema\|database [--database-url <s>] [--schema-name <s>] [--allow-extension <name>]... [--drain-secs <n>] [--dry-run]` | Move a tenant between storage modes. Postgres only. See [`migrate-tenant-storage`](#migrate-tenant-storage). |
 | `add-host` / `remove-host` / `list-hosts` / `set-host-enabled` | Host routing |
 | `add-db-server` / `edit-db-server` / `list-db-servers` / `test-db-server` / `remove-db-server` | Saved database servers |
 | `test-tenant-connection` | Verify a tenant's database is reachable |
@@ -1044,6 +1044,12 @@ registry-scoped tables you define. Tenant tables are untouched.
 cargo run -- migrate-registry
 ```
 
+`--dry-run` shows the SQL that would run and changes nothing.
+
+```bash
+cargo run -- migrate-registry --dry-run
+```
+
 ### `migrate-tenants`
 
 Engine v1 only; on engine v2, `dbmigrate apply` migrates every tenant,
@@ -1333,6 +1339,24 @@ of its own, so it cannot be removed here — change it with
 deliberately no `rename-host`: remove and add instead, so the change
 reaches other running pods.
 
+### `migrate-tenant-storage`
+
+Moves one tenant between a schema in the shared database and a database of its own. Think of moving house: the boxes go first and the old flat stays until you hand back the keys. It is Postgres only and shells out to `pg_dump` and `psql`, so both must be on `PATH`.
+
+```bash
+cargo run -- migrate-tenant-storage acme --to database --database-url "$NEW_DB_URL" --dry-run
+```
+
+| Flag | What it does |
+|---|---|
+| `--database-url <s>` | The target database. Needed with `--to database`, refused with `--to schema`. It must exist already |
+| `--schema-name <s>` | The new schema's name. Only with `--to schema` |
+| `--allow-extension <name>` | Let the move create this untrusted extension. Repeat it for more |
+| `--drain-secs <n>` | Seconds to wait after switching the tenant off, so servers stop writing. Default: the tenant cache lifetime |
+| `--dry-run` | Check everything and print the plan. Nothing changes |
+
+The tenant is switched off during the move and comes back on when it ends, fails or is cancelled. If the process dies, run `edit-tenant <slug> --activate`. The old schema or database is **not** dropped: do that by hand once the new side is healthy.
+
 ### Database servers
 
 Save a database server's admin login once, so tenant databases can be
@@ -1348,7 +1372,7 @@ cargo run -- remove-db-server main
 
 | Verb | What it does |
 |---|---|
-| `add-db-server <name> --host <h> [--port <n>] --user <u> [--tls <mode>] [--maintenance-db <db>]` | Save a server. SQLite: `--sqlite-dir <dir>` instead |
+| `add-db-server <name> --host <h> [--port <n>] --user <u> [--tls <mode>] [--maintenance-db <db>] [--inactive]` | Save a server. SQLite: `--sqlite-dir <dir>` instead. `--inactive` saves it switched off. |
 | `list-db-servers` | Every saved server, without secrets |
 | `test-db-server <name>` | Log in and list the version and the admin login's rights, one line each; fails naming what is missing and the `GRANT` to run |
 | `edit-db-server <name> [same flags] [--prompt-password \| --clear-password] [--on\|--off]` | Change a server; `none` clears `--tls` or `--maintenance-db` |

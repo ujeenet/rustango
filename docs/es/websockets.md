@@ -137,7 +137,7 @@ lentos; `ws_handler` ejecuta una conexión hasta que el cliente se desconecta.
 
 ```rust
 use std::time::Duration;
-use axum::{extract::{State, WebSocketUpgrade}, response::Response, routing::get, Router};
+use axum::{extract::{State, WebSocketUpgrade}, http::HeaderMap, response::Response, routing::get, Router};
 use rustango::{server::shutdown::Shutdown, http::sse::EventBus, http::ws::WsHub};
 use serde::{Serialize, Deserialize};
 
@@ -150,10 +150,11 @@ let hub = WsHub::new(bus).keepalive(Duration::from_secs(20));
 async fn ws_route(
     ws: WebSocketUpgrade,
     shutdown: Shutdown,
+    headers: HeaderMap,
     State(hub): State<WsHub<Tick>>,
 ) -> Response {
-    // Caps the frame reader at `max_message_bytes` before buffering.
-    hub.upgrade(ws, shutdown)
+    // Rechaza un `Origin` ajeno; limita el lector de tramas a `max_message_bytes`.
+    hub.upgrade(ws, shutdown, &headers)
 }
 
 let app = Router::new()
@@ -177,6 +178,9 @@ ws.onmessage = (e) => { const t = JSON.parse(e.data); console.log('tick', t.valu
 | `.on_message(fn(&str) -> Option<String>)` | ninguno | maneja texto cliente→servidor; devuelve `Some(reply)` para responder con eco **solo a ese cliente** (llama a `hub.broadcast(..)` para la difusión) |
 | `.max_message_bytes(n)` | 1 MiB | cierra la conexión con el código 1009 (demasiado grande) si un mensaje del cliente excede esto |
 | `.max_connections(n)` | ninguno | sockets abiertos como máximo; por encima `upgrade` responde 503 |
+| `.trusted_origins([..])` | ninguno | orígenes, además del host propio de la petición, que pueden abrir un socket |
+
+Cada socket abierto también ocupa una de las plazas `RUSTANGO_MAX_CONNECTIONS` del servidor hasta que se cierra.
 
 **Los consumidores lentos** no se descartan en silencio: a un cliente rezagado se le indica que
 se perdió `n` mensajes para que pueda resincronizarse o continuar: recibe el frame
@@ -270,6 +274,8 @@ bus.publish(&user.id, &notification).await?;      // any process
   proceso (es `Clone`), no uno por petición.
 
 ## Auth y multi-inquilino
+
+Un navegador envía cookies en un handshake WebSocket de origen cruzado y la capa CSRF se salta un GET, así que `WsHub::upgrade` comprueba el `Origin` por sí mismo: debe ser el host propio de la petición o estar en `.trusted_origins(..)` (misma sintaxis que `csrf_trusted_origins`, incluido `https://*.example.com`); si no, `403`. Un cliente que no envía `Origin` (no es un navegador) pasa. Un `on_upgrade` escrito a mano no tiene esa comprobación: haz lo mismo allí.
 
 Las rutas SSE/WS son rutas axum ordinarias — superpón tu auth habitual sobre ellas
 (sesión, [JWT](auth-jwt-api.md), [clave de API](auth-api-keys.md)) exactamente como lo

@@ -33,6 +33,7 @@ sin salir del proceso.
 - [Enviar JSON, cabeceras y cuerpos](#enviar-json-cabeceras-y-cuerpos)
 - [Probar una API real](#probar-una-api-real)
 - [Pruebas de base de datos con reversión](#pruebas-de-base-de-datos-con-reversión)
+- [Sembrar datos con fixtures](#sembrar-datos-con-fixtures)
 - [Suites en vivo, y por qué una ejecución en verde puede no probar nada](#suites-en-vivo-y-por-qué-una-ejecución-en-verde-puede-no-probar-nada)
 - [Ayudantes de aserción de respuesta](#ayudantes-de-aserción-de-respuesta)
 - [Véase también](#véase-también)
@@ -289,6 +290,26 @@ vaciado.
 | `testkit::settings` (`config`) | `with_overridden(settings, future)`: `Settings::load` devuelve `settings` dentro del future |
 | `testkit::filter` | `tags!("slow")` al inicio de una prueba; `RUSTANGO_TEST_TAGS` / `RUSTANGO_TEST_EXCLUDE_TAGS` eligen qué corre |
 | `testkit::sql` (`testkit`) | `query`, `query_as`, `query_scalar`, `raw_sql`: sqlx crudo sobre texto SQL construido en tiempo de ejecución, que sqlx 0.9 rechaza sin `AssertSqlSafe`. Solo para pruebas; mantén los valores en binds |
+
+---
+
+## Sembrar datos con fixtures
+
+Un fixture es un archivo JSON con filas que se meten en una tabla antes de un test, como poner las sillas antes de una reunión. Es un array de objetos, uno por fila.
+
+```rust
+use rustango::orm::fixtures::{load_all, Fixture};
+
+let users = Fixture::new("users").from_file("fixtures/users.json")?;
+let posts = Fixture::new("posts").from_value(serde_json::json!([
+    {"title": "Hello", "author_id": 1}
+]))?;
+
+// Parents first, so foreign keys hold. Returns the number of rows inserted.
+let n = load_all(&[("rustango_users", &users), ("blog_post", &posts)], &pool).await?;
+```
+
+`load_into(table, &pool)` carga un solo fixture. Todas las filas de un fixture entran en una transacción. Cuando un modelo registrado es dueño de la tabla, las claves deben ser sus campos y los valores se tipan a partir de ellos; los valores siempre se enlazan como parámetros, nunca se pegan en el SQL. Este no es el formato de los verbos `dumpdata` y `loaddata`, que envuelven cada fila como `{"model", "pk", "fields"}`; véase [manage](manage.md).
 
 ---
 

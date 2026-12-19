@@ -784,6 +784,25 @@ für sehr große Tabellen. `?cursor=<token>&page_size=20`:
 
 `page_size` / `limit` werden auf `max_page_size` begrenzt (Default 100).
 
+### Seiten von Hand blättern
+
+Ein handgeschriebener Endpunkt oder eine HTML-Liste kann dieselben Helfer nutzen wie das ViewSet. `Paginator` kennt nur Zahlen, nie Zeilen: Du gibst ihm die Zeilenzahl und die Seitengröße und führst die Abfrage selbst mit dem `limit` und `offset` aus, die er berechnet. Eine zu kleine oder zu große Seitenzahl wird begrenzt, ein schlechtes `?page=` gibt also nie einen Fehler.
+
+```rust
+use rustango::api::pagination::{LinkHeaderBuilder, PageInfo, Paginator};
+
+let paginator = Paginator::new(137, 20);             // 137 rows, 20 per page: 7 pages
+let page = paginator.get_page(2);
+let (limit, offset) = (page.limit(), page.offset()); // 20 and 20
+
+// A `Link` header with first, prev, next and last, ready for an API response.
+let link = LinkHeaderBuilder::new("/api/posts")
+    .with_page_info(PageInfo::new(2, 7))
+    .build();
+```
+
+Für eine HTML-Seitenleiste liefert `paginator.get_elided_page_range(page.number, 3, 2)` die Marken für `1 2 … 11 12 13 … 49 50`. Für eine sehr große Tabelle blättert `CursorPaginator` nach einem Schlüssel statt nach einem Offset; das `WHERE` schreibst du selbst.
+
 ---
 
 ## Validierung

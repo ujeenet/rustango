@@ -11,7 +11,7 @@
 //! * **RFC 850**, obsolete: `"Sunday, 06-Nov-94 08:49:37 GMT"`
 //! * **ANSI C asctime()**, no zone: `"Sun Nov  6 08:49:37 1994"`
 //!
-//! ```ignore
+//! ```
 //! use rustango::text::http_date::{http_date, parse_http_date};
 //!
 //! // Format current epoch seconds as IMF-fixdate.
@@ -49,7 +49,7 @@ pub fn http_date(secs: u64) -> String {
 /// A two-digit RFC 850 year follows chrono's split: `00..=68` is
 /// 2000-2068 and `69..=99` is 1969-1999.
 ///
-/// ```ignore
+/// ```
 /// use rustango::text::http_date::parse_http_date;
 /// assert_eq!(parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT"), Some(784111777));
 /// assert!(parse_http_date("not a date").is_none());

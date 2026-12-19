@@ -403,6 +403,9 @@ columns you use (`unique: true` when an FK targets it) and `unique_sets` lists m
 `system` for the framework's tables, which `make` declares for you. A file may write rows of such a table but not
 create, alter, drop or rename it (`MV2-E034`).
 
+Need one more column of the same table later? Write a second `extern_table` with just that column; `make` does the same.
+It only adds. If it gives a known column another type, or the table another `schema` or `owner`, the file is refused.
+
 ## Ops not enabled
 
 `alter_check`, `rename_constraint`, `add_exclusion`, `drop_exclusion`, `create_m2m`, `drop_m2m` and `verify` are

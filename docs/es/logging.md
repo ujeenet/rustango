@@ -39,9 +39,29 @@ cómo distinguir el tráfico de un inquilino del de otro.
 - [Escribir a un fichero](#escribir-a-un-fichero)
 - [El log de acceso](#el-log-de-acceso)
 - [¿De qué inquilino era?](#de-qué-inquilino-era)
+- [Métricas para Prometheus](#métricas-para-prometheus)
 - [Spans de petición y OpenTelemetry](#spans-de-petición-y-opentelemetry)
 - [Logging en los tests](#logging-en-los-tests)
 - [No sale nada](#no-sale-nada)
+
+---
+
+## Métricas para Prometheus
+
+Prometheus es una herramienta que visita una página de números cada pocos segundos y dibuja gráficas con ellos. `MetricsRegistry` reúne contadores (números que solo suben) e histogramas (cuánto tardó algo), y `metrics_router` los sirve en `/metrics`.
+
+```rust
+use rustango::auth::access::RouteAccess;
+use rustango::metrics::{metrics_router, MetricsRegistry};
+
+let reg = MetricsRegistry::new();
+let app = axum::Router::new().merge(metrics_router(reg.clone(), RouteAccess::allow_anonymous()));
+
+reg.counter("http_requests_total", &[("path", "/api/posts"), ("status", "200")]).inc();
+reg.histogram("http_request_duration_seconds", &[("path", "/api/posts")]).observe(0.024);
+```
+
+Debes decir quién puede leer `/metrics`. `RouteAccess::allow_anonymous()` deja entrar a cualquiera que llegue al puerto, así que sírvelo en un puerto interno; `RouteAccess::superuser()` (con `tenancy`) exige un superusuario con sesión. Los buckets del histograma van de 5 ms a 10 s. No hay gauges que bajen ni summaries: calcula los cuantiles en Prometheus. `metrics_router` necesita la feature `admin`.
 
 ---
 
@@ -425,6 +445,17 @@ también dentro de una clave unida (`secretary` contiene `secret`); una lista pr
 enmascara igual. Esto cubre **solo las cadenas de consulta**;
 para el resto, ver
 [security.md](security.md#mantener-los-secretos-fuera-de-tus-registros).
+
+### Enmascarar más parámetros de consulta desde los ajustes
+
+¿Tu app pasa `?ref=abc` y quieres ocultarlo también? Añade el nombre a `[audit]` en vez de cambiar código:
+
+```toml
+[audit]
+redact_query_params = ["ref", "invite"]
+```
+
+Estos nombres se suman a la lista incorporada, nunca la reemplazan. Pasa los ajustes cargados a la capa con `AccessLogLayer::default().with_audit_settings(&settings.audit)`. El `url.query` del span de la petición usa la misma lista.
 
 ## ¿De qué inquilino era?
 

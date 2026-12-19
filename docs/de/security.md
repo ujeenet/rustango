@@ -83,6 +83,23 @@ let app = router.security_headers(SecurityHeadersLayer::strict());
 
 Zwei weitere Layer gehören hierher. `host_validation::AllowedHostsLayer::new(["example.com", ".example.com"])` beantwortet eine Anfrage, deren `Host` nicht in der Liste steht, mit `400` (`.example.com` deckt auch die Subdomains ab). `ssl_redirect::SslRedirectLayer::new()` beantwortet reines HTTP mit einem `301` auf HTTPS; hinter einem Proxy, der TLS terminiert, ergänze `.proxy_ssl_header("X-Forwarded-Proto", "https")`, sonst leitet er im Kreis um.
 
+### HTTPS-Weiterleitung hinter einem Proxy
+
+Die meisten Apps stehen hinter einem Load Balancer, der TLS (den HTTPS-Teil) beendet. Die App sieht nur einfaches HTTP und braucht einen Hinweis, was der Nutzer wirklich benutzt hat. Mit dem `Cli` binden drei Einstellungen die Weiterleitung für dich ein. Sie ist standardmäßig aus.
+
+```toml
+[security]
+secure_ssl_redirect = true
+secure_proxy_ssl_header = ["X-Forwarded-Proto", "https"]
+secure_redirect_exempt = ["/health"]
+```
+
+- `secure_ssl_redirect` schaltet die Weiterleitung ein.
+- `secure_proxy_ssl_header` ist der Header, den der Proxy setzt, und der Wert, den er bei einer HTTPS-Anfrage enthält. Es braucht genau zwei Einträge: Name, dann Wert. Jede andere Länge wird ignoriert.
+- `secure_redirect_exempt` listet Pfadpräfixe, die bei einfachem HTTP bleiben, etwa ein Health-Check, den der Load Balancer aufruft.
+
+Fehlt das Header-Paar hinter einem Proxy, sieht jede Anfrage wie HTTP aus, und die App schickt den Nutzer endlos zu HTTPS. Eine höfliche Schleife, aber trotzdem eine Schleife.
+
 ### Benutzerdefinierte CSP
 
 ```rust

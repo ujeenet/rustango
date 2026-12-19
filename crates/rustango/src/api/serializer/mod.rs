@@ -720,7 +720,7 @@ pub async fn check_unique_together<E: crate::sql::ReusableExecutor>(
 /// themselves. Anything else falls back to its debug form, which is
 /// rare: almost every key is an integer, a UUID or a string.
 ///
-/// ```ignore
+/// ```
 /// use rustango::core::SqlValue;
 /// let url = rustango::api::serializer::hyperlink_url("/api/posts/{pk}", &SqlValue::I64(42));
 /// assert_eq!(url, "/api/posts/42");

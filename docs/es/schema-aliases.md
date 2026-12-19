@@ -99,6 +99,10 @@ una vez por nombre de base de datos y se guardan en caché.
   conexiones simples y `CurrentTask` dentro de `fut` usan `names`.
 - `rustango::sql::compile_with_names(names, || dialect.compile_select(&q))`
   compila una sentencia con `names`, para SQL que ejecutas tú.
+- `tenant_schema` acepta cualquier `SchemaSource`: un pool, una transacción, un
+  extractor de tenant, `SchemaNames` o `CurrentTask`. `source.own_name()` es el
+  nombre de la base de datos propia del tenant (Postgres en modo schema: su
+  schema), o `None` si la fuente no es de un tenant.
 - `SchemaNames::mapped(tenant, [(logical, physical)])` construye nombres a
   mano; `names.physical(logical)` lee uno.
 - Una regla construida en código:

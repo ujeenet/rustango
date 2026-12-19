@@ -39,6 +39,7 @@ Chaque type de vue (`ListView`, `DetailView`, `CreateView`, `UpdateView`,
 - [Mono-locataire vs multi-locataire](#mono-locataire-vs-multi-locataire)
 - [Servir un modèle des deux façons](#servir-un-modèle-des-deux-façons)
 - [Pages d'erreur](#pages-derreur)
+- [Aides pour les pages : messages flash, CSV et fichiers SEO](#aides-pour-les-pages--messages-flash-csv-et-fichiers-seo)
 - [Voir aussi](#voir-aussi)
 
 ---
@@ -902,6 +903,101 @@ Une app qui avait son propre middleware `error_pages` peut supprimer :
 
 Gardez `templates/error.html` comme `templates/errors/default.html` et l'alerte
 htmx comme `templates/errors/partial.html` ; les clés du contexte sont les mêmes.
+
+---
+
+## Aides pour les pages : messages flash, CSV et fichiers SEO
+
+De petites briques dont la plupart des sites ont besoin tôt ou tard. Chacune est une simple fonction ou une couche que vous branchez ; rien n'est monté pour vous.
+
+### Messages flash
+
+Un message flash est une note qui ne s'affiche qu'une fois, comme « Enregistré. » Le handler la range dans un cookie signé et redirige ; la page suivante la lit et l'efface. Grâce à la signature, un visiteur ne peut pas écrire la sienne.
+
+```rust
+use rustango::http::messages;
+
+const SECRET: &[u8] = b"load this from your secret store";
+
+// After a save: stage the message and redirect, in one call.
+async fn save(headers: axum::http::HeaderMap) -> axum::response::Response {
+    messages::redirect_with_success(SECRET, &headers, "Saved.", "/items")
+}
+```
+
+`redirect_with_info`, `redirect_with_warning` et `redirect_with_error` font la même chose à d'autres niveaux. Sur la page qui les affiche, `stamp_into_context(SECRET, &headers, &mut ctx)` met une liste `messages` dans le contexte Tera et renvoie le cookie qui l'efface. Renvoyez ce cookie, sinon les notes s'affichent deux fois :
+
+```html
+{% for msg in messages %}
+  <div class="message message--{{ msg.level }}">{{ msg.body }}</div>
+{% endfor %}
+```
+
+Le cookie est `HttpOnly` et `SameSite=Lax`, mais pas `Secure`. Gardez les secrets hors du texte du message et terminez TLS devant l'app.
+
+### Téléchargements CSV
+
+`CsvResponse` fait afficher au navigateur la boîte « Enregistrer sous ». Construisez le corps avec `csv_from_json_rows`, qui met les champs entre guillemets et neutralise aussi les cellules qui commencent par `=`, `+`, `-` ou `@`, pour qu'un tableur ne les exécute pas comme des formules.
+
+```rust
+use rustango::http::csv_response::CsvResponse;
+use rustango::text::csv::csv_from_json_rows;
+use serde_json::json;
+
+async fn export() -> CsvResponse {
+    let rows = vec![json!({"id": 1, "name": "Alice"}), json!({"id": 2, "name": "Bob, Jr."})];
+    CsvResponse::new(csv_from_json_rows(&["id", "name"], &rows)).filename("users.csv")
+}
+```
+
+`.inline()` affiche plutôt le fichier dans le navigateur. `CsvResponse` demande la feature `admin` ; `CsvWriter` (`headers`, `row`) est toujours là.
+
+### Sitemaps et flux
+
+Ces deux-là ne construisent que le texte XML. Vous ajoutez la route et fixez le `Content-Type` (`application/xml` pour un sitemap, `application/rss+xml` ou `application/atom+xml` pour un flux).
+
+```rust
+use rustango::templates::sitemaps::{render_sitemap, ChangeFreq, SitemapEntry};
+use rustango::templates::syndication::{render_rss, Feed, FeedItem};
+
+let sitemap = render_sitemap(&vec![
+    SitemapEntry::new("https://example.com/articles/hello")
+        .with_changefreq(ChangeFreq::Weekly)
+        .with_priority(0.8),
+]);
+
+let feed = Feed {
+    title: "Example blog".into(),
+    link: "https://example.com/".into(),
+    description: "Latest articles.".into(),
+    language: Some("en".into()),
+    last_build_date: None,
+    items: vec![FeedItem::new("Hello", "https://example.com/articles/hello")],
+};
+let rss = render_rss(&feed); // render_atom(&feed) for Atom
+```
+
+Un site avec beaucoup de pages découpe le sitemap : `render_sitemap_index` écrit le fichier d'index qui pointe vers les morceaux. Utilisez des URL complètes ; les robots refusent les relatives.
+
+### Pages plates et redirections
+
+Pour des pages « À propos » et « Confidentialité » qui ne changent jamais, remplissez une `FlatPageMap` et montez `flatpages_middleware`. Pour des URL retirées, remplissez une `RedirectMap` et montez `redirects_middleware`. Les deux comparent le chemin exact et laissent passer toute autre requête.
+
+```rust
+use axum::{middleware::from_fn_with_state, Router};
+use rustango::http::redirects::{redirects_middleware, RedirectMap};
+use rustango::templates::flatpages::{flatpages_middleware, FlatPage, FlatPageMap};
+use std::sync::Arc;
+
+let pages = Arc::new(FlatPageMap::new().add("/about", FlatPage::new("About", "<h1>About us</h1>")));
+let moved = Arc::new(RedirectMap::new().add_permanent("/old-blog", "/blog"));
+
+let app: Router = Router::new()
+    .layer(from_fn_with_state(pages, flatpages_middleware))
+    .layer(from_fn_with_state(moved, redirects_middleware));
+```
+
+`add_permanent` envoie un `301`, `add` un `302`. Une requête autre que GET ou HEAD reçoit `308` ou `307`, si bien que son corps survit. La query string est conservée. Le corps d'une page plate est envoyé tel quel : n'y mettez jamais de texte d'utilisateur non échappé, et ne construisez la table de redirections qu'à partir de valeurs que vous contrôlez : une destination venue d'un visiteur est une redirection ouverte.
 
 ---
 

@@ -101,6 +101,10 @@ sont résolus une fois par nom de base et mis en cache.
 - `rustango::sql::compile_with_names(names, || dialect.compile_select(&q))`
   compile une instruction avec `names`, pour du SQL que vous exécutez
   vous-même.
+- `tenant_schema` accepte toute `SchemaSource` : un pool, une transaction, un
+  extracteur de tenant, `SchemaNames` ou `CurrentTask`. `source.own_name()` est
+  le nom de la base propre du tenant (Postgres en mode schéma : son schéma), ou
+  `None` si la source n'est pas celle d'un tenant.
 - `SchemaNames::mapped(tenant, [(logical, physical)])` construit des noms à la
   main ; `names.physical(logical)` en lit un.
 - Une règle construite dans le code :

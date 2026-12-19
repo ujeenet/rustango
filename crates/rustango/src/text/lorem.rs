@@ -3,11 +3,11 @@
 //! Use it to fill demo pages, build test fixtures, or draft Tera
 //! templates with text that looks real.
 //!
-//! ```ignore
+//! ```
 //! use rustango::text::lorem::{words, paragraphs, sentence, COMMON_PARAGRAPH_TEXT};
 //!
-//! // Canonical opener — stable string, 67 words.
-//! assert_eq!(COMMON_PARAGRAPH_TEXT.split_whitespace().count(), 67);
+//! // Canonical opener — stable string, 84 words.
+//! assert_eq!(COMMON_PARAGRAPH_TEXT.split_whitespace().count(), 84);
 //!
 //! // 5 random words (RNG-driven; output varies per call).
 //! let w = words(5, /* common = */ false);
@@ -239,7 +239,7 @@ const WORDS: &[&str] = &[
 ///
 /// `count = 0` returns an empty string.
 ///
-/// ```ignore
+/// ```
 /// use rustango::text::lorem::words;
 /// let w = words(5, false);
 /// assert_eq!(w.split_whitespace().count(), 5);
@@ -351,7 +351,7 @@ pub fn paragraph() -> String {
 /// first one is [`COMMON_PARAGRAPH_TEXT`] and the rest come from
 /// [`paragraph`].
 ///
-/// ```ignore
+/// ```
 /// use rustango::text::lorem::paragraphs;
 /// let p = paragraphs(3, true);
 /// assert_eq!(p.split("\n\n").count(), 3);

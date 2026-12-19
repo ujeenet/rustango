@@ -406,7 +406,7 @@ impl DbDriver {
 /// and other URL-special characters in a password cannot break the
 /// URL apart.
 ///
-/// ```ignore
+/// ```
 /// use rustango::env::{DatabaseUrlBuilder, DbDriver};
 ///
 /// let url = DatabaseUrlBuilder::new(DbDriver::Postgres)

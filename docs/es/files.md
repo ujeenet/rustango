@@ -577,6 +577,37 @@ silencio. `public_endpoint` hace que las URLs prefirmadas y `url()` apunten a la
 dirección a la que llegan los navegadores, mientras que las lecturas y escrituras
 siguen usando `endpoint`.
 
+### Claves de un disco
+
+`driver` decide qué otras claves cuentan. Una clave que un driver no usa se ignora.
+
+| Clave | Driver | Qué hace |
+|---|---|---|
+| `driver` | todos | `local`, `s3` o `azure` |
+| `cdn` | todos | URL base que `StorageRegistry::cdn_url` antepone a una clave |
+| `root` | local | Carpeta donde viven los archivos. Obligatoria |
+| `base_url` | local | Prefijo público de URL, de modo que la clave `k` recibe el enlace `{base_url}/k` |
+| `bucket` | s3 | Nombre del bucket. Obligatorio |
+| `region` | s3 | Por defecto `us-east-1` |
+| `access_key_id` | s3 | El id de la clave de acceso |
+| `secret_access_key` | s3 | El secreto. Defínelo con una variable de entorno, no en el archivo |
+| `path_style` | s3 | `true` pone el bucket en la ruta (`https://host/bucket/key`) en vez de en el host. MinIO y R2 lo piden. Por defecto `false` |
+| `endpoint` | s3, azure | Un servidor no estándar: MinIO, R2, Azurite |
+| `public_endpoint` | s3, azure | La dirección que alcanzan los navegadores, cuando no es `endpoint` |
+| `account`, `account_key`, `container` | azure | Cuenta de almacenamiento, su clave en base64 (por variable de entorno, por favor) y el contenedor de blobs |
+
+Un disco MinIO, con el secreto fuera del archivo:
+
+```toml
+[storage.disks.media]
+driver            = "s3"
+bucket            = "media"
+endpoint          = "http://localhost:9000"
+path_style        = true
+access_key_id     = "minioadmin"
+# RUSTANGO__STORAGE__DISKS__MEDIA__SECRET_ACCESS_KEY=...
+```
+
 ---
 
 ## La biblioteca de medios
@@ -739,7 +770,10 @@ use rustango::http::static_files::{static_router, AssetManifest, StaticFiles};
 let manifest = AssetManifest::from_dir("static")?.prefix("/static");
 let app = Router::new()
     .nest("/static", static_router(StaticFiles::new("static").manifest(manifest.clone())));
-manifest.register_tera(&mut tera); // asset_url(name=...) and asset_integrity(name=...)
+// asset_url(name=...) y asset_integrity(name=...); regístralo antes de cargar las plantillas.
+let mut tera = rustango::templates::extensions::html_tera();
+manifest.register_tera(&mut tera);
+rustango::templates::extensions::load_glob(&mut tera, "templates/**/*")?;
 ```
 
 ```html

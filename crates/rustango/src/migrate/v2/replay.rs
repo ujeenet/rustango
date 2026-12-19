@@ -440,6 +440,18 @@ pub(crate) fn apply(
             owner,
         } => {
             ident(at, table)?;
+            let declared = ExternTable {
+                table: table.clone(),
+                schema: schema.clone(),
+                columns: columns.clone(),
+                unique_sets: unique_sets.clone(),
+                owner: *owner,
+            };
+            if let Some(known) = s.externs.get_mut(table.as_str()) {
+                return Arc::make_mut(known)
+                    .widen(declared)
+                    .map_err(|why| fail(at, why));
+            }
             if taken(s, table) {
                 return Err(fail(at, format!("`{table}` already exists")));
             }
@@ -454,16 +466,8 @@ pub(crate) fn apply(
                     format!("`{table}` is a registry table; a tenant chain cannot declare it"),
                 ));
             }
-            s.externs.insert(
-                Arc::from(table.as_str()),
-                Arc::new(ExternTable {
-                    table: table.clone(),
-                    schema: schema.clone(),
-                    columns: columns.clone(),
-                    unique_sets: unique_sets.clone(),
-                    owner: *owner,
-                }),
-            );
+            s.externs
+                .insert(Arc::from(table.as_str()), Arc::new(declared));
         }
     }
     Ok(())

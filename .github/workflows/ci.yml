@@ -394,6 +394,7 @@ jobs:
             --test every_ci_job_is_deduped \
             --test every_example_crate_is_built \
             --test every_grant_read_goes_through_effective \
+            --test every_function_fits_the_line_cap \
             --test every_live_suite_runs_in_ci \
             --test every_matches_is_asserted \
             --test every_serve_shuts_down_gracefully \
@@ -404,6 +405,7 @@ jobs:
             --test every_structural_guard_runs_in_ci \
             --test exported_code_has_no_feature_cfg \
             --test stability_promise \
+            --test issue_refs_in_comments_only_shrink \
             --test live_profile_stays_serial \
             --test live_suites_fail_loudly \
             --test macro_internals_stays_internal \
@@ -794,6 +796,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          # A stale skip would hide the next duplicate. Root only: the
+          # examples share `deny.toml` but pull fewer crates.
+          command-arguments: "-D unmatched-skip"
 
   # The job above runs at the repo root, so it only ever sees the
   # workspace lockfile — `examples/` sits outside `members = ["crates/*"]`

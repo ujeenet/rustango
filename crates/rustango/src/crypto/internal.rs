@@ -62,15 +62,6 @@ pub(crate) fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
 /// such a loop or adding an early exit. A second copy is how a real
 /// timing leak gets introduced: one copy gets the careful treatment
 /// and the other quietly does not.
-///
-/// ```ignore
-/// use rustango::crypto::constant_time_compare;
-/// let expected = b"abcdef";
-/// let supplied = b"abcdef";
-/// assert!(constant_time_compare(expected, supplied));
-/// assert!(!constant_time_compare(expected, b"abcdez"));
-/// assert!(!constant_time_compare(expected, b"abc"));  // length mismatch
-/// ```
 #[allow(dead_code)] // `storage-s3` alone enables this module with no caller
 #[must_use]
 pub fn constant_time_compare(a: &[u8], b: &[u8]) -> bool {
@@ -91,18 +82,6 @@ pub fn constant_time_compare(a: &[u8], b: &[u8]) -> bool {
 /// To put the tag on the wire, use
 /// [`hex_encode`](crate::hex::hex_encode) or
 /// [`crate::http::url_codec::urlsafe_base64_encode`].
-///
-/// ```ignore
-/// use rustango::crypto::salted_hmac;
-/// let tag = salted_hmac(b"my-purpose", b"user-id=42", b"app-secret-key");
-/// assert_eq!(tag.len(), 32);
-/// // Same inputs → same tag (deterministic).
-/// let tag2 = salted_hmac(b"my-purpose", b"user-id=42", b"app-secret-key");
-/// assert_eq!(tag, tag2);
-/// // Different purpose → different tag.
-/// let tag3 = salted_hmac(b"other-purpose", b"user-id=42", b"app-secret-key");
-/// assert_ne!(tag, tag3);
-/// ```
 // see `hmac_sha256` above
 #[allow(dead_code)]
 #[must_use]

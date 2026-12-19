@@ -797,6 +797,25 @@ construction plutôt que d'échouer à chaque requête.
 
 `page_size` / `limit` sont bornés à `max_page_size` (100 par défaut).
 
+### Paginer à la main
+
+Un endpoint écrit à la main ou une liste HTML peuvent utiliser les mêmes aides que le ViewSet. `Paginator` ne connaît que des nombres, jamais des lignes : vous lui donnez le nombre de lignes et la taille de page, puis vous lancez la requête vous-même avec le `limit` et l'`offset` qu'il calcule. Un numéro de page trop petit ou trop grand est ramené dans les bornes, donc un mauvais `?page=` ne produit jamais d'erreur.
+
+```rust
+use rustango::api::pagination::{LinkHeaderBuilder, PageInfo, Paginator};
+
+let paginator = Paginator::new(137, 20);             // 137 rows, 20 per page: 7 pages
+let page = paginator.get_page(2);
+let (limit, offset) = (page.limit(), page.offset()); // 20 and 20
+
+// A `Link` header with first, prev, next and last, ready for an API response.
+let link = LinkHeaderBuilder::new("/api/posts")
+    .with_page_info(PageInfo::new(2, 7))
+    .build();
+```
+
+Pour un pager HTML, `paginator.get_elided_page_range(page.number, 3, 2)` donne les marques de `1 2 … 11 12 13 … 49 50`. Pour une très grande table, `CursorPaginator` pagine par une clé plutôt que par un offset ; le `WHERE`, c'est à vous de l'écrire.
+
 ---
 
 ## Validation
