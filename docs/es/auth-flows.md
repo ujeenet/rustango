@@ -224,7 +224,7 @@ todos los backends incluidos.
 ## Ejemplo completo: una sola base de datos
 
 Los tres flujos para una app con una sola base de usuarios, como el blog de
-[Primeros pasos, paso 14](getting-started.md#step-14-add-sign-up-login-and-jwt-authentication).
+[Primeros pasos, paso 14](getting-started.md#paso-14-registro-inicio-de-sesión-y-autenticación-jwt).
 Usa el modelo `ApiUser` de ese paso con dos columnas más: un `email` único y un indicador
 `verified`. Añádelas y ejecuta `dbmigrate make` y `dbmigrate apply`.
 
