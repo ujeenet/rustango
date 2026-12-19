@@ -906,6 +906,11 @@ async def check_supervisor_retires(client, name, base):
     # plenty for a live worker to take it.
     await asyncio.sleep(15)
     waiting = await pending()
+    if waiting is None:
+        REPORT.add(title, "—", "NOT-COVERED",
+                   f"could not read {victim}'s job count while deactivated", name)
+        await client.post(active_url, headers=observer, content="true")
+        return
     if waiting == 0:
         REPORT.add(title, "—", "FAIL",
                    f"{victim} was deactivated 35s ago and its job still ran", name)

@@ -80,7 +80,7 @@ x-app-env: &app-env
   # because a harness finds it convenient.
   SOAK_ALLOW_TENANT_MUTATION: "1"
   SOAK_FAIL_RATIO_PCT: "${SOAK_FAIL_RATIO_PCT:-2}"
-  # INFO is the default and tells the story: what each instance is, which
+  # INFO is the default and tells the story: what each instance is,
   # every order queued and every job completed.
   #
   # For the per-attempt detail — each retry of an injected failure, each

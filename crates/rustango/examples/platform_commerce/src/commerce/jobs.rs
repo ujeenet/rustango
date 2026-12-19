@@ -2,8 +2,8 @@
 //!
 //! **Twin file.** Identical in `platform_commerce_saas`. Only
 //! `job_pool.rs` differs: it answers "which pool does this run use?",
-//! from the tenant's worker here and from one registered pool in the
-//! single-tenant app.
+//! from the tenant's worker in the SaaS app, from one registered pool in
+//! the single-tenant app.
 //!
 //! ## Why every job takes a `tenant` field
 //!
