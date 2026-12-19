@@ -866,7 +866,7 @@ Prints the **Rustango** framework version.
 
 ```bash
 $ cargo run -- version
-rustango 0.97.1
+rustango 0.97.2
 ```
 
 ### `about`
@@ -878,7 +878,7 @@ variables. Drop this into support tickets when something's wrong.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.97.1
+  version:        0.97.2
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local
