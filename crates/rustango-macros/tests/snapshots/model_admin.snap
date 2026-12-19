@@ -1847,7 +1847,21 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for AdminRow {
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "body") ?, status :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "status") ?, created_at :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "created_at") ?, owner_id :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "owner_id") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "owner_id") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, title :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "title") ?, slug :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "slug") ?, body :
+    ::rustango::__rt::sql::try_get_at(row, at, 3, "body") ?, status :
+    ::rustango::__rt::sql::try_get_at(row, at, 4, "status") ?, created_at :
+    ::rustango::__rt::sql::try_get_at(row, at, 5, "created_at") ?, owner_id :
+    ::rustango::__rt::sql::try_get_at(row, at, 6, "owner_id") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 1),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 2),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 3),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 4),
+    ::rustango::__rt::sql::column_takes:: < _, chrono::DateTime < chrono::Utc > > (row,
+    5), ::rustango::__rt::sql::column_takes:: < _, i64 > (row, 6)]
 );
 ::rustango::__rt::__impl_my_from_row!(
     AdminRow, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?,
@@ -1856,7 +1870,21 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for AdminRow {
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "body") ?, status :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "status") ?, created_at :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "created_at") ?, owner_id :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "owner_id") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "owner_id") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, title :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "title") ?, slug :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "slug") ?, body :
+    ::rustango::__rt::sql::try_get_at(row, at, 3, "body") ?, status :
+    ::rustango::__rt::sql::try_get_at(row, at, 4, "status") ?, created_at :
+    ::rustango::__rt::sql::try_get_at(row, at, 5, "created_at") ?, owner_id :
+    ::rustango::__rt::sql::try_get_at(row, at, 6, "owner_id") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 1),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 2),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 3),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 4),
+    ::rustango::__rt::sql::column_takes:: < _, chrono::DateTime < chrono::Utc > > (row,
+    5), ::rustango::__rt::sql::column_takes:: < _, i64 > (row, 6)]
 );
 ::rustango::__rt::__impl_sqlite_from_row!(
     AdminRow, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?,
@@ -1865,7 +1893,14 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for AdminRow {
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "body") ?, status :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "status") ?, created_at :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "created_at") ?, owner_id :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "owner_id") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "owner_id") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, title :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "title") ?, slug :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "slug") ?, body :
+    ::rustango::__rt::sql::try_get_at(row, at, 3, "body") ?, status :
+    ::rustango::__rt::sql::try_get_at(row, at, 4, "status") ?, created_at :
+    ::rustango::__rt::sql::try_get_at(row, at, 5, "created_at") ?, owner_id :
+    ::rustango::__rt::sql::try_get_at(row, at, 6, "owner_id") ? }
 );
 #[doc(hidden)]
 #[allow(non_camel_case_types, non_snake_case)]

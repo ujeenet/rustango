@@ -819,6 +819,11 @@ required-features = ["sqlite", "tenancy"]
 
 # SQL text handed to the driver per statement; in-memory SQLite.
 [[bench]]
+name              = "decode_rows"
+harness           = false
+required-features = ["postgres", "mysql", "testkit"]
+
+[[bench]]
 name              = "sql_text"
 harness           = false
 required-features = ["sqlite"]

@@ -1369,17 +1369,32 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Place {
 ::rustango::__rt::__impl_pg_from_row!(
     Place, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?,
     embedding : ::rustango::__rt::sql::sqlx::Row::try_get(row, "embedding") ?, location :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "location") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "location") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, embedding :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "embedding") ?, location :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "location") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, Vector > (row, 1),
+    ::rustango::__rt::sql::column_takes:: < _, Point > (row, 2)]
 );
 ::rustango::__rt::__impl_my_from_row!(
     Place, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?,
     embedding : ::rustango::__rt::sql::sqlx::Row::try_get(row, "embedding") ?, location :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "location") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "location") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, embedding :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "embedding") ?, location :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "location") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, Vector > (row, 1),
+    ::rustango::__rt::sql::column_takes:: < _, Point > (row, 2)]
 );
 ::rustango::__rt::__impl_sqlite_from_row!(
     Place, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?,
     embedding : ::rustango::__rt::sql::sqlx::Row::try_get(row, "embedding") ?, location :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "location") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "location") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, embedding :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "embedding") ?, location :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "location") ? }
 );
 #[doc(hidden)]
 #[allow(non_camel_case_types, non_snake_case)]

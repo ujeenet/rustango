@@ -2877,7 +2877,41 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Types {
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "a_tags") ?, a_ints :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "a_ints") ?, a_span :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "a_span") ?, a_hstore :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "a_hstore") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "a_hstore") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, a_i16 :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "a_i16") ?, a_i64 :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "a_i64") ?, a_f32 :
+    ::rustango::__rt::sql::try_get_at(row, at, 3, "a_f32") ?, a_f64 :
+    ::rustango::__rt::sql::try_get_at(row, at, 4, "a_f64") ?, a_bool :
+    ::rustango::__rt::sql::try_get_at(row, at, 5, "a_bool") ?, a_text :
+    ::rustango::__rt::sql::try_get_at(row, at, 6, "a_text") ?, a_dt :
+    ::rustango::__rt::sql::try_get_at(row, at, 7, "a_dt") ?, a_date :
+    ::rustango::__rt::sql::try_get_at(row, at, 8, "a_date") ?, a_time :
+    ::rustango::__rt::sql::try_get_at(row, at, 9, "a_time") ?, a_uuid :
+    ::rustango::__rt::sql::try_get_at(row, at, 10, "a_uuid") ?, a_json :
+    ::rustango::__rt::sql::try_get_at(row, at, 11, "a_json") ?, a_bytes :
+    ::rustango::__rt::sql::try_get_at(row, at, 12, "a_bytes") ?, a_tags :
+    ::rustango::__rt::sql::try_get_at(row, at, 13, "a_tags") ?, a_ints :
+    ::rustango::__rt::sql::try_get_at(row, at, 14, "a_ints") ?, a_span :
+    ::rustango::__rt::sql::try_get_at(row, at, 15, "a_span") ?, a_hstore :
+    ::rustango::__rt::sql::try_get_at(row, at, 16, "a_hstore") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i32 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, i16 > (row, 1),
+    ::rustango::__rt::sql::column_takes:: < _, Option < i64 > > (row, 2),
+    ::rustango::__rt::sql::column_takes:: < _, f32 > (row, 3),
+    ::rustango::__rt::sql::column_takes:: < _, Option < f64 > > (row, 4),
+    ::rustango::__rt::sql::column_takes:: < _, bool > (row, 5),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 6),
+    ::rustango::__rt::sql::column_takes:: < _, chrono::DateTime < chrono::Utc > > (row,
+    7), ::rustango::__rt::sql::column_takes:: < _, chrono::NaiveDate > (row, 8),
+    ::rustango::__rt::sql::column_takes:: < _, Option < chrono::NaiveTime > > (row, 9),
+    ::rustango::__rt::sql::column_takes:: < _, uuid::Uuid > (row, 10),
+    ::rustango::__rt::sql::column_takes:: < _, serde_json::Value > (row, 11),
+    ::rustango::__rt::sql::column_takes:: < _, Vec < u8 > > (row, 12),
+    ::rustango::__rt::sql::column_takes:: < _, Array < String > > (row, 13),
+    ::rustango::__rt::sql::column_takes:: < _, Array < i64 > > (row, 14),
+    ::rustango::__rt::sql::column_takes:: < _, Range < i32 > > (row, 15),
+    ::rustango::__rt::sql::column_takes:: < _, HStore > (row, 16)]
 );
 ::rustango::__rt::__impl_my_from_row!(
     Types, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?, a_i16 :
@@ -2896,7 +2930,40 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Types {
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "a_tags") ?, a_ints :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "a_ints") ?, a_span :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "a_span") ?, a_hstore :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "a_hstore") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "a_hstore") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, a_i16 :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "a_i16") ?, a_i64 :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "a_i64") ?, a_f32 :
+    ::rustango::__rt::sql::try_get_at(row, at, 3, "a_f32") ?, a_f64 :
+    ::rustango::__rt::sql::try_get_at(row, at, 4, "a_f64") ?, a_bool :
+    ::rustango::__rt::sql::try_get_at(row, at, 5, "a_bool") ?, a_text :
+    ::rustango::__rt::sql::try_get_at(row, at, 6, "a_text") ?, a_dt :
+    ::rustango::__rt::sql::try_get_at(row, at, 7, "a_dt") ?, a_date :
+    ::rustango::__rt::sql::try_get_at(row, at, 8, "a_date") ?, a_time :
+    ::rustango::__rt::sql::try_get_at(row, at, 9, "a_time") ?, a_uuid :
+    ::rustango::__rt::sql::try_get_flat_my(row, "a_uuid") ?, a_json :
+    ::rustango::__rt::sql::try_get_at(row, at, 11, "a_json") ?, a_bytes :
+    ::rustango::__rt::sql::try_get_at(row, at, 12, "a_bytes") ?, a_tags :
+    ::rustango::__rt::sql::try_get_at(row, at, 13, "a_tags") ?, a_ints :
+    ::rustango::__rt::sql::try_get_at(row, at, 14, "a_ints") ?, a_span :
+    ::rustango::__rt::sql::try_get_at(row, at, 15, "a_span") ?, a_hstore :
+    ::rustango::__rt::sql::try_get_at(row, at, 16, "a_hstore") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i32 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, i16 > (row, 1),
+    ::rustango::__rt::sql::column_takes:: < _, Option < i64 > > (row, 2),
+    ::rustango::__rt::sql::column_takes:: < _, f32 > (row, 3),
+    ::rustango::__rt::sql::column_takes:: < _, Option < f64 > > (row, 4),
+    ::rustango::__rt::sql::column_takes:: < _, bool > (row, 5),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 6),
+    ::rustango::__rt::sql::column_takes:: < _, chrono::DateTime < chrono::Utc > > (row,
+    7), ::rustango::__rt::sql::column_takes:: < _, chrono::NaiveDate > (row, 8),
+    ::rustango::__rt::sql::column_takes:: < _, Option < chrono::NaiveTime > > (row, 9),
+    ::rustango::__rt::sql::column_takes:: < _, serde_json::Value > (row, 11),
+    ::rustango::__rt::sql::column_takes:: < _, Vec < u8 > > (row, 12),
+    ::rustango::__rt::sql::column_takes:: < _, Array < String > > (row, 13),
+    ::rustango::__rt::sql::column_takes:: < _, Array < i64 > > (row, 14),
+    ::rustango::__rt::sql::column_takes:: < _, Range < i32 > > (row, 15),
+    ::rustango::__rt::sql::column_takes:: < _, HStore > (row, 16)]
 );
 ::rustango::__rt::__impl_sqlite_from_row!(
     Types, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?, a_i16 :
@@ -2915,7 +2982,24 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Types {
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "a_tags") ?, a_ints :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "a_ints") ?, a_span :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "a_span") ?, a_hstore :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "a_hstore") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "a_hstore") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, a_i16 :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "a_i16") ?, a_i64 :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "a_i64") ?, a_f32 :
+    ::rustango::__rt::sql::try_get_at(row, at, 3, "a_f32") ?, a_f64 :
+    ::rustango::__rt::sql::try_get_at(row, at, 4, "a_f64") ?, a_bool :
+    ::rustango::__rt::sql::try_get_at(row, at, 5, "a_bool") ?, a_text :
+    ::rustango::__rt::sql::try_get_at(row, at, 6, "a_text") ?, a_dt :
+    ::rustango::__rt::sql::try_get_at(row, at, 7, "a_dt") ?, a_date :
+    ::rustango::__rt::sql::try_get_at(row, at, 8, "a_date") ?, a_time :
+    ::rustango::__rt::sql::try_get_at(row, at, 9, "a_time") ?, a_uuid :
+    ::rustango::__rt::sql::try_get_at(row, at, 10, "a_uuid") ?, a_json :
+    ::rustango::__rt::sql::try_get_at(row, at, 11, "a_json") ?, a_bytes :
+    ::rustango::__rt::sql::try_get_at(row, at, 12, "a_bytes") ?, a_tags :
+    ::rustango::__rt::sql::try_get_at(row, at, 13, "a_tags") ?, a_ints :
+    ::rustango::__rt::sql::try_get_at(row, at, 14, "a_ints") ?, a_span :
+    ::rustango::__rt::sql::try_get_at(row, at, 15, "a_span") ?, a_hstore :
+    ::rustango::__rt::sql::try_get_at(row, at, 16, "a_hstore") ? }
 );
 #[doc(hidden)]
 #[allow(non_camel_case_types, non_snake_case)]

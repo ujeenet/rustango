@@ -639,6 +639,53 @@ where
     row.try_get::<U::Cell, _>(name).map(U::from_cell)
 }
 
+/// Column `i` of `row`, for a by-position decoder. A failure names the
+/// column as a by-name read would.
+///
+/// # Errors
+/// The driver's decode error.
+#[doc(hidden)]
+#[inline]
+pub fn try_get_at<'r, R, T>(
+    row: &'r R,
+    at: crate::sql::ByPosition,
+    i: usize,
+    name: &str,
+) -> Result<T, sqlx::Error>
+where
+    R: sqlx::Row,
+    usize: sqlx::ColumnIndex<R>,
+    T: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+{
+    let cell = if at.types_checked() {
+        row.try_get_unchecked(i)
+    } else {
+        row.try_get(i)
+    };
+    cell.map_err(|e| match e {
+        sqlx::Error::ColumnDecode { source, .. } => sqlx::Error::ColumnDecode {
+            index: format!("{name:?}"),
+            source,
+        },
+        e => e,
+    })
+}
+
+/// Whether column `i` of `row` takes `T`, as sqlx's per-cell check decides.
+#[doc(hidden)]
+#[must_use]
+pub fn column_takes<R, T>(row: &R, i: usize) -> bool
+where
+    R: sqlx::Row,
+    T: sqlx::Type<R::Database>,
+{
+    use sqlx::{Column as _, TypeInfo as _};
+    row.columns().get(i).is_some_and(|c| {
+        let ty = c.type_info();
+        ty.is_null() || T::compatible(ty)
+    })
+}
+
 /// [`try_get_flat`] at a sized decimal field's scale, for macro-emitted code.
 ///
 /// # Errors

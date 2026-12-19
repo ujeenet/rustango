@@ -92,6 +92,8 @@ pub(super) struct Sql<'d> {
     /// `(table, keys)` of the longest `IN` list bound one key per bind; past
     /// the bind cap, `finish` refuses it rather than leave it to the driver.
     in_list: Option<(&'static str, usize)>,
+    /// The model whose columns open the result set; see [`super::compiled::LeadingColumns`].
+    leading: Option<&'static ModelSchema>,
 }
 
 /// The FROM name of a correlated subquery over its enclosing query's
@@ -180,6 +182,7 @@ impl<'d> Sql<'d> {
             names: None,
             alias_error: None,
             in_list: None,
+            leading: None,
         }
     }
 
@@ -206,6 +209,7 @@ impl<'d> Sql<'d> {
             names: None,
             alias_error: None,
             in_list: None,
+            leading: None,
         }
     }
 
@@ -511,6 +515,7 @@ impl<'d> Sql<'d> {
         Ok(CompiledStatement {
             sql: self.sql,
             params,
+            leading: self.leading.map(super::compiled::LeadingColumns::new),
         })
     }
 }
@@ -1546,6 +1551,8 @@ fn write_select_body_qualified(
     }
 
     let scope = b.scope_or(query.model);
+    // Only a SELECT that opens the statement sets its result columns.
+    let opens_statement = b.sql.is_empty();
     b.sql.push_str("SELECT ");
     // Plain `DISTINCT` works on every dialect; `DISTINCT ON` is PG
     // only, and the other dialects already returned above.
@@ -1585,6 +1592,9 @@ fn write_select_body_qualified(
             }
             first_col = false;
             write_model_col(b, scope.name, field.column, qualify, label);
+        }
+        if opens_statement {
+            b.leading = Some(query.model);
         }
     }
     for join in &query.joins {

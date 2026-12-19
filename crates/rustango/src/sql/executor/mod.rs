@@ -59,6 +59,35 @@ pub trait LoadRelated {
         field_name: &str,
         alias: &str,
     ) -> Result<bool, sqlx::Error>;
+
+    /// The schema a by-position decoder reads; `None` reads by name.
+    fn __rustango_decode_schema() -> Option<&'static crate::core::ModelSchema>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    /// Whether `row`'s columns take the by-position decoder's field types.
+    fn __rustango_types_at(row: &PgRow) -> bool
+    where
+        Self: Sized,
+    {
+        let _ = row;
+        false
+    }
+
+    /// Decode `row` reading column `i` as field `i`.
+    ///
+    /// # Errors
+    /// As `FromRow::from_row`.
+    fn __rustango_from_row_at(row: &PgRow, at: crate::sql::ByPosition) -> Result<Self, sqlx::Error>
+    where
+        Self: Sized + for<'r> sqlx::FromRow<'r, PgRow>,
+    {
+        let _ = at;
+        <Self as sqlx::FromRow<PgRow>>::from_row(row)
+    }
 }
 
 /// Always-on marker when `postgres` is off — the macro emits an
@@ -2501,9 +2530,9 @@ where
 mod values;
 #[allow(unused_imports)]
 pub use values::{
-    fetch_aggregate_dict, fetch_values_dict, fetch_values_flat, fetch_values_list, try_get_flat,
-    try_get_flat_my, try_get_flat_scaled, try_get_flat_sqlite, FlatScalar, MaybeMyScalar,
-    MaybePgScalar, MaybeSqliteScalar,
+    column_takes, fetch_aggregate_dict, fetch_values_dict, fetch_values_flat, fetch_values_list,
+    try_get_at, try_get_flat, try_get_flat_my, try_get_flat_scaled, try_get_flat_sqlite,
+    FlatScalar, MaybeMyScalar, MaybePgScalar, MaybeSqliteScalar,
 };
 pub(crate) use values::{fetch_values_flat_on, fetch_values_list_on};
 
@@ -2963,10 +2992,23 @@ where
     // (from its leaf alias). No joins: plain decode.
     let leaves = select_related_leaves(&query.select_related);
     let leaves = &leaves;
+    // By position only where the writer put `T`'s own columns first.
+    let lead = stmt.leading_columns();
+    #[cfg(feature = "postgres")]
+    let mut pg_at = lead.and_then(|l| l.by_position(T::__rustango_decode_schema()?));
+    #[cfg(feature = "mysql")]
+    let mut my_at = lead.and_then(|l| l.by_position(T::__rustango_decode_schema_my()?));
+    #[cfg(feature = "sqlite")]
+    let sqlite_at = lead.and_then(|l| l.by_position(T::__rustango_decode_schema_sqlite()?));
     run_on(exec, &stmt.sql, stmt.params, |row| match row {
         #[cfg(feature = "postgres")]
         RowRef::Postgres(row) => {
-            let mut t = <T as sqlx::FromRow<PgRow>>::from_row(row)?;
+            let mut t = match pg_at.as_mut() {
+                Some(at) => {
+                    T::__rustango_from_row_at(row, at.settle(|| T::__rustango_types_at(row)))?
+                }
+                None => <T as sqlx::FromRow<PgRow>>::from_row(row)?,
+            };
             for &(leaf, first_hop) in leaves {
                 if let Some(alias) = chain_to_load(row, query, leaf, missing)? {
                     let _ = t.__rustango_load_related(row, alias, first_hop)?;
@@ -2976,7 +3018,12 @@ where
         }
         #[cfg(feature = "mysql")]
         RowRef::Mysql(row) => {
-            let mut t = <T as sqlx::FromRow<sqlx::mysql::MySqlRow>>::from_row(row)?;
+            let mut t = match my_at.as_mut() {
+                Some(at) => {
+                    T::__rustango_from_row_at_my(row, at.settle(|| T::__rustango_types_at_my(row)))?
+                }
+                None => <T as sqlx::FromRow<sqlx::mysql::MySqlRow>>::from_row(row)?,
+            };
             for &(leaf, first_hop) in leaves {
                 if let Some(alias) = chain_to_load(row, query, leaf, missing)? {
                     let _ = t.__rustango_load_related_my(row, alias, first_hop)?;
@@ -2986,7 +3033,10 @@ where
         }
         #[cfg(feature = "sqlite")]
         RowRef::Sqlite(row) => {
-            let mut t = <T as sqlx::FromRow<sqlx::sqlite::SqliteRow>>::from_row(row)?;
+            let mut t = match sqlite_at {
+                Some(at) => T::__rustango_from_row_at_sqlite(row, at)?,
+                None => <T as sqlx::FromRow<sqlx::sqlite::SqliteRow>>::from_row(row)?,
+            };
             for &(leaf, first_hop) in leaves {
                 if let Some(alias) = chain_to_load(row, query, leaf, missing)? {
                     let _ = t.__rustango_load_related_sqlite(row, alias, first_hop)?;

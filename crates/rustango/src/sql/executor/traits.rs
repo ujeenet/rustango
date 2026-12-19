@@ -67,6 +67,38 @@ pub trait LoadRelatedMy {
         field_name: &str,
         alias: &str,
     ) -> Result<bool, sqlx::Error>;
+
+    /// Same contract as `LoadRelated::__rustango_decode_schema`.
+    fn __rustango_decode_schema_my() -> Option<&'static crate::core::ModelSchema>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    /// Same contract as `LoadRelated::__rustango_types_at`.
+    fn __rustango_types_at_my(row: &sqlx::mysql::MySqlRow) -> bool
+    where
+        Self: Sized,
+    {
+        let _ = row;
+        false
+    }
+
+    /// Same contract as `LoadRelated::__rustango_from_row_at`.
+    ///
+    /// # Errors
+    /// As `FromRow::from_row`.
+    fn __rustango_from_row_at_my(
+        row: &sqlx::mysql::MySqlRow,
+        at: crate::sql::ByPosition,
+    ) -> Result<Self, sqlx::Error>
+    where
+        Self: Sized + for<'r> sqlx::FromRow<'r, sqlx::mysql::MySqlRow>,
+    {
+        let _ = at;
+        <Self as sqlx::FromRow<sqlx::mysql::MySqlRow>>::from_row(row)
+    }
 }
 
 /// Marker trait used as a feature-gated `LoadRelatedMy` bound on
@@ -135,6 +167,29 @@ pub trait LoadRelatedSqlite {
         field_name: &str,
         alias: &str,
     ) -> Result<bool, sqlx::Error>;
+
+    /// Same contract as `LoadRelated::__rustango_decode_schema`.
+    fn __rustango_decode_schema_sqlite() -> Option<&'static crate::core::ModelSchema>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    /// Same contract as `LoadRelated::__rustango_from_row_at`.
+    ///
+    /// # Errors
+    /// As `FromRow::from_row`.
+    fn __rustango_from_row_at_sqlite(
+        row: &sqlx::sqlite::SqliteRow,
+        at: crate::sql::ByPosition,
+    ) -> Result<Self, sqlx::Error>
+    where
+        Self: Sized + for<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow>,
+    {
+        let _ = at;
+        <Self as sqlx::FromRow<sqlx::sqlite::SqliteRow>>::from_row(row)
+    }
 }
 
 #[cfg(feature = "sqlite")]
