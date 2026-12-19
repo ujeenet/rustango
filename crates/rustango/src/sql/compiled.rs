@@ -1,6 +1,6 @@
 //! `CompiledStatement` — the result of writing a query to a specific dialect.
 
-use crate::core::SqlValue;
+use crate::core::{ModelSchema, SqlValue};
 
 use super::{Dialect, SqlError};
 
@@ -18,6 +18,75 @@ use super::{Dialect, SqlError};
 pub struct CompiledStatement {
     pub sql: String,
     pub(in crate::sql) params: BindParams,
+    /// Set by the writer when the result set starts with a model's columns.
+    pub(in crate::sql) leading: Option<LeadingColumns>,
+}
+
+/// The writer's record that a statement's first result columns are
+/// `model`'s fields, in declared order. Only the SELECT writer builds one.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LeadingColumns {
+    model: &'static ModelSchema,
+}
+
+impl PartialEq for LeadingColumns {
+    fn eq(&self, other: &Self) -> bool {
+        self.model.table == other.model.table && self.by_position(other.model).is_some()
+    }
+}
+
+impl LeadingColumns {
+    pub(in crate::sql) fn new(model: &'static ModelSchema) -> Self {
+        Self { model }
+    }
+
+    /// Proof that a decoder for `schema` may read by position: its columns
+    /// are exactly the leading ones, in order.
+    pub(crate) fn by_position(self, schema: &ModelSchema) -> Option<ByPosition> {
+        let (lead, own) = (self.model.fields, schema.fields);
+        let same =
+            lead.len() == own.len() && lead.iter().zip(own).all(|(a, b)| a.column == b.column);
+        same.then_some(ByPosition(Types::Unseen))
+    }
+}
+
+/// Lets a derived decoder read column `i` as its field `i`. Only
+/// [`LeadingColumns::by_position`] builds one.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct ByPosition(Types);
+
+/// Whether the column types were checked against the fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(any(feature = "postgres", feature = "mysql")), allow(dead_code))]
+enum Types {
+    Unseen,
+    /// Every column takes its field's type: cells skip the check.
+    Match,
+    PerCell,
+}
+
+impl ByPosition {
+    /// Check the column types once, on the first row. Every row of a
+    /// result set shares its column types, so later rows skip the check.
+    /// Not on SQLite, which types each value.
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    pub(crate) fn settle(&mut self, types_match: impl FnOnce() -> bool) -> Self {
+        if self.0 == Types::Unseen {
+            self.0 = if types_match() {
+                Types::Match
+            } else {
+                Types::PerCell
+            };
+        }
+        *self
+    }
+
+    /// Whether a cell read may skip sqlx's per-cell type check.
+    #[must_use]
+    pub fn types_checked(self) -> bool {
+        self.0 == Types::Match
+    }
 }
 
 impl CompiledStatement {
@@ -33,6 +102,7 @@ impl CompiledStatement {
         Ok(Self {
             sql: sql.into(),
             params: BindParams::check(d, params)?,
+            leading: None,
         })
     }
 
@@ -47,6 +117,7 @@ impl CompiledStatement {
                 values: params.into_iter().map(SqlValue::String).collect(),
                 temps: Vec::new(),
             },
+            leading: None,
         }
     }
 
@@ -54,6 +125,11 @@ impl CompiledStatement {
     #[must_use]
     pub fn params(&self) -> &[SqlValue] {
         &self.params.values
+    }
+
+    /// Where the model's columns sit in the result set, if the writer knows.
+    pub(crate) fn leading_columns(&self) -> Option<LeadingColumns> {
+        self.leading
     }
 
     /// The text and the checked binds, for the executor.
@@ -155,5 +231,78 @@ pub(crate) fn unbindable(v: &SqlValue, pg: bool) -> Option<&'static str> {
             }
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{
+        CompoundBranch, DistinctMode, FieldSchema, FieldType, OrderItem, SelectQuery, SetOp,
+    };
+    use crate::sql::{MySql, Postgres, Sqlite};
+
+    const fn schema(table: &'static str, fields: &'static [FieldSchema]) -> ModelSchema {
+        let mut s = ModelSchema::new("Item", table);
+        s.fields = fields;
+        s
+    }
+
+    const ITEM: &ModelSchema = &schema(
+        "pos_item",
+        &[
+            FieldSchema::new("id", "id", FieldType::I64),
+            FieldSchema::new("a", "a", FieldType::I64),
+            FieldSchema::new("b", "b", FieldType::I64),
+        ],
+    );
+    /// Same columns, swapped: a decoder for it must not read `ITEM`'s rows by position.
+    const SWAPPED: &ModelSchema = &schema(
+        "pos_item",
+        &[
+            FieldSchema::new("id", "id", FieldType::I64),
+            FieldSchema::new("b", "b", FieldType::I64),
+            FieldSchema::new("a", "a", FieldType::I64),
+        ],
+    );
+
+    fn lead(q: &SelectQuery) -> [Option<LeadingColumns>; 3] {
+        let dialects: [&dyn Dialect; 3] = [&Postgres, &MySql, &Sqlite];
+        dialects.map(|d| d.compile_select(q).expect("compile").leading_columns())
+    }
+
+    #[test]
+    fn plain_select_leads_with_the_model_columns() {
+        let mut q = SelectQuery::new(ITEM);
+        q.distinct = Some(DistinctMode::All);
+        for l in lead(&q) {
+            let l = l.expect("leading columns");
+            assert!(l.by_position(ITEM).is_some());
+            assert!(l.by_position(SWAPPED).is_none());
+        }
+    }
+
+    #[test]
+    fn projections_and_wrappers_read_by_name() {
+        let mut values = SelectQuery::new(ITEM);
+        values.projection = Some(vec!["b", "a", "id"]);
+        assert_eq!(lead(&values), [None, None, None]);
+
+        // Off PG this is a `SELECT * FROM (… ROW_NUMBER() …)` wrapper.
+        let mut on = SelectQuery::new(ITEM);
+        on.distinct = Some(DistinctMode::On(vec!["a"]));
+        let [pg, my, lite] = lead(&on);
+        assert!(pg.is_some());
+        assert_eq!((my, lite), (None, None));
+
+        // A branch with its own LIMIT is wrapped in `SELECT * FROM (…)`.
+        let mut head = SelectQuery::new(ITEM);
+        head.limit = Some(1);
+        head.order_by = vec![OrderItem::column("a", false)];
+        head.compound = vec![CompoundBranch {
+            op: SetOp::Union,
+            query: Box::new(SelectQuery::new(ITEM)),
+        }];
+        assert_eq!(lead(&head), [None, None, None]);
     }
 }

@@ -38,6 +38,12 @@ pub(crate) struct CollectedFields {
     /// MySQL twins of `from_row_inits` / `from_aliased_row_inits`.
     pub(crate) from_row_inits_my: Vec<TokenStream2>,
     pub(crate) from_aliased_row_inits_my: Vec<TokenStream2>,
+    /// By-position twins of `from_row_inits` / `from_row_inits_my`.
+    pub(crate) from_row_inits_at: Vec<TokenStream2>,
+    pub(crate) from_row_inits_at_my: Vec<TokenStream2>,
+    /// Column type checks for the cells those inits read unchecked.
+    pub(crate) type_checks_at: Vec<TokenStream2>,
+    pub(crate) type_checks_at_my: Vec<TokenStream2>,
     /// Static column-name list — used by the simple insert path
     /// (no `Auto<T>` fields). Aligned with `insert_values`.
     pub(crate) insert_columns: Vec<TokenStream2>,
@@ -172,6 +178,10 @@ pub(crate) fn collect_fields(
         from_aliased_row_inits: Vec::with_capacity(cap),
         from_row_inits_my: Vec::with_capacity(cap),
         from_aliased_row_inits_my: Vec::with_capacity(cap),
+        from_row_inits_at: Vec::with_capacity(cap),
+        from_row_inits_at_my: Vec::with_capacity(cap),
+        type_checks_at: Vec::with_capacity(cap),
+        type_checks_at_my: Vec::with_capacity(cap),
         insert_columns: Vec::with_capacity(cap),
         insert_values: Vec::with_capacity(cap),
         insert_pushes: Vec::with_capacity(cap),
@@ -203,13 +213,18 @@ pub(crate) fn collect_fields(
         soft_delete_field_ident: None,
     };
 
-    for field in &named.named {
-        let info = process_field(field, &model)?;
+    // Field `i` is `SCHEMA.fields[i]`, which the by-position decoder relies on.
+    for (index, field) in named.named.iter().enumerate() {
+        let info = process_field(field, &model, index)?;
         out.field_names.push(ident_name(info.ident));
         out.field_schemas.push(info.schema);
         out.from_row_inits.push(info.from_row_init);
         out.from_aliased_row_inits.push(info.from_aliased_row_init);
         out.from_row_inits_my.push(info.from_row_init_my);
+        out.from_row_inits_at.push(info.from_row_init_at);
+        out.from_row_inits_at_my.push(info.from_row_init_at_my);
+        out.type_checks_at.extend(info.type_check_at);
+        out.type_checks_at_my.extend(info.type_check_at_my);
         out.from_aliased_row_inits_my
             .push(info.from_aliased_row_init_my);
         if let Some(parent_ty) = info.fk_inner.clone() {
@@ -544,6 +559,13 @@ pub(crate) struct FieldInfo<'a> {
     /// column, which MySQL keeps as `CHAR(36)` text (#1733).
     from_row_init_my: TokenStream2,
     from_aliased_row_init_my: TokenStream2,
+    /// [`Self::from_row_init`] / [`Self::from_row_init_my`] reading column
+    /// `index`; the rare `FlatScalar` cells stay by name.
+    from_row_init_at: TokenStream2,
+    from_row_init_at_my: TokenStream2,
+    /// The once-per-result-set type check for a by-position cell, if any.
+    type_check_at: Option<TokenStream2>,
+    type_check_at_my: Option<TokenStream2>,
     /// A bare or optional `Uuid` field.
     uuid_column: bool,
     /// Primary key or `unique`.
@@ -629,6 +651,7 @@ impl<'a> OwnModel<'a> {
 pub(crate) fn process_field<'a>(
     field: &'a syn::Field,
     model: &OwnModel<'_>,
+    index: usize,
 ) -> syn::Result<FieldInfo<'a>> {
     let root = rustango_root();
     let attrs = parse_field_attrs(field)?;
@@ -959,6 +982,21 @@ pub(crate) fn process_field<'a>(
     } else {
         (from_row_init.clone(), from_aliased_row_init.clone())
     };
+    let (from_row_init_at, type_check_at) = if decimal_spec.is_some() || decimal_column {
+        (from_row_init.clone(), None)
+    } else {
+        let i = proc_macro2::Literal::usize_unsuffixed(index);
+        let ty = &field.ty;
+        (
+            quote! { #ident: #root::__rt::sql::try_get_at(row, at, #i, #column_lit)? },
+            Some(quote! { #root::__rt::sql::column_takes::<_, #ty>(row, #i) }),
+        )
+    };
+    let (from_row_init_at_my, type_check_at_my) = if uuid_column {
+        (from_row_init_my.clone(), None)
+    } else {
+        (from_row_init_at.clone(), type_check_at.clone())
+    };
 
     Ok(FieldInfo {
         ident,
@@ -972,6 +1010,10 @@ pub(crate) fn process_field<'a>(
         from_aliased_row_init,
         from_row_init_my,
         from_aliased_row_init_my,
+        from_row_init_at,
+        from_row_init_at_my,
+        type_check_at,
+        type_check_at_my,
         uuid_column,
         fk_target: primary_key || attrs.unique,
         fk_inner: fk_inner.cloned(),

@@ -1304,15 +1304,25 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Event {
 }
 ::rustango::__rt::__impl_pg_from_row!(
     Event, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?, payload
-    : ::rustango::__rt::sql::sqlx::Row::try_get(row, "payload") ? }
+    : ::rustango::__rt::sql::sqlx::Row::try_get(row, "payload") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, payload :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "payload") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < uuid::Uuid > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, serde_json::Value > (row, 1)]
 );
 ::rustango::__rt::__impl_my_from_row!(
     Event, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?, payload
-    : ::rustango::__rt::sql::sqlx::Row::try_get(row, "payload") ? }
+    : ::rustango::__rt::sql::sqlx::Row::try_get(row, "payload") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, payload :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "payload") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < uuid::Uuid > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, serde_json::Value > (row, 1)]
 );
 ::rustango::__rt::__impl_sqlite_from_row!(
     Event, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?, payload
-    : ::rustango::__rt::sql::sqlx::Row::try_get(row, "payload") ? }
+    : ::rustango::__rt::sql::sqlx::Row::try_get(row, "payload") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, payload :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "payload") ? }
 );
 #[doc(hidden)]
 #[allow(non_camel_case_types, non_snake_case)]
