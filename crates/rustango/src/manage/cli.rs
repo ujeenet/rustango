@@ -2157,7 +2157,10 @@ impl Cli {
         self.mount_observability(api)
     }
 
-    /// The router `runserver` serves, for the request-path allocation tests.
+    /// The layered router `runserver` serves, for the request-path
+    /// allocation tests. Skips the boot gate and the app services, so it
+    /// is not a way to serve; `testkit` only.
+    #[cfg(feature = "testkit")]
     #[doc(hidden)]
     pub fn __served_router(
         mut self,
