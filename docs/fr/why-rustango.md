@@ -43,7 +43,7 @@ Lecture honnête : en fonctionnalités, Rustango joue dans la même catégorie q
 
 ## L'ergonomie, côte à côte
 
-Beaucoup d'équipes connaissent surtout Laravel. Cette section place donc du code Laravel 13 à côté du code Rustango pour les mêmes tâches de tous les jours. Le code Laravel vient de la [documentation de Laravel 13](https://laravel.com/docs/13.x). Chaque paire est courte exprès ; les guides en lien donnent la suite.
+Beaucoup d'équipes connaissent surtout Laravel. Cette section place donc du code Laravel 13 à côté du code Rustango pour les mêmes tâches de tous les jours. Le code Laravel vient de la [documentation de Laravel 13](https://laravel.com/docs/13.x). Chaque paire est courte exprès ; les guides en lien donnent la suite. Vous venez de Laravel ? [Vous venez de Laravel](coming-from-laravel.md) associe chaque idée de Laravel à son équivalent Rustango.
 
 ### Un modèle et sa migration
 
@@ -418,6 +418,7 @@ Voici les règles derrière la conception. Chacune est une fonction que vous pou
 ## Benchmarks
 
 ### 0.97.0 face à Laravel for Rust 0.4.0
+<!-- measured-version -->
 
 [Laravel for Rust](https://github.com/laravel/rust) est un framework web Rust publié par l'organisation Laravel ; ce n'est pas Laravel en PHP. Les 16 et 17 décembre 2026, nous avons mesuré Rustango 0.97.0 face à Laravel for Rust 0.4.0 sur de petits endpoints JSON, sur PostgreSQL 16, avec 64 connexions, 4 threads workers et un pool de 16 par application (requêtes par seconde, plus c'est haut, mieux c'est) :
 

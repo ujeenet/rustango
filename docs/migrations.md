@@ -213,6 +213,10 @@ nothing. Pass `--accept-data-loss` (`downgrade --accept-data-loss`,
 `migrate <target> --accept-data-loss`) or, in code,
 `Builder::new().accept_data_loss(true)` to roll back anyway.
 
+## Dropping a table that others reference
+
+On PostgreSQL, engine v1 drops a table with `CASCADE`. A foreign key from one of your own tables into the dropped table is removed without a warning, and no later migration adds it back. On MySQL the drop fails with an error. Use [engine v2](migrations-v2.md), which refuses the drop and names the foreign key, or drop that foreign key in an earlier migration first.
+
 ## Migrate signals
 
 `rustango::orm::signals::migrate::connect_pre_migrate` and `connect_post_migrate`

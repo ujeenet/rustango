@@ -180,7 +180,7 @@ let p = Patient { id: Auto::default(), ssn: Cast::new("123-45-6789".to_owned()) 
 let plain: &String = &p.ssn;          // `Cast` hace deref al valor; `into_inner()` lo extrae
 ```
 
-Para tu propia conversión, implementa `CastValue` en un tipo marcador: `to_db` no puede fallar, `from_db` puede devolver un `CastError` (la lectura falla entonces con `ColumnDecode`). Escribe el campo como `Cast<MyCast>` u `Option<Cast<MyCast>>`; un alias de tipo se rechaza.
+Para tu propia conversión, implementa `CastValue` en un tipo marcador: `to_db` no puede fallar, `from_db` puede devolver un `CastError` (la lectura falla entonces con `ColumnDecode`). Escribe el campo como `Cast<MyCast>` u `Option<Cast<MyCast>>`; el derive reconoce un cast por el nombre `Cast`, así que escríbelo completo y no lo ocultes tras un alias de tipo.
 
 ```rust
 pub enum Shout {}

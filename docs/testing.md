@@ -135,9 +135,15 @@ browser and returns the final response with the `(status, location)` chain.
 as `main.rs` does but with a test pool — the pattern most `*_doc.rs` tests use:
 
 ```rust
+/// A private, empty in-memory SQLite database with a table for every model.
+async fn test_pool() -> rustango::sql::Pool {
+    let pool = rustango::sql::Pool::connect("sqlite::memory:").await.unwrap();
+    rustango::migrate::apply_all(&pool).await.unwrap();
+    pool
+}
+
 async fn app() -> axum::Router {
-    let pool = test_pool().await;                 // a sqlite::memory: or test DB pool
-    PostViewSet::router("/api/posts", pool)
+    PostViewSet::router("/api/posts", test_pool().await)
 }
 
 #[tokio::test]
@@ -153,7 +159,45 @@ async fn create_then_list() {
 }
 ```
 
+`test_pool()` gives every test its own database: a private, empty, in-memory SQLite database. `apply_all` creates a table for every model your crate registers, so a test never touches your development database and never sees another test's rows. It needs the `sqlite` feature, so a project built for PostgreSQL runs `cargo test --no-default-features --features sqlite`. `apply_all` does not run your `migrations/` folder; to test on PostgreSQL or MySQL, connect to a separate test database and apply the migrations there.
+
 This is the [ViewSets](viewsets.md) test from that guide — the same `TestClient`.
+
+### A signed-in test (single database)
+
+With one database and the JWT sign-in from [Getting started](getting-started.md) (Step 14), there is no session to force. Register, log in and send the token, as a real client does. This test mounts the Step 14 routes under `/api` and sets its own signing key, because a test loads no `.env`:
+
+```rust
+use rustango::testkit::client::TestClient;
+use serde_json::json;
+
+#[tokio::test]
+async fn a_signed_in_user_can_write_a_post() {
+    // The Step 14 signing key; a test loads no `.env`.
+    std::env::set_var("JWT_SECRET", "test-only-jwt-secret-at-least-32-bytes-long");
+    let app = axum::Router::new().nest("/api", myblog::urls::rest_api(test_pool().await));
+    let client = TestClient::new(app);
+    let credentials = json!({ "username": "ada", "password": "correct-Horse-battery-9" });
+
+    let registered = client.post("/api/register").json(&credentials).send().await;
+    assert_eq!(registered.status, 201);
+
+    let login = client.post("/api/login").json(&credentials).send().await;
+    assert_eq!(login.status, 200);
+    let token = login.json_value()["access_token"].as_str().unwrap().to_owned();
+
+    let created = client
+        .post("/api/posts")
+        .header("authorization", &format!("Bearer {token}"))
+        .json(&json!({ "title": "Hi", "content": "b" }))
+        .send()
+        .await;
+    assert_eq!(created.status, 201);
+    assert_eq!(created.json_value()["author_id"], registered.json_value()["id"]);
+}
+```
+
+The example project's `tests/auth_flow.rs` runs every case of Step 14 this way.
 
 ---
 
