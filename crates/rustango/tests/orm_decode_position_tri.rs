@@ -229,9 +229,10 @@ async fn reordered_projection_reads_by_name(pool: &Pool) {
 }
 
 /// A column whose type does not take the field fails like a by-name read,
-/// and names the column; an all-NULL one still reads as `None`.
+/// and names the column; an all-NULL one still reads as `None`. Eight bytes
+/// of text would decode as an i64 without the type check.
 async fn mismatched_column_types(pool: &Pool) {
-    raw(pool, "INSERT INTO odp_text (id, n) VALUES (1, 'abc')").await;
+    raw(pool, "INSERT INTO odp_text (id, n) VALUES (1, 'abcdefgh')").await;
     let err = Texty::objects()
         .fetch(pool)
         .await

@@ -29,9 +29,10 @@ pub(crate) struct LeadingColumns {
     model: &'static ModelSchema,
 }
 
+// `ModelSchema` has no `PartialEq`; the writer copies one `&'static` schema.
 impl PartialEq for LeadingColumns {
     fn eq(&self, other: &Self) -> bool {
-        self.model.table == other.model.table && self.by_position(other.model).is_some()
+        std::ptr::eq(self.model, other.model)
     }
 }
 
