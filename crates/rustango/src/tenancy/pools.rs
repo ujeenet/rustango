@@ -3701,6 +3701,7 @@ mod tests {
             .await
             .unwrap();
         let pools = TenantPools::new(registry);
+        std::fs::File::create(dir.path().join("t.db")).unwrap();
         let org = crate::testkit::org_with(|o| {
             o.slug = "parked".into();
             o.backend_kind = BackendKind::Sqlite;
@@ -4127,6 +4128,10 @@ mod tests {
     fn moved_sqlite_orgs(dir: &std::path::Path) -> (Org, Org, String, String) {
         let file = |name: &str| dir.join(name).to_string_lossy().into_owned();
         let (old, new) = (file("old.db"), file("new.db"));
+        // Provisioned: a tenant pool never creates its file.
+        for path in [&old, &new] {
+            std::fs::File::create(path).unwrap();
+        }
         let org = |path: &str| {
             let mut o = cold_sqlite_org();
             o.slug = "moved".into();
