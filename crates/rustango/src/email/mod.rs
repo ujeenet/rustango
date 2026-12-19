@@ -349,7 +349,7 @@ impl Email {
 /// double quotes with embedded `"` and `\` escaped. Plain alphanumeric
 /// display names pass through unquoted.
 ///
-/// ```ignore
+/// ```
 /// use rustango::email::formataddr;
 ///
 /// assert_eq!(formataddr(Some("Alice"), "a@b.com"),

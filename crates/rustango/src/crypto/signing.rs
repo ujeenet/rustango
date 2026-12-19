@@ -266,7 +266,7 @@ impl TimestampSigner {
 /// Returns [`serde_json::Error`] if `value` fails to serialize, for
 /// example a struct that rejects NaN floats.
 ///
-/// ```ignore
+/// ```
 /// use rustango::crypto::signing::{dumps, loads};
 /// use std::time::Duration;
 /// #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
@@ -276,11 +276,11 @@ impl TimestampSigner {
 ///     &Reset { user_id: 42, action: "password_reset".into() },
 ///     "password-reset-salt",
 ///     b"app-secret-key",
-/// )?;
+/// ).unwrap();
 /// // Embed `token` in a URL: /reset/<token>/
 ///
 /// let v: Reset = loads(&token, "password-reset-salt", b"app-secret-key",
-///                      Some(Duration::from_secs(3600)))?;
+///                      Some(Duration::from_secs(3600))).unwrap();
 /// assert_eq!(v.user_id, 42);
 /// ```
 pub fn dumps<T: serde::Serialize>(

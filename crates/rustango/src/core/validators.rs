@@ -302,7 +302,7 @@ pub fn is_email(s: &str) -> bool {
 /// [`crate::email::parseaddr`] and forwards the address portion to
 /// [`validate_email`].
 ///
-/// ```ignore
+/// ```
 /// use rustango::core::validators::validate_email_with_name;
 /// assert!(validate_email_with_name("alice@example.com").is_ok());
 /// assert!(validate_email_with_name("Alice <alice@example.com>").is_ok());
@@ -1664,7 +1664,7 @@ pub fn validate_ipv6_address(s: &str) -> Result<(), ValidationError> {
 /// `ValidationError { code: "invalid_ip_address", ... }` when `s`
 /// parses as neither IPv4 nor IPv6.
 ///
-/// ```ignore
+/// ```
 /// use rustango::core::validators::validate_ipv46_address;
 /// assert!(validate_ipv46_address("192.0.2.1").is_ok());
 /// assert!(validate_ipv46_address("2001:db8::1").is_ok());
@@ -1689,7 +1689,7 @@ pub fn validate_ipv46_address(s: &str) -> Result<(), ValidationError> {
 /// (`::ffff:192.0.2.1`), return the dotted-quad IPv4 form instead.
 /// When `false`, the IPv4-mapped form is preserved.
 ///
-/// ```ignore
+/// ```
 /// use rustango::core::validators::clean_ipv6_address;
 /// assert_eq!(
 ///     clean_ipv6_address("2001:0db8:0000:0000:0000:0000:0000:0001", false),
@@ -2062,7 +2062,7 @@ pub fn validate_image_dimensions(
 /// `ValidationError { code: "invalid_mime_type", ... }` when none of
 /// `allowed_mimetypes` matches.
 ///
-/// ```ignore
+/// ```
 /// use rustango::core::validators::validate_file_mime_type;
 ///
 /// // Strict allowlist.

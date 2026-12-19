@@ -39,7 +39,7 @@
 //! in the month, and `o` is the ISO-8601 week-numbering year, which
 //! can differ from `Y` around New Year.
 //!
-//! ```ignore
+//! ```
 //! use chrono::{DateTime, Utc, TimeZone};
 //! use rustango::text::dateformat::format_datetime;
 //!
@@ -140,7 +140,7 @@ where
 /// [`format_datetime`] for a `NaiveDate`. A date with no time is
 /// read as midnight, so `H:i:s` gives `00:00:00`.
 ///
-/// ```ignore
+/// ```
 /// use chrono::NaiveDate;
 /// use rustango::text::dateformat::format_date;
 ///
@@ -157,7 +157,7 @@ pub fn format_date(date: &NaiveDate, format_string: &str) -> String {
 /// [`format_datetime`] for a `NaiveTime`. There is no date, so date
 /// codes such as `Y`, `m` and `d` render against 1970-01-01.
 ///
-/// ```ignore
+/// ```
 /// use chrono::NaiveTime;
 /// use rustango::text::dateformat::time_format;
 ///

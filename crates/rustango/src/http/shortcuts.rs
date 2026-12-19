@@ -230,9 +230,11 @@ pub fn redirect(url: impl Into<String>) -> Response {
 ///
 /// [`safe_next`]: crate::auth::decorators::safe_next
 ///
-/// ```ignore
+/// ```
 /// use std::collections::HashMap;
 /// use rustango::http::shortcuts::resolve_url;
+///
+/// rustango::register_url!("post_detail", "/posts/{id}");
 ///
 /// // Raw URL passes through.
 /// assert_eq!(resolve_url("/posts/42", &HashMap::new()).unwrap(),
@@ -241,8 +243,7 @@ pub fn redirect(url: impl Into<String>) -> Response {
 /// // Named route gets reverse-looked-up.
 /// let mut params = HashMap::new();
 /// params.insert("id", "42".into());
-/// // assuming `register_url!("post_detail", "/posts/{id}")` somewhere
-/// let url = resolve_url("post_detail", &params)?;
+/// assert_eq!(resolve_url("post_detail", &params).unwrap(), "/posts/42");
 /// ```
 pub fn resolve_url(
     spec: &str,

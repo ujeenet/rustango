@@ -4,7 +4,7 @@
 //! the user PK as a short, URL-safe string. The alphabet is
 //! `[0-9a-z]`, so `100000000` becomes `1njchs`.
 //!
-//! ```ignore
+//! ```
 //! use rustango::text::base36::{int_to_base36, base36_to_int};
 //!
 //! assert_eq!(int_to_base36(0), "0");
@@ -50,7 +50,7 @@ pub enum Base36Error {
 
 /// Encode a non-negative integer as a lowercase base36 string.
 ///
-/// ```ignore
+/// ```
 /// use rustango::text::base36::int_to_base36;
 /// assert_eq!(int_to_base36(0), "0");
 /// assert_eq!(int_to_base36(10), "a");

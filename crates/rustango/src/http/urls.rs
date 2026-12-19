@@ -3,7 +3,7 @@
 //! Give a route a stable name with the [`register_url!`] macro, then
 //! build the URL again with [`reverse`]:
 //!
-//! ```ignore
+//! ```
 //! use rustango::register_url;
 //! use rustango::http::urls::reverse;
 //! use std::collections::HashMap;
@@ -244,7 +244,7 @@ pub fn reverse_owned(name: &str, params: &HashMap<String, String>) -> Result<Str
 /// `allowed_hosts` entries are exact hostnames. There are no
 /// wildcards; use `host_validation` for the `.example.com` shape.
 ///
-/// ```ignore
+/// ```
 /// use rustango::http::urls::url_has_allowed_host_and_scheme;
 /// // Relative paths always safe.
 /// assert!(url_has_allowed_host_and_scheme("/account", &[], false));
@@ -483,7 +483,7 @@ impl std::fmt::Display for HostAuthority<'_> {
 /// Use it as a quick check before treating user input as a same-site
 /// path.
 ///
-/// ```ignore
+/// ```
 /// use rustango::http::urls::is_absolute_url;
 /// assert!(is_absolute_url("https://example.com/"));
 /// assert!(is_absolute_url("mailto:hi@example.com"));
@@ -528,7 +528,7 @@ pub fn is_absolute_url(url: &str) -> bool {
 /// `true` when `url` is path-relative. The inverse of
 /// [`is_absolute_url`].
 ///
-/// ```ignore
+/// ```
 /// use rustango::http::urls::is_relative_url;
 /// assert!(is_relative_url("/account"));
 /// assert!(is_relative_url("page?x=1"));
@@ -558,7 +558,7 @@ pub fn is_relative_url(url: &str) -> bool {
 /// A URL with none of those prefixes comes back unchanged, so it is
 /// cheap to run on every URL as an extra layer.
 ///
-/// ```ignore
+/// ```
 /// use rustango::http::urls::escape_leading_slashes;
 ///
 /// // Safe URLs pass through unchanged.
@@ -1149,7 +1149,7 @@ fn querystring_filter(
 /// gets an empty value, and a chunk with several `=` splits on the
 /// first one.
 ///
-/// ```ignore
+/// ```
 /// use rustango::http::urls::parse_query_pairs;
 /// assert_eq!(
 ///     parse_query_pairs("q=hello&page=2"),
@@ -1189,7 +1189,7 @@ pub fn parse_query_pairs(s: &str) -> Vec<(String, String)> {
 /// Like [`parse_query_pairs`], but grouped: every value for a key
 /// lands in one vec, so you can ask for all values of key X at once.
 ///
-/// ```ignore
+/// ```
 /// use rustango::http::urls::parse_query_pairs_grouped;
 /// let m = parse_query_pairs_grouped("tag=a&tag=b&q=hello");
 /// assert_eq!(m.get("tag"), Some(&vec!["a".to_owned(), "b".to_owned()]));
