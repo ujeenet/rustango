@@ -4,6 +4,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Performance
+
+- A signed-in request reads its session and its user's revocation generation in one statement, not two; `DatabaseCache::get_many` is one statement.
+- SQLite memory statistics are off on every rustango SQLite pool, also one opened before `configure_pools` (plain `Pool::connect`, a cache pool opened early).
+
 ### Fixed
 
 - Engine v1 on PostgreSQL and SQLite no longer skips a new index whose name another index already holds; the migration fails naming it, as on MySQL.

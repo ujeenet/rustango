@@ -155,6 +155,7 @@ untouched.
 
 ## Unreleased
 
+- **SQLite memory statistics are off on every rustango SQLite pool**, not only when `configure_pools` ran first: the first SQLite open applies the env-only setting (`RUSTANGO_DB_SQLITE_MEMORY_STATS`). A `[database] sqlite_memory_stats = true` read after that open no longer takes effect; set the env var instead.
 - **Engine v1 index names must be free.** A v1 `CreateIndex` on PostgreSQL or SQLite whose name an existing index holds now fails, as on MySQL, instead of leaving the column unindexed. Drop or rename the old index first.
 
 ## 0.97.0
