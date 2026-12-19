@@ -20,7 +20,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use platform_commerce::commerce::jobs;
+use platform_commerce::commerce::{job_pool, jobs};
 use rustango::jobs::{DatabaseJobQueue, JobQueue as _};
 use rustango::sql::Pool;
 
@@ -33,9 +33,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     let pool = Pool::connect(&url).await?;
 
-    // The handlers receive no pool of their own, so they look one up by
-    // the slug carried in the payload.
-    jobs::register_pool(jobs::SINGLE, pool.clone());
+    // The job handlers find the pool here.
+    job_pool::register_pool(pool.clone());
 
     // Tri-dialect despite the `Database` name: the table DDL and the
     // row-claim strategy are both chosen from the pool's dialect.
@@ -45,7 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // All four types the server can dispatch. See the module doc.
-    jobs::register_all(&queue).await;
+    jobs::register_all(queue.as_ref()).await;
     queue
         .on_dead_letter(|dl| async move { jobs::log_dead_letter(None, &dl) })
         .await;

@@ -42,7 +42,7 @@ src/
   models.rs       — empty; the models live in the commerce app
   views.rs        — request handlers ("views")
   urls.rs         — pub fn api() -> Router aggregator
-  commerce/       — the app: models.rs, urls.rs, serializers.rs, jobs.rs
+  commerce/       — the app: models.rs, urls.rs, serializers.rs, jobs.rs, job_pool.rs
 
 migrations/       — JSON migration files (committed to git)
 ```

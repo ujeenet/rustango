@@ -1,25 +1,18 @@
-//! Standalone worker, multi-tenant: drains every tenant's queue.
+//! Standalone worker, multi-tenant: runs every active tenant's jobs.
 //!
 //! Scaffolded by `manage make:worker CommerceWorker`, then filled in.
-//! The single-tenant twin builds one queue; this one builds one per
-//! tenant, because `Job::run(&self)` receives no tenant context and
-//! isolation comes entirely from the pool its queue was built on.
-//!
-//! It reuses `commerce::supervisor` rather than reimplementing the
-//! fan-out, so the worker and the server cannot drift about which
-//! tenants have queues or which job types are registered on them — the
-//! drift that strands rows invisibly.
+//! `TenantJobs` is the same one the server runs, so the worker and the
+//! server cannot disagree about which job types exist. A tenant
+//! provisioned later gets workers without a restart.
 //!
 //! Not wired into the soak's compose fleet today: the SaaS instances
-//! run their workers in-process. It exists because the shape is the
-//! interesting part, and because a reader who wants a separate worker
-//! tier needs to see how the per-tenant fan-out survives the split.
+//! run their workers in-process. It exists because a reader who wants a
+//! separate worker tier needs to see how little the split takes.
 
 use std::sync::Arc;
 
-use platform_commerce_saas::commerce::supervisor;
+use platform_commerce_saas::commerce::job_pool;
 use platform_commerce_saas::Db;
-use rustango::sql::Pool;
 use rustango::tenancy::TenantPools;
 
 #[rustango::main]
@@ -30,32 +23,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "missing env var 'DATABASE_URL'. Set it in your shell, or copy '.env.example' to '.env'."
     })?;
 
-    // `TenantPools` needs the typed pool; `Db` is whichever
-    // backend this build selected. A tenancy build's registry dialect is
-    // fixed at compile time, which is why the soak ships one SaaS image
-    // per dialect.
+    // `TenantPools` needs the typed pool; `Db` is whichever backend this
+    // build selected, fixed at compile time.
     let typed = rustango::sql::DbPool::<Db>::connect(&url).await?;
-    let registry = Pool::from(typed.clone());
-    // The same sizing the server uses (#1456). Read from the library so
-    // the two cannot disagree: a worker tier sized differently from the
-    // web tier is how a fleet exhausts a database while every process
-    // looks correctly configured on its own.
-    let pools = Arc::new(TenantPools::<Db>::new(typed).config(supervisor::pool_config_from_env()));
+    // The server's sizing, read from the library so the two cannot disagree.
+    let pools = Arc::new(
+        TenantPools::<Db>::new(typed).config(platform_commerce_saas::pool_config_from_env()),
+    );
 
-    let queues = supervisor::boot(&registry, &pools)
-        .await
-        .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;
-    // Tenants provisioned after boot get workers from here rather than
-    // at the next restart (#1223).
-    let _refresh =
-        supervisor::spawn_refresh(Arc::clone(&queues), registry.clone(), Arc::clone(&pools));
+    let running = job_pool::tenant_jobs().await.start(pools).await?;
+    tracing::info!("worker running every active tenant's jobs");
 
-    tracing::info!(tenants = queues.slugs().len(), "worker draining");
-
-    // SIGINT *and* SIGTERM — `docker stop` sends the latter (#1409).
+    // SIGINT *and* SIGTERM: `docker stop` sends the latter.
     rustango::server::shutdown::shutdown_signal().await;
 
-    tracing::info!("signal received, draining every tenant's queue");
-    supervisor::shutdown_all(&queues).await;
+    tracing::info!("signal received, draining every tenant's jobs");
+    running.shutdown().await;
     Ok(())
 }
