@@ -418,6 +418,7 @@ These are the rules behind the design. Each one is a feature you can use today.
 ## Benchmarks
 
 ### 0.97.0 against Laravel for Rust 0.4.0
+<!-- measured-version -->
 
 [Laravel for Rust](https://github.com/laravel/rust) is a Rust web framework published by the Laravel organization; it is not PHP Laravel. On 16 and 17 December 2026 we measured Rustango 0.97.0 against Laravel for Rust 0.4.0 on small JSON endpoints, on PostgreSQL 16, 64 connections, 4 worker threads and a pool of 16 per app (requests per second, higher is better):
 

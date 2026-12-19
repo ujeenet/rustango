@@ -95,13 +95,23 @@ async fn test_pool_opens_a_migrated_private_database() {
     let first = test_pool().await;
     let second = test_pool().await;
     // A second call is a second database: the first one's tables are not shared.
-    rustango::sql::raw_execute_pool("CREATE TABLE only_in_first (id INTEGER)", Vec::new(), &first)
-        .await
-        .unwrap();
-    let again =
-        rustango::sql::raw_execute_pool("CREATE TABLE only_in_first (id INTEGER)", Vec::new(), &second)
-            .await;
-    assert!(again.is_ok(), "the second pool must not see the first one's table");
+    rustango::sql::raw_execute_pool(
+        "CREATE TABLE only_in_first (id INTEGER)",
+        Vec::new(),
+        &first,
+    )
+    .await
+    .unwrap();
+    let again = rustango::sql::raw_execute_pool(
+        "CREATE TABLE only_in_first (id INTEGER)",
+        Vec::new(),
+        &second,
+    )
+    .await;
+    assert!(
+        again.is_ok(),
+        "the second pool must not see the first one's table"
+    );
 }
 
 /// Every locale of the page shows the same helper and the signed-in test.

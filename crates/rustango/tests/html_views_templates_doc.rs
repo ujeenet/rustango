@@ -197,7 +197,10 @@ fn the_pager_template_keeps_the_filters() {
             .map(|(_, body)| body)
             .find(|body| body.contains("prev_page_url"))
             .unwrap_or_else(|| panic!("{name}: no pager template"));
-        assert!(!fence.contains("?page="), "{name}: a hand-written ?page= link");
+        assert!(
+            !fence.contains("?page="),
+            "{name}: a hand-written ?page= link"
+        );
 
         // Only the pager lines: the rest of the list template needs rows.
         let pager: String = fence
@@ -205,17 +208,27 @@ fn the_pager_template_keeps_the_filters() {
             .filter(|l| l.contains("_page_url"))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(pager.contains("prev_page_url") && pager.contains("next_page_url"), "{name}");
+        assert!(
+            pager.contains("prev_page_url") && pager.contains("next_page_url"),
+            "{name}"
+        );
 
         let mut ctx = Context::new();
         ctx.insert("prev_page_url", &Some("?search=rust&page=1".to_owned()));
         ctx.insert("next_page_url", &Some("?search=rust&page=3".to_owned()));
         let html = render(&pager, &ctx);
-        assert!(html.contains(r#"href="?search=rust&amp;page=1""#) || html.contains(r#"href="?search=rust&page=1""#), "{name}: {html}");
+        assert!(
+            html.contains(r#"href="?search=rust&amp;page=1""#)
+                || html.contains(r#"href="?search=rust&page=1""#),
+            "{name}: {html}"
+        );
         assert!(html.contains("page=3"), "{name}: {html}");
 
         ctx.insert("prev_page_url", &None::<String>);
-        assert!(!render(&pager, &ctx).contains("page=1"), "{name}: link shown with no previous page");
+        assert!(
+            !render(&pager, &ctx).contains("page=1"),
+            "{name}: link shown with no previous page"
+        );
     }
 }
 
