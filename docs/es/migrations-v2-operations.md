@@ -391,6 +391,9 @@ columnas que usas (`unique: true` cuando una FK la apunta) y `unique_sets` lista
 `system` para las tablas del framework, que `make` declara por ti. Un archivo puede escribir filas de una tabla así, pero no
 crearla, alterarla, borrarla ni renombrarla (`MV2-E034`).
 
+¿Necesitas más tarde otra columna de la misma tabla? Escribe un segundo `extern_table` solo con esa columna; `make` hace lo mismo.
+Solo añade. Si da otro tipo a una columna conocida, u otro `schema` u `owner` a la tabla, el archivo se rechaza.
+
 ## Operaciones no habilitadas
 
 `alter_check`, `rename_constraint`, `add_exclusion`, `drop_exclusion`, `create_m2m`, `drop_m2m` y `verify` están

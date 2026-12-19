@@ -391,6 +391,9 @@ Spalten, die du nutzt (`unique: true`, wenn ein FK sie anzielt), und `unique_set
 `system` für die Tabellen des Frameworks, die `make` für dich deklariert. Eine Datei darf Zeilen einer solchen Tabelle schreiben, sie aber nicht
 anlegen, ändern, droppen oder umbenennen (`MV2-E034`).
 
+Brauchst du später eine weitere Spalte derselben Tabelle? Schreibe ein zweites `extern_table` nur mit dieser Spalte; `make` macht es genauso.
+Es fügt nur hinzu. Gibt es einer bekannten Spalte einen anderen Typ oder der Tabelle ein anderes `schema` oder einen anderen `owner`, wird die Datei abgelehnt.
+
 ## Nicht aktivierte Operationen
 
 `alter_check`, `rename_constraint`, `add_exclusion`, `drop_exclusion`, `create_m2m`, `drop_m2m` und `verify` sind
