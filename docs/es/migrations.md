@@ -214,6 +214,10 @@ ejecutan nada. Pasa `--accept-data-loss` (`downgrade --accept-data-loss`,
 `migrate <target> --accept-data-loss`) o, en código,
 `Builder::new().accept_data_loss(true)` para revertir igualmente.
 
+## Eliminar una tabla a la que otras hacen referencia
+
+En PostgreSQL, el motor v1 elimina una tabla con `CASCADE`. Una clave foránea de una de sus tablas hacia la tabla eliminada se quita sin aviso, y ninguna migración posterior la vuelve a crear. En MySQL la eliminación falla con un error. Use el [motor v2](migrations-v2.md), que rechaza la eliminación y nombra la clave foránea, o elimine primero esa clave foránea en una migración anterior.
+
 ## Señales de migrate
 
 Los receptores `rustango::orm::signals::migrate::connect_pre_migrate` y

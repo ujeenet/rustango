@@ -176,7 +176,7 @@ let p = Patient { id: Auto::default(), ssn: Cast::new("123-45-6789".to_owned()) 
 let plain: &String = &p.ssn;          // `Cast` derefs to the value; `into_inner()` unwraps it
 ```
 
-For your own conversion, implement `CastValue` on a marker type: `to_db` cannot fail, `from_db` can return a `CastError` (a read then fails with `ColumnDecode`). Write the field as `Cast<MyCast>` or `Option<Cast<MyCast>>`; a type alias is refused.
+For your own conversion, implement `CastValue` on a marker type: `to_db` cannot fail, `from_db` can return a `CastError` (a read then fails with `ColumnDecode`). Write the field as `Cast<MyCast>` or `Option<Cast<MyCast>>`; the derive finds a cast by the name `Cast`, so write it out and do not hide it behind a type alias.
 
 ```rust
 pub enum Shout {}
