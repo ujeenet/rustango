@@ -1414,13 +1414,24 @@ impl<DB: TenantDb> TenantPools<DB> {
 // ============================================================ generic methods (any backend)
 
 impl<DB: TenantDb> TenantPools<DB> {
-    /// Create `org`'s SQLite file when it is missing: for migrations, as a
-    /// tenant pool never creates one. Any other tenant is left as it is.
+    /// Create `org`'s SQLite file when it is missing: for a migration run, as
+    /// nothing else creates one. Any other tenant is left as it is.
+    ///
+    /// # Errors
+    /// [`TenancyError::DatabaseMissing`] when the org was purged since it was read.
     pub(crate) async fn create_sqlite_file(&self, org: &Org) -> Result<(), TenancyError> {
         #[cfg(feature = "sqlite")]
         if org.backend_kind == BackendKind::Sqlite && org.storage_mode == StorageMode::Database {
             if let super::logins::PoolLogin::File(url) = self.pool_login(org).await? {
                 use sqlx::{ConnectOptions as _, Connection as _};
+                if !sqlite_file_missing(&url) {
+                    return Ok(());
+                }
+                if !self.still_registered(org).await? {
+                    return Err(TenancyError::DatabaseMissing {
+                        slug: org.slug.clone(),
+                    });
+                }
                 let options: sqlx::sqlite::SqliteConnectOptions =
                     ensure_sqlite_creates(&url).parse()?;
                 options.connect().await?.close().await?;
@@ -1428,6 +1439,25 @@ impl<DB: TenantDb> TenantPools<DB> {
         }
         let _ = org;
         Ok(())
+    }
+
+    /// Whether the registry still holds `org` as it was read. A purge
+    /// deactivates the row, deletes the file, then deletes the row. An org
+    /// never saved has no row to lose.
+    #[cfg(feature = "sqlite")]
+    async fn still_registered(&self, org: &Org) -> Result<bool, TenancyError> {
+        use crate::core::Column as _;
+        use crate::sql::ExistsPool as _;
+        let Some(id) = org.id.get().copied() else {
+            return Ok(true);
+        };
+        Org::objects()
+            .where_(Org::id.eq(id))
+            .where_(Org::slug.eq(org.slug.clone()))
+            .where_(Org::active.eq(org.active))
+            .exists(&self.registry_pool())
+            .await
+            .map_err(|e| TenancyError::Migrate(crate::migrate::MigrateError::from(e)))
     }
 
     /// Database-mode pool for `org`, maintenance not checked: for operator
@@ -1709,6 +1739,8 @@ impl<DB: TenantDb> TenantPoolInvalidator for TenantPools<DB> {
             Ok(login
                 .connect(&org.slug, |url| {
                     let opts = opts.clone();
+                    // A probe never creates a purged tenant's file.
+                    let url = sqlite_without_create(&url);
                     async move { super::preflight::check(&url, &opts).await }
                 })
                 .await
@@ -3337,34 +3369,46 @@ pub(crate) async fn build_database_pool<DB: TenantDb>(
 
 /// `e`, from opening `url`, as [`TenancyError::DatabaseMissing`] when it is
 /// SQLite's "cannot open" (code 14) and the file is not there.
-fn missing_sqlite_file(slug: &str, url: &str, e: sqlx::Error) -> TenancyError {
+pub(super) fn missing_sqlite_file(slug: &str, url: &str, e: sqlx::Error) -> TenancyError {
     let cannot_open = matches!(&e, sqlx::Error::Database(d)
         if d.code().and_then(|c| c.parse::<i32>().ok()).is_some_and(|c| c & 0xff == 14));
-    #[cfg(feature = "sqlite")]
-    if cannot_open {
-        if let Ok(o) = url.parse::<sqlx::sqlite::SqliteConnectOptions>() {
-            if !o.get_filename().exists() {
-                return TenancyError::DatabaseMissing {
-                    slug: slug.to_owned(),
-                };
-            }
-        }
+    if cannot_open && sqlite_file_missing(url) {
+        return TenancyError::DatabaseMissing {
+            slug: slug.to_owned(),
+        };
     }
-    let _ = (slug, url, cannot_open);
     TenancyError::from(e)
+}
+
+/// Whether `url` names a SQLite file that is not there; never for an
+/// in-memory database or another backend.
+pub(super) fn sqlite_file_missing(url: &str) -> bool {
+    #[cfg(feature = "sqlite")]
+    if names_sqlite_file(url) {
+        return url
+            .parse::<sqlx::sqlite::SqliteConnectOptions>()
+            .is_ok_and(|o| !super::provision::sqlite_file(o.get_filename()).exists());
+    }
+    let _ = url;
+    false
+}
+
+/// Whether `url` is a SQLite URL of a file, not of an in-memory database.
+fn names_sqlite_file(url: &str) -> bool {
+    let (base, query) = url.split_once('?').unwrap_or((url, ""));
+    base.starts_with("sqlite:")
+        && !base.contains(":memory:")
+        && !query.split('&').any(|p| p == "mode=memory")
 }
 
 /// A SQLite `url` with its `mode=` replaced by `rw`: open an existing file,
 /// never make one. An in-memory database, or another backend's URL, is left
 /// as it is.
-fn sqlite_without_create(url: &str) -> String {
-    let (base, query) = url.split_once('?').unwrap_or((url, ""));
-    if !base.starts_with("sqlite:")
-        || base.contains(":memory:")
-        || query.split('&').any(|p| p == "mode=memory")
-    {
+pub(super) fn sqlite_without_create(url: &str) -> String {
+    if !names_sqlite_file(url) {
         return url.to_owned();
     }
+    let (base, query) = url.split_once('?').unwrap_or((url, ""));
     let mut params: Vec<&str> = query
         .split('&')
         .filter(|p| !p.is_empty() && !p.starts_with("mode="))
@@ -3796,6 +3840,9 @@ mod tests {
                 pools.background_pool(org).await.map(drop),
                 "background_pool",
             );
+            assert!(pools.operator_pool_dyn(org).await.is_err(), "operator pool");
+            use super::TenantPoolInvalidator as _;
+            assert!(pools.probe_tenant(org).await.unwrap().is_err(), "probe");
             let file = dir.path().join(format!("{}.db", org.slug));
             assert!(!file.exists(), "a tenant pool created {}", file.display());
         }

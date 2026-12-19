@@ -155,7 +155,7 @@ untouched.
 
 ## Unreleased
 
-- **Tenant pools no longer create SQLite files.** A database-mode SQLite tenant whose file is missing fails with the new `TenancyError::DatabaseMissing`, even with `mode=rwc` in its URL or in `url_template`. Provision the tenant, or run its migrations, before it serves requests; both still create the file.
+- **Tenant pools no longer create SQLite files.** A database-mode SQLite tenant whose file is missing fails with the new `TenancyError::DatabaseMissing`, even with `mode=rwc` in its URL or in `url_template`. Provision the tenant, or run its migrations, before it serves requests; both still create the file. `dbmigrate` reads and the console's connection test no longer create it either.
 - **A dropped `DbTx` keeps its connection.** It is rolled back by the release ping and reused, no longer closed; one dropped during its `commit` or `rollback` is still closed.
 - **SQLite memory statistics are off on every rustango SQLite pool**, not only when `configure_pools` ran first: the first SQLite open applies the env-only setting (`RUSTANGO_DB_SQLITE_MEMORY_STATS`). A `[database] sqlite_memory_stats = true` read after that open no longer takes effect; set the env var instead.
 - **Engine v1 index names must be free.** A v1 `CreateIndex` on PostgreSQL or SQLite whose name an existing index holds now fails, as on MySQL, instead of leaving the column unindexed. Drop or rename the old index first.
