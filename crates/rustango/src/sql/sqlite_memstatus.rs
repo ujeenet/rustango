@@ -26,10 +26,13 @@ static STATE: OnceLock<MemStats> = OnceLock::new();
 /// rustango's first SQLite open, whichever comes first.
 pub(crate) fn apply_once(keep_stats: bool) -> MemStats {
     *STATE.get_or_init(|| {
-        // SAFETY: every rustango SQLite open calls this first, and `get_or_init`
-        // holds other callers until it returns, so no rustango thread is inside
-        // SQLite. An app that uses
-        // SQLite on its own threads first gets `SQLITE_MISUSE` (left as is).
+        // SAFETY: every rustango SQLite open calls this first and `get_or_init`
+        // holds the others, so no rustango thread is inside SQLite. Code that
+        // opens SQLite without rustango (a raw sqlx pool) must have done so
+        // before this, on a finished init: SQLite then answers `SQLITE_MISUSE`,
+        // which leaves the setting alone and never fails the open. Opening
+        // such a pool concurrently with rustango's first open is the one case
+        // this cannot cover; build with `SQLITE_DEFAULT_MEMSTATUS=0` there.
         unsafe { configure(keep_stats) }
     })
 }
@@ -37,9 +40,9 @@ pub(crate) fn apply_once(keep_stats: bool) -> MemStats {
 /// Set `SQLITE_CONFIG_MEMSTATUS`.
 ///
 /// # Safety
-/// No other thread may be using SQLite during the call: `sqlite3_config` is
-/// not thread-safe. Once SQLite is initialized it returns `SQLITE_MISUSE`
-/// and changes nothing.
+/// No other thread may be initializing SQLite during the call:
+/// `sqlite3_config` is not thread-safe. Once SQLite is initialized it returns
+/// `SQLITE_MISUSE`, changes nothing, and this reports `AlreadyStarted`.
 unsafe fn configure(keep_stats: bool) -> MemStats {
     // SAFETY: the caller guarantees no concurrent SQLite use; the option takes one int.
     let rc = unsafe {
