@@ -1943,6 +1943,59 @@ El handler recibe un `CommandContext` y los argumentos tras el verbo:
 cargo run -- reset-link --tenant acme alice
 ```
 
+#### Leer los argumentos
+
+`args` es una simple lista de palabras. `ArgSpec` la lee por ti. Dices qué
+acepta el comando, como los campos de un formulario, y él los rellena:
+
+```rust
+use rustango::manage::{ArgSpec, Cli};
+
+Cli::new().command("remind", "Mail a reminder", |_ctx, args| async move {
+    let a = ArgSpec::new("remind <user> [--days <n>] [--tag <t>]... [--dry-run]")
+        .positionals(1)
+        .option("--days")
+        .option("--tag")
+        .switch("--dry-run")
+        .parse(&args)?;
+
+    let user = a.required(0)?;                                  // "alice"
+    let days: u32 = a.value("--days")?.unwrap_or("7").parse()?; // 3
+    let tags = a.values("--tag");                               // ["vip", "new"]
+    if a.has("--dry-run") {
+        println!("would remind {user} after {days} days, tags {tags:?}");
+        return Ok(());
+    }
+    // ... send the mail ...
+    Ok(())
+})
+```
+
+```bash
+cargo run -- remind alice --days 3 --tag vip --tag=new --dry-run
+```
+
+| Declaras | Lees | Significado |
+|---|---|---|
+| `.positionals(n)` | `required(i)`, `positional(i)` | Hasta `n` palabras que no son flags, contadas desde 0 |
+| `.switch("--dry-run")` | `has("--dry-run")` | Un flag que está o no está |
+| `.option("--days")` | `value("--days")`, `values("--tag")` | Un flag con valor: `--days 3` o `--days=3` |
+
+Todo lo que no declaraste se rechaza, así que un error al teclear nunca ejecuta
+el comando por accidente:
+
+| Escribes | Respuesta |
+|---|---|
+| `remind alice --dry-rnu` | ``remind: unknown flag `--dry-rnu` `` y el uso |
+| `remind alice bob` | ``remind does not take `bob` `` y el uso |
+| `remind alice --days` | `--days requires a value` |
+| `remind` | `usage: remind <user> …` (de `required(0)`) |
+| `remind --help` | Muestra el uso, código de salida 0 |
+
+`value` rechaza un flag dado dos veces; usa `values` si puede repetirse. Leer un
+flag que nunca declaraste provoca un panic, así ves el error en la primera
+ejecución.
+
 #### Un comando, todos los tenants
 
 `--all-tenants` ejecuta el comando para cada tenant activo, uno tras otro. Es

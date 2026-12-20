@@ -106,8 +106,20 @@ impl Command {
         ctx: CommandContext,
         args: Vec<String>,
     ) -> Result<(), CommandError> {
-        (self.handler)(ctx, args).await
+        match (self.handler)(ctx, args).await {
+            Err(e) if is_help(&e) => {
+                println!("{e}");
+                Ok(())
+            }
+            done => done,
+        }
     }
+}
+
+/// `--help` reached the command's [`ArgSpec`](crate::manage::ArgSpec).
+fn is_help(e: &CommandError) -> bool {
+    e.downcast_ref::<crate::cli_args::ArgError>()
+        .is_some_and(crate::cli_args::ArgError::is_help)
 }
 
 /// The validated commands of one run: unique, and none a built-in verb.
@@ -365,6 +377,15 @@ fn sweep_result(
     if sweep.failed() == 0 {
         return Ok(());
     }
+    let help = sweep.errors().find_map(|(_, e)| match e {
+        crate::tenancy::sweep::SweepError::Sweep(e) if is_help(e) => Some(e),
+        _ => None,
+    });
+    // Asked once, not once per tenant.
+    if let Some(usage) = help {
+        println!("{usage}");
+        return Ok(());
+    }
     let mut msg = format!(
         "{verb} failed for {} of {} tenant(s):",
         sweep.failed(),
@@ -450,6 +471,25 @@ mod tests {
         let out = String::from_utf8(out).unwrap();
         let (a, z) = (out.find("x-alpha").unwrap(), out.find("x-zeta").unwrap());
         assert!(out.contains("COMMANDS FROM app:") && a < z, "{out}");
+    }
+
+    /// `--help` ends well, a wrong flag does not, and neither does any work.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn help_from_an_arg_spec_is_not_a_failure() {
+        let cmd = Command::new("x-spec", "", "app", |_, args| async move {
+            crate::manage::ArgSpec::new("x-spec [--go]")
+                .switch("--go")
+                .parse(&args)?;
+            Err("worked".into())
+        });
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        let run = |arg: &str| cmd.call(CommandContext::new(pool.clone()), vec![arg.to_owned()]);
+        run("--help").await.unwrap();
+        run("-h").await.unwrap();
+        let e = run("--og").await.unwrap_err().to_string();
+        assert!(e.contains("unknown flag `--og`"), "{e}");
+        assert_eq!(run("--go").await.unwrap_err().to_string(), "worked");
     }
 
     #[cfg(feature = "tenancy")]

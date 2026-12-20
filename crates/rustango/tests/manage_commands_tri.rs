@@ -1,5 +1,6 @@
 //! `manage` with only the `DB_*` vars set, and app / crate commands with
 //! `--tenant <slug>` or `--all-tenants`, on every registry backend.
+//! Backing test for `docs/manage.md` — the "Custom subcommands" section.
 //!
 //! The scenarios rewrite `DATABASE_URL` and `DB_*`; the matrix's
 //! suite-wide `live_lock` runs them one at a time.
@@ -259,6 +260,68 @@ async fn manage_connects_with_only_the_db_vars(backend: &Pool) {
     rustango::sql::raw_execute_pool("SELECT COUNT(*) FROM cmd_made", Vec::new(), &env.registry)
         .await
         .expect("the command wrote to the DB_* database");
+}
+
+/// The page's `remind` command, its values read and its typos refused.
+async fn the_docs_remind_command_reads_its_arguments(backend: &Pool) {
+    use rustango::manage::ArgSpec;
+    let env = Env::new(backend).await;
+    let _restore = env.only_db_vars();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let run = |argv: &[&str]| {
+        let log = Arc::clone(&seen);
+        Cli::new()
+            .migrations_dir(env.dir())
+            .command("remind", "Mail a reminder", move |_ctx, args| {
+                let log = Arc::clone(&log);
+                async move {
+                    let a = ArgSpec::new("remind <user> [--days <n>] [--tag <t>]... [--dry-run]")
+                        .positionals(1)
+                        .option("--days")
+                        .option("--tag")
+                        .switch("--dry-run")
+                        .parse(&args)?;
+
+                    let user = a.required(0)?;
+                    let days: u32 = a.value("--days")?.unwrap_or("7").parse()?;
+                    let tags = a.values("--tag");
+                    let dry = a.has("--dry-run");
+                    log.lock()
+                        .unwrap()
+                        .push(format!("{user} {days} {tags:?} {dry}"));
+                    Ok(())
+                }
+            })
+            .run_with_args(args(argv))
+    };
+    run(&[
+        "remind",
+        "alice",
+        "--days",
+        "3",
+        "--tag",
+        "vip",
+        "--tag=new",
+        "--dry-run",
+    ])
+    .await
+    .expect("the page's command line");
+    run(&["remind", "bob"]).await.expect("defaults");
+    run(&["remind", "--help"]).await.expect("help exits 0");
+    for (argv, why) in [
+        (&["remind", "alice", "--dry-rnu"][..], "unknown flag"),
+        (&["remind", "alice", "bob"], "does not take `bob`"),
+        (&["remind", "alice", "--days"], "requires a value"),
+        (&["remind", "alice", "--days", "x"], "invalid digit"),
+        (&["remind"], "usage: remind <user>"),
+    ] {
+        let e = run(argv).await.expect_err("refused").to_string();
+        assert!(e.contains(why), "{argv:?}: {e}");
+    }
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        ["alice 3 [\"vip\", \"new\"] true", "bob 7 [] false"]
+    );
 }
 
 /// An app model, so `makemigrations` has a project table to write.
@@ -772,6 +835,7 @@ tri_dialect_test! {
         manage_connects_with_only_the_db_vars,
         tenant_flag_opens_the_tenant_pool,
         all_tenants_runs_every_tenant_past_a_failure,
+        the_docs_remind_command_reads_its_arguments,
         check_reports_unapplied_and_unmade_migrations,
         migrate_target_names_each_direction,
         unfinished_migration_is_refused_until_faked,

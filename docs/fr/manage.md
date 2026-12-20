@@ -2008,6 +2008,59 @@ Le handler reçoit un `CommandContext` et les arguments après le verbe :
 cargo run -- reset-link --tenant acme alice
 ```
 
+#### Lire les arguments
+
+`args` est une simple liste de mots. `ArgSpec` la lit pour vous. Vous dites ce
+que la commande accepte, comme les cases d'un formulaire, et il les remplit :
+
+```rust
+use rustango::manage::{ArgSpec, Cli};
+
+Cli::new().command("remind", "Mail a reminder", |_ctx, args| async move {
+    let a = ArgSpec::new("remind <user> [--days <n>] [--tag <t>]... [--dry-run]")
+        .positionals(1)
+        .option("--days")
+        .option("--tag")
+        .switch("--dry-run")
+        .parse(&args)?;
+
+    let user = a.required(0)?;                                  // "alice"
+    let days: u32 = a.value("--days")?.unwrap_or("7").parse()?; // 3
+    let tags = a.values("--tag");                               // ["vip", "new"]
+    if a.has("--dry-run") {
+        println!("would remind {user} after {days} days, tags {tags:?}");
+        return Ok(());
+    }
+    // ... send the mail ...
+    Ok(())
+})
+```
+
+```bash
+cargo run -- remind alice --days 3 --tag vip --tag=new --dry-run
+```
+
+| Vous déclarez | Vous lisez | Signification |
+|---|---|---|
+| `.positionals(n)` | `required(i)`, `positional(i)` | Jusqu'à `n` mots qui ne sont pas des options, comptés à partir de 0 |
+| `.switch("--dry-run")` | `has("--dry-run")` | Une option présente ou non |
+| `.option("--days")` | `value("--days")`, `values("--tag")` | Une option avec valeur : `--days 3` ou `--days=3` |
+
+Tout ce que vous n'avez pas déclaré est refusé : une faute de frappe ne lance
+jamais la commande par accident :
+
+| Vous tapez | Réponse |
+|---|---|
+| `remind alice --dry-rnu` | ``remind: unknown flag `--dry-rnu` `` et l'usage |
+| `remind alice bob` | ``remind does not take `bob` `` et l'usage |
+| `remind alice --days` | `--days requires a value` |
+| `remind` | `usage: remind <user> …` (de `required(0)`) |
+| `remind --help` | Affiche l'usage, code de sortie 0 |
+
+`value` refuse une option donnée deux fois ; prenez `values` si elle peut se
+répéter. Lire une option jamais déclarée provoque un panic : vous voyez l'erreur
+dès la première exécution.
+
 #### Une commande, tous les tenants
 
 `--all-tenants` exécute la commande pour chaque tenant actif, l'un après

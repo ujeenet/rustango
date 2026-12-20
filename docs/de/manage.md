@@ -1966,6 +1966,60 @@ Der Handler bekommt einen `CommandContext` und die Argumente nach dem Verb:
 cargo run -- reset-link --tenant acme alice
 ```
 
+#### Die Argumente lesen
+
+`args` ist eine einfache Liste von Wörtern. `ArgSpec` liest sie für dich. Du
+sagst, was der Befehl annimmt, wie die Felder auf einem Formular, und es füllt
+sie aus:
+
+```rust
+use rustango::manage::{ArgSpec, Cli};
+
+Cli::new().command("remind", "Mail a reminder", |_ctx, args| async move {
+    let a = ArgSpec::new("remind <user> [--days <n>] [--tag <t>]... [--dry-run]")
+        .positionals(1)
+        .option("--days")
+        .option("--tag")
+        .switch("--dry-run")
+        .parse(&args)?;
+
+    let user = a.required(0)?;                                  // "alice"
+    let days: u32 = a.value("--days")?.unwrap_or("7").parse()?; // 3
+    let tags = a.values("--tag");                               // ["vip", "new"]
+    if a.has("--dry-run") {
+        println!("would remind {user} after {days} days, tags {tags:?}");
+        return Ok(());
+    }
+    // ... send the mail ...
+    Ok(())
+})
+```
+
+```bash
+cargo run -- remind alice --days 3 --tag vip --tag=new --dry-run
+```
+
+| Angeben | Lesen | Bedeutung |
+|---|---|---|
+| `.positionals(n)` | `required(i)`, `positional(i)` | Bis zu `n` Wörter, die keine Flags sind, ab 0 gezählt |
+| `.switch("--dry-run")` | `has("--dry-run")` | Ein Flag, das da ist oder nicht |
+| `.option("--days")` | `value("--days")`, `values("--tag")` | Ein Flag mit Wert: `--days 3` oder `--days=3` |
+
+Alles, was du nicht angegeben hast, wird abgelehnt. Ein Tippfehler führt den
+Befehl also nie aus Versehen aus:
+
+| Du tippst | Antwort |
+|---|---|
+| `remind alice --dry-rnu` | ``remind: unknown flag `--dry-rnu` `` und die Verwendung |
+| `remind alice bob` | ``remind does not take `bob` `` und die Verwendung |
+| `remind alice --days` | `--days requires a value` |
+| `remind` | `usage: remind <user> …` (von `required(0)`) |
+| `remind --help` | Zeigt die Verwendung, Exit-Code 0 |
+
+`value` lehnt ein doppelt angegebenes Flag ab; nimm `values`, wenn es mehrfach
+vorkommen darf. Ein Flag zu lesen, das du nie angegeben hast, löst eine Panic
+aus. So fällt dir der Fehler beim ersten Lauf auf.
+
 #### Ein Befehl, alle Tenants
 
 `--all-tenants` führt den Befehl für jeden aktiven Tenant aus, einen nach dem

@@ -4,17 +4,38 @@
 
 /// A refused `manage` argument; the message is the whole error.
 #[derive(Debug)]
-pub(crate) struct ArgError(pub(crate) String);
+pub struct ArgError {
+    message: String,
+    help: bool,
+}
+
+impl ArgError {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            help: false,
+        }
+    }
+
+    /// `--help` or `-h` was asked for; the message is the usage. From an app
+    /// command the CLI prints it and exits 0.
+    #[must_use]
+    pub fn is_help(&self) -> bool {
+        self.help
+    }
+}
+
+impl std::error::Error for ArgError {}
 
 impl std::fmt::Display for ArgError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
 impl From<ArgError> for crate::migrate::MigrateError {
     fn from(e: ArgError) -> Self {
-        Self::Validation(e.0)
+        Self::Validation(e.message)
     }
 }
 
@@ -47,7 +68,7 @@ impl Parsed {
     pub(crate) fn required(&self, i: usize, usage: &str) -> Result<String, ArgError> {
         self.positional(i)
             .cloned()
-            .ok_or_else(|| ArgError(format!("usage: {usage}")))
+            .ok_or_else(|| ArgError::new(format!("usage: {usage}")))
     }
 
     pub(crate) fn has(&self, flag: &str) -> bool {
@@ -57,8 +78,8 @@ impl Parsed {
     /// `--on` / `--off`, refusing both rather than guessing (#1355).
     pub(crate) fn on_off(&self) -> Result<Option<bool>, ArgError> {
         match (self.has("--on"), self.has("--off")) {
-            (true, true) => Err(ArgError(
-                "--on and --off contradict each other — pass one".into(),
+            (true, true) => Err(ArgError::new(
+                "--on and --off contradict each other — pass one",
             )),
             (true, false) => Ok(Some(true)),
             (false, true) => Ok(Some(false)),
@@ -80,7 +101,7 @@ impl Parsed {
         match self.values(flag).as_slice() {
             [] => Ok(None),
             [one] => Ok(Some(one)),
-            _ => Err(ArgError(format!("{flag} given twice"))),
+            _ => Err(ArgError::new(format!("{flag} given twice"))),
         }
     }
 }
@@ -97,7 +118,20 @@ pub(crate) fn parse(args: &[String], spec: &Spec<'_>) -> Result<Parsed, ArgError
     while let Some(arg) = iter.next() {
         let a = arg.as_str();
         if a == "--help" || a == "-h" {
-            return Err(ArgError(spec.usage.to_owned()));
+            return Err(ArgError {
+                message: spec.usage.to_owned(),
+                help: true,
+            });
+        }
+        // `--flag=value`, for a flag the verb knows.
+        if let Some((flag, v)) = a.split_once('=').filter(|_| a.starts_with('-')) {
+            if spec.valued.contains(&flag) {
+                out.values.push((flag.to_owned(), v.to_owned()));
+                continue;
+            }
+            if spec.switches.contains(&flag) {
+                return Err(ArgError::new(format!("{flag} takes no value")));
+            }
         }
         if spec.switches.contains(&a) {
             out.switches.push(a.to_owned());
@@ -106,18 +140,18 @@ pub(crate) fn parse(args: &[String], spec: &Spec<'_>) -> Result<Parsed, ArgError
             let v = iter
                 .next()
                 .cloned()
-                .ok_or_else(|| ArgError(format!("{a} requires a value")))?;
+                .ok_or_else(|| ArgError::new(format!("{a} requires a value")))?;
             if v.starts_with("--") {
-                return Err(ArgError(format!("`{a}` needs a value")));
+                return Err(ArgError::new(format!("`{a}` needs a value")));
             }
             out.values.push((a.to_owned(), v));
         } else if a.starts_with('-') {
-            return Err(ArgError(format!(
+            return Err(ArgError::new(format!(
                 "{}: unknown flag `{a}` — usage: {}",
                 spec.verb, spec.usage
             )));
         } else if out.positionals.len() == spec.max_positionals {
-            return Err(ArgError(format!(
+            return Err(ArgError::new(format!(
                 "{} does not take `{a}` — usage: {}",
                 spec.verb, spec.usage
             )));

@@ -1906,6 +1906,58 @@ The handler gets a `CommandContext` and the arguments after the verb:
 cargo run -- reset-link --tenant acme alice
 ```
 
+#### Reading the arguments
+
+`args` is a plain list of words. `ArgSpec` reads it for you. You say what the
+command accepts, like the list of fields on a paper form, and it fills them in:
+
+```rust
+use rustango::manage::{ArgSpec, Cli};
+
+Cli::new().command("remind", "Mail a reminder", |_ctx, args| async move {
+    let a = ArgSpec::new("remind <user> [--days <n>] [--tag <t>]... [--dry-run]")
+        .positionals(1)
+        .option("--days")
+        .option("--tag")
+        .switch("--dry-run")
+        .parse(&args)?;
+
+    let user = a.required(0)?;                                  // "alice"
+    let days: u32 = a.value("--days")?.unwrap_or("7").parse()?; // 3
+    let tags = a.values("--tag");                               // ["vip", "new"]
+    if a.has("--dry-run") {
+        println!("would remind {user} after {days} days, tags {tags:?}");
+        return Ok(());
+    }
+    // ... send the mail ...
+    Ok(())
+})
+```
+
+```bash
+cargo run -- remind alice --days 3 --tag vip --tag=new --dry-run
+```
+
+| Declare | Read | Meaning |
+|---|---|---|
+| `.positionals(n)` | `required(i)`, `positional(i)` | Up to `n` words that are not flags, counted from 0 |
+| `.switch("--dry-run")` | `has("--dry-run")` | A flag that is there or not |
+| `.option("--days")` | `value("--days")`, `values("--tag")` | A flag with a value: `--days 3` or `--days=3` |
+
+Anything you did not declare is refused, so a typo never runs the command by
+accident:
+
+| You type | Answer |
+|---|---|
+| `remind alice --dry-rnu` | ``remind: unknown flag `--dry-rnu` `` and the usage |
+| `remind alice bob` | ``remind does not take `bob` `` and the usage |
+| `remind alice --days` | `--days requires a value` |
+| `remind` | `usage: remind <user> …` (from `required(0)`) |
+| `remind --help` | Prints the usage, exit code 0 |
+
+`value` refuses a flag given twice; use `values` for one that can repeat. Reading
+a flag you never declared panics, so you find that mistake on the first run.
+
 #### One command, every tenant
 
 `--all-tenants` runs the command for every active tenant, one after the
