@@ -1112,6 +1112,79 @@ segundo en total.
 - Un apagado tarda como mucho `shutdown_grace`, más medio segundo para
   devolver los trabajos abortados.
 
+### Colas con nombre
+
+Cada tenant tiene una cola sin nombre. Puedes añadir más, por ejemplo una cola
+`bulk` para importaciones grandes, para que el trabajo lento nunca bloquee los
+correos rápidos. Piensa en las cajas del supermercado: un carro lleno en una
+caja no detiene la caja rápida.
+
+```rust
+use std::num::NonZeroUsize;
+use rustango::jobs::{JobSink as _, QueueLimits, QueueName, TenantJobs};
+
+let bulk = QueueName::new("bulk")?;
+let jobs = TenantJobs::new()
+    .workers(NonZeroUsize::new(8).unwrap())
+    .queue(
+        QueueLimits::new(bulk.clone())
+            .per_tenant(NonZeroUsize::new(2).unwrap()) // jobs por tenant, por proceso
+            .workers(NonZeroUsize::new(4).unwrap()),   // como mucho 4 de los 8 workers
+    );
+
+// En un handler:
+jobs.on(&t).queue(bulk).dispatch(&ImportFile { id }).await?;
+```
+
+- Un nombre de cola tiene de 1 a 64 caracteres: `a-z`, `0-9`, `_`, `-`, `.` y `:`.
+- `per_tenant` (1 por defecto) limita los jobs de un tenant en esa cola en un
+  proceso. `workers` limita toda la cola sobre todos los tenants; por defecto
+  puede usar todos los workers.
+- Si una cola está llena, el turno del tenant toma un job de sus otras colas.
+  Nunca espera un sitio mientras tiene un worker.
+- Un job de seguimiento (`ctx.enqueue`) va a la cola del job que lo creó.
+- La cola sin nombre nunca ejecuta jobs de una cola con nombre. Puedes enviar
+  a una cola que este proceso no ejecuta: otro proceso la ejecuta. El log avisa
+  una vez.
+
+### Límites sobre todos los procesos
+
+Con varios pods, `per_tenant` cuenta por pod. Dos límites cuentan sobre todos
+los pods, porque cuentan las filas en marcha en la propia `rustango_jobs` del
+tenant. No hace falta Redis ni otra base de datos.
+
+```rust
+use std::num::NonZeroU32;
+use rustango::jobs::{Dispatch, JobLimit, JobSink as _, TenantJobs};
+
+// Como mucho 3 jobs de un tenant a la vez, sobre todos los pods y colas.
+let jobs = TenantJobs::new().per_tenant_cluster(NonZeroU32::new(3).unwrap());
+
+// Como mucho 2 jobs con esta clave a la vez, por ejemplo por servidor de correo.
+let limit = JobLimit::new("smtp:mail.example.com", NonZeroU32::new(2).unwrap())?;
+jobs.on(&t).enqueue(&SendMail { to }, Dispatch::now().limit(limit)).await?;
+```
+
+- Una clave cubre todos los tipos de job y colas de un tenant. Cada job en
+  espera se compara con su propio máximo.
+- Un job con límite se reclama a través de una tabla de una fila,
+  `rustango_job_gate` (una *puerta*: solo pasa un worker a la vez). `migrate` la
+  crea en cada tenant, junto con las columnas `limit_key` y `limit_max`. Sin
+  ellas, un envío con límite se rechaza con la solución, y los workers nunca
+  ejecutan un job con límite sin su límite.
+- Si la puerta está ocupada, el worker devuelve su sitio enseguida. Si un límite
+  está lleno, el tenant espera 250 ms y luego hasta 5 s. Un job que termina en
+  este proceso lo despierta antes.
+- Coste: un job sin límite no paga nada extra. Un job con límite necesita unas
+  4 idas y vueltas a la base de datos en PostgreSQL en vez de 1.
+- `DatabaseJobQueue` e `InMemoryJobQueue` también respetan `Dispatch::limit`.
+- Un job muerto con límite guarda su clave en `rustango_jobs_failed`.
+
+El límite se cumple cuando todos los workers de la tabla usan 0.98 con los
+mismos ajustes. Actualiza todos los workers antes de usar límites. Un hueco:
+si un reclaim libera un job cuyo worker en realidad sigue vivo (ver
+`reclaim_stuck_after`), ese job puede correr un momento junto a uno nuevo.
+
 ### Sin el supervisor
 
 Una `DatabaseJobQueue` sobre el pool de un tenant (`pools.scoped_pool(&org)`)

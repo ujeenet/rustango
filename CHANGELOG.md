@@ -20,6 +20,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `TenantJobs::queue(QueueLimits::new(QueueName))` runs named queues per tenant, each with its own per-tenant places and worker cap; `TenantQueue::queue(name)` dispatches there, and follow-ups stay in it.
+- Job limits over every process: `TenantJobs::per_tenant_cluster(n)` and `Dispatch::limit(JobLimit)`, counted from running rows and claimed through the tenant's `rustango_job_gate`. `DatabaseJobQueue` and `InMemoryJobQueue` honour limits too.
 - JWT: `encode_claims` / `decode_claims` sign and verify your own claims struct; `Claims::from_typed` and `Claims::to_typed` do the same for key pairs and JWKS. Every check runs on the token's claims first.
 - `jwt::Validation::allow_expired()` reads a token whose `exp` has passed (logout, "link expired" pages). Off by default; signature, algorithm, `nbf`, `iss` and `aud` are still checked.
 - `sql::atomic_retry(&pool, RetryOptions::new(3), ..)` runs an `atomic` block again when it lost a deadlock, a serialization failure or a lock wait, with a jittered pause. Inside an open block it runs once. `ExecError::is_transient()` is public.

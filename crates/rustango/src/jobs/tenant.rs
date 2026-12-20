@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::future::Future;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,10 +11,10 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch, Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
-use super::pg::{self, jitter, unit_random, QueueCore, TableShape, Worker};
+use super::pg::{self, jitter, unit_random, Claim, QueueCore, QueueFilter, TableShape, Worker};
 use super::{
     DeadLetterFn, Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobRegistry,
-    JobSink, Origin, PayloadCodec, Running, StopSignal,
+    JobSink, Origin, PayloadCodec, QueueName, Running, StopSignal,
 };
 use crate::core::tenant::{Org, StorageMode, TenantSlug};
 use crate::sql::Pool;
@@ -50,6 +50,8 @@ const HOOK_TIMEOUT: Duration = Duration::from_secs(10);
 const RELEASE_BOUND: Duration = Duration::from_millis(500);
 /// First wait between list reads that tenant faults ask for; it doubles.
 const FAULT_RELIST_FIRST: Duration = Duration::from_secs(1);
+/// Backoff bounds of a tenant whose due jobs wait on a full limit.
+const LIMIT_FULL: (Duration, Duration) = (Duration::from_millis(250), Duration::from_secs(5));
 
 // ------------------------------------------------------------------ JobTenant
 
@@ -93,6 +95,8 @@ impl std::fmt::Debug for JobTenant {
 pub(crate) struct TenantRun {
     tenant: JobTenant,
     shared: Arc<Shared>,
+    /// The queue the run came from: a follow-up goes there too.
+    queue: Option<QueueName>,
 }
 
 impl TenantRun {
@@ -101,7 +105,7 @@ impl TenantRun {
     }
 
     pub(crate) fn queue(&self) -> TenantQueue {
-        TenantQueue::of(&self.shared, &self.tenant)
+        TenantQueue::of(&self.shared, &self.tenant, self.queue.clone())
     }
 }
 
@@ -191,10 +195,92 @@ impl TenantBound for JobTenant {}
 struct Config {
     workers: NonZeroUsize,
     per_tenant: NonZeroUsize,
+    /// Named queues, apart from the unnamed one every tenant has.
+    queues: Vec<QueueLimits>,
+    /// [`TenantJobs::per_tenant_cluster`].
+    cluster: Option<NonZeroU32>,
     idle_poll_max: Duration,
     heartbeat: Duration,
     reclaim_after: Option<Duration>,
     shutdown_grace: Duration,
+}
+
+impl Config {
+    /// The unnamed queue, then the named ones: a turn's queue is an index here.
+    fn lanes(&self) -> Vec<Lane> {
+        std::iter::once(Lane {
+            name: None,
+            per_tenant: self.per_tenant,
+            workers: None,
+        })
+        .chain(self.queues.iter().map(|q| Lane {
+            name: Some(q.name.clone()),
+            per_tenant: q.per_tenant,
+            workers: q.workers,
+        }))
+        .collect()
+    }
+}
+
+/// One queue as the supervisor runs it.
+#[derive(Clone)]
+struct Lane {
+    name: Option<QueueName>,
+    per_tenant: NonZeroUsize,
+    workers: Option<NonZeroUsize>,
+}
+
+/// A named queue for [`TenantJobs::queue`], and what it may use.
+///
+/// ```
+/// use std::num::NonZeroUsize;
+/// use rustango::jobs::{QueueLimits, QueueName, TenantJobs};
+///
+/// # fn demo() -> Result<(), rustango::jobs::JobError> {
+/// let two = NonZeroUsize::new(2).unwrap();
+/// let jobs = TenantJobs::new()
+///     .queue(QueueLimits::new(QueueName::new("emails")?).per_tenant(two).workers(two));
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct QueueLimits {
+    name: QueueName,
+    per_tenant: NonZeroUsize,
+    workers: Option<NonZeroUsize>,
+}
+
+impl QueueLimits {
+    /// One job at a time per tenant in this process, from the whole budget.
+    #[must_use]
+    pub fn new(name: QueueName) -> Self {
+        Self {
+            name,
+            per_tenant: NonZeroUsize::MIN,
+            workers: None,
+        }
+    }
+
+    /// Jobs of this queue running at once per tenant in this process. Default 1.
+    #[must_use]
+    pub fn per_tenant(mut self, n: NonZeroUsize) -> Self {
+        self.per_tenant = n;
+        self
+    }
+
+    /// The most of [`TenantJobs::workers`] this queue may use at once,
+    /// over all tenants. Default: all of them.
+    #[must_use]
+    pub fn workers(mut self, n: NonZeroUsize) -> Self {
+        self.workers = Some(n);
+        self
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &QueueName {
+        &self.name
+    }
 }
 
 /// What every clone of one [`TenantJobs`] shares.
@@ -207,6 +293,8 @@ struct Shared {
     /// Table shapes by tenant id and pool scope, shared by dispatch and workers.
     shapes: std::sync::Mutex<HashMap<(i64, u64), TableShape>>,
     prefix: String,
+    /// Named queues some clone runs, and those a dispatch was warned about.
+    queues: std::sync::Mutex<(Vec<QueueName>, Vec<QueueName>)>,
     /// Beats on each turn of the supervisor's loop.
     pulse: crate::server::shutdown::Pulse,
     #[cfg(feature = "testkit")]
@@ -372,6 +460,8 @@ impl TenantJobs {
             config: Config {
                 workers: NonZeroUsize::new(8).unwrap_or(NonZeroUsize::MIN),
                 per_tenant: NonZeroUsize::MIN,
+                queues: Vec::new(),
+                cluster: None,
                 idle_poll_max: Duration::from_secs(300),
                 heartbeat: pg::DEFAULT_HEARTBEAT,
                 reclaim_after: Some(pg::DEFAULT_RECLAIM_AFTER),
@@ -384,6 +474,7 @@ impl TenantJobs {
                 wake: std::sync::Mutex::new(None),
                 shapes: std::sync::Mutex::default(),
                 prefix: pg::worker_id_prefix(),
+                queues: std::sync::Mutex::default(),
                 pulse: crate::server::shutdown::Pulse::new(),
                 #[cfg(feature = "testkit")]
                 stats: Stats::default(),
@@ -398,11 +489,40 @@ impl TenantJobs {
         self
     }
 
-    /// Jobs of one tenant running at once in this process. Default 1.
-    /// With several processes a tenant runs up to this many per process.
+    /// Jobs of one tenant's unnamed queue running at once in this process.
+    /// Default 1. With several processes a tenant runs up to this many per
+    /// process; [`Self::per_tenant_cluster`] caps all of them.
     #[must_use]
     pub fn per_tenant(mut self, n: NonZeroUsize) -> Self {
         self.config.per_tenant = n;
+        self
+    }
+
+    /// Also run the named queue `limits` names, for every tenant. Jobs reach
+    /// it through [`TenantQueue::queue`]; the unnamed queue never runs them.
+    /// A second call with the same name replaces the first.
+    #[must_use]
+    pub fn queue(mut self, limits: QueueLimits) -> Self {
+        self.config.queues.retain(|q| q.name != limits.name);
+        let mut known = self
+            .shared
+            .queues
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !known.0.contains(&limits.name) {
+            known.0.push(limits.name.clone());
+        }
+        drop(known);
+        self.config.queues.push(limits);
+        self
+    }
+
+    /// At most `n` jobs of one tenant run at once over every process,
+    /// named queues included: each claim then goes through the tenant's
+    /// `rustango_job_gate`. Every worker must run with the same setting.
+    #[must_use]
+    pub fn per_tenant_cluster(mut self, n: NonZeroU32) -> Self {
+        self.config.cluster = Some(n);
         self
     }
 
@@ -516,6 +636,7 @@ impl TenantJobs {
             shared: Arc::clone(&self.shared),
             pool: pool.clone(),
             tenant: slug.cloned(),
+            queue: None,
         }
     }
 
@@ -542,6 +663,7 @@ impl TenantJobs {
             shared: Arc::clone(&self.shared),
             pool,
             tenant: Some(slug),
+            queue: None,
         })
     }
 
@@ -646,23 +768,54 @@ pub struct TenantQueue {
     shared: Arc<Shared>,
     pool: Pool,
     tenant: Option<TenantSlug>,
+    queue: Option<QueueName>,
 }
 
 impl std::fmt::Debug for TenantQueue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TenantQueue")
             .field("tenant", &self.tenant)
+            .field("queue", &self.queue)
             .finish_non_exhaustive()
     }
 }
 
 impl TenantQueue {
-    fn of(shared: &Arc<Shared>, tenant: &JobTenant) -> Self {
+    fn of(shared: &Arc<Shared>, tenant: &JobTenant, queue: Option<QueueName>) -> Self {
         Self {
             shared: Arc::clone(shared),
             pool: tenant.pool.clone(),
             tenant: Some(tenant.slug.clone()),
+            queue,
         }
+    }
+
+    /// The same tenant's named queue `name`. A queue no [`TenantJobs::queue`]
+    /// of this process runs still takes jobs, for another process's
+    /// workers, with one warning.
+    #[must_use]
+    pub fn queue(mut self, name: QueueName) -> Self {
+        let mut known = self
+            .shared
+            .queues
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !known.0.contains(&name) && !known.1.contains(&name) {
+            known.1.push(name.clone());
+            tracing::warn!(
+                target: "rustango::jobs::tenant", queue = %name,
+                "dispatch to a queue these workers do not run; another process must run it"
+            );
+        }
+        drop(known);
+        self.queue = Some(name);
+        self
+    }
+
+    /// The named queue its jobs go to; `None` for the unnamed one.
+    #[must_use]
+    pub fn queue_name(&self) -> Option<&QueueName> {
+        self.queue.as_ref()
     }
 
     /// The database this queue stores its jobs in.
@@ -700,20 +853,34 @@ impl JobSink for TenantQueue {
             )));
         }
         let shape = self.shape();
+        let queue = self.queue.as_ref().map(QueueName::as_str);
         self.shared
             .core
-            .enqueue_on(&self.pool, &shape, payload, opts, org_id, move || {
-                if let Some(id) = org_id {
-                    shared.wake(id);
-                }
-            })
+            .enqueue_on(
+                &self.pool,
+                &shape,
+                queue,
+                payload,
+                opts,
+                org_id,
+                move || {
+                    if let Some(id) = org_id {
+                        shared.wake(id);
+                    }
+                },
+            )
             .await
     }
 
     async fn cancel(&self, id: &JobId) -> Result<bool, JobError> {
         self.shared
             .core
-            .cancel_on(&self.pool, &self.shape(), id)
+            .cancel_on(
+                &self.pool,
+                &self.shape(),
+                self.queue.as_ref().map(QueueName::as_str),
+                id,
+            )
             .await
     }
 }
@@ -785,6 +952,33 @@ struct Lease {
     pool: Arc<std::sync::Mutex<Option<Pool>>>,
 }
 
+/// One tenant's slots in this process: its turns, and per queue (by lane
+/// index) the jobs it may run there.
+struct Seats {
+    turns: Arc<Semaphore>,
+    places: Vec<Arc<Semaphore>>,
+    /// All turns' slots: none of its turns runs.
+    full: usize,
+}
+
+impl Seats {
+    fn new(lanes: &[Lane]) -> Self {
+        let full = lanes.iter().map(|l| l.per_tenant.get()).sum();
+        Self {
+            turns: Arc::new(Semaphore::new(full)),
+            places: lanes
+                .iter()
+                .map(|l| Arc::new(Semaphore::new(l.per_tenant.get())))
+                .collect(),
+            full,
+        }
+    }
+
+    fn idle(&self) -> bool {
+        self.turns.available_permits() >= self.full
+    }
+}
+
 /// Why a tenant cannot run now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -794,6 +988,8 @@ enum Phase {
     Denied,
     Failing,
     Parked,
+    /// Its due jobs wait on a full limit or a busy queue.
+    Blocked,
 }
 
 impl Phase {
@@ -805,6 +1001,7 @@ impl Phase {
             Self::Denied => "denied",
             Self::Failing => "failing",
             Self::Parked => "parked",
+            Self::Blocked => "blocked",
         }
     }
 }
@@ -814,7 +1011,7 @@ struct TenantState {
     slug: TenantSlug,
     /// Which stay in the list this is: a turn from an earlier one is stale.
     generation: u64,
-    permit: Arc<Semaphore>,
+    permit: Arc<Seats>,
     running: Running<Lease>,
     phase: Phase,
     backoff: Duration,
@@ -917,6 +1114,11 @@ enum Outcome {
         relist: bool,
     },
     Parked,
+    /// Due jobs wait on a full limit; `local`: on a queue's places in this
+    /// process, so a turn that ends here wakes it.
+    LimitFull {
+        local: bool,
+    },
 }
 
 /// A probe's slot; freeing it names its tenant's turn, so the supervisor
@@ -941,6 +1143,8 @@ impl Drop for ProbeSlot {
 struct Slots {
     probe: Option<ProbeSlot>,
     worker: Option<OwnedSemaphorePermit>,
+    /// The tenant's place in the queue it runs, and the queue's own slot.
+    place: Option<(OwnedSemaphorePermit, Option<OwnedSemaphorePermit>)>,
     _tenant: OwnedSemaphorePermit,
 }
 
@@ -988,12 +1192,17 @@ struct Supervisor<DB: TenantDb> {
     probes: Arc<Semaphore>,
     hook_slots: Arc<Semaphore>,
     ready_hooks: Vec<ReadyHook>,
+    lanes: Arc<[Lane]>,
+    /// Per lane, the cap of [`QueueLimits::workers`] over all tenants.
+    lane_slots: Arc<[Option<Arc<Semaphore>>]>,
+    /// Tenants waiting for a queue's place in this process.
+    waiting: std::collections::HashSet<i64>,
     probe_freed: mpsc::UnboundedSender<(i64, u64)>,
     probe_freed_rx: Option<mpsc::UnboundedReceiver<(i64, u64)>>,
     tenants: HashMap<i64, TenantState>,
     /// Slots of tenants that left while their turns still run: a tenant
     /// back before they end takes them again, so it never runs more.
-    retired: HashMap<i64, Arc<Semaphore>>,
+    retired: HashMap<i64, Arc<Seats>>,
     /// Stops of tenants that left, drained under the shutdown deadline.
     stopping: tokio::task::JoinSet<()>,
     heap: BinaryHeap<Reverse<(Instant, i64)>>,
@@ -1020,11 +1229,19 @@ impl<DB: TenantDb> Supervisor<DB> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let lanes: Arc<[Lane]> = config.lanes().into();
+        let lane_slots = lanes
+            .iter()
+            .map(|l| l.workers.map(|n| Arc::new(Semaphore::new(n.get()))))
+            .collect();
         Self {
             pools,
             shared,
             hook_slots: Arc::new(Semaphore::new(HOOKS)),
             ready_hooks,
+            lanes,
+            lane_slots,
+            waiting: std::collections::HashSet::new(),
             global: Arc::new(Semaphore::new(config.workers.get())),
             probes: Arc::new(Semaphore::new(PROBES)),
             probe_freed,
@@ -1119,6 +1336,10 @@ impl<DB: TenantDb> Supervisor<DB> {
 
     fn wake(&mut self, org_id: i64) {
         if let Some(t) = self.tenants.get_mut(&org_id) {
+            // A dispatch frees no seat: a job ending does.
+            if t.phase == Phase::Blocked {
+                return;
+            }
             t.backoff = Duration::ZERO;
         }
         self.schedule(org_id, Instant::now());
@@ -1148,7 +1369,7 @@ impl<DB: TenantDb> Supervisor<DB> {
                 t.after_probe = true;
                 continue;
             }
-            let Ok(tenant) = Arc::clone(&t.permit).try_acquire_owned() else {
+            let Ok(tenant) = Arc::clone(&t.permit.turns).try_acquire_owned() else {
                 // Its running turn re-queues it when it ends.
                 self.heap.pop();
                 t.next = None;
@@ -1174,6 +1395,7 @@ impl<DB: TenantDb> Supervisor<DB> {
                     generation: t.generation,
                 }),
                 worker: None,
+                place: None,
                 _tenant: tenant,
             };
             let end = TurnEnd {
@@ -1197,6 +1419,9 @@ impl<DB: TenantDb> Supervisor<DB> {
                 stop: t.running.signal(),
                 global: Arc::clone(&self.global),
                 hook_slots: Arc::clone(&self.hook_slots),
+                lanes: Arc::clone(&self.lanes),
+                lane_slots: Arc::clone(&self.lane_slots),
+                seats: Arc::clone(&t.permit),
             };
             t.running.spawn(lease, turn.run(end));
         }
@@ -1225,8 +1450,15 @@ impl<DB: TenantDb> Supervisor<DB> {
             hooks,
         } = done;
         // Free first: rescheduling below must find the tenant's slot back.
+        let freed_place = slots.as_ref().is_some_and(|s| s.place.is_some());
         drop(slots);
         let now = Instant::now();
+        // A queue's place came back: the tenants waiting for one look again.
+        if freed_place {
+            for id in std::mem::take(&mut self.waiting) {
+                self.schedule(id, now);
+            }
+        }
         let idle_max = self.config.idle_poll_max;
         let Some(t) = self.tenants.get_mut(&org_id) else {
             return;
@@ -1300,6 +1532,16 @@ impl<DB: TenantDb> Supervisor<DB> {
                 (Phase::Failing, t.backoff)
             }
             Outcome::Parked => (Phase::Parked, idle_max),
+            Outcome::LimitFull { local } => {
+                if t.phase != Phase::Blocked {
+                    t.backoff = Duration::ZERO;
+                }
+                t.backoff = grow(t.backoff, LIMIT_FULL);
+                if local {
+                    self.waiting.insert(org_id);
+                }
+                (Phase::Blocked, t.backoff)
+            }
         };
         if phase != t.phase {
             log_phase(t, phase);
@@ -1390,9 +1632,7 @@ impl<DB: TenantDb> Supervisor<DB> {
     /// probed, gone ones stop, edited ones resolve their new pool next turn.
     fn apply_list(&mut self) {
         while self.stopping.try_join_next().is_some() {}
-        let full = self.config.per_tenant.get();
-        self.retired
-            .retain(|_, slots| slots.available_permits() < full);
+        self.retired.retain(|_, seats| !seats.idle());
         let parked: std::collections::HashSet<String> =
             self.pools.tenants_in_maintenance().into_iter().collect();
         let mut keep = std::collections::HashSet::new();
@@ -1429,7 +1669,7 @@ impl<DB: TenantDb> Supervisor<DB> {
                 permit: self
                     .retired
                     .remove(&slug.org_id)
-                    .unwrap_or_else(|| Arc::new(Semaphore::new(full))),
+                    .unwrap_or_else(|| Arc::new(Seats::new(&self.lanes))),
                 running: Running::new().0,
                 phase: Phase::Idle,
                 backoff: Duration::ZERO,
@@ -1528,7 +1768,7 @@ async fn stop_tenant(running: Running<Lease>, deadline: Instant) {
 
 fn log_phase(t: &TenantState, phase: Phase) {
     match phase {
-        Phase::Busy | Phase::Idle | Phase::Failing | Phase::Denied => {}
+        Phase::Busy | Phase::Idle | Phase::Failing | Phase::Denied | Phase::Blocked => {}
         Phase::NotMigrated => tracing::info!(
             target: "rustango::jobs::tenant", slug = %t.slug.slug, org_id = t.slug.org_id,
             state = phase.name(), "tenant has no job tables yet; checking again with backoff"
@@ -1578,6 +1818,16 @@ struct Turn<DB: TenantDb> {
     stop: StopSignal,
     global: Arc<Semaphore>,
     hook_slots: Arc<Semaphore>,
+    lanes: Arc<[Lane]>,
+    lane_slots: Arc<[Option<Arc<Semaphore>>]>,
+    seats: Arc<Seats>,
+}
+
+/// A queue a turn may run, from its probe.
+struct Candidate {
+    lane: usize,
+    at: chrono::DateTime<chrono::Utc>,
+    claim: Claim,
 }
 
 impl<DB: TenantDb> Turn<DB> {
@@ -1586,10 +1836,11 @@ impl<DB: TenantDb> Turn<DB> {
         end.outcome = Some(self.work(slots, &mut end.hooks).await);
     }
 
-    fn tenant_run(&self, pool: &Pool) -> TenantRun {
+    fn tenant_run(&self, pool: &Pool, queue: Option<QueueName>) -> TenantRun {
         TenantRun {
             tenant: JobTenant::new(self.slug.clone(), pool.clone()),
             shared: Arc::clone(&self.shared),
+            queue,
         }
     }
 
@@ -1607,7 +1858,7 @@ impl<DB: TenantDb> Turn<DB> {
         let mut at = 0;
         while let Some(hook) = hooks.left.get(at).cloned() {
             let ready = TenantReady {
-                run: self.tenant_run(pool),
+                run: self.tenant_run(pool, None),
             };
             // Built inside the guard: the closure itself may panic too.
             let run = crate::panic_guard::catch_unwind(async move { hook(ready).await });
@@ -1643,13 +1894,71 @@ impl<DB: TenantDb> Turn<DB> {
         }
     }
 
-    fn worker(&self, pool: &Pool) -> Worker {
+    fn worker(&self, pool: &Pool, lane: usize) -> Worker {
         Worker {
             id: self.lease.locked_by.clone(),
             heartbeat: self.config.heartbeat,
             shape: self.shared.shape(self.slug.org_id, pool),
-            queue_name: None,
+            queue_name: self.lanes[lane].name.as_ref().map(QueueName::arc),
         }
+    }
+
+    /// A place for `lane`: the tenant's in this process, and the queue's
+    /// own slot. Never waits, so a full queue holds no other.
+    fn take_place(
+        &self,
+        lane: usize,
+    ) -> Option<(OwnedSemaphorePermit, Option<OwnedSemaphorePermit>)> {
+        let place = Arc::clone(&self.seats.places[lane])
+            .try_acquire_owned()
+            .ok()?;
+        let slot = match &self.lane_slots[lane] {
+            Some(slots) => Some(Arc::clone(slots).try_acquire_owned().ok()?),
+            None => None,
+        };
+        Some((place, slot))
+    }
+
+    /// The queues with a job claimable now, earliest first, and whether a
+    /// due one waits on a full limit.
+    async fn candidates(
+        &self,
+        pool: &Pool,
+        columns: pg::Columns,
+        due: &pg::Due,
+    ) -> Result<(Vec<Candidate>, bool), JobError> {
+        let cluster = self.config.cluster.map(NonZeroU32::get);
+        let gated = Claim::Gated { cluster };
+        let mut found = Vec::new();
+        let mut blocked = false;
+        for (lane, q) in due.queues.iter().enumerate() {
+            if q.free_due() {
+                let claim = if cluster.is_some() {
+                    gated
+                } else {
+                    Claim::plain(columns)
+                };
+                let at = q.next_free.unwrap_or_default();
+                found.push(Candidate { lane, at, claim });
+            } else if q.limited_due() && columns.can_limit() {
+                let name = self.lanes[lane].name.as_ref().map(QueueName::as_str);
+                let Ok(queue) = QueueFilter::of(name, columns) else {
+                    continue;
+                };
+                let skip = pg::Skip(self.shared.core.unhandled.skip());
+                let (next, full) = pg::limited_due(pool, queue, &skip).await?;
+                match next.filter(|at| pg::due_now(Some(*at))) {
+                    Some(at) => found.push(Candidate {
+                        lane,
+                        at,
+                        claim: gated,
+                    }),
+                    None => blocked |= full,
+                }
+            }
+        }
+        found.sort_by_key(|c| c.at);
+        Ok((found, blocked))
     }
 
     async fn work(&self, slots: &mut Slots, hooks: &mut HookRun) -> Outcome {
@@ -1667,14 +1976,22 @@ impl<DB: TenantDb> Turn<DB> {
                 self.shared.stats.own_pools.fetch_add(1, Ordering::Relaxed);
             }
         }
-        let worker = self.worker(bg.pool());
-        let due = match tokio::time::timeout(
-            STEP_TIMEOUT,
-            pg::probe(bg.pool(), &worker, &self.shared.core.unhandled),
-        )
-        .await
-        {
-            Ok(Ok(due)) => due,
+        let names: Vec<Option<&str>> = self
+            .lanes
+            .iter()
+            .map(|l| l.name.as_ref().map(QueueName::as_str))
+            .collect();
+        let shape = self.shared.shape(self.slug.org_id, bg.pool());
+        let cluster = self.config.cluster;
+        let probe = pg::probe(
+            bg.pool(),
+            &shape,
+            &names,
+            &self.shared.core.unhandled,
+            cluster.is_some(),
+        );
+        let (columns, due) = match tokio::time::timeout(STEP_TIMEOUT, probe).await {
+            Ok(Ok(found)) => found,
             Ok(Err(e)) => {
                 bg.close().await;
                 return fault(e, self.fix());
@@ -1685,14 +2002,12 @@ impl<DB: TenantDb> Turn<DB> {
             }
         };
         if let Some(older_than) = self.reclaim_after() {
-            if due.stale_lock(older_than) {
+            let mut reclaimed = None;
+            for lane in (0..self.lanes.len()).filter(|l| due.stale_lock(*l, older_than)) {
+                let worker = self.worker(bg.pool(), lane);
                 let reclaim = pg::reclaim_for(bg.pool(), &worker, older_than);
                 match tokio::time::timeout(STEP_TIMEOUT, reclaim).await {
-                    Ok(Ok(0)) => {}
-                    Ok(Ok(n)) => tracing::warn!(
-                        target: "rustango::jobs::tenant", slug = %self.slug.slug, reclaimed = n,
-                        "unlocked jobs a dead worker left locked"
-                    ),
+                    Ok(Ok(n)) => *reclaimed.get_or_insert(0) += n,
                     Ok(Err(e)) => {
                         bg.close().await;
                         return fault(e, self.fix());
@@ -1702,7 +2017,15 @@ impl<DB: TenantDb> Turn<DB> {
                         return timed_out("unlocking the tenant's stuck jobs");
                     }
                 }
-                // Freed rows are claimable now.
+            }
+            if let Some(n) = reclaimed {
+                if n > 0 {
+                    tracing::warn!(
+                        target: "rustango::jobs::tenant", slug = %self.slug.slug, reclaimed = n,
+                        "unlocked jobs a dead worker left locked"
+                    );
+                }
+                // Freed rows (and limit seats) are claimable now.
                 bg.close().await;
                 return Outcome::Ran;
             }
@@ -1710,10 +2033,55 @@ impl<DB: TenantDb> Turn<DB> {
         // An instant, not a wait: the hooks and the close below take time.
         let next_job = due.wait().map(|wait| Instant::now() + wait);
         self.run_hooks(bg.pool(), slots, hooks).await;
-        if !due.is_due() {
+        let any_due = due.queues.iter().any(|q| q.free_due() || q.limited_due());
+        if !any_due {
             bg.close().await;
             return Outcome::Idle(next_job);
         }
+        // Limits never run without the gate: no table, no claim.
+        if cluster.is_some() && !columns.can_limit() {
+            bg.close().await;
+            return fault(
+                JobError::TableMissing {
+                    table: "rustango_job_gate",
+                },
+                self.fix(),
+            );
+        }
+        // The cheap count first: at the cluster limit the gate is not touched.
+        if cluster.is_some_and(|n| due.running.unwrap_or(0) >= i64::from(n.get())) {
+            bg.close().await;
+            return Outcome::LimitFull { local: false };
+        }
+        let picked = tokio::time::timeout(STEP_TIMEOUT, self.candidates(bg.pool(), columns, &due));
+        let (candidates, blocked) = match picked.await {
+            Ok(Ok(found)) => found,
+            Ok(Err(e)) => {
+                bg.close().await;
+                return fault(e, self.fix());
+            }
+            Err(_) => {
+                bg.close().await;
+                return timed_out("counting the tenant's limited jobs");
+            }
+        };
+        if candidates.is_empty() {
+            bg.close().await;
+            return if blocked {
+                Outcome::LimitFull { local: false }
+            } else {
+                Outcome::Idle(next_job)
+            };
+        }
+        // A full queue never holds the turn: the next queue with room runs.
+        let Some((lane, claim, place)) = candidates
+            .iter()
+            .find_map(|c| self.take_place(c.lane).map(|p| (c.lane, c.claim, p)))
+        else {
+            bg.close().await;
+            return Outcome::LimitFull { local: true };
+        };
+        slots.place = Some(place);
         // Work: hand the probe slot on, keep only a cached pool, then wait
         // for a worker slot.
         slots.probe = None;
@@ -1743,20 +2111,23 @@ impl<DB: TenantDb> Turn<DB> {
             .pool
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pool.clone());
-        let worker = self.worker(&pool);
+        let worker = self.worker(&pool, lane);
+        let queue = self.lanes[lane].name.clone();
         match pg::run_slice(
             &pool,
             &self.shared.core,
             &self.shared.dead_letter,
             &worker,
+            claim,
             &self.stop,
-            &Origin::Tenant(self.tenant_run(&pool)),
+            &Origin::Tenant(self.tenant_run(&pool, queue)),
             (SLICE_JOBS, SLICE_TIME),
         )
         .await
         {
-            Ok(0) => Outcome::Idle(None),
-            Ok(_) => Outcome::Ran,
+            Ok(slice) if slice.ran > 0 => Outcome::Ran,
+            Ok(slice) if slice.blocked => Outcome::LimitFull { local: false },
+            Ok(_) => Outcome::Idle(None),
             Err(e) => fault(e, self.fix()),
         }
     }
@@ -1825,6 +2196,7 @@ mod tests {
             shared: Arc::clone(&jobs.shared),
             pool: Pool::connect("sqlite::memory:").await.unwrap(),
             tenant: None,
+            queue: None,
         };
         let err = q.dispatch(&Secret).await.unwrap_err();
         assert!(
@@ -1913,6 +2285,7 @@ mod tests {
             slots: Some(Slots {
                 probe: None,
                 worker: None,
+                place: None,
                 _tenant: Arc::clone(&tenant).try_acquire_owned().unwrap(),
             }),
             outcome: None,

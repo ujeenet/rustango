@@ -1076,6 +1076,78 @@ default, that is about 3 reads a second in total.
 - A shutdown takes at most `shutdown_grace`, plus half a second to hand the
   aborted jobs back.
 
+### Named queues
+
+Every tenant has one queue with no name. You can add more, for example a
+`bulk` queue for big imports, so slow work never blocks quick emails. Think of
+the lanes at a supermarket: a full cart in one lane does not stop the
+"10 items or less" lane.
+
+```rust
+use std::num::NonZeroUsize;
+use rustango::jobs::{JobSink as _, QueueLimits, QueueName, TenantJobs};
+
+let bulk = QueueName::new("bulk")?;
+let jobs = TenantJobs::new()
+    .workers(NonZeroUsize::new(8).unwrap())
+    .queue(
+        QueueLimits::new(bulk.clone())
+            .per_tenant(NonZeroUsize::new(2).unwrap()) // jobs per tenant, per process
+            .workers(NonZeroUsize::new(4).unwrap()),   // at most 4 of the 8 workers
+    );
+
+// In a handler:
+jobs.on(&t).queue(bulk).dispatch(&ImportFile { id }).await?;
+```
+
+- A queue name is 1 to 64 characters: `a-z`, `0-9`, `_`, `-`, `.` and `:`.
+- `per_tenant` (default 1) caps one tenant's jobs of that queue in one process.
+  `workers` caps the whole queue over all tenants; by default it may use every
+  worker.
+- When one queue is full, the tenant's turn takes a job from its other queues.
+  It never waits for a place while it holds a worker.
+- A follow-up job (`ctx.enqueue`) goes to the queue of the job that queued it.
+- The unnamed queue never runs a named queue's jobs. You can dispatch to a
+  queue this process does not run: another process runs it. The log warns once.
+
+### Limits over all processes
+
+With several pods, `per_tenant` counts per pod. Two limits count over every
+pod, because they count the running rows in the tenant's own `rustango_jobs`.
+No Redis and no extra database are needed.
+
+```rust
+use std::num::NonZeroU32;
+use rustango::jobs::{Dispatch, JobLimit, JobSink as _, TenantJobs};
+
+// At most 3 jobs of one tenant run at once, over all pods and queues.
+let jobs = TenantJobs::new().per_tenant_cluster(NonZeroU32::new(3).unwrap());
+
+// At most 2 jobs with this key run at once, for example per mail server.
+let limit = JobLimit::new("smtp:mail.example.com", NonZeroU32::new(2).unwrap())?;
+jobs.on(&t).enqueue(&SendMail { to }, Dispatch::now().limit(limit)).await?;
+```
+
+- A key covers every job type and queue of one tenant. Each waiting job is
+  checked against its own maximum.
+- A job with a limit is claimed through a one-row table, `rustango_job_gate`
+  (a *gate*: only one worker passes at a time). `migrate` creates it, and the
+  `limit_key` and `limit_max` columns, in every tenant. Without them a limited
+  dispatch is refused with the fix, and workers never run a limited job
+  without its limit.
+- When the gate is busy, the worker gives its slot back at once. When a limit
+  is full, the tenant waits 250 ms, then up to 5 s. A job that ends in this
+  process wakes it sooner.
+- Cost: a job without a limit pays nothing extra. A limited job takes about 4
+  database round trips to claim on PostgreSQL instead of 1.
+- `DatabaseJobQueue` and `InMemoryJobQueue` honour `Dispatch::limit` too.
+- A dead limited job keeps its key in `rustango_jobs_failed`.
+
+The limit holds once every worker on the table runs 0.98 with the same
+settings. Update all workers before you use limits. One gap: when a reclaim
+frees a job whose worker is in fact still alive (see `reclaim_stuck_after`),
+that job may run beside a new one for a moment.
+
 ### Without the supervisor
 
 A `DatabaseJobQueue` on one tenant's pool (`pools.scoped_pool(&org)`) still
