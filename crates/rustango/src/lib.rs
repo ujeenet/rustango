@@ -485,7 +485,6 @@ pub use rustango_macros::embed_static;
 ///     .fetch(&pool).await?;
 /// // → WHERE "email" ILIKE $1   ($1 = "%alice%")
 /// ```
-#[allow(non_upper_case_globals)]
 pub use rustango_macros::Q;
 
 /// `#[derive(Form)]` — implements [`forms::Form`] so a struct can be

@@ -4,15 +4,15 @@ This page says where Rustango is going, how complete each feature is today, and 
 
 ## Roadmap
 
-The goal is to finish the work that has to happen before 1.0 and stabilise it before the end of 2026, then ship 1.0.0 with the promise on the [stability page](stability.md). The dates are targets, not promises: a release can move, shrink or be split if a fix needs more time. 1.0.0 also waits for axum 0.9, which is not released yet.
+The goal is to finish the work that has to happen before 1.0 and stabilise it, then ship 1.0.0 with the promise on the [stability page](stability.md). The dates are targets, not promises: a release can move, shrink or be split if a fix needs more time. 1.0.0 also waits for axum 0.9, which is not released yet.
 
 | Release | Target date | Goal |
 |---|---|---|
 | 0.95.0 | Released 12 December 2026 | The last release that is allowed to break the API. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) lists each break and its fix. |
 | 0.96.0 | December 2026 (target) | Migrations and jobs reliability, and tenant database logins. |
 | 0.97.0 | December 2026 (target) | ORM reporting (expression aggregates, group by date, join projections), the jobs API, and one error format. |
-| 0.98.0 | December 2026 (target) | Docs, developer experience and CI quality. |
-| 1.0.0 | End of December 2026 (target) | axum 0.9 and the API freeze. |
+| 0.98.0 | January 2027 (target) | Speed, docs, developer experience, CI quality, and coordination between several servers. |
+| 1.0.0 | After 0.98.0, once axum 0.9 is out | axum 0.9 and the API freeze. |
 | 1.1.0 | February 2027 (target) | Identity and access: permission sources, shared single sign-on, 2FA recovery codes, ready-made sign-up and password reset pages. |
 | 1.2.0 | April 2027 (target) | Observability: OpenTelemetry export of traces, metrics and logs, query and job spans, trace context on outgoing calls, error tracking, dashboards. |
 | 1.3.0 | June 2027 (target) | Jobs and scheduling: cron expressions, chains and batches, a Redis queue, a queue dashboard. |

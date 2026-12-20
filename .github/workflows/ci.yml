@@ -308,19 +308,19 @@ jobs:
         with:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-      # v0.30.22 — aligned with the local pre-push hook
-      # (see .githooks/pre-push). Pre-v0.30.22 CI ran the
-      # `--workspace --all-targets -- -D warnings` form which
-      # surfaced ~70 clippy::pedantic errors on the macros crate
-      # (doc_markdown, too_many_lines, items_after_statements)
-      # that the pre-push hook treats as warnings only. Real
-      # errors still surface in the `postgres_test` job via rustc.
-      # `--all-targets` rather than `--lib`: on an unlabelled PR this is
-      # the only job that compiles `crates/rustango/tests/**` at all, so
-      # `--lib` meant a test file that does not build merged green and
-      # broke on the post-merge push run. Still `-p rustango`, which is
-      # what keeps the macros crate's ~70 pedantic findings out of it —
-      # the crate scope was doing that work, not `--lib`.
+      # Real mistakes in shipped code fail the job: these three groups are
+      # errors, the rest (`pedantic`, style) stay warnings. `disallowed_methods`
+      # is the list in `clippy.toml`, e.g. a blocking password hash on an async
+      # worker. Tests may do that, so `--lib --bins`. All features, for the
+      # modules behind one (`sso`, `mcp`, …); and `tenancy` alone.
+      - run: >
+          cargo clippy -p rustango -p rustango-macros -p cargo-rustango
+          --all-features --lib --bins --no-deps --
+          -D clippy::correctness -D clippy::suspicious -D clippy::disallowed_methods
+      - run: >
+          cargo clippy -p rustango --features tenancy --lib --bins --no-deps --
+          -D clippy::correctness -D clippy::suspicious -D clippy::disallowed_methods
+      # Tests and examples: on an unlabelled PR only this compiles them all.
       - run: cargo clippy -p rustango --features tenancy --all-targets --no-deps
 
   # Ungated, deliberately: these are the structural guards, and gating

@@ -4,15 +4,15 @@ Diese Seite sagt, wohin Rustango sich entwickelt, wie vollständig jede Funktion
 
 ## Roadmap
 
-Das Ziel: die Arbeit abschließen, die vor 1.0 nötig ist, und sie vor Ende 2026 stabilisieren, dann 1.0.0 mit dem Versprechen der [Stabilitätsseite](stability.md) veröffentlichen. Die Daten sind Ziele, keine Versprechen: Ein Release kann sich verschieben, schrumpfen oder geteilt werden, wenn eine Korrektur mehr Zeit braucht. 1.0.0 wartet außerdem auf axum 0.9, das noch nicht erschienen ist.
+Das Ziel: die Arbeit abschließen, die vor 1.0 nötig ist, und sie stabilisieren, dann 1.0.0 mit dem Versprechen der [Stabilitätsseite](stability.md) veröffentlichen. Die Daten sind Ziele, keine Versprechen: Ein Release kann sich verschieben, schrumpfen oder geteilt werden, wenn eine Korrektur mehr Zeit braucht. 1.0.0 wartet außerdem auf axum 0.9, das noch nicht erschienen ist.
 
 | Release | Zieldatum | Ziel |
 |---|---|---|
 | 0.95.0 | Veröffentlicht am 12. Dezember 2026 | Das letzte Release, das die API brechen darf. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) listet jeden Bruch mit seiner Lösung. |
 | 0.96.0 | Dezember 2026 (Ziel) | Zuverlässigkeit von Migrationen und Jobs sowie Datenbank-Logins für Mandanten. |
 | 0.97.0 | Dezember 2026 (Ziel) | ORM-Auswertungen (Ausdrucks-Aggregate, Gruppierung nach Datum, Join-Projektionen), die Jobs-API und ein einheitliches Fehlerformat. |
-| 0.98.0 | Dezember 2026 (Ziel) | Dokumentation, Entwicklererfahrung und CI-Qualität. |
-| 1.0.0 | Ende Dezember 2026 (Ziel) | axum 0.9 und das Einfrieren der API. |
+| 0.98.0 | Januar 2027 (Ziel) | Geschwindigkeit, Dokumentation, Entwicklererfahrung, CI-Qualität und Koordination zwischen mehreren Servern. |
+| 1.0.0 | Nach 0.98.0, sobald axum 0.9 erschienen ist | axum 0.9 und das Einfrieren der API. |
 | 1.1.0 | Februar 2027 (Ziel) | Identität und Zugriff: Berechtigungsquellen, gemeinsames Single Sign-on, 2FA-Wiederherstellungscodes, fertige Seiten für Registrierung und Passwort-Reset. |
 | 1.2.0 | April 2027 (Ziel) | Observability: OpenTelemetry-Export von Traces, Metriken und Logs, Spans für Abfragen und Jobs, Trace-Kontext bei ausgehenden Aufrufen, Fehlererfassung, Dashboards. |
 | 1.3.0 | Juni 2027 (Ziel) | Jobs und Scheduling: Cron-Ausdrücke, Ketten und Batches, eine Redis-Queue, ein Queue-Dashboard. |

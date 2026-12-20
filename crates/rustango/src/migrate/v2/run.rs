@@ -1052,7 +1052,6 @@ async fn migrate_project(
             Vec::new(),
         ),
     };
-    let mut warnings = warnings;
     warnings.extend(long_moves);
     let mut applied = applied;
     let mut planned = planned;
@@ -3200,7 +3199,7 @@ impl Runner<'_> {
                 // Only a real run refuses: in a fleet's plan it would block every tenant.
                 if f.file.kind == Kind::Migration
                     && !self.opts.dry_run
-                    && state.tables.get(table.name.as_str()).is_none()
+                    && !state.tables.contains_key(table.name.as_str())
                     && super::catalog::table_exists(
                         self.pool,
                         &place_of(self.place(), &after, &table.name, &at)?,
