@@ -955,29 +955,12 @@ pub async fn prefetch_reverse_generic_for<Parent: crate::core::Model>(
 // index renderer in the migration system) is currently Postgres-only;
 // when index emission goes bi-dialect that block collapses too.
 
-/// Walk the inventory of registered models and INSERT a ContentType
-/// row for every one missing. Idempotent.
-///
-/// The `ContentType` table itself (the one this function writes
-/// into) is excluded from the walk — bootstrapping its own row
-/// would be circular and meaningless. Callers don't need to
-/// special-case it.
-///
-/// Run once after `migrate(&pool, dir).await?` at app startup, or
-/// on demand from a `manage seed-content-types` verb (F.2 follow-up).
-///
-/// # Errors
-/// Driver / query failures from the SELECT-or-INSERT loop.
 // ============================================================ v0.34 bi-dialect
 
 /// Bootstrap the `rustango_content_types` table against any
 /// rustango-supported backend. Dispatches the per-dialect DDL through
 /// the [`crate::sql::Pool`] enum — Postgres / MySQL / SQLite variants
 /// are picked at runtime from `pool.dialect().name()`.
-///
-/// Mirrors the [`crate::orm::audit::ensure_table`] pattern; this is
-/// the abstraction the framework's registry-bootstrap path should
-/// prefer over the PG-only [`ensure_table`].
 ///
 /// # Errors
 /// Driver / SQL failures from `CREATE TABLE IF NOT EXISTS`.
@@ -1013,12 +996,8 @@ pub async fn ensure_table(pool: &crate::sql::Pool) -> Result<(), crate::sql::Exe
 // `crate::sql::run_ddl_idempotent` (the shared DDL runner); the
 // direct import here is unused after the `ensure_table` collapse.
 
-/// Backend-agnostic counterpart of [`ensure_seeded`]. Walks the
-/// inventory of registered models and INSERTs a `ContentType` row for
-/// every missing one — but routes the table-bootstrap +
-/// natural-key probe + insert through the [`crate::sql::Pool`] enum,
-/// so sqlite/mysql registries work without the PG-only [`ensure_seeded`]
-/// blowing up at runtime.
+/// Make the table if it is missing, then INSERT a [`ContentType`] row for
+/// every registered model without one.
 ///
 /// Idempotent: re-running on a populated DB inserts nothing and
 /// returns `Ok(0)`.
