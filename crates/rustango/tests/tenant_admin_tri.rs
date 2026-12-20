@@ -25,6 +25,27 @@ pub struct Widget {
     pub label: String,
 }
 
+rustango::register_admin_view!(
+    "ten_admin_widget",
+    "framed",
+    axum::http::Method::GET,
+    "Framed",
+    |pool: rustango::sql::Pool, req: Request<Body>| async move {
+        use axum::response::IntoResponse;
+        use rustango::admin::{AdminHtml, AdminPage, AdminViewCtx};
+        use rustango::sql::FetcherPool as _;
+        let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        let rows = Widget::objects().fetch(&pool).await.unwrap();
+        let labels: Vec<_> = rows.into_iter().map(|w| w.label).collect();
+        ctx.render(AdminPage::new(
+            "Framed",
+            AdminHtml::text(&format!("labels=[{}]", labels.join(" "))),
+        ))
+    },
+);
+
 /// The tenant admin, tenants picked by `x-org: <slug>`.
 fn app<DB: TenantDb>(tt: &TwoTenants<DB>, show: &[&'static str]) -> Router {
     let mut b = TenantAdminBuilder::new(
@@ -71,6 +92,31 @@ async fn tenant_admin_serves_each_tenant_its_own_rows<DB: TenantDb>(tt: &TwoTena
     let b = get(&app, tt, Side::B, "/ten_admin_widget").await;
     assert!(b.contains("marker_widget_b"), "{b}");
     assert!(!b.contains("marker_widget_a"), "tenant A's row on B: {b}");
+}
+
+/// A custom view's page carries its own tenant's rows and brand.
+async fn a_framed_view_stays_in_its_tenant<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    tt.create_tables(&[Widget::SCHEMA]).await.unwrap();
+    for (side, name) in [(Side::A, "framed_a"), (Side::B, "framed_b")] {
+        let mut w = Widget {
+            id: Auto::default(),
+            label: name.into(),
+        };
+        w.insert(&tt.pool(side).await.unwrap()).await.unwrap();
+        let mut org = tt.org(side).clone();
+        org.brand_name = Some(format!("Brand {name}"));
+        org.save(&tt.registry()).await.unwrap();
+    }
+    let app = app(tt, &["ten_admin_widget"]);
+    for (side, own, other) in [
+        (Side::A, "framed_a", "framed_b"),
+        (Side::B, "framed_b", "framed_a"),
+    ] {
+        let page = get(&app, tt, side, "/ten_admin_widget/framed").await;
+        assert!(page.contains(&format!("labels=[{own}]")), "{page}");
+        assert!(page.contains(&format!("Brand {own}")), "{page}");
+        assert!(!page.contains(other), "{other} on {side:?}: {page}");
+    }
 }
 
 /// Tenant A's brand renders on A's admin, and not on B's.
@@ -208,6 +254,7 @@ rustango::two_tenants_test! {
     scenarios: [
         tenant_admin_serves_each_tenant_its_own_rows,
         tenant_admin_renders_brand_overrides,
+        a_framed_view_stays_in_its_tenant,
         tenant_admin_lockout_stays_in_its_tenant,
     ],
 }

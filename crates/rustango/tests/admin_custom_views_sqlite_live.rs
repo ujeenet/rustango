@@ -245,3 +245,102 @@ async fn unsupported_method_view_needs_view() {
     let (status, body) = fetch(view_only, Method::GET, "/cv_post/peek").await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
+
+async fn framed(_pool: Pool, req: Request<Body>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    use rustango::admin::{AdminCrumb, AdminHtml, AdminPage, AdminViewCtx};
+    let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
+        return (StatusCode::FORBIDDEN, "no admin request").into_response();
+    };
+    let body = AdminHtml::trusted("<form id=\"mine\">")
+        .push(ctx.csrf_input())
+        .push(AdminHtml::text("<b>data</b>"))
+        .push(AdminHtml::trusted(format!(
+            "</form><i>nonce={} change={} unserved={}</i>",
+            ctx.csp_nonce(),
+            ctx.holds("cv_post", "change"),
+            ctx.holds("rustango_admin_users", "export"),
+        )));
+    ctx.render(
+        AdminPage::new("<script>title", body)
+            .with_subtitle("a <sub>".to_owned())
+            .with_crumbs(vec![AdminCrumb::new("Posts & more", ctx.url("/cv_post"))])
+            .with_status(StatusCode::UNPROCESSABLE_ENTITY),
+    )
+}
+
+rustango::register_admin_view!("cv_post", "framed", Method::GET, "Framed", framed);
+
+/// The body sits in the admin frame: sidebar, brand, crumbs, notice, token
+/// and nonce; only the markup the view vouched for is not escaped.
+#[tokio::test]
+async fn a_view_renders_inside_the_admin_frame() {
+    use rustango::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
+    let app = rustango::admin::Builder::new(fresh_pool().await)
+        .title("Frame Brand")
+        .admin_prefix("/back")
+        .with_session_auth(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![3u8; 32],
+        ))
+        .build();
+    // Without a login the gate answers, not the view.
+    let (status, body) = fetch(app, Method::GET, "/cv_post/framed").await;
+    assert_ne!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!body.contains("id=\"mine\""), "{body}");
+
+    let app = rustango::admin::Builder::new(fresh_pool().await)
+        .title("Frame Brand")
+        .admin_prefix("/back")
+        .build()
+        .csp_nonce(CspNonceLayer::new());
+    let (status, body) = fetch(app, Method::GET, "/cv_post/framed?_notice=saved").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    for want in [
+        "Frame Brand",
+        "data-rustango-nav-filter",
+        "Changes saved.",
+        "<form id=\"mine\">",
+        "&lt;b&gt;data&lt;",
+        "&lt;script&gt;title",
+        "a &lt;sub&gt;",
+        "Posts &amp; more",
+        "change=true unserved=false",
+    ] {
+        assert!(body.contains(want), "{want} missing: {body}");
+    }
+    assert!(!body.contains("<script>title"), "{body}");
+    let nonce = body
+        .split("<i>nonce=")
+        .nth(1)
+        .and_then(|s| s.split(' ').next())
+        .unwrap();
+    assert!(!nonce.is_empty(), "no nonce: {body}");
+    assert!(
+        body.contains(&format!("<script nonce=\"{nonce}\"")),
+        "another nonce than the frame's: {body}"
+    );
+}
+
+/// A read-only table refuses `change` to everyone, in the view too.
+#[tokio::test]
+async fn a_view_sees_the_read_only_flag() {
+    let app = rustango::admin::Builder::new(fresh_pool().await)
+        .admin_prefix("")
+        .read_only_all()
+        .build();
+    let (_, body) = fetch(app, Method::GET, "/cv_post/framed").await;
+    assert!(body.contains("change=false"), "{body}");
+}
+
+/// The same handler on a plain route has no context, so it renders nothing.
+#[tokio::test]
+async fn outside_the_admin_there_is_no_frame() {
+    let pool = fresh_pool().await;
+    let app = axum::Router::new().route(
+        "/cv_post/framed",
+        axum::routing::get(move |req: Request<Body>| framed(pool, req)),
+    );
+    let (status, body) = fetch(app, Method::GET, "/cv_post/framed").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body, "no admin request");
+}

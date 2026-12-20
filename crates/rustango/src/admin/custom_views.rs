@@ -43,6 +43,9 @@
 //! rest get 403. A trailing `perm = "publish"` asks for
 //! `{table}.publish` instead. Without `with_user_perms` the user acts as
 //! superuser, who holds every codename, so a declared `perm` passes.
+//!
+//! To answer with a page that looks like the rest of the admin, or to ask
+//! what the user may do, see [`frame`](super::frame).
 
 use axum::http::Method;
 use axum::response::Response;

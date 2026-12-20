@@ -415,6 +415,7 @@ Tres macros de registro más se enganchan al comportamiento de un modelo registr
   `__action`, `__autocomplete`, `{pk}`, `{pk}/edit`, `{pk}/delete` se omiten con una
   advertencia.) Con `with_user_perms`, un GET necesita `{table}.view` y un
   POST/PUT/PATCH/DELETE `{table}.change`; añade `perm = "publish"` para exigir `{table}.publish`.
+  [Más abajo](#una-página-propia-dentro-del-marco-del-admin): mostrarla dentro del marco del admin.
 - **Acotación de querysets** —
   `register_queryset_scope!("posts", hook)` donde `hook: fn(&Parts) -> Vec<Filter>`
   restringe lo que una petición puede ver (por ejemplo, solo las filas del usuario
@@ -444,6 +445,60 @@ Para un control de acceso más grueso basado en codename, `Builder::with_user_pe
 condiciona cada tabla a `{table}.view` / `.add` / `.change` / `.delete`: la ausencia de
 `view` oculta el modelo y devuelve 403 con `{table}.view` a un usuario con sesión (404 sin sesión) en accesos directos, la ausencia de `change` lo
 renderiza de solo lectura, y la ausencia de `add` / `delete` elimina esos botones.
+
+### Una página propia dentro del marco del admin
+
+Una vista personalizada puede responder con cualquier respuesta. Para que su
+página se vea como el resto del admin (barra lateral, marca, mensajes), pide a la
+petición su `AdminViewCtx` y deja que él muestre la página:
+
+```rust
+use axum::response::{IntoResponse, Response};
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode},
+};
+use rustango::admin::{AdminHtml, AdminPage, AdminViewCtx};
+use rustango::sql::Pool;
+
+async fn stats(_pool: Pool, req: Request<Body>) -> Response {
+    let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
+        return StatusCode::FORBIDDEN.into_response(); // not an admin request
+    };
+    let mut body = AdminHtml::text("42 posts, 3 drafts");
+    if ctx.holds("posts", "publish") {
+        body = body
+            .push(AdminHtml::trusted(r#"<form method="post" action=""#))
+            .push(AdminHtml::text(&ctx.url("/posts/publish-all")))
+            .push(AdminHtml::trusted(r#"">"#))
+            .push(ctx.csrf_input())
+            .push(AdminHtml::trusted(
+                "<button>Publish the drafts</button></form>",
+            ));
+    }
+    ctx.render(AdminPage::new("Post statistics", body))
+}
+
+rustango::register_admin_view!("posts", "stats", Method::GET, "Statistics", stats);
+```
+
+- **Quién entra** no cambia: el admin comprueba primero la sesión y el codename de
+  la vista. Solo después la petición lleva un `AdminViewCtx`; en cualquier otro
+  sitio `from_extensions` devuelve `None`.
+- **`holds(table, codename)`** pregunta a la comprobación de permisos del propio
+  admin. Un superusuario lo tiene todo, y una denegación personal gana al permiso
+  de un rol. Es `false` para una tabla que este admin no muestra, y para `add`,
+  `change` y `delete` en una tabla de solo lectura. Compruébalo otra vez en la
+  vista que hace el trabajo: ocultar un botón no impide a nadie enviar la petición.
+- **`AdminHtml`** tiene dos entradas. `text` escapa; úsalo para cada valor de un
+  usuario o de la base de datos. `trusted` escribe el marcado tal cual; úsalo solo
+  para marcado tuyo o de una plantilla que escapa sus valores.
+- **`csrf_input()`** va en cada formulario que envía datos al admin. Un `<script>`
+  o `<style>` en línea necesita `nonce="{csp_nonce()}"` con una política de
+  seguridad de contenido estricta.
+- `AdminPage` acepta además `with_subtitle`, `with_crumbs` (enlaces a páginas
+  superiores, como `AdminCrumb::new(label, url)`) y `with_status`, por ejemplo 422
+  para un formulario que se muestra otra vez con sus errores.
 
 ---
 

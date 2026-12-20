@@ -51,6 +51,10 @@ pub(crate) const TEMPLATES: &[(&str, &str)] = &[
     ("audit_log.html", include_str!("templates/audit_log.html")),
     ("docs.html", include_str!("templates/docs.html")),
     (
+        "custom_page.html",
+        include_str!("templates/custom_page.html"),
+    ),
+    (
         "totp_enroll.html",
         include_str!("templates/totp_enroll.html"),
     ),

@@ -51,6 +51,7 @@ pub mod derived_fields;
 mod docs;
 mod errors;
 mod forms;
+pub mod frame;
 mod helpers;
 pub mod inlines;
 pub mod list_filters;
@@ -92,6 +93,7 @@ pub use auth::{protect_with_basic_auth, protect_with_csrf};
 pub use computed_fields::{ComputedField, ComputedFieldLinkFn, ComputedFieldRenderFn};
 pub use custom_views::{AdminCustomView, CustomViewFuture, CustomViewHandler};
 pub use errors::AdminError;
+pub use frame::{AdminCrumb, AdminHtml, AdminPage, AdminViewCtx};
 pub(crate) use helpers::current_csrf_input;
 pub use inlines::{InlineAdmin, InlineAdminGeneric, InlineFormPanel, InlineKind, InlinePanel};
 #[cfg(feature = "totp")]

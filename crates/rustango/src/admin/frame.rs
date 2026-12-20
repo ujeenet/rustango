@@ -1,0 +1,234 @@
+//! A custom admin view's page inside the admin frame, and what its user may do.
+//!
+//! A handler registered with [`crate::register_admin_view!`] reads an
+//! [`AdminViewCtx`] from its request. Only the admin puts one there, after the
+//! view's own gate let the user in, so no page renders around that gate.
+//!
+//! ```no_run
+//! use axum::response::{IntoResponse, Response};
+//! use axum::{
+//!     body::Body,
+//!     http::{Method, Request, StatusCode},
+//! };
+//! use rustango::admin::{AdminHtml, AdminPage, AdminViewCtx};
+//! use rustango::sql::Pool;
+//!
+//! async fn stats(_pool: Pool, req: Request<Body>) -> Response {
+//!     let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
+//!         return StatusCode::FORBIDDEN.into_response(); // not an admin request
+//!     };
+//!     let mut body = AdminHtml::text("42 posts, 3 drafts");
+//!     if ctx.holds("posts", "publish") {
+//!         body = body
+//!             .push(AdminHtml::trusted(r#"<form method="post" action=""#))
+//!             .push(AdminHtml::text(&ctx.url("/posts/publish-all")))
+//!             .push(AdminHtml::trusted(r#"">"#))
+//!             .push(ctx.csrf_input())
+//!             .push(AdminHtml::trusted(
+//!                 "<button>Publish the drafts</button></form>",
+//!             ));
+//!     }
+//!     ctx.render(AdminPage::new("Post statistics", body))
+//! }
+//!
+//! rustango::register_admin_view!("posts", "stats", Method::GET, "Statistics", stats);
+//! # fn main() {}
+//! ```
+
+use axum::http::{Extensions, StatusCode};
+use axum::response::{Html, IntoResponse as _, Response};
+
+use super::helpers::{chrome_context, current_csrf_input};
+use super::templates::render_with_chrome;
+use super::urls::AppState;
+
+/// HTML the admin writes into a page as it is.
+///
+/// There is no conversion from a plain string: [`text`](Self::text) escapes,
+/// and [`trusted`](Self::trusted) is the one place a caller vouches for markup.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdminHtml(String);
+
+impl AdminHtml {
+    /// Markup you vouch for: your own, or a template's that escapes its values.
+    /// Never pass a user's input or a stored value; they run in the admin's origin.
+    #[must_use]
+    pub fn trusted(html: impl Into<String>) -> Self {
+        Self(html.into())
+    }
+
+    /// Any text, escaped. Safe as element content and in a quoted attribute.
+    #[must_use]
+    pub fn text(text: &str) -> Self {
+        Self(crate::text::html_escape(text))
+    }
+
+    /// This markup followed by `next`.
+    #[must_use]
+    pub fn push(mut self, next: Self) -> Self {
+        self.0.push_str(&next.0);
+        self
+    }
+
+    /// The markup.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// One page for [`AdminViewCtx::render`]. Every text but the body is escaped.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct AdminPage {
+    /// The browser title and the heading in the top bar.
+    pub title: String,
+    /// A short line under the heading; empty for none.
+    pub subtitle: String,
+    /// The parent links before the heading, after the admin's home.
+    pub crumbs: Vec<AdminCrumb>,
+    /// The content.
+    pub body: AdminHtml,
+    /// The response status: 200 unless set, such as 422 for a form shown again.
+    pub status: StatusCode,
+}
+
+with_setters!(AdminPage {
+    with_subtitle => subtitle: String,
+    with_crumbs => crumbs: Vec<AdminCrumb>,
+    with_status => status: StatusCode,
+});
+
+impl AdminPage {
+    /// A page with this heading and content.
+    #[must_use]
+    pub fn new(title: impl Into<String>, body: AdminHtml) -> Self {
+        Self {
+            title: title.into(),
+            subtitle: String::new(),
+            crumbs: Vec::new(),
+            body,
+            status: StatusCode::OK,
+        }
+    }
+}
+
+/// A link to a parent page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AdminCrumb {
+    /// The link's text.
+    pub label: String,
+    /// Where it goes, such as [`AdminViewCtx::url`].
+    pub url: String,
+}
+
+impl AdminCrumb {
+    /// A link to `url`.
+    #[must_use]
+    pub fn new(label: impl Into<String>, url: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            url: url.into(),
+        }
+    }
+}
+
+/// The admin request a custom view answers.
+///
+/// It has no constructor: a handler reads the one the admin put in its
+/// request, so outside an admin view there is none and nothing is allowed.
+#[derive(Clone)]
+pub struct AdminViewCtx {
+    state: AppState,
+    table: &'static str,
+}
+
+impl std::fmt::Debug for AdminViewCtx {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminViewCtx")
+            .field("table", &self.table)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AdminViewCtx {
+    /// For the route of a view on `table`, once its gate passed.
+    pub(crate) fn admitted(state: AppState, table: &'static str) -> Self {
+        Self { state, table }
+    }
+
+    /// The request's context; `None` when no custom admin view is answering it.
+    #[must_use]
+    pub fn from_extensions(extensions: &Extensions) -> Option<Self> {
+        extensions.get::<Self>().cloned()
+    }
+
+    /// Whether the user holds `{table}.{codename}`, by the check every admin
+    /// page uses: a superuser holds all, a deny wins over a role's grant.
+    ///
+    /// `false` for a table this admin does not serve, and for `add`, `change`
+    /// and `delete` on a read-only one, whoever asks.
+    #[must_use]
+    pub fn holds(&self, table: &str, codename: &str) -> bool {
+        self.state.serves(table) && self.state.allows(table, codename)
+    }
+
+    /// `page` in the admin's frame: sidebar, brand, notice and scripts.
+    #[must_use]
+    pub fn render(&self, page: AdminPage) -> Response {
+        let crumbs: Vec<_> = page
+            .crumbs
+            .iter()
+            .map(|c| serde_json::json!({ "label": c.label, "url": c.url }))
+            .collect();
+        let html = render_with_chrome(
+            "custom_page.html",
+            serde_json::json!({
+                "page_title": page.title,
+                "page_subtitle": page.subtitle,
+                "page_crumbs": crumbs,
+                "page_body": page.body.as_str(),
+            }),
+            chrome_context(&self.state, Some(self.table)),
+        );
+        (page.status, Html(html)).into_response()
+    }
+
+    /// The hidden CSRF field every form that posts to the admin needs.
+    #[must_use]
+    pub fn csrf_input(&self) -> AdminHtml {
+        AdminHtml(current_csrf_input())
+    }
+
+    /// The nonce an inline `<script>` or `<style>` needs under a strict
+    /// content security policy; empty when the app sets none.
+    #[must_use]
+    pub fn csp_nonce(&self) -> String {
+        crate::middleware::csp_nonce::current().unwrap_or_default()
+    }
+
+    /// `path` under this admin's mount, such as `/blog_post/stats`.
+    #[must_use]
+    pub fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.state.config.admin_prefix)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AdminHtml, AdminViewCtx};
+
+    #[test]
+    fn text_is_escaped_and_trusted_is_not() {
+        let html = AdminHtml::text("<b>\"&'").push(AdminHtml::trusted("<i>x</i>"));
+        assert!(!html.as_str().contains("<b>"), "{}", html.as_str());
+        assert!(!html.as_str().contains('"'), "{}", html.as_str());
+        assert!(html.as_str().ends_with("<i>x</i>"));
+    }
+
+    #[test]
+    fn a_request_outside_the_admin_has_no_context() {
+        assert!(AdminViewCtx::from_extensions(&axum::http::Extensions::new()).is_none());
+    }
+}

@@ -1443,7 +1443,7 @@ fn mount_custom_views(
         // The method default applies only under `with_user_perms`.
         let perm = view.required_perm();
         let view_perm = view.perm;
-        let mounted_handler = move |state: AppState, req: Request| async move {
+        let mounted_handler = move |state: AppState, mut req: Request| async move {
             if !state.is_visible(table) {
                 return state.hidden(table).into_response();
             }
@@ -1456,7 +1456,11 @@ fn mount_custom_views(
                 }
                 .into_response();
             }
-            handler(state.pool, req).await
+            let pool = state.pool.clone();
+            // Past the gate, and only here.
+            req.extensions_mut()
+                .insert(super::frame::AdminViewCtx::admitted(state, table));
+            handler(pool, req).await
         };
 
         // Axum has no `MethodFilter` for the QUERY method, so it

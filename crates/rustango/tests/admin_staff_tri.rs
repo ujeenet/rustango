@@ -89,6 +89,34 @@ rustango::register_admin_view!(
     perm = "report",
 );
 
+// Says which codenames the admin's own check grants the user.
+rustango::register_admin_view!(
+    "ast_note",
+    "holds",
+    axum::http::Method::GET,
+    "Holds",
+    |_pool, req: Request<Body>| async move {
+        use axum::response::IntoResponse;
+        use rustango::admin::{AdminHtml, AdminPage, AdminViewCtx};
+        let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        let held: Vec<String> = [
+            ("ast_note", "view"),
+            ("ast_note", "change"),
+            ("ast_note", "publish"),
+            ("ast_secret", "publish"),
+            ("rustango_admin_users", "view"),
+        ]
+        .iter()
+        .filter(|(t, c)| ctx.holds(t, c))
+        .map(|(t, c)| format!("{t}.{c}"))
+        .collect();
+        let body = AdminHtml::text(&format!("holds=[{}]", held.join(" ")));
+        ctx.render(AdminPage::new("Holds", body))
+    },
+);
+
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::{drop_table, fresh_table};
     // Shared with other suites: create what is missing, never drop.
@@ -906,6 +934,60 @@ async fn cli_verbs_manage_staff_roles(pool: &Pool) {
     assert_eq!(roles[0].name, name);
 }
 
+/// A view asks what its user holds through the admin's own check: a role's
+/// grant, a personal deny over it, an admin-only table, a superuser.
+async fn a_view_asks_what_its_user_holds(pool: &Pool) {
+    let app = staff_app(pool);
+    let holds = |cookie: String| {
+        let app = app.clone();
+        async move { get(&app, "/ast_note/holds", &cookie).await }
+    };
+    let viewer = staff(pool, "hview", &["ast_note.view"]).await;
+    let r = holds(login(&app, &viewer).await).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.contains("holds=[ast_note.view]"), "{}", r.body);
+    assert!(r.body.contains(&viewer.username), "no frame: {}", r.body);
+
+    let codenames = [
+        "ast_note.view",
+        "ast_note.publish",
+        "rustango_admin_users.view",
+    ];
+    let publisher = staff(pool, "hpub", &codenames).await;
+    let c = login(&app, &publisher).await;
+    let r = holds(c.clone()).await;
+    assert!(
+        r.body.contains("holds=[ast_note.view ast_note.publish]"),
+        "{}",
+        r.body
+    );
+    AdminUserPermission::new(id_of(&publisher), "ast_note.publish", false)
+        .insert(pool)
+        .await
+        .unwrap();
+    let r = holds(c).await;
+    assert!(r.body.contains("holds=[ast_note.view]"), "{}", r.body);
+
+    let root = user(pool, "hroot", true).await;
+    let r = holds(login(&app, &root).await).await;
+    assert!(
+        r.body.contains(
+            "holds=[ast_note.view ast_note.change ast_note.publish \
+             ast_secret.publish rustango_admin_users.view]"
+        ),
+        "{}",
+        r.body
+    );
+
+    // The frame does not open the route: no view codename, no page.
+    let out = staff(pool, "hout", &["ast_note.publish"]).await;
+    let r = holds(login(&app, &out).await).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    assert!(!r.body.contains("holds=["), "{}", r.body);
+    let r = holds(String::new()).await;
+    assert!(!r.body.contains("holds=["), "{} {}", r.status, r.body);
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
@@ -925,5 +1007,6 @@ tri_dialect_test!(
         cli_verbs_manage_staff_roles,
         staff_never_clean_the_audit_log,
         sso_errors_show_on_the_login_page,
+        a_view_asks_what_its_user_holds,
     ],
 );
