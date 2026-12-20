@@ -30,13 +30,20 @@ pub(crate) fn table_access(table: &str) -> Option<TableAccess> {
         .copied()
 }
 
+/// Whether the admin's generic pages may serve `table`, or only the custom
+/// views registered on it.
+#[cfg(feature = "admin")]
+pub(crate) fn admin_generic(table: &str) -> bool {
+    table_access(table).is_none_or(|access| access < TableAccess::OwnPages)
+}
+
 /// Panic unless a non-admin generic surface (`who`) may serve `schema`.
 pub(crate) fn assert_generic(schema: &ModelSchema, who: &str) {
     let access =
         table_access(schema.table).map_or(schema.table_access(), |r| r.max(schema.table_access()));
     assert!(
         access == TableAccess::Open,
-        "{who}: `{}` is admin only (or written by its own flow); a generic view cannot serve it",
+        "{who}: `{}` is admin only (or served by its own pages or flow); a generic view cannot serve it",
         schema.table
     );
 }

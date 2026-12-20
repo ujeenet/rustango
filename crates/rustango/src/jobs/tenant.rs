@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch, Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
-use super::pg::{self, QueueCore, TableShape, Worker};
+use super::pg::{self, jitter, unit_random, QueueCore, TableShape, Worker};
 use super::{
     DeadLetterFn, Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobRegistry,
     JobSink, Origin, PayloadCodec, Running, StopSignal,
@@ -149,7 +149,7 @@ type ReadyHook = Arc<
     dyn Fn(TenantReady) -> Pin<Box<dyn Future<Output = Result<(), JobError>> + Send>> + Send + Sync,
 >;
 
-mod sealed {
+pub(crate) mod sealed {
     pub trait Sealed {
         /// The tenant's pool and the tenant as it was resolved.
         fn target(&self) -> (&crate::sql::Pool, Option<&crate::core::tenant::TenantSlug>);
@@ -657,6 +657,18 @@ impl TenantQueue {
             pool: tenant.pool.clone(),
             tenant: Some(tenant.slug.clone()),
         }
+    }
+
+    /// The database this queue stores its jobs in.
+    #[must_use]
+    pub fn pool(&self) -> &Pool {
+        &self.pool
+    }
+
+    /// The tenant its jobs run for; `None` when it was not resolved.
+    #[must_use]
+    pub fn tenant(&self) -> Option<&TenantSlug> {
+        self.tenant.as_ref()
     }
 
     fn shape(&self) -> TableShape {
@@ -1509,19 +1521,6 @@ fn grow(current: Duration, (first, max): (Duration, Duration)) -> Duration {
     } else {
         current.saturating_mul(2).min(max)
     }
-}
-
-/// `wait` ±10 %, so tenants and processes do not probe in step.
-fn jitter(wait: Duration) -> Duration {
-    wait.mul_f64(0.9 + 0.2 * unit_random())
-}
-
-/// A number in `[0, 1)`, not for secrets.
-fn unit_random() -> f64 {
-    let bits = uuid::Uuid::new_v4().as_u128() >> 75;
-    #[allow(clippy::cast_precision_loss)]
-    let unit = bits as f64 / (1u64 << 53) as f64;
-    unit
 }
 
 // ------------------------------------------------------------------ one turn

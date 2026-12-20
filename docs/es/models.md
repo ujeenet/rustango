@@ -600,7 +600,7 @@ la lista completa, incluyendo las avanzadas/específicas de PostgreSQL.
 | `scope` | `"tenant"` / `"registry"` | ámbito de multi-tenancy |
 | `proxy` | flag | modelo proxy (comparte la tabla de otro) |
 | `temporary` | flag | una tabla temporal en una conexión; su `table` debe empezar por `tmp_` (ver [tablas temporales](orm.md#tablas-temporales)) |
-| `access` | `"open"` / `"admin_only"` / `"never"` | qué superficies genéricas pueden servir la tabla: cualquiera (admin, ViewSet, vista de plantilla), solo el admin, o ninguna |
+| `access` | `"open"` / `"admin_only"` / `"own_pages"` / `"never"` | qué superficies genéricas pueden servir la tabla: cualquiera (admin, ViewSet, vista de plantilla), solo el admin, ninguna salvo las [vistas propias del admin](admin.md) que registres para ella, o ninguna |
 | `global_scope(name, apply = fn)` | nombre + fn | filtro aplicado automáticamente a querysets y atajos, no a los métodos de instancia por PK ni a `truncate` |
 | `through(...)` | especificación de relación | accesor de relación through personalizado |
 | `reverse_has(...)` / `generic_has(...)` | especificación de relación | accesor inverso has-many / inverso de FK genérica |

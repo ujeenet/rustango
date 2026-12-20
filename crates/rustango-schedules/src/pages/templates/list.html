@@ -1,0 +1,43 @@
+{% if late > 0 %}
+<div class="alert alert-warning" role="alert"><p><strong>{% if late == 1 %}1 schedule is late.{% else %}{{ late }} schedules are late.{% endif %}</strong> Nothing started what was due more than 5 minutes ago. Check that the job workers run.</p></div>
+{% endif %}
+<section class="card list-card" aria-label="Schedules">
+  <div class="card-head">
+    <h2>Schedules <span class="count-badge">{{ total }}</span></h2>
+    {% if may.add %}<a class="btn btn-primary btn-sm ml-auto" href="{{ base }}/new">Add schedule</a>{% endif %}
+  </div>
+  {% if rows | length == 0 %}
+  <div class="empty">
+    <h2>No schedules yet</h2>
+    <p>A schedule starts a job at set times. The code can declare some, and you can add more here.</p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+  <table class="table list-table">
+    <thead>
+      <tr><th scope="col">Name</th><th scope="col">State</th><th scope="col">Runs</th><th scope="col">Next run</th><th scope="col">Last run</th><th class="col-actions"><span class="sr-only">Actions</span></th></tr>
+    </thead>
+    <tbody>
+    {% for s in rows %}
+      <tr>
+        <td data-label="Name"><a href="{{ base }}/{{ s.id }}">{{ s.name }}</a></td>
+        <td data-label="State"><span class="badge {{ s.badge }}" title="{{ s.why }}">{{ s.state }}</span></td>
+        <td data-label="Runs">{{ s.when }}</td>
+        <td data-label="Next run">{% if s.next %}<span>{{ s.next.at }}{% if s.next.utc %} <small class="faint">{{ s.next.utc }}</small>{% endif %}</span>{% else %}<span class="faint">None</span>{% endif %}</td>
+        <td data-label="Last run">{% if s.last %}<span>{{ s.last.at }}{% if s.last.utc %} <small class="faint">{{ s.last.utc }}</small>{% endif %}</span>{% else %}<span class="faint">Never</span>{% endif %}</td>
+        <td class="col-actions"><a class="btn-row-action" href="{{ base }}/{{ s.id }}">View</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+{% if pages > 1 %}
+<nav class="pager" aria-label="Pages">
+  {% if page > 1 %}<a rel="prev" href="{{ base }}?page={{ page - 1 }}">&larr; prev</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a rel="next" href="{{ base }}?page={{ page + 1 }}">next &rarr;</a>{% endif %}
+</nav>
+{% endif %}
+<p class="help-text">A change made on another server can take up to 5 minutes to count.</p>

@@ -1615,7 +1615,7 @@ pub struct ModelSchema {
     /// `register_queryset_scope!`.
     pub global_scopes: &'static [GlobalScope],
     /// Which generic surfaces may serve this table, from
-    /// `#[rustango(access = "open" | "admin_only" | "never")]`. `None`
+    /// `#[rustango(access = "open" | "admin_only" | "own_pages" | "never")]`. `None`
     /// (undeclared) serves as [`TableAccess::Open`]; see [`Self::table_access`].
     pub access: Option<TableAccess>,
     /// `#[rustango(temporary)]`: the table lives on one
@@ -1816,6 +1816,9 @@ pub enum TableAccess {
     Open,
     /// Only the admin: credentials, SSO configuration, grants, operator and admin users.
     AdminOnly,
+    /// No generic surface, the admin's own pages included; the admin shows the
+    /// [custom views](crate::register_admin_view) registered on the table, by its codenames.
+    OwnPages,
     /// No generic surface, the admin included: only the table's own flows touch it.
     Never,
 }

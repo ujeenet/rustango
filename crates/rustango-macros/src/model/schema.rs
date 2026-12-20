@@ -104,6 +104,9 @@ pub(crate) fn model_impl_tokens(
         Some("admin_only") => {
             quote!(::core::option::Option::Some(#root::__rt::core::TableAccess::AdminOnly))
         }
+        Some("own_pages") => {
+            quote!(::core::option::Option::Some(#root::__rt::core::TableAccess::OwnPages))
+        }
         Some("never") => {
             quote!(::core::option::Option::Some(#root::__rt::core::TableAccess::Never))
         }

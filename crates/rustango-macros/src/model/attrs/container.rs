@@ -76,8 +76,8 @@ pub(crate) struct ContainerAttrs {
     /// to partition diff output between registry-scoped and
     /// tenant-scoped migration files.
     pub(crate) scope: Option<String>,
-    /// `#[rustango(access = "open" | "admin_only" | "never")]`: which
-    /// generic surfaces may serve the table. Unset emits `None`.
+    /// `#[rustango(access = "open" | "admin_only" | "own_pages" | "never")]`:
+    /// which generic surfaces may serve the table. Unset emits `None`.
     pub(crate) access: Option<String>,
     /// Extra `QuerySet` accessor names from
     /// `#[rustango(manager_fn = "active")]`. Issue #289 / T2.6.
@@ -724,9 +724,9 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
             if meta.path.is_ident("access") {
                 let s: LitStr = meta.value()?.parse()?;
                 let val = s.value();
-                if !matches!(val.as_str(), "open" | "admin_only" | "never") {
+                if !matches!(val.as_str(), "open" | "admin_only" | "own_pages" | "never") {
                     return Err(meta.error(format!(
-                        "`access` must be \"open\", \"admin_only\" or \"never\", got {val:?}"
+                        "`access` must be \"open\", \"admin_only\", \"own_pages\" or \"never\", got {val:?}"
                     )));
                 }
                 out.access = Some(val);
