@@ -488,7 +488,9 @@ Cli::new()
 `Cli::scheduler` est refusé avec `Cli::tenancy()` (`SchedulerUnderTenancy`) : son
 pool serait celui du registre. Le `every` du planificateur compte depuis le
 démarrage de chaque processus ; lancez donc un seul pod `run-workers` pour lui, ou
-protégez la tâche avec `once_per_period`.
+protégez la tâche avec `once_per_period`. Avec la tenancy, lancez votre propre
+boucle dans [`Cli::tenant_tasks`](tenancy.md#pools-des-tenants-dans-une-tâche-de-fond),
+qui reçoit le pool de chaque tenant.
 
 ### Un processus worker dédié (production)
 

@@ -386,3 +386,42 @@ fn the_documented_mail_keys_all_deserialize() {
         assert_eq!(mail.managers, ["team@example.com"]);
     }
 }
+
+/// The page's allow-list section: the toml block, then the code for a
+/// mailer used without `Cli`.
+#[cfg(feature = "config")]
+#[tokio::test]
+async fn mail_goes_only_to_the_allowed_recipients() {
+    use rustango::email::RecipientAllowList;
+    let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+    for dir in ["", "de", "es", "fr"] {
+        let page = std::fs::read_to_string(docs.join(dir).join("email.md")).unwrap();
+        let block = page
+            .split("```toml\n")
+            .skip(1)
+            .filter_map(|rest| rest.split("```").next())
+            .find(|block| block.contains("\nallow_recipients"))
+            .expect("a toml block with allow_recipients");
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("default.toml"), block).unwrap();
+        let mut mail = rustango::config::Settings::load_from(tmp.path(), "dev")
+            .unwrap()
+            .mail;
+        mail.backend = Some("null".into());
+        let mailer = rustango::email::from_settings(&mail).unwrap();
+        let to = |a: &str| Email::new().to(a).subject("s").body("b");
+        to("ada@partner.example").send(&*mailer).await.unwrap();
+        to("qa@example.com").send(&*mailer).await.unwrap();
+        let e = to("eve@partner.example").send(&*mailer).await.unwrap_err();
+        assert!(matches!(e, MailError::RecipientNotAllowed(_)), "{dir}: {e}");
+    }
+
+    let my_mailer = InMemoryMailer::new();
+    let list = RecipientAllowList::parse(["*@example.com"]).unwrap();
+    let mailer = list.wrap(std::sync::Arc::new(my_mailer));
+    let live = Email::new().to("eve@live.test").subject("s").body("b");
+    assert_eq!(
+        live.send(&*mailer).await.unwrap_err().to_string(),
+        "recipient not allowed: eve@live.test (not in [mail] allow_recipients); nothing was sent"
+    );
+}

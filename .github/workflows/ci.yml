@@ -1752,6 +1752,7 @@ jobs:
           binary(=schedules_pages_tri) |
           binary(=cli_jobs_tri) |
           binary(=cli_workers_tri) |
+          binary(=tenant_migrated_hook_tri) |
           binary(=jobs_sealed_tri) |
           binary(=migrate_v2_k8s_tri) |
           binary(=mysql_live) |
@@ -1769,6 +1770,7 @@ jobs:
           binary(=soft_delete_scope_tri) |
           binary(=audit_pool_writes_tri) |
           binary(=audit_bulk_writes_tri) |
+          binary(=prune_batches_tri) |
           binary(=audit_view_writes_tri) |
           binary(=admin_audit_scope_tri) |
           binary(=admin_row_scope_tri) |

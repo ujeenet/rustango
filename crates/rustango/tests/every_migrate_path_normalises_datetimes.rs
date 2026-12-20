@@ -97,7 +97,15 @@ fn the_tenancy_migrate_paths_run_the_sweep() {
 #[test]
 fn every_seeded_database_is_also_swept() {
     let text = read("tenancy/migrate.rs");
-    let seeded = text.matches("contenttypes::ensure_seeded(").count();
+    // The tenant paths seed through one helper: count its calls, and not the
+    // call inside it.
+    let direct = text.matches("contenttypes::ensure_seeded(").count();
+    let tenants = call_sites(&text, "seed_tenant_rows");
+    assert!(
+        tenants > 0,
+        "no tenant path calls `seed_tenant_rows`; rewrite this count"
+    );
+    let seeded = (direct + tenants).saturating_sub(1);
     // Call sites only — the helper's own `async fn` line contains the
     // name too, and counting it hid one missing seam when this guard
     // was first written.

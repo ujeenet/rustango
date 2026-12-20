@@ -483,7 +483,9 @@ Cli::new()
 `Cli::scheduler` se rechaza con `Cli::tenancy()` (`SchedulerUnderTenancy`): su
 pool sería el del registro. El `every` del planificador cuenta desde el arranque
 de cada proceso, así que ejecuta un solo pod `run-workers` para él, o protege la
-tarea con `once_per_period`.
+tarea con `once_per_period`. Con tenancy, arranca tu propio bucle en
+[`Cli::tenant_tasks`](tenancy.md#pools-de-tenants-en-una-tarea-en-segundo-plano),
+que recibe el pool de cada tenant.
 
 ### Un proceso worker dedicado (producción)
 

@@ -118,7 +118,7 @@ project and name the `dbmigrate` verb to use.
 | `dumpdata [--model <name>]... [--exclude <name>]... [--indent <N>] [--output <file>]` | Export rows as JSON fixtures. Floats keep every bit; a JSON column holding JSON `null` is written `{"$json": null}`, apart from SQL NULL (`null`). `--model` and `--exclude` take `app.Model` or a bare model name and can repeat. `--indent 0` writes one line (default 2). `--output` writes UTF-8 to a file. With tenancy, `--tenant <slug>` picks one tenant's models; without it you get the registry's. |
 | `loaddata <fixture.json> [--fail-fast]` | Load JSON fixtures back in. A failed or partial load is not rolled back. With tenancy, `--tenant <slug>` loads into that tenant; without it the registry's models are loaded. |
 | `flush [--yes] [--app <label>] [--model <name>]` | Wipe every model table; the flags limit the set. Unmanaged models and views are skipped. Postgres uses `TRUNCATE … RESTART IDENTITY` and fails if a table outside the filter references a target (an `ON DELETE CASCADE` link from it still empties it on MySQL / SQLite); MySQL / SQLite delete rows in one transaction, children first, and keep id counters. A tenancy project needs `--tenant <slug>` and clears only that tenant |
-| `prune [--model <name>] [--except <name>] [--pretend]` | Streaming bulk delete; `--pretend` reports without deleting |
+| `prune [--model <name>]... [--except <name>]... [--batch <N>] [--pretend]` | Delete old rows; `--batch` does it N rows at a time, `--pretend` only counts. See [`prune`](#prune---batch-n) |
 | `db:dump` / `db:restore` / `db:info` | PostgreSQL dump (`pg_dump`) / restore (`psql`) / show the configured database |
 | `dbshell` | Exec the native client (`psql` / `mysql` / `sqlite3`). Needs only `DATABASE_URL`, not a working pool — it is handled before the pool is built, so it works when sqlx cannot connect |
 
@@ -855,6 +855,68 @@ anything runs; a plain restore also reads a pipe. A tenancy project refuses
 cargo run -- db:restore backups/before-migrate.sql
 cargo run -- db:restore backups/before-migrate.sql --clean --yes
 ```
+
+### `prune [--batch <N>]`
+
+Deletes old rows you no longer need. Each model says which of its rows are old:
+
+```rust
+use rustango::orm::prunable::Prunable;
+use rustango::query::QuerySet;
+
+impl Prunable for Visit {
+    fn prune_queryset() -> QuerySet<Self> {
+        let month_ago = chrono::Utc::now() - chrono::Duration::days(30);
+        Visit::objects().filter("seen_at__lt", month_ago)
+    }
+}
+rustango::register_prunable!(Visit);
+```
+
+```bash
+cargo run -- prune --pretend       # count only, delete nothing
+cargo run -- prune --batch 5000    # delete 5000 rows at a time
+```
+
+```text
+prune: deleted 12000 row(s):
+  - visit: 12000 row(s)
+```
+
+Without `--batch`, each model is **one** `DELETE`. That is fine for small tables. On a big table it holds
+its locks for a long time, and requests wait. `--batch 5000` is like carrying boxes in many small trips:
+it deletes 5000 rows, commits, and takes the next 5000, in primary-key order, until no old row is left.
+
+| Flag | What it does |
+|---|---|
+| `--model <table>` | Only this table. Can repeat |
+| `--except <table>` | Not this table. Can repeat; beats `--model` |
+| `--batch <N>` | At most N rows per `DELETE`, from 1. Default: all in one |
+| `--pretend` | Count the rows, delete nothing |
+| `--tenant <slug>` / `--registry` **T** | One tenant, or only the registry |
+
+Good to know:
+
+- `prune_queryset` is asked once per run, so rows that get old meanwhile wait for the next run.
+  Its own `order_by` and `limit` hold for the whole run, not for each batch.
+- Ctrl-C or SIGTERM stops a batched run after the running batch. It prints how much it deleted and exits
+  with an error. What is deleted stays deleted; run it again for the rest.
+- An error (such as a row another table still points at) stops the run and tells how many rows went before.
+- Batches need a model with one primary-key column. On a composite key `--batch` is an error.
+- An [audited](admin.md) model writes one audit row per deleted row, also in batches.
+
+From code, for example in a nightly job:
+
+```rust
+use rustango::orm::prunable::{prune_all, PruneOptions};
+use std::num::NonZeroU32;
+
+let opts = PruneOptions::default().with_batch(NonZeroU32::new(5000));
+let reports = prune_all(&pool, &opts).await?;
+```
+
+`prune_each_batch` does the same and calls you after each batch, so you can log it or stop in time.
+With many tenants, see [scheduled sweeps](jobs.md#scheduled-sweeps-under-multi-tenancy).
 
 ---
 
@@ -1905,6 +1967,89 @@ The handler gets a `CommandContext` and the arguments after the verb:
 ```bash
 cargo run -- reset-link --tenant acme alice
 ```
+
+#### Reading the arguments
+
+`args` is a plain list of words. `ArgSpec` reads it for you. You say what the
+command accepts, like the list of fields on a paper form, and it fills them in:
+
+```rust
+use rustango::manage::{ArgSpec, Cli};
+
+Cli::new().command("remind", "Mail a reminder", |_ctx, args| async move {
+    let a = ArgSpec::new("remind <user> [--days <n>] [--tag <t>]... [--dry-run]")
+        .positionals(1)
+        .option("--days")
+        .option("--tag")
+        .switch("--dry-run")
+        .parse(&args)?;
+
+    let user = a.required(0)?;                                  // "alice"
+    let days: u32 = a.value("--days")?.unwrap_or("7").parse()?; // 3
+    let tags = a.values("--tag");                               // ["vip", "new"]
+    if a.has("--dry-run") {
+        println!("would remind {user} after {days} days, tags {tags:?}");
+        return Ok(());
+    }
+    // ... send the mail ...
+    Ok(())
+})
+```
+
+```bash
+cargo run -- remind alice --days 3 --tag vip --tag=new --dry-run
+```
+
+| Declare | Read | Meaning |
+|---|---|---|
+| `.positionals(n)` | `required(i)`, `positional(i)` | Up to `n` words that are not flags, counted from 0 |
+| `.switch("--dry-run")` | `has("--dry-run")` | A flag that is there or not |
+| `.option("--days")` | `value("--days")`, `values("--tag")` | A flag with a value: `--days 3` or `--days=3` |
+
+Anything you did not declare is refused, so a typo never runs the command by
+accident:
+
+| You type | Answer |
+|---|---|
+| `remind alice --dry-rnu` | ``remind: unknown flag `--dry-rnu` `` and the usage |
+| `remind alice bob` | ``remind does not take `bob` `` and the usage |
+| `remind alice --days` | `--days requires a value` |
+| `remind` | `usage: remind <user> …` (from `required(0)`) |
+| `remind --help` | Prints the usage, exit code 0 |
+
+`value` refuses a flag given twice; use `values` for one that can repeat. Reading
+a flag you never declared panics, so you find that mistake on the first run.
+
+#### One command, every tenant
+
+`--all-tenants` runs the command for every active tenant, one after the
+other. Think of a postman with one letter for each house: your handler is
+called once per tenant, and each call gets that tenant in `ctx.tenant()` and
+`ctx.tenant_pool()`. You write the handler once; it does not loop.
+
+```bash
+cargo run -- reset-link --tenant acme alice     # one tenant
+cargo run -- reset-link --all-tenants alice     # every active tenant
+```
+
+A tenant that fails does not stop the others. At the end the command fails
+(exit code 1) and lists each failed tenant with its reason:
+
+```text
+reset-link failed for 1 of 3 tenant(s):
+  globex: sweep failed: no user alice
+```
+
+| You type | What happens |
+|---|---|
+| `--tenant acme` | Runs once, on `acme` |
+| `--all-tenants` | Runs once per active tenant; inactive ones are left out |
+| neither flag | Runs once; `ctx.tenant()` is `None` |
+| both flags | Refused: `--tenant and --all-tenants: pick one` |
+
+rustango prints no line per tenant, so your output stays clean for scripts.
+Print `ctx.tenant()`'s slug yourself when you want it. Both flags need
+`Cli::tenancy()`; without it they stay in the arguments.
 
 A name that clashes with a built-in verb, or one registered twice, makes
 `Cli::run` fail at startup with both names in the error.

@@ -72,7 +72,6 @@ const UNBACKED: &[(&str, usize)] = &[
     // `getting-started.md` came off with Step 14: `getting_started_blog/tests/auth_flow.rs`.
     ("urls.md", 10),
     // `admin.md` moved to `admin_frame_doc.rs`, which keeps its limit of 9.
-    ("manage.md", 8),
     ("query-method.md", 4),
     ("operator-console.md", 1),
     // `why-rustango.md` came off with its Laravel comparison: `why_rustango_doc.rs`

@@ -64,7 +64,17 @@ pub async fn make_clocks_due(pool: &Pool) {
         SqlValue::DateTime(Utc::now() - chrono::Duration::seconds(5)),
         SqlValue::String(CLOCK.into()),
     ];
-    raw_execute_pool(&sql, binds, pool).await.unwrap();
+    // The worker may hold the same rows: MySQL then undoes one side.
+    for _ in 0..5 {
+        match raw_execute_pool(&sql, binds.clone(), pool).await {
+            Err(e) if e.to_string().contains("Deadlock") => continue,
+            done => {
+                done.unwrap();
+                return;
+            }
+        }
+    }
+    panic!("make_clocks_due: deadlocked five times");
 }
 
 pub async fn run_sql(pool: &Pool, sql: &str) {
