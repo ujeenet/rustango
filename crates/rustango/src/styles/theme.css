@@ -344,6 +344,8 @@ td.error { display: table-cell; border-radius: 0; }
 .pager [aria-current] { background: var(--rg-surface); border-color: var(--rg-border-strong); color: var(--rg-fg); font-weight: 600; box-shadow: var(--rg-shadow-1); }
 .pager .disabled { opacity: 0.4; }
 .pager.states { margin-left: 0; }
+.pager.states a { display: inline-flex; }
+.pager.states .count-badge { min-width: 22px; height: 20px; display: inline-grid; padding: 0 6px; border: 1px solid var(--rg-border); border-radius: 999px; }
 .pager .gap { min-width: 16px; padding: 0; }
 .list-rail { position: sticky; top: 80px; display: flex; flex-direction: column; background: var(--rg-surface); border: 1px solid var(--rg-border); border-radius: var(--rg-r3); box-shadow: var(--rg-shadow-1); }
 .list-rail .card-head { padding: var(--rg-s3) var(--rg-s4); }

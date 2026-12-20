@@ -22,11 +22,12 @@
       <dt>Type</dt><dd><code>{{ job.name }}</code></dd>
       <dt>Queue</dt><dd>{% if job.queue %}{{ job.queue }}{% else %}<span class="faint">default</span>{% endif %}</dd>
       <dt>Attempts</dt><dd>{{ job.attempts }}{% if job.max_attempts %} of {{ job.max_attempts }}{% endif %}</dd>
-      {% if job.error %}<dt>Error</dt><dd><pre>{{ job.error }}</pre></dd>{% endif %}
+      {% if job.error %}<dt>Error</dt><dd><pre class="audit-changes">{{ job.error }}</pre></dd>{% endif %}
     </dl>
   </section>
   <section class="card record-fields">
     <div class="card-head"><h2>Payload</h2></div>
+    <div class="card-body">
     {% if payload.sealed %}
     <p><span class="badge b-neutral">sealed</span> Key <code>{{ payload.key_id }}</code>, {{ payload.bytes }} bytes. A sealed payload is never opened here.</p>
     {% elif payload.hidden %}
@@ -35,6 +36,7 @@
     <pre>{{ payload.json }}</pre>
     {% if payload.cut %}<p class="help-text">Cut at 64 KiB.</p>{% endif %}
     {% endif %}
+    </div>
   </section>
 </div>
 <aside class="record-side">
