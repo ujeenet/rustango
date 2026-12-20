@@ -7,6 +7,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Performance
 
 - Typed fetches decode the model's columns by position when the SELECT writer put them first, and on PostgreSQL and MySQL check column types once per result set, not per cell (row decode about 2x faster on PostgreSQL, 1.8x on MySQL). Projections, raw SQL and wrapped selects still decode by name.
+- MySQL: the catalog lookups migrations make for one table (its indexes, foreign keys and columns) read only that table. Since 0.95.0 they read every table on the server, so with one database per tenant each new tenant slowed every migration.
 
 ### Added
 
