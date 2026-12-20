@@ -1474,10 +1474,16 @@ impl ViewSet {
     /// `envelope`. Errors keep their own format and a `204` stays empty. The
     /// OpenAPI document shows the envelope too.
     ///
-    /// ```ignore
+    /// ```no_run
+    /// # use rustango::api::viewset::{Envelope, ViewSet};
+    /// # use rustango::core::Model as _;
+    /// # #[derive(rustango::Model)] #[rustango(table = "post")]
+    /// # pub struct Post { #[rustango(primary_key)] pub id: rustango::sql::Auto<i64>, pub title: String }
+    /// # fn main() {
     /// // {"data": {"id": 1, "title": "Hi"}, "status": "success"}
     /// ViewSet::for_model(Post::SCHEMA, &["id", "title"])
-    ///     .envelope(Envelope::new("data").field("status", "success"))
+    ///     .envelope(Envelope::new("data").field("status", "success"));
+    /// # }
     /// ```
     #[must_use]
     pub fn envelope(mut self, envelope: Envelope) -> Self {
