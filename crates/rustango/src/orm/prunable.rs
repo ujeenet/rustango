@@ -38,7 +38,11 @@
 //! cargo run -- prune --model AuditEntry
 //! cargo run -- prune --except Sessions
 //! cargo run -- prune --pretend        # count matches without deleting
+//! cargo run -- prune --batch 5000     # 5000 rows per DELETE
 //! ```
+//!
+//! Without a batch size each model is one `DELETE`, which on a big table
+//! holds its locks until it ends. [`PruneOptions::with_batch`] splits it.
 //!
 //! Or programmatically from a background job:
 //!
@@ -58,6 +62,8 @@
 
 use std::collections::HashSet;
 use std::future::Future;
+use std::num::NonZeroU32;
+use std::ops::ControlFlow;
 use std::pin::Pin;
 
 use crate::core::Model;
@@ -89,8 +95,16 @@ pub struct PrunableEntry {
     pub name: &'static str,
     /// Counts the rows `prune` would delete. Used by `--pretend`.
     pub count: fn(&Pool) -> ResultFuture<'_, i64>,
-    /// Runs the DELETE and returns rows affected.
-    pub prune: fn(&Pool) -> ResultFuture<'_, u64>,
+    /// Runs the DELETEs and returns rows affected.
+    pub prune: for<'a> fn(&'a Pool, Batches<'a>) -> ResultFuture<'a, u64>,
+}
+
+/// How one model is pruned: the batch size, and who hears the rows deleted
+/// so far after each batch.
+#[doc(hidden)]
+pub struct Batches<'a> {
+    size: Option<NonZeroU32>,
+    after: &'a mut (dyn FnMut(u64) -> ControlFlow<()> + Send),
 }
 
 inventory::collect!(PrunableEntry);
@@ -108,18 +122,46 @@ where
 
 /// Prune thunk for [`register_prunable!`].
 #[doc(hidden)]
-pub fn __prune_thunk<T>(pool: &Pool) -> ResultFuture<'_, u64>
+pub fn __prune_thunk<'a, T>(pool: &'a Pool, batches: Batches<'a>) -> ResultFuture<'a, u64>
 where
     T: Prunable + Send + 'static,
 {
     Box::pin(async move {
-        let query = T::prune_queryset().compile_delete()?;
-        // Audited models audit each pruned row (#1782).
-        if let Some(run) = T::__rustango_audited_delete() {
-            return run(pool, &query).await;
+        // Asked once, so rows that go stale meanwhile cannot keep it running.
+        let stale = T::prune_queryset();
+        let Some(size) = batches.size.map(|n| i64::from(n.get())) else {
+            let rows = delete_rows(pool, stale).await?;
+            let _ = (batches.after)(rows);
+            return Ok(rows);
+        };
+        // The impl's own `limit` bounds the whole run.
+        let mut left = stale.limit_set();
+        let mut total = 0;
+        while left != Some(0) {
+            let take = left.map_or(size, |l| l.min(size));
+            // A limited delete is `pk IN (the first rows)`, by primary key.
+            let rows = delete_rows(pool, stale.clone().limit(take)).await?;
+            let deleted = i64::try_from(rows).unwrap_or(i64::MAX);
+            total += rows;
+            left = left.map(|l| (l - deleted).max(0));
+            if rows > 0 && (batches.after)(total).is_break() {
+                break;
+            }
+            if deleted < take {
+                break;
+            }
         }
-        delete_pool(&query, pool).await
+        Ok(total)
     })
+}
+
+async fn delete_rows<T: Model>(pool: &Pool, rows: QuerySet<T>) -> Result<u64, ExecError> {
+    let query = rows.compile_delete()?;
+    // Audited models audit each pruned row (#1782).
+    match T::__rustango_audited_delete() {
+        Some(run) => run(pool, &query).await,
+        None => delete_pool(&query, pool).await,
+    }
 }
 
 /// Register a [`Prunable`] impl so `manage prune`, [`prune_all`] and
@@ -142,7 +184,7 @@ macro_rules! register_prunable {
     };
 }
 
-/// Picks which models a prune run covers.
+/// Picks which models a prune run covers, and how it deletes.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct PruneOptions {
@@ -150,11 +192,18 @@ pub struct PruneOptions {
     pub only: Vec<String>,
     /// Always skip these table names. Wins over `only`.
     pub except: Vec<String>,
+    /// Delete at most this many rows per statement, by primary key, until no
+    /// matching row is left. Each batch commits on its own: requests get
+    /// their turn in between, and a stop or an error keeps the batches done.
+    /// `None` deletes a model's rows in one statement. Needs a model with one
+    /// primary-key column.
+    pub batch: Option<NonZeroU32>,
 }
 
 with_setters!(PruneOptions {
     with_only => only: Vec<String>,
     with_except => except: Vec<String>,
+    with_batch => batch: Option<NonZeroU32>,
 });
 
 impl PruneOptions {
@@ -193,19 +242,68 @@ pub struct PruneReport {
 /// # Errors
 ///
 /// Entries run one after another and the first error stops the loop.
-/// Rows deleted before that point stay deleted, and the returned
-/// report covers only the entries that finished.
+/// Rows deleted before that point stay deleted; [`prune_each_batch`] tells
+/// how many.
 pub async fn prune_all(pool: &Pool, opts: &PruneOptions) -> Result<Vec<PruneReport>, ExecError> {
+    prune_each_batch(pool, opts, |_| ControlFlow::Continue(())).await
+}
+
+/// [`prune_all`], calling `after` once a batch is committed, with the
+/// model's rows deleted so far. [`ControlFlow::Break`] ends the run there;
+/// the reports then hold what it deleted.
+///
+/// ```no_run
+/// # use std::{num::NonZeroU32, ops::ControlFlow, time::{Duration, Instant}};
+/// # use rustango::orm::prunable::{prune_each_batch, PruneOptions};
+/// # async fn demo(pool: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> {
+/// // Prune for ten minutes at most; the next run goes on from there.
+/// let end = Instant::now() + Duration::from_secs(600);
+/// let opts = PruneOptions::default().with_batch(NonZeroU32::new(5000));
+/// let reports = prune_each_batch(pool, &opts, |_| match Instant::now() < end {
+///     true => ControlFlow::Continue(()),
+///     false => ControlFlow::Break(()),
+/// })
+/// .await?;
+/// # drop(reports); Ok(()) }
+/// ```
+///
+/// # Errors
+///
+/// As [`prune_all`].
+pub async fn prune_each_batch<F>(
+    pool: &Pool,
+    opts: &PruneOptions,
+    mut after: F,
+) -> Result<Vec<PruneReport>, ExecError>
+where
+    F: FnMut(&PruneReport) -> ControlFlow<()> + Send,
+{
     let mut reports = Vec::new();
     for entry in inventory::iter::<PrunableEntry> {
         if !opts.allows(entry.name) {
             continue;
         }
-        let rows = (entry.prune)(pool).await?;
-        reports.push(PruneReport {
+        let mut report = PruneReport {
             table: entry.name.to_owned(),
-            rows,
-        });
+            rows: 0,
+        };
+        let mut stop = false;
+        let mut told = |rows| {
+            report.rows = rows;
+            let next = after(&report);
+            stop = next.is_break();
+            next
+        };
+        let batches = Batches {
+            size: opts.batch,
+            after: &mut told,
+        };
+        let rows = (entry.prune)(pool, batches).await?;
+        report.rows = rows;
+        reports.push(report);
+        if stop {
+            break;
+        }
     }
     Ok(reports)
 }
@@ -299,6 +397,7 @@ mod tests {
         let opts = PruneOptions {
             only: vec!["foo".into(), "bar".into()],
             except: vec!["foo".into()],
+            batch: None,
         };
         assert!(!opts.allows("foo"));
         assert!(opts.allows("bar"));

@@ -22,7 +22,7 @@ pub async fn shutdown_signal() {
 
 /// [`shutdown_signal`] with its handlers installed now, before the first
 /// poll: a signal right after cannot kill the process unhandled.
-fn stop_requested() -> impl std::future::Future<Output = ()> + Send + 'static {
+pub(crate) fn stop_requested() -> impl std::future::Future<Output = ()> + Send + 'static {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};

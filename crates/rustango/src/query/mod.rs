@@ -1030,6 +1030,11 @@ impl<T: Model> QuerySet<T> {
         self
     }
 
+    /// The [`limit`](Self::limit) set on it.
+    pub(crate) fn limit_set(&self) -> Option<i64> {
+        self.limit
+    }
+
     pub(crate) fn is_sliced(&self) -> bool {
         self.limit.is_some()
             || self.offset.is_some()

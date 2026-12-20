@@ -1631,7 +1631,7 @@ async fn migrate_tenants_runs_either_engine() {
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 /// A SQLite tenant's file is created by a run on a registered tenant only:
 /// never by a read, nor for a tenant purged since its row was read.
-#[cfg(feature = "sqlite")]
+#[cfg(all(feature = "sqlite", feature = "manage"))]
 #[tokio::test]
 async fn only_a_run_of_a_registered_tenant_creates_its_sqlite_file() {
     use crate::core::Column as _;

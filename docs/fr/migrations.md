@@ -220,6 +220,10 @@ sur une seule base). Un passage par tenant envoie le signal une fois par
 tenant avec le pool de ce tenant, sur chaque backend, donc un receiver
 `post_migrate` peut initialiser les données de chaque tenant.
 
+Les signaux sont ceux du moteur v1, et un receiver ne peut pas faire échouer
+l'exécution. Pour un travail que chaque tenant doit recevoir, avec les deux moteurs,
+prenez [`Cli::on_tenant_migrated`](tenancy.md#faire-quelque-chose-après-la-migration-dun-tenant).
+
 ## Lancer depuis le code
 
 `migrate(&pool, dir)` applique un dossier depuis le code. `rustango::migrate::Builder` lance les mêmes verbes avec des options.

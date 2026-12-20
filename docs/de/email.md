@@ -104,6 +104,7 @@ email_subject_prefix = "[My App] "        # before mail_admins / mail_managers s
 admins               = ["ops@example.com"]
 managers             = ["team@example.com"]
 # file_email_dir     = "var/mail"         # needed with backend = "file"
+# allow_recipients  = ["*@example.com"]   # only these may get mail (see below)
 ```
 
 `smtp_username` und `smtp_password` wirken nur zusammen. Ohne beide verbindet sich
@@ -112,6 +113,48 @@ der Mailer ohne Anmeldung.
 Das SMTP-Backend braucht das `email-smtp`-Feature, das `batteries` (und damit die Templates
 `fullstack` und `tenant`) bereits einschaltet. Beim `api`-Template übergib `--features email-smtp`
 an `cargo rustango new` oder füge es der `rustango`-Zeile in deiner `Cargo.toml` hinzu.
+
+### Nur erlaubten Personen schreiben
+
+Ein Testserver läuft oft mit einer Kopie der echten Daten. Ein falscher Klick, und echte Kunden bekommen
+eine Testmail. `allow_recipients` ist eine Gästeliste an der Tür: Wer nicht daraufsteht, bekommt keine Post.
+
+```toml
+# config/staging_settings.toml
+[mail]
+allow_recipients = ["*@example.com", "ada@partner.example"]
+```
+
+| Du schreibst | Wer Post bekommen darf |
+|---|---|
+| nichts (der Standard) | alle |
+| `"ada@partner.example"` | diese eine Adresse |
+| `"*@example.com"` | jede Adresse bei `example.com`, nicht bei `sub.example.com` |
+| `[]` | niemand: Jede Mail wird abgelehnt |
+
+To, Cc und Bcc werden alle geprüft. Eine Adresse, die nicht auf der Liste steht, stoppt die **ganze**
+Nachricht, für alle, und `send` gibt `MailError::RecipientNotAllowed` zurück:
+
+```text
+recipient not allowed: eve@live.test (not in [mail] allow_recipients); nothing was sent
+```
+
+In der Domain ist Groß- und Kleinschreibung egal. Vor dem `@` zählt sie: `Ada@` ist nicht `ada@`.
+Ein Eintrag, der weder Adresse noch `*@domain` ist (etwa `example.com`), ergibt `MailError::Config`; ein
+Tippfehler stoppt die App also beim Start. Aus der Umgebung schreibst du eine Liste:
+`RUSTANGO__MAIL__ALLOW_RECIPIENTS='["*@example.com"]'`. Eine abgelehnte E-Mail aus der Queue scheitert
+endgültig; sie wird nicht wiederholt.
+
+Die Liste gilt für jeden Mailer aus `from_settings`, für den, den du `Cli::mailer` gibst (wenn die `Cli`
+deine Settings hat), und für `sendtestemail`. Baust du einen Mailer und nutzt ihn ohne `Cli`? Dann leg die
+Liste selbst darum:
+
+```rust
+use rustango::email::RecipientAllowList;
+
+let list = RecipientAllowList::parse(["*@example.com"])?;
+let mailer = list.wrap(Arc::new(my_mailer));
+```
 
 ### Das SMTP-Passwort aus Git heraushalten
 
@@ -443,7 +486,7 @@ einzureihen, siehe
 
 **`MailError`:** `InvalidMessage` (unvollständig) · `BadHeader` (CRLF-Injection) ·
 `Transport` (Backend-/Zustellungsfehler, als einziger von `EmailJob` wiederholt) ·
-`Rejected` (der SMTP-Server lehnt die Nachricht endgültig ab) · `Config` (fehlerhafter `[mail]`-Abschnitt).
+`Rejected` (der SMTP-Server lehnt die Nachricht endgültig ab) · `RecipientNotAllowed` (`allow_recipients`) · `Config` (fehlerhafter `[mail]`-Abschnitt).
 
 ---
 

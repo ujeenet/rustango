@@ -803,6 +803,8 @@ pub struct TenantPools<DB: TenantDb> {
     watching_maintenance: std::sync::atomic::AtomicBool,
     /// When a background pool last read the set, with no watcher running.
     maintenance_read: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Run on each tenant after its migrations.
+    migrated_hooks: super::MigratedHooks,
 }
 
 /// A tenant in maintenance: the cache run id it was parked at, and when its
@@ -941,6 +943,7 @@ impl<DB: TenantDb> TenantPools<DB> {
             maintenance_changed: tokio::sync::watch::Sender::new(()),
             watching_maintenance: std::sync::atomic::AtomicBool::new(false),
             maintenance_read: std::sync::Mutex::new(None),
+            migrated_hooks: super::MigratedHooks::default(),
         }
     }
 
@@ -1058,6 +1061,43 @@ impl<DB: TenantDb> TenantPools<DB> {
         self
     }
 
+    /// Run `hook` on each tenant after its migrations succeed, as with
+    /// starting rows: schema and database tenants, engine v1 and v2, a fleet
+    /// run, a single tenant and a tenant being provisioned. Several hooks run
+    /// in the order added.
+    ///
+    /// Write it so that running it again changes nothing. It runs once per
+    /// tenant in every run that finishes, also when no migration was pending,
+    /// and again after a failure. It does not run for a tenant whose
+    /// migrations failed, after `--phase expand`, or after a rollback.
+    ///
+    /// A hook that returns an error or panics fails that tenant
+    /// ([`TenancyError::MigratedHook`]) as a failed migration does; its
+    /// migrations stay applied and the other tenants go on. Keep it short:
+    /// the run waits for it, and starting a migration inside it would wait
+    /// for itself.
+    #[must_use]
+    pub fn on_tenant_migrated<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(super::TenantMigrated) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>
+            + Send
+            + 'static,
+    {
+        self.migrated_hooks.push(hook);
+        self
+    }
+
+    /// [`Self::on_tenant_migrated`] for hooks the caller collected.
+    pub(crate) fn with_migrated_hooks(mut self, hooks: &super::MigratedHooks) -> Self {
+        self.migrated_hooks.extend(hooks);
+        self
+    }
+
+    pub(crate) fn migrated_hooks(&self) -> &super::MigratedHooks {
+        &self.migrated_hooks
+    }
+
     /// Same registry, config and secrets resolver; empty caches.
     pub(crate) fn fresh(&self) -> Self {
         self.on_registry(self.registry.clone())
@@ -1071,6 +1111,7 @@ impl<DB: TenantDb> TenantPools<DB> {
         pools.url_template = self.url_template.clone();
         pools.secrets_for_logins = Arc::clone(&self.secrets_for_logins);
         pools.database_name = Arc::clone(&self.database_name);
+        pools.migrated_hooks = self.migrated_hooks.clone();
         pools
     }
 }
