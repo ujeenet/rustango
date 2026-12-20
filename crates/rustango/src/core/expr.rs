@@ -387,6 +387,9 @@ pub enum ScalarFn {
     /// on MySQL; on SQLite an RFC3339 `strftime(…, 'now')`, so the text
     /// matches what every other write path stores.
     Now,
+    /// [`Self::Now`] plus a number of seconds. 1-arg; built by
+    /// [`crate::core::funcs::now_plus_secs`].
+    NowPlusSecs,
     /// `EXTRACT(YEAR FROM x)` family. SQLite wraps in
     /// `CAST(strftime('%Y', x) AS INTEGER)`, PG casts to `integer`, so
     /// the return type is the same everywhere.

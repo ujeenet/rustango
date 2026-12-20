@@ -674,6 +674,8 @@ Felder, die Antworten zeigen und Bodies schreiben dürfen. Jede weitere Methode 
 | `ordering_fields(&["…"])` | Festlegen, welche Felder `?ordering=` verwenden darf. |
 | `page_size(n)` | Standard-Seitengröße (≤ 100). |
 | `max_page_size(n)` | Hebt oder senkt das Client-Limit selbst (Default 100). |
+| `envelope(Envelope::new("data").field("status", "success"))` | Legt jeden Erfolgs-Body in ein äußeres Objekt ([Beispiel](#die-json-form-behalten-die-deine-clients-kennen)). |
+| `page_size_param("per_page")` | Benennt den Query-Schlüssel `?page_size=` um. |
 | `max_offset(n)` | Tiefste Zeile für `?offset=` / `?page=`; darüber ein 400 (Default 10 000, `0` hebt es auf). |
 | `count(false)` | Lässt das `COUNT(*)` weg; `count` ist dann `null`. |
 | `max_bulk_create(n)` | Höchstzahl an Zeilen, die ein Bulk-Create tragen darf (Default 1000). |
@@ -783,6 +785,53 @@ für sehr große Tabellen. `?cursor=<token>&page_size=20`:
 ```
 
 `page_size` / `limit` werden auf `max_page_size` begrenzt (Default 100).
+
+### Die JSON-Form behalten, die deine Clients kennen
+
+Clients einer älteren API erwarten vielleicht jede Antwort im selben äußeren
+Objekt, einem **Envelope** (Umschlag): Der Brief sind deine Daten, der Umschlag
+ist die Hülle für den Transport. Vielleicht heißt bei ihnen auch die Seitengröße
+anders. Beides ist eine Zeile:
+
+```rust
+use rustango::api::viewset::{Envelope, ViewSet};
+
+ViewSet::for_model(Post::SCHEMA, &["id", "title"])
+    .envelope(Envelope::new("data").field("status", "success"))
+    .page_size_param("per_page")
+    .read_only()
+    .router("/api/posts", pool.clone())
+```
+
+```text
+GET /api/posts/1
+{ "data": { "id": 1, "title": "Hi" }, "status": "success" }
+
+GET /api/posts?page=2&per_page=10
+{ "data": { "count": 137, "page": 2, "page_size": 10, "last_page": 14, "results": [ … ] }, "status": "success" }
+```
+
+- Der Umschlag liegt um jeden Erfolg: Liste, Detail, Anlegen (eins oder viele),
+  Ändern und `QUERY`. Ein Fehler steckt nie darin (Fehler änderst du mit
+  [`ErrorFormat`](api-conventions.md)), und ein Löschen antwortet weiter mit einem
+  leeren `204`.
+- `field(name, value)` fügt einen festen Wert hinzu, damit das
+  [OpenAPI](openapi.md)-Dokument dasselbe Objekt beschreiben kann.
+- `page_size_param` benennt nur den Query-Schlüssel um. Das alte `?page_size=`
+  bewirkt dann nichts, und der Schlüssel `page_size` in der Antwort behält seinen
+  Namen. `max_page_size` begrenzt weiterhin. `"limit"` geht auch.
+- Ein Name, der schon etwas anderes bedeutet (`page`, `cursor`, `offset`,
+  `ordering`, `search` oder einer deiner Filter), bricht beim Start mit einem
+  Panic ab.
+
+Baust du die Links zur nächsten und vorigen Seite selbst? Gib ihnen denselben Namen:
+
+```rust
+use rustango::api::pagination::page_number_links;
+
+let links = page_number_links("/api/posts", 2, 10, 137).page_size_param("per_page");
+// links.next == Some("/api/posts?page=3&per_page=10")
+```
 
 ### Seiten von Hand blättern
 

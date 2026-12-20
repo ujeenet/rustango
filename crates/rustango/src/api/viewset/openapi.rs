@@ -244,7 +244,7 @@ impl ViewSet {
             .tag(tag)
             .response(
                 "200",
-                Response::new("found").json_content(Schema::ref_(item_ref)),
+                Response::new("found").json_content(self.enveloped(Schema::ref_(item_ref))),
             )
             .response("404", Response::new("not found"));
         if self.pk_can_be_malformed() {
@@ -348,15 +348,15 @@ impl ViewSet {
             .primary_key()
             .filter(|_| !self.perms.retrieve_need().is_empty())
         else {
-            return item;
+            return self.enveloped(item);
         };
         let key_only = Schema::object()
             .property(pk.name, field_type_to_schema(pk.ty))
             .required([pk.name]);
-        Schema {
+        self.enveloped(Schema {
             any_of: vec![item, key_only],
             ..Schema::default()
-        }
+        })
     }
 
     /// `parse_pk_string` takes any text for a `String` key.
@@ -406,7 +406,7 @@ impl ViewSet {
         let cap = self.max_page_size;
         let default = self.default_page_size.clamp(1, cap);
         let page_size = || {
-            Parameter::query("page_size", Schema::int32()).description(format!(
+            Parameter::query(self.page_size_param.as_str(), Schema::int32()).description(format!(
                 "Items per page (default {default}; values above {cap} are clamped to {cap})"
             ))
         };
@@ -506,7 +506,7 @@ impl ViewSet {
 
     fn list_response_schema(&self, item_ref: &str) -> Schema {
         let items = Schema::array_of(Schema::ref_(item_ref));
-        match self.pagination {
+        self.enveloped(match self.pagination {
             PaginationStyle::PageNumber => Schema::object()
                 .property("count", self.total_schema(Schema::integer()))
                 .property("page", Schema::int32())
@@ -525,6 +525,14 @@ impl ViewSet {
                 .property("offset", Schema::int32())
                 .property("results", items)
                 .required(["count", "limit", "offset", "results"]),
+        })
+    }
+
+    /// What [`ViewSet::success`] makes of a body with schema `body`.
+    fn enveloped(&self, body: Schema) -> Schema {
+        match &self.envelope {
+            Some(envelope) => envelope.schema(body),
+            None => body,
         }
     }
 }
@@ -618,6 +626,8 @@ fn snake(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
     use crate::core::{FieldSchema, FieldType, ModelSchema};
 
@@ -1408,6 +1418,60 @@ mod tests {
                 desc.contains("250") && !desc.contains("1000"),
                 "{name}: {desc}"
             );
+        }
+    }
+
+    #[test]
+    fn the_page_size_param_is_documented_under_its_name() {
+        for vs in [vs(), vs().cursor_pagination("id")] {
+            let op = list_op(&vs.page_size_param("per_page"));
+            assert!(param(&op, "per_page").is_some(), "{op}");
+            assert!(param(&op, "page_size").is_none(), "{op}");
+        }
+    }
+
+    /// Every success body, and no error, is described inside the envelope.
+    #[test]
+    fn the_envelope_is_in_every_success_schema() {
+        use crate::api::viewset::Envelope;
+        let envelope = Envelope::new("data")
+            .field("status", "success")
+            .field("v", 2);
+        let spec = |vs: &ViewSet| {
+            let paths = vs.openapi_paths("/api/posts", "Post");
+            paths
+                .into_iter()
+                .map(|(p, item)| (p, serde_json::to_value(item).unwrap()))
+                .collect::<HashMap<_, _>>()
+        };
+        let body = |spec: &HashMap<String, serde_json::Value>, path: &str, op: &str, code: &str| {
+            spec[path][op]["responses"][code]["content"]["application/json"]["schema"].clone()
+        };
+        let (bare, wrapped) = (spec(&vs()), spec(&vs().envelope(envelope)));
+        let item = "/api/posts/{pk}";
+        for (path, op, code) in [
+            ("/api/posts", "get", "200"),
+            ("/api/posts", "post", "201"),
+            (item, "get", "200"),
+            (item, "put", "200"),
+            (item, "patch", "200"),
+        ] {
+            let got = body(&wrapped, path, op, code);
+            let inner = body(&bare, path, op, code);
+            assert!(inner.is_object(), "{op} {path}");
+            assert_eq!(got["properties"]["data"], inner, "{op} {path}");
+            assert_eq!(
+                got["properties"]["status"],
+                serde_json::json!({"type": "string", "enum": ["success"]})
+            );
+            assert_eq!(
+                got["properties"]["v"],
+                serde_json::json!({"type": "integer", "enum": [2]})
+            );
+            assert_eq!(got["required"].as_array().unwrap().len(), 3);
+            for (c, r) in wrapped[path][op]["responses"].as_object().unwrap() {
+                assert!(c.as_str() == code || r["content"].is_null(), "{op} {c}");
+            }
         }
     }
 

@@ -1971,14 +1971,10 @@ const ARCHIVE_LIMIT: u64 = 256 << 20;
 /// Captured changes an undo restore puts back per transaction.
 const UNDO_BATCH: u32 = 500;
 
-/// Jittered backoff: about 100 ms doubled per try, at most 5 s.
+/// Jittered backoff: about 200 ms, doubled per try, at most 5 s.
 fn backoff(tries: u32) -> std::time::Duration {
-    use std::hash::{BuildHasher as _, Hasher as _};
-    let base = 100_u64.saturating_mul(1 << tries.min(6)).min(5_000);
-    let rand = std::collections::hash_map::RandomState::new()
-        .build_hasher()
-        .finish();
-    std::time::Duration::from_millis(base / 2 + rand % (base / 2 + 1))
+    use std::time::Duration;
+    crate::backoff::jittered(Duration::from_millis(200), Duration::from_secs(5), tries)
 }
 
 /// A schema unit's transaction. SQLite checks `DROP`/`RENAME COLUMN` against

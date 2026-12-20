@@ -155,6 +155,7 @@ la racine `rustango::`, donc `RUST_LOG=rustango=warn` les atteint tous :
 | `rustango::email_jobs` | Deux files sur une table de jobs avec des mailers différents |
 | `rustango::error` | La cause d'une 5xx, que le corps de la réponse ne divulgue pas |
 | `rustango::errors` | Un template de page d'erreur dont le rendu a échoué, ou un répertoire de templates non chargé |
+| `rustango::http` | Un renouvellement échoué du jeton d'accès d'une API appelée |
 | `rustango::http::errors` | Une erreur du framework rendue dans le format d'erreur de l'app (`debug`) |
 | `rustango::auth_flows` | Liens d'authentification à usage unique refusés par le cache |
 | `rustango::aead` | Une clé secrète précédente vide, ou une clé de dev impossible à enregistrer |
@@ -162,6 +163,7 @@ la racine `rustango::`, donc `RUST_LOG=rustango=warn` les atteint tous :
 | `rustango::humanize` | Filtres humanize |
 | `rustango::i18n` | Clés de traduction non stockées en base, rechargements du catalogue échoués |
 | `rustango::jobs` | Files de tâches de fond |
+| `rustango::jobs::pg` | File de tâches en base : démarrage, erreurs de prise, une table sans sa colonne `context` |
 | `rustango::jti_store` | Le magasin en mémoire des révocations JWT est plein |
 | `rustango::login` | État de limitation et de verrouillage de connexion qu'une purge de tenant n'a pas pu effacer |
 | `rustango::logging` | Avertissements de ce sous-système lui-même |

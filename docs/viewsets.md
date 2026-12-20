@@ -668,6 +668,8 @@ fields responses render and bodies may write. Every other method returns `Self`:
 | `ordering_fields(&["…"])` | Whitelist which fields `?ordering=` may use. |
 | `page_size(n)` | Default page size (≤ 100). |
 | `max_page_size(n)` | Raise or lower the client cap itself (default 100). |
+| `envelope(Envelope::new("data").field("status", "success"))` | Put every success body inside one outer object ([example](#keeping-the-json-shape-your-clients-know)). |
+| `page_size_param("per_page")` | Rename the `?page_size=` query key. |
 | `max_offset(n)` | Deepest `?offset=` / `?page=` row; past it a 400 (default 10 000, `0` lifts it). |
 | `count(false)` | Skip the `COUNT(*)`; `count` is then `null`. |
 | `max_bulk_create(n)` | Most rows one bulk create may carry (default 1000). |
@@ -786,6 +788,50 @@ bool, json or blob column panics at build time rather than failing per request.
 ```
 
 `page_size` / `limit` are clamped to `max_page_size` (default 100).
+
+### Keeping the JSON shape your clients know
+
+Clients of an older API may expect every answer inside the same outer object, an
+**envelope**: the letter is your data, the envelope is what it travels in. They
+may also use another name for the page size. Both are one line:
+
+```rust
+use rustango::api::viewset::{Envelope, ViewSet};
+
+ViewSet::for_model(Post::SCHEMA, &["id", "title"])
+    .envelope(Envelope::new("data").field("status", "success"))
+    .page_size_param("per_page")
+    .read_only()
+    .router("/api/posts", pool.clone())
+```
+
+```text
+GET /api/posts/1
+{ "data": { "id": 1, "title": "Hi" }, "status": "success" }
+
+GET /api/posts?page=2&per_page=10
+{ "data": { "count": 137, "page": 2, "page_size": 10, "last_page": 14, "results": [ … ] }, "status": "success" }
+```
+
+- The envelope goes around every success: list, detail, create (one or many),
+  update and `QUERY`. An error is never in it (change errors with
+  [`ErrorFormat`](api-conventions.md)), and a delete still answers an empty `204`.
+- `field(name, value)` adds a fixed value, so the [OpenAPI](openapi.md) document
+  can describe the same object.
+- `page_size_param` renames the query key only. The old `?page_size=` then does
+  nothing, and the `page_size` key in the answer keeps its name. `max_page_size`
+  still caps it. `"limit"` works too.
+- A name that already means something else (`page`, `cursor`, `offset`,
+  `ordering`, `search`, or one of your filters) panics at startup.
+
+Building next and previous links by hand? Give them the same name:
+
+```rust
+use rustango::api::pagination::page_number_links;
+
+let links = page_number_links("/api/posts", 2, 10, 137).page_size_param("per_page");
+// links.next == Some("/api/posts?page=3&per_page=10")
+```
 
 ### Paging by hand
 

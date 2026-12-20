@@ -1790,6 +1790,7 @@ jobs:
           binary(=atomic_sites_tri) |
           binary(=on_commit_tri) |
           binary(=atomic_options_tri) |
+          binary(=raw_helpers_tri) |
           binary(=atomic_request_tri) |
           binary(=atomic_request_tenant_tri) |
           binary(=executor_on_forms_tri) |
@@ -1802,6 +1803,7 @@ jobs:
           binary(=viewset_strict_bodies_guards_tri) |
           binary(=viewset_json_values_tri) |
           binary(=viewset_filters_tri) |
+          binary(=viewset_response_shape_tri) |
           binary(=viewset_serializer_patch_tri) |
           binary(=viewset_acting_subject_tri) |
           binary(=unique_together_validator_tri) |

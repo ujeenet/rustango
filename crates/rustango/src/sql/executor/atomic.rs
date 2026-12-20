@@ -9,6 +9,7 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use tokio::sync::OwnedMutexGuard;
 
@@ -868,7 +869,6 @@ impl Drop for RetryPoint {
 
 /// Whether the running task is inside an [`atomic`] block whose commit
 /// is still ahead, on any pool.
-#[cfg(any(feature = "jobs", all(feature = "admin", feature = "cache")))]
 pub(crate) fn in_any_block() -> bool {
     current().is_some_and(|b| !b.committed.load(Ordering::SeqCst))
 }
@@ -1058,6 +1058,124 @@ where
 {
     let decide = move |v: &T| if keep(v) { End::Commit } else { End::Abandon };
     run(pool, Begin::Deferred, opts, f, decide).await
+}
+
+/// How [`atomic_retry`] repeats a block.
+///
+/// ```
+/// use rustango::sql::{AtomicOptions, Isolation, RetryOptions};
+/// use std::time::Duration;
+/// let retry = RetryOptions::new(5)
+///     .backoff(Duration::from_millis(20), Duration::from_secs(1))
+///     .atomic(AtomicOptions::new().isolation(Isolation::Serializable));
+/// ```
+#[derive(Debug, Clone)]
+#[must_use]
+pub struct RetryOptions {
+    attempts: u32,
+    first_wait: Duration,
+    max_wait: Duration,
+    atomic: AtomicOptions,
+}
+
+impl RetryOptions {
+    /// The most attempts [`Self::new`] takes.
+    pub const MAX_ATTEMPTS: u32 = 20;
+
+    /// Run the block at most `attempts` times, the first run included: from 1
+    /// to [`Self::MAX_ATTEMPTS`], anything else is moved into that range.
+    pub fn new(attempts: u32) -> Self {
+        Self {
+            attempts: attempts.clamp(1, Self::MAX_ATTEMPTS),
+            first_wait: Duration::from_millis(50),
+            max_wait: Duration::from_secs(2),
+            atomic: AtomicOptions::new(),
+        }
+    }
+
+    /// Wait about `first` before the second attempt and double it each time,
+    /// up to `max` (default 50 ms and 2 s). A random half is taken off, so
+    /// two blocks that collided do not meet again.
+    pub fn backoff(mut self, first: Duration, max: Duration) -> Self {
+        self.first_wait = first;
+        self.max_wait = max;
+        self
+    }
+
+    /// How each attempt begins, as for [`atomic_with`].
+    pub fn atomic(mut self, options: AtomicOptions) -> Self {
+        self.atomic = options;
+        self
+    }
+}
+
+/// [`atomic`] that runs the whole block again when it lost a conflict another
+/// try can win: a deadlock, a serialization failure, a lock-wait timeout, a
+/// busy SQLite file ([`ExecError::is_transient`]). Any other error returns at once.
+///
+/// ```no_run
+/// # async fn demo(pool: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> {
+/// use rustango::sql::{atomic_retry, raw_execute_pool, RetryOptions};
+/// atomic_retry(pool, RetryOptions::new(3), |_tx| {
+///     let p = pool.clone();
+///     Box::pin(async move {
+///         raw_execute_pool("UPDATE stock SET n = n - 1 WHERE id = 1", vec![], &p).await
+///     })
+/// })
+/// .await?;
+/// # Ok(()) }
+/// ```
+///
+/// The closure can run several times, and each failed run is rolled back. Keep
+/// work the database cannot undo (mail, HTTP calls) in [`on_commit`], which
+/// fires for the run that commits only.
+///
+/// **Inside an open [`atomic`] block**, on any pool, the block runs once and is
+/// never repeated: the conflict belongs to the outer transaction, which may
+/// already be gone. The error returns; retry the outermost block.
+///
+/// On MySQL keep DDL out: it commits, and a later conflict would repeat what
+/// is already stored.
+///
+/// # Errors
+/// As [`atomic_with`]; the last attempt's error when all of them lost.
+pub async fn atomic_retry<F, T>(pool: &Pool, retry: RetryOptions, mut f: F) -> Result<T, ExecError>
+where
+    F: for<'tx> FnMut(
+        &'tx AtomicTx,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<T, ExecError>> + Send + 'tx>,
+    >,
+{
+    let attempts = if in_any_block() { 1 } else { retry.attempts };
+    let mut tries = 1;
+    loop {
+        let mut slot = None;
+        let r = atomic_with(pool, retry.atomic.clone(), |tx| {
+            slot = Some(Arc::clone(&tx.block.slot));
+            f(tx)
+        })
+        .await;
+        let e = match r {
+            Ok(v) => return Ok(v),
+            Err(e) => e,
+        };
+        // The closure may have swallowed the conflict; what follows it, or
+        // the commit, then only says the block was aborted.
+        let hidden = matches!(e, ExecError::AtomicAborted)
+            && slot.is_some_and(|s| s.transient.load(Ordering::SeqCst));
+        if tries >= attempts || !(hidden || e.is_transient()) {
+            return Err(e);
+        }
+        let wait = crate::backoff::jittered(retry.first_wait, retry.max_wait, tries);
+        tracing::debug!(
+            target: "rustango::sql",
+            error = %e, attempt = tries, attempts, ?wait,
+            "atomic block lost a conflict; running it again"
+        );
+        tokio::time::sleep(wait).await;
+        tries += 1;
+    }
 }
 
 /// Whether the running task is inside an [`atomic`] block on `pool`, so

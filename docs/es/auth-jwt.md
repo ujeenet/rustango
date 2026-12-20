@@ -9,7 +9,8 @@ claims, `decode` para verificarlos y volver a leerlos, HS256 por debajo.
 [![JWT independiente en Rustango: los Claims llevan campos sub/exp/personalizados, encode() firma con un secreto compartido, decode() verifica la firma + la expiración](../img/auth-jwt.png)](../img/auth-jwt.png)
 
 > **Fuente:** `rustango::auth::jwt` (`Claims`, `encode`, `decode`, `decode_at`,
-> `decode_with`, `Validation`, `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — tras la característica `jwt` (en `batteries`,
+> `decode_with`, `Validation`, `decode_allowing_no_exp`, `decode_unverified`,
+> `encode_claims`, `decode_claims`, `JwtError`) — tras la característica `jwt` (en `batteries`,
 > no en el conjunto por defecto). Para una **API** access+refresh lista para usar con revocación, consulta
 > [API de autenticación JWT](auth-jwt-api.md).
 > RS256 / ES256 / EdDSA (`PublicKey`, `PrivateKey`, `encode_with_key`, `decode_with_key`) están
@@ -107,6 +108,36 @@ claims.set("org_id", 7_i64);
 Léelos de vuelta con `.subject()` y `.get::<T>(name)` (devuelve `None` para un
 claim ausente o con tipo incorrecto).
 
+### Tu propio struct de claims
+
+Un *claim* es un valor con nombre dentro del token. Si tu token lleva siempre
+los mismos claims, descríbelos una vez como un struct. `encode_claims` firma el
+struct y `decode_claims` te lo devuelve:
+
+```rust
+use rustango::auth::jwt::{decode_claims, encode_claims, Validation};
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Access {
+    sub: String,
+    exp: u64,       // el segundo en que termina el token, en hora Unix
+    role: String,
+}
+
+let mine = Access { sub: "user-42".into(), exp: 4_000_000_000, role: "admin".into() };
+let token = encode_claims(&mine, secret)?;
+let back: Access = decode_claims(&token, secret, &Validation::new())?;
+```
+
+- Todas las comprobaciones se ejecutan antes de rellenar tu struct. Un claim
+  que tu struct no nombra también se comprueba.
+- Un struct que no encaja con el token es `JwtError::Decode`.
+- `exp`, `nbf` e `iat` deben ser números, o `encode_claims` se niega a firmar.
+  En un campo `Option`, añade `#[serde(skip_serializing_if = "Option::is_none")]`.
+- Para un par de claves o un JWKS, usa los dos pasos:
+  `Claims::from_typed(&mine)?` antes de `encode_with_key`, y
+  `.to_typed::<Access>()?` sobre lo que devolvió el verificador.
+
 ---
 
 ## Verificar un token
@@ -139,6 +170,25 @@ let token = encode(&Claims::new("x").expires_at(1000), secret)?;
 assert!(decode_at(&token, secret, 500).is_ok());                     // antes de exp
 assert!(matches!(decode_at(&token, secret, 2000), Err(JwtError::Expired(_)))); // después
 ```
+
+### Leer un token caducado
+
+A veces quieres saber de quién era un token viejo: en un cierre de sesión, o en
+una página «tu enlace ha caducado, envía otro». `allow_expired()` acepta un
+token cuyo `exp` ya pasó:
+
+```rust
+use rustango::auth::jwt::{decode_with, Validation};
+
+let check = Validation::new().allow_expired();   // desactivado si no lo llamas
+let old = decode_with(&token, secret, &check)?;
+let who = old.subject();
+```
+
+La firma, el algoritmo, `nbf`, `iss` y `aud` se siguen comprobando, y un token
+sin `exp` se sigue rechazando. **Nunca inicies la sesión de nadie con un token
+así.** Es como un pasaporte caducado: dice quién es la persona, pero no abre
+ninguna frontera.
 
 ---
 

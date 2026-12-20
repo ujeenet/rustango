@@ -152,6 +152,7 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::email_jobs` | Zwei Queues auf einer Jobs-Tabelle mit verschiedenen Mailern |
 | `rustango::error` | Die Ursache eines 5xx, die der Response-Body zurückhält |
 | `rustango::errors` | Ein Fehlerseiten-Template, das nicht renderte, oder ein Template-Verzeichnis, das nicht lud |
+| `rustango::http` | Eine fehlgeschlagene Erneuerung des Access Tokens einer aufgerufenen API |
 | `rustango::http::errors` | Ein Framework-Fehler, im Fehlerformat der App gerendert (`debug`) |
 | `rustango::auth_flows` | Vom Cache abgewiesene Einmal-Auth-Links |
 | `rustango::aead` | Ein leerer vorheriger Geheimschlüssel oder ein Dev-Schlüssel, der sich nicht speichern lässt |
@@ -159,6 +160,7 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::humanize` | Humanize-Filter |
 | `rustango::i18n` | Übersetzungsschlüssel, die nicht in der Datenbank landen; fehlgeschlagenes Neuladen des Katalogs |
 | `rustango::jobs` | Hintergrund-Job-Queues |
+| `rustango::jobs::pg` | Datenbank-Job-Queue: Start, Fehler beim Abholen, eine Tabelle ohne ihre Spalte `context` |
 | `rustango::jti_store` | Der In-Memory-Speicher für JWT-Sperren ist voll |
 | `rustango::login` | Login-Drossel- und Sperrzustand, den ein Tenant-Purge nicht löschen konnte |
 | `rustango::logging` | Warnungen dieses Subsystems selbst |

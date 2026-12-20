@@ -419,10 +419,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// `DateTime<Utc>`, whatever the session time zone, at the statement's
     /// start (never the transaction's). `F::Now` emits it; a lease and the
     /// migrate heartbeat use it too, as their writers' clocks may disagree.
-    #[doc(hidden)]
     fn utc_now_sql(&self) -> String {
         self.current_timestamp_default()
     }
+
+    /// [`Self::utc_now_sql`] plus `secs` seconds. `secs` is SQL, for raw
+    /// statements: a placeholder or a column, never a value from a user.
+    /// The query builder's form is [`crate::core::funcs::now_plus_secs`].
+    fn utc_now_plus_secs_sql(&self, secs: &str) -> String;
 
     /// The full column clause for such a timestamp:
     /// `<type> NOT NULL DEFAULT <now>`.

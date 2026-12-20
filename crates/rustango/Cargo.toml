@@ -270,7 +270,7 @@ oauth2 = ["_signing", "_reqwest", "_rand"]
 # with sane timeouts, exponential-backoff retry on idempotent verbs +
 # 5xx/timeout/connect failures, and a default User-Agent. Standalone
 # wrapper that any rustango app can use directly.
-http-client = ["_reqwest"]
+http-client = ["_reqwest", "_base64"]
 
 # Response compression middleware (`rustango::middleware::compression`) — gzip +
 # deflate via flate2 (miniz_oxide by default, no C deps). Honors the

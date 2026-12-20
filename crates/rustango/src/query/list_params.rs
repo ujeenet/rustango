@@ -37,12 +37,15 @@ use std::collections::HashMap;
 
 use crate::core::{ModelSchema, OrderItem};
 
+/// The query key for the page size, unless a list renames it.
+pub(crate) const PAGE_SIZE_KEY: &str = "page_size";
+
 /// Query keys that control paging, sorting and search. A list
 /// handler must never treat one of these as a model filter, even if
 /// a column has the same name.
 pub const RESERVED_LIST_KEYS: &[&str] = &[
     "page",
-    "page_size",
+    PAGE_SIZE_KEY,
     "ordering",
     "search",
     "cursor",
@@ -120,7 +123,7 @@ pub const MAX_ORDERING_TERMS: usize = 8;
 #[must_use]
 pub fn clamp_page_size(default: i64, max: i64, params: &HashMap<String, String>) -> i64 {
     params
-        .get("page_size")
+        .get(PAGE_SIZE_KEY)
         .and_then(|s| s.parse::<i64>().ok())
         .filter(|n| *n > 0)
         .map_or(default, |n| n.min(max))

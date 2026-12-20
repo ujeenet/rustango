@@ -828,6 +828,69 @@ en-têtes (`default_header` ou par requête), seulement le User-Agent. Un saut d
 vers http, ou un 307/308 qui renverrait un corps vers une autre origine, n'est pas
 suivi : le 3xx vous est renvoyé.
 
+### Appeler une API au nom de votre application
+
+Certaines API demandent à chaque appel un mot de passe de courte durée, un
+**jeton d'accès**. Votre application l'obtient en montrant son propre identifiant
+et son secret à un **endpoint de jetons**. Aucun utilisateur n'intervient :
+l'application se connecte en son nom propre. C'est le flux *client credentials*
+d'OAuth2. Pensez à un badge de visiteur : vous montrez une fois votre pièce
+d'identité à l'accueil, puis vous portez le badge jusqu'à son expiration.
+
+```rust
+use rustango::http::http_client::{ClientCredentials, HttpClient};
+
+let login = ClientCredentials::new(
+    "https://login.example.com/oauth2/token", // d'où viennent les jetons
+    "my-app",                                 // l'identifiant de votre application là-bas
+    std::env::var("ORDERS_SECRET")?,          // le secret de votre application là-bas
+)
+.scope("orders.read"); // ce que le jeton permet
+
+let orders = HttpClient::builder().client_credentials(login).build()?;
+let resp = orders.get("https://api.example.com/orders").send().await?;
+```
+
+Le client demande le jeton au premier appel, le garde, et en demande un nouveau
+peu avant son expiration. Si 50 appels ont besoin d'un nouveau jeton en même
+temps, un seul le demande et les 49 autres l'attendent.
+
+- Le secret et le jeton n'apparaissent jamais dans les logs, dans les erreurs ni
+  dans la sortie `Debug`.
+- L'endpoint de jetons doit avoir une adresse publique, ou une adresse de
+  `RUSTANGO_OUTBOUND_ALLOW`. Si le client a son propre `.egress(..)`, cette règle
+  s'applique ; `ClientCredentials::egress(..)` en fixe une pour le seul endpoint
+  de jetons.
+- Pas de jeton, pas d'appel : vous recevez `HttpError::Token` avec la raison.
+- Après un `401`, l'appel suivant obtient un nouveau jeton. L'appel échoué n'est
+  pas répété.
+- Le jeton part vers chaque URL appelée avec ce client : utilisez donc un client
+  par API. Après une redirection vers un autre hôte, il n'est plus envoyé.
+- `.param("audience", "…")` ajoute un champ que certains serveurs demandent.
+  `.basic_auth()` envoie l'identifiant et le secret dans un en-tête plutôt que
+  dans des champs de formulaire.
+
+### Choisir ce qui est réessayé
+
+`HttpClient` répète un GET échoué après une courte pause quand le serveur répond
+`408`, `429` ou un `5xx`. Avec `retry_if`, vous choisissez d'autres réponses,
+selon le statut et les en-têtes :
+
+```rust
+use rustango::http::http_client::{HttpClient, RetryPolicy};
+
+// Cette API répond 500 à une mauvaise requête : insister n'aide pas.
+let policy = RetryPolicy::default().retry_if(|status, _headers| {
+    RetryPolicy::retries_by_default(status) && status.as_u16() != 500
+});
+let client = HttpClient::builder().retry_policy(policy).build()?;
+```
+
+La règle choisit *quelles réponses* sont réessayées, pas *quelles requêtes*. Un
+POST est envoyé une seule fois quoi que dise la règle, car un second POST pourrait
+créer une seconde commande. Si le vôtre peut être répété sans risque, dites-le sur
+la requête avec `.send_with_retry(true)`.
+
 ---
 
 ## Garder les secrets hors de vos journaux
