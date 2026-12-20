@@ -1241,6 +1241,8 @@ default.
 - [Scheduler](manage.md) — for *time-based* recurring work at a fixed interval
   (`Scheduler::every` + a `Duration`; there are no cron expressions), as opposed to
   on-demand jobs.
+- [Schedules](schedules.md) — an add-on crate: jobs at set times (cron and time zones too),
+  one start per period on many servers, changed in the admin.
 - [Email](email.md) — the canonical "do it in a job" workload.
 - [Caching](caching.md) — the other way to keep request handlers fast.
 - [Signals](orm.md) — fire-and-forget hooks that often *dispatch* a job.

@@ -1223,7 +1223,8 @@ jobs:
               cargo check -p rustango-schedules --features mysql --all-targets &&
               cargo check -p rustango-schedules --features sqlite,tenancy --all-targets &&
               cargo check -p rustango-schedules --features sqlite,admin --all-targets &&
-              cargo check -p rustango-schedules --features sqlite,tenancy,admin-staff --all-targets
+              cargo check -p rustango-schedules --features sqlite,tenancy,admin-staff --all-targets &&
+              cargo test -p rustango-schedules --features sqlite,tenancy,admin-staff --lib --test schedules_doc
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94

@@ -369,6 +369,18 @@ ihre Ausführung warten, damit ein Request sofort antworten kann. Siehe
 
 **Worker** — eine Hintergrund-Task, die Jobs aus der Queue nimmt und ausführt.
 
+**Zeitplan** — eine gespeicherte Regel, die einen Job zu festen Zeiten startet,
+etwa jede Nacht um 3. Siehe [Zeitpläne](schedules.md).
+
+**Cron-Ausdruck** — fünf kleine Felder, die eine wiederkehrende Zeit beschreiben:
+Minute, Stunde, Tag im Monat, Monat, Wochentag. `0 7 * * 1-5` heißt 07:00, Montag
+bis Freitag.
+
+**Zeitzone** — der Name eines Ortes, dessen Uhr du meinst, etwa `Europe/Berlin`.
+Derselbe Moment ist 12:00 in London und 13:00 in Berlin.
+
+**Payload** — die Eingabe eines Jobs, als JSON neben seinem Namen gespeichert.
+
 **Retry und Backoff** — einen fehlgeschlagenen Job erneut ausführen und nach
 jedem Fehlschlag etwas länger warten. Siehe
 [Retries und Backoff](jobs.md#retries-und-backoff).

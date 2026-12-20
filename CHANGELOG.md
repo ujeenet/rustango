@@ -49,6 +49,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- On a narrow screen the first value of an admin list row lines up with the others, and a list without checkboxes keeps no empty gap on the left.
+- Admin forms are no longer 8 px wider than the window on a desktop: the save bar ends where the page does.
+- The admin sidebar shows a model's `verbose_name_plural`, else its `verbose_name`, as the home page does. Before, it showed the Rust struct name.
 - JWT: a token with an `nbf` is refused while the system clock cannot be read; before, `allow_no_exp` skipped that check.
 - Engine v2 fills each tenant's content types and permission codenames after its migrations, as engine v1 does; before, `GenericForeignKey::for_target` failed in a new tenant. `seed-permissions` now also adds missing content types.
 - `dbmigrate make` works when a model adds a foreign key to another column of a framework table the project already points at; it declares just the new column. Before, it failed with "already exists".

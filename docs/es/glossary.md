@@ -375,6 +375,18 @@ plano, para que una petición pueda responder enseguida. Consulta
 
 **Worker** — una tarea en segundo plano que toma jobs de la cola y los ejecuta.
 
+**Horario** — una regla guardada que inicia un job a horas fijas, como cada noche
+a las 3. Consulta [Horarios](schedules.md).
+
+**Expresión cron** — cinco campos pequeños que describen una hora que se repite:
+minuto, hora, día del mes, mes, día de la semana. `0 7 * * 1-5` significa 07:00,
+de lunes a viernes.
+
+**Zona horaria** — el nombre de un lugar cuyo reloj quieres usar, como
+`Europe/Berlin`. El mismo momento es 12:00 en Londres y 13:00 en Berlín.
+
+**Payload** — los datos de entrada de un job, guardados en JSON junto a su nombre.
+
 **Reintento y backoff** — volver a ejecutar un job fallido, esperando un poco más
 después de cada fallo. Consulta [Reintentos y backoff](jobs.md#reintentos-y-backoff).
 
