@@ -504,6 +504,27 @@ use rustango::storage::azure::AzureConfig;
 let cfg = AzureConfig::entra("myaccount", AzureIdentity::managed_identity(), "uploads");
 ```
 
+Une *SAS* (signature d'accès partagé) est un texte signé qui donne certains
+droits (lire, écrire, lister) jusqu'à une date. Comme un pass d'un jour au lieu
+de la clé de la maison. `AzureConfig::sas` signe chaque appel avec :
+
+```rust
+// The token from the portal's "Shared access signature" page, with or without `?`.
+let sas = std::env::var("AZURE_STORAGE_SAS")?;
+let cfg = AzureConfig::sas("https://myaccount.blob.core.windows.net", sas, "uploads");
+```
+
+- L'URL doit commencer par `https://` : le jeton voyage dans chaque URL de
+  requête. `AzureBlobStorage::new` refuse le reste, ainsi qu'une SAS avec une
+  identité ou un credential.
+- `Debug` affiche `<redacted>` à la place du jeton, et aucun texte d'erreur ne
+  contient une URL de requête.
+- `presigned_get_url` et `presigned_put_url` renvoient `None` : une URL
+  présignée donnerait toute votre SAS au navigateur. Utilisez une clé de compte
+  ou une identité pour les téléversements directs.
+- Quand la SAS expire, les appels échouent en `403`. Mettez-en une nouvelle et
+  recréez le stockage.
+
 ### Se connecter à Azure : `AzureCredential`
 
 Un *jeton d'accès* est un mot de passe de courte durée qu'Azure donne à votre

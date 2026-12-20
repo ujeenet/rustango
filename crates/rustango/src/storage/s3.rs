@@ -535,7 +535,7 @@ impl S3Storage {
                 req = req.body(stream_body(framed, sent));
             }
         }
-        req.send().await.map_err(|e| send_error(&e))
+        req.send().await.map_err(send_error)
     }
 
     /// One streamed PUT. `signed` chunk-signs the body instead of

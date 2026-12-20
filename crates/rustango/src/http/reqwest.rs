@@ -96,7 +96,8 @@ pub trait WithClientConfig: Sized {
     feature = "http-client",
     feature = "oauth2",
     feature = "webhook-delivery",
-    feature = "azure-identity"
+    feature = "azure-identity",
+    feature = "storage-s3"
 ))]
 pub(crate) fn chain(e: &(dyn std::error::Error + 'static)) -> String {
     let mut out = e.to_string();
@@ -113,7 +114,7 @@ pub(crate) fn chain(e: &(dyn std::error::Error + 'static)) -> String {
 }
 
 /// [`chain`] without the URL, which may carry a signature or token.
-#[cfg(feature = "azure-identity")]
+#[cfg(any(feature = "azure-identity", feature = "storage-s3"))]
 pub(crate) fn chain_without_url(e: ::reqwest::Error) -> String {
     chain(&e.without_url())
 }

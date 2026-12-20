@@ -502,6 +502,28 @@ use rustango::storage::azure::AzureConfig;
 let cfg = AzureConfig::entra("myaccount", AzureIdentity::managed_identity(), "uploads");
 ```
 
+Eine *SAS* (Shared Access Signature) ist ein signierter Text, der bestimmte
+Rechte (lesen, schreiben, auflisten) bis zu einem Datum gewährt. Wie ein
+Tagespass statt eines Hausschlüssels. `AzureConfig::sas` signiert jeden Aufruf
+damit:
+
+```rust
+// The token from the portal's "Shared access signature" page, with or without `?`.
+let sas = std::env::var("AZURE_STORAGE_SAS")?;
+let cfg = AzureConfig::sas("https://myaccount.blob.core.windows.net", sas, "uploads");
+```
+
+- Die URL muss mit `https://` beginnen: das Token steht in jeder Anfrage-URL.
+  Alles andere lehnt `AzureBlobStorage::new` ab, ebenso eine SAS zusammen mit
+  einer Identität oder einem Credential.
+- `Debug` zeigt `<redacted>` statt des Tokens, und kein Fehlertext enthält eine
+  Anfrage-URL.
+- `presigned_get_url` und `presigned_put_url` geben `None` zurück: eine
+  vorsignierte URL würde deine ganze SAS an den Browser geben. Nimm für
+  Direkt-Uploads einen Kontoschlüssel oder eine Identität.
+- Läuft die SAS ab, scheitern Aufrufe mit `403`. Setze eine neue ein und baue den
+  Speicher neu.
+
 ### Bei Azure anmelden: `AzureCredential`
 
 Ein *Access Token* ist ein kurzlebiges Passwort, das Azure deiner App gibt.

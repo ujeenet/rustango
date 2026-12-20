@@ -1,7 +1,6 @@
 //! HTTP plumbing the S3 and Azure backends share: clients with the
 //! timeouts object storage needs, and the encodings both signers use.
 
-use std::fmt::Write as _;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -237,15 +236,12 @@ impl futures_util::Stream for Part {
 }
 
 /// A failed request, with its causes: a streamed body's own error is
-/// one of them.
-pub(super) fn send_error(e: &reqwest::Error) -> StorageError {
-    let mut msg = format!("http: {e}");
-    let mut cause = std::error::Error::source(e);
-    while let Some(c) = cause {
-        let _ = write!(msg, ": {c}");
-        cause = c.source();
-    }
-    StorageError::Io(msg)
+/// one of them. Never the URL: a presigned or SAS URL is a secret.
+pub(super) fn send_error(e: reqwest::Error) -> StorageError {
+    StorageError::Io(format!(
+        "http: {}",
+        crate::http::reqwest::chain_without_url(e)
+    ))
 }
 
 /// A backend's error answer: `message` names the call and the status.
