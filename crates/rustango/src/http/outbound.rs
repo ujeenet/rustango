@@ -433,7 +433,7 @@ pub(crate) async fn bounded_text(mut resp: reqwest::Response, max: usize) -> Str
 
 /// Read `resp`'s whole body, or fail once it passes `max` bytes, so a
 /// hostile server cannot make us buffer an unbounded answer.
-#[cfg(any(feature = "oauth2", feature = "jwt-jwks"))]
+#[cfg(any(feature = "oauth2", feature = "http-client"))]
 pub(crate) async fn capped_body(
     mut resp: reqwest::Response,
     max: usize,
@@ -449,14 +449,14 @@ pub(crate) async fn capped_body(
 }
 
 /// Why [`capped_body`] failed.
-#[cfg(any(feature = "oauth2", feature = "jwt-jwks"))]
+#[cfg(any(feature = "oauth2", feature = "http-client"))]
 #[derive(Debug)]
 pub(crate) enum BodyError {
     TooLarge { max: usize },
     Read(reqwest::Error),
 }
 
-#[cfg(any(feature = "oauth2", feature = "jwt-jwks"))]
+#[cfg(any(feature = "oauth2", feature = "http-client"))]
 impl std::fmt::Display for BodyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

@@ -20,6 +20,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `sql::atomic_retry(&pool, RetryOptions::new(3), ..)` runs an `atomic` block again when it lost a deadlock, a serialization failure or a lock wait, with a jittered pause. Inside an open block it runs once. `ExecError::is_transient()` is public.
 - `sql::raw_query_rows` reads raw SQL without a struct: typed `SqlValue` cells and the column names, also for an empty result. `sql::raw_insert_id` returns the new row's id on every backend.
 - `core::funcs::now_plus_secs(n)`: "now plus n seconds" by the database's clock, for leases; `Dialect::utc_now_plus_secs_sql` is the raw SQL form.
+- `HttpClientBuilder::client_credentials(ClientCredentials::new(..))` signs an app's calls with an OAuth2 access token: fetched through the egress checks, shared by concurrent callers, renewed before it ends, and never logged. `HttpError::Token` says why there is none.
+- `RetryPolicy::retry_if(..)` chooses by status and headers which answers `HttpClient` retries. A POST still retries only with `send_with_retry(true)`.
 - `JobCtx::enqueue` queues a follow-up where the job came from: the same queue, and on a tenant worker the same tenant. Inside an `atomic` block on `JobCtx::pool` it joins the block, and a worker wakes after the commit. `pool` is `None` on the in-memory queue.
 - `TenantJobs::on_tenant_ready` runs a hook for each tenant once its job tables are ready, also for one created while the workers run. A failing hook is retried with backoff and holds up no other tenant.
 

@@ -853,6 +853,63 @@ chain moves to another scheme, host or port, no later hop carries your headers
 or a 307/308 that would resend a body to another origin, is not followed: the
 3xx comes back to you.
 
+### Calling an API as your app
+
+Some APIs want a short-lived password, an **access token**, on every call. Your
+app gets it by showing its own id and secret at a **token endpoint**. No user is
+involved: the app signs in as itself. This is the OAuth2 *client credentials*
+flow. Think of it as a visitor badge: show your ID once at the desk, then wear
+the badge until it expires.
+
+```rust
+use rustango::http::http_client::{ClientCredentials, HttpClient};
+
+let login = ClientCredentials::new(
+    "https://login.example.com/oauth2/token", // where tokens come from
+    "my-app",                                 // your app's id there
+    std::env::var("ORDERS_SECRET")?,          // your app's secret there
+)
+.scope("orders.read"); // what the token may do
+
+let orders = HttpClient::builder().client_credentials(login).build()?;
+let resp = orders.get("https://api.example.com/orders").send().await?;
+```
+
+The client asks for the token on the first call, keeps it, and asks for a new
+one shortly before it expires. If 50 calls need a new token at once, only one
+asks and the other 49 wait for it.
+
+- The secret and the token never appear in logs, in errors or in `Debug` output.
+- The token endpoint must have a public address, or one listed in
+  `RUSTANGO_OUTBOUND_ALLOW`. If the client has its own `.egress(..)`, that rule
+  applies; `ClientCredentials::egress(..)` sets one for the token endpoint only.
+- No token means no call: you get `HttpError::Token` with the reason.
+- After a `401` the next call gets a new token. The failed call is not repeated.
+- The token goes to every URL you call with this client, so use one client per
+  API. After a redirect to another host it is no longer sent.
+- `.param("audience", "…")` adds a field some servers ask for. `.basic_auth()`
+  sends the id and secret as a header instead of form fields.
+
+### Choosing what to retry
+
+`HttpClient` repeats a failed GET after a short wait when the server answers
+`408`, `429` or any `5xx`. `retry_if` lets you choose other answers, by status
+and headers:
+
+```rust
+use rustango::http::http_client::{HttpClient, RetryPolicy};
+
+// This API answers 500 to a bad request: asking again does not help.
+let policy = RetryPolicy::default().retry_if(|status, _headers| {
+    RetryPolicy::retries_by_default(status) && status.as_u16() != 500
+});
+let client = HttpClient::builder().retry_policy(policy).build()?;
+```
+
+The rule picks *which answers* to retry, not *which requests*. A POST is sent
+once whatever the rule says, because a second POST could create a second order.
+If yours is safe to repeat, say so on the request with `.send_with_retry(true)`.
+
 ---
 
 ## Keeping secrets out of your logs
