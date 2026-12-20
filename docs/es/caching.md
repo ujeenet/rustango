@@ -539,6 +539,10 @@ más que una consulta. Para una simple fila, lee la fila.
 plataforma, sin tenant. Otra llamada con la misma caché, nombre y tipo da los
 mismos valores, así que puedes crear el objeto en cada petición.
 
+«La misma caché» significa, para un `DatabaseCache`, el mismo pool y la misma
+tabla, aunque crees un `DatabaseCache` nuevo cada vez. Cualquier otra caché, como
+Redis, créala una vez y clona su `Arc`: una nueva empieza sin valores.
+
 ---
 
 ## Caché de páginas completas

@@ -1674,7 +1674,7 @@ impl Cli {
             .map_err(|e| format!("[migrate] database_url ({shown}): {e}").into())
     }
 
-    /// Apply `run-server`'s flags; `Some` is the usage text to print instead.
+    /// Apply `run-workers`' flags, over the `[workers]` settings.
     fn take_worker_args(&mut self, args: &[String]) -> Result<Option<String>, String> {
         use super::workers::WorkerArgs;
         match super::workers::parse_args(args)? {
@@ -1693,6 +1693,7 @@ impl Cli {
         }
     }
 
+    /// Apply `run-server`'s flags; `Some` is the usage text to print instead.
     fn take_serve_args(&mut self, args: &[String]) -> Result<Option<String>, String> {
         match serve_args::parse(args, self.tenancy)? {
             serve_args::ServeArgs::Help(text) => Ok(Some(text)),

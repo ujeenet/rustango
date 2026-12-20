@@ -198,8 +198,8 @@ pub trait Cache: Send + Sync + 'static {
         false
     }
 
-    /// The [`DatabaseCache`] behind this cache, if any, so `run-workers` can
-    /// tell which database it writes to.
+    /// The [`DatabaseCache`] behind this cache, if any. A wrapper passes its
+    /// inner one on, so this names the database, not the keys.
     #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
     #[doc(hidden)]
     fn as_database(&self) -> Option<&DatabaseCache> {

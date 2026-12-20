@@ -293,7 +293,7 @@ pub(crate) use pool::tag_tenant_database;
 #[cfg(feature = "dyn_models")]
 pub(crate) use pool::tenant_schema_of;
 pub(crate) use pool::PoolId;
-#[cfg(feature = "dyn_models")]
+#[cfg(any(feature = "dyn_models", feature = "cache"))]
 pub(crate) use pool::PoolRef;
 pub(crate) use pool::PoolRole;
 pub(crate) use pool::TenantPlace;

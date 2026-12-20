@@ -30,11 +30,14 @@ use std::time::{Duration, Instant};
 
 use super::keyspace::{Area, KeySpace};
 use super::{BoxedCache, Cache, CacheError};
-use crate::sql::Pool;
+use crate::sql::{Pool, PoolRef};
 
 /// A cache of `V` in this process, shared by every handle with the same root
 /// cache, tenant, name and type. Cheap to build and to clone, so a request
 /// can make its own handle.
+///
+/// Two `DatabaseCache`s on the same pool and table are the same root. Any
+/// other cache is itself only: keep one and clone its `Arc`.
 pub struct StampedCache<V> {
     shared: BoxedCache,
     space: KeySpace,
@@ -277,19 +280,61 @@ impl<V: Clone> Local<V> {
     }
 }
 
+/// The shared cache the stamps are in. Its weak handle keeps the address in
+/// [`RootId`] from being reused, and keeps neither a pool nor a cache open.
+enum Root {
+    Table { pool: PoolRef, table: String },
+    Cache(Weak<dyn Cache>),
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum RootId {
+    Table { pool: usize, table: String },
+    Cache(usize),
+}
+
+impl Root {
+    fn of(root: &BoxedCache) -> Self {
+        match root.as_database() {
+            // A wrapper reports the database behind it, but has its own keys.
+            Some(db) if std::ptr::addr_eq(db, Arc::as_ptr(root)) => Self::Table {
+                pool: PoolRef::of(db.pool()),
+                table: db.table().to_owned(),
+            },
+            _ => Self::Cache(Arc::downgrade(root)),
+        }
+    }
+
+    fn id(&self) -> RootId {
+        match self {
+            Self::Table { pool, table } => RootId::Table {
+                pool: pool.addr(),
+                table: table.clone(),
+            },
+            Self::Cache(cache) => RootId::Cache(cache.as_ptr().cast::<()>() as usize),
+        }
+    }
+
+    fn is_gone(&self) -> bool {
+        match self {
+            Self::Table { pool, .. } => pool.is_closed(),
+            Self::Cache(cache) => cache.strong_count() == 0,
+        }
+    }
+}
+
 /// Which [`Local`] a handle uses. The tenant is part of it, so no tenant ever
 /// reads another one's value.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct LocalId {
-    /// Address of the root cache; `LocalSlot::root` keeps it from being reused.
-    root: usize,
+    root: RootId,
     tenant: Option<String>,
     name: String,
     value: TypeId,
 }
 
 struct LocalSlot {
-    root: Weak<dyn Cache>,
+    root: Root,
     /// An `Arc<Mutex<Local<V>>>` of the id's type.
     local: Box<dyn Any + Send>,
     /// No handle uses it and every value is too old: an idle tenant's.
@@ -316,8 +361,9 @@ fn local_of<V: Send + 'static>(
     space: &KeySpace,
     name: &str,
 ) -> Arc<Mutex<Local<V>>> {
+    let root = Root::of(root);
     let id = LocalId {
-        root: Arc::as_ptr(root).cast::<()>() as usize,
+        root: root.id(),
         tenant: space.namespace(),
         name: name.to_owned(),
         value: TypeId::of::<V>(),
@@ -329,10 +375,10 @@ fn local_of<V: Send + 'static>(
     if let Some(local) = found {
         return local.clone();
     }
-    locals.retain(|_, s| s.root.strong_count() > 0 && !(s.idle)(&*s.local));
+    locals.retain(|_, s| !s.root.is_gone() && !(s.idle)(&*s.local));
     let local = Arc::new(Mutex::new(Local::default()));
     let slot = LocalSlot {
-        root: Arc::downgrade(root),
+        root,
         local: Box::new(local.clone()),
         idle: is_idle::<V>,
     };
@@ -518,6 +564,79 @@ mod tests {
             drop(c);
             let _next = StampedCache::<u32>::new(memory(), "next", 10, AGE);
             assert_eq!(Arc::strong_count(&value), 1);
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    async fn sqlite() -> Pool {
+        Pool::connect("sqlite::memory:").await.unwrap()
+    }
+
+    /// A root cache as each request builds it.
+    #[cfg(feature = "sqlite")]
+    fn table(pool: &Pool, table: &str) -> BoxedCache {
+        Arc::new(crate::cache::DatabaseCache::new(pool.clone(), table))
+    }
+
+    /// Whether handles on two root caches use the same values.
+    #[cfg(feature = "sqlite")]
+    fn share(a: BoxedCache, b: BoxedCache) -> bool {
+        let of = |root| StampedCache::<u32>::new(root, "share", 10, AGE).local;
+        Arc::ptr_eq(&of(a), &of(b))
+    }
+
+    /// One pool and one table are one store, however often the cache is built.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn database_caches_share_values_by_pool_and_table() {
+        use crate::cache::ScopedCache;
+        let (pool, other) = (sqlite().await, sqlite().await);
+        assert!(share(table(&pool, "a"), table(&pool.clone(), "a")));
+        assert!(!share(table(&pool, "a"), table(&other, "a")), "two pools");
+        assert!(!share(table(&pool, "a"), table(&pool, "b")), "two tables");
+        let tenant = |name| ScopedCache::new(table(&pool, "a"), name).boxed();
+        assert!(!share(tenant("acme"), tenant("globex")), "two namespaces");
+        assert!(!share(tenant("acme"), table(&pool, "a")), "bare and scoped");
+    }
+
+    /// A pool that is closed or dropped takes its values with it.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn values_of_a_gone_pool_are_freed() {
+        for close in [true, false] {
+            let pool = sqlite().await;
+            let value = Arc::new(());
+            let c = StampedCache::<Arc<()>>::new(table(&pool, "a"), "gone-db", 10, AGE);
+            let until = Instant::now().checked_add(AGE);
+            c.local().put("k", new_stamp(), until, value.clone(), 10);
+            drop(c);
+            let _next = StampedCache::<u32>::new(memory(), "next", 10, AGE);
+            assert_eq!(Arc::strong_count(&value), 2, "freed with the pool open");
+            let kept = close.then(|| pool.clone());
+            if close {
+                pool.close().await;
+            }
+            drop(pool);
+            let _next = StampedCache::<u32>::new(memory(), "next", 10, AGE);
+            assert_eq!(Arc::strong_count(&value), 1, "close: {close}");
+            drop(kept);
+        }
+    }
+
+    /// A slot keeps its pool's address taken, so no new pool gets its values.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_new_pool_never_takes_the_identity_of_an_old_one() {
+        let pool = sqlite().await;
+        let old = Root::of(&table(&pool, "a"));
+        let id = old.id();
+        pool.close().await;
+        drop(pool);
+        assert!(old.is_gone());
+        for _ in 0..200 {
+            let next = sqlite().await;
+            assert!(Root::of(&table(&next, "a")).id() != id, "address reused");
+            next.close().await;
         }
     }
 }

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use rustango::cache::distributed_lock::AcquireError;
 use rustango::cache::semaphore::{Permit, SemaphoreError, MIN_TTL};
-use rustango::cache::{BoxedCache, CacheScope, DatabaseCache, StampedCache};
+use rustango::cache::{BoxedCache, CacheScope, DatabaseCache, ScopedCache, StampedCache};
 use rustango::sql::{atomic, ExecError, Pool};
 use rustango::tenancy::TenantDb;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
@@ -20,10 +20,20 @@ const THREE: NonZeroU32 = NonZeroU32::new(3).unwrap();
 const AGE: Duration = Duration::from_secs(600);
 
 /// The tenant's own table, as a worker uses it. No `ensure_table`: `migrate`
-/// made it. Each call is another process: it has its own root cache.
+/// made it. Each call builds its own cache, as each request does.
+async fn request<DB: TenantDb>(tt: &TwoTenants<DB>, side: Side) -> (Pool, CacheScope) {
+    let pool = tt.pool(side).await.unwrap();
+    let root: BoxedCache = Arc::new(DatabaseCache::new(pool.clone(), "rustango_cache"));
+    let scope = CacheScope::for_tenant(root, &tt.tenant_slug(side));
+    (pool, scope)
+}
+
+/// As [`request`], in another process: the wrapper keeps the values apart
+/// while the stamps stay in the same table.
 async fn process<DB: TenantDb>(tt: &TwoTenants<DB>, side: Side) -> (Pool, CacheScope) {
     let pool = tt.pool(side).await.unwrap();
     let root: BoxedCache = Arc::new(DatabaseCache::new(pool.clone(), "rustango_cache"));
+    let root = ScopedCache::new(root, "process").boxed();
     let scope = CacheScope::for_tenant(root, &tt.tenant_slug(side));
     (pool, scope)
 }
@@ -32,8 +42,8 @@ async fn process<DB: TenantDb>(tt: &TwoTenants<DB>, side: Side) -> (Pool, CacheS
 /// other tenant has its own.
 async fn no_more_holders_than_permits<DB: TenantDb>(tt: &TwoTenants<DB>) {
     tt.assert_not_in_registry("rustango_cache").await;
-    let one = process(tt, Side::A).await.1;
-    let two = process(tt, Side::A).await.1;
+    let one = request(tt, Side::A).await.1;
+    let two = request(tt, Side::A).await.1;
     let mut calls = tokio::task::JoinSet::new();
     for i in 0..12 {
         let scope = if i % 2 == 0 { &one } else { &two };
@@ -55,7 +65,7 @@ async fn no_more_holders_than_permits<DB: TenantDb>(tt: &TwoTenants<DB>) {
     }
     assert!(matches!(s.try_acquire().await, Err(SemaphoreError::Full)));
 
-    let other = process(tt, Side::B).await.1;
+    let other = request(tt, Side::B).await.1;
     let other = other.semaphore("api", THREE, MIN_TTL).unwrap();
     other
         .try_acquire()
@@ -71,7 +81,7 @@ async fn no_more_holders_than_permits<DB: TenantDb>(tt: &TwoTenants<DB>) {
 /// A wait would keep the block's transaction open, so it is refused; so is
 /// any permit on the block's own pool.
 async fn a_block_gives_no_permit_and_no_wait<DB: TenantDb>(tt: &TwoTenants<DB>) {
-    let (pool, scope) = process(tt, Side::A).await;
+    let (pool, scope) = request(tt, Side::A).await;
     let memory: BoxedCache = Arc::new(rustango::cache::InMemoryCache::new());
     let elsewhere = CacheScope::for_tenant(memory, &tt.tenant_slug(Side::A));
     let r: Result<(), ExecError> = atomic(&pool, |_tx| {
@@ -146,10 +156,20 @@ async fn a_stamp_changes_with_the_commit_only<DB: TenantDb>(tt: &TwoTenants<DB>)
     assert_eq!(read(&other, &loads).await, 3, "told the other tenant");
 }
 
+/// Requests of one tenant find each other's values, and never another tenant's.
+async fn requests_share_values_per_tenant<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let loads = Arc::new(AtomicU32::new(0));
+    for (side, want) in [(Side::A, 1), (Side::A, 1), (Side::B, 2), (Side::B, 2)] {
+        let c = request(tt, side).await.1.stamped::<u32>("shared", 10, AGE);
+        assert_eq!(read(&c, &loads).await, want);
+    }
+}
+
 two_tenants_test! {
     scenarios: [
         no_more_holders_than_permits,
         a_block_gives_no_permit_and_no_wait,
         a_stamp_changes_with_the_commit_only,
+        requests_share_values_per_tenant,
     ],
 }

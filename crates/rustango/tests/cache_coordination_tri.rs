@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustango::cache::distributed_lock::{AcquireError, DistributedLock};
-use rustango::cache::{BoxedCache, CacheError, DatabaseCache};
+use rustango::cache::{BoxedCache, CacheError, DatabaseCache, StampedCache};
 use rustango::sql::{atomic, ExecError, Pool};
 use rustango::tri_dialect_test;
 
@@ -113,6 +113,26 @@ async fn acquire_in_a_block_is_refused(pool: &Pool) {
     r.unwrap();
 }
 
+/// A request builds its own cache and handle, and finds the values of the last one.
+async fn a_cache_built_per_request_keeps_its_values(pool: &Pool) {
+    let table = "rustango_cache_per_request";
+    let cache = fresh(pool, table).await;
+    let request = || {
+        let root = Arc::new(DatabaseCache::new(pool.clone(), table));
+        StampedCache::<u32>::new(root, "per-request", 10, Duration::from_secs(600))
+    };
+    for loaded in [1, 2] {
+        let c = request();
+        let got = c.get_or_load("k", || async { Ok::<_, ExecError>(loaded) });
+        assert_eq!(got.await.unwrap(), 1, "loaded again");
+    }
+    let c = request();
+    c.invalidate(pool, "k").await.unwrap();
+    let got = c.get_or_load("k", || async { Ok::<_, ExecError>(3) });
+    assert_eq!(got.await.unwrap(), 3);
+    let _ = cache.drop_table().await;
+}
+
 tri_dialect_test! {
     setup: noop,
     scenarios: [
@@ -121,5 +141,6 @@ tri_dialect_test! {
         a_block_on_the_cache_pool,
         acquire_waits_then_gives_up,
         acquire_in_a_block_is_refused,
+        a_cache_built_per_request_keeps_its_values,
     ],
 }

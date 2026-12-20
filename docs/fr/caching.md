@@ -545,6 +545,11 @@ valeur coûte plus qu'une requête. Pour une simple ligne, lisez la ligne.
 la plateforme, sans tenant. Un nouvel appel avec le même cache, nom et type donne
 les mêmes valeurs : vous pouvez créer l'objet dans chaque requête.
 
+« Le même cache » veut dire, pour un `DatabaseCache`, le même pool et la même
+table, même si vous créez un nouveau `DatabaseCache` à chaque fois. Tout autre
+cache, comme Redis, se crée une seule fois ; clonez ensuite son `Arc` : un
+nouveau cache commence sans valeurs.
+
 ---
 
 ## Mettre en cache des pages entières

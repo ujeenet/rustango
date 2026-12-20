@@ -518,6 +518,10 @@ query. For one plain row, just read the row.
 platform, without a tenant. Calling it again with the same cache, name and type
 gives the same values, so you can build the handle in each request.
 
+"The same cache" means: for a `DatabaseCache`, the same pool and the same table,
+even if you build a new `DatabaseCache` each time. For any other cache, such as
+Redis, build it once and clone its `Arc`: a new one starts with no values.
+
 ---
 
 ## Caching whole pages

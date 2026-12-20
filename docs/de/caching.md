@@ -543,6 +543,10 @@ kostet als eine Abfrage. Für eine einfache Zeile lies einfach die Zeile.
 Plattform, ohne Tenant. Ein neuer Aufruf mit gleichem Cache, Namen und Typ gibt
 dieselben Werte, du kannst das Objekt also in jedem Request bauen.
 
+„Gleicher Cache“ heißt bei `DatabaseCache`: gleicher Pool und gleiche Tabelle,
+auch wenn du jedes Mal einen neuen `DatabaseCache` baust. Jeden anderen Cache,
+etwa Redis, baust du einmal und klonst seinen `Arc`: Ein neuer beginnt ohne Werte.
+
 ---
 
 ## Ganze Seiten cachen

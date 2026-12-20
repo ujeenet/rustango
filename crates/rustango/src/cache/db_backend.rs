@@ -211,7 +211,6 @@ impl DatabaseCache {
         self
     }
 
-    #[cfg(all(feature = "manage", feature = "tenancy"))]
     pub(crate) fn pool(&self) -> &Pool {
         &self.pool
     }
