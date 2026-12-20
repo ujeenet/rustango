@@ -19,7 +19,7 @@ use rustango::core::SqlValue;
 use rustango::jobs::pg::PgJobQueue;
 use rustango::jobs::{
     Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobQueue, JobRegistry,
-    JobSink, UniqueKey,
+    JobSink, JobState, UniqueKey,
 };
 use rustango::sql::Pool;
 use rustango::tri_dialect_test;
@@ -1997,6 +1997,7 @@ tri_dialect_test! {
         a_failed_retry_write_is_written_again,
         a_failed_dead_letter_is_written_again,
         a_finish_tried_again_leaves_a_lost_row_alone,
+        a_job_id_tells_where_its_job_stands,
         two_tenants_keep_their_jobs_apart,
     ],
 }
@@ -2363,6 +2364,80 @@ async fn a_finish_tried_again_leaves_a_lost_row_alone(pool: &Pool) {
         assert!(failed_rows(pool).await.is_empty(), "{name}");
         assert_eq!(calls, 0, "{name}: the callback fired");
     }
+}
+
+/// A stored id finds its job waiting, running, to be tried again or dead; a
+/// finished one, and another table's, are nowhere.
+async fn a_job_id_tells_where_its_job_stands(pool: &Pool) {
+    let q = queue(pool, 4, Duration::from_secs(60)).await;
+    let tok = |name: &str| token(pool, &format!("state_{name}"));
+    let slow = Slow {
+        token: tok("slow"),
+        first_ms: 3000,
+        later_ms: 0,
+    };
+    let running = q.enqueue(&slow, Dispatch::now()).await.unwrap().into_id();
+    let dead = Boom { token: tok("dead") };
+    let dead = q.enqueue(&dead, Dispatch::now()).await.unwrap().into_id();
+    let again = SlowRetry {
+        token: tok("again"),
+    };
+    let again = q.enqueue(&again, Dispatch::now()).await.unwrap().into_id();
+    let done = Tick { token: tok("done") };
+    let done = q.enqueue(&done, Dispatch::now()).await.unwrap().into_id();
+    let later = Tick {
+        token: tok("later"),
+    };
+    let hour = Dispatch::after(Duration::from_secs(3600));
+    let later = q.enqueue(&later, hour).await.unwrap().into_id();
+    // The same row id, queued at another time: a table made again.
+    let row = running.as_str().split('-').next().unwrap();
+    let other = JobId::from(format!("{row}-1000000"));
+    let foreign = JobId::from("not-a-row".to_owned());
+
+    q.start().await;
+    wait_for("the running job", || counts(&tok("slow")).0 == 1).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while job_rows(pool).await > 3 {
+        assert!(Instant::now() < deadline, "the short jobs never ended");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let ids = [&running, &dead, &again, &done, &later, &other, &foreign].map(Clone::clone);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let states = loop {
+        let states = PgJobQueue::states(pool, &ids).await.expect("states");
+        if states.get(&again) != Some(&JobState::Running) {
+            break states;
+        }
+        assert!(Instant::now() < deadline, "the retry was never written");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(states.get(&running), Some(&JobState::Running));
+    match states.get(&dead) {
+        Some(JobState::Failed {
+            attempts: 1, error, ..
+        }) => assert!(error.contains("boom")),
+        got => panic!("dead: {got:?}"),
+    }
+    match states.get(&again) {
+        Some(JobState::Waiting {
+            attempts: 1,
+            last_error: Some(why),
+            ..
+        }) => assert!(why.contains("later"), "{why}"),
+        got => panic!("again: {got:?}"),
+    }
+    match states.get(&later) {
+        Some(JobState::Waiting {
+            attempts: 0,
+            last_error: None,
+            ..
+        }) => {}
+        got => panic!("later: {got:?}"),
+    }
+    assert_eq!(states.len(), 4, "{states:?}");
+    assert!(PgJobQueue::states(pool, &[]).await.unwrap().is_empty());
+    q.shutdown().await;
 }
 
 /// A job that failed fatally and could not be kept is not run again by a

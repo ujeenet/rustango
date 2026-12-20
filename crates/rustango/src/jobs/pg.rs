@@ -244,6 +244,90 @@ impl TableShape {
     }
 }
 
+/// Where a job stands; see [`PgJobQueue::states`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum JobState {
+    /// Due now or later, after this many runs that failed.
+    #[non_exhaustive]
+    Waiting {
+        attempts: u32,
+        last_error: Option<String>,
+    },
+    /// On a worker.
+    Running,
+    /// Out of attempts, or failed for good; it does not run again.
+    #[non_exhaustive]
+    Failed { attempts: u32, error: String },
+}
+
+/// Ids per statement of [`PgJobQueue::states`].
+const STATES_BATCH: usize = 500;
+
+/// Add the states of `ids` to `found`.
+async fn read_states(
+    pool: &Pool,
+    ids: &[JobId],
+    found: &mut std::collections::HashMap<JobId, JobState>,
+) -> Result<(), crate::sql::ExecError> {
+    use crate::core::SqlValue;
+    let keys: Vec<i64> = ids.iter().filter_map(|id| Some(id.row_key()?.0)).collect();
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let marks: Vec<String> = (1..=keys.len())
+        .map(|n| pool.dialect().placeholder(n))
+        .collect();
+    let marks = marks.join(", ");
+    let binds = || keys.iter().copied().map(SqlValue::I64).collect::<Vec<_>>();
+    // A recreated table reuses row ids; the time in the id tells them apart.
+    let mut add = |row: i64, created: Option<DateTime<Utc>>, state: JobState| {
+        let mine = |id: &&JobId| {
+            id.row_key()
+                .is_some_and(|(key, at)| key == row && (at.is_none() || at == created))
+        };
+        if let Some(id) = ids.iter().find(mine) {
+            found.insert(id.clone(), state);
+        }
+    };
+    let runs = |n: i32| u32::try_from(n).unwrap_or(0);
+    // The live table first: a job that dies in between is then in the second.
+    type Live = (
+        i64,
+        Option<DateTime<Utc>>,
+        i32,
+        Option<String>,
+        Option<String>,
+    );
+    let sql = format!(
+        "SELECT id, created_at, attempt, locked_by, last_error FROM rustango_jobs \
+         WHERE id IN ({marks})"
+    );
+    let live: Vec<Live> = crate::sql::raw_query_pool(&sql, binds(), pool).await?;
+    for (row, created, attempt, locked_by, last_error) in live {
+        let state = if locked_by.is_some() {
+            JobState::Running
+        } else {
+            JobState::Waiting {
+                attempts: runs(attempt),
+                last_error,
+            }
+        };
+        add(row, created, state);
+    }
+    let sql = format!(
+        "SELECT job_id, created_at, attempts, error FROM rustango_jobs_failed \
+         WHERE job_id IN ({marks})"
+    );
+    let dead: Vec<(i64, Option<DateTime<Utc>>, i32, String)> =
+        crate::sql::raw_query_pool(&sql, binds(), pool).await?;
+    for (row, created, attempts, error) in dead {
+        let attempts = runs(attempts);
+        add(row, created, JobState::Failed { attempts, error });
+    }
+    Ok(())
+}
+
 /// Both tables must exist: a missing `rustango_jobs_failed` would show only
 /// at the first dead job.
 async fn read_columns(pool: &Pool) -> Result<Columns, JobError> {
@@ -799,6 +883,24 @@ impl PgJobQueue {
         reclaim_in(pool, older_than, QueueFilter::All)
             .await
             .map_err(JobError::Store)
+    }
+
+    /// Where these jobs stand in `pool`'s database. A job that finished, was
+    /// cancelled or never was there has no entry: its row is gone.
+    ///
+    /// # Errors
+    /// [`JobError::Store`] when the tables cannot be read.
+    pub async fn states(
+        pool: &Pool,
+        ids: &[JobId],
+    ) -> Result<std::collections::HashMap<JobId, JobState>, JobError> {
+        let mut found = std::collections::HashMap::new();
+        for batch in ids.chunks(STATES_BATCH) {
+            read_states(pool, batch, &mut found)
+                .await
+                .map_err(JobError::Store)?;
+        }
+        Ok(found)
     }
 
     /// Delete dead jobs that moved to `rustango_jobs_failed` at least

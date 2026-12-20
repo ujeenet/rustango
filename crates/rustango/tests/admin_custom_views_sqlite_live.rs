@@ -344,3 +344,24 @@ async fn outside_the_admin_there_is_no_frame() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body, "no admin request");
 }
+
+/// Closed to the generic pages, with no page of its own for the list.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "cv_pageless", access = "own_pages")]
+#[allow(dead_code)]
+pub struct Pageless {
+    #[rustango(primary_key)]
+    pub id: rustango::Auto<i64>,
+}
+
+/// With no page at `""` there is no link to a page that is not there.
+#[tokio::test]
+async fn an_own_pages_table_without_a_page_has_no_link() {
+    let app = build_app(fresh_pool().await);
+    let (status, home) = fetch(app.clone(), Method::GET, "/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(home.contains(r#"href="/cv_post""#), "{home}");
+    assert!(!home.contains("/cv_pageless"), "{home}");
+    let (status, _) = fetch(app, Method::GET, "/cv_pageless").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

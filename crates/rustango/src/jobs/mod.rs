@@ -71,6 +71,8 @@ pub use tenant::{JobTenant, TenantBound, TenantJobs, TenantQueue, TenantReady, T
 /// prefix is historical. Prefer this name in new code.
 #[cfg(feature = "jobs-postgres")]
 pub type DatabaseJobQueue = pg::PgJobQueue;
+#[cfg(feature = "jobs-postgres")]
+pub use pg::JobState;
 
 use std::collections::HashMap;
 use std::future::Future;

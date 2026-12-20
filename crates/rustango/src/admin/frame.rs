@@ -41,6 +41,8 @@ use axum::response::{Html, IntoResponse as _, Response};
 use super::helpers::{chrome_context, current_csrf_input};
 use super::templates::render_with_chrome;
 use super::urls::AppState;
+#[cfg(feature = "tenancy")]
+use crate::core::tenant::RequestTenant;
 
 /// HTML the admin writes into a page as it is.
 ///
@@ -142,6 +144,9 @@ impl AdminCrumb {
 pub struct AdminViewCtx {
     state: AppState,
     table: &'static str,
+    /// Whose admin answers; `None` for an app's own.
+    #[cfg(feature = "tenancy")]
+    tenant: Option<RequestTenant>,
 }
 
 impl std::fmt::Debug for AdminViewCtx {
@@ -154,8 +159,52 @@ impl std::fmt::Debug for AdminViewCtx {
 
 impl AdminViewCtx {
     /// For the route of a view on `table`, once its gate passed.
-    pub(crate) fn admitted(state: AppState, table: &'static str) -> Self {
-        Self { state, table }
+    pub(crate) fn admitted(
+        state: AppState,
+        table: &'static str,
+        #[cfg_attr(not(feature = "tenancy"), allow(unused_variables))] request: &Extensions,
+    ) -> Self {
+        Self {
+            state,
+            table,
+            #[cfg(feature = "tenancy")]
+            tenant: RequestTenant::get(request)
+                .filter(|t| !matches!(t, RequestTenant::Global))
+                .cloned(),
+        }
+    }
+
+    /// Whether this is a tenant's admin, whose rows are that tenant's. Pass
+    /// the context to [`TenantJobs::on`](crate::jobs::TenantJobs::on) for its queue.
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn is_tenant_admin(&self) -> bool {
+        self.tenant.is_some()
+    }
+
+    /// The tenant's pool and slug; no slug when it was not resolved.
+    #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
+    pub(crate) fn tenant_target(
+        &self,
+    ) -> (&crate::sql::Pool, Option<&crate::core::tenant::TenantSlug>) {
+        let slug = match &self.tenant {
+            Some(RequestTenant::Tenant(slug)) => Some(slug),
+            _ => None,
+        };
+        (&self.state.pool, slug)
+    }
+
+    /// Whether `table` is read-only in this admin for everyone, a superuser
+    /// too: ask before a write that needs a codename of your own.
+    #[must_use]
+    pub fn read_only(&self, table: &str) -> bool {
+        self.state.config.read_only(table)
+    }
+
+    /// Whether the user may read the audit log, its rows of this table at least.
+    #[must_use]
+    pub fn reads_audit(&self) -> bool {
+        self.state.audit_reader().is_some() && self.holds(self.table, "view")
     }
 
     /// The request's context; `None` when no custom admin view is answering it.

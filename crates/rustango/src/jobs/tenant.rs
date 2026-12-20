@@ -177,6 +177,15 @@ impl sealed::Sealed for crate::tenancy::extractors::TenantScope {
 }
 impl TenantBound for crate::tenancy::extractors::TenantScope {}
 
+#[cfg(feature = "admin")]
+impl sealed::Sealed for crate::admin::AdminViewCtx {
+    fn target(&self) -> (&Pool, Option<&TenantSlug>) {
+        self.tenant_target()
+    }
+}
+#[cfg(feature = "admin")]
+impl TenantBound for crate::admin::AdminViewCtx {}
+
 impl sealed::Sealed for JobTenant {
     fn target(&self) -> (&Pool, Option<&TenantSlug>) {
         (&self.pool, Some(&self.slug))

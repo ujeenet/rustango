@@ -493,6 +493,12 @@ rustango::register_admin_view!("posts", "stats", Method::GET, "Statistics", stat
 - `AdminPage` also takes `with_subtitle`, `with_crumbs` (links to parent pages,
   as `AdminCrumb::new(label, url)`) and `with_status`, such as 422 for a form
   shown again with its errors.
+- **Only your pages.** With `#[rustango(access = "own_pages")]` on the model, the
+  admin has no list, form, delete or bulk action for the table, for superusers
+  too. Your views may then use their paths: `""` is the page the sidebar links
+  to, `"new"` the Add link, `"{id}"` one row. The codenames work as before.
+- **`read_only(table)`** says whether the admin is read-only there for everyone.
+  Ask it before a write that needs a codename of your own, such as `publish`.
 
 ---
 

@@ -18,6 +18,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `JobCtx::enqueue` queues a follow-up where the job came from: the same queue, and on a tenant worker the same tenant. Inside an `atomic` block on `JobCtx::pool` it joins the block, and a worker wakes after the commit. `pool` is `None` on the in-memory queue.
 - `TenantJobs::on_tenant_ready` runs a hook for each tenant once its job tables are ready, also for one created while the workers run. A failing hook is retried with backoff and holds up no other tenant.
 - A custom admin view can render its page inside the admin's frame and ask what its user may do: `AdminViewCtx::from_extensions`, then `render(AdminPage)` and `holds(table, codename)`. The request carries one only after the view's own gate. `AdminHtml` escapes text and takes markup only through `trusted`.
+- `#[rustango(access = "own_pages")]` closes the admin's generic pages, ViewSets and template views for a table, superusers included, and leaves it to the custom admin views registered on it, which may then take the generic paths (`""`, `"new"`, `"{id}"`). Its permission codenames work as before, also for admin-staff logins.
+- `AdminViewCtx` tells a custom view whether the table is read-only, whether the user may read the audit log and whether it answers for a tenant; `TenantJobs::on` takes it.
+- `DatabaseJobQueue::states` tells where stored job ids stand: waiting, running or failed, with the error.
 - `PgJobQueue::pool`, `TenantQueue::pool` and `TenantQueue::tenant` tell where a queue keeps its jobs and for whom, so an add-on can write its own rows and queue a job in one transaction.
 - New workspace crate `rustango-schedules` 0.1.0 (not published yet): interval and cron schedules kept in the database, with time zones, seeds from code and run now, one start per period however many servers run. Single database and per tenant. The engine only; its admin pages come next.
 

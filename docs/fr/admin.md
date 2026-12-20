@@ -525,6 +525,13 @@ rustango::register_admin_view!("posts", "stats", Method::GET, "Statistics", stat
 - `AdminPage` accepte aussi `with_subtitle`, `with_crumbs` (liens vers les pages
   parentes, avec `AdminCrumb::new(label, url)`) et `with_status`, par exemple 422
   pour un formulaire réaffiché avec ses erreurs.
+- **Vos pages seulement.** Avec `#[rustango(access = "own_pages")]` sur le modèle,
+  l'admin n'a ni liste, ni formulaire, ni suppression, ni action groupée pour la
+  table, même pour un superutilisateur. Vos vues peuvent alors prendre leurs
+  chemins : `""` est la page que la barre latérale ouvre, `"new"` le lien
+  d'ajout, `"{id}"` une ligne. Les noms de permission marchent comme avant.
+- **`read_only(table)`** dit si l'admin y est en lecture seule pour tous.
+  Demandez-le avant une écriture qui exige une permission à vous, comme `publish`.
 
 ---
 

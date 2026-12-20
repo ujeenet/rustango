@@ -35,6 +35,9 @@
 //! params also match one, such as `"{id}"` or `"{id}/edit"`, wins that
 //! route for the table; the Builder warns about it.
 //!
+//! A model with `access = "own_pages"` has no built-in pages, so its views may
+//! take these paths: `""` is then its page in the sidebar, `"new"` its Add link.
+//!
 //! Handlers run inside the admin's session-auth scope when one is
 //! configured, so the operator must be signed in to reach them.
 //!

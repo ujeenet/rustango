@@ -496,6 +496,14 @@ rustango::register_admin_view!("posts", "stats", Method::GET, "Statistics", stat
 - `AdminPage` kennt außerdem `with_subtitle`, `with_crumbs` (Links zu
   übergeordneten Seiten, als `AdminCrumb::new(label, url)`) und `with_status`,
   etwa 422 für ein Formular, das mit seinen Fehlern erneut erscheint.
+- **Nur Ihre Seiten.** Mit `#[rustango(access = "own_pages")]` am Modell hat der
+  Admin für die Tabelle weder Liste noch Formular, Löschen oder Sammelaktion,
+  auch nicht für Superuser. Ihre Views dürfen dann deren Pfade nutzen: `""` ist
+  die Seite, auf die die Seitenleiste verweist, `"new"` der Link zum Anlegen,
+  `"{id}"` eine Zeile. Die Codenamen gelten wie bisher.
+- **`read_only(table)`** sagt, ob der Admin dort für alle schreibgeschützt ist.
+  Fragen Sie das vor einem Schreibzugriff ab, der einen eigenen Codenamen
+  braucht, etwa `publish`.
 
 ---
 

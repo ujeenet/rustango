@@ -9,7 +9,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use axum::Router;
 use rustango::core::Model as _;
-use rustango::sql::Auto;
+use rustango::sql::{Auto, FetcherPool as _};
 use rustango::tenancy::{admin::TenantAdminBuilder, branding, HeaderResolver, TenantDb};
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango::Model;
@@ -33,7 +33,6 @@ rustango::register_admin_view!(
     |pool: rustango::sql::Pool, req: Request<Body>| async move {
         use axum::response::IntoResponse;
         use rustango::admin::{AdminHtml, AdminPage, AdminViewCtx};
-        use rustango::sql::FetcherPool as _;
         let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
             return StatusCode::FORBIDDEN.into_response();
         };
@@ -43,6 +42,34 @@ rustango::register_admin_view!(
             "Framed",
             AdminHtml::text(&format!("labels=[{}]", labels.join(" "))),
         ))
+    },
+);
+
+/// Served by its own page alone.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "ten_admin_own", display = "label", access = "own_pages")]
+pub struct Own {
+    #[rustango(primary_key)]
+    pub id: rustango::Auto<i64>,
+    #[rustango(max_length = 64)]
+    pub label: String,
+}
+
+rustango::register_admin_view!(
+    "ten_admin_own",
+    "",
+    axum::http::Method::GET,
+    "Own",
+    |pool: rustango::sql::Pool, req: Request<Body>| async move {
+        use axum::response::IntoResponse;
+        use rustango::admin::{AdminHtml, AdminPage, AdminViewCtx};
+        let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        let rows = Own::objects().fetch(&pool).await.unwrap();
+        let labels: Vec<_> = rows.into_iter().map(|w| w.label).collect();
+        let text = format!("own=[{}]", labels.join(" "));
+        ctx.render(AdminPage::new("Own", AdminHtml::text(&text)))
     },
 );
 
@@ -116,6 +143,48 @@ async fn a_framed_view_stays_in_its_tenant<DB: TenantDb>(tt: &TwoTenants<DB>) {
         assert!(page.contains(&format!("labels=[{own}]")), "{page}");
         assert!(page.contains(&format!("Brand {own}")), "{page}");
         assert!(!page.contains(other), "{other} on {side:?}: {page}");
+    }
+}
+
+/// An `own_pages` table has its custom page and no generic one, per tenant.
+async fn own_pages_replace_the_generic_ones<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    tt.create_tables(&[Own::SCHEMA]).await.unwrap();
+    for (side, label) in [(Side::A, "own_a"), (Side::B, "own_b")] {
+        let mut w = Own {
+            id: Auto::default(),
+            label: label.into(),
+        };
+        w.insert(&tt.pool(side).await.unwrap()).await.unwrap();
+    }
+    let app = app(tt, &[]);
+    for (side, own) in [(Side::A, "own=[own_a]"), (Side::B, "own=[own_b]")] {
+        let page = get(&app, tt, side, "/ten_admin_own").await;
+        assert!(page.contains(own), "{page}");
+        let home = get(&app, tt, side, "/").await;
+        assert!(home.contains(r#"href="/admin/ten_admin_own""#), "{home}");
+        assert!(!home.contains("/ten_admin_own/new"), "{home}");
+        for (method, uri) in [
+            ("GET", "/ten_admin_own/1"),
+            ("GET", "/ten_admin_own/new"),
+            ("GET", "/ten_admin_own/1/edit"),
+            ("POST", "/ten_admin_own/1"),
+            ("POST", "/ten_admin_own/1/delete"),
+            ("POST", "/ten_admin_own/__action"),
+        ] {
+            let req = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("x-org", tt.slug(side))
+                .header(axum::http::header::COOKIE, "rustango_csrf=t")
+                .header("x-csrf-token", "t")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from("label=taken&action=delete_selected&_selected=1"))
+                .unwrap();
+            let r = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{method} {uri}");
+        }
+        let rows = Own::objects().fetch(&tt.pool(side).await.unwrap()).await;
+        assert_eq!(rows.unwrap().len(), 1);
     }
 }
 
@@ -255,6 +324,7 @@ rustango::two_tenants_test! {
         tenant_admin_serves_each_tenant_its_own_rows,
         tenant_admin_renders_brand_overrides,
         a_framed_view_stays_in_its_tenant,
+        own_pages_replace_the_generic_ones,
         tenant_admin_lockout_stays_in_its_tenant,
     ],
 }
