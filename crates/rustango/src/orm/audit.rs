@@ -1753,6 +1753,52 @@ impl TxUpdate {
     }
 }
 
+/// Which of `model`'s writes lose their audit entry inside a transaction: a
+/// hand-written entry may have only a recorder that runs on a pool.
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+pub(crate) fn outside_tx(
+    model: &'static crate::core::ModelSchema,
+    updates: bool,
+    deletes: bool,
+) -> Option<&'static str> {
+    entry_outside_tx(
+        crate::core::ModelEntry::for_schema(model),
+        model.table,
+        (updates, deletes),
+    )
+}
+
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+fn entry_outside_tx(
+    entry: Option<&crate::core::ModelEntry>,
+    table: &'static str,
+    (updates, deletes): (bool, bool),
+) -> Option<&'static str> {
+    if updates && TxUpdate::for_entry(entry, table, true).is_err() {
+        return Some("an update");
+    }
+    (deletes && cascade_reader(entry, table).is_err()).then_some("a delete")
+}
+
+/// The reader an audited delete of `entry` in a transaction needs; `None`
+/// when deletes are not audited.
+#[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
+fn cascade_reader(
+    entry: Option<&crate::core::ModelEntry>,
+    table: &'static str,
+) -> Result<Option<AuditedCascade>, crate::sql::ExecError> {
+    if !entry.is_some_and(|e| e.audited_delete().is_some() || e.audited_update().is_some()) {
+        return Ok(None);
+    }
+    match entry.and_then(|e| e.audited_cascade()) {
+        Some(reader) => Ok(Some(reader)),
+        None => Err(crate::sql::ExecError::AuditUnsupported {
+            table,
+            reason: "an audited delete in a transaction needs the derived reader",
+        }),
+    }
+}
+
 /// Delete, or soft delete by `stamp`, the rows `row` selects in the caller's
 /// `tx`, audited as [`delete`] and [`update_as`] audit them.
 /// `by_pk` re-reads the rows after a soft delete, which leaves their scope;
@@ -1768,19 +1814,7 @@ pub(crate) async fn remove_rows_tx(
     (row, by_pk): (crate::core::WhereExpr, crate::core::WhereExpr),
     stamp: Option<&crate::core::UpdateQuery>,
 ) -> Result<u64, crate::sql::ExecError> {
-    let entry = crate::core::ModelEntry::for_schema(model);
-    let audited =
-        entry.is_some_and(|e| e.audited_delete().is_some() || e.audited_update().is_some());
-    let reader = match entry.and_then(|e| e.audited_cascade()) {
-        Some(r) => Some(r).filter(|_| audited),
-        None if audited => {
-            return Err(crate::sql::ExecError::AuditUnsupported {
-                table: model.table,
-                reason: "an audited delete in a transaction needs the derived reader",
-            })
-        }
-        None => None,
-    };
+    let reader = cascade_reader(crate::core::ModelEntry::for_schema(model), model.table)?;
     let (n, entries) = match stamp {
         None => {
             let entries = match reader {
@@ -2341,6 +2375,22 @@ mod tx_update_tests {
         ));
         assert!(matches!(of(Some(&plain), true), Ok(Some(_))));
         assert!(matches!(of(None, true), Ok(Some(_))));
+    }
+
+    /// Such an entry cannot join a write that app code may undo.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    #[test]
+    fn a_pool_only_audit_is_named_for_updates_and_deletes() {
+        use crate::core::{Model as _, ModelEntry};
+        let schema = crate::i18n::db::Translation::SCHEMA;
+        let audited =
+            ModelEntry::new(schema, "app").with_audited(|| Some(runner as AuditedUpdate), || None);
+        let plain = ModelEntry::new(schema, "app");
+        let of = |e, writes| entry_outside_tx(Some(e), "t", writes);
+        assert_eq!(of(&audited, (true, true)), Some("an update"));
+        assert_eq!(of(&audited, (false, true)), Some("a delete"));
+        assert_eq!(of(&audited, (false, false)), None);
+        assert_eq!(of(&plain, (true, true)), None);
     }
 }
 

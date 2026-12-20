@@ -753,6 +753,7 @@ que las respuestas muestran y los bodies pueden escribir. Cada otro método devu
 | `pk_param(name)` | Renombra el parámetro de ruta de las rutas de detalle (`pk_param_name()` lo lee). |
 | `openapi_query(bool)` | Describe la ruta `QUERY` en el documento OpenAPI generado (necesita herramientas de OpenAPI 3.2). Apagado por defecto; la ruta se monta igualmente. |
 | `related_filter(fk_field, backend)` | Limita qué filas destino puede nombrar una FK del cuerpo; cualquier otra es un `422`. |
+| `write_hooks(MyHooks)` / `hook_timeout(limit)` | Ejecuta tu código alrededor de cada escritura, en su transacción ([ejemplo](#ejecutar-tu-código-al-guardar-una-fila-write_hooks)). |
 | `read_only()` | Solo GET. |
 | `allow_anonymous()` | Las escrituras sin codenames son intencionadas; sin él no se montan. |
 | `accept_forms()` | Lee también cuerpos urlencoded (por defecto: solo JSON, si no `415`). |
@@ -1144,6 +1145,95 @@ Sobre el límite → `429 Too Many Requests` + `Retry-After`. Los contadores son
 proceso; la clave del cliente es la IP de cliente de confianza (`TrustedRealIp`,
 si no el socket; ver [security.md](security.md)).
 Con `tenant_router` cada inquilino tiene sus propios presupuestos.
+
+---
+
+## Ejecutar tu código al guardar una fila: `write_hooks`
+
+Un **hook** es una función tuya que el framework llama en un momento fijo. Piensa en un
+paquete: puedes mirar dentro antes de cerrar la caja y pegar una etiqueta después. Escribe
+los momentos que necesites; los demás no hacen nada.
+
+```rust
+use rustango::api::viewset::{HookError, ViewSet, WriteCtx, WriteHooks};
+use rustango::core::Column as _;
+use rustango::http::api_errors::ApiError;
+
+struct PostHooks { mailer: Mailer }
+
+impl WriteHooks for PostHooks {
+    type Model = Post;
+
+    async fn before_save(&self, ctx: &mut WriteCtx<'_, Post>) -> Result<(), HookError> {
+        if ctx.old().is_some_and(|post| post.locked) {
+            return Err(ApiError::conflict("this post is locked").into());
+        }
+        if let Some(title) = ctx.get(Post::title)? {
+            ctx.set(Post::slug, slugify(&title))?;
+        }
+        Ok(())
+    }
+
+    async fn after_save(&self, ctx: &mut WriteCtx<'_, Post>) -> Result<(), HookError> {
+        Event { id: Auto::Unset, name: "saved".into() }.insert_tx(ctx.tx()).await?;
+        let mailer = self.mailer.clone();
+        ctx.after_commit(async move { mailer.send_news().await });
+        Ok(())
+    }
+}
+
+ViewSet::for_model(Post::SCHEMA, &["id", "title"])
+    .write_hooks(PostHooks { mailer })
+    .tenant_router("/api/posts");
+```
+
+```text
+PATCH /api/posts/1 {"title": "New"}
+409 { "error": "conflict", "message": "this post is locked", "status": 409 }
+```
+
+| Método | Cuándo |
+|---|---|
+| `before_save` | el cuerpo pasó todas las comprobaciones, aún no se ha escrito nada |
+| `after_save` | la fila está escrita, pero aún sin confirmar (commit) |
+| `before_delete` / `after_delete` | alrededor de un borrado, suave o no |
+
+Todo ocurre en una sola **transacción**: se guarda todo o no se guarda nada. Si un hook
+devuelve un error, la fila vuelve a ser como era.
+
+| En `ctx` | Da |
+|---|---|
+| `old()` | la fila guardada antes de esta escritura, bloqueada; `None` al crear |
+| `get(Post::title)?` | el valor que guarda esta escritura; `None` si no toca la columna |
+| `set(Post::slug, "hi")?` | guarda otro valor, también en una columna que la API oculta; solo en `before_save` |
+| `tx()` | la transacción, para tus propias consultas |
+| `key()` | la clave primaria; `None` al crear hasta que la fila está escrita |
+| `parts()`, `user_id()`, `is_superuser()` | la petición y el usuario que inició sesión |
+| `after_commit(work)` | trabajo para cuando la fila esté guardada de verdad, como un correo |
+
+Conviene saber:
+
+- **Lo que pones se comprueba otra vez**: las reglas del campo y si quien llama puede
+  enlazar esa clave foránea. Antes del commit la fila debe seguir al alcance de quien
+  llama; si no, la respuesta es un `403`.
+- `set` rechaza una columna que fija un filter backend, una que guarda un secreto, una que
+  solo puede cambiar un superusuario, la del borrado suave, una columna generada y la clave
+  de una fila guardada. Es un fallo del hook, así que es un `500` registrado.
+- Un `ApiError` se envía tal cual. Una consulta fallida es un `500`. Si la base de datos
+  detiene dos escrituras que se esperan entre sí (un **deadlock**), toda la escritura se
+  repite una vez, hooks incluidos; otro conflicto perdido es un `503`.
+- Un hook también se ejecuta cuando un `PATCH` no cambia nada. Una creación masiva ejecuta
+  todos los `before_save`, escribe las filas y ejecuta todos los `after_save`.
+- El trabajo de `after_commit` se descarta si la escritura falla. La respuesta lo espera, y
+  un error en él solo se registra. Dentro de un bloque `atomic` abierto, espera a ese bloque.
+- **Usa `ctx.tx()`, no un pool**, y no hagas llamadas de red lentas en un hook: otras
+  peticiones esperan la fila que tienes. Todos los hooks de una escritura tienen 10 segundos
+  en total; después la respuesta es un `503`. Cámbialo con
+  `.hook_timeout(Duration::from_secs(3))`.
+- Las señales de modelo (`post_save` y las demás) no se disparan en las escrituras de un
+  ViewSet; usa un hook.
+- Con hooks de otro modelo hay un panic al arrancar.
+- `#[derive(ViewSet)]` no tiene hooks; usa el builder.
 
 ---
 

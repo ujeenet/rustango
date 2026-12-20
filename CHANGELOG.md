@@ -32,6 +32,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A serializer per ViewSet action: `list_serializer`, `retrieve_serializer`, `create_serializer` and `update_serializer`, with `serializer` for the rest. A write answers with the retrieve one, and a list loads only the relations it shows. `ViewSet::openapi_schemas("Post")` gives one named schema per shape.
 - `SerializerContext::header`, `query` and `extension` let a `context` method read the request, never its `Authorization` or `Cookie`.
 - `ViewSet::unpaged(max_rows)` sends a short list at once. More rows than that is a `400`, never a list with rows missing.
+- `ViewSet::write_hooks` runs your code before and after each create, update and delete, in the row's transaction: read the old row, change a value, write other rows, stop the write. What a hook stores is checked again, a deadlock repeats the write once, and `ctx.after_commit(..)` runs work once the row is saved. `ViewSet::hook_timeout` sets the time limit, 10 seconds by default.
+- `#[serializer(validate_in = "fn")]`: an async check of a ViewSet's body in the write's transaction, so it can ask the database.
 - `JobCtx::enqueue` queues a follow-up where the job came from: the same queue, and on a tenant worker the same tenant. Inside an `atomic` block on `JobCtx::pool` it joins the block, and a worker wakes after the commit. `pool` is `None` on the in-memory queue.
 - `TenantJobs::on_tenant_ready` runs a hook for each tenant once its job tables are ready, also for one created while the workers run. A failing hook is retried with backoff and holds up no other tenant.
 

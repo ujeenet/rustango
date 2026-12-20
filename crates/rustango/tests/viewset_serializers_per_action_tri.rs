@@ -521,6 +521,24 @@ rustango::two_tenants_test! {
     scenarios: [tenants_render_their_own_rows],
 }
 
+/// A list joins only what it shows: here the joined table is gone.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_list_loads_only_the_relations_it_shows() {
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    setup(&pool).await;
+    let app = shelves().router("/shelves", pool.clone());
+    for sql in ["PRAGMA foreign_keys = OFF", "DROP TABLE vpa_room"] {
+        rustango::sql::raw_execute_pool(sql, Vec::new(), &pool)
+            .await
+            .unwrap();
+    }
+    let (status, v, _) = call("GET /shelves").send(&app).await;
+    assert_eq!(status, 200, "{v}");
+    let (status, _, _) = call("GET /shelves/1").send(&app).await;
+    assert_eq!(status, 500, "the detail does read it");
+}
+
 /// The panic of a mount that must not happen.
 #[cfg(feature = "sqlite")]
 fn refused(vs: impl FnOnce() -> ViewSet) -> String {

@@ -136,6 +136,7 @@ Tout est contrôlé par `#[serializer(...)]` sur chaque champ. L'ensemble comple
 | `many = ChildSer` | initialise `Vec::new()` ; remplir via `set_<field>(&[Child])` | oui | non |
 | `slug = "name"` | clone `model.<source>.value()?.name` | oui | non |
 | `validate = "fn"` | validateur par champ exécuté par `validate(&self)` | s/o | s/o |
+| `validate_in = "fn"` sur la struct | contrôle async de tout le corps dans la transaction de l'écriture ; voir [Validation](#validation) | s/o | s/o |
 
 **Mutuellement exclusifs** (erreurs de compilation si combinés) : `read_only` +
 `write_only` ; `method` + `source` ; `slug` + l'un de `method` / `nested` /
@@ -399,6 +400,46 @@ message texte. Pour la forme `{field: [msgs]}` d'un ViewSet, construire le corps
 Sur une mise à jour partielle (`PATCH`), un ViewSet appelle `validate_patch` à la
 place : les règles de champ ne portent que sur les clés envoyées, et le point
 d'ancrage inter-champs voit la ligne stockée avec ces clés superposées.
+
+**Un contrôle qui interroge la base** — `validate` ne peut pas lancer de requête.
+`validate_in` le peut : c'est une `async fn` exécutée dans la transaction de l'écriture,
+après les contrôles simples.
+
+```rust
+use rustango::api::serializer::ValidateCtx;
+use rustango::http::api_errors::ApiError;
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post, validate_in = "title_is_free")]
+pub struct PostIn { pub title: String }
+
+impl PostIn {
+    async fn title_is_free(&self, ctx: &mut ValidateCtx<'_>) -> Result<(), ApiError> {
+        let mut same = Post::objects().where_(Post::title.eq(self.title.clone()));
+        if let Some(SqlValue::I64(id)) = ctx.key() {
+            same = same.where_(Post::id.ne(*id)); // la ligne elle-même ne compte pas
+        }
+        let found = same.count_on(ctx.tx()).await;
+        match found.map_err(|e| ApiError::internal(e.to_string()))? {
+            0 => Ok(()),
+            _ => Err(ApiError::validation("invalid input")
+                .with_details(serde_json::json!({ "title": ["is already taken"] }))),
+        }
+    }
+}
+```
+
+```text
+POST /api/posts {"title": "Hello"}
+422 { "error": "validation_failed", "details": { "title": ["is already taken"] }, … }
+```
+
+- Il tourne pour la création, la création groupée, PUT et PATCH d'un ViewSet. Sur un PATCH,
+  `self` est la ligne stockée avec les changements envoyés.
+- `ctx.tx()` est la transaction, `ctx.key()` la clé de la ligne modifiée (`None` à la
+  création), et `ctx.parts()`, `ctx.user_id()` et `ctx.is_superuser()` disent qui demande.
+- Gardez aussi la contrainte d'unicité dans la base : deux requêtes peuvent contrôler au
+  même moment, et seule la base voit les deux.
 
 ---
 

@@ -16,6 +16,8 @@ pub(crate) struct SerializerContainerAttrs {
     /// the cross-field method if declared; aggregates all errors into
     /// one `FormErrors`.
     cross_validate: Option<syn::Ident>,
+    /// `#[serializer(validate_in = "fn")]`: an async check in the write's transaction.
+    validate_in: Option<syn::Ident>,
 }
 
 #[derive(Default)]
@@ -97,6 +99,7 @@ pub(crate) fn parse_serializer_container_attrs(
 ) -> syn::Result<SerializerContainerAttrs> {
     let mut model: Option<syn::Path> = None;
     let mut cross_validate: Option<syn::Ident> = None;
+    let mut validate_in: Option<syn::Ident> = None;
     for attr in &input.attrs {
         if !attr.path().is_ident("serializer") {
             continue;
@@ -116,9 +119,14 @@ pub(crate) fn parse_serializer_container_attrs(
                 cross_validate = Some(syn::Ident::new(&s.value(), s.span()));
                 return Ok(());
             }
+            if meta.path.is_ident("validate_in") {
+                let s: LitStr = meta.value()?.parse()?;
+                validate_in = Some(syn::Ident::new(&s.value(), s.span()));
+                return Ok(());
+            }
             Err(meta.error(
                 "unknown serializer container attribute \
-                 (supported: `model`, `validate`)",
+                 (supported: `model`, `validate`, `validate_in`)",
             ))
         })?;
     }
@@ -131,6 +139,7 @@ pub(crate) fn parse_serializer_container_attrs(
     Ok(SerializerContainerAttrs {
         model,
         cross_validate,
+        validate_in,
     })
 }
 
@@ -955,7 +964,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
     let patch_validate_call = if has_run_validations {
         quote! { __merged.__rustango_validate_patch(__obj) }
     } else {
-        quote! { let _ = &__merged; ::core::result::Result::Ok(()) }
+        quote! { let _ = (&__merged, __obj); ::core::result::Result::Ok(()) }
     };
     let patch_validate_helper = if has_run_validations {
         quote! {
@@ -1220,6 +1229,24 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             }
         }
     };
+    let validate_in = container.validate_in.as_ref().map(|method| {
+        quote! {
+            const CHECKS_IN_TX: bool = true;
+
+            fn check_in_tx<'__a>(
+                &'__a self,
+                __ctx: &'__a mut #root::__rt::serializer::ValidateCtx<'_>,
+            ) -> ::std::pin::Pin<::std::boxed::Box<
+                dyn ::core::future::Future<
+                    Output = ::core::result::Result<(), #root::__rt::serializer::HookError>,
+                > + ::core::marker::Send + '__a,
+            >> {
+                ::std::boxed::Box::pin(async move {
+                    self.#method(__ctx).await.map_err(::core::convert::Into::into)
+                })
+            }
+        }
+    });
     let is_shown = |fi: &&FieldInfo| !fi.attrs.write_only && !fi.serde.skip_ser;
     let source_of = |fi: &FieldInfo| {
         fi.attrs
@@ -1385,16 +1412,30 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
                 __stored: &Self::Model,
                 __body: &#root::__rt::serde_json::Value,
             ) -> ::core::result::Result<(), #root::__rt::forms::FormErrors> {
+                let __obj = __body.as_object();
+                let __merged =
+                    <Self as #root::__rt::serializer::ModelSerializer>::merged_with(__stored, __body)?;
+                #patch_validate_call
+            }
+
+            fn merged_with(
+                __stored: &Self::Model,
+                __body: &#root::__rt::serde_json::Value,
+            ) -> ::core::result::Result<Self, #root::__rt::forms::FormErrors> {
+                #[allow(unused_mut)]
                 let mut __errors = #root::__rt::forms::FormErrors::default();
                 let __obj = __body.as_object();
                 #[allow(unused_mut)]
                 let mut __merged = #patch_base;
                 #( #patch_overlays )*
-                if !__errors.is_empty() {
-                    return ::core::result::Result::Err(__errors);
+                if __errors.is_empty() {
+                    ::core::result::Result::Ok(__merged)
+                } else {
+                    ::core::result::Result::Err(__errors)
                 }
-                #patch_validate_call
             }
+
+            #validate_in
 
             #trait_validate_override
         }

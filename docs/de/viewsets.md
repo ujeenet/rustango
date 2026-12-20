@@ -748,6 +748,7 @@ Felder, die Antworten zeigen und Bodies schreiben dürfen. Jede weitere Methode 
 | `pk_param(name)` | Benennt den Pfadparameter der Detail-Routen um (`pk_param_name()` liest ihn zurück). |
 | `openapi_query(bool)` | Beschreibt die `QUERY`-Route im erzeugten OpenAPI-Dokument (braucht OpenAPI-3.2-Tooling). Standardmäßig aus; die Route wird in jedem Fall eingehängt. |
 | `related_filter(fk_field, backend)` | Begrenzt, welche Zielzeilen ein FK im Body nennen darf; jede andere ist ein `422`. |
+| `write_hooks(MyHooks)` / `hook_timeout(limit)` | Führt deinen Code rund um jedes Schreiben aus, in dessen Transaktion ([Beispiel](#eigenen-code-beim-speichern-ausführen-write_hooks)). |
 | `read_only()` | Nur GET. |
 | `allow_anonymous()` | Schreibzugriffe ohne Codenamen sind gewollt; ohne es verweigern sie das Einhängen. |
 | `accept_forms()` | Liest auch urlencoded-Bodies (Standard: nur JSON, sonst `415`). |
@@ -1125,6 +1126,95 @@ ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
 
 Über dem Limit → `429 Too Many Requests` + `Retry-After`. Die Zähler sind pro Prozess;
 der Client-Schlüssel ist die vertrauenswürdige Client-IP (`TrustedRealIp`, sonst der Socket; siehe [security.md](security.md)).
+
+---
+
+## Eigenen Code beim Speichern ausführen: `write_hooks`
+
+Ein **Hook** ist eine Funktion von dir, die das Framework zu einem festen Zeitpunkt
+aufruft. Denk an ein Paket: Du darfst hineinschauen, bevor es zugeht, und danach ein
+Etikett aufkleben. Schreib nur die Zeitpunkte, die du brauchst; die anderen tun nichts.
+
+```rust
+use rustango::api::viewset::{HookError, ViewSet, WriteCtx, WriteHooks};
+use rustango::core::Column as _;
+use rustango::http::api_errors::ApiError;
+
+struct PostHooks { mailer: Mailer }
+
+impl WriteHooks for PostHooks {
+    type Model = Post;
+
+    async fn before_save(&self, ctx: &mut WriteCtx<'_, Post>) -> Result<(), HookError> {
+        if ctx.old().is_some_and(|post| post.locked) {
+            return Err(ApiError::conflict("this post is locked").into());
+        }
+        if let Some(title) = ctx.get(Post::title)? {
+            ctx.set(Post::slug, slugify(&title))?;
+        }
+        Ok(())
+    }
+
+    async fn after_save(&self, ctx: &mut WriteCtx<'_, Post>) -> Result<(), HookError> {
+        Event { id: Auto::Unset, name: "saved".into() }.insert_tx(ctx.tx()).await?;
+        let mailer = self.mailer.clone();
+        ctx.after_commit(async move { mailer.send_news().await });
+        Ok(())
+    }
+}
+
+ViewSet::for_model(Post::SCHEMA, &["id", "title"])
+    .write_hooks(PostHooks { mailer })
+    .tenant_router("/api/posts");
+```
+
+```text
+PATCH /api/posts/1 {"title": "New"}
+409 { "error": "conflict", "message": "this post is locked", "status": 409 }
+```
+
+| Methode | Wann |
+|---|---|
+| `before_save` | der Body hat alle Prüfungen bestanden, noch ist nichts geschrieben |
+| `after_save` | die Zeile ist geschrieben, aber noch nicht committet |
+| `before_delete` / `after_delete` | rund um ein Löschen oder Soft-Delete |
+
+Alles läuft in einer **Transaktion**: Entweder wird alles gespeichert oder nichts. Gibt ein
+Hook einen Fehler zurück, ist die Zeile wieder wie vorher.
+
+| An `ctx` | Liefert |
+|---|---|
+| `old()` | die gespeicherte Zeile vor diesem Schreiben, gesperrt; `None` beim Anlegen |
+| `get(Post::title)?` | den Wert, den dieses Schreiben speichert; `None`, wenn es die Spalte nicht anfasst |
+| `set(Post::slug, "hi")?` | speichert einen anderen Wert, auch in einer Spalte, die die API verbirgt; nur in `before_save` |
+| `tx()` | die Transaktion, für deine eigenen Abfragen |
+| `key()` | den Primärschlüssel; beim Anlegen `None`, bis die Zeile geschrieben ist |
+| `parts()`, `user_id()`, `is_superuser()` | die Anfrage und den angemeldeten Benutzer |
+| `after_commit(work)` | Arbeit für danach, wenn die Zeile wirklich gespeichert ist, etwa eine Mail |
+
+Gut zu wissen:
+
+- **Was du setzt, wird noch einmal geprüft**: die Regeln des Feldes und ob der Aufrufer
+  diesen Fremdschlüssel verknüpfen darf. Vor dem Commit muss die Zeile für den Aufrufer
+  noch erreichbar sein, sonst ist die Antwort ein `403`.
+- `set` verweigert eine Spalte, die ein Filter-Backend setzt, die ein Geheimnis enthält, die
+  nur ein Superuser ändern darf, die Soft-Delete-Spalte, eine generierte Spalte und den
+  Schlüssel einer gespeicherten Zeile. Das ist ein Fehler im Hook, also ein geloggter `500`.
+- Ein `ApiError` wird so gesendet, wie er ist. Eine fehlgeschlagene Abfrage ist ein `500`.
+  Stoppt die Datenbank zwei Schreibvorgänge, die aufeinander warten (ein **Deadlock**), läuft
+  das ganze Schreiben noch einmal, samt Hooks; ein anderer verlorener Konflikt ist ein `503`.
+- Ein Hook läuft auch, wenn ein `PATCH` nichts ändert. Ein Bulk-Create führt erst alle
+  `before_save` aus, schreibt dann die Zeilen und führt dann alle `after_save` aus.
+- `after_commit`-Arbeit entfällt, wenn das Schreiben scheitert. Die Antwort wartet auf sie,
+  und ein Fehler darin wird nur geloggt. In einem offenen `atomic`-Block wartet sie auf ihn.
+- **Nimm `ctx.tx()`, keinen Pool**, und mach im Hook keinen langsamen Netzwerkaufruf: Andere
+  Anfragen warten auf die Zeile, die du hältst. Alle Hooks eines Schreibens haben zusammen
+  10 Sekunden, dann ist die Antwort ein `503`. Ändere das mit
+  `.hook_timeout(Duration::from_secs(3))`.
+- Model-Signale (`post_save` und die anderen) feuern bei ViewSet-Schreibvorgängen nicht; nimm
+  einen Hook.
+- Mit Hooks eines anderen Models gibt es beim Start einen Panic.
+- `#[derive(ViewSet)]` hat keine Hooks; nimm den Builder.
 
 ---
 

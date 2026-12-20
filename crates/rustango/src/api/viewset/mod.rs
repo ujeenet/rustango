@@ -106,14 +106,21 @@
 //! ```
 
 mod envelope;
+mod hooked;
 #[cfg(feature = "openapi")]
 mod openapi;
 mod serializers;
 mod unpaged;
+mod write_hooks;
 
 pub use envelope::Envelope;
+pub(crate) use write_hooks::HookCaller;
+pub use write_hooks::{HookError, WriteCtx, WriteHooks};
 
+use hooked::AppCode;
 use serializers::{Bridged, Guarded, RenderPlan, RenderPlans, Serializers, Shape};
+
+use write_hooks::{Event, Failed};
 
 use crate::auth::access::Need;
 use crate::fk_target::{self, narrow, FkTarget};
@@ -436,6 +443,23 @@ trait SerializerBridge: Send + Sync {
         body: &'a Value,
     ) -> PatchCheck<'a>;
 
+    /// Whether the serializer has a `validate_in` check.
+    fn checks_in_tx(&self) -> bool;
+
+    /// Run that check on `body`, over the row `stored` selects on a PATCH.
+    /// The plain checks passed, so a body that does not parse skips it.
+    fn check_in_tx<'a>(
+        &'a self,
+        tx: &'a mut crate::sql::PoolTx<'static>,
+        on: (
+            &'a axum::http::request::Parts,
+            HookCaller,
+            Option<&'a SqlValue>,
+        ),
+        body: &'a Value,
+        stored: Option<&'a SelectQuery>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), HookError>> + Send + 'a>>;
+
     /// The **model** field names the serializer accepts on write,
     /// with `source` resolved. The write path skips every other
     /// column, so a client cannot set `read_only` or computed fields.
@@ -572,6 +596,42 @@ where
             Ok(models
                 .first()
                 .map_or(Ok(()), |m| S::validate_patch(m, body)))
+        })
+    }
+
+    fn checks_in_tx(&self) -> bool {
+        S::CHECKS_IN_TX
+    }
+
+    fn check_in_tx<'a>(
+        &'a self,
+        tx: &'a mut crate::sql::PoolTx<'static>,
+        (parts, caller, key): (
+            &'a axum::http::request::Parts,
+            HookCaller,
+            Option<&'a SqlValue>,
+        ),
+        body: &'a Value,
+        stored: Option<&'a SelectQuery>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), HookError>> + Send + 'a>> {
+        Box::pin(async move {
+            let row = match stored {
+                None => S::from_writable_json(body)?,
+                Some(q) => {
+                    let found = crate::sql::select_rows_tx_with_related::<S::Model>(q, tx).await?;
+                    let Some(model) = found.first() else {
+                        return Ok(());
+                    };
+                    S::merged_with(model, body)?
+                }
+            };
+            let mut ctx = crate::api::serializer::ValidateCtx {
+                tx,
+                parts,
+                caller,
+                key,
+            };
+            row.check_in_tx(&mut ctx).await
         })
     }
 
@@ -997,6 +1057,8 @@ pub struct ViewSet {
     envelope: Option<Envelope>,
     /// Every row at once, up to this many. See [`ViewSet::unpaged`].
     unpaged: Option<usize>,
+    /// App code run inside each write. See [`ViewSet::write_hooks`].
+    hooked: write_hooks::Hooked,
     /// Deepest row a list may skip to. See [`ViewSet::max_offset`].
     max_offset: usize,
     /// Whether lists run `COUNT(*)`. See [`ViewSet::count`].
@@ -1125,6 +1187,7 @@ impl ViewSet {
             page_size_param: crate::query::list_params::PAGE_SIZE_KEY.to_owned(),
             envelope: None,
             unpaged: None,
+            hooked: write_hooks::Hooked::default(),
             max_offset: DEFAULT_MAX_OFFSET,
             count: true,
             pk_param: "pk".to_owned(),
@@ -1918,6 +1981,7 @@ impl ViewSet {
         self.assert_cursor_is_rendered();
         self.assert_unpaged_alone();
         self.assert_serializers_agree();
+        self.assert_hooks_fit();
         let plans = self.render_plans();
         self.assert_no_credential_fields();
         self.assert_page_size_param_is_free();
@@ -2925,14 +2989,20 @@ fn superuser_only_fields(
     if crate::auth::object_permissions::is_superuser(parts) {
         return Vec::new();
     }
+    superuser_fields(table, write)
+}
+
+/// The admin's superuser-only fields of `table`.
+#[cfg_attr(not(feature = "admin"), allow(unused_variables))]
+fn superuser_fields(table: &str, write: crate::core::WriteKind) -> Vec<&'static str> {
     #[cfg(feature = "admin")]
     {
-        use crate::auth::object_permissions::{superuser_fields, AdminWrite};
+        use crate::auth::object_permissions::AdminWrite;
         let action = match write {
             crate::core::WriteKind::Insert => AdminWrite::Add,
             crate::core::WriteKind::Update => AdminWrite::Change,
         };
-        superuser_fields(table, action)
+        crate::auth::object_permissions::superuser_fields(table, action)
     }
     #[cfg(not(feature = "admin"))]
     Vec::new()
@@ -2989,7 +3059,15 @@ impl WriteSet {
             .filter(|f| !superuser_only.contains(&f.name))
             .filter(|f| !perm_locked.fields.contains(&f.name))
             .collect();
-        let fk_targets = fk_targets(state, parts, &writable);
+        // A hook may set a column the body cannot, so each link it may make is checked.
+        let linked: Vec<_> = match state.vs.hooked.bridge {
+            Some(_) => schema
+                .scalar_fields()
+                .filter(|f| !pinned.iter().any(|(p, _)| p.name == f.name))
+                .collect(),
+            None => writable.clone(),
+        };
+        let fk_targets = fk_targets(state, parts, &linked);
         Ok(Self {
             schema,
             bridge: state.vs.serializers.write(write).cloned(),
@@ -3153,6 +3231,27 @@ impl WriteSet {
         )
     }
 
+    /// The values one body inserts, once the serializer and the field rules
+    /// passed it; `entry` is a bulk index.
+    fn new_values(
+        &self,
+        (form, json, encoding): (&BodyMap, &Value, Encoding),
+        entry: Option<usize>,
+    ) -> Result<Vec<(&'static str, SqlValue)>, Response> {
+        let bridge = self.bridge.as_ref();
+        self.refuse_perm_locked(json)?;
+        serializer_validate(bridge, json, entry)?;
+        // Translate `source`-renamed writable keys (serializer field name →
+        // model column) so the client can POST the serializer field name.
+        let renamed = serializer_input_renamed_form(bridge, form);
+        let form = renamed.as_ref().unwrap_or(form);
+        if self.sends_required_locked(form) {
+            return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
+        }
+        self.insert_values(FormBody { form, encoding })
+            .map_err(|e| e.into_response(bridge, entry))
+    }
+
     /// The INSERT's `(column, value)` list: writable fields from `form`,
     /// the server-stamped timestamps, then the pins.
     fn insert_values(&self, body: FormBody<'_>) -> Result<Vec<(&'static str, SqlValue)>, Refusal> {
@@ -3180,12 +3279,40 @@ impl WriteSet {
         Ok(out)
     }
 
-    /// The UPDATE's `SET` list. Pinned fields are never in it.
-    fn update_assignments(
+    /// The columns no write hook may set, and why.
+    fn locked_for_hooks(&self, kind: crate::core::WriteKind) -> Vec<(&'static str, &'static str)> {
+        let superuser = superuser_fields(self.schema.table, kind);
+        let edit = kind == crate::core::WriteKind::Update;
+        self.schema
+            .scalar_fields()
+            .filter_map(|f| {
+                let why = if self.pinned.iter().any(|(p, _)| p.name == f.name) {
+                    "a filter backend sets it"
+                } else if f.is_credential() {
+                    "it holds a credential"
+                } else if self.schema.soft_delete_column == Some(f.column) {
+                    "only a delete sets it"
+                } else if superuser.contains(&f.name) {
+                    "only a superuser may change it, in the admin"
+                } else if f.generated_as.is_some() {
+                    "the database computes it"
+                } else if edit && f.primary_key {
+                    "the key of a stored row does not change"
+                } else {
+                    return None;
+                };
+                Some((f.column, why))
+            })
+            .collect()
+    }
+
+    /// The values an UPDATE sets, before its timestamps. Pinned fields are
+    /// never in it.
+    fn update_values(
         &self,
         body: FormBody<'_>,
         partial: bool,
-    ) -> Result<Vec<Assignment>, Refusal> {
+    ) -> Result<Vec<(&'static str, SqlValue)>, Refusal> {
         let mut out = Vec::new();
         for field in self.updatable() {
             if partial && !body.form.contains_key(field.name) {
@@ -3198,17 +3325,7 @@ impl WriteSet {
             }
         }
         self.check(&out)?;
-        // An empty body stays "no fields to update", not a bare restamp.
-        if !out.is_empty() {
-            crate::forms::stamp_auto_now(self.schema, &mut out);
-        }
-        Ok(out
-            .into_iter()
-            .map(|(column, v)| Assignment {
-                column,
-                value: v.into(),
-            })
-            .collect())
+        Ok(out)
     }
 
     /// The model's field rules, checked here so a rejection is a 400 (#2529).
@@ -4739,7 +4856,9 @@ async fn handle_create(
         Ok(w) => w,
         Err(resp) => return resp,
     };
+    let app = AppCode::of(&state, &acq, &parts, (Some(&write_set), kind));
     let add_hooks = match WrittenRow::created(&state, &parts) {
+        Ok(h) if app.as_ref().is_some_and(AppCode::has_hooks) => h.after_hooks(&state, &parts),
         Ok(h) => h,
         Err(resp) => return resp,
     };
@@ -4754,13 +4873,17 @@ async fn handle_create(
         .path()
         .to_owned();
     // A JSON array body means a bulk create.
-    let create_body =
-        match extract_create_body(parts, body, Some(body_types(&state, kind)), state.vs.bodies)
-            .await
-        {
-            Ok(b) => b,
-            Err(e) => return e.into_response(),
-        };
+    let create_body = match extract_create_body(
+        &parts,
+        body,
+        Some(body_types(&state, kind)),
+        state.vs.bodies,
+    )
+    .await
+    {
+        Ok(b) => b,
+        Err(e) => return e.into_response(),
+    };
 
     let pk_field = match pk_field_or_500(&state) {
         Ok(f) => f,
@@ -4778,7 +4901,7 @@ async fn handle_create(
             create_one(
                 &state,
                 &mut acq,
-                (&write_set, &add_hooks),
+                (&write_set, &add_hooks, app.as_ref()),
                 (&form, &json, encoding),
                 pk_field,
                 &read_back,
@@ -4822,7 +4945,7 @@ async fn handle_create(
             create_many(
                 &state,
                 &mut acq,
-                (&write_set, &add_hooks),
+                (&write_set, &add_hooks, app.as_ref()),
                 &rows,
                 pk_field,
                 &read_back,
@@ -4832,25 +4955,15 @@ async fn handle_create(
     }
 }
 
-/// Run `INSERT … RETURNING <pk>`, then re-fetch the row by its PK as
-/// JSON per `read_back`, or its key alone when the read-back hides it.
-///
-/// Returns `(StatusCode, message)` so the caller emits the right code:
-/// * `CONFLICT` on a duplicate key, `BAD_REQUEST` on another constraint
-///   violation or a bad value — see [`write_failure`].
-/// * `INTERNAL_SERVER_ERROR` when the re-fetch errors.
-///
-/// `columns` and `values` come from an earlier `collect_values`, so
-/// the inbound shape is already validated.
-async fn insert_and_fetch_one(
-    state: &Arc<ViewSetState>,
+/// Run `INSERT … RETURNING <pk>`; `Err` carries the code and message of the
+/// answer, per [`write_failure`].
+async fn insert_one(
+    state: &ViewSetState,
     acq: &mut AcquiredConn,
     (add_hooks, claims): (&WrittenRow, &RoutingClaims),
     (columns, values): (Vec<&'static str>, Vec<SqlValue>),
     pk_field: &'static crate::core::FieldSchema,
-    fields: &[&'static crate::core::FieldSchema],
-    read_back: &ReadBack,
-) -> Result<(SqlValue, Value), (StatusCode, String)> {
+) -> Result<SqlValue, (StatusCode, String)> {
     let query = InsertQuery {
         model: state.vs.schema,
         columns,
@@ -4867,19 +4980,7 @@ async fn insert_and_fetch_one(
             .map_err(|e| write_failure("viewset::create", &e))?
     };
     wrote(state);
-    fetch_by_pk_scoped(state, acq, pk_field, pk_val.clone(), fields, read_back)
-        .await
-        .map(|row| {
-            // Outside a global scope or filter backend: echo the key alone.
-            let row = row.unwrap_or_else(|| key_only(pk_field, &pk_val));
-            (pk_val, row)
-        })
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                crate::error::body::client_error_body("viewset::create::read_back", &e, false),
-            )
-        })
+    Ok(pk_val)
 }
 
 /// The re-check of a row a write made or changed, inside the write's
@@ -4928,6 +5029,20 @@ impl WrittenRow {
             scope,
             action,
         }
+    }
+
+    /// With hooks, the written row must also stay inside every filter
+    /// backend: app code may have moved it.
+    fn after_hooks(mut self, state: &ViewSetState, parts: &axum::http::request::Parts) -> Self {
+        let no_params = HashMap::new();
+        for backend in &state.vs.filter_backends {
+            self.scope
+                .extend(backend.filter_with(parts, &no_params, state.vs.schema));
+        }
+        if !self.scope.is_empty() {
+            self.parts = Some(parts.clone());
+        }
+        self
     }
 
     fn on_rows(&self) -> bool {
@@ -5176,7 +5291,7 @@ fn write_failure(context: &str, e: &crate::sql::ExecError) -> (StatusCode, Strin
 async fn create_one(
     state: &Arc<ViewSetState>,
     acq: &mut AcquiredConn,
-    (write_set, add_hooks): (&WriteSet, &WrittenRow),
+    (write_set, add_hooks, app): (&WriteSet, &WrittenRow, Option<&AppCode<'_>>),
     (form, json, encoding): (&BodyMap, &Value, Encoding),
     pk_field: &'static crate::core::FieldSchema,
     read_back: &ReadBack,
@@ -5189,51 +5304,55 @@ async fn create_one(
     if let Err(resp) = write_set.refuse_strict(state, form, crate::core::WriteKind::Insert) {
         return resp;
     }
-    if let Err(resp) = serializer_validate(bridge, json, None) {
-        return resp;
-    }
-    // Translate `source`-renamed writable keys (serializer field name →
-    // model column) so the client can POST the serializer field name.
-    let renamed = serializer_input_renamed_form(bridge, form);
-    let form = renamed.as_ref().unwrap_or(form);
-    if write_set.sends_required_locked(form) {
-        return json_error(StatusCode::FORBIDDEN, "forbidden");
-    }
-    let body = FormBody { form, encoding };
-    let mut collected = match write_set.insert_values(body) {
+    let mut collected = match write_set.new_values((form, json, encoding), None) {
         Ok(v) => v,
-        Err(e) => return e.into_response(bridge, None),
-    };
-    let claims = match RoutingClaims::of(state.vs.schema.table, &mut collected, false) {
-        Ok(c) => c,
         Err(resp) => return resp,
     };
-    match write_set
-        .check_fk_targets(acq, None, &collected, None)
-        .await
-    {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => return e.into_response(bridge, None),
-        Err(e) => return json_server_error("viewset::create::fk", &e),
-    }
-    let fields = state.effective_fields();
-    let row = collected.into_iter().unzip();
-    let hooks = (add_hooks, &claims);
-    match insert_and_fetch_one(state, acq, hooks, row, pk_field, &fields, read_back).await {
-        Ok((pk, obj)) => {
-            let mut resp = state.vs.success(StatusCode::CREATED, obj);
-            let location = format!(
-                "{}/{}",
-                collection.trim_end_matches('/'),
-                crate::http::url_codec::url_encode(&pk.to_display_string())
-            );
-            if let Ok(v) = axum::http::HeaderValue::from_str(&location) {
-                resp.headers_mut().insert(header::LOCATION, v);
-            }
-            resp
+    let pk = if let Some(app) = app {
+        let rows = [hooked::NewRow {
+            json,
+            values: collected,
+        }];
+        let checks = (write_set, add_hooks);
+        match hooked::save_new(state, acq, app, checks, (&rows, false), pk_field).await {
+            Ok(mut pks) => pks.remove(0),
+            Err(resp) => return resp,
         }
-        Err((code, msg)) => json_error(code, &msg),
+    } else {
+        let claims = match RoutingClaims::of(state.vs.schema.table, &mut collected, false) {
+            Ok(c) => c,
+            Err(resp) => return resp,
+        };
+        match write_set
+            .check_fk_targets(acq, None, &collected, None)
+            .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return e.into_response(bridge, None),
+            Err(e) => return json_server_error("viewset::create::fk", &e),
+        }
+        let row = collected.into_iter().unzip();
+        match insert_one(state, acq, (add_hooks, &claims), row, pk_field).await {
+            Ok(pk) => pk,
+            Err((code, msg)) => return json_error(code, &msg),
+        }
+    };
+    let fields = state.effective_fields();
+    let obj = match fetch_by_pk_scoped(state, acq, pk_field, pk.clone(), &fields, read_back).await {
+        // Outside a global scope or filter backend: echo the key alone.
+        Ok(row) => row.unwrap_or_else(|| key_only(pk_field, &pk)),
+        Err(e) => return json_server_error("viewset::create::read_back", &e),
+    };
+    let mut resp = state.vs.success(StatusCode::CREATED, obj);
+    let location = format!(
+        "{}/{}",
+        collection.trim_end_matches('/'),
+        crate::http::url_codec::url_encode(&pk.to_display_string())
+    );
+    if let Ok(v) = axum::http::HeaderValue::from_str(&location) {
+        resp.headers_mut().insert(header::LOCATION, v);
     }
+    resp
 }
 
 /// Bulk create from a JSON array body.
@@ -5249,7 +5368,7 @@ async fn create_one(
 async fn create_many(
     state: &Arc<ViewSetState>,
     acq: &mut AcquiredConn,
-    (write_set, add_hooks): (&WriteSet, &WrittenRow),
+    (write_set, add_hooks, app): (&WriteSet, &WrittenRow, Option<&AppCode<'_>>),
     rows: &[(BodyMap, Value)],
     pk_field: &'static crate::core::FieldSchema,
     read_back: &ReadBack,
@@ -5283,34 +5402,31 @@ async fn create_many(
         );
     }
     let bridge = write_set.bridge.as_ref();
+    let mut collected = Vec::with_capacity(rows.len());
+    for (i, (row, json)) in rows.iter().enumerate() {
+        // A bulk body is always JSON.
+        match write_set.new_values((row, json, Encoding::Json), Some(i)) {
+            Ok(values) => collected.push(hooked::NewRow { json, values }),
+            Err(resp) => return resp,
+        }
+    }
+    let fields = state.effective_fields();
+    if let Some(app) = app {
+        let checks = (write_set, add_hooks);
+        let pks =
+            match hooked::save_new(state, acq, app, checks, (&collected, true), pk_field).await {
+                Ok(pks) => pks,
+                Err(resp) => return resp,
+            };
+        return created_many(state, acq, pk_field, pks, &fields, read_back).await;
+    }
     let mut prepared: Vec<(Vec<(&'static str, SqlValue)>, RoutingClaims)> =
         Vec::with_capacity(rows.len());
-    for (i, (row, json)) in rows.iter().enumerate() {
-        if let Err(resp) = write_set.refuse_perm_locked(json) {
-            return resp;
-        }
-        if let Err(resp) = serializer_validate(bridge, json, Some(i)) {
-            return resp;
-        }
-        let renamed = serializer_input_renamed_form(bridge, row);
-        let row = renamed.as_ref().unwrap_or(row);
-        if write_set.sends_required_locked(row) {
-            return json_error(StatusCode::FORBIDDEN, "forbidden");
-        }
-        // A bulk body is always JSON.
-        let body = FormBody {
-            form: row,
-            encoding: Encoding::Json,
-        };
-        let mut collected = match write_set.insert_values(body) {
-            Ok(v) => v,
-            Err(e) => return e.into_response(bridge, Some(i)),
-        };
-        let claims = match RoutingClaims::of(state.vs.schema.table, &mut collected, false) {
-            Ok(c) => c,
+    for hooked::NewRow { mut values, .. } in collected {
+        match RoutingClaims::of(state.vs.schema.table, &mut values, false) {
+            Ok(claims) => prepared.push((values, claims)),
             Err(resp) => return resp,
-        };
-        prepared.push((collected, claims));
+        }
     }
     // One read per FK target for the whole batch, not one per row.
     let writes: Vec<_> = prepared
@@ -5352,7 +5468,6 @@ async fn create_many(
     // caller is told the batch failed, five rows exist, and nothing in
     // the response says which. Those constraints are exactly the class
     // validation cannot decide up front.
-    let fields = state.effective_fields();
     // A claim MySQL broke with a deadlock: the whole batch is retried once.
     let mut retry = prepared.iter().any(|(_, c)| c.any());
     let (tx, pks) = 'attempt: loop {
@@ -5431,11 +5546,20 @@ async fn create_many(
     }
     wrote(state);
 
-    // Read the rows back after the commit. They have to be committed to
-    // be visible here — `acq` is the pool, not the transaction — and
-    // atomicity is a property of the writes, which is the part that was
-    // missing.
-    match fetch_many_by_pk_scoped(state, acq, pk_field, pks, &fields, read_back).await {
+    created_many(state, acq, pk_field, pks, &fields, read_back).await
+}
+
+/// The 201 of a bulk create. The rows are read after the commit: `acq` is
+/// the pool, which cannot see an open transaction.
+async fn created_many(
+    state: &ViewSetState,
+    acq: &mut AcquiredConn,
+    pk_field: &'static crate::core::FieldSchema,
+    pks: Vec<SqlValue>,
+    fields: &[&'static crate::core::FieldSchema],
+    read_back: &ReadBack,
+) -> Response {
+    match fetch_many_by_pk_scoped(state, acq, pk_field, pks, fields, read_back).await {
         Ok(created) => state.vs.success(StatusCode::CREATED, Value::Array(created)),
         Err(e) => json_server_error("viewset::bulk_create::read_back", &e),
     }
@@ -5525,7 +5649,6 @@ async fn update_inner(
         Ok(w) => w,
         Err(resp) => return resp,
     };
-    let bridge = write_set.bridge.as_ref();
 
     let pk_field = match pk_field_or_500(&state) {
         Ok(f) => f,
@@ -5538,205 +5661,304 @@ async fn update_inner(
     // The body is in memory before the transaction opens: a slow upload
     // must not hold the write lock. Its errors still answer after the gate.
     let buffered = read_capped(&parts, body).await;
-    // The row, read before the body is parsed: hidden is a 404 before any
-    // field or FK check can answer. Locked in the UPDATE's transaction, so
-    // the hooks judge the row the write changes. A model audited
-    // only on a pool is read and updated unlocked, rather than lose its
-    // audit entry, and only when it has no row to re-check.
-    let rechecks = state.vs.hooks.update_rechecks(state.vs.schema.table);
-    let mut locked = match crate::orm::audit::TxUpdate::for_model(state.vs.schema, rechecks) {
-        Ok(Some(u)) => match crate::sql::write_tx(&acq.pool).await {
-            Ok(tx) => Some((u, tx)),
-            Err(e) => return json_server_error("viewset::update::begin", &e),
-        },
-        Ok(None) => None,
-        Err(e) => {
-            let (status, msg) = write_failure("viewset::update", &e);
-            return json_error(status, &msg);
-        }
+    let app = AppCode::of(&state, &acq, &parts, (Some(&write_set), kind));
+    let edit = Edit {
+        state: &state,
+        parts: &parts,
+        buffered: &buffered,
+        partial,
+        write_set: &write_set,
+        scope: &scope,
+        item: (pk_field, &pk_val),
+        app: app.as_ref(),
     };
-    let item = (pk_field, &pk_val);
-    let read = (
-        &scope[..],
-        ItemRead::Always(locked.as_mut().map(|(_, tx)| &mut **tx)),
-    );
-    if let Err(resp) = gate_item(&state, &mut acq, &parts, item, read, Some("change")).await {
-        return resp;
-    }
-    let written_row = WrittenRow::edited(&state, &parts);
-    let body = match buffered {
-        Ok(bytes) => Body::from(bytes),
-        Err(e) => return e.into_response(),
-    };
-
-    let (form, json) =
-        match extract_form_body(parts, body, Some(body_types(&state, kind)), state.vs.bodies).await
-        {
-            Ok(b) => b,
-            Err(e) => return e.into_response(),
+    let mut retry = app.is_some() && !crate::sql::in_atomic(&acq.pool);
+    let edited = loop {
+        // Locked in the UPDATE's transaction, so the hooks judge the row the
+        // write changes. A model audited only on a pool is read and updated
+        // unlocked, rather than lose its audit entry, and only when it has
+        // no row to re-check.
+        let rechecks = app.is_some() || state.vs.hooks.update_rechecks(state.vs.schema.table);
+        let recorder = match crate::orm::audit::TxUpdate::for_model(state.vs.schema, rechecks) {
+            Ok(r) => r,
+            Err(e) => {
+                let (status, msg) = write_failure("viewset::update", &e);
+                return json_error(status, &msg);
+            }
         };
-    let encoding = if json.is_some() {
-        Encoding::Json
-    } else {
-        Encoding::Form
-    };
-    let json = write_json(&state, kind, &form, json);
-    if let Err(resp) = write_set.refuse_perm_locked(&json) {
-        return resp;
-    }
-    if let Err(resp) = write_set.refuse_strict(&state, &form, crate::core::WriteKind::Update) {
-        return resp;
-    }
-
-    // PATCH checks only the sent fields, over the stored row.
-    let validated = match bridge {
-        Some(bridge) if partial => {
-            let mut q = SelectQuery::by_pk(state.vs.schema, pk_field.column, pk_val.clone());
-            q.where_clause = narrow(q.where_clause, scope.clone());
-            q.lock_mode = Some(crate::core::LockMode {
-                silent_on_sqlite: true,
-                ..crate::core::LockMode::default()
-            });
-            let body = write_set.patch_body(bridge.as_ref(), &json);
-            let checked = match locked.as_mut() {
-                Some((_, tx)) => bridge.validate_patch(tx, &q, &body).await,
-                None => match crate::sql::write_tx(&acq.pool).await {
-                    Ok(mut tx) => bridge.validate_patch(&mut tx, &q, &body).await,
-                    Err(e) => return json_server_error("viewset::update::begin", &e),
-                },
-            };
-            match checked {
-                Ok(r) => r.map_err(|errs| json_form_errors(&errs)),
-                Err(e) => return json_server_error("viewset::update::validate", &e),
-            }
-        }
-        _ => serializer_validate(bridge, &json, None),
-    };
-    if let Err(resp) = validated {
-        return resp;
-    }
-
-    // Translate `source`-renamed writable keys (serializer field name →
-    // model column) before the per-column update loop reads the form.
-    let renamed = serializer_input_renamed_form(bridge, &form);
-    let form = renamed.as_ref().unwrap_or(&form);
-
-    let body = FormBody { form, encoding };
-    let mut assignments = match write_set.update_assignments(body, partial) {
-        Ok(a) => a,
-        Err(e) => return e.into_response(bridge, None),
-    };
-    let mut written: Vec<(&'static str, SqlValue)> = assignments
-        .iter()
-        .filter_map(|a| match &a.value {
-            crate::core::Expr::Literal(v) => Some((a.column, v.clone())),
-            _ => None,
-        })
-        .collect();
-    let claims = match RoutingClaims::of(state.vs.schema.table, &mut written, true) {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    // Stored as claimed: a host matches the `Host` header byte for byte.
-    for a in &mut assignments {
-        if let crate::core::Expr::Literal(v) = &mut a.value {
-            if let Some((_, claimed)) = written.iter().find(|(c, _)| *c == a.column) {
-                v.clone_from(claimed);
-            }
-        }
-    }
-    let tx = locked.as_mut().map(|(_, tx)| &mut **tx);
-    let stored = Some((pk_field, &pk_val));
-    match write_set
-        .check_fk_targets(&mut acq, tx, &written, stored)
-        .await
-    {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => return e.into_response(bridge, None),
-        Err(e) => return json_server_error("viewset::update::fk", &e),
-    }
-
-    if assignments.is_empty() {
-        // Only locked fields: answer as an update that changed nothing.
-        if write_set.sends_locked(form) {
-            // Nothing was written: release the row lock so the read-back can join a block.
-            drop(locked.take());
-            let fields = state.effective_fields();
-            return match fetch_by_pk_scoped(&state, &mut acq, pk_field, pk_val, &fields, &read_back)
-                .await
-            {
-                Ok(Some(obj)) => state.vs.success(StatusCode::OK, obj),
-                Ok(None) => json_error(StatusCode::NOT_FOUND, "not found"),
-                Err(e) => json_server_error("viewset::update::read_back", &e),
-            };
-        }
-        return json_error(StatusCode::BAD_REQUEST, "no fields to update");
-    }
-
-    let query = UpdateQuery {
-        model: state.vs.schema,
-        set: assignments,
-        where_clause: narrow(
-            WhereExpr::Predicate(Filter {
-                column: pk_field.column,
-                op: Op::Eq,
-                value: pk_val.clone(),
-            }),
-            scope.clone(),
-        ),
-    };
-
-    let updated = match locked.as_mut() {
-        Some((u, tx)) => match u.run(tx, &query, pk_val.clone()).await {
-            Ok(0) => Ok(0),
-            // A write may not move the row out of the scopes or the "view" hook.
-            Ok(n) => match written_row
-                .admit(tx, state.vs.schema, pk_field, pk_val.clone())
-                .await
-            {
-                Ok(false) => Err((StatusCode::FORBIDDEN, "forbidden".to_owned())),
-                Err(e) => Err(write_failure("viewset::update::scope", &e)),
-                Ok(true) => match claims.claim_in(tx, &pk_val).await {
-                    Ok(()) => Ok(n),
-                    Err(e) => Err(e.into_failure("viewset::update")),
-                },
+        let mut tx = match recorder {
+            Some(_) => match crate::sql::write_tx(&acq.pool).await {
+                Ok(tx) => Some(tx),
+                Err(e) => {
+                    return Failed::read(app.is_some(), "viewset::update::begin", &e)
+                        .into_response();
+                }
             },
-            Err(e) => Err(write_failure("viewset::update", &e)),
-        },
-        // No transaction to claim in: refuse rather than skip it.
-        None if claims.any() => Err(write_failure(
-            "viewset::update",
-            &crate::sql::ExecError::AuditUnsupported {
-                table: state.vs.schema.table,
-                reason: "a claimed update needs an in-transaction audit",
-            },
-        )),
-        None => acq
-            .update(&query)
-            .await
-            .map_err(|e| write_failure("viewset::update", &e)),
-    };
-    match updated {
-        // Nothing matched: either no such row, or one this principal is
-        // scoped out of. Both are a 404 — see `handle_retrieve`.
-        Ok(0) => return json_error(StatusCode::NOT_FOUND, "not found"),
-        Ok(_) => {}
-        Err((status, msg)) => return json_error(status, &msg),
-    }
-    if let Some((_, tx)) = locked {
-        if let Err(e) = tx.commit().await {
-            return json_server_error("viewset::update::commit", &e);
+            None => None,
+        };
+        let mut after = Vec::new();
+        let locked = recorder.zip(tx.as_mut().map(|tx| &mut **tx));
+        let failed = match edit.attempt(&mut acq, locked, &mut after).await {
+            Ok(edited) => {
+                // With no hook, an edit that wrote nothing just releases the row lock.
+                let keep = edited == Edited::Written || app.is_some();
+                if let Some(tx) = tx.filter(|_| keep) {
+                    if let Err(e) = crate::sql::commit_then(&acq.pool, tx, after).await {
+                        return match app {
+                            Some(_) => {
+                                Failed::write("viewset::update::commit", &e, None).into_response()
+                            }
+                            None => json_server_error("viewset::update::commit", &e),
+                        };
+                    }
+                }
+                break edited;
+            }
+            Err(failed) => failed,
+        };
+        match tx {
+            Some(tx) if app.is_some() => {
+                if let Err(resp) = hooked::give_up(tx, failed, &mut retry).await {
+                    return resp;
+                }
+            }
+            _ => return failed.into_response(),
         }
+    };
+    if edited == Edited::Written {
+        wrote(&state);
     }
-    wrote(&state);
 
-    // The UPDATE committed; a row a filter backend or global scope hides answers 204.
     let fields = state.effective_fields();
     match fetch_by_pk_scoped(&state, &mut acq, pk_field, pk_val, &fields, &read_back).await {
         Ok(Some(obj)) => state.vs.success(StatusCode::OK, obj),
-        Ok(None) => no_content(),
+        // The UPDATE committed; a row a filter backend or global scope hides answers 204.
+        Ok(None) if edited == Edited::Written => no_content(),
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "not found"),
         Err(e) => json_server_error("viewset::update::read_back", &e),
     }
+}
+
+/// How an update attempt that did not fail ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edited {
+    Written,
+    /// Nothing to store: answer with the row as it is.
+    Unchanged,
+}
+
+/// One PUT or PATCH, ready to run in a transaction, again if need be.
+struct Edit<'a> {
+    state: &'a ViewSetState,
+    parts: &'a axum::http::request::Parts,
+    buffered: &'a Result<axum::body::Bytes, BodyError>,
+    partial: bool,
+    write_set: &'a WriteSet,
+    scope: &'a [WhereExpr],
+    item: (&'static crate::core::FieldSchema, &'a SqlValue),
+    app: Option<&'a AppCode<'a>>,
+}
+
+impl Edit<'_> {
+    async fn attempt(
+        &self,
+        acq: &mut AcquiredConn,
+        mut locked: Option<(
+            crate::orm::audit::TxUpdate,
+            &mut crate::sql::PoolTx<'static>,
+        )>,
+        after: &mut Vec<crate::sql::AfterCommit>,
+    ) -> Result<Edited, Failed> {
+        let (state, write_set, partial) = (self.state, self.write_set, self.partial);
+        let (pk_field, pk_val) = self.item;
+        let (schema, hooked) = (state.vs.schema, self.app.is_some());
+        let kind = crate::core::WriteKind::Update;
+        let bridge = write_set.bridge.as_ref();
+        // The row, read before the body is parsed: hidden is a 404 before any
+        // field or FK check can answer.
+        let read = (
+            self.scope,
+            ItemRead::Always(locked.as_mut().map(|(_, tx)| &mut **tx)),
+        );
+        gate_item(state, acq, self.parts, self.item, read, Some("change")).await?;
+
+        let bytes = self
+            .buffered
+            .clone()
+            .map_err(|e| Failed::Answer(e.into_response()))?;
+        let types = Some(body_types(state, kind));
+        let (form, json) = extract_form_body(self.parts, Body::from(bytes), types, state.vs.bodies)
+            .await
+            .map_err(|e| Failed::Answer(e.into_response()))?;
+        let encoding = if json.is_some() {
+            Encoding::Json
+        } else {
+            Encoding::Form
+        };
+        let json = write_json(state, kind, &form, json);
+        write_set.refuse_perm_locked(&json)?;
+        write_set.refuse_strict(state, &form, kind)?;
+
+        let mut stored_row = SelectQuery::by_pk(schema, pk_field.column, pk_val.clone());
+        stored_row.where_clause = narrow(stored_row.where_clause, self.scope.to_vec());
+        stored_row.lock_mode = Some(crate::core::LockMode {
+            silent_on_sqlite: true,
+            ..crate::core::LockMode::default()
+        });
+        // PATCH checks only the sent fields, over the stored row.
+        let checked_body = match bridge {
+            Some(bridge) if partial => {
+                let body = write_set.patch_body(bridge.as_ref(), &json);
+                let checked = match locked.as_mut() {
+                    Some((_, tx)) => bridge.validate_patch(tx, &stored_row, &body).await,
+                    None => match crate::sql::write_tx(&acq.pool).await {
+                        Ok(mut tx) => bridge.validate_patch(&mut tx, &stored_row, &body).await,
+                        Err(e) => return Err(Failed::read(hooked, "viewset::update::begin", &e)),
+                    },
+                };
+                checked
+                    .map_err(|e| Failed::read(hooked, "viewset::update::validate", &e))?
+                    .map_err(|errs| json_form_errors(&errs))?;
+                body
+            }
+            _ => {
+                serializer_validate(bridge, &json, None)?;
+                json
+            }
+        };
+        let mut budget = self.app.map(AppCode::budget);
+        if let (Some(app), Some(budget), Some((_, tx))) = (self.app, &mut budget, &mut locked) {
+            let over = partial.then_some(&stored_row);
+            app.check(budget, tx, Some(pk_val), &checked_body, over)
+                .await?;
+        }
+
+        // Translate `source`-renamed writable keys (serializer field name →
+        // model column) before the per-column update loop reads the form.
+        let renamed = serializer_input_renamed_form(bridge, &form);
+        let form = renamed.as_ref().unwrap_or(&form);
+
+        let body = FormBody { form, encoding };
+        let mut written = write_set
+            .update_values(body, partial)
+            .map_err(|e| e.into_response(bridge, None))?;
+        let app = self.app.filter(|app| app.has_hooks());
+        let mut old = None;
+        if let (Some(app), Some(budget), Some((_, tx))) = (app, &mut budget, &mut locked) {
+            old = app.load(tx, &stored_row).await?;
+            let row = (old.as_deref(), Some(pk_val));
+            let on = (&mut **tx, &mut *after);
+            app.hook(Event::BeforeSave, budget, on, row, &mut written)
+                .await?;
+            // What a hook set passes the same rules as what the client sent.
+            write_set
+                .check(&written)
+                .map_err(|e| e.into_response(bridge, None))?;
+        }
+        // Stored as claimed: a host matches the `Host` header byte for byte.
+        let claims = RoutingClaims::of(schema.table, &mut written, true)?;
+        let tx = locked.as_mut().map(|(_, tx)| &mut **tx);
+        write_set
+            .check_fk_targets(acq, tx, &written, Some((pk_field, pk_val)))
+            .await
+            .map_err(|e| Failed::read(hooked, "viewset::update::fk", &e))?
+            .map_err(|e| e.into_response(bridge, None))?;
+
+        let unchanged = written.is_empty();
+        if unchanged && app.is_none() {
+            // Only locked fields: answer as an update that changed nothing.
+            if write_set.sends_locked(form) {
+                return Ok(Edited::Unchanged);
+            }
+            return Err(json_error(StatusCode::BAD_REQUEST, "no fields to update").into());
+        }
+        let edited = if unchanged {
+            Edited::Unchanged
+        } else {
+            Edited::Written
+        };
+
+        let mut set = written.clone();
+        if !unchanged {
+            crate::forms::stamp_auto_now(schema, &mut set);
+        }
+        let query = UpdateQuery {
+            model: schema,
+            set: set
+                .into_iter()
+                .map(|(column, v)| Assignment {
+                    column,
+                    value: v.into(),
+                })
+                .collect(),
+            where_clause: narrow(
+                WhereExpr::Predicate(Filter {
+                    column: pk_field.column,
+                    op: Op::Eq,
+                    value: pk_val.clone(),
+                }),
+                self.scope.to_vec(),
+            ),
+        };
+
+        let Some((recorder, tx)) = locked else {
+            // No transaction to claim in: refuse rather than skip it.
+            if claims.any() {
+                let e = crate::sql::ExecError::AuditUnsupported {
+                    table: schema.table,
+                    reason: "a claimed update needs an in-transaction audit",
+                };
+                return Err(Failed::write("viewset::update", &e, None));
+            }
+            let n = acq
+                .update(&query)
+                .await
+                .map_err(|e| Failed::write("viewset::update", &e, None))?;
+            return found(n).map(|()| edited);
+        };
+        if !unchanged {
+            let n = recorder
+                .run(tx, &query, pk_val.clone())
+                .await
+                .map_err(|e| Failed::write("viewset::update", &e, None))?;
+            found(n)?;
+        }
+        let mut written_row = WrittenRow::edited(state, self.parts);
+        let admit = async |tx: &mut crate::sql::PoolTx<'static>, row: &WrittenRow| {
+            // A write may not move the row out of the scopes or the "view" hook.
+            match row.admit(tx, schema, pk_field, pk_val.clone()).await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(json_error(StatusCode::FORBIDDEN, "forbidden").into()),
+                Err(e) => Err(Failed::write("viewset::update::scope", &e, None)),
+            }
+        };
+        if app.is_none() {
+            admit(tx, &written_row).await?;
+        }
+        claims
+            .claim_in(tx, pk_val)
+            .await
+            .map_err(|e| e.into_failed("viewset::update", None))?;
+        if let (Some(app), Some(budget)) = (app, &mut budget) {
+            let row = (old.as_deref(), Some(pk_val));
+            let on = (&mut *tx, after);
+            app.hook(Event::AfterSave, budget, on, row, &mut written)
+                .await?;
+            // Last, so nothing the app did can move the row out of reach.
+            written_row = written_row.after_hooks(state, self.parts);
+            admit(tx, &written_row).await?;
+        }
+        Ok(edited)
+    }
+}
+
+/// Nothing matched: either no such row, or one this principal is
+/// scoped out of. Both are a 404 — see `handle_retrieve`.
+fn found(n: u64) -> Result<(), Failed> {
+    if n == 0 {
+        return Err(json_error(StatusCode::NOT_FOUND, "not found").into());
+    }
+    Ok(())
 }
 
 async fn handle_destroy(
@@ -5770,70 +5992,132 @@ async fn handle_destroy(
             Err(refused) => return perm_refusal(refused, &parts),
         },
     };
-    let mut tx = match crate::sql::write_tx(&acq.pool).await {
-        Ok(tx) => tx,
-        Err(e) => return json_server_error("viewset::destroy::begin", &e),
+    let app = AppCode::of(&state, &acq, &parts, (None, crate::core::WriteKind::Update));
+    let removal = Removal {
+        state: &state,
+        parts: &parts,
+        scope: &scope,
+        item: (pk_field, &pk_val),
+        denied: &denied,
+        app: app.as_ref(),
     };
-    let item = (pk_field, &pk_val);
-    let read = (&scope[..], ItemRead::Always(Some(&mut tx)));
-    if let Err(resp) = gate_item(&state, &mut acq, &parts, item, read, Some("delete")).await {
-        return resp;
+    let mut retry = app.is_some() && !crate::sql::in_atomic(&acq.pool);
+    loop {
+        let mut tx = match crate::sql::write_tx(&acq.pool).await {
+            Ok(tx) => tx,
+            Err(e) => {
+                return Failed::read(app.is_some(), "viewset::destroy::begin", &e).into_response()
+            }
+        };
+        let mut after = Vec::new();
+        let failed = match removal.attempt(&mut acq, &mut tx, &mut after).await {
+            Ok(()) => match crate::sql::commit_then(&acq.pool, tx, after).await {
+                Ok(()) => {
+                    wrote(&state);
+                    return no_content();
+                }
+                Err(e) => return destroy_failure(app.is_some(), &e).into_response(),
+            },
+            Err(failed) => failed,
+        };
+        if app.is_none() {
+            return failed.into_response();
+        }
+        if let Err(resp) = hooked::give_up(tx, failed, &mut retry).await {
+            return resp;
+        }
     }
-    let by_pk = WhereExpr::Predicate(Filter {
-        column: pk_field.column,
-        op: Op::Eq,
-        value: pk_val.clone(),
-    });
-    let row = narrow(by_pk.clone(), scope.clone());
-    // A soft-delete model stamps its column, as the admin does (#1998).
-    let stamp = schema.soft_delete_column.map(|col| {
-        let mut query = crate::orm::soft_delete::__mark_query(
-            schema,
-            col,
-            pk_field.column,
-            pk_val.clone(),
-            Some(chrono::Utc::now()),
-        );
-        query.where_clause = narrow(query.where_clause, scope.clone());
-        query
-    });
-    if stamp.is_none() {
-        let at = (&parts, state.vs.hooks);
-        let refusal = crate::auth::object_permissions::cascade::cascade_refusal(
-            &mut tx,
-            at,
-            schema,
-            row.clone(),
-            &denied,
-        );
-        match refusal.await {
-            Ok(None) => {}
-            Ok(Some((table, how))) => {
+}
+
+/// Rows still pointing at it are the client's conflict, not a 500.
+fn destroy_failure(hooked: bool, e: &crate::sql::ExecError) -> Failed {
+    if e.is_still_referenced() {
+        tracing::warn!(target: "rustango::viewset", error = %e, "destroy refused");
+        return json_error(StatusCode::CONFLICT, crate::sql::STILL_REFERENCED).into();
+    }
+    Failed::read(hooked, "viewset::destroy", e)
+}
+
+/// One DELETE, ready to run in a transaction, again if need be.
+struct Removal<'a> {
+    state: &'a ViewSetState,
+    parts: &'a axum::http::request::Parts,
+    scope: &'a [WhereExpr],
+    item: (&'static crate::core::FieldSchema, &'a SqlValue),
+    denied: &'a [(
+        &'static str,
+        crate::auth::object_permissions::cascade::Cascaded,
+    )],
+    app: Option<&'a AppCode<'a>>,
+}
+
+impl Removal<'_> {
+    async fn attempt(
+        &self,
+        acq: &mut AcquiredConn,
+        tx: &mut crate::sql::PoolTx<'static>,
+        after: &mut Vec<crate::sql::AfterCommit>,
+    ) -> Result<(), Failed> {
+        let (schema, parts) = (self.state.vs.schema, self.parts);
+        let (pk_field, pk_val) = self.item;
+        let read = (self.scope, ItemRead::Always(Some(&mut *tx)));
+        gate_item(self.state, acq, parts, self.item, read, Some("delete")).await?;
+        let by_pk = WhereExpr::Predicate(Filter {
+            column: pk_field.column,
+            op: Op::Eq,
+            value: pk_val.clone(),
+        });
+        let row = narrow(by_pk.clone(), self.scope.to_vec());
+        let mut app = self.app.map(|app| (app, app.budget()));
+        let (mut old, mut no_values) = (None, Vec::new());
+        if let Some((app, budget)) = &mut app {
+            let mut q = SelectQuery::new(schema);
+            q.where_clause = row.clone();
+            old = app.load(tx, &q).await?;
+            let at = (old.as_deref(), Some(pk_val));
+            let on = (&mut *tx, &mut *after);
+            app.hook(Event::BeforeDelete, budget, on, at, &mut no_values)
+                .await?;
+        }
+        // A soft-delete model stamps its column, as the admin does (#1998).
+        let stamp = schema.soft_delete_column.map(|col| {
+            let mut query = crate::orm::soft_delete::__mark_query(
+                schema,
+                col,
+                pk_field.column,
+                pk_val.clone(),
+                Some(chrono::Utc::now()),
+            );
+            query.where_clause = narrow(query.where_clause, self.scope.to_vec());
+            query
+        });
+        if stamp.is_none() {
+            let refusal = crate::auth::object_permissions::cascade::cascade_refusal(
+                tx,
+                (parts, self.state.vs.hooks),
+                schema,
+                row.clone(),
+                self.denied,
+            );
+            let refused = refusal
+                .await
+                .map_err(|e| Failed::read(self.app.is_some(), "viewset::destroy::cascade", &e))?;
+            if let Some((table, how)) = refused {
                 let msg =
                     crate::auth::object_permissions::cascade::refusal_message(table, how.perm());
-                return json_error(StatusCode::FORBIDDEN, &msg);
+                return Err(json_error(StatusCode::FORBIDDEN, &msg).into());
             }
-            Err(e) => return json_server_error("viewset::destroy::cascade", &e),
         }
-    }
-    let deleted =
-        crate::orm::audit::remove_rows_tx(&mut tx, schema, (row, by_pk), stamp.as_ref()).await;
-    let deleted = match deleted {
-        Ok(n) if n > 0 => tx.commit().await.map(|()| n).map_err(Into::into),
-        other => other,
-    };
-    match deleted {
-        Ok(0) => json_error(StatusCode::NOT_FOUND, "not found"),
-        Ok(_) => {
-            wrote(&state);
-            no_content()
+        let n = crate::orm::audit::remove_rows_tx(tx, schema, (row, by_pk), stamp.as_ref())
+            .await
+            .map_err(|e| destroy_failure(self.app.is_some(), &e))?;
+        found(n)?;
+        if let Some((app, budget)) = &mut app {
+            let at = (old.as_deref(), Some(pk_val));
+            app.hook(Event::AfterDelete, budget, (tx, after), at, &mut no_values)
+                .await?;
         }
-        // Rows still pointing at it: the client's conflict, not a 500.
-        Err(e) if e.is_still_referenced() => {
-            tracing::warn!(target: "rustango::viewset", error = %e, "destroy refused");
-            json_error(StatusCode::CONFLICT, crate::sql::STILL_REFERENCED)
-        }
-        Err(e) => json_server_error("viewset::destroy", &e),
+        Ok(())
     }
 }
 
@@ -5995,6 +6279,7 @@ async fn render_single(
 
 /// Why a write body was refused: over a size cap (413), a type the
 /// ViewSet does not read (415) or unreadable (400).
+#[derive(Clone)]
 pub(crate) enum BodyError {
     TooLarge,
     UnsupportedMediaType(Bodies),
@@ -6033,12 +6318,12 @@ impl BodyError {
 /// Extract form data from both `application/x-www-form-urlencoded` and
 /// `application/json` request bodies.
 async fn extract_form_body(
-    parts: axum::http::request::Parts,
+    parts: &axum::http::request::Parts,
     body: Body,
     typed: Option<BodyTypes>,
     bodies: Bodies,
 ) -> Result<(BodyMap, Option<Value>), BodyError> {
-    match extract_create_body(parts, body, typed, bodies).await? {
+    match extract_create_body(&parts, body, typed, bodies).await? {
         CreateBody::Single(form, json) => Ok((form, json)),
         CreateBody::Bulk(_) => Err("expected a JSON object; got an array".into()),
     }
@@ -6088,7 +6373,7 @@ async fn read_capped(
 }
 
 pub(crate) async fn extract_create_body(
-    parts: axum::http::request::Parts,
+    parts: &axum::http::request::Parts,
     body: Body,
     typed: Option<BodyTypes>,
     bodies: Bodies,
@@ -6105,7 +6390,7 @@ pub(crate) async fn extract_create_body(
         _ => return Err(BodyError::UnsupportedMediaType(bodies)),
     };
 
-    let bytes = read_capped(&parts, body).await?;
+    let bytes = read_capped(parts, body).await?;
 
     if json {
         let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
@@ -6305,7 +6590,7 @@ mod body_tests {
     #[tokio::test]
     async fn an_over_cap_body_is_413() {
         let body = Body::new(http_body_util::Limited::new(Body::from("[1,2,3,4]"), 4));
-        let Err(err) = extract_create_body(json_parts(), body, None, Bodies::Json).await else {
+        let Err(err) = extract_create_body(&json_parts(), body, None, Bodies::Json).await else {
             panic!("an over-cap body was accepted");
         };
         assert!(matches!(err, BodyError::TooLarge));
@@ -6324,7 +6609,7 @@ mod body_tests {
                 "/",
                 axum::routing::post(|req: axum::extract::Request| async move {
                     let (parts, body) = req.into_parts();
-                    match extract_create_body(parts, body, None, Bodies::Json).await {
+                    match extract_create_body(&parts, body, None, Bodies::Json).await {
                         Ok(_) => StatusCode::CREATED,
                         Err(e) => e.into_response().status(),
                     }
@@ -6372,7 +6657,7 @@ mod body_tests {
     #[tokio::test]
     async fn a_malformed_body_is_still_400() {
         let Err(err) =
-            extract_create_body(json_parts(), Body::from("{not json"), None, Bodies::Json).await
+            extract_create_body(&json_parts(), Body::from("{not json"), None, Bodies::Json).await
         else {
             panic!("malformed JSON was accepted");
         };
@@ -6386,7 +6671,7 @@ mod body_tests {
             req = req.header("content-type", ct);
         }
         let parts = req.body(()).unwrap().into_parts().0;
-        match extract_create_body(parts, Body::from(body), None, bodies).await {
+        match extract_create_body(&parts, Body::from(body), None, bodies).await {
             Ok(_) => 200,
             Err(e) => e.into_response().status().as_u16(),
         }
@@ -6439,7 +6724,8 @@ mod body_tests {
             .unwrap()
             .into_parts()
             .0;
-        let Err(err) = extract_create_body(parts, Body::from("x"), None, Bodies::Json).await else {
+        let Err(err) = extract_create_body(&parts, Body::from("x"), None, Bodies::Json).await
+        else {
             panic!("text/plain was read");
         };
         let resp = err.into_response();

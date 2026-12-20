@@ -134,6 +134,7 @@ Todo se controla con `#[serializer(...)]` en cada campo. El conjunto completo:
 | `many = ChildSer` | inicializa `Vec::new()`; rellena vía `set_<field>(&[Child])` | sí | no |
 | `slug = "name"` | clona `model.<source>.value()?.name` | sí | no |
 | `validate = "fn"` | validador por campo ejecutado por `validate(&self)` | n/a | n/a |
+| `validate_in = "fn"` en la struct | comprobación async de todo el cuerpo en la transacción de la escritura; ver [Validación](#validación) | n/a | n/a |
 
 **Mutuamente excluyentes** (errores de compilación si se combinan): `read_only` +
 `write_only`; `method` + `source`; `slug` + cualquiera de `method` / `nested` /
@@ -392,6 +393,46 @@ mismo a partir de `.fields()` y `.non_field()`.
 En una actualización parcial (`PATCH`), un ViewSet llama a `validate_patch` en su
 lugar: las reglas de campo solo corren sobre las claves que envía el cuerpo, y el
 enganche entre campos ve la fila guardada con esas claves encima.
+
+**Una comprobación que pregunta a la base de datos** — `validate` no puede ejecutar una
+consulta. `validate_in` sí: es una `async fn` que se ejecuta en la transacción de la
+escritura, después de pasar las comprobaciones simples.
+
+```rust
+use rustango::api::serializer::ValidateCtx;
+use rustango::http::api_errors::ApiError;
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post, validate_in = "title_is_free")]
+pub struct PostIn { pub title: String }
+
+impl PostIn {
+    async fn title_is_free(&self, ctx: &mut ValidateCtx<'_>) -> Result<(), ApiError> {
+        let mut same = Post::objects().where_(Post::title.eq(self.title.clone()));
+        if let Some(SqlValue::I64(id)) = ctx.key() {
+            same = same.where_(Post::id.ne(*id)); // la propia fila no cuenta
+        }
+        let found = same.count_on(ctx.tx()).await;
+        match found.map_err(|e| ApiError::internal(e.to_string()))? {
+            0 => Ok(()),
+            _ => Err(ApiError::validation("invalid input")
+                .with_details(serde_json::json!({ "title": ["is already taken"] }))),
+        }
+    }
+}
+```
+
+```text
+POST /api/posts {"title": "Hello"}
+422 { "error": "validation_failed", "details": { "title": ["is already taken"] }, … }
+```
+
+- Se ejecuta al crear, al crear en masa, en PUT y en PATCH de un ViewSet. En un PATCH, `self`
+  es la fila guardada con los cambios enviados.
+- `ctx.tx()` es la transacción, `ctx.key()` la clave de la fila cambiada (`None` al crear), y
+  `ctx.parts()`, `ctx.user_id()` y `ctx.is_superuser()` dicen quién pregunta.
+- Mantén también la restricción de unicidad en la base de datos: dos peticiones pueden
+  comprobar a la vez, y solo la base de datos ve las dos.
 
 ---
 

@@ -140,9 +140,17 @@
 mod guards;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 mod request;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+mod validate_in;
 
+/// For the derive: what a `validate_in` check ends with.
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+#[doc(hidden)]
+pub use crate::api::viewset::HookError;
 #[doc(hidden)]
 pub use guards::FieldGuards;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+pub use validate_in::ValidateCtx;
 
 use serde_json::Value;
 
@@ -632,6 +640,37 @@ pub trait ModelSerializer: serde::Serialize + Sized {
     fn validate_patch(stored: &Self::Model, body: &Value) -> Result<(), crate::forms::FormErrors> {
         let _ = stored;
         Self::from_writable_json(body)?.validate()
+    }
+
+    /// Whether the serializer has a container `validate_in` check.
+    #[doc(hidden)]
+    const CHECKS_IN_TX: bool = false;
+
+    /// The `stored` row with the keys of `body` over it, as a PATCH saves it.
+    ///
+    /// # Errors
+    /// A `FormErrors` naming every field that failed to parse.
+    #[doc(hidden)]
+    fn merged_with(stored: &Self::Model, body: &Value) -> Result<Self, crate::forms::FormErrors> {
+        let _ = stored;
+        Self::from_writable_json(body)
+    }
+
+    /// Run the `validate_in` check in the write's transaction.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    #[doc(hidden)]
+    fn check_in_tx<'a>(
+        &'a self,
+        ctx: &'a mut ValidateCtx<'_>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<(), crate::api::viewset::HookError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        let _ = ctx;
+        Box::pin(async { Ok(()) })
     }
 
     /// Run the serializer's validators. The macro overrides this when

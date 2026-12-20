@@ -137,6 +137,7 @@ Satz:
 | `many = ChildSer` | initialisiert `Vec::new()`; füllt via `set_<field>(&[Child])` | ja | nein |
 | `slug = "name"` | klont `model.<source>.value()?.name` | ja | nein |
 | `validate = "fn"` | Validator pro Feld, ausgeführt von `validate(&self)` | n. v. | n. v. |
+| `validate_in = "fn"` an der Struct | async-Prüfung des ganzen Bodys in der Transaktion des Schreibens; siehe [Validierung](#validierung) | n. v. | n. v. |
 
 **Gegenseitig ausschließend** (Compile-Fehler bei Kombination): `read_only` +
 `write_only`; `method` + `source`; `slug` + eines von `method` / `nested` /
@@ -406,6 +407,46 @@ Bei einem Teil-Update (`PATCH`) ruft ein ViewSet stattdessen `validate_patch`
 auf: Feldregeln laufen nur auf den Schlüsseln, die der Body sendet, und der
 feldübergreifende Hook sieht die gespeicherte Zeile mit diesen Schlüsseln
 darübergelegt.
+
+**Eine Prüfung, die die Datenbank fragt** — `validate` kann keine Abfrage ausführen.
+`validate_in` kann es: eine `async fn`, die in der Transaktion des Schreibens läuft, nachdem
+die einfachen Prüfungen bestanden sind.
+
+```rust
+use rustango::api::serializer::ValidateCtx;
+use rustango::http::api_errors::ApiError;
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post, validate_in = "title_is_free")]
+pub struct PostIn { pub title: String }
+
+impl PostIn {
+    async fn title_is_free(&self, ctx: &mut ValidateCtx<'_>) -> Result<(), ApiError> {
+        let mut same = Post::objects().where_(Post::title.eq(self.title.clone()));
+        if let Some(SqlValue::I64(id)) = ctx.key() {
+            same = same.where_(Post::id.ne(*id)); // die Zeile selbst zählt nicht
+        }
+        let found = same.count_on(ctx.tx()).await;
+        match found.map_err(|e| ApiError::internal(e.to_string()))? {
+            0 => Ok(()),
+            _ => Err(ApiError::validation("invalid input")
+                .with_details(serde_json::json!({ "title": ["is already taken"] }))),
+        }
+    }
+}
+```
+
+```text
+POST /api/posts {"title": "Hello"}
+422 { "error": "validation_failed", "details": { "title": ["is already taken"] }, … }
+```
+
+- Sie läuft bei Create, Bulk-Create, PUT und PATCH eines ViewSets. Bei einem PATCH ist `self`
+  die gespeicherte Zeile mit den gesendeten Änderungen.
+- `ctx.tx()` ist die Transaktion, `ctx.key()` der Schlüssel der geänderten Zeile (`None` beim
+  Anlegen), und `ctx.parts()`, `ctx.user_id()` und `ctx.is_superuser()` sagen, wer fragt.
+- Behalte auch den Unique-Constraint in der Datenbank: Zwei Anfragen können im selben Moment
+  prüfen, und nur die Datenbank sieht beide.
 
 ---
 

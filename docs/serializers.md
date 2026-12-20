@@ -131,6 +131,7 @@ Everything is controlled by `#[serializer(...)]` on each field. The full set:
 | `many = ChildSer` | inits `Vec::new()`; fill via `set_<field>(&[Child])` | yes | no |
 | `slug = "name"` | clones `model.<source>.value()?.name` | yes | no |
 | `validate = "fn"` | per-field validator run by `validate(&self)` | n/a | n/a |
+| `validate_in = "fn"` on the struct | async check of the whole body in the write's transaction; see [Validation](#validation) | n/a | n/a |
 
 **Mutually exclusive** (compile errors if combined): `read_only` + `write_only`;
 `method` + `source`; `slug` + any of `method` / `nested` / `many`.
@@ -387,6 +388,45 @@ answers `422`, but with the errors as one text message. For the
 On a partial update (`PATCH`) a ViewSet calls `validate_patch` instead: field
 rules run only on the keys the body sends, and the cross-field hook sees the
 stored row with those keys laid over it.
+
+**A check that asks the database** — `validate` cannot run a query. `validate_in` can: it
+is an `async fn` that runs in the write's transaction, after the plain checks passed.
+
+```rust
+use rustango::api::serializer::ValidateCtx;
+use rustango::http::api_errors::ApiError;
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post, validate_in = "title_is_free")]
+pub struct PostIn { pub title: String }
+
+impl PostIn {
+    async fn title_is_free(&self, ctx: &mut ValidateCtx<'_>) -> Result<(), ApiError> {
+        let mut same = Post::objects().where_(Post::title.eq(self.title.clone()));
+        if let Some(SqlValue::I64(id)) = ctx.key() {
+            same = same.where_(Post::id.ne(*id)); // the row itself does not count
+        }
+        let found = same.count_on(ctx.tx()).await;
+        match found.map_err(|e| ApiError::internal(e.to_string()))? {
+            0 => Ok(()),
+            _ => Err(ApiError::validation("invalid input")
+                .with_details(serde_json::json!({ "title": ["is already taken"] }))),
+        }
+    }
+}
+```
+
+```text
+POST /api/posts {"title": "Hello"}
+422 { "error": "validation_failed", "details": { "title": ["is already taken"] }, … }
+```
+
+- It runs for create, bulk create, PUT and PATCH of a ViewSet. On a PATCH, `self` is the
+  stored row with the sent changes.
+- `ctx.tx()` is the transaction, `ctx.key()` the changed row's key (`None` on a create),
+  and `ctx.parts()`, `ctx.user_id()` and `ctx.is_superuser()` tell who asks.
+- Keep the unique constraint in the database too: two requests may check at the same
+  moment, and only the database sees both.
 
 ---
 

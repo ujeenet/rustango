@@ -758,6 +758,8 @@ pub use atomic::{
     AtomicOptions, AtomicTx, Isolation, RetryOptions, TxGuard, TxSetting,
 };
 pub(crate) use atomic::{caught, in_block};
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+pub(crate) use atomic::{commit_then, AfterCommit};
 
 // `&Pool` dispatch. The `_pool` functions below take a [`Pool`],
 // compile SQL through `pool.dialect()` and run it on the matching

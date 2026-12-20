@@ -1806,6 +1806,7 @@ jobs:
           binary(=viewset_response_shape_tri) |
           binary(=viewset_plain_pinned_tri) |
           binary(=viewset_serializers_per_action_tri) |
+          binary(=viewset_write_hooks_tri) |
           binary(=viewset_serializer_patch_tri) |
           binary(=viewset_acting_subject_tri) |
           binary(=unique_together_validator_tri) |

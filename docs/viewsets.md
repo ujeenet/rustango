@@ -738,6 +738,7 @@ fields responses render and bodies may write. Every other method returns `Self`:
 | `pk_param(name)` | Rename the path parameter used for detail routes (`pk_param_name()` reads it back). |
 | `openapi_query(bool)` | Describe the `QUERY` route in the generated OpenAPI document (needs OpenAPI 3.2 tooling). Off by default; the route is mounted either way. |
 | `related_filter(fk_field, backend)` | Limit which target rows a body's FK may name; any other is a `422`. |
+| `write_hooks(MyHooks)` / `hook_timeout(limit)` | Run your code around each write, in its transaction ([example](#run-your-own-code-when-a-row-is-saved-write_hooks)). |
 | `read_only()` | GET-only. |
 | `allow_anonymous()` | Writes without codenames are intended; without it they refuse to mount. |
 | `accept_forms()` | Also read urlencoded write bodies (default: JSON only, else `415`). |
@@ -1135,6 +1136,93 @@ ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
 Over-limit → `429 Too Many Requests` + `Retry-After`. Counters are per-process;
 the client key is the trusted client IP (`TrustedRealIp`, else the socket; see [security.md](security.md)).
 Under `tenant_router` each tenant has its own budgets.
+
+---
+
+## Run your own code when a row is saved: `write_hooks`
+
+A **hook** is a function of yours that the framework calls at a fixed moment. Think of
+a parcel: you may look inside before the box is closed, and stick a label on after.
+Write the moments you need; the others do nothing.
+
+```rust
+use rustango::api::viewset::{HookError, ViewSet, WriteCtx, WriteHooks};
+use rustango::core::Column as _;
+use rustango::http::api_errors::ApiError;
+
+struct PostHooks { mailer: Mailer }
+
+impl WriteHooks for PostHooks {
+    type Model = Post;
+
+    async fn before_save(&self, ctx: &mut WriteCtx<'_, Post>) -> Result<(), HookError> {
+        if ctx.old().is_some_and(|post| post.locked) {
+            return Err(ApiError::conflict("this post is locked").into());
+        }
+        if let Some(title) = ctx.get(Post::title)? {
+            ctx.set(Post::slug, slugify(&title))?;
+        }
+        Ok(())
+    }
+
+    async fn after_save(&self, ctx: &mut WriteCtx<'_, Post>) -> Result<(), HookError> {
+        Event { id: Auto::Unset, name: "saved".into() }.insert_tx(ctx.tx()).await?;
+        let mailer = self.mailer.clone();
+        ctx.after_commit(async move { mailer.send_news().await });
+        Ok(())
+    }
+}
+
+ViewSet::for_model(Post::SCHEMA, &["id", "title"])
+    .write_hooks(PostHooks { mailer })
+    .tenant_router("/api/posts");
+```
+
+```text
+PATCH /api/posts/1 {"title": "New"}
+409 { "error": "conflict", "message": "this post is locked", "status": 409 }
+```
+
+| Method | When |
+|---|---|
+| `before_save` | the body passed every check, nothing is written yet |
+| `after_save` | the row is written, not yet committed |
+| `before_delete` / `after_delete` | around a delete or a soft delete |
+
+Everything happens in one **transaction**: all of it is saved, or none of it. If a hook
+returns an error, the row goes back to what it was.
+
+| On `ctx` | Gives |
+|---|---|
+| `old()` | the stored row before this write, locked; `None` on a create |
+| `get(Post::title)?` | the value this write stores; `None` when it leaves the column alone |
+| `set(Post::slug, "hi")?` | stores another value, also in a column the API hides; `before_save` only |
+| `tx()` | the transaction, for your own queries |
+| `key()` | the primary key; `None` on a create until the row is written |
+| `parts()`, `user_id()`, `is_superuser()` | the request and the signed-in user |
+| `after_commit(work)` | work for once the row is really saved, such as a mail |
+
+Good to know:
+
+- **What you set is checked again**: the field's rules, and whether the caller may link
+  that foreign key. Before the commit the row must still be one the caller may reach,
+  else the answer is a `403`.
+- `set` refuses a column that a filter backend sets, that holds a credential, that only
+  a superuser may change, the soft-delete column, a generated column and the key of a
+  stored row. That is a mistake in the hook, so it is a logged `500`.
+- An `ApiError` is sent as it is. A failed query is a `500`. If the database stops two
+  writes that wait for each other (a **deadlock**), the whole write runs once more, hooks
+  included; another lost conflict is a `503`.
+- A hook runs also when a `PATCH` changes nothing. A bulk create runs every
+  `before_save`, then writes the rows, then runs every `after_save`.
+- `after_commit` work is dropped when the write fails. The answer waits for it, and an
+  error in it is only logged. Inside an open `atomic` block it waits for that block.
+- **Use `ctx.tx()`, not a pool**, and make no slow network call in a hook: other requests
+  wait for the row you hold. All hooks of one write have 10 seconds together, then the
+  answer is a `503`. Change it with `.hook_timeout(Duration::from_secs(3))`.
+- Model signals (`post_save` and the others) do not fire for ViewSet writes; use a hook.
+- With hooks of another model, the router panics at startup.
+- `#[derive(ViewSet)]` has no hooks; use the builder.
 
 ---
 
