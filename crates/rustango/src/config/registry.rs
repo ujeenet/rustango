@@ -163,6 +163,12 @@ pub(crate) const KEYS: &[Key] = &[
     key("cache.redis_command_timeout_ms", CACHE),
     key("jobs.backend", JOBS),
     key("jobs.concurrency", JOBS),
+    Key {
+        path: "workers.probe_addr",
+        reader: F,
+        secret: false,
+        env: &["RUSTANGO_PROBE_ADDR"],
+    },
     key("mail.backend", MAIL),
     key("mail.smtp_host", MAIL),
     key("mail.smtp_port", MAIL),

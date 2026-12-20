@@ -1649,7 +1649,7 @@ impl<DB: TenantDb> Builder<DB> {
         })
     }
 
-    /// `run-workers`: no listener. Wait for the fleet when `wait` names the
+    /// `run-workers`: no listener but the probes, when `probe_addr` is set. Wait for the fleet when `wait` names the
     /// migrations dir, start the tenant workers and the app's queue, hold
     /// until a stop signal, then stop them.
     ///
@@ -1659,17 +1659,20 @@ impl<DB: TenantDb> Builder<DB> {
     pub(crate) fn run_workers(
         self,
         wait: Option<(std::path::PathBuf, crate::tenancy::migrate_v2::FleetOptions)>,
+        probe_addr: Option<String>,
     ) -> BoxFut<'static, Result<(), Box<dyn std::error::Error>>> {
-        Box::pin(self.run_workers_inner(wait))
+        Box::pin(self.run_workers_inner(wait, probe_addr))
     }
 
     #[cfg(feature = "manage")]
     async fn run_workers_inner(
         mut self,
         wait: Option<(std::path::PathBuf, crate::tenancy::migrate_v2::FleetOptions)>,
+        probe_addr: Option<String>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let on_signal = crate::server::shutdown::StopOnSignal::listen();
         let stop = on_signal.flag();
+        let probes = crate::manage::workers::Probes::bind(probe_addr.as_deref()).await?;
         crate::tenancy::boot_checks_read_only(self.pools.as_ref()).await?;
         if let Some((dir, fleet)) = wait {
             self.fleet = fleet;
@@ -1679,9 +1682,10 @@ impl<DB: TenantDb> Builder<DB> {
         if let Some((registry, _)) = self.migrator.take() {
             registry.close().await;
         }
+        let registry = self.pools.registry_pool();
         let jobs = self.pending_jobs();
         let served = jobs.start(Router::new()).await?.1;
-        crate::manage::workers::run_until_stopped(&stop, served.shutdown()).await;
+        crate::manage::workers::run_until_stopped(&stop, probes, registry, served.shutdown()).await;
         Ok(())
     }
 

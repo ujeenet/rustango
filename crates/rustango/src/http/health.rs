@@ -13,8 +13,9 @@
 //!
 //! ## Endpoints
 //!
-//! - **`GET /health`** always returns `200 OK`. It only shows that
-//!   the process is alive.
+//! - **`GET /health`** returns `200 OK`. It only shows that the process
+//!   is alive. With [`HealthRouter::live_check`] it returns `503` once
+//!   your check says no.
 //! - **`GET /ready`** pings the database with `SELECT 1` and runs any
 //!   probes you added. It returns `200 OK` only if all of them pass,
 //!   and `503` otherwise. When every pool connection is busy within
@@ -107,7 +108,14 @@ pub struct HealthRouter {
     show_errors: bool,
     /// How long one `/ready` answer is reused. See [`Self::ready_cache`].
     ready_cache: Duration,
+    /// Asked by `/health`; `None` is always alive.
+    live: Option<LiveFn>,
+    /// Leave the per-check map out of the `/ready` body.
+    status_only: bool,
 }
+
+/// Whether the process still does its work. See [`HealthRouter::live_check`].
+type LiveFn = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// One `/ready` answer and when it was made.
 type ReadyAnswer = Option<(Instant, StatusCode, Value)>;
@@ -124,6 +132,8 @@ struct HealthState {
     ready_cache: Duration,
     /// Held while the checks run, so concurrent probes share one run.
     last_ready: Arc<tokio::sync::Mutex<ReadyAnswer>>,
+    live: Option<LiveFn>,
+    status_only: bool,
 }
 
 /// How long a passed ping lets a fully busy pool count as up.
@@ -142,7 +152,26 @@ impl HealthRouter {
             include_db_probe: true,
             show_errors: false,
             ready_cache: Duration::from_secs(1),
+            live: None,
+            status_only: false,
         }
+    }
+
+    /// Make `/health` answer `503` while `alive` returns `false`, so the
+    /// orchestrator restarts a process that answers but no longer works.
+    /// It runs on every probe: read a flag or a clock, no I/O. Never ask a
+    /// database here, or one outage restarts every replica.
+    #[must_use]
+    pub fn live_check(mut self, alive: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.live = Some(Arc::new(alive));
+        self
+    }
+
+    /// Answer `/ready` with the overall status only: no check names.
+    #[cfg_attr(not(feature = "manage"), allow(dead_code))]
+    pub(crate) fn status_only(mut self) -> Self {
+        self.status_only = true;
+        self
     }
 
     /// Reuse one `/ready` answer for `d` (default 1 second), so a flood of
@@ -306,6 +335,8 @@ impl HealthRouter {
             last_ping_ok: Arc::default(),
             ready_cache: self.ready_cache,
             last_ready: Arc::default(),
+            live: self.live,
+            status_only: self.status_only,
         };
         Router::new()
             .route(PROBE_PATHS[0], get(handle_live))
@@ -346,8 +377,13 @@ pub fn health_router(pool: impl Into<Pool>) -> Router {
     HealthRouter::new(pool).into_router()
 }
 
-async fn handle_live() -> Response {
-    (StatusCode::OK, Json(json!({"status": "ok"}))).into_response()
+async fn handle_live(State(state): State<HealthState>) -> Response {
+    let (code, status) = if state.live.as_ref().is_none_or(|alive| alive()) {
+        (StatusCode::OK, "ok")
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, "error")
+    };
+    (code, Json(json!({ "status": status }))).into_response()
 }
 
 async fn handle_ready(State(state): State<HealthState>) -> Response {
@@ -408,10 +444,10 @@ async fn run_ready(state: &HealthState) -> (StatusCode, Value) {
         }
     }
 
-    let body = json!({
-        "status": if all_ok { "ok" } else { "error" },
-        "checks": Value::Object(checks),
-    });
+    let mut body = json!({ "status": if all_ok { "ok" } else { "error" } });
+    if !state.status_only {
+        body["checks"] = Value::Object(checks);
+    }
     let status = if all_ok {
         StatusCode::OK
     } else {

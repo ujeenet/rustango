@@ -1201,8 +1201,8 @@ Un Job les lit dans sa `podFailurePolicy` : voir [Déployer sur Kubernetes](depl
 
 Lance ce qu'enregistrent `Cli::jobs` et `Cli::scheduler` (base unique) ou `Cli::tenant_jobs` (tenancy), sans
 écouteur HTTP. Il attend les migrations comme `[migrate] boot = "wait"` (moteur v2 ;
-`"off"` saute l'attente), ne les applique jamais et s'arrête sur SIGTERM. Il ne
-prend pas d'options. Voir [Tâches](jobs.md#run-workers-le-même-binaire-sans-http).
+`"off"` saute l'attente), ne les applique jamais et s'arrête sur SIGTERM.
+`--probe-addr <addr>` y répond à `/health` et `/ready`, pour Kubernetes. Voir [Tâches](jobs.md#run-workers-le-même-binaire-sans-http).
 
 ```bash
 cargo run -- run-workers

@@ -460,9 +460,9 @@ lancer seulement ceux-ci :
 cargo run -- run-workers
 ```
 
-Il ne prend pas d'options. Il ne migre jamais : il attend que la base (sous
+Il ne migre jamais : il attend que la base (sous
 tenancy, le registre et chaque tenant) ait chaque migration de ce binaire, puis
-démarre la file et le planificateur, sans ouvrir de port. Il faut un projet en
+démarre la file et le planificateur, sans ouvrir de port, sauf si vous demandez des [sondes](#sondes-pour-run-workers). Il faut un projet en
 moteur v2 ; en moteur v1, ou pour ne pas attendre, posez `[migrate] boot = "off"`.
 `[migrate] database_url` sert à l'attente comme au démarrage. Les hooks `seed` et
 `before_serve` ne s'exécutent pas. Il journalise `workers running` chaque minute
@@ -489,6 +489,41 @@ Cli::new()
 pool serait celui du registre. Le `every` du planificateur compte depuis le
 démarrage de chaque processus ; lancez donc un seul pod `run-workers` pour lui, ou
 protégez la tâche avec `once_per_period`.
+
+#### Sondes pour `run-workers`
+
+Une *sonde* est une petite question HTTP que Kubernetes pose sans cesse à votre
+pod : « es-tu vivant ? » et « es-tu prêt ? ». Un worker n'a pas de serveur web :
+par défaut, rien ne répond. Donnez-lui une adresse, et il répond à ces deux
+questions, et à rien d'autre :
+
+```bash
+cargo run -- run-workers --probe-addr 0.0.0.0:8081
+curl -i http://127.0.0.1:8081/ready
+```
+
+```yaml
+livenessProbe:
+  httpGet: { path: /health, port: 8081 }
+  periodSeconds: 10
+readinessProbe:
+  httpGet: { path: /ready, port: 8081 }
+  periodSeconds: 5
+```
+
+| Chemin | Réponse |
+|---|---|
+| `/health` | 200 dès le démarrage du processus, même pendant une longue attente des migrations. 503 quand la boucle principale de `run-workers` n'a pas bougé depuis 30 secondes. Kubernetes redémarre alors le pod. |
+| `/ready` | 503 pendant l'attente des migrations et pendant l'arrêt. 200 quand les workers tournent et que la base répond (en tenancy : le registre). |
+
+`/health` surveille le processus, pas vos tâches : une tâche lente ne la fait pas
+échouer, une base en panne non plus. Un redémarrage ne réparerait pas cela.
+
+L'adresse vient de `--probe-addr`, puis de la variable `RUSTANGO_PROBE_ADDR`,
+puis de `probe_addr` sous `[workers]` dans le fichier de réglages. Si le port est
+pris, le processus s'arrête tout de suite et le dit. Les réponses contiennent
+seulement un statut, sans noms ni erreurs. Gardez quand même ce port à
+l'intérieur de votre cluster.
 
 ### Un processus worker dédié (production)
 

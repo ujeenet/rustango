@@ -455,9 +455,9 @@ ejecutar solo eso:
 cargo run -- run-workers
 ```
 
-No acepta opciones. Nunca migra: espera a que la base (con tenancy, el registro
+Nunca migra: espera a que la base (con tenancy, el registro
 y cada tenant) tenga cada migración de este binario, luego arranca la cola y el
-planificador, sin abrir ningún puerto. Necesita un proyecto con motor v2; con el
+planificador, sin abrir ningún puerto salvo que pidas [sondas](#sondas-para-run-workers). Necesita un proyecto con motor v2; con el
 motor v1, o para no esperar, fija `[migrate] boot = "off"`.
 `[migrate] database_url` se usa para la espera como en el arranque. Los hooks `seed` y
 `before_serve` no se ejecutan. Registra `workers running` cada minuto en
@@ -484,6 +484,40 @@ Cli::new()
 pool sería el del registro. El `every` del planificador cuenta desde el arranque
 de cada proceso, así que ejecuta un solo pod `run-workers` para él, o protege la
 tarea con `once_per_period`.
+
+#### Sondas para `run-workers`
+
+Una *sonda* es una pequeña pregunta HTTP que Kubernetes hace a tu pod una y otra
+vez: «¿estás vivo?» y «¿estás listo?». Un worker no tiene servidor web, así que por
+defecto nadie responde. Dale una dirección y responde a esas dos preguntas, y a
+nada más:
+
+```bash
+cargo run -- run-workers --probe-addr 0.0.0.0:8081
+curl -i http://127.0.0.1:8081/ready
+```
+
+```yaml
+livenessProbe:
+  httpGet: { path: /health, port: 8081 }
+  periodSeconds: 10
+readinessProbe:
+  httpGet: { path: /ready, port: 8081 }
+  periodSeconds: 5
+```
+
+| Ruta | Respuesta |
+|---|---|
+| `/health` | 200 en cuanto arranca el proceso, también durante una larga espera de migraciones. 503 cuando el bucle principal de `run-workers` lleva 30 segundos sin moverse. Entonces Kubernetes reinicia el pod. |
+| `/ready` | 503 mientras espera las migraciones y mientras se detiene. 200 cuando los workers funcionan y la base de datos responde (con tenancy: el registro). |
+
+`/health` vigila el proceso, no tus trabajos: un trabajo lento no lo hace fallar, y
+una base de datos caída tampoco. Un reinicio no arreglaría eso.
+
+La dirección viene de `--probe-addr`, luego de la variable `RUSTANGO_PROBE_ADDR`,
+luego de `probe_addr` en `[workers]` del archivo de ajustes. Si el puerto está
+ocupado, el proceso se detiene al momento y lo dice. Las respuestas solo llevan un
+estado, sin nombres ni errores. Aun así, deja ese puerto dentro de tu clúster.
 
 ### Un proceso worker dedicado (producción)
 

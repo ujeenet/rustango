@@ -52,6 +52,22 @@ pub use builder::{ApiRouter, Builder};
 /// [`shutdown::shutdown_signal`].
 pub mod shutdown;
 
+/// Bind `addr`; a failure names the knob the address came from.
+#[cfg(feature = "_axum")]
+pub(crate) async fn bind(
+    addr: &str,
+    from: shutdown::AddrFrom,
+) -> Result<(tokio::net::TcpListener, std::net::SocketAddr), shutdown::BindError> {
+    let fail = |source| shutdown::BindError {
+        addr: addr.to_owned(),
+        from,
+        source,
+    };
+    let listener = tokio::net::TcpListener::bind(addr).await.map_err(fail)?;
+    let bound = listener.local_addr().map_err(fail)?;
+    Ok((listener, bound))
+}
+
 /// Bind `addr` and log where the server listens: every serve path binds
 /// here, so none starts silently. `apex` adds the operator console URL.
 ///
@@ -64,13 +80,7 @@ pub(crate) async fn bind_announced(
     apex: Option<&str>,
     from: shutdown::AddrFrom,
 ) -> Result<tokio::net::TcpListener, shutdown::BindError> {
-    let fail = |source| shutdown::BindError {
-        addr: addr.to_owned(),
-        from,
-        source,
-    };
-    let listener = tokio::net::TcpListener::bind(addr).await.map_err(fail)?;
-    let bound = listener.local_addr().map_err(fail)?;
+    let (listener, bound) = bind(addr, from).await?;
     match apex {
         Some(apex) => tracing::info!(
             target: "rustango::server",

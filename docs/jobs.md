@@ -440,9 +440,9 @@ A binary that registers its queue with `Cli::jobs` (or `Cli::tenant_jobs` with
 cargo run -- run-workers
 ```
 
-It takes no flags. It never migrates: it waits until the database (under
+It never migrates: it waits until the database (under
 tenancy the registry and every tenant) holds every migration of this binary,
-then starts the queue and the scheduler, and binds no port. That needs an engine
+then starts the queue and the scheduler, and binds no port unless you ask for [probes](#probes-for-run-workers). That needs an engine
 v2 project; on engine v1, or to skip the wait, set `[migrate] boot = "off"`.
 `[migrate] database_url` is used for the wait like at boot. The `seed` and
 `before_serve` hooks do not run. It logs `workers running` every minute on
@@ -468,6 +468,40 @@ Cli::new()
 `Cli::scheduler` is refused with `Cli::tenancy()` (`SchedulerUnderTenancy`): its
 pool would be the registry's. The scheduler's `every` ticks from each process's own start, so run one
 `run-workers` pod for it, or guard the task with `once_per_period`.
+
+#### Probes for `run-workers`
+
+A *probe* is a small HTTP question that Kubernetes asks your pod again and again:
+"are you alive?" and "are you ready?". A worker has no web server, so by default
+nothing answers. Give it an address, and it answers these two questions and
+nothing else:
+
+```bash
+cargo run -- run-workers --probe-addr 0.0.0.0:8081
+curl -i http://127.0.0.1:8081/ready
+```
+
+```yaml
+livenessProbe:
+  httpGet: { path: /health, port: 8081 }
+  periodSeconds: 10
+readinessProbe:
+  httpGet: { path: /ready, port: 8081 }
+  periodSeconds: 5
+```
+
+| Path | Answer |
+|---|---|
+| `/health` | 200 as soon as the process starts, also during a long wait for migrations. 503 when the main loop of `run-workers` has not moved for 30 seconds. Kubernetes then restarts the pod. |
+| `/ready` | 503 while it waits for migrations and while it stops. 200 when the workers run and the database answers (with tenancy: the registry). |
+
+`/health` watches the process, not your jobs: one slow job does not make it fail,
+and a database that is down does not either. A restart would not repair those.
+
+The address comes from `--probe-addr`, then the variable `RUSTANGO_PROBE_ADDR`,
+then `probe_addr` under `[workers]` in the settings file. If the port is taken,
+the process stops at once and says so. The answers hold only a status, no names
+and no errors. Keep the port inside your cluster anyway.
 
 ### A dedicated worker process (production)
 

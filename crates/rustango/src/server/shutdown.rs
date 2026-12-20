@@ -248,6 +248,8 @@ pub(crate) enum AddrFrom {
     RunServer,
     /// The address passed to `serve(addr)` in code.
     Code,
+    /// `run-workers`: `--probe-addr`, `RUSTANGO_PROBE_ADDR` or `[workers] probe_addr`.
+    Probes,
 }
 
 /// A failed bind, worded for the operator: which address, why, and how to
@@ -298,6 +300,12 @@ impl std::fmt::Display for BindError {
                  or set [server] bind in config/<env>_settings.toml"
             ),
             AddrFrom::Code => write!(f, " for serve(), e.g. serve(\"127.0.0.1:8081\")"),
+            AddrFrom::Probes => write!(
+                f,
+                ", e.g.:\n    run-workers --probe-addr 0.0.0.0:8081\n    \
+                 RUSTANGO_PROBE_ADDR=0.0.0.0:8081\n    \
+                 or set [workers] probe_addr in config/<env>_settings.toml"
+            ),
         }
     }
 }
@@ -334,6 +342,22 @@ pub async fn serve_until_drained(
     drain: std::time::Duration,
 ) -> std::io::Result<()> {
     drain_on(Box::pin(shutdown_signal()), listener, app, drain).await
+}
+
+/// Serve `app` until the task is aborted, through a drain too: a worker's
+/// probes answer while its last jobs finish.
+#[cfg(feature = "manage")]
+pub(crate) async fn serve_probes(
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+) -> std::io::Result<()> {
+    drain_on(
+        Box::pin(std::future::pending()),
+        listener,
+        app,
+        std::time::Duration::ZERO,
+    )
+    .await
 }
 
 /// Per-connection time limits of the serve loop.

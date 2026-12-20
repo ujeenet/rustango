@@ -341,6 +341,8 @@ pub struct Cli {
     /// Routers built from the serving pool, by mount path.
     nested: Vec<(String, NestFn)>,
     bind: String,
+    /// Where `run-workers` answers its probes; `None` opens no port.
+    probe_addr: Option<String>,
     /// `run-server --apex`; beats the env var and `[tenancy] apex_domain`.
     #[cfg(feature = "tenancy")]
     apex: Option<String>,
@@ -467,6 +469,7 @@ impl Cli {
             nested: Vec::new(),
             bind: std::env::var("RUSTANGO_BIND")
                 .unwrap_or_else(|_| crate::env::default_bind(&crate::env::tier_from_env()).into()),
+            probe_addr: None,
             #[cfg(feature = "tenancy")]
             apex: None,
             migrations_dir: PathBuf::from("./migrations"),
@@ -1610,7 +1613,7 @@ impl Cli {
                     );
                     let help = match role {
                         Role::Server => self.take_serve_args(rest)?,
-                        Role::Workers => super::workers::parse_args(rest)?,
+                        Role::Workers => self.take_worker_args(rest)?,
                     };
                     match help {
                         Some(help) => {
@@ -1672,6 +1675,24 @@ impl Cli {
     }
 
     /// Apply `run-server`'s flags; `Some` is the usage text to print instead.
+    fn take_worker_args(&mut self, args: &[String]) -> Result<Option<String>, String> {
+        use super::workers::WorkerArgs;
+        match super::workers::parse_args(args)? {
+            WorkerArgs::Help(text) => Ok(Some(text)),
+            WorkerArgs::Run { probe_addr } => {
+                #[cfg(feature = "config")]
+                let setting = self
+                    .settings_for_layers
+                    .as_ref()
+                    .and_then(|s| s.workers.probe_addr.as_deref());
+                #[cfg(not(feature = "config"))]
+                let setting = None;
+                self.probe_addr = super::workers::probe_addr(probe_addr, setting);
+                Ok(None)
+            }
+        }
+    }
+
     fn take_serve_args(&mut self, args: &[String]) -> Result<Option<String>, String> {
         match serve_args::parse(args, self.tenancy)? {
             serve_args::ServeArgs::Help(text) => Ok(Some(text)),
@@ -2375,7 +2396,7 @@ impl Cli {
     }
 
     /// `runserver`, or `run-workers`: the same boot, but the workers verb
-    /// waits for migrations, never migrates, and binds nothing.
+    /// waits for migrations, never migrates, and binds only its probes.
     async fn serve(mut self, role: Role) -> Result<(), Box<dyn std::error::Error>> {
         // Logging install lives in `run()` (the outermost dispatch
         // point) so the WorkerGuard outlives every runserver +
@@ -2610,6 +2631,7 @@ impl Cli {
         services: Option<super::app_services::AppServices>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let on_signal = crate::server::shutdown::StopOnSignal::listen();
+        let probes = super::workers::Probes::bind(self.probe_addr.as_deref()).await?;
         if self.boot_migrate()? != BootMigrate::Skip {
             let own = self.migrator_pool().await?;
             let migrator = own.clone().unwrap_or_else(|| pool.clone());
@@ -2623,13 +2645,14 @@ impl Cli {
         }
         let running = match services {
             Some(s) => Some(
-                s.start(pool)
+                s.start(pool.clone())
                     .await
                     .map_err(|e| -> Box<dyn std::error::Error> { e })?,
             ),
             None => None,
         };
-        super::workers::run_until_stopped(&on_signal.flag(), stop_services(running)).await;
+        super::workers::run_until_stopped(&on_signal.flag(), probes, pool, stop_services(running))
+            .await;
         run_shutdown_hook(self.on_shutdown.take()).await;
         Ok(())
     }
@@ -2821,7 +2844,7 @@ impl Cli {
         };
         if role == Role::Workers {
             let fleet = fleet_boot.map(|(dir, opts, _)| (dir, opts));
-            builder.run_workers(fleet).await?;
+            builder.run_workers(fleet, self.probe_addr.take()).await?;
             run_shutdown_hook(on_shutdown).await;
             return Ok(());
         }
