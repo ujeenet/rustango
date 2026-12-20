@@ -663,6 +663,10 @@ impl Dialect for Postgres {
         Some(" FOR SHARE")
     }
 
+    fn update_lock_suffix(&self) -> Option<&'static str> {
+        Some(" FOR UPDATE")
+    }
+
     fn acquire_xact_lock_sql(&self) -> Option<String> {
         Some(format!(
             "SELECT pg_advisory_xact_lock({})",

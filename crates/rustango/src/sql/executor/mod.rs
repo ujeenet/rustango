@@ -1774,10 +1774,16 @@ pub(crate) struct BootIndex {
 
 impl BootIndex {
     pub(crate) fn ddl(&self, d: &dyn Dialect, table: &str) -> String {
+        self.ddl_with(d, table, false)
+    }
+
+    /// `CONCURRENTLY` when `concurrent`, which only PostgreSQL takes.
+    fn ddl_with(&self, d: &dyn Dialect, table: &str, concurrent: bool) -> String {
         let cols: Vec<String> = self.columns.iter().map(|c| d.quote_ident(c)).collect();
         let mut sql = format!(
-            "CREATE {}INDEX {}{} ON {} ({})",
+            "CREATE {}INDEX {}{}{} ON {} ({})",
             if self.unique { "UNIQUE " } else { "" },
+            if concurrent { "CONCURRENTLY " } else { "" },
             if d.supports_create_index_if_not_exists() {
                 "IF NOT EXISTS "
             } else {
@@ -1807,10 +1813,31 @@ pub(crate) async fn ensure_indexes(
     indexes: &[BootIndex],
 ) -> Result<(), ExecError> {
     let have = index_names(pool, table).await?;
+    // A plain PG build blocks the table's writes until it ends; inside a
+    // block the backend refuses CONCURRENTLY, so the plain one runs there.
+    let d = pool.dialect();
+    let concurrent = d.supports_concurrent_index() && !atomic::in_block(pool);
     for ix in indexes {
-        if !have.contains(ix.name) {
-            run_ddl_idempotent(&ix.ddl(pool.dialect(), table), pool).await?;
+        if have.contains(ix.name) {
+            continue;
         }
+        let ddl = if concurrent {
+            ix.ddl_with(d, table, true)
+        } else {
+            ix.ddl(d, table)
+        };
+        let built = run_ddl_idempotent(&ddl, pool).await;
+        if built.is_err() && concurrent {
+            // A failed concurrent build leaves an invalid index the next boot would skip.
+            let drop = format!(
+                "DROP INDEX CONCURRENTLY IF EXISTS {}",
+                d.quote_ident(ix.name)
+            );
+            if let Err(e) = run_ddl_idempotent(&drop, pool).await {
+                tracing::warn!(target: "rustango::sql", index = ix.name, error = %e, "dropping a failed index build failed");
+            }
+        }
+        built?;
     }
     Ok(())
 }

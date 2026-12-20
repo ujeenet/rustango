@@ -118,6 +118,24 @@ pub(crate) fn decode<T: Job>(stored: Stored) -> Result<T, JobError> {
     })
 }
 
+/// The key id of a sealed payload, read without opening it; `None` when plain.
+#[cfg(all(feature = "admin", feature = "jobs-postgres"))]
+pub(crate) fn sealed_key_id(value: &Value) -> Option<&str> {
+    value.get(MARKER)?;
+    Some(value.get("kid").and_then(Value::as_str).unwrap_or(""))
+}
+
+#[cfg(test)]
+thread_local! {
+    static OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Payloads this test thread opened.
+#[cfg(test)]
+pub(crate) fn opened_here() -> usize {
+    OPENED.with(std::cell::Cell::get)
+}
+
 /// What `on_dead_letter` gets for a sealed job: the marker, never the payload.
 pub(crate) fn redacted() -> Value {
     serde_json::json!({ MARKER: 1 })
@@ -270,6 +288,8 @@ fn seal(_: &Value, _: &Aad) -> Result<Value, JobError> {
 #[cfg(feature = "_aead")]
 fn open(value: &Value, aad: &Aad) -> Result<Value, JobError> {
     use crate::crypto::aead;
+    #[cfg(test)]
+    OPENED.with(|n| n.set(n.get() + 1));
     let previous = std::env::var(aead::PREVIOUS_KEY_VAR).ok();
     open_with(value, aad, aead::env_key().as_deref(), previous.as_deref())
 }
@@ -297,6 +317,8 @@ fn open_with(
 
 #[cfg(not(feature = "_aead"))]
 fn open(value: &Value, _: &Aad) -> Result<Value, JobError> {
+    #[cfg(test)]
+    OPENED.with(|n| n.set(n.get() + 1));
     envelope(value)?;
     let _ = (NO_KEY, OTHER_KEY);
     unreachable!("require_sealable refuses a sealed job at compile time")
