@@ -30,6 +30,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Engine v1 on PostgreSQL and SQLite no longer skips a new index whose name another index already holds; the migration fails naming it, as on MySQL.
 - A database job queue hands a job it has no handler for back at once, with no attempt spent, and leaves that job type to other workers. Before, the row stayed locked for five minutes at a time.
 - `TenantJobs` runs a delayed job when it is due. Before, the jitter on every wait could start it up to 10 % of the wait late.
+- A database job queue tries the write that ends a job again (for up to 2 s) when it fails. Before, one failed write left the row locked and the finished job ran a second time after the reclaim.
 
 ### Documentation
 

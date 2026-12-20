@@ -1993,6 +1993,10 @@ tri_dialect_test! {
         a_sweep_leaves_another_queues_rows_alone,
         a_fatal_job_that_cannot_be_kept_does_not_run_again,
         a_queue_without_the_failed_table_is_refused,
+        a_failed_finish_is_written_again,
+        a_failed_retry_write_is_written_again,
+        a_failed_dead_letter_is_written_again,
+        a_finish_tried_again_leaves_a_lost_row_alone,
         two_tenants_keep_their_jobs_apart,
     ],
 }
@@ -2234,6 +2238,130 @@ mod multi_thread {
         let pool = rustango::testkit::matrix::sqlite_file_pool().await;
         setup(&pool).await;
         a_blocking_handler_is_not_run_twice(&pool).await;
+    }
+}
+
+/// Takes `table` away as its run ends, so the write after it fails, and
+/// puts it back 120 ms later.
+#[derive(Serialize, Deserialize)]
+struct Outage {
+    token: String,
+    table: String,
+    end: End,
+    /// Hand the row to another worker before the table is back.
+    lose_lease: bool,
+}
+
+/// How the run of an [`Outage`] ends.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
+enum End {
+    Ok,
+    Retry,
+    Fatal,
+}
+
+impl Job for Outage {
+    const NAME: &'static str = "tri:outage";
+    fn retry_backoff(_: u32) -> Duration {
+        Duration::from_secs(3600)
+    }
+    async fn run(&self) -> Result<(), JobError> {
+        Err(JobError::Fatal("the queue calls run_with".into()))
+    }
+    async fn run_with(&self, ctx: &JobCtx) -> Result<(), JobError> {
+        if start(&self.token) > 1 {
+            return Ok(());
+        }
+        let pool = ctx.pool().expect("a database queue").clone();
+        let away = format!("{}_away", self.table);
+        let exec = |pool: Pool, sql: String| async move {
+            rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
+                .await
+                .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        };
+        let hide = format!("ALTER TABLE {} RENAME TO {away}", self.table);
+        let show = format!("ALTER TABLE {away} RENAME TO {}", self.table);
+        exec(pool.clone(), hide).await;
+        let (tok, lose) = (self.token.clone(), self.lose_lease);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            if lose {
+                let sql = format!("UPDATE {away} SET locked_by = 'other'");
+                exec(pool.clone(), sql).await;
+            }
+            exec(pool, show).await;
+            finish(&tok);
+        });
+        match self.end {
+            End::Ok => Ok(()),
+            End::Retry => Err(JobError::Retryable("later".into())),
+            End::Fatal => Err(JobError::Fatal("dead".into())),
+        }
+    }
+}
+
+/// Run one [`Outage`] until the table is back and the worker stopped.
+async fn run_outage(pool: &Pool, name: &str, table: &str, end: End, lose_lease: bool) -> usize {
+    let tok = token(pool, name);
+    let away = format!("{table}_away");
+    rustango::testkit::matrix::drop_table(pool, &away).await;
+    let q = queue(pool, 1, Duration::from_secs(60)).await;
+    q.register::<Outage>().await;
+    let dead = dead_letters(&q).await;
+    q.dispatch(&Outage {
+        token: tok.clone(),
+        table: table.into(),
+        end,
+        lose_lease,
+    })
+    .await
+    .unwrap();
+    q.start().await;
+    wait_for("the table to be back", || counts(&tok).1 == 1).await;
+    // Waits for the write in progress, then frees what a stopped worker holds.
+    q.shutdown().await;
+    assert_eq!(counts(&tok).0, 1, "ran again");
+    let calls = dead.lock().unwrap().len();
+    calls
+}
+
+/// A finished job whose delete failed is deleted by a later try.
+async fn a_failed_finish_is_written_again(pool: &Pool) {
+    run_outage(pool, "finish_again", "rustango_jobs", End::Ok, false).await;
+    assert_eq!(job_rows(pool).await, 0, "a finished job is still queued");
+}
+
+/// A failed job whose retry write failed still gets its wait and error.
+async fn a_failed_retry_write_is_written_again(pool: &Pool) {
+    run_outage(pool, "retry_again", "rustango_jobs", End::Retry, false).await;
+    assert_eq!(the_row(pool).await, (1, false));
+    let due = rows_due_after(pool, chrono::Duration::minutes(50)).await;
+    assert_eq!(due, 1, "the retry time was lost");
+}
+
+/// A dead job is kept once the failed table answers again, its callback
+/// called once.
+async fn a_failed_dead_letter_is_written_again(pool: &Pool) {
+    let table = "rustango_jobs_failed";
+    let calls = run_outage(pool, "bury_again", table, End::Fatal, false).await;
+    assert_eq!(job_rows(pool).await, 0, "the dead job is still queued");
+    assert_eq!(failed_rows(pool).await.len(), 1);
+    assert_eq!(calls, 1);
+}
+
+/// A later try never writes a row another worker holds by then.
+async fn a_finish_tried_again_leaves_a_lost_row_alone(pool: &Pool) {
+    for (name, end) in [
+        ("ok", End::Ok),
+        ("retry", End::Retry),
+        ("fatal", End::Fatal),
+    ] {
+        setup(pool).await;
+        let name = format!("lost_{name}");
+        let calls = run_outage(pool, &name, "rustango_jobs", end, true).await;
+        assert_eq!(the_row(pool).await, (1, true), "{name}: not ours to write");
+        assert!(failed_rows(pool).await.is_empty(), "{name}");
+        assert_eq!(calls, 0, "{name}: the callback fired");
     }
 }
 
