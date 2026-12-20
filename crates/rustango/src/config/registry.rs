@@ -181,6 +181,7 @@ pub(crate) const KEYS: &[Key] = &[
     key("mail.email_subject_prefix", MAIL),
     key("mail.admins", MAIL),
     key("mail.managers", MAIL),
+    key("mail.allow_recipients", MAIL),
     key("mail.file_email_dir", MAIL),
     Key {
         path: "server.bind",

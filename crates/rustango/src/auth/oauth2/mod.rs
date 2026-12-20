@@ -70,9 +70,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use crate::http::outbound::{
-    self, bounded_text, capped_body, BodyError, EgressCache, TargetPolicy,
-};
+use crate::http::outbound::{self, bounded_text, EgressCache, TargetPolicy};
+use crate::http::reqwest::{capped_body, BodyError};
 
 pub mod providers;
 pub mod registry;

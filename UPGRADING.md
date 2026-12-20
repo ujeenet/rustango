@@ -179,6 +179,16 @@ untouched.
       /* .. */
   }
   ```
+- **`--all-tenants` is now a framework flag.** With `Cli::tenancy()` it comes
+  out of an app command's arguments and runs the command once per active
+  tenant. If your command reads `--all-tenants` itself, drop that loop or
+  rename your flag.
+- **`AzureIdentity` moved to `rustango::azure`.** Import `rustango::azure::AzureIdentity`; `rustango::storage::azure::AzureIdentity` is gone. `AzureIdentity::workload_identity_from_env()` returns `AzureAuthError::NotConfigured`, not `StorageError::Io`.
+- **Azure storage fetches tokens with its own client.** A storage's `with_http` client no longer carries the token request. For a private root certificate there, build an `AzureCredential`, call `with_http` on it, and pass it with `AzureConfig::with_credential`.
+- **`Secrets::require` returns `SecretsError::NotFound(key)`** for a missing secret, not `SecretsError::Backend`. A `match` on `Backend` for that case should match `NotFound`. `SecretsError` gains `NotFound`, `Invalid`, `Denied` and `Unavailable`.
+- **`Storage` has a new method, `list`.** Its default returns an error, so an app's own backend still builds; a wrapper around another backend should forward it.
+- **`HttpClient` retry waits are random.** Each backoff is between half and all of the old fixed value. A test that timed exact waits should allow that range.
+- **`AzureIdentity` variants are `#[non_exhaustive]`.** Build them with `AzureIdentity::client_secret(..)`, `workload_identity(..)`, `user_assigned(..)` or `managed_identity()`. A client secret or workload identity login URL (`token_url`, `AZURE_AUTHORITY_HOST`) must be `https`.
 
 ## 0.97.2
 

@@ -488,7 +488,9 @@ Cli::new()
 `Cli::scheduler` est refusé avec `Cli::tenancy()` (`SchedulerUnderTenancy`) : son
 pool serait celui du registre. Le `every` du planificateur compte depuis le
 démarrage de chaque processus ; lancez donc un seul pod `run-workers` pour lui, ou
-protégez la tâche avec `once_per_period`.
+protégez la tâche avec `once_per_period`. Avec la tenancy, lancez votre propre
+boucle dans [`Cli::tenant_tasks`](tenancy.md#pools-des-tenants-dans-une-tâche-de-fond),
+qui reçoit le pool de chaque tenant.
 
 #### Sondes pour `run-workers`
 
@@ -1399,6 +1401,8 @@ renvoie `false` par défaut.
 - [Planificateur](manage.md) — pour le travail récurrent *basé sur le temps*
   à intervalle fixe (`Scheduler::every` + `Duration` ; pas d'expressions cron), par
   opposition aux tâches à la demande.
+- [Planifications](schedules.md) — une crate complémentaire : des tâches à heures fixes (cron et
+  fuseaux horaires aussi), un départ par période sur plusieurs serveurs, modifiables dans l'admin.
 - [E-mail](email.md) — la charge de travail canonique du « faites-le dans une
   tâche ».
 - [Mise en cache](caching.md) — l'autre manière de garder les handlers de

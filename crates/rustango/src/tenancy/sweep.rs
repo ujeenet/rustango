@@ -44,6 +44,7 @@ use crate::core::Column as _;
 
 use super::error::TenancyError;
 use super::pools::TenantPools;
+use super::pools_handle::ErasedPools;
 use crate::core::tenant::Org;
 use crate::tenancy::TenantDb;
 
@@ -162,7 +163,20 @@ where
     F: FnOnce(crate::sql::Pool) -> Fut,
     Fut: std::future::Future<Output = T>,
 {
-    let bg = pools.background_pool(org).await?;
+    with_tenant_on(pools, org, f).await
+}
+
+/// [`with_tenant`] on pools of any backend.
+pub(crate) async fn with_tenant_on<F, Fut, T>(
+    pools: &dyn ErasedPools,
+    org: &Org,
+    f: F,
+) -> Result<T, TenancyError>
+where
+    F: FnOnce(crate::sql::Pool) -> Fut,
+    Fut: std::future::Future<Output = T>,
+{
+    let bg = pools.background(org).await?;
     let pool = bg.pool().clone();
     let out = tenant_scope(org.slug.clone(), &pool, f(pool.clone())).await;
     bg.close().await;
@@ -199,7 +213,19 @@ where
     F: Fn(Org, crate::sql::Pool) -> Fut,
     Fut: std::future::Future<Output = Result<T, E>>,
 {
-    let (orgs, unreadable) = active_tenants_reporting(pools).await?;
+    for_each_on(pools, f).await
+}
+
+/// [`for_each_tenant`] on pools of any backend.
+pub(crate) async fn for_each_on<F, Fut, T, E>(
+    pools: &dyn ErasedPools,
+    f: F,
+) -> Result<TenantSweep<T, E>, TenancyError>
+where
+    F: Fn(Org, crate::sql::Pool) -> Fut,
+    Fut: std::future::Future<Output = Result<T, E>>,
+{
+    let (orgs, unreadable) = pools.active().await?;
     let mut outcomes: Vec<_> = unreadable
         .into_iter()
         .map(|row| TenantOutcome {
@@ -211,7 +237,7 @@ where
     for org in orgs {
         let slug = org.slug.clone();
         let target = org.clone();
-        let result = match with_tenant(pools, &target, |pool| f(org, pool)).await {
+        let result = match with_tenant_on(pools, &target, |pool| f(org, pool)).await {
             Ok(Ok(v)) => Ok(v),
             Ok(Err(e)) => Err(SweepError::Sweep(e)),
             Err(e) => {

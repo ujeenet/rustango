@@ -119,7 +119,7 @@ motor v2 e indican el verbo `dbmigrate` que toca.
 | `dumpdata [--model <name>]... [--exclude <name>]... [--indent <N>] [--output <file>]` | Exporta filas como fixtures JSON. Los flotantes conservan cada bit; una columna JSON con el `null` de JSON se escribe `{"$json": null}`, aparte del NULL de SQL (`null`). `--model` y `--exclude` aceptan `app.Model` o un nombre de modelo simple y se pueden repetir. `--indent 0` escribe una sola línea (por defecto 2). `--output` escribe UTF-8 en un archivo. Con tenancy, `--tenant <slug>` elige los modelos de un tenant; sin él obtienes los del registro. |
 | `loaddata <fixture.json> [--fail-fast]` | Vuelve a cargar fixtures JSON. Una carga fallida o parcial no se revierte. Con tenancy, `--tenant <slug>` carga en ese tenant; sin él se cargan los modelos del registro. |
 | `flush [--yes] [--app <label>] [--model <name>]` | Vacía todas las tablas de modelos; las banderas limitan el conjunto. Se omiten los modelos no gestionados y las vistas. Postgres usa `TRUNCATE … RESTART IDENTITY` y falla si una tabla fuera del filtro referencia un objetivo (un enlace `ON DELETE CASCADE` desde ella la vacía igualmente en MySQL / SQLite); MySQL / SQLite borran las filas en una transacción, hijos primero, y conservan los contadores de id. Un proyecto con tenancy necesita `--tenant <slug>` y solo vacía ese tenant |
-| `prune [--model <name>] [--except <name>] [--pretend]` | Borrado masivo en streaming; `--pretend` informa sin borrar |
+| `prune [--model <name>]... [--except <name>]... [--batch <N>] [--pretend]` | Borra filas viejas; `--batch` borra N filas cada vez, `--pretend` solo cuenta. Mira [`prune`](#prune---batch-n) |
 | `db:dump` / `db:restore` / `db:info` | Dump de PostgreSQL (`pg_dump`) / restauración (`psql`) / muestra la base configurada |
 | `dbshell` | Ejecuta el cliente nativo (`psql` / `mysql` / `sqlite3`). Solo necesita `DATABASE_URL`, no un pool funcional — se gestiona antes de construir el pool, así que funciona cuando sqlx no puede conectar |
 
@@ -868,6 +868,71 @@ Necesitas `psql` en tu `PATH`.
 cargo run -- db:restore backups/before-migrate.sql
 cargo run -- db:restore backups/before-migrate.sql --clean --yes
 ```
+
+### `prune [--batch <N>]`
+
+Borra filas viejas que ya no necesitas. Cada modelo dice cuáles de sus filas son viejas:
+
+```rust
+use rustango::orm::prunable::Prunable;
+use rustango::query::QuerySet;
+
+impl Prunable for Visit {
+    fn prune_queryset() -> QuerySet<Self> {
+        let month_ago = chrono::Utc::now() - chrono::Duration::days(30);
+        Visit::objects().filter("seen_at__lt", month_ago)
+    }
+}
+rustango::register_prunable!(Visit);
+```
+
+```bash
+cargo run -- prune --pretend       # solo cuenta, no borra nada
+cargo run -- prune --batch 5000    # borra 5000 filas cada vez
+```
+
+```text
+prune: deleted 12000 row(s):
+  - visit: 12000 row(s)
+```
+
+Sin `--batch`, cada modelo es **un** `DELETE`. Para tablas pequeñas está bien. En una tabla grande mantiene sus
+bloqueos mucho tiempo, y las peticiones esperan. `--batch 5000` es como llevar cajas en muchos viajes
+pequeños: borra 5000 filas, confirma y toma las 5000 siguientes, en orden de clave primaria, hasta que no
+queda ninguna fila vieja.
+
+| Opción | Qué hace |
+|---|---|
+| `--model <table>` | Solo esta tabla. Se puede repetir |
+| `--except <table>` | Esta tabla no. Se puede repetir; gana a `--model` |
+| `--batch <N>` | Como mucho N filas por `DELETE`, desde 1. Por defecto: todas en uno |
+| `--pretend` | Cuenta las filas, no borra nada |
+| `--tenant <slug>` / `--registry` **T** | Un tenant, o solo el registro |
+
+Bueno saber:
+
+- `prune_queryset` se pregunta una vez por ejecución. Las filas que envejecen mientras tanto esperan a la
+  siguiente. Su propio `order_by` y `limit` valen para toda la ejecución, no para cada lote.
+- Ctrl-C o SIGTERM detiene una ejecución por lotes tras el lote en curso. Dice cuánto borró y termina con un
+  error. Lo borrado sigue borrado; ejecútala otra vez para el resto.
+- Un error (como una fila a la que otra tabla aún apunta) detiene la ejecución y dice cuántas filas se
+  borraron antes.
+- Los lotes necesitan un modelo con una sola columna de clave primaria. Con una clave compuesta, `--batch` es
+  un error.
+- Un modelo [auditado](admin.md) escribe una fila de auditoría por fila borrada, también por lotes.
+
+Desde el código, por ejemplo en un job nocturno:
+
+```rust
+use rustango::orm::prunable::{prune_all, PruneOptions};
+use std::num::NonZeroU32;
+
+let opts = PruneOptions::default().with_batch(NonZeroU32::new(5000));
+let reports = prune_all(&pool, &opts).await?;
+```
+
+`prune_each_batch` hace lo mismo y te llama después de cada lote, para que registres el avance o pares a
+tiempo. Con muchos tenants, mira los [barridos programados](jobs.md#barridos-programados-con-multi-tenancy).
 
 ---
 
@@ -1942,6 +2007,90 @@ El handler recibe un `CommandContext` y los argumentos tras el verbo:
 ```bash
 cargo run -- reset-link --tenant acme alice
 ```
+
+#### Leer los argumentos
+
+`args` es una simple lista de palabras. `ArgSpec` la lee por ti. Dices qué
+acepta el comando, como los campos de un formulario, y él los rellena:
+
+```rust
+use rustango::manage::{ArgSpec, Cli};
+
+Cli::new().command("remind", "Mail a reminder", |_ctx, args| async move {
+    let a = ArgSpec::new("remind <user> [--days <n>] [--tag <t>]... [--dry-run]")
+        .positionals(1)
+        .option("--days")
+        .option("--tag")
+        .switch("--dry-run")
+        .parse(&args)?;
+
+    let user = a.required(0)?;                                  // "alice"
+    let days: u32 = a.value("--days")?.unwrap_or("7").parse()?; // 3
+    let tags = a.values("--tag");                               // ["vip", "new"]
+    if a.has("--dry-run") {
+        println!("would remind {user} after {days} days, tags {tags:?}");
+        return Ok(());
+    }
+    // ... send the mail ...
+    Ok(())
+})
+```
+
+```bash
+cargo run -- remind alice --days 3 --tag vip --tag=new --dry-run
+```
+
+| Declaras | Lees | Significado |
+|---|---|---|
+| `.positionals(n)` | `required(i)`, `positional(i)` | Hasta `n` palabras que no son flags, contadas desde 0 |
+| `.switch("--dry-run")` | `has("--dry-run")` | Un flag que está o no está |
+| `.option("--days")` | `value("--days")`, `values("--tag")` | Un flag con valor: `--days 3` o `--days=3` |
+
+Todo lo que no declaraste se rechaza, así que un error al teclear nunca ejecuta
+el comando por accidente:
+
+| Escribes | Respuesta |
+|---|---|
+| `remind alice --dry-rnu` | ``remind: unknown flag `--dry-rnu` `` y el uso |
+| `remind alice bob` | ``remind does not take `bob` `` y el uso |
+| `remind alice --days` | `--days requires a value` |
+| `remind` | `usage: remind <user> …` (de `required(0)`) |
+| `remind --help` | Muestra el uso, código de salida 0 |
+
+`value` rechaza un flag dado dos veces; usa `values` si puede repetirse. Leer un
+flag que nunca declaraste provoca un panic, así ves el error en la primera
+ejecución.
+
+#### Un comando, todos los tenants
+
+`--all-tenants` ejecuta el comando para cada tenant activo, uno tras otro. Es
+como un cartero con una carta para cada casa: tu handler se llama una vez por
+tenant, y cada llamada encuentra su tenant en `ctx.tenant()` y
+`ctx.tenant_pool()`. Escribes el handler una sola vez, sin bucle.
+
+```bash
+cargo run -- reset-link --tenant acme alice     # one tenant
+cargo run -- reset-link --all-tenants alice     # every active tenant
+```
+
+Un tenant que falla no detiene a los demás. Al final el comando falla (código
+de salida 1) y nombra cada tenant fallido con su motivo:
+
+```text
+reset-link failed for 1 of 3 tenant(s):
+  globex: sweep failed: no user alice
+```
+
+| Escribes | Qué pasa |
+|---|---|
+| `--tenant acme` | Se ejecuta una vez, en `acme` |
+| `--all-tenants` | Se ejecuta una vez por tenant activo; los inactivos quedan fuera |
+| ninguno | Se ejecuta una vez; `ctx.tenant()` es `None` |
+| los dos | Rechazado: `--tenant and --all-tenants: pick one` |
+
+rustango no escribe ninguna línea por tenant, así tu salida queda limpia para
+los scripts. Imprime tú el slug de `ctx.tenant()` cuando lo quieras. Los dos
+flags necesitan `Cli::tenancy()`; sin él se quedan en los argumentos.
 
 Un nombre que choca con un verbo integrado, o registrado dos veces, hace
 que `Cli::run` falle al arrancar con ambos nombres en el error.

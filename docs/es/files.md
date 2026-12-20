@@ -96,6 +96,42 @@ Sin una URL base, `url()` devuelve `None`. Entonces sirve la carpeta con
 transmite los bytes con tu propio handler ([Archivos grandes](#archivos-grandes-transmítelos-en-streaming)).
 `LocalStorage` también protege contra el path traversal en las claves.
 
+**Listar archivos.** `list(prefix, after, limit)` da una *página*: hasta `limit`
+archivos (de 1 a 1000) cuya clave empieza por `prefix`, en orden de clave. Una
+página es como una página de la guía telefónica: `next` dice dónde empieza la
+siguiente. Pásalo de vuelta como `after`; `None` significa que era la última.
+
+```rust
+// Every file under "invoices/2026/", 100 at a time.
+let mut after: Option<String> = None;
+loop {
+    let page = store.list("invoices/2026/", after.as_deref(), 100).await?;
+    for obj in &page.objects {
+        println!("{} {} bytes, changed {:?}", obj.key, obj.meta.size, obj.meta.last_modified);
+    }
+    match page.next {
+        Some(next) => after = Some(next),
+        None => break,
+    }
+}
+```
+
+Todos los backends incluidos pueden listar: `LocalStorage`, `InMemoryStorage`,
+`S3Storage` (necesita `s3:ListBucket`) y `AzureBlobStorage`. Un backend escrito
+por ti devuelve un error ("this backend cannot list objects") hasta que añadas
+`list`. Trata `next` como texto opaco: cada backend escribe el suyo,
+así que pásalo solo al mismo backend, con el mismo prefijo, que lo dio. Un prefijo
+que saldría de la raíz, como `../`, se rechaza con `InvalidPath`. `LocalStorage`
+recorre la carpeta que nombra el prefijo en cada página, así que deja las
+carpetas muy grandes en S3 o Azure.
+
+Cada archivo listado, y `metadata(key)`, tiene un `ObjectMeta`: `size`,
+`content_type`, `etag` (una marca de versión que cambia cuando cambia el
+archivo), `last_modified` y `metadata`, los pares nombre-valor propios del
+archivo (S3 `x-amz-meta-*`, Azure `x-ms-meta-*`, nombres en minúsculas). Los
+discos local y en memoria no tienen `etag` ni `metadata`; un listado de S3 no
+trae tipo ni metadatos, así que llama a `metadata(key)` si los necesitas.
+
 ---
 
 ## Paso 3 — Acepta una subida
@@ -453,12 +489,101 @@ let storage: BoxedStorage = Arc::new(AzureBlobStorage::new(cfg)?);
 Con una identidad administrada, identidad de carga de trabajo o un secreto de cliente en lugar de la clave de la cuenta, las llamadas usan tokens Bearer de Entra ID y las URLs prefirmadas son SAS de delegación de usuario, firmadas con una clave de `Get User Delegation Key`. Funciona con el acceso por clave compartida desactivado. Tokens y claves se guardan en caché hasta poco antes de caducar; un 401 obtiene un token nuevo y reintenta una vez (no con un cuerpo en streaming). La identidad necesita `Storage Blob Data Contributor` y `Storage Blob Delegator`. `AzureConfig::token_url` sustituye la URL de metadatos o de inicio de sesión.
 
 ```rust
-use rustango::storage::azure::{AzureConfig, AzureIdentity};
+use rustango::azure::AzureIdentity;
+use rustango::storage::azure::AzureConfig;
 
 // No account key: a managed identity. Also `AzureIdentity::workload_identity_from_env()?`
-// and `AzureIdentity::ClientSecret { tenant_id, client_id, client_secret }`.
+// and `AzureIdentity::client_secret(tenant_id, client_id, secret)`.
 let cfg = AzureConfig::entra("myaccount", AzureIdentity::managed_identity(), "uploads");
 ```
+
+Una *SAS* (firma de acceso compartido) es un texto firmado que da ciertos
+permisos (leer, escribir, listar) hasta una fecha. Como un pase de un día en vez
+de la llave de casa. `AzureConfig::sas` firma cada llamada con una:
+
+```rust
+// The token from the portal's "Shared access signature" page, with or without `?`.
+let sas = std::env::var("AZURE_STORAGE_SAS")?;
+let cfg = AzureConfig::sas("https://myaccount.blob.core.windows.net", sas, "uploads");
+```
+
+- La URL debe empezar por `https://`: el token va en cada URL de petición.
+  `AzureBlobStorage::new` rechaza cualquier otra, y también una SAS junto con
+  una identidad o credencial.
+- `Debug` muestra `<redacted>` en lugar del token, y ningún texto de error
+  contiene una URL de petición.
+- `presigned_get_url` y `presigned_put_url` devuelven `None`: una URL prefirmada
+  daría toda tu SAS al navegador. Usa una clave de cuenta o una identidad para
+  subidas directas.
+- Cuando la SAS caduca, las llamadas fallan con `403`. Pon una nueva y vuelve a
+  crear el almacenamiento.
+
+### Iniciar sesión en Azure: `AzureCredential`
+
+Un *token de acceso* es una contraseña de corta vida que Azure da a tu app. Tu
+app lo muestra a un servicio de Azure (Blob Storage, Key Vault) en cada
+llamada. `AzureCredential` (feature `azure-identity`, que `storage-azure`
+activa) obtiene estos tokens por ti y los guarda hasta poco antes de que
+terminen. Piensa en un llavero: un llavero, una llave por puerta.
+
+```rust
+use rustango::azure::{AzureCredential, AzureIdentity};
+
+// On AKS this is workload identity; anywhere else, the managed identity.
+let cred = AzureCredential::new(AzureIdentity::from_env()?)?;
+
+// A *scope* names the service the token is for.
+let token = cred.token("https://vault.azure.net/.default").await?;
+let header = format!("Bearer {}", token.secret());
+
+// Storage can use the same credential, so both share its tokens.
+let cfg = AzureConfig::with_credential("myaccount", cred.clone(), "uploads");
+```
+
+Quién inicia sesión (`AzureIdentity`):
+
+| Identidad | Cuándo |
+|---|---|
+| `managed_identity()`, `user_assigned(client_id)` | App Service, una VM, Container Apps. La plataforma da una identidad a la app; no hay secreto que guardar. `managed_identity()` es la asignada por el sistema. |
+| `workload_identity(tenant_id, client_id, file)` | AKS. `workload_identity_from_env()` lee `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` y `AZURE_FEDERATED_TOKEN_FILE`. |
+| `client_secret(tenant_id, client_id, secret)` | Un registro de app con secreto, para un servidor fuera de Azure. |
+
+`AzureIdentity::from_env()` elige la identidad de carga de trabajo cuando
+`AZURE_FEDERATED_TOKEN_FILE` está definida, y la identidad administrada cuando no.
+
+Cómo se comporta:
+
+- Un token por scope. Los clones los comparten. Diez llamadas que necesitan un
+  token nuevo a la vez envían una sola petición y comparten la respuesta,
+  también un error.
+- Un token se renueva 300 segundos antes de terminar, o tras nueve décimas de
+  su vida si eso llega antes. Si la renovación falla, se usa el token viejo
+  hasta que termine de verdad.
+- Cuando un servicio responde 401, llama a `cred.refused(scope, &token).await`.
+  El siguiente `token()` obtiene uno nuevo. Si otra llamada ya obtuvo un token
+  más nuevo, se queda ese.
+- Tiene su propio cliente HTTP: sin redirecciones, como mucho 30 segundos por
+  petición. Una identidad administrada nunca pasa por un proxy: su token llega
+  por HTTP simple desde la máquina local, y un proxy podría leerlo.
+- `Debug` nunca muestra un token ni un secreto. Solo `token.secret()` lo lee.
+
+Opciones:
+
+| Opción | Qué hace |
+|---|---|
+| `.token_url(url)` | Pide los tokens a esta URL: una nube soberana, o un servidor falso en tests. |
+| `.with_http(client)` (trait `rustango::http::reqwest::WithHttp`) | Tu propio cliente `reqwest`, para un certificado raíz privado. Desactiva las redirecciones, y el proxy también con una identidad administrada. |
+| `AZURE_AUTHORITY_HOST` | El host de inicio de sesión de otra nube, como `https://login.microsoftonline.us`. |
+| `IDENTITY_ENDPOINT`, `IDENTITY_HEADER` | Los define App Service; se leen solos. |
+
+Errores (`AzureAuthError`). Ninguno contiene un secreto, un token ni el cuerpo
+de la respuesta:
+
+| Error | Significado |
+|---|---|
+| `NotConfigured(why)` | Falta un ajuste o está mal: una variable sin definir, un id de tenant que no es un GUID ni un dominio, un archivo de token ilegible, un scope vacío o una URL de inicio de sesión sin `https` (un secreto de cliente o la identidad de carga de trabajo envían allí un secreto). |
+| `Rejected { status, code }` | El servicio de tokens dijo que no, por ejemplo `400` con `code: Some("invalid_client")`. Revisa la identidad y sus permisos. |
+| `Unavailable(why)` | No se pudo llegar al servicio de tokens, estaba ocupado (429 o 5xx) o no envió un token. Inténtalo más tarde. |
 
 Diferencias con S3 que una subida directa debe respetar:
 

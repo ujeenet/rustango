@@ -49,7 +49,7 @@ comment distinguer le trafic d'un locataire de celui d'un autre.
 
 ## Métriques pour Prometheus
 
-Prometheus est un outil qui visite une page de chiffres toutes les quelques secondes et en tire des graphiques. `MetricsRegistry` rassemble des compteurs (des nombres qui ne font que monter) et des histogrammes (combien de temps quelque chose a pris), et `metrics_router` les sert sur `/metrics`.
+Prometheus est un outil qui visite une page de chiffres toutes les quelques secondes et en tire des graphiques. `MetricsRegistry` rassemble des compteurs (des nombres qui ne font que monter), des gauges (des nombres qui montent et descendent, comme une jauge d'essence) et des histogrammes (combien de temps quelque chose a pris), et `metrics_router` les sert sur `/metrics`.
 
 ```rust
 use rustango::auth::access::RouteAccess;
@@ -62,7 +62,37 @@ reg.counter("http_requests_total", &[("path", "/api/posts"), ("status", "200")])
 reg.histogram("http_request_duration_seconds", &[("path", "/api/posts")]).observe(0.024);
 ```
 
-Vous devez dire qui peut lire `/metrics`. `RouteAccess::allow_anonymous()` laisse entrer quiconque atteint le port, servez-le donc sur un port interne ; `RouteAccess::superuser()` (avec `tenancy`) exige un superutilisateur connecté. Les buckets de l'histogramme vont de 5 ms à 10 s. Il n'y a ni gauges qui descendent ni summaries : calculez les quantiles dans Prometheus. `metrics_router` demande la feature `admin`.
+Vous devez dire qui peut lire `/metrics`. `RouteAccess::allow_anonymous()` laisse entrer quiconque atteint le port, servez-le donc sur un port interne ; `RouteAccess::superuser()` (avec `tenancy`) exige un superutilisateur connecté. Les buckets de l'histogramme vont de 5 ms à 10 s. Il n'y a pas de summaries : calculez les quantiles dans Prometheus. `metrics_router` demande la feature `admin`.
+
+### Gauges
+
+Utilisez un gauge pour ce qui est vrai en ce moment : jobs en attente, connexions ouvertes, espace disque libre.
+
+```rust
+// Fixez-le quand vous connaissez le nombre.
+let depth = reg.gauge("queue_depth", &[("queue", "mail")]);
+depth.set(12.0);
+
+// Ou comptez ce qui arrive et repart.
+let open = reg.gauge("uploads_open", &[]);
+open.inc(); // un envoi commence
+open.dec(); // il se termine
+```
+
+`/metrics` affiche alors :
+
+```text
+# TYPE queue_depth gauge
+queue_depth{queue="mail"} 12
+# TYPE uploads_open gauge
+uploads_open 0
+```
+
+- Un gauge commence à 0 et peut passer sous 0. `value()` le lit.
+- Le même nom et les mêmes labels vous donnent le même gauge : vous pouvez le redemander partout.
+- Appelez `dec()` à chaque sortie, aussi après une erreur. Un appel oublié laisse le nombre trop haut jusqu'au redémarrage.
+- Chaque processus a ses propres gauges. Avec trois serveurs, additionnez-les dans Prometheus : `sum(uploads_open)`.
+- Utilisez un compteur pour ce qui ne fait que croître, comme les requêtes servies. Donnez des noms différents au gauge et au compteur.
 
 ---
 

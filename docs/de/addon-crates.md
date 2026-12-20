@@ -12,6 +12,7 @@ Waffeln machst, sonst steht es im Weg.
 | Crate | Was du bekommst | Version | Passt zu rustango |
 |---|---|---|---|
 | [`rustango-oidc-provider`](https://crates.io/crates/rustango-oidc-provider) | „Anmelden mit *Deiner App*“: andere Apps nutzen die Konten deiner App | 0.1 | 0.97 |
+| [`rustango-schedules`](https://crates.io/crates/rustango-schedules) | Jobs zu festen Zeiten, in der Datenbank gespeichert, mit Admin-Seiten zum Ansehen und Ändern | 0.1 | 0.98 |
 | [`rustango-cms`](https://crates.io/crates/rustango-cms) | Ein Seiteneditor für Inhaltsseiten: Seitenbaum, Live-Vorschau, Headless-API | 0.5 | 0.69 |
 
 **Sieh zuerst in die letzte Spalte.** Ein Zusatz muss für die rustango-Version deiner App gebaut sein. Sind die Versionen
@@ -38,6 +39,20 @@ Nimm dieselbe Datenbank wie deine App: `postgres`, `mysql` oder `sqlite`. Folge 
 
 **Willst du die andere Richtung**, also dass sich deine Nutzer *mit* Google oder Microsoft anmelden? Dafür brauchst du
 keinen Zusatz: siehe [Single Sign-on](sso.md).
+
+## rustango-schedules
+
+**Nimm es, wenn** ein Job immer wieder laufen muss: jeden Morgen ein Bericht, alle 15 Minuten ein Aufräumen. Dein Code
+sagt, welche Jobs laufen dürfen. Die Zeiten ändert man im Admin, ohne neues Release. Jeder Lauf startet einmal, auch bei
+zehn Servern.
+
+```toml
+[dependencies]
+rustango-schedules = { version = "0.1", features = ["postgres", "admin-staff"] }
+```
+
+Folge der Anleitung: [Zeitpläne](schedules.md). **Soll ein Job nur einmal laufen**, jetzt oder morgen? Dafür brauchst du
+keinen Zusatz: siehe [Hintergrund-Jobs](jobs.md).
 
 ## rustango-cms
 

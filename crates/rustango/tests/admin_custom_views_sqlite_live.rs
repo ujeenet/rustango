@@ -365,3 +365,25 @@ async fn an_own_pages_table_without_a_page_has_no_link() {
     let (status, _) = fetch(app, Method::GET, "/cv_pageless").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "cv_named",
+    verbose_name = "Waffle iron",
+    verbose_name_plural = "Waffle irons"
+)]
+#[allow(dead_code)]
+pub struct Named {
+    #[rustango(primary_key)]
+    pub id: rustango::Auto<i64>,
+}
+
+/// The sidebar names a model as the home page does.
+#[tokio::test]
+async fn the_sidebar_uses_the_readable_name() {
+    let app = build_app(fresh_pool().await);
+    let (_, page) = fetch(app, Method::GET, "/cv_post").await;
+    let link = page.split(r#"href="/cv_named""#).nth(1).expect("its link");
+    let link = link.split("</a>").next().unwrap();
+    assert!(link.ends_with("Waffle irons"), "{link}");
+}

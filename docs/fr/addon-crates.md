@@ -13,6 +13,7 @@ des gaufres, encombrant sinon.
 | Crate | Ce qu'elle apporte | Version | Fonctionne avec rustango |
 |---|---|---|---|
 | [`rustango-oidc-provider`](https://crates.io/crates/rustango-oidc-provider) | « Se connecter avec *Votre App* » : d'autres applis utilisent les comptes de la vôtre | 0.1 | 0.97 |
+| [`rustango-schedules`](https://crates.io/crates/rustango-schedules) | Des tâches à heures fixes, gardées dans la base de données, avec des pages d'admin pour les voir et les modifier | 0.1 | 0.98 |
 | [`rustango-cms`](https://crates.io/crates/rustango-cms) | Un éditeur de pages pour sites de contenu : arbre de pages, aperçu en direct, API headless | 0.5 | 0.69 |
 
 **Regardez d'abord la dernière colonne.** Un complément doit être fait pour la version de rustango de votre appli. Si les
@@ -38,6 +39,20 @@ Choisissez la même base de données que votre appli : `postgres`, `mysql` ou `s
 
 **Vous voulez l'autre sens**, que vos utilisateurs se connectent *avec* Google ou Microsoft ? Aucun complément n'est
 nécessaire : voir [Authentification unique](sso.md).
+
+## rustango-schedules
+
+**Utilisez-le quand** une tâche doit revenir sans cesse : un rapport chaque matin, un nettoyage toutes les 15 minutes.
+Votre code dit quelles tâches peuvent être lancées. Les heures se changent dans l'admin, sans nouvelle version. Chaque
+exécution démarre une seule fois, même avec dix serveurs.
+
+```toml
+[dependencies]
+rustango-schedules = { version = "0.1", features = ["postgres", "admin-staff"] }
+```
+
+Suivez le guide : [Planifications](schedules.md). **Une tâche à lancer une seule fois**, maintenant ou demain ? Aucun
+complément nécessaire : voir [Tâches d'arrière-plan](jobs.md).
 
 ## rustango-cms
 

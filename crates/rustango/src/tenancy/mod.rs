@@ -114,6 +114,7 @@ pub mod migrate;
 pub mod migrate_run;
 /// Engine v2 under tenancy: the registry chain, then every tenant's.
 pub(crate) mod migrate_v2;
+mod migrated;
 /// Purges and password rotations, reported step by step and recorded.
 pub mod operation;
 pub mod operator_console;
@@ -125,6 +126,7 @@ pub mod org_edit;
 pub mod org_host;
 pub(crate) mod password;
 mod pools;
+mod pools_handle;
 pub use logins::{ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV};
 /// Reaching a tenant's database before anything is written to the
 /// registry, so a bad URL cannot leave a half-provisioned tenant.
@@ -219,6 +221,8 @@ pub use migrate::{
 #[doc(hidden)]
 #[cfg(feature = "postgres")]
 pub use migrate::{migrate_tenants_pg, migrate_tenants_with_progress};
+pub(crate) use migrated::MigratedHooks;
+pub use migrated::TenantMigrated;
 #[cfg(feature = "totp")]
 pub use operator_totp::OperatorTotp;
 pub use org_host::{
@@ -235,6 +239,7 @@ pub(crate) use pools::scoped_pool_options;
 pub use pools::{
     PrewarmReport, TenantConn, TenantDb, TenantPoolInvalidator, TenantPools, TenantPoolsConfig,
 };
+pub use pools_handle::TenantPoolsHandle;
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) use resolver::prefix_looked_up;
 pub(crate) use resolver::{host_is_apex, ApexPathPrefixResolver};

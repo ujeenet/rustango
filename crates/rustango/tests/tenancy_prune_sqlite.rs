@@ -107,7 +107,7 @@ async fn prune_runs_tenant_models_on_the_tenants() {
     }
     assert_eq!(left().await, 3);
 
-    let out = run(&["prune", "--tenant", "acme"])
+    let out = run(&["prune", "--tenant", "acme", "--batch", "1"])
         .await
         .expect("one tenant");
     assert!(out.contains("deleted 2 row(s)"), "{out}");

@@ -430,7 +430,11 @@ mod tests {
 const PUBLISHED_CRATES: &[&str] = &["rustango-macros", "cargo-rustango", "rustango"];
 
 /// Add-on crates with a repository and version numbers of their own.
-const ADDON_CRATES: &[&str] = &["rustango-oidc-provider", "rustango-cms"];
+const ADDON_CRATES: &[&str] = &[
+    "rustango-oidc-provider",
+    "rustango-schedules",
+    "rustango-cms",
+];
 
 #[test]
 fn an_addon_pin_is_not_a_rustango_pin() {

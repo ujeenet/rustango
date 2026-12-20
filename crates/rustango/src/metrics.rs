@@ -1,4 +1,4 @@
-//! Metrics in the Prometheus text format: counters and histograms,
+//! Metrics in the Prometheus text format: counters, gauges and histograms,
 //! served at `/metrics`.
 //!
 //! No Prometheus client crate. This covers the common case: a few
@@ -22,6 +22,9 @@
 //! reg.counter("http_requests_total", &[("path", "/api/posts"), ("status", "200")])
 //!    .inc();
 //!
+//! // A gauge goes up and down: what is true right now.
+//! reg.gauge("queue_depth", &[("queue", "mail")]).set(12.0);
+//!
 //! // Or observe latencies into a histogram with default buckets:
 //! reg.histogram("http_request_duration_seconds", &[("path", "/api/posts")])
 //!    .observe(0.024);
@@ -29,8 +32,7 @@
 //!
 //! ## Not included
 //!
-//! No gauges that go down: use a counter and report the change. No
-//! summary type: histograms add up better across replicas, so compute
+//! No summary type: histograms add up better across replicas, so compute
 //! quantiles at query time. No push gateway, since Prometheus pulls.
 
 use std::collections::BTreeMap;
@@ -52,6 +54,7 @@ pub struct MetricsRegistry {
 #[derive(Default)]
 struct Inner {
     counters: BTreeMap<MetricKey, Arc<CounterInner>>,
+    gauges: BTreeMap<MetricKey, Arc<AtomicU64>>,
     histograms: BTreeMap<MetricKey, Arc<HistogramInner>>,
 }
 
@@ -140,6 +143,23 @@ impl MetricsRegistry {
         Counter { inner: i }
     }
 
+    /// Find or create a gauge, which starts at 0. Labels work as on
+    /// [`counter`](Self::counter).
+    pub fn gauge(&self, name: &str, labels: &[(&str, &str)]) -> Gauge {
+        let key = MetricKey::new(name, labels);
+        let found = {
+            let read = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            read.gauges.get(&key).cloned()
+        };
+        if let Some(bits) = found {
+            return Gauge { bits };
+        }
+        let mut write = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        // All zero bits is 0.0.
+        let bits = write.gauges.entry(key).or_default().clone();
+        Gauge { bits }
+    }
+
     /// Find or create a histogram using the default buckets.
     pub fn histogram(&self, name: &str, labels: &[(&str, &str)]) -> Histogram {
         self.histogram_with_buckets(name, labels, DEFAULT_BUCKETS_S)
@@ -176,7 +196,7 @@ impl MetricsRegistry {
         let r = self.inner.read().unwrap_or_else(|e| e.into_inner());
         let mut out = String::new();
 
-        // Counters, then histograms. One `# TYPE` line per metric name,
+        // Counters, gauges, then histograms. One `# TYPE` line per metric name,
         // not per label set.
         let mut emitted_types = std::collections::HashSet::new();
 
@@ -185,6 +205,14 @@ impl MetricsRegistry {
                 out.push_str(&format!("# TYPE {} counter\n", key.name));
             }
             out.push_str(&format!("{} {}\n", key.render(), c.value()));
+        }
+
+        for (key, g) in &r.gauges {
+            if emitted_types.insert(("gauge", key.name.clone())) {
+                out.push_str(&format!("# TYPE {} gauge\n", key.name));
+            }
+            let v = f64::from_bits(g.load(Ordering::Relaxed));
+            out.push_str(&format!("{} {}\n", key.render(), sample(v)));
         }
 
         for (key, h) in &r.histograms {
@@ -231,6 +259,15 @@ impl MetricsRegistry {
     }
 }
 
+/// A sample value as the text format spells it.
+fn sample(v: f64) -> String {
+    if v.is_infinite() {
+        return if v > 0.0 { "+Inf" } else { "-Inf" }.to_owned();
+    }
+    // Rust prints `NaN` and plain decimals, as the format wants.
+    v.to_string()
+}
+
 #[derive(Default)]
 struct CounterInner {
     value: AtomicU64,
@@ -257,6 +294,50 @@ impl Counter {
     #[must_use]
     pub fn value(&self) -> u64 {
         self.inner.value()
+    }
+}
+
+/// A number that goes up and down, such as a queue's depth or the open
+/// connections. A clone is the same gauge.
+#[derive(Clone)]
+pub struct Gauge {
+    /// The `f64` as bits, so it fits an atomic.
+    bits: Arc<AtomicU64>,
+}
+
+impl Gauge {
+    /// Set it to `v`.
+    pub fn set(&self, v: f64) {
+        self.bits.store(v.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Add 1.
+    pub fn inc(&self) {
+        self.add(1.0);
+    }
+
+    /// Take 1 away; it may go below 0.
+    pub fn dec(&self) {
+        self.add(-1.0);
+    }
+
+    /// The current value.
+    #[must_use]
+    pub fn value(&self) -> f64 {
+        f64::from_bits(self.bits.load(Ordering::Relaxed))
+    }
+
+    fn add(&self, d: f64) {
+        let mut old = self.bits.load(Ordering::Relaxed);
+        // Retried when another thread wrote in between, so no change is lost.
+        while let Err(now) = self.bits.compare_exchange_weak(
+            old,
+            (f64::from_bits(old) + d).to_bits(),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            old = now;
+        }
     }
 }
 
@@ -424,6 +505,63 @@ mod tests {
         r.counter("hits", &[("b", "2"), ("a", "1")]).inc();
         // Both should have hit the same counter.
         assert_eq!(r.counter("hits", &[("a", "1"), ("b", "2")]).value(), 2);
+    }
+
+    // -------- Gauge
+
+    #[test]
+    fn gauge_goes_up_and_down() {
+        let r = MetricsRegistry::new();
+        let g = r.gauge("depth", &[("queue", "mail")]);
+        assert_eq!(g.value(), 0.0);
+        g.set(2.5);
+        g.inc();
+        g.dec();
+        g.dec();
+        // The same labels are the same gauge, others are not.
+        assert_eq!(r.gauge("depth", &[("queue", "mail")]).value(), 1.5);
+        assert_eq!(r.gauge("depth", &[("queue", "sms")]).value(), 0.0);
+    }
+
+    /// Threads that change one gauge at once lose nothing.
+    #[test]
+    fn gauge_changes_from_many_threads_add_up() {
+        let g = MetricsRegistry::new().gauge("in_flight", &[]);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..20_000 {
+                        g.inc();
+                        g.inc();
+                        g.dec();
+                    }
+                });
+            }
+        });
+        assert_eq!(g.value(), 160_000.0);
+    }
+
+    #[test]
+    fn render_emits_gauge_lines() {
+        let r = MetricsRegistry::new();
+        for (queue, v) in [
+            ("a", -3.0),
+            ("b", 0.25),
+            ("c", f64::INFINITY),
+            ("d", f64::NEG_INFINITY),
+            ("e", f64::NAN),
+        ] {
+            r.gauge("depth", &[("queue", queue)]).set(v);
+        }
+        assert_eq!(
+            r.render(),
+            "# TYPE depth gauge\n\
+             depth{queue=\"a\"} -3\n\
+             depth{queue=\"b\"} 0.25\n\
+             depth{queue=\"c\"} +Inf\n\
+             depth{queue=\"d\"} -Inf\n\
+             depth{queue=\"e\"} NaN\n"
+        );
     }
 
     // -------- Histogram

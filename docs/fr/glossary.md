@@ -382,6 +382,18 @@ arrière-plan, pour qu'une requête puisse répondre tout de suite. Voir
 **Worker** — une tâche d'arrière-plan qui prend les jobs dans la file et les
 exécute.
 
+**Planification** — une règle enregistrée qui lance une tâche à heures fixes,
+comme chaque nuit à 3 heures. Voir [Planifications](schedules.md).
+
+**Expression cron** — cinq petits champs qui décrivent une heure qui revient :
+minute, heure, jour du mois, mois, jour de la semaine. `0 7 * * 1-5` veut dire
+07:00, du lundi au vendredi.
+
+**Fuseau horaire** — le nom d'un lieu dont vous suivez l'horloge, comme
+`Europe/Berlin`. Le même moment est 12:00 à Londres et 13:00 à Berlin.
+
+**Payload** — les données d'entrée d'une tâche, gardées en JSON à côté de son nom.
+
 **Nouvelle tentative et backoff** — relancer un job qui a échoué, en attendant un
 peu plus après chaque échec. Voir
 [Nouvelles tentatives et backoff](jobs.md#nouvelles-tentatives-et-backoff).

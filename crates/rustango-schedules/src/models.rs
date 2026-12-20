@@ -40,6 +40,7 @@ pub enum Outcome {
     app = "sched",
     display = "name",
     verbose_name = "schedule",
+    verbose_name_plural = "Schedules",
     access = "own_pages",
     permissions,
     extra_permissions = "edit_task:Can edit task and payload, run:Can run now, view_payload:Can view payload"

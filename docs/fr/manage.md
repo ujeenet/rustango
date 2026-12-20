@@ -121,7 +121,7 @@ moteur v2 et indiquent le verbe `dbmigrate` à utiliser.
 | `dumpdata [--model <name>]... [--exclude <name>]... [--indent <N>] [--output <file>]` | Exporte des lignes en fixtures JSON. Les flottants gardent chaque bit ; une colonne JSON contenant le `null` JSON est écrite `{"$json": null}`, distincte du NULL SQL (`null`). `--model` et `--exclude` prennent `app.Model` ou un simple nom de modèle et peuvent se répéter. `--indent 0` écrit une seule ligne (2 par défaut). `--output` écrit de l'UTF-8 dans un fichier. Avec la tenancy, `--tenant <slug>` choisit les modèles d'un tenant ; sans lui, vous obtenez ceux du registre. |
 | `loaddata <fixture.json> [--fail-fast]` | Recharge des fixtures JSON. Un chargement échoué ou partiel n'est pas annulé. Avec la tenancy, `--tenant <slug>` charge dans ce tenant ; sans lui, les modèles du registre sont chargés. |
 | `flush [--yes] [--app <label>] [--model <name>]` | Vide chaque table de modèle ; les drapeaux restreignent l'ensemble. Les modèles non gérés et les vues sont ignorés. Postgres utilise `TRUNCATE … RESTART IDENTITY` et échoue si une table hors du filtre référence une cible (un lien `ON DELETE CASCADE` depuis celle-ci la vide quand même sur MySQL / SQLite) ; MySQL / SQLite suppriment les lignes dans une transaction, enfants d'abord, et gardent les compteurs d'id. Un projet multi-tenant exige `--tenant <slug>` et ne vide que ce tenant |
-| `prune [--model <name>] [--except <name>] [--pretend]` | Suppression en masse en flux ; `--pretend` signale sans supprimer |
+| `prune [--model <name>]... [--except <name>]... [--batch <N>] [--pretend]` | Supprimer les vieilles lignes ; `--batch` supprime N lignes à la fois, `--pretend` compte seulement. Voir [`prune`](#prune---batch-n) |
 | `db:dump` / `db:restore` / `db:info` | Dump PostgreSQL (`pg_dump`) / restauration (`psql`) / affiche la base configurée |
 | `dbshell` | Exécute le client natif (`psql` / `mysql` / `sqlite3`). N'a besoin que de `DATABASE_URL`, pas d'un pool fonctionnel — traité avant la construction du pool, il marche donc quand sqlx n'arrive pas à se connecter |
 
@@ -893,6 +893,72 @@ Vous devez avoir `psql` dans votre `PATH`.
 cargo run -- db:restore backups/before-migrate.sql
 cargo run -- db:restore backups/before-migrate.sql --clean --yes
 ```
+
+### `prune [--batch <N>]`
+
+Supprime les vieilles lignes dont vous n'avez plus besoin. Chaque modèle dit lesquelles de ses lignes sont
+vieilles :
+
+```rust
+use rustango::orm::prunable::Prunable;
+use rustango::query::QuerySet;
+
+impl Prunable for Visit {
+    fn prune_queryset() -> QuerySet<Self> {
+        let month_ago = chrono::Utc::now() - chrono::Duration::days(30);
+        Visit::objects().filter("seen_at__lt", month_ago)
+    }
+}
+rustango::register_prunable!(Visit);
+```
+
+```bash
+cargo run -- prune --pretend       # compter seulement, ne rien supprimer
+cargo run -- prune --batch 5000    # supprimer 5000 lignes à la fois
+```
+
+```text
+prune: deleted 12000 row(s):
+  - visit: 12000 row(s)
+```
+
+Sans `--batch`, chaque modèle est **un seul** `DELETE`. Pour de petites tables, c'est bien. Sur une grande
+table, il garde ses verrous longtemps, et les requêtes attendent. `--batch 5000`, c'est porter des cartons en
+plusieurs petits trajets : il supprime 5000 lignes, valide, puis prend les 5000 suivantes, dans l'ordre de la
+clé primaire, jusqu'à ce qu'il ne reste aucune vieille ligne.
+
+| Option | Ce qu'elle fait |
+|---|---|
+| `--model <table>` | Seulement cette table. Répétable |
+| `--except <table>` | Pas cette table. Répétable ; l'emporte sur `--model` |
+| `--batch <N>` | Au plus N lignes par `DELETE`, à partir de 1. Par défaut : toutes en un |
+| `--pretend` | Compter les lignes, ne rien supprimer |
+| `--tenant <slug>` / `--registry` **T** | Un tenant, ou seulement le registre |
+
+Bon à savoir :
+
+- `prune_queryset` est demandé une fois par exécution. Les lignes qui vieillissent entre-temps attendent la
+  suivante. Ses propres `order_by` et `limit` valent pour toute l'exécution, pas pour chaque lot.
+- Ctrl-C ou SIGTERM arrête une exécution par lots après le lot en cours. Elle dit combien elle a supprimé et se
+  termine par une erreur. Ce qui est supprimé le reste ; relancez-la pour la suite.
+- Une erreur (comme une ligne qu'une autre table désigne encore) arrête l'exécution et dit combien de lignes
+  sont parties avant.
+- Les lots demandent un modèle avec une seule colonne de clé primaire. Avec une clé composée, `--batch` est une
+  erreur.
+- Un modèle [audité](admin.md) écrit une ligne d'audit par ligne supprimée, aussi par lots.
+
+Depuis le code, par exemple dans un job de nuit :
+
+```rust
+use rustango::orm::prunable::{prune_all, PruneOptions};
+use std::num::NonZeroU32;
+
+let opts = PruneOptions::default().with_batch(NonZeroU32::new(5000));
+let reports = prune_all(&pool, &opts).await?;
+```
+
+`prune_each_batch` fait la même chose et vous appelle après chaque lot, pour tracer ou vous arrêter à temps.
+Avec beaucoup de tenants, voyez les [balayages planifiés](jobs.md#les-balayages-planifiés-en-multi-tenancy).
 
 ---
 
@@ -2007,6 +2073,92 @@ Le handler reçoit un `CommandContext` et les arguments après le verbe :
 ```bash
 cargo run -- reset-link --tenant acme alice
 ```
+
+#### Lire les arguments
+
+`args` est une simple liste de mots. `ArgSpec` la lit pour vous. Vous dites ce
+que la commande accepte, comme les cases d'un formulaire, et il les remplit :
+
+```rust
+use rustango::manage::{ArgSpec, Cli};
+
+Cli::new().command("remind", "Mail a reminder", |_ctx, args| async move {
+    let a = ArgSpec::new("remind <user> [--days <n>] [--tag <t>]... [--dry-run]")
+        .positionals(1)
+        .option("--days")
+        .option("--tag")
+        .switch("--dry-run")
+        .parse(&args)?;
+
+    let user = a.required(0)?;                                  // "alice"
+    let days: u32 = a.value("--days")?.unwrap_or("7").parse()?; // 3
+    let tags = a.values("--tag");                               // ["vip", "new"]
+    if a.has("--dry-run") {
+        println!("would remind {user} after {days} days, tags {tags:?}");
+        return Ok(());
+    }
+    // ... send the mail ...
+    Ok(())
+})
+```
+
+```bash
+cargo run -- remind alice --days 3 --tag vip --tag=new --dry-run
+```
+
+| Vous déclarez | Vous lisez | Signification |
+|---|---|---|
+| `.positionals(n)` | `required(i)`, `positional(i)` | Jusqu'à `n` mots qui ne sont pas des options, comptés à partir de 0 |
+| `.switch("--dry-run")` | `has("--dry-run")` | Une option présente ou non |
+| `.option("--days")` | `value("--days")`, `values("--tag")` | Une option avec valeur : `--days 3` ou `--days=3` |
+
+Tout ce que vous n'avez pas déclaré est refusé : une faute de frappe ne lance
+jamais la commande par accident :
+
+| Vous tapez | Réponse |
+|---|---|
+| `remind alice --dry-rnu` | ``remind: unknown flag `--dry-rnu` `` et l'usage |
+| `remind alice bob` | ``remind does not take `bob` `` et l'usage |
+| `remind alice --days` | `--days requires a value` |
+| `remind` | `usage: remind <user> …` (de `required(0)`) |
+| `remind --help` | Affiche l'usage, code de sortie 0 |
+
+`value` refuse une option donnée deux fois ; prenez `values` si elle peut se
+répéter. Lire une option jamais déclarée provoque un panic : vous voyez l'erreur
+dès la première exécution.
+
+#### Une commande, tous les tenants
+
+`--all-tenants` exécute la commande pour chaque tenant actif, l'un après
+l'autre. Pensez à un facteur avec une lettre pour chaque maison : votre handler
+est appelé une fois par tenant, et chaque appel trouve son tenant dans
+`ctx.tenant()` et `ctx.tenant_pool()`. Vous écrivez le handler une seule fois,
+sans boucle.
+
+```bash
+cargo run -- reset-link --tenant acme alice     # one tenant
+cargo run -- reset-link --all-tenants alice     # every active tenant
+```
+
+Un tenant qui échoue n'arrête pas les autres. À la fin, la commande échoue
+(code de sortie 1) et nomme chaque tenant en échec avec la raison :
+
+```text
+reset-link failed for 1 of 3 tenant(s):
+  globex: sweep failed: no user alice
+```
+
+| Vous tapez | Ce qui se passe |
+|---|---|
+| `--tenant acme` | S'exécute une fois, sur `acme` |
+| `--all-tenants` | S'exécute une fois par tenant actif ; les inactifs sont laissés de côté |
+| aucun des deux | S'exécute une fois ; `ctx.tenant()` vaut `None` |
+| les deux | Refusé : `--tenant and --all-tenants: pick one` |
+
+rustango n'écrit aucune ligne par tenant : votre sortie reste propre pour les
+scripts. Affichez vous-même le slug de `ctx.tenant()` si vous le voulez. Les
+deux options demandent `Cli::tenancy()` ; sans lui elles restent dans les
+arguments.
 
 Un nom qui entre en conflit avec un verbe intégré, ou enregistré deux
 fois, fait échouer `Cli::run` au démarrage avec les deux noms dans l'erreur.

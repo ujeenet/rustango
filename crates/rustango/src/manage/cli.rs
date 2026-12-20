@@ -396,6 +396,12 @@ pub struct Cli {
     /// See [`Cli::tenant_jobs`].
     #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
     tenant_jobs: Option<crate::jobs::TenantJobs>,
+    /// See [`Cli::on_tenant_migrated`].
+    #[cfg(feature = "tenancy")]
+    migrated_hooks: crate::tenancy::MigratedHooks,
+    /// See [`Cli::tenant_tasks`].
+    #[cfg(feature = "tenancy")]
+    tenant_tasks: Option<crate::server::TenantTasksFn>,
     /// See [`Cli::jobs`].
     #[cfg(feature = "jobs")]
     jobs: Option<super::app_services::BuildQueue>,
@@ -494,6 +500,10 @@ impl Cli {
             tenant_pools: None,
             #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
             tenant_jobs: None,
+            #[cfg(feature = "tenancy")]
+            migrated_hooks: crate::tenancy::MigratedHooks::default(),
+            #[cfg(feature = "tenancy")]
+            tenant_tasks: None,
             #[cfg(feature = "jobs")]
             jobs: None,
             #[cfg(feature = "email")]
@@ -535,7 +545,9 @@ impl Cli {
     ///
     /// With [`Cli::tenancy`], `--tenant <slug>` is taken out of the
     /// arguments and opens that tenant's pool
-    /// ([`CommandContext::tenant_pool`]).
+    /// ([`CommandContext::tenant_pool`]). `--all-tenants` calls the handler
+    /// once per active tenant, one at a time: a failure does not stop the
+    /// others, and the run's error names every tenant that failed.
     #[must_use]
     pub fn command<F, Fut>(mut self, name: &str, about: &str, handler: F) -> Self
     where
@@ -893,6 +905,75 @@ impl Cli {
         self
     }
 
+    /// Run `hook` on each tenant after its migrations succeed: `dbmigrate
+    /// apply`, `migrate`, `migrate-tenants`, the boot run, `create-tenant` and
+    /// the operator console. Use it for the rows every tenant starts with.
+    ///
+    /// Write it so that running it again changes nothing: it runs in every
+    /// run that finishes, also with no migration pending. An error fails that
+    /// tenant only. [`TenantPools::on_tenant_migrated`](crate::tenancy::TenantPools::on_tenant_migrated)
+    /// has the full rules. Needs [`Cli::tenancy`].
+    ///
+    /// ```no_run
+    /// # use rustango::manage::Cli;
+    /// # async fn add_default_plan(_: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> { Ok(()) }
+    /// let cli = Cli::new().tenancy().on_tenant_migrated(|tenant| async move {
+    ///     add_default_plan(tenant.pool()).await?;
+    ///     Ok(())
+    /// });
+    /// # drop(cli);
+    /// ```
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn on_tenant_migrated<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::TenantMigrated) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), CommandError>> + Send + 'static,
+    {
+        self.migrated_hooks.push(hook);
+        self
+    }
+
+    /// Start the app's own background tasks with the server's tenant pools,
+    /// such as a loop that visits every tenant. `start` gets a
+    /// [`TenantPoolsHandle`](crate::tenancy::TenantPoolsHandle) once the
+    /// fleet is migrated and before the server answers; spawn the work and
+    /// return. An error stops the start.
+    ///
+    /// Called once in every `run-server` and every `run-workers` process:
+    /// guard work that only one of them may do with a lock. A second call
+    /// replaces the first. Needs [`Cli::tenancy`].
+    ///
+    /// ```no_run
+    /// # use rustango::manage::Cli;
+    /// # async fn tidy(_: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> { Ok(()) }
+    /// let cli = Cli::new().tenancy().tenant_tasks(|pools| async move {
+    ///     tokio::spawn(async move {
+    ///         let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+    ///         loop {
+    ///             tick.tick().await;
+    ///             let run = pools.for_each_tenant(|_org, pool| async move { tidy(&pool).await });
+    ///             match run.await {
+    ///                 Ok(sweep) => println!("tidied {}, failed {}", sweep.succeeded(), sweep.failed()),
+    ///                 Err(e) => eprintln!("no tenant list: {e}"),
+    ///             }
+    ///         }
+    ///     });
+    ///     Ok(())
+    /// });
+    /// # drop(cli);
+    /// ```
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn tenant_tasks<F, Fut>(mut self, start: F) -> Self
+    where
+        F: FnOnce(crate::tenancy::TenantPoolsHandle) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), CommandError>> + Send + 'static,
+    {
+        self.tenant_tasks = Some(Box::new(move |pools| Box::pin(start(pools))));
+        self
+    }
+
     /// Build the app's job queue on the serving pool once boot has migrated
     /// it. `runserver` starts it,
     /// hands it to handlers as `Extension<Arc<Q>>`, and runs its
@@ -961,7 +1042,8 @@ impl Cli {
     /// `Extension<BoxedMailer>` and [`Cli::jobs`] gets it from
     /// [`JobsInit::mailer`](crate::jobs::JobsInit::mailer). Without it a
     /// set `[mail] backend` builds one. The prod tier refuses a mailer
-    /// that keeps mail in the process (`console`, `memory`).
+    /// that keeps mail in the process (`console`, `memory`). `[mail]
+    /// allow_recipients` limits this mailer too.
     #[cfg(feature = "email")]
     #[must_use]
     pub fn mailer(mut self, mailer: crate::email::BoxedMailer) -> Self {
@@ -977,6 +1059,12 @@ impl Cli {
         tier: &crate::env::Tier,
     ) -> Result<Option<crate::email::BoxedMailer>, Box<dyn std::error::Error>> {
         let mailer = match self.mailer.take() {
+            #[cfg(feature = "config")]
+            Some(m) => Some(match self.settings_for_layers.as_ref() {
+                Some(s) => crate::email::limit_recipients(&s.mail, m)?,
+                None => m,
+            }),
+            #[cfg(not(feature = "config"))]
             Some(m) => Some(m),
             #[cfg(feature = "config")]
             None => match self
@@ -1546,6 +1634,14 @@ impl Cli {
             crate::auth::permissions::set_grant_source(source)
                 .map_err(|e| format!("refusing to start: {e}"))?;
         }
+        #[cfg(feature = "tenancy")]
+        if !self.tenancy && !self.migrated_hooks.is_empty() {
+            return Err(
+                "Cli::on_tenant_migrated runs once per tenant and needs .tenancy(); \
+                        a single-database app uses Cli::seed"
+                    .into(),
+            );
+        }
         self.command_set = command::CommandSet::build(&self.commands)?;
         // The setting is the process default, so tasks the server spawns see it too.
         if let Some(t) = self.table_lock_setting()? {
@@ -1763,10 +1859,12 @@ impl Cli {
         if let Some(cfg) = self.tenant_pools.clone() {
             pools = pools.config(cfg);
         }
+        let pools = pools.with_migrated_hooks(&self.migrated_hooks);
         if let Some(cmd) = args.first().and_then(|v| self.command_set.get(v)).cloned() {
             crate::tenancy::boot_checks(&pools).await?;
             let ctx = self.command_context(pools.registry_pool());
-            return command::run_tenancy(&cmd, ctx, std::sync::Arc::new(pools), args[1..].to_vec())
+            let pools = crate::tenancy::TenantPoolsHandle::new(std::sync::Arc::new(pools));
+            return command::run_tenancy(&cmd, ctx, pools, args[1..].to_vec())
                 .await
                 .map_err(|e| -> Box<dyn std::error::Error> { e });
         }
@@ -2416,6 +2514,14 @@ impl Cli {
                         .tenancy(); a single-database app uses Cli::jobs"
                 .into());
         }
+        #[cfg(feature = "tenancy")]
+        if !self.tenancy && self.tenant_tasks.is_some() {
+            return Err(
+                "Cli::tenant_tasks gets the tenants' pools and needs .tenancy(); \
+                        a single-database app spawns its tasks in Cli::before_serve"
+                    .into(),
+            );
+        }
         // axum panics on a root nest; `[admin] url_prefix = "/"` reaches here as "".
         if let Some((path, _)) = self
             .nested
@@ -2450,6 +2556,8 @@ impl Cli {
             let tenant = self.tenant_jobs.is_some();
             #[cfg(not(all(feature = "tenancy", feature = "jobs-postgres")))]
             let tenant = false;
+            #[cfg(feature = "tenancy")]
+            let tenant = tenant || self.tenant_tasks.is_some();
             if !tenant && !services.as_ref().is_some_and(|s| s.has_workers()) {
                 return Err(WorkersError::NothingToRun {
                     register: super::workers::registrable(),
@@ -2804,6 +2912,12 @@ impl Cli {
         #[cfg(feature = "jobs-postgres")]
         if let Some(jobs) = self.tenant_jobs.take() {
             builder = builder.tenant_jobs(jobs);
+        }
+        if !self.migrated_hooks.is_empty() {
+            builder = builder.migrated_hooks(&self.migrated_hooks);
+        }
+        if let Some(start) = self.tenant_tasks.take() {
+            builder = builder.tenant_tasks(start);
         }
         if let Some((pool, url)) = migrator {
             builder = builder.migrate_through(pool, url);
@@ -6361,6 +6475,19 @@ mod observability_without_admin_tests {
         assert!(err.to_string().contains("needs .tenancy()"), "{err}");
     }
 
+    /// Without tenancy there are no tenant pools to hand over: refused.
+    #[cfg(feature = "tenancy")]
+    #[tokio::test]
+    async fn tenant_tasks_without_tenancy_is_refused() {
+        let _serial = serialized();
+        let err = Cli::new()
+            .tenant_tasks(|_| async { Ok(()) })
+            .serve(Role::Server)
+            .await
+            .expect_err("tenant tasks without tenancy must not serve");
+        assert!(err.to_string().contains("needs .tenancy()"), "{err}");
+    }
+
     /// `nest_with` builds its router from the serving pool, at assembly.
     #[tokio::test]
     async fn nest_with_builds_from_the_serving_pool() {
@@ -6526,6 +6653,32 @@ mod app_services_tests {
         assert!(sends.is_some());
         // No mailer and no queue: nothing to start.
         assert!(Cli::new().app_services(&prod).unwrap().is_none());
+    }
+
+    /// `[mail] allow_recipients` limits the mailer given in code and the
+    /// one from the settings; a bad entry stops the boot.
+    #[cfg(all(feature = "email", feature = "config"))]
+    #[tokio::test]
+    async fn the_recipient_allow_list_limits_every_mailer() {
+        use crate::email::{Email, InMemoryMailer, MailError};
+        let tier = crate::env::Tier::new("dev");
+        let mut s = crate::config::Settings::default();
+        s.mail.allow_recipients = Some(vec!["*@example.com".into()]);
+        let memory = std::sync::Arc::new(InMemoryMailer::new());
+        let given = Cli::new().with_settings(&s).mailer(memory.clone());
+        s.mail.backend = Some("null".into());
+        for mut cli in [given, Cli::new().with_settings(&s)] {
+            let m = cli.resolve_mailer(&tier).unwrap().expect("a mailer");
+            let mail = |to: &str| Email::new().to(to).subject("s").body("b");
+            m.send(&mail("a@example.com")).await.unwrap();
+            let e = m.send(&mail("a@live.test")).await.unwrap_err();
+            assert!(matches!(e, MailError::RecipientNotAllowed(_)), "{e}");
+        }
+        assert_eq!(memory.count(), 1);
+        s.mail.allow_recipients = Some(vec!["example.com".into()]);
+        let mut bad = Cli::new().with_settings(&s).mailer(memory);
+        let e = bad.resolve_mailer(&tier).err().expect("a bad entry");
+        assert!(e.to_string().contains("`example.com`"), "{e}");
     }
 
     /// A per-process lockout stops a prod boot that mounts a login route, and

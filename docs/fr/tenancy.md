@@ -328,6 +328,69 @@ tenant le créent. Un fichier absent (comme celui d'un tenant purgé) échoue av
 
 Un tenant en base dédiée dont le `backend_kind` n'est pas celui des pools est refusé avec `TenancyError::BackendMismatch` ; corrigez la ligne avec `repair-tenant --backend` ou routez le tenant vers un serveur adapté. Un pool qui ne peut pas se connecter échoue avec `PoolError::Connect`, qui porte un `ConnectDiagnosis` : il dit quoi changer et n'affiche jamais le mot de passe. Un fichier SQLite de tenant resté occupé ou verrouillé au-delà du délai d'acquisition reçoit ce diagnostic.
 
+### Pools des tenants dans une tâche de fond
+
+Une requête connaît son tenant. Une boucle que vous lancez vous-même ne le
+connaît pas : elle n'a pas de requête, donc personne ne lui donne de pool.
+`Cli::tenant_tasks` donne à votre code un `TenantPoolsHandle`. Pensez au
+trousseau du gardien : un seul trousseau ouvre tous les appartements.
+
+```rust
+use std::time::Duration;
+use rustango::manage::Cli;
+use rustango::tenancy::TenantPoolsHandle;
+
+async fn count_invoices_every_hour(pools: TenantPoolsHandle) {
+    let mut tick = tokio::time::interval(Duration::from_secs(3600));
+    loop {
+        tick.tick().await;
+        let sweep = pools
+            .for_each_tenant(|org, pool| async move {
+                let n = Invoice::objects().count(&pool).await?;
+                println!("{}: {n} invoices", org.slug);
+                Ok::<_, rustango::sql::ExecError>(())
+            })
+            .await;
+        match sweep {
+            Ok(s) => println!("{} done, {} failed", s.succeeded(), s.failed()),
+            Err(e) => eprintln!("could not list the tenants: {e}"),
+        }
+    }
+}
+
+fn with_tasks(cli: Cli) -> Cli {
+    cli.tenancy().tenant_tasks(|pools| async move {
+        tokio::spawn(count_invoices_every_hour(pools)); // start it, do not wait for it
+        Ok(())
+    })
+}
+```
+
+Le handle pointe vers les pools que le serveur utilise lui-même. Votre tâche
+n'ouvre pas un second jeu de connexions, et les limites ci-dessus la comptent
+aussi. Le cloner ne coûte presque rien.
+
+| Appel | Ce que vous obtenez |
+|---|---|
+| `pools.for_each_tenant(f)` | Exécute `f` pour chaque tenant actif, un à la fois ; un échec n'arrête pas les autres. Lisez le rapport renvoyé |
+| `pools.with_tenant(&org, f)` | Exécute `f` sur le pool d'un tenant |
+| `pools.active_tenants()` | Les lignes `Org` des tenants actifs |
+| `pools.typed::<DB>()` | Le `TenantPools<DB>` derrière, pour les appels qui le demandent, comme `TenantJobs::for_org` |
+
+Bon à savoir :
+
+- Votre fonction s'exécute après les migrations et avant que le serveur réponde.
+  Lancez le travail avec `tokio::spawn` et revenez. Un `Err` arrête le démarrage.
+- Elle s'exécute dans chaque processus `run-server` **et** chaque `run-workers`.
+  Si un seul doit faire le travail, protégez-le par un verrou ([jobs](jobs.md)).
+- `for_each_tenant` vous donne les pools des tenants. N'écrivez pas dans le
+  registre depuis une tâche.
+- Sans `Cli::tenancy()`, le serveur refuse de démarrer et le dit.
+- Dans une commande à vous, `ctx.tenant_pools()` renvoie le même type de handle.
+  Si vous construisez le serveur vous-même, prenez
+  `TenantPoolsHandle::new(builder.pools().clone())` après le dernier réglage du
+  builder : un `tenant_pools(..)` ultérieur crée de nouveaux pools.
+
 ## Migrations
 
 Chaque fichier de migration cible le registre ou les tenants. Dans un projet tenancy, `dbmigrate make` écrit les deux
@@ -376,6 +439,81 @@ console peut migrer un seul tenant ; `migrate-tenants` ne prend pas de slug.
 - Il renvoie `Err` pour la chaîne du registry, pour un refus avant toute écriture (moteur v2 : un bloqueur, ou un autre plan de flotte inachevé), pour un registry dont le nom correspond au motif `[tenancy.schema_aliases]`, et quand les orgs ne peuvent pas être lues.
 - `MigrateOptions::new().registry_url(url)` donne l'URL du registry. Seuls les tenants en mode schéma en ont besoin : leurs pools de migration se connectent en tant que registry.
 - `MigrateOptions::new().observer(&obs)` prend une `Fn(TenantMigrationEvent)` ou un `TenantMigrationObserver`. Le moteur v1 diffuse chaque événement ; le moteur v2 rapporte le plan et le résultat de chaque tenant à la fin de l'exécution de flotte. L'observateur ne doit pas bloquer.
+
+### Faire quelque chose après la migration d'un tenant
+
+Un nouveau tenant a souvent besoin de quelques lignes pour démarrer : une offre
+gratuite, un rôle par défaut, une page d'accueil. `Cli::on_tenant_migrated` exécute
+votre fonction sur un tenant une fois ses migrations appliquées. D'abord les murs,
+ensuite les meubles.
+
+```rust
+use rustango::manage::Cli;
+use rustango::tenancy::TenantMigrated;
+
+type HookError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Every tenant starts with one free plan.
+async fn add_free_plan(tenant: TenantMigrated) -> Result<(), HookError> {
+    let free = Plan::objects().filter("name", "free".to_owned());
+    if free.count(tenant.pool()).await? > 0 {
+        return Ok(()); // an earlier run added it
+    }
+    let mut plan = Plan { id: Auto::default(), name: "free".into() };
+    plan.insert(tenant.pool()).await?;
+    println!("{}: free plan added", tenant.org().slug);
+    Ok(())
+}
+
+fn with_hook(cli: Cli) -> Cli {
+    cli.tenancy().on_tenant_migrated(add_free_plan)
+}
+```
+
+`tenant.pool()` est le pool du tenant, `tenant.org()` sa ligne dans le registre, et
+`tenant.applied()` les noms des migrations appliquées par cette exécution.
+
+Le hook fonctionne pour les tenants en schéma et en base, avec les moteurs v1 et v2.
+
+| Ce qui se passe | Le hook s'exécute-t-il ? |
+|---|---|
+| Un tenant est créé (commande, console, webhook) | Oui, avant que le tenant soit actif |
+| `dbmigrate apply`, `migrate`, `migrate-tenants`, l'exécution au démarrage | Oui, pour chaque tenant |
+| La même commande encore, sans rien à migrer | **Oui, à nouveau.** `applied()` est vide |
+| Une exécution après l'échec du hook | Oui, à nouveau |
+| Les migrations du tenant ont échoué | Non |
+| `dbmigrate apply --phase expand` | Non, la prochaine exécution complète le fait |
+| Un retour en arrière (`down`, `downgrade`) | Non |
+
+Écrivez-le donc pour qu'une seconde exécution ne change rien : regardez d'abord,
+ajoutez ensuite, comme ci-dessus. Ne sautez pas le travail quand `applied()` est
+vide. Après l'échec d'un hook, il est vide aussi.
+
+**En cas d'échec.** Une erreur ou un panic compte comme l'échec de ce tenant. La
+commande nomme le tenant et se termine en erreur, les autres continuent. Les
+migrations du tenant restent appliquées. Avec le moteur v2, le tenant répond 503
+jusqu'à ce qu'une exécution suivante réussisse, comme après une migration en échec ;
+un nouveau tenant reste inactif.
+
+```text
+tenant `acme`: 3 migration(s) were applied, but the on_tenant_migrated hook failed: no plan table
+```
+
+Dans le code, l'erreur est `TenancyError::MigratedHook`.
+
+Bon à savoir :
+
+- Gardez-le court. La migration l'attend, un tenant après l'autre (ou `--parallel`
+  à la fois). Pour un travail long, mettez un job en file.
+- N'y lancez pas de migration : l'exécution tient le verrou et s'attendrait
+  elle-même.
+- Avec un hook, chaque exécution du moteur v2 ouvre tous les tenants, même ceux qui
+  n'ont rien à migrer.
+- Appelez-le plusieurs fois pour ajouter des hooks ; ils s'exécutent dans cet ordre,
+  et le premier échec arrête les suivants pour ce tenant.
+- Sans `Cli`, prenez `Builder::on_tenant_migrated` ou `TenantPools::on_tenant_migrated`.
+- Une application à une seule base a `Cli::seed` pour cela ; `on_tenant_migrated`
+  sans `Cli::tenancy()` est refusé.
 
 ### Bases sœurs par tenant
 

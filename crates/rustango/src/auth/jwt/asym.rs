@@ -350,7 +350,7 @@ mod remote {
             return Err(format!("JWKS answered HTTP {}", resp.status().as_u16()));
         }
         let max_age = outbound::max_age(resp.headers());
-        let body = outbound::capped_body(resp, BODY_MAX)
+        let body = crate::http::reqwest::capped_body(resp, BODY_MAX)
             .await
             .map_err(|e| e.to_string())?;
         Ok((body, max_age))

@@ -12,7 +12,7 @@ use crate::tenancy::TenantDb;
 use super::args::next_value;
 
 const USAGE: &str =
-    "prune [--tenant <slug> | --registry] [--model <name>] [--except <name>] [--pretend]";
+    "prune [--tenant <slug> | --registry] [--model <name>] [--except <name>] [--batch <N>] [--pretend]";
 
 pub(super) async fn prune_cmd<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
@@ -64,15 +64,20 @@ pub(super) async fn prune_cmd<W: Write + Send, DB: TenantDb>(
         (!only.is_empty()).then(|| PruneOptions {
             only,
             except: Vec::new(),
+            batch: parsed.batch,
         })
     };
     let pretend = parsed.pretend;
+    let stop = crate::manage::migrate::PruneStop::listen(
+        &PruneOptions::default().with_batch(parsed.batch),
+        pretend,
+    );
 
     if slug.is_none() {
         writeln!(w, "registry:")?;
         match opts_for(ModelScope::Registry) {
             Some(opts) => {
-                crate::manage::migrate::run_prune(&pools.registry_pool(), &opts, pretend, w)
+                crate::manage::migrate::run_prune(&pools.registry_pool(), &opts, pretend, &stop, w)
                     .await?;
             }
             None => writeln!(w, "  no matching registry prunable models")?,
@@ -88,7 +93,7 @@ pub(super) async fn prune_cmd<W: Write + Send, DB: TenantDb>(
     if let Some(org) = org {
         let (pool, own) = pools.operator_pool_dyn(&org).await?;
         writeln!(w, "tenant {}:", org.slug)?;
-        let r = crate::manage::migrate::run_prune(&pool, &opts, pretend, w).await;
+        let r = crate::manage::migrate::run_prune(&pool, &opts, pretend, &stop, w).await;
         if own {
             pool.close().await;
         }
@@ -96,10 +101,10 @@ pub(super) async fn prune_cmd<W: Write + Send, DB: TenantDb>(
     }
     // Every tenant, collecting failures: one broken tenant must not skip the rest.
     let sweep = crate::tenancy::sweep::for_each_tenant(pools, |_org, pool| {
-        let opts = opts.clone();
+        let (opts, stop) = (opts.clone(), &stop);
         async move {
             let mut out = Vec::new();
-            crate::manage::migrate::run_prune(&pool, &opts, pretend, &mut out)
+            crate::manage::migrate::run_prune(&pool, &opts, pretend, stop, &mut out)
                 .await
                 .map(|()| out)
         }

@@ -14,6 +14,8 @@ pub(crate) struct PruneArgs {
     pub(crate) except: Vec<String>,
     /// `--pretend` — count matching rows but skip the actual DELETE.
     pub(crate) pretend: bool,
+    /// `--batch <N>` — rows per DELETE.
+    pub(crate) batch: Option<std::num::NonZeroU32>,
     pub(crate) help: bool,
 }
 
@@ -34,6 +36,14 @@ pub(crate) fn parse_prune_args(args: &[String]) -> Result<PruneArgs, MigrateErro
             "--except" => {
                 let v = iter.next().ok_or_else(|| missing_value("--except"))?;
                 out.except.push(v.clone());
+            }
+            "--batch" => {
+                let v = iter.next().ok_or_else(|| missing_value("--batch"))?;
+                out.batch = Some(v.parse().map_err(|_| {
+                    MigrateError::Validation(format!(
+                        "--batch expects a number of rows from 1, got `{v}`"
+                    ))
+                })?);
             }
             other if other.starts_with('-') => {
                 return Err(unknown_flag(other));
@@ -126,7 +136,8 @@ fn configured_retention_days() -> Result<Option<i64>, String> {
 /// Each model's prune queryset is consulted in inventory order. The
 /// FIRST failure short-circuits — successfully-pruned models stay
 /// pruned (commits are NOT wrapped in an outer transaction; that
-/// would defeat the streaming nature of bulk DELETE).
+/// would defeat the streaming nature of bulk DELETE). With `--batch` that
+/// holds for each batch, and Ctrl-C or SIGTERM stops after the running one.
 pub(super) async fn prune_cmd<W: Write>(
     pool: &Pool,
     args: &[String],
@@ -134,7 +145,10 @@ pub(super) async fn prune_cmd<W: Write>(
 ) -> Result<(), MigrateError> {
     let parsed = parse_prune_args(args)?;
     if parsed.help {
-        writeln!(w, "prune [--model <name>] [--except <name>] [--pretend]")?;
+        writeln!(
+            w,
+            "prune [--model <name>] [--except <name>] [--batch <N>] [--pretend]"
+        )?;
         writeln!(w)?;
         writeln!(
             w,
@@ -149,6 +163,10 @@ pub(super) async fn prune_cmd<W: Write>(
         writeln!(
             w,
             "  --except <name>  Skip this table (repeatable). Beats --model."
+        )?;
+        writeln!(
+            w,
+            "  --batch <N>      Delete N rows at a time. Default: all in one DELETE."
         )?;
         writeln!(
             w,
@@ -167,8 +185,45 @@ pub(super) async fn prune_cmd<W: Write>(
     let opts = crate::orm::prunable::PruneOptions {
         only: parsed.only,
         except: parsed.except,
+        batch: parsed.batch,
     };
-    run_prune(pool, &opts, parsed.pretend, w).await
+    let stop = PruneStop::listen(&opts, parsed.pretend);
+    run_prune(pool, &opts, parsed.pretend, &stop, w).await
+}
+
+/// Set once the process is asked to stop, so a batched prune ends after its
+/// running batch. One for a whole command: later tenants must see it too.
+pub(crate) struct PruneStop {
+    asked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    listener: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl PruneStop {
+    /// Without batches the signals keep their default: they end the process.
+    pub(crate) fn listen(opts: &crate::orm::prunable::PruneOptions, pretend: bool) -> Self {
+        let asked = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+        let listener = (opts.batch.is_some() && !pretend).then(|| {
+            let asked = std::sync::Arc::clone(&asked);
+            let signal = crate::server::shutdown::stop_requested();
+            tokio::spawn(async move {
+                signal.await;
+                asked.store(true, std::sync::atomic::Ordering::Relaxed);
+            })
+        });
+        Self { asked, listener }
+    }
+
+    fn asked(&self) -> bool {
+        self.asked.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Drop for PruneStop {
+    fn drop(&mut self) {
+        if let Some(l) = self.listener.take() {
+            l.abort();
+        }
+    }
 }
 
 /// Prune (or with `pretend` count) what `opts` selects on `pool`, and report it.
@@ -176,8 +231,10 @@ pub(crate) async fn run_prune<W: Write>(
     pool: &Pool,
     opts: &crate::orm::prunable::PruneOptions,
     pretend: bool,
+    stop: &PruneStop,
     w: &mut W,
 ) -> Result<(), MigrateError> {
+    use std::ops::ControlFlow;
     if pretend {
         let reports = crate::orm::prunable::prune_pretend(pool, opts)
             .await
@@ -191,13 +248,34 @@ pub(crate) async fn run_prune<W: Write>(
             }
         }
     } else {
-        let reports = crate::orm::prunable::prune_all(pool, opts)
-            .await
-            .map_err(|e| MigrateError::Validation(format!("prune: {e}")))?;
+        if stop.asked() {
+            return Err(MigrateError::Validation(
+                "prune: stopped before it began".into(),
+            ));
+        }
+        // Rows deleted per table so far, for a run that fails half-way.
+        let mut done = std::collections::BTreeMap::new();
+        let result = crate::orm::prunable::prune_each_batch(pool, opts, |r| {
+            done.insert(r.table.clone(), r.rows);
+            if stop.asked() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .await;
+        let total: u64 = done.values().sum();
+        let reports = result.map_err(|e| {
+            MigrateError::Validation(format!("prune: {e} ({total} row(s) were deleted before)"))
+        })?;
+        if stop.asked() {
+            return Err(MigrateError::Validation(format!(
+                "prune: stopped, {total} row(s) deleted; run it again for the rest"
+            )));
+        }
         if reports.is_empty() {
             writeln!(w, "prune: no matching prunable models")?;
         } else {
-            let total: u64 = reports.iter().map(|r| r.rows).sum();
             writeln!(w, "prune: deleted {total} row(s):")?;
             for r in &reports {
                 writeln!(w, "  - {}: {} row(s)", r.table, r.rows)?;

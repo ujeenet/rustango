@@ -113,9 +113,32 @@ async fn with_tenant_jobs(cli: Cli, log: PathBuf) -> Cli {
     cli.tenant_jobs(jobs)
 }
 
+/// `Cli::tenant_tasks` with one pass over the tenants: `task <slug> <queued jobs>` each.
+#[cfg(feature = "tenancy")]
+fn with_tenant_task(cli: Cli, log: PathBuf) -> Cli {
+    cli.tenant_tasks(move |pools| async move {
+        tokio::spawn(async move {
+            let log = &log;
+            pools
+                .for_each_tenant(|org, pool| async move {
+                    let queue = rustango::jobs::pg::PgJobQueue::with_workers(pool, 0);
+                    append(
+                        log,
+                        &format!("task {} {}", org.slug, queue.pending_count().await),
+                    );
+                    Ok::<_, std::convert::Infallible>(())
+                })
+                .await
+                .expect("the tenant list");
+            append(log, "task done");
+        });
+        Ok(())
+    })
+}
+
 /// What the cases below start: `CHILD` is `single`, `probed`, `tenancy`, `wait`,
-/// `tenancy_wait`, `tenancy_cache`, `v1` (all `run-workers`), or `apply` / `tenancy_apply`
-/// (`dbmigrate apply`).
+/// `tenancy_wait`, `tenancy_cache`, `v1` (all `run-workers`), `tenancy_serve`
+/// (`runserver` with a tenant task only), or `apply` / `tenancy_apply` (`dbmigrate apply`).
 #[tokio::test]
 #[ignore = "started by the cases below as a child process"]
 async fn child() {
@@ -149,10 +172,14 @@ async fn child() {
     if mode.starts_with("tenancy") {
         cli = cli.tenancy();
     }
+    let serves = mode == "tenancy_serve";
     if mode.starts_with("tenancy") && !applies {
         #[cfg(feature = "tenancy")]
         {
-            cli = with_tenant_jobs(cli, log.clone()).await;
+            if !serves {
+                cli = with_tenant_jobs(cli, log.clone()).await;
+            }
+            cli = with_tenant_task(cli, log.clone());
         }
         #[cfg(not(feature = "tenancy"))]
         unreachable!("the tenancy modes are started only under the tenancy feature");
@@ -185,6 +212,8 @@ async fn child() {
     let cli = cli.on_shutdown(move || async move { append(&hook, "hook") });
     let args = if applies {
         vec!["dbmigrate".to_owned(), "apply".to_owned()]
+    } else if serves {
+        vec!["runserver".to_owned()]
     } else {
         vec!["run-workers".to_owned()]
     };
@@ -548,6 +577,28 @@ async fn tenancy_workers<DB: rustango::tenancy::TenantDb>(
             .filter(|l| !tenant_schemas.iter().any(|p| l.starts_with(p.as_str())))
             .collect()
     };
+    // The server hands its task the tenants' own pools: only A has a job queued.
+    let mut server = Run::start(
+        tt.registry_url(),
+        "tenancy_serve",
+        tempfile::tempdir().unwrap(),
+        None,
+    );
+    until("the server's tenant task", async || {
+        if let Ok(Some(s)) = server.child.try_wait() {
+            panic!("runserver exited with {s}: {}", server.stderr());
+        }
+        server.log().contains("task done").then_some(())
+    })
+    .await;
+    let (a, b) = (&tt.org(Side::A).slug, &tt.org(Side::B).slug);
+    assert_eq!(server.log(), format!("task {a} 1\ntask {b} 0\ntask done\n"));
+    assert_eq!(
+        server.sigterm_and_exit().await.code(),
+        Some(0),
+        "{}",
+        server.stderr()
+    );
     let before = registry_only(snapshot(&registry).await);
     let mut run = Run::start(
         tt.registry_url(),
@@ -561,11 +612,16 @@ async fn tenancy_workers<DB: rustango::tenancy::TenantDb>(
             if let Ok(Some(s)) = run.child.try_wait() {
                 panic!("run-workers exited with {s}: {}", run.stderr());
             }
-            run.log().contains("tenant-job-ran").then_some(())
+            let log = run.log();
+            (log.contains("tenant-job-ran") && log.contains("task done")).then_some(())
         }),
     )
     .await;
-    assert!(started.is_ok(), "no tenant job ran: {}", run.stderr());
+    assert!(
+        started.is_ok(),
+        "no tenant job or task ran: {}",
+        run.stderr()
+    );
     assert!(
         tokio::net::TcpStream::connect(("127.0.0.1", run.port))
             .await
@@ -578,6 +634,10 @@ async fn tenancy_workers<DB: rustango::tenancy::TenantDb>(
     assert_eq!(status.code(), Some(0), "{}", run.stderr());
     let log = run.log();
     assert_eq!(log.lines().last(), Some("hook"), "{log}");
+    assert!(
+        log.contains(&format!("task {b} 0")),
+        "run-workers runs the tenant task too: {log}"
+    );
     assert_eq!(
         registry_only(snapshot(&registry).await),
         before,
@@ -862,7 +922,7 @@ async fn tenancy_wait(backend: rustango::testkit::matrix::Backend, name: &str) {
     assert_eq!(
         run.log(),
         "",
-        "the workers ran before the fleet was current"
+        "the workers or the tenant task ran before the fleet was current"
     );
     until("the workers to start", async || {
         run.log().contains("tenant-job-ran").then_some(())

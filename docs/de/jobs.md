@@ -490,7 +490,9 @@ Cli::new()
 `Cli::scheduler` wird mit `Cli::tenancy()` abgelehnt (`SchedulerUnderTenancy`):
 sein Pool wäre der der Registry. `every` des Schedulers tickt ab dem eigenen Start
 jedes Prozesses, lass also einen `run-workers`-Pod dafür laufen oder schütze die
-Aufgabe mit `once_per_period`.
+Aufgabe mit `once_per_period`. Mit Tenancy starte deine eigene Schleife in
+[`Cli::tenant_tasks`](tenancy.md#tenant-pools-in-einer-hintergrundaufgabe), das
+den Pool jedes Tenants bekommt.
 
 #### Probes für `run-workers`
 
@@ -1404,6 +1406,8 @@ sonst loggt es eine Warnung. Ein eigener Mailer gibt standardmäßig `false` zur
 - [Scheduler](manage.md) — für *zeitbasierte* wiederkehrende Arbeit in festem
   Intervall (`Scheduler::every` + `Duration`; keine Cron-Ausdrücke), im Gegensatz zu
   On-Demand-Jobs.
+- [Zeitpläne](schedules.md) — eine Zusatz-Crate: Jobs zu festen Zeiten (auch Cron und
+  Zeitzonen), ein Start pro Periode auf vielen Servern, im Admin änderbar.
 - [E-Mail](email.md) — die kanonische „mach es in einem Job"-Workload.
 - [Caching](caching.md) — der andere Weg, Request-Handler schnell zu halten.
 - [Signals](orm.md) — Fire-and-Forget-Hooks, die oft einen Job *dispatchen*.
