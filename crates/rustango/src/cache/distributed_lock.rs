@@ -279,10 +279,10 @@ impl DistributedLock {
             return None;
         };
         // Frees both locks if this future is dropped mid-run (an aborted task).
-        let mut held = ReleaseOnDrop(Some((guard, running)));
+        let mut held = ReleaseOnDrop(vec![running, guard]);
         let result = crate::panic_guard::catch_unwind(async move { body().await }).await;
-        let (guard, running) = held.0.take().expect("held until here");
-        running.release().await;
+        let guard = held.0.pop().expect("held until here");
+        held.release().await;
         match result {
             Ok(Ok(v)) => {
                 guard.keep_until_ttl();
@@ -300,18 +300,34 @@ impl DistributedLock {
     }
 }
 
-/// Releases the window and run locks when a run is dropped before it ends.
-struct ReleaseOnDrop(Option<(LockGuard, LockGuard)>);
+/// Releases its guards, in order, when dropped before [`Self::release`]: the
+/// run and window locks of a period run, or a semaphore permit.
+pub(super) struct ReleaseOnDrop(Vec<LockGuard>);
+
+impl ReleaseOnDrop {
+    pub(super) fn one(guard: LockGuard) -> Self {
+        Self(vec![guard])
+    }
+
+    pub(super) async fn release(&mut self) {
+        for guard in std::mem::take(&mut self.0) {
+            guard.release().await;
+        }
+    }
+}
 
 impl Drop for ReleaseOnDrop {
     fn drop(&mut self) {
         // Best effort: without a runtime the TTLs free them.
-        if let (Some((window, running)), Ok(rt)) =
-            (self.0.take(), tokio::runtime::Handle::try_current())
-        {
+        let guards = std::mem::take(&mut self.0);
+        if guards.is_empty() {
+            return;
+        }
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
             let _task = rt.spawn(async move {
-                running.release().await;
-                window.release().await;
+                for guard in guards {
+                    guard.release().await;
+                }
             });
             // Only a run the scheduler owns is tracked; anyone else's drop is best effort.
             #[cfg(feature = "scheduler")]
@@ -340,7 +356,7 @@ impl ReleaseRegistry {
         tasks.push(task);
     }
 
-    /// Run `fut` so a `once_per_period` run dropped inside it registers its release here.
+    /// Run `fut` so a `once_per_period` run or a permit dropped inside it registers its release here.
     /// The scope also covers the drop of `fut`, so an abort is seen too.
     pub(crate) fn scope<F: std::future::Future>(
         &self,
@@ -358,6 +374,24 @@ impl ReleaseRegistry {
             }
         })
         .await;
+    }
+}
+
+/// Extends a held key, for a holder that renews in the background.
+pub(super) struct Renewer {
+    cache: BoxedCache,
+    key: String,
+    token: Arc<String>,
+}
+
+impl Renewer {
+    pub(super) fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// `false`: the key is gone or someone else's.
+    pub(super) async fn renew(&self, ttl: Duration) -> Result<bool, CacheError> {
+        self.cache.touch_if(&self.key, &self.token, Some(ttl)).await
     }
 }
 
@@ -387,6 +421,14 @@ impl LockGuard {
             token: Arc::new(token),
             released: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }))
+    }
+
+    pub(super) fn renewer(&self) -> Renewer {
+        Renewer {
+            cache: self.cache.clone(),
+            key: self.key.clone(),
+            token: self.token.clone(),
+        }
     }
 
     /// Release the lock, if we still hold it. Calling it again does

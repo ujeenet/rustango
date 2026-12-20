@@ -436,6 +436,52 @@ hasard. Ainsi, les pods qui attendent ne frappent pas tous au même moment.
 Le verrou n'est pas prolongé pendant le travail. Choisissez un `ttl` plus long
 que la tâche.
 
+### N'en laisser entrer que quelques-uns : `Semaphore`
+
+Un *sémaphore* est un verrou à plusieurs places. Pensez à un parking de cinq
+places : la sixième voiture attend qu'une autre parte. Utilisez-le quand l'API
+d'un partenaire n'accepte que cinq appels à la fois, tous vos pods compris.
+
+```rust
+use std::num::NonZeroU32;
+
+let five = NonZeroU32::new(5).expect("not zero");
+// Chaque tenant a ses cinq places. `Semaphore::new(cache, ..)` en a une série pour tous.
+let calls = CacheScope::for_tenant(cache.clone(), &tenant)
+    .semaphore("partner-api", five, Duration::from_secs(30))?;
+
+let permit = calls.acquire(Duration::from_secs(10)).await?;
+tokio::select! {
+    answer = call_partner() => save(answer?).await?,
+    () = permit.lost() => return Err("we lost our place".into()),
+}
+permit.release().await;
+```
+
+La place que vous tenez s'appelle un *permis* (permit).
+
+- **Vous ne le prolongez pas vous-même.** Un permis est renouvelé à chaque tiers
+  de `ttl`.
+- **Un pod planté ne bloque personne longtemps.** Ses permis finissent après `ttl`.
+- **`permit.lost()`** se termine quand les renouvellements échouent trop
+  longtemps, par exemple si le cache est en panne. Arrêtez alors le travail :
+  bientôt un autre pod peut prendre la place.
+- **Un permis abandonné (drop) se libère** en arrière-plan. Dans un job du
+  planificateur, l'arrêt attend cette libération.
+
+| Option | Règle |
+|---|---|
+| `permits` | De 1 à 256. Au-delà, c'est l'erreur `TooManyPermits`. Mettez le même nombre dans chaque pod. |
+| `ttl` | Au moins 30 secondes, sinon `TtlTooShort`. |
+| `try_acquire()` / `acquire(wait)` | Demander une fois, ou essayer pendant `wait`. |
+
+`Full` : toutes les places sont prises. `Cache` : le cache n'a pas répondu.
+`Refused` : vous avez demandé dans un bloc `atomic`.
+
+**Gardez les horloges à l'heure.** Avec `DatabaseCache`, chaque pod décide avec
+sa propre horloge de ce qui a expiré. L'écart permis est d'un sixième de `ttl` :
+5 secondes pour un `ttl` de 30 secondes. Redis n'utilise que sa propre horloge.
+
 ---
 
 ## Mettre en cache des pages entières

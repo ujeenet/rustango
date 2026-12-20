@@ -413,6 +413,50 @@ random, so waiting pods do not all knock at the same moment.
 
 The lock is not extended while you work. Pick a `ttl` longer than the job.
 
+### Let only a few in: `Semaphore`
+
+A *semaphore* is a lock with several places. Think of a car park with five
+spots: the sixth car waits until one leaves. Use it when a partner API allows
+only five calls at a time, over all your pods together.
+
+```rust
+use std::num::NonZeroU32;
+
+let five = NonZeroU32::new(5).expect("not zero");
+// Each tenant has its own five places. `Semaphore::new(cache, ..)` has one set for all.
+let calls = CacheScope::for_tenant(cache.clone(), &tenant)
+    .semaphore("partner-api", five, Duration::from_secs(30))?;
+
+let permit = calls.acquire(Duration::from_secs(10)).await?;
+tokio::select! {
+    answer = call_partner() => save(answer?).await?,
+    () = permit.lost() => return Err("we lost our place".into()),
+}
+permit.release().await;
+```
+
+The place you hold is called a *permit*.
+
+- **You do not extend it yourself.** A permit is renewed every third of `ttl`.
+- **A crashed pod blocks nobody for long.** Its permits end after `ttl`.
+- **`permit.lost()`** returns when the renewals failed for too long, for example
+  while the cache is down. Stop the work then: soon another pod may take the place.
+- **Dropping a permit frees it** in the background. In a scheduler job, shutdown
+  waits for that.
+
+| Option | Rule |
+|---|---|
+| `permits` | 1 to 256. More is the error `TooManyPermits`. Use the same number in every pod. |
+| `ttl` | At least 30 seconds, else `TtlTooShort`. |
+| `try_acquire()` / `acquire(wait)` | Ask once, or try for as long as `wait`. |
+
+`Full` means every place is in use. `Cache` means the cache did not answer.
+`Refused` means you asked inside an `atomic` block.
+
+**Keep the clocks in step.** With `DatabaseCache`, each pod uses its own clock to
+decide what has expired. Clocks may differ by at most one sixth of `ttl`: 5
+seconds for a `ttl` of 30 seconds. Redis uses its own clock only.
+
 ---
 
 ## Caching whole pages

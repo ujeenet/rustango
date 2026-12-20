@@ -432,6 +432,51 @@ azar. Así, los pods que esperan no llaman todos en el mismo momento.
 El bloqueo no se alarga mientras trabajas. Elige un `ttl` más largo que la
 tarea.
 
+### Dejar entrar solo a unos pocos: `Semaphore`
+
+Un *semáforo* es un bloqueo con varias plazas. Piensa en un aparcamiento de cinco
+plazas: el sexto coche espera a que salga uno. Úsalo cuando la API de un socio
+solo permite cinco llamadas a la vez, sumando todos tus pods.
+
+```rust
+use std::num::NonZeroU32;
+
+let five = NonZeroU32::new(5).expect("not zero");
+// Cada tenant tiene sus cinco plazas. `Semaphore::new(cache, ..)` tiene un grupo para todos.
+let calls = CacheScope::for_tenant(cache.clone(), &tenant)
+    .semaphore("partner-api", five, Duration::from_secs(30))?;
+
+let permit = calls.acquire(Duration::from_secs(10)).await?;
+tokio::select! {
+    answer = call_partner() => save(answer?).await?,
+    () = permit.lost() => return Err("we lost our place".into()),
+}
+permit.release().await;
+```
+
+La plaza que tienes se llama *permiso* (permit).
+
+- **No lo alargas tú.** Un permiso se renueva cada tercio de `ttl`.
+- **Un pod caído no bloquea a nadie mucho tiempo.** Sus permisos acaban tras `ttl`.
+- **`permit.lost()`** termina cuando las renovaciones fallan demasiado tiempo, por
+  ejemplo con la caché caída. Para entonces el trabajo: pronto otro pod puede
+  ocupar la plaza.
+- **Un permiso soltado (drop) queda libre** en segundo plano. En un job del
+  planificador, el apagado espera a que ocurra.
+
+| Opción | Regla |
+|---|---|
+| `permits` | De 1 a 256. Más es el error `TooManyPermits`. Usa el mismo número en cada pod. |
+| `ttl` | Al menos 30 segundos; si no, `TtlTooShort`. |
+| `try_acquire()` / `acquire(wait)` | Preguntar una vez, o intentarlo durante `wait`. |
+
+`Full`: todas las plazas están ocupadas. `Cache`: la caché no respondió.
+`Refused`: preguntaste dentro de un bloque `atomic`.
+
+**Mantén los relojes en hora.** Con `DatabaseCache`, cada pod decide con su propio
+reloj qué ha caducado. Los relojes pueden diferir como mucho un sexto de `ttl`: 5
+segundos con un `ttl` de 30 segundos. Redis usa solo su propio reloj.
+
 ---
 
 ## Caché de páginas completas

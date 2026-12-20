@@ -433,6 +433,53 @@ ein wenig zufällig. So klopfen wartende Pods nicht alle im selben Moment an.
 Das Lock wird während der Arbeit nicht verlängert. Wähle `ttl` länger als die
 Aufgabe.
 
+### Nur wenige hineinlassen: `Semaphore`
+
+Ein *Semaphor* ist ein Lock mit mehreren Plätzen. Denk an einen Parkplatz mit
+fünf Plätzen: Das sechste Auto wartet, bis eines wegfährt. Nutze ihn, wenn eine
+Partner-API nur fünf Aufrufe gleichzeitig erlaubt, über alle deine Pods zusammen.
+
+```rust
+use std::num::NonZeroU32;
+
+let five = NonZeroU32::new(5).expect("not zero");
+// Jeder Tenant hat eigene fünf Plätze. `Semaphore::new(cache, ..)` hat einen Satz für alle.
+let calls = CacheScope::for_tenant(cache.clone(), &tenant)
+    .semaphore("partner-api", five, Duration::from_secs(30))?;
+
+let permit = calls.acquire(Duration::from_secs(10)).await?;
+tokio::select! {
+    answer = call_partner() => save(answer?).await?,
+    () = permit.lost() => return Err("we lost our place".into()),
+}
+permit.release().await;
+```
+
+Der Platz, den du hältst, heißt *Permit* (Erlaubnis).
+
+- **Du verlängerst ihn nicht selbst.** Ein Permit wird nach jedem Drittel von
+  `ttl` erneuert.
+- **Ein abgestürzter Pod blockiert niemanden lange.** Seine Permits enden nach `ttl`.
+- **`permit.lost()`** kehrt zurück, wenn die Erneuerung zu lange scheitert, zum
+  Beispiel bei einem Cache-Ausfall. Beende dann die Arbeit: Bald kann ein anderer
+  Pod den Platz nehmen.
+- **Ein fallen gelassenes Permit wird frei**, im Hintergrund. In einem
+  Scheduler-Job wartet das Herunterfahren darauf.
+
+| Option | Regel |
+|---|---|
+| `permits` | 1 bis 256. Mehr ist der Fehler `TooManyPermits`. Nimm in jedem Pod dieselbe Zahl. |
+| `ttl` | Mindestens 30 Sekunden, sonst `TtlTooShort`. |
+| `try_acquire()` / `acquire(wait)` | Einmal fragen, oder so lange wie `wait` versuchen. |
+
+`Full` heißt: Alle Plätze sind belegt. `Cache` heißt: Der Cache hat nicht
+geantwortet. `Refused` heißt: Du hast in einem `atomic`-Block gefragt.
+
+**Halte die Uhren gleich.** Bei `DatabaseCache` entscheidet jeder Pod mit seiner
+eigenen Uhr, was abgelaufen ist. Die Uhren dürfen höchstens um ein Sechstel von
+`ttl` abweichen: 5 Sekunden bei einem `ttl` von 30 Sekunden. Redis nutzt nur
+seine eigene Uhr.
+
 ---
 
 ## Ganze Seiten cachen

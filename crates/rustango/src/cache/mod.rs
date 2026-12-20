@@ -66,6 +66,7 @@ pub(crate) mod keyspace;
 #[cfg(feature = "tenancy")]
 mod scope;
 pub mod scoped;
+pub mod semaphore;
 mod shared;
 #[cfg(feature = "tenancy")]
 pub use scope::CacheScope;

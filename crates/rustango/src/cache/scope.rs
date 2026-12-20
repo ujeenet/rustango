@@ -82,6 +82,22 @@ impl CacheScope {
         )
     }
 
+    /// At most `permits` holders at once for this tenant, over every process;
+    /// platform-wide for a global scope. A permit is renewed while held and
+    /// ends `ttl` after a crash.
+    ///
+    /// # Errors
+    /// More than 256 permits, or a `ttl` under 30 s.
+    pub fn semaphore(
+        &self,
+        name: impl Into<String>,
+        permits: std::num::NonZeroU32,
+        ttl: std::time::Duration,
+    ) -> Result<super::semaphore::Semaphore, super::semaphore::SemaphoreError> {
+        let (root, space) = self.parts();
+        super::semaphore::Semaphore::in_space(root, space, name.into(), permits, ttl)
+    }
+
     /// Sessions of this tenant; unscoped for a global request.
     #[cfg(feature = "sessions")]
     #[must_use]
