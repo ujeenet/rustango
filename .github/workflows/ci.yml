@@ -1804,6 +1804,7 @@ jobs:
           binary(=viewset_json_values_tri) |
           binary(=viewset_filters_tri) |
           binary(=viewset_response_shape_tri) |
+          binary(=viewset_plain_pinned_tri) |
           binary(=viewset_serializer_patch_tri) |
           binary(=viewset_acting_subject_tri) |
           binary(=unique_together_validator_tri) |

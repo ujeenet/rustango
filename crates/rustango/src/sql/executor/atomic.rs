@@ -1404,6 +1404,12 @@ async fn begin_block(
         // `run` found no block on `pool`: this is its outermost transaction.
         _ => super::tx::begin(pool, immediate).await?,
     };
+    // `tx::begin` counts its own.
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    if opts.isolation.is_some() && !matches!(pool.dialect().kind(), crate::sql::DialectKind::Sqlite)
+    {
+        crate::sql::query_counter::bump_begin();
+    }
     if let Some(sql) = settings {
         super::raw_execute_tx(&sql, setting_binds(&opts.settings), &mut tx).await?;
     }

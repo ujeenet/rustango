@@ -422,5 +422,6 @@ pub(crate) async fn begin(pool: &Pool, immediate: bool) -> Result<PoolTx<'static
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(sq) => TxConn::Sqlite(sq.begin().await?),
     };
+    crate::sql::query_counter::bump_begin();
     Ok(PoolTx::new(conn, PoolId::of(pool)))
 }
