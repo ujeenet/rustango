@@ -18,6 +18,7 @@ siehe den [ORM-Leitfaden](orm.md).
 - [Verschachtelte Blöcke](#verschachtelte-blöcke)
 - [Nach dem Commit](#nach-dem-commit)
 - [Wenn eine Anweisung fehlschlägt](#wenn-eine-anweisung-fehlschlägt)
+- [Nach einem Konflikt erneut ausführen](#nach-einem-konflikt-erneut-ausführen)
 - [SQLite nimmt die Schreibsperre beim BEGIN](#sqlite-nimmt-die-schreibsperre-beim-begin)
 - [Isolationsstufen und Einstellungen](#isolationsstufen-und-einstellungen)
 - [Läuft dieser Code in einem Block?](#läuft-dieser-code-in-einem-block)
@@ -242,6 +243,47 @@ Rohes SQL, das die Transaktion beendet (`COMMIT`, `ROLLBACK` oder eine
 Anweisung, bei der MySQL committet), lässt den Block
 `ExecError::AtomicEndedEarly` liefern. Anweisungen danach liefen ohne
 Transaktion, also nicht blind wiederholen.
+
+## Nach einem Konflikt erneut ausführen
+
+Zwei Transaktionen können sich im Weg stehen. Bei einem *Deadlock* wartet jede
+auf eine Zeile, die die andere hält, wie zwei Leute in einer engen Tür, die beide
+„nach dir“ sagen. Die Datenbank bricht dann eine mit einem Fehler ab. Dein Code
+ist nicht schuld: Führe den Block noch einmal aus, und es klappt. `atomic_retry`
+macht das für dich:
+
+```rust
+use rustango::sql::{atomic_retry, raw_execute_pool, RetryOptions};
+
+atomic_retry(&pool, RetryOptions::new(3), |_tx| {
+    let p = pool.clone();   // ein frischer Klon für jeden Lauf
+    Box::pin(async move {
+        raw_execute_pool("UPDATE stock SET n = n - 1 WHERE id = 1", vec![], &p).await
+    })
+})
+.await?;
+```
+
+- **Was wiederholt wird:** ein Deadlock, ein Serialisierungsfehler, ein
+  MySQL-Sperr-Timeout, eine belegte SQLite-Datei, keine freie Verbindung.
+  `ExecError::is_transient()` beantwortet dieselbe Frage in deinem eigenen Code.
+  Jeder andere Fehler kommt sofort zurück.
+- **Wie oft:** `RetryOptions::new(3)` heißt höchstens drei Läufe, der erste
+  mitgezählt (20 ist das Maximum). Verliert auch der letzte, bekommst du seinen
+  Fehler.
+- **Die Pause:** etwa 50 ms, jedes Mal verdoppelt bis 2 s, mit einem zufälligen
+  Anteil, damit zwei Blöcke sich nicht wieder treffen. Ändern mit
+  `.backoff(first, max)`.
+- **Isolationsstufe:** `.atomic(AtomicOptions::new().isolation(..))`.
+- **Nebenwirkungen:** Die Closure kann mehrmals laufen, und die Datenbank macht
+  die verlorenen Läufe rückgängig. Eine Mail kann sie nicht zurückholen: Sende
+  sie aus `on_commit`, das einmal feuert, für den Lauf, der committet.
+- **In einem offenen Block**, auf welchem Pool auch immer, führt `atomic_retry`
+  seinen Block einmal aus und nie erneut. Verloren hat die äußere Transaktion,
+  und nur der äußere Block kann neu beginnen. Du bekommst den Fehler; setze
+  `atomic_retry` um den äußersten Block.
+- **MySQL:** Lass `CREATE TABLE` und andere DDL aus dem Block. DDL committet,
+  ein zweiter Lauf würde also bereits Gespeichertes wiederholen.
 
 ## SQLite nimmt die Schreibsperre beim BEGIN
 

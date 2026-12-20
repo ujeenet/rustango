@@ -323,14 +323,16 @@ Round-Trips einer kurzen Abfrage halbiert. Sie wird geschlossen statt
 wiederverwendet, wenn:
 
 - ihre Abfrage abgebrochen wurde, während der Treiber auf den Server wartete;
-- eine `DbTx` ohne `commit` oder `rollback` gedroppt wurde (bei einer eigenen
-  Verbindung; eine geliehene rollt bei ihrer nächsten Nutzung zurück);
+- eine `DbTx` gedroppt wurde, während ihr `commit` oder `rollback` lief;
 - Sie `conn.close_on_drop()` aufgerufen haben. Rufen Sie es nach einem rohen `BEGIN` auf,
   oder nachdem Sie Sitzungszustand (`SET ...`) geändert haben, den der nächste
   Aufrufer nicht sehen darf.
 
 Eine, die zwischen Zeilen eines Ergebnisses liegen blieb oder über ein bloßes
-`&mut *conn` genutzt wurde, wird zuerst gepingt, was sie leert. `conn.detach()`
+`&mut *conn` genutzt wurde, wird zuerst gepingt, was sie leert. Eine `DbTx`, die
+ohne `commit` oder `rollback` gedroppt wird, rollt dieser Ping zurück und die
+Verbindung bleibt, sodass eine SQLite-In-Memory- oder angehängte Datenbank darauf
+erhalten bleibt; ein gescheiterter Rollback schließt sie. `conn.detach()`
 nimmt die Treiber-Verbindung endgültig aus dem Pool.
 
 **Fehler.** `acquire` und `begin` geben `sqlx::Error` zurück: `PoolTimedOut` nach

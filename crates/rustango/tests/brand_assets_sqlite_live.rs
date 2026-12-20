@@ -128,6 +128,8 @@ async fn tenant_at(prefixed: bool) -> Tenant {
     )
     .await
     .expect("save favicon");
+    // Provisioned: a tenant pool never creates its file.
+    std::fs::File::create(tmp.path().join("t.db")).expect("tenant file");
     let tenant_url = format!("sqlite://{}?mode=rwc", tmp.path().join("t.db").display());
     let mut org = Org::new(slug.clone());
     org.backend_kind = rustango::core::tenant::BackendKind::Sqlite;

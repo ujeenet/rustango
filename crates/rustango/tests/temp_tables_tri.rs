@@ -785,6 +785,8 @@ async fn database_tenant_round_trip<DB: rustango::tenancy::TenantDb>(
 #[tokio::test]
 async fn sqlite_database_tenant_holds_temp_tables() {
     let dir = tempfile::tempdir().unwrap();
+    // Provisioned: a tenant pool never creates its file.
+    std::fs::File::create(dir.path().join("t.db")).unwrap();
     let url = format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display());
     let pools = rustango::tenancy::TenantPools::new(
         rustango::sql::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),

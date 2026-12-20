@@ -148,6 +148,7 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::email_jobs` | Two queues on one jobs table given different mailers |
 | `rustango::error` | The cause behind a 5xx, which the response body withholds |
 | `rustango::errors` | An error-page template that failed to render, or a template dir that did not load |
+| `rustango::http` | A failed renewal of an outgoing API's access token |
 | `rustango::http::errors` | A framework error rendered in the app's error format (`debug`) |
 | `rustango::auth_flows` | Single-use auth links refused by the cache |
 | `rustango::aead` | A blank previous secret key, or a dev secret key that cannot be saved |
@@ -155,6 +156,7 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::humanize` | Humanize filters |
 | `rustango::i18n` | Translation keys kept out of the database, catalog reloads that failed |
 | `rustango::jobs` | Background job queues |
+| `rustango::jobs::pg` | Database job queue: start, pickup errors, a table without its `context` column |
 | `rustango::jti_store` | The in-memory JWT revocation store is full |
 | `rustango::login` | Login throttle and lockout state a tenant purge could not clear |
 | `rustango::logging` | This subsystem's own warnings |

@@ -123,6 +123,8 @@ async fn probe(t: TenantScope) -> String {
 async fn scope_reads_registry_and_key(backend: &Pool) {
     let dir = tempfile::tempdir().unwrap();
     let (registry, _guard) = registry(backend, dir.path()).await;
+    // Provisioned: a tenant pool never creates its file.
+    std::fs::File::create(dir.path().join("acme.db")).expect("tenant file");
     let tenant_url = format!("sqlite://{}?mode=rwc", dir.path().join("acme.db").display());
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = "acme".into();

@@ -157,7 +157,10 @@ PATCH, DELETE), et il reste synchronisé avec la configuration du ViewSet :
 - **Contrôles d'accès** → `403` (et `401` avec `tenancy`) sur une action avec
   des codenames de permission, et `429` avec `Retry-After` sur une action
   avec un throttle.
-- **Paramètres de liste** → `page_size` indique le vrai plafond
+- **Envelope** → `.envelope(..)` figure dans chaque réponse de succès : le corps
+  sous sa clé, chaque constante comme un `enum` à une valeur.
+- **Paramètres de liste** → `.page_size_param(name)` apparaît sous son nouveau nom ;
+  `page_size` indique le vrai plafond
   `max_page_size`. `?ordering=` est listé sur chaque ViewSet sauf ceux paginés
   par curseur, qui trient toujours par la colonne du curseur. Les champs
   binaires sont en `format: hex`, comme le serveur les lit et les écrit.

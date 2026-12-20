@@ -155,6 +155,8 @@ untouched.
 
 ## Unreleased
 
+- **Tenant pools no longer create SQLite files.** A database-mode SQLite tenant whose file is missing fails with the new `TenancyError::DatabaseMissing`, even with `mode=rwc` in its URL or in `url_template`. Provision the tenant, or run its migrations, before it serves requests; both still create the file. `dbmigrate` reads and the console's connection test no longer create it either.
+- **A dropped `DbTx` keeps its connection.** It is rolled back by the release ping and reused, no longer closed; one dropped during its `commit` or `rollback` is still closed.
 - **Engine v2 with tenants: run `seed-permissions` once.** It adds the content types and permission codenames that earlier versions left out. Tenants that get a new migration are filled on their own.
 - **A job with no handler in this process is no longer held locked.** A database queue and `TenantJobs` unlock its row at once and do not pick that job type again until a handler is registered. Monitoring that looked for such rows by `locked_at` should look for old unlocked rows (`run_at` in the past) instead, or for the warning logged once per job type.
 - **Engine v1 index names must be free.** A v1 `CreateIndex` on PostgreSQL or SQLite whose name an existing index holds now fails, as on MySQL, instead of leaving the column unindexed. Drop or rename the old index first.

@@ -1292,6 +1292,8 @@ async fn sqlite_tenants_refuse_aliased_models() {
     let pools = TenantPools::new(raw.clone());
     migrate_registry(&pools, &url).await;
     let (own, _) = names('a');
+    // Provisioned: a tenant pool never creates its file.
+    std::fs::File::create(tmp.path().join(format!("{own}.db"))).unwrap();
     let db = format!(
         "sqlite://{}?mode=rwc",
         tmp.path().join(format!("{own}.db")).display()

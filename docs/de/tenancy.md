@@ -319,6 +319,10 @@ darf seine Tabellen ändern; alle drei verweigern einen Tenant in Wartung. Ein
 Datenbank-Tenant ohne `database_url` öffnet die URL aus `TenantPools::url_template`,
 `{slug}` durch seinen Slug ersetzt. `TenantPools::<DB>::with_registry(pool)` nimmt eine
 Registry auf einem anderen Backend als die Tenants, etwa SQLite-Tenants in Postgres.
+Ein Tenant-Pool öffnet eine SQLite-Datei und legt nie eine an, auch nicht mit
+`mode=rwc` in URL oder Template: Das Provisioning und die Migrationen des Tenants
+legen sie an. Eine fehlende Datei (etwa die eines gelöschten Tenants) scheitert mit
+`TenancyError::DatabaseMissing`.
 
 Ein Datenbank-Tenant, dessen `backend_kind` nicht zum Backend der Pools passt, wird mit `TenancyError::BackendMismatch` abgelehnt; korrigiere die Zeile mit `repair-tenant --backend` oder leite den Tenant auf einen passenden Server. Ein Pool, der sich nicht verbinden kann, scheitert mit `PoolError::Connect`, das eine `ConnectDiagnosis` trägt: Sie nennt, was zu ändern ist, und zeigt nie das Passwort. Eine SQLite-Tenant-Datei, die über das Acquire-Timeout hinaus belegt oder gesperrt bleibt, bekommt diese Diagnose.
 

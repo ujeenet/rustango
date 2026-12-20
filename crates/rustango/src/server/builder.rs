@@ -2960,6 +2960,8 @@ mod prefix_tests {
         )
         .await
         .expect("migrate-registry");
+        // Provisioned: a tenant pool never creates its file.
+        std::fs::File::create(tmp.path().join("t.db")).unwrap();
         let tenant_url = format!("sqlite://{}?mode=rwc", tmp.path().join("t.db").display());
         let mut org = crate::core::tenant::Org::new("pfx-acme");
         org.display_name = "Acme".into();

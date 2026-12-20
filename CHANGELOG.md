@@ -8,6 +8,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - The structs behind the `register_*!` macros are `#[non_exhaustive]` and built with `new`, so they can gain options after 1.0; an `AdminDerivedField` hook takes one `DeriveContext`. The macros are unchanged. See UPGRADING.md.
 
+### Changed
+
+- A `DbTx` dropped without `commit` or `rollback` is rolled back by the release ping and its connection kept, so an in-memory or attached SQLite database on it survives; a failed rollback, or a commit or rollback cut off mid-exchange, still closes it.
+- Tenant pools never create a missing SQLite file, even with `mode=rwc` in the URL or `url_template`: a purged tenant gets `TenancyError::DatabaseMissing`, not a new empty database. Provisioning and a migration run of a registered tenant still create the file; `dbmigrate` reads (`apply --plan`, `status`, `check --drift`) and the console's connection test no longer do, `status` and `check --drift` report `database file missing`, and `apply --plan` still lists what the new file would get.
+
 ### Performance
 
 - Typed fetches decode the model's columns by position when the SELECT writer put them first, and on PostgreSQL and MySQL check column types once per result set, not per cell (row decode about 2x faster on PostgreSQL, 1.8x on MySQL). Projections, raw SQL and wrapped selects still decode by name.
@@ -15,6 +20,15 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- JWT: `encode_claims` / `decode_claims` sign and verify your own claims struct; `Claims::from_typed` and `Claims::to_typed` do the same for key pairs and JWKS. Every check runs on the token's claims first.
+- `jwt::Validation::allow_expired()` reads a token whose `exp` has passed (logout, "link expired" pages). Off by default; signature, algorithm, `nbf`, `iss` and `aud` are still checked.
+- `sql::atomic_retry(&pool, RetryOptions::new(3), ..)` runs an `atomic` block again when it lost a deadlock, a serialization failure or a lock wait, with a jittered pause. Inside an open block it runs once. `ExecError::is_transient()` is public.
+- `sql::raw_query_rows` reads raw SQL without a struct: typed `SqlValue` cells and the column names, also for an empty result. `sql::raw_insert_id` returns the new row's id on every backend.
+- `core::funcs::now_plus_secs(n)`: "now plus n seconds" by the database's clock, for leases; `Dialect::utc_now_plus_secs_sql` is the raw SQL form.
+- `HttpClientBuilder::client_credentials(ClientCredentials::new(..))` signs an app's calls with an OAuth2 access token: fetched through the egress checks, shared by concurrent callers, renewed before it ends, and never logged. `HttpError::Token` says why there is none.
+- `RetryPolicy::retry_if(..)` chooses by status and headers which answers `HttpClient` retries. A POST still retries only with `send_with_retry(true)`.
+- `ViewSet::envelope(Envelope::new("data").field("status", "success"))` puts every success body in one outer object, also in the OpenAPI document. Errors stay outside.
+- `ViewSet::page_size_param("per_page")` renames the page-size query key, in the OpenAPI document too; `PageLinks::page_size_param` does the same for next and previous links.
 - `JobCtx::enqueue` queues a follow-up where the job came from: the same queue, and on a tenant worker the same tenant. Inside an `atomic` block on `JobCtx::pool` it joins the block, and a worker wakes after the commit. `pool` is `None` on the in-memory queue.
 - `TenantJobs::on_tenant_ready` runs a hook for each tenant once its job tables are ready, also for one created while the workers run. A failing hook is retried with backoff and holds up no other tenant.
 - A custom admin view can render its page inside the admin's frame and ask what its user may do: `AdminViewCtx::from_extensions`, then `render(AdminPage)` and `holds(table, codename)`. The request carries one only after the view's own gate. `AdminHtml` escapes text and takes markup only through `trusted`.
@@ -28,6 +42,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- JWT: a token with an `nbf` is refused while the system clock cannot be read; before, `allow_no_exp` skipped that check.
 - Engine v2 fills each tenant's content types and permission codenames after its migrations, as engine v1 does; before, `GenericForeignKey::for_target` failed in a new tenant. `seed-permissions` now also adds missing content types.
 - `dbmigrate make` works when a model adds a foreign key to another column of a framework table the project already points at; it declares just the new column. Before, it failed with "already exists".
 - Engine v1 on PostgreSQL and SQLite no longer skips a new index whose name another index already holds; the migration fails naming it, as on MySQL.
@@ -38,6 +53,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Documentation
 
+- Serializers page (all locales): `#[serde(rename)]`, `skip` and `skip_serializing_if` do work on serializer fields; the page said they were ignored.
 - German, French and Spanish pages now carry the sections that were English-only (raw `_on` calls, in-list limits, password hasher chain, passkeys, session owners, API key ids, security-store warnings, two-tenant tests, CSP for WASM, sign-up approval and more); doc comments no longer cite old issue numbers.
 - Two new pages (all locales): running rustango on actix-web, and tuning its speed on axum.
 - Speed page (all locales): load many rows with one `is_in` query instead of a query per id.

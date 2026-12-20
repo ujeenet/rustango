@@ -72,6 +72,11 @@ where
     sqlx::query_scalar(sql.into_sql())
 }
 
+/// The text for a bare `prepare`.
+pub(crate) fn statement(sql: impl AuditedSql) -> SqlStr {
+    sql.into_sql()
+}
+
 pub(crate) fn raw_sql(sql: impl AuditedSql) -> sqlx::RawSql {
     sqlx::raw_sql(sql.into_sql())
 }

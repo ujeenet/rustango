@@ -4176,6 +4176,20 @@ fn write_function(
             b.sql.push_str(&b.d.utc_now_sql());
             Ok(())
         }
+        F::NowPlusSecs => {
+            let [secs] = args else {
+                return Err(SqlError::FunctionArityMismatch {
+                    func: "NOW_PLUS_SECS",
+                    expected: "1",
+                    got: args.len(),
+                });
+            };
+            let start = b.sql.len();
+            write_expr(b, secs, None)?;
+            let secs = b.sql.split_off(start);
+            b.sql.push_str(&b.d.utc_now_plus_secs_sql(&secs));
+            Ok(())
+        }
         F::ExtractYear => write_extract_int(b, ExtractField::Year, args),
         F::ExtractMonth => write_extract_int(b, ExtractField::Month, args),
         F::ExtractDay => write_extract_int(b, ExtractField::Day, args),
