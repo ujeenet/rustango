@@ -894,6 +894,11 @@ envía una vez diga lo que diga la regla, porque un segundo POST podría crear u
 segundo pedido. Si el tuyo se puede repetir sin riesgo, dilo en la petición con
 `.send_with_retry(true)`.
 
+La espera se duplica tras cada intento, desde `initial_backoff` (200 ms) hasta
+`max_backoff` (10 s). A cada espera se le quita una parte al azar de hasta la
+mitad, para que mil clientes que fallaron a la vez no vuelvan a llamar todos a
+la vez. Una cabecera `Retry-After` del servidor tiene prioridad.
+
 ---
 
 ## Mantener los secretos fuera de tus registros

@@ -886,6 +886,12 @@ Ein POST wird einmal gesendet, egal was die Regel sagt, denn ein zweites POST
 könnte eine zweite Bestellung anlegen. Ist deins gefahrlos wiederholbar, sag es
 an der Anfrage mit `.send_with_retry(true)`.
 
+Die Wartezeit verdoppelt sich nach jedem Versuch, von `initial_backoff` (200 ms)
+bis `max_backoff` (10 s). Von jeder Wartezeit wird ein zufälliger Teil bis zur
+Hälfte abgezogen, damit tausend Clients, die im selben Moment scheiterten,
+nicht alle im selben Moment wieder anklopfen. Ein `Retry-After`-Header des
+Servers hat Vorrang.
+
 ---
 
 ## Secrets aus deinen Logs heraushalten

@@ -32,8 +32,9 @@
 //! call is safe to repeat.
 //!
 //! A retry happens on a transport error (connect, DNS, TLS, timeout) or
-//! on HTTP 408, 429 or 5xx. A `Retry-After` header sets the wait instead
-//! of the backoff, capped at `max_backoff`. Choose other statuses with
+//! on HTTP 408, 429 or 5xx. The wait doubles from `initial_backoff` up to
+//! `max_backoff`, and a random part of up to half is taken off. A
+//! `Retry-After` header sets the wait instead, capped at `max_backoff`. Choose other statuses with
 //! [`RetryPolicy::retry_if`].
 //!
 //! ## Signing in to the API
@@ -207,12 +208,10 @@ impl RetryPolicy {
         }
     }
 
+    /// Doubling from `initial_backoff` up to `max_backoff`, a random half
+    /// taken off, so clients that failed together do not retry together.
     fn backoff_for(&self, attempt: u32) -> Duration {
-        let exp = 1u64 << attempt.min(20);
-        let proposed = self
-            .initial_backoff
-            .saturating_mul(u32::try_from(exp).unwrap_or(u32::MAX));
-        proposed.min(self.max_backoff)
+        crate::backoff::jittered(self.initial_backoff, self.max_backoff, attempt + 1)
     }
 }
 
@@ -771,14 +770,30 @@ mod tests {
             honor_retry_after: true,
             rule: None,
         };
-        assert_eq!(p.backoff_for(0), Duration::from_millis(100));
-        assert_eq!(p.backoff_for(1), Duration::from_millis(200));
-        assert_eq!(p.backoff_for(2), Duration::from_millis(400));
-        assert_eq!(p.backoff_for(3), Duration::from_millis(800));
-        assert_eq!(p.backoff_for(4), Duration::from_millis(1600));
-        // 100 * 2^5 = 3200 ms > 2 s cap → returns 2 s
-        assert_eq!(p.backoff_for(5), Duration::from_secs(2));
-        assert_eq!(p.backoff_for(20), Duration::from_secs(2));
+        // 100 * 2^5 = 3200 ms > 2 s cap → at most 2 s
+        for (attempt, full) in [
+            (0, 100),
+            (1, 200),
+            (2, 400),
+            (3, 800),
+            (4, 1600),
+            (5, 2000),
+            (20, 2000),
+        ] {
+            let full = Duration::from_millis(full);
+            for _ in 0..20 {
+                let wait = p.backoff_for(attempt);
+                assert!(wait >= full / 2 && wait <= full, "{attempt}: {wait:?}");
+            }
+        }
+    }
+
+    /// Jittered: clients that failed together spread their retries.
+    #[test]
+    fn backoff_is_random() {
+        let p = RetryPolicy::default();
+        let first = p.backoff_for(3);
+        assert!((0..20).any(|_| p.backoff_for(3) != first));
     }
 
     /// A server that answers `status` every time, and its hit counter.

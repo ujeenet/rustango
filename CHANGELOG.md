@@ -25,6 +25,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `RetryPolicy` takes a random part of up to half off each backoff, so clients that failed together do not retry together.
 - `AzureConfig::sas(account_url, token, container)` signs every Azure Blob call with a SAS token. The URL must be `https`, `Debug` hides the token, and presigned URLs are refused, as they would hand out the app's own SAS.
 - `Storage::list(prefix, after, limit)` pages through files on `LocalStorage`, `InMemoryStorage`, `S3Storage` (ListObjectsV2) and `AzureBlobStorage` (List Blobs); a backend an app writes answers that it cannot list. `ObjectMeta` gains `etag`, `last_modified` and the object's own `metadata`.
 - `rustango::azure::AzureCredential` (feature `azure-identity`) gets Entra ID access tokens for any Azure service: one cached token per scope, shared by clones and concurrent callers, renewed before it ends, and dropped after a 401 with `refused`. `AzureIdentity::from_env()` picks workload identity or the managed identity. `AzureConfig::with_credential` lets storage share it.

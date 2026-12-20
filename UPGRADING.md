@@ -179,6 +179,7 @@ untouched.
 - **Azure storage fetches tokens with its own client.** A storage's `with_http` client no longer carries the token request. For a private root certificate there, build an `AzureCredential`, call `with_http` on it, and pass it with `AzureConfig::with_credential`.
 - **`Secrets::require` returns `SecretsError::NotFound(key)`** for a missing secret, not `SecretsError::Backend`. A `match` on `Backend` for that case should match `NotFound`. `SecretsError` gains `NotFound`, `Invalid`, `Denied` and `Unavailable`.
 - **`Storage` has a new method, `list`.** Its default returns an error, so an app's own backend still builds; a wrapper around another backend should forward it.
+- **`HttpClient` retry waits are random.** Each backoff is between half and all of the old fixed value. A test that timed exact waits should allow that range.
 
 ## 0.97.2
 

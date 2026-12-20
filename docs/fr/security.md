@@ -891,6 +891,12 @@ POST est envoyé une seule fois quoi que dise la règle, car un second POST pour
 créer une seconde commande. Si le vôtre peut être répété sans risque, dites-le sur
 la requête avec `.send_with_retry(true)`.
 
+L'attente double après chaque essai, de `initial_backoff` (200 ms) à
+`max_backoff` (10 s). Une part au hasard, jusqu'à la moitié, est retirée de
+chaque attente, pour que mille clients qui ont échoué au même instant ne
+frappent pas tous à nouveau au même instant. Un en-tête `Retry-After` du
+serveur passe avant.
+
 ---
 
 ## Garder les secrets hors de vos journaux
