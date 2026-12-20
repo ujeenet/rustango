@@ -775,6 +775,7 @@ Order::objects()
 | Builder | PG | MySQL | SQLite |
 |---|---|---|---|
 | `now()` | `NOW()` | `UTC_TIMESTAMP(6)` | `strftime('%Y-%m-%dT%H:%M:%f000+00:00','now')` |
+| `now_plus_secs(n)` | `NOW() + make_interval(secs => n)` | `DATE_ADD(UTC_TIMESTAMP(6), INTERVAL n SECOND)` | `strftime(…, 'now', n \|\| ' seconds')` |
 | `extract_year(x)` | `CAST(EXTRACT(YEAR FROM x) AS INTEGER)` | `YEAR(x)` | `CAST(strftime('%Y', x) AS INTEGER)` |
 | `extract_week(x)` | `EXTRACT(WEEK FROM x)` — ISO 8601, Bereich 1–53 | `WEEK(x, 3)` — ISO 8601 | ISO 8601, ab dem Donnerstag der Woche |
 | `extract_weekday(x)` | `CAST(EXTRACT(DOW FROM x) AS INTEGER)` | `(DAYOFWEEK(x) - 1)` | `CAST(strftime('%w', x) AS INTEGER)` |
@@ -1852,6 +1853,56 @@ let count = rows.first().map(|r| r.0).unwrap_or(0);
 ```
 
 `raw_query_on` und `raw_execute_on` nehmen dieselben Argumente, laufen aber auf dem, was du zuletzt übergibst: ein `&Pool`, ein `&mut PoolTx` oder ein `&mut PoolConn`, den du mit `pool.acquire().await?` halten. Eine gehaltene Verbindung nutzt du, wenn Anweisungen ohne Transaktion eine Sitzung teilen müssen: ein Advisory-Lock oder MySQL-`GET_LOCK` um DDL, `SET`-Variablen, temporäre Tabellen. Die Verbindung gehört dir; zwischen deinen Aufrufen läuft nichts anderes darauf.
+
+### Zeilen ohne Struct
+
+Ein Bericht führt oft SQL aus, das erst zur Laufzeit entsteht. Dann gibt es kein Rust-Struct dafür. `raw_query_rows` liest jede Zelle nach dem Typ, den die Datenbank meldet, und liefert auch die Spaltennamen:
+
+```rust
+use rustango::sql::raw_query_rows;
+
+let report = raw_query_rows("SELECT id, email FROM users", vec![], &pool).await?;
+println!("{}", report.columns().join(","));   // die Namen, auch wenn keine Zeile kam
+for row in report.rows() {
+    println!("{:?}", row.get("email"));        // Some(String("ada@example.com"))
+    println!("{}", row.to_json());             // {"id":1,"email":"ada@example.com"}
+}
+```
+
+Jede Zelle ist ein `SqlValue`: Eine ganze Zahl bleibt eine ganze Zahl, ein `DECIMAL` ist ein `Decimal`, ein `DATETIME` eine UTC-Zeit, und `NULL` ist `SqlValue::Null`. Zwei Datenbanken wissen weniger, als man hofft: MySQL hat keinen echten Boolean, du bekommst `0` oder `1`, und SQLite hat keinen Dezimaltyp, du bekommst die gespeicherte Zahl oder den Text. Ein Typ ohne Rust-Wert (ein PostgreSQL-`interval`) ist ein Fehler, der die Spalte nennt: Wandle sie im SQL in Text um.
+
+### Die Id der neuen Zeile
+
+`raw_insert_id(sql, binds, "id", &pool)` führt ein `INSERT` mit einer Zeile aus und liefert deren neue Id. Schreibe kein `RETURNING`; es wird ergänzt, wo die Datenbank es kennt.
+
+```rust
+use rustango::sql::raw_insert_id;
+
+let d = pool.dialect();
+let sql = format!("INSERT INTO notes (body) VALUES ({})", d.placeholder(1));
+let id = raw_insert_id(&sql, vec!["hello".into()], "id", &pool).await?;
+```
+
+Ein Insert, der seine Zeile übersprungen hat (`ON CONFLICT DO NOTHING`, `INSERT IGNORE`), hat keine Id: Der Fehler antwortet auf `is_not_found()` mit `true`.
+
+### Zeit nach der Uhr der Datenbank
+
+Ein *Lease* ist ein Anspruch, der von selbst endet: „Dieser Job gehört 30 Sekunden mir.“ Nähme jeder Server seine eigene Uhr, könnten zwei Server sich über das Ende uneinig sein, wie zwei Leute mit verschieden gestellten Uhren. Mit `now_plus_secs` rechnet die Datenbank, also gibt es nur eine Uhr:
+
+```rust
+use rustango::core::funcs::{now, now_plus_secs};
+use rustango::core::Column as _;
+use rustango::sql::UpdaterPool as _;
+
+Job::objects()
+    .where_(Job::lease_until.lt_expr(now()))          // der alte Lease ist vorbei
+    .update()
+    .set_expr("lease_until", now_plus_secs(30_i64))   // 30 Sekunden lang meiner
+    .execute(&pool)
+    .await?;
+```
+
+Eine negative Zahl geht in der Zeit zurück. In rohem SQL schreibst du dasselbe mit `pool.dialect().utc_now_sql()` und `pool.dialect().utc_now_plus_secs_sql(&placeholder)`.
 
 ---
 

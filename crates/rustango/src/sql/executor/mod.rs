@@ -492,6 +492,9 @@ pub use write_on::{
     insert_returning_on, update_on,
 };
 
+mod raw_rows;
+pub use raw_rows::{raw_query_rows, RawRow, RawRows};
+
 mod row_to_json;
 #[cfg(feature = "postgres")]
 pub use row_to_json::row_to_json;
@@ -755,8 +758,8 @@ pub(crate) use atomic::lock_on;
 pub(crate) use atomic::refuse_in_block;
 pub(crate) use atomic::rolled_back;
 pub use atomic::{
-    atomic, atomic_with, in_atomic, on_commit, on_commit_pending, outside_atomic, AtomicOptions,
-    AtomicTx, Isolation, TxGuard, TxSetting,
+    atomic, atomic_retry, atomic_with, in_atomic, on_commit, on_commit_pending, outside_atomic,
+    AtomicOptions, AtomicTx, Isolation, RetryOptions, TxGuard, TxSetting,
 };
 pub(crate) use atomic::{caught, in_block};
 
@@ -860,15 +863,31 @@ pub(crate) async fn raw_write(
     write_on(pool, sql, BindParams::check(pool.dialect(), binds)?).await
 }
 
-/// Run a raw single-row `INSERT` and return the new row's `id_col`.
+/// Run one raw single-row `INSERT` and return the new row's `id_col`, an
+/// integer the database numbers. Write the statement without `RETURNING`:
+/// PostgreSQL and SQLite get one added, MySQL's id comes with its reply.
+///
 /// Joins an open [`atomic`] block on `pool`; a failed insert there is
 /// rolled back alone, so the block goes on.
-#[cfg(feature = "jobs-postgres")]
-pub(crate) async fn raw_insert_id(
-    pool: &Pool,
+///
+/// ```no_run
+/// # async fn demo(pool: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> {
+/// use rustango::sql::raw_insert_id;
+/// let sql = format!("INSERT INTO notes (body) VALUES ({})", pool.dialect().placeholder(1));
+/// let id = raw_insert_id(&sql, vec!["hi".into()], "id", pool).await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+/// Driver / SQL failures; [`ExecError::is_not_found`] when the statement
+/// inserted no row (`ON CONFLICT DO NOTHING`, `INSERT IGNORE`); a decode
+/// error when the id is not an integer, or on MySQL when the table has no
+/// `AUTO_INCREMENT` column. Outside a block the row then stays.
+pub async fn raw_insert_id(
     sql: &str,
     binds: Vec<SqlValue>,
     id_col: &str,
+    pool: &Pool,
 ) -> Result<i64, ExecError> {
     let binds = BindParams::check(pool.dialect(), binds)?;
     on_pool!(
@@ -879,7 +898,28 @@ pub(crate) async fn raw_insert_id(
     )
 }
 
-#[cfg(feature = "jobs-postgres")]
+/// The id in a MySQL INSERT's reply; it sends 0 when it numbered no row.
+#[cfg(feature = "mysql")]
+fn mysql_insert_id(done: &sqlx::mysql::MySqlQueryResult) -> Result<i64, ExecError> {
+    match done.last_insert_id() {
+        0 if done.rows_affected() == 0 => Err(sqlx::Error::RowNotFound.into()),
+        0 => Err(sqlx::Error::Decode("the table has no AUTO_INCREMENT id".into()).into()),
+        id => Ok(i64::try_from(id).unwrap_or(i64::MAX)),
+    }
+}
+
+/// The `RETURNING` id, whatever integer width the column has.
+fn returned_id(row: RowRef<'_>) -> Result<i64, sqlx::Error> {
+    match decode::RawReader::default().list(row)?.first() {
+        Some(SqlValue::I64(id)) => Ok(*id),
+        Some(SqlValue::I32(id)) => Ok((*id).into()),
+        Some(SqlValue::I16(id)) => Ok((*id).into()),
+        _ => Err(sqlx::Error::Decode(
+            "the id column is not an integer".into(),
+        )),
+    }
+}
+
 async fn raw_insert_id_alone(
     pool: &Pool,
     sql: &str,
@@ -894,22 +934,17 @@ async fn raw_insert_id_alone(
             let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
                 crate::sql::audited::query(sql.to_owned());
             let q = bind_my(q, binds, &crate::sql::temp::NO_TEMPS)?;
-            let id = q.execute(my).await?.last_insert_id();
-            Ok(i64::try_from(id).unwrap_or(i64::MAX))
+            mysql_insert_id(&q.execute(my).await?)
         }
         #[allow(unreachable_patterns)]
         _ => {
             let sql = format!("{sql} RETURNING {}", pool.dialect().quote_ident(id_col));
-            let (id,): (i64,) = query_checked(&sql, binds, pool)
-                .await?
-                .pop()
-                .ok_or(sqlx::Error::RowNotFound)?;
-            Ok(id)
+            let ids = run_on(pool, &sql, binds, returned_id).await?;
+            Ok(ids.into_iter().next().ok_or(sqlx::Error::RowNotFound)?)
         }
     }
 }
 
-#[cfg(feature = "jobs-postgres")]
 async fn raw_insert_id_tx(
     tx: &mut PoolTx<'_>,
     sql: &str,
@@ -926,15 +961,12 @@ async fn raw_insert_id_tx(
                 crate::sql::audited::query(sql.to_owned());
             let q = bind_my(q, binds, &crate::sql::temp::NO_TEMPS)?;
             let done = gate.check(q.execute(&mut **t).await.map_err(ExecError::from))?;
-            return Ok(i64::try_from(done.last_insert_id()).unwrap_or(i64::MAX));
+            return mysql_insert_id(&done);
         }
     }
     let sql = format!("{sql} RETURNING {}", tx.dialect().quote_ident(id_col));
-    let (id,): (i64,) = query_tx_checked(tx, &sql, binds)
-        .await?
-        .pop()
-        .ok_or(sqlx::Error::RowNotFound)?;
-    Ok(id)
+    let ids = run_on(tx, &sql, binds, returned_id).await?;
+    Ok(ids.into_iter().next().ok_or(sqlx::Error::RowNotFound)?)
 }
 
 /// `INSERT` that returns the new row's data, on any backend. The

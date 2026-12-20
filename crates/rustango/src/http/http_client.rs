@@ -33,8 +33,13 @@
 //!
 //! A retry happens on a transport error (connect, DNS, TLS, timeout) or
 //! on HTTP 408, 429 or 5xx. A `Retry-After` header sets the wait instead
-//! of the backoff, capped at `max_backoff`.
+//! of the backoff, capped at `max_backoff`. Choose other statuses with
+//! [`RetryPolicy::retry_if`].
 //!
+//! ## Signing in to the API
+//!
+//! [`HttpClientBuilder::client_credentials`] adds an OAuth2 token to every
+//! request and renews it; see [`ClientCredentials`].
 //!
 //! ## Redirects
 //!
@@ -47,6 +52,9 @@
 //! redirects included, must then pass the [`Egress`] address check.
 //!
 //! [`HttpClient`]: crate::http::http_client::HttpClient
+//! [`RetryPolicy::retry_if`]: crate::http::http_client::RetryPolicy::retry_if
+//! [`HttpClientBuilder::client_credentials`]: crate::http::http_client::HttpClientBuilder::client_credentials
+//! [`ClientCredentials`]: crate::http::http_client::ClientCredentials
 //! [`RequestBuilder::send_with_retry`]: crate::http::http_client::RequestBuilder::send_with_retry
 //! [`HttpClientBuilder::redirects`]: crate::http::http_client::HttpClientBuilder::redirects
 //! [`HttpClientBuilder::egress`]: crate::http::http_client::HttpClientBuilder::egress
@@ -55,11 +63,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ::reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE, LOCATION, RETRY_AFTER};
+use ::reqwest::header::{
+    HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE, LOCATION, RETRY_AFTER,
+};
 use ::reqwest::{Method, Response, StatusCode, Url};
 use serde::Serialize;
 
 use crate::http::outbound::{Egress, TargetError};
+
+mod client_credentials;
+pub use client_credentials::ClientCredentials;
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -73,6 +86,10 @@ pub enum HttpError {
     /// The [`Egress`] guard refused the URL or a redirect target.
     #[error("outbound: {0}")]
     Target(TargetError),
+    /// [`ClientCredentials`] got no access token, so nothing was sent. The
+    /// text holds neither the secret nor the endpoint's reply.
+    #[error("access token: {0}")]
+    Token(String),
 }
 
 impl HttpError {
@@ -95,6 +112,7 @@ impl reqwest::FromReqwest for HttpClient {
             default_headers: Arc::new(HeaderMap::new()),
             default_content_type: None,
             redirects: 0,
+            login: None,
         }
     }
 }
@@ -107,6 +125,20 @@ pub struct RetryPolicy {
     pub max_backoff: Duration,
     /// Whether to honor a `Retry-After` response header.
     pub honor_retry_after: bool,
+    /// [`Self::retry_if`]; `None` is [`Self::retries_by_default`].
+    rule: Option<RetryRule>,
+}
+
+type RuleFn = dyn Fn(StatusCode, &HeaderMap) -> bool + Send + Sync;
+
+/// A [`RetryPolicy::retry_if`] closure.
+#[derive(Clone)]
+struct RetryRule(Arc<RuleFn>);
+
+impl std::fmt::Debug for RetryRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("custom")
+    }
 }
 
 with_setters!(RetryPolicy {
@@ -123,6 +155,7 @@ impl Default for RetryPolicy {
             initial_backoff: Duration::from_millis(200),
             max_backoff: Duration::from_secs(10),
             honor_retry_after: true,
+            rule: None,
         }
     }
 }
@@ -134,6 +167,43 @@ impl RetryPolicy {
         Self {
             max_retries: 0,
             ..Self::default()
+        }
+    }
+
+    /// Choose which answers to retry by status and headers, in place of
+    /// [`Self::retries_by_default`].
+    ///
+    /// The rule is asked only for a request that may be retried: GET, HEAD,
+    /// OPTIONS and QUERY, or one sent with
+    /// [`RequestBuilder::send_with_retry`]. It never makes a POST retry, nor
+    /// raises `max_retries`; connection errors are retried as before.
+    ///
+    /// ```
+    /// use rustango::http::http_client::RetryPolicy;
+    /// // 429 and 529 only: this API's 500 means the request is bad.
+    /// let policy = RetryPolicy::default()
+    ///     .retry_if(|status, _headers| matches!(status.as_u16(), 429 | 529));
+    /// ```
+    #[must_use]
+    pub fn retry_if(
+        mut self,
+        rule: impl Fn(StatusCode, &HeaderMap) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.rule = Some(RetryRule(Arc::new(rule)));
+        self
+    }
+
+    /// The built-in rule: 408, 429 and every 5xx. Call it inside
+    /// [`Self::retry_if`] to add to it.
+    #[must_use]
+    pub fn retries_by_default(status: StatusCode) -> bool {
+        matches!(status.as_u16(), 408 | 429) || status.is_server_error()
+    }
+
+    fn retries(&self, resp: &Response) -> bool {
+        match &self.rule {
+            Some(rule) => (rule.0)(resp.status(), resp.headers()),
+            None => Self::retries_by_default(resp.status()),
         }
     }
 
@@ -156,6 +226,13 @@ pub struct HttpClient {
     /// Kept out of `default_headers`: it describes a body and goes with it.
     default_content_type: Option<HeaderValue>,
     redirects: u32,
+    login: Option<Arc<Login>>,
+}
+
+/// The credentials, and the checked client that asks for their token.
+struct Login {
+    credentials: ClientCredentials,
+    http: HttpClient,
 }
 
 /// Neither client follows redirects; [`RequestBuilder::send`] does.
@@ -269,6 +346,7 @@ pub struct HttpClientBuilder {
     policy: Option<RetryPolicy>,
     redirects: u32,
     egress: Option<Egress>,
+    credentials: Option<ClientCredentials>,
 }
 
 impl HttpClientBuilder {
@@ -331,6 +409,19 @@ impl HttpClientBuilder {
         self
     }
 
+    /// Sign every request with an OAuth2 access token, fetched and renewed for
+    /// you. Like your own headers, it never leaves the origin a request starts
+    /// at, and a request with its own `authorization` header keeps that one.
+    /// Use one client per API: the token goes to whatever URL you call.
+    ///
+    /// After a 401 the next request gets a new token; the refused one is not
+    /// sent again.
+    #[must_use]
+    pub fn client_credentials(mut self, credentials: ClientCredentials) -> Self {
+        self.credentials = Some(credentials);
+        self
+    }
+
     /// Build the client. Defaults: 30s timeout per attempt (each retry and
     /// redirect hop gets its own), 10s connect timeout (also bounds the
     /// egress lookup), `rustango-http/<crate version>` User-Agent, no redirects.
@@ -345,6 +436,25 @@ impl HttpClientBuilder {
             .user_agent
             .unwrap_or_else(|| concat!("rustango-http/", env!("CARGO_PKG_VERSION")).to_owned());
         let ua = HeaderValue::from_str(&ua).map_err(|e| HttpError::Header(e.to_string()))?;
+        let login = match self.credentials {
+            Some(credentials) => {
+                let egress = match credentials.egress.clone().or_else(|| self.egress.clone()) {
+                    Some(egress) => egress,
+                    None => Egress::public_or_allowed().map_err(HttpError::Target)?,
+                };
+                let http = HttpClientBuilder {
+                    timeout: Some(timeout),
+                    connect_timeout: Some(connect),
+                    egress: Some(egress),
+                    ..Self::default()
+                };
+                Some(Arc::new(Login {
+                    credentials,
+                    http: http.build()?,
+                }))
+            }
+            None => None,
+        };
 
         // The User-Agent is ours, so it stays on the client across origins.
         let mut default_headers = self.default_headers;
@@ -373,6 +483,7 @@ impl HttpClientBuilder {
             default_headers: Arc::new(default_headers),
             default_content_type,
             redirects: self.redirects,
+            login,
         })
     }
 }
@@ -548,12 +659,22 @@ impl HttpClient {
             if let Some(b) = &hop.body {
                 req = req.body(b.clone());
             }
+            // Per attempt: a long backoff can outlive the token.
+            let token = match (&self.login, headers) {
+                (Some(login), Some(h)) if !h.contains_key(AUTHORIZATION) => {
+                    let value = login.credentials.header(&login.http).await?;
+                    req = req.header(AUTHORIZATION, value.clone());
+                    Some((login, value))
+                }
+                _ => None,
+            };
             match req.send().await {
                 Ok(resp) => {
-                    if retry_on
-                        && attempt < policy.max_retries
-                        && is_status_retryable(resp.status())
+                    if let (StatusCode::UNAUTHORIZED, Some((login, sent))) = (resp.status(), &token)
                     {
+                        login.credentials.refused(sent).await;
+                    }
+                    if retry_on && attempt < policy.max_retries && policy.retries(&resp) {
                         let backoff = retry_after(&resp, policy)
                             .unwrap_or_else(|| policy.backoff_for(attempt));
                         attempt += 1;
@@ -579,10 +700,6 @@ impl HttpClient {
 /// A safe method is safe to repeat.
 fn is_method_idempotent(m: &Method) -> bool {
     crate::http::urls::is_safe_method(m.as_str())
-}
-
-fn is_status_retryable(s: StatusCode) -> bool {
-    matches!(s.as_u16(), 408 | 429) || s.is_server_error()
 }
 
 fn is_transport_retryable(e: &::reqwest::Error) -> bool {
@@ -631,14 +748,18 @@ mod tests {
 
     #[test]
     fn retryable_statuses() {
-        assert!(is_status_retryable(StatusCode::REQUEST_TIMEOUT));
-        assert!(is_status_retryable(StatusCode::TOO_MANY_REQUESTS));
-        assert!(is_status_retryable(StatusCode::INTERNAL_SERVER_ERROR));
-        assert!(is_status_retryable(StatusCode::BAD_GATEWAY));
-        assert!(is_status_retryable(StatusCode::GATEWAY_TIMEOUT));
-        assert!(!is_status_retryable(StatusCode::OK));
-        assert!(!is_status_retryable(StatusCode::NOT_FOUND));
-        assert!(!is_status_retryable(StatusCode::UNAUTHORIZED));
+        assert!(RetryPolicy::retries_by_default(StatusCode::REQUEST_TIMEOUT));
+        assert!(RetryPolicy::retries_by_default(
+            StatusCode::TOO_MANY_REQUESTS
+        ));
+        assert!(RetryPolicy::retries_by_default(
+            StatusCode::INTERNAL_SERVER_ERROR
+        ));
+        assert!(RetryPolicy::retries_by_default(StatusCode::BAD_GATEWAY));
+        assert!(RetryPolicy::retries_by_default(StatusCode::GATEWAY_TIMEOUT));
+        assert!(!RetryPolicy::retries_by_default(StatusCode::OK));
+        assert!(!RetryPolicy::retries_by_default(StatusCode::NOT_FOUND));
+        assert!(!RetryPolicy::retries_by_default(StatusCode::UNAUTHORIZED));
     }
 
     #[test]
@@ -648,6 +769,7 @@ mod tests {
             initial_backoff: Duration::from_millis(100),
             max_backoff: Duration::from_secs(2),
             honor_retry_after: true,
+            rule: None,
         };
         assert_eq!(p.backoff_for(0), Duration::from_millis(100));
         assert_eq!(p.backoff_for(1), Duration::from_millis(200));
@@ -657,6 +779,62 @@ mod tests {
         // 100 * 2^5 = 3200 ms > 2 s cap → returns 2 s
         assert_eq!(p.backoff_for(5), Duration::from_secs(2));
         assert_eq!(p.backoff_for(20), Duration::from_secs(2));
+    }
+
+    /// A server that answers `status` every time, and its hit counter.
+    async fn always(status: u16) -> (String, StdArc<AtomicUsize>) {
+        let hits = StdArc::new(AtomicUsize::new(0));
+        let n = hits.clone();
+        let app = Router::new().fallback(move || {
+            n.fetch_add(1, Ordering::SeqCst);
+            async move { axum::http::StatusCode::from_u16(status).unwrap() }
+        });
+        (start(app).await.0, hits)
+    }
+
+    fn with_rule(
+        rule: impl Fn(StatusCode, &HeaderMap) -> bool + Send + Sync + 'static,
+    ) -> HttpClient {
+        let policy = RetryPolicy::default()
+            .with_max_retries(2)
+            .with_initial_backoff(Duration::from_millis(1))
+            .retry_if(rule);
+        HttpClient::builder().retry_policy(policy).build().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_custom_rule_replaces_the_built_in_one() {
+        let c = with_rule(|status, _| status.as_u16() == 418);
+        for (status, want) in [(418, 3), (500, 1), (429, 1)] {
+            let (url, hits) = always(status).await;
+            assert_eq!(c.get(url).send().await.unwrap().status(), status);
+            assert_eq!(hits.load(Ordering::SeqCst), want, "{status}");
+        }
+        // It sees the headers, and can add to the default.
+        let c = with_rule(|status, headers| {
+            RetryPolicy::retries_by_default(status) && !headers.contains_key("content-length")
+        });
+        let (url, hits) = always(500).await;
+        c.get(url).send().await.unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_custom_rule_never_makes_a_post_retry() {
+        let c = with_rule(|_, _| true);
+        let (url, hits) = always(503).await;
+        for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
+            c.request(method, url.as_str()).send().await.unwrap();
+        }
+        c.get(url.as_str())
+            .send_with_retry(false)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hits.swap(0, Ordering::SeqCst), 5);
+        // The caller opts in, as before; `max_retries` still ends it.
+        c.post(url).send_with_retry(true).send().await.unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
     }
 
     #[test]
@@ -725,6 +903,7 @@ mod tests {
                 initial_backoff: Duration::from_millis(20),
                 max_backoff: Duration::from_millis(100),
                 honor_retry_after: true,
+                rule: None,
             })
             .build()
             .unwrap();
@@ -756,6 +935,7 @@ mod tests {
                 initial_backoff: Duration::from_millis(20),
                 max_backoff: Duration::from_millis(100),
                 honor_retry_after: true,
+                rule: None,
             })
             .build()
             .unwrap();
@@ -795,6 +975,7 @@ mod tests {
                 initial_backoff: Duration::from_millis(20),
                 max_backoff: Duration::from_millis(100),
                 honor_retry_after: true,
+                rule: None,
             })
             .build()
             .unwrap();
@@ -842,6 +1023,7 @@ mod tests {
                 initial_backoff: Duration::from_millis(10),
                 max_backoff: Duration::from_secs(5),
                 honor_retry_after: true,
+                rule: None,
             })
             .build()
             .unwrap();

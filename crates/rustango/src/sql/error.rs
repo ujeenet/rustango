@@ -761,8 +761,10 @@ impl ExecError {
 
     /// A conflict a retry can win: a deadlock, a serialization failure
     /// (40001), a MySQL lock-wait timeout (1205), `SQLITE_BUSY`, or no free
-    /// pool connection.
-    pub(crate) fn is_transient(&self) -> bool {
+    /// pool connection. Repeat the whole transaction, not the one statement:
+    /// [`atomic_retry`](crate::sql::atomic_retry) does.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
         if self.is_deadlock() {
             return true;
         }

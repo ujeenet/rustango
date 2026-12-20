@@ -105,8 +105,11 @@
 //!     .router("/api/posts", pool.clone())
 //! ```
 
+mod envelope;
 #[cfg(feature = "openapi")]
 mod openapi;
+
+pub use envelope::Envelope;
 
 use crate::auth::access::Need;
 use crate::fk_target::{self, narrow, FkTarget};
@@ -943,6 +946,10 @@ pub struct ViewSet {
     /// Largest page a client may request via `?page_size=` / `?limit=`.
     /// Defaults to 100. See [`ViewSet::max_page_size`].
     max_page_size: usize,
+    /// The query key a client names its page size with. See [`ViewSet::page_size_param`].
+    page_size_param: String,
+    /// The object around success bodies. See [`ViewSet::envelope`].
+    envelope: Option<Envelope>,
     /// Deepest row a list may skip to. See [`ViewSet::max_offset`].
     max_offset: usize,
     /// Whether lists run `COUNT(*)`. See [`ViewSet::count`].
@@ -1069,6 +1076,8 @@ impl ViewSet {
             throttle: ViewSetThrottle::default(),
             serializer: None,
             max_page_size: 100,
+            page_size_param: crate::query::list_params::PAGE_SIZE_KEY.to_owned(),
+            envelope: None,
             max_offset: DEFAULT_MAX_OFFSET,
             count: true,
             pk_param: "pk".to_owned(),
@@ -1437,6 +1446,75 @@ impl ViewSet {
         self
     }
 
+    /// The query key a client asks for a page size with (default
+    /// `page_size`), as in `.page_size_param("per_page")`. The old name then
+    /// does nothing. The OpenAPI document and the `QUERY` body follow it; the
+    /// `page_size` key of a list response keeps its name. `?limit=` of
+    /// [`Self::limit_offset_pagination`] is not renamed.
+    ///
+    /// # Panics
+    /// If `name` is empty or another list key (`page`, `cursor`, `offset`,
+    /// `ordering`, `search`). At mount, if a filter already uses it.
+    #[must_use]
+    pub fn page_size_param(mut self, name: impl Into<String>) -> Self {
+        use crate::query::list_params::{is_reserved_list_key, PAGE_SIZE_KEY};
+        let name = name.into();
+        // `limit` means the same, so it may be the name.
+        let free = matches!(name.as_str(), PAGE_SIZE_KEY | "limit") || !is_reserved_list_key(&name);
+        assert!(
+            free && !name.is_empty(),
+            "ViewSet `{}`: `{name}` cannot name the page size",
+            self.schema.table
+        );
+        self.page_size_param = name;
+        self
+    }
+
+    /// Put every success body (list, detail, create, update) inside
+    /// `envelope`. Errors keep their own format and a `204` stays empty. The
+    /// OpenAPI document shows the envelope too.
+    ///
+    /// ```ignore
+    /// // {"data": {"id": 1, "title": "Hi"}, "status": "success"}
+    /// ViewSet::for_model(Post::SCHEMA, &["id", "title"])
+    ///     .envelope(Envelope::new("data").field("status", "success"))
+    /// ```
+    #[must_use]
+    pub fn envelope(mut self, envelope: Envelope) -> Self {
+        self.envelope = Some(envelope);
+        self
+    }
+
+    /// The response of a request that worked, in the envelope if there is one.
+    fn success(&self, status: StatusCode, body: Value) -> Response {
+        let body = match &self.envelope {
+            Some(envelope) => envelope.wrap(body),
+            None => body,
+        };
+        json_with_status(status, body)
+    }
+
+    /// A list body: `head` plus `results`, moved in rather than copied as `json!` would.
+    fn page_response(&self, mut head: Value, results: Vec<Value>) -> Response {
+        head["results"] = Value::Array(results);
+        self.success(StatusCode::OK, head)
+    }
+
+    /// A filter named like the page size would never run.
+    fn assert_page_size_param_is_free(&self) {
+        let name = self.page_size_param.as_str();
+        // `page_size` itself was always reserved, also over a column of that name.
+        let taken = name != crate::query::list_params::PAGE_SIZE_KEY
+            && (self.filter_fields.iter().any(|f| f == name)
+                || self.backend_params.iter().any(|k| k == name)
+                || self.filter_json_paths.iter().any(|(k, _)| k == name));
+        assert!(
+            !taken,
+            "ViewSet `{}`: `{name}` names both a filter and the page size",
+            self.schema.table
+        );
+    }
+
     /// Deepest row `?offset=` or `?page=` may skip to (default
     /// [`DEFAULT_MAX_OFFSET`]); past it a `400` points to cursor pagination.
     /// `0` lifts the cap.
@@ -1793,6 +1871,7 @@ impl ViewSet {
         self.assert_cursor_is_rendered();
         let prefetch_tables = self.assert_related_rows_are_unhooked();
         self.assert_no_credential_fields();
+        self.assert_page_size_param_is_free();
         let gates = self.action_gates();
         let routes: Vec<(&str, &crate::auth::access::Gate)> =
             gates.iter().map(|(a, g)| (*a, g)).collect();
@@ -2561,25 +2640,14 @@ impl ViewSetState {
 // ------------------------------------------------------------------ Serialization
 
 /// Build a JSON response with `status` and `body`. The 3-line
-/// `Response::builder()` chain repeated verbatim in [`json_response`]
-/// / [`json_created`] / [`json_error`] now lives here (#808 part 7).
+/// `Response::builder()` chain repeated verbatim in [`ViewSet::success`]
+/// / [`json_error`] now lives here (#808 part 7).
 fn json_with_status(status: StatusCode, body: Value) -> Response {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(body.to_string()))
         .unwrap()
-}
-
-/// A `200` JSON response.
-fn json_response(body: Value) -> Response {
-    json_with_status(StatusCode::OK, body)
-}
-
-/// A list envelope: `head` plus `results`, moved in rather than copied as `json!` would.
-fn page_response(mut head: Value, results: Vec<Value>) -> Response {
-    head["results"] = Value::Array(results);
-    json_response(head)
 }
 
 /// An [`ApiError`](crate::http::api_errors::ApiError) body; a 5xx message is
@@ -3394,10 +3462,6 @@ fn pk_field_or_500(state: &ViewSetState) -> Result<&'static crate::core::FieldSc
     })
 }
 
-fn json_created(body: Value) -> Response {
-    json_with_status(StatusCode::CREATED, body)
-}
-
 fn no_content() -> Response {
     Response::builder()
         .status(StatusCode::NO_CONTENT)
@@ -3635,7 +3699,7 @@ async fn run_list(
     // clamped too, so a `page_size` larger than `max_page_size`
     // cannot smuggle a bigger page through the default path.
     let page_size: i64 = params
-        .get("page_size")
+        .get(&state.vs.page_size_param)
         .and_then(|p| p.parse().ok())
         .unwrap_or(state.vs.default_page_size as i64)
         .min(state.vs.max_page_size as i64)
@@ -3656,7 +3720,9 @@ async fn run_list(
     for (param_key, raw_val) in &params {
         // `list_params::is_reserved_list_key` is the single source of
         // truth, shared with template_views.
-        if crate::query::list_params::is_reserved_list_key(param_key) {
+        if crate::query::list_params::is_reserved_list_key(param_key)
+            || *param_key == state.vs.page_size_param
+        {
             continue;
         }
         if let Some(built) = crate::query::list_params::json_path_filter(
@@ -3862,7 +3928,7 @@ async fn run_list(
             } else {
                 (None, None)
             };
-            page_response(
+            state.vs.page_response(
                 json!({
                     "count": count,
                     "page": page,
@@ -3935,7 +4001,7 @@ async fn run_list(
             } else {
                 None
             };
-            page_response(
+            state.vs.page_response(
                 json!({
                     "count": count,
                     "limit": limit,
@@ -4270,7 +4336,7 @@ async fn handle_list_cursor(
         None
     };
 
-    page_response(
+    state.vs.page_response(
         json!({
             "page_size": page_size,
             "next": next_cursor,
@@ -4400,7 +4466,7 @@ async fn cursor_page_admitted(
             pk.as_deref(),
         ))
     });
-    page_response(
+    state.vs.page_response(
         json!({
             "page_size": page_size,
             "next": next,
@@ -4572,7 +4638,7 @@ async fn handle_retrieve(
     let fields = state.effective_fields();
     let related = state.related(&parts, &mut acq).await;
     match render_single(&state, &mut acq, (&select_q, &related), &fields).await {
-        Ok(Some(row)) => json_response(row),
+        Ok(Some(row)) => state.vs.success(StatusCode::OK, row),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "not found"),
         Err(e) => json_server_error("viewset::retrieve", &e),
     }
@@ -5118,7 +5184,7 @@ async fn create_one(
     let hooks = (add_hooks, &claims);
     match insert_and_fetch_one(state, acq, hooks, row, pk_field, &fields, read_back).await {
         Ok((pk, obj)) => {
-            let mut resp = json_created(obj);
+            let mut resp = state.vs.success(StatusCode::CREATED, obj);
             let location = format!(
                 "{}/{}",
                 collection.trim_end_matches('/'),
@@ -5152,7 +5218,9 @@ async fn create_many(
     read_back: &ReadBack,
 ) -> Response {
     if rows.is_empty() {
-        return json_created(Value::Array(Vec::new()));
+        return state
+            .vs
+            .success(StatusCode::CREATED, Value::Array(Vec::new()));
     }
 
     // Atomic validation: collect every (columns, values) up front
@@ -5330,7 +5398,7 @@ async fn create_many(
     // atomicity is a property of the writes, which is the part that was
     // missing.
     match fetch_many_by_pk_scoped(state, acq, pk_field, pks, &fields, read_back).await {
-        Ok(created) => json_created(Value::Array(created)),
+        Ok(created) => state.vs.success(StatusCode::CREATED, Value::Array(created)),
         Err(e) => json_server_error("viewset::bulk_create::read_back", &e),
     }
 }
@@ -5557,7 +5625,7 @@ async fn update_inner(
             return match fetch_by_pk_scoped(&state, &mut acq, pk_field, pk_val, &fields, &read_back)
                 .await
             {
-                Ok(Some(obj)) => json_response(obj),
+                Ok(Some(obj)) => state.vs.success(StatusCode::OK, obj),
                 Ok(None) => json_error(StatusCode::NOT_FOUND, "not found"),
                 Err(e) => json_server_error("viewset::update::read_back", &e),
             };
@@ -5625,7 +5693,7 @@ async fn update_inner(
     // The UPDATE committed; a row a filter backend or global scope hides answers 204.
     let fields = state.effective_fields();
     match fetch_by_pk_scoped(&state, &mut acq, pk_field, pk_val, &fields, &read_back).await {
-        Ok(Some(obj)) => json_response(obj),
+        Ok(Some(obj)) => state.vs.success(StatusCode::OK, obj),
         Ok(None) => no_content(),
         Err(e) => json_server_error("viewset::update::read_back", &e),
     }

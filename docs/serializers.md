@@ -36,7 +36,7 @@ validates. You compose it with the ORM and ViewSets rather than routing writes
 - [Validation](#validation) · [Unique-together](#unique-together-validation)
 - [Hyperlinked output](#hyperlinked-output) · [Serializing lists](#serializing-lists)
 - [Using a serializer with a ViewSet](#using-a-serializer-with-a-viewset) · [Validating in a custom handler](#validating-in-a-custom-handler)
-- [OpenAPI](#openapi-schemas) · [Scaffolding](#scaffolding) · [Tweaks & limits](#tweaks-and-current-limits)
+- [OpenAPI](#openapi-schemas) · [Scaffolding](#scaffolding) · [Renaming keys](#renaming-and-hiding-keys-with-serde) · [Tweaks & limits](#tweaks-and-current-limits)
 
 ---
 
@@ -533,14 +533,38 @@ A `nested` or `many` field reads relations the query already loaded: add `select
 
 ---
 
+## Renaming and hiding keys with `#[serde(...)]`
+
+The JSON key is the field's name. To write another one, for example `type`, which
+is a reserved word in Rust, put `#[serde(rename = "…")]` on the field:
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Ticket)]
+pub struct TicketSerializer {
+    #[serde(rename = "type")] // the JSON says "type", the model column stays `kind`
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")] // no "note" key when it is empty
+    pub note: Option<String>,
+}
+```
+
+`{ "type": "bug" }` is then the output, and also what a ViewSet reads from a
+client. The derive understands `rename`, `skip`, `skip_serializing`,
+`skip_deserializing` and `skip_serializing_if` on a field, and `rename_all =
+"camelCase"` on the struct. They work the same in `to_value()`, in a ViewSet and
+in your own `Json(out)`. `source` is the other direction: the field has its own
+name, and `source` says which model column fills it.
+
+---
+
 ## Tweaks and current limits
 
 A few sharp edges and escape hatches worth knowing:
 
 - **Conditional fields.** There's no runtime field selection (fields are fixed
-  at compile time). An `Option<T>` field always renders, as `null` when empty.
-  The derive's own `Serialize` ignores `#[serde(...)]` field attributes such as
-  `skip_serializing_if` or `rename`; rename with `source` instead.
+  at compile time). An `Option<T>` field renders as `null` when empty; add
+  `#[serde(skip_serializing_if = "Option::is_none")]` to leave it out.
 - **Custom output shape.** For a fully bespoke JSON object, post-process the
   `to_value()` result, or write `impl ModelSerializer` by hand (with your own
   `serde::Serialize`) instead of deriving it.

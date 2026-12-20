@@ -1,6 +1,8 @@
 #![cfg(feature = "serializer")]
 //! `#[derive(Serializer)]` honours the `#[serde(...)]` field and container
 //! attributes that change the wire shape. No database required.
+//!
+//! Backing test for `docs/serializers.md`, the `#[serde(...)]` section.
 
 use rustango::api::serializer::ModelSerializer;
 use rustango::Serializer;
@@ -97,4 +99,57 @@ fn rename_all_applies_to_every_field_and_rename_wins() {
     assert!(v.get("nickname").is_some());
     let w = AccountCamel::writable_fields();
     assert_eq!(w, &["displayName", "logins"]);
+}
+
+/// `Json(out)` goes through the derive's own `Serialize`, a ViewSet through
+/// `to_value()`: both must give the same keys.
+#[test]
+fn the_derived_serialize_honours_the_same_attributes() {
+    let mut named = account();
+    named.nickname = Some("annie".into());
+    for a in [account(), named] {
+        let out = AccountOut::from_model(&a);
+        let direct = serde_json::to_value(&out).unwrap();
+        assert_eq!(direct, out.to_value());
+        assert_eq!(direct["displayName"], "Ann");
+        assert!(direct.get("display_name").is_none());
+        assert!(direct.get("password_hash").is_none());
+        assert_eq!(direct.get("nickname").is_some(), a.nickname.is_some());
+        let camel = AccountCamel::from_model(&a);
+        assert_eq!(serde_json::to_value(&camel).unwrap(), camel.to_value());
+    }
+}
+
+#[derive(rustango::Model, Clone)]
+#[rustango(table = "serde_attr_tickets")]
+pub struct Ticket {
+    #[rustango(primary_key)]
+    pub id: rustango::sql::Auto<i64>,
+    pub kind: String,
+    pub note: Option<String>,
+}
+
+/// The page's example.
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Ticket)]
+pub struct TicketSerializer {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// A key that is a Rust keyword, out and in.
+#[test]
+fn rename_can_write_a_keyword_key() {
+    let out = TicketSerializer::from_model(&Ticket {
+        id: rustango::sql::Auto::Set(1),
+        kind: "bug".into(),
+        note: None,
+    });
+    let want = serde_json::json!({"type": "bug"});
+    assert_eq!(serde_json::to_value(&out).unwrap(), want);
+    assert_eq!(out.to_value(), want);
+    let read = TicketSerializer::from_writable_json(&want).unwrap();
+    assert_eq!(read.kind, "bug");
 }

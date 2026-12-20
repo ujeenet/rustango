@@ -39,7 +39,7 @@ escrituras *a través* de él.
 - [Validación](#validación) · [Validación unique-together](#validación-unique-together)
 - [Salida con hipervínculos](#salida-con-hipervínculos) · [Serializar listas](#serializar-listas)
 - [Usar un serializador con un ViewSet](#usar-un-serializador-con-un-viewset) · [Validar en un handler personalizado](#validar-en-un-handler-personalizado)
-- [OpenAPI](#esquemas-openapi) · [Scaffolding](#scaffolding) · [Ajustes y límites](#ajustes-y-límites-actuales)
+- [OpenAPI](#esquemas-openapi) · [Scaffolding](#scaffolding) · [Renombrar claves](#renombrar-y-ocultar-claves-con-serde) · [Ajustes y límites](#ajustes-y-límites-actuales)
 
 ---
 
@@ -542,15 +542,39 @@ Un campo `nested` o `many` lee relaciones que la consulta ya cargó: añade `sel
 
 ---
 
+## Renombrar y ocultar claves con `#[serde(...)]`
+
+La clave JSON es el nombre del campo. Para escribir otra, por ejemplo `type`, que
+es una palabra reservada en Rust, pon `#[serde(rename = "…")]` en el campo:
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Ticket)]
+pub struct TicketSerializer {
+    #[serde(rename = "type")] // el JSON dice "type", la columna del modelo sigue siendo `kind`
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")] // sin clave "note" cuando está vacío
+    pub note: Option<String>,
+}
+```
+
+`{ "type": "bug" }` es entonces la salida, y también lo que un ViewSet lee del
+cliente. El derive entiende `rename`, `skip`, `skip_serializing`,
+`skip_deserializing` y `skip_serializing_if` en un campo, y `rename_all =
+"camelCase"` en el struct. Funcionan igual en `to_value()`, en un ViewSet y en tu
+propio `Json(out)`. `source` va en la otra dirección: el campo tiene su propio
+nombre y `source` dice qué columna del modelo lo llena.
+
+---
+
 ## Ajustes y límites actuales
 
 Unos cuantos filos afilados y escotillas de escape que conviene conocer:
 
 - **Campos condicionales.** No hay selección de campos en tiempo de ejecución (los
-  campos están fijados en tiempo de compilación). Un campo `Option<T>` siempre se
-  muestra, como `null` cuando está vacío. La impl `Serialize` propia del derive
-  ignora los atributos de campo `#[serde(...)]` como `skip_serializing_if` o
-  `rename`; renombra con `source`.
+  campos están fijados en tiempo de compilación). Un campo `Option<T>` vacío se
+  muestra como `null`; con `#[serde(skip_serializing_if = "Option::is_none")]`
+  desaparece.
 - **Forma de salida personalizada.** Para un objeto JSON totalmente a medida,
   post-procesa el resultado de `to_value()`, o escribe `impl ModelSerializer` a
   mano (con tu propio `serde::Serialize`) en lugar de derivarlo.

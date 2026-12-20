@@ -193,6 +193,7 @@ impl LinkHeaderBuilder {
 }
 
 use crate::http::url_codec::url_encode;
+use crate::query::list_params::PAGE_SIZE_KEY;
 
 // =====================================================================
 // PageLinks — JSON URL bundle for inline `_links` responses
@@ -213,6 +214,42 @@ pub struct PageLinks {
 }
 
 impl PageLinks {
+    /// Name the page size `name` on every link, in place of `page_size`, for
+    /// a list that uses
+    /// [`ViewSet::page_size_param`](crate::api::viewset::ViewSet::page_size_param).
+    ///
+    /// ```
+    /// use rustango::api::pagination::page_number_links;
+    /// let links = page_number_links("/posts", 1, 20, 50).page_size_param("per_page");
+    /// assert_eq!(links.next.as_deref(), Some("/posts?page=2&per_page=20"));
+    /// ```
+    #[must_use]
+    pub fn page_size_param(mut self, name: &str) -> Self {
+        if name == PAGE_SIZE_KEY {
+            return self;
+        }
+        for url in [
+            &mut self.current,
+            &mut self.first,
+            &mut self.prev,
+            &mut self.next,
+            &mut self.last,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            // `name` on the base URL is the size this request asked for.
+            let mut query = query_params(url, &[name]);
+            for (key, _) in &mut query {
+                if key == PAGE_SIZE_KEY {
+                    name.clone_into(key);
+                }
+            }
+            *url = join_url(strip_query(url), query);
+        }
+        self
+    }
+
     /// Render the bundle as a JSON object to embed in a list response.
     #[must_use]
     pub fn to_value(&self) -> serde_json::Value {
@@ -305,7 +342,7 @@ pub fn cursor_links(
 fn page_number_url(base: &str, page: usize, page_size: usize) -> String {
     let mut params = base_params(base);
     params.push(("page".into(), page.to_string()));
-    params.push(("page_size".into(), page_size.to_string()));
+    params.push((PAGE_SIZE_KEY.into(), page_size.to_string()));
     join_url(strip_query(base), params)
 }
 
@@ -314,7 +351,7 @@ fn cursor_url(base: &str, cursor: Option<&str>, page_size: usize) -> String {
     if let Some(c) = cursor {
         params.push(("cursor".into(), c.to_owned()));
     }
-    params.push(("page_size".into(), page_size.to_string()));
+    params.push((PAGE_SIZE_KEY.into(), page_size.to_string()));
     join_url(strip_query(base), params)
 }
 
@@ -322,7 +359,7 @@ fn cursor_url(base: &str, cursor: Option<&str>, page_size: usize) -> String {
 type Query = Vec<(String, String)>;
 
 fn base_params(base: &str) -> Query {
-    query_params(base, &["page", "page_size", "cursor"])
+    query_params(base, &["page", PAGE_SIZE_KEY, "cursor"])
 }
 
 /// `base`'s query, decoded, without the `dropped` keys.
@@ -508,6 +545,21 @@ mod tests {
         let l = page_number_links("/posts", 10, 20, 200);
         assert_eq!(l.prev.as_deref(), Some("/posts?page=9&page_size=20"));
         assert!(l.next.is_none());
+    }
+
+    #[test]
+    fn links_carry_a_renamed_page_size() {
+        // The base holds what this request sent under the new name.
+        let l =
+            page_number_links("/posts?per_page=50&q=a%26b", 2, 20, 60).page_size_param("per_page");
+        assert_eq!(l.next.as_deref(), Some("/posts?page=3&per_page=20&q=a%26b"));
+        assert_eq!(l.prev.as_deref(), Some("/posts?page=1&per_page=20&q=a%26b"));
+        assert_eq!(l.last, l.next);
+        let l = cursor_links("/posts", None, Some("a+b"), 20).page_size_param("limit");
+        assert_eq!(l.next.as_deref(), Some("/posts?cursor=a%2Bb&limit=20"));
+        assert_eq!(l.first.as_deref(), Some("/posts?limit=20"));
+        let same = page_number_links("/posts", 1, 20, 60);
+        assert_eq!(same.clone().page_size_param("page_size"), same);
     }
 
     #[test]

@@ -155,7 +155,10 @@ PATCH, DELETE), and it stays in sync with the ViewSet's configuration:
   malformed pk.
 - **Gates** → `403` (and `401` with `tenancy`) on an action with permission
   codenames, and `429` with `Retry-After` on an action with a throttle.
-- **List params** → `page_size` names the real `max_page_size` cap.
+- **Envelope** → `.envelope(..)` is described on every success response: the
+  body under its key, each constant as an `enum` of one value.
+- **List params** → `.page_size_param(name)` is listed under its new name;
+  `page_size` names the real `max_page_size` cap.
   `?ordering=` is listed on every ViewSet except cursor-paginated ones, which
   always sort by the cursor column. Binary fields are `format: hex`, as the
   server reads and writes them.

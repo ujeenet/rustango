@@ -825,6 +825,67 @@ deine Header (`default_header` oder pro Anfrage), nur den User-Agent. Ein Hop vo
 auf http oder ein 307/308, der einen Body an einen anderen Origin erneut senden würde,
 wird nicht verfolgt: Das 3xx kommt an dich zurück.
 
+### Eine API als deine App aufrufen
+
+Manche APIs wollen bei jedem Aufruf ein kurzlebiges Passwort, ein **Access
+Token**. Deine App bekommt es, indem sie ihre eigene Id und ihr Secret an einem
+**Token-Endpunkt** vorzeigt. Kein Benutzer ist beteiligt: Die App meldet sich als
+sie selbst an. Das ist der OAuth2-Ablauf *Client Credentials*. Stell dir einen
+Besucherausweis vor: Du zeigst einmal am Empfang deinen Ausweis und trägst dann
+das Schild, bis es abläuft.
+
+```rust
+use rustango::http::http_client::{ClientCredentials, HttpClient};
+
+let login = ClientCredentials::new(
+    "https://login.example.com/oauth2/token", // hier gibt es Tokens
+    "my-app",                                 // die Id deiner App dort
+    std::env::var("ORDERS_SECRET")?,          // das Secret deiner App dort
+)
+.scope("orders.read"); // was das Token darf
+
+let orders = HttpClient::builder().client_credentials(login).build()?;
+let resp = orders.get("https://api.example.com/orders").send().await?;
+```
+
+Der Client holt das Token beim ersten Aufruf, behält es und holt kurz vor dem
+Ablauf ein neues. Brauchen 50 Aufrufe gleichzeitig ein neues Token, fragt nur
+einer, und die anderen 49 warten darauf.
+
+- Secret und Token erscheinen nie in Logs, in Fehlern oder in der `Debug`-Ausgabe.
+- Der Token-Endpunkt braucht eine öffentliche Adresse oder eine aus
+  `RUSTANGO_OUTBOUND_ALLOW`. Hat der Client ein eigenes `.egress(..)`, gilt diese
+  Regel; `ClientCredentials::egress(..)` setzt eine nur für den Token-Endpunkt.
+- Ohne Token kein Aufruf: Du bekommst `HttpError::Token` mit dem Grund.
+- Nach einem `401` bekommt der nächste Aufruf ein neues Token. Der
+  fehlgeschlagene Aufruf wird nicht wiederholt.
+- Das Token geht an jede URL, die du mit diesem Client aufrufst. Nimm also einen
+  Client pro API. Nach einem Redirect zu einem anderen Host wird es nicht mehr
+  gesendet.
+- `.param("audience", "…")` fügt ein Feld hinzu, das manche Server verlangen.
+  `.basic_auth()` sendet Id und Secret als Header statt als Formularfelder.
+
+### Wählen, was wiederholt wird
+
+`HttpClient` wiederholt ein fehlgeschlagenes GET nach einer kurzen Pause, wenn der
+Server `408`, `429` oder ein `5xx` antwortet. Mit `retry_if` wählst du andere
+Antworten, nach Status und Headern:
+
+```rust
+use rustango::http::http_client::{HttpClient, RetryPolicy};
+
+// Diese API antwortet 500 auf eine falsche Anfrage: Nochmal fragen hilft nicht.
+let policy = RetryPolicy::default().retry_if(|status, _headers| {
+    RetryPolicy::retries_by_default(status) && status.as_u16() != 500
+});
+let client = HttpClient::builder().retry_policy(policy).build()?;
+```
+
+Die Regel wählt, *welche Antworten* wiederholt werden, nicht *welche Anfragen*.
+Ein POST wird einmal gesendet, egal was die Regel sagt, denn ein zweites POST
+könnte eine zweite Bestellung anlegen. Ist deins gefahrlos wiederholbar, sag es
+an der Anfrage mit `.send_with_retry(true)`.
+
 ---
 
 ## Secrets aus deinen Logs heraushalten
