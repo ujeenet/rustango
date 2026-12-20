@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 
 use rustango::core::tenant::{Org, TenantSlug};
 use rustango::jobs::pg::PgJobQueue;
-use rustango::jobs::{Job, JobCtx, JobError, JobQueue, JobRegistry, JobSink, TenantJobs};
+use rustango::jobs::{
+    Dispatch, Job, JobCtx, JobError, JobQueue, JobRegistry, JobSink, TenantJobs, UniqueKey,
+};
 use rustango::sql::Pool;
 use rustango::tenancy::{TenantDb, TenantPools};
 use rustango::testkit::two_tenants::{Side, TwoTenants};
@@ -815,6 +817,312 @@ async fn delayed_job_runs_on_time<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) 
     );
 }
 
+/// The next probe is planned at a known due time, never after it; only a
+/// poll's wait has jitter, which made half of these late.
+async fn known_due_time_gets_no_jitter<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    const JOBS: i64 = 10;
+    let jobs = tenant_jobs().idle_poll_max(Duration::from_secs(60));
+    register(&jobs).await;
+    let first = chrono::Utc::now() + chrono::Duration::milliseconds(1000);
+    for side in [Side::A, Side::B] {
+        let q = jobs.for_org(tt.org(side), tt.pools()).await.unwrap();
+        for n in 0..JOBS {
+            let when = first + chrono::Duration::milliseconds(300 * n);
+            q.dispatch_at(&mark("timed"), when).await.unwrap();
+        }
+    }
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    // The first probes are spread over a start; a wake makes them now.
+    for side in [Side::A, Side::B] {
+        let q = jobs.for_org(tt.org(side), tt.pools()).await.unwrap();
+        q.dispatch(&mark("wake")).await.unwrap();
+    }
+    let all = wait_until(Duration::from_secs(15), || {
+        ran("timed").len() == 2 * usize::try_from(JOBS).unwrap()
+    })
+    .await;
+    workers.shutdown().await;
+    assert!(all, "{} of the timed jobs ran", ran("timed").len());
+    assert_eq!(jobs.probe_stats().planned_late, Duration::ZERO);
+}
+
+// ------------------------------------------------------------ follow-ups and unknown jobs
+
+/// Queues a `Mark` for its own tenant inside a block on `ctx.pool()`.
+#[derive(Serialize, Deserialize)]
+struct Chain {
+    tag: String,
+}
+
+impl Job for Chain {
+    const NAME: &'static str = "jobs_tenant_tri:chain";
+    const MAX_ATTEMPTS: u32 = 2;
+    fn retry_backoff(_: u32) -> Duration {
+        Duration::from_millis(50)
+    }
+    async fn run(&self) -> Result<(), JobError> {
+        Ok(())
+    }
+}
+
+/// A job's follow-up goes to its own tenant and wakes it; a run that rolls
+/// back leaves none, and one with no handler is refused.
+async fn follow_up_stays_on_its_tenant<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = tenant_jobs().idle_poll_max(Duration::from_secs(60));
+    register(&jobs).await;
+    jobs.register_with(|job: Chain, ctx: JobCtx| async move {
+        assert!(ctx.enqueue(&Later, Dispatch::now()).await.is_err());
+        let first = ctx.attempt() == 1;
+        let inside = ctx.clone();
+        let block = rustango::sql::atomic(ctx.pool().expect("a tenant's"), move |_tx| {
+            Box::pin(async move {
+                inside
+                    .enqueue(&mark(&job.tag), Dispatch::now())
+                    .await
+                    .expect("enqueue");
+                if first {
+                    return Err(rustango::sql::ExecError::Driver(
+                        rustango::sql::sqlx::Error::RowNotFound,
+                    ));
+                }
+                Ok(())
+            })
+        })
+        .await;
+        block.map_err(|e| JobError::Retryable(e.to_string()))
+    })
+    .await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    for (side, tag) in [(Side::A, "a"), (Side::B, "b")] {
+        let q = jobs.for_org(tt.org(side), tt.pools()).await.unwrap();
+        q.dispatch(&Chain { tag: tag.into() }).await.unwrap();
+    }
+    let both = wait_until(Duration::from_secs(10), || {
+        !ran("a").is_empty() && !ran("b").is_empty()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    workers.shutdown().await;
+    assert!(both, "a follow-up never ran");
+    for (side, tag) in [(Side::A, "a"), (Side::B, "b")] {
+        let got = ran(tag);
+        assert_eq!(got.len(), 1, "the rolled-back follow-up ran too");
+        assert_eq!(got[0].tenant, Some(tt.tenant_slug(side)));
+    }
+}
+
+/// Registered by some workers only.
+#[derive(Serialize, Deserialize)]
+struct Later;
+
+impl Job for Later {
+    const NAME: &'static str = "jobs_tenant_tri:later";
+    async fn run(&self) -> Result<(), JobError> {
+        RAN.lock().unwrap().push(Ran {
+            tag: "later".into(),
+            tenant: None,
+            warehouse: None,
+            at: Instant::now(),
+        });
+        Ok(())
+    }
+}
+
+/// `(attempt, locked)` of each row of `pool`'s job table.
+async fn job_rows(pool: &Pool) -> Vec<(i32, bool)> {
+    let sql = "SELECT attempt, CASE WHEN locked_at IS NULL THEN 0 ELSE 1 END \
+               FROM rustango_jobs ORDER BY id";
+    let rows: Vec<(i32, i32)> = rustango::sql::raw_query_pool(sql, Vec::new(), pool)
+        .await
+        .unwrap();
+    rows.into_iter()
+        .map(|(n, locked)| (n, locked == 1))
+        .collect()
+}
+
+/// Workers without a job's handler hand its row back at once, neither spin
+/// on it nor let it hide the next due time, and workers with one run it.
+async fn unknown_job_is_left_to_other_workers<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = tenant_jobs().idle_poll_max(Duration::from_secs(60));
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let a = tt.pool(Side::A).await.unwrap();
+    dispatch_direct(&a, &Later).await;
+    let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    // Idle polls fall at about 1, 3 and 7 s: only the due time gives 4.5.
+    let started = Instant::now();
+    let due = Dispatch::after(Duration::from_millis(4500));
+    q.enqueue(&mark("timed"), due).await.unwrap();
+    q.dispatch(&mark("behind")).await.unwrap();
+    assert!(wait_until(Duration::from_secs(5), || !ran("behind").is_empty()).await);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let rows = job_rows(&a).await;
+    let timed = wait_until(Duration::from_secs(10), || !ran("timed").is_empty()).await;
+    let took = started.elapsed();
+    let probes = jobs.probe_stats().probes;
+
+    let other = tenant_jobs();
+    register(&other).await;
+    other.register::<Later>().await;
+    let others = other.start(tt.pools().clone()).await.expect("start");
+    let found = wait_until(Duration::from_secs(5), || !ran("later").is_empty()).await;
+    others.shutdown().await;
+    // A handler registered later takes the name back.
+    jobs.register::<Later>().await;
+    q.dispatch(&Later).await.unwrap();
+    let late = wait_until(Duration::from_secs(5), || ran("later").len() == 2).await;
+    workers.shutdown().await;
+    assert_eq!(rows, [(0, false), (0, false)], "held or charged");
+    assert!(timed, "the delayed job never ran");
+    assert!(took < Duration::from_millis(6000), "ran after {took:?}");
+    assert!(probes < 40, "{probes} probes: the row is picked in a loop");
+    assert!(found, "the workers with the handler never ran it");
+    assert!(late, "the handler registered later never ran");
+}
+
+// ------------------------------------------------------------ ready hooks
+
+/// Hook calls per tenant slug.
+type Calls = std::sync::Arc<Mutex<std::collections::HashMap<String, usize>>>;
+
+fn calls(calls: &Calls, slug: &str) -> usize {
+    calls.lock().unwrap().get(slug).copied().unwrap_or_default()
+}
+
+/// Count a call of `slug`'s hook; its number, from 1.
+fn call(calls: &Calls, slug: &str) -> usize {
+    let mut all = calls.lock().unwrap();
+    let n = all.entry(slug.to_owned()).or_default();
+    *n += 1;
+    *n
+}
+
+/// The hook runs once per tenant and can queue its first job, also for a
+/// tenant activated and for one migrated while the workers run.
+async fn ready_hook_runs_when_tables_are_ready<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let a = tt
+        .pools()
+        .ddl_pool(tt.org(Side::A))
+        .await
+        .expect("ddl pool");
+    for table in ["rustango_jobs", "rustango_jobs_failed"] {
+        rustango::testkit::matrix::drop_table(&a, table).await;
+    }
+    set_active(tt, Side::B, false).await;
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let seen = Calls::default();
+    let count = seen.clone();
+    jobs.on_tenant_ready(move |ready| {
+        let count = count.clone();
+        async move {
+            let slug = ready.tenant().slug().slug.clone();
+            call(&count, &slug);
+            let inside = ready.clone();
+            let first = Dispatch::now().unique(UniqueKey::new("first")?);
+            rustango::sql::atomic(ready.pool(), move |_tx| {
+                Box::pin(async move {
+                    inside.enqueue(&mark(&slug), first).await.expect("enqueue");
+                    Ok(())
+                })
+            })
+            .await
+            .map_err(JobError::Store)
+        }
+    });
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let early = seen.lock().unwrap().clone();
+
+    set_active(tt, Side::B, true).await;
+    rustango::tenancy::invalidate_org_cache();
+    PgJobQueue::ensure_table(&a).await.unwrap();
+    let both = wait_until(Duration::from_secs(15), || {
+        !ran(tt.slug(Side::A)).is_empty() && !ran(tt.slug(Side::B)).is_empty()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    workers.shutdown().await;
+    assert!(early.is_empty(), "ran before the tables: {early:?}");
+    assert!(both, "a hook's job never ran: {:?}", seen.lock().unwrap());
+    for side in [Side::A, Side::B] {
+        assert_eq!(calls(&seen, tt.slug(side)), 1, "once per tenant");
+        assert_eq!(ran(tt.slug(side))[0].tenant, Some(tt.tenant_slug(side)));
+    }
+}
+
+/// A hook that fails, then panics, is tried again until it returns `Ok`;
+/// its tenant's jobs run meanwhile and a hook that worked is not repeated.
+async fn failing_ready_hook_is_retried<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let (bad, good) = (Calls::default(), Calls::default());
+    let (count, slug_a) = (bad.clone(), tt.slug(Side::A).to_owned());
+    jobs.on_tenant_ready(move |ready| {
+        let slug = ready.tenant().slug().slug.clone();
+        let (n, fails) = (call(&count, &slug), slug == slug_a);
+        async move {
+            match n {
+                1 if fails => Err(JobError::Retryable("not yet".into())),
+                2 if fails => panic!("not yet either"),
+                _ => Ok(()),
+            }
+        }
+    });
+    let count = good.clone();
+    jobs.on_tenant_ready(move |ready| {
+        call(&count, &ready.tenant().slug().slug);
+        async { Ok(()) }
+    });
+    let (a, b) = (tt.slug(Side::A), tt.slug(Side::B));
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    q.dispatch(&mark("a1")).await.unwrap();
+    let ran_early = wait_until(Duration::from_secs(5), || !ran("a1").is_empty()).await;
+    let tries_then = calls(&bad, a);
+    let mended = wait_until(Duration::from_secs(10), || calls(&bad, a) == 3).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    workers.shutdown().await;
+    assert!(ran_early && tries_then < 3, "its jobs waited for the hook");
+    assert!(mended, "{} tries", calls(&bad, a));
+    assert_eq!((calls(&bad, a), calls(&bad, b)), (3, 1));
+    assert_eq!((calls(&good, a), calls(&good, b)), (1, 1));
+}
+
+/// A hook that hangs holds up neither the other tenant, even with one
+/// worker, nor a shutdown.
+async fn hanging_ready_hook_holds_no_other_tenant<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = tenant_jobs().workers(std::num::NonZeroUsize::MIN);
+    register(&jobs).await;
+    let seen = Calls::default();
+    let (count, slug_a) = (seen.clone(), tt.slug(Side::A).to_owned());
+    jobs.on_tenant_ready(move |ready| {
+        let slug = ready.tenant().slug().slug.clone();
+        call(&count, &slug);
+        let hangs = slug == slug_a;
+        async move {
+            if hangs {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        }
+    });
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let hung = wait_until(Duration::from_secs(5), || {
+        calls(&seen, tt.slug(Side::A)) == 1
+    })
+    .await;
+    let b = tt.pool(Side::B).await.unwrap();
+    dispatch_direct(&b, &mark("b1")).await;
+    let found = wait_until(Duration::from_secs(5), || !ran("b1").is_empty()).await;
+    let ready = calls(&seen, tt.slug(Side::B));
+    let stopping = Instant::now();
+    workers.shutdown().await;
+    assert!(hung && found, "the other tenant waited for the hook");
+    assert_eq!(ready, 1);
+    assert!(stopping.elapsed() < Duration::from_secs(3), "slow shutdown");
+}
+
 /// `start` twice is refused while running, and works again after shutdown.
 async fn one_running_set_per_tenant_jobs<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
     let jobs = tenant_jobs();
@@ -1413,6 +1721,12 @@ rows! {
     idle_tenants_are_probed_at_their_cap: "0",
     two_supervisors_run_each_job_once: "0",
     delayed_job_runs_on_time: "0",
+    known_due_time_gets_no_jitter: "0",
+    follow_up_stays_on_its_tenant: "0",
+    unknown_job_is_left_to_other_workers: "0",
+    ready_hook_runs_when_tables_are_ready: "0",
+    failing_ready_hook_is_retried: "0",
+    hanging_ready_hook_holds_no_other_tenant: "0",
     one_running_set_per_tenant_jobs: "0",
     for_org_refuses_an_org_without_id: "0",
     back_to_back_slices_on_one_tenant_slot: "0",

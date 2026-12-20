@@ -65,7 +65,7 @@ mod tenant;
 #[doc(hidden)]
 pub use tenant::ProbeStats;
 #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
-pub use tenant::{JobTenant, TenantBound, TenantJobs, TenantQueue, TenantWorkers};
+pub use tenant::{JobTenant, TenantBound, TenantJobs, TenantQueue, TenantReady, TenantWorkers};
 
 /// Alias for [`pg::PgJobQueue`]. The queue is not PG-only — the `Pg`
 /// prefix is historical. Prefer this name in new code.
@@ -398,36 +398,73 @@ pub struct JobCtx {
     attempt: u32,
     stop: StopSignal,
     lease: LeaseSignal,
+    origin: Origin,
+}
+
+/// The queue a run came from, where [`JobCtx::enqueue`] sends a follow-up.
+#[derive(Clone)]
+pub(crate) enum Origin {
+    Memory(Arc<MemorySink>),
+    #[cfg(feature = "jobs-postgres")]
+    Database(Arc<pg::DbSink>),
     #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
-    tenant: Option<tenant::JobTenant>,
+    Tenant(tenant::TenantRun),
 }
 
 impl JobCtx {
-    pub(crate) fn new(id: JobId, attempt: u32, stop: StopSignal) -> Self {
+    pub(crate) fn new(id: JobId, attempt: u32, stop: StopSignal, origin: Origin) -> Self {
         Self {
             id,
             attempt,
             stop,
             lease: LeaseSignal::default(),
-            #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
-            tenant: None,
+            origin,
         }
     }
 
-    /// This run, on a tenant's worker.
-    #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
-    pub(crate) fn with_tenant(mut self, tenant: Option<tenant::JobTenant>) -> Self {
-        self.tenant = tenant;
-        self
-    }
-
     /// The tenant whose worker runs this job, with its pool; `None` on a
-    /// queue of one database. Dispatch a follow-up with
-    /// [`TenantJobs::on`].
+    /// queue of one database.
     #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
     #[must_use]
     pub fn tenant(&self) -> Option<&tenant::JobTenant> {
-        self.tenant.as_ref()
+        match &self.origin {
+            Origin::Tenant(run) => Some(run.tenant()),
+            Origin::Memory(_) | Origin::Database(_) => None,
+        }
+    }
+
+    /// The database this job's queue lives in: the queue's own pool, or on a
+    /// tenant's worker that tenant's. `None` on the in-memory queue, which
+    /// has no database, so code that needs one must say what happens then.
+    #[cfg(feature = "jobs-postgres")]
+    #[must_use]
+    pub fn pool(&self) -> Option<&crate::sql::Pool> {
+        match &self.origin {
+            Origin::Memory(_) => None,
+            Origin::Database(sink) => Some(sink.pool()),
+            #[cfg(feature = "tenancy")]
+            Origin::Tenant(run) => Some(run.tenant().pool()),
+        }
+    }
+
+    /// Queue a follow-up where this job came from: the same queue, and on a
+    /// tenant's worker the same tenant. Works on every built-in queue.
+    ///
+    /// Inside an `atomic` block on [`Self::pool`] the follow-up joins the
+    /// block, and a worker wakes after the commit. The block's closure must
+    /// own what it uses, so clone this context into it.
+    ///
+    /// # Errors
+    /// As [`JobSink::enqueue`] on that queue: [`JobError::Queue`] for a job
+    /// type with no handler there.
+    pub async fn enqueue<T: Job>(&self, payload: &T, opts: Dispatch) -> Result<Enqueued, JobError> {
+        match &self.origin {
+            Origin::Memory(sink) => sink.enqueue(payload, opts).await,
+            #[cfg(feature = "jobs-postgres")]
+            Origin::Database(sink) => sink.enqueue(payload, opts).await,
+            #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
+            Origin::Tenant(run) => run.queue().enqueue(payload, opts).await,
+        }
     }
 
     /// This run, told when another worker takes over its row.
@@ -980,9 +1017,57 @@ impl Registered {
     }
 }
 
+/// Job names a worker picked and found no handler for. Pickups leave them in
+/// the table, so a name is handed back once, not in a loop.
+#[cfg(feature = "jobs-postgres")]
+#[derive(Default)]
+pub(crate) struct Unhandled {
+    /// Read at every pickup, so the usual empty set costs no lock.
+    any: std::sync::atomic::AtomicBool,
+    names: std::sync::Mutex<Arc<[String]>>,
+}
+
+#[cfg(feature = "jobs-postgres")]
+impl Unhandled {
+    /// The names to leave out of a pickup; `None` when there are none.
+    fn skip(&self) -> Option<Arc<[String]>> {
+        self.any
+            .load(std::sync::atomic::Ordering::Acquire)
+            .then(|| Arc::clone(&self.lock()))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Arc<[String]>> {
+        self.names
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `true` the first time `name` is noted.
+    fn note(&self, name: &str) -> bool {
+        let mut names = self.lock();
+        if names.iter().any(|n| n == name) {
+            return false;
+        }
+        *names = names.iter().cloned().chain([name.to_owned()]).collect();
+        self.any.store(true, std::sync::atomic::Ordering::Release);
+        true
+    }
+
+    fn forget(&self, name: &str) {
+        let mut names = self.lock();
+        *names = names.iter().filter(|n| *n != name).cloned().collect();
+        self.any
+            .store(!names.is_empty(), std::sync::atomic::Ordering::Release);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct HandlerRegistry {
     handlers: HashMap<&'static str, Registered>,
+    /// Written only under the registry's lock, so a handler registered
+    /// meanwhile is never left out.
+    #[cfg(feature = "jobs-postgres")]
+    unhandled: Arc<Unhandled>,
 }
 
 impl HandlerRegistry {
@@ -1044,10 +1129,26 @@ impl HandlerRegistry {
             codec: T::PAYLOAD,
         };
         self.handlers.insert(T::NAME, entry);
+        #[cfg(feature = "jobs-postgres")]
+        self.unhandled.forget(T::NAME);
     }
 
     fn lookup(&self, name: &str) -> Option<Registered> {
         self.handlers.get(name).cloned()
+    }
+
+    /// The handler of a picked row; a name without one is noted, and logged
+    /// the first time.
+    #[cfg(feature = "jobs-postgres")]
+    fn lookup_or_skip(&self, name: &str) -> Option<Registered> {
+        let found = self.lookup(name);
+        if found.is_none() && self.unhandled.note(name) {
+            tracing::warn!(
+                target: "rustango::jobs::pg", job = %name,
+                "no handler registered for this job; its rows are left to other workers"
+            );
+        }
+        found
     }
 
     /// A registered job that seals its payload, for the boot key check.
@@ -1119,17 +1220,22 @@ pub fn exponential_backoff(base: Duration, failed_attempt: u32) -> Duration {
 /// the process restarts. For production or multi-process deploys use
 /// `pg::PgJobQueue` (feature `jobs-postgres`).
 pub struct InMemoryJobQueue {
-    tx: mpsc::UnboundedSender<JobEnvelope>,
+    sink: Arc<MemorySink>,
     /// Owned by the queue, not a run, so jobs outlive a `shutdown`.
     rx: Arc<Mutex<mpsc::UnboundedReceiver<JobEnvelope>>>,
-    registry: Arc<Mutex<HandlerRegistry>>,
     run: Mutex<Option<InMemoryRun>>,
     worker_count: usize,
     dead_letter: Arc<Mutex<Option<DeadLetterFn>>>,
-    pending: Arc<std::sync::atomic::AtomicUsize>,
     /// Backoff timers; `shutdown` fires them at once and joins them.
     retries: Arc<std::sync::Mutex<JoinSet<()>>>,
     shutdown_grace: Duration,
+}
+
+/// The side of an in-memory queue that takes jobs, shared with its runs.
+pub(crate) struct MemorySink {
+    tx: mpsc::UnboundedSender<JobEnvelope>,
+    registry: Mutex<HandlerRegistry>,
+    pending: Arc<std::sync::atomic::AtomicUsize>,
     ledger: SharedLedger,
 }
 
@@ -1147,16 +1253,18 @@ impl InMemoryJobQueue {
     pub fn with_workers(worker_count: usize) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         Self {
-            tx,
+            sink: Arc::new(MemorySink {
+                tx,
+                registry: Mutex::default(),
+                pending: Arc::default(),
+                ledger: SharedLedger::default(),
+            }),
             rx: Arc::new(Mutex::new(rx)),
-            registry: Arc::new(Mutex::new(HandlerRegistry::default())),
             run: Mutex::new(None),
             worker_count,
             dead_letter: Arc::new(Mutex::new(None)),
-            pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             retries: Arc::default(),
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
-            ledger: SharedLedger::default(),
         }
     }
 
@@ -1230,7 +1338,7 @@ pub fn inmemory_from_settings(s: &crate::config::JobsSettings) -> Arc<InMemoryJo
 
 impl JobRegistry for InMemoryJobQueue {
     async fn register<T: Job>(&self) {
-        self.registry.lock().await.register::<T>();
+        self.sink.registry.lock().await.register::<T>();
     }
 
     async fn register_with<T, F, Fut>(&self, run: F)
@@ -1239,17 +1347,15 @@ impl JobRegistry for InMemoryJobQueue {
         F: Fn(T, JobCtx) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), JobError>> + Send + 'static,
     {
-        self.registry.lock().await.register_with::<T, F, Fut>(run);
+        self.sink
+            .registry
+            .lock()
+            .await
+            .register_with::<T, F, Fut>(run);
     }
 }
 
-impl JobSink for InMemoryJobQueue {
-    async fn dispatch<T: Job>(&self, payload: &T) -> Result<(), JobError> {
-        self.enqueue(payload, Dispatch::now()).await.map(drop)
-    }
-
-    /// Inside an `atomic` block the job waits for the commit; its unique
-    /// key is held from the enqueue, and freed by a rollback.
+impl MemorySink {
     async fn enqueue<T: Job>(&self, payload: &T, opts: Dispatch) -> Result<Enqueued, JobError> {
         // Memory is the job's only copy, and only this process's workers read it.
         self.registry.lock().await.require(T::NAME)?;
@@ -1296,12 +1402,25 @@ impl JobSink for InMemoryJobQueue {
         }
         submit(&self.tx, &self.pending, &self.ledger, envelope)
     }
+}
+
+impl JobSink for InMemoryJobQueue {
+    async fn dispatch<T: Job>(&self, payload: &T) -> Result<(), JobError> {
+        self.enqueue(payload, Dispatch::now()).await.map(drop)
+    }
+
+    /// Inside an `atomic` block the job waits for the commit; its unique
+    /// key is held from the enqueue, and freed by a rollback.
+    async fn enqueue<T: Job>(&self, payload: &T, opts: Dispatch) -> Result<Enqueued, JobError> {
+        self.sink.enqueue(payload, opts).await
+    }
 
     async fn cancel(&self, id: &JobId) -> Result<bool, JobError> {
-        let dropped = lock(&self.ledger).cancel(id);
+        let dropped = lock(&self.sink.ledger).cancel(id);
         if dropped {
             // Its envelope is skipped when a worker reaches it.
-            self.pending
+            self.sink
+                .pending
                 .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         }
         Ok(dropped)
@@ -1321,14 +1440,11 @@ impl JobQueue for InMemoryJobQueue {
             current.push(job.clone());
             let worker = InMemoryWorker {
                 rx: self.rx.clone(),
-                registry: self.registry.clone(),
+                sink: self.sink.clone(),
                 dead_letter: self.dead_letter.clone(),
-                pending: self.pending.clone(),
-                tx: self.tx.clone(),
                 retries: self.retries.clone(),
                 stop: stop.clone(),
                 current: job,
-                ledger: self.ledger.clone(),
             };
             run.spawn(n, worker_loop(worker));
         }
@@ -1345,9 +1461,9 @@ impl JobQueue for InMemoryJobQueue {
             // start, with the run spent as on the DB queue.
             if let Some(mut job) = current[n].lock().unwrap().take() {
                 tracing::warn!(target: "rustango::jobs", job = job.name, "job aborted at shutdown; re-queued");
-                lock(&self.ledger).requeue(&job.id);
+                lock(&self.sink.ledger).requeue(&job.id);
                 job.attempt += 1;
-                let _ = self.tx.send(job);
+                let _ = self.sink.tx.send(job);
             }
         }
         // Stop is set, so every parked retry re-queues now, due time kept.
@@ -1356,7 +1472,7 @@ impl JobQueue for InMemoryJobQueue {
     }
 
     async fn pending_count(&self) -> usize {
-        self.pending.load(std::sync::atomic::Ordering::SeqCst)
+        self.sink.pending.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -1399,28 +1515,28 @@ fn enqueue(
 
 struct InMemoryWorker {
     rx: Arc<Mutex<mpsc::UnboundedReceiver<JobEnvelope>>>,
-    registry: Arc<Mutex<HandlerRegistry>>,
+    sink: Arc<MemorySink>,
     dead_letter: Arc<Mutex<Option<DeadLetterFn>>>,
-    pending: Arc<std::sync::atomic::AtomicUsize>,
-    tx: mpsc::UnboundedSender<JobEnvelope>,
     retries: Arc<std::sync::Mutex<JoinSet<()>>>,
     stop: StopSignal,
     current: CurrentJob,
-    ledger: SharedLedger,
 }
 
 async fn worker_loop(w: InMemoryWorker) {
     let InMemoryWorker {
         rx,
-        registry,
+        sink,
         dead_letter,
-        pending,
-        tx,
         retries,
         mut stop,
         current,
-        ledger,
     } = w;
+    let MemorySink {
+        tx,
+        registry,
+        pending,
+        ledger,
+    } = &*sink;
     loop {
         // Stop wins over a ready job; `recv` is cancel-safe.
         let envelope = tokio::select! {
@@ -1433,7 +1549,7 @@ async fn worker_loop(w: InMemoryWorker) {
         };
 
         // Cancelled: `cancel` already counted it done.
-        if !lock(&ledger).live.contains_key(&envelope.id) {
+        if !lock(ledger).live.contains_key(&envelope.id) {
             continue;
         }
         // Before any await, so an abort from here on re-queues it.
@@ -1443,13 +1559,13 @@ async fn worker_loop(w: InMemoryWorker) {
             .filter(|t| *t > tokio::time::Instant::now())
         {
             current.lock().unwrap().take();
-            park(&retries, &tx, stop.clone(), envelope, until);
+            park(&retries, tx, stop.clone(), envelope, until);
             continue;
         }
         if attempts_spent(envelope.attempt, envelope.max_attempts) {
             // Aborted at shutdown on its last run: dead-letter, do not rerun.
             current.lock().unwrap().take();
-            lock(&ledger).finish(&envelope.id);
+            lock(ledger).finish(&envelope.id);
             pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             let error = "attempts spent by runs aborted at shutdown".to_owned();
             let attempts = envelope.attempt;
@@ -1465,7 +1581,7 @@ async fn worker_loop(w: InMemoryWorker) {
 
         let Some(entry) = handler else {
             current.lock().unwrap().take();
-            lock(&ledger).finish(&envelope.id);
+            lock(ledger).finish(&envelope.id);
             pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             // Memory is its only copy: hand it to the dead-letter callback.
             let attempts = envelope.attempt;
@@ -1475,12 +1591,17 @@ async fn worker_loop(w: InMemoryWorker) {
         };
 
         // Cancelled since the check above.
-        if !lock(&ledger).start(&envelope.id) {
+        if !lock(ledger).start(&envelope.id) {
             current.lock().unwrap().take();
             continue;
         }
         let payload = envelope.payload.clone();
-        let ctx = JobCtx::new(envelope.id.clone(), envelope.attempt + 1, stop.clone());
+        let ctx = JobCtx::new(
+            envelope.id.clone(),
+            envelope.attempt + 1,
+            stop.clone(),
+            Origin::Memory(sink.clone()),
+        );
         // Run the handler inside the context the caller had at
         // `dispatch`. Without this the job sees none of it — an audit
         // row written here would record `system` and lose the actor.
@@ -1494,7 +1615,7 @@ async fn worker_loop(w: InMemoryWorker) {
         let runs = envelope.attempt + 1;
         match ran.next(runs, envelope.max_attempts) {
             Next::Done => {
-                lock(&ledger).finish(&envelope.id);
+                lock(ledger).finish(&envelope.id);
                 pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             }
             Next::Retry {
@@ -1502,16 +1623,16 @@ async fn worker_loop(w: InMemoryWorker) {
                 error,
             } => {
                 tracing::debug!(target: "rustango::jobs", job = envelope.name, attempt = runs, %error, "job failed; retrying");
-                lock(&ledger).requeue(&envelope.id);
+                lock(ledger).requeue(&envelope.id);
                 let mut retry = envelope;
                 retry.attempt = runs;
                 // Still counted in `pending` while parked.
                 let until = tokio::time::Instant::now() + backoff;
-                park(&retries, &tx, stop.clone(), retry, until);
+                park(&retries, tx, stop.clone(), retry, until);
             }
             Next::DeadLetter(error) => {
                 // Count it done first: an abort in the callback must not leak `pending`.
-                lock(&ledger).finish(&envelope.id);
+                lock(ledger).finish(&envelope.id);
                 pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                 dead_letter_job(&dead_letter, Some(&entry), envelope, runs, error).await;
             }
@@ -2220,7 +2341,7 @@ mod tests {
         q.start().await;
         wait_until("the rerun", || DRAINED.load(Ordering::SeqCst) == 1).await;
         wait_until("the count to settle", || {
-            q.pending.load(Ordering::SeqCst) == 0
+            q.sink.pending.load(Ordering::SeqCst) == 0
         })
         .await;
         q.shutdown().await;
@@ -2241,7 +2362,7 @@ mod tests {
         q.start().await;
         wait_until("the retry", || RETRY_RUNS.load(Ordering::SeqCst) == 2).await;
         wait_until("the count to reach 0", || {
-            q.pending.load(Ordering::SeqCst) == 0
+            q.sink.pending.load(Ordering::SeqCst) == 0
         })
         .await;
         q.shutdown().await;
@@ -2374,7 +2495,55 @@ mod tests {
 
     /// A first run's context, for calling a handler directly.
     fn first_run() -> JobCtx {
-        JobCtx::new(JobId("t".into()), 1, Running::<usize>::new().1)
+        let origin = Origin::Memory(InMemoryJobQueue::with_workers(0).sink);
+        JobCtx::new(JobId("t".into()), 1, Running::<usize>::new().1, origin)
+    }
+
+    /// A run on the in-memory queue has no pool, and its follow-up goes to
+    /// the same queue, which refuses a job type it has no handler for.
+    #[tokio::test]
+    async fn a_follow_up_runs_on_the_same_memory_queue() {
+        let q = InMemoryJobQueue::with_workers(1);
+        q.register::<AfterPanic>().await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        q.register_with(move |_: CtxProbe, ctx: JobCtx| {
+            let tx = tx.clone();
+            async move {
+                #[cfg(feature = "jobs-postgres")]
+                assert!(ctx.pool().is_none());
+                let refused = ctx.enqueue(&Panics, Dispatch::now()).await;
+                let later = Dispatch::after(Duration::from_secs(3600));
+                let queued = ctx.enqueue(&AfterPanic, later).await;
+                tx.send((refused, queued)).unwrap();
+                Ok(())
+            }
+        })
+        .await;
+        q.start().await;
+        q.dispatch(&CtxProbe { token: 0 }).await.unwrap();
+        let (refused, queued) = rx.recv().await.unwrap();
+        assert!(refused.unwrap_err().to_string().contains(Panics::NAME));
+        assert!(q.cancel(queued.unwrap().id()).await.unwrap(), "not on it");
+        q.shutdown().await;
+    }
+
+    /// A name is noted, so logged, once; a handler registered later takes
+    /// it out again.
+    #[cfg(feature = "jobs-postgres")]
+    #[test]
+    fn an_unhandled_name_is_noted_once_until_registered() {
+        let mut reg = HandlerRegistry::default();
+        let unhandled = reg.unhandled.clone();
+        assert!(unhandled.skip().is_none(), "the usual pickup skips nothing");
+        assert!(reg.lookup_or_skip(AfterPanic::NAME).is_none());
+        assert!(reg.lookup_or_skip("other").is_none());
+        assert!(!unhandled.note(AfterPanic::NAME), "noted already");
+        assert_eq!(*unhandled.skip().unwrap(), [AfterPanic::NAME, "other"]);
+        reg.register::<AfterPanic>();
+        assert!(reg.lookup_or_skip(AfterPanic::NAME).is_some());
+        assert_eq!(*unhandled.skip().unwrap(), ["other"]);
+        unhandled.forget("other");
+        assert!(unhandled.skip().is_none());
     }
 
     /// Every run's `(id, attempt)` per probe token.

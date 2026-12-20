@@ -1736,6 +1736,7 @@ jobs:
           --partition count:${{ matrix.partition }}/3
           -E '(binary(=jobs_mysql_live) |
           binary(=jobs_worker_survives_tri) |
+          binary(=jobs_clock_chain_tri) |
           binary(=jobs_tenant_tri) |
           binary(=cli_jobs_tri) |
           binary(=cli_workers_tri) |

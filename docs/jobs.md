@@ -620,6 +620,38 @@ impl Job for ChargeCard {
 A handler passed to `register_with` gets the payload and the `JobCtx`:
 `register_with(|job: T, ctx: JobCtx| async move { … })`.
 
+### A job that starts another job
+
+Sometimes one job ends and a second one must start, like a runner who hands over
+the baton. The second job is a *follow-up*. Queue it with `ctx.enqueue`:
+
+```rust
+use rustango::jobs::{Dispatch, JobCtx, JobRegistry as _};
+use std::time::Duration;
+
+queue
+    .register_with(|order: PayOrder, ctx: JobCtx| async move {
+        // ... take the payment, then:
+        let receipt = SendReceipt { order_id: order.order_id };
+        ctx.enqueue(&receipt, Dispatch::after(Duration::from_secs(60))).await?;
+        Ok(())
+    })
+    .await;
+queue.register::<SendReceipt>().await; // the follow-up needs a handler too
+```
+
+- The follow-up goes to the queue this job came from. On a tenant's worker it
+  goes to the same tenant. You do not need to carry the queue around.
+- It works on every built-in queue. A job type with no handler there is refused
+  with an error.
+- `ctx.pool()` is the database of this queue (the tenant's own one on a tenant's
+  worker). It is an `Option`: the in-memory queue has no database, so there it is
+  `None`.
+- Inside an `atomic` block on `ctx.pool()` (a transaction: all of it is saved, or
+  none) the follow-up is saved together with your other writes. No worker sees it
+  before the commit. The block needs its own copy of the context, so call
+  `ctx.clone()` first.
+
 ---
 
 ## The dead-letter handler
@@ -767,6 +799,12 @@ tenant). `check --deploy` warns while rows still need the old key.
 pool, `dispatch` joins the block: the job is rolled back with it, and no worker
 wakes before the commit. Don't hold the block's `TxGuard` across the call.
 
+**A job this process does not know.** During a deploy an old worker can meet a job
+that only the new release has. It puts the job back at once, and the job loses no
+attempt. The worker then leaves that job type alone, so a worker with the handler
+can take it. The log names each such type once. Register the handler later and
+this worker takes the type again.
+
 **Recovering crashed workers.** If a worker dies mid-job, its row stays locked
 until a sweep frees it. A started queue sweeps its own pool at `start` and then
 every `min(threshold, 60s)`, unlocking rows locked longer than 5 minutes; the
@@ -883,26 +921,24 @@ worker wakes after the commit. Code that holds an `Org`, such as a scheduled
 task, uses `jobs.for_org(&org, &pools).await?`, which refuses an `Org` that was
 not read from the registry.
 
-**Inside a job.** `ctx.tenant()` names the tenant and its pool. Capture the
-`TenantJobs` handle to dispatch a follow-up on the same tenant:
+**Inside a job.** `ctx.tenant()` names the tenant and its pool, and `ctx.enqueue`
+queues a follow-up for the same tenant:
 
 ```rust
 use rustango::core::Column as _;
-use rustango::jobs::{JobCtx, JobError, JobRegistry as _, JobSink as _};
+use rustango::jobs::{Dispatch, JobCtx, JobError, JobRegistry as _};
 use rustango::sql::FetcherPool as _;
 
-let handle = jobs.clone();
-jobs.register_with(move |job: CloseInvoice, ctx: JobCtx| {
-    let jobs = handle.clone();
-    async move {
-        let t = ctx.tenant().ok_or_else(|| JobError::Fatal("not a tenant job".into()))?;
-        let lines = InvoiceLine::objects()
-            .where_(InvoiceLine::invoice_id.eq(job.invoice_id))
-            .fetch(t.pool())
-            .await
-            .map_err(|e| JobError::Retryable(e.to_string()))?;
-        jobs.on(t).dispatch(&SendReceipt { lines: lines.len() }).await
-    }
+jobs.register_with(|job: CloseInvoice, ctx: JobCtx| async move {
+    let t = ctx.tenant().ok_or_else(|| JobError::Fatal("not a tenant job".into()))?;
+    let lines = InvoiceLine::objects()
+        .where_(InvoiceLine::invoice_id.eq(job.invoice_id))
+        .fetch(t.pool())
+        .await
+        .map_err(|e| JobError::Retryable(e.to_string()))?;
+    let receipt = SendReceipt { lines: lines.len() };
+    ctx.enqueue(&receipt, Dispatch::now()).await?;
+    Ok(())
 })
 .await;
 ```
@@ -912,6 +948,36 @@ schema-alias names, as in `with_tenant`. `JobDeadLetter::tenant` names a dead
 job's tenant. Both carry the registry id with the slug, so a purged tenant and
 a new one with the same slug are told apart.
 
+### A first job for every tenant
+
+`on_tenant_ready` runs your function (a *hook*) once the job tables of a tenant
+are ready. That is the moment to queue a tenant's first job. A tenant you create
+later gets it too, without a restart:
+
+```rust
+use rustango::jobs::{Dispatch, UniqueKey};
+
+jobs.on_tenant_ready(|ready| async move {
+    // The key keeps it at one waiting job, however often the hook runs.
+    let once = Dispatch::now().unique(UniqueKey::new("nightly-report")?);
+    ready.enqueue(&NightlyReport, once).await?;
+    Ok(())
+});
+```
+
+Think of it as the welcome desk of a hotel: every new guest passes it, also the
+one who arrives at midnight. The rules:
+
+- Set it before `start`. Several hooks run in the order you added them.
+- It can run more than once for a tenant: in every process, after a restart, and
+  when a tenant comes back or moves to another database. Make the second run
+  harmless, as the unique key does above.
+- If it returns an error, panics or takes longer than 10 seconds, the log says so
+  and it runs again: after 1 second, then 2, 4, and so on up to 5 minutes. The
+  tenant's jobs still run between the tries, and other tenants never wait.
+- It gets the tenant's pool, `ready.pool()`, never the registry's. Keep it short
+  and queue a job for long work.
+
 ### How workers find tenants
 
 - An idle tenant is probed with one plain read, on its cached pool or on a
@@ -919,8 +985,9 @@ a new one with the same slug are told apart.
   tenant with work moves to its cached pool. A probe never evicts a request
   pool and never creates a SQLite file.
 - The wait between probes of an idle tenant doubles from 1 s up to
-  `idle_poll_max` (default 5 minutes), with ±10 % jitter. A delayed job is
-  picked up when it is due.
+  `idle_poll_max` (default 5 minutes), with ±10 % jitter (a small random shift,
+  so tenants are not all read at the same moment). A delayed job has no jitter: its
+  tenant is probed at the job's own time.
 - A dispatch through `on` or `for_org` in this process wakes its tenant at
   once. A busy tenant runs a slice (8 jobs or 250 ms), then goes to the back of
   the line.
@@ -1122,7 +1189,8 @@ handle.shutdown().await;
 `JobQueue` adds `start()`, `shutdown()` and `pending_count()` (jobs waiting to
 be picked up). Import the trait whose method you call. `TenantJobs` is a
 `JobRegistry`, and `TenantJobs::on` returns a `JobSink`. `Job::run_with` gets a
-`JobCtx` (`id`, `attempt`, `stopping`, and `tenant` on tenant workers). Both queues have `on_dead_letter` and
+`JobCtx` (`id`, `attempt`, `stopping`, `enqueue`, `pool`, and `tenant` on tenant
+workers). `TenantJobs` also has `on_tenant_ready`. Both queues have `on_dead_letter` and
 `shutdown_grace`. The `DatabaseJobQueue` adds `ensure_table`,
 `with_workers`, `new`, `poll_interval`, `heartbeat_interval`,
 `queue_name`, `reclaim_stuck_after`, `no_reclaim`, `reclaim_stuck_jobs` and
