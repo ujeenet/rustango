@@ -394,6 +394,9 @@ pub struct Cli {
     /// See [`Cli::tenant_jobs`].
     #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
     tenant_jobs: Option<crate::jobs::TenantJobs>,
+    /// See [`Cli::on_tenant_migrated`].
+    #[cfg(feature = "tenancy")]
+    migrated_hooks: crate::tenancy::MigratedHooks,
     /// See [`Cli::tenant_tasks`].
     #[cfg(feature = "tenancy")]
     tenant_tasks: Option<crate::server::TenantTasksFn>,
@@ -494,6 +497,8 @@ impl Cli {
             tenant_pools: None,
             #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
             tenant_jobs: None,
+            #[cfg(feature = "tenancy")]
+            migrated_hooks: crate::tenancy::MigratedHooks::default(),
             #[cfg(feature = "tenancy")]
             tenant_tasks: None,
             #[cfg(feature = "jobs")]
@@ -894,6 +899,35 @@ impl Cli {
     #[must_use]
     pub fn tenant_jobs(mut self, jobs: crate::jobs::TenantJobs) -> Self {
         self.tenant_jobs = Some(jobs);
+        self
+    }
+
+    /// Run `hook` on each tenant after its migrations succeed: `dbmigrate
+    /// apply`, `migrate`, `migrate-tenants`, the boot run, `create-tenant` and
+    /// the operator console. Use it for the rows every tenant starts with.
+    ///
+    /// Write it so that running it again changes nothing: it runs in every
+    /// run that finishes, also with no migration pending. An error fails that
+    /// tenant only. [`TenantPools::on_tenant_migrated`](crate::tenancy::TenantPools::on_tenant_migrated)
+    /// has the full rules. Needs [`Cli::tenancy`].
+    ///
+    /// ```no_run
+    /// # use rustango::manage::Cli;
+    /// # async fn add_default_plan(_: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> { Ok(()) }
+    /// let cli = Cli::new().tenancy().on_tenant_migrated(|tenant| async move {
+    ///     add_default_plan(tenant.pool()).await?;
+    ///     Ok(())
+    /// });
+    /// # drop(cli);
+    /// ```
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn on_tenant_migrated<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::TenantMigrated) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), CommandError>> + Send + 'static,
+    {
+        self.migrated_hooks.push(hook);
         self
     }
 
@@ -1590,6 +1624,14 @@ impl Cli {
             crate::auth::permissions::set_grant_source(source)
                 .map_err(|e| format!("refusing to start: {e}"))?;
         }
+        #[cfg(feature = "tenancy")]
+        if !self.tenancy && !self.migrated_hooks.is_empty() {
+            return Err(
+                "Cli::on_tenant_migrated runs once per tenant and needs .tenancy(); \
+                        a single-database app uses Cli::seed"
+                    .into(),
+            );
+        }
         self.command_set = command::CommandSet::build(&self.commands)?;
         // The setting is the process default, so tasks the server spawns see it too.
         if let Some(t) = self.table_lock_setting()? {
@@ -1788,6 +1830,7 @@ impl Cli {
         if let Some(cfg) = self.tenant_pools.clone() {
             pools = pools.config(cfg);
         }
+        let pools = pools.with_migrated_hooks(&self.migrated_hooks);
         if let Some(cmd) = args.first().and_then(|v| self.command_set.get(v)).cloned() {
             crate::tenancy::boot_checks(&pools).await?;
             let ctx = self.command_context(pools.registry_pool());
@@ -2838,6 +2881,9 @@ impl Cli {
         #[cfg(feature = "jobs-postgres")]
         if let Some(jobs) = self.tenant_jobs.take() {
             builder = builder.tenant_jobs(jobs);
+        }
+        if !self.migrated_hooks.is_empty() {
+            builder = builder.migrated_hooks(&self.migrated_hooks);
         }
         if let Some(start) = self.tenant_tasks.take() {
             builder = builder.tenant_tasks(start);

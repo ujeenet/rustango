@@ -436,6 +436,81 @@ consola puede migrar un tenant; `migrate-tenants` no acepta slug.
 - `MigrateOptions::new().registry_url(url)` da la URL del registry. Solo la necesitan los tenants en modo esquema: sus pools de migración inician sesión como el registry.
 - `MigrateOptions::new().observer(&obs)` toma una `Fn(TenantMigrationEvent)` o un `TenantMigrationObserver`. El motor v1 emite cada evento; el motor v2 informa el plan y el resultado de cada tenant al terminar la ejecución de flota. El observador no debe bloquear.
 
+### Hacer algo después de migrar un tenant
+
+Un tenant nuevo suele necesitar unas filas para empezar: un plan gratis, un rol
+por defecto, una página de bienvenida. `Cli::on_tenant_migrated` ejecuta tu función
+en un tenant cuando sus migraciones ya están aplicadas. Primero las paredes,
+después los muebles.
+
+```rust
+use rustango::manage::Cli;
+use rustango::tenancy::TenantMigrated;
+
+type HookError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Every tenant starts with one free plan.
+async fn add_free_plan(tenant: TenantMigrated) -> Result<(), HookError> {
+    let free = Plan::objects().filter("name", "free".to_owned());
+    if free.count(tenant.pool()).await? > 0 {
+        return Ok(()); // an earlier run added it
+    }
+    let mut plan = Plan { id: Auto::default(), name: "free".into() };
+    plan.insert(tenant.pool()).await?;
+    println!("{}: free plan added", tenant.org().slug);
+    Ok(())
+}
+
+fn with_hook(cli: Cli) -> Cli {
+    cli.tenancy().on_tenant_migrated(add_free_plan)
+}
+```
+
+`tenant.pool()` es el pool propio del tenant, `tenant.org()` su fila en el registro
+y `tenant.applied()` los nombres de las migraciones que aplicó esta ejecución.
+
+Funciona con tenants de esquema y de base de datos, en los motores v1 y v2.
+
+| Qué pasa | ¿Se ejecuta el hook? |
+|---|---|
+| Se crea un tenant (comando, consola, webhook) | Sí, antes de que el tenant esté activo |
+| `dbmigrate apply`, `migrate`, `migrate-tenants`, la ejecución al arrancar | Sí, para cada tenant |
+| El mismo comando otra vez, sin nada que migrar | **Sí, otra vez.** `applied()` está vacío |
+| Una ejecución después de que el hook fallara | Sí, otra vez |
+| Fallaron las migraciones del tenant | No |
+| `dbmigrate apply --phase expand` | No, lo hace la siguiente ejecución completa |
+| Una vuelta atrás (`down`, `downgrade`) | No |
+
+Escríbelo de modo que una segunda ejecución no cambie nada: primero mira, luego
+añade, como arriba. No te saltes el trabajo cuando `applied()` está vacío. Después
+de un hook fallido también está vacío.
+
+**Cuando falla.** Un error o un panic cuenta como fallo de ese tenant. El comando
+nombra el tenant y termina con error, y los demás siguen. Las migraciones del
+tenant quedan aplicadas. En el motor v2 el tenant responde 503 hasta que una
+ejecución posterior tenga éxito, como tras una migración fallida; un tenant nuevo
+queda inactivo.
+
+```text
+tenant `acme`: 3 migration(s) were applied, but the on_tenant_migrated hook failed: no plan table
+```
+
+En el código el error es `TenancyError::MigratedHook`.
+
+Conviene saber:
+
+- Que sea corto. La migración lo espera, un tenant tras otro (o `--parallel` a la
+  vez). Para trabajo largo, encola un job.
+- No inicies una migración dentro: la ejecución tiene el bloqueo y se esperaría a
+  sí misma.
+- Con un hook, cada ejecución del motor v2 abre todos los tenants, también los que
+  no tienen nada que migrar.
+- Llámalo varias veces para añadir más hooks; se ejecutan en ese orden y el primer
+  fallo detiene los demás para ese tenant.
+- Sin `Cli`, usa `Builder::on_tenant_migrated` o `TenantPools::on_tenant_migrated`.
+- Una app con una sola base de datos tiene `Cli::seed` para esto;
+  `on_tenant_migrated` sin `Cli::tenancy()` se rechaza.
+
 ### Bases de datos hermanas por tenant
 
 Un modelo con `#[rustango(schema = "data_warehouse")]` puede vivir en una base de

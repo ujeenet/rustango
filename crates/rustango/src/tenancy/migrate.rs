@@ -1045,6 +1045,8 @@ async fn run_for_one_tenant_db<DB: TenantDb>(
     // database-per-tenant, so a missed tenant is a whole database left
     // holding a shape the ORM no longer compares against.
     normalise_datetimes_quietly(&inner_pool, &org.slug).await;
+    let names = applied.iter().map(|m| m.name.clone()).collect();
+    pools.migrated_hooks().run(org, &inner_pool, names).await?;
     Ok(applied)
 }
 
@@ -1275,8 +1277,10 @@ async fn run_for_one_tenant(
             // happens to be harmless is how the single-database-only
             // version of this shipped.
             normalise_datetimes_quietly(&dbpool, &org.slug).await;
+            let names = applied.iter().map(|m| m.name.clone()).collect();
+            let hooked = pools.migrated_hooks().run(org, &dbpool, names).await;
             pool.close().await;
-            Ok(applied)
+            hooked.map(|()| applied)
         }
         StorageMode::Database => {
             // A tenant pool never creates its SQLite file; a migration does.
@@ -1311,6 +1315,8 @@ async fn run_for_one_tenant(
             // #1464 — database mode on a non-PG backend is exactly the
             // deployment shape the sweep exists for.
             normalise_datetimes_quietly(&dbpool, &org.slug).await;
+            let names = applied.iter().map(|m| m.name.clone()).collect();
+            pools.migrated_hooks().run(org, &dbpool, names).await?;
             Ok(applied)
         }
     }

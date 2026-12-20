@@ -67,6 +67,39 @@ fn with_tasks(cli: rustango::manage::Cli) -> rustango::manage::Cli {
     })
 }
 
+// --- "Do something after a tenant migrates" example.
+
+#[derive(Model)]
+#[rustango(table = "guide_plans")]
+pub struct Plan {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 64)]
+    pub name: String,
+}
+
+type HookError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Every tenant starts with one free plan.
+async fn add_free_plan(tenant: rustango::tenancy::TenantMigrated) -> Result<(), HookError> {
+    let free = Plan::objects().filter("name", "free".to_owned());
+    if free.count(tenant.pool()).await? > 0 {
+        return Ok(()); // an earlier run added it
+    }
+    let mut plan = Plan {
+        id: Auto::default(),
+        name: "free".into(),
+    };
+    plan.insert(tenant.pool()).await?;
+    println!("{}: free plan added", tenant.org().slug);
+    Ok(())
+}
+
+#[cfg(feature = "manage")]
+fn with_hook(cli: rustango::manage::Cli) -> rustango::manage::Cli {
+    cli.tenancy().on_tenant_migrated(add_free_plan)
+}
+
 // --- "How a request finds its tenant" example.
 
 async fn invoice_count(t: TenantScope) -> Result<String, StatusCode> {

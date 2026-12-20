@@ -225,6 +225,9 @@ the run's `pool` and its `tenant` slug (`None` for the registry or a
 single-database run). A tenant run sends once per tenant with that tenant's
 pool, on every backend, so a `post_migrate` receiver can seed each tenant.
 
+The signals are engine v1's, and a receiver cannot fail the run. For work that each tenant must get, on both engines,
+use [`Cli::on_tenant_migrated`](tenancy.md#do-something-after-a-tenant-migrates).
+
 ## Running from code
 
 `migrate(&pool, dir)` applies a folder from code. `rustango::migrate::Builder` runs the same verbs with options.

@@ -56,6 +56,16 @@ pub enum TenancyError {
     #[error("{}", crate::sql::driver_message(.0))]
     Driver(sqlx::Error),
 
+    /// An [`on_tenant_migrated`](super::TenantPools::on_tenant_migrated)
+    /// hook failed or panicked after the tenant's migrations went in.
+    #[error("tenant `{slug}`: {applied} migration(s) were applied, but the on_tenant_migrated hook failed: {reason}")]
+    #[non_exhaustive]
+    MigratedHook {
+        slug: String,
+        applied: usize,
+        reason: String,
+    },
+
     /// I/O failure when writing user-facing output through the
     /// `manage` runner's writer (broken pipe etc.).
     #[error(transparent)]

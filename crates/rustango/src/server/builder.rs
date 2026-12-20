@@ -626,13 +626,35 @@ impl<DB: TenantDb> Builder<DB> {
         self
     }
 
+    /// Run `hook` on each tenant after its migrations succeed, at boot and
+    /// when the console provisions or migrates a tenant. See
+    /// [`TenantPools::on_tenant_migrated`] for when it runs again.
+    #[must_use]
+    pub fn on_tenant_migrated<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::TenantMigrated) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send + 'static,
+    {
+        self.pools = Arc::new(self.pools.fresh().on_tenant_migrated(hook));
+        self
+    }
+
+    /// [`Self::on_tenant_migrated`] for the `Cli`'s hooks.
+    #[cfg(feature = "manage")]
+    #[must_use]
+    pub(crate) fn migrated_hooks(mut self, hooks: &crate::tenancy::MigratedHooks) -> Self {
+        self.pools = Arc::new(self.pools.fresh().with_migrated_hooks(hooks));
+        self
+    }
+
     /// Open tenant `database_url` references with `resolver` instead of
     /// [`ChainSecretsResolver::standard`](crate::tenancy::ChainSecretsResolver::standard).
     #[must_use]
     pub fn secrets(mut self, resolver: impl crate::tenancy::SecretsResolver) -> Self {
         let config = self.pools.pool_config().clone();
-        let mut pools =
-            TenantPools::<DB>::with_secrets(self.registry.clone(), resolver).config(config);
+        let mut pools = TenantPools::<DB>::with_secrets(self.registry.clone(), resolver)
+            .config(config)
+            .with_migrated_hooks(self.pools.migrated_hooks());
         if self.pools.secrets().requires_sealed() {
             pools = pools.require_sealed_secrets();
         }
@@ -2280,7 +2302,7 @@ pub(crate) mod resolver_tests {
             }))
             .tenant_pools(crate::tenancy::TenantPoolsConfig::default());
         let own = Arc::clone(b.pools());
-        b.pending_jobs().start(Router::new()).await.expect("start");
+        let _router = b.pending_jobs().start(Router::new()).await.expect("start");
         let pools = rx.await.expect("the task ran");
         let typed = pools.typed::<sqlx::Sqlite>().expect("SQLite tenants");
         assert!(Arc::ptr_eq(&own, &typed));
@@ -2291,6 +2313,22 @@ pub(crate) mod resolver_tests {
             .tenant_tasks(Box::new(|_| Box::pin(async { Err("no broker".into()) })));
         let e = b.pending_jobs().start(Router::new()).await.err();
         assert_eq!(e.expect("refused").to_string(), "no broker");
+    }
+
+    /// Setters that rebuild the pools keep the migrated hooks, and the boot
+    /// fleet on a migrator's own registry pool has them too.
+    #[cfg(feature = "manage")]
+    #[tokio::test]
+    async fn the_migrated_hook_survives_later_setters() {
+        let (_tmp, sq, url) = registry().await;
+        let b = Builder::<sqlx::Sqlite>::from_pool(sq.clone(), url.clone(), "localhost")
+            .on_tenant_migrated(|_| async { Ok(()) })
+            .secrets(crate::tenancy::ChainSecretsResolver::standard())
+            .tenant_pools(crate::tenancy::TenantPoolsConfig::default())
+            .require_sealed_secrets()
+            .migrate_through(sq, url);
+        assert!(!b.pools().migrated_hooks().is_empty());
+        assert!(!b.migrator_pools().0.migrated_hooks().is_empty());
     }
 
     /// The slug the builder's chain picks for `X-Org: acme` on an unknown host.

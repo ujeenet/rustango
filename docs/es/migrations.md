@@ -227,6 +227,10 @@ contexto lleva el `pool` de la ejecución y su slug `tenant`
 tenant envía la señal una vez por tenant con el pool de ese tenant, en todos los
 backends, así que un receptor `post_migrate` puede sembrar datos en cada tenant.
 
+Las señales son del motor v1, y un receptor no puede hacer fallar la ejecución. Para
+un trabajo que cada tenant debe recibir, en los dos motores, usa
+[`Cli::on_tenant_migrated`](tenancy.md#hacer-algo-después-de-migrar-un-tenant).
+
 ## Ejecutar desde el código
 
 `migrate(&pool, dir)` aplica una carpeta desde el código. `rustango::migrate::Builder` ejecuta los mismos verbos con opciones.

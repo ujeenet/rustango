@@ -455,6 +455,78 @@ registry and tenant passes). The `migrate_tenants_*` variants are hidden; use th
   streams every event; engine v2 reports the plan and each tenant's result once the fleet run ends. The observer must
   not block.
 
+### Do something after a tenant migrates
+
+A new tenant often needs a few rows to start with: a free plan, a default role,
+a welcome page. `Cli::on_tenant_migrated` runs your function on a tenant once its
+migrations are in. It is like putting the furniture in after the walls are up.
+
+```rust
+use rustango::manage::Cli;
+use rustango::tenancy::TenantMigrated;
+
+type HookError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Every tenant starts with one free plan.
+async fn add_free_plan(tenant: TenantMigrated) -> Result<(), HookError> {
+    let free = Plan::objects().filter("name", "free".to_owned());
+    if free.count(tenant.pool()).await? > 0 {
+        return Ok(()); // an earlier run added it
+    }
+    let mut plan = Plan { id: Auto::default(), name: "free".into() };
+    plan.insert(tenant.pool()).await?;
+    println!("{}: free plan added", tenant.org().slug);
+    Ok(())
+}
+
+fn with_hook(cli: Cli) -> Cli {
+    cli.tenancy().on_tenant_migrated(add_free_plan)
+}
+```
+
+`tenant.pool()` is the tenant's own pool, `tenant.org()` its registry row, and
+`tenant.applied()` the names of the migrations this run applied.
+
+It runs for schema and database tenants, on engine v1 and v2.
+
+| What happens | Does the hook run? |
+|---|---|
+| A new tenant is created (command, console, webhook) | Yes, before the tenant goes live |
+| `dbmigrate apply`, `migrate`, `migrate-tenants`, the boot run | Yes, for each tenant |
+| The same command again, with nothing to migrate | **Yes, again.** `applied()` is empty |
+| A run after the hook failed | Yes, again |
+| The tenant's migrations failed | No |
+| `dbmigrate apply --phase expand` | No, the next full run does it |
+| A rollback (`down`, `downgrade`) | No |
+
+So write it so that a second run changes nothing: look first, then add, as above.
+Do not skip the work when `applied()` is empty. After a failed hook it is empty too.
+
+**When it fails.** An error or a panic counts as that tenant's failure. The
+command names the tenant and exits with an error, and the other tenants go on.
+The tenant's migrations stay applied. On engine v2 the tenant answers 503 until a
+later run succeeds, as after a failed migration; a new tenant stays inactive.
+
+```text
+tenant `acme`: 3 migration(s) were applied, but the on_tenant_migrated hook failed: no plan table
+```
+
+In code the error is `TenancyError::MigratedHook`.
+
+Good to know:
+
+- Keep it short. The migration run waits for it, one tenant after another (or
+  `--parallel` at once). For long work, queue a job.
+- Do not start a migration inside it: the run holds the lock, so it would wait
+  for itself.
+- With a hook set, every engine v2 run opens every tenant, also those with
+  nothing to migrate.
+- Call it more than once to add more hooks; they run in that order, and the first
+  failure stops the rest for that tenant.
+- Without `Cli`, use `Builder::on_tenant_migrated` or `TenantPools::on_tenant_migrated`.
+- A single-database app has `Cli::seed` for this; `on_tenant_migrated` without
+  `Cli::tenancy()` is refused.
+
 ### Per-tenant sibling databases
 
 A model with `#[rustango(schema = "data_warehouse")]` can live in a database

@@ -114,6 +114,7 @@ pub mod migrate;
 pub mod migrate_run;
 /// Engine v2 under tenancy: the registry chain, then every tenant's.
 pub(crate) mod migrate_v2;
+mod migrated;
 /// Purges and password rotations, reported step by step and recorded.
 pub mod operation;
 pub mod operator_console;
@@ -220,6 +221,8 @@ pub use migrate::{
 #[doc(hidden)]
 #[cfg(feature = "postgres")]
 pub use migrate::{migrate_tenants_pg, migrate_tenants_with_progress};
+pub(crate) use migrated::MigratedHooks;
+pub use migrated::TenantMigrated;
 #[cfg(feature = "totp")]
 pub use operator_totp::OperatorTotp;
 pub use org_host::{
