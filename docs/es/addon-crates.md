@@ -12,6 +12,7 @@ un estorbo si no.
 | Crate | Qué te da | Versión | Funciona con rustango |
 |---|---|---|---|
 | [`rustango-oidc-provider`](https://crates.io/crates/rustango-oidc-provider) | «Iniciar sesión con *Tu App*»: otras apps usan las cuentas de tu app | 0.1 | 0.97 |
+| [`rustango-schedules`](https://crates.io/crates/rustango-schedules) | Trabajos a horas fijas, guardados en la base de datos, con páginas de admin para verlos y cambiarlos | 0.1 | 0.98 |
 | [`rustango-cms`](https://crates.io/crates/rustango-cms) | Un editor de páginas para sitios de contenido: árbol de páginas, vista previa en vivo, API headless | 0.5 | 0.69 |
 
 **Mira primero la última columna.** Un extra tiene que estar hecho para la versión de rustango de tu app. Si las versiones
@@ -37,6 +38,20 @@ Elige la misma base de datos que tu app: `postgres`, `mysql` o `sqlite`. Despué
 
 **¿Quieres la dirección contraria**, que tus usuarios entren *con* Google o Microsoft? No necesitas ningún extra: mira
 [Inicio de sesión único](sso.md).
+
+## rustango-schedules
+
+**Úsalo cuando** un trabajo debe ejecutarse una y otra vez: un informe cada mañana, una limpieza cada 15 minutos. Tu código
+dice qué trabajos se pueden ejecutar. Las horas se cambian en el admin, sin publicar una versión nueva. Cada ejecución
+empieza una sola vez, también con diez servidores.
+
+```toml
+[dependencies]
+rustango-schedules = { version = "0.1", features = ["postgres", "admin-staff"] }
+```
+
+Sigue la guía: [Horarios](schedules.md). **¿Necesitas un trabajo una sola vez**, ahora o mañana? No necesitas ningún
+complemento: mira [Trabajos en segundo plano](jobs.md).
 
 ## rustango-cms
 

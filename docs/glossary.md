@@ -360,6 +360,18 @@ can return right away. See [Background jobs](jobs.md).
 
 **Worker** — a background task that takes jobs off the queue and runs them.
 
+**Schedule** — a stored rule that starts a job at set times, such as every night
+at 3. See [Schedules](schedules.md).
+
+**Cron expression** — five small fields that describe a repeating time: minute,
+hour, day of month, month, day of week. `0 7 * * 1-5` means 07:00, Monday to
+Friday.
+
+**Time zone** — the name of a place whose clock you mean, such as
+`Europe/Berlin`. The same moment is 12:00 in London and 13:00 in Berlin.
+
+**Payload** — the input of a job, stored as JSON next to its name.
+
 **Retry and backoff** — run a failed job again, waiting a little longer after
 each failure. See [Retries and backoff](jobs.md#retries-and-backoff).
 
