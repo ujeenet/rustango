@@ -87,6 +87,7 @@ pub enum HookOrigin {
 
 /// One hook registration for a table and action, collected by
 /// inventory via [`register_object_permission!`](crate::register_object_permission!).
+#[non_exhaustive]
 pub struct ObjectPermission {
     /// Model table. Must equal `ModelSchema::table`.
     pub table: &'static str,
@@ -96,6 +97,26 @@ pub struct ObjectPermission {
     pub check: ObjectPermissionFn,
     /// Who registered it.
     pub origin: HookOrigin,
+}
+
+impl ObjectPermission {
+    /// One registration, for `inventory::submit!`.
+    #[must_use]
+    pub const fn new(table: &'static str, action: &'static str, check: ObjectPermissionFn) -> Self {
+        Self {
+            table,
+            action,
+            check,
+            origin: HookOrigin::App,
+        }
+    }
+
+    /// Mark it as the framework's own.
+    #[must_use]
+    pub(crate) const fn framework(mut self) -> Self {
+        self.origin = HookOrigin::Framework;
+        self
+    }
 }
 
 inventory::collect!(ObjectPermission);
@@ -349,15 +370,14 @@ pub(crate) fn has_hook(table: &str, action: &str) -> bool {
 macro_rules! register_object_permission {
     ($table:expr, $action:expr, $check:expr $(,)?) => {
         $crate::inventory::submit! {
-            $crate::auth::object_permissions::ObjectPermission {
-                table: $table,
-                action: $action,
-                check: {
+            $crate::auth::object_permissions::ObjectPermission::new(
+                $table,
+                $action,
+                {
                     const _CHECK: $crate::auth::object_permissions::ObjectPermissionFn = $check;
                     _CHECK
                 },
-                origin: $crate::auth::object_permissions::HookOrigin::App,
-            }
+            )
         }
     };
 }
@@ -366,15 +386,15 @@ macro_rules! register_object_permission {
 macro_rules! register_framework_object_permission {
     ($table:expr, $action:expr, $check:expr $(,)?) => {
         $crate::inventory::submit! {
-            $crate::auth::object_permissions::ObjectPermission {
-                table: $table,
-                action: $action,
-                check: {
+            $crate::auth::object_permissions::ObjectPermission::new(
+                $table,
+                $action,
+                {
                     const _CHECK: $crate::auth::object_permissions::ObjectPermissionFn = $check;
                     _CHECK
                 },
-                origin: $crate::auth::object_permissions::HookOrigin::Framework,
-            }
+            )
+            .framework()
         }
     };
 }

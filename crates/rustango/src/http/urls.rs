@@ -68,11 +68,20 @@ use std::collections::{HashMap, HashSet};
 /// [`register_url!`](crate::register_url) at startup, read back by
 /// [`reverse`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct NamedRoute {
     /// The name [`reverse`] and the `{% url %}` tag look up.
     pub name: &'static str,
     /// axum path template; placeholders use `{name}`.
     pub pattern: &'static str,
+}
+
+impl NamedRoute {
+    /// One registration, for `inventory::submit!`.
+    #[must_use]
+    pub const fn new(name: &'static str, pattern: &'static str) -> Self {
+        Self { name, pattern }
+    }
 }
 
 inventory::collect!(NamedRoute);
@@ -88,10 +97,10 @@ inventory::collect!(NamedRoute);
 macro_rules! register_url {
     ($name:expr, $pattern:expr) => {
         $crate::inventory::submit! {
-            $crate::http::urls::NamedRoute {
-                name: $name,
-                pattern: $pattern,
-            }
+            $crate::http::urls::NamedRoute::new(
+                $name,
+                $pattern,
+            )
         }
     };
 }

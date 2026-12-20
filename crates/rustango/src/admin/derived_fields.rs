@@ -9,17 +9,43 @@ use crate::core::SqlValue;
 /// What a [`DeriveFn`] returns. `Err` is shown on the form and nothing is written.
 pub type DeriveFuture<'a> = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
 
-/// Fills one derived column. `values` are the columns the form is writing;
-/// `before` is the stored row on update. Async so a hook can hash off the runtime.
-pub type DeriveFn = for<'a> fn(
-    &'a mut Vec<(&'static str, SqlValue)>,
-    Option<&'a serde_json::Value>,
-) -> DeriveFuture<'a>;
+/// What a [`DeriveFn`] gets.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct DeriveContext<'a> {
+    /// The columns the form is writing. Change them, or add to them.
+    pub values: &'a mut Vec<(&'static str, SqlValue)>,
+    /// The stored row, on update.
+    pub before: Option<&'a serde_json::Value>,
+}
+
+impl<'a> DeriveContext<'a> {
+    /// For a test of your own hook; the admin builds it otherwise.
+    #[must_use]
+    pub fn new(
+        values: &'a mut Vec<(&'static str, SqlValue)>,
+        before: Option<&'a serde_json::Value>,
+    ) -> Self {
+        Self { values, before }
+    }
+}
+
+/// Fills one derived column. Async so a hook can hash off the runtime.
+pub type DeriveFn = for<'a> fn(DeriveContext<'a>) -> DeriveFuture<'a>;
 
 /// One table's derived-column hook, registered through `inventory`.
+#[non_exhaustive]
 pub struct AdminDerivedField {
     pub table: &'static str,
     pub derive: DeriveFn,
+}
+
+impl AdminDerivedField {
+    /// One registration, for `inventory::submit!`.
+    #[must_use]
+    pub const fn new(table: &'static str, derive: DeriveFn) -> Self {
+        Self { table, derive }
+    }
 }
 
 inventory::collect!(AdminDerivedField);
@@ -32,7 +58,7 @@ pub(crate) async fn apply(
 ) -> Result<(), String> {
     for entry in inventory::iter::<AdminDerivedField> {
         if entry.table == table {
-            (entry.derive)(values, before).await?;
+            (entry.derive)(DeriveContext::new(values, before)).await?;
         }
     }
     Ok(())
@@ -65,10 +91,8 @@ pub(crate) fn text(
 /// The admin writes `active` itself; a deactivation there ends the account's
 /// sessions and JWT refresh in the same UPDATE, at the cut-off
 /// [`crate::auth::signed_cookie::deactivate`] uses elsewhere.
-pub(crate) fn revoke_on_deactivate<'a>(
-    values: &'a mut Vec<(&'static str, SqlValue)>,
-    before: Option<&'a serde_json::Value>,
-) -> DeriveFuture<'a> {
+pub(crate) fn revoke_on_deactivate<'a>(ctx: DeriveContext<'a>) -> DeriveFuture<'a> {
+    let DeriveContext { values, before, .. } = ctx;
     use crate::auth::signed_cookie::SESSIONS_REVOKED_AT;
     Box::pin(async move {
         let was_active = before

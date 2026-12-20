@@ -56,10 +56,19 @@ pub type ContextProcessorFn = fn(&Parts) -> HashMap<String, Value>;
 
 /// One registration. Build it with
 /// [`crate::register_template_context_processor!`].
+#[non_exhaustive]
 pub struct ContextProcessor {
     /// The callable. It gets the request head (method, uri, headers,
     /// but no body) and returns the keys to merge.
     pub processor: ContextProcessorFn,
+}
+
+impl ContextProcessor {
+    /// One registration, for `inventory::submit!`.
+    #[must_use]
+    pub const fn new(processor: ContextProcessorFn) -> Self {
+        Self { processor }
+    }
 }
 
 inventory::collect!(ContextProcessor);
@@ -102,8 +111,8 @@ pub fn context_from_processors(parts: &Parts) -> Context {
 macro_rules! register_template_context_processor {
     ($processor:expr $(,)?) => {
         $crate::inventory::submit! {
-            $crate::templates::context_processors::ContextProcessor {
-                processor: {
+            $crate::templates::context_processors::ContextProcessor::new(
+                {
                     // Naming the fn-pointer type here lets inference
                     // reach into a closure body, so `parts.uri.path()`
                     // compiles. `inventory::submit!` also needs a
@@ -112,7 +121,7 @@ macro_rules! register_template_context_processor {
                         $processor;
                     _PROCESSOR
                 },
-            }
+            )
         }
     };
 }

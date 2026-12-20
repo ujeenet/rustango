@@ -4,9 +4,14 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Breaking changes
+
+- The structs behind the `register_*!` macros are `#[non_exhaustive]` and built with `new`, so they can gain options after 1.0; an `AdminDerivedField` hook takes one `DeriveContext`. The macros are unchanged. See UPGRADING.md.
+
 ### Performance
 
 - Typed fetches decode the model's columns by position when the SELECT writer put them first, and on PostgreSQL and MySQL check column types once per result set, not per cell (row decode about 2x faster on PostgreSQL, 1.8x on MySQL). Projections, raw SQL and wrapped selects still decode by name.
+- MySQL: the catalog lookups migrations make for one table (its indexes, foreign keys and columns) read only that table. Since 0.95.0 they read every table on the server, so with one database per tenant each new tenant slowed every migration.
 
 ### Added
 
@@ -15,6 +20,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A custom admin view can render its page inside the admin's frame and ask what its user may do: `AdminViewCtx::from_extensions`, then `render(AdminPage)` and `holds(table, codename)`. The request carries one only after the view's own gate. `AdminHtml` escapes text and takes markup only through `trusted`.
 - `PgJobQueue::pool`, `TenantQueue::pool` and `TenantQueue::tenant` tell where a queue keeps its jobs and for whom, so an add-on can write its own rows and queue a job in one transaction.
 - New workspace crate `rustango-schedules` 0.1.0 (not published yet): interval and cron schedules kept in the database, with time zones, seeds from code and run now, one start per period however many servers run. Single database and per tenant. The engine only; its admin pages come next.
+
+- Queries on a pool or a pooled connection read the driver's rows directly, without a second stream around them.
 
 ### Fixed
 

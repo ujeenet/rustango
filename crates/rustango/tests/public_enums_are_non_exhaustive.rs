@@ -170,20 +170,12 @@ const CONFIG_SUFFIXES: &[&str] = &[
 /// `file:Name` of config-named structs that stay literal-constructible.
 const OPEN_STRUCTS: &[(&str, &str)] = &[
     (
-        "src/admin/list_filters.rs:AdminListFilter",
-        "static registry entry built by admin macros in user crates",
-    ),
-    (
         "src/auth/sso/policy/models.rs:SsoTenantPolicy",
         "model row built by the derive",
     ),
     (
         "src/mcp/types.rs:JsonRpcRequest",
         "JSON-RPC wire shape, closed by the spec",
-    ),
-    (
-        "src/templates/extensions.rs:TemplateFilter",
-        "registry entry built by `register_template_filter!`",
     ),
 ];
 
