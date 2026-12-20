@@ -13,6 +13,7 @@ use common::{at, epoch, jobs, Ping};
 use rustango::jobs::{DatabaseJobQueue, Job as _, JobRegistry as _};
 use rustango::manage::migrate::run_with_writer;
 use rustango::sql::Pool;
+#[cfg(any(feature = "postgres", feature = "mysql"))]
 use rustango::testkit::matrix::{Backend, ScratchDb};
 use rustango_schedules::{sync_migrations, Draft, Home, Schedule, Schedules, Tick};
 

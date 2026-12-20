@@ -27,6 +27,7 @@ pub fn sync_migrations(dir: &Path) -> Result<SyncReport, LibraryError> {
 
 const USAGE: &str = "usage: manage schedules sync [<migrations dir>]";
 
+#[allow(clippy::unused_async)] // `register_command!` takes an async fn.
 async fn command(mut ctx: CommandContext, args: Vec<String>) -> Result<(), CommandError> {
     let dir = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["sync"] => "migrations",

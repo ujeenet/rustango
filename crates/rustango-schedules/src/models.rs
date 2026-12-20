@@ -43,6 +43,7 @@ pub enum Outcome {
     permissions,
     extra_permissions = "edit_task:Can edit task and payload, run:Can run now, view_payload:Can view payload"
 )]
+#[allow(clippy::struct_excessive_bools)] // Four independent columns.
 pub struct ScheduleRow {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
