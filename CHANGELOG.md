@@ -8,6 +8,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - Typed fetches decode the model's columns by position when the SELECT writer put them first, and on PostgreSQL and MySQL check column types once per result set, not per cell (row decode about 2x faster on PostgreSQL, 1.8x on MySQL). Projections, raw SQL and wrapped selects still decode by name.
 
+- Queries on a pool or a pooled connection read the driver's rows directly, without a second stream around them.
+
 ### Fixed
 
 - `dbmigrate make` works when a model adds a foreign key to another column of a framework table the project already points at; it declares just the new column. Before, it failed with "already exists".

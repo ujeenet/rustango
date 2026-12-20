@@ -172,6 +172,54 @@ async fn a_stream_dropped_between_rows_keeps_its_connection(pool: &Pool) {
     });
 }
 
+/// The ORM reads rows without sqlx's pool stream: the same two rules hold
+/// there, on a pool and on a held connection. A decode error keeps the
+/// connection; a read cut off part way discards it.
+async fn an_orm_read_tracks_its_connection(pool: &Pool) {
+    use rustango::sql::{raw_query_on, raw_query_pool};
+    type Ints = Vec<(i32,)>;
+    typed!(pool, |p, slow| {
+        for held in [false, true] {
+            let small = one_conn!(p);
+            let orm = Pool::from(small.clone());
+            sqlx::query(MARK).execute(&small).await.unwrap();
+            sqlx::query("INSERT INTO pool_mark (x) VALUES (1), (2), (3)")
+                .execute(&small)
+                .await
+                .unwrap();
+            let bad = if held {
+                let mut conn = orm.acquire().await.unwrap();
+                raw_query_on::<(String,)>(SAME_CONN, vec![], &mut conn).await
+            } else {
+                raw_query_pool(SAME_CONN, vec![], &orm).await
+            };
+            assert!(bad.is_err(), "an INT column decoded as text");
+            let rows: Ints = raw_query_pool(SAME_CONN, vec![], &orm)
+                .await
+                .expect("kept after a decode error");
+            assert_eq!(rows, [(1,), (2,), (3,)]);
+
+            let cut = tokio::time::timeout(Duration::from_millis(300), async {
+                if held {
+                    let mut conn = orm.acquire().await.unwrap();
+                    raw_query_on::<(i32,)>(slow, vec![], &mut conn).await
+                } else {
+                    raw_query_pool::<(i32,)>(slow, vec![], &orm).await
+                }
+            })
+            .await;
+            assert!(cut.is_err(), "the slow query finished early");
+            let again: Result<Ints, _> = raw_query_pool(SAME_CONN, vec![], &orm).await;
+            assert!(
+                again.is_err(),
+                "the next read ran on the cancelled connection"
+            );
+            settles(&small, 1).await;
+            small.close().await;
+        }
+    });
+}
+
 /// `min_connections` above `max_connections` is capped, not waited for.
 async fn min_above_max_is_capped(pool: &Pool) {
     typed!(pool, |p, _slow| {
@@ -409,6 +457,7 @@ tri_dialect_test! {
         a_cancelled_query_on_a_held_connection_discards_it,
         a_cancel_after_raw_use_discards_the_connection,
         a_stream_dropped_between_rows_keeps_its_connection,
+        an_orm_read_tracks_its_connection,
         min_above_max_is_capped,
         a_slow_connect_keeps_the_top_up_under_the_max,
         close_returns_while_connections_come_back,

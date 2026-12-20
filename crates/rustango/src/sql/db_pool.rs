@@ -1052,6 +1052,71 @@ impl<DB: Database> DbConn<DB> {
         result
     }
 
+    /// Every row of `query`, decoded as it arrives, so raw rows are never
+    /// all held. Reads the driver's own stream, not a second one around
+    /// it as [`stream_steps`] must.
+    ///
+    /// # Errors
+    /// The query's error, or `decode`'s.
+    pub(crate) async fn read_rows<'q, E, U>(
+        &mut self,
+        query: E,
+        mut decode: impl FnMut(&DB::Row) -> Result<U, Error>,
+    ) -> Result<Vec<U>, Error>
+    where
+        for<'a> &'a mut DB::Connection: Executor<'a, Database = DB>,
+        E: 'q + Execute<'q, DB>,
+    {
+        let before = self.start();
+        let mut out = Vec::new();
+        let mut undecoded = None;
+        let result = {
+            let mut rows = self.raw_mut().fetch(query);
+            loop {
+                match rows.try_next().await {
+                    Ok(Some(row)) => match decode(&row) {
+                        Ok(v) => out.push(v),
+                        Err(e) => {
+                            undecoded = Some(e);
+                            break Ok(());
+                        }
+                    },
+                    Ok(None) => break Ok(()),
+                    Err(e) => break Err(e),
+                }
+            }
+        };
+        if let Some(e) = undecoded {
+            // Stopped between rows, whatever the error: a ping drains the rest.
+            self.state = drainable(before);
+            return Err(e);
+        }
+        self.settle(before, &result);
+        result.map(|()| out)
+    }
+
+    async fn run_execute<'q, E>(&mut self, query: E) -> Result<DB::QueryResult, Error>
+    where
+        for<'a> &'a mut DB::Connection: Executor<'a, Database = DB>,
+        E: 'q + Execute<'q, DB>,
+    {
+        let before = self.start();
+        let result = self.raw_mut().execute(query).await;
+        self.settle(before, &result);
+        result
+    }
+
+    async fn run_fetch_all<'q, E>(&mut self, query: E) -> Result<Vec<DB::Row>, Error>
+    where
+        for<'a> &'a mut DB::Connection: Executor<'a, Database = DB>,
+        E: 'q + Execute<'q, DB>,
+    {
+        let before = self.start();
+        let result = self.raw_mut().fetch_all(query).await;
+        self.settle(before, &result);
+        result
+    }
+
     /// Take the driver connection out of the pool for good; the pool
     /// may open another in its place.
     #[must_use]
@@ -1311,6 +1376,22 @@ where
         }))
     }
 
+    fn execute<'e, 'q: 'e, E>(self, query: E) -> BoxFuture<'e, Result<DB::QueryResult, Error>>
+    where
+        E: 'q + Execute<'q, DB>,
+    {
+        let pool = self.clone();
+        Box::pin(async move { pool.acquire().await?.run_execute(query).await })
+    }
+
+    fn fetch_all<'e, 'q: 'e, E>(self, query: E) -> BoxFuture<'e, Result<Vec<DB::Row>, Error>>
+    where
+        E: 'q + Execute<'q, DB>,
+    {
+        let pool = self.clone();
+        Box::pin(async move { pool.acquire().await?.run_fetch_all(query).await })
+    }
+
     fn fetch_optional<'e, 'q: 'e, E>(
         self,
         query: E,
@@ -1430,6 +1511,28 @@ macro_rules! conn_executor {
                 E: 'q + Execute<'q, $db>,
             {
                 conn_fetch_many(self, query)
+            }
+
+            fn execute<'e, 'q: 'e, E>(
+                self,
+                query: E,
+            ) -> BoxFuture<'e, Result<<$db as Database>::QueryResult, Error>>
+            where
+                'c: 'e,
+                E: 'q + Execute<'q, $db>,
+            {
+                Box::pin(self.run_execute(query))
+            }
+
+            fn fetch_all<'e, 'q: 'e, E>(
+                self,
+                query: E,
+            ) -> BoxFuture<'e, Result<Vec<<$db as Database>::Row>, Error>>
+            where
+                'c: 'e,
+                E: 'q + Execute<'q, $db>,
+            {
+                Box::pin(self.run_fetch_all(query))
             }
 
             fn fetch_optional<'e, 'q: 'e, E>(
