@@ -119,7 +119,7 @@ motor v2 e indican el verbo `dbmigrate` que toca.
 | `dumpdata [--model <name>]... [--exclude <name>]... [--indent <N>] [--output <file>]` | Exporta filas como fixtures JSON. Los flotantes conservan cada bit; una columna JSON con el `null` de JSON se escribe `{"$json": null}`, aparte del NULL de SQL (`null`). `--model` y `--exclude` aceptan `app.Model` o un nombre de modelo simple y se pueden repetir. `--indent 0` escribe una sola línea (por defecto 2). `--output` escribe UTF-8 en un archivo. Con tenancy, `--tenant <slug>` elige los modelos de un tenant; sin él obtienes los del registro. |
 | `loaddata <fixture.json> [--fail-fast]` | Vuelve a cargar fixtures JSON. Una carga fallida o parcial no se revierte. Con tenancy, `--tenant <slug>` carga en ese tenant; sin él se cargan los modelos del registro. |
 | `flush [--yes] [--app <label>] [--model <name>]` | Vacía todas las tablas de modelos; las banderas limitan el conjunto. Se omiten los modelos no gestionados y las vistas. Postgres usa `TRUNCATE … RESTART IDENTITY` y falla si una tabla fuera del filtro referencia un objetivo (un enlace `ON DELETE CASCADE` desde ella la vacía igualmente en MySQL / SQLite); MySQL / SQLite borran las filas en una transacción, hijos primero, y conservan los contadores de id. Un proyecto con tenancy necesita `--tenant <slug>` y solo vacía ese tenant |
-| `prune [--model <name>] [--except <name>] [--pretend]` | Borrado masivo en streaming; `--pretend` informa sin borrar |
+| `prune [--model <name>]... [--except <name>]... [--batch <N>] [--pretend]` | Borra filas viejas; `--batch` borra N filas cada vez, `--pretend` solo cuenta. Mira [`prune`](#prune---batch-n) |
 | `db:dump` / `db:restore` / `db:info` | Dump de PostgreSQL (`pg_dump`) / restauración (`psql`) / muestra la base configurada |
 | `dbshell` | Ejecuta el cliente nativo (`psql` / `mysql` / `sqlite3`). Solo necesita `DATABASE_URL`, no un pool funcional — se gestiona antes de construir el pool, así que funciona cuando sqlx no puede conectar |
 
@@ -868,6 +868,71 @@ Necesitas `psql` en tu `PATH`.
 cargo run -- db:restore backups/before-migrate.sql
 cargo run -- db:restore backups/before-migrate.sql --clean --yes
 ```
+
+### `prune [--batch <N>]`
+
+Borra filas viejas que ya no necesitas. Cada modelo dice cuáles de sus filas son viejas:
+
+```rust
+use rustango::orm::prunable::Prunable;
+use rustango::query::QuerySet;
+
+impl Prunable for Visit {
+    fn prune_queryset() -> QuerySet<Self> {
+        let month_ago = chrono::Utc::now() - chrono::Duration::days(30);
+        Visit::objects().filter("seen_at__lt", month_ago)
+    }
+}
+rustango::register_prunable!(Visit);
+```
+
+```bash
+cargo run -- prune --pretend       # solo cuenta, no borra nada
+cargo run -- prune --batch 5000    # borra 5000 filas cada vez
+```
+
+```text
+prune: deleted 12000 row(s):
+  - visit: 12000 row(s)
+```
+
+Sin `--batch`, cada modelo es **un** `DELETE`. Para tablas pequeñas está bien. En una tabla grande mantiene sus
+bloqueos mucho tiempo, y las peticiones esperan. `--batch 5000` es como llevar cajas en muchos viajes
+pequeños: borra 5000 filas, confirma y toma las 5000 siguientes, en orden de clave primaria, hasta que no
+queda ninguna fila vieja.
+
+| Opción | Qué hace |
+|---|---|
+| `--model <table>` | Solo esta tabla. Se puede repetir |
+| `--except <table>` | Esta tabla no. Se puede repetir; gana a `--model` |
+| `--batch <N>` | Como mucho N filas por `DELETE`, desde 1. Por defecto: todas en uno |
+| `--pretend` | Cuenta las filas, no borra nada |
+| `--tenant <slug>` / `--registry` **T** | Un tenant, o solo el registro |
+
+Bueno saber:
+
+- `prune_queryset` se pregunta una vez por ejecución. Las filas que envejecen mientras tanto esperan a la
+  siguiente. Su propio `order_by` y `limit` valen para toda la ejecución, no para cada lote.
+- Ctrl-C o SIGTERM detiene una ejecución por lotes tras el lote en curso. Dice cuánto borró y termina con un
+  error. Lo borrado sigue borrado; ejecútala otra vez para el resto.
+- Un error (como una fila a la que otra tabla aún apunta) detiene la ejecución y dice cuántas filas se
+  borraron antes.
+- Los lotes necesitan un modelo con una sola columna de clave primaria. Con una clave compuesta, `--batch` es
+  un error.
+- Un modelo [auditado](admin.md) escribe una fila de auditoría por fila borrada, también por lotes.
+
+Desde el código, por ejemplo en un job nocturno:
+
+```rust
+use rustango::orm::prunable::{prune_all, PruneOptions};
+use std::num::NonZeroU32;
+
+let opts = PruneOptions::default().with_batch(NonZeroU32::new(5000));
+let reports = prune_all(&pool, &opts).await?;
+```
+
+`prune_each_batch` hace lo mismo y te llama después de cada lote, para que registres el avance o pares a
+tiempo. Con muchos tenants, mira los [barridos programados](jobs.md#barridos-programados-con-multi-tenancy).
 
 ---
 

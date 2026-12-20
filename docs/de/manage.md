@@ -120,7 +120,7 @@ Engine-v2-Projekt ab und nennen das passende `dbmigrate`-Verb.
 | `dumpdata [--model <name>]... [--exclude <name>]... [--indent <N>] [--output <file>]` | Exportiert Zeilen als JSON-Fixtures. Gleitkommazahlen bleiben bitgenau; eine JSON-Spalte mit JSON-`null` wird als `{"$json": null}` geschrieben, getrennt von SQL NULL (`null`). `--model` und `--exclude` nehmen `app.Model` oder einen bloßen Modellnamen und können wiederholt werden. `--indent 0` schreibt eine Zeile (Standard 2). `--output` schreibt UTF-8 in eine Datei. Mit Tenancy wählt `--tenant <slug>` die Modelle eines Tenants; ohne bekommst du die der Registry. |
 | `loaddata <fixture.json> [--fail-fast]` | Lädt JSON-Fixtures wieder ein. Ein fehlgeschlagener oder teilweiser Ladevorgang wird nicht zurückgerollt. Mit Tenancy lädt `--tenant <slug>` in diesen Tenant; ohne werden die Modelle der Registry geladen. |
 | `flush [--yes] [--app <label>] [--model <name>]` | Leert jede Model-Tabelle; die Flags grenzen die Menge ein. Nicht verwaltete Models und Views werden übersprungen. Postgres nutzt `TRUNCATE … RESTART IDENTITY` und schlägt fehl, wenn eine Tabelle außerhalb des Filters ein Ziel referenziert; MySQL / SQLite löschen die Zeilen in einer Transaktion, Kinder zuerst, und behalten die ID-Zähler. Ein Tenancy-Projekt braucht `--tenant <slug>` und leert nur diesen Tenant |
-| `prune [--model <name>] [--except <name>] [--pretend]` | Streamendes Massenlöschen; `--pretend` meldet nur, ohne zu löschen |
+| `prune [--model <name>]... [--except <name>]... [--batch <N>] [--pretend]` | Alte Zeilen löschen; `--batch` löscht N Zeilen auf einmal, `--pretend` zählt nur. Siehe [`prune`](#prune---batch-n) |
 | `db:dump` / `db:restore` / `db:info` | PostgreSQL-Dump (`pg_dump`) / Restore (`psql`) / zeigt die konfigurierte Datenbank |
 | `dbshell` | Führt den nativen Client aus (`psql` / `mysql` / `sqlite3`). Braucht nur `DATABASE_URL`, keinen funktionierenden Pool — es wird vor dem Pool-Aufbau behandelt und funktioniert daher auch, wenn sqlx nicht verbinden kann |
 
@@ -878,6 +878,71 @@ Dump eine nicht leere reguläre Datei sein, geprüft bevor etwas läuft; ohne
 cargo run -- db:restore backups/before-migrate.sql
 cargo run -- db:restore backups/before-migrate.sql --clean --yes
 ```
+
+### `prune [--batch <N>]`
+
+Löscht alte Zeilen, die du nicht mehr brauchst. Jedes Modell sagt selbst, welche Zeilen alt sind:
+
+```rust
+use rustango::orm::prunable::Prunable;
+use rustango::query::QuerySet;
+
+impl Prunable for Visit {
+    fn prune_queryset() -> QuerySet<Self> {
+        let month_ago = chrono::Utc::now() - chrono::Duration::days(30);
+        Visit::objects().filter("seen_at__lt", month_ago)
+    }
+}
+rustango::register_prunable!(Visit);
+```
+
+```bash
+cargo run -- prune --pretend       # nur zählen, nichts löschen
+cargo run -- prune --batch 5000    # 5000 Zeilen auf einmal löschen
+```
+
+```text
+prune: deleted 12000 row(s):
+  - visit: 12000 row(s)
+```
+
+Ohne `--batch` ist es **ein** `DELETE` pro Modell. Für kleine Tabellen ist das gut. Bei einer großen Tabelle
+hält es seine Sperren lange, und Anfragen warten. `--batch 5000` ist wie Kisten tragen in vielen kleinen
+Gängen: Es löscht 5000 Zeilen, schreibt sie fest und nimmt die nächsten 5000, in der Reihenfolge des
+Primärschlüssels, bis keine alte Zeile übrig ist.
+
+| Flag | Was es tut |
+|---|---|
+| `--model <table>` | Nur diese Tabelle. Wiederholbar |
+| `--except <table>` | Nicht diese Tabelle. Wiederholbar; schlägt `--model` |
+| `--batch <N>` | Höchstens N Zeilen pro `DELETE`, ab 1. Standard: alle in einem |
+| `--pretend` | Zeilen zählen, nichts löschen |
+| `--tenant <slug>` / `--registry` **T** | Ein Tenant, oder nur die Registry |
+
+Gut zu wissen:
+
+- `prune_queryset` wird einmal pro Lauf gefragt. Zeilen, die inzwischen alt werden, warten auf den nächsten Lauf.
+  Sein eigenes `order_by` und `limit` gelten für den ganzen Lauf, nicht pro Batch.
+- Strg-C oder SIGTERM stoppt einen Lauf mit Batches nach dem laufenden Batch. Er meldet, wie viel er gelöscht
+  hat, und endet mit einem Fehler. Gelöschtes bleibt gelöscht; starte ihn erneut für den Rest.
+- Ein Fehler (etwa eine Zeile, auf die eine andere Tabelle noch zeigt) stoppt den Lauf und sagt, wie viele
+  Zeilen vorher gelöscht wurden.
+- Batches brauchen ein Modell mit genau einer Primärschlüssel-Spalte. Bei einem zusammengesetzten Schlüssel
+  ist `--batch` ein Fehler.
+- Ein [auditiertes](admin.md) Modell schreibt pro gelöschter Zeile eine Audit-Zeile, auch in Batches.
+
+Aus dem Code, etwa in einem nächtlichen Job:
+
+```rust
+use rustango::orm::prunable::{prune_all, PruneOptions};
+use std::num::NonZeroU32;
+
+let opts = PruneOptions::default().with_batch(NonZeroU32::new(5000));
+let reports = prune_all(&pool, &opts).await?;
+```
+
+`prune_each_batch` tut dasselbe und ruft dich nach jedem Batch auf. So kannst du loggen oder rechtzeitig
+aufhören. Bei vielen Tenants siehe [geplante Sweeps](jobs.md#geplante-sweeps-unter-multi-tenancy).
 
 ---
 

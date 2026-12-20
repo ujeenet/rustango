@@ -36,6 +36,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `Cli::on_tenant_migrated(|tenant| ..)` runs your function on each tenant after its migrations succeed, also while a new tenant is provisioned: schema and database mode, engine v1 and v2. It runs again on every later run, so make it safe to repeat. A failing hook fails that tenant (`TenancyError::MigratedHook`) and the others go on.
 - `MetricsRegistry::gauge(name, labels)`: a number that goes up and down (`set`, `inc`, `dec`), with labels as counters have, in the `/metrics` output.
 - `[mail] allow_recipients = ["ada@example.com", "*@example.com"]` limits who mail may go to, for a test server with live data. Anyone else in To, Cc or Bcc refuses the whole message (`MailError::RecipientNotAllowed`); `[]` refuses all mail, unset means no limit. `RecipientAllowList` puts the same limit on a mailer you build yourself.
+- `prune --batch <N>` and `PruneOptions::with_batch` delete old rows N at a time by primary key, each batch committed on its own; Ctrl-C or SIGTERM stops after the running batch and the total is reported. `prune_each_batch` calls you after each one. Without a size a model is still one `DELETE`.
 - `TenantJobs::on_tenant_ready` runs a hook for each tenant once its job tables are ready, also for one created while the workers run. A failing hook is retried with backoff and holds up no other tenant.
 
 - Queries on a pool or a pooled connection read the driver's rows directly, without a second stream around them.

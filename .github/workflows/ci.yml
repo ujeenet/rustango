@@ -1759,6 +1759,7 @@ jobs:
           binary(=soft_delete_scope_tri) |
           binary(=audit_pool_writes_tri) |
           binary(=audit_bulk_writes_tri) |
+          binary(=prune_batches_tri) |
           binary(=audit_view_writes_tri) |
           binary(=admin_audit_scope_tri) |
           binary(=admin_row_scope_tri) |

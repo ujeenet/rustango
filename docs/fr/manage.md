@@ -121,7 +121,7 @@ moteur v2 et indiquent le verbe `dbmigrate` à utiliser.
 | `dumpdata [--model <name>]... [--exclude <name>]... [--indent <N>] [--output <file>]` | Exporte des lignes en fixtures JSON. Les flottants gardent chaque bit ; une colonne JSON contenant le `null` JSON est écrite `{"$json": null}`, distincte du NULL SQL (`null`). `--model` et `--exclude` prennent `app.Model` ou un simple nom de modèle et peuvent se répéter. `--indent 0` écrit une seule ligne (2 par défaut). `--output` écrit de l'UTF-8 dans un fichier. Avec la tenancy, `--tenant <slug>` choisit les modèles d'un tenant ; sans lui, vous obtenez ceux du registre. |
 | `loaddata <fixture.json> [--fail-fast]` | Recharge des fixtures JSON. Un chargement échoué ou partiel n'est pas annulé. Avec la tenancy, `--tenant <slug>` charge dans ce tenant ; sans lui, les modèles du registre sont chargés. |
 | `flush [--yes] [--app <label>] [--model <name>]` | Vide chaque table de modèle ; les drapeaux restreignent l'ensemble. Les modèles non gérés et les vues sont ignorés. Postgres utilise `TRUNCATE … RESTART IDENTITY` et échoue si une table hors du filtre référence une cible (un lien `ON DELETE CASCADE` depuis celle-ci la vide quand même sur MySQL / SQLite) ; MySQL / SQLite suppriment les lignes dans une transaction, enfants d'abord, et gardent les compteurs d'id. Un projet multi-tenant exige `--tenant <slug>` et ne vide que ce tenant |
-| `prune [--model <name>] [--except <name>] [--pretend]` | Suppression en masse en flux ; `--pretend` signale sans supprimer |
+| `prune [--model <name>]... [--except <name>]... [--batch <N>] [--pretend]` | Supprimer les vieilles lignes ; `--batch` supprime N lignes à la fois, `--pretend` compte seulement. Voir [`prune`](#prune---batch-n) |
 | `db:dump` / `db:restore` / `db:info` | Dump PostgreSQL (`pg_dump`) / restauration (`psql`) / affiche la base configurée |
 | `dbshell` | Exécute le client natif (`psql` / `mysql` / `sqlite3`). N'a besoin que de `DATABASE_URL`, pas d'un pool fonctionnel — traité avant la construction du pool, il marche donc quand sqlx n'arrive pas à se connecter |
 
@@ -893,6 +893,72 @@ Vous devez avoir `psql` dans votre `PATH`.
 cargo run -- db:restore backups/before-migrate.sql
 cargo run -- db:restore backups/before-migrate.sql --clean --yes
 ```
+
+### `prune [--batch <N>]`
+
+Supprime les vieilles lignes dont vous n'avez plus besoin. Chaque modèle dit lesquelles de ses lignes sont
+vieilles :
+
+```rust
+use rustango::orm::prunable::Prunable;
+use rustango::query::QuerySet;
+
+impl Prunable for Visit {
+    fn prune_queryset() -> QuerySet<Self> {
+        let month_ago = chrono::Utc::now() - chrono::Duration::days(30);
+        Visit::objects().filter("seen_at__lt", month_ago)
+    }
+}
+rustango::register_prunable!(Visit);
+```
+
+```bash
+cargo run -- prune --pretend       # compter seulement, ne rien supprimer
+cargo run -- prune --batch 5000    # supprimer 5000 lignes à la fois
+```
+
+```text
+prune: deleted 12000 row(s):
+  - visit: 12000 row(s)
+```
+
+Sans `--batch`, chaque modèle est **un seul** `DELETE`. Pour de petites tables, c'est bien. Sur une grande
+table, il garde ses verrous longtemps, et les requêtes attendent. `--batch 5000`, c'est porter des cartons en
+plusieurs petits trajets : il supprime 5000 lignes, valide, puis prend les 5000 suivantes, dans l'ordre de la
+clé primaire, jusqu'à ce qu'il ne reste aucune vieille ligne.
+
+| Option | Ce qu'elle fait |
+|---|---|
+| `--model <table>` | Seulement cette table. Répétable |
+| `--except <table>` | Pas cette table. Répétable ; l'emporte sur `--model` |
+| `--batch <N>` | Au plus N lignes par `DELETE`, à partir de 1. Par défaut : toutes en un |
+| `--pretend` | Compter les lignes, ne rien supprimer |
+| `--tenant <slug>` / `--registry` **T** | Un tenant, ou seulement le registre |
+
+Bon à savoir :
+
+- `prune_queryset` est demandé une fois par exécution. Les lignes qui vieillissent entre-temps attendent la
+  suivante. Ses propres `order_by` et `limit` valent pour toute l'exécution, pas pour chaque lot.
+- Ctrl-C ou SIGTERM arrête une exécution par lots après le lot en cours. Elle dit combien elle a supprimé et se
+  termine par une erreur. Ce qui est supprimé le reste ; relancez-la pour la suite.
+- Une erreur (comme une ligne qu'une autre table désigne encore) arrête l'exécution et dit combien de lignes
+  sont parties avant.
+- Les lots demandent un modèle avec une seule colonne de clé primaire. Avec une clé composée, `--batch` est une
+  erreur.
+- Un modèle [audité](admin.md) écrit une ligne d'audit par ligne supprimée, aussi par lots.
+
+Depuis le code, par exemple dans un job de nuit :
+
+```rust
+use rustango::orm::prunable::{prune_all, PruneOptions};
+use std::num::NonZeroU32;
+
+let opts = PruneOptions::default().with_batch(NonZeroU32::new(5000));
+let reports = prune_all(&pool, &opts).await?;
+```
+
+`prune_each_batch` fait la même chose et vous appelle après chaque lot, pour tracer ou vous arrêter à temps.
+Avec beaucoup de tenants, voyez les [balayages planifiés](jobs.md#les-balayages-planifiés-en-multi-tenancy).
 
 ---
 

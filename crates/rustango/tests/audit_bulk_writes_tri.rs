@@ -183,6 +183,23 @@ async fn prune_audits_each_deleted_row(pool: &Pool) {
     );
 }
 
+/// Each batch audits its own rows.
+async fn a_batched_prune_audits_each_deleted_row(pool: &Pool) {
+    seed(pool).await;
+    let opts = rustango::orm::prunable::PruneOptions::default()
+        .with_only(vec![ITEM.to_owned()])
+        .with_batch(std::num::NonZeroU32::new(1));
+    let mut seen = Vec::new();
+    let report = rustango::orm::prunable::prune_each_batch(pool, &opts, |r| {
+        seen.push(r.rows);
+        std::ops::ControlFlow::Continue(())
+    })
+    .await
+    .unwrap();
+    assert_eq!((report[0].rows, seen), (2, vec![1, 2]));
+    assert_eq!(ops(pool, ITEM, "delete").await, 2);
+}
+
 async fn update_where_audits_the_written_values(pool: &Pool) {
     let pks = seed(pool).await;
     assert_eq!(
@@ -561,6 +578,7 @@ tri_dialect_test! {
         destroy_audits_each_deleted_row,
         delete_where_audits_each_deleted_row,
         prune_audits_each_deleted_row,
+        a_batched_prune_audits_each_deleted_row,
         update_where_audits_the_written_values,
         update_all_audits_every_row,
         increment_each_audits_the_new_values,

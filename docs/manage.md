@@ -118,7 +118,7 @@ project and name the `dbmigrate` verb to use.
 | `dumpdata [--model <name>]... [--exclude <name>]... [--indent <N>] [--output <file>]` | Export rows as JSON fixtures. Floats keep every bit; a JSON column holding JSON `null` is written `{"$json": null}`, apart from SQL NULL (`null`). `--model` and `--exclude` take `app.Model` or a bare model name and can repeat. `--indent 0` writes one line (default 2). `--output` writes UTF-8 to a file. With tenancy, `--tenant <slug>` picks one tenant's models; without it you get the registry's. |
 | `loaddata <fixture.json> [--fail-fast]` | Load JSON fixtures back in. A failed or partial load is not rolled back. With tenancy, `--tenant <slug>` loads into that tenant; without it the registry's models are loaded. |
 | `flush [--yes] [--app <label>] [--model <name>]` | Wipe every model table; the flags limit the set. Unmanaged models and views are skipped. Postgres uses `TRUNCATE … RESTART IDENTITY` and fails if a table outside the filter references a target (an `ON DELETE CASCADE` link from it still empties it on MySQL / SQLite); MySQL / SQLite delete rows in one transaction, children first, and keep id counters. A tenancy project needs `--tenant <slug>` and clears only that tenant |
-| `prune [--model <name>] [--except <name>] [--pretend]` | Streaming bulk delete; `--pretend` reports without deleting |
+| `prune [--model <name>]... [--except <name>]... [--batch <N>] [--pretend]` | Delete old rows; `--batch` does it N rows at a time, `--pretend` only counts. See [`prune`](#prune---batch-n) |
 | `db:dump` / `db:restore` / `db:info` | PostgreSQL dump (`pg_dump`) / restore (`psql`) / show the configured database |
 | `dbshell` | Exec the native client (`psql` / `mysql` / `sqlite3`). Needs only `DATABASE_URL`, not a working pool — it is handled before the pool is built, so it works when sqlx cannot connect |
 
@@ -855,6 +855,68 @@ anything runs; a plain restore also reads a pipe. A tenancy project refuses
 cargo run -- db:restore backups/before-migrate.sql
 cargo run -- db:restore backups/before-migrate.sql --clean --yes
 ```
+
+### `prune [--batch <N>]`
+
+Deletes old rows you no longer need. Each model says which of its rows are old:
+
+```rust
+use rustango::orm::prunable::Prunable;
+use rustango::query::QuerySet;
+
+impl Prunable for Visit {
+    fn prune_queryset() -> QuerySet<Self> {
+        let month_ago = chrono::Utc::now() - chrono::Duration::days(30);
+        Visit::objects().filter("seen_at__lt", month_ago)
+    }
+}
+rustango::register_prunable!(Visit);
+```
+
+```bash
+cargo run -- prune --pretend       # count only, delete nothing
+cargo run -- prune --batch 5000    # delete 5000 rows at a time
+```
+
+```text
+prune: deleted 12000 row(s):
+  - visit: 12000 row(s)
+```
+
+Without `--batch`, each model is **one** `DELETE`. That is fine for small tables. On a big table it holds
+its locks for a long time, and requests wait. `--batch 5000` is like carrying boxes in many small trips:
+it deletes 5000 rows, commits, and takes the next 5000, in primary-key order, until no old row is left.
+
+| Flag | What it does |
+|---|---|
+| `--model <table>` | Only this table. Can repeat |
+| `--except <table>` | Not this table. Can repeat; beats `--model` |
+| `--batch <N>` | At most N rows per `DELETE`, from 1. Default: all in one |
+| `--pretend` | Count the rows, delete nothing |
+| `--tenant <slug>` / `--registry` **T** | One tenant, or only the registry |
+
+Good to know:
+
+- `prune_queryset` is asked once per run, so rows that get old meanwhile wait for the next run.
+  Its own `order_by` and `limit` hold for the whole run, not for each batch.
+- Ctrl-C or SIGTERM stops a batched run after the running batch. It prints how much it deleted and exits
+  with an error. What is deleted stays deleted; run it again for the rest.
+- An error (such as a row another table still points at) stops the run and tells how many rows went before.
+- Batches need a model with one primary-key column. On a composite key `--batch` is an error.
+- An [audited](admin.md) model writes one audit row per deleted row, also in batches.
+
+From code, for example in a nightly job:
+
+```rust
+use rustango::orm::prunable::{prune_all, PruneOptions};
+use std::num::NonZeroU32;
+
+let opts = PruneOptions::default().with_batch(NonZeroU32::new(5000));
+let reports = prune_all(&pool, &opts).await?;
+```
+
+`prune_each_batch` does the same and calls you after each batch, so you can log it or stop in time.
+With many tenants, see [scheduled sweeps](jobs.md#scheduled-sweeps-under-multi-tenancy).
 
 ---
 
