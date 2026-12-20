@@ -417,8 +417,8 @@ p.pager { display: flex; align-items: center; gap: var(--rg-s2); flex-wrap: wrap
 .audit-trail .audit-changes { margin: var(--rg-s1) 0 0; max-height: 160px; overflow: auto; font-size: var(--rg-fs-xs); }
 .audit-trail > p { padding: var(--rg-s4) var(--rg-s5); margin: 0; }
 .form-submit-row {
-  position: sticky; bottom: 0; z-index: var(--rg-z-savebar); margin: var(--rg-s4) calc(var(--rg-s6) * -1) calc(var(--rg-s7) * -1);
-  padding: var(--rg-s3) var(--rg-s6); justify-content: flex-end;
+  position: sticky; bottom: 0; z-index: var(--rg-z-savebar); margin: var(--rg-s4) calc(var(--rg-s5) * -1) calc(var(--rg-s6) * -1);
+  padding: var(--rg-s3) var(--rg-s5); justify-content: flex-end;
   background: color-mix(in srgb, var(--rg-surface) 92%, transparent); backdrop-filter: blur(8px); border-top: 1px solid var(--rg-border);
 }
 .form-submit-row .btn-primary { order: 3; }
