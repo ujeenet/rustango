@@ -161,6 +161,7 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::login` | Login throttle and lockout state a tenant purge could not clear |
 | `rustango::logging` | This subsystem's own warnings |
 | `rustango::manage` | `manage` verbs |
+| `rustango::mcp` | A skill was given a tool this process has not registered |
 | `rustango::media::auth` | Media-router authorization refusals |
 | `rustango::messages` | Flash messages |
 | `rustango::migrate` | Migration runner |
@@ -173,6 +174,7 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::request_timeout` | Per-request timeout |
 | `rustango::scheduler` | Cron / scheduled tasks |
 | `rustango::security_stores` | Security stores that count per process at boot, and a `[cache]` Redis that could not be reached |
+| `rustango::semaphore` | `Semaphore` permits that could not be renewed or were lost |
 | `rustango::server` | Server boot and shutdown |
 | `rustango::session` | Session and secret key files: loaded, generated, permissions tightened |
 | `rustango::sessions` | Session store failures in `SessionLayer` |
@@ -183,6 +185,7 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::sql::temp` | Temp-table cleanup of an unfinished `TempConn` |
 | `rustango::sso` | SSO account linking |
 | `rustango::sso::landing` | SSO landing rules: a skipped rule (id and tenant only) or an unreadable rules table |
+| `rustango::stamped_cache` | `StampedCache`: the shared cache failed, or an invalidation was lost |
 | `rustango::static_files` | Static-file mounts |
 | `rustango::template_views` | Template-backed views |
 | `rustango::tenancy` | Tenancy, general |
