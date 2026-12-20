@@ -482,6 +482,54 @@ La place que vous tenez s'appelle un *permis* (permit).
 sa propre horloge de ce qui a expiré. L'écart permis est d'un sixième de `ttl` :
 5 secondes pour un `ttl` de 30 secondes. Redis n'utilise que sa propre horloge.
 
+### Garder en mémoire des valeurs toutes prêtes : `StampedCache`
+
+Certaines valeurs sont lentes à construire : une clé déchiffrée, un template
+compilé. Vous voulez les garder en mémoire, mais chaque pod doit alors savoir
+quand l'une d'elles change.
+
+`StampedCache` règle cela avec un *tampon* (stamp) : un petit mot aléatoire dans
+le cache partagé. La valeur reste dans la mémoire de votre pod. À chaque lecture,
+le pod regarde le tampon. Même tampon : la valeur en mémoire est bonne. Nouveau
+tampon : on la reconstruit. C'est comme la date sur une brique de lait : on lit la
+date, on ne goûte pas le lait.
+
+```rust
+use rustango::cache::StampedCache;
+
+// Au plus 500 valeurs par tenant, et aucune de plus de dix minutes.
+let keys: StampedCache<Arc<ApiKey>> = CacheScope::for_tenant(cache.clone(), &tenant)
+    .stamped("api-keys", 500, Duration::from_secs(600));
+
+// N'appelle `decrypt_key` que s'il n'y a pas de valeur à jour.
+let key = keys.get_or_load("stripe", || decrypt_key(&pool, "stripe")).await?;
+
+// La clé a changé : prévenez tous les pods, après le commit.
+rustango::sql::atomic(&pool, move |_tx| Box::pin(async move {
+    save_new_key(&tx_pool).await?;
+    keys.invalidate(&tx_pool, "stripe").await?;
+    Ok::<_, AppError>(())
+})).await?;
+```
+
+- **`capacity`** (ici 500) compte les valeurs par tenant. La plus longtemps
+  inutilisée part en premier.
+- **`max_age`** est obligatoire. Si un pod meurt entre le commit et le nouveau
+  tampon, l'ancienne valeur ne vit pas plus longtemps que cela.
+- **`invalidate`** dans un bloc `atomic` attend le commit. Après un rollback, rien
+  ne change. Appelez-le dans le même bloc que l'écriture.
+- **Dans un bloc `atomic`**, `get_or_load` charge toujours et ne garde rien : des
+  données sans commit ne restent jamais en mémoire.
+- **Cache partagé en panne ?** Il charge à chaque fois et ne garde rien.
+
+**Quand est-ce rentable ?** Chaque lecture interroge une fois le cache partagé.
+Avec `DatabaseCache`, c'est une requête : utilisez-le seulement si construire la
+valeur coûte plus qu'une requête. Pour une simple ligne, lisez la ligne.
+
+`StampedCache::new(cache, name, capacity, max_age)` est la même chose pour toute
+la plateforme, sans tenant. Un nouvel appel avec le même cache, nom et type donne
+les mêmes valeurs : vous pouvez créer l'objet dans chaque requête.
+
 ---
 
 ## Mettre en cache des pages entières

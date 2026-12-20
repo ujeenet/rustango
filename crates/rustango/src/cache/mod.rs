@@ -68,6 +68,8 @@ mod scope;
 pub mod scoped;
 pub mod semaphore;
 mod shared;
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+mod stamped;
 #[cfg(feature = "tenancy")]
 pub use scope::CacheScope;
 pub use scoped::{ScopedCache, TENANT_PREFIX};
@@ -81,6 +83,8 @@ pub(crate) use shared::{
 };
 #[cfg(test)]
 pub(crate) use shared::{testing, with_test_shared};
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+pub use stamped::StampedCache;
 
 // ------------------------------------------------------------------ CacheError
 

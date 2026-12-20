@@ -98,6 +98,21 @@ impl CacheScope {
         super::semaphore::Semaphore::in_space(root, space, name.into(), permits, ttl)
     }
 
+    /// Values of this tenant kept in this process and checked against a shared
+    /// stamp; see [`StampedCache`](super::StampedCache). `capacity` is per
+    /// tenant; `max_age` bounds a value whose invalidation was lost.
+    #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+    #[must_use]
+    pub fn stamped<V: Clone + Send + Sync + 'static>(
+        &self,
+        name: impl Into<String>,
+        capacity: usize,
+        max_age: std::time::Duration,
+    ) -> super::StampedCache<V> {
+        let (root, space) = self.parts();
+        super::StampedCache::in_space(root, space, name.into(), capacity, max_age)
+    }
+
     /// Sessions of this tenant; unscoped for a global request.
     #[cfg(feature = "sessions")]
     #[must_use]

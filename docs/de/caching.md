@@ -480,6 +480,54 @@ eigenen Uhr, was abgelaufen ist. Die Uhren dürfen höchstens um ein Sechstel vo
 `ttl` abweichen: 5 Sekunden bei einem `ttl` von 30 Sekunden. Redis nutzt nur
 seine eigene Uhr.
 
+### Fertige Werte im Speicher halten: `StampedCache`
+
+Manche Werte sind langsam zu bauen: ein entschlüsselter Schlüssel, ein
+kompiliertes Template. Du willst sie im Speicher halten, aber dann muss jeder Pod
+erfahren, wenn sich einer ändert.
+
+`StampedCache` löst das mit einem *Stempel*: einem kleinen Zufallswort im
+gemeinsamen Cache. Der Wert bleibt im Speicher deines Pods. Bei jedem Lesen schaut
+der Pod auf den Stempel. Gleicher Stempel: Wert aus dem Speicher. Neuer Stempel:
+neu bauen. Wie das Datum auf der Milchpackung: Du liest das Datum, du probierst
+nicht die Milch.
+
+```rust
+use rustango::cache::StampedCache;
+
+// Höchstens 500 Werte pro Tenant, und keiner älter als zehn Minuten.
+let keys: StampedCache<Arc<ApiKey>> = CacheScope::for_tenant(cache.clone(), &tenant)
+    .stamped("api-keys", 500, Duration::from_secs(600));
+
+// Ruft `decrypt_key` nur auf, wenn es keinen aktuellen Wert gibt.
+let key = keys.get_or_load("stripe", || decrypt_key(&pool, "stripe")).await?;
+
+// Der Schlüssel ist neu: Sag es allen Pods, nach dem Commit.
+rustango::sql::atomic(&pool, move |_tx| Box::pin(async move {
+    save_new_key(&tx_pool).await?;
+    keys.invalidate(&tx_pool, "stripe").await?;
+    Ok::<_, AppError>(())
+})).await?;
+```
+
+- **`capacity`** (hier 500) zählt Werte pro Tenant. Der am längsten unbenutzte
+  geht zuerst.
+- **`max_age`** ist Pflicht. Stirbt ein Pod zwischen Commit und neuem Stempel,
+  lebt der alte Wert höchstens so lange.
+- **`invalidate`** in einem `atomic`-Block wartet auf den Commit. Nach einem
+  Rollback ändert sich nichts. Rufe es im selben Block wie das Schreiben auf.
+- **In einem `atomic`-Block** lädt `get_or_load` immer und behält nichts. So
+  bleiben Daten ohne Commit nie im Speicher.
+- **Gemeinsamer Cache ausgefallen?** Es lädt jedes Mal und behält nichts.
+
+**Wann lohnt es sich?** Jedes Lesen fragt den gemeinsamen Cache einmal. Bei
+`DatabaseCache` ist das eine Abfrage. Nutze es also nur, wenn das Bauen mehr
+kostet als eine Abfrage. Für eine einfache Zeile lies einfach die Zeile.
+
+`StampedCache::new(cache, name, capacity, max_age)` ist dasselbe für die ganze
+Plattform, ohne Tenant. Ein neuer Aufruf mit gleichem Cache, Namen und Typ gibt
+dieselben Werte, du kannst das Objekt also in jedem Request bauen.
+
 ---
 
 ## Ganze Seiten cachen

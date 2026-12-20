@@ -457,6 +457,52 @@ The place you hold is called a *permit*.
 decide what has expired. Clocks may differ by at most one sixth of `ttl`: 5
 seconds for a `ttl` of 30 seconds. Redis uses its own clock only.
 
+### Keep built values in memory: `StampedCache`
+
+Some values are slow to build: a decrypted key, a compiled template. You want to
+keep them in memory, but then every pod must learn when one changes.
+
+`StampedCache` solves this with a *stamp*: a small random word in the shared
+cache. The value stays in your pod's memory. At each read the pod looks at the
+stamp. Same stamp: use the value in memory. New stamp: build it again. It is like
+the date on a milk carton: you check the date, you do not taste the milk.
+
+```rust
+use rustango::cache::StampedCache;
+
+// At most 500 values per tenant, and none older than ten minutes.
+let keys: StampedCache<Arc<ApiKey>> = CacheScope::for_tenant(cache.clone(), &tenant)
+    .stamped("api-keys", 500, Duration::from_secs(600));
+
+// Runs `decrypt_key` only when there is no current value.
+let key = keys.get_or_load("stripe", || decrypt_key(&pool, "stripe")).await?;
+
+// The key changed: tell every pod, after the commit.
+rustango::sql::atomic(&pool, move |_tx| Box::pin(async move {
+    save_new_key(&tx_pool).await?;
+    keys.invalidate(&tx_pool, "stripe").await?;
+    Ok::<_, AppError>(())
+})).await?;
+```
+
+- **`capacity`** (here 500) counts values per tenant. The one unused for longest
+  goes first.
+- **`max_age`** is required. If a pod dies between the commit and the new stamp,
+  the old value lives for at most this long.
+- **`invalidate`** inside an `atomic` block waits for the commit. After a rollback
+  nothing changes. Call it in the same block as the write.
+- **Inside an `atomic` block** `get_or_load` always loads and keeps nothing, so
+  data that is not committed never stays in memory.
+- **Shared cache down?** It loads every time and keeps nothing.
+
+**When does it pay?** Each read asks the shared cache once. With `DatabaseCache`
+that is one query, so use it only when building the value costs more than one
+query. For one plain row, just read the row.
+
+`StampedCache::new(cache, name, capacity, max_age)` is the same for the whole
+platform, without a tenant. Calling it again with the same cache, name and type
+gives the same values, so you can build the handle in each request.
+
 ---
 
 ## Caching whole pages
