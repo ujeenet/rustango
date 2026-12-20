@@ -10,6 +10,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- A dead job keeps its `max_attempts` and every other column both job tables share. Boot indexes on PostgreSQL are built `CONCURRENTLY` outside an `atomic` block.
 - A `DbTx` dropped without `commit` or `rollback` is rolled back by the release ping and its connection kept, so an in-memory or attached SQLite database on it survives; a failed rollback, or a commit or rollback cut off mid-exchange, still closes it.
 - Tenant pools never create a missing SQLite file, even with `mode=rwc` in the URL or `url_template`: a purged tenant gets `TenancyError::DatabaseMissing`, not a new empty database. Provisioning and a migration run of a registered tenant still create the file; `dbmigrate` reads (`apply --plan`, `status`, `check --drift`) and the console's connection test no longer do, `status` and `check --drift` report `database file missing`, and `apply --plan` still lists what the new file would get.
 
@@ -20,6 +21,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- Admin: a Jobs page at `/__jobs` lists waiting, running and dead jobs of the admin's database, with retry, cancel and delete. Four codenames guard it (`rustango_jobs.view`, `view_payload`, `manage`, `delete`); sealed payloads are never opened, and the audit log keeps only the error's length and hash. `ProtectedJob` keeps a job type from being cancelled or deleted there; `AdminViewCtx::job_url` links to a job. See UPGRADING.md.
 - JWT: `encode_claims` / `decode_claims` sign and verify your own claims struct; `Claims::from_typed` and `Claims::to_typed` do the same for key pairs and JWKS. Every check runs on the token's claims first.
 - `jwt::Validation::allow_expired()` reads a token whose `exp` has passed (logout, "link expired" pages). Off by default; signature, algorithm, `nbf`, `iss` and `aud` are still checked.
 - `sql::atomic_retry(&pool, RetryOptions::new(3), ..)` runs an `atomic` block again when it lost a deadlock, a serialization failure or a lock wait, with a jittered pause. Inside an open block it runs once. `ExecError::is_transient()` is public.
