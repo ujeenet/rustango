@@ -103,6 +103,10 @@ async fn migrate_normalises_every_tenant_database_on_disk() {
         dir.path().to_string_lossy()
     );
     let pools = pools(&template);
+    // Provisioned: a tenant pool never creates its file.
+    for slug in ["acme", "beta"] {
+        std::fs::File::create(dir.path().join(format!("{slug}.db"))).expect("tenant file");
+    }
 
     let acme = sqlite_org("acme");
     let beta = sqlite_org("beta");
@@ -175,6 +179,10 @@ async fn the_two_tenants_are_separate_files() {
         dir.path().to_string_lossy()
     );
     let pools = pools(&template);
+    // Provisioned: a tenant pool never creates its file.
+    for slug in ["acme", "beta"] {
+        std::fs::File::create(dir.path().join(format!("{slug}.db"))).expect("tenant file");
+    }
 
     let acme = sqlite_org("acme");
     let beta = sqlite_org("beta");

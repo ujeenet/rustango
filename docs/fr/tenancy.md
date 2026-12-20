@@ -321,6 +321,10 @@ pool d'un tenant, `pools.acquire(&org)` tient une de ses connexions et
 maintenance. Un tenant en mode base sans `database_url` ouvre l'URL de
 `TenantPools::url_template`, `{slug}` remplacé par son slug. `TenantPools::<DB>::with_registry(pool)`
 prend un registre sur un autre backend que les tenants, comme des tenants SQLite listés dans Postgres.
+Un pool de tenant ouvre un fichier SQLite et n'en crée jamais, même avec
+`mode=rwc` dans l'URL ou le template : le provisionnement et les migrations du
+tenant le créent. Un fichier absent (comme celui d'un tenant purgé) échoue avec
+`TenancyError::DatabaseMissing`.
 
 Un tenant en base dédiée dont le `backend_kind` n'est pas celui des pools est refusé avec `TenancyError::BackendMismatch` ; corrigez la ligne avec `repair-tenant --backend` ou routez le tenant vers un serveur adapté. Un pool qui ne peut pas se connecter échoue avec `PoolError::Connect`, qui porte un `ConnectDiagnosis` : il dit quoi changer et n'affiche jamais le mot de passe. Un fichier SQLite de tenant resté occupé ou verrouillé au-delà du délai d'acquisition reçoit ce diagnostic.
 

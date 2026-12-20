@@ -1629,6 +1629,86 @@ async fn migrate_tenants_runs_either_engine() {
 }
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
+/// A SQLite tenant's file is created by a run on a registered tenant only:
+/// never by a read, nor for a tenant purged since its row was read.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn only_a_run_of_a_registered_tenant_creates_its_sqlite_file() {
+    use crate::core::Column as _;
+    let _g = serial().lock().await;
+    // Engine v1 (no files), then engine v2.
+    for v2 in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let url = |n: &str| format!("sqlite://{}?mode=rwc", tmp.path().join(n).display());
+        let registry_url = url("registry.db");
+        let registry = crate::sql::SqlitePool::connect(&registry_url)
+            .await
+            .unwrap();
+        let root = tmp.path().join("project");
+        let dir = root.join("migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+        if v2 {
+            put(
+                &dir,
+                "0001_items",
+                &file("0001_items", &[], "tenant", items()),
+            );
+        }
+        let builder =
+            crate::server::Builder::from_pool(registry.clone(), registry_url.clone(), "localhost");
+        builder.migrate(&root).await.unwrap();
+        let pools = TenantPools::new(registry);
+        let db = tmp.path().join("acme.db");
+        let mut org = Org::new("acme".to_owned());
+        org.storage_mode = StorageMode::Database;
+        org.backend_kind = crate::core::tenant::BackendKind::Sqlite;
+        org.database_url = Some(url("acme.db"));
+        org.insert(&pools.registry_pool()).await.unwrap();
+
+        if v2 {
+            let fo = FleetOptions::default();
+            let plan = plan_fleet(&pools, &dir, &registry_url, &fo).await.unwrap();
+            let acme = plan.iter().find(|(t, _)| t == "tenant acme").unwrap();
+            let planned = acme.1.as_ref().unwrap();
+            assert!(planned.iter().any(|l| l == "-- 0001_items"), "{planned:?}");
+            let behind = fleet_behind(&pools, &dir, &registry_url, &fo)
+                .await
+                .unwrap();
+            assert_eq!(behind, ["acme"]);
+            assert!(!db.exists(), "a read created the tenant file");
+        }
+
+        let migrate =
+            || crate::tenancy::migrate_one_tenant(&pools, &org, &dir, &registry_url, None);
+        migrate().await.unwrap();
+        assert!(db.exists(), "v2 = {v2}: the run did not create the file");
+
+        // As a purge does: deactivate, delete the file, then the row.
+        let registry = pools.registry_pool();
+        let row = || Org::objects().where_(Org::slug.eq("acme".to_owned()));
+        let off = row().update().set("active", false).compile().unwrap();
+        crate::sql::update_pool(&off, &registry).await.unwrap();
+        assert!(pools.close_tenant("acme").await);
+        std::fs::remove_file(&db).unwrap();
+        for step in ["deactivated", "deleted"] {
+            let e = migrate().await.unwrap_err();
+            assert!(
+                matches!(&e, TenancyError::DatabaseMissing { slug } if slug == "acme"),
+                "v2 = {v2}, row {step}: {e:?}"
+            );
+            let del = row().compile_delete().unwrap();
+            crate::sql::delete_pool(&del, &registry).await.unwrap();
+        }
+        // A fleet step that reached the tenant before the purge.
+        let step = target(&pools, &org, &registry_url).await.unwrap();
+        assert!(matches!(
+            step.open().await.map(drop),
+            Err(TenancyError::DatabaseMissing { .. })
+        ));
+        assert!(!db.exists(), "v2 = {v2}: a purged tenant's file came back");
+    }
+}
+
 fn phased(id: &str, parents: &[&str], phase: &str, ops: Value) -> Value {
     let mut f = file(id, parents, "tenant", ops);
     f["phase"] = json!(phase);
@@ -5657,6 +5737,8 @@ async fn a_cut_off_fast_fresh_tenant_finishes_in_db_mode() {
             o.path_prefix = None;
         });
         org.insert(&registry).await.unwrap();
+        // Provisioned: opening a tenant never creates its file.
+        std::fs::File::create(tmp.path().join(format!("{slug}.db"))).unwrap();
         orgs.push(org);
     }
     let orgs: [Org; 2] = orgs.try_into().unwrap();

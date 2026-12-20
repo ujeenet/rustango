@@ -66,6 +66,12 @@ impl Target {
         !matches!(self.scope, LockScope::Schema(_))
     }
 
+    /// Whether it is a SQLite tenant whose file is not there.
+    fn file_missing(&self) -> bool {
+        matches!(&self.conn, Conn::Direct { login: super::logins::PoolLogin::File(url), .. }
+            if super::pools::sqlite_file_missing(url))
+    }
+
     /// A pool for one step; [`Open::close`] after.
     ///
     /// # Errors
@@ -84,12 +90,29 @@ impl Target {
                 boxed(|| {
                     login.connect(&self.slug, move |url| async move {
                         let url = super::pools::tag_org_url(org, &url);
-                        boxed(|| connect_step(&url, None, Some(timeout))).await
+                        boxed(|| connect_step(&url, None, Some(timeout)))
+                            .await
+                            .map_err(|e| match e {
+                                TenancyError::Driver(e) => {
+                                    super::pools::missing_sqlite_file(&org.slug, &url, e)
+                                }
+                                e => e,
+                            })
                     })
                 })
                 .await?
             }
         };
+        Ok(Open { pool })
+    }
+
+    /// [`Self::open`], or an empty in-memory database for a SQLite file not
+    /// there yet: its plan is the one the new file would get.
+    async fn open_to_plan(&self) -> Result<Open, TenancyError> {
+        if !self.file_missing() {
+            return self.open().await;
+        }
+        let pool = boxed(|| connect_step("sqlite::memory:", None, None)).await?;
         Ok(Open { pool })
     }
 
@@ -392,7 +415,8 @@ async fn open_sqlite(
     url: &str,
     timeout: Option<std::time::Duration>,
 ) -> Result<crate::sql::Pool, TenancyError> {
-    let url = super::pools::ensure_sqlite_creates(url);
+    // Never creates the file: a run does that first, with `create_sqlite_file`.
+    let url = super::pools::sqlite_without_create(url);
     let mut po = crate::sql::SqlitePoolOptions::new().max_connections(2);
     if let Some(t) = timeout {
         po = po.acquire_timeout(t);
@@ -669,6 +693,8 @@ pub(crate) async fn fleet_behind<DB: TenantDb>(
         )
         .await
         {
+            // Nothing is applied in a schema or file not made yet.
+            Ok(Some(t)) if t.file_missing() => return Some(org.slug),
             Ok(Some(t)) => t,
             Ok(None) => return Some(org.slug),
             Err(e) => return Some(format!("{} ({e})", org.slug)),
@@ -1436,7 +1462,8 @@ fn unreachable_of(slug: &str, e: &TenancyError) -> TenantOutcome {
 
 /// Each org's target and ledgers, read only, `k` at a time, each
 /// connection closed after; an outcome for each one unreachable. Nothing
-/// is set up here: [`setup`] does that for tenants with work.
+/// is set up here but a new tenant's empty SQLite file: [`setup`] does that
+/// for tenants with work.
 async fn survey_all<DB: TenantDb>(
     pools: &TenantPools<DB>,
     orgs: &[Org],
@@ -1449,6 +1476,10 @@ async fn survey_all<DB: TenantDb>(
     let one = |org: &Org| {
         let org = org.clone();
         async move {
+            pools
+                .create_sqlite_file(&org)
+                .await
+                .map_err(|e| unreachable_of(&org.slug, &e))?;
             let target =
                 match target_with(pools, &org, registry_url, migrator, Setup::ReadOnly).await {
                     Ok(Some(t)) => t,
@@ -1857,11 +1888,14 @@ pub(crate) enum Reached {
     Target(Target),
     /// A schema tenant whose schema does not exist yet.
     MissingSchema,
+    /// A SQLite tenant whose file does not exist yet.
+    MissingFile(Target),
     Unreachable(TenancyError),
 }
 
 /// The tenants' targets in slug order, inactive ones too, each reached as
-/// the fleet reaches it but read-only: a missing schema is not created.
+/// the fleet reaches it but read-only: a missing schema or
+/// SQLite file is not created.
 ///
 /// # Errors
 /// Reading the orgs, or `One` naming no tenant.
@@ -1882,6 +1916,7 @@ pub(crate) async fn targets<DB: TenantDb>(
     for org in &orgs {
         let t =
             match target_with(pools, org, registry_url, migrator.as_ref(), Setup::ReadOnly).await {
+                Ok(Some(t)) if t.file_missing() => Reached::MissingFile(t),
                 Ok(Some(t)) => Reached::Target(t),
                 Ok(None) => Reached::MissingSchema,
                 Err(e) => Reached::Unreachable(e),
@@ -1986,7 +2021,7 @@ pub(crate) async fn plan_fleet<DB: TenantDb>(
         let planned = match t {
             Reached::Unreachable(e) => Err(e.to_string()),
             Reached::MissingSchema => Ok(vec!["schema missing, would create".to_owned()]),
-            Reached::Target(t) => match t.open().await {
+            Reached::Target(t) | Reached::MissingFile(t) => match t.open_to_plan().await {
                 Err(e) => Err(e.to_string()),
                 Ok(open) => {
                     let opts = Options {
@@ -2057,6 +2092,7 @@ pub(crate) async fn migrate_tenant<DB: TenantDb>(
         refuse_misplaced_extensions(&registry, &project).await?;
     }
     let migrator = MigratorLogin::from_env();
+    pools.create_sqlite_file(org).await?;
     let target = target_as(pools, org, registry_url, migrator.as_ref()).await?;
     prepare(pools, &target).await?;
     let one = [survey_target(org.clone(), target, &project)

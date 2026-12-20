@@ -72,6 +72,8 @@ async fn boot(edit: bool) -> Booted {
     for i in 0..2 {
         let slug = unique(&format!("t{i}"));
         let db = tmp.path().join(format!("{slug}.db"));
+        // Provisioned: a tenant pool never creates its file.
+        std::fs::File::create(&db).expect("tenant file");
         let mut org = Org::new(slug.clone());
         org.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
         org.database_url = Some(format!("sqlite://{}?mode=rwc", db.display()));
