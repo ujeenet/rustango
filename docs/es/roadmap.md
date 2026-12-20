@@ -4,15 +4,15 @@ Esta página dice hacia dónde va Rustango, qué tan completa está hoy cada fun
 
 ## Hoja de ruta
 
-El objetivo es terminar el trabajo que debe hacerse antes de 1.0 y estabilizarlo antes de que acabe 2026, y luego publicar 1.0.0 con la promesa de la [página de estabilidad](stability.md). Las fechas son metas, no promesas: una versión puede moverse, reducirse o dividirse si una corrección necesita más tiempo. 1.0.0 además espera a axum 0.9, que aún no ha salido.
+El objetivo es terminar el trabajo que debe hacerse antes de 1.0 y estabilizarlo, y luego publicar 1.0.0 con la promesa de la [página de estabilidad](stability.md). Las fechas son metas, no promesas: una versión puede moverse, reducirse o dividirse si una corrección necesita más tiempo. 1.0.0 además espera a axum 0.9, que aún no ha salido.
 
 | Versión | Fecha meta | Objetivo |
 |---|---|---|
 | 0.95.0 | Publicada el 12 de diciembre de 2026 | La última versión que puede romper la API. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) lista cada ruptura con su arreglo. |
 | 0.96.0 | Diciembre de 2026 (meta) | Fiabilidad de migraciones y jobs, y logins de base de datos por inquilino. |
 | 0.97.0 | Diciembre de 2026 (meta) | Informes en el ORM (agregados con expresiones, agrupar por fecha, proyecciones con joins), la API de jobs y un único formato de error. |
-| 0.98.0 | Diciembre de 2026 (meta) | Documentación, experiencia de desarrollo y calidad de CI. |
-| 1.0.0 | Finales de diciembre de 2026 (meta) | axum 0.9 y la congelación de la API. |
+| 0.98.0 | Enero de 2027 (meta) | Velocidad, documentación, experiencia de desarrollo, calidad de CI y coordinación entre varios servidores. |
+| 1.0.0 | Después de 0.98.0, cuando salga axum 0.9 | axum 0.9 y la congelación de la API. |
 | 1.1.0 | Febrero de 2027 (meta) | Identidad y acceso: fuentes de permisos, single sign-on compartido, códigos de recuperación 2FA, páginas listas de registro y restablecimiento de contraseña. |
 | 1.2.0 | Abril de 2027 (meta) | Observabilidad: exportación OpenTelemetry de trazas, métricas y logs, spans de consultas y jobs, contexto de traza en las llamadas salientes, seguimiento de errores, paneles. |
 | 1.3.0 | Junio de 2027 (meta) | Jobs y planificación: expresiones cron, cadenas y lotes, una cola en Redis, un panel de colas. |
