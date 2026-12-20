@@ -142,7 +142,9 @@ async fn gfk_ct_map(
 /// Whether the Add link shows: the add permission and the `add` hook.
 /// The home tiles and the list page share it.
 fn may_add(state: &AppState, parts: &axum::http::request::Parts, table: &str) -> bool {
-    state.can_add(table) && crate::auth::object_permissions::is_allowed(table, "add", parts, None)
+    state.can_add(table)
+        && state.has_page(table, CREATE_SEGMENT)
+        && crate::auth::object_permissions::is_allowed(table, "add", parts, None)
 }
 
 pub(crate) async fn index(parts: axum::http::request::Parts, state: AppState) -> Html<String> {

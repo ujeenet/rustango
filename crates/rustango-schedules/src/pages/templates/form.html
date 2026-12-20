@@ -1,0 +1,95 @@
+{% if error %}
+<div class="error error-summary" role="alert"><div><strong>This schedule was not saved.</strong> {{ error }}</div></div>
+{% endif %}
+{% if seeded %}
+<div class="alert alert-info"><p>The code declares this schedule. Once you save it here it no longer follows the code; "Reset to code" brings that back.</p></div>
+{% endif %}
+<form method="post" action="{{ base }}/{% if id %}{{ id }}/edit{% else %}new{% endif %}" class="change-form" id="schedule-form">
+{{ csrf | safe }}
+<div class="record-layout">
+<div class="record-main">
+  {% if time %}
+  <fieldset class="form-fieldset">
+    <legend>Schedule</legend>
+    <div class="form-grid">
+      <div class="field f-3"><div class="field-head"><label for="name">Name</label></div><input type="text" id="name" name="name" maxlength="200" value="{{ f.name }}"></div>
+      {% if id %}
+      <div class="field f-3 is-readonly"><div class="field-head"><label>Key</label></div><div class="readonly-well">{{ f.key }}</div></div>
+      {% else %}
+      <div class="field f-3"><div class="field-head"><label for="key">Key</label></div><input type="text" id="key" name="key" maxlength="100" required pattern="[a-z0-9._\-]+" value="{{ f.key }}"><p class="help-text">Its fixed name: a-z, 0-9, dot, underscore, dash.</p></div>
+      {% endif %}
+      <div class="field f-6 is-bool"><div class="field-head"><label for="enabled">Switched on</label></div><input type="checkbox" id="enabled" name="enabled"{% if f.enabled %} checked{% endif %}></div>
+    </div>
+  </fieldset>
+  <fieldset class="form-fieldset">
+    <legend>When it runs</legend>
+    <div class="form-grid">
+      <div class="field f-6"><div class="field-head"><label for="preset">How often</label></div>
+        <select id="preset" name="preset">
+          <option value="every"{% if f.preset == "every" %} selected{% endif %}>Every so often</option>
+          <option value="daily"{% if f.preset == "daily" %} selected{% endif %}>Every day</option>
+          <option value="weekly"{% if f.preset == "weekly" %} selected{% endif %}>Every week</option>
+          <option value="monthly"{% if f.preset == "monthly" %} selected{% endif %}>Every month</option>
+          <option value="cron"{% if f.preset == "cron" %} selected{% endif %}>Cron expression</option>
+        </select></div>
+      <div class="field f-3" data-for="every"><div class="field-head"><label for="every">Every</label></div><input type="number" id="every" name="every" min="1" value="{{ f.every }}"></div>
+      <div class="field f-3" data-for="every"><div class="field-head"><label for="unit">Unit</label></div>
+        <select id="unit" name="unit">
+          {% if f.unit == "seconds" %}<option value="seconds" selected>seconds</option>{% endif %}
+          <option value="minutes"{% if f.unit == "minutes" %} selected{% endif %}>minutes</option>
+          <option value="hours"{% if f.unit == "hours" %} selected{% endif %}>hours</option>
+          <option value="days"{% if f.unit == "days" %} selected{% endif %}>days</option>
+        </select></div>
+      <div class="field f-3" data-for="weekly"><div class="field-head"><label for="weekday">Day of the week</label></div>
+        <select id="weekday" name="weekday">{% for d in weekdays %}<option value="{{ loop.index0 }}"{% if f.weekday == loop.index0 ~ "" %} selected{% endif %}>{{ d }}</option>{% endfor %}</select></div>
+      <div class="field f-3" data-for="monthly"><div class="field-head"><label for="monthday">Day of the month</label></div><input type="number" id="monthday" name="monthday" min="1" max="31" value="{{ f.monthday }}"><p class="help-text">A month without this day is skipped.</p></div>
+      <div class="field f-3" data-for="daily weekly monthly"><div class="field-head"><label for="at">Time</label></div><input type="time" id="at" name="at" value="{{ f.at }}"></div>
+      <div class="field f-6" data-for="cron"><div class="field-head"><label for="cron">Cron expression</label></div><input type="text" id="cron" name="cron" maxlength="200" value="{{ f.cron }}"><p class="help-text">Five fields: minute, hour, day of month, month, day of week.</p></div>
+      <div class="field f-3" data-for="daily weekly monthly cron"><div class="field-head"><label for="zone">Time zone</label></div><input type="text" id="zone" name="zone" maxlength="64" list="zones" value="{{ f.zone }}"><datalist id="zones">{% for z in zones %}<option value="{{ z }}"></option>{% endfor %}</datalist></div>
+      {% if tenant %}
+      <div class="field f-3"><div class="field-head"><label for="spread">Spread (seconds)</label></div><input type="number" id="spread" name="spread" min="0" value="{{ f.spread }}"><p class="help-text">This tenant starts at its own fixed point within this time.</p></div>
+      {% endif %}
+      <div class="field f-6 is-bool"><div class="field-head"><label for="catch_up">Run once when late</label></div><input type="checkbox" id="catch_up" name="catch_up"{% if f.catch_up %} checked{% endif %}><p class="help-text">Off: a run more than one period late is skipped.</p></div>
+    </div>
+  </fieldset>
+  {% endif %}
+  {% if job %}
+  <fieldset class="form-fieldset">
+    <legend>What it runs</legend>
+    <div class="form-grid">
+      <div class="field f-6"><div class="field-head"><label for="task">Task</label></div>
+        <select id="task" name="task" required><option value="">Choose a task</option>{% for t in tasks %}<option value="{{ t }}"{% if f.task == t %} selected{% endif %}>{{ t }}</option>{% endfor %}</select></div>
+      <div class="field f-6"><div class="field-head"><label for="payload">Payload</label></div><textarea id="payload" name="payload" rows="6" spellcheck="false">{{ f.payload }}</textarea><p class="help-text">{% if hidden_payload %}You may not see the stored payload. Leave this empty to keep it.{% else %}The job's input, as JSON.{% endif %}</p></div>
+    </div>
+  </fieldset>
+  {% endif %}
+</div>
+<aside class="record-side">
+  <section class="card side-card">
+    <div class="card-head"><h2>Next runs</h2>{% if time %}<button type="submit" name="_preview" value="1" class="btn btn-secondary btn-sm ml-auto" formnovalidate>Preview</button>{% endif %}</div>
+    {% if preview_error %}<p class="empty-note">{{ preview_error }}</p>
+    {% else %}
+    <dl class="facts">{% for t in coming %}<dt>{{ loop.index }}</dt><dd>{{ t.at }}{% if t.utc %}<br><small class="faint">{{ t.utc }}</small>{% endif %}</dd>{% endfor %}</dl>
+    {% endif %}
+  </section>
+</aside>
+</div>
+<div class="action-row form-submit-row savebar">
+  <button type="submit" name="_save" value="1" class="btn btn-primary">Save</button>
+</div>
+</form>
+<script nonce="{{ nonce }}">
+(function () {
+  // Show only the fields the chosen preset reads.
+  const preset = document.getElementById('preset');
+  if (!preset) return;
+  const fields = document.querySelectorAll('#schedule-form [data-for]');
+  const show = () => fields.forEach((f) => {
+    const used = f.dataset.for.split(' ').includes(preset.value);
+    f.style.display = used ? '' : 'none';
+    f.querySelectorAll('input, select').forEach((i) => { i.disabled = !used; });
+  });
+  preset.addEventListener('change', show);
+  show();
+})();
+</script>

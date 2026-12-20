@@ -35,6 +35,9 @@
 //! params also match one, such as `"{id}"` or `"{id}/edit"`, wins that
 //! route for the table; the Builder warns about it.
 //!
+//! A model with `access = "own_pages"` has no built-in pages, so its views may
+//! take these paths: `""` is then its page in the sidebar, `"new"` its Add link.
+//!
 //! Handlers run inside the admin's session-auth scope when one is
 //! configured, so the operator must be signed in to reach them.
 //!
@@ -43,6 +46,9 @@
 //! rest get 403. A trailing `perm = "publish"` asks for
 //! `{table}.publish` instead. Without `with_user_perms` the user acts as
 //! superuser, who holds every codename, so a declared `perm` passes.
+//!
+//! To answer with a page that looks like the rest of the admin, or to ask
+//! what the user may do, see [`frame`](super::frame).
 
 use axum::http::Method;
 use axum::response::Response;

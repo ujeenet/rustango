@@ -1268,6 +1268,18 @@ impl AppState {
         std::collections::BTreeSet::new()
     }
 
+    /// Whether `/{table}/{suffix}` has a page for this request: the admin's
+    /// own, or a custom view on a table with pages of its own.
+    pub(crate) fn has_page(&self, table: &str, suffix: &str) -> bool {
+        self.is_visible(table)
+            && (crate::core::table_policy::admin_generic(table)
+                || super::custom_views::for_table(table).iter().any(|v| {
+                    v.suffix.trim_matches('/') == suffix
+                        && v.mount_method() == axum::http::Method::GET
+                        && self.allows(table, v.required_perm())
+                }))
+    }
+
     /// Why `table` is not visible: 403 naming `{table}.view` when the admin
     /// serves it, by codename, to a signed-in user who lacks only that; else 404.
     pub(crate) fn hidden(&self, table: &str) -> AdminError {
@@ -1400,7 +1412,10 @@ fn mount_custom_views(
     use axum::routing::MethodFilter;
 
     for view in inventory::iter::<super::custom_views::AdminCustomView> {
-        match super::custom_views::clash(view.suffix) {
+        // Where the generic pages are closed, a view may take their paths.
+        let clash = super::custom_views::clash(view.suffix)
+            .filter(|_| crate::core::table_policy::admin_generic(view.table));
+        match clash {
             Some(super::custom_views::Clash::Reserved) => {
                 tracing::warn!(
                     target: "rustango::admin",
@@ -1436,14 +1451,18 @@ fn mount_custom_views(
 
         let table = view.table;
         let suffix = view.suffix.trim_start_matches('/');
-        let path = format!("/{table}/{suffix}");
+        let path = if suffix.is_empty() {
+            format!("/{table}")
+        } else {
+            format!("/{table}/{suffix}")
+        };
         // `view.handler` is a plain fn pointer, so it is Copy.
         let handler = view.handler;
         // A user without the view's perm gets 403 rather than the handler.
         // The method default applies only under `with_user_perms`.
         let perm = view.required_perm();
         let view_perm = view.perm;
-        let mounted_handler = move |state: AppState, req: Request| async move {
+        let mounted_handler = move |state: AppState, mut req: Request| async move {
             if !state.is_visible(table) {
                 return state.hidden(table).into_response();
             }
@@ -1456,7 +1475,11 @@ fn mount_custom_views(
                 }
                 .into_response();
             }
-            handler(state.pool, req).await
+            let pool = state.pool.clone();
+            // Past the gate, and only here.
+            let ctx = super::frame::AdminViewCtx::admitted(state, table, req.extensions());
+            req.extensions_mut().insert(ctx);
+            handler(pool, req).await
         };
 
         // Axum has no `MethodFilter` for the QUERY method, so it

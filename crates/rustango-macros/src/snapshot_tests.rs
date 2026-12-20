@@ -106,6 +106,17 @@ fn fixtures() -> Vec<Fixture> {
             },
         ),
         f(
+            "model_own_pages",
+            Model,
+            quote! {
+                #[rustango(table = "snap_own", access = "own_pages")]
+                pub struct Own {
+                    #[rustango(primary_key)]
+                    pub id: Auto<i64>,
+                }
+            },
+        ),
+        f(
             "model_permissions",
             Model,
             quote! {

@@ -39,6 +39,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `run-workers --probe-addr <addr>` (or `RUSTANGO_PROBE_ADDR`, `[workers] probe_addr`) answers `/health` and `/ready` for a worker-only deployment, also while it waits for migrations. Off by default. `HealthRouter::live_check` makes `/health` fail when your own check says the process no longer works.
 - `tenancy::add_skill_tools` adds tools to an existing MCP skill: only the missing ones, all or none, and it tells the tenant's open streams on this process after the commit.
 - `TenantJobs::on_tenant_ready` runs a hook for each tenant once its job tables are ready, also for one created while the workers run. A failing hook is retried with backoff and holds up no other tenant.
+- A custom admin view can render its page inside the admin's frame and ask what its user may do: `AdminViewCtx::from_extensions`, then `render(AdminPage)` and `holds(table, codename)`. The request carries one only after the view's own gate. `AdminHtml` escapes text and takes markup only through `trusted`.
+- `#[rustango(access = "own_pages")]` closes the admin's generic pages, ViewSets and template views for a table, superusers included, and leaves it to the custom admin views registered on it, which may then take the generic paths (`""`, `"new"`, `"{id}"`). Its permission codenames work as before, also for admin-staff logins.
+- `AdminViewCtx` tells a custom view whether the table is read-only, whether the user may read the audit log and whether it answers for a tenant; `TenantJobs::on` takes it.
+- `DatabaseJobQueue::states` tells where stored job ids stand: waiting, running or failed, with the error.
+- `PgJobQueue::pool`, `TenantQueue::pool` and `TenantQueue::tenant` tell where a queue keeps its jobs and for whom, so an add-on can write its own rows and queue a job in one transaction.
+- New workspace crate `rustango-schedules` 0.1.0 (not published yet): interval and cron schedules kept in the database, with time zones, seeds from code and run now, one start per period however many servers run. Single database and per tenant. With its `admin` feature the admin gets pages to see, add, edit, switch, run and reset them, each action by its own permission and in the audit log.
 
 - Queries on a pool or a pooled connection read the driver's rows directly, without a second stream around them.
 
@@ -50,6 +56,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Engine v1 on PostgreSQL and SQLite no longer skips a new index whose name another index already holds; the migration fails naming it, as on MySQL.
 - A database job queue hands a job it has no handler for back at once, with no attempt spent, and leaves that job type to other workers. Before, the row stayed locked for five minutes at a time.
 - `TenantJobs` runs a delayed job when it is due. Before, the jitter on every wait could start it up to 10 % of the wait late.
+- A database job queue tries the write that ends a job again (for up to 2 s) when it fails. Before, one failed write left the row locked and the finished job ran a second time after the reclaim.
+- A custom admin view in a tenant's admin gets the server's `Extension<TenantJobs>`. Before, the tenant router dropped it, so the view could not queue a job for its tenant.
 
 ### Documentation
 

@@ -438,6 +438,7 @@ d'un modèle enregistré :
   `{pk}/edit`, `{pk}/delete` sont ignorés avec un avertissement.) Sous
   `with_user_perms`, un GET demande `{table}.view` et un POST/PUT/PATCH/DELETE
   `{table}.change` ; ajoutez `perm = "publish"` pour exiger `{table}.publish`.
+  [Plus bas](#une-page-à-vous-dans-le-cadre-de-ladmin) : l'afficher dans le cadre de l'admin.
 - **Restriction de queryset** —
   `register_queryset_scope!("posts", hook)` où
   `hook: fn(&Parts) -> Vec<Filter>` restreint ce qu'une requête peut voir
@@ -469,6 +470,68 @@ Pour un contrôle d'accès plus grossier basé sur des codenames,
 `{table}.view` / `.add` / `.change` / `.delete` : l'absence de `view` masque
 le modèle et renvoie une 403 nommant `{table}.view` à un utilisateur connecté (404 sans connexion) sur les accès directs, l'absence de `change` le
 rend en lecture seule, et l'absence de `add` / `delete` retire ces boutons.
+
+### Une page à vous dans le cadre de l'admin
+
+Une vue personnalisée peut renvoyer n'importe quelle réponse. Pour que sa page
+ressemble au reste de l'admin (barre latérale, marque, messages), demandez à la
+requête son `AdminViewCtx` et laissez-le afficher la page :
+
+```rust
+use axum::response::{IntoResponse, Response};
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode},
+};
+use rustango::admin::{AdminHtml, AdminPage, AdminViewCtx};
+use rustango::sql::Pool;
+
+async fn stats(_pool: Pool, req: Request<Body>) -> Response {
+    let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
+        return StatusCode::FORBIDDEN.into_response(); // not an admin request
+    };
+    let mut body = AdminHtml::text("42 posts, 3 drafts");
+    if ctx.holds("posts", "publish") {
+        body = body
+            .push(AdminHtml::trusted(r#"<form method="post" action=""#))
+            .push(AdminHtml::text(&ctx.url("/posts/publish-all")))
+            .push(AdminHtml::trusted(r#"">"#))
+            .push(ctx.csrf_input())
+            .push(AdminHtml::trusted(
+                "<button>Publish the drafts</button></form>",
+            ));
+    }
+    ctx.render(AdminPage::new("Post statistics", body))
+}
+
+rustango::register_admin_view!("posts", "stats", Method::GET, "Statistics", stats);
+```
+
+- **Qui entre** ne change pas : l'admin vérifie d'abord la session et le codename
+  de la vue. Ensuite seulement la requête porte un `AdminViewCtx` ; partout
+  ailleurs `from_extensions` renvoie `None`.
+- **`holds(table, codename)`** interroge la vérification des permissions de
+  l'admin lui-même. Un superutilisateur a tout, et un refus personnel l'emporte sur
+  le droit d'un rôle. C'est `false` pour une table que cet admin ne montre pas, et
+  pour `add`, `change` et `delete` sur une table en lecture seule. Vérifiez-le
+  encore dans la vue qui fait le travail : cacher un bouton n'empêche personne
+  d'envoyer la requête.
+- **`AdminHtml`** a deux entrées. `text` échappe ; utilisez-le pour chaque valeur
+  venant d'un utilisateur ou de la base. `trusted` écrit le balisage tel quel ;
+  réservez-le à votre propre balisage ou à un modèle qui échappe ses valeurs.
+- **`csrf_input()`** va dans chaque formulaire envoyé à l'admin. Un `<script>` ou
+  `<style>` en ligne a besoin de `nonce="{csp_nonce()}"` sous une politique de
+  sécurité du contenu stricte.
+- `AdminPage` accepte aussi `with_subtitle`, `with_crumbs` (liens vers les pages
+  parentes, avec `AdminCrumb::new(label, url)`) et `with_status`, par exemple 422
+  pour un formulaire réaffiché avec ses erreurs.
+- **Vos pages seulement.** Avec `#[rustango(access = "own_pages")]` sur le modèle,
+  l'admin n'a ni liste, ni formulaire, ni suppression, ni action groupée pour la
+  table, même pour un superutilisateur. Vos vues peuvent alors prendre leurs
+  chemins : `""` est la page que la barre latérale ouvre, `"new"` le lien
+  d'ajout, `"{id}"` une ligne. Les noms de permission marchent comme avant.
+- **`read_only(table)`** dit si l'admin y est en lecture seule pour tous.
+  Demandez-le avant une écriture qui exige une permission à vous, comme `publish`.
 
 ---
 

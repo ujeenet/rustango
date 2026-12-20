@@ -59,7 +59,7 @@ pub(crate) mod sealed;
 
 /// Job workers for every active tenant under one budget.
 #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
-mod tenant;
+pub(crate) mod tenant;
 
 #[cfg(all(feature = "jobs-postgres", feature = "tenancy", feature = "testkit"))]
 #[doc(hidden)]
@@ -71,6 +71,8 @@ pub use tenant::{JobTenant, TenantBound, TenantJobs, TenantQueue, TenantReady, T
 /// prefix is historical. Prefer this name in new code.
 #[cfg(feature = "jobs-postgres")]
 pub type DatabaseJobQueue = pg::PgJobQueue;
+#[cfg(feature = "jobs-postgres")]
+pub use pg::JobState;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -1144,7 +1146,7 @@ impl HandlerRegistry {
         let found = self.lookup(name);
         if found.is_none() && self.unhandled.note(name) {
             tracing::warn!(
-                target: "rustango::jobs::pg", job = %name,
+                target: "rustango::jobs", job = %name,
                 "no handler registered for this job; its rows are left to other workers"
             );
         }

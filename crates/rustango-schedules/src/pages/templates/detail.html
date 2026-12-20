@@ -1,0 +1,69 @@
+{% if error %}
+<div class="alert alert-error" role="alert"><p>{{ error }}</p></div>
+{% endif %}
+<div class="action-row">
+  {% if may.run %}
+  <form method="post" action="{{ base }}/{{ s.id }}/run">{{ csrf | safe }}<input type="hidden" name="seen" value="{{ s.run_count }}"><button type="submit" class="btn btn-primary btn-sm">Run now</button></form>
+  {% endif %}
+  {% if may.edit %}<a class="btn btn-secondary btn-sm" href="{{ base }}/{{ s.id }}/edit">Edit</a>{% endif %}
+  {% if may.change %}
+  <form method="post" action="{{ base }}/{{ s.id }}/{% if s.enabled %}disable{% else %}enable{% endif %}">{{ csrf | safe }}<button type="submit" class="btn btn-secondary btn-sm">Switch {% if s.enabled %}off{% else %}on{% endif %}</button></form>
+  {% endif %}
+  {% if s.differs and may.reset %}
+  <form method="post" action="{{ base }}/{{ s.id }}/reset" data-confirm="Put this schedule back to what the code says?" data-confirm-label="Reset">{{ csrf | safe }}<button type="submit" class="btn btn-secondary btn-sm">Reset to code</button></form>
+  {% endif %}
+  {% if may.delete and not s.seeded %}
+  <form method="post" action="{{ base }}/{{ s.id }}/delete" data-confirm="Delete this schedule?" data-confirm-label="Delete">{{ csrf | safe }}<button type="submit" class="btn btn-danger btn-sm">Delete</button></form>
+  {% endif %}
+</div>
+<div class="record-layout">
+<div class="record-main">
+  <section class="card record-fields">
+    <div class="card-head"><h2>State</h2><span class="badge {{ s.badge }}">{{ s.state }}</span>{% if s.differs %}<span class="badge b-info">Differs from code</span>{% endif %}</div>
+    <dl>
+      <dt>Why</dt><dd>{{ s.why }}</dd>
+      <dt>Runs</dt><dd>{{ s.when }}{% if s.zone %} <span class="faint">{{ s.zone }}</span>{% endif %}</dd>
+      <dt>Last run</dt><dd>{% if s.last %}{{ s.last.at }}{% if s.last.utc %} <small class="faint">{{ s.last.utc }}</small>{% endif %}{% else %}Never{% endif %}</dd>
+      {% if s.job %}<dt>Its job</dt><dd>{{ s.job }} <code>{{ last_job }}</code></dd>{% endif %}
+      {% if why_not %}<dt>Error</dt><dd><pre>{{ why_not }}</pre></dd>{% endif %}
+    </dl>
+  </section>
+  <section class="card record-fields">
+    <div class="card-head"><h2>{% if s.enabled %}Next runs{% else %}Next runs, if it were on{% endif %}</h2></div>
+    {% if coming and coming | length > 0 %}
+    <dl>{% for t in coming %}<dt>{{ loop.index }}</dt><dd>{{ t.at }}{% if t.utc %} <small class="faint">{{ t.utc }}</small>{% endif %}</dd>{% endfor %}</dl>
+    {% else %}<p class="empty-note">None.</p>{% endif %}
+  </section>
+  <section class="card record-fields">
+    <div class="card-head"><h2>Task</h2></div>
+    <dl>
+      <dt>Job</dt><dd><code>{{ s.task }}</code></dd>
+      <dt>Payload</dt><dd>{% if may.view_payload %}<pre>{{ payload }}</pre>{% else %}<span class="faint">Hidden: you need the permission to view payloads.</span>{% endif %}</dd>
+    </dl>
+  </section>
+</div>
+<aside class="record-side">
+  <section class="card side-card">
+    <div class="card-head"><h2>Details</h2></div>
+    <dl class="facts">
+      <dt>Key</dt><dd class="mono">{{ s.key }}</dd>
+      <dt>Comes from</dt><dd>{% if s.seeded %}The code{% else %}This page{% endif %}</dd>
+      <dt>Jobs started</dt><dd>{{ s.run_count }}</dd>
+      <dt>When late</dt><dd>{% if catch_up %}Runs once{% else %}Skips{% endif %}</dd>
+      {% if spread %}<dt>Spread</dt><dd>{{ spread }} s</dd>{% endif %}
+    </dl>
+  </section>
+  {% if may.view_audit and history %}
+  <section class="audit-trail card side-card">
+    <h2>History</h2>
+    <ol>
+      {% for e in history %}
+      <li><strong>{{ e.what }}</strong> by {{ e.who }} <small>{{ e.at.at }}</small>{% if e.changes %}<pre class="audit-changes">{% for c in e.changes %}{{ c }}
+{% endfor %}</pre>{% endif %}</li>
+      {% endfor %}
+    </ol>
+  </section>
+  {% endif %}
+</aside>
+</div>
+<p class="help-text">A change made on another server can take up to 5 minutes to count.</p>

@@ -327,13 +327,18 @@ fn gates_on_pg_extension(src: &str, name: &str) -> bool {
     })
 }
 
-/// Every integration-test target that has a MySQL arm.
+/// Every integration-test target that has a MySQL arm, here and in the add-on
+/// crate of this workspace.
 ///
 /// Only top-level `.rs` files, which is exactly Cargo's auto-target rule.
 fn suites_with_a_mysql_arm() -> BTreeSet<String> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    std::fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    ["rustango", "rustango-schedules"]
+        .iter()
+        .flat_map(|name| {
+            let dir = crates.join(name).join("tests");
+            std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
+        })
         .map(|e| e.expect("directory entry").path())
         .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("rs"))
         .filter_map(|p| {

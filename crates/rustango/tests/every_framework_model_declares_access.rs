@@ -23,6 +23,6 @@ fn every_framework_model_declares_its_table_access() {
         .collect();
     assert!(
         undeclared.is_empty(),
-        "add #[rustango(access = \"open\" | \"admin_only\" | \"never\")] to: {undeclared:?}"
+        "add #[rustango(access = \"open\" | \"admin_only\" | \"own_pages\" | \"never\")] to: {undeclared:?}"
     );
 }

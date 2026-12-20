@@ -412,6 +412,7 @@ Drei weitere Registrierungsmakros hängen sich in das Verhalten eines registrier
   einer Warnung übersprungen.) Unter `with_user_perms` braucht ein GET `{table}.view`
   und ein POST/PUT/PATCH/DELETE `{table}.change`; ergänze `perm = "publish"`, um
   `{table}.publish` zu verlangen.
+  [Weiter unten](#eine-eigene-seite-im-admin-rahmen): die Seite im Admin-Rahmen rendern.
 - **Queryset-Einschränkung** —
   `register_queryset_scope!("posts", hook)`, wobei `hook: fn(&Parts) -> Vec<Filter>`
   einschränkt, was eine Anfrage sehen kann (z. B. nur die Zeilen des aktuellen
@@ -440,6 +441,69 @@ Für gröbere, codename-basierte Zugriffskontrolle sperrt `Builder::with_user_pe
 jede Tabelle auf `{table}.view` / `.add` / `.change` / `.delete`: fehlendes `view`
 verbirgt das Modell und liefert angemeldeten Nutzern bei direkten Treffern 403 mit `{table}.view` (ohne Anmeldung 404), fehlendes `change` rendert es
 schreibgeschützt, und fehlendes `add` / `delete` entfernt diese Schaltflächen.
+
+### Eine eigene Seite im Admin-Rahmen
+
+Eine benutzerdefinierte View kann mit jeder Response antworten. Soll ihre Seite
+wie der Rest des Admins aussehen (Seitenleiste, Marke, Meldungen), hol dir
+`AdminViewCtx` aus dem Request und lass ihn die Seite rendern:
+
+```rust
+use axum::response::{IntoResponse, Response};
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode},
+};
+use rustango::admin::{AdminHtml, AdminPage, AdminViewCtx};
+use rustango::sql::Pool;
+
+async fn stats(_pool: Pool, req: Request<Body>) -> Response {
+    let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
+        return StatusCode::FORBIDDEN.into_response(); // not an admin request
+    };
+    let mut body = AdminHtml::text("42 posts, 3 drafts");
+    if ctx.holds("posts", "publish") {
+        body = body
+            .push(AdminHtml::trusted(r#"<form method="post" action=""#))
+            .push(AdminHtml::text(&ctx.url("/posts/publish-all")))
+            .push(AdminHtml::trusted(r#"">"#))
+            .push(ctx.csrf_input())
+            .push(AdminHtml::trusted(
+                "<button>Publish the drafts</button></form>",
+            ));
+    }
+    ctx.render(AdminPage::new("Post statistics", body))
+}
+
+rustango::register_admin_view!("posts", "stats", Method::GET, "Statistics", stats);
+```
+
+- **Wer hineindarf**, ändert sich nicht: Der Admin prüft zuerst den Login und den
+  Codename der View. Erst danach trägt der Request einen `AdminViewCtx`; überall
+  sonst liefert `from_extensions` `None`.
+- **`holds(table, codename)`** fragt die Rechteprüfung des Admins selbst. Ein
+  Superuser hat alles, und ein persönliches Verbot schlägt das Recht einer Rolle.
+  Das Ergebnis ist `false` für eine Tabelle, die dieser Admin nicht zeigt, und für
+  `add`, `change` und `delete` auf einer schreibgeschützten Tabelle. Prüfe es in
+  der View, die die Arbeit macht, noch einmal: Ein versteckter Button hindert
+  niemanden am Absenden.
+- **`AdminHtml`** hat zwei Eingänge. `text` escapt; nimm es für jeden Wert von
+  einem Benutzer oder aus der Datenbank. `trusted` schreibt Markup unverändert;
+  nimm es nur für eigenes Markup oder ein Template, das seine Werte escapt.
+- **`csrf_input()`** gehört in jedes Formular, das an den Admin sendet. Ein
+  Inline-`<script>` oder -`<style>` braucht unter einer strengen Content Security
+  Policy `nonce="{csp_nonce()}"`.
+- `AdminPage` kennt außerdem `with_subtitle`, `with_crumbs` (Links zu
+  übergeordneten Seiten, als `AdminCrumb::new(label, url)`) und `with_status`,
+  etwa 422 für ein Formular, das mit seinen Fehlern erneut erscheint.
+- **Nur Ihre Seiten.** Mit `#[rustango(access = "own_pages")]` am Modell hat der
+  Admin für die Tabelle weder Liste noch Formular, Löschen oder Sammelaktion,
+  auch nicht für Superuser. Ihre Views dürfen dann deren Pfade nutzen: `""` ist
+  die Seite, auf die die Seitenleiste verweist, `"new"` der Link zum Anlegen,
+  `"{id}"` eine Zeile. Die Codenamen gelten wie bisher.
+- **`read_only(table)`** sagt, ob der Admin dort für alle schreibgeschützt ist.
+  Fragen Sie das vor einem Schreibzugriff ab, der einen eigenen Codenamen
+  braucht, etwa `publish`.
 
 ---
 
