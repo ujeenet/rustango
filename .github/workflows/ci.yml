@@ -1855,6 +1855,7 @@ jobs:
           (binary(=rustango) & test(/^migrate::runner::tests::a_failed_table_probe_is_an_error$/)) |
           binary(=agent_grants_unique_tri) |
           binary(=mcp_resources_order_tri) |
+          binary(=mcp_add_skill_tools_tri) |
           binary(=admin_totp_replay_tri) |
           binary(=operator_console_totp_tri) |
           binary(=tenant_admin_tables_tri) |

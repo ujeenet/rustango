@@ -146,7 +146,11 @@ pub use server::{
 pub use temp::{TempConn, TempHost, TempModel, TempTableError};
 pub use vector::Vector;
 // Always-on: tri-dialect entry points + traits that don't pin on PG.
-#[cfg(any(all(feature = "signals", feature = "sso"), feature = "jobs-postgres"))]
+#[cfg(any(
+    all(feature = "signals", feature = "sso"),
+    feature = "jobs-postgres",
+    feature = "mcp"
+))]
 pub(crate) use executor::after_commit_on;
 #[cfg(feature = "_axum")]
 pub(crate) use executor::atomic_request;

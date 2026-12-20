@@ -739,7 +739,11 @@ use on::{on_pool, pool_exec, pool_rows};
 pub use on::{write_tx, PoolConn, PooledConn, ReusableExecutor, SqlExecutor, WriteTx};
 
 mod atomic;
-#[cfg(any(all(feature = "signals", feature = "sso"), feature = "jobs-postgres"))]
+#[cfg(any(
+    all(feature = "signals", feature = "sso"),
+    feature = "jobs-postgres",
+    feature = "mcp"
+))]
 pub(crate) use atomic::after_commit_on;
 #[cfg(feature = "_axum")]
 pub(crate) use atomic::atomic_request;
