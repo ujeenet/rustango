@@ -159,6 +159,7 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::humanize` | Humanize-Filter |
 | `rustango::i18n` | Übersetzungsschlüssel, die nicht in der Datenbank landen; fehlgeschlagenes Neuladen des Katalogs |
 | `rustango::jobs` | Hintergrund-Job-Queues |
+| `rustango::jobs::pg` | Datenbank-Job-Queue: Start, Fehler beim Abholen, eine Tabelle ohne ihre Spalte `context` |
 | `rustango::jti_store` | Der In-Memory-Speicher für JWT-Sperren ist voll |
 | `rustango::login` | Login-Drossel- und Sperrzustand, den ein Tenant-Purge nicht löschen konnte |
 | `rustango::logging` | Warnungen dieses Subsystems selbst |

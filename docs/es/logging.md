@@ -160,6 +160,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::humanize` | Filtros de humanize |
 | `rustango::i18n` | Claves de traducción que no se guardan en la base de datos, recargas del catálogo fallidas |
 | `rustango::jobs` | Colas de trabajos en segundo plano |
+| `rustango::jobs::pg` | Cola de trabajos en base de datos: arranque, errores al recoger, una tabla sin su columna `context` |
 | `rustango::jti_store` | El almacén en memoria de revocaciones JWT está lleno |
 | `rustango::login` | Estado de limitación y bloqueo de login que la purga de un tenant no pudo borrar |
 | `rustango::logging` | Avisos del propio subsistema |

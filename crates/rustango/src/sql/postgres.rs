@@ -84,6 +84,13 @@ impl Dialect for Postgres {
         "statement_timestamp()".to_owned()
     }
 
+    fn utc_now_plus_secs_sql(&self, secs: &str) -> String {
+        format!(
+            "({} + make_interval(secs => CAST({secs} AS double precision)))",
+            self.utc_now_sql()
+        )
+    }
+
     /// The first path schema that exists; never NULL.
     fn own_schema_sql(&self) -> Option<&'static str> {
         Some("SELECT current_schema()::text")

@@ -206,6 +206,9 @@ pub mod http;
 pub mod middleware;
 pub mod templates;
 
+/// The jittered pause before a retry.
+pub(crate) mod backoff;
+
 /// Lowercase-hex codec, no external deps. It sits outside
 /// [`crate::crypto::internal`] so always-on callers (pagination cursors,
 /// `row_to_json` binary arms) can use it without the crypto deps.

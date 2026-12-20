@@ -718,6 +718,10 @@ impl Dialect for MySql {
         "UTC_TIMESTAMP(6)".to_owned()
     }
 
+    fn utc_now_plus_secs_sql(&self, secs: &str) -> String {
+        format!("DATE_ADD({}, INTERVAL ({secs}) SECOND)", self.utc_now_sql())
+    }
+
     // CONVERT_TZ returns NULL for a named zone when the server's time
     // zone tables are not loaded.
     fn named_time_zone_sql(&self) -> Option<&'static str> {

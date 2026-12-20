@@ -988,6 +988,59 @@ mod b_a8613729 {
     }
 }
 
+// use rustango::sql::raw_query_rows;
+mod b_4496194d {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use rustango::sql::raw_query_rows;
+
+            let report = raw_query_rows("SELECT id, email FROM users", vec![], &pool).await?;
+            println!("{}", report.columns().join(","));   // the names, even when no row came back
+            for row in report.rows() {
+                println!("{:?}", row.get("email"));        // Some(String("ada@example.com"))
+                println!("{}", row.to_json());             // {"id":1,"email":"ada@example.com"}
+            }
+        };
+        Ok(())
+    }
+}
+
+// use rustango::sql::raw_insert_id;
+mod b_ce2c1d3c {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use rustango::sql::raw_insert_id;
+
+            let d = pool.dialect();
+            let sql = format!("INSERT INTO notes (body) VALUES ({})", d.placeholder(1));
+            let id = raw_insert_id(&sql, vec!["hello".into()], "id", &pool).await?;
+        };
+        Ok(())
+    }
+}
+
+// use rustango::core::funcs::{now, now_plus_secs};
+mod b_c120a07d {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use rustango::core::funcs::{now, now_plus_secs};
+            use rustango::core::Column as _;
+            use rustango::sql::UpdaterPool as _;
+
+            Job::objects()
+                .where_(Job::lease_until.lt_expr(now()))          // the old lease is over
+                .update()
+                .set_expr("lease_until", now_plus_secs(30_i64))   // mine for 30 seconds
+                .execute(&pool)
+                .await?;
+        };
+        Ok(())
+    }
+}
+
 // let mut comment = Comment::objects().find_or_fail(1, &pool).await?;
 mod b_4ef47962 {
     use crate::prelude::*;

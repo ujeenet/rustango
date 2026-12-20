@@ -65,9 +65,9 @@ use std::path::{Path, PathBuf};
 /// **This list may only shrink.** Entries are the documentation debt: 157
 /// Rust examples that nothing compiles or runs. Ordered worst-first.
 const UNBACKED: &[(&str, usize)] = &[
-    ("orm.md", 57),
     // `security.md` came off in #1443 — `admin_csrf_sqlite_live.rs`
     // backs its CSRF section, which is the claim that was wrong.
+    // `orm.md` is compiled fence by fence (`docs_compile_orm.rs`).
     ("serializers.md", 15),
     // `getting-started.md` came off with Step 14: `getting_started_blog/tests/auth_flow.rs`.
     ("urls.md", 10),

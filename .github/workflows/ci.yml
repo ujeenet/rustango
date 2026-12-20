@@ -1790,6 +1790,7 @@ jobs:
           binary(=atomic_sites_tri) |
           binary(=on_commit_tri) |
           binary(=atomic_options_tri) |
+          binary(=raw_helpers_tri) |
           binary(=atomic_request_tri) |
           binary(=atomic_request_tenant_tri) |
           binary(=executor_on_forms_tri) |
