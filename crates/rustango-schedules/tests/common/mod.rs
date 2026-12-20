@@ -68,7 +68,10 @@ pub async fn make_clocks_due(pool: &Pool) {
     for _ in 0..5 {
         match raw_execute_pool(&sql, binds.clone(), pool).await {
             Err(e) if e.to_string().contains("Deadlock") => continue,
-            done => return drop(done.unwrap()),
+            done => {
+                done.unwrap();
+                return;
+            }
         }
     }
     panic!("make_clocks_due: deadlocked five times");
