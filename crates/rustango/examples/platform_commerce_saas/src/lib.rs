@@ -11,9 +11,6 @@
 //! handler for and returns *without unlocking them*, stranding them
 //! where `pending_count()` cannot see them. Sharing one module is what
 //! makes "the same four types" structurally true rather than a comment.
-//!
-//! In this app it carries the tenant supervisor too, since the worker
-//! needs exactly the same per-tenant queue fan-out the server does.
 
 pub mod commerce;
 
@@ -24,3 +21,32 @@ pub type Db = rustango::sql::sqlx::Postgres;
 pub type Db = rustango::sql::sqlx::Sqlite;
 #[cfg(all(not(feature = "postgres"), not(feature = "sqlite"), feature = "mysql"))]
 pub type Db = rustango::sql::sqlx::MySql;
+
+/// Tenant pool sizing, from the environment.
+///
+/// In the library because the server and the standalone worker must size
+/// their pools the same way: a worker tier sized differently from the web
+/// tier is how a fleet exhausts a database while every process looks
+/// correctly configured. Twenty tenants at the default 16 connections,
+/// times two processes, is 640 against Postgres's default 100.
+#[must_use]
+pub fn pool_config_from_env() -> rustango::tenancy::TenantPoolsConfig {
+    fn var(name: &str) -> Option<u32> {
+        std::env::var(name).ok().and_then(|v| v.parse().ok())
+    }
+    let mut cfg = rustango::tenancy::TenantPoolsConfig::default();
+    if let Some(n) = var("TENANT_POOL_MAX_CONNECTIONS") {
+        cfg.database_pool_max_connections = n;
+    }
+    if let Some(n) = var("TENANT_POOL_MIN_CONNECTIONS") {
+        cfg.database_pool_min_connections = n;
+    }
+    if let Some(n) = var("TENANT_POOL_CACHE_MAX") {
+        cfg.max_cached_database_pools = n as usize;
+    }
+    // Schema mode (Postgres) caches its pools separately.
+    if let Some(n) = var("TENANT_POOL_SCOPED_CACHE_MAX") {
+        cfg.max_cached_scoped_pools = n as usize;
+    }
+    cfg
+}

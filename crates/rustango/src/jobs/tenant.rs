@@ -2,7 +2,9 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
+use std::future::Future;
 use std::num::NonZeroUsize;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +14,7 @@ use tokio::time::Instant;
 use super::pg::{self, QueueCore, TableShape, Worker};
 use super::{
     DeadLetterFn, Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobRegistry,
-    JobSink, PayloadCodec, Running, StopSignal,
+    JobSink, Origin, PayloadCodec, Running, StopSignal,
 };
 use crate::core::tenant::{Org, StorageMode, TenantSlug};
 use crate::sql::Pool;
@@ -39,6 +41,11 @@ const REGISTRY_TICK: Duration = Duration::from_secs(1);
 /// Probes at once, apart from the workers: a tenant that does not answer
 /// never holds a job's slot.
 const PROBES: usize = 4;
+/// Ready hooks at once, on slots of their own: one that hangs holds neither
+/// a probe nor a job's slot.
+const HOOKS: usize = 4;
+/// Bound on one run of a ready hook; its tenant's jobs wait that long.
+const HOOK_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long past the grace aborted jobs' rows may take to go back.
 const RELEASE_BOUND: Duration = Duration::from_millis(500);
 /// First wait between list reads that tenant faults ask for; it doubles.
@@ -79,6 +86,68 @@ impl std::fmt::Debug for JobTenant {
             .finish_non_exhaustive()
     }
 }
+
+/// A tenant with the [`TenantJobs`] whose workers run it: a run's origin,
+/// and what a ready hook gets.
+#[derive(Clone)]
+pub(crate) struct TenantRun {
+    tenant: JobTenant,
+    shared: Arc<Shared>,
+}
+
+impl TenantRun {
+    pub(crate) fn tenant(&self) -> &JobTenant {
+        &self.tenant
+    }
+
+    pub(crate) fn queue(&self) -> TenantQueue {
+        TenantQueue::of(&self.shared, &self.tenant)
+    }
+}
+
+/// A tenant whose job tables are ready: what [`TenantJobs::on_tenant_ready`]
+/// hands its hook. Use it inside the hook only: its pool may close after.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct TenantReady {
+    run: TenantRun,
+}
+
+impl TenantReady {
+    /// The tenant, with its pool.
+    #[must_use]
+    pub fn tenant(&self) -> &JobTenant {
+        &self.run.tenant
+    }
+
+    /// The tenant's pool, never the registry's.
+    #[must_use]
+    pub fn pool(&self) -> &Pool {
+        self.run.tenant.pool()
+    }
+
+    /// Queue a job for this tenant. Inside an `atomic` block on
+    /// [`Self::pool`] it joins the block, and a worker wakes after the commit.
+    ///
+    /// # Errors
+    /// As [`JobSink::enqueue`] on [`TenantJobs::on`].
+    pub async fn enqueue<T: Job>(&self, payload: &T, opts: Dispatch) -> Result<Enqueued, JobError> {
+        self.run.queue().enqueue(payload, opts).await
+    }
+}
+
+impl std::fmt::Debug for TenantReady {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TenantReady")
+            .field("tenant", self.tenant())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A hook of [`TenantJobs::on_tenant_ready`].
+type ReadyHook = Arc<
+    dyn Fn(TenantReady) -> Pin<Box<dyn Future<Output = Result<(), JobError>> + Send>> + Send + Sync,
+>;
 
 mod sealed {
     pub trait Sealed {
@@ -132,6 +201,7 @@ struct Config {
 struct Shared {
     core: QueueCore,
     dead_letter: Arc<Mutex<Option<DeadLetterFn>>>,
+    ready_hooks: std::sync::Mutex<Vec<ReadyHook>>,
     /// The running supervisor's wake channel: a dispatch here names its tenant.
     wake: std::sync::Mutex<Option<mpsc::UnboundedSender<i64>>>,
     /// Table shapes by tenant id and pool scope, shared by dispatch and workers.
@@ -159,6 +229,15 @@ impl Shared {
             .retain(|(id, _), _| *id != org_id);
     }
 
+    /// Whether a supervisor of these jobs runs now.
+    fn is_running(&self) -> bool {
+        self.wake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|w| !w.is_closed())
+    }
+
     fn wake(&self, org_id: i64) {
         if let Some(tx) = self
             .wake
@@ -177,8 +256,21 @@ impl Shared {
 struct Stats {
     probes: std::sync::atomic::AtomicU64,
     own_pools: std::sync::atomic::AtomicU64,
+    /// The most a probe was planned after a job's known due time, in µs.
+    planned_late: std::sync::atomic::AtomicU64,
     /// Each tenant's latest state name, by org id.
     phases: std::sync::Mutex<HashMap<i64, &'static str>>,
+}
+
+#[cfg(feature = "testkit")]
+impl Stats {
+    fn note_planned(&self, at: Instant, due: Instant) {
+        let late = at.saturating_duration_since(due).as_micros();
+        self.planned_late.fetch_max(
+            u64::try_from(late).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
 }
 
 /// What [`TenantJobs::probe_stats`] counted, for tests.
@@ -191,6 +283,8 @@ pub struct ProbeStats {
     pub probes: u64,
     /// Pools opened only for a probe: the tenant had no cached pool.
     pub own_pools: u64,
+    /// The most a probe was planned after a job's known due time.
+    pub planned_late: Duration,
 }
 
 /// Job workers for every active tenant, under one budget per process:
@@ -282,6 +376,7 @@ impl TenantJobs {
             shared: Arc::new(Shared {
                 core: QueueCore::default(),
                 dead_letter: Arc::default(),
+                ready_hooks: std::sync::Mutex::default(),
                 wake: std::sync::Mutex::new(None),
                 shapes: std::sync::Mutex::default(),
                 prefix: pg::worker_id_prefix(),
@@ -356,6 +451,54 @@ impl TenantJobs {
     {
         let boxed: DeadLetterFn = Arc::new(move |dl| Box::pin(callback(dl)));
         *self.shared.dead_letter.lock().await = Some(boxed);
+    }
+
+    /// Run `hook` for each tenant once its job tables are ready: at the first
+    /// probe that finds them, also for a tenant created or migrated while the
+    /// workers run. Use it to queue a tenant's first job, such as a clock.
+    /// Call it before [`Self::start`]; several hooks run in order.
+    ///
+    /// Make it idempotent: every process runs it, and it runs again when the
+    /// tenant comes back, moves to another database, or the workers restart.
+    /// Keep it short and dispatch a job for longer work; after 10 seconds it
+    /// is dropped and counts as failed.
+    ///
+    /// A hook that fails, panics or times out is logged and run again with
+    /// backoff (1 second up to 5 minutes), until it returns `Ok`. Meanwhile
+    /// the tenant's jobs still run, and other tenants never wait for it. Its
+    /// pool is the tenant's: nothing here writes the registry.
+    ///
+    /// ```no_run
+    /// # use rustango::jobs::{Dispatch, Job, JobError, TenantJobs, UniqueKey};
+    /// # #[derive(serde::Serialize, serde::Deserialize)]
+    /// # struct Clock;
+    /// # impl Job for Clock {
+    /// #     const NAME: &'static str = "clock";
+    /// #     async fn run(&self) -> Result<(), JobError> { Ok(()) }
+    /// # }
+    /// # fn demo(jobs: &TenantJobs) {
+    /// jobs.on_tenant_ready(|ready| async move {
+    ///     let once = Dispatch::now().unique(UniqueKey::new("clock")?);
+    ///     ready.enqueue(&Clock, once).await.map(drop)
+    /// });
+    /// # }
+    /// ```
+    pub fn on_tenant_ready<F, Fut>(&self, hook: F)
+    where
+        F: Fn(TenantReady) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), JobError>> + Send + 'static,
+    {
+        if self.shared.is_running() {
+            tracing::warn!(
+                target: "rustango::jobs::tenant",
+                "on_tenant_ready after start: the hook first runs at the next start"
+            );
+        }
+        self.shared
+            .ready_hooks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(Arc::new(move |ready| Box::pin(hook(ready))));
     }
 
     /// The queue of `tenant`, on its pool: a request's tenant, or a job's
@@ -466,6 +609,7 @@ impl TenantJobs {
         ProbeStats {
             probes: s.probes.load(Ordering::Relaxed),
             own_pools: s.own_pools.load(Ordering::Relaxed),
+            planned_late: Duration::from_micros(s.planned_late.load(Ordering::Relaxed)),
         }
     }
 }
@@ -507,6 +651,14 @@ impl std::fmt::Debug for TenantQueue {
 }
 
 impl TenantQueue {
+    fn of(shared: &Arc<Shared>, tenant: &JobTenant) -> Self {
+        Self {
+            shared: Arc::clone(shared),
+            pool: tenant.pool.clone(),
+            tenant: Some(tenant.slug.clone()),
+        }
+    }
+
     fn shape(&self) -> TableShape {
         let id = self.tenant.as_ref().map_or(0, |t| t.org_id);
         self.shared.shape(id, &self.pool)
@@ -634,6 +786,60 @@ struct TenantState {
     /// Due while it was probing: probe it when that probe ends.
     after_probe: bool,
     since: Instant,
+    ready: ReadyHooks,
+}
+
+/// A tenant's ready hooks that have not returned `Ok` yet.
+struct ReadyHooks {
+    /// Empty once all did, and while a turn holds them.
+    left: Vec<ReadyHook>,
+    backoff: Duration,
+    /// Not before this, after a failure.
+    retry_at: Option<Instant>,
+}
+
+impl ReadyHooks {
+    fn new(hooks: &[ReadyHook]) -> Self {
+        Self {
+            left: hooks.to_vec(),
+            backoff: Duration::ZERO,
+            retry_at: None,
+        }
+    }
+
+    /// The hooks a turn starting at `now` runs.
+    fn take_due(&mut self, now: Instant) -> Vec<ReadyHook> {
+        if self.retry_at.is_some_and(|at| at > now) {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.left)
+    }
+
+    /// Back from a turn: what is left of `run` after it ran or was put off.
+    fn put_back(&mut self, run: HookRun, now: Instant) {
+        // Not empty: the tenant's tables moved meanwhile, so every hook runs.
+        if run.left.is_empty() || !self.left.is_empty() {
+            return;
+        }
+        self.left = run.left;
+        if run.put_off {
+            self.backoff = grow(self.backoff, FAILING);
+            self.retry_at = Some(now + jitter(self.backoff));
+        }
+    }
+
+    /// When to run what is left; `None` with nothing left.
+    fn due(&self, now: Instant) -> Option<Instant> {
+        (!self.left.is_empty()).then(|| self.retry_at.unwrap_or(now))
+    }
+}
+
+/// A turn's ready hooks: [`Self::left`] shrinks as they return `Ok`.
+#[derive(Default)]
+struct HookRun {
+    left: Vec<ReadyHook>,
+    /// One failed, or every hook slot was taken: wait before the next try.
+    put_off: bool,
 }
 
 /// What puts right a login that may not use its job tables.
@@ -659,10 +865,14 @@ impl Fix {
 /// What one turn did.
 enum Outcome {
     Ran,
-    Idle(Option<Duration>),
+    /// No job is due; the time the next one is, when one is queued.
+    Idle(Option<Instant>),
     NotMigrated,
     Denied(String, Fix),
-    Failing { error: String, relist: bool },
+    Failing {
+        error: String,
+        relist: bool,
+    },
     Parked,
 }
 
@@ -698,6 +908,7 @@ struct TurnDone {
     generation: u64,
     outcome: Outcome,
     slots: Option<Slots>,
+    hooks: HookRun,
 }
 
 /// Reports a turn's end however it ends: an outcome, a panic, an abort.
@@ -707,6 +918,7 @@ struct TurnEnd {
     generation: u64,
     slots: Option<Slots>,
     outcome: Option<Outcome>,
+    hooks: HookRun,
 }
 
 impl Drop for TurnEnd {
@@ -720,6 +932,7 @@ impl Drop for TurnEnd {
             generation: self.generation,
             outcome,
             slots: self.slots.take(),
+            hooks: std::mem::take(&mut self.hooks),
         });
     }
 }
@@ -730,6 +943,8 @@ struct Supervisor<DB: TenantDb> {
     config: Config,
     global: Arc<Semaphore>,
     probes: Arc<Semaphore>,
+    hook_slots: Arc<Semaphore>,
+    ready_hooks: Vec<ReadyHook>,
     probe_freed: mpsc::UnboundedSender<(i64, u64)>,
     probe_freed_rx: Option<mpsc::UnboundedReceiver<(i64, u64)>>,
     tenants: HashMap<i64, TenantState>,
@@ -757,9 +972,16 @@ impl<DB: TenantDb> Supervisor<DB> {
     fn new(pools: Arc<TenantPools<DB>>, shared: Arc<Shared>, config: Config) -> Self {
         let (done_tx, done_rx) = mpsc::unbounded_channel();
         let (probe_freed, probe_freed_rx) = mpsc::unbounded_channel();
+        let ready_hooks = shared
+            .ready_hooks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         Self {
             pools,
             shared,
+            hook_slots: Arc::new(Semaphore::new(HOOKS)),
+            ready_hooks,
             global: Arc::new(Semaphore::new(config.workers.get())),
             probes: Arc::new(Semaphore::new(PROBES)),
             probe_freed,
@@ -907,6 +1129,10 @@ impl<DB: TenantDb> Supervisor<DB> {
                 generation: t.generation,
                 slots: Some(slots),
                 outcome: None,
+                hooks: HookRun {
+                    left: t.ready.take_due(now),
+                    put_off: false,
+                },
             };
             let turn = Turn {
                 pools: Arc::clone(&self.pools),
@@ -917,6 +1143,7 @@ impl<DB: TenantDb> Supervisor<DB> {
                 lease: lease.clone(),
                 stop: t.running.signal(),
                 global: Arc::clone(&self.global),
+                hook_slots: Arc::clone(&self.hook_slots),
             };
             t.running.spawn(lease, turn.run(end));
         }
@@ -942,6 +1169,7 @@ impl<DB: TenantDb> Supervisor<DB> {
             generation,
             outcome,
             slots,
+            hooks,
         } = done;
         // Free first: rescheduling below must find the tenant's slot back.
         drop(slots);
@@ -957,23 +1185,26 @@ impl<DB: TenantDb> Supervisor<DB> {
             }
             return;
         }
+        t.ready.put_back(hooks, now);
+        let mut job_due = None;
         let (phase, wait) = match outcome {
             Outcome::Ran => {
                 t.backoff = Duration::ZERO;
                 self.fault_relist_every = FAULT_RELIST_FIRST;
                 (Phase::Busy, Duration::ZERO)
             }
-            Outcome::Idle(due_in) => {
+            Outcome::Idle(due) => {
                 t.backoff = grow(t.backoff, (IDLE_FIRST, idle_max));
                 self.fault_relist_every = FAULT_RELIST_FIRST;
-                let wait = due_in.map_or(t.backoff, |d| d.min(t.backoff));
-                (Phase::Idle, wait)
+                job_due = due;
+                (Phase::Idle, t.backoff)
             }
             Outcome::NotMigrated => {
                 if t.phase != Phase::NotMigrated {
                     t.backoff = Duration::ZERO;
-                    // Its tables may come with other columns.
+                    // Its tables may come with other columns, and are new again.
                     self.shared.forget_shapes(org_id);
+                    t.ready = ReadyHooks::new(&self.ready_hooks);
                 }
                 t.backoff = grow(t.backoff, NOT_MIGRATED);
                 (Phase::NotMigrated, t.backoff)
@@ -1035,7 +1266,16 @@ impl<DB: TenantDb> Supervisor<DB> {
             );
             t.since = now;
         }
-        let at = now + jitter(wait);
+        // Jitter spreads the polls; a job's own due time is kept as it is.
+        let mut at = now + jitter(wait);
+        if let Some(due) = job_due {
+            at = at.min(due);
+            #[cfg(feature = "testkit")]
+            self.shared.stats.note_planned(at, due);
+        }
+        if matches!(phase, Phase::Idle | Phase::Busy) {
+            at = t.ready.due(now).map_or(at, |hook| at.min(hook));
+        }
         let saturated = std::mem::take(&mut t.saturated);
         self.schedule(org_id, at);
         if saturated {
@@ -1116,6 +1356,9 @@ impl<DB: TenantDb> Supervisor<DB> {
             let id = slug.org_id;
             keep.insert(id);
             if let Some(t) = self.tenants.get_mut(&id) {
+                if moved(&t.org, org) {
+                    t.ready = ReadyHooks::new(&self.ready_hooks);
+                }
                 // Edited in place (URL, schema, slug): the next turn resolves it.
                 t.org = org.clone();
                 t.slug = slug;
@@ -1142,6 +1385,7 @@ impl<DB: TenantDb> Supervisor<DB> {
                 probing: false,
                 after_probe: false,
                 since: Instant::now(),
+                ready: ReadyHooks::new(&self.ready_hooks),
             };
             self.tenants.insert(slug.org_id, state);
             // Spread the first probes after a start; a later tenant at once.
@@ -1251,6 +1495,13 @@ fn log_phase(t: &TenantState, phase: Phase) {
     }
 }
 
+/// Whether `new` keeps its tables somewhere else than `old`.
+fn moved(old: &Org, new: &Org) -> bool {
+    old.storage_mode != new.storage_mode
+        || old.database_url != new.database_url
+        || old.schema_name != new.schema_name
+}
+
 /// The next wait of a backoff within `(first, max)`.
 fn grow(current: Duration, (first, max): (Duration, Duration)) -> Duration {
     if current.is_zero() {
@@ -1286,12 +1537,59 @@ struct Turn<DB: TenantDb> {
     lease: Lease,
     stop: StopSignal,
     global: Arc<Semaphore>,
+    hook_slots: Arc<Semaphore>,
 }
 
 impl<DB: TenantDb> Turn<DB> {
     async fn run(self, mut end: TurnEnd) {
         let slots = end.slots.as_mut().expect("held until the end");
-        end.outcome = Some(self.work(slots).await);
+        end.outcome = Some(self.work(slots, &mut end.hooks).await);
+    }
+
+    fn tenant_run(&self, pool: &Pool) -> TenantRun {
+        TenantRun {
+            tenant: JobTenant::new(self.slug.clone(), pool.clone()),
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    /// Run this turn's ready hooks on `pool`. They give the probe slot back
+    /// first, and put themselves off rather than wait for a hook slot.
+    async fn run_hooks(&self, pool: &Pool, slots: &mut Slots, hooks: &mut HookRun) {
+        if hooks.left.is_empty() || self.stop.is_set() {
+            return;
+        }
+        let Ok(_slot) = self.hook_slots.try_acquire() else {
+            hooks.put_off = true;
+            return;
+        };
+        slots.probe = None;
+        let mut at = 0;
+        while let Some(hook) = hooks.left.get(at).cloned() {
+            let ready = TenantReady {
+                run: self.tenant_run(pool),
+            };
+            // Built inside the guard: the closure itself may panic too.
+            let run = crate::panic_guard::catch_unwind(async move { hook(ready).await });
+            let run = pg::run_scope(pool, Some(&self.slug), run);
+            let error = match tokio::time::timeout(HOOK_TIMEOUT, run).await {
+                Ok(Ok(Ok(()))) => {
+                    hooks.left.remove(at);
+                    continue;
+                }
+                Ok(Ok(Err(e))) => e.to_string(),
+                Ok(Err(panic)) => {
+                    format!("panicked: {}", crate::panic_guard::panic_message(&*panic))
+                }
+                Err(_) => format!("took over {HOOK_TIMEOUT:?}"),
+            };
+            tracing::warn!(
+                target: "rustango::jobs::tenant", slug = %self.slug.slug, org_id = self.slug.org_id,
+                error = %error, "tenant ready hook failed; it runs again with backoff"
+            );
+            hooks.put_off = true;
+            at += 1;
+        }
     }
 
     /// Only a schema tenant with its own role is mended by `ensure-tenant-roles`.
@@ -1314,7 +1612,7 @@ impl<DB: TenantDb> Turn<DB> {
         }
     }
 
-    async fn work(&self, slots: &mut Slots) -> Outcome {
+    async fn work(&self, slots: &mut Slots, hooks: &mut HookRun) -> Outcome {
         let bg =
             match tokio::time::timeout(STEP_TIMEOUT, self.pools.background_pool(&self.org)).await {
                 Ok(Ok(bg)) => bg,
@@ -1330,7 +1628,12 @@ impl<DB: TenantDb> Turn<DB> {
             }
         }
         let worker = self.worker(bg.pool());
-        let due = match tokio::time::timeout(STEP_TIMEOUT, pg::probe(bg.pool(), &worker)).await {
+        let due = match tokio::time::timeout(
+            STEP_TIMEOUT,
+            pg::probe(bg.pool(), &worker, &self.shared.core.unhandled),
+        )
+        .await
+        {
             Ok(Ok(due)) => due,
             Ok(Err(e)) => {
                 bg.close().await;
@@ -1364,9 +1667,12 @@ impl<DB: TenantDb> Turn<DB> {
                 return Outcome::Ran;
             }
         }
+        // An instant, not a wait: the hooks and the close below take time.
+        let next_job = due.wait().map(|wait| Instant::now() + wait);
+        self.run_hooks(bg.pool(), slots, hooks).await;
         if !due.is_due() {
             bg.close().await;
-            return Outcome::Idle(due.wait());
+            return Outcome::Idle(next_job);
         }
         // Work: hand the probe slot on, keep only a cached pool, then wait
         // for a worker slot.
@@ -1400,11 +1706,11 @@ impl<DB: TenantDb> Turn<DB> {
         let worker = self.worker(&pool);
         match pg::run_slice(
             &pool,
-            &self.shared.core.registry,
+            &self.shared.core,
             &self.shared.dead_letter,
             &worker,
             &self.stop,
-            &self.slug,
+            &Origin::Tenant(self.tenant_run(&pool)),
             (SLICE_JOBS, SLICE_TIME),
         )
         .await
@@ -1570,6 +1876,7 @@ mod tests {
                 _tenant: Arc::clone(&tenant).try_acquire_owned().unwrap(),
             }),
             outcome: None,
+            hooks: HookRun::default(),
         };
         let task = tokio::spawn(async move {
             let _end = end;

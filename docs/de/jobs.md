@@ -646,6 +646,39 @@ impl Job for ChargeCard {
 Ein Handler, der an `register_with` übergeben wird, bekommt den Payload und den
 `JobCtx`: `register_with(|job: T, ctx: JobCtx| async move { … })`.
 
+### Ein Job, der einen weiteren Job startet
+
+Manchmal endet ein Job, und ein zweiter muss beginnen, wie bei einem Läufer, der
+den Staffelstab übergibt. Der zweite Job ist ein *Folge-Job*. Reihe ihn mit
+`ctx.enqueue` ein:
+
+```rust
+use rustango::jobs::{Dispatch, JobCtx, JobRegistry as _};
+use std::time::Duration;
+
+queue
+    .register_with(|order: PayOrder, ctx: JobCtx| async move {
+        // ... take the payment, then:
+        let receipt = SendReceipt { order_id: order.order_id };
+        ctx.enqueue(&receipt, Dispatch::after(Duration::from_secs(60))).await?;
+        Ok(())
+    })
+    .await;
+queue.register::<SendReceipt>().await; // the follow-up needs a handler too
+```
+
+- Der Folge-Job geht in die Queue, aus der dieser Job kam. Auf dem Worker eines
+  Tenants geht er an denselben Tenant. Du musst die Queue nicht mitführen.
+- Das geht mit jeder eingebauten Queue. Ein Job-Typ ohne Handler wird dort mit
+  einem Fehler abgelehnt.
+- `ctx.pool()` ist die Datenbank dieser Queue (auf dem Worker eines Tenants die
+  des Tenants). Es ist eine `Option`: Die In-Memory-Queue hat keine Datenbank,
+  dort ist es `None`.
+- In einem `atomic`-Block auf `ctx.pool()` (einer Transaktion: alles wird
+  gespeichert oder nichts) wird der Folge-Job zusammen mit deinen anderen
+  Schreibvorgängen gespeichert. Vor dem Commit sieht ihn kein Worker. Der Block
+  braucht eine eigene Kopie des Kontexts, rufe also vorher `ctx.clone()` auf.
+
 ---
 
 ## Der Dead-Letter-Handler
@@ -802,6 +835,13 @@ eigenen Pool der Queue tritt `dispatch` dem Block bei: Der Job wird mit ihm
 zurückgerollt, und kein Worker wacht vor dem Commit auf. Halte den `TxGuard` des
 Blocks nicht über den Aufruf hinweg.
 
+**Ein Job, den dieser Prozess nicht kennt.** Während eines Deploys kann ein alter
+Worker auf einen Job treffen, den nur das neue Release hat. Er legt den Job sofort
+zurück, und der Job verliert keinen Versuch. Danach lässt der Worker diesen
+Job-Typ in Ruhe, damit ein Worker mit dem Handler ihn nehmen kann. Das Log nennt
+jeden solchen Typ einmal. Registrierst du den Handler später, nimmt dieser Worker
+den Typ wieder.
+
 **Abgestürzte Worker wiederherstellen.** Stirbt ein Worker mitten im Job, bleibt
 die Zeile gesperrt, bis ein Sweep sie freigibt. Eine gestartete Queue fegt ihren
 eigenen Pool beim `start` und danach alle `min(Schwelle, 60s)` und entsperrt Zeilen,
@@ -925,26 +965,24 @@ auf. Code, der ein `Org` hält, etwa ein geplanter Task, nutzt
 `jobs.for_org(&org, &pools).await?`; ein `Org`, das nicht aus der Registry
 gelesen wurde, wird abgelehnt.
 
-**In einem Job.** `ctx.tenant()` nennt den Tenant und seinen Pool. Halte das
-`TenantJobs`-Handle fest, um einen Folge-Job auf demselben Tenant zu dispatchen:
+**In einem Job.** `ctx.tenant()` nennt den Tenant und seinen Pool, und
+`ctx.enqueue` reiht einen Folge-Job für denselben Tenant ein:
 
 ```rust
 use rustango::core::Column as _;
-use rustango::jobs::{JobCtx, JobError, JobRegistry as _, JobSink as _};
+use rustango::jobs::{Dispatch, JobCtx, JobError, JobRegistry as _};
 use rustango::sql::FetcherPool as _;
 
-let handle = jobs.clone();
-jobs.register_with(move |job: CloseInvoice, ctx: JobCtx| {
-    let jobs = handle.clone();
-    async move {
-        let t = ctx.tenant().ok_or_else(|| JobError::Fatal("not a tenant job".into()))?;
-        let lines = InvoiceLine::objects()
-            .where_(InvoiceLine::invoice_id.eq(job.invoice_id))
-            .fetch(t.pool())
-            .await
-            .map_err(|e| JobError::Retryable(e.to_string()))?;
-        jobs.on(t).dispatch(&SendReceipt { lines: lines.len() }).await
-    }
+jobs.register_with(|job: CloseInvoice, ctx: JobCtx| async move {
+    let t = ctx.tenant().ok_or_else(|| JobError::Fatal("not a tenant job".into()))?;
+    let lines = InvoiceLine::objects()
+        .where_(InvoiceLine::invoice_id.eq(job.invoice_id))
+        .fetch(t.pool())
+        .await
+        .map_err(|e| JobError::Retryable(e.to_string()))?;
+    let receipt = SendReceipt { lines: lines.len() };
+    ctx.enqueue(&receipt, Dispatch::now()).await?;
+    Ok(())
 })
 .await;
 ```
@@ -955,6 +993,38 @@ nennt den Tenant eines toten Jobs. Beide tragen neben dem Slug die Registry-Id,
 so dass ein gelöschter Tenant und ein neuer mit demselben Slug unterscheidbar
 sind.
 
+### Ein erster Job für jeden Tenant
+
+`on_tenant_ready` führt deine Funktion (einen *Hook*) aus, sobald die Job-Tabellen
+eines Tenants bereit sind. Das ist der Moment, den ersten Job eines Tenants
+einzureihen. Ein Tenant, den du später anlegst, bekommt ihn auch, ohne Neustart:
+
+```rust
+use rustango::jobs::{Dispatch, UniqueKey};
+
+jobs.on_tenant_ready(|ready| async move {
+    // The key keeps it at one waiting job, however often the hook runs.
+    let once = Dispatch::now().unique(UniqueKey::new("nightly-report")?);
+    ready.enqueue(&NightlyReport, once).await?;
+    Ok(())
+});
+```
+
+Stell dir den Empfang eines Hotels vor: Jeder neue Gast kommt dort vorbei, auch
+der, der um Mitternacht anreist. Die Regeln:
+
+- Setze ihn vor `start`. Mehrere Hooks laufen in der Reihenfolge, in der du sie
+  hinzugefügt hast.
+- Er kann für einen Tenant mehrmals laufen: in jedem Prozess, nach einem Neustart
+  und wenn ein Tenant zurückkommt oder in eine andere Datenbank umzieht. Sorge
+  dafür, dass der zweite Lauf nicht schadet, wie oben der eindeutige Schlüssel.
+- Gibt er einen Fehler zurück, paniert er oder dauert er länger als 10 Sekunden,
+  steht das im Log, und er läuft erneut: nach 1 Sekunde, dann 2, 4 und so weiter
+  bis 5 Minuten. Die Jobs des Tenants laufen zwischen den Versuchen weiter, und
+  andere Tenants warten nie.
+- Er bekommt den Pool des Tenants, `ready.pool()`, nie den der Registry. Halte ihn
+  kurz und reihe für lange Arbeit einen Job ein.
+
 ### Wie Worker Tenants finden
 
 - Ein untätiger Tenant wird mit einem einfachen Lesezugriff abgefragt, auf
@@ -963,8 +1033,10 @@ sind.
   auf seinen gecachten Pool. Eine Abfrage verdrängt nie einen Request-Pool und
   legt nie eine SQLite-Datei an.
 - Die Wartezeit zwischen Abfragen eines untätigen Tenants verdoppelt sich von
-  1 s bis `idle_poll_max` (Standard 5 Minuten), mit ±10 % Jitter. Ein
-  verzögerter Job wird aufgenommen, wenn er fällig ist.
+  1 s bis `idle_poll_max` (Standard 5 Minuten), mit ±10 % Jitter (einer
+  kleinen zufälligen Verschiebung, damit nicht alle Tenants im selben Moment
+  gelesen werden). Ein verzögerter Job hat keinen Jitter: Sein Tenant wird genau
+  zur Zeit des Jobs abgefragt.
 - Ein Dispatch über `on` oder `for_org` in diesem Prozess weckt seinen Tenant
   sofort. Ein beschäftigter Tenant läuft eine Scheibe (8 Jobs oder 250 ms) und
   stellt sich dann hinten an.
@@ -1174,8 +1246,9 @@ handle.shutdown().await;
 `JobQueue` ergänzt `start()`, `shutdown()` und `pending_count()` (Jobs, die auf
 Aufnahme warten). Importiere den Trait, dessen Methode du aufrufst. `TenantJobs`
 ist eine `JobRegistry`, und `TenantJobs::on` liefert einen `JobSink`.
-`Job::run_with` bekommt einen `JobCtx` (`id`, `attempt`, `stopping`, und
-`tenant` bei Tenant-Workern). Beide Queues haben `on_dead_letter` und `shutdown_grace`.
+`Job::run_with` bekommt einen `JobCtx` (`id`, `attempt`, `stopping`, `enqueue`, `pool`, und
+`tenant` bei Tenant-Workern). `TenantJobs` hat auch `on_tenant_ready`.
+Beide Queues haben `on_dead_letter` und `shutdown_grace`.
 `DatabaseJobQueue` ergänzt `ensure_table`, `with_workers`, `new`,
 `poll_interval`, `heartbeat_interval`, `queue_name`, `reclaim_stuck_after`, `no_reclaim`,
 `reclaim_stuck_jobs` und `purge_failed_jobs`. `jobs::inmemory_from_settings(&settings.jobs)` baut eine

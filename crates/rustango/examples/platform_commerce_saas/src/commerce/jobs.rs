@@ -1,44 +1,31 @@
 //! Background jobs.
 //!
-//! **Twin file.** Identical in `platform_commerce_saas`. The single-
-//! tenant app registers one pool under the slug `__single__`; the SaaS
-//! app registers one per tenant. Nothing else differs, which is the
-//! point: the payload carries the routing key either way.
+//! **Twin file.** Identical in `platform_commerce_saas`. Only
+//! `job_pool.rs` differs: it answers "which pool does this run use?",
+//! from the tenant's worker in the SaaS app, from one registered pool in
+//! the single-tenant app.
 //!
 //! ## Why every job takes a `tenant` field
 //!
-//! `Job::run(&self)` receives **only the deserialized payload** — no
-//! pool, no tenant, no request context. Workers are `tokio::spawn`ed
-//! and inherit no task-local state. `docs/jobs.md` gets isolation from
-//! "the pool the queue was built on", but a handler cannot see that
-//! pool, and `register::<T>()` installs one handler shared by every
-//! queue in the process. So the payload carries a routing key and
-//! `run` resolves its pool first — the fallback the same doc names.
-//!
-//! Each job stamps the tenant it *believed* it was running for into
+//! A job's pool comes from its worker (`job_pool`), but the payload
+//! still names the tenant it was dispatched for. `job_pool::pool_of`
+//! compares the two, and each job stamps that name into
 //! `ShipmentEvent.tenant_slug`. After a soak, sweeping every tenant and
 //! asserting that no row names a different tenant is a direct
-//! cross-tenant-leak check on a pattern the framework forces on every
-//! multi-tenant app.
+//! cross-tenant-leak check.
 
-use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Arc, OnceLock, RwLock};
 
 use rustango::core::{Column as _, F};
-use rustango::jobs::{Job, JobError};
+use rustango::jobs::{Job, JobCtx, JobError, JobRegistry};
 use rustango::sql::{Auto, ForeignKey, Pool, UpdaterPool as _};
 use serde::{Deserialize, Serialize};
 use tracing::Instrument as _;
 
+use super::job_pool::pool_of;
 use super::models::{InventoryItem, ShipmentEvent};
 
 /// The slug the single-tenant app files everything under.
-///
-/// Unused in the SaaS twin, where every pool is keyed by a real tenant
-/// slug — but this file is byte-identical to `platform_commerce`'s on
-/// purpose, so the constant stays rather than the two drifting apart.
-#[allow(dead_code)]
 pub const SINGLE: &str = "__single__";
 
 /// Run a job body with its tenant published to the logging layer.
@@ -49,9 +36,8 @@ pub const SINGLE: &str = "__single__";
 /// per-task and `tokio::spawn` does not inherit it, which is exactly
 /// what a queue worker is. So a job got `tenant=-` on every line the
 /// framework emitted, and only the ones this file hand-annotated named
-/// a tenant at all. The framework's own docs mark this as out of scope
-/// (issues #1229 / #1223); the payload is the tenant context a job has,
-/// so this is where it becomes ambient.
+/// a tenant at all. The payload names the tenant, so this is where it
+/// becomes ambient.
 ///
 /// The span declares `tenant` as an empty field because `Span::record`
 /// only writes fields the metadata already declares — omit it and
@@ -71,64 +57,9 @@ where
     .await
 }
 
-/// Pools reachable from a job handler, by tenant slug.
-static POOLS: OnceLock<RwLock<HashMap<String, Pool>>> = OnceLock::new();
-
-fn registry() -> &'static RwLock<HashMap<String, Pool>> {
-    POOLS.get_or_init(|| RwLock::new(HashMap::new()))
-}
-
-/// Make a pool reachable from `run()`. Call once per tenant at boot,
-/// and again whenever a tenant is provisioned.
-pub fn register_pool(slug: &str, pool: Pool) {
-    tracing::info!(tenant = %slug, dialect = pool.dialect().name(), "job pool registered");
-    registry()
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(slug.to_owned(), pool);
-}
-
-/// Drop a tenant's pool when its queue is retired, returning it so the
-/// caller can close it.
-///
-/// Without this the map grows for the life of the process: a tenant
-/// deactivated at 09:00 still has a live pool holding connections at
-/// midnight, and if its database was dropped every one of them is
-/// broken. Unused in the single-tenant twin, which keeps this file
-/// byte-identical to the SaaS one.
-#[allow(dead_code)]
-pub fn unregister_pool(slug: &str) -> Option<Pool> {
-    let removed = registry()
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(slug);
-    if removed.is_some() {
-        tracing::info!(tenant = %slug, "job pool unregistered");
-    }
-    removed
-}
-
-/// Slugs currently registered — the worker's stranded-row detector
-/// reads this.
-pub fn registered_slugs() -> Vec<String> {
-    registry()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .keys()
-        .cloned()
-        .collect()
-}
-
-fn pool_for(slug: &str) -> Result<Pool, JobError> {
-    registry()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(slug)
-        .cloned()
-        // Fatal, not Retryable: an unregistered slug does not become
-        // registered by waiting, so retrying would burn all attempts
-        // and then dead-letter anyway, four backoffs later.
-        .ok_or_else(|| JobError::Fatal(format!("no pool registered for tenant `{slug}`")))
+/// `Job::run` is required, but the queues call `run_with`, which has the pool.
+fn run_needs_ctx() -> Result<(), JobError> {
+    Err(JobError::Fatal("the queue calls run_with".into()))
 }
 
 async fn record_event(
@@ -176,6 +107,10 @@ impl Job for OrderConfirmation {
     const NAME: &'static str = "commerce:order_confirmation";
 
     async fn run(&self) -> Result<(), JobError> {
+        run_needs_ctx()
+    }
+
+    async fn run_with(&self, ctx: &JobCtx) -> Result<(), JobError> {
         // `tenant` is on the span now, not repeated per line — which is
         // the point: everything logged inside, including the ORM's own
         // events, carries it without this file annotating anything.
@@ -184,7 +119,7 @@ impl Job for OrderConfirmation {
             // volumes DEBUG is thousands of lines a minute, which is why
             // it is off unless `RUST_LOG` asks for it.
             tracing::debug!(order = self.order_id, "confirming order");
-            let pool = pool_for(&self.tenant)?;
+            let pool = pool_of(&self.tenant, ctx)?;
             record_event(&pool, self.order_id, "confirmed", &self.tenant, None).await?;
             tracing::info!(order = self.order_id, "order confirmed");
             Ok(())
@@ -208,9 +143,13 @@ impl Job for InventoryReconciliation {
     const MAX_ATTEMPTS: u32 = 3;
 
     async fn run(&self) -> Result<(), JobError> {
+        run_needs_ctx()
+    }
+
+    async fn run_with(&self, ctx: &JobCtx) -> Result<(), JobError> {
         with_tenant(&self.tenant, Self::NAME, async {
             tracing::debug!(product = self.product_id, "reconciling inventory");
-            let pool = pool_for(&self.tenant)?;
+            let pool = pool_of(&self.tenant, ctx)?;
             // `F("on_hand") - 1` in the UPDATE, not a read-modify-write: the
             // decrement happens inside the statement, so two workers
             // reconciling the same product cannot both read 5 and both
@@ -248,7 +187,7 @@ impl Job for InventoryReconciliation {
 /// Fails on purpose, **deterministically**.
 ///
 /// `MAX_ATTEMPTS = 4` is one run plus three retries — a *total*
-/// ceiling, not a retry ceiling (#1410). Backoff is 1s, 2s, 4s.
+/// ceiling, not a retry ceiling. Backoff is 1s, 2s, 4s.
 ///
 /// The failure is a hash of the order id, not a random draw, so the
 /// harness can compute the expected dead-letter count exactly. A range
@@ -286,8 +225,12 @@ impl Job for FlakyPaymentCapture {
     const MAX_ATTEMPTS: u32 = 4;
 
     async fn run(&self) -> Result<(), JobError> {
+        run_needs_ctx()
+    }
+
+    async fn run_with(&self, ctx: &JobCtx) -> Result<(), JobError> {
         with_tenant(&self.tenant, Self::NAME, async {
-            let pool = pool_for(&self.tenant)?;
+            let pool = pool_of(&self.tenant, ctx)?;
             if Self::always_fails(self.order_id, self.fail_ratio_pct) {
                 // One line per *attempt*, so the 1s/2s/4s backoff
                 // sequence is visible in the log rather than only its
@@ -353,11 +296,8 @@ pub fn is_expected_failure(job_name: &str) -> bool {
 
 /// The dead-letter handler every queue in both apps installs.
 ///
-/// Shared so the single-tenant app, the SaaS supervisor and the worker
-/// binary cannot disagree about severity — they did, and the
-/// single-tenant in-process queue had no handler at all, so its dead
-/// letters fell through to the framework's generic
-/// "no callback configured" log.
+/// Shared so the single-tenant app, the SaaS server and the worker
+/// binary cannot disagree about severity.
 pub fn log_dead_letter(tenant: Option<&str>, dl: &rustango::jobs::JobDeadLetter) {
     let tenant = tenant.unwrap_or(SINGLE);
     if is_expected_failure(dl.name) {
@@ -375,8 +315,7 @@ pub fn log_dead_letter(tenant: Option<&str>, dl: &rustango::jobs::JobDeadLetter)
     }
 }
 
-/// Register every job type on a queue, and install the dead-letter
-/// handler.
+/// Register every job type on a queue.
 ///
 /// **All four, in every process that calls `start()`.** A database-queue
 /// worker that picks up a row whose `NAME` is not registered here logs
@@ -386,7 +325,7 @@ pub fn log_dead_letter(tenant: Option<&str>, dl: &rustango::jobs::JobDeadLetter)
 /// `pending_count()`. A web tier that only dispatches and a worker tier
 /// that only registers some types produces a queue that looks empty and
 /// drains nothing.
-pub async fn register_all<Q: rustango::jobs::JobQueue>(queue: &Arc<Q>) {
+pub async fn register_all<R: JobRegistry>(queue: &R) {
     queue.register::<OrderConfirmation>().await;
     queue.register::<InventoryReconciliation>().await;
     queue.register::<FlakyPaymentCapture>().await;

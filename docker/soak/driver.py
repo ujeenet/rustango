@@ -851,63 +851,81 @@ async def check_every_tenant_answers(client, name, base, info):
 
 
 async def check_supervisor_retires(client, name, base):
-    """The refresh loop removes queues, not just adds them.
+    """A deactivated tenant's workers stop, and start again with it.
 
-    It only ever added. A tenant that was deactivated or deleted kept
-    its two workers polling a database it no longer used, held its pool
-    against the server's connection limit and against the pool cache
-    cap, and was drained on every deploy.
+    A deactivated tenant produces no error: it just leaves the active
+    list. So the only way to see it is to queue a job for the tenant
+    while it is inactive and watch that nothing takes the job, then
+    reactivate it and watch the job run. The first step proves the
+    workers stopped; the last proves the job could run at all, so a
+    broken dispatch cannot pass as a stopped worker.
 
-    Nothing reported it: a deactivated tenant produces no error, it just
-    stops appearing in the registry query. So the only way to see the
-    behaviour is to *cause* the absence and watch the queue go.
-
-    Run last, on a tenant the other checks do not touch — t01/t02 carry
+    Run last, on a tenant the other checks do not touch -- t01/t02 carry
     the isolation checks and t19/t20 the custom hostnames.
     """
     victim = f"t{TENANTS - 2:02d}"
     observer = {"Host": tenant_host(1)}
+    title = "workers stop for a deactivated tenant"
+    jobs_url = f"{base}/_soak/tenants/{victim}/jobs"
+    active_url = f"{base}/_soak/tenants/{victim}/active"
 
-    before = await client.get(f"{base}/_soak/jobs", headers=observer)
-    if before.status_code != 200:
-        REPORT.add("supervisor retires a deactivated tenant", "—", "NOT-COVERED",
-                   f"could not read /_soak/jobs: {before.status_code}", name)
-        return
-    if victim not in before.json().get("queues", []):
-        REPORT.add("supervisor retires a deactivated tenant", "—", "NOT-COVERED",
-                   f"{victim} had no queue to retire", name)
-        return
+    async def pending():
+        r = await client.get(jobs_url, headers=observer)
+        return r.json().get("pending") if r.status_code == 200 else None
 
-    r = await client.post(f"{base}/_soak/tenants/{victim}/active",
-                          headers=observer, content="false")
+    async def wait_for(want, seconds):
+        """Poll until pending() satisfies want; return the last value."""
+        value = None
+        for _ in range(seconds):
+            value = await pending()
+            if value is not None and want(value):
+                return value
+            await asyncio.sleep(1)
+        return value
+
+    if await pending() is None:
+        REPORT.add(title, "—", "NOT-COVERED",
+                   f"could not read {victim}'s job count", name)
+        return
+    r = await client.post(active_url, headers=observer, content="false")
     if r.status_code != 200:
-        REPORT.add("supervisor retires a deactivated tenant", "—", "NOT-COVERED",
+        REPORT.add(title, "—", "NOT-COVERED",
                    f"could not deactivate {victim}: {r.status_code} {r.text[:160]}", name)
         return
 
-    # The refresh loop ticks every 15s; give it two plus slack rather
-    # than polling, which would say nothing useful about the latency.
-    await asyncio.sleep(40)
-    after = await client.get(f"{base}/_soak/jobs", headers=observer)
-    body = after.json() if after.status_code == 200 else {}
-    queues, pools = body.get("queues", []), body.get("pools", [])
+    # The worker set reads the org list at least every 10s and then
+    # gives running jobs 5s; wait past both before queueing the job.
+    await asyncio.sleep(20)
+    r = await client.post(jobs_url, headers=observer)
+    if r.status_code != 202:
+        REPORT.add(title, "—", "NOT-COVERED",
+                   f"could not queue a job for {victim}: {r.status_code} {r.text[:160]}", name)
+        await client.post(active_url, headers=observer, content="true")
+        return
+    # The job poll interval of an idle tenant is 5s; three of them is
+    # plenty for a live worker to take it.
+    await asyncio.sleep(15)
+    waiting = await pending()
+    if waiting is None:
+        REPORT.add(title, "—", "NOT-COVERED",
+                   f"could not read {victim}'s job count while deactivated", name)
+        await client.post(active_url, headers=observer, content="true")
+        return
+    if waiting == 0:
+        REPORT.add(title, "—", "FAIL",
+                   f"{victim} was deactivated 35s ago and its job still ran", name)
+        await client.post(active_url, headers=observer, content="true")
+        return
 
-    if victim in queues:
-        REPORT.add("supervisor retires a deactivated tenant", "—", "FAIL",
-                   f"{victim} was deactivated 40s ago and still has a running "
-                   f"queue: {queues}", name)
-    elif victim in pools:
-        REPORT.add("supervisor retires a deactivated tenant", "—", "FAIL",
-                   f"{victim}'s queue stopped but its pool is still registered — "
-                   f"the connections leak: {pools}", name)
+    await client.post(active_url, headers=observer, content="true")
+    left = await wait_for(lambda n: n == 0, 40)
+    if left == 0:
+        REPORT.add(title, "—", "PASS",
+                   f"{victim}: job waited while deactivated ({waiting} pending), "
+                   f"ran once active again", name)
     else:
-        REPORT.add("supervisor retires a deactivated tenant", "—", "PASS",
-                   f"{victim} left both the queue map and the pool registry", name)
-
-    # Put it back, so a second run of the driver starts from the same
-    # fleet state as the first.
-    await client.post(f"{base}/_soak/tenants/{victim}/active",
-                      headers=observer, content="true")
+        REPORT.add(title, "—", "FAIL",
+                   f"{victim}: job did not run after reactivation ({left} pending)", name)
 
 
 def report_uncoverable(live_single, live_saas):

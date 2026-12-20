@@ -4458,12 +4458,14 @@ async fn a_killed_lock_backend_stops_the_run_by_fencing(b: B) {
     let lock_backend = match b {
         B::Pg => {
             "SELECT pg_terminate_backend(pid) FROM pg_locks \
-             WHERE locktype = 'advisory' AND granted AND pid <> pg_backend_pid()"
+             WHERE locktype = 'advisory' AND granted AND pid <> pg_backend_pid() \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
         }
         _ => {
             "SELECT CAST(t.PROCESSLIST_ID AS SIGNED) FROM performance_schema.metadata_locks m \
              JOIN performance_schema.threads t ON t.THREAD_ID = m.OWNER_THREAD_ID \
-             WHERE m.OBJECT_TYPE = 'USER LEVEL LOCK' AND m.LOCK_STATUS = 'GRANTED'"
+             WHERE m.OBJECT_TYPE = 'USER LEVEL LOCK' AND m.LOCK_STATUS = 'GRANTED' \
+             AND t.PROCESSLIST_DB = DATABASE()"
         }
     };
     if b == B::Pg {
@@ -4520,7 +4522,8 @@ async fn a_lost_lock_stops_its_holder(b: B) {
     if b == B::Pg {
         raw_execute_pool(
             "SELECT pg_terminate_backend(pid) FROM pg_locks \
-             WHERE locktype = 'advisory' AND granted AND pid <> pg_backend_pid()",
+             WHERE locktype = 'advisory' AND granted AND pid <> pg_backend_pid() \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
             Vec::new(),
             &db.pool,
         )
@@ -4533,6 +4536,7 @@ async fn a_lost_lock_stops_its_holder(b: B) {
              JOIN performance_schema.threads t ON t.THREAD_ID = m.OWNER_THREAD_ID \
              JOIN performance_schema.variables_by_thread v ON v.THREAD_ID = t.THREAD_ID \
              WHERE m.OBJECT_TYPE = 'USER LEVEL LOCK' AND m.LOCK_STATUS = 'GRANTED' \
+             AND t.PROCESSLIST_DB = DATABASE() \
              AND v.VARIABLE_NAME = 'wait_timeout'",
             Vec::new(),
             &db.pool,

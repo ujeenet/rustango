@@ -795,7 +795,10 @@ async fn a_lost_lease_does_not_finish_the_new_holders_row(pool: &Pool) {
     q.shutdown().await;
 }
 
+/// A row this queue has no handler for goes straight back, unlocked and
+/// uncharged, and is not picked again; the jobs behind it run.
 async fn a_job_without_a_handler_spends_no_attempts(pool: &Pool) {
+    let tok = token(pool, "behind-orphan");
     let q = queue(pool, 1, Duration::from_secs(60)).await;
     // Enqueued by a producer whose worker runs elsewhere.
     PgJobQueue::with_workers(pool.clone(), 0)
@@ -803,20 +806,95 @@ async fn a_job_without_a_handler_spends_no_attempts(pool: &Pool) {
         .dispatch(&Orphan)
         .await
         .unwrap();
+    q.dispatch(&Tick { token: tok.clone() }).await.unwrap();
     q.start().await;
-    for _ in 0..2 {
-        // The pickup charges an attempt and the give-back refunds it a statement
-        // later, so wait for the refund, then check it stays refunded.
-        wait_row(pool, (0, true)).await;
-        for _ in 0..10 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            assert_eq!(the_row(pool).await, (0, true), "picked, not charged");
-        }
-        PgJobQueue::reclaim_stuck_jobs(pool, Duration::ZERO)
-            .await
-            .expect("reclaim");
+    wait_for("the job behind it", || counts(&tok).1 == 1).await;
+    wait_row(pool, (0, false)).await;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(the_row(pool).await, (0, false), "picked again");
     }
     q.shutdown().await;
+}
+
+/// Two names that differ only in case, which MySQL's collation compares as
+/// equal; a queue may know one and not the other.
+#[derive(Serialize, Deserialize)]
+struct Lower;
+#[derive(Serialize, Deserialize)]
+struct Upper;
+
+impl Job for Lower {
+    const NAME: &'static str = "tri1843:case";
+    async fn run(&self) -> Result<(), JobError> {
+        Ok(())
+    }
+}
+
+impl Job for Upper {
+    const NAME: &'static str = "tri1843:CASE";
+    async fn run(&self) -> Result<(), JobError> {
+        Ok(())
+    }
+}
+
+/// Rows handed back reach a queue with the handler at once, first run
+/// first, and this queue too once it registers one. Two unknown names on a
+/// named queue, so every bind of the pickup has its place.
+async fn a_job_without_a_handler_is_left_to_a_queue_with_one(pool: &Pool) {
+    let named = |workers| {
+        PgJobQueue::with_workers(pool.clone(), workers)
+            .queue_name("shared")
+            .poll_interval(Duration::from_millis(20))
+    };
+    let ran: Arc<Mutex<Vec<(&str, u32)>>> = Arc::default();
+    let note = |who: &'static str| {
+        let ran = ran.clone();
+        move |ctx: &JobCtx| ran.lock().unwrap().push((who, ctx.attempt()))
+    };
+    let producer = named(0).allow_unregistered_dispatch();
+    producer.dispatch(&Orphan).await.unwrap();
+    producer.dispatch(&Lower).await.unwrap();
+    let (old, new) = (named(1), named(1));
+    let seen = note("old:upper");
+    old.register_with(move |_: Upper, ctx: JobCtx| {
+        seen(&ctx);
+        async { Ok(()) }
+    })
+    .await;
+    old.start().await;
+    // Runs only after both unknown rows were picked and handed back.
+    producer.dispatch(&Upper).await.unwrap();
+    wait_for("the known job", || ran.lock().unwrap().len() == 1).await;
+    wait_row(pool, (0, false)).await;
+    // Now with both names left out: the same letters in another case still run.
+    producer.dispatch(&Upper).await.unwrap();
+    wait_for("the known job again", || ran.lock().unwrap().len() == 2).await;
+
+    let seen = note("new:orphan");
+    new.register_with(move |_: Orphan, ctx: JobCtx| {
+        seen(&ctx);
+        async { Ok(()) }
+    })
+    .await;
+    new.start().await;
+    wait_for("the queue with the handler", || {
+        ran.lock().unwrap().contains(&("new:orphan", 1))
+    })
+    .await;
+    let seen = note("old:lower");
+    old.register_with(move |_: Lower, ctx: JobCtx| {
+        seen(&ctx);
+        async { Ok(()) }
+    })
+    .await;
+    wait_for("the handler registered later", || {
+        ran.lock().unwrap().contains(&("old:lower", 1))
+    })
+    .await;
+    old.shutdown().await;
+    new.shutdown().await;
+    assert_eq!(job_rows(pool).await, 0);
 }
 
 /// A queue refuses a job type it has no handler for, unless it is a
@@ -1879,6 +1957,7 @@ tri_dialect_test! {
         a_reclaim_beside_heartbeats_does_not_fail,
         a_lost_lease_does_not_finish_the_new_holders_row,
         a_job_without_a_handler_spends_no_attempts,
+        a_job_without_a_handler_is_left_to_a_queue_with_one,
         an_unregistered_dispatch_is_refused_unless_allowed,
         a_lost_lease_fires_no_dead_letter,
         shutdown_releases_an_aborted_job,

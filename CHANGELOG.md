@@ -11,11 +11,20 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Performance
 
 - Typed fetches decode the model's columns by position when the SELECT writer put them first, and on PostgreSQL and MySQL check column types once per result set, not per cell (row decode about 2x faster on PostgreSQL, 1.8x on MySQL). Projections, raw SQL and wrapped selects still decode by name.
+- MySQL: the catalog lookups migrations make for one table (its indexes, foreign keys and columns) read only that table. Since 0.95.0 they read every table on the server, so with one database per tenant each new tenant slowed every migration.
+
+### Added
+
+- `JobCtx::enqueue` queues a follow-up where the job came from: the same queue, and on a tenant worker the same tenant. Inside an `atomic` block on `JobCtx::pool` it joins the block, and a worker wakes after the commit. `pool` is `None` on the in-memory queue.
+- `TenantJobs::on_tenant_ready` runs a hook for each tenant once its job tables are ready, also for one created while the workers run. A failing hook is retried with backoff and holds up no other tenant.
 
 ### Fixed
 
+- Engine v2 fills each tenant's content types and permission codenames after its migrations, as engine v1 does; before, `GenericForeignKey::for_target` failed in a new tenant. `seed-permissions` now also adds missing content types.
 - `dbmigrate make` works when a model adds a foreign key to another column of a framework table the project already points at; it declares just the new column. Before, it failed with "already exists".
 - Engine v1 on PostgreSQL and SQLite no longer skips a new index whose name another index already holds; the migration fails naming it, as on MySQL.
+- A database job queue hands a job it has no handler for back at once, with no attempt spent, and leaves that job type to other workers. Before, the row stayed locked for five minutes at a time.
+- `TenantJobs` runs a delayed job when it is due. Before, the jitter on every wait could start it up to 10 % of the wait late.
 
 ### Documentation
 

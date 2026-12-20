@@ -181,7 +181,7 @@ Die beiden Cache-Verben brauchen das `cache`-Feature; ohne es fehlen sie in `--h
 | `create-role` / `adopt-role` / `assign-role` / `revoke-role` / `list-roles` | Rollen |
 | `grant-perm` / `revoke-perm` | Berechtigungen per Codename |
 | `clear-builtin-grants [<slug>]` | Leert unter `GrantSource::replace` die Framework-Grant-Tabellen eines Tenants (ohne Slug auf einer einzelnen Datenbank) |
-| `seed-permissions [--slug <s>]` | Legt die Standard-Berechtigungszeilen an |
+| `seed-permissions [--slug <s>]` | Ergänzt fehlende Berechtigungs- und Content-Type-Zeilen in jedem Tenant; mehrfach ausführbar |
 | `create-api-key` | Stellt einen API-Key aus |
 | `revoke-passkey <slug> <username> [--credential <id>]` | Löscht einen Passkey eines Tenant-Benutzers oder alle (Feature `passkey`) |
 

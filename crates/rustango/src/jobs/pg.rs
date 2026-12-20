@@ -113,8 +113,8 @@ use tokio::sync::{Mutex, Notify};
 use super::sealed::{Aad, Stored};
 use super::{
     DeadLetterFn, Dispatch, Enqueued, HandlerRegistry, Job, JobCtx, JobDeadLetter, JobError, JobId,
-    JobQueue, JobRegistry, JobSink, LeaseLoss, Next, Registered, Running, StopSignal, UniqueKey,
-    DEFAULT_SHUTDOWN_GRACE,
+    JobQueue, JobRegistry, JobSink, LeaseLoss, Next, Origin, Registered, Running, StopSignal,
+    Unhandled, UniqueKey, DEFAULT_SHUTDOWN_GRACE,
 };
 use crate::sql::{BootIndex, DialectKind, Pool};
 
@@ -149,12 +149,55 @@ pub struct PgJobQueue {
 
 /// A queue's handlers and the rows it claims, apart from the pool it runs
 /// on: a database queue has one pool, the tenant workers one per tenant.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct QueueCore {
     pub(crate) registry: Arc<Mutex<HandlerRegistry>>,
+    /// The registry's own set, read at each pickup without its lock.
+    pub(crate) unhandled: Arc<Unhandled>,
     pub(crate) queue_name: Option<Arc<str>>,
     /// [`PgJobQueue::allow_unregistered_dispatch`].
     pub(crate) allow_unregistered: bool,
+}
+
+impl Default for QueueCore {
+    fn default() -> Self {
+        let registry = HandlerRegistry::default();
+        Self {
+            unhandled: registry.unhandled.clone(),
+            registry: Arc::new(Mutex::new(registry)),
+            queue_name: None,
+            allow_unregistered: false,
+        }
+    }
+}
+
+/// The side of a database queue that takes jobs, shared with its runs.
+#[derive(Clone)]
+pub(crate) struct DbSink {
+    pool: Pool,
+    core: QueueCore,
+    shape: TableShape,
+    notify: Arc<Notify>,
+}
+
+impl DbSink {
+    pub(crate) fn pool(&self) -> &Pool {
+        &self.pool
+    }
+
+    /// Insert `payload` and wake a worker, after the commit inside a block.
+    pub(crate) async fn enqueue<T: Job>(
+        &self,
+        payload: &T,
+        opts: Dispatch,
+    ) -> Result<Enqueued, JobError> {
+        let notify = self.notify.clone();
+        self.core
+            .enqueue_on(&self.pool, &self.shape, payload, opts, None, move || {
+                notify.notify_one();
+            })
+            .await
+    }
 }
 
 /// [`PgJobQueue::reclaim_stuck_after`]'s default.
@@ -692,6 +735,15 @@ impl PgJobQueue {
         self
     }
 
+    fn sink(&self) -> DbSink {
+        DbSink {
+            pool: self.pool.clone(),
+            core: self.core.clone(),
+            shape: self.shape.clone(),
+            notify: self.notify.clone(),
+        }
+    }
+
     /// The `locked_by` of worker `n`.
     fn worker_id(&self, n: usize) -> String {
         format!("{}:w{n}", self.worker_id_prefix)
@@ -797,12 +849,7 @@ impl JobSink for PgJobQueue {
     /// As [`Self::dispatch`]. A unique key needs the `unique_key` column
     /// [`Self::ensure_table`] adds.
     async fn enqueue<T: Job>(&self, payload: &T, opts: Dispatch) -> Result<Enqueued, JobError> {
-        let notify = self.notify.clone();
-        self.core
-            .enqueue_on(&self.pool, &self.shape, payload, opts, None, move || {
-                notify.notify_one();
-            })
-            .await
+        self.sink().enqueue(payload, opts).await
     }
 
     /// Only a job no worker holds: queued, or waiting on a retry.
@@ -827,12 +874,11 @@ impl JobQueue for PgJobQueue {
             tracing::error!(target: "rustango::jobs::pg", "{}", problem.message);
         }
         let (mut run, stop) = Running::new();
+        let sink = Arc::new(self.sink());
         for n in 0..self.worker_count {
-            let pool = self.pool.clone();
-            let registry = self.core.registry.clone();
+            let sink = sink.clone();
             let dead_letter = self.dead_letter.clone();
             let stop = stop.clone();
-            let notify = self.notify.clone();
             let poll = self.poll_interval;
             let worker = Worker {
                 id: self.worker_id(n),
@@ -841,7 +887,7 @@ impl JobQueue for PgJobQueue {
                 queue_name: self.core.queue_name.clone(),
             };
             run.spawn(n, async move {
-                worker_loop(pool, registry, dead_letter, stop, notify, poll, worker).await;
+                worker_loop(sink, dead_letter, stop, poll, worker).await;
             });
         }
         if let Some(older_than) = self.reclaim_after {
@@ -1084,6 +1130,30 @@ async fn unique_holder(
         .map(|(id, at)| JobId::of_row(id, Some(at))))
 }
 
+/// The job names this process has no handler for, left out of a read of due
+/// rows. With none, the usual case, the SQL is as if this did not exist.
+pub(crate) struct Skip(pub(crate) Option<Arc<[String]>>);
+
+impl Skip {
+    fn names(&self) -> &[String] {
+        self.0.as_deref().unwrap_or_default()
+    }
+
+    /// The ` AND …` to append to a `WHERE`, its names bound from
+    /// placeholder `first` on. Compared exactly, as handlers are looked up:
+    /// MySQL's collation would also leave out a name that differs in case.
+    fn and(&self, d: &dyn crate::sql::Dialect, first: usize) -> String {
+        if self.names().is_empty() {
+            return String::new();
+        }
+        let same: Vec<String> = (first..)
+            .take(self.names().len())
+            .map(|n| d.exact_text_eq("name", &d.placeholder(n)))
+            .collect();
+        format!(" AND NOT ({})", same.join(" OR "))
+    }
+}
+
 /// When a pool's queue next has work, by [`next_due`].
 #[cfg(feature = "tenancy")]
 #[derive(Debug, Clone, Copy)]
@@ -1122,22 +1192,32 @@ impl Due {
 /// and its oldest lock. Plain reads, so MySQL takes no gap lock that would
 /// hold a dispatch insert, as a claim on an empty queue does.
 #[cfg(feature = "tenancy")]
-pub(crate) async fn next_due(pool: &Pool, queue: QueueFilter<'_>) -> Result<Due, JobError> {
+pub(crate) async fn next_due(
+    pool: &Pool,
+    queue: QueueFilter<'_>,
+    skip: &Skip,
+) -> Result<Due, JobError> {
     use crate::core::SqlValue;
     let d = pool.dialect();
+    let named = usize::from(queue.name().is_some());
     // Raw like every statement here: `rustango_jobs` is a bootstrap table with no model.
     let sql = format!(
         "SELECT {now} AS db_now, \
-         (SELECT MIN(run_at) FROM rustango_jobs WHERE locked_at IS NULL{q1}) AS next_run, \
+         (SELECT MIN(run_at) FROM rustango_jobs WHERE locked_at IS NULL{q1}{s1}) AS next_run, \
          (SELECT MIN(locked_at) FROM rustango_jobs WHERE locked_at IS NOT NULL{q2}) AS oldest_lock",
         now = d.utc_now_sql(),
         q1 = queue.and(&d.placeholder(1)),
-        q2 = queue.and(&d.placeholder(2)),
+        s1 = skip.and(d, 1 + named),
+        q2 = queue.and(&d.placeholder(1 + named + skip.names().len())),
     );
+    // In text order: the backends with `?` have no other.
     let binds = queue
         .name()
-        .map(|n| vec![SqlValue::String(n.to_owned()); 2])
-        .unwrap_or_default();
+        .into_iter()
+        .chain(skip.names().iter().map(String::as_str))
+        .chain(queue.name())
+        .map(|n| SqlValue::String(n.to_owned()))
+        .collect();
     let rows: Vec<(DateTime<Utc>, Option<DateTime<Utc>>, Option<DateTime<Utc>>)> =
         crate::sql::raw_query_pool(&sql, binds, pool)
             .await
@@ -1166,30 +1246,35 @@ pub(crate) struct Worker {
 }
 
 async fn worker_loop(
-    pool: Pool,
-    registry: Arc<Mutex<HandlerRegistry>>,
+    sink: Arc<DbSink>,
     dead_letter: Arc<Mutex<Option<DeadLetterFn>>>,
     mut stop: StopSignal,
-    notify: Arc<Notify>,
     poll_interval: Duration,
     worker: Worker,
 ) {
+    let DbSink {
+        pool, core, notify, ..
+    } = &*sink;
+    let origin = Origin::Database(sink.clone());
     while !stop.is_set() {
-        let picked = match worker.shape.get(&pool).await.and_then(|columns| {
+        let picked = match worker.shape.get(pool).await.and_then(|columns| {
             QueueFilter::of(worker.queue_name.as_deref(), columns)
                 .map(|queue| (columns, queue))
                 .map_err(|e| JobError::Queue(e.to_owned()))
         }) {
-            Ok((columns, queue)) => pick_one(&pool, &worker.id, columns.context, queue)
-                .await
-                .map_err(|e| JobError::Store(e.into())),
+            Ok((columns, queue)) => {
+                let skip = Skip(core.unhandled.skip());
+                pick_one(pool, &worker.id, columns.context, queue, &skip)
+                    .await
+                    .map_err(|e| JobError::Store(e.into()))
+            }
             Err(e) => Err(e),
         };
         match picked {
             // Stop fired during the pick: hand the row back unrun.
-            Ok(Some(row)) if stop.is_set() => unpick(&pool, &worker, row.id).await,
+            Ok(Some(row)) if stop.is_set() => unpick(pool, &worker, row.id).await,
             Ok(Some(row)) => {
-                run_one(&pool, &registry, &dead_letter, &worker, row, &stop, None).await;
+                run_one(pool, core, &dead_letter, &worker, row, &stop, &origin).await;
                 // Loop again immediately — there might be more.
             }
             Ok(None) => {
@@ -1213,11 +1298,15 @@ async fn worker_loop(
 
 /// `worker`'s rows on `pool`: its table shape and [`next_due`].
 #[cfg(feature = "tenancy")]
-pub(crate) async fn probe(pool: &Pool, worker: &Worker) -> Result<Due, JobError> {
+pub(crate) async fn probe(
+    pool: &Pool,
+    worker: &Worker,
+    unhandled: &Unhandled,
+) -> Result<Due, JobError> {
     let columns = worker.shape.get(pool).await?;
     let queue = QueueFilter::of(worker.queue_name.as_deref(), columns)
         .map_err(|e| JobError::Queue(e.to_owned()))?;
-    next_due(pool, queue).await
+    next_due(pool, queue, &Skip(unhandled.skip())).await
 }
 
 /// Unlock `worker`'s rows on `pool` locked longer than `older_than`.
@@ -1240,11 +1329,11 @@ pub(crate) async fn reclaim_for(
 #[cfg(feature = "tenancy")]
 pub(crate) async fn run_slice(
     pool: &Pool,
-    registry: &Arc<Mutex<HandlerRegistry>>,
+    core: &QueueCore,
     dead_letter: &Arc<Mutex<Option<DeadLetterFn>>>,
     worker: &Worker,
     stop: &StopSignal,
-    tenant: &crate::core::tenant::TenantSlug,
+    origin: &Origin,
     (max_jobs, budget): (usize, Duration),
 ) -> Result<usize, JobError> {
     let started = tokio::time::Instant::now();
@@ -1253,7 +1342,8 @@ pub(crate) async fn run_slice(
         .map_err(|e| JobError::Queue(e.to_owned()))?;
     let mut ran = 0;
     while ran < max_jobs && started.elapsed() < budget && !stop.is_set() {
-        let picked = pick_one(pool, &worker.id, columns.context, queue)
+        let skip = Skip(core.unhandled.skip());
+        let picked = pick_one(pool, &worker.id, columns.context, queue, &skip)
             .await
             .map_err(|e| JobError::Store(e.into()))?;
         match picked {
@@ -1263,7 +1353,7 @@ pub(crate) async fn run_slice(
                 break;
             }
             Some(row) => {
-                run_one(pool, registry, dead_letter, worker, row, stop, Some(tenant)).await;
+                run_one(pool, core, dead_letter, worker, row, stop, origin).await;
                 ran += 1;
             }
             None => break,
@@ -1377,12 +1467,16 @@ async fn pick_one(
     worker_id: &str,
     with_context: bool,
     queue: QueueFilter<'_>,
+    skip: &Skip,
 ) -> Result<Option<PickedJob>, sqlx::Error> {
     use crate::core::task_context::TaskContext;
     let now: DateTime<Utc> = local_now();
     // The lease starts on the database's clock, as the heartbeat and the
     // reclaim read it.
     let db_now = pool.dialect().utc_now_sql();
+    // Binds 1 and 2 are the worker and the time, then the queue's name.
+    let first = 3 + usize::from(queue.name().is_some());
+    let skipped = skip.and(pool.dialect(), first);
     let cols = if with_context {
         "id, name, payload, attempt, max_attempts, created_at, context"
     } else {
@@ -1395,7 +1489,7 @@ async fn pick_one(
             let sql = format!(
                 "WITH next AS (
                      SELECT id FROM rustango_jobs
-                      WHERE locked_at IS NULL AND run_at <= $2{q}
+                      WHERE locked_at IS NULL AND run_at <= $2{q}{skipped}
                       ORDER BY run_at, id
                       FOR UPDATE SKIP LOCKED
                       LIMIT 1
@@ -1408,6 +1502,9 @@ async fn pick_one(
             );
             let mut pick = crate::sql::audited::query(sql).bind(worker_id).bind(now);
             if let Some(name) = queue.name() {
+                pick = pick.bind(name);
+            }
+            for name in skip.names() {
                 pick = pick.bind(name);
             }
             let row = pick.fetch_optional(pg).await?;
@@ -1443,7 +1540,7 @@ async fn pick_one(
             // even though PG and SQLite accept both.
             let pick = format!(
                 "SELECT id FROM `rustango_jobs`
-                  WHERE locked_at IS NULL AND run_at <= ?{q}
+                  WHERE locked_at IS NULL AND run_at <= ?{q}{skipped}
                   ORDER BY run_at, id
                   LIMIT 1
                   FOR UPDATE SKIP LOCKED",
@@ -1451,6 +1548,9 @@ async fn pick_one(
             );
             let mut pick = crate::sql::audited::query_as(pick).bind(now);
             if let Some(name) = queue.name() {
+                pick = pick.bind(name);
+            }
+            for name in skip.names() {
                 pick = pick.bind(name);
             }
             let id_row: Option<(i64,)> = pick.fetch_optional(&mut *tx).await?;
@@ -1508,7 +1608,7 @@ async fn pick_one(
                     SET locked_at = {db_now}, locked_by = ?, attempt = attempt + 1
                   WHERE id = (
                       SELECT id FROM rustango_jobs
-                       WHERE locked_at IS NULL AND run_at <= ?{q}
+                       WHERE locked_at IS NULL AND run_at <= ?{q}{skipped}
                        ORDER BY run_at, id
                        LIMIT 1
                   )
@@ -1519,6 +1619,9 @@ async fn pick_one(
                 .bind(worker_id)
                 .bind(&now_str);
             if let Some(name) = queue.name() {
+                pick = pick.bind(name);
+            }
+            for name in skip.names() {
                 pick = pick.bind(name);
             }
             let row = pick.fetch_optional(&mut *tx).await?;
@@ -1564,24 +1667,24 @@ fn decode_context<T>(got: Result<Option<T>, sqlx::Error>) -> Option<T> {
     })
 }
 
-/// Run one claimed row. `tenant` is set on a tenant worker, whose `pool`
-/// is that tenant's.
+/// Run one claimed row of `origin`'s queue; on a tenant worker `pool` is
+/// that tenant's.
 async fn run_one(
     pool: &Pool,
-    registry: &Arc<Mutex<HandlerRegistry>>,
+    core: &QueueCore,
     dead_letter: &Arc<Mutex<Option<DeadLetterFn>>>,
     worker: &Worker,
     job: PickedJob,
     stop: &StopSignal,
-    tenant: Option<&RunTenant>,
+    origin: &Origin,
 ) {
-    let entry = registry.lock().await.lookup(&job.name);
+    let entry = core.registry.lock().await.lookup_or_skip(&job.name);
     let Some(entry) = entry else {
-        // This process cannot run it; the pickup must not spend an attempt.
-        tracing::warn!(target: "rustango::jobs::pg", job = %job.name, id = job.id, "no handler registered — leaving locked");
-        give_back_attempt(pool, worker, job.id).await;
+        // Another process may have the handler; the pickup spends no attempt.
+        unpick(pool, worker, job.id).await;
         return;
     };
+    let tenant = run_tenant(origin);
     // `attempt` already counts this run. Past the cap means earlier runs
     // died with their worker; running it again could crash the next one.
     // Rows queued by an older release may still hold 0.
@@ -1596,11 +1699,8 @@ async fn run_one(
     // The enqueuer's context, as `InMemoryJobQueue` does.
     // `attempt` already counts this run; the row outlives its retries.
     let (loss, lease) = LeaseLoss::new();
-    let ctx =
-        JobCtx::new(JobId::of_row(job.id, job.created_at), runs, stop.clone()).with_lease(lease);
-    #[cfg(feature = "tenancy")]
-    let ctx =
-        ctx.with_tenant(tenant.map(|t| super::tenant::JobTenant::new(t.clone(), pool.clone())));
+    let id = JobId::of_row(job.id, job.created_at);
+    let ctx = JobCtx::new(id, runs, stop.clone(), origin.clone()).with_lease(lease);
     // The stored context outside, the running pool's scope inside: stored
     // alias names never override the tenant the job runs on.
     let stored = Stored::Row {
@@ -1635,6 +1735,15 @@ type RunTenant = crate::core::tenant::TenantSlug;
 #[cfg(not(feature = "tenancy"))]
 type RunTenant = std::convert::Infallible;
 
+/// The tenant `origin`'s workers run for.
+fn run_tenant(origin: &Origin) -> Option<&RunTenant> {
+    match origin {
+        #[cfg(feature = "tenancy")]
+        Origin::Tenant(run) => Some(run.tenant().slug()),
+        Origin::Memory(_) | Origin::Database(_) => None,
+    }
+}
+
 /// The org id a sealed payload of this run is bound to.
 fn org_id(tenant: Option<&RunTenant>) -> Option<i64> {
     #[cfg(feature = "tenancy")]
@@ -1645,7 +1754,7 @@ fn org_id(tenant: Option<&RunTenant>) -> Option<i64> {
 
 /// The innermost scope of a run on `pool`: its tenant's (audit and alias
 /// names), else a tagged pool's alias names, else none.
-async fn run_scope<F: std::future::Future>(
+pub(crate) async fn run_scope<F: std::future::Future>(
     pool: &Pool,
     tenant: Option<&RunTenant>,
     fut: F,
@@ -1733,24 +1842,6 @@ async fn heartbeat(pool: &Pool, worker_id: &str, id: i64) -> bool {
             true
         }
     }
-}
-
-/// Undo the pickup's `attempt + 1`, keeping the lock.
-async fn give_back_attempt(pool: &Pool, worker: &Worker, id: i64) {
-    use crate::core::SqlValue;
-    let d = pool.dialect();
-    let sql = format!(
-        "UPDATE rustango_jobs SET attempt = attempt - 1 WHERE id = {} AND locked_by = {}",
-        d.placeholder(1),
-        d.placeholder(2),
-    );
-    let binds = vec![SqlValue::I64(id), SqlValue::String(worker.id.clone())];
-    log_finish(
-        "attempt give-back",
-        id,
-        worker,
-        crate::sql::raw_execute_pool(&sql, binds, pool).await,
-    );
 }
 
 /// Unlock every row `worker_id` still holds.
@@ -2358,7 +2449,7 @@ mod tests {
         let reclaim = || PgJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(3));
         {
             let _slow = skew_clock(-hour);
-            let job = pick_one(&pool, "w", false, QueueFilter::All)
+            let job = pick_one(&pool, "w", false, QueueFilter::All, &Skip(None))
                 .await
                 .expect("pick");
             assert!(job.is_some(), "picked");
@@ -2396,7 +2487,7 @@ mod tests {
         .await
         .expect("insert");
         for round in 0..20 {
-            let job = pick_one(&pool, "w", false, QueueFilter::All)
+            let job = pick_one(&pool, "w", false, QueueFilter::All, &Skip(None))
                 .await
                 .expect("pick");
             assert!(job.is_some(), "round {round}: picked");

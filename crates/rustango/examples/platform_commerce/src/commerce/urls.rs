@@ -410,6 +410,5 @@ async fn soak_jobs(State(st): State<AppState>) -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "pending": st.queue.pending_count().await,
         "registered": jobs::registered_job_names(),
-        "pools": jobs::registered_slugs(),
-    }))
+            }))
 }

@@ -75,16 +75,16 @@ x-app-env: &app-env
   TENANT_POOL_SCOPED_CACHE_MAX: "8"
   # Unlocks `POST /_soak/tenants/{slug}/active`, which is the only way
   # to make a tenant *stop* being active — and therefore the only way to
-  # observe the supervisor retiring its queue. Off by default in the
+  # observe a deactivated tenant's workers stopping. Off by default in the
   # app; an example does not mount a tenant-deactivating endpoint just
   # because a harness finds it convenient.
   SOAK_ALLOW_TENANT_MUTATION: "1"
   SOAK_FAIL_RATIO_PCT: "${SOAK_FAIL_RATIO_PCT:-2}"
-  # INFO is the default and tells the story: what each instance is, which
-  # tenant queues started, every order queued and every job completed.
+  # INFO is the default and tells the story: what each instance is,
+  # every order queued and every job completed.
   #
   # For the per-attempt detail — each retry of an injected failure, each
-  # storefront render, each supervisor tick — turn the apps up:
+  # storefront render — turn the apps up:
   #
   #   RUST_LOG='info,platform_commerce=debug,platform_commerce_saas=debug' \
   #     docker compose -f docker/soak/docker-compose.yml up -d
