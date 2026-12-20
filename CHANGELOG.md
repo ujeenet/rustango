@@ -26,7 +26,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Added
 
 - `TenantJobs::queue(QueueLimits::new(QueueName))` runs named queues per tenant, each with its own per-tenant places and worker cap; `TenantQueue::queue(name)` dispatches there, and follow-ups stay in it.
-- Job limits over every process: `TenantJobs::per_tenant_cluster(n)` and `Dispatch::limit(JobLimit)`, counted from running rows and claimed through the tenant's `rustango_job_gate`. `DatabaseJobQueue` and `InMemoryJobQueue` honour limits too.
+- Job limits over every process: `TenantJobs::per_tenant_cluster(n)` and `Dispatch::limit(JobLimit)`, counted from running rows and claimed through the tenant's `rustango_job_gate`. `DatabaseJobQueue` and `InMemoryJobQueue` honour limits too. A limited job is not starved by a free backlog, a dead pod's seat is freed in any queue, and an idle poll of a table without limited rows costs one statement, as before.
 - `RetryPolicy` takes a random part of up to half off each backoff, so clients that failed together do not retry together.
 - `AzureConfig::sas(account_url, token, container)` signs every Azure Blob call with a SAS token. The URL must be `https`, `Debug` hides the token, and presigned URLs are refused, as they would hand out the app's own SAS.
 - `Storage::list(prefix, after, limit)` pages through files on `LocalStorage`, `InMemoryStorage`, `S3Storage` (ListObjectsV2) and `AzureBlobStorage` (List Blobs); a backend an app writes answers that it cannot list. `ObjectMeta` gains `etag`, `last_modified` and the object's own `metadata`.

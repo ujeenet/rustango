@@ -64,6 +64,15 @@ pub(crate) mod tenant;
 #[cfg(all(feature = "jobs-postgres", feature = "tenancy", feature = "testkit"))]
 #[doc(hidden)]
 pub use tenant::ProbeStats;
+
+/// Pause points for race tests, built only with `_failpoints`.
+#[cfg(all(
+    feature = "jobs-postgres",
+    feature = "tenancy",
+    feature = "_failpoints"
+))]
+#[doc(hidden)]
+pub mod failpoint;
 #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
 pub use tenant::{
     JobTenant, QueueLimits, TenantBound, TenantJobs, TenantQueue, TenantReady, TenantWorkers,
@@ -101,8 +110,15 @@ pub enum JobError {
     /// A table the database queue needs is missing.
     #[error("job table `{table}` does not exist; run `migrate` or call PgJobQueue::ensure_table")]
     TableMissing {
-        /// `rustango_jobs` or `rustango_jobs_failed`.
+        /// `rustango_jobs`, `rustango_jobs_failed` or `rustango_job_gate`.
         table: &'static str,
+    },
+    /// A queue name or a job limit the caller built is not valid.
+    #[error("invalid {what}: {reason}")]
+    Invalid {
+        /// `queue name`, `limit key` or `job limit`.
+        what: &'static str,
+        reason: String,
     },
     /// The database queue's own read or write failed.
     #[error("job store: {0}")]
@@ -315,15 +331,18 @@ impl QueueName {
     pub const MAX_CHARS: usize = 64;
 
     /// # Errors
-    /// [`JobError::Queue`] for an empty name, a longer one, or another character.
+    /// [`JobError::Invalid`] for an empty name, a longer one, or another character.
     pub fn new(name: impl Into<String>) -> Result<Self, JobError> {
         let name = name.into();
         let allowed = |c: char| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.' | ':');
         if name.is_empty() || name.len() > Self::MAX_CHARS || !name.chars().all(allowed) {
-            return Err(JobError::Queue(format!(
-                "a queue name needs 1 to {} of a-z, 0-9, `_`, `-`, `.`, `:`; got {name:?}",
-                Self::MAX_CHARS
-            )));
+            return Err(JobError::Invalid {
+                what: "queue name",
+                reason: format!(
+                    "it needs 1 to {} of a-z, 0-9, `_`, `-`, `.`, `:`; got {name:?}",
+                    Self::MAX_CHARS
+                ),
+            });
         }
         Ok(Self(name.into()))
     }
@@ -361,16 +380,18 @@ impl JobLimit {
     pub const MAX: u32 = i32::MAX as u32;
 
     /// # Errors
-    /// [`JobError::Queue`] for a key [`UniqueKey::new`] refuses, or a `max`
+    /// [`JobError::Invalid`] for a key [`UniqueKey::new`] refuses, or a `max`
     /// over [`Self::MAX`].
     pub fn new(key: impl Into<String>, max: std::num::NonZeroU32) -> Result<Self, JobError> {
-        let key = UniqueKey::new(key)
-            .map_err(|e| JobError::Queue(e.to_string().replace("unique key", "limit key")))?;
+        let key = UniqueKey::new(key).map_err(|e| JobError::Invalid {
+            what: "limit key",
+            reason: e.to_string().replace("unique key", "limit key"),
+        })?;
         if max.get() > Self::MAX {
-            return Err(JobError::Queue(format!(
-                "a job limit is at most {}, got {max}",
-                Self::MAX
-            )));
+            return Err(JobError::Invalid {
+                what: "job limit",
+                reason: format!("it is at most {}, got {max}", Self::MAX),
+            });
         }
         Ok(Self { key: key.0, max })
     }
@@ -913,6 +934,10 @@ struct Ledger {
     unique: HashMap<(&'static str, UniqueKey), JobId>,
     /// Running jobs by [`JobLimit`] key.
     limited: HashMap<Arc<str>, u32>,
+    /// Jobs waiting for a seat, by key, in arrival order.
+    waiting: HashMap<Arc<str>, std::collections::VecDeque<JobEnvelope>>,
+    /// The queue's channel: a freed seat sends its key's next job.
+    wake: Option<mpsc::UnboundedSender<JobEnvelope>>,
 }
 
 /// What [`Ledger::start`] found.
@@ -981,30 +1006,50 @@ impl Ledger {
         Start::Run
     }
 
-    /// A running job's seat under its limit is free again.
-    fn stop_running(limited: &mut HashMap<Arc<str>, u32>, j: &mut Live) {
-        if !std::mem::take(&mut j.running) {
-            return;
+    /// Park `job` until a seat of its full limit frees.
+    fn wait_for_seat(&mut self, job: JobEnvelope) {
+        if let Some(limit) = &job.limit {
+            let key = Arc::clone(&limit.key);
+            self.waiting.entry(key).or_default().push_back(job);
         }
-        if let Some(limit) = &j.limit {
-            if let Some(n) = limited.get_mut(&limit.key) {
-                *n = n.saturating_sub(1);
-                if *n == 0 {
-                    limited.remove(&limit.key);
-                }
+    }
+
+    /// A running job's seat under its limit is free again: its key's next
+    /// waiting job goes back on the queue.
+    fn stop_running(&mut self, limit: Option<&JobLimit>) {
+        let Some(limit) = limit else {
+            return;
+        };
+        if let Some(n) = self.limited.get_mut(&limit.key) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                self.limited.remove(&limit.key);
+            }
+        }
+        if let Some(waiting) = self.waiting.get_mut(&limit.key) {
+            if let (Some(job), Some(wake)) = (waiting.pop_front(), &self.wake) {
+                let _ = wake.send(job);
+            }
+            if waiting.is_empty() {
+                self.waiting.remove(&limit.key);
             }
         }
     }
 
     fn requeue(&mut self, id: &JobId) {
-        if let Some(j) = self.live.get_mut(id) {
-            Self::stop_running(&mut self.limited, j);
-        }
+        let freed = self
+            .live
+            .get_mut(id)
+            .filter(|j| std::mem::take(&mut j.running))
+            .and_then(|j| j.limit.clone());
+        self.stop_running(freed.as_ref());
     }
 
     fn finish(&mut self, id: &JobId) {
-        if let Some(mut j) = self.live.remove(id) {
-            Self::stop_running(&mut self.limited, &mut j);
+        if let Some(j) = self.live.remove(id) {
+            if j.running {
+                self.stop_running(j.limit.as_ref());
+            }
             if let Some(key) = j.unique {
                 self.unique.remove(&key);
             }
@@ -1397,7 +1442,10 @@ impl InMemoryJobQueue {
                 tx,
                 registry: Mutex::default(),
                 pending: Arc::default(),
-                ledger: SharedLedger::default(),
+                ledger: Arc::new(std::sync::Mutex::new(Ledger {
+                    wake: Some(tx.clone()),
+                    ..Ledger::default()
+                })),
             }),
             rx: Arc::new(Mutex::new(rx)),
             run: Mutex::new(None),
@@ -1731,17 +1779,20 @@ async fn worker_loop(w: InMemoryWorker) {
             continue;
         };
 
-        // Cancelled since the check above, or its limit is full: look again soon.
-        match lock(ledger).start(&envelope.id) {
-            Start::Run => {}
-            Start::Cancelled => {
-                current.lock().unwrap().take();
-                continue;
+        // Cancelled since the check above, or its limit is full: it waits
+        // in the ledger, under the same lock, until a seat frees.
+        let started = {
+            let mut ledger = lock(ledger);
+            let started = ledger.start(&envelope.id);
+            if matches!(started, Start::Full) {
+                ledger.wait_for_seat(envelope.clone());
             }
-            Start::Full => {
+            started
+        };
+        match started {
+            Start::Run => {}
+            Start::Cancelled | Start::Full => {
                 current.lock().unwrap().take();
-                let until = tokio::time::Instant::now() + LIMIT_RECHECK;
-                park(&retries, tx, stop.clone(), envelope, until);
                 continue;
             }
         }
@@ -1789,9 +1840,6 @@ async fn worker_loop(w: InMemoryWorker) {
         }
     }
 }
-
-/// How soon an in-memory job whose limit is full looks again.
-const LIMIT_RECHECK: Duration = Duration::from_millis(50);
 
 /// Hold `job` until `until`, then queue it. A shutdown queues it at once
 /// with `until` kept, so the next run parks it again (#1255).
@@ -3018,15 +3066,78 @@ mod tests {
         assert_eq!(MOST.load(Ordering::SeqCst), 2);
     }
 
+    /// A job waiting on a full limit starts the moment the seat frees, and
+    /// waiters start in the order they came.
+    #[tokio::test(start_paused = true)]
+    async fn in_memory_waiter_starts_when_the_seat_frees() {
+        static LOG: std::sync::Mutex<Vec<(u32, tokio::time::Instant, bool)>> =
+            std::sync::Mutex::new(Vec::new());
+        #[derive(Serialize, Deserialize)]
+        struct Seat(u32);
+        impl Job for Seat {
+            const NAME: &'static str = "test:seat";
+            async fn run(&self) -> Result<(), JobError> {
+                LOG.lock()
+                    .unwrap()
+                    .push((self.0, tokio::time::Instant::now(), true));
+                tokio::time::sleep(Duration::from_millis(1001)).await;
+                LOG.lock()
+                    .unwrap()
+                    .push((self.0, tokio::time::Instant::now(), false));
+                Ok(())
+            }
+        }
+        let q = InMemoryJobQueue::with_workers(4);
+        q.register::<Seat>().await;
+        q.start().await;
+        let limit = JobLimit::new("seat", std::num::NonZeroU32::MIN).unwrap();
+        for n in 0..4 {
+            q.enqueue(&Seat(n), Dispatch::now().limit(limit.clone()))
+                .await
+                .unwrap();
+        }
+        while q.pending_count().await > 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        q.shutdown().await;
+        let log = LOG.lock().unwrap().clone();
+        let order: Vec<u32> = log.iter().filter(|e| e.2).map(|e| e.0).collect();
+        assert_eq!(order, vec![0, 1, 2, 3], "{log:?}");
+        for pair in log.windows(2).filter(|w| !w[0].2 && w[1].2) {
+            assert_eq!(pair[0].1, pair[1].1, "a waiter started late: {log:?}");
+        }
+    }
+
     #[test]
     fn queue_names_are_one_plain_word() {
         assert!(QueueName::new("emails").is_ok());
         assert!(QueueName::new("a.b:c-d_1").is_ok());
         for bad in ["", "Emails", "a b", "é", &"x".repeat(65)] {
-            assert!(QueueName::new(bad).is_err(), "{bad:?}");
+            assert!(
+                matches!(
+                    QueueName::new(bad),
+                    Err(JobError::Invalid {
+                        what: "queue name",
+                        ..
+                    })
+                ),
+                "{bad:?}"
+            );
         }
         let max = JobLimit::MAX + 1;
-        assert!(JobLimit::new("k", std::num::NonZeroU32::new(max).unwrap()).is_err());
-        assert!(JobLimit::new(" k", std::num::NonZeroU32::MIN).is_err());
+        assert!(matches!(
+            JobLimit::new("k", std::num::NonZeroU32::new(max).unwrap()),
+            Err(JobError::Invalid {
+                what: "job limit",
+                ..
+            })
+        ));
+        assert!(matches!(
+            JobLimit::new(" k", std::num::NonZeroU32::MIN),
+            Err(JobError::Invalid {
+                what: "limit key",
+                ..
+            })
+        ));
     }
 }

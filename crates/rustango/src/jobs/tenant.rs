@@ -52,6 +52,8 @@ const RELEASE_BOUND: Duration = Duration::from_millis(500);
 const FAULT_RELIST_FIRST: Duration = Duration::from_secs(1);
 /// Backoff bounds of a tenant whose due jobs wait on a full limit.
 const LIMIT_FULL: (Duration, Duration) = (Duration::from_millis(250), Duration::from_secs(5));
+/// The wait after a busy gate: its holder's claim ends in milliseconds.
+const GATE_BUSY: Duration = Duration::from_millis(50);
 
 // ------------------------------------------------------------------ JobTenant
 
@@ -1119,6 +1121,8 @@ enum Outcome {
     LimitFull {
         local: bool,
     },
+    /// Another claim held the gate: try again soon, no backoff.
+    GateBusy,
 }
 
 /// A probe's slot; freeing it names its tenant's turn, so the supervisor
@@ -1542,6 +1546,7 @@ impl<DB: TenantDb> Supervisor<DB> {
                 }
                 (Phase::Blocked, t.backoff)
             }
+            Outcome::GateBusy => (Phase::Busy, GATE_BUSY),
         };
         if phase != t.phase {
             log_phase(t, phase);
@@ -1932,30 +1937,32 @@ impl<DB: TenantDb> Turn<DB> {
         let mut found = Vec::new();
         let mut blocked = false;
         for (lane, q) in due.queues.iter().enumerate() {
-            if q.free_due() {
-                let claim = if cluster.is_some() {
-                    gated
-                } else {
-                    Claim::plain(columns)
-                };
-                let at = q.next_free.unwrap_or_default();
-                found.push(Candidate { lane, at, claim });
-            } else if q.limited_due() && columns.can_limit() {
+            // A limited row with room goes through the gate, which takes
+            // free rows too by `run_at`: a free backlog never starves it.
+            let mut limited = None;
+            if q.limited_due() && columns.can_limit() {
                 let name = self.lanes[lane].name.as_ref().map(QueueName::as_str);
-                let Ok(queue) = QueueFilter::of(name, columns) else {
-                    continue;
-                };
-                let skip = pg::Skip(self.shared.core.unhandled.skip());
-                let (next, full) = pg::limited_due(pool, queue, &skip).await?;
-                match next.filter(|at| pg::due_now(Some(*at))) {
-                    Some(at) => found.push(Candidate {
-                        lane,
-                        at,
-                        claim: gated,
-                    }),
-                    None => blocked |= full,
+                if let Ok(queue) = QueueFilter::of(name, columns) {
+                    let skip = pg::Skip(self.shared.core.unhandled.skip());
+                    let (next, full) = pg::limited_due(pool, queue, &skip).await?;
+                    limited = next.filter(|at| pg::due_now(Some(*at)));
+                    blocked |= limited.is_none() && full && !q.free_due();
                 }
             }
+            let free = q.next_free.filter(|_| q.free_due());
+            let claim = if cluster.is_some() || limited.is_some() {
+                gated
+            } else {
+                Claim::plain(columns)
+            };
+            let at = match (free, limited) {
+                (Some(a), Some(b)) => a.min(b),
+                (a, b) => match a.or(b) {
+                    Some(at) => at,
+                    None => continue,
+                },
+            };
+            found.push(Candidate { lane, at, claim });
         }
         found.sort_by_key(|c| c.at);
         Ok((found, blocked))
@@ -2003,6 +2010,21 @@ impl<DB: TenantDb> Turn<DB> {
         };
         if let Some(older_than) = self.reclaim_after() {
             let mut reclaimed = None;
+            // A dead pod's seat in a queue no one here runs still counts.
+            if due.stale_seat(older_than) {
+                let reclaim = pg::reclaim_seats(bg.pool(), older_than, cluster.is_some());
+                match tokio::time::timeout(STEP_TIMEOUT, reclaim).await {
+                    Ok(Ok(n)) => *reclaimed.get_or_insert(0) += n,
+                    Ok(Err(e)) => {
+                        bg.close().await;
+                        return fault(e, self.fix());
+                    }
+                    Err(_) => {
+                        bg.close().await;
+                        return timed_out("unlocking the tenant's stuck jobs");
+                    }
+                }
+            }
             for lane in (0..self.lanes.len()).filter(|l| due.stale_lock(*l, older_than)) {
                 let worker = self.worker(bg.pool(), lane);
                 let reclaim = pg::reclaim_for(bg.pool(), &worker, older_than);
@@ -2113,6 +2135,10 @@ impl<DB: TenantDb> Turn<DB> {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pool.clone());
         let worker = self.worker(&pool, lane);
         let queue = self.lanes[lane].name.clone();
+        #[cfg(feature = "_failpoints")]
+        if matches!(claim, Claim::Gated { .. }) {
+            crate::jobs::failpoint::before_gated_claim().await;
+        }
         match pg::run_slice(
             &pool,
             &self.shared.core,
@@ -2127,6 +2153,7 @@ impl<DB: TenantDb> Turn<DB> {
         {
             Ok(slice) if slice.ran > 0 => Outcome::Ran,
             Ok(slice) if slice.blocked => Outcome::LimitFull { local: false },
+            Ok(slice) if slice.busy => Outcome::GateBusy,
             Ok(_) => Outcome::Idle(None),
             Err(e) => fault(e, self.fix()),
         }
