@@ -35,6 +35,8 @@ pub(crate) fn registrable() -> String {
     names.push("`Cli::tenant_jobs`");
     #[cfg(all(feature = "jobs", feature = "scheduler"))]
     names.push("`Cli::scheduler`");
+    #[cfg(feature = "tenancy")]
+    names.push("`Cli::tenant_tasks`");
     match names.as_slice() {
         [] => "a job queue (this build has none: enable `jobs`)".to_owned(),
         [one] => (*one).to_owned(),
@@ -51,7 +53,7 @@ pub struct JobsUnderTenancy;
 /// `Cli::scheduler` with `Cli::tenancy`: its `JobsInit` pool would be the registry's.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-#[error("Cli::scheduler would be handed the tenant registry's pool, which workers never write; under tenancy run scheduled work as a TenantJobs dispatch from your own task")]
+#[error("Cli::scheduler would be handed the tenant registry's pool, which workers never write; under tenancy start your own loop in Cli::tenant_tasks, or dispatch a TenantJobs job")]
 pub struct SchedulerUnderTenancy;
 
 /// `run-workers` takes no flags; `Some` is the usage text to print.

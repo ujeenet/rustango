@@ -467,7 +467,8 @@ Cli::new()
 
 `Cli::scheduler` is refused with `Cli::tenancy()` (`SchedulerUnderTenancy`): its
 pool would be the registry's. The scheduler's `every` ticks from each process's own start, so run one
-`run-workers` pod for it, or guard the task with `once_per_period`.
+`run-workers` pod for it, or guard the task with `once_per_period`. Under tenancy start your own loop in
+[`Cli::tenant_tasks`](tenancy.md#tenant-pools-in-a-background-task), which gets every tenant's pool.
 
 ### A dedicated worker process (production)
 

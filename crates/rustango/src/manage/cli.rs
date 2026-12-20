@@ -394,6 +394,9 @@ pub struct Cli {
     /// See [`Cli::tenant_jobs`].
     #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
     tenant_jobs: Option<crate::jobs::TenantJobs>,
+    /// See [`Cli::tenant_tasks`].
+    #[cfg(feature = "tenancy")]
+    tenant_tasks: Option<crate::server::TenantTasksFn>,
     /// See [`Cli::jobs`].
     #[cfg(feature = "jobs")]
     jobs: Option<super::app_services::BuildQueue>,
@@ -491,6 +494,8 @@ impl Cli {
             tenant_pools: None,
             #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
             tenant_jobs: None,
+            #[cfg(feature = "tenancy")]
+            tenant_tasks: None,
             #[cfg(feature = "jobs")]
             jobs: None,
             #[cfg(feature = "email")]
@@ -889,6 +894,46 @@ impl Cli {
     #[must_use]
     pub fn tenant_jobs(mut self, jobs: crate::jobs::TenantJobs) -> Self {
         self.tenant_jobs = Some(jobs);
+        self
+    }
+
+    /// Start the app's own background tasks with the server's tenant pools,
+    /// such as a loop that visits every tenant. `start` gets a
+    /// [`TenantPoolsHandle`](crate::tenancy::TenantPoolsHandle) once the
+    /// fleet is migrated and before the server answers; spawn the work and
+    /// return. An error stops the start.
+    ///
+    /// Called once in every `run-server` and every `run-workers` process:
+    /// guard work that only one of them may do with a lock. A second call
+    /// replaces the first. Needs [`Cli::tenancy`].
+    ///
+    /// ```no_run
+    /// # use rustango::manage::Cli;
+    /// # async fn tidy(_: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> { Ok(()) }
+    /// let cli = Cli::new().tenancy().tenant_tasks(|pools| async move {
+    ///     tokio::spawn(async move {
+    ///         let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+    ///         loop {
+    ///             tick.tick().await;
+    ///             let run = pools.for_each_tenant(|_org, pool| async move { tidy(&pool).await });
+    ///             match run.await {
+    ///                 Ok(sweep) => println!("tidied {}, failed {}", sweep.succeeded(), sweep.failed()),
+    ///                 Err(e) => eprintln!("no tenant list: {e}"),
+    ///             }
+    ///         }
+    ///     });
+    ///     Ok(())
+    /// });
+    /// # drop(cli);
+    /// ```
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn tenant_tasks<F, Fut>(mut self, start: F) -> Self
+    where
+        F: FnOnce(crate::tenancy::TenantPoolsHandle) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), CommandError>> + Send + 'static,
+    {
+        self.tenant_tasks = Some(Box::new(move |pools| Box::pin(start(pools))));
         self
     }
 
@@ -1746,7 +1791,8 @@ impl Cli {
         if let Some(cmd) = args.first().and_then(|v| self.command_set.get(v)).cloned() {
             crate::tenancy::boot_checks(&pools).await?;
             let ctx = self.command_context(pools.registry_pool());
-            return command::run_tenancy(&cmd, ctx, std::sync::Arc::new(pools), args[1..].to_vec())
+            let pools = crate::tenancy::TenantPoolsHandle::new(std::sync::Arc::new(pools));
+            return command::run_tenancy(&cmd, ctx, pools, args[1..].to_vec())
                 .await
                 .map_err(|e| -> Box<dyn std::error::Error> { e });
         }
@@ -2396,6 +2442,14 @@ impl Cli {
                         .tenancy(); a single-database app uses Cli::jobs"
                 .into());
         }
+        #[cfg(feature = "tenancy")]
+        if !self.tenancy && self.tenant_tasks.is_some() {
+            return Err(
+                "Cli::tenant_tasks gets the tenants' pools and needs .tenancy(); \
+                        a single-database app spawns its tasks in Cli::before_serve"
+                    .into(),
+            );
+        }
         // axum panics on a root nest; `[admin] url_prefix = "/"` reaches here as "".
         if let Some((path, _)) = self
             .nested
@@ -2430,6 +2484,8 @@ impl Cli {
             let tenant = self.tenant_jobs.is_some();
             #[cfg(not(all(feature = "tenancy", feature = "jobs-postgres")))]
             let tenant = false;
+            #[cfg(feature = "tenancy")]
+            let tenant = tenant || self.tenant_tasks.is_some();
             if !tenant && !services.as_ref().is_some_and(|s| s.has_workers()) {
                 return Err(WorkersError::NothingToRun {
                     register: super::workers::registrable(),
@@ -2782,6 +2838,9 @@ impl Cli {
         #[cfg(feature = "jobs-postgres")]
         if let Some(jobs) = self.tenant_jobs.take() {
             builder = builder.tenant_jobs(jobs);
+        }
+        if let Some(start) = self.tenant_tasks.take() {
+            builder = builder.tenant_tasks(start);
         }
         if let Some((pool, url)) = migrator {
             builder = builder.migrate_through(pool, url);
@@ -6336,6 +6395,19 @@ mod observability_without_admin_tests {
             .serve(Role::Server)
             .await
             .expect_err("tenant jobs without tenancy must not serve");
+        assert!(err.to_string().contains("needs .tenancy()"), "{err}");
+    }
+
+    /// Without tenancy there are no tenant pools to hand over: refused.
+    #[cfg(feature = "tenancy")]
+    #[tokio::test]
+    async fn tenant_tasks_without_tenancy_is_refused() {
+        let _serial = serialized();
+        let err = Cli::new()
+            .tenant_tasks(|_| async { Ok(()) })
+            .serve(Role::Server)
+            .await
+            .expect_err("tenant tasks without tenancy must not serve");
         assert!(err.to_string().contains("needs .tenancy()"), "{err}");
     }
 

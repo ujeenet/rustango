@@ -208,7 +208,7 @@ pub struct CommandContext {
 struct RunContext {
     pool: Pool,
     #[cfg(feature = "tenancy")]
-    tenants: Option<Arc<dyn TenantLookup>>,
+    tenants: Option<crate::tenancy::TenantPoolsHandle>,
     #[cfg(feature = "config")]
     settings: Option<crate::config::Settings>,
 }
@@ -271,12 +271,15 @@ impl CommandContext {
         &self,
         slug: &str,
     ) -> Result<(crate::core::tenant::Org, Pool), CommandError> {
-        let lookup = self
-            .run
-            .tenants
-            .as_ref()
-            .ok_or("tenants need `Cli::tenancy()`")?;
-        Ok(lookup.resolve(slug).await?)
+        let tenants = self.tenant_pools().ok_or("tenants need `Cli::tenancy()`")?;
+        Ok(tenants.resolve(slug).await?)
+    }
+
+    /// Every tenant's pools; `None` without [`Cli::tenancy`](crate::manage::Cli::tenancy).
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn tenant_pools(&self) -> Option<&crate::tenancy::TenantPoolsHandle> {
+        self.run.tenants.as_ref()
     }
 
     /// The loaded settings, when the `Cli` was given them.
@@ -292,70 +295,29 @@ impl CommandContext {
     }
 }
 
-#[cfg(feature = "tenancy")]
-type TenancyFuture<'a, T> =
-    Pin<Box<dyn Future<Output = Result<T, crate::tenancy::TenancyError>> + Send + 'a>>;
-
-/// What an `--all-tenants` run does on one tenant.
-#[cfg(feature = "tenancy")]
-type OnTenant<'a> = &'a (dyn Fn(crate::core::tenant::Org, Pool) -> CommandFuture + Send + Sync);
-
-/// `TenantPools<DB>` with the backend erased, so the context is not generic.
-#[cfg(feature = "tenancy")]
-pub(crate) trait TenantLookup: Send + Sync {
-    fn resolve<'a>(&'a self, slug: &'a str) -> TenancyFuture<'a, (crate::core::tenant::Org, Pool)>;
-
-    /// [`for_each_tenant`](crate::tenancy::sweep::for_each_tenant).
-    fn each<'a>(
-        &'a self,
-        f: OnTenant<'a>,
-    ) -> TenancyFuture<'a, crate::tenancy::sweep::TenantSweep<(), CommandError>>;
-}
-
-#[cfg(feature = "tenancy")]
-impl<DB: crate::tenancy::TenantDb> TenantLookup for crate::tenancy::TenantPools<DB> {
-    fn resolve<'a>(&'a self, slug: &'a str) -> TenancyFuture<'a, (crate::core::tenant::Org, Pool)> {
-        Box::pin(async move {
-            let org = crate::tenancy::manage::api::find_org(self, slug)
-                .await?
-                .ok_or_else(|| {
-                    crate::tenancy::TenancyError::Validation(format!("tenant `{slug}` not found"))
-                })?;
-            let pool = self.operator_pool_dyn(&org).await?.0;
-            Ok((org, pool))
-        })
-    }
-
-    fn each<'a>(
-        &'a self,
-        f: OnTenant<'a>,
-    ) -> TenancyFuture<'a, crate::tenancy::sweep::TenantSweep<(), CommandError>> {
-        Box::pin(crate::tenancy::sweep::for_each_tenant(self, f))
-    }
-}
-
 /// Run `cmd` in a tenancy project. `--tenant <slug>` opens that tenant's
 /// pool first; `--all-tenants` calls the handler once per active tenant.
 #[cfg(feature = "tenancy")]
 pub(crate) async fn run_tenancy(
     cmd: &Command,
     mut ctx: CommandContext,
-    tenants: Arc<dyn TenantLookup>,
+    tenants: crate::tenancy::TenantPoolsHandle,
     args: Vec<String>,
 ) -> Result<(), CommandError> {
     let (on, rest) = take_tenant_flags(args)?;
-    ctx.run.tenants = Some(Arc::clone(&tenants));
+    ctx.run.tenants = Some(tenants.clone());
     match on {
         OnTenants::None => {}
         OnTenants::One(slug) => ctx.tenant = Some(tenants.resolve(&slug).await?),
         OnTenants::All => {
             let run = ctx.run;
-            let one = |org, pool| {
-                let mut ctx = run.clone().call();
-                ctx.tenant = Some((org, pool));
-                (cmd.handler)(ctx, rest.clone())
-            };
-            let sweep = tenants.each(&one).await?;
+            let sweep = tenants
+                .for_each_tenant(|org, pool| {
+                    let mut ctx = run.clone().call();
+                    ctx.tenant = Some((org, pool));
+                    (cmd.handler)(ctx, rest.clone())
+                })
+                .await?;
             return sweep_result(&cmd.name, &sweep);
         }
     }

@@ -490,7 +490,9 @@ Cli::new()
 `Cli::scheduler` wird mit `Cli::tenancy()` abgelehnt (`SchedulerUnderTenancy`):
 sein Pool wäre der der Registry. `every` des Schedulers tickt ab dem eigenen Start
 jedes Prozesses, lass also einen `run-workers`-Pod dafür laufen oder schütze die
-Aufgabe mit `once_per_period`.
+Aufgabe mit `once_per_period`. Mit Tenancy starte deine eigene Schleife in
+[`Cli::tenant_tasks`](tenancy.md#tenant-pools-in-einer-hintergrundaufgabe), das
+den Pool jedes Tenants bekommt.
 
 ### Ein dedizierter Worker-Prozess (Produktion)
 

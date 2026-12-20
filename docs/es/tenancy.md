@@ -323,6 +323,70 @@ archivo que falta (como el de un tenant purgado) falla con
 
 Un tenant con base propia cuyo `backend_kind` no es el backend de los pools se rechaza con `TenancyError::BackendMismatch`; corrige la fila con `repair-tenant --backend` o enruta el tenant a un servidor que coincida. Un pool que no puede conectar falla con `PoolError::Connect`, que lleva un `ConnectDiagnosis`: dice qué cambiar y nunca muestra la contraseña. Un archivo SQLite de tenant que sigue ocupado o bloqueado pasado el tiempo de adquisición recibe ese diagnóstico.
 
+### Pools de tenants en una tarea en segundo plano
+
+Una petición conoce su tenant. Un bucle que arrancas tú no lo conoce: no tiene
+petición, así que nadie le da un pool. `Cli::tenant_tasks` le da a tu código un
+`TenantPoolsHandle`. Piensa en el llavero del conserje: un solo llavero abre
+todos los pisos.
+
+```rust
+use std::time::Duration;
+use rustango::manage::Cli;
+use rustango::tenancy::TenantPoolsHandle;
+
+async fn count_invoices_every_hour(pools: TenantPoolsHandle) {
+    let mut tick = tokio::time::interval(Duration::from_secs(3600));
+    loop {
+        tick.tick().await;
+        let sweep = pools
+            .for_each_tenant(|org, pool| async move {
+                let n = Invoice::objects().count(&pool).await?;
+                println!("{}: {n} invoices", org.slug);
+                Ok::<_, rustango::sql::ExecError>(())
+            })
+            .await;
+        match sweep {
+            Ok(s) => println!("{} done, {} failed", s.succeeded(), s.failed()),
+            Err(e) => eprintln!("could not list the tenants: {e}"),
+        }
+    }
+}
+
+fn with_tasks(cli: Cli) -> Cli {
+    cli.tenancy().tenant_tasks(|pools| async move {
+        tokio::spawn(count_invoices_every_hour(pools)); // start it, do not wait for it
+        Ok(())
+    })
+}
+```
+
+El handle apunta a los pools que usa el propio servidor. Tu tarea no abre un
+segundo grupo de conexiones, y los límites de arriba también la cuentan.
+Clonarlo es barato.
+
+| Llamada | Qué obtienes |
+|---|---|
+| `pools.for_each_tenant(f)` | Ejecuta `f` para cada tenant activo, uno a uno; un fallo no detiene a los demás. Lee el informe que devuelve |
+| `pools.with_tenant(&org, f)` | Ejecuta `f` en el pool de un tenant |
+| `pools.active_tenants()` | Las filas `Org` de los tenants activos |
+| `pools.typed::<DB>()` | El `TenantPools<DB>` que hay detrás, para llamadas que lo piden, como `TenantJobs::for_org` |
+
+Conviene saber:
+
+- Tu función se ejecuta después de las migraciones y antes de que el servidor
+  responda. Arranca el trabajo con `tokio::spawn` y vuelve. Un `Err` detiene el
+  arranque.
+- Se ejecuta en cada proceso `run-server` **y** en cada `run-workers`. Si solo
+  uno puede hacer el trabajo, protégelo con un bloqueo ([jobs](jobs.md)).
+- `for_each_tenant` te da los pools de los tenants. No escribas en el registro
+  desde una tarea.
+- Sin `Cli::tenancy()` el servidor se niega a arrancar y lo dice.
+- En un comando propio, `ctx.tenant_pools()` devuelve el mismo tipo de handle.
+  Si construyes el servidor tú mismo, usa
+  `TenantPoolsHandle::new(builder.pools().clone())` tras el último setter del
+  builder: un `tenant_pools(..)` posterior crea pools nuevos.
+
 ## Migraciones
 
 Cada archivo de migración apunta al registro o a los tenants. En un proyecto con tenancy, `dbmigrate make` escribe

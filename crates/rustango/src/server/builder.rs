@@ -72,6 +72,9 @@ pub struct Builder<DB: TenantDb> {
     /// [`Self::tenant_jobs`]: started after boot, stopped after the drain.
     #[cfg(feature = "jobs-postgres")]
     tenant_jobs: Option<crate::jobs::TenantJobs>,
+    /// `Cli::tenant_tasks`: started last, once the workers run.
+    #[cfg(feature = "manage")]
+    tenant_tasks: Option<TenantTasksFn>,
     /// `Cli::jobs` and `Cli::mailer`: started on the registry after boot.
     #[cfg(feature = "manage")]
     app_services: Option<crate::manage::app_services::AppServices>,
@@ -215,6 +218,8 @@ impl<DB: TenantDb> Builder<DB> {
             stale_run_after: crate::tenancy::provision_store::STALE_RUN_AFTER,
             #[cfg(feature = "jobs-postgres")]
             tenant_jobs: None,
+            #[cfg(feature = "manage")]
+            tenant_tasks: None,
             #[cfg(feature = "manage")]
             app_services: None,
             static_dirs: Vec::new(),
@@ -1530,6 +1535,14 @@ impl<DB: TenantDb> Builder<DB> {
         self
     }
 
+    /// [`Cli::tenant_tasks`](crate::manage::Cli::tenant_tasks).
+    #[cfg(feature = "manage")]
+    #[must_use]
+    pub(crate) fn tenant_tasks(mut self, start: TenantTasksFn) -> Self {
+        self.tenant_tasks = Some(start);
+        self
+    }
+
     /// The tenant job workers to start once the router is built.
     fn pending_jobs(&mut self) -> PendingJobs<DB> {
         PendingJobs {
@@ -1537,6 +1550,8 @@ impl<DB: TenantDb> Builder<DB> {
             jobs: self.tenant_jobs.take(),
             #[cfg(feature = "manage")]
             app: self.app_services.take(),
+            #[cfg(feature = "manage")]
+            tasks: self.tenant_tasks.take(),
             pools: Arc::clone(&self.pools),
         }
     }
@@ -1727,12 +1742,24 @@ impl<DB: TenantDb> Builder<DB> {
     }
 }
 
+/// `Cli::tenant_tasks`'s hook.
+#[cfg(feature = "manage")]
+pub(crate) type TenantTasksFn = Box<
+    dyn FnOnce(
+            crate::tenancy::TenantPoolsHandle,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send>,
+        > + Send,
+>;
+
 /// [`Builder::tenant_jobs`] and the `Cli`'s queue before the server starts them.
 struct PendingJobs<DB: TenantDb> {
     #[cfg(feature = "jobs-postgres")]
     jobs: Option<crate::jobs::TenantJobs>,
     #[cfg(feature = "manage")]
     app: Option<crate::manage::app_services::AppServices>,
+    #[cfg(feature = "manage")]
+    tasks: Option<TenantTasksFn>,
     #[cfg_attr(
         not(any(feature = "jobs-postgres", feature = "manage")),
         allow(dead_code)
@@ -1765,6 +1792,16 @@ impl<DB: TenantDb> PendingJobs<DB> {
                     let e: Box<dyn std::error::Error> = e;
                     return Err(e);
                 }
+            }
+        }
+        // Last: a task may dispatch to the workers at once.
+        #[cfg(feature = "manage")]
+        if let Some(start) = self.tasks {
+            let pools = crate::tenancy::TenantPoolsHandle::new(self.pools);
+            if let Err(e) = start(pools).await {
+                served.shutdown().await;
+                let e: Box<dyn std::error::Error> = e;
+                return Err(e);
             }
         }
         Ok((app, served))
@@ -2225,6 +2262,35 @@ pub(crate) mod resolver_tests {
         });
         org.insert(&pool).await.expect("insert org");
         (tmp, sq, url)
+    }
+
+    /// A tenant task gets the pools the server serves with, also when they
+    /// were configured after it was registered; its error stops the start.
+    #[cfg(feature = "manage")]
+    #[tokio::test]
+    async fn a_tenant_task_gets_the_servers_own_pools() {
+        let (_tmp, sq, url) = registry().await;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut b = Builder::<sqlx::Sqlite>::from_pool(sq.clone(), url.clone(), "localhost")
+            .tenant_tasks(Box::new(move |pools| {
+                Box::pin(async move {
+                    tx.send(pools).expect("the test waits");
+                    Ok(())
+                })
+            }))
+            .tenant_pools(crate::tenancy::TenantPoolsConfig::default());
+        let own = Arc::clone(b.pools());
+        b.pending_jobs().start(Router::new()).await.expect("start");
+        let pools = rx.await.expect("the task ran");
+        let typed = pools.typed::<sqlx::Sqlite>().expect("SQLite tenants");
+        assert!(Arc::ptr_eq(&own, &typed));
+        let slugs = pools.active_tenants().await.expect("tenants");
+        assert_eq!(slugs[0].slug, "acme");
+
+        let mut b = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
+            .tenant_tasks(Box::new(|_| Box::pin(async { Err("no broker".into()) })));
+        let e = b.pending_jobs().start(Router::new()).await.err();
+        assert_eq!(e.expect("refused").to_string(), "no broker");
     }
 
     /// The slug the builder's chain picks for `X-Org: acme` on an unknown host.

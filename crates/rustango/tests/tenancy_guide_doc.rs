@@ -38,6 +38,35 @@ pub struct Invoice {
     pub total_cents: i64,
 }
 
+// --- "Tenant pools in a background task" example.
+
+#[cfg(feature = "manage")]
+async fn count_invoices_every_hour(pools: rustango::tenancy::TenantPoolsHandle) {
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+    loop {
+        tick.tick().await;
+        let sweep = pools
+            .for_each_tenant(|org, pool| async move {
+                let n = Invoice::objects().count(&pool).await?;
+                println!("{}: {n} invoices", org.slug);
+                Ok::<_, rustango::sql::ExecError>(())
+            })
+            .await;
+        match sweep {
+            Ok(s) => println!("{} done, {} failed", s.succeeded(), s.failed()),
+            Err(e) => eprintln!("could not list the tenants: {e}"),
+        }
+    }
+}
+
+#[cfg(feature = "manage")]
+fn with_tasks(cli: rustango::manage::Cli) -> rustango::manage::Cli {
+    cli.tenancy().tenant_tasks(|pools| async move {
+        tokio::spawn(count_invoices_every_hour(pools)); // start it, do not wait for it
+        Ok(())
+    })
+}
+
 // --- "How a request finds its tenant" example.
 
 async fn invoice_count(t: TenantScope) -> Result<String, StatusCode> {
