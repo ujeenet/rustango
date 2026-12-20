@@ -25,7 +25,7 @@
 //! use rustango::azure::AzureIdentity;
 //! use rustango::storage::azure::AzureConfig;
 //!
-//! // Managed identity; also `workload_identity_from_env()` or `ClientSecret { .. }`.
+//! // Managed identity; also `workload_identity_from_env()` or `client_secret(..)`.
 //! let _cfg = AzureConfig::entra("myaccount", AzureIdentity::managed_identity(), "uploads");
 //! ```
 //!
@@ -64,8 +64,9 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 
 use super::transport::{
-    canonical_header_value, http_date, meta_headers, send_error, split_endpoint, status_error,
-    stream_body, with_version, xml_blocks, xml_text, Http, Parts, Split, MAX_PRESIGN_SECS,
+    body_error, canonical_header_value, http_date, meta_headers, quoted_etag, send_error,
+    split_endpoint, status_error, stream_body, with_version, xml_blocks, xml_text, Http, Parts,
+    Split, MAX_PRESIGN_SECS,
 };
 use super::{
     already_exists, check_declared_len, list_limit, validate_key, validate_prefix, ByteStream,
@@ -1053,12 +1054,7 @@ impl Storage for AzureBlobStorage {
     }
 
     async fn load(&self, key: &str) -> Result<Vec<u8>, StorageError> {
-        let bytes = self
-            .get(key)
-            .await?
-            .bytes()
-            .await
-            .map_err(|e| StorageError::Io(format!("read body: {e}")))?;
+        let bytes = self.get(key).await?.bytes().await.map_err(body_error)?;
         // Reuses the buffer when the body is uniquely owned.
         Ok(Vec::from(bytes))
     }
@@ -1177,10 +1173,7 @@ impl Storage for AzureBlobStorage {
             )
             .await?;
         let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| StorageError::Io(format!("read body: {e}")))?;
+        let text = resp.text().await.map_err(body_error)?;
         if !status.is_success() {
             return Err(status_error(
                 status,
@@ -1190,36 +1183,58 @@ impl Storage for AzureBlobStorage {
                 ),
             ));
         }
-        let objects = xml_blocks(&text, "Blob")
+        // Metadata keys are element names: only the list itself counts.
+        let blobs = xml_blocks(&text, "Blobs");
+        let objects = blobs
+            .first()
+            .map(|b| xml_blocks(b, "Blob"))
+            .unwrap_or_default()
             .into_iter()
             .map(|item| listed_blob(item, prefix))
             .collect::<Result<_, _>>()?;
-        let next = xml_text(&text, "NextMarker").filter(|m| !m.is_empty());
+        let tail = text.rfind("</Blobs>").map_or(text.as_str(), |i| &text[i..]);
+        let next = xml_text(tail, "NextMarker").filter(|m| !m.is_empty());
         Ok(ListPage::new(objects, next))
     }
 }
 
-/// One `<Blob>` of a List Blobs answer.
+/// One `<Blob>` of a List Blobs answer. Each field is read from its own
+/// part, so a metadata key cannot stand in for it.
 fn listed_blob(item: &str, prefix: &str) -> Result<ListedObject, StorageError> {
     let bad = || {
         StorageError::Io(format!(
             "Azure List Blobs {prefix:?}: an entry has no Name or size"
         ))
     };
-    let key = xml_text(item, "Name").ok_or_else(bad)?;
-    let size = xml_text(item, "Content-Length")
+    let head = item.split("<Properties>").next().unwrap_or(item);
+    let key = blob_name(head).ok_or_else(bad)?;
+    let props = xml_blocks(item, "Properties");
+    let props = props.first().copied().unwrap_or_default();
+    let size = xml_text(props, "Content-Length")
         .and_then(|v| v.trim().parse().ok())
         .ok_or_else(bad)?;
     let mut meta = ObjectMeta::new(
         size,
-        xml_text(item, "Content-Type").filter(|t| !t.is_empty()),
+        xml_text(props, "Content-Type").filter(|t| !t.is_empty()),
     );
-    meta.etag = xml_text(item, "Etag");
-    meta.last_modified = xml_text(item, "Last-Modified").and_then(|t| http_date(&t));
+    meta.etag = xml_text(props, "Etag").map(|e| quoted_etag(&e));
+    meta.last_modified = xml_text(props, "Last-Modified").and_then(|t| http_date(&t));
     if let Some(block) = xml_blocks(item, "Metadata").first() {
         meta.metadata = xml_children(block);
     }
     Ok(ListedObject::new(key, meta))
+}
+
+/// The blob's name; `Encoded="true"` marks one Azure percent-encoded
+/// because it holds characters XML cannot carry.
+fn blob_name(head: &str) -> Option<String> {
+    if let Some(name) = xml_text(head, "Name") {
+        return Some(name);
+    }
+    let raw = xml_text(&head.replace("<Name Encoded=\"true\">", "<Name>"), "Name")?;
+    let name = crate::http::url_codec::percent_decode_path(&raw);
+    // Bytes that are not UTF-8 would come back as U+FFFD: no key to trust.
+    (!name.contains('\u{FFFD}') || raw.contains('\u{FFFD}')).then_some(name)
 }
 
 /// `<name>value</name>` pairs of a flat XML block, names lowercased.
@@ -1573,7 +1588,11 @@ mod tests {
         let a = &first.objects[0];
         assert_eq!((a.key.as_str(), a.meta.size), ("docs/a.txt", 5));
         assert_eq!(a.meta.content_type.as_deref(), Some("text/plain"));
-        assert_eq!(a.meta.etag.as_deref(), Some("0x8D1"));
+        assert_eq!(
+            a.meta.etag.as_deref(),
+            Some("\"0x8D1\""),
+            "quoted as in HEAD"
+        );
         assert_eq!(a.meta.last_modified.unwrap().timestamp(), 1_445_412_480);
         assert_eq!(
             a.meta.metadata.iter().collect::<Vec<_>>(),
@@ -1599,6 +1618,35 @@ mod tests {
             ]
         );
         assert!(s.list("../", None, 2).await.is_err());
+    }
+
+    /// Metadata keys are element names: `Blob`, `NextMarker`, `Name` or
+    /// `Content-Length` as keys must not change the page.
+    #[tokio::test]
+    async fn hostile_metadata_keys_cannot_steer_a_list() {
+        let page = "<EnumerationResults><Blobs><Blob><Name>a.txt</Name><Properties>\
+            <Content-Length>5</Content-Length><Content-Type /></Properties><Metadata>\
+            <Blob>x</Blob><NextMarker>evil</NextMarker><Blobs>y</Blobs><Name>b</Name>\
+            <Content-Type>text/html</Content-Type></Metadata></Blob>\
+            <Blob><Name Encoded=\"true\">c%EF%BF%BEd.txt</Name><Properties>\
+            <Content-Length>1</Content-Length></Properties></Blob></Blobs>\
+            <NextMarker /></EnumerationResults>";
+        let (ep, _log) = serve_many(
+            move |_: &str| (200, String::new(), page.as_bytes().to_vec()),
+            None,
+        )
+        .await;
+        let got = mock_storage(ep).list("", None, 5).await.unwrap();
+        let keys: Vec<_> = got.objects.iter().map(|o| o.key.as_str()).collect();
+        assert_eq!(keys, ["a.txt", "c\u{FFFE}d.txt"]);
+        assert_eq!(got.next, None, "a metadata NextMarker is not the marker");
+        let a = &got.objects[0].meta;
+        assert_eq!((a.size, a.content_type.as_deref()), (5, None));
+        assert_eq!(
+            a.metadata.get("nextmarker").map(String::as_str),
+            Some("evil")
+        );
+        assert_eq!(a.metadata.len(), 5);
     }
 
     #[tokio::test]
@@ -1673,6 +1721,47 @@ mod tests {
             !text.contains("SAS-SECRET") && !text.contains("/media/"),
             "{text}"
         );
+    }
+
+    /// A server that promises 100 bytes, sends 2 and hangs up, forever.
+    async fn short_body_server() -> String {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ep = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nab")
+                    .await;
+            }
+        });
+        ep
+    }
+
+    /// A body cut short names no URL either: the URL carries the SAS.
+    #[tokio::test]
+    async fn a_sas_never_reaches_a_body_error() {
+        let s = sas_storage(&short_body_server().await);
+        let load = s.load("a.txt").await.unwrap_err();
+        let mut stream = s.load_stream("a.txt").await.unwrap();
+        let streamed = loop {
+            match futures_util::StreamExt::next(&mut stream).await {
+                Some(Err(e)) => break e,
+                Some(Ok(_)) => continue,
+                None => panic!("the short body ended without an error"),
+            }
+        };
+        let list = s.list("", None, 5).await.unwrap_err();
+        for err in [load, streamed, list] {
+            let text = format!("{err} {err:?}");
+            assert!(text.contains("read body"), "{text}");
+            assert!(
+                !text.contains("SAS-SECRET") && !text.contains("/media"),
+                "{text}"
+            );
+        }
     }
 
     #[tokio::test]

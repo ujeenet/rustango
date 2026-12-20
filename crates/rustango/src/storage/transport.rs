@@ -244,6 +244,14 @@ pub(super) fn send_error(e: reqwest::Error) -> StorageError {
     ))
 }
 
+/// A reply body that could not be read. Never the URL, as in [`send_error`].
+pub(crate) fn body_error(e: reqwest::Error) -> StorageError {
+    StorageError::Io(format!(
+        "read body: {}",
+        crate::http::reqwest::chain_without_url(e)
+    ))
+}
+
 /// A backend's error answer: `message` names the call and the status.
 pub(super) fn status_error(status: reqwest::StatusCode, message: String) -> StorageError {
     StorageError::Status {
@@ -259,16 +267,34 @@ pub(super) fn xml_text(xml: &str, tag: &str) -> Option<String> {
     Some(xml_unescape(&xml[start..end]))
 }
 
-/// The inner text of every `<tag>…</tag>` in `xml`, as written.
+/// The inner text of every top-level `<tag>…</tag>` in `xml`, as
+/// written. Nested tags of the same name, as a metadata key may make,
+/// stay inside their block.
 pub(super) fn xml_blocks<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
     let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
     let mut out = Vec::new();
-    let mut rest = xml;
-    while let Some(i) = rest.find(&open) {
-        let body = &rest[i + open.len()..];
-        let Some(j) = body.find(&close) else { break };
-        out.push(&body[..j]);
-        rest = &body[j + close.len()..];
+    let mut at = 0;
+    while let Some(i) = xml[at..].find(&open) {
+        let start = at + i + open.len();
+        let (mut depth, mut pos) = (1usize, start);
+        while depth > 0 {
+            let next_open = xml[pos..].find(&open);
+            let Some(c) = xml[pos..].find(&close) else {
+                return out;
+            };
+            match next_open {
+                Some(o) if o < c => {
+                    depth += 1;
+                    pos += o + open.len();
+                }
+                _ => {
+                    depth -= 1;
+                    pos += c + close.len();
+                }
+            }
+        }
+        out.push(&xml[start..pos - close.len()]);
+        at = pos;
     }
     out
 }
@@ -302,12 +328,23 @@ pub(super) fn with_version(
 ) -> super::ObjectMeta {
     let header = |name| headers.get(name).and_then(|v| v.to_str().ok());
     let meta = match header(reqwest::header::ETAG) {
-        Some(etag) => meta.etag(etag),
+        Some(etag) => meta.etag(quoted_etag(etag)),
         None => meta,
     };
     match header(reqwest::header::LAST_MODIFIED).and_then(http_date) {
         Some(at) => meta.last_modified(at),
         None => meta,
+    }
+}
+
+/// An ETag in its header form, quoted, so a listing and a HEAD agree:
+/// Azure lists `0x8D…` bare but sends `"0x8D…"` in the header.
+pub(super) fn quoted_etag(etag: &str) -> String {
+    let etag = etag.trim();
+    if etag.starts_with('"') || etag.starts_with("W/\"") {
+        etag.to_owned()
+    } else {
+        format!("\"{etag}\"")
     }
 }
 

@@ -90,8 +90,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 
 use super::transport::{
-    canonical_header_value, meta_headers, send_error, status_error, stream_body, with_version,
-    xml_blocks, xml_text, Http, Parts, Split, MAX_PRESIGN_SECS,
+    body_error, canonical_header_value, meta_headers, quoted_etag, send_error, status_error,
+    stream_body, with_version, xml_blocks, xml_text, Http, Parts, Split, MAX_PRESIGN_SECS,
 };
 #[cfg(test)]
 use super::transport::{upload_timeout, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT};
@@ -802,10 +802,7 @@ impl S3Storage {
             )
             .await?;
         let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| StorageError::Io(format!("read body: {e}")))?;
+        let text = resp.text().await.map_err(body_error)?;
         if status.is_success() {
             return Ok(Some(text));
         }
@@ -991,12 +988,7 @@ impl Storage for S3Storage {
     }
 
     async fn load(&self, key: &str) -> Result<Vec<u8>, StorageError> {
-        let bytes = self
-            .get(key)
-            .await?
-            .bytes()
-            .await
-            .map_err(|e| StorageError::Io(format!("read body: {e}")))?;
+        let bytes = self.get(key).await?.bytes().await.map_err(body_error)?;
         // Reuses the buffer when the body is uniquely owned.
         Ok(Vec::from(bytes))
     }
@@ -1115,10 +1107,7 @@ impl Storage for S3Storage {
             )
             .await?;
         let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| StorageError::Io(format!("read body: {e}")))?;
+        let text = resp.text().await.map_err(body_error)?;
         if !status.is_success() {
             let code = xml_text(&text, "Code").unwrap_or_default();
             return Err(status_error(
@@ -1135,7 +1124,7 @@ impl Storage for S3Storage {
                 .and_then(|v| v.trim().parse().ok())
                 .ok_or_else(bad)?;
             let mut meta = ObjectMeta::new(size, None);
-            meta.etag = xml_text(item, "ETag");
+            meta.etag = xml_text(item, "ETag").map(|e| quoted_etag(&e));
             meta.last_modified = xml_text(item, "LastModified")
                 .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
                 .map(Into::into);

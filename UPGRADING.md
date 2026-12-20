@@ -180,6 +180,7 @@ untouched.
 - **`Secrets::require` returns `SecretsError::NotFound(key)`** for a missing secret, not `SecretsError::Backend`. A `match` on `Backend` for that case should match `NotFound`. `SecretsError` gains `NotFound`, `Invalid`, `Denied` and `Unavailable`.
 - **`Storage` has a new method, `list`.** Its default returns an error, so an app's own backend still builds; a wrapper around another backend should forward it.
 - **`HttpClient` retry waits are random.** Each backoff is between half and all of the old fixed value. A test that timed exact waits should allow that range.
+- **`AzureIdentity` variants are `#[non_exhaustive]`.** Build them with `AzureIdentity::client_secret(..)`, `workload_identity(..)`, `user_assigned(..)` or `managed_identity()`. A client secret or workload identity login URL (`token_url`, `AZURE_AUTHORITY_HOST`) must be `https`.
 
 ## 0.97.2
 

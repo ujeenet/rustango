@@ -120,7 +120,8 @@ Jedes eingebaute Backend kann auflisten: `LocalStorage`, `InMemoryStorage`,
 `S3Storage` (braucht `s3:ListBucket`) und `AzureBlobStorage`. Ein selbst
 geschriebenes Backend gibt einen Fehler („this backend cannot list objects“),
 bis du `list` ergänzt. Behandle `next` als undurchsichtigen Text: jedes Backend
-schreibt seine eigene Art. Ein Präfix, das den Speicherordner verlassen würde,
+schreibt seine eigene Art. Gib es also nur demselben Backend mit demselben
+Präfix zurück, das es geliefert hat. Ein Präfix, das den Speicherordner verlassen würde,
 etwa `../`, wird mit `InvalidPath` abgelehnt. `LocalStorage` durchläuft für jede
 Seite den Ordner, den das Präfix nennt; lege sehr große Ordner also auf S3 oder
 Azure.
@@ -498,7 +499,7 @@ use rustango::azure::AzureIdentity;
 use rustango::storage::azure::AzureConfig;
 
 // No account key: a managed identity. Also `AzureIdentity::workload_identity_from_env()?`
-// and `AzureIdentity::ClientSecret { tenant_id, client_id, client_secret }`.
+// and `AzureIdentity::client_secret(tenant_id, client_id, secret)`.
 let cfg = AzureConfig::entra("myaccount", AzureIdentity::managed_identity(), "uploads");
 ```
 
@@ -550,9 +551,9 @@ Wer sich anmeldet (`AzureIdentity`):
 
 | Identität | Wann |
 |---|---|
-| `ManagedIdentity { client_id }` | App Service, eine VM, Container Apps. Die Plattform gibt der App eine Identität; es gibt kein Geheimnis zu verwahren. `client_id: None` ist die systemzugewiesene. |
-| `WorkloadIdentity { .. }` | AKS. `workload_identity_from_env()` liest `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` und `AZURE_FEDERATED_TOKEN_FILE`. |
-| `ClientSecret { .. }` | Eine App-Registrierung mit Secret, für einen Server außerhalb von Azure. |
+| `managed_identity()`, `user_assigned(client_id)` | App Service, eine VM, Container Apps. Die Plattform gibt der App eine Identität; es gibt kein Geheimnis zu verwahren. `managed_identity()` ist die systemzugewiesene. |
+| `workload_identity(tenant_id, client_id, file)` | AKS. `workload_identity_from_env()` liest `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` und `AZURE_FEDERATED_TOKEN_FILE`. |
+| `client_secret(tenant_id, client_id, secret)` | Eine App-Registrierung mit Secret, für einen Server außerhalb von Azure. |
 
 `AzureIdentity::from_env()` nimmt Workload Identity, wenn
 `AZURE_FEDERATED_TOKEN_FILE` gesetzt ist, sonst die Managed Identity.
@@ -588,7 +589,7 @@ Antworttext:
 
 | Fehler | Bedeutung |
 |---|---|
-| `NotConfigured(why)` | Eine Einstellung fehlt oder ist falsch: eine nicht gesetzte Variable, eine Tenant-ID, die keine GUID oder Domain ist, eine unlesbare Token-Datei, ein leerer Scope. |
+| `NotConfigured(why)` | Eine Einstellung fehlt oder ist falsch: eine nicht gesetzte Variable, eine Tenant-ID, die keine GUID oder Domain ist, eine unlesbare Token-Datei, ein leerer Scope oder eine Login-URL ohne `https` (Client Secret und Workload Identity schicken dorthin ein Geheimnis). |
 | `Rejected { status, code }` | Der Token-Dienst hat abgelehnt, etwa `400` mit `code: Some("invalid_client")`. Prüfe die Identität und ihre Rechte. |
 | `Unavailable(why)` | Der Token-Dienst war nicht erreichbar, ausgelastet (429 oder 5xx) oder hat kein Token geschickt. Versuche es später noch einmal. |
 

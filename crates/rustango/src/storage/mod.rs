@@ -225,7 +225,7 @@ impl ByteStream {
             match r.chunk().await {
                 Ok(Some(b)) => Ok(Some((b, r))),
                 Ok(None) => Ok(None),
-                Err(e) => Err(StorageError::Io(format!("read body: {e}"))),
+                Err(e) => Err(transport::body_error(e)),
             }
         }))
     }

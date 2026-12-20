@@ -19,8 +19,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::http::reqwest::{capped_body, BodyError};
 use crate::http::url_codec::url_encode;
-use crate::token_slot::{Fetched, TokenSlot};
+use crate::token_slot::{parse_token_reply, Fetched, TokenReply, TokenSlot, TOKEN_BODY_MAX};
 
 mod identity;
 pub use identity::AzureIdentity;
@@ -29,12 +30,9 @@ const IMDS_URL: &str = "http://169.254.169.254/metadata/identity/oauth2/token";
 const DEFAULT_AUTHORITY: &str = "https://login.microsoftonline.com";
 /// Renew a token at most this long before it ends.
 const MAX_MARGIN: Duration = Duration::from_secs(300);
-/// Lifetime of a token whose reply names none.
-const NO_EXPIRY: Duration = Duration::from_secs(300);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// The whole token request, reply included.
 const TIMEOUT: Duration = Duration::from_secs(30);
-const BODY_MAX: usize = 64 << 10;
 
 /// Why there is no token. Never holds the reply body or a secret.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -270,14 +268,14 @@ impl AzureCredential {
                     ("client_secret", client_secret),
                     ("scope", scope),
                 ],
-            ),
+            )?,
             AzureIdentity::WorkloadIdentity {
                 tenant_id,
                 client_id,
                 token_file,
             } => {
                 // The file is rotated by the platform: read it every time.
-                let assertion = std::fs::read_to_string(token_file).map_err(|e| {
+                let assertion = tokio::fs::read_to_string(token_file).await.map_err(|e| {
                     AzureAuthError::NotConfigured(format!("the federated token file: {e}"))
                 })?;
                 self.post_form(
@@ -292,7 +290,7 @@ impl AzureCredential {
                         ("client_assertion", assertion.trim()),
                         ("scope", scope),
                     ],
-                )
+                )?
             }
         };
         // Counted from before the request, so the token never outlives the server's clock.
@@ -301,38 +299,31 @@ impl AzureCredential {
             AzureAuthError::Unavailable(crate::http::reqwest::chain_without_url(e))
         };
         let resp = req.send().await.map_err(unavailable)?;
-        let status = resp.status();
-        let body = capped_body(resp).await.map_err(unavailable)?;
-        let json: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-        if !status.is_success() {
-            let code = json["error"]
-                .as_str()
-                .filter(|c| is_code(c))
-                .map(str::to_owned);
-            return Err(if status.is_server_error() || status.as_u16() == 429 {
-                AzureAuthError::Unavailable(format!(
-                    "the token endpoint answered HTTP {}",
-                    status.as_u16()
-                ))
-            } else {
-                AzureAuthError::Rejected {
-                    status: status.as_u16(),
-                    code,
+        let status = resp.status().as_u16();
+        let body = capped_body(resp, TOKEN_BODY_MAX)
+            .await
+            .map_err(|e| match e {
+                BodyError::Read(e) => unavailable(e),
+                BodyError::TooLarge { .. } => {
+                    AzureAuthError::Unavailable("the token reply is too large".into())
                 }
-            });
-        }
-        let bad = |what: &str| AzureAuthError::Unavailable(format!("the token reply {what}"));
-        let token = json["access_token"]
-            .as_str()
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| bad("has no access_token"))?;
-        if json["token_type"]
-            .as_str()
-            .is_some_and(|t| !t.eq_ignore_ascii_case("bearer"))
-        {
-            return Err(bad("is not a Bearer token"));
-        }
-        let life = life_of(&json);
+            })?;
+        let (token, life) = match parse_token_reply(status, &body) {
+            TokenReply::Granted { token, life } => (token, life),
+            TokenReply::Refused { status, .. } if status >= 500 || status == 429 => {
+                return Err(AzureAuthError::Unavailable(format!(
+                    "the token endpoint answered HTTP {status}"
+                )))
+            }
+            TokenReply::Refused { status, code } => {
+                return Err(AzureAuthError::Rejected { status, code })
+            }
+            TokenReply::Malformed(what) => {
+                return Err(AzureAuthError::Unavailable(format!(
+                    "the token reply {what}"
+                )))
+            }
+        };
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         Ok(Fetched {
             value: AccessToken {
@@ -344,21 +335,52 @@ impl AzureCredential {
         })
     }
 
-    fn post_form(&self, tenant: &str, form: &[(&str, &str)]) -> reqwest::RequestBuilder {
+    /// A login POST. Its form holds a secret or assertion, so the URL must
+    /// be `https`; plain `http` only to this machine, for tests.
+    fn post_form(
+        &self,
+        tenant: &str,
+        form: &[(&str, &str)],
+    ) -> Result<reqwest::RequestBuilder, AzureAuthError> {
         let s = &*self.settings;
         let url = s
             .token_url
             .clone()
             .unwrap_or_else(|| format!("{}/{tenant}/oauth2/v2.0/token", s.authority));
+        if !is_safe_login_url(&url) {
+            return Err(AzureAuthError::NotConfigured(
+                "the login URL must be https".into(),
+            ));
+        }
         let body: Vec<String> = form
             .iter()
             .map(|(k, v)| format!("{k}={}", url_encode(v)))
             .collect();
-        self.http
+        Ok(self
+            .http
             .post(url)
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(body.join("&"))
+            .body(body.join("&")))
     }
+}
+
+/// `https`, or `http` to a loopback host.
+fn is_safe_login_url(url: &str) -> bool {
+    if url.starts_with("https://") {
+        return true;
+    }
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    let host = host.rsplit_once(':').map_or(host, |(h, port)| {
+        if port.bytes().all(|b| b.is_ascii_digit()) {
+            h
+        } else {
+            host
+        }
+    });
+    matches!(host, "127.0.0.1" | "[::1]" | "localhost")
 }
 
 /// The token client: no redirects, a short limit, and no proxy when the
@@ -375,39 +397,6 @@ fn own_client(managed: bool, builder: reqwest::ClientBuilder) -> reqwest::Client
 /// How long before its end a token of `life` is renewed.
 fn margin(life: Duration) -> Duration {
     MAX_MARGIN.min(life / 10)
-}
-
-/// `expires_in` (seconds, a string or a number) or `expires_on` (epoch seconds).
-fn life_of(json: &serde_json::Value) -> Duration {
-    let num = |v: &serde_json::Value| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok());
-    let secs = num(&json["expires_in"]).or_else(|| {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_secs();
-        Some(num(&json["expires_on"])?.saturating_sub(now))
-    });
-    secs.map_or(NO_EXPIRY, |s| Duration::from_secs(s.min(365 * 86_400)))
-}
-
-/// A short error code such as `invalid_client`; any other text stays out
-/// of the error, as a server may echo the request in it.
-fn is_code(code: &str) -> bool {
-    !code.is_empty()
-        && code.len() <= 64
-        && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
-}
-
-/// The body, refused when longer than [`BODY_MAX`].
-async fn capped_body(mut resp: reqwest::Response) -> Result<Vec<u8>, reqwest::Error> {
-    let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await? {
-        if body.len() + chunk.len() > BODY_MAX {
-            break;
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
 }
 
 #[cfg(test)]
@@ -716,6 +705,48 @@ mod tests {
             !text.contains("127.0.0.1") && !text.contains("/token"),
             "{text}"
         );
+    }
+
+    /// A client secret or assertion never goes over plain HTTP to another host.
+    #[tokio::test]
+    async fn a_login_url_must_be_https() {
+        let id = AzureIdentity::ClientSecret {
+            tenant_id: "t-1".into(),
+            client_id: "app".into(),
+            client_secret: SECRET.into(),
+        };
+        let cred = AzureCredential::for_test(id.clone(), "http://login.example/token", None);
+        let err = cred.token("https://a.example/.default").await.unwrap_err();
+        assert!(matches!(err, AzureAuthError::NotConfigured(_)), "{err}");
+        let authority =
+            AzureCredential::with_settings(id, None, None, Some("http://login.example".into()))
+                .unwrap();
+        let err = authority
+            .token("https://a.example/.default")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AzureAuthError::NotConfigured(_)), "{err}");
+        assert!(is_safe_login_url("https://login.microsoftonline.us/t/x"));
+        assert!(is_safe_login_url("http://127.0.0.1:8080/token"));
+        assert!(!is_safe_login_url("http://127.0.0.1.evil.example/token"));
+    }
+
+    /// Hand-built identities use the constructors, as the variants are
+    /// non-exhaustive outside the crate.
+    #[test]
+    fn identities_have_constructors() {
+        assert!(matches!(
+            AzureIdentity::user_assigned("cid"),
+            AzureIdentity::ManagedIdentity { client_id: Some(c) } if c == "cid"
+        ));
+        assert!(matches!(
+            AzureIdentity::client_secret("t", "c", "s"),
+            AzureIdentity::ClientSecret { .. }
+        ));
+        assert!(matches!(
+            AzureIdentity::workload_identity("t", "c", "/f"),
+            AzureIdentity::WorkloadIdentity { .. }
+        ));
     }
 
     #[test]

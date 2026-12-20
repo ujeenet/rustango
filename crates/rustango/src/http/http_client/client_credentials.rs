@@ -7,18 +7,14 @@ use ::reqwest::header::{HeaderValue, AUTHORIZATION};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use futures_util::future::BoxFuture;
-use serde_json::Value;
 
 use super::{HttpClient, HttpError};
-use crate::http::outbound::{self, Egress};
+use crate::http::outbound::Egress;
 use crate::http::url_codec::url_encode;
-use crate::token_slot::{Fetched, TokenSlot};
+use crate::token_slot::{parse_token_reply, Fetched, TokenReply, TokenSlot, TOKEN_BODY_MAX};
 
 /// Ask for a new token this long before the old one ends.
 const MARGIN: Duration = Duration::from_secs(60);
-/// Lifetime of a token whose reply names none.
-const NO_EXPIRY: Duration = Duration::from_secs(300);
-const BODY_MAX: usize = 64 << 10;
 
 /// Signs an [`HttpClient`]'s requests with a token from an OAuth2 token
 /// endpoint (`grant_type=client_credentials`), for APIs one service calls as
@@ -173,33 +169,21 @@ impl ClientCredentials {
         let asked = Instant::now();
         let resp = req.send().await.map_err(|e| e.to_string())?;
         let status = resp.status();
-        let body = outbound::capped_body(resp, BODY_MAX)
+        let body = crate::http::reqwest::capped_body(resp, TOKEN_BODY_MAX)
             .await
             .map_err(|_| "the token endpoint's reply could not be read".to_owned())?;
-        let json: Value = serde_json::from_slice(&body).unwrap_or_default();
-        if !status.is_success() {
-            let code = json["error"].as_str().and_then(known_error);
-            return Err(format!(
-                "the token endpoint answered HTTP {}{}",
-                status.as_u16(),
-                code.map(|c| format!(" ({c})")).unwrap_or_default()
-            ));
-        }
-        let token = json["access_token"]
-            .as_str()
-            .filter(|t| !t.is_empty())
-            .ok_or("the token endpoint's reply has no access_token")?;
-        if json["token_type"]
-            .as_str()
-            .is_some_and(|t| !t.eq_ignore_ascii_case("bearer"))
-        {
-            return Err("the token endpoint gave a token that is not a Bearer token".into());
-        }
-        // Some servers send the number as text.
-        let life = json["expires_in"]
-            .as_u64()
-            .or_else(|| json["expires_in"].as_str()?.trim().parse().ok())
-            .map_or(NO_EXPIRY, |s| Duration::from_secs(s.min(365 * 86_400)));
+        let (token, life) = match parse_token_reply(status.as_u16(), &body) {
+            TokenReply::Granted { token, life } => (token, life),
+            TokenReply::Refused { status, code } => {
+                return Err(format!(
+                    "the token endpoint answered HTTP {status}{}",
+                    code.map(|c| format!(" ({c})")).unwrap_or_default()
+                ))
+            }
+            TokenReply::Malformed(what) => {
+                return Err(format!("the token endpoint's reply {what}"))
+            }
+        };
         Ok(Fetched {
             value: sensitive(&format!("Bearer {token}"))?,
             refresh: asked + life.saturating_sub(MARGIN.min(life / 2)),
@@ -216,21 +200,6 @@ fn sensitive(value: &str) -> Result<HeaderValue, String> {
     Ok(value)
 }
 
-/// The error codes of RFC 6749 §5.2. Any other text stays out of the message:
-/// a server may echo the request in it.
-fn known_error(code: &str) -> Option<&'static str> {
-    [
-        "invalid_request",
-        "invalid_client",
-        "invalid_grant",
-        "unauthorized_client",
-        "unsupported_grant_type",
-        "invalid_scope",
-    ]
-    .into_iter()
-    .find(|known| *known == code)
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -240,7 +209,7 @@ mod tests {
     use axum::response::{IntoResponse, Response};
     use axum::routing::{any, post};
     use axum::{Json, Router};
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     use super::super::RetryPolicy;
     use super::*;

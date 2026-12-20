@@ -2,7 +2,15 @@
 //! past a failed refresh while it still works, dropped after a 401.
 
 use std::future::Future;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// After a failed refresh, the old token is handed out this long
+/// before anyone asks the token endpoint again.
+const QUIET_AFTER_FAILURE: Duration = Duration::from_secs(5);
+/// The most a token reply may hold.
+pub(crate) const TOKEN_BODY_MAX: usize = 64 << 10;
+/// Lifetime of a token whose reply names none.
+const NO_EXPIRY: Duration = Duration::from_secs(300);
 
 /// A token and when to replace it.
 pub(crate) struct Fetched<T> {
@@ -57,6 +65,16 @@ impl<T: Clone, E: Clone> TokenSlot<T, E> {
                 stale: None,
             });
         }
+        // Down a moment ago: the old token still works, so do not ask again yet.
+        if let (Some(t), Some((at, _))) = (&slot.token, &slot.failed) {
+            let now = Instant::now();
+            if now < t.ends && now < *at + QUIET_AFTER_FAILURE {
+                return Ok(Got {
+                    value: t.value.clone(),
+                    stale: None,
+                });
+            }
+        }
         let fetched = match &slot.failed {
             // It failed while this caller waited: the answer is the same.
             Some((at, why)) if *at >= asked => Err(why.clone()),
@@ -93,6 +111,68 @@ impl<T: Clone, E: Clone> TokenSlot<T, E> {
             slot.token = None;
         }
     }
+}
+
+/// What a token endpoint answered (an OAuth2 token reply).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TokenReply {
+    Granted {
+        token: String,
+        life: Duration,
+    },
+    /// A non-2xx answer. `code` is its `error` when that is a short code.
+    Refused {
+        status: u16,
+        code: Option<String>,
+    },
+    /// A 2xx answer that is not a usable token: what is wrong with it.
+    Malformed(&'static str),
+}
+
+/// Read a token reply. Nothing but a short error code is taken from a
+/// failure: a server may echo the request, secret included, in it.
+pub(crate) fn parse_token_reply(status: u16, body: &[u8]) -> TokenReply {
+    let json: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    if !(200..300).contains(&status) {
+        let code = json["error"]
+            .as_str()
+            .filter(|c| is_code(c))
+            .map(str::to_owned);
+        return TokenReply::Refused { status, code };
+    }
+    let Some(token) = json["access_token"].as_str().filter(|t| !t.is_empty()) else {
+        return TokenReply::Malformed("has no access_token");
+    };
+    if json["token_type"]
+        .as_str()
+        .is_some_and(|t| !t.eq_ignore_ascii_case("bearer"))
+    {
+        return TokenReply::Malformed("is not a Bearer token");
+    }
+    TokenReply::Granted {
+        token: token.to_owned(),
+        life: life_of(&json),
+    }
+}
+
+/// `expires_in` (seconds, a number or text) or `expires_on` (epoch seconds).
+fn life_of(json: &serde_json::Value) -> Duration {
+    let num = |v: &serde_json::Value| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok());
+    let secs = num(&json["expires_in"]).or_else(|| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs();
+        Some(num(&json["expires_on"])?.saturating_sub(now))
+    });
+    secs.map_or(NO_EXPIRY, |s| Duration::from_secs(s.min(365 * 86_400)))
+}
+
+/// A short error code such as `invalid_client`.
+fn is_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 64
+        && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
 }
 
 #[cfg(test)]
@@ -147,6 +227,72 @@ mod tests {
             assert!(got.iter().all(|g| *g == outcome), "{got:?}");
             assert_eq!(calls.load(Ordering::SeqCst), 1);
         }
+    }
+
+    /// While the endpoint is down, callers get the old token without a
+    /// new request each.
+    #[tokio::test]
+    async fn a_failure_quiets_fetches_while_the_old_token_works() {
+        let slot = TokenSlot::<usize, &str>::default();
+        let long = Duration::from_secs(60);
+        let got = slot.get(|| async { Ok(token(1, Duration::ZERO, long)) });
+        assert_eq!(got.await.unwrap().value, 1);
+        let calls = AtomicUsize::new(0);
+        for _ in 0..5 {
+            let got = slot.get(|| async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Err("down")
+            });
+            assert_eq!(got.await.unwrap().value, 1);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn token_replies_read_both_lifetimes_and_keep_only_a_code() {
+        let parse = |status, body: &str| parse_token_reply(status, body.as_bytes());
+        let granted = |token: &str, secs| TokenReply::Granted {
+            token: token.into(),
+            life: Duration::from_secs(secs),
+        };
+        assert_eq!(
+            parse(200, r#"{"access_token":"t","expires_in":"60"}"#),
+            granted("t", 60)
+        );
+        assert_eq!(
+            parse(200, r#"{"access_token":"t","expires_in":9e99}"#),
+            granted("t", 300)
+        );
+        let later = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 120;
+        match parse(
+            200,
+            &format!(r#"{{"access_token":"t","expires_on":"{later}"}}"#),
+        ) {
+            TokenReply::Granted { life, .. } => assert!(life.as_secs().abs_diff(120) <= 2),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            parse(200, r#"{"token":"t"}"#),
+            TokenReply::Malformed("has no access_token")
+        );
+        assert_eq!(
+            parse(400, r#"{"error":"invalid_client"}"#),
+            TokenReply::Refused {
+                status: 400,
+                code: Some("invalid_client".into())
+            }
+        );
+        assert_eq!(
+            parse(400, r#"{"error":"s3cr3t/x"}"#),
+            TokenReply::Refused {
+                status: 400,
+                code: None
+            }
+        );
     }
 
     #[tokio::test]

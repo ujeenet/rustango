@@ -11,14 +11,17 @@ use super::AzureAuthError;
 pub enum AzureIdentity {
     /// A managed identity: App Service (`IDENTITY_ENDPOINT`) or the VM
     /// metadata service. `client_id` picks a user-assigned identity.
+    #[non_exhaustive]
     ManagedIdentity { client_id: Option<String> },
     /// Workload identity: a federated token file, as on AKS.
+    #[non_exhaustive]
     WorkloadIdentity {
         tenant_id: String,
         client_id: String,
         token_file: PathBuf,
     },
     /// An app registration's client secret.
+    #[non_exhaustive]
     ClientSecret {
         tenant_id: String,
         client_id: String,
@@ -31,6 +34,42 @@ impl AzureIdentity {
     #[must_use]
     pub fn managed_identity() -> Self {
         Self::ManagedIdentity { client_id: None }
+    }
+
+    /// A user-assigned managed identity, picked by its client id.
+    #[must_use]
+    pub fn user_assigned(client_id: impl Into<String>) -> Self {
+        Self::ManagedIdentity {
+            client_id: Some(client_id.into()),
+        }
+    }
+
+    /// An app registration's client secret. Use it from an `https` login host only.
+    #[must_use]
+    pub fn client_secret(
+        tenant_id: impl Into<String>,
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+    ) -> Self {
+        Self::ClientSecret {
+            tenant_id: tenant_id.into(),
+            client_id: client_id.into(),
+            client_secret: client_secret.into(),
+        }
+    }
+
+    /// Workload identity with a federated token file the platform rotates.
+    #[must_use]
+    pub fn workload_identity(
+        tenant_id: impl Into<String>,
+        client_id: impl Into<String>,
+        token_file: impl Into<PathBuf>,
+    ) -> Self {
+        Self::WorkloadIdentity {
+            tenant_id: tenant_id.into(),
+            client_id: client_id.into(),
+            token_file: token_file.into(),
+        }
     }
 
     /// Workload identity when `AZURE_FEDERATED_TOKEN_FILE` is set, else
@@ -57,11 +96,11 @@ impl AzureIdentity {
             std::env::var(name)
                 .map_err(|_| AzureAuthError::NotConfigured(format!("{name} is not set")))
         };
-        Ok(Self::WorkloadIdentity {
-            tenant_id: var("AZURE_TENANT_ID")?,
-            client_id: var("AZURE_CLIENT_ID")?,
-            token_file: var("AZURE_FEDERATED_TOKEN_FILE")?.into(),
-        })
+        Ok(Self::workload_identity(
+            var("AZURE_TENANT_ID")?,
+            var("AZURE_CLIENT_ID")?,
+            var("AZURE_FEDERATED_TOKEN_FILE")?,
+        ))
     }
 
     /// A tenant id goes into a URL path: refuse anything but a GUID or domain.
