@@ -797,7 +797,9 @@ dt:nth-last-of-type(1), dd:nth-last-of-type(1) { border-bottom: 0; }
   .fab { display: inline-flex; position: fixed; right: var(--rg-s4); bottom: var(--rg-s4); z-index: var(--rg-z-fab); border-radius: 999px; min-height: 48px; padding: 0 20px; box-shadow: var(--rg-shadow-3); }
   .list-table thead { display: none; }
   .list-table, .list-table tbody, .list-table tr, .list-table td { display: block; width: 100%; }
-  .list-table tr { position: relative; padding: var(--rg-s3) var(--rg-s3) var(--rg-s3) 44px; border-bottom: 1px solid var(--rg-border); }
+  .list-table tr { position: relative; padding: var(--rg-s3); border-bottom: 1px solid var(--rg-border); }
+  /* Room for the checkbox only when the row has one. */
+  .list-table tr:has(> td.col-check) { padding-left: 44px; }
   .list-table td { height: auto; padding: 2px 0; border: 0; white-space: normal; display: flex; gap: var(--rg-s2); text-align: left !important; }
   .list-table td[data-label]::before { content: attr(data-label); min-width: 96px; color: var(--rg-fg-subtle); font-size: var(--rg-fs-sm); }
   .content .list-table td:first-child { padding-left: 0; }
