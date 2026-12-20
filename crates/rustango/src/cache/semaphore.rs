@@ -482,7 +482,8 @@ mod tests {
     async fn a_dropped_permit_is_freed() {
         let s = sem(&Arc::default(), 1);
         drop(s.try_acquire().await.unwrap());
-        s.acquire(Duration::from_secs(5)).await.expect("freed");
+        let again = s.acquire(Duration::from_secs(5)).await;
+        again.expect("freed").release().await;
     }
 
     /// The scheduler's shutdown waits for the release of a dropped permit.

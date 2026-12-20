@@ -396,6 +396,51 @@ mod tests {
         assert_eq!(read(&c, "k", &AtomicU32::new(6)).await, 7);
     }
 
+    /// Counts every call to the shared cache.
+    #[derive(Default)]
+    struct Counted(InMemoryCache, AtomicU32);
+
+    #[async_trait::async_trait]
+    impl Cache for Counted {
+        async fn get(&self, k: &str) -> Result<Option<String>, CacheError> {
+            self.1.fetch_add(1, SeqCst);
+            self.0.get(k).await
+        }
+        async fn set(&self, k: &str, v: &str, t: Option<Duration>) -> Result<(), CacheError> {
+            self.1.fetch_add(1, SeqCst);
+            self.0.set(k, v, t).await
+        }
+        async fn delete(&self, k: &str) -> Result<(), CacheError> {
+            self.0.delete(k).await
+        }
+        async fn exists(&self, k: &str) -> Result<bool, CacheError> {
+            self.1.fetch_add(1, SeqCst);
+            self.0.exists(k).await
+        }
+        async fn clear(&self) -> Result<(), CacheError> {
+            self.0.clear().await
+        }
+        async fn touch(&self, k: &str, t: Option<Duration>) -> Result<bool, CacheError> {
+            self.0.touch(k, t).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_costs_one_round_trip() {
+        let shared = Arc::new(Counted::default());
+        let c = StampedCache::<u32>::new(shared.clone(), "c", 10, AGE);
+        let loads = AtomicU32::new(0);
+        read(&c, "k", &loads).await;
+        for reload in [false, true] {
+            if reload {
+                c.local().remove("k");
+            }
+            let before = shared.1.load(SeqCst);
+            read(&c, "k", &loads).await;
+            assert_eq!(shared.1.load(SeqCst) - before, 1, "reload: {reload}");
+        }
+    }
+
     #[tokio::test]
     async fn an_old_value_is_loaded_again_after_max_age() {
         let c = StampedCache::<u32>::new(memory(), "c", 10, Duration::from_millis(40));
