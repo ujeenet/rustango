@@ -1,6 +1,6 @@
 //! Admin hooks for invites and links: every write here is superuser-only.
 
-use crate::admin::derived_fields::DeriveFuture;
+use crate::admin::derived_fields::{DeriveContext, DeriveFuture};
 use crate::core::SqlValue;
 use crate::sql::Pool;
 
@@ -18,10 +18,8 @@ fn current_user_id() -> Option<i64> {
 
 /// Admin hook: store the target and roles in canonical form, refuse what does
 /// not parse, and stamp `invited_by` on a new invite.
-pub(crate) fn admin_invite<'a>(
-    values: &'a mut Vec<(&'static str, SqlValue)>,
-    before: Option<&'a serde_json::Value>,
-) -> DeriveFuture<'a> {
+pub(crate) fn admin_invite<'a>(ctx: DeriveContext<'a>) -> DeriveFuture<'a> {
+    let DeriveContext { values, before, .. } = ctx;
     let out = (|| {
         let mut domain = false;
         for (col, v) in values.iter_mut() {
@@ -80,10 +78,7 @@ fn has_value(
 }
 
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField {
-        table: "rustango_sso_invites",
-        derive: admin_invite,
-    }
+    crate::admin::derived_fields::AdminDerivedField::new("rustango_sso_invites", admin_invite)
 }
 
 /// The invites a bulk form asks for, one per target.
@@ -444,7 +439,9 @@ mod tests {
             ("roles", SqlValue::String("Viewer, ,Editor".into())),
             ("uses", SqlValue::I32(5)),
         ];
-        admin_invite(&mut ok, None).await.unwrap();
+        admin_invite(DeriveContext::new(&mut ok, None))
+            .await
+            .unwrap();
         assert_eq!(ok[0].1, SqlValue::String("ann@client.org".into()));
         assert_eq!(ok[1].1, SqlValue::String("Viewer, Editor".into()));
         assert!(
@@ -452,7 +449,9 @@ mod tests {
             "a new invite starts unused"
         );
         let mut bad = vec![("target", SqlValue::String("gmail".into()))];
-        assert!(admin_invite(&mut bad, None).await.is_err());
+        assert!(admin_invite(DeriveContext::new(&mut bad, None))
+            .await
+            .is_err());
     }
 
     #[test]
@@ -493,17 +492,27 @@ mod tests {
     async fn a_domain_invite_needs_a_limit() {
         let target = |t: &str| ("target", SqlValue::String(t.into()));
         let mut open = vec![target("@client.org"), ("max_uses", SqlValue::Null)];
-        assert!(admin_invite(&mut open, None).await.is_err());
+        assert!(admin_invite(DeriveContext::new(&mut open, None))
+            .await
+            .is_err());
         let mut limited = vec![target("@client.org"), ("max_uses", SqlValue::I32(5))];
-        admin_invite(&mut limited, None).await.unwrap();
+        admin_invite(DeriveContext::new(&mut limited, None))
+            .await
+            .unwrap();
         let mut email = vec![target("ann@client.org")];
-        admin_invite(&mut email, None).await.unwrap();
+        admin_invite(DeriveContext::new(&mut email, None))
+            .await
+            .unwrap();
         // An edit keeps the stored expiry.
         let before = serde_json::json!({"expires_at": "2030-01-01T00:00:00Z", "max_uses": null});
         let mut edit = vec![target("*.client.org")];
-        admin_invite(&mut edit, Some(&before)).await.unwrap();
+        admin_invite(DeriveContext::new(&mut edit, Some(&before)))
+            .await
+            .unwrap();
         let mut gmail = vec![target("@gmail.com"), ("max_uses", SqlValue::I32(5))];
-        assert!(admin_invite(&mut gmail, None).await.is_err());
+        assert!(admin_invite(DeriveContext::new(&mut gmail, None))
+            .await
+            .is_err());
 
         let form = |extra: &[(&str, &str)]| {
             let mut f = vec![("targets".to_owned(), "@client.org".to_owned())];

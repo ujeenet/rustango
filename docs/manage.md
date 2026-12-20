@@ -179,7 +179,7 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 | `create-role` / `adopt-role` / `assign-role` / `revoke-role` / `list-roles` | Roles |
 | `grant-perm` / `revoke-perm` | Permissions by codename |
 | `clear-builtin-grants [<slug>]` | Under `GrantSource::replace`, empty the framework grant tables of a tenant (no slug on a single database) |
-| `seed-permissions [--slug <s>]` | Seed the default permission rows |
+| `seed-permissions [--slug <s>]` | Add missing permission and content-type rows to each tenant; safe to run again |
 | `create-api-key` | Issue an API key |
 | `revoke-passkey <slug> <username> [--credential <id>]` | Delete one of a tenant user's passkeys, or all of them (`passkey` feature) |
 | `reset-user-totp <slug> <username>` | Remove a tenant user's two-factor device after a lost phone and end their sessions (`totp` feature). Audited with source `cli` |
@@ -866,7 +866,7 @@ Prints the **Rustango** framework version.
 
 ```bash
 $ cargo run -- version
-rustango 0.97.1
+rustango 0.97.2
 ```
 
 ### `about`
@@ -878,7 +878,7 @@ variables. Drop this into support tickets when something's wrong.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.97.1
+  version:        0.97.2
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local

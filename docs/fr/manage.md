@@ -182,7 +182,7 @@ Les deux verbes de cache demandent la fonctionnalité `cache` ; sans elle, ils s
 | `create-role` / `adopt-role` / `assign-role` / `revoke-role` / `list-roles` | Rôles |
 | `grant-perm` / `revoke-perm` | Permissions par codename |
 | `clear-builtin-grants [<slug>]` | Sous `GrantSource::replace`, vide les tables d'attribution du framework d'un tenant (sans slug sur une base unique) |
-| `seed-permissions [--slug <s>]` | Initialise les lignes de permission par défaut |
+| `seed-permissions [--slug <s>]` | Ajoute à chaque tenant les lignes de permission et de type de contenu manquantes ; peut être relancée |
 | `create-api-key` | Émet une clé d'API |
 | `revoke-passkey <slug> <username> [--credential <id>]` | Supprime une passkey d'un utilisateur de tenant, ou toutes (fonctionnalité `passkey`) |
 
@@ -904,7 +904,7 @@ Affiche la version du framework **Rustango**.
 
 ```bash
 $ cargo run -- version
-rustango 0.97.1
+rustango 0.97.2
 ```
 
 ### `about`
@@ -917,7 +917,7 @@ support en cas de problème.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.97.1
+  version:        0.97.2
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local

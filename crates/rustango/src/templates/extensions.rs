@@ -60,6 +60,7 @@ pub use crate::text::tera_adapter::{
 
 /// One filter registration. Build it with
 /// [`crate::register_template_filter!`].
+#[non_exhaustive]
 pub struct TemplateFilter {
     /// Name templates use: `{{ value | foo }}`.
     pub name: &'static str,
@@ -67,15 +68,32 @@ pub struct TemplateFilter {
     pub filter: TeraFilterFn,
 }
 
+impl TemplateFilter {
+    /// One registration, for `inventory::submit!`.
+    #[must_use]
+    pub const fn new(name: &'static str, filter: TeraFilterFn) -> Self {
+        Self { name, filter }
+    }
+}
+
 inventory::collect!(TemplateFilter);
 
 /// One function registration. Build it with
 /// [`crate::register_template_function!`].
+#[non_exhaustive]
 pub struct TemplateFunction {
     /// Name templates use: `{{ foo(arg=...) }}`.
     pub name: &'static str,
     /// The callable.
     pub function: TeraFunctionFn,
+}
+
+impl TemplateFunction {
+    /// One registration, for `inventory::submit!`.
+    #[must_use]
+    pub const fn new(name: &'static str, function: TeraFunctionFn) -> Self {
+        Self { name, function }
+    }
 }
 
 inventory::collect!(TemplateFunction);
@@ -265,13 +283,13 @@ pub fn apply_to_tera(tera: &mut Tera) {
 macro_rules! register_template_filter {
     ($name:expr, $filter:expr $(,)?) => {
         $crate::inventory::submit! {
-            $crate::templates::extensions::TemplateFilter {
-                name: $name,
-                filter: {
+            $crate::templates::extensions::TemplateFilter::new(
+                $name,
+                {
                     const _FILTER: $crate::templates::extensions::TeraFilterFn = $filter;
                     _FILTER
                 },
-            }
+            )
         }
     };
 }
@@ -291,13 +309,13 @@ macro_rules! register_template_filter {
 macro_rules! register_template_function {
     ($name:expr, $function:expr $(,)?) => {
         $crate::inventory::submit! {
-            $crate::templates::extensions::TemplateFunction {
-                name: $name,
-                function: {
+            $crate::templates::extensions::TemplateFunction::new(
+                $name,
+                {
                     const _FUNCTION: $crate::templates::extensions::TeraFunctionFn = $function;
                     _FUNCTION
                 },
-            }
+            )
         }
     };
 }

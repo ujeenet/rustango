@@ -93,6 +93,7 @@ pub type McpToolFuture = Pin<Box<dyn Future<Output = Result<Value, McpError>> + 
 pub type McpToolHandler = fn(McpContext, Value) -> McpToolFuture;
 
 /// One registered tool.
+#[non_exhaustive]
 pub struct McpTool {
     /// The name `tools/call` looks up. It must be unique.
     pub name: &'static str,
@@ -102,6 +103,24 @@ pub struct McpTool {
     pub input_schema: fn() -> Value,
     /// The handler, which checks its arguments first.
     pub handler: McpToolHandler,
+}
+
+impl McpTool {
+    /// One registration, for `inventory::submit!`.
+    #[must_use]
+    pub const fn new(
+        name: &'static str,
+        description: &'static str,
+        input_schema: fn() -> Value,
+        handler: McpToolHandler,
+    ) -> Self {
+        Self {
+            name,
+            description,
+            input_schema,
+            handler,
+        }
+    }
 }
 
 inventory::collect!(McpTool);
@@ -361,16 +380,16 @@ async fn audit_tool_call(pool: &Pool, agent_id: i64, tool: &str, args: &Value) {
 macro_rules! register_mcp_tool {
     ($name:expr, $description:expr, $input:ty, $handler:expr $(,)?) => {
         $crate::inventory::submit! {
-            $crate::mcp::McpTool {
-                name: $name,
-                description: $description,
-                input_schema: {
+            $crate::mcp::McpTool::new(
+                $name,
+                $description,
+                {
                     fn __rustango_mcp_input_schema() -> $crate::mcp::JsonValue {
                         $crate::mcp::__schema_of::<$input>()
                     }
                     __rustango_mcp_input_schema
                 },
-                handler: {
+                {
                     fn __rustango_mcp_tool_handler(
                         ctx: $crate::mcp::McpContext,
                         raw: $crate::mcp::JsonValue,
@@ -382,7 +401,7 @@ macro_rules! register_mcp_tool {
                     }
                     __rustango_mcp_tool_handler
                 },
-            }
+            )
         }
     };
 }

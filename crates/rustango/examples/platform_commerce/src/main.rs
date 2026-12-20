@@ -109,15 +109,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             format!("building the page cache: {e}").into()
         })?;
 
-    // One pool, filed under the single-tenant slug, so the job handlers
-    // — which receive no pool of their own — can find it.
-    commerce::jobs::register_pool(commerce::jobs::SINGLE, pool.clone());
+    // The job handlers find the pool here.
+    commerce::job_pool::register_pool(pool.clone());
 
     DatabaseJobQueue::ensure_table(&pool).await?;
     let queue = Arc::new(
         DatabaseJobQueue::with_workers(pool.clone(), 4).poll_interval(Duration::from_millis(250)),
     );
-    commerce::jobs::register_all(&queue).await;
+    commerce::jobs::register_all(queue.as_ref()).await;
     // Without this the in-process queue falls through to the framework's
     // generic "no callback configured" log — which is what the SQLite
     // instance did, 98 times, while every other instance attributed its

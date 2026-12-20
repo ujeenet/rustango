@@ -1047,6 +1047,15 @@ async fn db_mode_tenants_stay_apart<DB: TenantDb>(
         }
         v
     };
+    // A model's content type and codenames are there, with no seeding call.
+    for c in &conns {
+        crate::orm::contenttypes::GenericForeignKey::for_target::<crate::auth::permissions::Role>(
+            c, 1,
+        )
+        .await
+        .expect("the tenant's content types are seeded");
+        assert!(count(c, "SELECT COUNT(*) FROM rustango_permissions").await > 0);
+    }
     // The same id in both, with a code of each tenant's own.
     for (c, code) in conns.iter().zip(["a", "b"]) {
         raw_execute_pool(

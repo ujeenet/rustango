@@ -195,9 +195,9 @@ fn skipped(id: i64, tenant: &str) {
 
 /// Admin hook: a rule saves only in the shape [`LandingRules::load`] reads.
 pub(crate) fn admin_landing_rule<'a>(
-    values: &'a mut Vec<(&'static str, crate::core::SqlValue)>,
-    before: Option<&'a serde_json::Value>,
+    ctx: crate::admin::derived_fields::DeriveContext<'a>,
 ) -> crate::admin::derived_fields::DeriveFuture<'a> {
+    let crate::admin::derived_fields::DeriveContext { values, before, .. } = ctx;
     use crate::core::SqlValue;
     // The submitted value (an emptied field included), else the stored one.
     let get = |values: &[(&'static str, SqlValue)], col: &str| -> Option<String> {
@@ -252,10 +252,10 @@ pub(crate) fn admin_landing_rule<'a>(
 }
 
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField {
-        table: "rustango_sso_landing_rules",
-        derive: admin_landing_rule,
-    }
+    crate::admin::derived_fields::AdminDerivedField::new(
+        "rustango_sso_landing_rules",
+        admin_landing_rule,
+    )
 }
 
 #[cfg(test)]
@@ -471,7 +471,11 @@ mod tests {
             ("match_value", s(" ops ")),
             ("landing_url", s(" /admin/ops ")),
         ];
-        admin_landing_rule(&mut ok, None).await.unwrap();
+        admin_landing_rule(crate::admin::derived_fields::DeriveContext::new(
+            &mut ok, None,
+        ))
+        .await
+        .unwrap();
         let get = |c: &str| ok.iter().find(|(k, _)| *k == c).unwrap().1.clone();
         assert_eq!(get("match_kind"), s("role"));
         assert_eq!(get("match_name"), V::Null);
@@ -492,16 +496,32 @@ mod tests {
                 ("landing_url", s(url)),
             ];
             assert!(
-                admin_landing_rule(&mut bad, None).await.is_err(),
+                admin_landing_rule(crate::admin::derived_fields::DeriveContext::new(
+                    &mut bad, None
+                ))
+                .await
+                .is_err(),
                 "{kind} {url}"
             );
         }
         // An update that sends one column is checked against the stored row.
         let before = json!({"match_kind": "any", "landing_url": "/admin"});
         let mut edit = vec![("match_value", s("x"))];
-        assert!(admin_landing_rule(&mut edit, Some(&before)).await.is_err());
+        assert!(
+            admin_landing_rule(crate::admin::derived_fields::DeriveContext::new(
+                &mut edit,
+                Some(&before)
+            ))
+            .await
+            .is_err()
+        );
         let mut edit = vec![("landing_url", s("/admin/x"))];
-        admin_landing_rule(&mut edit, Some(&before)).await.unwrap();
+        admin_landing_rule(crate::admin::derived_fields::DeriveContext::new(
+            &mut edit,
+            Some(&before),
+        ))
+        .await
+        .unwrap();
     }
 
     /// Only a superuser adds, changes, deletes or views a rule: rules name roles and claims.
