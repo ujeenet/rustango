@@ -594,12 +594,7 @@ async fn retry_refusals_keep_the_dead_row(pool: &Pool) {
             r.location
         );
         assert_eq!(count(pool, "rustango_jobs_failed", "").await, 1);
-        exec(
-            pool,
-            "SELECT setval(pg_get_serial_sequence('rustango_jobs', 'id'), 100)",
-            vec![],
-        )
-        .await;
+        issued_up_to(pool, 100).await;
         let r = post(&app, &format!("{PAGE}/{old}/retry")).await;
         assert!(r.location.contains("_notice=job_retried"), "{}", r.location);
     } else {
@@ -821,9 +816,19 @@ async fn no_job_tables_is_a_notice(pool: &Pool) {
     PgJobQueue::ensure_table(pool).await.unwrap();
 }
 
+/// On PostgreSQL, let the live table's sequence pass `id`, so a retry of
+/// an id at or below it is allowed.
+async fn issued_up_to(pool: &Pool, id: i64) {
+    if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
+        let sql = format!("SELECT setval(pg_get_serial_sequence('rustango_jobs', 'id'), {id})");
+        exec(pool, &sql, vec![]).await;
+    }
+}
+
 /// Two retries at once: one moves the job, the other finds it gone.
 async fn two_retries_at_once_move_it_once(pool: &Pool) {
     let app = app(pool);
+    issued_up_to(pool, 100).await;
     for n in 0..10 {
         let d = dead(
             pool,
@@ -850,6 +855,7 @@ async fn two_retries_at_once_move_it_once(pool: &Pool) {
 /// A retry racing a purge: either the job is back or it is purged.
 async fn retry_racing_a_purge_ends_one_way(pool: &Pool) {
     let app = app(pool);
+    issued_up_to(pool, 100).await;
     for n in 0..10 {
         let d = dead(
             pool,
@@ -1007,6 +1013,8 @@ mod tenants {
             .uri(uri)
             .header("x-org", tt.slug(side))
             .header(header::ACCEPT, "text/html")
+            .header(header::COOKIE, "rustango_csrf=t")
+            .header("x-csrf-token", "t")
             .body(Body::empty())
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
@@ -1025,11 +1033,18 @@ mod tenants {
         }
     }
 
+    /// The tenant's pool; its job tables built by the owner, as migrations do.
     async fn tenant_pool<DB: TenantDb>(tt: &TwoTenants<DB>, side: Side) -> Pool {
+        PgJobQueue::ensure_table(&ddl(tt, side).await)
+            .await
+            .expect("job tables");
         let pool = tt.pool(side).await.expect("tenant pool");
-        PgJobQueue::ensure_table(&pool).await.expect("job tables");
         exec(&pool, "DELETE FROM rustango_jobs_failed", vec![]).await;
         pool
+    }
+
+    async fn ddl<DB: TenantDb>(tt: &TwoTenants<DB>, side: Side) -> Pool {
+        tt.pools().ddl_pool(tt.org(side)).await.expect("ddl pool")
     }
 
     /// One router serves both tenants, each its own jobs and its own table
@@ -1060,7 +1075,7 @@ mod tenants {
         .await;
         // B's dead table is an older one: no `max_attempts`.
         exec(
-            &b,
+            &ddl(tt, Side::B).await,
             "ALTER TABLE rustango_jobs_failed DROP COLUMN max_attempts",
             vec![],
         )
