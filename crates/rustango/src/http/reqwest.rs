@@ -66,8 +66,8 @@ pub trait FromReqwest: Sized {
     fn from_reqwest(client: Client) -> Self;
 }
 
-/// Swaps the HTTP client of a storage backend.
-#[cfg(any(feature = "storage-s3", feature = "storage-azure"))]
+/// Swaps the HTTP client of a storage backend or an Azure credential.
+#[cfg(any(feature = "storage-s3", feature = "azure-identity"))]
 pub trait WithHttp: Sized {
     /// Use your own client for custom timeouts, proxies or TLS roots.
     /// Turn its redirects off, as the default client does. Its own
@@ -95,7 +95,9 @@ pub trait WithClientConfig: Sized {
 #[cfg(any(
     feature = "http-client",
     feature = "oauth2",
-    feature = "webhook-delivery"
+    feature = "webhook-delivery",
+    feature = "azure-identity",
+    feature = "storage-s3"
 ))]
 pub(crate) fn chain(e: &(dyn std::error::Error + 'static)) -> String {
     let mut out = e.to_string();
@@ -109,4 +111,57 @@ pub(crate) fn chain(e: &(dyn std::error::Error + 'static)) -> String {
         source = s.source();
     }
     out
+}
+
+/// [`chain`] without the URL, which may carry a signature or token.
+#[cfg(any(feature = "azure-identity", feature = "storage-s3"))]
+pub(crate) fn chain_without_url(e: ::reqwest::Error) -> String {
+    chain(&e.without_url())
+}
+
+/// Read `resp`'s whole body, or fail once it passes `max` bytes, so a
+/// hostile server cannot make us buffer an unbounded answer.
+#[cfg(any(
+    feature = "oauth2",
+    feature = "http-client",
+    feature = "azure-identity"
+))]
+pub(crate) async fn capped_body(
+    mut resp: ::reqwest::Response,
+    max: usize,
+) -> Result<Vec<u8>, BodyError> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(BodyError::Read)? {
+        if buf.len() + chunk.len() > max {
+            return Err(BodyError::TooLarge { max });
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+/// Why [`capped_body`] failed.
+#[cfg(any(
+    feature = "oauth2",
+    feature = "http-client",
+    feature = "azure-identity"
+))]
+#[derive(Debug)]
+pub(crate) enum BodyError {
+    TooLarge { max: usize },
+    Read(::reqwest::Error),
+}
+
+#[cfg(any(
+    feature = "oauth2",
+    feature = "http-client",
+    feature = "azure-identity"
+))]
+impl std::fmt::Display for BodyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge { max } => write!(f, "response body exceeds {max} bytes"),
+            Self::Read(e) => write!(f, "read body: {e}"),
+        }
+    }
 }

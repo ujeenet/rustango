@@ -116,6 +116,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("private_file", L0),
     ("panic_guard", L0),
     ("backoff", L0),
+    ("token_slot", L0),
+    ("azure", L0),
     ("cidr", L0),
     ("boot_slot", L0),
     // leaf seams the ORM and auth use (path in http, layer L0)

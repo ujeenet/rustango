@@ -1,7 +1,6 @@
 //! HTTP plumbing the S3 and Azure backends share: clients with the
 //! timeouts object storage needs, and the encodings both signers use.
 
-use std::fmt::Write as _;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -237,15 +236,20 @@ impl futures_util::Stream for Part {
 }
 
 /// A failed request, with its causes: a streamed body's own error is
-/// one of them.
-pub(super) fn send_error(e: &reqwest::Error) -> StorageError {
-    let mut msg = format!("http: {e}");
-    let mut cause = std::error::Error::source(e);
-    while let Some(c) = cause {
-        let _ = write!(msg, ": {c}");
-        cause = c.source();
-    }
-    StorageError::Io(msg)
+/// one of them. Never the URL: a presigned or SAS URL is a secret.
+pub(super) fn send_error(e: reqwest::Error) -> StorageError {
+    StorageError::Io(format!(
+        "http: {}",
+        crate::http::reqwest::chain_without_url(e)
+    ))
+}
+
+/// A reply body that could not be read. Never the URL, as in [`send_error`].
+pub(crate) fn body_error(e: reqwest::Error) -> StorageError {
+    StorageError::Io(format!(
+        "read body: {}",
+        crate::http::reqwest::chain_without_url(e)
+    ))
 }
 
 /// A backend's error answer: `message` names the call and the status.
@@ -254,6 +258,100 @@ pub(super) fn status_error(status: reqwest::StatusCode, message: String) -> Stor
         status: status.as_u16(),
         message,
     }
+}
+
+/// The text of the first `<tag>` in `xml`, unescaped.
+pub(super) fn xml_text(xml: &str, tag: &str) -> Option<String> {
+    let start = xml.find(&format!("<{tag}>"))? + tag.len() + 2;
+    let end = start + xml[start..].find(&format!("</{tag}>"))?;
+    Some(xml_unescape(&xml[start..end]))
+}
+
+/// The inner text of every top-level `<tag>…</tag>` in `xml`, as
+/// written. Nested tags of the same name, as a metadata key may make,
+/// stay inside their block.
+pub(super) fn xml_blocks<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
+    let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(i) = xml[at..].find(&open) {
+        let start = at + i + open.len();
+        let (mut depth, mut pos) = (1usize, start);
+        while depth > 0 {
+            let next_open = xml[pos..].find(&open);
+            let Some(c) = xml[pos..].find(&close) else {
+                return out;
+            };
+            match next_open {
+                Some(o) if o < c => {
+                    depth += 1;
+                    pos += o + open.len();
+                }
+                _ => {
+                    depth -= 1;
+                    pos += c + close.len();
+                }
+            }
+        }
+        out.push(&xml[start..pos - close.len()]);
+        at = pos;
+    }
+    out
+}
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// The object's own metadata from headers named `<prefix><name>`.
+pub(super) fn meta_headers(
+    headers: &reqwest::header::HeaderMap,
+    prefix: &str,
+) -> std::collections::BTreeMap<String, String> {
+    headers
+        .iter()
+        .filter_map(|(k, v)| {
+            let name = k.as_str().strip_prefix(prefix)?;
+            Some((name.to_owned(), v.to_str().ok()?.to_owned()))
+        })
+        .collect()
+}
+
+/// `ETag` and `Last-Modified` from a HEAD answer onto `meta`.
+pub(super) fn with_version(
+    meta: super::ObjectMeta,
+    headers: &reqwest::header::HeaderMap,
+) -> super::ObjectMeta {
+    let header = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    let meta = match header(reqwest::header::ETAG) {
+        Some(etag) => meta.etag(quoted_etag(etag)),
+        None => meta,
+    };
+    match header(reqwest::header::LAST_MODIFIED).and_then(http_date) {
+        Some(at) => meta.last_modified(at),
+        None => meta,
+    }
+}
+
+/// An ETag in its header form, quoted, so a listing and a HEAD agree:
+/// Azure lists `0x8D…` bare but sends `"0x8D…"` in the header.
+pub(super) fn quoted_etag(etag: &str) -> String {
+    let etag = etag.trim();
+    if etag.starts_with('"') || etag.starts_with("W/\"") {
+        etag.to_owned()
+    } else {
+        format!("\"{etag}\"")
+    }
+}
+
+/// An HTTP date (`Sun, 06 Nov 1994 08:49:37 GMT`).
+pub(super) fn http_date(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let secs = crate::text::http_date::parse_http_date(s)?;
+    chrono::DateTime::from_timestamp(i64::try_from(secs).ok()?, 0)
 }
 
 /// A header value as the signers sign it: trimmed, inner runs of spaces

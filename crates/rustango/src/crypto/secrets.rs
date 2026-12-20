@@ -50,6 +50,18 @@ use async_trait::async_trait;
 pub enum SecretsError {
     #[error("backend error: {0}")]
     Backend(String),
+    /// [`Secrets::require`] found no value for this key.
+    #[error("secret `{0}` not set")]
+    NotFound(String),
+    /// The key or the stored value is not valid for this backend.
+    #[error("invalid secret: {0}")]
+    Invalid(String),
+    /// The backend refused access to the secret.
+    #[error("access to the secret was denied: {0}")]
+    Denied(String),
+    /// The backend could not be reached or was busy; try again later.
+    #[error("secrets backend unavailable: {0}")]
+    Unavailable(String),
 }
 
 /// Pluggable secrets backend.
@@ -60,11 +72,11 @@ pub trait Secrets: Send + Sync + 'static {
     /// Read the secret for `key`, or `None` if the backend has none.
     async fn get(&self, key: &str) -> Result<Option<String>, SecretsError>;
 
-    /// Read a secret that must exist. Missing gives `Err(Backend)`.
+    /// Read a secret that must exist. Missing gives [`SecretsError::NotFound`].
     async fn require(&self, key: &str) -> Result<String, SecretsError> {
         self.get(key)
             .await?
-            .ok_or_else(|| SecretsError::Backend(format!("secret `{key}` not set")))
+            .ok_or_else(|| SecretsError::NotFound(key.to_owned()))
     }
 }
 
@@ -222,6 +234,17 @@ mod tests {
         let s = EnvSecrets::new();
         let r = s.require("RUSTANGO_TEST_REQUIRED_MISSING").await;
         assert!(r.is_err());
+    }
+
+    #[tokio::test]
+    async fn require_names_a_missing_secret_not_found() {
+        let r = InMemorySecrets::new().require("stripe_key").await;
+        let err = r.unwrap_err();
+        assert!(
+            matches!(&err, SecretsError::NotFound(k) if k == "stripe_key"),
+            "{err:?}"
+        );
+        assert_eq!(err.to_string(), "secret `stripe_key` not set");
     }
 
     #[tokio::test]

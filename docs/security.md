@@ -910,6 +910,11 @@ The rule picks *which answers* to retry, not *which requests*. A POST is sent
 once whatever the rule says, because a second POST could create a second order.
 If yours is safe to repeat, say so on the request with `.send_with_retry(true)`.
 
+The wait doubles after each try, from `initial_backoff` (200 ms) up to
+`max_backoff` (10 s). A random part of up to half is taken off each wait, so a
+thousand clients that failed at the same moment do not all knock again at the
+same moment. A `Retry-After` header from the server wins over this.
+
 ---
 
 ## Keeping secrets out of your logs
@@ -995,6 +1000,17 @@ let redis_url = secrets.get("REDIS_URL").await?;          // None when unset
 ```
 
 To pull secrets from Vault, AWS Secrets Manager, or GCP Secret Manager, implement the trait yourself — it's just one async method, `get`. In tests use `InMemorySecrets::new().with(&[("DB_PASSWORD", "x")])`.
+
+Errors (`SecretsError`). A backend you write picks the one that fits, so the
+caller can tell "not there" from "not allowed" from "try later":
+
+| Error | Meaning |
+|---|---|
+| `NotFound(key)` | `require` found no value for `key`. |
+| `Invalid(why)` | The key or the stored value is not valid for this backend. |
+| `Denied(why)` | The backend refused access. Check the app's rights. |
+| `Unavailable(why)` | The backend could not be reached or was busy. Try again later. |
+| `Backend(why)` | Any other failure. |
 
 ---
 
