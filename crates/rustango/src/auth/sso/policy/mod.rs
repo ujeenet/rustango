@@ -1290,9 +1290,9 @@ pub(crate) fn normalise_list(column: &str, raw: &str) -> Result<Option<String>, 
 /// refuse a value that does not parse, so a saved row always parses.
 #[cfg(feature = "admin")]
 pub(crate) fn admin_normalise<'a>(
-    values: &'a mut Vec<(&'static str, crate::core::SqlValue)>,
-    _before: Option<&'a serde_json::Value>,
+    ctx: crate::admin::derived_fields::DeriveContext<'a>,
 ) -> crate::admin::derived_fields::DeriveFuture<'a> {
+    let crate::admin::derived_fields::DeriveContext { values, .. } = ctx;
     use crate::core::SqlValue;
     let out = (|| {
         for (col, v) in values.iter_mut() {
@@ -1396,10 +1396,7 @@ fn empty_map(v: &crate::core::SqlValue) -> bool {
 
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField {
-        table: "rustango_sso_providers",
-        derive: admin_normalise,
-    }
+    crate::admin::derived_fields::AdminDerivedField::new("rustango_sso_providers", admin_normalise)
 }
 
 /// The slug, kind and issuer of a provider row, as the operator console
@@ -1432,9 +1429,9 @@ pub(crate) fn check_provider_fields(
 /// Admin hook: [`check_provider_fields`] on a tenant's own provider row.
 #[cfg(feature = "admin")]
 fn admin_check_provider<'a>(
-    values: &'a mut Vec<(&'static str, crate::core::SqlValue)>,
-    before: Option<&'a serde_json::Value>,
+    ctx: crate::admin::derived_fields::DeriveContext<'a>,
 ) -> crate::admin::derived_fields::DeriveFuture<'a> {
+    let crate::admin::derived_fields::DeriveContext { values, before, .. } = ctx;
     let dev = matches!(crate::env::tier_from_env().as_str(), "dev" | "test");
     let out = check_provider_fields(values, before, dev);
     Box::pin(async move { out })
@@ -1442,18 +1439,18 @@ fn admin_check_provider<'a>(
 
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField {
-        table: "rustango_sso_providers",
-        derive: admin_check_provider,
-    }
+    crate::admin::derived_fields::AdminDerivedField::new(
+        "rustango_sso_providers",
+        admin_check_provider,
+    )
 }
 
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField {
-        table: "rustango_sso_shared_overrides",
-        derive: admin_normalise,
-    }
+    crate::admin::derived_fields::AdminDerivedField::new(
+        "rustango_sso_shared_overrides",
+        admin_normalise,
+    )
 }
 
 /// Where a refusal happened, for [`refuse`].
@@ -2048,7 +2045,11 @@ mod tests {
             ("blocked_email_domains", V::String("  ".into())),
             ("required_claims", V::Null),
         ];
-        admin_normalise(&mut ok, None).await.unwrap();
+        admin_normalise(crate::admin::derived_fields::DeriveContext::new(
+            &mut ok, None,
+        ))
+        .await
+        .unwrap();
         assert_eq!(ok[0].1, V::String("client.org, *.client.org".into()));
         assert_eq!(ok[1].1, V::Null);
         assert_eq!(ok[2].1, V::Json(serde_json::json!({})));
@@ -2060,7 +2061,14 @@ mod tests {
             vec![("required_claims", V::String("[1]".into()))],
         ] {
             let mut v = bad.clone();
-            assert!(admin_normalise(&mut v, None).await.is_err(), "{bad:?}");
+            assert!(
+                admin_normalise(crate::admin::derived_fields::DeriveContext::new(
+                    &mut v, None
+                ))
+                .await
+                .is_err(),
+                "{bad:?}"
+            );
         }
     }
 

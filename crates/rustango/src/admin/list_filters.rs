@@ -46,6 +46,7 @@ pub type AdminListFilterFn = fn(value: &str) -> Vec<Filter>;
 /// One registration, collected by inventory. Submit it with the
 /// [`register_admin_list_filter!`](crate::register_admin_list_filter)
 /// macro.
+#[non_exhaustive]
 pub struct AdminListFilter {
     /// SQL table the filter belongs to. Must equal
     /// `ModelSchema::table`.
@@ -60,6 +61,26 @@ pub struct AdminListFilter {
     pub lookups: &'static [(&'static str, &'static str)],
     /// Turns the URL value into the filters to AND onto the WHERE.
     pub to_filters: AdminListFilterFn,
+}
+
+impl AdminListFilter {
+    /// One registration, for `inventory::submit!`.
+    #[must_use]
+    pub const fn new(
+        table: &'static str,
+        parameter_name: &'static str,
+        title: &'static str,
+        lookups: &'static [(&'static str, &'static str)],
+        to_filters: AdminListFilterFn,
+    ) -> Self {
+        Self {
+            table,
+            parameter_name,
+            title,
+            lookups,
+            to_filters,
+        }
+    }
 }
 
 inventory::collect!(AdminListFilter);
@@ -92,13 +113,16 @@ pub fn for_table(table: &str) -> impl Iterator<Item = &'static AdminListFilter> 
 macro_rules! register_admin_list_filter {
     ($table:expr, $parameter_name:expr, $title:expr, $lookups:expr, $to_filters:expr $(,)?) => {
         $crate::inventory::submit! {
-            $crate::admin::list_filters::AdminListFilter {
-                table: $table,
-                parameter_name: $parameter_name,
-                title: $title,
-                lookups: $lookups,
-                to_filters: $to_filters,
-            }
+            $crate::admin::list_filters::AdminListFilter::new(
+                $table,
+                $parameter_name,
+                $title,
+                {
+                    const _LOOKUPS: &[(&str, &str)] = $lookups;
+                    _LOOKUPS
+                },
+                $to_filters,
+            )
         }
     };
 }

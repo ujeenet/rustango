@@ -15,11 +15,20 @@ pub type QuerySetScopeFn = fn(&Parts) -> Vec<Filter>;
 
 /// One scope registration, collected by inventory via
 /// [`crate::register_queryset_scope!`].
+#[non_exhaustive]
 pub struct QuerySetScope {
     /// Model table. Must equal `ModelSchema::table`.
     pub table: &'static str,
     /// The callable.
     pub hook: QuerySetScopeFn,
+}
+
+impl QuerySetScope {
+    /// One registration, for `inventory::submit!`.
+    #[must_use]
+    pub const fn new(table: &'static str, hook: QuerySetScopeFn) -> Self {
+        Self { table, hook }
+    }
 }
 
 inventory::collect!(QuerySetScope);
@@ -163,13 +172,13 @@ pub(crate) fn warn_scan_cap(table: &'static str, cap: usize) {
 macro_rules! register_queryset_scope {
     ($table:expr, $hook:expr $(,)?) => {
         $crate::inventory::submit! {
-            $crate::auth::object_permissions::QuerySetScope {
-                table: $table,
-                hook: {
+            $crate::auth::object_permissions::QuerySetScope::new(
+                $table,
+                {
                     const _HOOK: $crate::auth::object_permissions::QuerySetScopeFn = $hook;
                     _HOOK
                 },
-            }
+            )
         }
     };
 }

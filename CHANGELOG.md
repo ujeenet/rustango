@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Breaking changes
+
+- The structs behind the `register_*!` macros are `#[non_exhaustive]` and built with `new`, so they can gain options after 1.0; an `AdminDerivedField` hook takes one `DeriveContext`. The macros are unchanged. See UPGRADING.md.
+
 ### Performance
 
 - Typed fetches decode the model's columns by position when the SELECT writer put them first, and on PostgreSQL and MySQL check column types once per result set, not per cell (row decode about 2x faster on PostgreSQL, 1.8x on MySQL). Projections, raw SQL and wrapped selects still decode by name.
