@@ -996,6 +996,17 @@ let redis_url = secrets.get("REDIS_URL").await?;          // None when unset
 
 To pull secrets from Vault, AWS Secrets Manager, or GCP Secret Manager, implement the trait yourself — it's just one async method, `get`. In tests use `InMemorySecrets::new().with(&[("DB_PASSWORD", "x")])`.
 
+Errors (`SecretsError`). A backend you write picks the one that fits, so the
+caller can tell "not there" from "not allowed" from "try later":
+
+| Error | Meaning |
+|---|---|
+| `NotFound(key)` | `require` found no value for `key`. |
+| `Invalid(why)` | The key or the stored value is not valid for this backend. |
+| `Denied(why)` | The backend refused access. Check the app's rights. |
+| `Unavailable(why)` | The backend could not be reached or was busy. Try again later. |
+| `Backend(why)` | Any other failure. |
+
 ---
 
 ## Secure defaults

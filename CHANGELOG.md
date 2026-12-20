@@ -6,6 +6,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Breaking changes
 
+- `Secrets::require` returns `SecretsError::NotFound` for a missing secret, not `Backend`. `SecretsError` gains `NotFound`, `Invalid`, `Denied` and `Unavailable`, so a backend can say why a read failed.
 - `AzureIdentity` moved from `rustango::storage::azure` to `rustango::azure`; `AzureIdentity::workload_identity_from_env()` returns `AzureAuthError`. See UPGRADING.md.
 - The structs behind the `register_*!` macros are `#[non_exhaustive]` and built with `new`, so they can gain options after 1.0; an `AdminDerivedField` hook takes one `DeriveContext`. The macros are unchanged. See UPGRADING.md.
 

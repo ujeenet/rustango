@@ -177,6 +177,7 @@ untouched.
   ```
 - **`AzureIdentity` moved to `rustango::azure`.** Import `rustango::azure::AzureIdentity`; `rustango::storage::azure::AzureIdentity` is gone. `AzureIdentity::workload_identity_from_env()` returns `AzureAuthError::NotConfigured`, not `StorageError::Io`.
 - **Azure storage fetches tokens with its own client.** A storage's `with_http` client no longer carries the token request. For a private root certificate there, build an `AzureCredential`, call `with_http` on it, and pass it with `AzureConfig::with_credential`.
+- **`Secrets::require` returns `SecretsError::NotFound(key)`** for a missing secret, not `SecretsError::Backend`. A `match` on `Backend` for that case should match `NotFound`. `SecretsError` gains `NotFound`, `Invalid`, `Denied` and `Unavailable`.
 
 ## 0.97.2
 
