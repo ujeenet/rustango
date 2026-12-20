@@ -338,6 +338,33 @@ Un valor guardado solo cuenta en la forma exacta que escribe `incr`
 de texto con un carácter NUL se rechaza en todos los backends; guarda esos
 datos con `set_bytes`.
 
+**Actuar solo si el valor sigue siendo tuyo.** Un *pod* es una copia de tu app en
+ejecución. `delete_if(key, expected)` borra una clave solo mientras tenga el valor
+que esperas. `touch_if(key, expected, ttl)` le da una nueva duración con la misma
+regla. Las dos responden `true` cuando lo hicieron.
+
+```rust
+// Write our own mark, for one minute.
+cache.set("export:owner", "pod-7", Some(Duration::from_secs(60))).await?;
+
+// Still ours? Then keep it one more minute.
+let kept = cache.touch_if("export:owner", "pod-7", Some(Duration::from_secs(60))).await?;
+
+// Done: remove our mark, but never the mark of another pod.
+let removed = cache.delete_if("export:owner", "pod-7").await?;
+```
+
+Piensa en un guardarropa: solo te dan el abrigo con el tique correcto. La
+comprobación y la acción son un solo paso en todos los backends incluidos, así
+que ningún otro pod puede escribir en medio. Un `DistributedLock` se libera así:
+un pod lento nunca libera el bloqueo del siguiente. Si escribes tu propio `Cache`,
+implementa las dos: la versión por defecto primero lee y después actúa, y eso no
+es seguro en una carrera.
+
+Dentro de un bloque `atomic` sobre la base de datos de la caché, las dos devuelven
+`CacheError::Refused`, porque la respuesta hace falta al momento. Un bloqueo
+liberado ahí queda libre cuando termina el bloque.
+
 Dos cosas que conviene saber:
 
 | | |
@@ -404,7 +431,7 @@ Con tenancy, monta la capa dentro de la capa de tenancy; consulta
 
 **Trait `Cache`:** `get` · `set(key, value, ttl)` · `set_forever` · `delete` ·
 `exists` / `has_key` · `clear` · `delete_prefix` · `incr` / `decr` ·
-`add` (si no existe) · `touch` (nuevo TTL) · `get_bytes` / `set_bytes` ·
+`add` (si no existe) · `touch` (nuevo TTL) · `delete_if` / `touch_if` (solo si el valor coincide) · `get_bytes` / `set_bytes` ·
 `get_many` / `set_many` / `delete_many` · `get_or(key, default)`.
 
 **Helpers libres:** `get_or_set(cache, key, factory, ttl)` ·

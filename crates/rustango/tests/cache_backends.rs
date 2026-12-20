@@ -8,6 +8,8 @@ use rustango::cache::{
     get_json, get_or_set, set_json, BoxedCache, Cache, InMemoryCache, NullCache,
 };
 
+#[path = "support/cache_compare_rules.rs"]
+mod cache_compare_rules;
 #[path = "support/cache_incr_parity.rs"]
 mod cache_incr_parity;
 
@@ -29,6 +31,21 @@ async fn memory_and_file_replace_only_live_keys() {
     cache_incr_parity::assert_replace_rules(&file, "file").await;
     let scoped = rustango::cache::ScopedCache::new(Arc::new(InMemoryCache::new()), "acme");
     cache_incr_parity::assert_replace_rules(&scoped, "scoped").await;
+}
+
+/// `delete_if` / `touch_if` compare the value, through a scope too.
+#[tokio::test]
+async fn memory_file_and_scoped_compare_before_they_act() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = rustango::cache::FileCache::new(dir.path());
+    let memory = InMemoryCache::new();
+    let scoped = rustango::cache::ScopedCache::new(Arc::new(InMemoryCache::new()), "acme");
+    tokio::join!(
+        cache_compare_rules::assert_compare_rules(&memory, "memory"),
+        cache_compare_rules::assert_compare_rules(&file, "file"),
+        cache_compare_rules::assert_compare_rules(&scoped, "scoped"),
+    );
+    cache_compare_rules::assert_delete_if_is_atomic(&file, "file", 300).await;
 }
 
 // ------------------------------------------------------------------ NullCache

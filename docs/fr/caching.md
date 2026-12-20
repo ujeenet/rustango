@@ -342,6 +342,34 @@ Une valeur stockée ne compte que sous la forme exacte écrite par `incr`
 valeur texte contenant un caractère NUL est refusée par tous les backends ;
 stockez ces données avec `set_bytes`.
 
+**Agir seulement si la valeur est encore la vôtre.** Un *pod* est une copie de
+votre application qui tourne. `delete_if(key, expected)` supprime une clé
+seulement si elle contient encore la valeur attendue.
+`touch_if(key, expected, ttl)` lui donne une nouvelle durée de vie, avec la même
+règle. Les deux répondent `true` quand l'action a eu lieu.
+
+```rust
+// Write our own mark, for one minute.
+cache.set("export:owner", "pod-7", Some(Duration::from_secs(60))).await?;
+
+// Still ours? Then keep it one more minute.
+let kept = cache.touch_if("export:owner", "pod-7", Some(Duration::from_secs(60))).await?;
+
+// Done: remove our mark, but never the mark of another pod.
+let removed = cache.delete_if("export:owner", "pod-7").await?;
+```
+
+Pensez à un vestiaire : on ne vous rend un manteau qu'avec le bon ticket. Le
+contrôle et l'action sont une seule étape dans chaque backend intégré : aucun
+autre pod ne peut écrire entre les deux. Un `DistributedLock` est libéré ainsi :
+un pod lent ne libère jamais le verrou du suivant. Si vous écrivez votre propre
+`Cache`, implémentez les deux : la version par défaut lit d'abord et agit
+ensuite, ce qui n'est pas sûr en cas de course.
+
+Dans un bloc `atomic` sur la base du cache, les deux renvoient
+`CacheError::Refused`, car la réponse est nécessaire tout de suite. Un verrou
+libéré à cet endroit devient libre à la fin du bloc.
+
 Deux choses à savoir :
 
 | | |
@@ -408,7 +436,7 @@ En multi-tenancy, montez la couche à l'intérieur de la couche tenancy ; voir
 
 **Trait `Cache` :** `get` · `set(key, value, ttl)` · `set_forever` · `delete` ·
 `exists` / `has_key` · `clear` · `delete_prefix` · `incr` / `decr` ·
-`add` (si absent) · `touch` (nouveau TTL) · `get_bytes` / `set_bytes` ·
+`add` (si absent) · `touch` (nouveau TTL) · `delete_if` / `touch_if` (seulement si la valeur correspond) · `get_bytes` / `set_bytes` ·
 `get_many` / `set_many` / `delete_many` · `get_or(key, default)`.
 
 **Helpers libres :** `get_or_set(cache, key, factory, ttl)` ·

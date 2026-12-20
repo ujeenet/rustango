@@ -325,6 +325,32 @@ A stored value counts only in the exact form `incr` writes (`"7"`, `"-3"`);
 `"+7"`, `"007"`, `" 5"` or `"abc"` count as 0 everywhere. A text value with a
 NUL character is refused on every backend; store such data with `set_bytes`.
 
+**Act only if the value is still yours.** A *pod* is one running copy of your
+app. `delete_if(key, expected)` deletes a key only while it still holds the
+value you expect. `touch_if(key, expected, ttl)` gives it a new lifetime under
+the same rule. Both answer `true` when they did it.
+
+```rust
+// Write our own mark, for one minute.
+cache.set("export:owner", "pod-7", Some(Duration::from_secs(60))).await?;
+
+// Still ours? Then keep it one more minute.
+let kept = cache.touch_if("export:owner", "pod-7", Some(Duration::from_secs(60))).await?;
+
+// Done: remove our mark, but never the mark of another pod.
+let removed = cache.delete_if("export:owner", "pod-7").await?;
+```
+
+Think of a coat check: you get a coat back only with the right ticket. The check
+and the action are one step in every built-in backend, so no other pod can write
+in between. A `DistributedLock` is released this way: a slow pod never frees the
+lock of the next one. If you write your own `Cache`, implement both: the default
+reads first and acts second, which is not safe against a race.
+
+Inside an `atomic` block on the cache's own database both return
+`CacheError::Refused`, because the answer is needed at once. A lock released
+there is freed when the block ends.
+
 Two things worth knowing:
 
 | | |
@@ -388,7 +414,7 @@ Under tenancy, mount the layer inside the tenancy layer; see
 
 **`Cache` trait:** `get` · `set(key, value, ttl)` · `set_forever` · `delete` ·
 `exists` / `has_key` · `clear` · `delete_prefix` · `incr` / `decr` · `add`
-(set-if-absent) · `touch` (new TTL) · `get_bytes` / `set_bytes` ·
+(set-if-absent) · `touch` (new TTL) · `delete_if` / `touch_if` (only if the value matches) · `get_bytes` / `set_bytes` ·
 `get_many` / `set_many` / `delete_many` · `get_or(key, default)`.
 
 **Free helpers:** `get_or_set(cache, key, factory, ttl)` ·

@@ -180,6 +180,19 @@ impl Cache for ScopedCache {
         self.inner.replace(&self.k(key), value, ttl).await
     }
 
+    async fn delete_if(&self, key: &str, expected: &str) -> Result<bool, CacheError> {
+        self.inner.delete_if(&self.k(key), expected).await
+    }
+
+    async fn touch_if(
+        &self,
+        key: &str,
+        expected: &str,
+        ttl: Option<Duration>,
+    ) -> Result<bool, CacheError> {
+        self.inner.touch_if(&self.k(key), expected, ttl).await
+    }
+
     /// The returned map uses the caller's **unprefixed** keys. The
     /// prefix must not leak back out.
     async fn get_many(

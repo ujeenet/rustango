@@ -270,6 +270,40 @@ pub trait Cache: Send + Sync + 'static {
         Ok(true)
     }
 
+    /// Delete `key` only while it is live and still holds `expected`;
+    /// `true` when it deleted. A lock holder frees its own lock this way,
+    /// never the next holder's.
+    ///
+    /// The default reads, then deletes, so it is **not atomic**: the value
+    /// can change in between. The built-in backends do it in one atomic
+    /// step. Wrapping caches must forward it.
+    async fn delete_if(&self, key: &str, expected: &str) -> Result<bool, CacheError> {
+        check_text(expected)?;
+        if self.get(key).await?.as_deref() != Some(expected) {
+            return Ok(false);
+        }
+        self.delete(key).await?;
+        Ok(true)
+    }
+
+    /// [`Self::touch`], only while `key` still holds `expected`; `true` when
+    /// the TTL changed. A lease holder renews its own lease this way.
+    ///
+    /// The default reads, then touches, so it is **not atomic**, as
+    /// [`Self::delete_if`]. Wrapping caches must forward it.
+    async fn touch_if(
+        &self,
+        key: &str,
+        expected: &str,
+        ttl: Option<Duration>,
+    ) -> Result<bool, CacheError> {
+        check_text(expected)?;
+        if self.get(key).await?.as_deref() != Some(expected) {
+            return Ok(false);
+        }
+        self.touch(key, ttl).await
+    }
+
     /// Fetch many keys at once. Missing and expired keys are left out
     /// of the map. The order is not defined.
     ///
@@ -737,6 +771,13 @@ impl Store {
         Some(e)
     }
 
+    /// Whether `key` is live, and holds `expected` when one is given.
+    fn holds(&self, key: &str, expected: Option<&[u8]>) -> bool {
+        self.map
+            .get(key)
+            .is_some_and(|e| !e.is_expired() && expected.is_none_or(|v| e.value == v))
+    }
+
     fn retain(&mut self, mut keep: impl FnMut(&str, &CacheEntry) -> bool) {
         let (mut bytes, mut count, mut pbytes, mut pcount) = (0usize, 0usize, 0usize, 0usize);
         self.map.retain(|k, e| {
@@ -911,11 +952,18 @@ impl InMemoryCache {
     }
 
     /// `touch` (`value` None) or `replace`: rewrite a live entry under the
-    /// write lock, so a racing `delete` is never undone.
-    async fn rewrite_live(&self, key: &str, value: Option<&[u8]>, ttl: Option<Duration>) -> bool {
+    /// write lock, so a racing `delete` is never undone. With `expected`,
+    /// only an entry that still holds it.
+    async fn rewrite_live(
+        &self,
+        key: &str,
+        expected: Option<&[u8]>,
+        value: Option<&[u8]>,
+        ttl: Option<Duration>,
+    ) -> bool {
         let expires_at = self.resolve_ttl(ttl);
         let mut store = self.inner.write().await;
-        if !store.map.get(key).is_some_and(|e| !e.is_expired()) {
+        if !store.holds(key, expected) {
             return false;
         }
         let Some(mut e) = store.take(key) else {
@@ -1098,7 +1146,7 @@ impl Cache for InMemoryCache {
 
     /// Under the write lock, so a racing `delete` is never undone (#2300).
     async fn touch(&self, key: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
-        Ok(self.rewrite_live(key, None, ttl).await)
+        Ok(self.rewrite_live(key, None, None, ttl).await)
     }
 
     async fn replace(
@@ -1108,7 +1156,27 @@ impl Cache for InMemoryCache {
         ttl: Option<Duration>,
     ) -> Result<bool, CacheError> {
         check_text(value)?;
-        Ok(self.rewrite_live(key, Some(value.as_bytes()), ttl).await)
+        Ok(self
+            .rewrite_live(key, None, Some(value.as_bytes()), ttl)
+            .await)
+    }
+
+    async fn delete_if(&self, key: &str, expected: &str) -> Result<bool, CacheError> {
+        check_text(expected)?;
+        let mut store = self.inner.write().await;
+        Ok(store.holds(key, Some(expected.as_bytes())) && store.take(key).is_some())
+    }
+
+    async fn touch_if(
+        &self,
+        key: &str,
+        expected: &str,
+        ttl: Option<Duration>,
+    ) -> Result<bool, CacheError> {
+        check_text(expected)?;
+        Ok(self
+            .rewrite_live(key, Some(expected.as_bytes()), None, ttl)
+            .await)
     }
 
     async fn delete(&self, key: &str) -> Result<(), CacheError> {
@@ -1165,7 +1233,7 @@ impl Cache for InMemoryCache {
 ///
 /// `set` writes a temp file and renames it into place, so readers see
 /// the old or the new entry, never a partial one. `set`, `add`, `incr`,
-/// `touch`, `delete` and removing an expired entry hold an advisory lock (one of
+/// `touch`, `delete`, `delete_if` and removing an expired entry hold an advisory lock (one of
 /// 256 `.lock-XX` files), so `add` has one winner and `incr` loses no
 /// count across processes on the host. `clear` doesn't lock.
 /// Where the filesystem has no locks, they run unlocked after one warning.
@@ -1682,10 +1750,12 @@ impl FileCache {
         Ok(new)
     }
 
-    /// `touch` (`value` None) or `replace`: rewrite a live entry under the stripe lock.
+    /// `touch` (`value` None) or `replace`: rewrite a live entry under the stripe
+    /// lock. With `expected`, only an entry that still holds it.
     fn rewrite_entry(
         &self,
         key: &str,
+        expected: Option<&[u8]>,
         value: Option<&[u8]>,
         ttl: Option<Duration>,
     ) -> Result<bool, CacheError> {
@@ -1694,8 +1764,26 @@ impl FileCache {
         let Entry::Live(old, _) = Self::read_entry(&path)? else {
             return Ok(false);
         };
+        if expected.is_some_and(|v| v != old) {
+            return Ok(false);
+        }
         let tmp = self.write_tmp(&Self::encode(key, value.unwrap_or(&old), ttl))?;
         Self::put(&tmp, &path).map(|()| true)
+    }
+
+    /// Delete a live entry that still holds `expected`, under the stripe lock.
+    fn delete_entry_if(&self, key: &str, expected: &[u8]) -> Result<bool, CacheError> {
+        let path = self.key_path(key);
+        if !path.exists() {
+            return Ok(false);
+        }
+        let _lock = self.lock_entry(&path)?;
+        match Self::read_entry(&path)? {
+            Entry::Live(v, _) if v == expected => std::fs::remove_file(&path)
+                .map(|()| true)
+                .map_err(|e| CacheError::Connection(format!("remove_file: {e}"))),
+            _ => Ok(false),
+        }
     }
 
     fn delete_entry(&self, key: &str) -> Result<(), CacheError> {
@@ -1865,7 +1953,7 @@ impl Cache for FileCache {
     /// Rewrite a live entry with the new expiry, under the stripe lock.
     async fn touch(&self, key: &str, ttl: Option<Duration>) -> Result<bool, CacheError> {
         let key = key.to_owned();
-        self.blocking(move |c| c.rewrite_entry(&key, None, ttl))
+        self.blocking(move |c| c.rewrite_entry(&key, None, None, ttl))
             .await
     }
 
@@ -1878,7 +1966,26 @@ impl Cache for FileCache {
     ) -> Result<bool, CacheError> {
         check_text(value)?;
         let (key, value) = (key.to_owned(), value.as_bytes().to_vec());
-        self.blocking(move |c| c.rewrite_entry(&key, Some(&value), ttl))
+        self.blocking(move |c| c.rewrite_entry(&key, None, Some(&value), ttl))
+            .await
+    }
+
+    async fn delete_if(&self, key: &str, expected: &str) -> Result<bool, CacheError> {
+        check_text(expected)?;
+        let (key, expected) = (key.to_owned(), expected.as_bytes().to_vec());
+        self.blocking(move |c| c.delete_entry_if(&key, &expected))
+            .await
+    }
+
+    async fn touch_if(
+        &self,
+        key: &str,
+        expected: &str,
+        ttl: Option<Duration>,
+    ) -> Result<bool, CacheError> {
+        check_text(expected)?;
+        let (key, expected) = (key.to_owned(), expected.as_bytes().to_vec());
+        self.blocking(move |c| c.rewrite_entry(&key, Some(&expected), None, ttl))
             .await
     }
 

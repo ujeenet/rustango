@@ -341,6 +341,33 @@ Ein gespeicherter Wert zählt nur in der exakten Form, die `incr` schreibt
 Textwert mit NUL-Zeichen wird von jedem Backend abgelehnt; solche Daten mit
 `set_bytes` speichern.
 
+**Nur handeln, wenn der Wert noch Ihrer ist.** Ein *Pod* ist eine laufende Kopie
+Ihrer App. `delete_if(key, expected)` löscht einen Schlüssel nur, solange er noch
+den erwarteten Wert hat. `touch_if(key, expected, ttl)` gibt ihm nach derselben
+Regel eine neue Lebensdauer. Beide antworten `true`, wenn sie gehandelt haben.
+
+```rust
+// Write our own mark, for one minute.
+cache.set("export:owner", "pod-7", Some(Duration::from_secs(60))).await?;
+
+// Still ours? Then keep it one more minute.
+let kept = cache.touch_if("export:owner", "pod-7", Some(Duration::from_secs(60))).await?;
+
+// Done: remove our mark, but never the mark of another pod.
+let removed = cache.delete_if("export:owner", "pod-7").await?;
+```
+
+Denken Sie an eine Garderobe: Den Mantel gibt es nur mit der richtigen Marke.
+Prüfung und Aktion sind in jedem eingebauten Backend ein Schritt, also kann kein
+anderer Pod dazwischen schreiben. So wird auch ein `DistributedLock` freigegeben:
+Ein langsamer Pod gibt nie die Sperre des nächsten frei. Wenn Sie einen eigenen
+`Cache` schreiben, implementieren Sie beide: Der Standard liest zuerst und handelt
+danach, was bei einem Wettlauf nicht sicher ist.
+
+In einem `atomic`-Block auf der Datenbank des Caches geben beide
+`CacheError::Refused` zurück, weil die Antwort sofort gebraucht wird. Eine dort
+freigegebene Sperre wird frei, wenn der Block endet.
+
 Zwei Dinge, die man wissen sollte:
 
 | | |
@@ -406,7 +433,7 @@ Unter Tenancy hängst du den Layer innerhalb des Tenancy-Layers ein; siehe
 
 **`Cache`-Trait:** `get` · `set(key, value, ttl)` · `set_forever` · `delete` ·
 `exists` / `has_key` · `clear` · `delete_prefix` · `incr` / `decr` · `add`
-(setzen, falls fehlend) · `touch` (neuer TTL) · `get_bytes` / `set_bytes` ·
+(setzen, falls fehlend) · `touch` (neuer TTL) · `delete_if` / `touch_if` (nur wenn der Wert passt) · `get_bytes` / `set_bytes` ·
 `get_many` / `set_many` / `delete_many` · `get_or(key, default)`.
 
 **Freie Helfer:** `get_or_set(cache, key, factory, ttl)` ·

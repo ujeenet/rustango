@@ -52,10 +52,10 @@
 //!
 //! - **The lock is advisory and best-effort.** It suits cron-style
 //!   work. It is not a replacement for a transaction where
-//!   correctness matters. One race remains: release reads the key and
-//!   then deletes it, so a lock whose TTL ran out during release could
-//!   be freed just as the next holder takes it. A compare-and-delete
-//!   script would close that window.
+//!   correctness matters.
+//! - **A custom [`Cache`](crate::cache::Cache) should override `delete_if`.**
+//!   Release calls it to free only its own lock. The built-in backends do
+//!   that in one atomic step; the trait default can free the next holder's.
 //! - **Across replicas use Redis or the database.** `RedisCache` does
 //!   `SET NX` and `DatabaseCache::add` is one conditional write, so
 //!   either picks a single winner between machines. `InMemoryCache`
@@ -74,7 +74,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::cache::keyspace::{Area, KeySpace};
-use crate::cache::BoxedCache;
+use crate::cache::{BoxedCache, CacheError};
 
 /// Lock factory. Cheap to clone.
 #[derive(Clone)]
@@ -112,13 +112,8 @@ impl DistributedLock {
         // the key only when it is absent and says whether it did. The
         // key's value IS the token, so there is no second write that
         // could fall out of step with it.
-        let token = format!(
-            "{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        );
+        // Random: in containers every pod can be process 1.
+        let token = uuid::Uuid::new_v4().to_string();
         let guard = LockGuard {
             cache: self.cache.clone(),
             key,
@@ -324,14 +319,15 @@ impl LockGuard {
         {
             return;
         }
-        let key = self.key.as_str();
-        // Delete only if the stored value is still our token. If our
-        // TTL ran out and someone else took the lock, the value is
-        // theirs and we must not free it. Get-then-delete leaves a
-        // small window; a compare-and-delete script would close it.
-        let stored = self.cache.get(key).await.ok().flatten();
-        if stored.as_deref() == Some(self.token.as_str()) {
-            let _ = self.cache.delete(key).await;
+        // Only while the value is still our token: after our TTL ran out
+        // the lock may be someone else's.
+        let freed = self.cache.delete_if(&self.key, &self.token).await;
+        // A database cache refuses that inside an `atomic` block on its own
+        // pool: free the lock when the block ends.
+        if matches!(freed, Err(CacheError::Refused(_))) {
+            let (cache, key, token) = (self.cache.clone(), self.key.clone(), self.token.clone());
+            let _ = crate::sql::outside_atomic(async move { cache.delete_if(&key, &token).await })
+                .await;
         }
     }
 }
@@ -352,7 +348,7 @@ impl Drop for LockGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cache::InMemoryCache;
+    use crate::cache::{Cache as _, InMemoryCache};
     use std::sync::Arc as StdArc;
 
     fn lock() -> DistributedLock {
@@ -497,6 +493,49 @@ mod tests {
             "g2 still holds the lock — late g1.release() must not clear it"
         );
         drop(g2);
+    }
+
+    /// The next holder takes the key right after each `get`.
+    struct TakenOnRead(InMemoryCache);
+
+    #[async_trait::async_trait]
+    impl crate::cache::Cache for TakenOnRead {
+        async fn get(&self, k: &str) -> Result<Option<String>, CacheError> {
+            let v = self.0.get(k).await;
+            self.0.set(k, "next", None).await?;
+            v
+        }
+        async fn set(&self, k: &str, v: &str, t: Option<Duration>) -> Result<(), CacheError> {
+            self.0.set(k, v, t).await
+        }
+        async fn add(&self, k: &str, v: &str, t: Option<Duration>) -> Result<bool, CacheError> {
+            self.0.add(k, v, t).await
+        }
+        async fn delete(&self, k: &str) -> Result<(), CacheError> {
+            self.0.delete(k).await
+        }
+        async fn delete_if(&self, k: &str, v: &str) -> Result<bool, CacheError> {
+            self.0.delete_if(k, v).await
+        }
+        async fn exists(&self, k: &str) -> Result<bool, CacheError> {
+            self.0.exists(k).await
+        }
+        async fn clear(&self) -> Result<(), CacheError> {
+            self.0.clear().await
+        }
+        async fn touch(&self, k: &str, t: Option<Duration>) -> Result<bool, CacheError> {
+            self.0.touch(k, t).await
+        }
+    }
+
+    /// Release is one `delete_if`: no read, so no gap to free the next holder in.
+    #[tokio::test]
+    async fn release_never_reads_and_then_deletes() {
+        let cache = StdArc::new(TakenOnRead(InMemoryCache::new()));
+        let l = DistributedLock::new(cache.clone());
+        let ttl = Duration::from_secs(5);
+        l.try_acquire("job", ttl).await.unwrap().release().await;
+        assert!(!cache.0.exists("lock:job").await.unwrap(), "still held");
     }
 
     #[tokio::test]

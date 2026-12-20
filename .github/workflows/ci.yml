@@ -1507,6 +1507,7 @@ jobs:
           --health-retries 30
     env:
       REDIS_TEST_URL: redis://127.0.0.1:6379/
+      RUSTANGO_REQUIRE_LIVE: redis
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
@@ -1522,6 +1523,7 @@ jobs:
       - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test cache_redis_incr_live
       - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test cache_redis_prefix_live
       - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test cache_redis_timeout_live
+      - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test cache_redis_coordination_live
 
   # The S3 live suites gate on `RUSTANGO_S3_TEST_*`, which appeared
   # nowhere in `.github/` and were `#[ignore]`d nowhere either — so they
@@ -1910,6 +1912,7 @@ jobs:
           binary(=cache_delete_prefix_live) |
           binary(=cache_db_long_keys_tri) |
           binary(=cache_db_incr_tri) |
+          binary(=cache_coordination_tri) |
           binary(=session_statements_tri) |
           binary(=tenant_cache_keys_tri) |
           binary(=tenant_registry_cache_tri) |

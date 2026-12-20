@@ -43,8 +43,8 @@
 //! On the pool of an open block (a request under `atomic_requests`), reads
 //! run in the block, writes are queued by
 //! [`outside_atomic`](crate::sql::outside_atomic) and land when it ends,
-//! rollback or not, and `incr`, `add` and the table DDL are refused: they
-//! would need a second connection while the block holds one. A cache on its
+//! rollback or not, and `incr`, `add`, `replace`, `delete_if`, `touch_if` and
+//! the table DDL are refused: they would need a second connection while the block holds one. A cache on its
 //! own pool is never affected.
 //!
 //! ## Why not a migration?
@@ -793,6 +793,59 @@ impl Cache for DatabaseCache {
             .await
             .map_err(|e| CacheError::Connection(format!("touch: {e}")))?;
         Ok(n.map_or(live, |n| n == 1))
+    }
+
+    /// One `DELETE` that checks the value too, so it never removes a newer one.
+    async fn delete_if(&self, key: &str, expected: &str) -> Result<bool, CacheError> {
+        super::check_text(expected)?;
+        self.refuse_in_block("DatabaseCache::delete_if")?;
+        let dialect = self.pool.dialect();
+        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let [p1, p2, p3] = [1, 2, 3].map(|i| dialect.placeholder(i));
+        let same = dialect.exact_text_eq("value", &p2);
+        let sql = format!(
+            "DELETE FROM {table} WHERE cache_key = {p1} AND {same} \
+             AND (expires = 0 OR expires >= {p3})"
+        );
+        let binds = vec![
+            StoredKey::new(key).into_value(),
+            SqlValue::String(expected.to_owned()),
+            SqlValue::I64(Self::now_unix_ms()),
+        ];
+        let n = crate::sql::raw_execute_pool(&sql, binds, &self.pool)
+            .await
+            .map_err(|e| CacheError::Connection(format!("delete_if: {e}")))?;
+        Ok(n == 1)
+    }
+
+    /// One `UPDATE` of a live row that still holds `expected`.
+    async fn touch_if(
+        &self,
+        key: &str,
+        expected: &str,
+        ttl: Option<Duration>,
+    ) -> Result<bool, CacheError> {
+        super::check_text(expected)?;
+        self.refuse_in_block("DatabaseCache::touch_if")?;
+        let dialect = self.pool.dialect();
+        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let [p1, p2, p3, p4] = [1, 2, 3, 4].map(|i| dialect.placeholder(i));
+        let same = dialect.exact_text_eq("value", &p3);
+        let sql = format!(
+            "UPDATE {table} SET expires = {p1} WHERE cache_key = {p2} AND {same} \
+             AND (expires = 0 OR expires >= {p4})"
+        );
+        // Binds in text order: MySQL and SQLite are positional.
+        let binds = vec![
+            SqlValue::I64(Self::expires_for(ttl)),
+            StoredKey::new(key).into_value(),
+            SqlValue::String(expected.to_owned()),
+            SqlValue::I64(Self::now_unix_ms()),
+        ];
+        let n = crate::sql::raw_execute_pool(&sql, binds, &self.pool)
+            .await
+            .map_err(|e| CacheError::Connection(format!("touch_if: {e}")))?;
+        Ok(n == 1)
     }
 
     async fn delete(&self, key: &str) -> Result<(), CacheError> {
