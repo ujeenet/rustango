@@ -5,11 +5,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use rustango::core::{Column as _, TextEnum as _};
+use rustango::core::{Column as _, Model as _, TextEnum as _};
 use rustango::jobs::JobId;
-use rustango::orm::audit::with_source;
-use rustango::sql::{Pool, UpdaterPool as _};
+use rustango::orm::audit::{
+    current_source, diff_changes, emit_one, snapshot_changes, with_source, AuditOp, PendingEntry,
+};
+use rustango::sql::{ExecError, Pool, UpdaterPool as _};
 use rustango::Auto;
+use serde_json::{json, Value};
 
 use crate::clock::{epoch, lock, queue_clock, take_over};
 use crate::error::{block, Error};
@@ -18,6 +21,9 @@ use crate::models::{Kind, Outcome, ScheduleRow};
 use crate::schedule::{next_shifted, Schedule};
 use crate::task::NotStarted;
 use crate::{Declared, Schedules};
+
+/// The key an audit entry names its action under, as the admin reads it.
+pub(crate) const ACTION: &str = "__action";
 
 /// What a person, or a seed, says about a schedule.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +151,32 @@ async fn by_id(pool: &Pool, id: i64) -> Result<ScheduleRow, Error> {
     found.first(pool).await?.ok_or(Error::NotFound)
 }
 
+/// What an edit can change, for the audit log, which masks the payload.
+fn facts(row: &ScheduleRow) -> [(&'static str, Value); 12] {
+    [
+        ("key", json!(row.key)),
+        ("name", json!(row.name)),
+        ("task", json!(row.task)),
+        ("payload", json!(row.payload)),
+        ("kind", json!(row.kind.as_str())),
+        ("every_secs", json!(row.every_secs)),
+        ("cron", json!(row.cron)),
+        ("zone", json!(row.zone)),
+        ("spread_secs", json!(row.spread_secs)),
+        ("catch_up", json!(row.catch_up)),
+        ("enabled", json!(row.enabled)),
+        ("edited", json!(row.edited)),
+    ]
+}
+
+/// Write the one audit row of a change, in its block: no change without it.
+async fn record(pool: &Pool, row: &ScheduleRow, op: AuditOp, changes: Value) -> Result<(), Error> {
+    let id = row.id.require().map_err(ExecError::from)?;
+    let table = ScheduleRow::SCHEMA.table;
+    let entry = PendingEntry::new(table, id.to_string(), op, current_source(), changes);
+    Ok(emit_one(pool, &entry).await?)
+}
+
 async fn by_key(pool: &Pool, key: &str) -> Result<Option<ScheduleRow>, Error> {
     let found = ScheduleRow::objects().where_(ScheduleRow::key.eq(key.to_owned()));
     Ok(found.first(pool).await?)
@@ -220,6 +252,8 @@ impl Schedules {
             let mut row = Draft::blank();
             draft.apply(&mut row, on.tenant_id(), now)?;
             row.insert(on.pool()).await?;
+            let made = snapshot_changes(&facts(&row));
+            record(on.pool(), &row, AuditOp::Create, made).await?;
             Ok(row)
         })
         .await
@@ -239,10 +273,13 @@ impl Schedules {
         draft.check(&self.declared, now)?;
         self.change(home, now, move |on| async move {
             let mut row = by_id(on.pool(), id).await?;
+            let before = facts(&row);
             draft.key.clone_from(&row.key);
             draft.apply(&mut row, on.tenant_id(), now)?;
             row.edited = true;
             row.save(on.pool()).await?;
+            let changes = diff_changes(&before, &facts(&row));
+            record(on.pool(), &row, AuditOp::Update, changes).await?;
             Ok(row)
         })
         .await
@@ -265,9 +302,12 @@ impl Schedules {
                 let schedule = row.schedule().ok_or_else(|| {
                     Error::Setup("its time columns do not fit its kind".to_owned())
                 })?;
+                let before = facts(&row);
                 row.enabled = enabled;
                 row.next_run_at = first_run(&schedule, enabled, on.tenant_id(), now)?;
                 row.save(on.pool()).await?;
+                let changes = diff_changes(&before, &facts(&row));
+                record(on.pool(), &row, AuditOp::Update, changes).await?;
             }
             Ok(row)
         })
@@ -289,10 +329,14 @@ impl Schedules {
             let mut row = by_id(on.pool(), id).await?;
             let seed = declared.seeds.iter().find(|s| s.draft.key == row.key);
             let mut draft = seed.ok_or(Error::NotSeeded)?.draft.clone();
+            let before = facts(&row);
             draft.enabled = row.enabled;
             draft.apply(&mut row, on.tenant_id(), now)?;
             row.edited = false;
             row.save(on.pool()).await?;
+            let mut changes = diff_changes(&before, &facts(&row));
+            changes[ACTION] = json!("reset_to_code");
+            record(on.pool(), &row, AuditOp::Action, changes).await?;
             Ok(row)
         })
         .await
@@ -310,7 +354,8 @@ impl Schedules {
                 return Err(Error::Seeded);
             }
             row.delete(on.pool()).await?;
-            Ok(())
+            let gone = snapshot_changes(&facts(&row));
+            record(on.pool(), &row, AuditOp::Delete, gone).await
         })
         .await
     }
@@ -358,6 +403,8 @@ impl Schedules {
                 .set("run_count", row.run_count + 1)
                 .execute(on.pool())
                 .await?;
+            let changes = json!({ ACTION: "run_now", "job": job.as_str() });
+            record(on.pool(), &row, AuditOp::Action, changes).await?;
             Ok(job)
         })
         .await

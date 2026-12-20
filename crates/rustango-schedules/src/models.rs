@@ -39,7 +39,7 @@ pub enum Outcome {
     table = "sched_schedule",
     app = "sched",
     display = "name",
-    access = "admin_only",
+    access = "own_pages",
     permissions,
     extra_permissions = "edit_task:Can edit task and payload, run:Can run now, view_payload:Can view payload"
 )]

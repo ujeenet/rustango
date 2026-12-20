@@ -27,6 +27,7 @@ async fn tables<DB: TenantDb>(tt: &TwoTenants<DB>) {
     for side in [Side::A, Side::B] {
         let ddl = tt.pools().ddl_pool(tt.org(side)).await.unwrap();
         DatabaseJobQueue::ensure_table(&ddl).await.unwrap();
+        rustango::orm::audit::ensure_table(&ddl).await.unwrap();
     }
 }
 

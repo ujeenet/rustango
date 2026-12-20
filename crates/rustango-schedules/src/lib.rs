@@ -32,6 +32,9 @@
 //! }
 //! ```
 //!
+//! With the `admin` feature the admin gets pages for them: what runs when, what
+//! failed, and, by permission, add, change, switch, run now.
+//!
 //! The tables come with `manage schedules sync`, which writes the crate's
 //! engine v2 migrations into the project. Commit them, then migrate.
 
@@ -41,6 +44,8 @@ mod edit;
 mod error;
 mod home;
 mod models;
+#[cfg(feature = "admin")]
+mod pages;
 pub mod schedule;
 mod task;
 
@@ -151,6 +156,8 @@ impl Schedules {
     pub async fn install(&self, queue: &DatabaseJobQueue) -> Result<(), Error> {
         let now = Utc::now();
         self.register(queue, now).await?;
+        #[cfg(feature = "admin")]
+        pages::offer_app(self);
         self.write_seeds(queue.pool(), None, now).await?;
         clock::queue_clock(queue.pool(), queue, clock::epoch(queue.pool()).await?, now).await?;
         Ok(())
@@ -165,6 +172,8 @@ impl Schedules {
     #[cfg(feature = "tenancy")]
     pub async fn install_tenant(&self, jobs: &rustango::jobs::TenantJobs) -> Result<(), Error> {
         self.register(jobs, Utc::now()).await?;
+        #[cfg(feature = "admin")]
+        pages::offer_tenants(self);
         let schedules = self.clone();
         jobs.on_tenant_ready(move |ready| {
             let schedules = schedules.clone();
@@ -226,6 +235,23 @@ impl Schedules {
     /// [`Error::Store`]; the whole run is rolled back.
     pub async fn clock(&self, home: &Home, epoch: i64, now: DateTime<Utc>) -> Result<Tick, Error> {
         clock::tick(&self.declared, home, epoch, now).await
+    }
+}
+
+#[cfg(feature = "admin")]
+impl Schedules {
+    /// The jobs a schedule may start, by name.
+    fn tasks(&self) -> Vec<&str> {
+        self.declared.tasks.keys().copied().collect()
+    }
+
+    fn lists(&self, task: &str) -> bool {
+        self.declared.task(task).is_some()
+    }
+
+    /// Whether the code has a seed with this key.
+    fn declares(&self, key: &str) -> bool {
+        self.declared.seeds.iter().any(|s| s.draft.key == key)
     }
 }
 

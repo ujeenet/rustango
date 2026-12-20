@@ -27,6 +27,7 @@ async fn setup(pool: &Pool) {
         drop_table(pool, table).await;
     }
     DatabaseJobQueue::ensure_table(pool).await.unwrap();
+    rustango::orm::audit::ensure_table(pool).await.unwrap();
     fresh_table::<ScheduleRow>(pool).await;
     fresh_table::<ClockRow>(pool).await;
 }

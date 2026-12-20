@@ -1221,7 +1221,9 @@ jobs:
               cargo check -p rustango-schedules --features sqlite --all-targets &&
               cargo check -p rustango-schedules --features postgres --all-targets &&
               cargo check -p rustango-schedules --features mysql --all-targets &&
-              cargo check -p rustango-schedules --features sqlite,tenancy --all-targets
+              cargo check -p rustango-schedules --features sqlite,tenancy --all-targets &&
+              cargo check -p rustango-schedules --features sqlite,admin --all-targets &&
+              cargo check -p rustango-schedules --features sqlite,tenancy,admin-staff --all-targets
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
@@ -1746,6 +1748,7 @@ jobs:
           binary(=jobs_clock_chain_tri) |
           binary(=jobs_tenant_tri) |
           binary(=schedules_engine_tri) |
+          binary(=schedules_pages_tri) |
           binary(=cli_jobs_tri) |
           binary(=cli_workers_tri) |
           binary(=jobs_sealed_tri) |
@@ -1957,6 +1960,7 @@ jobs:
           -E 'binary(=server_tenant_tri) |
           binary(=schedules_chain_tri) |
           binary(=schedules_tenants_tri) |
+          binary(=schedules_pages_tenants_tri) |
           binary(=tenant_database_tri) |
           binary(=tenant_provision_tri) |
           binary(=schema_alias_mysql_live) |

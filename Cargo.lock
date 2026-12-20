@@ -2293,6 +2293,7 @@ dependencies = [
 name = "rustango-schedules"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "chrono",
  "croner",
  "jiff",
@@ -2300,6 +2301,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tera",
  "thiserror",
  "tokio",
  "tracing",
