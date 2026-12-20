@@ -20,6 +20,10 @@
         <a class="nav-item" href="{{ admin_prefix }}{{ audit_url }}"
            {% if active_table == '__audit' %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg>Activity</a>
         {% endif %}
+        {% if can_view_jobs %}
+        <a class="nav-item" href="{{ admin_prefix }}/__jobs"
+           {% if active_table == '__jobs' %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>Jobs</a>
+        {% endif %}
         {% if pending_signups_url %}
         <a class="nav-item" href="{{ pending_signups_url }}"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>Pending sign-ups</a>
         {% endif %}

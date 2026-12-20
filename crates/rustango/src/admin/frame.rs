@@ -228,22 +228,13 @@ impl AdminViewCtx {
     /// `page` in the admin's frame: sidebar, brand, notice and scripts.
     #[must_use]
     pub fn render(&self, page: AdminPage) -> Response {
-        let crumbs: Vec<_> = page
-            .crumbs
-            .iter()
-            .map(|c| serde_json::json!({ "label": c.label, "url": c.url }))
-            .collect();
-        let html = render_with_chrome(
+        render_in_frame(
+            &self.state,
+            self.table,
             "custom_page.html",
-            serde_json::json!({
-                "page_title": page.title,
-                "page_subtitle": page.subtitle,
-                "page_crumbs": crumbs,
-                "page_body": page.body.as_str(),
-            }),
-            chrome_context(&self.state, Some(self.table)),
-        );
-        (page.status, Html(html)).into_response()
+            page,
+            serde_json::Value::Null,
+        )
     }
 
     /// The hidden CSRF field every form that posts to the admin needs.
@@ -259,11 +250,48 @@ impl AdminViewCtx {
         crate::middleware::csp_nonce::current().unwrap_or_default()
     }
 
+    /// The Jobs page of the job `id` names, when this user may see it.
+    #[cfg(feature = "jobs-postgres")]
+    #[must_use]
+    pub fn job_url(&self, id: &str) -> Option<String> {
+        self.state
+            .jobs_may(crate::jobs::admin_ops::JobsPerm::View)
+            .then(|| super::jobs_page::job_path(&self.state.config.admin_prefix, id))
+    }
+
     /// `path` under this admin's mount, such as `/blog_post/stats`.
     #[must_use]
     pub fn url(&self, path: &str) -> String {
         format!("{}{path}", self.state.config.admin_prefix)
     }
+}
+
+/// `page` in the admin's frame through `template`, which extends
+/// `custom_page.html`; `vars` adds the template's own values. `active` marks
+/// the sidebar entry.
+pub(crate) fn render_in_frame(
+    state: &AppState,
+    active: &str,
+    template: &str,
+    page: AdminPage,
+    vars: serde_json::Value,
+) -> Response {
+    let crumbs: Vec<_> = page
+        .crumbs
+        .iter()
+        .map(|c| serde_json::json!({ "label": c.label, "url": c.url }))
+        .collect();
+    let mut ctx = serde_json::json!({
+        "page_title": page.title,
+        "page_subtitle": page.subtitle,
+        "page_crumbs": crumbs,
+        "page_body": page.body.as_str(),
+    });
+    if let (Some(map), serde_json::Value::Object(extra)) = (ctx.as_object_mut(), vars) {
+        map.extend(extra);
+    }
+    let html = render_with_chrome(template, ctx, chrome_context(state, Some(active)));
+    (page.status, Html(html)).into_response()
 }
 
 #[cfg(test)]

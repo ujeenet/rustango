@@ -1526,6 +1526,12 @@ pub async fn auto_create_permissions(pool: &crate::sql::Pool) -> Result<(), Tena
         // Listed under the audit table; `AuditLog` seeds no CRUD rows.
         seed_reserved_codename(pool, "rustango_audit_log", codename, name).await?;
     }
+    // The Jobs page has no model to seed it.
+    #[cfg(all(feature = "admin", feature = "jobs-postgres"))]
+    for perm in crate::jobs::admin_ops::JobsPerm::ALL {
+        let codename = perm.codename();
+        seed_reserved_codename(pool, crate::jobs::admin_ops::LIVE, &codename, perm.label()).await?;
+    }
 
     for entry in inventory::iter::<ModelEntry> {
         let table = entry.schema.table;

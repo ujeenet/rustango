@@ -84,6 +84,16 @@ pub(crate) fn chrome_context(state: &AppState, active_table: Option<&str>) -> se
     chrome_context_with_session(state, active_table, session.as_ref())
 }
 
+#[cfg(feature = "jobs-postgres")]
+fn can_view_jobs(state: &AppState) -> bool {
+    state.jobs_may(crate::jobs::admin_ops::JobsPerm::View)
+}
+
+#[cfg(not(feature = "jobs-postgres"))]
+fn can_view_jobs(_: &AppState) -> bool {
+    false
+}
+
 /// The hidden CSRF field for this request's token; empty outside a request.
 pub(crate) fn csrf_input_for(csrf_token: &str) -> String {
     if csrf_token.is_empty() {
@@ -178,6 +188,8 @@ pub(crate) fn chrome_context_with_session(
         "audit_url": &state.config.audit_url,
         // Hides the Activity links from users the feed would refuse.
         "can_view_audit": state.audit_reader().is_some(),
+        // The Jobs page link, for a holder of `rustango_jobs.view`.
+        "can_view_jobs": can_view_jobs(state),
         // v0.28.2 (#77) — sidebar "Change password" link target.
         // Threaded from the tenant admin's RouteConfig.
         "change_password_url": state.config.change_password_url.clone().or_else(|| {

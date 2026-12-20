@@ -401,11 +401,7 @@ pub(crate) async fn audit_log_view(
                 "id": e.id,
                 "entity_table": e.entity_table,
                 "entity_pk": e.entity_pk,
-                "detail_url": format!(
-                    "{admin_prefix}/{}/{}",
-                    url_encode_q(&e.entity_table),
-                    url_encode_q(&e.entity_pk)
-                ),
+                "detail_url": detail_url(admin_prefix, &e.entity_table, &e.entity_pk),
                 "operation": e.operation,
                 "action_name": action_name,
                 "source": e.source,
@@ -720,6 +716,19 @@ pub(crate) fn admin_row_snapshot_entry(
         op,
         crate::orm::audit::current_source(),
         crate::orm::audit::snapshot_changes(&pairs),
+    )
+}
+
+/// Where an entry's row lives: a job on the Jobs page, else its table's.
+fn detail_url(admin_prefix: &str, table: &str, pk: &str) -> String {
+    #[cfg(feature = "jobs-postgres")]
+    if table == crate::jobs::admin_ops::LIVE {
+        return super::jobs_page::job_path(admin_prefix, pk);
+    }
+    format!(
+        "{admin_prefix}/{}/{}",
+        url_encode_q(table),
+        url_encode_q(pk)
     )
 }
 

@@ -1754,6 +1754,7 @@ jobs:
           binary(=cli_workers_tri) |
           binary(=tenant_migrated_hook_tri) |
           binary(=jobs_sealed_tri) |
+          binary(=admin_jobs_page_tri) |
           binary(=migrate_v2_k8s_tri) |
           binary(=mysql_live) |
           binary(=explain_pool_tri) |

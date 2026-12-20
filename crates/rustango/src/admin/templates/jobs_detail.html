@@ -1,0 +1,56 @@
+{% extends "custom_page.html" %}
+{% block body %}
+<div class="action-row">
+  {% if may.retry %}
+  <form method="post" action="{{ job.url }}/retry" data-confirm="Run this job again?" data-confirm-label="Retry">{{ csrf_input | safe }}<button type="submit" class="btn btn-primary btn-sm">Retry</button></form>
+  {% endif %}
+  {% if may.cancel %}
+  <form method="post" action="{{ job.url }}/cancel" data-confirm="Cancel this job? It will not run." data-confirm-label="Cancel job">{{ csrf_input | safe }}<button type="submit" class="btn btn-secondary btn-sm">Cancel</button></form>
+  {% endif %}
+  {% if may.delete %}
+  <form method="post" action="{{ job.url }}/delete" data-confirm="Delete this job? This cannot be undone." data-confirm-label="Delete">{{ csrf_input | safe }}<button type="submit" class="btn btn-danger btn-sm">Delete</button></form>
+  {% endif %}
+</div>
+{% if job.dead and not job.created_at %}
+<div class="alert alert-warning" role="alert"><p>This old job has no enqueue time, so it cannot come back. Dispatch a new job instead.</p></div>
+{% endif %}
+<div class="record-layout">
+<div class="record-main">
+  <section class="card record-fields">
+    <div class="card-head"><h2>State</h2><span class="badge {% if job.dead %}b-error{% else %}b-info{% endif %}">{{ job.state }}</span>{% if job.out_of_attempts %}<span class="badge b-warning">out of attempts</span>{% endif %}{% if may.protected %}<span class="badge b-neutral">protected</span>{% endif %}</div>
+    <dl>
+      <dt>Type</dt><dd><code>{{ job.name }}</code></dd>
+      <dt>Queue</dt><dd>{% if job.queue %}{{ job.queue }}{% else %}<span class="faint">default</span>{% endif %}</dd>
+      <dt>Attempts</dt><dd>{{ job.attempts }}{% if job.max_attempts %} of {{ job.max_attempts }}{% endif %}</dd>
+      {% if job.error %}<dt>Error</dt><dd><pre>{{ job.error }}</pre></dd>{% endif %}
+    </dl>
+  </section>
+  <section class="card record-fields">
+    <div class="card-head"><h2>Payload</h2></div>
+    {% if payload.sealed %}
+    <p><span class="badge b-neutral">sealed</span> Key <code>{{ payload.key_id }}</code>, {{ payload.bytes }} bytes. A sealed payload is never opened here.</p>
+    {% elif payload.hidden %}
+    <p class="faint">{{ payload.bytes }} bytes. Hidden: you need the permission to view payloads.</p>
+    {% else %}
+    <pre>{{ payload.json }}</pre>
+    {% if payload.cut %}<p class="help-text">Cut at 64 KiB.</p>{% endif %}
+    {% endif %}
+  </section>
+</div>
+<aside class="record-side">
+  <section class="card side-card">
+    <div class="card-head"><h2>Details</h2></div>
+    <dl class="facts">
+      <dt>Id</dt><dd class="mono">{{ job.id }}</dd>
+      {% if job.unique_key %}<dt>Unique key</dt><dd class="mono">{{ job.unique_key }}</dd>{% endif %}
+      <dt>Queued</dt><dd>{% if job.created_at %}{{ job.created_at }}{% else %}<span class="faint">no enqueue time</span>{% endif %}</dd>
+      {% if job.queued_by %}<dt>Queued by</dt><dd>{{ job.queued_by }}</dd>{% endif %}
+      {% if job.run_at %}<dt>Due</dt><dd>{{ job.run_at }}</dd>{% endif %}
+      {% if job.locked_at %}<dt>Started</dt><dd>{{ job.locked_at }}</dd>{% endif %}
+      {% if job.locked_by %}<dt>Worker</dt><dd class="mono">{{ job.locked_by }}</dd>{% endif %}
+      {% if job.failed_at %}<dt>Failed</dt><dd>{{ job.failed_at }}</dd>{% endif %}
+    </dl>
+  </section>
+</aside>
+</div>
+{% endblock body %}
