@@ -67,8 +67,8 @@ use std::path::{Path, PathBuf};
 const UNBACKED: &[(&str, usize)] = &[
     // `security.md` came off in #1443 — `admin_csrf_sqlite_live.rs`
     // backs its CSRF section, which is the claim that was wrong.
-    // `orm.md` is compiled fence by fence (`docs_compile_orm.rs`).
-    ("serializers.md", 15),
+    // `orm.md` is compiled fence by fence (`docs_compile_orm.rs`), and
+    // `serializers.md` came off with its `#[serde(...)]` section.
     // `getting-started.md` came off with Step 14: `getting_started_blog/tests/auth_flow.rs`.
     ("urls.md", 10),
     ("admin.md", 9),

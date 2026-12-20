@@ -40,7 +40,7 @@ zu leiten.
 - [Validierung](#validierung) · [Unique-together-Validierung](#unique-together-validierung)
 - [Hyperlink-Ausgabe](#hyperlink-ausgabe) · [Listen serialisieren](#listen-serialisieren)
 - [Einen Serializer mit einem ViewSet verwenden](#einen-serializer-mit-einem-viewset-verwenden) · [Validierung in einem eigenen Handler](#validierung-in-einem-eigenen-handler)
-- [OpenAPI](#openapi-schemata) · [Scaffolding](#scaffolding) · [Feinheiten & Grenzen](#feinheiten-und-aktuelle-grenzen)
+- [OpenAPI](#openapi-schemata) · [Scaffolding](#scaffolding) · [Schlüssel umbenennen](#schlüssel-mit-serde-umbenennen-und-verstecken) · [Feinheiten & Grenzen](#feinheiten-und-aktuelle-grenzen)
 
 ---
 
@@ -558,14 +558,38 @@ Ein `nested`- oder `many`-Feld liest Relationen, die die Abfrage schon geladen h
 
 ---
 
+## Schlüssel mit `#[serde(...)]` umbenennen und verstecken
+
+Der JSON-Schlüssel ist der Name des Felds. Für einen anderen, zum Beispiel `type`,
+ein reserviertes Wort in Rust, setze `#[serde(rename = "…")]` auf das Feld:
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Ticket)]
+pub struct TicketSerializer {
+    #[serde(rename = "type")] // im JSON steht "type", die Modellspalte bleibt `kind`
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")] // kein Schlüssel "note", wenn es leer ist
+    pub note: Option<String>,
+}
+```
+
+`{ "type": "bug" }` ist dann die Ausgabe, und auch das, was ein ViewSet vom Client
+liest. Das Derive versteht `rename`, `skip`, `skip_serializing`,
+`skip_deserializing` und `skip_serializing_if` auf einem Feld und `rename_all =
+"camelCase"` auf dem Struct. Sie wirken gleich in `to_value()`, in einem ViewSet
+und in deinem eigenen `Json(out)`. `source` ist die andere Richtung: Das Feld hat
+seinen eigenen Namen, und `source` sagt, welche Modellspalte es füllt.
+
+---
+
 ## Feinheiten und aktuelle Grenzen
 
 Ein paar scharfe Kanten und Schlupflöcher, die man kennen sollte:
 
 - **Bedingte Felder.** Es gibt keine Feldauswahl zur Laufzeit (Felder sind zur
-  Compile-Zeit fixiert). Ein `Option<T>`-Feld wird immer ausgegeben, leer als
-  `null`. Die eigene `Serialize`-Impl des Derive ignoriert `#[serde(...)]`-
-  Feldattribute wie `skip_serializing_if` oder `rename`; benenne mit `source` um.
+  Compile-Zeit fixiert). Ein leeres `Option<T>`-Feld wird als `null` ausgegeben;
+  mit `#[serde(skip_serializing_if = "Option::is_none")]` fehlt es stattdessen.
 - **Benutzerdefinierte Ausgabeform.** Für ein vollständig maßgeschneidertes
   JSON-Objekt bearbeite das Ergebnis von `to_value()` nach, oder schreibe
   `impl ModelSerializer` von Hand (mit eigenem `serde::Serialize`) statt es

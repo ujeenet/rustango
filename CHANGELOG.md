@@ -22,6 +22,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `core::funcs::now_plus_secs(n)`: "now plus n seconds" by the database's clock, for leases; `Dialect::utc_now_plus_secs_sql` is the raw SQL form.
 - `HttpClientBuilder::client_credentials(ClientCredentials::new(..))` signs an app's calls with an OAuth2 access token: fetched through the egress checks, shared by concurrent callers, renewed before it ends, and never logged. `HttpError::Token` says why there is none.
 - `RetryPolicy::retry_if(..)` chooses by status and headers which answers `HttpClient` retries. A POST still retries only with `send_with_retry(true)`.
+- `ViewSet::envelope(Envelope::new("data").field("status", "success"))` puts every success body in one outer object, also in the OpenAPI document. Errors stay outside.
+- `ViewSet::page_size_param("per_page")` renames the page-size query key, in the OpenAPI document too; `PageLinks::page_size_param` does the same for next and previous links.
 - `JobCtx::enqueue` queues a follow-up where the job came from: the same queue, and on a tenant worker the same tenant. Inside an `atomic` block on `JobCtx::pool` it joins the block, and a worker wakes after the commit. `pool` is `None` on the in-memory queue.
 - `TenantJobs::on_tenant_ready` runs a hook for each tenant once its job tables are ready, also for one created while the workers run. A failing hook is retried with backoff and holds up no other tenant.
 
@@ -38,6 +40,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Documentation
 
+- Serializers page (all locales): `#[serde(rename)]`, `skip` and `skip_serializing_if` do work on serializer fields; the page said they were ignored.
 - German, French and Spanish pages now carry the sections that were English-only (raw `_on` calls, in-list limits, password hasher chain, passkeys, session owners, API key ids, security-store warnings, two-tenant tests, CSP for WASM, sign-up approval and more); doc comments no longer cite old issue numbers.
 - Two new pages (all locales): running rustango on actix-web, and tuning its speed on axum.
 - Speed page (all locales): load many rows with one `is_in` query instead of a query per id.
