@@ -49,6 +49,10 @@ impl Job for Clock {
     }
 }
 
+// The Jobs page may retry the clock but never cancel or delete it.
+#[cfg(feature = "admin")]
+rustango::inventory::submit! { rustango::jobs::ProtectedJob::new(Clock::NAME) }
+
 /// What one clock did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]

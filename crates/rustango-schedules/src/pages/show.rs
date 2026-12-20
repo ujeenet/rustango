@@ -223,6 +223,11 @@ pub(super) async fn detail(page: &Page, row: &ScheduleRow) -> Result<Value, Erro
     let job = job_of(row, &jobs);
     let mut values = json!({ "s": summary(page, row, job, now), "payload": Value::Null });
     values["last_job"] = json!(row.last_job_id);
+    // Retry keeps the id, so the link stays good.
+    values["last_job_url"] = json!(row
+        .last_job_id
+        .as_deref()
+        .and_then(|id| page.ctx.job_url(id)));
     values["catch_up"] = json!(row.catch_up);
     values["spread"] = json!((row.spread_secs > 0).then_some(row.spread_secs));
     if page.may.view_payload {

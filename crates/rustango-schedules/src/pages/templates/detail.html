@@ -24,7 +24,7 @@
       <dt>Why</dt><dd>{{ s.why }}</dd>
       <dt>Runs</dt><dd>{{ s.when }}{% if s.zone %} <span class="faint">{{ s.zone }}</span>{% endif %}</dd>
       <dt>Last run</dt><dd>{% if s.last %}{{ s.last.at }}{% if s.last.utc %} <small class="faint">{{ s.last.utc }}</small>{% endif %}{% else %}Never{% endif %}</dd>
-      {% if s.job %}<dt>Its job</dt><dd>{{ s.job }} <code>{{ last_job }}</code></dd>{% endif %}
+      {% if s.job %}<dt>Its job</dt><dd>{{ s.job }} {% if last_job_url %}<a href="{{ last_job_url }}"><code>{{ last_job }}</code></a>{% else %}<code>{{ last_job }}</code>{% endif %}</dd>{% endif %}
       {% if why_not %}<dt>Error</dt><dd><pre>{{ why_not }}</pre></dd>{% endif %}
     </dl>
   </section>
