@@ -793,7 +793,8 @@ struct TenantState {
 struct ReadyHooks {
     /// Empty once all did, and while a turn holds them.
     left: Vec<ReadyHook>,
-    backoff: Duration,
+    /// Turns in a row that put hooks off.
+    tries: u32,
     /// Not before this, after a failure.
     retry_at: Option<Instant>,
 }
@@ -802,7 +803,7 @@ impl ReadyHooks {
     fn new(hooks: &[ReadyHook]) -> Self {
         Self {
             left: hooks.to_vec(),
-            backoff: Duration::ZERO,
+            tries: 0,
             retry_at: None,
         }
     }
@@ -823,8 +824,9 @@ impl ReadyHooks {
         }
         self.left = run.left;
         if run.put_off {
-            self.backoff = grow(self.backoff, FAILING);
-            self.retry_at = Some(now + jitter(self.backoff));
+            self.tries = self.tries.saturating_add(1);
+            let wait = crate::backoff::jittered(FAILING.0, FAILING.1, self.tries);
+            self.retry_at = Some(now + wait);
         }
     }
 
