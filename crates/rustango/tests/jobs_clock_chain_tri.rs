@@ -10,7 +10,7 @@
 ))]
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rustango::core::SqlValue;
@@ -85,14 +85,10 @@ fn as_exec(e: JobError) -> ExecError {
     }
 }
 
-async fn tick(
-    pool: &Pool,
-    queue: Arc<PgJobQueue>,
-    clock: Clock,
-    fail: bool,
-) -> Result<(), ExecError> {
-    let on = pool.clone();
-    rustango::sql::atomic(pool, move |_tx| {
+/// One run of `clock`, on what its context gives: the pool and the queue.
+async fn tick(ctx: JobCtx, clock: Clock, fail: bool) -> Result<(), ExecError> {
+    let on = ctx.pool().expect("a database queue").clone();
+    rustango::sql::atomic(&on.clone(), move |_tx| {
         Box::pin(async move {
             let mark = on.dialect().placeholder(1);
             let epoch = || vec![SqlValue::I64(clock.epoch)];
@@ -108,7 +104,7 @@ async fn tick(
             };
             if next.epoch < next.end {
                 let when = Dispatch::after(Duration::from_millis(100)).unique(next.key());
-                queue.enqueue(&next, when).await.map_err(as_exec)?;
+                ctx.enqueue(&next, when).await.map_err(as_exec)?;
             }
             if fail {
                 return Err(as_exec(JobError::Retryable("injected".into())));
@@ -119,28 +115,24 @@ async fn tick(
     .await
 }
 
-/// A started queue whose clock handler can reach the queue itself.
+/// A queue, not started, with the clock handler.
 async fn queue(pool: &Pool, workers: usize) -> Arc<PgJobQueue> {
     let queue = Arc::new(
         PgJobQueue::with_workers(pool.clone(), workers).poll_interval(Duration::from_millis(25)),
     );
-    let own = Arc::new(OnceLock::new());
     let failed = Arc::new(Mutex::new(HashSet::new()));
-    let (on, me) = (pool.clone(), own.clone());
     queue
-        .register_with(move |clock: Clock, _ctx: JobCtx| {
-            let (on, me, failed) = (on.clone(), me.clone(), failed.clone());
+        .register_with(move |clock: Clock, ctx: JobCtx| {
+            let failed = failed.clone();
             async move {
-                let queue: Arc<PgJobQueue> = Arc::clone(me.get().expect("set before start"));
                 let fail =
                     clock.mode == Mode::FailOnce && failed.lock().unwrap().insert(clock.epoch);
-                tick(&on, queue, clock, fail)
+                tick(ctx, clock, fail)
                     .await
                     .map_err(|e| JobError::Retryable(e.to_string()))
             }
         })
         .await;
-    let _ = own.set(queue.clone());
     queue
 }
 
@@ -156,14 +148,18 @@ async fn fires(pool: &Pool) -> Vec<i64> {
     rows.into_iter().map(|r| r.0).collect()
 }
 
-/// Wait until no job is queued or running, then stop the queue. The next
-/// clock commits with the run that made it, so an empty table is the end.
-async fn drained(pool: &Pool, queue: &PgJobQueue) {
+async fn drained_rows(pool: &Pool) {
     let until = Instant::now() + Duration::from_secs(30);
     while count(pool, "rustango_jobs").await > 0 {
         assert!(Instant::now() < until, "jobs left: {:?}", fires(pool).await);
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+}
+
+/// Wait until no job is queued or running, then stop the queue. The next
+/// clock commits with the run that made it, so an empty table is the end.
+async fn drained(pool: &Pool, queue: &PgJobQueue) {
+    drained_rows(pool).await;
     queue.shutdown().await;
     assert_eq!(count(pool, "rustango_jobs_failed").await, 0, "dead letters");
 }
@@ -225,6 +221,106 @@ async fn racing_clocks_fire_each_period_once(pool: &Pool) {
     assert_eq!(fires(pool).await, (0..ROUNDS).collect::<Vec<_>>());
 }
 
+/// Queues a [`Child`] in a block, then commits or rolls back.
+#[derive(Serialize, Deserialize)]
+struct Parent {
+    commit: bool,
+}
+
+impl Job for Parent {
+    const NAME: &'static str = "clock_chain:parent";
+    const MAX_ATTEMPTS: u32 = 1;
+    async fn run(&self) -> Result<(), JobError> {
+        unreachable!("registered with a closure")
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Child;
+
+impl Job for Child {
+    const NAME: &'static str = "clock_chain:child";
+    async fn run(&self) -> Result<(), JobError> {
+        Ok(())
+    }
+}
+
+/// Registered nowhere.
+#[derive(Serialize, Deserialize)]
+struct Nobodys;
+
+impl Job for Nobodys {
+    const NAME: &'static str = "clock_chain:nobodys";
+    async fn run(&self) -> Result<(), JobError> {
+        Ok(())
+    }
+}
+
+/// A follow-up queued in a block shows to no worker before the commit, wakes
+/// a sleeping one at it, and is gone after a rollback. One with no handler
+/// is refused.
+async fn a_follow_up_joins_its_jobs_block(pool: &Pool) {
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    // No poll within the test: only the commit can wake the second worker.
+    let queue = PgJobQueue::with_workers(pool.clone(), 2).poll_interval(Duration::from_secs(60));
+    let children = Arc::new(AtomicU32::new(0));
+    let refused = Arc::new(Mutex::new(String::new()));
+    let seen = children.clone();
+    queue
+        .register_with(move |_: Child, _ctx| {
+            seen.fetch_add(1, SeqCst);
+            async { Ok(()) }
+        })
+        .await;
+    let (ran, error) = (children.clone(), refused.clone());
+    queue
+        .register_with(move |job: Parent, ctx: JobCtx| {
+            let (ran, error) = (ran.clone(), error.clone());
+            async move {
+                let err = ctx.enqueue(&Nobodys, Dispatch::now()).await.unwrap_err();
+                *error.lock().unwrap() = err.to_string();
+                let before = ran.load(SeqCst);
+                let (inside, ran_inside) = (ctx.clone(), ran.clone());
+                let block = rustango::sql::atomic(ctx.pool().unwrap(), move |_tx| {
+                    Box::pin(async move {
+                        let now = Dispatch::now();
+                        inside.enqueue(&Child, now).await.map_err(as_exec)?;
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        assert_eq!(ran_inside.load(SeqCst), before, "ran before the commit");
+                        if job.commit {
+                            return Ok(());
+                        }
+                        Err(as_exec(JobError::Fatal("rolled back".into())))
+                    })
+                })
+                .await;
+                assert_eq!(block.is_ok(), job.commit, "{block:?}");
+                // This run keeps its own worker, so the other one is needed.
+                let until = Instant::now() + Duration::from_secs(10);
+                while job.commit && ran.load(SeqCst) == before {
+                    if Instant::now() > until {
+                        return Err(JobError::Fatal("no worker woke at the commit".into()));
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Ok(())
+            }
+        })
+        .await;
+    queue.start().await;
+    queue.dispatch(&Parent { commit: false }).await.unwrap();
+    drained_rows(pool).await;
+    assert_eq!(children.load(SeqCst), 0, "a rolled-back follow-up ran");
+    queue.dispatch(&Parent { commit: true }).await.unwrap();
+    drained(pool, &queue).await;
+    assert_eq!(children.load(SeqCst), 1);
+    let refused = refused.lock().unwrap().clone();
+    assert!(
+        refused.contains(Nobodys::NAME) && refused.contains("no handler"),
+        "{refused}"
+    );
+}
+
 tri_dialect_test! {
     setup: setup,
     sqlite: file,
@@ -233,5 +329,6 @@ tri_dialect_test! {
         one_shared_key_ends_the_chain,
         a_failed_run_leaves_nothing_and_is_run_again,
         racing_clocks_fire_each_period_once,
+        a_follow_up_joins_its_jobs_block,
     ],
 }
