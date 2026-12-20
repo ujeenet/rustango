@@ -264,7 +264,7 @@ pub(super) fn status_error(status: reqwest::StatusCode, message: String) -> Stor
 pub(super) fn xml_text(xml: &str, tag: &str) -> Option<String> {
     let start = xml.find(&format!("<{tag}>"))? + tag.len() + 2;
     let end = start + xml[start..].find(&format!("</{tag}>"))?;
-    Some(xml_unescape(&xml[start..end]))
+    Some(crate::text::unescape_html_entities(&xml[start..end]))
 }
 
 /// The inner text of every top-level `<tag>…</tag>` in `xml`, as
@@ -297,14 +297,6 @@ pub(super) fn xml_blocks<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
         at = pos;
     }
     out
-}
-
-fn xml_unescape(s: &str) -> String {
-    s.replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
 }
 
 /// The object's own metadata from headers named `<prefix><name>`.
