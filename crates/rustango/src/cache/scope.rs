@@ -152,6 +152,30 @@ impl CacheScope {
 mod tests {
     use super::*;
 
+    /// Two tenants on one root cache: each has its own permits and values.
+    #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+    #[tokio::test]
+    async fn tenants_on_one_cache_share_no_permit_and_no_value() {
+        let root: BoxedCache = std::sync::Arc::new(crate::cache::InMemoryCache::new());
+        let of = |id, slug| CacheScope::for_tenant(root.clone(), &TenantSlug::new(id, slug));
+        let (one, age) = (
+            std::num::NonZeroU32::MIN,
+            std::time::Duration::from_secs(30),
+        );
+        let mut held = Vec::new();
+        for (id, scope) in [(1, of(1, "acme")), (2, of(2, "globex"))] {
+            let permit = scope
+                .semaphore("api", one, age)
+                .unwrap()
+                .try_acquire()
+                .await;
+            held.push(permit.expect("another tenant took the permit"));
+            let values = scope.stamped::<i32>("c", 10, age);
+            let value = values.get_or_load("k", || async { Ok::<_, ()>(id) }).await;
+            assert_eq!(value, Ok(id), "another tenant's value");
+        }
+    }
+
     /// No tenant context mounted: no scope, so a session cannot load across hosts.
     #[tokio::test]
     async fn no_context_gives_no_scope() {

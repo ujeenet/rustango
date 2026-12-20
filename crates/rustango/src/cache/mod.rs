@@ -2225,6 +2225,29 @@ mod file_cache_tests {
         assert!(sweep.try_begin().is_some(), "a panic left the sweep busy");
     }
 
+    /// `delete_if` reads only once it has the entry's lock, so a writer that
+    /// holds the lock is never undone.
+    #[test]
+    fn delete_if_waits_for_a_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = FileCache::new(dir.path());
+        c.set_entry("k", b"old", None).unwrap();
+        let path = c.key_path("k");
+        let lock = c.lock_entry(&path).unwrap();
+        let (other, (tx, rx)) = (FileCache::new(dir.path()), std::sync::mpsc::channel());
+        let deleting = std::thread::spawn(move || {
+            tx.send(other.delete_entry_if("k", b"old")).unwrap();
+        });
+        // No answer while the writer holds the lock.
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+        let tmp = c.write_tmp(&FileCache::encode("k", b"new", None)).unwrap();
+        FileCache::put(&tmp, &path).unwrap();
+        drop(lock);
+        assert!(!rx.recv().unwrap().unwrap(), "deleted a newer value");
+        deleting.join().unwrap();
+        assert_eq!(c.get_entry("k").unwrap().as_deref(), Some(&b"new"[..]));
+    }
+
     fn tmp_dir(label: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("rustango-fc-{label}-{}", uuid::Uuid::new_v4()))
     }

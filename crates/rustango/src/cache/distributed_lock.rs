@@ -626,14 +626,15 @@ mod tests {
         drop(g2);
     }
 
-    /// The next holder takes the key right after each `get`.
-    struct TakenOnRead(InMemoryCache);
+    /// The next holder takes the key right after each `get`; `1`: it did.
+    struct TakenOnRead(InMemoryCache, std::sync::atomic::AtomicBool);
 
     #[async_trait::async_trait]
     impl crate::cache::Cache for TakenOnRead {
         async fn get(&self, k: &str) -> Result<Option<String>, CacheError> {
             let v = self.0.get(k).await;
             self.0.set(k, "next", None).await?;
+            self.1.store(true, std::sync::atomic::Ordering::SeqCst);
             v
         }
         async fn set(&self, k: &str, v: &str, t: Option<Duration>) -> Result<(), CacheError> {
@@ -662,11 +663,13 @@ mod tests {
     /// Release is one `delete_if`: no read, so no gap to free the next holder in.
     #[tokio::test]
     async fn release_never_reads_and_then_deletes() {
-        let cache = StdArc::new(TakenOnRead(InMemoryCache::new()));
+        let cache = StdArc::new(TakenOnRead(InMemoryCache::new(), false.into()));
         let l = DistributedLock::new(cache.clone());
         let ttl = Duration::from_secs(5);
         l.try_acquire("job", ttl).await.unwrap().release().await;
         assert!(!cache.0.exists("lock:job").await.unwrap(), "still held");
+        let read = cache.1.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(!read, "read first, then freed the next holder's lock");
     }
 
     /// Tries go on until the holder leaves, with growing pauses.
