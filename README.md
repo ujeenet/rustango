@@ -338,6 +338,7 @@ the rest of the list below except the ones you opt into by name: `mysql`, `sqlit
 | `storage` | File storage abstraction. |
 | `storage-s3` | S3-compatible backend. |
 | `storage-azure` | Azure Blob Storage backend. |
+| `azure-identity` | Entra ID access tokens for Azure services. |
 | `uploads` | Multipart upload handling. |
 | `signed_url` | Expiring signed URLs. |
 

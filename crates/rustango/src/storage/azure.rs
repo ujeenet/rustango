@@ -22,12 +22,15 @@
 //! ## Entra ID (no account key)
 //!
 //! ```no_run
-//! use rustango::storage::azure::{AzureConfig, AzureIdentity};
+//! use rustango::azure::AzureIdentity;
+//! use rustango::storage::azure::AzureConfig;
 //!
 //! // Managed identity; also `workload_identity_from_env()` or `ClientSecret { .. }`.
 //! let _cfg = AzureConfig::entra("myaccount", AzureIdentity::managed_identity(), "uploads");
 //! ```
 //!
+//! [`AzureConfig::with_credential`] takes an
+//! [`AzureCredential`] you also use elsewhere, so both share its tokens.
 //! The token and the user delegation key are cached until shortly before
 //! they expire; a 401 fetches a fresh token and retries once (not for a
 //! streamed body, which is spent). The identity needs
@@ -70,11 +73,16 @@ use super::{
     Storage, StorageError,
 };
 use super::{encode_key, encode_query};
+use crate::azure::{AccessToken, AzureAuthError, AzureCredential, AzureIdentity};
 use crate::crypto::internal::hmac_sha256;
 
-mod identity;
-pub use identity::AzureIdentity;
-use identity::{DelegationKey, Entra};
+mod delegation;
+use delegation::DelegationKey;
+
+/// The token scope for Blob calls.
+const SCOPE: &str = "https://storage.azure.com/.default";
+/// What a managed identity asks for, with the slash it always sent.
+const RESOURCE: &str = "https://storage.azure.com/";
 
 /// REST version sent on every request and signed into every SAS.
 /// 2019-12-12 raised Put Blob to 5000 MiB; 2020-12-06 set the SAS
@@ -119,6 +127,8 @@ pub struct AzureConfig {
     pub identity: Option<AzureIdentity>,
     /// Overrides the metadata (IMDS / App Service) or login URL.
     pub token_url: Option<String>,
+    /// A credential shared with other Azure calls; in place of `identity`.
+    pub credential: Option<AzureCredential>,
 }
 
 impl AzureConfig {
@@ -136,6 +146,7 @@ impl AzureConfig {
             endpoint: None,
             identity: None,
             token_url: None,
+            credential: None,
         }
     }
 
@@ -148,6 +159,20 @@ impl AzureConfig {
     ) -> Self {
         Self {
             identity: Some(identity),
+            ..Self::new(account, "", container)
+        }
+    }
+
+    /// An [`AzureCredential`] instead of the account key. Its tokens are
+    /// shared with every other user of the same credential.
+    #[must_use]
+    pub fn with_credential(
+        account: impl Into<String>,
+        credential: AzureCredential,
+        container: impl Into<String>,
+    ) -> Self {
+        Self {
+            credential: Some(credential),
             ..Self::new(account, "", container)
         }
     }
@@ -176,6 +201,7 @@ impl std::fmt::Debug for AzureConfig {
             .field("endpoint", &self.endpoint)
             .field("identity", &self.identity)
             .field("token_url", &self.token_url)
+            .field("credential", &self.credential)
             .finish()
     }
 }
@@ -183,7 +209,7 @@ impl std::fmt::Debug for AzureConfig {
 /// Storage backed by an Azure Blob Storage container.
 pub struct AzureBlobStorage {
     account: String,
-    key: Vec<u8>,
+    auth: Auth,
     container: String,
     /// `scheme://host[:port]`.
     origin: String,
@@ -191,8 +217,62 @@ pub struct AzureBlobStorage {
     prefix: String,
     http: Http,
     blocks: Split,
-    /// Set for an Entra ID identity; `key` is then empty.
-    entra: Option<Entra>,
+}
+
+/// How requests and SAS URLs are signed.
+enum Auth {
+    /// The account key: Shared Key calls, service SAS.
+    SharedKey(Vec<u8>),
+    /// Bearer tokens for calls, a user delegation SAS from the cached key.
+    Entra {
+        credential: AzureCredential,
+        key: tokio::sync::Mutex<Option<DelegationKey>>,
+    },
+}
+
+impl Auth {
+    fn entra(credential: AzureCredential) -> Self {
+        Self::Entra {
+            credential,
+            key: tokio::sync::Mutex::new(None),
+        }
+    }
+}
+
+/// What signs one call.
+enum Signer<'a> {
+    Key(&'a [u8]),
+    Bearer {
+        credential: &'a AzureCredential,
+        token: AccessToken,
+    },
+}
+
+/// What signs a SAS: the account key, or a user delegation key.
+#[derive(Clone, Copy)]
+enum SasKey<'a> {
+    Account(&'a [u8]),
+    Delegation(&'a DelegationKey),
+}
+
+impl SasKey<'_> {
+    fn key(&self) -> &[u8] {
+        match self {
+            Self::Account(key) => key,
+            Self::Delegation(dk) => &dk.value,
+        }
+    }
+}
+
+/// A sign-in failure as a storage error; a refusal keeps its status.
+fn auth_error(e: AzureAuthError) -> StorageError {
+    match e {
+        AzureAuthError::Rejected { status, .. } => StorageError::Status {
+            status,
+            message: e.to_string(),
+        },
+        _ => StorageError::Io(e.to_string()),
+    }
 }
 
 /// The default timeouts are those of [`S3Storage`](crate::storage::s3::S3Storage).
@@ -213,16 +293,30 @@ impl AzureBlobStorage {
                 "Azure storage needs an account and a container".into(),
             ));
         }
-        let (key, entra) = match cfg.identity {
-            Some(identity) => {
-                identity.validate()?;
-                (Vec::new(), Some(Entra::from_env(identity, cfg.token_url)))
+        let auth = match (cfg.credential, cfg.identity) {
+            (Some(_), Some(_)) => {
+                return Err(StorageError::Io(
+                    "Azure storage takes an identity or a credential, not both".into(),
+                ))
             }
-            None => {
+            (Some(_), None) if cfg.token_url.is_some() => {
+                return Err(StorageError::Io(
+                    "set the token URL on the Azure credential".into(),
+                ))
+            }
+            (Some(credential), None) => Auth::entra(credential),
+            (None, Some(identity)) => {
+                let mut credential = AzureCredential::new(identity).map_err(auth_error)?;
+                if let Some(url) = cfg.token_url {
+                    credential = credential.token_url(url);
+                }
+                Auth::entra(credential)
+            }
+            (None, None) => {
                 let key = B64.decode(cfg.account_key.trim()).map_err(|e| {
                     StorageError::Io(format!("Azure account key is not base64: {e}"))
                 })?;
-                (key, None)
+                Auth::SharedKey(key)
             }
         };
         let endpoint = cfg
@@ -231,13 +325,12 @@ impl AzureBlobStorage {
         let (origin, prefix) = split_endpoint(&endpoint);
         Ok(Self {
             account: cfg.account,
-            key,
+            auth,
             container: cfg.container,
             origin,
             prefix,
             http: Http::defaults(),
             blocks: BLOCKS,
-            entra,
         })
     }
 
@@ -275,12 +368,22 @@ impl AzureBlobStorage {
         format!("{}/{}/{}", self.prefix, self.container, encode_key(key))
     }
 
-    fn sign(&self, string_to_sign: &str) -> String {
-        B64.encode(hmac_sha256(&self.key, string_to_sign.as_bytes()))
+    /// What signs one call: the account key, or a bearer token.
+    async fn signer(&self) -> Result<Signer<'_>, StorageError> {
+        match &self.auth {
+            Auth::SharedKey(key) => Ok(Signer::Key(key)),
+            Auth::Entra { credential, .. } => Ok(Signer::Bearer {
+                credential,
+                token: credential
+                    .token_for(SCOPE, RESOURCE)
+                    .await
+                    .map_err(auth_error)?,
+            }),
+        }
     }
 
-    /// One request, Shared Key or bearer signed. An Entra ID 401 fetches
-    /// a fresh token and retries once; a streamed body is spent, so not then.
+    /// One request, Shared Key or bearer signed. An Entra ID 401 drops the
+    /// token and retries once; a streamed body is spent, so not then.
     async fn send(
         &self,
         method: reqwest::Method,
@@ -295,22 +398,25 @@ impl AzureBlobStorage {
             Payload::Bytes(b) => Some(Payload::Bytes(b)),
             Payload::Stream(..) => None,
         };
+        let signer = self.signer().await?;
         let resp = self
-            .send_once(method.clone(), path, query, body, put, extra, false)
+            .send_once(method.clone(), path, query, body, put, extra, &signer)
             .await?;
-        match again {
-            Some(body)
-                if self.entra.is_some() && resp.status() == reqwest::StatusCode::UNAUTHORIZED =>
-            {
-                self.send_once(method, path, query, body, put, extra, true)
-                    .await
-            }
-            _ => Ok(resp),
+        let Signer::Bearer { credential, token } = &signer else {
+            return Ok(resp);
+        };
+        if resp.status() != reqwest::StatusCode::UNAUTHORIZED {
+            return Ok(resp);
         }
+        credential.refused(SCOPE, token).await;
+        let Some(body) = again else { return Ok(resp) };
+        let signer = self.signer().await?;
+        self.send_once(method, path, query, body, put, extra, &signer)
+            .await
     }
 
-    /// [`Self::send`] once. `put` gives the content type and
-    /// `If-None-Match: *`; its length is the body's own.
+    /// [`Self::send`] once, signed by `signer`. `put` gives the content type
+    /// and `If-None-Match: *`; its length is the body's own.
     #[allow(clippy::too_many_arguments)]
     async fn send_once(
         &self,
@@ -320,7 +426,7 @@ impl AzureBlobStorage {
         body: Payload<'_>,
         put: &PutConditions,
         extra: &[(&'static str, &str)],
-        fresh_token: bool,
+        signer: &Signer<'_>,
     ) -> Result<reqwest::Response, StorageError> {
         let content_type = canonical_header_value(put.content_type.as_deref())?;
         let if_none_match = put.create_only.then_some("*");
@@ -345,18 +451,20 @@ impl AzureBlobStorage {
         for (k, v) in &query {
             let _ = write!(resource, "\n{k}:{v}");
         }
-        let auth = if let Some(entra) = &self.entra {
-            format!("Bearer {}", entra.bearer(&self.http, fresh_token).await?)
-        } else {
-            let string_to_sign = shared_key_string(
-                method.as_str(),
-                len,
-                content_type.as_deref(),
-                if_none_match,
-                &ms,
-                &resource,
-            );
-            format!("SharedKey {}:{}", self.account, self.sign(&string_to_sign))
+        let auth = match signer {
+            Signer::Bearer { token, .. } => format!("Bearer {}", token.secret()),
+            Signer::Key(key) => {
+                let string_to_sign = shared_key_string(
+                    method.as_str(),
+                    len,
+                    content_type.as_deref(),
+                    if_none_match,
+                    &ms,
+                    &resource,
+                );
+                let sig = B64.encode(hmac_sha256(key, string_to_sign.as_bytes()));
+                format!("SharedKey {}:{sig}", self.account)
+            }
         };
 
         let mut url = format!("{}{path}", self.origin);
@@ -405,40 +513,93 @@ impl AzureBlobStorage {
         let secs = ttl.as_secs().clamp(1, MAX_PRESIGN_SECS);
         let secs = i64::try_from(secs).unwrap_or(i64::MAX);
         let until = chrono::Utc::now() + chrono::Duration::seconds(secs);
-        let Some(entra) = &self.entra else {
-            let expiry = until.format("%Y-%m-%dT%H:%M:%SZ").to_string();
-            return Ok(self.sas_url_with(key, permissions, &expiry, overrides, None));
-        };
-        let dk = entra
-            .delegation_key(&self.http, &self.base(), until)
-            .await?;
-        let expiry = until
-            .min(dk.expires)
-            .format("%Y-%m-%dT%H:%M:%SZ")
-            .to_string();
-        Ok(self.sas_url_with(key, permissions, &expiry, overrides, Some(&dk)))
+        let fmt = |t: chrono::DateTime<chrono::Utc>| t.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        match &self.auth {
+            Auth::SharedKey(account_key) => Ok(self.sas_url_with(
+                key,
+                permissions,
+                &fmt(until),
+                overrides,
+                SasKey::Account(account_key),
+            )),
+            Auth::Entra { key: cached, .. } => {
+                let dk = self.delegation_key(cached, until).await?;
+                let expiry = fmt(until.min(dk.expires));
+                Ok(self.sas_url_with(
+                    key,
+                    permissions,
+                    &expiry,
+                    overrides,
+                    SasKey::Delegation(&dk),
+                ))
+            }
+        }
     }
 
-    /// `scheme://host[:port]` and the endpoint's path.
-    fn base(&self) -> String {
-        format!("{}{}", self.origin, self.prefix)
+    /// A user delegation key good until `until`, from `cached` or fetched.
+    async fn delegation_key(
+        &self,
+        cached: &tokio::sync::Mutex<Option<DelegationKey>>,
+        until: chrono::DateTime<chrono::Utc>,
+    ) -> Result<DelegationKey, StorageError> {
+        let mut slot = cached.lock().await;
+        if let Some(k) = slot.as_ref().filter(|k| k.covers(until)) {
+            return Ok(k.clone());
+        }
+        let body = delegation::key_request();
+        let resp = self
+            .send(
+                reqwest::Method::POST,
+                &format!("{}/", self.prefix),
+                &[("restype", "service"), ("comp", "userdelegationkey")],
+                Payload::Bytes(body.as_bytes()),
+                &PutConditions::new().content_type("application/xml"),
+                &[],
+            )
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(status_error(
+                status,
+                format!(
+                    "Azure Get User Delegation Key -> {status}: {}",
+                    delegation::error_code(&text)
+                ),
+            ));
+        }
+        let key = delegation::parse_key(&text)?;
+        *slot = Some(key.clone());
+        Ok(key)
     }
 
     /// [`Self::sas_url`] expiring at `expiry` (`%Y-%m-%dT%H:%M:%SZ`).
     #[cfg(test)]
     fn sas_url_until(&self, key: &str, permissions: &str, expiry: &str) -> String {
-        self.sas_url_with(key, permissions, expiry, None, None)
+        let Auth::SharedKey(account_key) = &self.auth else {
+            panic!("an account key signs this SAS");
+        };
+        self.sas_url_with(key, permissions, expiry, None, SasKey::Account(account_key))
+    }
+
+    /// `string_to_sign` signed with the account key.
+    #[cfg(test)]
+    fn sign(&self, string_to_sign: &str) -> String {
+        let Auth::SharedKey(account_key) = &self.auth else {
+            panic!("no account key");
+        };
+        B64.encode(hmac_sha256(account_key, string_to_sign.as_bytes()))
     }
 
     /// [`Self::sas_url_until`] with optional `(rscd, rsct)` response overrides,
-    /// signed by the user delegation key `dk` when given.
+    /// signed by `signer`.
     fn sas_url_with(
         &self,
         key: &str,
         permissions: &str,
         expiry: &str,
         overrides: Option<(&str, &str)>,
-        dk: Option<&DelegationKey>,
+        signer: SasKey<'_>,
     ) -> String {
         // Refuse plain http when the endpoint is https.
         let protocol = if self.origin.starts_with("https://") {
@@ -447,20 +608,17 @@ impl AzureBlobStorage {
             ""
         };
         let resource = format!("/blob/{}/{}/{key}", self.account, self.container);
-        let sig = match dk {
-            Some(dk) => B64.encode(hmac_sha256(
-                &dk.value,
-                delegation_sas_string(permissions, expiry, &resource, protocol, overrides, dk)
-                    .as_bytes(),
-            )),
-            None => self.sign(&sas_string_with(
-                permissions,
-                expiry,
-                &resource,
-                protocol,
-                overrides,
-            )),
+        let (sig, dk) = match signer {
+            SasKey::Delegation(dk) => (
+                delegation_sas_string(permissions, expiry, &resource, protocol, overrides, dk),
+                Some(dk),
+            ),
+            SasKey::Account(_) => (
+                sas_string_with(permissions, expiry, &resource, protocol, overrides),
+                None,
+            ),
         };
+        let sig = B64.encode(hmac_sha256(signer.key(), sig.as_bytes()));
         let mut query = vec![
             ("sv", API_VERSION),
             ("sr", "b"),
@@ -944,6 +1102,7 @@ mod tests {
             endpoint: None,
             identity: None,
             token_url: None,
+            credential: None,
         }
     }
 
@@ -1449,6 +1608,7 @@ mod tests {
             endpoint: var("ENDPOINT"),
             identity: None,
             token_url: None,
+            credential: None,
         })
         .unwrap();
         s.create_container().await.expect("create container");
@@ -1807,6 +1967,7 @@ mod tests {
             endpoint: var("ENDPOINT"),
             identity: None,
             token_url: None,
+            credential: None,
         })
         .unwrap();
         s.blocks = Split {
@@ -1961,7 +2122,7 @@ mod entra_tests {
                     (200, String::new(), body.into_bytes())
                 } else if reject_first_token && head.contains("bearer tok1") {
                     (401, String::new(), Vec::new())
-                } else if head.starts_with("post /?restype=service") {
+                } else if head.starts_with("post /?comp=userdelegationkey") {
                     (200, String::new(), key_xml().into_bytes())
                 } else {
                     (201, String::new(), Vec::new())
@@ -1983,11 +2144,10 @@ mod entra_tests {
         })
         .unwrap();
         // Not the process environment: no App Service variables.
-        s.entra = Some(Entra::new(
+        s.auth = Auth::entra(AzureCredential::for_test(
             identity,
-            Some(format!("{ep}/token")),
+            &format!("{ep}/token"),
             None,
-            Some(ep.to_owned()),
         ));
         s
     }
@@ -2028,6 +2188,34 @@ mod entra_tests {
         }
     }
 
+    /// The managed-identity request line, byte for byte, on both endpoints.
+    #[tokio::test]
+    async fn managed_identity_asks_for_the_storage_resource_with_its_slash() {
+        let (ep, log) = cloud(false).await;
+        let id = AzureIdentity::ManagedIdentity {
+            client_id: Some("cid-1".into()),
+        };
+        storage(&ep, id.clone()).save("a.txt", b"x").await.unwrap();
+        let mut s = storage(&ep, id);
+        s.auth = Auth::entra(AzureCredential::for_test(
+            AzureIdentity::managed_identity(),
+            &format!("{ep}/token"),
+            Some(("http://unused".into(), "hdr-1".into())),
+        ));
+        s.save("b.txt", b"x").await.unwrap();
+        let lines: Vec<String> = heads(&log, "get /token")
+            .iter()
+            .map(|h| h.lines().next().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "GET /token?api-version=2018-02-01&resource=https%3A%2F%2Fstorage.azure.com%2F&client_id=cid-1 HTTP/1.1",
+                "GET /token?api-version=2019-08-01&resource=https%3A%2F%2Fstorage.azure.com%2F HTTP/1.1",
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn client_secret_posts_a_form_with_the_storage_scope() {
         let (ep, log) = cloud(false).await;
@@ -2066,6 +2254,43 @@ mod entra_tests {
         assert!(puts[1].to_ascii_lowercase().contains("bearer tok2"));
     }
 
+    /// Two calls refused with the same token fetch one new token, not two.
+    #[tokio::test]
+    async fn concurrent_401s_share_one_new_token() {
+        let (ep, log) = cloud(true).await;
+        let s = storage(&ep, AzureIdentity::managed_identity());
+        let (a, b) = tokio::join!(s.save("a.txt", b"x"), s.save("b.txt", b"y"));
+        a.unwrap();
+        b.unwrap();
+        assert_eq!(heads(&log, "get /token").len(), 2);
+        assert_eq!(heads(&log, "put ").len(), 4);
+    }
+
+    /// One credential for storage and other calls: one token between them.
+    #[tokio::test]
+    async fn a_shared_credential_shares_its_token() {
+        let (ep, log) = cloud(false).await;
+        let cred = AzureCredential::for_test(
+            AzureIdentity::managed_identity(),
+            &format!("{ep}/token"),
+            None,
+        );
+        let s = AzureBlobStorage::new(AzureConfig {
+            endpoint: Some(ep.clone()),
+            ..AzureConfig::with_credential("acct", cred.clone(), "media")
+        })
+        .unwrap();
+        s.save("a.txt", b"x").await.unwrap();
+        let t = cred.token_for(SCOPE, RESOURCE).await.unwrap();
+        assert_eq!(t.secret(), "tok1");
+        assert_eq!(heads(&log, "get /token").len(), 1);
+        let both = AzureConfig {
+            identity: Some(AzureIdentity::managed_identity()),
+            ..AzureConfig::with_credential("acct", cred, "media")
+        };
+        assert!(AzureBlobStorage::new(both).is_err());
+    }
+
     #[tokio::test]
     async fn presigned_urls_are_user_delegation_sas_with_one_cached_key() {
         let (ep, log) = cloud(false).await;
@@ -2076,7 +2301,7 @@ mod entra_tests {
             .presigned_put_url("dir/b.csv", ttl, &PutConditions::new())
             .await
             .unwrap();
-        assert_eq!(heads(&log, "post /?restype=service").len(), 1);
+        assert_eq!(heads(&log, "post /?comp=userdelegationkey").len(), 1);
         assert_eq!(heads(&log, "get /token").len(), 1);
         let q = |u: &str, n: &str| {
             u.split_once('?')
@@ -2117,7 +2342,7 @@ mod entra_tests {
             .lock()
             .unwrap()
             .iter()
-            .find(|s| s.head.starts_with("POST /?restype"))
+            .find(|s| s.head.starts_with("POST /?comp=userdelegationkey"))
             .map(|s| {
                 (
                     s.head.to_ascii_lowercase(),
@@ -2191,11 +2416,10 @@ mod entra_tests {
             client_secret: "TOP-SECRET".into(),
         };
         let cfg = AzureConfig::entra("acct", id.clone(), "media");
-        let entra = Entra::new(
+        let entra = AzureCredential::for_test(
             id.clone(),
-            None,
+            "http://x",
             Some(("http://x".into(), "HDR-SECRET".into())),
-            None,
         );
         let all = format!("{:?} {cfg:?} {entra:?} {:?}", id.clone(), {
             let mut k = dk();

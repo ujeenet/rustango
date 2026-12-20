@@ -8,11 +8,11 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 use super::{HttpClient, HttpError};
 use crate::http::outbound::{self, Egress};
 use crate::http::url_codec::url_encode;
+use crate::token_slot::{Fetched, TokenSlot};
 
 /// Ask for a new token this long before the old one ends.
 const MARGIN: Duration = Duration::from_secs(60);
@@ -45,21 +45,8 @@ pub struct ClientCredentials {
     params: Vec<(String, String)>,
     basic: bool,
     pub(super) egress: Option<Egress>,
-    slot: Arc<Mutex<Slot>>,
-}
-
-#[derive(Default)]
-struct Slot {
-    token: Option<Token>,
-    /// The last failure, for callers that were already waiting on it.
-    failed: Option<(Instant, String)>,
-}
-
-struct Token {
     /// `Bearer …`, marked sensitive.
-    header: HeaderValue,
-    refresh: Instant,
-    ends: Instant,
+    slot: Arc<TokenSlot<HeaderValue, String>>,
 }
 
 impl std::fmt::Debug for ClientCredentials {
@@ -131,52 +118,25 @@ impl ClientCredentials {
         http: &'a HttpClient,
     ) -> BoxFuture<'a, Result<HeaderValue, HttpError>> {
         Box::pin(async move {
-            let asked = Instant::now();
-            // Held across the fetch, so concurrent callers share it.
-            let mut slot = self.slot.lock().await;
-            let now = Instant::now();
-            if let Some(t) = slot.token.as_ref().filter(|t| now < t.refresh) {
-                return Ok(t.header.clone());
+            let got = self
+                .slot
+                .get(|| self.fetch(http))
+                .await
+                .map_err(HttpError::Token)?;
+            if let Some(why) = got.stale {
+                tracing::warn!(target: "rustango::http", "access token refresh failed: {why}");
             }
-            let fetched = match &slot.failed {
-                // It failed while this caller waited: the answer is the same.
-                Some((at, why)) if *at >= asked => Err(why.clone()),
-                _ => self.fetch(http).await,
-            };
-            match fetched {
-                Ok(token) => {
-                    let header = token.header.clone();
-                    *slot = Slot {
-                        token: Some(token),
-                        failed: None,
-                    };
-                    Ok(header)
-                }
-                Err(why) => {
-                    slot.failed = Some((Instant::now(), why.clone()));
-                    // The old token still works for a moment.
-                    match slot.token.as_ref().filter(|t| Instant::now() < t.ends) {
-                        Some(t) => {
-                            tracing::warn!(target: "rustango::http", "access token refresh failed: {why}");
-                            Ok(t.header.clone())
-                        }
-                        None => Err(HttpError::Token(why)),
-                    }
-                }
-            }
+            Ok(got.value)
         })
     }
 
     /// The API refused `sent` with a 401: the next request gets a new token.
     pub(super) async fn refused(&self, sent: &HeaderValue) {
-        let mut slot = self.slot.lock().await;
-        if slot.token.as_ref().is_some_and(|t| t.header == *sent) {
-            slot.token = None;
-        }
+        self.slot.refused(|t| t == sent).await;
     }
 
     /// Ask for a token. The error text never holds the reply's body.
-    async fn fetch(&self, http: &HttpClient) -> Result<Token, String> {
+    async fn fetch(&self, http: &HttpClient) -> Result<Fetched<HeaderValue>, String> {
         let mut form = vec![("grant_type", "client_credentials")];
         if !self.basic {
             form.push(("client_id", &self.client_id));
@@ -240,8 +200,8 @@ impl ClientCredentials {
             .as_u64()
             .or_else(|| json["expires_in"].as_str()?.trim().parse().ok())
             .map_or(NO_EXPIRY, |s| Duration::from_secs(s.min(365 * 86_400)));
-        Ok(Token {
-            header: sensitive(&format!("Bearer {token}"))?,
+        Ok(Fetched {
+            value: sensitive(&format!("Bearer {token}"))?,
             refresh: asked + life.saturating_sub(MARGIN.min(life / 2)),
             ends: asked + life,
         })

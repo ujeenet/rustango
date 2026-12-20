@@ -1126,6 +1126,8 @@ jobs:
           - sqlite,storage-s3
           # Shares `storage::transport` with S3; each must build alone.
           - sqlite,storage-azure
+          # The Azure credential alone, without storage.
+          - sqlite,azure-identity
           # `StorageRegistry::from_settings` with no remote driver.
           - sqlite,config,storage
           # Both enable `crypto` and did not compile alone.

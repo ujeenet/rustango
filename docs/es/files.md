@@ -453,12 +453,80 @@ let storage: BoxedStorage = Arc::new(AzureBlobStorage::new(cfg)?);
 Con una identidad administrada, identidad de carga de trabajo o un secreto de cliente en lugar de la clave de la cuenta, las llamadas usan tokens Bearer de Entra ID y las URLs prefirmadas son SAS de delegación de usuario, firmadas con una clave de `Get User Delegation Key`. Funciona con el acceso por clave compartida desactivado. Tokens y claves se guardan en caché hasta poco antes de caducar; un 401 obtiene un token nuevo y reintenta una vez (no con un cuerpo en streaming). La identidad necesita `Storage Blob Data Contributor` y `Storage Blob Delegator`. `AzureConfig::token_url` sustituye la URL de metadatos o de inicio de sesión.
 
 ```rust
-use rustango::storage::azure::{AzureConfig, AzureIdentity};
+use rustango::azure::AzureIdentity;
+use rustango::storage::azure::AzureConfig;
 
 // No account key: a managed identity. Also `AzureIdentity::workload_identity_from_env()?`
 // and `AzureIdentity::ClientSecret { tenant_id, client_id, client_secret }`.
 let cfg = AzureConfig::entra("myaccount", AzureIdentity::managed_identity(), "uploads");
 ```
+
+### Iniciar sesión en Azure: `AzureCredential`
+
+Un *token de acceso* es una contraseña de corta vida que Azure da a tu app. Tu
+app lo muestra a un servicio de Azure (Blob Storage, Key Vault) en cada
+llamada. `AzureCredential` (feature `azure-identity`, que `storage-azure`
+activa) obtiene estos tokens por ti y los guarda hasta poco antes de que
+terminen. Piensa en un llavero: un llavero, una llave por puerta.
+
+```rust
+use rustango::azure::{AzureCredential, AzureIdentity};
+
+// On AKS this is workload identity; anywhere else, the managed identity.
+let cred = AzureCredential::new(AzureIdentity::from_env()?)?;
+
+// A *scope* names the service the token is for.
+let token = cred.token("https://vault.azure.net/.default").await?;
+let header = format!("Bearer {}", token.secret());
+
+// Storage can use the same credential, so both share its tokens.
+let cfg = AzureConfig::with_credential("myaccount", cred.clone(), "uploads");
+```
+
+Quién inicia sesión (`AzureIdentity`):
+
+| Identidad | Cuándo |
+|---|---|
+| `ManagedIdentity { client_id }` | App Service, una VM, Container Apps. La plataforma da una identidad a la app; no hay secreto que guardar. `client_id: None` es la asignada por el sistema. |
+| `WorkloadIdentity { .. }` | AKS. `workload_identity_from_env()` lee `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` y `AZURE_FEDERATED_TOKEN_FILE`. |
+| `ClientSecret { .. }` | Un registro de app con secreto, para un servidor fuera de Azure. |
+
+`AzureIdentity::from_env()` elige la identidad de carga de trabajo cuando
+`AZURE_FEDERATED_TOKEN_FILE` está definida, y la identidad administrada cuando no.
+
+Cómo se comporta:
+
+- Un token por scope. Los clones los comparten. Diez llamadas que necesitan un
+  token nuevo a la vez envían una sola petición y comparten la respuesta,
+  también un error.
+- Un token se renueva 300 segundos antes de terminar, o tras nueve décimas de
+  su vida si eso llega antes. Si la renovación falla, se usa el token viejo
+  hasta que termine de verdad.
+- Cuando un servicio responde 401, llama a `cred.refused(scope, &token).await`.
+  El siguiente `token()` obtiene uno nuevo. Si otra llamada ya obtuvo un token
+  más nuevo, se queda ese.
+- Tiene su propio cliente HTTP: sin redirecciones, como mucho 30 segundos por
+  petición. Una identidad administrada nunca pasa por un proxy: su token llega
+  por HTTP simple desde la máquina local, y un proxy podría leerlo.
+- `Debug` nunca muestra un token ni un secreto. Solo `token.secret()` lo lee.
+
+Opciones:
+
+| Opción | Qué hace |
+|---|---|
+| `.token_url(url)` | Pide los tokens a esta URL: una nube soberana, o un servidor falso en tests. |
+| `.with_http(client)` (trait `rustango::http::reqwest::WithHttp`) | Tu propio cliente `reqwest`, para un certificado raíz privado. Desactiva las redirecciones, y el proxy también con una identidad administrada. |
+| `AZURE_AUTHORITY_HOST` | El host de inicio de sesión de otra nube, como `https://login.microsoftonline.us`. |
+| `IDENTITY_ENDPOINT`, `IDENTITY_HEADER` | Los define App Service; se leen solos. |
+
+Errores (`AzureAuthError`). Ninguno contiene un secreto, un token ni el cuerpo
+de la respuesta:
+
+| Error | Significado |
+|---|---|
+| `NotConfigured(why)` | Falta un ajuste o está mal: una variable sin definir, un id de tenant que no es un GUID ni un dominio, un archivo de token ilegible, un scope vacío. |
+| `Rejected { status, code }` | El servicio de tokens dijo que no, por ejemplo `400` con `code: Some("invalid_client")`. Revisa la identidad y sus permisos. |
+| `Unavailable(why)` | No se pudo llegar al servicio de tokens, estaba ocupado (429 o 5xx) o no envió un token. Inténtalo más tarde. |
 
 Diferencias con S3 que una subida directa debe respetar:
 

@@ -461,12 +461,80 @@ let storage: BoxedStorage = Arc::new(AzureBlobStorage::new(cfg)?);
 Avec une identité managée, une identité de charge de travail ou un secret client à la place de la clé du compte, les appels utilisent des jetons Bearer Entra ID et les URL présignées sont des SAS de délégation d'utilisateur, signées avec une clé de `Get User Delegation Key`. Cela fonctionne avec l'accès par clé partagée désactivé. Jetons et clés sont mis en cache jusqu'à peu avant leur expiration ; un 401 récupère un nouveau jeton et réessaie une fois (pas pour un corps en flux). L'identité a besoin de `Storage Blob Data Contributor` et `Storage Blob Delegator`. `AzureConfig::token_url` remplace l'URL de métadonnées ou de connexion.
 
 ```rust
-use rustango::storage::azure::{AzureConfig, AzureIdentity};
+use rustango::azure::AzureIdentity;
+use rustango::storage::azure::AzureConfig;
 
 // No account key: a managed identity. Also `AzureIdentity::workload_identity_from_env()?`
 // and `AzureIdentity::ClientSecret { tenant_id, client_id, client_secret }`.
 let cfg = AzureConfig::entra("myaccount", AzureIdentity::managed_identity(), "uploads");
 ```
+
+### Se connecter à Azure : `AzureCredential`
+
+Un *jeton d'accès* est un mot de passe de courte durée qu'Azure donne à votre
+app. Votre app le montre à un service Azure (Blob Storage, Key Vault) à chaque
+appel. `AzureCredential` (feature `azure-identity`, que `storage-azure` active)
+obtient ces jetons pour vous et les garde jusqu'à peu avant leur fin. Pensez à
+un trousseau : un trousseau, une clé par porte.
+
+```rust
+use rustango::azure::{AzureCredential, AzureIdentity};
+
+// On AKS this is workload identity; anywhere else, the managed identity.
+let cred = AzureCredential::new(AzureIdentity::from_env()?)?;
+
+// A *scope* names the service the token is for.
+let token = cred.token("https://vault.azure.net/.default").await?;
+let header = format!("Bearer {}", token.secret());
+
+// Storage can use the same credential, so both share its tokens.
+let cfg = AzureConfig::with_credential("myaccount", cred.clone(), "uploads");
+```
+
+Qui se connecte (`AzureIdentity`) :
+
+| Identité | Quand |
+|---|---|
+| `ManagedIdentity { client_id }` | App Service, une VM, Container Apps. La plateforme donne une identité à l'app ; aucun secret à garder. `client_id: None` est celle attribuée par le système. |
+| `WorkloadIdentity { .. }` | AKS. `workload_identity_from_env()` lit `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` et `AZURE_FEDERATED_TOKEN_FILE`. |
+| `ClientSecret { .. }` | Une inscription d'app avec un secret, pour un serveur hors d'Azure. |
+
+`AzureIdentity::from_env()` prend l'identité de charge de travail quand
+`AZURE_FEDERATED_TOKEN_FILE` est définie, et l'identité managée sinon.
+
+Comportement :
+
+- Un jeton par scope. Les clones les partagent. Dix appelants qui ont besoin
+  d'un nouveau jeton en même temps envoient une seule requête et partagent sa
+  réponse, une erreur aussi.
+- Un jeton est renouvelé 300 secondes avant sa fin, ou après neuf dixièmes de
+  sa vie si cela vient avant. Si le renouvellement échoue, l'ancien jeton sert
+  jusqu'à sa vraie fin.
+- Quand un service répond 401, appelez `cred.refused(scope, &token).await`. Le
+  prochain `token()` en obtient un nouveau. Si un autre appelant a déjà obtenu
+  un jeton plus récent, celui-ci est gardé.
+- Il a son propre client HTTP : pas de redirections, 30 secondes au plus par
+  requête. Une identité managée ne passe jamais par un proxy : son jeton arrive
+  en HTTP simple depuis la machine locale, et un proxy pourrait le lire.
+- `Debug` ne montre jamais un jeton ni un secret. Seul `token.secret()` le lit.
+
+Options :
+
+| Option | Ce qu'elle fait |
+|---|---|
+| `.token_url(url)` | Demander les jetons à cette URL : un cloud souverain, ou un faux serveur dans les tests. |
+| `.with_http(client)` (trait `rustango::http::reqwest::WithHttp`) | Votre propre client `reqwest`, pour un certificat racine privé. Coupez les redirections, et le proxy aussi pour une identité managée. |
+| `AZURE_AUTHORITY_HOST` | L'hôte de connexion d'un autre cloud, comme `https://login.microsoftonline.us`. |
+| `IDENTITY_ENDPOINT`, `IDENTITY_HEADER` | Définies par App Service ; lues toutes seules. |
+
+Erreurs (`AzureAuthError`). Aucune ne contient un secret, un jeton ou le corps
+de la réponse :
+
+| Erreur | Sens |
+|---|---|
+| `NotConfigured(why)` | Un réglage manque ou est faux : une variable non définie, un id de tenant qui n'est ni un GUID ni un domaine, un fichier de jeton illisible, un scope vide. |
+| `Rejected { status, code }` | Le service de jetons a dit non, par exemple `400` avec `code: Some("invalid_client")`. Vérifiez l'identité et ses droits. |
+| `Unavailable(why)` | Le service de jetons était injoignable, occupé (429 ou 5xx) ou n'a pas envoyé de jeton. Réessayez plus tard. |
 
 Différences avec S3 qu'un téléversement direct doit respecter :
 

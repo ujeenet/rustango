@@ -459,12 +459,80 @@ let storage: BoxedStorage = Arc::new(AzureBlobStorage::new(cfg)?);
 With a managed identity, workload identity or client secret instead of the account key, calls use Entra ID bearer tokens and presigned URLs are user delegation SAS signed with a key from `Get User Delegation Key`. Works with shared-key access disabled. Tokens and keys are cached until shortly before they expire, and a 401 fetches a fresh token and retries once (not for a streamed body). The identity needs `Storage Blob Data Contributor` and `Storage Blob Delegator`. `AzureConfig::token_url` overrides the metadata or login URL.
 
 ```rust
-use rustango::storage::azure::{AzureConfig, AzureIdentity};
+use rustango::azure::AzureIdentity;
+use rustango::storage::azure::AzureConfig;
 
 // No account key: a managed identity. Also `AzureIdentity::workload_identity_from_env()?`
 // and `AzureIdentity::ClientSecret { tenant_id, client_id, client_secret }`.
 let cfg = AzureConfig::entra("myaccount", AzureIdentity::managed_identity(), "uploads");
 ```
+
+### Signing in to Azure: `AzureCredential`
+
+An *access token* is a short-lived password that Azure gives your app. Your
+app shows it to an Azure service (Blob Storage, Key Vault) on every call.
+`AzureCredential` (feature `azure-identity`, which `storage-azure` turns on)
+gets these tokens for you and keeps them until shortly before they end. Think
+of it as a key ring: one ring, a key for each door.
+
+```rust
+use rustango::azure::{AzureCredential, AzureIdentity};
+
+// On AKS this is workload identity; anywhere else, the managed identity.
+let cred = AzureCredential::new(AzureIdentity::from_env()?)?;
+
+// A *scope* names the service the token is for.
+let token = cred.token("https://vault.azure.net/.default").await?;
+let header = format!("Bearer {}", token.secret());
+
+// Storage can use the same credential, so both share its tokens.
+let cfg = AzureConfig::with_credential("myaccount", cred.clone(), "uploads");
+```
+
+Who signs in (`AzureIdentity`):
+
+| Identity | When |
+|---|---|
+| `ManagedIdentity { client_id }` | App Service, a VM, Container Apps. The platform gives the app an identity; no secret to keep. `client_id: None` is the system-assigned one. |
+| `WorkloadIdentity { .. }` | AKS. `workload_identity_from_env()` reads `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_FEDERATED_TOKEN_FILE`. |
+| `ClientSecret { .. }` | An app registration with a secret, for a server outside Azure. |
+
+`AzureIdentity::from_env()` picks workload identity when
+`AZURE_FEDERATED_TOKEN_FILE` is set, and the managed identity when it is not.
+
+How it behaves:
+
+- One token per scope. Clones share them. Ten callers that need a new token at
+  the same time send one request and share its answer, an error too.
+- A token is renewed 300 seconds before it ends, or after nine tenths of its
+  life when that comes first. If renewal fails, the old token is used until it
+  really ends.
+- When a service answers 401, call `cred.refused(scope, &token).await`. The
+  next `token()` gets a new one. If another caller already got a newer token,
+  that one is kept.
+- It has its own HTTP client: no redirects, at most 30 seconds per request. A
+  managed identity never goes through a proxy: its token comes over plain HTTP
+  from the local machine, and a proxy could read it.
+- `Debug` never shows a token or secret. `token.secret()` is the only way to
+  read it.
+
+Options:
+
+| Option | What it does |
+|---|---|
+| `.token_url(url)` | Ask this URL for tokens: a sovereign cloud, or a fake server in tests. |
+| `.with_http(client)` (trait `rustango::http::reqwest::WithHttp`) | Your own `reqwest` client, for a private root certificate. Turn redirects off, and the proxy too for a managed identity. |
+| `AZURE_AUTHORITY_HOST` | The login host of another cloud, such as `https://login.microsoftonline.us`. |
+| `IDENTITY_ENDPOINT`, `IDENTITY_HEADER` | Set by App Service; read on their own. |
+
+Errors (`AzureAuthError`). None of them holds a secret, a token or the reply
+body:
+
+| Error | Meaning |
+|---|---|
+| `NotConfigured(why)` | A setting is missing or wrong: an unset variable, a tenant id that is not a GUID or domain, an unreadable token file, an empty scope. |
+| `Rejected { status, code }` | The token service said no, such as `400` with `code: Some("invalid_client")`. Check the identity and its rights. |
+| `Unavailable(why)` | The token service could not be reached, was busy (429 or 5xx), or sent no token. Try again later. |
 
 Differences from S3 a direct upload has to respect:
 

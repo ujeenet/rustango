@@ -66,8 +66,8 @@ pub trait FromReqwest: Sized {
     fn from_reqwest(client: Client) -> Self;
 }
 
-/// Swaps the HTTP client of a storage backend.
-#[cfg(any(feature = "storage-s3", feature = "storage-azure"))]
+/// Swaps the HTTP client of a storage backend or an Azure credential.
+#[cfg(any(feature = "storage-s3", feature = "azure-identity"))]
 pub trait WithHttp: Sized {
     /// Use your own client for custom timeouts, proxies or TLS roots.
     /// Turn its redirects off, as the default client does. Its own
@@ -95,7 +95,8 @@ pub trait WithClientConfig: Sized {
 #[cfg(any(
     feature = "http-client",
     feature = "oauth2",
-    feature = "webhook-delivery"
+    feature = "webhook-delivery",
+    feature = "azure-identity"
 ))]
 pub(crate) fn chain(e: &(dyn std::error::Error + 'static)) -> String {
     let mut out = e.to_string();
@@ -109,4 +110,10 @@ pub(crate) fn chain(e: &(dyn std::error::Error + 'static)) -> String {
         source = s.source();
     }
     out
+}
+
+/// [`chain`] without the URL, which may carry a signature or token.
+#[cfg(feature = "azure-identity")]
+pub(crate) fn chain_without_url(e: ::reqwest::Error) -> String {
+    chain(&e.without_url())
 }
