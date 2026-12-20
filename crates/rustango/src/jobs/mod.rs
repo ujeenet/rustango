@@ -1144,7 +1144,7 @@ impl HandlerRegistry {
         let found = self.lookup(name);
         if found.is_none() && self.unhandled.note(name) {
             tracing::warn!(
-                target: "rustango::jobs::pg", job = %name,
+                target: "rustango::jobs", job = %name,
                 "no handler registered for this job; its rows are left to other workers"
             );
         }
