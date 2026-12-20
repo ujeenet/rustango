@@ -5,6 +5,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
 
+use crate::storage::transport::xml_text;
 use crate::storage::StorageError;
 
 /// A key this close to its expiry is fetched again.
@@ -53,23 +54,14 @@ pub(super) fn key_request() -> String {
     )
 }
 
-/// The text of `<tag>` in `xml`; the replies are flat.
-fn tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
-    let rest = &xml[xml.find(&format!("<{name}>"))? + name.len() + 2..];
-    Some(&rest[..rest.find(&format!("</{name}>"))?])
-}
-
-pub(super) fn error_code(xml: &str) -> &str {
-    tag(xml, "Code").unwrap_or("unknown")
+/// The `<Code>` of an error reply.
+pub(super) fn error_code(xml: &str) -> String {
+    xml_text(xml, "Code").unwrap_or_else(|| "unknown".to_owned())
 }
 
 pub(super) fn parse_key(xml: &str) -> Result<DelegationKey, StorageError> {
     let bad = |what: &str| StorageError::Io(format!("Azure delegation key reply: {what}"));
-    let field = |name: &str| {
-        tag(xml, name)
-            .map(str::to_owned)
-            .ok_or_else(|| bad(&format!("no {name}")))
-    };
+    let field = |name: &str| xml_text(xml, name).ok_or_else(|| bad(&format!("no {name}")));
     let expiry = field("SignedExpiry")?;
     let expires = DateTime::parse_from_rfc3339(&expiry)
         .map_err(|_| bad("bad SignedExpiry"))?

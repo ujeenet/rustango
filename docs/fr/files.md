@@ -96,6 +96,41 @@ Sans URL de base, `url()` renvoie `None`. Servez alors le dossier avec
 diffusez les octets par votre propre handler ([Gros fichiers](#gros-fichiers--les-diffuser-en-flux)).
 `LocalStorage` protège aussi contre la traversée de chemin dans les clés.
 
+**Lister les fichiers.** `list(prefix, after, limit)` donne une *page* : jusqu'à
+`limit` fichiers (de 1 à 1000) dont la clé commence par `prefix`, dans l'ordre
+des clés. Une page, c'est comme une page d'annuaire : `next` dit où commence la
+suivante. Renvoyez-le comme `after` ; `None` veut dire que c'était la dernière.
+
+```rust
+// Every file under "invoices/2026/", 100 at a time.
+let mut after: Option<String> = None;
+loop {
+    let page = store.list("invoices/2026/", after.as_deref(), 100).await?;
+    for obj in &page.objects {
+        println!("{} {} bytes, changed {:?}", obj.key, obj.meta.size, obj.meta.last_modified);
+    }
+    match page.next {
+        Some(next) => after = Some(next),
+        None => break,
+    }
+}
+```
+
+Tous les backends intégrés savent lister : `LocalStorage`, `InMemoryStorage`,
+`S3Storage` (il faut `s3:ListBucket`) et `AzureBlobStorage`. Un backend écrit par
+vous renvoie une erreur (« this backend cannot list objects ») tant que vous
+n'ajoutez pas `list`. Traitez `next` comme un texte opaque : chaque backend écrit
+le sien. Un préfixe qui sortirait de la racine, comme `../`, est refusé avec
+`InvalidPath`. `LocalStorage` parcourt le dossier nommé par le préfixe à chaque
+page : gardez les très gros dossiers sur S3 ou Azure.
+
+Chaque fichier listé, et `metadata(key)`, a un `ObjectMeta` : `size`,
+`content_type`, `etag` (une marque de version qui change avec le fichier),
+`last_modified` et `metadata`, les paires nom-valeur propres au fichier (S3
+`x-amz-meta-*`, Azure `x-ms-meta-*`, noms en minuscules). Les disques local et
+mémoire n'ont ni `etag` ni `metadata` ; une liste S3 n'a ni type ni métadonnées,
+appelez donc `metadata(key)` si vous en avez besoin.
+
 ---
 
 ## Étape 3 — Accepter un téléversement

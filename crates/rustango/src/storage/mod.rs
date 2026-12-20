@@ -404,22 +404,135 @@ pub trait Storage: Send + Sync + 'static {
     async fn load_stream(&self, key: &str) -> Result<ByteStream, StorageError> {
         Ok(ByteStream::from(self.load(key).await?))
     }
+
+    /// Up to `limit` objects whose key starts with `prefix`, in key order.
+    /// `after` is the `next` of the page before; `None` starts at the top.
+    /// `limit` is held to 1..=1000. A wrapper must forward this.
+    ///
+    /// The default is an error: the backend cannot list.
+    async fn list(
+        &self,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<ListPage, StorageError> {
+        let _ = (after, limit);
+        Err(StorageError::Io(format!(
+            "this backend cannot list objects (prefix `{prefix}`)"
+        )))
+    }
 }
 
-/// Size and stored type of an object, as the backend reports them.
+/// Size, type and version of an object, as the backend reports them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ObjectMeta {
     pub size: u64,
     /// `None` on a backend that stores no type, such as `LocalStorage`.
     pub content_type: Option<String>,
+    /// Changes whenever the object does; `None` on local and memory disks.
+    pub etag: Option<String>,
+    pub last_modified: Option<chrono::DateTime<chrono::Utc>>,
+    /// The object's own metadata (`x-amz-meta-*`, `x-ms-meta-*`), names
+    /// lowercased. A listing on S3 leaves it empty.
+    pub metadata: std::collections::BTreeMap<String, String>,
 }
 
 impl ObjectMeta {
     #[must_use]
     pub fn new(size: u64, content_type: Option<String>) -> Self {
-        Self { size, content_type }
+        Self {
+            size,
+            content_type,
+            etag: None,
+            last_modified: None,
+            metadata: std::collections::BTreeMap::new(),
+        }
     }
+
+    #[must_use]
+    pub fn etag(mut self, etag: impl Into<String>) -> Self {
+        self.etag = Some(etag.into());
+        self
+    }
+
+    #[must_use]
+    pub fn last_modified(mut self, at: chrono::DateTime<chrono::Utc>) -> Self {
+        self.last_modified = Some(at);
+        self
+    }
+
+    #[must_use]
+    pub fn metadata(mut self, metadata: std::collections::BTreeMap<String, String>) -> Self {
+        self.metadata = metadata;
+        self
+    }
+}
+
+/// One page of [`Storage::list`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ListPage {
+    pub objects: Vec<ListedObject>,
+    /// Pass it as `after` for the next page; `None` on the last one. Opaque.
+    pub next: Option<String>,
+}
+
+impl ListPage {
+    #[must_use]
+    pub fn new(objects: Vec<ListedObject>, next: Option<String>) -> Self {
+        Self { objects, next }
+    }
+}
+
+/// An object in a [`ListPage`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ListedObject {
+    pub key: String,
+    pub meta: ObjectMeta,
+}
+
+impl ListedObject {
+    #[must_use]
+    pub fn new(key: impl Into<String>, meta: ObjectMeta) -> Self {
+        Self {
+            key: key.into(),
+            meta,
+        }
+    }
+}
+
+/// The most objects one [`Storage::list`] page holds.
+const MAX_LIST: usize = 1000;
+
+/// `limit` held to 1..=[`MAX_LIST`].
+fn list_limit(limit: usize) -> usize {
+    limit.clamp(1, MAX_LIST)
+}
+
+/// Refuse a list prefix that could escape the root. A prefix is any start
+/// of a valid key, so it is valid when a key made from it is.
+fn validate_prefix(prefix: &str) -> Result<(), StorageError> {
+    validate_key(&format!("{prefix}x"))
+        .map_err(|_| StorageError::InvalidPath(format!("invalid list prefix: {prefix}")))
+}
+
+/// Keys in order, from `keys` (any order): those with `prefix`, after
+/// `after`, at most `limit`. `next` is the last key when more follow.
+fn page_of<T>(
+    mut keys: Vec<(String, T)>,
+    prefix: &str,
+    after: Option<&str>,
+    limit: usize,
+) -> (Vec<(String, T)>, Option<String>) {
+    keys.retain(|(k, _)| k.starts_with(prefix) && after.is_none_or(|a| k.as_str() > a));
+    keys.sort_by(|a, b| a.0.cmp(&b.0));
+    let limit = list_limit(limit);
+    let more = keys.len() > limit;
+    keys.truncate(limit);
+    let next = more.then(|| keys.last().map(|(k, _)| k.clone())).flatten();
+    (keys, next)
 }
 
 /// What a presigned PUT signs. Built with the chained setters.
@@ -585,7 +698,7 @@ impl LocalStorage {
         }
         // Temp file + rename: a reader never sees a torn file, a crash
         // leaves the old one (#1905).
-        let tmp = path.with_file_name(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
+        let tmp = path.with_file_name(temp_name());
         let io = |e: std::io::Error| StorageError::Io(e.to_string());
         // Armed before the open, so a cancel at any await removes it.
         let guard = TmpFile(Some(tmp.clone()));
@@ -641,6 +754,27 @@ impl LocalStorage {
         }
         guard.keep();
         Ok(())
+    }
+}
+
+/// The name of a file being written, beside its key until the rename.
+fn temp_name() -> String {
+    format!(".{}.tmp", uuid::Uuid::new_v4().simple())
+}
+
+/// Whether `name` is a [`temp_name`]: not an object yet, so not listed.
+fn is_temp_name(name: &str) -> bool {
+    name.strip_prefix('.')
+        .and_then(|n| n.strip_suffix(".tmp"))
+        .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// A local file's size and change time.
+fn local_meta(m: &std::fs::Metadata) -> ObjectMeta {
+    let meta = ObjectMeta::new(m.len(), None);
+    match m.modified() {
+        Ok(t) => meta.last_modified(t.into()),
+        Err(_) => meta,
     }
 }
 
@@ -756,11 +890,69 @@ impl Storage for LocalStorage {
     async fn metadata(&self, key: &str) -> Result<Option<ObjectMeta>, StorageError> {
         validate_key(key)?;
         match tokio::fs::metadata(self.full_path(key)).await {
-            Ok(m) if m.is_file() => Ok(Some(ObjectMeta::new(m.len(), None))),
+            Ok(m) if m.is_file() => Ok(Some(local_meta(&m))),
             Ok(_) => Ok(None),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(StorageError::Io(e.to_string())),
         }
+    }
+
+    /// Walks the directory the prefix names, so a page costs a walk of it.
+    async fn list(
+        &self,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<ListPage, StorageError> {
+        validate_prefix(prefix)?;
+        let io = |e: std::io::Error| StorageError::Io(e.to_string());
+        let start = prefix.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let mut found = Vec::new();
+        let mut dirs = vec![(self.full_path(start), start.to_owned())];
+        while let Some((dir, key_dir)) = dirs.pop() {
+            let mut entries = match tokio::fs::read_dir(&dir).await {
+                Ok(e) => e,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(io(e)),
+            };
+            while let Some(entry) = entries.next_entry().await.map_err(io)? {
+                // A name that is not UTF-8 is no key.
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                let key = if key_dir.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{key_dir}/{name}")
+                };
+                let kind = entry.file_type().await.map_err(io)?;
+                if kind.is_dir() {
+                    let below = format!("{key}/");
+                    if below.starts_with(prefix) || prefix.starts_with(&below) {
+                        dirs.push((entry.path(), key));
+                    }
+                    continue;
+                }
+                if is_temp_name(&name) || !key.starts_with(prefix) {
+                    continue;
+                }
+                // Follows a link, as `metadata` does.
+                match tokio::fs::metadata(entry.path()).await {
+                    Ok(m) if m.is_file() => found.push((key, local_meta(&m))),
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(io(e)),
+                }
+            }
+        }
+        let (objects, next) = page_of(found, prefix, after, limit);
+        Ok(ListPage::new(
+            objects
+                .into_iter()
+                .map(|(k, m)| ListedObject::new(k, m))
+                .collect(),
+            next,
+        ))
     }
 
     fn url(&self, key: &str) -> Option<String> {
@@ -874,6 +1066,31 @@ impl Storage for InMemoryStorage {
             .expect("storage mutex poisoned")
             .get(key)
             .map(|v| ObjectMeta::new(v.len() as u64, None)))
+    }
+
+    async fn list(
+        &self,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<ListPage, StorageError> {
+        validate_prefix(prefix)?;
+        let found: Vec<(String, u64)> = self
+            .files
+            .lock()
+            .expect("storage mutex poisoned")
+            .iter()
+            .filter(|(k, _)| k.starts_with(prefix))
+            .map(|(k, v)| (k.clone(), v.len() as u64))
+            .collect();
+        let (objects, next) = page_of(found, prefix, after, limit);
+        Ok(ListPage::new(
+            objects
+                .into_iter()
+                .map(|(k, size)| ListedObject::new(k, ObjectMeta::new(size, None)))
+                .collect(),
+            next,
+        ))
     }
 
     fn url(&self, _key: &str) -> Option<String> {
@@ -1454,6 +1671,67 @@ mod tests {
             .unwrap();
         assert_eq!(s.metadata("big.bin").await.unwrap().unwrap().size, len);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every key of `storage` under `prefix`, `limit` at a time.
+    async fn list_all(storage: &dyn Storage, prefix: &str, limit: usize) -> Vec<Vec<String>> {
+        let mut pages = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let page = storage.list(prefix, after.as_deref(), limit).await.unwrap();
+            pages.push(page.objects.iter().map(|o| o.key.clone()).collect());
+            match page.next {
+                Some(n) => after = Some(n),
+                None => return pages,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn local_and_memory_list_in_pages_by_prefix() {
+        let dir = tempdir();
+        let local = LocalStorage::new(dir.clone());
+        let memory = InMemoryStorage::new();
+        for s in [&local as &dyn Storage, &memory] {
+            for key in ["a/3", "a/1", "a/sub/4", "a/2", "ab", "b/1"] {
+                s.save(key, b"xy").await.unwrap();
+            }
+            assert_eq!(
+                list_all(s, "a/", 2).await,
+                [vec!["a/1", "a/2"], vec!["a/3", "a/sub/4"]]
+            );
+            assert_eq!(
+                list_all(s, "a", 10).await,
+                [vec!["a/1", "a/2", "a/3", "a/sub/4", "ab"]]
+            );
+            assert_eq!(
+                list_all(s, "a/s", 0).await,
+                [vec!["a/sub/4"]],
+                "limit 0 is 1"
+            );
+            assert_eq!(list_all(s, "zz", 5).await, [Vec::<String>::new()]);
+            let page = s.list("b/", None, 5).await.unwrap();
+            assert_eq!(page.objects[0].meta.size, 2);
+            assert!(matches!(
+                s.list("../", None, 5).await,
+                Err(StorageError::InvalidPath(_))
+            ));
+        }
+        // A write in progress is not an object yet.
+        std::fs::write(dir.join("a").join(temp_name()), b"half").unwrap();
+        assert_eq!(list_all(&local, "a/", 10).await.concat().len(), 4);
+        let meta = local.metadata("a/1").await.unwrap().unwrap();
+        assert!(meta.last_modified.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_default_list_says_it_cannot() {
+        let err = Plain(InMemoryStorage::new())
+            .list("", None, 5)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("cannot list"), "{err}");
     }
 
     #[tokio::test]

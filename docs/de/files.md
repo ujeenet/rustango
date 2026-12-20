@@ -95,6 +95,43 @@ Ohne Basis-URL gibt `url()` `None` zurück. Dann liefere den Ordner mit
 streame die Bytes durch einen eigenen Handler ([Große Dateien](#große-dateien-streamen)).
 `LocalStorage` schützt außerdem vor Path-Traversal in Keys.
 
+**Dateien auflisten.** `list(prefix, after, limit)` liefert eine *Seite*: bis zu
+`limit` Dateien (1 bis 1000), deren Schlüssel mit `prefix` beginnt, nach
+Schlüssel sortiert. Eine Seite ist wie eine Seite im Telefonbuch: `next` sagt,
+wo die nächste Seite beginnt. Gib es als `after` zurück; `None` heißt, das war
+die letzte Seite.
+
+```rust
+// Every file under "invoices/2026/", 100 at a time.
+let mut after: Option<String> = None;
+loop {
+    let page = store.list("invoices/2026/", after.as_deref(), 100).await?;
+    for obj in &page.objects {
+        println!("{} {} bytes, changed {:?}", obj.key, obj.meta.size, obj.meta.last_modified);
+    }
+    match page.next {
+        Some(next) => after = Some(next),
+        None => break,
+    }
+}
+```
+
+Jedes eingebaute Backend kann auflisten: `LocalStorage`, `InMemoryStorage`,
+`S3Storage` (braucht `s3:ListBucket`) und `AzureBlobStorage`. Ein selbst
+geschriebenes Backend gibt einen Fehler („this backend cannot list objects“),
+bis du `list` ergänzt. Behandle `next` als undurchsichtigen Text: jedes Backend
+schreibt seine eigene Art. Ein Präfix, das den Speicherordner verlassen würde,
+etwa `../`, wird mit `InvalidPath` abgelehnt. `LocalStorage` durchläuft für jede
+Seite den Ordner, den das Präfix nennt; lege sehr große Ordner also auf S3 oder
+Azure.
+
+Jede gelistete Datei und `metadata(key)` haben ein `ObjectMeta`: `size`,
+`content_type`, `etag` (eine Versionsmarke, die sich mit der Datei ändert),
+`last_modified` und `metadata`, die eigenen Name-Wert-Paare der Datei (S3
+`x-amz-meta-*`, Azure `x-ms-meta-*`, Namen kleingeschrieben). Lokale und
+Speicher-Disks haben kein `etag` und keine `metadata`; eine S3-Liste hat keinen
+Typ und keine Metadaten, rufe dafür `metadata(key)` auf.
+
 ---
 
 ## Schritt 3 — Einen Upload annehmen

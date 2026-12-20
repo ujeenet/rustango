@@ -41,8 +41,8 @@
 //!
 //! ## What it does
 //!
-//! - Put Blob (block blobs up to 5000 MiB), Get Blob, Delete Blob and
-//!   Get Blob Properties, signed with Shared Key.
+//! - Put Blob (block blobs up to 5000 MiB), Get Blob, Delete Blob,
+//!   Get Blob Properties and List Blobs, signed with Shared Key.
 //! - Presigned GET and PUT URLs as service SAS. A create-only PUT is
 //!   granted `c` (create) without `w` (write), so the URL cannot
 //!   replace an existing blob.
@@ -56,7 +56,6 @@
 //!   [`PutConditions`] are not enforced by the URL, so confirm a direct
 //!   upload with [`Storage::metadata`]. `media` gives no direct-upload
 //!   ticket on an Azure disk; use `save_bytes`.
-//! - Listing.
 
 use std::fmt::Write as _;
 
@@ -65,12 +64,12 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 
 use super::transport::{
-    canonical_header_value, send_error, split_endpoint, status_error, stream_body, Http, Parts,
-    Split, MAX_PRESIGN_SECS,
+    canonical_header_value, http_date, meta_headers, send_error, split_endpoint, status_error,
+    stream_body, with_version, xml_blocks, xml_text, Http, Parts, Split, MAX_PRESIGN_SECS,
 };
 use super::{
-    already_exists, check_declared_len, validate_key, ByteStream, ObjectMeta, PutConditions,
-    Storage, StorageError,
+    already_exists, check_declared_len, list_limit, validate_key, validate_prefix, ByteStream,
+    ListPage, ListedObject, ObjectMeta, PutConditions, Storage, StorageError,
 };
 use super::{encode_key, encode_query};
 use crate::azure::{AccessToken, AzureAuthError, AzureCredential, AzureIdentity};
@@ -1076,11 +1075,106 @@ impl Storage for AzureBlobStorage {
         let size = header(reqwest::header::CONTENT_LENGTH)
             .and_then(|v| v.trim().parse::<u64>().ok())
             .ok_or_else(|| StorageError::Io(format!("Azure HEAD {key}: no Content-Length")))?;
-        Ok(Some(ObjectMeta::new(
-            size,
-            header(reqwest::header::CONTENT_TYPE),
-        )))
+        let meta = ObjectMeta::new(size, header(reqwest::header::CONTENT_TYPE))
+            .metadata(meta_headers(resp.headers(), "x-ms-meta-"));
+        Ok(Some(with_version(meta, resp.headers())))
     }
+
+    /// List Blobs with their metadata; `next` is Azure's marker.
+    async fn list(
+        &self,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<ListPage, StorageError> {
+        validate_prefix(prefix)?;
+        let max = list_limit(limit).to_string();
+        let mut query = vec![
+            ("restype", "container"),
+            ("comp", "list"),
+            ("include", "metadata"),
+            ("prefix", prefix),
+            ("maxresults", max.as_str()),
+        ];
+        if let Some(marker) = after {
+            query.push(("marker", marker));
+        }
+        let path = format!("{}/{}", self.prefix, self.container);
+        let resp = self
+            .send(
+                reqwest::Method::GET,
+                &path,
+                &query,
+                Payload::None,
+                &PutConditions::new(),
+                &[],
+            )
+            .await?;
+        let status = resp.status();
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| StorageError::Io(format!("read body: {e}")))?;
+        if !status.is_success() {
+            return Err(status_error(
+                status,
+                format!(
+                    "Azure List Blobs {prefix:?} -> {status}: {}",
+                    delegation::error_code(&text)
+                ),
+            ));
+        }
+        let objects = xml_blocks(&text, "Blob")
+            .into_iter()
+            .map(|item| listed_blob(item, prefix))
+            .collect::<Result<_, _>>()?;
+        let next = xml_text(&text, "NextMarker").filter(|m| !m.is_empty());
+        Ok(ListPage::new(objects, next))
+    }
+}
+
+/// One `<Blob>` of a List Blobs answer.
+fn listed_blob(item: &str, prefix: &str) -> Result<ListedObject, StorageError> {
+    let bad = || {
+        StorageError::Io(format!(
+            "Azure List Blobs {prefix:?}: an entry has no Name or size"
+        ))
+    };
+    let key = xml_text(item, "Name").ok_or_else(bad)?;
+    let size = xml_text(item, "Content-Length")
+        .and_then(|v| v.trim().parse().ok())
+        .ok_or_else(bad)?;
+    let mut meta = ObjectMeta::new(
+        size,
+        xml_text(item, "Content-Type").filter(|t| !t.is_empty()),
+    );
+    meta.etag = xml_text(item, "Etag");
+    meta.last_modified = xml_text(item, "Last-Modified").and_then(|t| http_date(&t));
+    if let Some(block) = xml_blocks(item, "Metadata").first() {
+        meta.metadata = xml_children(block);
+    }
+    Ok(ListedObject::new(key, meta))
+}
+
+/// `<name>value</name>` pairs of a flat XML block, names lowercased.
+fn xml_children(block: &str) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut rest = block;
+    while let Some(i) = rest.find('<') {
+        let Some(j) = rest[i..].find('>') else { break };
+        let name = &rest[i + 1..i + j];
+        rest = &rest[i + j + 1..];
+        if name.ends_with('/') || name.starts_with('/') {
+            continue;
+        }
+        let close = format!("</{name}>");
+        let Some(k) = rest.find(&close) else { break };
+        if let Some(value) = xml_text(&format!("<{name}>{}{close}", &rest[..k]), name) {
+            out.insert(name.to_ascii_lowercase(), value);
+        }
+        rest = &rest[k + close.len()..];
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1382,6 +1476,74 @@ mod tests {
             get("authorization"),
             format!("SharedKey acct:{}", s.sign(&sts))
         );
+    }
+
+    /// Two pages: the first page's marker is sent for the second.
+    #[tokio::test]
+    async fn list_pages_with_the_marker_and_reads_metadata() {
+        let page1 = "<EnumerationResults><Prefix>docs/</Prefix><Blobs><Blob><Name>docs/a.txt</Name>\
+            <Properties><Last-Modified>Wed, 21 Oct 2015 07:28:00 GMT</Last-Modified><Etag>0x8D1</Etag>\
+            <Content-Length>5</Content-Length><Content-Type>text/plain</Content-Type></Properties>\
+            <Metadata><Owner>ann &amp; bo</Owner><empty /></Metadata></Blob></Blobs>\
+            <NextMarker>m/1</NextMarker></EnumerationResults>";
+        let page2 = "<EnumerationResults><Blobs><Blob><Name>docs/b&lt;1&gt;.txt</Name><Properties>\
+            <Content-Length>0</Content-Length><Content-Type /></Properties><Metadata /></Blob>\
+            </Blobs><NextMarker /></EnumerationResults>";
+        let (ep, log) = serve_many(
+            move |head: &str| {
+                let body = if head.contains("marker=m%2F1") {
+                    page2
+                } else {
+                    page1
+                };
+                (200, String::new(), body.as_bytes().to_vec())
+            },
+            None,
+        )
+        .await;
+        let s = mock_storage(ep);
+        let first = s.list("docs/", None, 2).await.unwrap();
+        let a = &first.objects[0];
+        assert_eq!((a.key.as_str(), a.meta.size), ("docs/a.txt", 5));
+        assert_eq!(a.meta.content_type.as_deref(), Some("text/plain"));
+        assert_eq!(a.meta.etag.as_deref(), Some("0x8D1"));
+        assert_eq!(a.meta.last_modified.unwrap().timestamp(), 1_445_412_480);
+        assert_eq!(
+            a.meta.metadata.iter().collect::<Vec<_>>(),
+            [(&"owner".to_owned(), &"ann & bo".to_owned())]
+        );
+        assert_eq!(first.next.as_deref(), Some("m/1"));
+        let second = s.list("docs/", first.next.as_deref(), 2).await.unwrap();
+        assert_eq!(second.objects.len(), 1);
+        assert_eq!(second.objects[0].key, "docs/b<1>.txt");
+        assert_eq!(second.objects[0].meta.content_type, None);
+        assert_eq!(second.next, None);
+        let lines: Vec<_> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| s.head.lines().next().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "GET /media?comp=list&include=metadata&maxresults=2&prefix=docs%2F&restype=container HTTP/1.1",
+                "GET /media?comp=list&include=metadata&marker=m%2F1&maxresults=2&prefix=docs%2F&restype=container HTTP/1.1",
+            ]
+        );
+        assert!(s.list("../", None, 2).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn head_reports_etag_date_and_own_metadata() {
+        let extra = "etag: \"0x8D2\"\r\nlast-modified: Wed, 21 Oct 2015 07:28:00 GMT\r\n\
+                     x-ms-meta-owner: ann\r\n"
+            .to_owned();
+        let (ep, _log) = serve_many(move |_: &str| (200, extra.clone(), Vec::new()), None).await;
+        let meta = mock_storage(ep).metadata("k").await.unwrap().unwrap();
+        assert_eq!(meta.etag.as_deref(), Some("\"0x8D2\""));
+        assert_eq!(meta.last_modified.unwrap().timestamp(), 1_445_412_480);
+        assert_eq!(meta.metadata.get("owner").map(String::as_str), Some("ann"));
     }
 
     #[tokio::test]

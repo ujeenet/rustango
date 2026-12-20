@@ -256,6 +256,71 @@ pub(super) fn status_error(status: reqwest::StatusCode, message: String) -> Stor
     }
 }
 
+/// The text of the first `<tag>` in `xml`, unescaped.
+pub(super) fn xml_text(xml: &str, tag: &str) -> Option<String> {
+    let start = xml.find(&format!("<{tag}>"))? + tag.len() + 2;
+    let end = start + xml[start..].find(&format!("</{tag}>"))?;
+    Some(xml_unescape(&xml[start..end]))
+}
+
+/// The inner text of every `<tag>…</tag>` in `xml`, as written.
+pub(super) fn xml_blocks<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
+    let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find(&open) {
+        let body = &rest[i + open.len()..];
+        let Some(j) = body.find(&close) else { break };
+        out.push(&body[..j]);
+        rest = &body[j + close.len()..];
+    }
+    out
+}
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// The object's own metadata from headers named `<prefix><name>`.
+pub(super) fn meta_headers(
+    headers: &reqwest::header::HeaderMap,
+    prefix: &str,
+) -> std::collections::BTreeMap<String, String> {
+    headers
+        .iter()
+        .filter_map(|(k, v)| {
+            let name = k.as_str().strip_prefix(prefix)?;
+            Some((name.to_owned(), v.to_str().ok()?.to_owned()))
+        })
+        .collect()
+}
+
+/// `ETag` and `Last-Modified` from a HEAD answer onto `meta`.
+pub(super) fn with_version(
+    meta: super::ObjectMeta,
+    headers: &reqwest::header::HeaderMap,
+) -> super::ObjectMeta {
+    let header = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    let meta = match header(reqwest::header::ETAG) {
+        Some(etag) => meta.etag(etag),
+        None => meta,
+    };
+    match header(reqwest::header::LAST_MODIFIED).and_then(http_date) {
+        Some(at) => meta.last_modified(at),
+        None => meta,
+    }
+}
+
+/// An HTTP date (`Sun, 06 Nov 1994 08:49:37 GMT`).
+pub(super) fn http_date(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let secs = crate::text::http_date::parse_http_date(s)?;
+    chrono::DateTime::from_timestamp(i64::try_from(secs).ok()?, 0)
+}
+
 /// A header value as the signers sign it: trimmed, inner runs of spaces
 /// collapsed to one. `None` when empty; control characters are refused.
 pub(super) fn canonical_header_value(v: Option<&str>) -> Result<Option<String>, StorageError> {

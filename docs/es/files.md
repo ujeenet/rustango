@@ -96,6 +96,41 @@ Sin una URL base, `url()` devuelve `None`. Entonces sirve la carpeta con
 transmite los bytes con tu propio handler ([Archivos grandes](#archivos-grandes-transmítelos-en-streaming)).
 `LocalStorage` también protege contra el path traversal en las claves.
 
+**Listar archivos.** `list(prefix, after, limit)` da una *página*: hasta `limit`
+archivos (de 1 a 1000) cuya clave empieza por `prefix`, en orden de clave. Una
+página es como una página de la guía telefónica: `next` dice dónde empieza la
+siguiente. Pásalo de vuelta como `after`; `None` significa que era la última.
+
+```rust
+// Every file under "invoices/2026/", 100 at a time.
+let mut after: Option<String> = None;
+loop {
+    let page = store.list("invoices/2026/", after.as_deref(), 100).await?;
+    for obj in &page.objects {
+        println!("{} {} bytes, changed {:?}", obj.key, obj.meta.size, obj.meta.last_modified);
+    }
+    match page.next {
+        Some(next) => after = Some(next),
+        None => break,
+    }
+}
+```
+
+Todos los backends incluidos pueden listar: `LocalStorage`, `InMemoryStorage`,
+`S3Storage` (necesita `s3:ListBucket`) y `AzureBlobStorage`. Un backend escrito
+por ti devuelve un error ("this backend cannot list objects") hasta que añadas
+`list`. Trata `next` como texto opaco: cada backend escribe el suyo. Un prefijo
+que saldría de la raíz, como `../`, se rechaza con `InvalidPath`. `LocalStorage`
+recorre la carpeta que nombra el prefijo en cada página, así que deja las
+carpetas muy grandes en S3 o Azure.
+
+Cada archivo listado, y `metadata(key)`, tiene un `ObjectMeta`: `size`,
+`content_type`, `etag` (una marca de versión que cambia cuando cambia el
+archivo), `last_modified` y `metadata`, los pares nombre-valor propios del
+archivo (S3 `x-amz-meta-*`, Azure `x-ms-meta-*`, nombres en minúsculas). Los
+discos local y en memoria no tienen `etag` ni `metadata`; un listado de S3 no
+trae tipo ni metadatos, así que llama a `metadata(key)` si los necesitas.
+
 ---
 
 ## Paso 3 — Acepta una subida

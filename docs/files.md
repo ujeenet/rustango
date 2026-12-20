@@ -95,6 +95,41 @@ Without a base URL, `url()` returns `None`. Then either serve the folder with
 the bytes through your own handler ([Large files](#large-files-stream-them)).
 `LocalStorage` also guards against path traversal in keys.
 
+**Listing files.** `list(prefix, after, limit)` gives one *page*: up to `limit`
+files (1 to 1000) whose key starts with `prefix`, in key order. A page is like
+one page of a phone book: `next` says where the next page starts. Pass it back
+as `after`; `None` means this was the last page.
+
+```rust
+// Every file under "invoices/2026/", 100 at a time.
+let mut after: Option<String> = None;
+loop {
+    let page = store.list("invoices/2026/", after.as_deref(), 100).await?;
+    for obj in &page.objects {
+        println!("{} {} bytes, changed {:?}", obj.key, obj.meta.size, obj.meta.last_modified);
+    }
+    match page.next {
+        Some(next) => after = Some(next),
+        None => break,
+    }
+}
+```
+
+Every built-in backend can list: `LocalStorage`, `InMemoryStorage`, `S3Storage`
+(needs `s3:ListBucket`) and `AzureBlobStorage`. A backend you write yourself gets
+an error ("this backend cannot list objects") until you add `list`. Treat
+`next` as opaque text: each backend writes its own kind. A prefix that would
+leave the storage root, such as `../`, is refused with `InvalidPath`.
+`LocalStorage` walks the folder the prefix names for every page, so keep very
+large folders on S3 or Azure.
+
+Each listed file, and `metadata(key)`, has an `ObjectMeta`: `size`,
+`content_type`, `etag` (a version tag that changes when the file does),
+`last_modified`, and `metadata`, the file's own name-value pairs (S3
+`x-amz-meta-*`, Azure `x-ms-meta-*`, names in lowercase). Local and memory disks
+have no `etag` or `metadata`; an S3 listing has no type or metadata, so call
+`metadata(key)` when you need them.
+
 ---
 
 ## Step 3 — Accept an upload
