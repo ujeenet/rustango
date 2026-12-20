@@ -1660,14 +1660,11 @@ async fn only_a_run_of_a_registered_tenant_creates_its_sqlite_file() {
             let fo = FleetOptions::default();
             let plan = plan_fleet(&pools, &dir, &registry_url, &fo).await.unwrap();
             let acme = plan.iter().find(|(t, _)| t == "tenant acme").unwrap();
-            assert_eq!(
-                acme.1,
-                Ok(vec!["database file missing, would create".to_owned()])
-            );
+            assert_eq!(acme.1, Ok(vec!["0001_items".to_owned()]));
             let behind = fleet_behind(&pools, &dir, &registry_url, &fo)
                 .await
                 .unwrap();
-            assert!(behind.iter().any(|b| b.starts_with("acme")), "{behind:?}");
+            assert_eq!(behind, ["acme"]);
             assert!(!db.exists(), "a read created the tenant file");
         }
 
@@ -5730,6 +5727,8 @@ async fn a_cut_off_fast_fresh_tenant_finishes_in_db_mode() {
             o.path_prefix = None;
         });
         org.insert(&registry).await.unwrap();
+        // Provisioned: opening a tenant never creates its file.
+        std::fs::File::create(tmp.path().join(format!("{slug}.db"))).unwrap();
         orgs.push(org);
     }
     let orgs: [Org; 2] = orgs.try_into().unwrap();

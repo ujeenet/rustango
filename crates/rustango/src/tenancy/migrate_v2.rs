@@ -106,6 +106,16 @@ impl Target {
         Ok(Open { pool })
     }
 
+    /// [`Self::open`], or an empty in-memory database for a SQLite file not
+    /// there yet: its plan is the one the new file would get.
+    async fn open_to_plan(&self) -> Result<Open, TenancyError> {
+        if !self.file_missing() {
+            return self.open().await;
+        }
+        let pool = boxed(|| connect_step("sqlite::memory:", None, None)).await?;
+        Ok(Open { pool })
+    }
+
     /// Rows in the tenant's siblings for its own login, when another login
     /// migrates: the Postgres role, or on MySQL the `user@'%'` account a
     /// server create makes (an account of another host is never granted).
@@ -683,6 +693,8 @@ pub(crate) async fn fleet_behind<DB: TenantDb>(
         )
         .await
         {
+            // Nothing is applied in a schema or file not made yet.
+            Ok(Some(t)) if t.file_missing() => return Some(org.slug),
             Ok(Some(t)) => t,
             Ok(None) => return Some(org.slug),
             Err(e) => return Some(format!("{} ({e})", org.slug)),
@@ -1870,8 +1882,10 @@ pub(crate) enum Tenants<'a> {
 /// A tenant as a per-database verb finds it, writing nothing.
 pub(crate) enum Reached {
     Target(Target),
-    /// Its schema, or its SQLite file, does not exist: which one is missing.
-    Missing(&'static str),
+    /// A schema tenant whose schema does not exist yet.
+    MissingSchema,
+    /// A SQLite tenant whose file does not exist yet.
+    MissingFile(Target),
     Unreachable(TenancyError),
 }
 
@@ -1898,9 +1912,9 @@ pub(crate) async fn targets<DB: TenantDb>(
     for org in &orgs {
         let t =
             match target_with(pools, org, registry_url, migrator.as_ref(), Setup::ReadOnly).await {
-                Ok(Some(t)) if t.file_missing() => Reached::Missing("database file missing"),
+                Ok(Some(t)) if t.file_missing() => Reached::MissingFile(t),
                 Ok(Some(t)) => Reached::Target(t),
-                Ok(None) => Reached::Missing("schema missing"),
+                Ok(None) => Reached::MissingSchema,
                 Err(e) => Reached::Unreachable(e),
             };
         out.push((org.slug.clone(), t));
@@ -2002,8 +2016,8 @@ pub(crate) async fn plan_fleet<DB: TenantDb>(
     for (slug, t) in all {
         let planned = match t {
             Reached::Unreachable(e) => Err(e.to_string()),
-            Reached::Missing(what) => Ok(vec![format!("{what}, would create")]),
-            Reached::Target(t) => match t.open().await {
+            Reached::MissingSchema => Ok(vec!["schema missing, would create".to_owned()]),
+            Reached::Target(t) | Reached::MissingFile(t) => match t.open_to_plan().await {
                 Err(e) => Err(e.to_string()),
                 Ok(open) => {
                     let opts = Options {

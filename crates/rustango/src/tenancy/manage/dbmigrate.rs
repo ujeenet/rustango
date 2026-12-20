@@ -448,7 +448,7 @@ async fn resolve_heads<DB: TenantDb>(
         for (slug, t) in fleet::targets(f.pools, f.registry_url, *which).await? {
             let t = match t {
                 Reached::Target(t) => t,
-                Reached::Missing(_) => continue,
+                Reached::MissingSchema | Reached::MissingFile(_) => continue,
                 Reached::Unreachable(e) => {
                     return Err(TenancyError::Validation(format!(
                         "tenant `{slug}`: {e}; nothing was rolled back"
@@ -515,8 +515,15 @@ async fn down_each<DB: TenantDb>(
             let ran: Result<Option<run::Report>, TenancyError> = crate::migrate::boxed(|| async {
                 let t = match t {
                     Reached::Target(t) => t,
-                    Reached::Missing(what) => {
-                        writeln!(w, "tenant {slug}: {what}, nothing to roll back")?;
+                    Reached::MissingSchema => {
+                        writeln!(w, "tenant {slug}: schema missing, nothing to roll back")?;
+                        return Ok(None);
+                    }
+                    Reached::MissingFile(_) => {
+                        writeln!(
+                            w,
+                            "tenant {slug}: database file missing, nothing to roll back"
+                        )?;
                         return Ok(None);
                     }
                     Reached::Unreachable(e) => return Err(stop(&e)),
@@ -619,7 +626,8 @@ async fn status<DB: TenantDb>(
         writeln!(w, "tenant {slug}:")?;
         let lines = match t {
             Reached::Unreachable(e) => Err(e.to_string()),
-            Reached::Missing(what) => Ok(vec![what.to_owned()]),
+            Reached::MissingSchema => Ok(vec!["schema missing".to_owned()]),
+            Reached::MissingFile(_) => Ok(vec!["database file missing".to_owned()]),
             Reached::Target(t) => match t.open().await {
                 Err(e) => Err(e.to_string()),
                 Ok(open) => {
@@ -684,7 +692,8 @@ async fn drift<DB: TenantDb>(
     for (slug, t) in fleet::targets(f.pools, f.registry_url, Tenants::All).await? {
         let r = match t {
             Reached::Unreachable(e) => Err(e.to_string()),
-            Reached::Missing(what) => Ok(Some(vec![what.to_owned()])),
+            Reached::MissingSchema => Ok(Some(vec!["schema missing".to_owned()])),
+            Reached::MissingFile(_) => Ok(Some(vec!["database file missing".to_owned()])),
             Reached::Target(t) => match t.open().await {
                 Err(e) => Err(e.to_string()),
                 Ok(open) => {
