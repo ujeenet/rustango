@@ -2112,6 +2112,11 @@ fn build_admin_routes(tenant_admin: &Router, routes: &crate::tenancy::RouteConfi
                 {
                     ext.insert(*ip);
                 }
+                // For the custom admin views, as any other handler gets it.
+                #[cfg(feature = "jobs-postgres")]
+                if let Some(jobs) = parts.extensions.get::<crate::jobs::TenantJobs>() {
+                    ext.insert(jobs.clone());
+                }
                 svc.oneshot(fresh)
                     .await
                     .unwrap_or_else(|_| unreachable!("Router is Infallible"))

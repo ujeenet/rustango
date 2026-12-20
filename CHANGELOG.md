@@ -22,7 +22,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `AdminViewCtx` tells a custom view whether the table is read-only, whether the user may read the audit log and whether it answers for a tenant; `TenantJobs::on` takes it.
 - `DatabaseJobQueue::states` tells where stored job ids stand: waiting, running or failed, with the error.
 - `PgJobQueue::pool`, `TenantQueue::pool` and `TenantQueue::tenant` tell where a queue keeps its jobs and for whom, so an add-on can write its own rows and queue a job in one transaction.
-- New workspace crate `rustango-schedules` 0.1.0 (not published yet): interval and cron schedules kept in the database, with time zones, seeds from code and run now, one start per period however many servers run. Single database and per tenant. The engine only; its admin pages come next.
+- New workspace crate `rustango-schedules` 0.1.0 (not published yet): interval and cron schedules kept in the database, with time zones, seeds from code and run now, one start per period however many servers run. Single database and per tenant. With its `admin` feature the admin gets pages to see, add, edit, switch, run and reset them, each action by its own permission and in the audit log.
 
 - Queries on a pool or a pooled connection read the driver's rows directly, without a second stream around them.
 
@@ -34,6 +34,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A database job queue hands a job it has no handler for back at once, with no attempt spent, and leaves that job type to other workers. Before, the row stayed locked for five minutes at a time.
 - `TenantJobs` runs a delayed job when it is due. Before, the jitter on every wait could start it up to 10 % of the wait late.
 - A database job queue tries the write that ends a job again (for up to 2 s) when it fails. Before, one failed write left the row locked and the finished job ran a second time after the reclaim.
+- A custom admin view in a tenant's admin gets the server's `Extension<TenantJobs>`. Before, the tenant router dropped it, so the view could not queue a job for its tenant.
 
 ### Documentation
 

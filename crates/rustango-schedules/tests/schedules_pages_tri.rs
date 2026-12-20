@@ -134,7 +134,7 @@ async fn send(app: &Router, method: &str, uri: &str, form: &str, cookie: &str) -
 }
 
 /// A fresh user's session: staff with these codenames of the table, or a
-/// superuser for `None`.
+/// superuser for `None`. Also gives the name the audit log knows them by.
 async fn login(app: &Router, pool: &Pool, codenames: Option<&[&str]>) -> (String, String) {
     let nanos = Utc::now().timestamp_nanos_opt().unwrap();
     let name = format!("sched{nanos}");
@@ -161,7 +161,7 @@ async fn login(app: &Router, pool: &Pool, codenames: Option<&[&str]>) -> (String
     let cookie = r
         .cookie
         .unwrap_or_else(|| panic!("no session: {} {}", r.status, r.body));
-    (cookie, name)
+    (cookie, format!("user:{}", user.id.get().unwrap()))
 }
 
 async fn id_of(pool: &Pool, key: &str) -> i64 {
@@ -427,7 +427,7 @@ async fn each_action_writes_one_audit_row(pool: &Pool) {
         assert_eq!(log.len(), n + 1, "{uri}");
         assert_eq!(log[0].operation, *op, "{uri}");
         assert!(log[0].changes.to_string().contains(says), "{:?}", log[0]);
-        assert!(log[0].source.contains(&who), "{uri}: {}", log[0].source);
+        assert_eq!(log[0].source, who, "{uri}");
     }
     let made = id_of(pool, "made").await;
     let uri = format!("/sched_schedule/{made}/delete");
@@ -523,7 +523,7 @@ async fn a_form_saves_what_it_shows(pool: &Pool) {
         assert!(r.location.contains("_notice=created"), "{}", r.location);
         let page = send(&app, "GET", &r.location, "", &root).await;
         assert_eq!(page.status, StatusCode::OK);
-        assert_eq!(page.body.matches("<tr><td>2").count(), 5, "{}", page.body);
+        assert_eq!(page.body.matches("<dd>20").count(), 5, "{}", page.body);
     }
 
     let r = send(

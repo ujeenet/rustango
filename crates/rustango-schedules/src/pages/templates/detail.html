@@ -31,11 +31,7 @@
   <section class="card record-fields">
     <div class="card-head"><h2>{% if s.enabled %}Next runs{% else %}Next runs, if it were on{% endif %}</h2></div>
     {% if coming and coming | length > 0 %}
-    <div class="table-wrap">
-    <table class="table">
-      <tbody>{% for t in coming %}<tr><td>{{ t.at }}</td><td>{% if t.utc %}<small class="faint">{{ t.utc }}</small>{% endif %}</td></tr>{% endfor %}</tbody>
-    </table>
-    </div>
+    <dl>{% for t in coming %}<dt>{{ loop.index }}</dt><dd>{{ t.at }}{% if t.utc %} <small class="faint">{{ t.utc }}</small>{% endif %}</dd>{% endfor %}</dl>
     {% else %}<p class="empty-note">None.</p>{% endif %}
   </section>
   <section class="card record-fields">
@@ -58,8 +54,8 @@
     </dl>
   </section>
   {% if may.view_audit and history %}
-  <section class="card side-card audit-trail">
-    <div class="card-head"><h2>History</h2></div>
+  <section class="audit-trail card side-card">
+    <h2>History</h2>
     <ol>
       {% for e in history %}
       <li><strong>{{ e.what }}</strong> by {{ e.who }} <small>{{ e.at.at }}</small>{% if e.changes %}<pre class="audit-changes">{% for c in e.changes %}{{ c }}

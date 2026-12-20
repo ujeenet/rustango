@@ -23,8 +23,8 @@
         <td data-label="Name"><a href="{{ base }}/{{ s.id }}">{{ s.name }}</a></td>
         <td data-label="State"><span class="badge {{ s.badge }}" title="{{ s.why }}">{{ s.state }}</span></td>
         <td data-label="Runs">{{ s.when }}</td>
-        <td data-label="Next run">{% if s.next %}{{ s.next.at }}{% if s.next.utc %} <small class="faint">{{ s.next.utc }}</small>{% endif %}{% else %}<span class="faint">None</span>{% endif %}</td>
-        <td data-label="Last run">{% if s.last %}{{ s.last.at }}{% if s.last.utc %} <small class="faint">{{ s.last.utc }}</small>{% endif %}{% else %}<span class="faint">Never</span>{% endif %}</td>
+        <td data-label="Next run">{% if s.next %}<span>{{ s.next.at }}{% if s.next.utc %} <small class="faint">{{ s.next.utc }}</small>{% endif %}</span>{% else %}<span class="faint">None</span>{% endif %}</td>
+        <td data-label="Last run">{% if s.last %}<span>{{ s.last.at }}{% if s.last.utc %} <small class="faint">{{ s.last.utc }}</small>{% endif %}</span>{% else %}<span class="faint">Never</span>{% endif %}</td>
         <td class="col-actions"><a class="btn-row-action" href="{{ base }}/{{ s.id }}">View</a></td>
       </tr>
     {% endfor %}

@@ -20,10 +20,12 @@ use rustango::core::Model as _;
 use rustango::jobs::{DatabaseJobQueue, Job as _, JobRegistry as _, TenantJobs};
 use rustango::orm::audit::{self, AuditFilter};
 use rustango::sql::{FetcherPool as _, Pool};
-use rustango::tenancy::{admin::TenantAdminBuilder, HeaderResolver, TenantDb};
+use rustango::tenancy::{admin::TenantAdminBuilder, HeaderResolver, TenantDb, TenantPoolsConfig};
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango_schedules::{ClockRow, Home, Schedule, ScheduleRow, Schedules};
 use tower::ServiceExt as _;
+
+const PASSWORD: &str = "sched-pass-123";
 
 fn schedules() -> Schedules {
     let nightly = Schedule::cron("0 3 * * *").spread(Duration::from_secs(3600));
@@ -157,8 +159,67 @@ async fn a_tenant_never_gets_the_apps_own<DB: TenantDb>(tt: &TwoTenants<DB>) {
     }
 }
 
+/// The whole server, not the bare tenant admin: its router hands the pages
+/// the tenant queue, and a login opens them.
+async fn the_server_serves_the_pages<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let jobs = tenant_jobs(tt).await;
+    let registry = DB::connect_registry(tt.registry_url()).await.unwrap();
+    let app = rustango::server::Builder::<DB>::from_pool(registry, tt.registry_url(), "localhost")
+        // The fixture's key for the tenant logins is its own.
+        .tenant_pools(TenantPoolsConfig::default().with_schema_tenant_roles(false))
+        .into_router()
+        .await
+        .unwrap()
+        // As `serve` does with `Builder::tenant_jobs`.
+        .layer(Extension(jobs));
+    let hash = rustango::auth::passwords::hash(PASSWORD).unwrap();
+    for (side, own, other) in [(Side::A, "only_a", "only_b"), (Side::B, "only_b", "only_a")] {
+        let pool = tt.pool(side).await.unwrap();
+        let mut user = rustango::auth::User::new("root".to_owned(), hash.clone());
+        user.is_superuser = true;
+        user.insert(&pool).await.unwrap();
+        let ask = |method: &str, uri: &str, cookie: &str, form: String| {
+            let req = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::HOST, tt.host(side))
+                .header(header::COOKIE, format!("rustango_csrf=t; {cookie}"))
+                .header("x-csrf-token", "t")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(form))
+                .unwrap();
+            app.clone().oneshot(req)
+        };
+        let form = format!("_csrf=t&username=root&password={PASSWORD}");
+        let r = ask("POST", "/login", "", form).await.unwrap();
+        let cookies = r.headers().get_all(header::SET_COOKIE).iter();
+        let cookie = cookies
+            .filter_map(|v| v.to_str().ok()?.split(';').next())
+            .filter(|v| !v.starts_with("rustango_csrf="))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let form = format!(
+            "key={own}&enabled=on&preset=daily&at=04%3A30&zone=UTC\
+             &task=sched_test%3Aping&payload=%7B%22n%22%3A1%7D"
+        );
+        let r = ask("POST", "/admin/sched_schedule/new", &cookie, form);
+        let r = r.await.unwrap();
+        let status = r.status();
+        let bytes = to_bytes(r.into_body(), 1 << 22).await.unwrap();
+        let body = String::from_utf8_lossy(&bytes);
+        assert_eq!(status, StatusCode::SEE_OTHER, "{own}: {body}");
+        let r = ask("GET", "/admin/sched_schedule", &cookie, String::new());
+        let r = r.await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let bytes = to_bytes(r.into_body(), 1 << 22).await.unwrap();
+        let body = String::from_utf8_lossy(&bytes);
+        assert!(body.contains(own) && !body.contains(other), "{body}");
+    }
+}
+
 rustango::two_tenants_test! {
     scenarios: [
+        the_server_serves_the_pages,
         the_pages_stay_in_their_tenant,
         a_tenant_never_gets_the_apps_own,
     ],
