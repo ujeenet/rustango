@@ -157,6 +157,20 @@ impl std::fmt::Debug for AdminViewCtx {
     }
 }
 
+#[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
+impl crate::jobs::tenant::sealed::Sealed for AdminViewCtx {
+    /// No slug when the tenant was not resolved.
+    fn target(&self) -> (&crate::sql::Pool, Option<&crate::core::tenant::TenantSlug>) {
+        let slug = match &self.tenant {
+            Some(RequestTenant::Tenant(slug)) => Some(slug),
+            _ => None,
+        };
+        (&self.state.pool, slug)
+    }
+}
+#[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
+impl crate::jobs::tenant::TenantBound for AdminViewCtx {}
+
 impl AdminViewCtx {
     /// For the route of a view on `table`, once its gate passed.
     pub(crate) fn admitted(
@@ -180,18 +194,6 @@ impl AdminViewCtx {
     #[must_use]
     pub fn is_tenant_admin(&self) -> bool {
         self.tenant.is_some()
-    }
-
-    /// The tenant's pool and slug; no slug when it was not resolved.
-    #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
-    pub(crate) fn tenant_target(
-        &self,
-    ) -> (&crate::sql::Pool, Option<&crate::core::tenant::TenantSlug>) {
-        let slug = match &self.tenant {
-            Some(RequestTenant::Tenant(slug)) => Some(slug),
-            _ => None,
-        };
-        (&self.state.pool, slug)
     }
 
     /// Whether `table` is read-only in this admin for everyone, a superuser

@@ -59,7 +59,7 @@ pub(crate) mod sealed;
 
 /// Job workers for every active tenant under one budget.
 #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
-mod tenant;
+pub(crate) mod tenant;
 
 #[cfg(all(feature = "jobs-postgres", feature = "tenancy", feature = "testkit"))]
 #[doc(hidden)]

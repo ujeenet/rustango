@@ -149,7 +149,7 @@ type ReadyHook = Arc<
     dyn Fn(TenantReady) -> Pin<Box<dyn Future<Output = Result<(), JobError>> + Send>> + Send + Sync,
 >;
 
-mod sealed {
+pub(crate) mod sealed {
     pub trait Sealed {
         /// The tenant's pool and the tenant as it was resolved.
         fn target(&self) -> (&crate::sql::Pool, Option<&crate::core::tenant::TenantSlug>);
@@ -176,15 +176,6 @@ impl sealed::Sealed for crate::tenancy::extractors::TenantScope {
     }
 }
 impl TenantBound for crate::tenancy::extractors::TenantScope {}
-
-#[cfg(feature = "admin")]
-impl sealed::Sealed for crate::admin::AdminViewCtx {
-    fn target(&self) -> (&Pool, Option<&TenantSlug>) {
-        self.tenant_target()
-    }
-}
-#[cfg(feature = "admin")]
-impl TenantBound for crate::admin::AdminViewCtx {}
 
 impl sealed::Sealed for JobTenant {
     fn target(&self) -> (&Pool, Option<&TenantSlug>) {
