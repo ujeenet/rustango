@@ -39,7 +39,7 @@
                     {% for m in group.models %}
                         <li>
                             <a class="nav-item" href="{{ admin_prefix }}/{{ m.table }}"
-                               {% if m.active %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-table"/></svg>{{ m.name }}</a>
+                               {% if m.active %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-table"/></svg>{{ m.label | default(value=m.name) }}</a>
                         </li>
                     {% endfor %}
                 </ul>
