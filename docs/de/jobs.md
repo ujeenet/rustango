@@ -464,7 +464,7 @@ cargo run -- run-workers
 
 Es migriert nie: Es wartet, bis die Datenbank (unter
 Tenancy die Registry und jeder Tenant) jede Migration dieses Binarys hat, startet
-dann die Queue und den Scheduler und bindet keinen Port, außer Sie verlangen [Probes](#probes-für-run-workers). Das braucht ein Projekt
+dann die Queue und den Scheduler und bindet keinen Port, außer du verlangst [Probes](#probes-für-run-workers). Das braucht ein Projekt
 mit Engine v2; auf Engine v1, oder um das Warten zu überspringen, setze
 `[migrate] boot = "off"`. `[migrate] database_url` wird für das Warten wie beim
 Start genutzt. Die Hooks `seed` und `before_serve` laufen nicht. Es loggt jede
@@ -494,9 +494,9 @@ Aufgabe mit `once_per_period`.
 
 #### Probes für `run-workers`
 
-Eine *Probe* ist eine kleine HTTP-Frage, die Kubernetes Ihrem Pod immer wieder
+Eine *Probe* ist eine kleine HTTP-Frage, die Kubernetes deinem Pod immer wieder
 stellt: „Lebst du?“ und „Bist du bereit?“. Ein Worker hat keinen Webserver, also
-antwortet normalerweise nichts. Geben Sie ihm eine Adresse, dann beantwortet er
+antwortet normalerweise nichts. Gib ihm eine Adresse, dann beantwortet er
 diese zwei Fragen und sonst nichts:
 
 ```bash
@@ -518,14 +518,14 @@ readinessProbe:
 | `/health` | 200, sobald der Prozess startet, auch während er lange auf Migrationen wartet. 503, wenn sich die Hauptschleife von `run-workers` 30 Sekunden nicht bewegt hat. Kubernetes startet den Pod dann neu. |
 | `/ready` | 503, während er auf Migrationen wartet und während er stoppt. 200, wenn die Worker laufen und die Datenbank antwortet (mit Tenancy: die Registry). |
 
-`/health` beobachtet den Prozess, nicht Ihre Jobs: Ein langsamer Job lässt es
+`/health` beobachtet den Prozess, nicht deine Jobs: Ein langsamer Job lässt es
 nicht fehlschlagen, eine ausgefallene Datenbank auch nicht. Ein Neustart würde
 das nicht reparieren.
 
 Die Adresse kommt aus `--probe-addr`, dann aus der Variable
 `RUSTANGO_PROBE_ADDR`, dann aus `probe_addr` unter `[workers]` in der
 Einstellungsdatei. Ist der Port belegt, stoppt der Prozess sofort und sagt es. Die
-Antworten enthalten nur einen Status, keine Namen und keine Fehler. Lassen Sie den
+Antworten enthalten nur einen Status, keine Namen und keine Fehler. Lass den
 Port trotzdem nur im Cluster erreichbar.
 
 ### Ein dedizierter Worker-Prozess (Produktion)

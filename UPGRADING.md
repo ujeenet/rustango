@@ -161,6 +161,8 @@ untouched.
 - **A job with no handler in this process is no longer held locked.** A database queue and `TenantJobs` unlock its row at once and do not pick that job type again until a handler is registered. Monitoring that looked for such rows by `locked_at` should look for old unlocked rows (`run_at` in the past) instead, or for the warning logged once per job type.
 - **Engine v1 index names must be free.** A v1 `CreateIndex` on PostgreSQL or SQLite whose name an existing index holds now fails, as on MySQL, instead of leaving the column unindexed. Drop or rename the old index first.
 - **Registration structs are built with `new`.** The `register_*!` macros work as before. An app that fills a struct by hand for `inventory::submit!` gets a compile error: `AdminCustomView`, `AdminDerivedField`, `ComputedField`, `AdminListFilter`, `InlineAdmin`, `InlineAdminGeneric`, `AdminSuperuserFields`, `ObjectPermission`, `QuerySetScope`, `MigrationCallback`, `NamedRoute`, `McpTool`, `McpResource`, `ContextProcessor`, `TemplateFilter` and `TemplateFunction` are `#[non_exhaustive]`. Use the macro, or `Type::new(..)` with the required fields in their old order; the optional ones are methods (`ComputedField::new(..).link(f)`).
+- **`migrate` creates a `rustango_cache` table** in the single database and in every tenant when the `cache` feature is on. A table you already have is kept as it is.
+- **`run-workers` refuses a shared `DatabaseCache` in the registry's database.** Give `configure_shared` Redis or a `DatabaseCache` on another database. The web process is not affected.
 - **An `AdminDerivedField` hook takes one `DeriveContext`**, not two arguments:
 
   ```rust

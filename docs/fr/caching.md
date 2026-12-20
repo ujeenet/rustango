@@ -381,8 +381,23 @@ Deux choses à savoir :
 Le `Cache::clear()` non cadré reste global au processus : utilisez la vue cadrée
 dès que c'est le changement d'un seul tenant qui a déclenché l'invalidation.
 
+**Où se trouve la table.** `migrate` crée la table `rustango_cache` chez chaque
+tenant : dans sa base, ou dans son schéma. Jamais dans le *registre*, la base qui
+liste vos tenants. Un `DatabaseCache` pour un tenant ne demande donc aucune
+préparation :
+
+```rust
+// `pool` est le pool du tenant, par exemple `ctx.pool()` dans un job de tenant.
+let cache = Arc::new(DatabaseCache::new(pool.clone(), "rustango_cache"));
+let locks = CacheScope::for_tenant(cache, &tenant).locks();
+```
+
+Les workers n'utilisent que les bases des tenants. Si le cache partagé
+(`configure_shared`) garde sa table dans la base du registre, `run-workers`
+s'arrête au démarrage et le dit. Donnez-lui Redis, ou sa propre base.
+
 Les clés de tenant sont `tenant:#org:<id>:<slug>:<area>:<rest>`, avec une zone
-pour les clés de l'app, les verrous, l'idempotence, les pages, les limites de
+pour les clés de l'app, les verrous, les permis, les tampons, l'idempotence, les pages, les limites de
 débit `KeyBy::Tenant`, les sessions et les overrides de flags. Le throttle de
 login, le verrouillage de compte et le cache de clés MCP gardent leur propre
 format et leur propre purge. Un `clear()` du cache d'app du

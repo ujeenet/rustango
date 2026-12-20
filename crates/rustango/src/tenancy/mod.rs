@@ -75,7 +75,7 @@ pub mod auth_backends;
 pub mod auth_routes;
 pub mod bootstrap;
 pub mod branding;
-mod db_identity;
+pub(crate) mod db_identity;
 /// Saved database servers that tenant databases are provisioned on.
 pub mod db_server;
 /// Taking a tenant out of service — the steps `drop-tenant` and

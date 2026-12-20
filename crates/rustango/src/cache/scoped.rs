@@ -159,6 +159,11 @@ impl Cache for ScopedCache {
         self.inner.stores_nothing()
     }
 
+    #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+    fn as_database(&self) -> Option<&super::DatabaseCache> {
+        self.inner.as_database()
+    }
+
     async fn incr(&self, key: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
         self.inner.incr(&self.k(key), by, ttl).await
     }

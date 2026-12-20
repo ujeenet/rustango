@@ -34,6 +34,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `DistributedLock::acquire(name, ttl, wait)` waits for a taken lock, with growing random pauses. Its error tells a timeout, a cache outage and a call inside an `atomic` block apart.
 - `cache::semaphore::Semaphore` (and `CacheScope::semaphore` per tenant) lets at most N holders in at once, over all pods. A permit is renewed while held, `permit.lost()` tells you to stop, and a crashed pod's permits end after their `ttl`.
 - `cache::StampedCache` (and `CacheScope::stamped` per tenant) keeps built values in memory and checks a small shared stamp at each read. `invalidate` makes every pod load again, after the commit.
+- `migrate` creates the `DatabaseCache` table `rustango_cache` in the single database and in every tenant, never in the registry, so a tenant's cache, locks and permits work without setup, also for a schema tenant's own role.
+- `run-workers` refuses to start when the shared cache is a `DatabaseCache` in the registry's database: workers use only the tenants' databases.
 - `run-workers --probe-addr <addr>` (or `RUSTANGO_PROBE_ADDR`, `[workers] probe_addr`) answers `/health` and `/ready` for a worker-only deployment, also while it waits for migrations. Off by default. `HealthRouter::live_check` makes `/health` fail when your own check says the process no longer works.
 - `tenancy::add_skill_tools` adds tools to an existing MCP skill: only the missing ones, all or none, and it tells the tenant's open streams on this process after the commit.
 - `TenantJobs::on_tenant_ready` runs a hook for each tenant once its job tables are ready, also for one created while the workers run. A failing hook is retried with backoff and holds up no other tenant.

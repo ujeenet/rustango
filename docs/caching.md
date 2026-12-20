@@ -362,8 +362,23 @@ Two things worth knowing:
 The unscoped `Cache::clear()` is still process-global, so reach for the scoped
 view whenever a single tenant's change is what triggered the invalidation.
 
+**Where the table lives.** `migrate` creates the table `rustango_cache` in every
+tenant's own place: its database, or its schema. It never creates one in the
+*registry*, the database that lists your tenants. So a `DatabaseCache` for one
+tenant needs no setup:
+
+```rust
+// `pool` is the tenant's pool, for example `ctx.pool()` in a tenant job.
+let cache = Arc::new(DatabaseCache::new(pool.clone(), "rustango_cache"));
+let locks = CacheScope::for_tenant(cache, &tenant).locks();
+```
+
+Workers use only the tenants' databases. If the shared cache
+(`configure_shared`) keeps its table in the registry's database, `run-workers`
+stops at boot and says so. Give it Redis, or a database of its own.
+
 Tenant keys are `tenant:#org:<id>:<slug>:<area>:<rest>`, one area each for
-app keys, locks, idempotency, pages, `KeyBy::Tenant` rate limits, sessions and
+app keys, locks, permits, stamps, idempotency, pages, `KeyBy::Tenant` rate limits, sessions and
 flag overrides. Login throttle, account lockout and the MCP key cache keep
 their own layout and their own purge. A tenant app `clear()` drops only the `app` area, so it never frees
 a running job's lock.

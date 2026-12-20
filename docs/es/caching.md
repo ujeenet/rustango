@@ -377,8 +377,23 @@ El `Cache::clear()` sin acotar sigue siendo global al proceso, así que usa la
 vista acotada siempre que el cambio de un solo tenant sea lo que disparó la
 invalidación.
 
+**Dónde está la tabla.** `migrate` crea la tabla `rustango_cache` en el lugar de
+cada tenant: su base de datos o su esquema. Nunca en el *registro*, la base que
+guarda la lista de tus tenants. Un `DatabaseCache` para un tenant no necesita
+preparación:
+
+```rust
+// `pool` es el pool del tenant, por ejemplo `ctx.pool()` en un job de tenant.
+let cache = Arc::new(DatabaseCache::new(pool.clone(), "rustango_cache"));
+let locks = CacheScope::for_tenant(cache, &tenant).locks();
+```
+
+Los workers usan solo las bases de los tenants. Si la caché compartida
+(`configure_shared`) guarda su tabla en la base del registro, `run-workers` se
+detiene al arrancar y lo dice. Dale Redis, o una base propia.
+
 Las claves de tenant son `tenant:#org:<id>:<slug>:<area>:<rest>`, con un área
-para las claves de la app, los locks, la idempotencia, las páginas, los límites
+para las claves de la app, los locks, los permisos, los sellos, la idempotencia, las páginas, los límites
 de tasa de `KeyBy::Tenant`, las sesiones y los overrides de flags. El throttle
 de login, el bloqueo de cuentas y la caché de claves MCP mantienen su propio
 formato y su propia purga. Un `clear()` de la caché de app

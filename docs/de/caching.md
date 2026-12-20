@@ -342,8 +342,8 @@ Ein gespeicherter Wert zählt nur in der exakten Form, die `incr` schreibt
 Textwert mit NUL-Zeichen wird von jedem Backend abgelehnt; solche Daten mit
 `set_bytes` speichern.
 
-**Nur handeln, wenn der Wert noch Ihrer ist.** Ein *Pod* ist eine laufende Kopie
-Ihrer App. `delete_if(key, expected)` löscht einen Schlüssel nur, solange er noch
+**Nur handeln, wenn der Wert noch deiner ist.** Ein *Pod* ist eine laufende Kopie
+deiner App. `delete_if(key, expected)` löscht einen Schlüssel nur, solange er noch
 den erwarteten Wert hat. `touch_if(key, expected, ttl)` gibt ihm nach derselben
 Regel eine neue Lebensdauer. Beide antworten `true`, wenn sie gehandelt haben.
 
@@ -358,11 +358,11 @@ let kept = cache.touch_if("export:owner", "pod-7", Some(Duration::from_secs(60))
 let removed = cache.delete_if("export:owner", "pod-7").await?;
 ```
 
-Denken Sie an eine Garderobe: Den Mantel gibt es nur mit der richtigen Marke.
+Denk an eine Garderobe: Den Mantel gibt es nur mit der richtigen Marke.
 Prüfung und Aktion sind in jedem eingebauten Backend ein Schritt, also kann kein
 anderer Pod dazwischen schreiben. So wird auch ein `DistributedLock` freigegeben:
-Ein langsamer Pod gibt nie die Sperre des nächsten frei. Wenn Sie einen eigenen
-`Cache` schreiben, implementieren Sie beide: Der Standard liest zuerst und handelt
+Ein langsamer Pod gibt nie die Sperre des nächsten frei. Wenn du einen eigenen
+`Cache` schreibst, implementiere beide: Der Standard liest zuerst und handelt
 danach, was bei einem Wettlauf nicht sicher ist.
 
 In einem `atomic`-Block auf der Datenbank des Caches geben beide
@@ -380,8 +380,23 @@ Das ungescopete `Cache::clear()` ist weiterhin prozessweit — greife also zur
 gescopeten Sicht, wann immer die Änderung eines einzelnen Tenants die
 Invalidierung ausgelöst hat.
 
+**Wo die Tabelle liegt.** `migrate` legt die Tabelle `rustango_cache` bei jedem
+Tenant an seinem eigenen Ort an: in seiner Datenbank oder in seinem Schema. Nie in
+der *Registry*, der Datenbank mit der Liste deiner Tenants. Ein `DatabaseCache`
+für einen Tenant braucht also keine Vorbereitung:
+
+```rust
+// `pool` ist der Pool des Tenants, zum Beispiel `ctx.pool()` in einem Tenant-Job.
+let cache = Arc::new(DatabaseCache::new(pool.clone(), "rustango_cache"));
+let locks = CacheScope::for_tenant(cache, &tenant).locks();
+```
+
+Worker nutzen nur die Datenbanken der Tenants. Liegt die Tabelle des gemeinsamen
+Caches (`configure_shared`) in der Datenbank der Registry, hält `run-workers` beim
+Start an und sagt es dir. Gib ihm Redis oder eine eigene Datenbank.
+
 Tenant-Keys sind `tenant:#org:<id>:<slug>:<area>:<rest>`, mit je einem
-Bereich für App-Keys, Locks, Idempotency, Seiten, `KeyBy::Tenant`-Rate-Limits,
+Bereich für App-Keys, Locks, Permits, Stempel, Idempotency, Seiten, `KeyBy::Tenant`-Rate-Limits,
 Sessions und Flag-Overrides. Login-Throttle, Account-Lockout und der
 MCP-Key-Cache behalten ihr eigenes Layout und ihren eigenen Purge. Ein `clear()` des Tenant-App-Caches löscht nur den Bereich
 `app` und gibt also nie den Lock eines laufenden Jobs frei.

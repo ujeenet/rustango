@@ -24,6 +24,51 @@ pub enum WorkersError {
          (`manage dbmigrate adopt`); `[migrate] boot = \"off\"` starts the workers without waiting"
     )]
     NeedsEngineV2,
+    /// The shared cache writes to the registry's database, which workers never write.
+    #[error(
+        "run-workers: the shared cache keeps `{table}` in the registry's database, and workers \
+         use only the tenants' databases; give `configure_shared` Redis or a `DatabaseCache` on \
+         another database"
+    )]
+    CacheInRegistry { table: String },
+    /// Where the shared cache or the registry lives could not be read.
+    #[error(
+        "run-workers: cannot tell whether the shared cache is in the registry's database: {0}"
+    )]
+    CacheUnknown(String),
+}
+
+/// Refuse a shared `DatabaseCache` in the registry's database: workers use only
+/// the tenants' databases. A schema tenant's own schema there is allowed.
+#[cfg(all(
+    feature = "tenancy",
+    feature = "cache",
+    any(feature = "postgres", feature = "mysql", feature = "sqlite")
+))]
+pub(crate) async fn refuse_registry_cache(
+    cache: Option<crate::cache::BoxedCache>,
+    registry: &crate::sql::Pool,
+) -> Result<(), WorkersError> {
+    use crate::tenancy::db_identity::TablePlace;
+    let Some(db) = cache.as_deref().and_then(|c| c.as_database()) else {
+        return Ok(());
+    };
+    let schema = crate::sql::split_qualified(db.table()).0;
+    let place = |pool, schema| async move {
+        TablePlace::of(pool, schema)
+            .await
+            .map_err(WorkersError::CacheUnknown)
+    };
+    let (ours, theirs) = (
+        place(db.pool(), schema).await?,
+        place(registry, None).await?,
+    );
+    if ours.is_some() && ours == theirs {
+        return Err(WorkersError::CacheInRegistry {
+            table: db.table().to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// The registrations `run-workers` can use in this build, as prose.

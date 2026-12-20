@@ -26,6 +26,8 @@ const CHILD: &str = "RUSTANGO_TEST_CLI_WORKERS_CHILD";
 const OUT: &str = "RUSTANGO_TEST_CLI_WORKERS_OUT";
 const DIR: &str = "RUSTANGO_TEST_CLI_WORKERS_DIR";
 const QUEUE: &str = "cli_workers_tri";
+/// Mode `tenancy_cache`: the shared cache's database and table.
+const CACHE: &str = "RUSTANGO_TEST_CLI_WORKERS_CACHE";
 
 #[derive(Serialize, Deserialize)]
 struct Ping;
@@ -112,7 +114,7 @@ async fn with_tenant_jobs(cli: Cli, log: PathBuf) -> Cli {
 }
 
 /// What the cases below start: `CHILD` is `single`, `probed`, `tenancy`, `wait`,
-/// `tenancy_wait`, `v1` (all `run-workers`), or `apply` / `tenancy_apply`
+/// `tenancy_wait`, `tenancy_cache`, `v1` (all `run-workers`), or `apply` / `tenancy_apply`
 /// (`dbmigrate apply`).
 #[tokio::test]
 #[ignore = "started by the cases below as a child process"]
@@ -123,6 +125,15 @@ async fn child() {
     let out = PathBuf::from(std::env::var(OUT).unwrap());
     let log = out.join("log");
     let dir = std::env::var_os(DIR).map(PathBuf::from);
+    #[cfg(feature = "cache")]
+    if let Ok(cache) = std::env::var(CACHE) {
+        let (table, url) = cache.split_once('@').unwrap();
+        let pool = rustango::sql::Pool::connect(url).await.unwrap();
+        let cache = rustango::cache::DatabaseCache::new(pool, table);
+        assert!(rustango::cache::configure_shared(std::sync::Arc::new(
+            cache
+        )));
+    }
     let mut cli = Cli::new();
     if let Some(dir) = dir {
         cli = cli.migrations_dir(dir);
@@ -216,12 +227,38 @@ impl Run {
         Self::start_probing(url, mode, out, dir, free_port())
     }
 
+    /// Tenant workers with a shared `DatabaseCache` on `table` at `cache_url`.
+    #[cfg(all(feature = "tenancy", feature = "cache"))]
+    fn with_cache(registry_url: &str, cache_url: &str, table: &str) -> Self {
+        let cache = format!("{table}@{cache_url}");
+        let out = tempfile::tempdir().unwrap();
+        Self::spawn(
+            registry_url,
+            "tenancy_cache",
+            out,
+            None,
+            free_port(),
+            Some(cache),
+        )
+    }
+
     fn start_probing(
         url: &str,
         mode: &str,
         out: tempfile::TempDir,
         dir: Option<&Path>,
         probes: u16,
+    ) -> Self {
+        Self::spawn(url, mode, out, dir, probes, None)
+    }
+
+    fn spawn(
+        url: &str,
+        mode: &str,
+        out: tempfile::TempDir,
+        dir: Option<&Path>,
+        probes: u16,
+        cache: Option<String>,
     ) -> Self {
         let port = free_port();
         let err = out.path().join("stderr");
@@ -236,6 +273,9 @@ impl Run {
             .stderr(std::fs::File::create(&err).unwrap());
         if let Some(dir) = dir {
             cmd.env(DIR, dir);
+        }
+        if let Some(cache) = cache {
+            cmd.env(CACHE, cache);
         }
         if mode != "single" {
             cmd.env("RUSTANGO_PROBE_ADDR", format!("127.0.0.1:{probes}"));
@@ -545,6 +585,43 @@ async fn tenancy_workers<DB: rustango::tenancy::TenantDb>(
     );
 }
 
+/// A shared cache in the registry's database stops the boot, also through
+/// another login name or a qualified table; one elsewhere does not.
+#[cfg(all(feature = "tenancy", feature = "cache"))]
+async fn registry_cache<DB: rustango::tenancy::TenantDb>(
+    tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
+    schema: bool,
+) {
+    use rustango::testkit::two_tenants::Side;
+    let registry = tt.registry_url();
+    let org = tt.org(Side::A);
+    // `rustango_cache` of the registry, then one of a tenant.
+    let elsewhere = match &org.schema_name {
+        Some(s) => (registry.to_owned(), format!("{s}.rustango_cache")),
+        None => (
+            org.database_url.clone().unwrap(),
+            "rustango_cache".to_owned(),
+        ),
+    };
+    let sep = if registry.contains('?') { '&' } else { '?' };
+    let alias = if schema {
+        format!("{registry}{sep}application_name=other")
+    } else {
+        registry.to_owned()
+    };
+    let mut run = Run::with_cache(registry, &alias, "rustango_cache");
+    assert_eq!(run.exit().await.code(), Some(3), "{}", run.stderr());
+    assert!(
+        run.stderr().contains("the registry's database"),
+        "{}",
+        run.stderr()
+    );
+    let mut run = Run::with_cache(registry, &elsewhere.0, &elsewhere.1);
+    run.until_ready().await;
+    let status = run.sigterm_and_exit().await;
+    assert_eq!(status.code(), Some(0), "{}", run.stderr());
+}
+
 /// An engine v2 project with one table, for the wait cases.
 #[cfg(any(feature = "sqlite", feature = "tenancy"))]
 fn v2_project() -> tempfile::TempDir {
@@ -841,6 +918,8 @@ macro_rules! tenancy_cases {
                 return;
             };
             tenancy_workers(&tt).await;
+            #[cfg(feature = "cache")]
+            registry_cache(&tt, stringify!($ctor) == "schema").await;
         }
     )*};
 }

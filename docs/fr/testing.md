@@ -326,9 +326,9 @@ couverture.
 | Variable | Suites | Ce dont elles ont besoin |
 |---|---:|---|
 | *(aucune)* | 236 | Rien — une SQLite en mémoire ou en fichier temporaire. Tournent toujours. |
-| `DATABASE_URL` | 256 | Un serveur PostgreSQL joignable. |
-| `MYSQL_TEST_URL` | 189 | Un serveur MySQL 8+ joignable. **Pas** `DATABASE_URL`. |
-| `REDIS_TEST_URL` | 2 | Un Redis joignable. |
+| `DATABASE_URL` | 259 | Un serveur PostgreSQL joignable. |
+| `MYSQL_TEST_URL` | 192 | Un serveur MySQL 8+ joignable. **Pas** `DATABASE_URL`. |
+| `REDIS_TEST_URL` | 3 | Un Redis joignable. |
 
 Une suite qui lit deux variables est comptée sous les deux ; la colonne ne
 totalise donc pas le nombre de fichiers.

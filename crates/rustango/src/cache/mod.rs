@@ -198,6 +198,14 @@ pub trait Cache: Send + Sync + 'static {
         false
     }
 
+    /// The [`DatabaseCache`] behind this cache, if any, so `run-workers` can
+    /// tell which database it writes to.
+    #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+    #[doc(hidden)]
+    fn as_database(&self) -> Option<&DatabaseCache> {
+        None
+    }
+
     /// `true` when writes are dropped, so nothing built on this cache
     /// (a lockout, a limiter) ever counts.
     fn stores_nothing(&self) -> bool {

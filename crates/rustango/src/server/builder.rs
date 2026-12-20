@@ -1674,6 +1674,12 @@ impl<DB: TenantDb> Builder<DB> {
         let stop = on_signal.flag();
         let probes = crate::manage::workers::Probes::bind(probe_addr.as_deref()).await?;
         crate::tenancy::boot_checks_read_only(self.pools.as_ref()).await?;
+        #[cfg(feature = "cache")]
+        {
+            let registry = self.pools.registry_pool();
+            crate::manage::workers::refuse_registry_cache(crate::cache::shared(), &registry)
+                .await?;
+        }
         if let Some((dir, fleet)) = wait {
             self.fleet = fleet;
             self.fleet.stop = Some(stop.clone());
