@@ -26,11 +26,13 @@ const TABLE: &str = ScheduleRow::SCHEMA.table;
 /// declarations, the same for every tenant, never a tenant's data.
 static INSTALLED: Mutex<Installed> = Mutex::new(Installed {
     app: None,
+    #[cfg(feature = "tenancy")]
     tenants: None,
 });
 
 struct Installed {
     app: Option<Schedules>,
+    #[cfg(feature = "tenancy")]
     tenants: Option<Schedules>,
 }
 
