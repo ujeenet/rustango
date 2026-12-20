@@ -107,10 +107,12 @@
 
 mod envelope;
 mod hooked;
+mod item_key;
 #[cfg(feature = "openapi")]
 mod openapi;
 mod serializers;
 mod unpaged;
+mod upsert;
 mod write_hooks;
 
 pub use envelope::Envelope;
@@ -1059,6 +1061,8 @@ pub struct ViewSet {
     unpaged: Option<usize>,
     /// App code run inside each write. See [`ViewSet::write_hooks`].
     hooked: write_hooks::Hooked,
+    /// How item routes name their row. See [`ViewSet::lookup_field`].
+    item: item_key::ItemKey,
     /// Deepest row a list may skip to. See [`ViewSet::max_offset`].
     max_offset: usize,
     /// Whether lists run `COUNT(*)`. See [`ViewSet::count`].
@@ -1188,6 +1192,7 @@ impl ViewSet {
             envelope: None,
             unpaged: None,
             hooked: write_hooks::Hooked::default(),
+            item: item_key::ItemKey::default(),
             max_offset: DEFAULT_MAX_OFFSET,
             count: true,
             pk_param: "pk".to_owned(),
@@ -1785,7 +1790,7 @@ impl ViewSet {
 
     /// Whether `action`'s route is mounted.
     pub(crate) fn mounts(&self, action: WriteAction) -> bool {
-        !self.read_only && !self.dropped.contains(&action)
+        !self.read_only && !self.dropped.contains(&action) && self.item.routes(action)
     }
 
     /// Also read `application/x-www-form-urlencoded` write bodies, and
@@ -1982,6 +1987,7 @@ impl ViewSet {
         self.assert_unpaged_alone();
         self.assert_serializers_agree();
         self.assert_hooks_fit();
+        self.assert_item_key_fits();
         let plans = self.render_plans();
         self.assert_no_credential_fields();
         self.assert_page_size_param_is_free();
@@ -2026,10 +2032,15 @@ impl ViewSet {
             item_route = item_route.delete(handle_destroy);
         }
 
-        let router = Router::new()
-            .route(&collection, collection_route)
-            .route(&item, item_route)
-            .with_state(state);
+        // A singleton's one row lives at the prefix.
+        let router = if self.item.is_singleton() {
+            Router::new().route(&collection, item_route)
+        } else {
+            Router::new()
+                .route(&collection, collection_route)
+                .route(&item, item_route)
+        }
+        .with_state(state);
         // A schema-mode tenant's runtime model names its schema in every
         // statement; an error from a moved table marks the response.
         #[cfg(feature = "dyn_models")]
@@ -4733,7 +4744,8 @@ fn cursor_value_of(row: &Value, field_name: &str) -> Option<String> {
 
 /// The item route's key: its last path parameter, so a mount under other
 /// parameters (a `DynRouter` dispatch, a nested prefix) still reads it.
-struct ItemPk(String);
+/// `None` on a singleton's route, which has no key.
+struct ItemPk(Option<String>);
 
 impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ItemPk {
     type Rejection = Response;
@@ -4745,13 +4757,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ItemPk {
         let raw = <axum::extract::RawPathParams as axum::extract::FromRequestParts<S>>::from_request_parts(parts, state)
             .await
             .map_err(axum::response::IntoResponse::into_response)?;
-        match raw.iter().last() {
-            Some((_, v)) => Ok(Self(v.to_owned())),
-            None => Err(json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "an item route without a key",
-            )),
-        }
+        Ok(Self(raw.iter().last().map(|(_, v)| v.to_owned())))
     }
 }
 
@@ -4770,7 +4776,7 @@ async fn handle_retrieve(
         Ok(f) => f,
         Err(resp) => return resp,
     };
-    let pk_val = match parse_pk_or_400(&state, &acq, pk_field, &pk_raw).await {
+    let pk_val = match item_key::item_pk(&state, &mut acq, &parts, pk_raw.as_deref()).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -4847,19 +4853,13 @@ async fn handle_create(
             Err(resp) => return resp,
         };
 
-    // The read-back is scoped: a row created outside it is not echoed.
-    let scope = scope_filters(&state, &parts, &HashMap::new());
-    let read_back = ReadBack::for_write(&state, &parts, &mut acq, scope).await;
     let kind = crate::core::WriteKind::Insert;
-    let perm_locked = state.perm_locked(kind, &parts, &acq).await;
-    let write_set = match WriteSet::for_request(&state, &parts, kind, perm_locked) {
-        Ok(w) => w,
+    let (read_back, write_set) = match create_prep(&state, &parts, &mut acq).await {
+        Ok(x) => x,
         Err(resp) => return resp,
     };
-    let app = AppCode::of(&state, &acq, &parts, (Some(&write_set), kind));
-    let add_hooks = match WrittenRow::created(&state, &parts) {
-        Ok(h) if app.as_ref().is_some_and(AppCode::has_hooks) => h.after_hooks(&state, &parts),
-        Ok(h) => h,
+    let (app, add_hooks) = match create_hooks(&state, &acq, &parts, &write_set) {
+        Ok(x) => x,
         Err(resp) => return resp,
     };
     // A bulk create spends one throttle unit per row (#1999).
@@ -4905,7 +4905,7 @@ async fn handle_create(
                 (&form, &json, encoding),
                 pk_field,
                 &read_back,
-                &collection,
+                NewAt::Collection(&collection),
             )
             .await
         }
@@ -4953,6 +4953,48 @@ async fn handle_create(
             .await
         }
     }
+}
+
+/// The create's read-back and write rules for this request.
+async fn create_prep(
+    state: &Arc<ViewSetState>,
+    parts: &axum::http::request::Parts,
+    acq: &mut AcquiredConn,
+) -> Result<(ReadBack, WriteSet), Response> {
+    // The read-back is scoped: a row created outside it is not echoed.
+    let scope = scope_filters(state, parts, &HashMap::new());
+    let read_back = ReadBack::for_write(state, parts, acq, scope).await;
+    let kind = crate::core::WriteKind::Insert;
+    let perm_locked = state.perm_locked(kind, parts, acq).await;
+    let write_set = WriteSet::for_request(state, parts, kind, perm_locked)?;
+    Ok((read_back, write_set))
+}
+
+/// The app code and the "add" checks of a create.
+fn create_hooks<'a>(
+    state: &'a ViewSetState,
+    acq: &AcquiredConn,
+    parts: &'a axum::http::request::Parts,
+    write_set: &'a WriteSet,
+) -> Result<(Option<AppCode<'a>>, WrittenRow), Response> {
+    let kind = crate::core::WriteKind::Insert;
+    let app = AppCode::of(state, acq, parts, (Some(write_set), kind));
+    let add_hooks = match WrittenRow::created(state, parts)? {
+        h if app.as_ref().is_some_and(AppCode::has_hooks) => h.after_hooks(state, parts),
+        h => h,
+    };
+    Ok((app, add_hooks))
+}
+
+/// Where a created row is found again.
+enum NewAt<'a> {
+    /// Under the collection, by its key.
+    Collection(&'a str),
+    /// At the URL a `PUT` created it on; `key` is the value the URL names.
+    Put {
+        url: &'a str,
+        key: Option<(&'static crate::core::FieldSchema, SqlValue)>,
+    },
 }
 
 /// Run `INSERT … RETURNING <pk>`; `Err` carries the code and message of the
@@ -5295,7 +5337,7 @@ async fn create_one(
     (form, json, encoding): (&BodyMap, &Value, Encoding),
     pk_field: &'static crate::core::FieldSchema,
     read_back: &ReadBack,
-    collection: &str,
+    at: NewAt<'_>,
 ) -> Response {
     let bridge = write_set.bridge.as_ref();
     if let Err(resp) = write_set.refuse_perm_locked(json) {
@@ -5308,6 +5350,16 @@ async fn create_one(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    // A PUT creates at the URL's key, never another.
+    if let NewAt::Put {
+        key: Some((f, v)), ..
+    } = &at
+    {
+        if !collected.iter().any(|(c, x)| *c == f.column && x == v) {
+            let msg = format!("`{}` must be writable and match the URL", f.name);
+            return json_error(StatusCode::BAD_REQUEST, &msg);
+        }
+    }
     let pk = if let Some(app) = app {
         let rows = [hooked::NewRow {
             json,
@@ -5343,12 +5395,15 @@ async fn create_one(
         Ok(row) => row.unwrap_or_else(|| key_only(pk_field, &pk)),
         Err(e) => return json_server_error("viewset::create::read_back", &e),
     };
+    let location = match at {
+        NewAt::Collection(collection) => {
+            let key = item_key::location_key(state, acq, (pk_field, &pk), &obj).await;
+            let key = crate::http::url_codec::url_encode(&key);
+            format!("{}/{key}", collection.trim_end_matches('/'))
+        }
+        NewAt::Put { url, .. } => url.to_owned(),
+    };
     let mut resp = state.vs.success(StatusCode::CREATED, obj);
-    let location = format!(
-        "{}/{}",
-        collection.trim_end_matches('/'),
-        crate::http::url_codec::url_encode(&pk.to_display_string())
-    );
     if let Ok(v) = axum::http::HeaderValue::from_str(&location) {
         resp.headers_mut().insert(header::LOCATION, v);
     }
@@ -5631,15 +5686,29 @@ async fn handle_partial_update(
 
 async fn update_inner(
     state: Arc<ViewSetState>,
-    pk_raw: String,
+    pk_raw: Option<String>,
     req: axum::extract::Request,
     partial: bool,
 ) -> Response {
-    let (parts, body, mut acq) =
-        match enter(&state, req, state.vs.perms.update_need(), "update").await {
-            Ok(x) => x,
+    // An upserting PUT lets either codename on; `PutRights` sorts them out.
+    let upsert = !partial && state.vs.item.upserts();
+    let need = if upsert {
+        Need { all: &[], any: &[] }
+    } else {
+        state.vs.perms.update_need()
+    };
+    let (parts, body, mut acq) = match enter(&state, req, need, "update").await {
+        Ok(x) => x,
+        Err(resp) => return resp,
+    };
+    let rights = if upsert {
+        match upsert::PutRights::of(&state, &parts, &mut acq).await {
+            Ok(r) => Some(r),
             Err(resp) => return resp,
-        };
+        }
+    } else {
+        None
+    };
     // Scope first: an update must not reach a row this principal cannot see.
     let scope = scope_filters(&state, &parts, &HashMap::new());
     let read_back = ReadBack::for_write(&state, &parts, &mut acq, scope.clone()).await;
@@ -5654,13 +5723,36 @@ async fn update_inner(
         Ok(f) => f,
         Err(resp) => return resp,
     };
-    let pk_val = match parse_pk_or_400(&state, &acq, pk_field, &pk_raw).await {
-        Ok(v) => v,
+    let found = match item_key::find(&state, &mut acq, &parts, pk_raw.as_deref(), upsert).await {
+        Ok(found) => found,
         Err(resp) => return resp,
     };
     // The body is in memory before the transaction opens: a slow upload
     // must not hold the write lock. Its errors still answer after the gate.
-    let buffered = read_capped(&parts, body).await;
+    let mut buffered = read_capped(&parts, body).await;
+    if upsert {
+        buffered = upsert::with_url_key(&state, pk_raw.as_deref(), buffered);
+    }
+    let pk_val = match (found, rights) {
+        (item_key::Found::Row(pk), None) => pk,
+        (item_key::Found::Missing(_), None) => {
+            return json_error(StatusCode::NOT_FOUND, "not found")
+        }
+        (item_key::Found::Row(pk), Some(rights)) => match rights.to_update(&parts) {
+            Ok(()) => pk,
+            Err(resp) => return resp,
+        },
+        (item_key::Found::Missing(key), Some(rights)) => {
+            let at = (key, pk_raw.as_deref());
+            match upsert::create(&state, (&parts, &mut acq), &rights, at, &buffered).await {
+                upsert::Put::Done(resp) => return resp,
+                upsert::Put::Update(pk) => match rights.to_update(&parts) {
+                    Ok(()) => pk,
+                    Err(resp) => return resp,
+                },
+            }
+        }
+    };
     let app = AppCode::of(&state, &acq, &parts, (Some(&write_set), kind));
     let edit = Edit {
         state: &state,
@@ -5977,7 +6069,7 @@ async fn handle_destroy(
         Ok(f) => f,
         Err(resp) => return resp,
     };
-    let pk_val = match parse_pk_or_400(&state, &acq, pk_field, &pk_raw).await {
+    let pk_val = match item_key::item_pk(&state, &mut acq, &parts, pk_raw.as_deref()).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };

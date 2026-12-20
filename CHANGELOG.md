@@ -34,6 +34,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `ViewSet::unpaged(max_rows)` sends a short list at once. More rows than that is a `400`, never a list with rows missing.
 - `ViewSet::write_hooks` runs your code before and after each create, update and delete, in the row's transaction: read the old row, change a value, write other rows, stop the write. What a hook stores is checked again, a deadlock repeats the write once, and `ctx.after_commit(..)` runs work once the row is saved. `ViewSet::hook_timeout` sets the time limit, 10 seconds by default.
 - `#[serializer(validate_in = "fn")]`: an async check of a ViewSet's body in the write's transaction, so it can ask the database.
+- `ViewSet::lookup_field("slug")` names rows in the URL by a unique field, matched exactly on every backend; `Location` uses it too. New `Op::ExactEq` compares text byte for byte where MySQL's collation would not.
+- `ViewSet::upsert_on_put()`: `PUT` on a missing key creates the row, with the create codename and rules; two racing creates end as one create and one replace.
+- `ViewSet::singleton()` serves the one row the filter backends leave at the prefix itself (`GET`, `PUT`, `PATCH`), such as `/api/me/settings`.
 - `JobCtx::enqueue` queues a follow-up where the job came from: the same queue, and on a tenant worker the same tenant. Inside an `atomic` block on `JobCtx::pool` it joins the block, and a worker wakes after the commit. `pool` is `None` on the in-memory queue.
 - `TenantJobs::on_tenant_ready` runs a hook for each tenant once its job tables are ready, also for one created while the workers run. A failing hook is retried with backoff and holds up no other tenant.
 

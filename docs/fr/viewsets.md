@@ -752,6 +752,9 @@ que les réponses affichent et que les bodies peuvent écrire. Chaque autre mét
 | `openapi_query(bool)` | Décrit la route `QUERY` dans le document OpenAPI généré (demande un outillage OpenAPI 3.2). Désactivé par défaut ; la route est montée dans tous les cas. |
 | `related_filter(fk_field, backend)` | Limite les lignes cibles qu'une FK du corps peut nommer ; toute autre donne un `422`. |
 | `write_hooks(MyHooks)` / `hook_timeout(limit)` | Exécute votre code autour de chaque écriture, dans sa transaction ([exemple](#exécuter-votre-code-quand-une-ligne-est-enregistrée--write_hooks)). |
+| `lookup_field("slug")` | Nomme les lignes dans l'URL par ce champ unique ([exemple](#lookup_field--une-belle-url-au-lieu-dun-numéro)). |
+| `upsert_on_put()` | Un `PUT` sur une clé absente crée la ligne ([exemple](#upsert_on_put--put-crée-une-ligne-absente)). |
+| `singleton()` | Une ligne par appelant au préfixe, choisie par les filter backends ([exemple](#singleton--une-ligne-par-utilisateur-à-une-url-fixe)). |
 | `read_only()` | GET uniquement. |
 | `allow_anonymous()` | Les écritures sans codename sont voulues ; sans lui, le montage est refusé. |
 | `accept_forms()` | Lit aussi les corps urlencoded (par défaut : JSON seul, sinon `415`). |
@@ -1231,6 +1234,99 @@ Bon à savoir :
   ViewSet ; utilisez un hook.
 - Avec les hooks d'un autre modèle, le routeur panique au démarrage.
 - `#[derive(ViewSet)]` n'a pas de hooks ; prenez le builder.
+
+---
+
+## Trouver une ligne par un autre champ, créer par PUT, une ligne par utilisateur
+
+### `lookup_field` : une belle URL au lieu d'un numéro
+
+Par défaut, l'URL nomme une ligne par sa clé primaire : `/api/pages/42`. Un **champ de
+recherche** (lookup field) est une autre colonne qui nomme la ligne, par exemple un slug
+(un nom court, pratique dans une URL) :
+
+```rust
+ViewSet::for_model(Page::SCHEMA, &["id", "slug", "title"])
+    .lookup_field("slug")
+    .tenant_router("/api/pages");
+```
+
+```text
+GET /api/pages/hello-world      200 {"id": 42, "slug": "hello-world", "title": "Hello"}
+GET /api/pages/Hello-World      404
+POST /api/pages {"slug": "news", "title": "News"}
+201  Location: /api/pages/news
+```
+
+- Le champ doit être unique, non nul, un entier, un texte ou un UUID, et faire partie
+  des champs que les réponses montrent. Sinon le routeur panique au démarrage et dit pourquoi.
+- La comparaison est exacte sur toutes les bases : `Hello` ne trouve pas `hello`. (MySQL
+  ignore souvent la casse ; ici, non.) Sur MySQL, deux slugs qui ne diffèrent que par la
+  casse entrent quand même en conflit à l'enregistrement : un `409`.
+- Après la recherche, la requête continue avec la clé primaire : toutes les autres
+  règles marchent comme avant.
+
+### `upsert_on_put` : PUT crée une ligne absente
+
+Un **upsert**, c'est « mettre à jour, ou insérer si absent ». Avec `upsert_on_put()`,
+un `PUT` sur une clé sans ligne la crée, à cette clé :
+
+```rust
+ViewSet::for_model(Page::SCHEMA, &["id", "slug", "title"])
+    .lookup_field("slug")
+    .upsert_on_put()
+    .tenant_router("/api/pages");
+```
+
+```text
+PUT /api/pages/about {"title": "About us"}     201  Location: /api/pages/about
+PUT /api/pages/about {"title": "About"}        200  (la ligne existe : remplacée)
+```
+
+- Pour créer, l'appelant a besoin du codename de **création** ; pour remplacer, de
+  celui de **mise à jour**. Avec un seul des deux, l'autre cas répond `404` ou `403`.
+- La création suit les règles de la création : ses champs modifiables, les valeurs
+  fixées par les filter backends, ses hooks `add` et sa limite de débit.
+- Si le corps nomme une autre clé que l'URL, la réponse est un `400`. Un corps JSON peut
+  omettre la clé : elle vient de l'URL.
+- La clé doit être choisie par le client : un champ de recherche, ou une clé primaire
+  que la base ne numérote pas. Avec une clé auto-numérotée, le routeur panique au démarrage.
+- Deux `PUT` pour la même nouvelle clé en même temps : l'un crée la ligne, l'autre la
+  remplace. Dans votre propre bloc `atomic` ouvert, le second peut recevoir `409` ou `503`.
+- Un appelant qui peut créer peut apprendre qu'une clé est prise, même par une ligne
+  qu'il ne voit pas : il reçoit un `404` au lieu d'une nouvelle ligne. Tout champ unique
+  en dit autant.
+
+### `singleton` : une ligne par utilisateur, à une URL fixe
+
+Certaines données ont une ligne par utilisateur, comme des réglages. Une route
+**singleton** sert cette ligne au préfixe même, sans clé dans l'URL. Votre filter
+backend choisit la ligne :
+
+```rust
+ViewSet::for_model(Settings::SCHEMA, &["theme", "language"])
+    .filter_backend(OwnedBy::new("user_id"))
+    .singleton()
+    .upsert_on_put()
+    .tenant_router("/api/me/settings");
+```
+
+```text
+GET   /api/me/settings                      404   (rien d'enregistré)
+PUT   /api/me/settings {"theme": "dark"}    201
+PATCH /api/me/settings {"language": "fr"}  200
+GET   /api/me/settings                      200 {"theme": "dark", "language": "fr"}
+```
+
+- Seuls `GET`, `PUT` et `PATCH` sont montés : ni liste, ni `POST`, ni `DELETE`.
+- Il faut au moins un filter backend, sinon le routeur panique au démarrage.
+- Avec `upsert_on_put()`, un `PUT` crée la ligne. Un filter backend doit alors fixer un
+  champ **unique** (ici `user_id`), pour que deux premières requêtes ne créent pas deux
+  lignes. Sans cela, la création est un `500` journalisé.
+- Si le filtre trouve encore deux lignes, la réponse est un `500` journalisé : corrigez le backend.
+
+`#[derive(ViewSet)]` n'a aucun des trois ; utilisez le builder. Ils marchent pareil sur
+PostgreSQL, MySQL et SQLite, avec `router` et `tenant_router`.
 
 ---
 

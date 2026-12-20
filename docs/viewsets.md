@@ -739,6 +739,9 @@ fields responses render and bodies may write. Every other method returns `Self`:
 | `openapi_query(bool)` | Describe the `QUERY` route in the generated OpenAPI document (needs OpenAPI 3.2 tooling). Off by default; the route is mounted either way. |
 | `related_filter(fk_field, backend)` | Limit which target rows a body's FK may name; any other is a `422`. |
 | `write_hooks(MyHooks)` / `hook_timeout(limit)` | Run your code around each write, in its transaction ([example](#run-your-own-code-when-a-row-is-saved-write_hooks)). |
+| `lookup_field("slug")` | Name rows in the URL by this unique field ([example](#lookup_field-a-nice-url-instead-of-a-number)). |
+| `upsert_on_put()` | `PUT` on a missing key creates the row ([example](#upsert_on_put-put-creates-a-row-that-is-not-there)). |
+| `singleton()` | One row per caller at the prefix, picked by the filter backends ([example](#singleton-one-row-per-user-at-a-fixed-url)). |
 | `read_only()` | GET-only. |
 | `allow_anonymous()` | Writes without codenames are intended; without it they refuse to mount. |
 | `accept_forms()` | Also read urlencoded write bodies (default: JSON only, else `415`). |
@@ -1223,6 +1226,96 @@ Good to know:
 - Model signals (`post_save` and the others) do not fire for ViewSet writes; use a hook.
 - With hooks of another model, the router panics at startup.
 - `#[derive(ViewSet)]` has no hooks; use the builder.
+
+---
+
+## Find a row by another field, create by PUT, one row per user
+
+### `lookup_field`: a nice URL instead of a number
+
+By default the URL names a row by its primary key: `/api/pages/42`. A **lookup field**
+is another column that names the row, such as a slug (a short, URL-friendly name):
+
+```rust
+ViewSet::for_model(Page::SCHEMA, &["id", "slug", "title"])
+    .lookup_field("slug")
+    .tenant_router("/api/pages");
+```
+
+```text
+GET /api/pages/hello-world      200 {"id": 42, "slug": "hello-world", "title": "Hello"}
+GET /api/pages/Hello-World      404
+POST /api/pages {"slug": "news", "title": "News"}
+201  Location: /api/pages/news
+```
+
+- The field must be unique, not null, an integer, text or a UUID, and in the fields
+  the answers show. Otherwise the router panics at startup and says why.
+- The match is exact on every database: `Hello` does not find `hello`. (MySQL
+  usually ignores case; here it does not.) On MySQL, two slugs that differ only in
+  case still clash when you save them, as a `409`.
+- After the lookup, the request goes on with the primary key, so every other rule
+  works as before.
+
+### `upsert_on_put`: PUT creates a row that is not there
+
+An **upsert** is "update, or insert if missing". With `upsert_on_put()`, a `PUT` on a
+key that has no row creates it, at that key:
+
+```rust
+ViewSet::for_model(Page::SCHEMA, &["id", "slug", "title"])
+    .lookup_field("slug")
+    .upsert_on_put()
+    .tenant_router("/api/pages");
+```
+
+```text
+PUT /api/pages/about {"title": "About us"}     201  Location: /api/pages/about
+PUT /api/pages/about {"title": "About"}        200  (the row exists now: replaced)
+```
+
+- To create, the caller needs the **create** codename; to replace, the **update** one.
+  A caller with only one of them gets a `404` or a `403` for the other case.
+- The create follows the create's rules: its writable fields, its filter-backend pins,
+  its `add` hooks and its throttle.
+- If the body names another key than the URL, the answer is a `400`. A JSON body may
+  leave the key out: it comes from the URL.
+- The key must be one the client picks: a lookup field, or a primary key the database
+  does not number. With an auto-numbered key the router panics at startup.
+- Two `PUT`s for the same new key at the same time: one creates the row, the other
+  replaces it. Inside your own open `atomic` block, the second may get a `409` or `503`.
+- A caller who may create can learn that a key is taken, even by a row it cannot see:
+  it gets a `404` there instead of a new row. Every unique field tells this much.
+
+### `singleton`: one row per user, at a fixed URL
+
+Some data has one row per user, such as settings. A **singleton** route serves that
+row at the prefix itself, with no key in the URL. Your filter backend picks the row:
+
+```rust
+ViewSet::for_model(Settings::SCHEMA, &["theme", "language"])
+    .filter_backend(OwnedBy::new("user_id"))
+    .singleton()
+    .upsert_on_put()
+    .tenant_router("/api/me/settings");
+```
+
+```text
+GET   /api/me/settings                      404   (nothing saved yet)
+PUT   /api/me/settings {"theme": "dark"}    201
+PATCH /api/me/settings {"language": "fr"}  200
+GET   /api/me/settings                      200 {"theme": "dark", "language": "fr"}
+```
+
+- It mounts `GET`, `PUT` and `PATCH` only: no list, no `POST`, no `DELETE`.
+- It needs at least one filter backend, else the router panics at startup.
+- With `upsert_on_put()`, a `PUT` creates the row. A filter backend must then pin a
+  **unique** field (here `user_id`), so two first requests cannot make two rows. Without
+  such a pin the create is a logged `500`.
+- If the scope still finds two rows, the answer is a logged `500`: fix the backend.
+
+`#[derive(ViewSet)]` has none of these three; use the builder. They work the same on
+PostgreSQL, MySQL and SQLite, with `router` and `tenant_router`.
 
 ---
 

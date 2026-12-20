@@ -749,6 +749,9 @@ Felder, die Antworten zeigen und Bodies schreiben dürfen. Jede weitere Methode 
 | `openapi_query(bool)` | Beschreibt die `QUERY`-Route im erzeugten OpenAPI-Dokument (braucht OpenAPI-3.2-Tooling). Standardmäßig aus; die Route wird in jedem Fall eingehängt. |
 | `related_filter(fk_field, backend)` | Begrenzt, welche Zielzeilen ein FK im Body nennen darf; jede andere ist ein `422`. |
 | `write_hooks(MyHooks)` / `hook_timeout(limit)` | Führt deinen Code rund um jedes Schreiben aus, in dessen Transaktion ([Beispiel](#eigenen-code-beim-speichern-ausführen-write_hooks)). |
+| `lookup_field("slug")` | Nennt Zeilen in der URL über dieses eindeutige Feld ([Beispiel](#lookup_field-eine-schöne-url-statt-einer-nummer)). |
+| `upsert_on_put()` | `PUT` auf einen fehlenden Schlüssel legt die Zeile an ([Beispiel](#upsert_on_put-put-legt-eine-fehlende-zeile-an)). |
+| `singleton()` | Eine Zeile pro Aufrufer unter dem Präfix, gewählt von den Filter-Backends ([Beispiel](#singleton-eine-zeile-pro-nutzer-unter-fester-url)). |
 | `read_only()` | Nur GET. |
 | `allow_anonymous()` | Schreibzugriffe ohne Codenamen sind gewollt; ohne es verweigern sie das Einhängen. |
 | `accept_forms()` | Liest auch urlencoded-Bodies (Standard: nur JSON, sonst `415`). |
@@ -1215,6 +1218,101 @@ Gut zu wissen:
   einen Hook.
 - Mit Hooks eines anderen Models gibt es beim Start einen Panic.
 - `#[derive(ViewSet)]` hat keine Hooks; nimm den Builder.
+
+---
+
+## Eine Zeile über ein anderes Feld finden, per PUT anlegen, eine Zeile pro Nutzer
+
+### `lookup_field`: eine schöne URL statt einer Nummer
+
+Normalerweise nennt die URL eine Zeile über ihren Primärschlüssel: `/api/pages/42`. Ein
+**Lookup-Feld** ist eine andere Spalte, die die Zeile nennt, zum Beispiel ein Slug (ein
+kurzer Name, der gut in eine URL passt):
+
+```rust
+ViewSet::for_model(Page::SCHEMA, &["id", "slug", "title"])
+    .lookup_field("slug")
+    .tenant_router("/api/pages");
+```
+
+```text
+GET /api/pages/hello-world      200 {"id": 42, "slug": "hello-world", "title": "Hello"}
+GET /api/pages/Hello-World      404
+POST /api/pages {"slug": "news", "title": "News"}
+201  Location: /api/pages/news
+```
+
+- Das Feld muss eindeutig sein, nicht null, eine Ganzzahl, ein Text oder eine UUID, und
+  in den Feldern stehen, die die Antworten zeigen. Sonst bricht der Router beim Start ab
+  und sagt, warum.
+- Der Vergleich ist auf jeder Datenbank genau: `Hello` findet `hello` nicht. (MySQL
+  ignoriert sonst oft Groß- und Kleinschreibung; hier nicht.) Auf MySQL stoßen zwei Slugs,
+  die sich nur darin unterscheiden, beim Speichern trotzdem zusammen: ein `409`.
+- Nach dem Nachschlagen läuft die Anfrage mit dem Primärschlüssel weiter, also gelten
+  alle anderen Regeln wie vorher.
+
+### `upsert_on_put`: PUT legt eine fehlende Zeile an
+
+Ein **Upsert** heißt „aktualisieren, oder einfügen, wenn sie fehlt“. Mit
+`upsert_on_put()` legt ein `PUT` auf einen Schlüssel ohne Zeile sie an, unter diesem Schlüssel:
+
+```rust
+ViewSet::for_model(Page::SCHEMA, &["id", "slug", "title"])
+    .lookup_field("slug")
+    .upsert_on_put()
+    .tenant_router("/api/pages");
+```
+
+```text
+PUT /api/pages/about {"title": "About us"}     201  Location: /api/pages/about
+PUT /api/pages/about {"title": "About"}        200  (die Zeile gibt es jetzt: ersetzt)
+```
+
+- Zum Anlegen braucht der Aufrufer den **Create**-Codenamen, zum Ersetzen den
+  **Update**-Codenamen. Wer nur einen hat, bekommt im anderen Fall `404` oder `403`.
+- Das Anlegen folgt den Regeln von Create: seine schreibbaren Felder, die festen Werte
+  der Filter-Backends, seine `add`-Hooks und seine Drosselung.
+- Nennt der Body einen anderen Schlüssel als die URL, ist die Antwort `400`. Ein JSON-Body
+  darf den Schlüssel weglassen: er kommt aus der URL.
+- Den Schlüssel muss der Client wählen: ein Lookup-Feld, oder ein Primärschlüssel, den
+  die Datenbank nicht durchnummeriert. Mit einem Auto-Schlüssel bricht der Router beim Start ab.
+- Zwei `PUT`s für denselben neuen Schlüssel gleichzeitig: einer legt die Zeile an, der
+  andere ersetzt sie. In deinem eigenen offenen `atomic`-Block kann der zweite `409` oder `503` bekommen.
+- Wer anlegen darf, kann erfahren, dass ein Schlüssel vergeben ist, auch an eine Zeile,
+  die er nicht sieht: er bekommt dort `404` statt einer neuen Zeile. Jedes eindeutige
+  Feld verrät so viel.
+
+### `singleton`: eine Zeile pro Nutzer, unter fester URL
+
+Manche Daten haben eine Zeile pro Nutzer, etwa Einstellungen. Eine **Singleton**-Route
+liefert diese Zeile direkt unter dem Präfix, ohne Schlüssel in der URL. Dein
+Filter-Backend wählt die Zeile:
+
+```rust
+ViewSet::for_model(Settings::SCHEMA, &["theme", "language"])
+    .filter_backend(OwnedBy::new("user_id"))
+    .singleton()
+    .upsert_on_put()
+    .tenant_router("/api/me/settings");
+```
+
+```text
+GET   /api/me/settings                      404   (noch nichts gespeichert)
+PUT   /api/me/settings {"theme": "dark"}    201
+PATCH /api/me/settings {"language": "fr"}  200
+GET   /api/me/settings                      200 {"theme": "dark", "language": "fr"}
+```
+
+- Es gibt nur `GET`, `PUT` und `PATCH`: keine Liste, kein `POST`, kein `DELETE`.
+- Es braucht mindestens ein Filter-Backend, sonst bricht der Router beim Start ab.
+- Mit `upsert_on_put()` legt ein `PUT` die Zeile an. Ein Filter-Backend muss dann ein
+  **eindeutiges** Feld fest setzen (hier `user_id`), damit zwei erste Anfragen keine zwei
+  Zeilen anlegen. Ohne so einen Wert ist das Anlegen ein protokollierter `500`.
+- Findet der Filter trotzdem zwei Zeilen, ist die Antwort ein protokollierter `500`:
+  korrigiere das Backend.
+
+`#[derive(ViewSet)]` kennt keins der drei; nimm den Builder. Sie verhalten sich auf
+PostgreSQL, MySQL und SQLite gleich, mit `router` und `tenant_router`.
 
 ---
 

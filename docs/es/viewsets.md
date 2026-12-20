@@ -754,6 +754,9 @@ que las respuestas muestran y los bodies pueden escribir. Cada otro método devu
 | `openapi_query(bool)` | Describe la ruta `QUERY` en el documento OpenAPI generado (necesita herramientas de OpenAPI 3.2). Apagado por defecto; la ruta se monta igualmente. |
 | `related_filter(fk_field, backend)` | Limita qué filas destino puede nombrar una FK del cuerpo; cualquier otra es un `422`. |
 | `write_hooks(MyHooks)` / `hook_timeout(limit)` | Ejecuta tu código alrededor de cada escritura, en su transacción ([ejemplo](#ejecutar-tu-código-al-guardar-una-fila-write_hooks)). |
+| `lookup_field("slug")` | Nombra las filas en la URL por este campo único ([ejemplo](#lookup_field-una-url-bonita-en-lugar-de-un-número)). |
+| `upsert_on_put()` | Un `PUT` sobre una clave ausente crea la fila ([ejemplo](#upsert_on_put-put-crea-una-fila-que-no-existe)). |
+| `singleton()` | Una fila por llamante en el prefijo, elegida por los filter backends ([ejemplo](#singleton-una-fila-por-usuario-en-una-url-fija)). |
 | `read_only()` | Solo GET. |
 | `allow_anonymous()` | Las escrituras sin codenames son intencionadas; sin él no se montan. |
 | `accept_forms()` | Lee también cuerpos urlencoded (por defecto: solo JSON, si no `415`). |
@@ -1234,6 +1237,97 @@ Conviene saber:
   ViewSet; usa un hook.
 - Con hooks de otro modelo hay un panic al arrancar.
 - `#[derive(ViewSet)]` no tiene hooks; usa el builder.
+
+---
+
+## Buscar una fila por otro campo, crear con PUT, una fila por usuario
+
+### `lookup_field`: una URL bonita en lugar de un número
+
+Por defecto, la URL nombra una fila por su clave primaria: `/api/pages/42`. Un **campo
+de búsqueda** (lookup field) es otra columna que nombra la fila, por ejemplo un slug (un
+nombre corto, cómodo en una URL):
+
+```rust
+ViewSet::for_model(Page::SCHEMA, &["id", "slug", "title"])
+    .lookup_field("slug")
+    .tenant_router("/api/pages");
+```
+
+```text
+GET /api/pages/hello-world      200 {"id": 42, "slug": "hello-world", "title": "Hello"}
+GET /api/pages/Hello-World      404
+POST /api/pages {"slug": "news", "title": "News"}
+201  Location: /api/pages/news
+```
+
+- El campo debe ser único, no nulo, un entero, un texto o un UUID, y estar en los campos
+  que muestran las respuestas. Si no, el router entra en pánico al arrancar y dice por qué.
+- La comparación es exacta en todas las bases: `Hello` no encuentra `hello`. (MySQL suele
+  ignorar mayúsculas; aquí no.) En MySQL, dos slugs que solo difieren en mayúsculas chocan
+  igualmente al guardar: un `409`.
+- Tras la búsqueda, la petición sigue con la clave primaria, así que las demás reglas
+  funcionan como antes.
+
+### `upsert_on_put`: PUT crea una fila que no existe
+
+Un **upsert** es «actualizar, o insertar si falta». Con `upsert_on_put()`, un `PUT` sobre
+una clave sin fila la crea, en esa clave:
+
+```rust
+ViewSet::for_model(Page::SCHEMA, &["id", "slug", "title"])
+    .lookup_field("slug")
+    .upsert_on_put()
+    .tenant_router("/api/pages");
+```
+
+```text
+PUT /api/pages/about {"title": "About us"}     201  Location: /api/pages/about
+PUT /api/pages/about {"title": "About"}        200  (la fila ya existe: reemplazada)
+```
+
+- Para crear, quien llama necesita el codename de **creación**; para reemplazar, el de
+  **actualización**. Con solo uno, el otro caso responde `404` o `403`.
+- La creación sigue las reglas de la creación: sus campos escribibles, los valores fijados
+  por los filter backends, sus hooks `add` y su límite de peticiones.
+- Si el cuerpo nombra otra clave que la URL, la respuesta es un `400`. Un cuerpo JSON puede
+  omitir la clave: viene de la URL.
+- La clave la elige el cliente: un campo de búsqueda, o una clave primaria que la base no
+  numera. Con una clave autonumérica, el router entra en pánico al arrancar.
+- Dos `PUT` para la misma clave nueva a la vez: uno crea la fila y el otro la reemplaza.
+  Dentro de tu propio bloque `atomic` abierto, el segundo puede recibir `409` o `503`.
+- Quien puede crear puede saber que una clave está ocupada, incluso por una fila que no
+  ve: recibe un `404` en lugar de una fila nueva. Cualquier campo único revela lo mismo.
+
+### `singleton`: una fila por usuario, en una URL fija
+
+Algunos datos tienen una fila por usuario, como los ajustes. Una ruta **singleton** sirve
+esa fila en el propio prefijo, sin clave en la URL. Tu filter backend elige la fila:
+
+```rust
+ViewSet::for_model(Settings::SCHEMA, &["theme", "language"])
+    .filter_backend(OwnedBy::new("user_id"))
+    .singleton()
+    .upsert_on_put()
+    .tenant_router("/api/me/settings");
+```
+
+```text
+GET   /api/me/settings                      404   (nada guardado aún)
+PUT   /api/me/settings {"theme": "dark"}    201
+PATCH /api/me/settings {"language": "fr"}  200
+GET   /api/me/settings                      200 {"theme": "dark", "language": "fr"}
+```
+
+- Solo monta `GET`, `PUT` y `PATCH`: ni lista, ni `POST`, ni `DELETE`.
+- Necesita al menos un filter backend; si no, el router entra en pánico al arrancar.
+- Con `upsert_on_put()`, un `PUT` crea la fila. Un filter backend debe fijar entonces un
+  campo **único** (aquí `user_id`), para que dos primeras peticiones no creen dos filas.
+  Sin eso, la creación es un `500` registrado en el log.
+- Si el filtro aún encuentra dos filas, la respuesta es un `500` registrado: corrige el backend.
+
+`#[derive(ViewSet)]` no tiene ninguno de los tres; usa el builder. Funcionan igual en
+PostgreSQL, MySQL y SQLite, con `router` y `tenant_router`.
 
 ---
 

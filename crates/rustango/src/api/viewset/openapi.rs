@@ -106,6 +106,9 @@ impl ViewSet {
         let collection_path = prefix.clone();
         let item_path = format!("{prefix}/{{{}}}", self.pk_param_name());
         let tag = item_schema_ref.to_owned();
+        if self.item.is_singleton() {
+            return vec![(collection_path, self.item_path_item(&tag, item_schema_ref))];
+        }
 
         let collection = self.collection_path_item(&tag, item_schema_ref);
         let item = self.item_path_item(&tag, item_schema_ref);
@@ -274,7 +277,10 @@ impl ViewSet {
     }
 
     fn item_path_item(&self, tag: &str, item_ref: &str) -> PathItem {
-        let mut p = PathItem::new().parameter(self.pk_path_param());
+        let mut p = PathItem::new();
+        if !self.item.is_singleton() {
+            p = p.parameter(self.pk_path_param());
+        }
 
         // -------- retrieve (GET)
         let mut retrieve_op = Operation::new()
@@ -298,7 +304,7 @@ impl ViewSet {
         };
 
         if self.mounts(WriteAction::Update) {
-            let update_op = Operation::new()
+            let mut update_op = Operation::new()
                 .summary(format!("Replace {tag}"))
                 .operation_id(format!("update_{}", snake(tag)))
                 .tag(tag)
@@ -314,6 +320,11 @@ impl ViewSet {
                 .response("413", body_too_large())
                 .response("415", unsupported_body())
                 .response("422", validation_failed());
+            if self.item.upserts() {
+                let created = Response::new("created at this URL; needs the create codename")
+                    .json_content(self.written_row_schema(item_ref));
+                update_op = update_op.response("201", created);
+            }
             p = p.put(self.gated(update_op, self.perms.update_need(), "update"));
 
             let patch_op = Operation::new()
@@ -400,9 +411,7 @@ impl ViewSet {
 
     /// `parse_pk_string` takes any text for a `String` key.
     fn pk_can_be_malformed(&self) -> bool {
-        self.schema
-            .primary_key()
-            .is_some_and(|f| f.ty != FieldType::String)
+        !self.item.is_singleton() && self.key_field().is_some_and(|f| f.ty != FieldType::String)
     }
 
     /// The body a write accepts, from the same field set the handlers
@@ -430,9 +439,13 @@ impl ViewSet {
     }
 
     fn pk_path_param(&self) -> Parameter {
-        let pk_field = self.schema.primary_key();
+        let pk_field = self.key_field();
         let schema = pk_field.map_or_else(Schema::integer, |f| field_type_to_schema(f.ty));
         let name = pk_field.map_or("pk", |f| f.name);
+        if self.item.lookup().is_some() {
+            return Parameter::path(self.pk_param_name(), schema)
+                .description(format!("Lookup field ({name})"));
+        }
         // The parameter must be spelled the same as the route capture, which
         // `ViewSet::pk_param` can rename (#1194) — otherwise the generated
         // spec documents a path variable the server never binds.

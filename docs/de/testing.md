@@ -322,8 +322,8 @@ gelaufen ist. Gut zu wissen, bevor du ein grünes Ergebnis als Abdeckung liest.
 | Variable | Suites | Was sie brauchen |
 |---|---:|---|
 | *(keine)* | 236 | Nichts — eine In-Memory- oder temporäre Datei-SQLite. Laufen immer. |
-| `DATABASE_URL` | 259 | Ein erreichbarer PostgreSQL-Server. |
-| `MYSQL_TEST_URL` | 192 | Ein erreichbarer MySQL-8+-Server. **Nicht** `DATABASE_URL`. |
+| `DATABASE_URL` | 260 | Ein erreichbarer PostgreSQL-Server. |
+| `MYSQL_TEST_URL` | 193 | Ein erreichbarer MySQL-8+-Server. **Nicht** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 2 | Ein erreichbares Redis. |
 
 Eine Suite, die zwei Variablen liest, wird unter beiden gezählt, die Spalte
