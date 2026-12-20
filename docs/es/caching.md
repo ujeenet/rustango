@@ -34,6 +34,7 @@ igual, solo cambia la configuración.
 - [Cambiar de backend](#cambiar-de-backend)
 - [Feature flags](#feature-flags)
 - [Caché con multi-tenancy](#caché-con-multi-tenancy)
+- [Compartir trabajo entre pods](#compartir-trabajo-entre-pods)
 - [Caché de páginas completas](#caché-de-páginas-completas)
 - [Referencia](#referencia)
 - [Véase también](#véase-también)
@@ -389,6 +390,47 @@ Un tenant nuevo puede reutilizar el slug de un tenant purgado. Para que
 `rustango::tenancy::decommission::clear_on_purge(cache)` al arrancar por cada caché
 que las guarde. La purga borra allí todas las áreas
 (`CacheScope::for_tenant(cache, &tenant).purge()` hace lo mismo a mano).
+
+---
+
+## Compartir trabajo entre pods
+
+Un *pod* es una copia de tu app en marcha. Con estas herramientas varios pods
+trabajan juntos. Usa Redis o `DatabaseCache`: una caché en memoria solo la ve un
+pod.
+
+### Esperar un bloqueo
+
+Un *bloqueo* (lock) deja que un solo pod a la vez haga una tarea. `try_acquire`
+pregunta una vez y se rinde. `acquire(name, ttl, wait)` pregunta una y otra vez,
+tanto tiempo como permitas:
+
+```rust
+use rustango::cache::distributed_lock::{AcquireError, DistributedLock};
+
+let lock = DistributedLock::new(cache.clone());
+// El bloqueo vive un minuto; lo esperamos diez segundos como mucho.
+match lock.acquire("import", Duration::from_secs(60), Duration::from_secs(10)).await {
+    Ok(guard) => {
+        run_import().await;
+        guard.release().await;
+    }
+    Err(AcquireError::TimedOut) => println!("otro pod sigue importando"),
+    Err(e) => return Err(e.into()),
+}
+```
+
+La pausa entre dos intentos crece de unos 50 ms a un segundo, con un poco de
+azar. Así, los pods que esperan no llaman todos en el mismo momento.
+
+| Error | Qué significa |
+|---|---|
+| `TimedOut` | Otro tuvo el bloqueo todo el tiempo. |
+| `Refused` | Preguntaste dentro de un bloque `atomic`. Esperar ahí dejaría abierta la transacción. Toma primero el bloqueo y abre después el bloque. |
+| `Cache` | La caché no respondió, así que nadie sabe quién tiene el bloqueo. |
+
+El bloqueo no se alarga mientras trabajas. Elige un `ttl` más largo que la
+tarea.
 
 ---
 

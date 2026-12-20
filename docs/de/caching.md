@@ -35,6 +35,7 @@ nur die Konfiguration ändert sich.
 - [Backends tauschen](#backends-tauschen)
 - [Feature-Flags](#feature-flags)
 - [Caching unter Multi-Tenancy](#caching-unter-multi-tenancy)
+- [Arbeit zwischen Pods teilen](#arbeit-zwischen-pods-teilen)
 - [Ganze Seiten cachen](#ganze-seiten-cachen)
 - [Referenz](#referenz)
 - [Siehe auch](#siehe-auch)
@@ -390,6 +391,47 @@ werden. Damit `purge-tenant` die Keys des alten Tenants löscht, rufe beim Start
 `rustango::tenancy::decommission::clear_on_purge(cache)` für jeden Cache auf,
 der sie hält. Der Purge löscht dort jeden Bereich
 (`CacheScope::for_tenant(cache, &tenant).purge()` tut dasselbe von Hand).
+
+---
+
+## Arbeit zwischen Pods teilen
+
+Ein *Pod* ist eine laufende Kopie deiner App. Mit diesen Werkzeugen arbeiten
+mehrere Pods zusammen. Nutze dafür Redis oder `DatabaseCache`: Einen Cache im
+Speicher sieht nur ein Pod.
+
+### Auf ein Lock warten
+
+Ein *Lock* (eine Sperre) lässt immer nur einen Pod eine Aufgabe machen.
+`try_acquire` fragt einmal und gibt dann auf. `acquire(name, ttl, wait)` fragt
+immer wieder, so lange du es erlaubst:
+
+```rust
+use rustango::cache::distributed_lock::{AcquireError, DistributedLock};
+
+let lock = DistributedLock::new(cache.clone());
+// Das Lock lebt eine Minute; wir warten höchstens zehn Sekunden darauf.
+match lock.acquire("import", Duration::from_secs(60), Duration::from_secs(10)).await {
+    Ok(guard) => {
+        run_import().await;
+        guard.release().await;
+    }
+    Err(AcquireError::TimedOut) => println!("ein anderer Pod importiert noch"),
+    Err(e) => return Err(e.into()),
+}
+```
+
+Die Pause zwischen zwei Versuchen wächst von etwa 50 ms auf eine Sekunde und ist
+ein wenig zufällig. So klopfen wartende Pods nicht alle im selben Moment an.
+
+| Fehler | Was er bedeutet |
+|---|---|
+| `TimedOut` | Jemand anderes hatte das Lock die ganze Zeit. |
+| `Refused` | Du hast in einem `atomic`-Block gefragt. Warten würde dort die Datenbank-Transaktion offen halten. Nimm zuerst das Lock und öffne dann den Block. |
+| `Cache` | Der Cache hat nicht geantwortet, also weiß niemand, wer das Lock hat. |
+
+Das Lock wird während der Arbeit nicht verlängert. Wähle `ttl` länger als die
+Aufgabe.
 
 ---
 

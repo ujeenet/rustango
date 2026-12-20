@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustango::cache::distributed_lock::DistributedLock;
+use rustango::cache::distributed_lock::{AcquireError, DistributedLock};
 use rustango::cache::{BoxedCache, CacheError, DatabaseCache};
 use rustango::sql::{atomic, ExecError, Pool};
 use rustango::tri_dialect_test;
@@ -77,11 +77,49 @@ async fn a_block_on_the_cache_pool(pool: &Pool) {
         .await;
 }
 
+/// `acquire` gets the lock of a holder that leaves, or says the time is up.
+async fn acquire_waits_then_gives_up(pool: &Pool) {
+    let cache = fresh(pool, "rustango_cache_acquire").await;
+    let ttl = Duration::from_secs(60);
+    let (one, two) = (
+        DistributedLock::new(Arc::new(cache.clone())),
+        DistributedLock::new(Arc::new(cache.clone())),
+    );
+    let held = one.try_acquire("job", ttl).await.expect("free");
+    let r = two.acquire("job", ttl, Duration::from_millis(300)).await;
+    assert!(matches!(r, Err(AcquireError::TimedOut)));
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        held.release().await;
+    });
+    let got = two.acquire("job", ttl, Duration::from_secs(30)).await;
+    got.expect("the freed lock").release().await;
+    let _ = cache.drop_table().await;
+}
+
+/// A wait in a block holds its transaction open, whatever cache the lock uses.
+async fn acquire_in_a_block_is_refused(pool: &Pool) {
+    let memory: BoxedCache = Arc::new(rustango::cache::InMemoryCache::new());
+    let lock = DistributedLock::new(memory);
+    let r: Result<(), ExecError> = atomic(pool, |_tx| {
+        Box::pin(async move {
+            let ttl = Duration::from_secs(60);
+            let r = lock.acquire("job", ttl, ttl).await;
+            assert!(matches!(r, Err(AcquireError::Refused(_))));
+            Ok(())
+        })
+    })
+    .await;
+    r.unwrap();
+}
+
 tri_dialect_test! {
     setup: noop,
     scenarios: [
         compare_rules_match_every_backend,
         delete_if_is_one_step,
         a_block_on_the_cache_pool,
+        acquire_waits_then_gives_up,
+        acquire_in_a_block_is_refused,
     ],
 }

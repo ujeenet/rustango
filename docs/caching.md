@@ -32,6 +32,7 @@ JSON helpers. Swap the backend without touching a single call site.
 - [Swapping backends](#swapping-backends)
 - [Feature flags](#feature-flags)
 - [Caching under multi-tenancy](#caching-under-multi-tenancy)
+- [Sharing work between pods](#sharing-work-between-pods)
 - [Caching whole pages](#caching-whole-pages)
 - [Reference](#reference)
 - [See also](#see-also)
@@ -372,6 +373,45 @@ delete the old tenant's keys, call
 `rustango::tenancy::decommission::clear_on_purge(cache)` at boot for each cache
 that holds them. The purge deletes every area there
 (`CacheScope::for_tenant(cache, &tenant).purge()` does the same by hand).
+
+---
+
+## Sharing work between pods
+
+A *pod* is one running copy of your app. These tools let several pods work
+together. Use Redis or `DatabaseCache` for them: a memory cache is seen by one
+pod only.
+
+### Wait for a lock
+
+A *lock* lets one pod at a time do a job. `try_acquire` asks once and gives up.
+`acquire(name, ttl, wait)` asks again and again, for as long as you allow:
+
+```rust
+use rustango::cache::distributed_lock::{AcquireError, DistributedLock};
+
+let lock = DistributedLock::new(cache.clone());
+// The lock lives for one minute; wait for it for at most ten seconds.
+match lock.acquire("import", Duration::from_secs(60), Duration::from_secs(10)).await {
+    Ok(guard) => {
+        run_import().await;
+        guard.release().await;
+    }
+    Err(AcquireError::TimedOut) => println!("another pod is still importing"),
+    Err(e) => return Err(e.into()),
+}
+```
+
+The pause between two tries grows from about 50 ms to one second and is a bit
+random, so waiting pods do not all knock at the same moment.
+
+| Error | What it means |
+|---|---|
+| `TimedOut` | Somebody else held the lock the whole time. |
+| `Refused` | You asked inside an `atomic` block. A wait there would keep the database transaction open. Take the lock first, then open the block. |
+| `Cache` | The cache did not answer, so nobody knows who has the lock. |
+
+The lock is not extended while you work. Pick a `ttl` longer than the job.
 
 ---
 

@@ -34,6 +34,7 @@ seule la configuration change.
 - [Changer de backend](#changer-de-backend)
 - [Feature flags](#feature-flags)
 - [La mise en cache en multi-tenancy](#la-mise-en-cache-en-multi-tenancy)
+- [Partager le travail entre pods](#partager-le-travail-entre-pods)
 - [Mettre en cache des pages entières](#mettre-en-cache-des-pages-entières)
 - [Référence](#référence)
 - [Voir aussi](#voir-aussi)
@@ -393,6 +394,47 @@ Le slug d'un tenant purgé peut être réutilisé par un nouveau tenant. Pour qu
 `rustango::tenancy::decommission::clear_on_purge(cache)` au démarrage pour
 chaque cache qui les contient. La purge y supprime toutes les zones
 (`CacheScope::for_tenant(cache, &tenant).purge()` fait de même à la main).
+
+---
+
+## Partager le travail entre pods
+
+Un *pod* est une copie de votre app en cours d'exécution. Ces outils font
+travailler plusieurs pods ensemble. Utilisez Redis ou `DatabaseCache` : un cache
+en mémoire n'est vu que par un seul pod.
+
+### Attendre un verrou
+
+Un *verrou* (lock) laisse un seul pod à la fois faire une tâche. `try_acquire`
+demande une fois, puis abandonne. `acquire(name, ttl, wait)` redemande, aussi
+longtemps que vous le permettez :
+
+```rust
+use rustango::cache::distributed_lock::{AcquireError, DistributedLock};
+
+let lock = DistributedLock::new(cache.clone());
+// Le verrou vit une minute ; on l'attend dix secondes au plus.
+match lock.acquire("import", Duration::from_secs(60), Duration::from_secs(10)).await {
+    Ok(guard) => {
+        run_import().await;
+        guard.release().await;
+    }
+    Err(AcquireError::TimedOut) => println!("un autre pod importe encore"),
+    Err(e) => return Err(e.into()),
+}
+```
+
+La pause entre deux essais passe d'environ 50 ms à une seconde, avec un peu de
+hasard. Ainsi, les pods qui attendent ne frappent pas tous au même moment.
+
+| Erreur | Ce qu'elle veut dire |
+|---|---|
+| `TimedOut` | Quelqu'un d'autre a gardé le verrou tout ce temps. |
+| `Refused` | Vous avez demandé dans un bloc `atomic`. Attendre là garderait la transaction ouverte. Prenez d'abord le verrou, puis ouvrez le bloc. |
+| `Cache` | Le cache n'a pas répondu : personne ne sait qui a le verrou. |
+
+Le verrou n'est pas prolongé pendant le travail. Choisissez un `ttl` plus long
+que la tâche.
 
 ---
 
