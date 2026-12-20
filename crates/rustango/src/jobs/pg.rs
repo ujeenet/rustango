@@ -639,6 +639,12 @@ impl PgJobQueue {
         )
     }
 
+    /// The database this queue stores its jobs in.
+    #[must_use]
+    pub fn pool(&self) -> &Pool {
+        &self.pool
+    }
+
     /// Build a queue from a [`crate::sql::Pool`] with `worker_count`
     /// worker tasks. Call [`Self::start`] to spawn them.
     #[must_use]

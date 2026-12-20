@@ -1,0 +1,96 @@
+//! The migrations the crate ships: in step with its models, and good for a
+//! running clock on a database that has only them.
+
+#![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+
+mod common;
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::{at, epoch, jobs, Ping};
+use rustango::jobs::{DatabaseJobQueue, Job as _, JobRegistry as _};
+use rustango::manage::migrate::run_with_writer;
+use rustango::sql::Pool;
+use rustango::testkit::matrix::{Backend, ScratchDb};
+use rustango_schedules::{sync_migrations, Draft, Home, Schedule, Schedules, Tick};
+
+async fn dbmigrate(pool: &Pool, dir: &Path, args: &[&str]) -> Result<String, String> {
+    let args = ["dbmigrate"].iter().chain(args).map(|a| (*a).to_owned());
+    let mut out = Vec::new();
+    let done = run_with_writer(pool, dir, args, &mut out).await;
+    let out = String::from_utf8_lossy(&out).into_owned();
+    done.map(|()| out.clone())
+        .map_err(|e| format!("{e}\n{out}"))
+}
+
+/// A changed model needs a new migration, made with `examples/manage.rs`.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn the_shipped_files_match_the_models() {
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations_v2/migrations");
+    dbmigrate(&pool, &dir, &["make", "--check", "--app", "sched"])
+        .await
+        .unwrap();
+}
+
+/// Sync into a fresh project, migrate, and run a clock.
+async fn a_synced_project_migrates_and_runs(pool: &Pool) {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path().join("migrations");
+    let first = sync_migrations(&dir).unwrap();
+    assert!(!first.written.is_empty() && !first.marker_only, "{first:?}");
+    assert!(
+        sync_migrations(&dir).unwrap().written.is_empty(),
+        "in place"
+    );
+    dbmigrate(pool, &dir, &["apply"]).await.unwrap();
+
+    DatabaseJobQueue::ensure_table(pool).await.unwrap();
+    let queue = DatabaseJobQueue::new(pool.clone());
+    queue.register::<Ping>().await;
+    let s = Schedules::new().task::<Ping>();
+    s.install(&queue).await.unwrap();
+    let home = Home::from(Arc::new(queue));
+    let hourly = Schedule::every(Duration::from_secs(3600));
+    let draft = Draft::new("hourly", Ping::NAME, r#"{"n":1}"#, hourly);
+    let now = at("2026-01-01T00:30:00Z");
+    s.create(&home, draft, now).await.unwrap();
+    let due = at("2026-01-01T01:00:00Z");
+    let ran = s.clock(&home, epoch(pool).await, due).await.unwrap();
+    assert!(matches!(ran, Tick::Ran { started: 1, .. }), "{ran:?}");
+    assert_eq!(jobs(pool, Ping::NAME).await, 1);
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_synced_project_migrates_and_runs_on_sqlite() {
+    let file = tempfile::tempdir().unwrap();
+    let url = format!("sqlite:{}?mode=rwc", file.path().join("app.db").display());
+    a_synced_project_migrates_and_runs(&Pool::connect(&url).await.unwrap()).await;
+}
+
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+async fn on_a_server(backend: Backend) {
+    let Some(url) = backend.admin_url("a_synced_project_migrates_and_runs") else {
+        return;
+    };
+    let db = ScratchDb::create(&url, "sched_chain").await;
+    let pool = Pool::connect(db.url()).await.unwrap();
+    a_synced_project_migrates_and_runs(&pool).await;
+    pool.close().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_synced_project_migrates_and_runs_on_postgres() {
+    on_a_server(Backend::Postgres).await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn a_synced_project_migrates_and_runs_on_mysql() {
+    on_a_server(Backend::MySql).await;
+}

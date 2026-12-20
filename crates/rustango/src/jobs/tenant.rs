@@ -659,6 +659,18 @@ impl TenantQueue {
         }
     }
 
+    /// The database this queue stores its jobs in.
+    #[must_use]
+    pub fn pool(&self) -> &Pool {
+        &self.pool
+    }
+
+    /// The tenant its jobs run for; `None` when it was not resolved.
+    #[must_use]
+    pub fn tenant(&self) -> Option<&TenantSlug> {
+        self.tenant.as_ref()
+    }
+
     fn shape(&self) -> TableShape {
         let id = self.tenant.as_ref().map_or(0, |t| t.org_id);
         self.shared.shape(id, &self.pool)

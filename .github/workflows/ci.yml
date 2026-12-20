@@ -1215,6 +1215,12 @@ jobs:
             run: cargo check --workspace --all-features --all-targets
           - name: default
             run: cargo check -p rustango --all-targets
+          - name: schedules
+            run: >-
+              cargo check -p rustango-schedules --features sqlite --all-targets &&
+              cargo check -p rustango-schedules --features postgres --all-targets &&
+              cargo check -p rustango-schedules --features mysql --all-targets &&
+              cargo check -p rustango-schedules --features sqlite,tenancy --all-targets
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
@@ -1738,6 +1744,7 @@ jobs:
           binary(=jobs_worker_survives_tri) |
           binary(=jobs_clock_chain_tri) |
           binary(=jobs_tenant_tri) |
+          binary(=schedules_engine_tri) |
           binary(=cli_jobs_tri) |
           binary(=cli_workers_tri) |
           binary(=jobs_sealed_tri) |
@@ -1947,6 +1954,8 @@ jobs:
           --extract-to ${{ github.workspace }} --extract-overwrite
           --partition count:${{ matrix.partition }}/3
           -E 'binary(=server_tenant_tri) |
+          binary(=schedules_chain_tri) |
+          binary(=schedules_tenants_tri) |
           binary(=tenant_database_tri) |
           binary(=tenant_provision_tri) |
           binary(=schema_alias_mysql_live) |
