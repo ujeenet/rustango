@@ -796,8 +796,11 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
         .map(|c| format!(" AND {c} IS NULL"))
         .collect();
     let lock = d.update_lock_suffix().unwrap_or("");
+    // Locked by primary key only: a lock taken through the `job_id` index
+    // deadlocks a purge on MySQL, which locks the row before its index entries.
     let read = format!(
-        "SELECT id, attempts, {max}, name, {queue}, {unique}, {payload}, error FROM {DEAD}{filter}{empty}{lock}",
+        "SELECT id, attempts, {max}, name, {queue}, {unique}, {payload}, error FROM {DEAD} WHERE id = {p1}{empty}{lock}",
+        p1 = d.placeholder(1),
         max = shape.col_or_null(d, JobsView::Dead, "max_attempts", FieldType::I32),
         queue = shape.col_or_null(d, JobsView::Dead, "queue_name", FieldType::String),
         unique = shape.col_or_null(d, JobsView::Dead, "unique_key", FieldType::String),
@@ -852,13 +855,16 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
                 String,
                 String,
             );
-            let rows: Vec<Dead> =
-                crate::sql::raw_query_tx(&read, key_binds.clone(), &mut tx).await?;
+            let there: Vec<(i64,)> = crate::sql::raw_query_tx(&check, key_binds, &mut tx).await?;
+            let rows: Vec<Dead> = match there.first() {
+                Some(&(id,)) => {
+                    crate::sql::raw_query_tx(&read, vec![SqlValue::I64(id)], &mut tx).await?
+                }
+                None => Vec::new(),
+            };
             let Some((dead_id, attempts, max, name, queue, unique, payload, error)) =
                 rows.into_iter().next()
             else {
-                let there: Vec<(i64,)> =
-                    crate::sql::raw_query_tx(&check, key_binds, &mut tx).await?;
                 return Ok(match (there.is_empty(), stranded.first()) {
                     (false, Some(col)) => Retried::Stranded(col),
                     _ => Retried::Gone,
