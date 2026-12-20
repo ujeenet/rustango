@@ -131,7 +131,7 @@ thread_local! {
 }
 
 /// Payloads this test thread opened.
-#[cfg(test)]
+#[cfg(all(test, feature = "admin"))]
 pub(crate) fn opened_here() -> usize {
     OPENED.with(std::cell::Cell::get)
 }
