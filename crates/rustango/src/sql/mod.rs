@@ -149,12 +149,12 @@ pub use vector::Vector;
 #[cfg(any(
     all(feature = "signals", feature = "sso"),
     feature = "jobs-postgres",
-    feature = "mcp"
+    feature = "cache"
 ))]
 pub(crate) use executor::after_commit_on;
 #[cfg(feature = "_axum")]
 pub(crate) use executor::atomic_request;
-#[cfg(any(feature = "jobs", all(feature = "admin", feature = "cache")))]
+#[cfg(any(feature = "jobs", feature = "cache"))]
 pub(crate) use executor::in_any_block;
 #[cfg(feature = "tenancy")]
 pub(crate) use executor::insert_or_ignore_tx;

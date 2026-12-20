@@ -1736,7 +1736,7 @@ where
 #[cfg(any(
     all(feature = "signals", feature = "sso"),
     feature = "jobs-postgres",
-    feature = "mcp"
+    feature = "cache"
 ))]
 pub(crate) fn after_commit_on<F>(pool: &Pool, f: F)
 where
