@@ -532,7 +532,9 @@ impl Cli {
     ///
     /// With [`Cli::tenancy`], `--tenant <slug>` is taken out of the
     /// arguments and opens that tenant's pool
-    /// ([`CommandContext::tenant_pool`]).
+    /// ([`CommandContext::tenant_pool`]). `--all-tenants` calls the handler
+    /// once per active tenant, one at a time: a failure does not stop the
+    /// others, and the run's error names every tenant that failed.
     #[must_use]
     pub fn command<F, Fut>(mut self, name: &str, about: &str, handler: F) -> Self
     where

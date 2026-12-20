@@ -2008,6 +2008,39 @@ Le handler reçoit un `CommandContext` et les arguments après le verbe :
 cargo run -- reset-link --tenant acme alice
 ```
 
+#### Une commande, tous les tenants
+
+`--all-tenants` exécute la commande pour chaque tenant actif, l'un après
+l'autre. Pensez à un facteur avec une lettre pour chaque maison : votre handler
+est appelé une fois par tenant, et chaque appel trouve son tenant dans
+`ctx.tenant()` et `ctx.tenant_pool()`. Vous écrivez le handler une seule fois,
+sans boucle.
+
+```bash
+cargo run -- reset-link --tenant acme alice     # one tenant
+cargo run -- reset-link --all-tenants alice     # every active tenant
+```
+
+Un tenant qui échoue n'arrête pas les autres. À la fin, la commande échoue
+(code de sortie 1) et nomme chaque tenant en échec avec la raison :
+
+```text
+reset-link failed for 1 of 3 tenant(s):
+  globex: sweep failed: no user alice
+```
+
+| Vous tapez | Ce qui se passe |
+|---|---|
+| `--tenant acme` | S'exécute une fois, sur `acme` |
+| `--all-tenants` | S'exécute une fois par tenant actif ; les inactifs sont laissés de côté |
+| aucun des deux | S'exécute une fois ; `ctx.tenant()` vaut `None` |
+| les deux | Refusé : `--tenant and --all-tenants: pick one` |
+
+rustango n'écrit aucune ligne par tenant : votre sortie reste propre pour les
+scripts. Affichez vous-même le slug de `ctx.tenant()` si vous le voulez. Les
+deux options demandent `Cli::tenancy()` ; sans lui elles restent dans les
+arguments.
+
 Un nom qui entre en conflit avec un verbe intégré, ou enregistré deux
 fois, fait échouer `Cli::run` au démarrage avec les deux noms dans l'erreur.
 

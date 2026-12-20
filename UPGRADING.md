@@ -175,6 +175,10 @@ untouched.
       /* .. */
   }
   ```
+- **`--all-tenants` is now a framework flag.** With `Cli::tenancy()` it comes
+  out of an app command's arguments and runs the command once per active
+  tenant. If your command reads `--all-tenants` itself, drop that loop or
+  rename your flag.
 
 ## 0.97.2
 

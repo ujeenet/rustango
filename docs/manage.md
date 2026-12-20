@@ -1906,6 +1906,37 @@ The handler gets a `CommandContext` and the arguments after the verb:
 cargo run -- reset-link --tenant acme alice
 ```
 
+#### One command, every tenant
+
+`--all-tenants` runs the command for every active tenant, one after the
+other. Think of a postman with one letter for each house: your handler is
+called once per tenant, and each call gets that tenant in `ctx.tenant()` and
+`ctx.tenant_pool()`. You write the handler once; it does not loop.
+
+```bash
+cargo run -- reset-link --tenant acme alice     # one tenant
+cargo run -- reset-link --all-tenants alice     # every active tenant
+```
+
+A tenant that fails does not stop the others. At the end the command fails
+(exit code 1) and lists each failed tenant with its reason:
+
+```text
+reset-link failed for 1 of 3 tenant(s):
+  globex: sweep failed: no user alice
+```
+
+| You type | What happens |
+|---|---|
+| `--tenant acme` | Runs once, on `acme` |
+| `--all-tenants` | Runs once per active tenant; inactive ones are left out |
+| neither flag | Runs once; `ctx.tenant()` is `None` |
+| both flags | Refused: `--tenant and --all-tenants: pick one` |
+
+rustango prints no line per tenant, so your output stays clean for scripts.
+Print `ctx.tenant()`'s slug yourself when you want it. Both flags need
+`Cli::tenancy()`; without it they stay in the arguments.
+
 A name that clashes with a built-in verb, or one registered twice, makes
 `Cli::run` fail at startup with both names in the error.
 
