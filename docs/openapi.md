@@ -155,6 +155,9 @@ PATCH, DELETE), and it stays in sync with the ViewSet's configuration:
   malformed pk.
 - **Gates** → `403` (and `401` with `tenancy`) on an action with permission
   codenames, and `429` with `Retry-After` on an action with a throttle.
+- **A serializer per action** → list rows reference `<Name>List` when the list has
+  its own serializer, everything else `<Name>`. `vs.openapi_schemas("Post")` gives
+  the names with their schemas; pass each to `add_schema`.
 - **Envelope** → `.envelope(..)` is described on every success response: the
   body under its key, each constant as an `enum` of one value.
 - **List params** → `.page_size_param(name)` is listed under its new name;

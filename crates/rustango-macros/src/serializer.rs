@@ -1010,7 +1010,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
                 quote! {
                     .property(
                         #name_lit,
-                        <#ty as #root::__rt::openapi::OpenApiSchema>::openapi_schema()
+                        (&#root::__rt::openapi::SchemaOf::<#ty>::NEW).field_schema()
                             #limits_call
                             #nullable_call,
                     )
@@ -1029,9 +1029,11 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             quote! {
                 impl #root::__rt::openapi::OpenApiSchema for #struct_name {
                     fn openapi_schema() -> #root::__rt::openapi::Schema {
+                        #[allow(unused_imports)]
+                        use #root::__rt::openapi::{FromSchema as _, FromTextEnum as _};
                         #root::__rt::openapi::Schema::object()
                             #( #property_calls )*
-                            .required([ #( #required_lits ),* ])
+                            .required::<_, &str>([ #( #required_lits ),* ])
                     }
                 }
             }
@@ -1218,6 +1220,68 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             }
         }
     };
+    let is_shown = |fi: &&FieldInfo| !fi.attrs.write_only && !fi.serde.skip_ser;
+    let source_of = |fi: &FieldInfo| {
+        fi.attrs
+            .source
+            .clone()
+            .unwrap_or_else(|| ident_name(&fi.ident))
+    };
+    // A `method` may read any loaded FK, so then no join is known unused.
+    let joined_fields = if fields_info.iter().any(|fi| fi.attrs.method.is_some()) {
+        quote! {}
+    } else {
+        let sources = fields_info
+            .iter()
+            .filter(|fi| fi.attrs.nested || fi.attrs.slug.is_some())
+            .map(source_of);
+        quote! {
+            fn joined_fields() -> ::core::option::Option<&'static [&'static str]> {
+                ::core::option::Option::Some(&[ #( #sources ),* ])
+            }
+        }
+    };
+    // A computed field has no column: `fn` cannot be a field's name.
+    let field_guards = fields_info
+        .iter()
+        .filter(|fi| !fi.attrs.skip)
+        .filter_map(|fi| {
+            let (shown, written) = (is_shown(&fi), is_writable(&fi));
+            if !shown && !written {
+                return None;
+            }
+            let column = match &fi.attrs.method {
+                Some(_) => format!("fn {}", ident_name(&fi.ident)),
+                None => source_of(fi),
+            };
+            let perm = match &fi.attrs.requires_perm {
+                Some(p) => quote!(::core::option::Option::Some(#p)),
+                None => quote!(::core::option::Option::None),
+            };
+            let child = (shown && (fi.attrs.nested || fi.attrs.many.is_some())).then(|| {
+                let ty = &fi.ty;
+                quote!(__out.child::<<#ty as #root::__rt::serializer::RenderIn>::Ser>();)
+            });
+            Some(quote! {
+                __out.field(#column, #perm, (#shown, #written));
+                #child
+            })
+        });
+    let field_guards = quote! {
+        fn field_guards(__out: &mut #root::__rt::serializer::FieldGuards) {
+            #( #field_guards )*
+        }
+    };
+    #[cfg(feature = "openapi")]
+    let shape = quote! {
+        fn shape() -> ::core::option::Option<#root::__rt::openapi::Schema> {
+            ::core::option::Option::Some(
+                <Self as #root::__rt::openapi::OpenApiSchema>::openapi_schema(),
+            )
+        }
+    };
+    #[cfg(not(feature = "openapi"))]
+    let shape = quote! {};
     // The trait defaults fit a serializer that neither reads the caller
     // nor holds a serializer that might.
     let has_children = fields_info
@@ -1269,6 +1333,12 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             #has_strict_nested
 
             #write_perms
+
+            #joined_fields
+
+            #field_guards
+
+            #shape
 
             fn related_tables() -> ::std::vec::Vec<(&'static str, &'static str)> {
                 ::std::vec![ #( #related_tables ),* ]

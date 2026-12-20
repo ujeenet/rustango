@@ -484,6 +484,47 @@ lista vacía en `many`). Una tabla relacionada con hook `"view"` hace fallar el
 montaje, salvo con `skip_object_permissions()`. Los campos no cargados también
 usan su valor por defecto; uno `nested(strict)` se renderiza `null`.
 
+### Un serializador por acción
+
+Una lista suele necesitar menos que una página de detalle: el menú muestra el nombre
+de un plato, la receta lo muestra todo. Da a cada acción su propio serializador:
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostRow { pub id: i64, pub title: String }            // el menú
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostFull { pub id: i64, pub title: String, pub body: String } // la receta
+
+ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
+    .serializer::<PostFull>()       // toda acción sin el suyo
+    .list_serializer::<PostRow>()   // solo la lista
+    .tenant_router("/api/posts");
+```
+
+```text
+GET /api/posts      { "count": 1, …, "results": [ { "id": 1, "title": "Hi" } ] }
+GET /api/posts/1    { "id": 1, "title": "Hi", "body": "Long text" }
+```
+
+- `list_serializer`, `retrieve_serializer`, `create_serializer` y
+  `update_serializer` sirven para una acción cada uno; `update` es PUT y PATCH.
+  `serializer` cubre las acciones que no nombraste. Si el router sirve una acción sin
+  ningún serializador mientras otra tiene uno, hay un panic al arrancar.
+- **La respuesta a una escritura usa el serializador `retrieve`**: el cliente ve el
+  mismo objeto tras guardar que tras un `GET`.
+- `?ordering=` y los cursores usan el serializador de la lista: solo lo que la lista
+  muestra puede ordenarla.
+- Una lista carga solo las relaciones que muestra su propio serializador. Con un campo
+  `method` conserva todos los joins de `select_related`, porque el método puede leer
+  cualquiera de ellos.
+- Si un serializador pone `requires_perm` en una columna, todos los que muestran o
+  escriben esa columna lo necesitan también. Si no, hay un panic al arrancar: de nada
+  sirve cerrar una puerta con llave si la otra está abierta.
+- `#[derive(ViewSet)]` tiene un solo serializador; para uno por acción, usa el builder.
+
 ### Renderizar para quien llama
 
 Las filas se renderizan con `from_model_in` / `to_value_in` y un
@@ -512,6 +553,28 @@ Sin el codename, un create, update o partial update que envía un campo
 serializador usa el contexto.
 
 `requires_perm` y `context` necesitan la feature `tenancy`, como los codenames de arriba: sin ella el llamante es `None`, así que un campo `requires_perm` siempre está oculto y una escritura que lo envía siempre es `403`, incluso para un superusuario.
+
+**Leer la petición.** Un método `context` también puede leer la petición:
+
+```rust
+fn title(p: &Post, ctx: &SerializerContext) -> String {
+    match ctx.header("accept-language") {
+        Some("fr") => p.title_fr.clone(),
+        _ => p.title.clone(),
+    }
+}
+```
+
+| Método | Da |
+|---|---|
+| `ctx.header("accept-language")` | una cabecera; siempre `None` para `Authorization`, `Proxy-Authorization` y `Cookie`, que guardan secretos |
+| `ctx.query("expand")` | un valor de `?expand=…`, decodificado (en `QUERY`, de su cuerpo) |
+| `ctx.extension::<T>()` | un valor que tu middleware puso en la petición |
+
+La query es texto escrito por un cliente: compruébalo antes de fiarte. Imprimir el
+contexto con `{:?}` muestra solo el id del usuario y la marca de superusuario. En tu
+propio handler o en una prueba unitaria, `SerializerContext::with_request(&parts)`
+añade la petición.
 
 ### Entrada — las peticiones se validan y filtran
 
@@ -673,6 +736,7 @@ que las respuestas muestran y los bodies pueden escribir. Cada otro método devu
 | Método | Propósito |
 |---|---|
 | `serializer::<S>()` | Conecta un serializador para salida + entrada tipadas (tri-dialecto). |
+| `list_serializer::<S>()` / `retrieve_serializer` / `create_serializer` / `update_serializer` | Otro serializador para esa acción ([ejemplo](#un-serializador-por-acción)). |
 | `select_related(&["author"])` | Une las filas FK para campos `nested` / `slug`. |
 | `prefetch_related(&["tags"])` / `prefetch_related_filtered("tags", qs)` | Carga los campos `many`, una consulta por relación. |
 | `filter_fields(&["…"])` | Habilita el filtrado `?field=value`. |
@@ -683,6 +747,7 @@ que las respuestas muestran y los bodies pueden escribir. Cada otro método devu
 | `max_page_size(n)` | Sube o baja el propio tope del cliente (100 por defecto). |
 | `envelope(Envelope::new("data").field("status", "success"))` | Pone cada cuerpo de éxito dentro de un objeto exterior ([ejemplo](#mantener-la-forma-json-que-tus-clientes-conocen)). |
 | `page_size_param("per_page")` | Renombra la clave de consulta `?page_size=`. |
+| `unpaged(max_rows)` | Envía todas las filas de una vez, como mucho `max_rows`; más es un `400` ([ejemplo](#una-lista-corta-sin-páginas)). |
 | `max_offset(n)` | Fila más profunda para `?offset=` / `?page=`; por encima un 400 (10 000 por defecto, `0` lo quita). |
 | `count(false)` | Omite el `COUNT(*)`; `count` es entonces `null`. |
 | `pk_param(name)` | Renombra el parámetro de ruta de las rutas de detalle (`pk_param_name()` lo lee). |
@@ -851,6 +916,29 @@ let links = page_number_links("/api/posts", 2, 10, 137).page_size_param("per_pag
 // links.next == Some("/api/posts?page=3&per_page=10")
 ```
 
+### Una lista corta sin páginas
+
+Algunas tablas son cortas y lo seguirán siendo: países, monedas, ajustes. El cliente
+las quiere de una vez. `unpaged(max_rows)` envía todas las filas:
+
+```rust
+ViewSet::for_model(Country::SCHEMA, &["id", "name"])
+    .read_only()
+    .unpaged(300)
+    .router("/api/countries", pool.clone())
+```
+
+```text
+GET /api/countries
+{ "count": 249, "results": [ … ] }
+```
+
+- `max_rows` es un límite de seguridad, de 1 a 10 000. Si coinciden más filas, la
+  respuesta es un `400` que lo dice. Nunca recibes una lista incompleta sin aviso.
+- Los filtros, `?search=` y `?ordering=` funcionan; `?page=` y `?page_size=` no hacen nada.
+- `count` es el número de filas enviadas, así que no hay una consulta `COUNT(*)` extra.
+- Con paginación por cursor o limit/offset hay un panic al arrancar: elige una.
+
 ### Paginar a mano
 
 Un endpoint escrito a mano o una lista HTML pueden usar los mismos helpers que el ViewSet. `Paginator` solo conoce números, nunca filas: le das el número de filas y el tamaño de página, y ejecutas la consulta tú con el `limit` y el `offset` que calcula. Un número de página demasiado pequeño o grande se acota, así que un `?page=` malo nunca da error.
@@ -929,6 +1017,38 @@ forma que envían tus propios handlers:
   datos oculta el texto del driver.
 - Un `5xx` nunca lleva la causa salvo que `RUSTANGO_DISCLOSE_ERRORS` esté
   definida. Se registra en el log; `message` es genérico.
+
+**Otra forma para los errores.** Los clientes antiguos pueden esperar su propio
+cuerpo de error. Da al router un formato de error, una función pequeña que escribe el
+cuerpo:
+
+```rust
+use axum::response::{IntoResponse, Response};
+use rustango::http::api_errors::ApiError;
+use rustango::http::error_format::{ErrorContext, ErrorFormat, ErrorFormatRouterExt, ErrorRenderer};
+
+struct OldShape;
+
+impl ErrorRenderer for OldShape {
+    fn render(&self, err: &ApiError, _: &ErrorContext<'_>) -> Response {
+        axum::Json(serde_json::json!({
+            "ok": false, "reason": err.message(), "fields": err.details(),
+        }))
+        .into_response()
+    }
+}
+
+let app = posts.router("/api/posts", pool.clone()).error_format(ErrorFormat::custom(OldShape));
+```
+
+```text
+POST /api/posts {"title": "ab"}
+422 { "ok": false, "reason": "invalid input", "fields": { "title": ["…"] } }
+```
+
+Escribe cada rechazo: un cuerpo inválido, un permiso que falta, un `404`. El estado y
+las cabeceras como `Retry-After` se mantienen. Consulta los
+[formatos de error](api-conventions.md).
 
 ---
 

@@ -37,7 +37,7 @@ zu leiten.
 - [Schnellstart](#schnellstart) · [Der `ModelSerializer`-Trait](#der-modelserializer-trait)
 - [Feldattribute](#feldattribute) — die vollständige Referenz
 - [Berechnete Felder](#berechnete-felder) · [Verschachtelte Serializer](#verschachtelte-serializer) · [Sammlungen](#sammlungen-many) · [Slug-Felder](#slug-related-felder)
-- [Validierung](#validierung) · [Unique-together-Validierung](#unique-together-validierung)
+- [Validierung](#validierung) · [Enum-Felder](#enum-felder) · [Unique-together-Validierung](#unique-together-validierung)
 - [Hyperlink-Ausgabe](#hyperlink-ausgabe) · [Listen serialisieren](#listen-serialisieren)
 - [Einen Serializer mit einem ViewSet verwenden](#einen-serializer-mit-einem-viewset-verwenden) · [Validierung in einem eigenen Handler](#validierung-in-einem-eigenen-handler)
 - [OpenAPI](#openapi-schemata) · [Scaffolding](#scaffolding) · [Schlüssel umbenennen](#schlüssel-mit-serde-umbenennen-und-verstecken) · [Feinheiten & Grenzen](#feinheiten-und-aktuelle-grenzen)
@@ -185,6 +185,37 @@ impl PostSerializer {
 ```
 
 Berechnete Felder sind ausgabeseitig (ausgeschlossen aus `writable_fields()`).
+
+---
+
+## Enum-Felder
+
+Ein Enum ist eine feste Liste von Möglichkeiten, wie die Größen S, M und L. Ein
+Modellfeld, das als [`TextEnum`](models.md) gespeichert wird, kommt unverändert in den
+Serializer:
+
+```rust
+#[derive(rustango::TextEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[text_enum(rename_all = "snake_case")]
+pub enum Status { #[default] Draft, OnAir }
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostOut {
+    pub title: String,
+    pub status: Status, // "draft" / "on_air"
+}
+```
+
+```text
+POST /api/posts {"title": "Hi", "status": "burnt"}
+422 { "error": "validation_failed", "details": { "status": ["…"] }, … }
+```
+
+Im JSON steht der gespeicherte Name. Ein Name, der nicht in der Liste ist, gibt einen
+`422`, der das Feld nennt, und das [OpenAPI](openapi.md)-Dokument listet die erlaubten
+Namen. Willst du das Enum selbst beschreiben, implementiere `OpenApiSchema`; dann gilt
+deine Beschreibung.
 
 ---
 
@@ -555,6 +586,8 @@ einzufügende Zeile aus.
 Zwei Dinge brauchen das Feature `tenancy`. `#[serializer(requires_perm = "codename")]` lässt das Feld aus der Ausgabe weg, außer der angemeldete Nutzer hält den Codenamen, und ein Schreibzugriff, der es sendet, ist ein `403`. `#[serializer(method = "fn", context)]` erhält einen `SerializerContext` mit dem Nutzer und seinen Codenamen. Beide lesen den Nutzer, den ein ViewSet aus dem Request nimmt; ohne `tenancy` gibt es ihn nicht, daher ist ein `requires_perm`-Feld immer verborgen und ein Schreibzugriff, der es sendet, immer `403`, auch für einen Superuser. `context` sieht ebenfalls keinen Nutzer. Nutze sie mit einem ViewSet auf `tenant_router` (siehe [ViewSets](viewsets.md)).
 
 Ein `nested`- oder `many`-Feld liest Relationen, die die Abfrage schon geladen hat: Füge `select_related` / `prefetch_related` am ViewSet hinzu (siehe [ViewSets](viewsets.md)); eine nicht geladene Relation wird als `null` oder leere Liste ausgegeben.
+
+Der Kontext liest auch die Anfrage: `ctx.header("accept-language")`, `ctx.query("expand")` und `ctx.extension::<T>()` (siehe [ViewSets](viewsets.md#für-den-aufrufer-rendern)).
 
 ---
 

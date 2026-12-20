@@ -137,6 +137,13 @@
 //! associated method. The generated `validate(&self)` collects every
 //! field's result into one `FormErrors`.
 
+mod guards;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+mod request;
+
+#[doc(hidden)]
+pub use guards::FieldGuards;
+
 use serde_json::Value;
 
 /// A relation field read by `#[serializer(nested)]` and `slug`. A nullable
@@ -214,14 +221,27 @@ where
     <R::Target as crate::core::Model>::SCHEMA.table
 }
 
-/// Who a serializer renders for: the caller and the codenames they hold.
-/// A ViewSet builds one per request; [`Self::anonymous`] holds nothing.
-#[derive(Clone, Debug, Default)]
+/// Who a serializer renders for: the caller, the codenames they hold and
+/// the request they sent. A ViewSet builds one per request;
+/// [`Self::anonymous`] holds nothing.
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct SerializerContext {
     user_id: Option<crate::core::UserId>,
     superuser: bool,
     codenames: Vec<String>,
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    request: Option<std::sync::Arc<request::RequestView>>,
+}
+
+/// The user and the superuser flag only: a request holds secrets.
+impl std::fmt::Debug for SerializerContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SerializerContext")
+            .field("user_id", &self.user_id)
+            .field("superuser", &self.superuser)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SerializerContext {
@@ -242,6 +262,7 @@ impl SerializerContext {
             user_id: Some(user_id),
             superuser: is_superuser,
             codenames: codenames.into_iter().map(Into::into).collect(),
+            ..Self::default()
         }
     }
 
@@ -487,6 +508,38 @@ pub trait ModelSerializer: serde::Serialize + Sized {
     #[doc(hidden)]
     fn write_perms() -> &'static [(&'static str, &'static str)] {
         &[]
+    }
+
+    /// The model fields whose FK a field reads, or `None` when a `method`
+    /// may read any: which `select_related` joins a ViewSet can leave out.
+    #[doc(hidden)]
+    fn joined_fields() -> Option<&'static [&'static str]> {
+        None
+    }
+
+    /// Add each field's column and codename to `out`. The macro writes this;
+    /// the default knows the plain fields only.
+    #[doc(hidden)]
+    fn field_guards(out: &mut FieldGuards) {
+        for column in Self::readable_source_fields() {
+            out.field(column, None, (true, false));
+        }
+        let locked = Self::write_perms();
+        for (name, column) in Self::writable_fields()
+            .iter()
+            .zip(Self::writable_source_fields())
+        {
+            let perm = locked.iter().find(|(n, _)| n == name).map(|(_, p)| *p);
+            out.field(column, perm, (false, true));
+        }
+    }
+
+    /// The JSON shape [`Self::to_value`] gives, for an OpenAPI document. The
+    /// macro writes this.
+    #[cfg(feature = "openapi")]
+    #[doc(hidden)]
+    fn shape() -> Option<crate::api::openapi::Schema> {
+        None
     }
 
     /// Fill the `many` field over `relation` from one query. The macro

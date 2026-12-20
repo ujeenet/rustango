@@ -108,8 +108,12 @@
 mod envelope;
 #[cfg(feature = "openapi")]
 mod openapi;
+mod serializers;
+mod unpaged;
 
 pub use envelope::Envelope;
+
+use serializers::{Bridged, Guarded, RenderPlan, RenderPlans, Serializers, Shape};
 
 use crate::auth::access::Need;
 use crate::fk_target::{self, narrow, FkTarget};
@@ -396,12 +400,27 @@ trait SerializerBridge: Send + Sync {
     #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
     fn uses_context(&self) -> bool;
 
-    /// The table `relation`'s `many` field renders, or why it cannot load.
+    /// The table `relation`'s `many` field renders, or why it cannot load;
+    /// `None` without such a field.
     fn prefetch_table(
         &self,
         relation: &str,
         children: Option<&(dyn std::any::Any + Send + Sync)>,
-    ) -> Result<&'static str, String>;
+    ) -> Option<Result<&'static str, String>>;
+
+    /// The FK fields a render reads; `None` when it may read any.
+    fn joined_fields(&self) -> Option<&'static [&'static str]>;
+
+    /// The codenames its shown, or else its written, columns need.
+    fn guarded(&self, shown: bool) -> Guarded;
+
+    /// The serializer's Rust type, which names its shape.
+    #[cfg_attr(not(feature = "openapi"), allow(dead_code))]
+    fn type_name(&self) -> &'static str;
+
+    /// The shape it renders.
+    #[cfg(feature = "openapi")]
+    fn shape(&self) -> Option<crate::api::openapi::Schema>;
 
     /// Validate a JSON request body: parse the writable fields, then
     /// call the serializer's `validate()` hook. `Err` carries
@@ -448,6 +467,15 @@ trait SerializerBridge: Send + Sync {
 struct Bridge<S>(PhantomData<S>);
 
 #[cfg(feature = "serializer")]
+fn bridge<S>() -> Bridged
+where
+    S: crate::api::serializer::ModelSerializer + Send + Sync + 'static,
+    S::Model: crate::sql::DecodeModel,
+{
+    Arc::new(Bridge::<S>(PhantomData))
+}
+
+#[cfg(feature = "serializer")]
 impl<S> SerializerBridge for Bridge<S>
 where
     S: crate::api::serializer::ModelSerializer + Send + Sync + 'static,
@@ -466,7 +494,7 @@ where
             let ctx = &related.ctx;
             let mut out: Vec<S> = models.iter().map(|m| S::from_model_in(m, ctx)).collect();
             let scope = |m: &'static ModelSchema| related.child_scope(m.table);
-            for p in &related.prefetch {
+            for (p, _) in &related.plan.prefetch {
                 let batch = PrefetchBatch::load(
                     (&models, &mut out),
                     &acq.pool,
@@ -499,13 +527,31 @@ where
         &self,
         relation: &str,
         children: Option<&(dyn std::any::Any + Send + Sync)>,
-    ) -> Result<&'static str, String> {
+    ) -> Option<Result<&'static str, String>> {
         use crate::api::serializer::{PrefetchBatch, PrefetchRun};
-        match S::prefetch_many(relation, PrefetchBatch::check(children)) {
-            Some(PrefetchRun::Checked(r)) => r,
-            Some(PrefetchRun::Load(_)) => Err("not a check".to_owned()),
-            None => Err("the serializer has no `many` field over it".to_owned()),
-        }
+        Some(
+            match S::prefetch_many(relation, PrefetchBatch::check(children))? {
+                PrefetchRun::Checked(r) => r,
+                PrefetchRun::Load(_) => Err("not a check".to_owned()),
+            },
+        )
+    }
+
+    fn joined_fields(&self) -> Option<&'static [&'static str]> {
+        S::joined_fields()
+    }
+
+    fn guarded(&self, shown: bool) -> Guarded {
+        crate::api::serializer::FieldGuards::of::<S>().guarded(shown)
+    }
+
+    fn type_name(&self) -> &'static str {
+        std::any::type_name::<S>()
+    }
+
+    #[cfg(feature = "openapi")]
+    fn shape(&self) -> Option<crate::api::openapi::Schema> {
+        S::shape()
     }
 
     fn validate_body(&self, body: &Value) -> Result<(), crate::forms::FormErrors> {
@@ -939,10 +985,9 @@ pub struct ViewSet {
     filter_json_paths: Vec<(String, crate::core::JsonAs)>,
     /// Per-action request throttles. Default: unthrottled.
     throttle: ViewSetThrottle,
-    /// When set, list / retrieve / create responses render each row
-    /// through this serializer bridge instead of the default
-    /// field-level projection. Wired via [`Self::serializer`].
-    serializer: Option<Arc<dyn SerializerBridge>>,
+    /// Read bodies and render rows instead of the default field-level
+    /// projection. Wired via [`Self::serializer`] and its per-action forms.
+    serializers: Serializers,
     /// Largest page a client may request via `?page_size=` / `?limit=`.
     /// Defaults to 100. See [`ViewSet::max_page_size`].
     max_page_size: usize,
@@ -950,6 +995,8 @@ pub struct ViewSet {
     page_size_param: String,
     /// The object around success bodies. See [`ViewSet::envelope`].
     envelope: Option<Envelope>,
+    /// Every row at once, up to this many. See [`ViewSet::unpaged`].
+    unpaged: Option<usize>,
     /// Deepest row a list may skip to. See [`ViewSet::max_offset`].
     max_offset: usize,
     /// Whether lists run `COUNT(*)`. See [`ViewSet::count`].
@@ -992,9 +1039,8 @@ struct Prefetch {
 #[derive(Default)]
 #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
 struct Related {
-    /// The `select_related` joins, each `ON` narrowed by its target's row scope.
-    joins: Vec<crate::core::Join>,
-    prefetch: Vec<Prefetch>,
+    /// The serializer and its joins, each `ON` narrowed by its target's row scope.
+    plan: RenderPlan,
     /// Queryset-scope filters per prefetched table; the child queryset
     /// applies the global scopes itself.
     child_scopes: Vec<(&'static str, Vec<WhereExpr>)>,
@@ -1007,8 +1053,8 @@ impl Related {
     #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
     fn load(&self, q: &SelectQuery) -> SelectQuery {
         let mut q = q.clone();
-        q.select_related = self.joins.iter().map(|j| j.alias).collect();
-        q.joins.extend(self.joins.iter().cloned());
+        q.select_related = self.plan.joins.iter().map(|j| j.alias).collect();
+        q.joins.extend(self.plan.joins.iter().cloned());
         q
     }
 
@@ -1074,10 +1120,11 @@ impl ViewSet {
             backend_params: Vec::new(),
             filter_json_paths: Vec::new(),
             throttle: ViewSetThrottle::default(),
-            serializer: None,
+            serializers: Serializers::default(),
             max_page_size: 100,
             page_size_param: crate::query::list_params::PAGE_SIZE_KEY.to_owned(),
             envelope: None,
+            unpaged: None,
             max_offset: DEFAULT_MAX_OFFSET,
             count: true,
             pk_param: "pk".to_owned(),
@@ -1123,7 +1170,7 @@ impl ViewSet {
         S: crate::api::serializer::ModelSerializer + Send + Sync + 'static,
         S::Model: crate::sql::DecodeModel,
     {
-        self.serializer = Some(Arc::new(Bridge::<S>(PhantomData)));
+        self.serializers.all = Some(bridge::<S>());
         self
     }
 
@@ -1869,7 +1916,9 @@ impl ViewSet {
         throttle_store: Arc<ThrottleStore>,
     ) -> Router {
         self.assert_cursor_is_rendered();
-        let prefetch_tables = self.assert_related_rows_are_unhooked();
+        self.assert_unpaged_alone();
+        self.assert_serializers_agree();
+        let plans = self.render_plans();
         self.assert_no_credential_fields();
         self.assert_page_size_param_is_free();
         let gates = self.action_gates();
@@ -1885,7 +1934,7 @@ impl ViewSet {
             pool_source,
             vs: self.clone(),
             throttle_store,
-            prefetch_tables,
+            plans,
         });
         let prefix = prefix.trim_end_matches('/').to_owned();
         let collection = prefix.clone();
@@ -1979,9 +2028,9 @@ struct ViewSetState {
     /// Process-local fixed-window throttle counters, keyed by
     /// `{table}:{action}:{tenant}:{client}` and shared across requests.
     throttle_store: Arc<ThrottleStore>,
-    /// The table of each `vs.prefetch` relation, resolved at mount.
+    /// What each shape loads, worked out at mount.
     #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
-    prefetch_tables: Vec<&'static str>,
+    plans: RenderPlans,
 }
 
 /// Distinct throttle keys kept before the store sweeps (#1999).
@@ -2187,21 +2236,21 @@ impl ViewSet {
             .collect()
     }
 
-    /// The fields a response shows: the field list, narrowed to what the
+    /// The fields a list shows: the field list, narrowed to what its
     /// serializer renders when one is set.
     fn rendered_fields(&self) -> Vec<&'static crate::core::FieldSchema> {
         let mut fields = self.effective_fields();
-        if let Some(bridge) = &self.serializer {
+        if let Some(bridge) = self.serializers.list() {
             let readable = bridge.readable_model_fields();
             fields.retain(|f| readable.contains(&f.name));
         }
         fields
     }
 
-    /// The JSON key a rendered row carries `model_field` under. `None`
+    /// The JSON key a list row carries `model_field` under. `None`
     /// when a derived serializer does not render it.
     fn rendered_key<'a>(&self, model_field: &'a str) -> Option<&'a str> {
-        let Some(bridge) = &self.serializer else {
+        let Some(bridge) = self.serializers.list() else {
             return Some(model_field);
         };
         let models = bridge.readable_model_fields();
@@ -2216,57 +2265,6 @@ impl ViewSet {
             .map(|(_, key)| *key)
     }
 
-    /// The tables of the related rows a render loads. Each must have no
-    /// "view" hook: it judges rows one by one, which a join or prefetch
-    /// skips. Scopes are fine: the loads apply them.
-    ///
-    /// # Panics
-    /// On a relation that cannot load, or a loaded table with a "view" hook.
-    fn assert_related_rows_are_unhooked(&self) -> Vec<&'static str> {
-        let Some(bridge) = &self.serializer else {
-            assert!(
-                self.related_joins.is_empty() && self.prefetch.is_empty(),
-                "ViewSet `{}`: select_related / prefetch_related fill serializer fields; \
-                 call .serializer::<S>() too",
-                self.schema.table
-            );
-            return Vec::new();
-        };
-        let mut loaded: Vec<(String, &'static str)> = self
-            .related_joins
-            .iter()
-            .map(|j| (j.alias.to_owned(), j.target.table))
-            .collect();
-        let mut prefetched = Vec::new();
-        for p in &self.prefetch {
-            let table = bridge
-                .prefetch_table(&p.relation, p.children.as_deref())
-                .unwrap_or_else(|e| {
-                    panic!(
-                        "ViewSet `{}`: prefetch_related(\"{}\"): {e}",
-                        self.schema.table, p.relation
-                    )
-                });
-            loaded.push((p.relation.clone(), table));
-            prefetched.push(table);
-        }
-        loaded.extend(
-            bridge
-                .related_tables()
-                .into_iter()
-                .map(|(f, t)| (f.to_owned(), t)),
-        );
-        for (field, table) in loaded {
-            assert!(
-                !self.hooks.any(table, "view"),
-                "ViewSet `{}`: `{field}` renders rows of `{table}`, which has a \"view\" hook \
-                 those rows would skip. Drop the field or call .skip_object_permissions()",
-                self.schema.table
-            );
-        }
-        prefetched
-    }
-
     /// No field list, nor the serializer, may name a credential column.
     fn assert_no_credential_fields(&self) {
         let mut names: Vec<&str> = self
@@ -2279,7 +2277,7 @@ impl ViewSet {
             .chain(self.related_filters.iter().map(|(n, _)| n))
             .map(String::as_str)
             .collect();
-        if let Some(bridge) = &self.serializer {
+        for bridge in self.serializers.each() {
             names.extend(bridge.writable_model_fields());
             names.extend(bridge.readable_model_fields());
         }
@@ -2317,9 +2315,12 @@ impl ViewSet {
 
     /// The fields a request body may set, before per-request pins.
     /// [`WriteSet`] and the OpenAPI request schemas both read this (#1922).
-    fn body_fields(&self) -> Vec<&'static crate::core::FieldSchema> {
+    fn body_fields(&self, kind: crate::core::WriteKind) -> Vec<&'static crate::core::FieldSchema> {
         let exposed = self.effective_fields();
-        let serializer = self.serializer.as_ref().map(|b| b.writable_model_fields());
+        let serializer = self
+            .serializers
+            .write(kind)
+            .map(|b| b.writable_model_fields());
         self.schema
             .scalar_fields()
             .filter(|f| f.primary_key || exposed.iter().any(|e| e.name == f.name))
@@ -2334,9 +2335,9 @@ impl ViewSet {
     /// The JSON key a client sends for `model_field`: its serializer
     /// name when a `source` rename gave it one.
     #[cfg(feature = "openapi")]
-    fn body_key(&self, model_field: &'static str) -> &'static str {
-        self.serializer
-            .as_ref()
+    fn body_key(&self, model_field: &'static str, kind: crate::core::WriteKind) -> &'static str {
+        self.serializers
+            .write(kind)
             .and_then(|b| {
                 b.writable_field_names()
                     .iter()
@@ -2450,56 +2451,64 @@ impl ViewSetState {
 
     /// What a serializer render loads for this request, inside the
     /// related models' scopes, and the caller it renders for.
+    /// `params` are a list's criteria, else the context reads the query string.
     async fn related(
         &self,
-        parts: &axum::http::request::Parts,
+        shape: Shape,
+        (parts, params): (
+            &axum::http::request::Parts,
+            Option<&HashMap<String, String>>,
+        ),
         conn: &mut AcquiredConn,
     ) -> Related {
         #[cfg(not(feature = "serializer"))]
         {
             // Only `.serializer::<S>()` sets a bridge.
-            let _ = (parts, conn);
+            let _ = (shape, parts, params, conn);
             Related::default()
         }
         #[cfg(feature = "serializer")]
-        self.serializer_related(parts, conn).await
+        self.serializer_related(shape, (parts, params), conn).await
     }
 
     #[cfg(feature = "serializer")]
     async fn serializer_related(
         &self,
-        parts: &axum::http::request::Parts,
+        shape: Shape,
+        (parts, params): (
+            &axum::http::request::Parts,
+            Option<&HashMap<String, String>>,
+        ),
         conn: &mut AcquiredConn,
     ) -> Related {
-        let Some(bridge) = &self.vs.serializer else {
+        let plan = self.plans.of(shape);
+        let Some(bridge) = &plan.bridge else {
             return Related::default();
         };
         let hooks = self.vs.hooks;
-        let joins = self
-            .vs
-            .related_joins
+        let mut plan = plan.clone();
+        for j in &mut plan.joins {
+            // Bare scope columns in the ON resolve to the joined alias.
+            j.on = narrow(j.on.clone(), hooks.row_scope(j.target, parts));
+        }
+        let child_scopes = plan
+            .prefetch
             .iter()
-            .map(|j| {
-                let mut j = j.clone();
-                // Bare scope columns in the ON resolve to the joined alias.
-                j.on = narrow(j.on, hooks.row_scope(j.target, parts));
-                j
-            })
+            .map(|&(_, t)| (t, hooks.scope_where(t, parts)))
             .collect();
-        let child_scopes = self
-            .prefetch_tables
-            .iter()
-            .map(|&t| (t, hooks.scope_where(t, parts)))
-            .collect();
+        let ctx = if bridge.uses_context() {
+            let ctx = self.serializer_context(parts, conn).await;
+            match params {
+                Some(params) => ctx.with_request_params(parts, params.clone()),
+                None => ctx.with_request(parts),
+            }
+        } else {
+            crate::api::serializer::SerializerContext::anonymous()
+        };
         Related {
-            joins,
-            prefetch: self.vs.prefetch.clone(),
+            plan,
             child_scopes,
-            ctx: if bridge.uses_context() {
-                self.serializer_context(parts, conn).await
-            } else {
-                crate::api::serializer::SerializerContext::anonymous()
-            },
+            ctx,
         }
     }
 
@@ -2551,10 +2560,11 @@ impl ViewSetState {
     /// `requires_perm` codename is not held.
     async fn perm_locked(
         &self,
+        kind: crate::core::WriteKind,
         parts: &axum::http::request::Parts,
         conn: &AcquiredConn,
     ) -> PermLocked {
-        let Some(bridge) = &self.vs.serializer else {
+        let Some(bridge) = self.vs.serializers.write(kind) else {
             return PermLocked::default();
         };
         let perms = bridge.write_perms();
@@ -2716,8 +2726,8 @@ fn form_errors_details(errs: &crate::forms::FormErrors) -> Value {
 ///
 /// Returns `None` when nothing needs renaming, which is the common
 /// case and costs no allocation.
-fn serializer_input_renamed_form(state: &ViewSetState, form: &BodyMap) -> Option<BodyMap> {
-    let bridge = state.vs.serializer.as_ref()?;
+fn serializer_input_renamed_form(bridge: Option<&Bridged>, form: &BodyMap) -> Option<BodyMap> {
+    let bridge = bridge?;
     let names = bridge.writable_field_names();
     // The two lists are parallel: JSON keys and model columns. They
     // differ only at `source` renames.
@@ -2750,8 +2760,11 @@ fn serializer_input_renamed_form(state: &ViewSetState, form: &BodyMap) -> Option
 /// walks model fields, so parse errors name those. Without this, a
 /// `source = "body"` rename would tell the client to supply `body`, a
 /// column their schema never mentions.
-fn serializer_public_field_name(state: &ViewSetState, model_field: &str) -> Option<&'static str> {
-    let bridge = state.vs.serializer.as_ref()?;
+fn serializer_public_field_name(
+    bridge: Option<&Bridged>,
+    model_field: &str,
+) -> Option<&'static str> {
+    let bridge = bridge?;
     bridge
         .writable_field_names()
         .iter()
@@ -2764,10 +2777,10 @@ fn serializer_public_field_name(state: &ViewSetState, model_field: &str) -> Opti
 ///
 /// Only the field name changes. The wording stays, so a client
 /// matching on the message still matches.
-fn public_form_error(state: &ViewSetState, e: FormError) -> FormError {
+fn public_form_error(bridge: Option<&Bridged>, e: FormError) -> FormError {
     match e {
         FormError::Missing { field } => FormError::Missing {
-            field: serializer_public_field_name(state, &field).map_or(field, ToOwned::to_owned),
+            field: serializer_public_field_name(bridge, &field).map_or(field, ToOwned::to_owned),
         },
         FormError::Parse {
             field,
@@ -2775,13 +2788,13 @@ fn public_form_error(state: &ViewSetState, e: FormError) -> FormError {
             value,
             detail,
         } => FormError::Parse {
-            field: serializer_public_field_name(state, &field).map_or(field, ToOwned::to_owned),
+            field: serializer_public_field_name(bridge, &field).map_or(field, ToOwned::to_owned),
             ty,
             value,
             detail,
         },
         FormError::Seal { field, detail } => FormError::Seal {
-            field: serializer_public_field_name(state, &field).map_or(field, ToOwned::to_owned),
+            field: serializer_public_field_name(bridge, &field).map_or(field, ToOwned::to_owned),
             detail,
         },
         // Names a primary key, which no serializer renames. Matched
@@ -2794,11 +2807,11 @@ fn public_form_error(state: &ViewSetState, e: FormError) -> FormError {
 /// Run the serializer's input validation on the body.
 /// `entry` is a bulk index, named in the error.
 fn serializer_validate(
-    state: &ViewSetState,
+    bridge: Option<&Bridged>,
     json: &Value,
     entry: Option<usize>,
 ) -> Result<(), Response> {
-    if let Some(bridge) = &state.vs.serializer {
+    if let Some(bridge) = bridge {
         bridge.validate_body(json).map_err(|errs| match entry {
             Some(i) => json_form_errors_msg(&format!("bulk entry {i}: invalid input"), &errs),
             None => json_form_errors(&errs),
@@ -2809,12 +2822,17 @@ fn serializer_validate(
 
 /// The body the serializer validates: the JSON as sent, or a form
 /// typed by its model fields, so a form cannot skip validation (#1993).
-fn write_json(state: &ViewSetState, form: &BodyMap, json: Option<Value>) -> Value {
+fn write_json(
+    state: &ViewSetState,
+    kind: crate::core::WriteKind,
+    form: &BodyMap,
+    json: Option<Value>,
+) -> Value {
     if let Some(json) = json {
         return json;
     }
     // Only a serializer reads this body.
-    let Some(b) = state.vs.serializer.as_ref() else {
+    let Some(b) = state.vs.serializers.write(kind) else {
         return Value::Null;
     };
     let model_name = |key: &str| -> Option<&'static str> {
@@ -2841,6 +2859,8 @@ fn write_json(state: &ViewSetState, form: &BodyMap, json: Option<Value>) -> Valu
 /// the serializer and the filter backends' pins cannot disagree.
 struct WriteSet {
     schema: &'static ModelSchema,
+    /// The serializer this write's body is read with.
+    bridge: Option<Bridged>,
     /// The field list ∩ the serializer's writable fields, minus the pinned.
     writable: Vec<&'static crate::core::FieldSchema>,
     /// Forced by a filter backend; never read from the body.
@@ -2961,7 +2981,7 @@ impl WriteSet {
         let superuser_only = superuser_only_fields(schema.table, write, parts);
         let writable: Vec<&'static crate::core::FieldSchema> = state
             .vs
-            .body_fields()
+            .body_fields(write)
             .into_iter()
             .filter(|f| !pinned.iter().any(|(p, _)| p.name == f.name))
             // Only DELETE stamps the soft-delete column; a body never sets it (#2074).
@@ -2972,6 +2992,7 @@ impl WriteSet {
         let fk_targets = fk_targets(state, parts, &writable);
         Ok(Self {
             schema,
+            bridge: state.vs.serializers.write(write).cloned(),
             writable,
             pinned,
             superuser_only,
@@ -3056,7 +3077,7 @@ impl WriteSet {
         if !state.vs.strict_bodies {
             return errs;
         }
-        let types = body_types(state);
+        let types = body_types(state, kind);
         for key in form.keys() {
             let read = types
                 .field(key)
@@ -3228,19 +3249,19 @@ impl From<FormError> for Refusal {
 impl Refusal {
     /// A parse error is a `400`, a field-rule refusal a `422` like a
     /// serializer's, under the names the API publishes; `entry` is a bulk index.
-    fn into_response(self, state: &ViewSetState, entry: Option<usize>) -> Response {
+    fn into_response(self, bridge: Option<&Bridged>, entry: Option<usize>) -> Response {
         let prefix = entry
             .map(|i| format!("bulk entry {i}: "))
             .unwrap_or_default();
         match self {
             Self::Form(e) => json_error(
                 StatusCode::BAD_REQUEST,
-                &format!("{prefix}{}", public_form_error(state, e)),
+                &format!("{prefix}{}", public_form_error(bridge, e)),
             ),
             Self::Invalid { field, message } => {
                 let mut errs = crate::forms::FormErrors::default();
                 errs.add(
-                    serializer_public_field_name(state, field).unwrap_or(field),
+                    serializer_public_field_name(bridge, field).unwrap_or(field),
                     message,
                 );
                 json_form_errors_msg(&format!("{prefix}invalid input"), &errs)
@@ -3880,8 +3901,21 @@ async fn run_list(
             Err(e) => return json_server_error("viewset::list::view_hook", &e),
         }
     }
-    let related = state.related(parts, &mut acq).await;
+    let related = state
+        .related(Shape::List, (parts, Some(&params)), &mut acq)
+        .await;
     let related = &related;
+
+    if let Some(max) = state.vs.unpaged {
+        let q = SelectQuery {
+            where_clause,
+            search: search_clause,
+            order_by,
+            ..SelectQuery::new(state.vs.schema)
+        };
+        let conn = (&mut acq, parts, related);
+        return unpaged::list(&state, conn, (q, hooked), &fields, max).await;
+    }
 
     match &state.vs.pagination {
         PaginationStyle::PageNumber => {
@@ -3920,7 +3954,7 @@ async fn run_list(
                     render_admitted(&state, (&mut acq, parts, related), select_q, &fields).await
                 )
             } else {
-                or_500!(render_list(&state, &mut acq, (&select_q, related), &fields).await)
+                or_500!(render_list(&mut acq, (&select_q, related), &fields).await)
             };
             let (count, last_page) = if state.vs.count {
                 let count = or_500!(acq.count_rows(&count_q).await);
@@ -3994,7 +4028,7 @@ async fn run_list(
                     render_admitted(&state, (&mut acq, parts, related), select_q, &fields).await
                 )
             } else {
-                or_500!(render_list(&state, &mut acq, (&select_q, related), &fields).await)
+                or_500!(render_list(&mut acq, (&select_q, related), &fields).await)
             };
             let count = if state.vs.count {
                 Some(or_500!(acq.count_rows(&count_q).await))
@@ -4038,7 +4072,7 @@ async fn render_admitted(
         order_by: window.order_by,
         ..SelectQuery::new(schema)
     };
-    render_list(state, acq, (&q, related), fields).await
+    render_list(acq, (&q, related), fields).await
 }
 
 /// `.ordering(..)`, else the model's `default_order`, as ListView and the admin do (#2047).
@@ -4262,7 +4296,7 @@ async fn handle_list_cursor(
         limit: Some(page_size + 1),
         ..SelectQuery::new(state.vs.schema)
     };
-    let mut rows = or_500!(render_list(state, acq, (&select_q, related), &fields).await);
+    let mut rows = or_500!(render_list(acq, (&select_q, related), &fields).await);
 
     let has_more = rows.len() as i64 > page_size;
     rows.truncate(usize::try_from(page_size).unwrap_or(usize::MAX));
@@ -4455,7 +4489,7 @@ async fn cursor_page_admitted(
         order_by: scan.order_by,
         ..SelectQuery::new(schema)
     };
-    let results = or_500!(render_list(state, acq, (&q, related), fields).await);
+    let results = or_500!(render_list(acq, (&q, related), fields).await);
     let next = resume.and_then(|row| {
         let pk = match tiebreak {
             Some(pk) => Some(cursor_value_of(row, pk.name)?),
@@ -4636,8 +4670,8 @@ async fn handle_retrieve(
     select_q.where_clause = narrow(select_q.where_clause, scope);
 
     let fields = state.effective_fields();
-    let related = state.related(&parts, &mut acq).await;
-    match render_single(&state, &mut acq, (&select_q, &related), &fields).await {
+    let related = state.related(Shape::Item, (&parts, None), &mut acq).await;
+    match render_single(&mut acq, (&select_q, &related), &fields).await {
         Ok(Some(row)) => state.vs.success(StatusCode::OK, row),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "not found"),
         Err(e) => json_server_error("viewset::retrieve", &e),
@@ -4699,12 +4733,12 @@ async fn handle_create(
     // The read-back is scoped: a row created outside it is not echoed.
     let scope = scope_filters(&state, &parts, &HashMap::new());
     let read_back = ReadBack::for_write(&state, &parts, &mut acq, scope).await;
-    let perm_locked = state.perm_locked(&parts, &acq).await;
-    let write_set =
-        match WriteSet::for_request(&state, &parts, crate::core::WriteKind::Insert, perm_locked) {
-            Ok(w) => w,
-            Err(resp) => return resp,
-        };
+    let kind = crate::core::WriteKind::Insert;
+    let perm_locked = state.perm_locked(kind, &parts, &acq).await;
+    let write_set = match WriteSet::for_request(&state, &parts, kind, perm_locked) {
+        Ok(w) => w,
+        Err(resp) => return resp,
+    };
     let add_hooks = match WrittenRow::created(&state, &parts) {
         Ok(h) => h,
         Err(resp) => return resp,
@@ -4721,7 +4755,9 @@ async fn handle_create(
         .to_owned();
     // A JSON array body means a bulk create.
     let create_body =
-        match extract_create_body(parts, body, Some(body_types(&state)), state.vs.bodies).await {
+        match extract_create_body(parts, body, Some(body_types(&state, kind)), state.vs.bodies)
+            .await
+        {
             Ok(b) => b,
             Err(e) => return e.into_response(),
         };
@@ -4738,7 +4774,7 @@ async fn handle_create(
             } else {
                 Encoding::Form
             };
-            let json = write_json(&state, &form, json);
+            let json = write_json(&state, kind, &form, json);
             create_one(
                 &state,
                 &mut acq,
@@ -4779,7 +4815,7 @@ async fn handle_create(
             let rows: Vec<_> = rows
                 .into_iter()
                 .map(|(form, json)| {
-                    let json = write_json(&state, &form, json);
+                    let json = write_json(&state, kind, &form, json);
                     (form, json)
                 })
                 .collect();
@@ -5146,18 +5182,19 @@ async fn create_one(
     read_back: &ReadBack,
     collection: &str,
 ) -> Response {
+    let bridge = write_set.bridge.as_ref();
     if let Err(resp) = write_set.refuse_perm_locked(json) {
         return resp;
     }
     if let Err(resp) = write_set.refuse_strict(state, form, crate::core::WriteKind::Insert) {
         return resp;
     }
-    if let Err(resp) = serializer_validate(state, json, None) {
+    if let Err(resp) = serializer_validate(bridge, json, None) {
         return resp;
     }
     // Translate `source`-renamed writable keys (serializer field name →
     // model column) so the client can POST the serializer field name.
-    let renamed = serializer_input_renamed_form(state, form);
+    let renamed = serializer_input_renamed_form(bridge, form);
     let form = renamed.as_ref().unwrap_or(form);
     if write_set.sends_required_locked(form) {
         return json_error(StatusCode::FORBIDDEN, "forbidden");
@@ -5165,7 +5202,7 @@ async fn create_one(
     let body = FormBody { form, encoding };
     let mut collected = match write_set.insert_values(body) {
         Ok(v) => v,
-        Err(e) => return e.into_response(state, None),
+        Err(e) => return e.into_response(bridge, None),
     };
     let claims = match RoutingClaims::of(state.vs.schema.table, &mut collected, false) {
         Ok(c) => c,
@@ -5176,7 +5213,7 @@ async fn create_one(
         .await
     {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => return e.into_response(state, None),
+        Ok(Err(e)) => return e.into_response(bridge, None),
         Err(e) => return json_server_error("viewset::create::fk", &e),
     }
     let fields = state.effective_fields();
@@ -5245,16 +5282,17 @@ async fn create_many(
             &bad,
         );
     }
+    let bridge = write_set.bridge.as_ref();
     let mut prepared: Vec<(Vec<(&'static str, SqlValue)>, RoutingClaims)> =
         Vec::with_capacity(rows.len());
     for (i, (row, json)) in rows.iter().enumerate() {
         if let Err(resp) = write_set.refuse_perm_locked(json) {
             return resp;
         }
-        if let Err(resp) = serializer_validate(state, json, Some(i)) {
+        if let Err(resp) = serializer_validate(bridge, json, Some(i)) {
             return resp;
         }
-        let renamed = serializer_input_renamed_form(state, row);
+        let renamed = serializer_input_renamed_form(bridge, row);
         let row = renamed.as_ref().unwrap_or(row);
         if write_set.sends_required_locked(row) {
             return json_error(StatusCode::FORBIDDEN, "forbidden");
@@ -5266,7 +5304,7 @@ async fn create_many(
         };
         let mut collected = match write_set.insert_values(body) {
             Ok(v) => v,
-            Err(e) => return e.into_response(state, Some(i)),
+            Err(e) => return e.into_response(bridge, Some(i)),
         };
         let claims = match RoutingClaims::of(state.vs.schema.table, &mut collected, false) {
             Ok(c) => c,
@@ -5284,7 +5322,7 @@ async fn create_many(
         .collect();
     match write_set.first_fk_refusal(acq, None, &writes).await {
         Ok(None) => {}
-        Ok(Some((i, e))) => return e.into_response(state, Some(i)),
+        Ok(Some((i, e))) => return e.into_response(bridge, Some(i)),
         Err(e) => return json_server_error("viewset::bulk_create::fk", &e),
     }
     let prepared: Vec<((Vec<&'static str>, Vec<SqlValue>), RoutingClaims)> = prepared
@@ -5429,7 +5467,7 @@ async fn fetch_many_by_pk_scoped(
             pk_in(state.vs.schema, pk_field, visible),
             read_back.scope().to_vec(),
         );
-        let rows = read_back.render(state, acq, &q, pk_field, fields).await?;
+        let rows = read_back.render(acq, &q, pk_field, fields).await?;
         if rows.iter().all(|r| key(r).is_some()) {
             let mut by_pk: HashMap<String, Value> = rows
                 .into_iter()
@@ -5481,12 +5519,13 @@ async fn update_inner(
     // Scope first: an update must not reach a row this principal cannot see.
     let scope = scope_filters(&state, &parts, &HashMap::new());
     let read_back = ReadBack::for_write(&state, &parts, &mut acq, scope.clone()).await;
-    let perm_locked = state.perm_locked(&parts, &acq).await;
-    let write_set =
-        match WriteSet::for_request(&state, &parts, crate::core::WriteKind::Update, perm_locked) {
-            Ok(w) => w,
-            Err(resp) => return resp,
-        };
+    let kind = crate::core::WriteKind::Update;
+    let perm_locked = state.perm_locked(kind, &parts, &acq).await;
+    let write_set = match WriteSet::for_request(&state, &parts, kind, perm_locked) {
+        Ok(w) => w,
+        Err(resp) => return resp,
+    };
+    let bridge = write_set.bridge.as_ref();
 
     let pk_field = match pk_field_or_500(&state) {
         Ok(f) => f,
@@ -5531,7 +5570,8 @@ async fn update_inner(
     };
 
     let (form, json) =
-        match extract_form_body(parts, body, Some(body_types(&state)), state.vs.bodies).await {
+        match extract_form_body(parts, body, Some(body_types(&state, kind)), state.vs.bodies).await
+        {
             Ok(b) => b,
             Err(e) => return e.into_response(),
         };
@@ -5540,7 +5580,7 @@ async fn update_inner(
     } else {
         Encoding::Form
     };
-    let json = write_json(&state, &form, json);
+    let json = write_json(&state, kind, &form, json);
     if let Err(resp) = write_set.refuse_perm_locked(&json) {
         return resp;
     }
@@ -5549,7 +5589,7 @@ async fn update_inner(
     }
 
     // PATCH checks only the sent fields, over the stored row.
-    let validated = match &state.vs.serializer {
+    let validated = match bridge {
         Some(bridge) if partial => {
             let mut q = SelectQuery::by_pk(state.vs.schema, pk_field.column, pk_val.clone());
             q.where_clause = narrow(q.where_clause, scope.clone());
@@ -5570,7 +5610,7 @@ async fn update_inner(
                 Err(e) => return json_server_error("viewset::update::validate", &e),
             }
         }
-        _ => serializer_validate(&state, &json, None),
+        _ => serializer_validate(bridge, &json, None),
     };
     if let Err(resp) = validated {
         return resp;
@@ -5578,13 +5618,13 @@ async fn update_inner(
 
     // Translate `source`-renamed writable keys (serializer field name →
     // model column) before the per-column update loop reads the form.
-    let renamed = serializer_input_renamed_form(&state, &form);
+    let renamed = serializer_input_renamed_form(bridge, &form);
     let form = renamed.as_ref().unwrap_or(&form);
 
     let body = FormBody { form, encoding };
     let mut assignments = match write_set.update_assignments(body, partial) {
         Ok(a) => a,
-        Err(e) => return e.into_response(&state, None),
+        Err(e) => return e.into_response(bridge, None),
     };
     let mut written: Vec<(&'static str, SqlValue)> = assignments
         .iter()
@@ -5612,7 +5652,7 @@ async fn update_inner(
         .await
     {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => return e.into_response(&state, None),
+        Ok(Err(e)) => return e.into_response(bridge, None),
         Err(e) => return json_server_error("viewset::update::fk", &e),
     }
 
@@ -5841,7 +5881,7 @@ impl ReadBack {
         let related = if pk_only {
             Related::default()
         } else {
-            state.related(parts, acq).await
+            state.related(Shape::Item, (parts, None), acq).await
         };
         Self {
             pk_only,
@@ -5882,7 +5922,6 @@ impl ReadBack {
     /// The rows matching `q`, rendered as this read-back allows.
     async fn render(
         &self,
-        state: &ViewSetState,
         acq: &mut AcquiredConn,
         q: &SelectQuery,
         pk_field: &'static crate::core::FieldSchema,
@@ -5891,7 +5930,7 @@ impl ReadBack {
         if self.pk_only {
             acq.select_rows_as_json(q, &[pk_field]).await
         } else {
-            render_list(state, acq, (q, &self.related), fields).await
+            render_list(acq, (q, &self.related), fields).await
         }
     }
 }
@@ -5917,7 +5956,7 @@ async fn fetch_by_pk_scoped(
     if read_back.pk_only {
         acq.select_one_as_json(&select_q, &[pk_field]).await
     } else {
-        render_single(state, acq, (&select_q, &read_back.related), fields).await
+        render_single(acq, (&select_q, &read_back.related), fields).await
     }
 }
 
@@ -5926,12 +5965,11 @@ async fn fetch_by_pk_scoped(
 /// ([`ViewSet::serializer`]), else the default field-level JSON
 /// projection. Single source of truth for the three list shapes.
 async fn render_list(
-    state: &ViewSetState,
     acq: &mut AcquiredConn,
     (select_q, related): (&SelectQuery, &Related),
     fields: &[&'static crate::core::FieldSchema],
 ) -> Result<Vec<Value>, crate::sql::ExecError> {
-    match &state.vs.serializer {
+    match &related.plan.bridge {
         Some(bridge) => bridge.render_rows(acq, select_q, related).await,
         None => acq.select_rows_as_json(select_q, fields).await,
     }
@@ -5941,12 +5979,11 @@ async fn render_list(
 /// update response: through the registered serializer when set, else
 /// the default field-level JSON projection.
 async fn render_single(
-    state: &ViewSetState,
     acq: &mut AcquiredConn,
     (select_q, related): (&SelectQuery, &Related),
     fields: &[&'static crate::core::FieldSchema],
 ) -> Result<Option<Value>, crate::sql::ExecError> {
-    match &state.vs.serializer {
+    match &related.plan.bridge {
         Some(bridge) => Ok(bridge
             .render_rows(acq, select_q, related)
             .await?
@@ -6182,13 +6219,13 @@ impl BodyTypes {
 }
 
 /// The types a JSON body is decoded by, so a Json field keeps a JSON string.
-fn body_types(state: &ViewSetState) -> BodyTypes {
+fn body_types(state: &ViewSetState, kind: crate::core::WriteKind) -> BodyTypes {
     BodyTypes {
         schema: state.vs.schema,
         serializer: state
             .vs
-            .serializer
-            .as_ref()
+            .serializers
+            .write(kind)
             .map(|b| (b.writable_field_names(), b.writable_model_fields())),
     }
 }

@@ -479,6 +479,48 @@ geladen, sein Feld rendert also seinen Standardwert (eine leere Liste bei `many`
 Eine verwandte Tabelle mit `"view"`-Hook lässt das Einhängen paniken, außer mit
 `skip_object_permissions()`. Nicht geladene Felder rendern ebenfalls ihren Standardwert; ein `nested(strict)`-Feld rendert `null`.
 
+### Ein Serializer pro Aktion
+
+Eine Liste braucht oft weniger als eine Detailseite: Die Speisekarte zeigt den Namen
+eines Gerichts, das Rezept zeigt alles. Gib jeder Aktion ihren eigenen Serializer:
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostRow { pub id: i64, pub title: String }            // die Speisekarte
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostFull { pub id: i64, pub title: String, pub body: String } // das Rezept
+
+ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
+    .serializer::<PostFull>()       // jede Aktion ohne eigenen
+    .list_serializer::<PostRow>()   // nur die Liste
+    .tenant_router("/api/posts");
+```
+
+```text
+GET /api/posts      { "count": 1, …, "results": [ { "id": 1, "title": "Hi" } ] }
+GET /api/posts/1    { "id": 1, "title": "Hi", "body": "Long text" }
+```
+
+- `list_serializer`, `retrieve_serializer`, `create_serializer` und
+  `update_serializer` gelten für je eine Aktion; `update` ist PUT und PATCH.
+  `serializer` gilt für alle Aktionen, die du nicht genannt hast. Bedient der Router
+  eine Aktion ganz ohne Serializer, während eine andere einen hat, gibt es beim Start
+  einen Panic.
+- **Die Antwort auf ein Schreiben nutzt den `retrieve`-Serializer.** Ein Client sieht
+  nach dem Speichern also dasselbe Objekt wie nach einem `GET`.
+- `?ordering=` und Cursor nutzen den Serializer der Liste: Nur was die Liste zeigt,
+  kann sie sortieren.
+- Eine Liste lädt nur die Beziehungen, die ihr eigener Serializer zeigt. Mit einem
+  `method`-Feld behält sie alle `select_related`-Joins, denn die Methode kann jeden
+  davon lesen.
+- Setzt ein Serializer `requires_perm` auf eine Spalte, braucht es jeder andere auch,
+  der diese Spalte zeigt oder schreibt. Sonst gibt es beim Start einen Panic: Eine
+  verschlossene Tür hilft nicht, wenn die andere offen steht.
+- `#[derive(ViewSet)]` hat einen Serializer; für einen pro Aktion nimm den Builder.
+
 ### Für den Aufrufer rendern
 
 Zeilen rendern über `from_model_in` / `to_value_in` mit einem
@@ -507,6 +549,28 @@ Ohne den Codenamen ist ein Create, Update oder Partial Update, das ein
 Serializer den Kontext nutzt.
 
 `requires_perm` und `context` brauchen beide das Feature `tenancy`, wie die Codenamen oben: Ohne es ist der Aufrufer `None`, daher ist ein `requires_perm`-Feld immer verborgen und ein Schreibzugriff, der es sendet, immer `403`, auch für einen Superuser.
+
+**Die Anfrage lesen.** Eine `context`-Methode kann auch die Anfrage lesen:
+
+```rust
+fn title(p: &Post, ctx: &SerializerContext) -> String {
+    match ctx.header("accept-language") {
+        Some("fr") => p.title_fr.clone(),
+        _ => p.title.clone(),
+    }
+}
+```
+
+| Methode | Liefert |
+|---|---|
+| `ctx.header("accept-language")` | einen Header; immer `None` für `Authorization`, `Proxy-Authorization` und `Cookie`, denn dort stehen Geheimnisse |
+| `ctx.query("expand")` | einen Wert aus `?expand=…`, dekodiert (bei `QUERY` aus dem Body) |
+| `ctx.extension::<T>()` | einen Wert, den deine Middleware an die Anfrage gehängt hat |
+
+Die Query ist Text von einem Client: Prüfe ihn, bevor du ihm vertraust. Mit `{:?}`
+zeigt der Kontext nur die Benutzer-ID und das Superuser-Flag. In deinem eigenen
+Handler oder einem Unit-Test fügt `SerializerContext::with_request(&parts)` die
+Anfrage hinzu.
 
 ### Eingabe — Anfragen werden validiert und gefiltert
 
@@ -666,6 +730,7 @@ Felder, die Antworten zeigen und Bodies schreiben dürfen. Jede weitere Methode 
 | Methode | Zweck |
 |---|---|
 | `serializer::<S>()` | Einen Serializer für typisierte Ausgabe + Eingabe verdrahten (tri-dialektfähig). |
+| `list_serializer::<S>()` / `retrieve_serializer` / `create_serializer` / `update_serializer` | Ein anderer Serializer für diese Aktion ([Beispiel](#ein-serializer-pro-aktion)). |
 | `select_related(&["author"])` | FK-Zeilen für `nested`- / `slug`-Felder joinen. |
 | `prefetch_related(&["tags"])` / `prefetch_related_filtered("tags", qs)` | `many`-Felder laden, eine Abfrage pro Beziehung. |
 | `filter_fields(&["…"])` | `?field=value`-Filterung aktivieren. |
@@ -676,6 +741,7 @@ Felder, die Antworten zeigen und Bodies schreiben dürfen. Jede weitere Methode 
 | `max_page_size(n)` | Hebt oder senkt das Client-Limit selbst (Default 100). |
 | `envelope(Envelope::new("data").field("status", "success"))` | Legt jeden Erfolgs-Body in ein äußeres Objekt ([Beispiel](#die-json-form-behalten-die-deine-clients-kennen)). |
 | `page_size_param("per_page")` | Benennt den Query-Schlüssel `?page_size=` um. |
+| `unpaged(max_rows)` | Sendet alle Zeilen auf einmal, höchstens `max_rows`; mehr ist ein `400` ([Beispiel](#eine-kurze-liste-ohne-seiten)). |
 | `max_offset(n)` | Tiefste Zeile für `?offset=` / `?page=`; darüber ein 400 (Default 10 000, `0` hebt es auf). |
 | `count(false)` | Lässt das `COUNT(*)` weg; `count` ist dann `null`. |
 | `max_bulk_create(n)` | Höchstzahl an Zeilen, die ein Bulk-Create tragen darf (Default 1000). |
@@ -833,6 +899,29 @@ let links = page_number_links("/api/posts", 2, 10, 137).page_size_param("per_pag
 // links.next == Some("/api/posts?page=3&per_page=10")
 ```
 
+### Eine kurze Liste ohne Seiten
+
+Manche Tabellen sind kurz und bleiben kurz: Länder, Währungen, Einstellungen. Ein
+Client will sie auf einmal. `unpaged(max_rows)` sendet alle Zeilen:
+
+```rust
+ViewSet::for_model(Country::SCHEMA, &["id", "name"])
+    .read_only()
+    .unpaged(300)
+    .router("/api/countries", pool.clone())
+```
+
+```text
+GET /api/countries
+{ "count": 249, "results": [ … ] }
+```
+
+- `max_rows` ist eine Sicherheitsgrenze von 1 bis 10 000. Passen mehr Zeilen, kommt ein
+  `400`, der das sagt. Du bekommst nie ohne Warnung eine unvollständige Liste.
+- Filter, `?search=` und `?ordering=` gehen; `?page=` und `?page_size=` tun nichts.
+- `count` ist die Zahl der gesendeten Zeilen, also keine zusätzliche `COUNT(*)`-Abfrage.
+- Mit Cursor- oder Limit/Offset-Paginierung gibt es beim Start einen Panic: Wähle eines.
+
 ### Seiten von Hand blättern
 
 Ein handgeschriebener Endpunkt oder eine HTML-Liste kann dieselben Helfer nutzen wie das ViewSet. `Paginator` kennt nur Zahlen, nie Zeilen: Du gibst ihm die Zeilenzahl und die Seitengröße und führst die Abfrage selbst mit dem `limit` und `offset` aus, die er berechnet. Eine zu kleine oder zu große Seitenzahl wird begrenzt, ein schlechtes `?page=` gibt also nie einen Fehler.
@@ -910,6 +999,38 @@ die deine eigenen Handler senden:
   Datenbank-Constraint hält den Treibertext zurück.
 - Ein `5xx` trägt nie die Ursache, außer `RUSTANGO_DISCLOSE_ERRORS` ist gesetzt.
   Sie wird geloggt; `message` ist generisch.
+
+**Eine andere Form für Fehler.** Alte Clients erwarten vielleicht ihren eigenen
+Fehler-Body. Gib dem Router ein Fehlerformat, eine kleine Funktion, die den Body
+schreibt:
+
+```rust
+use axum::response::{IntoResponse, Response};
+use rustango::http::api_errors::ApiError;
+use rustango::http::error_format::{ErrorContext, ErrorFormat, ErrorFormatRouterExt, ErrorRenderer};
+
+struct OldShape;
+
+impl ErrorRenderer for OldShape {
+    fn render(&self, err: &ApiError, _: &ErrorContext<'_>) -> Response {
+        axum::Json(serde_json::json!({
+            "ok": false, "reason": err.message(), "fields": err.details(),
+        }))
+        .into_response()
+    }
+}
+
+let app = posts.router("/api/posts", pool.clone()).error_format(ErrorFormat::custom(OldShape));
+```
+
+```text
+POST /api/posts {"title": "ab"}
+422 { "ok": false, "reason": "invalid input", "fields": { "title": ["…"] } }
+```
+
+Sie schreibt jede Ablehnung: einen falschen Body, eine fehlende Berechtigung, einen
+`404`. Der Status und Header wie `Retry-After` bleiben. Siehe
+[Fehlerformate](api-conventions.md).
 
 ---
 

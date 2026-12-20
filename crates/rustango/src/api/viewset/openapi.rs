@@ -72,7 +72,7 @@ fn body_too_large() -> Response {
 
 /// `run_list` refuses an unknown lookup, a bad value, an oversized IN list or a bad cursor.
 fn bad_list_criteria() -> Response {
-    Response::new("bad filter lookup or value, IN list too long, or invalid cursor")
+    Response::new("bad filter lookup or value, IN list too long, invalid cursor, or too many rows")
 }
 
 /// Which write a request schema describes.
@@ -91,6 +91,9 @@ impl ViewSet {
     /// the item (`/{prefix}/{pk}`) routes. Skips create/update/destroy when
     /// `read_only()` was called, and any action left out by `without()`.
     ///
+    /// With a [`Self::list_serializer`] of its own, list rows reference
+    /// `<item_schema_ref>List`; [`Self::openapi_schemas`] gives both schemas.
+    ///
     /// `item_schema_ref` is the name of the schema you registered in the
     /// spec's `components.schemas` (typically the model name, e.g. `"Post"`).
     /// Responses reference it. Request bodies are inlined from the
@@ -108,6 +111,42 @@ impl ViewSet {
         let item = self.item_path_item(&tag, item_schema_ref);
 
         vec![(collection_path, collection), (item_path, item)]
+    }
+
+    /// The name and schema of each shape the serializers render, to register
+    /// with `OpenApiSpec::add_schema` beside [`Self::openapi_paths`]. One
+    /// entry when the list and the detail share a serializer; none for a
+    /// hand-written one, whose shape only you know.
+    ///
+    /// ```ignore
+    /// let mut spec = OpenApiSpec::new("Blog API", "1.0");
+    /// for (name, schema) in posts_vs.openapi_schemas("Post") {
+    ///     spec = spec.add_schema(name, schema); // "Post", then "PostList"
+    /// }
+    /// ```
+    #[must_use]
+    pub fn openapi_schemas(&self, item_schema_ref: &str) -> Vec<(String, Schema)> {
+        let list_ref = self.list_ref(item_schema_ref);
+        let item = self.serializers.retrieve().and_then(|b| b.shape());
+        let list = self
+            .serializers
+            .list()
+            .filter(|_| list_ref != item_schema_ref)
+            .and_then(|b| b.shape());
+        item.map(|s| (item_schema_ref.to_owned(), s))
+            .into_iter()
+            .chain(list.map(|s| (list_ref, s)))
+            .collect()
+    }
+
+    /// The schema name of a list row: its own when a list renders differently.
+    fn list_ref(&self, item_ref: &str) -> String {
+        let name = |b: Option<&super::Bridged>| b.map(|b| b.type_name());
+        if name(self.serializers.list()) == name(self.serializers.retrieve()) {
+            item_ref.to_owned()
+        } else {
+            format!("{item_ref}List")
+        }
     }
 
     fn collection_path_item(&self, tag: &str, item_ref: &str) -> PathItem {
@@ -375,11 +414,11 @@ impl ViewSet {
         };
         let mut s = Schema::object();
         let mut required = Vec::new();
-        for f in self.body_fields() {
+        for f in self.body_fields(kind) {
             if !f.accepts_input(kind) {
                 continue;
             }
-            let key = self.body_key(f.name);
+            let key = self.body_key(f.name, kind);
             let prop = field_to_schema(f);
             s = s.property(key, if f.nullable { prop.nullable() } else { prop });
             let defaulted = body == Body::Create && absent_takes_default(f, Encoding::Json);
@@ -402,6 +441,7 @@ impl ViewSet {
 
     fn list_query_params(&self) -> Vec<Parameter> {
         let mut out = Vec::new();
+        let unpaged = self.unpaged.is_some();
         // `run_list` clamps to `max_page_size` rather than refusing, so no `maximum`.
         let cap = self.max_page_size;
         let default = self.default_page_size.clamp(1, cap);
@@ -412,6 +452,7 @@ impl ViewSet {
         };
         // Pagination params
         match self.pagination {
+            _ if unpaged => {}
             PaginationStyle::PageNumber => {
                 out.push(
                     Parameter::query("page", Schema::int32()).description("1-based page number"),
@@ -489,6 +530,7 @@ impl ViewSet {
     /// offset, a `view` hook's scan cap, or a NUL in `search`.
     fn list_can_refuse(&self) -> bool {
         !self.filter_fields.is_empty()
+            || self.unpaged.is_some()
             || matches!(self.pagination, PaginationStyle::Cursor { .. })
             || self.max_offset > 0
             || !self.search_fields.is_empty()
@@ -505,7 +547,15 @@ impl ViewSet {
     }
 
     fn list_response_schema(&self, item_ref: &str) -> Schema {
-        let items = Schema::array_of(Schema::ref_(item_ref));
+        let items = Schema::array_of(Schema::ref_(&self.list_ref(item_ref)));
+        if self.unpaged.is_some() {
+            return self.enveloped(
+                Schema::object()
+                    .property("count", Schema::integer())
+                    .property("results", items)
+                    .required(["count", "results"]),
+            );
+        }
         self.enveloped(match self.pagination {
             PaginationStyle::PageNumber => Schema::object()
                 .property("count", self.total_schema(Schema::integer()))

@@ -37,7 +37,7 @@ travers* lui.
 - [Démarrage rapide](#démarrage-rapide) · [Le trait `ModelSerializer`](#le-trait-modelserializer)
 - [Attributs de champ](#attributs-de-champ) — la référence complète
 - [Champs calculés](#champs-calculés) · [Serializers imbriqués](#serializers-imbriqués) · [Collections](#collections-many) · [Champs slug](#champs-slug)
-- [Validation](#validation) · [Validation d'unicité combinée](#validation-dunicité-combinée)
+- [Validation](#validation) · [Champs enum](#champs-enum) · [Validation d'unicité combinée](#validation-dunicité-combinée)
 - [Sortie hyperliée](#sortie-hyperliée) · [Sérialiser des listes](#sérialiser-des-listes)
 - [Utiliser un serializer avec un ViewSet](#utiliser-un-serializer-avec-un-viewset) · [Valider dans un handler personnalisé](#valider-dans-un-handler-personnalisé)
 - [OpenAPI](#schémas-openapi) · [Scaffolding](#scaffolding) · [Renommer des clés](#renommer-et-masquer-des-clés-avec-serde) · [Ajustements et limites](#ajustements-et-limites-actuelles)
@@ -183,6 +183,35 @@ impl PostSerializer {
 ```
 
 Les champs calculés sont en sortie seule (exclus de `writable_fields()`).
+
+---
+
+## Champs enum
+
+Un enum est une liste fixe de choix, comme les tailles S, M et L. Un champ de modèle
+stocké comme [`TextEnum`](models.md) s'écrit tel quel dans un sérialiseur :
+
+```rust
+#[derive(rustango::TextEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[text_enum(rename_all = "snake_case")]
+pub enum Status { #[default] Draft, OnAir }
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostOut {
+    pub title: String,
+    pub status: Status, // "draft" / "on_air"
+}
+```
+
+```text
+POST /api/posts {"title": "Hi", "status": "burnt"}
+422 { "error": "validation_failed", "details": { "status": ["…"] }, … }
+```
+
+Le JSON contient le nom stocké. Un nom absent de la liste donne un `422` qui nomme le
+champ, et le document [OpenAPI](openapi.md) liste les noms permis. Pour décrire l'enum
+vous-même, implémentez `OpenApiSchema` ; c'est alors le vôtre qui sert.
 
 ---
 
@@ -548,6 +577,8 @@ et un fichier existant n'est jamais écrasé. Enregistrer ensuite le module :
 Deux choses exigent la feature `tenancy`. `#[serializer(requires_perm = "codename")]` retire le champ de la sortie sauf si l'utilisateur connecté détient le codename, et une écriture qui l'envoie reçoit `403`. `#[serializer(method = "fn", context)]` reçoit un `SerializerContext` avec l'utilisateur et ses codenames. Les deux lisent l'utilisateur qu'un ViewSet prend dans la requête ; sans `tenancy`, il n'existe pas : un champ `requires_perm` est donc toujours masqué et une écriture qui l'envoie toujours en `403`, même pour un superuser. `context` ne voit pas non plus d'utilisateur. Utilisez-les avec un ViewSet sur `tenant_router` (voir [ViewSets](viewsets.md)).
 
 Un champ `nested` ou `many` lit des relations que la requête a déjà chargées : ajoutez `select_related` / `prefetch_related` sur le ViewSet (voir [ViewSets](viewsets.md)) ; une relation non chargée donne `null` ou une liste vide.
+
+Le contexte lit aussi la requête : `ctx.header("accept-language")`, `ctx.query("expand")` et `ctx.extension::<T>()` (voir [ViewSets](viewsets.md#rendre-pour-lappelant)).
 
 ---
 

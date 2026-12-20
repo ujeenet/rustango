@@ -1,5 +1,20 @@
 impl ::rustango::__rt::serializer::ModelSerializer for WirePost {
     type Model = Post;
+    fn joined_fields() -> ::core::option::Option<&'static [&'static str]> {
+        ::core::option::Option::Some(&[])
+    }
+    fn field_guards(__out: &mut ::rustango::__rt::serializer::FieldGuards) {
+        __out.field("post_id", ::core::option::Option::None, (true, true));
+        __out.field("title", ::core::option::Option::None, (true, true));
+        __out.field("summary", ::core::option::Option::None, (true, true));
+        __out.field("internal", ::core::option::Option::None, (false, true));
+        __out.field("computed", ::core::option::Option::None, (true, false));
+    }
+    fn shape() -> ::core::option::Option<::rustango::__rt::openapi::Schema> {
+        ::core::option::Option::Some(
+            <Self as ::rustango::__rt::openapi::OpenApiSchema>::openapi_schema(),
+        )
+    }
     fn related_tables() -> ::std::vec::Vec<(&'static str, &'static str)> {
         ::std::vec![]
     }
@@ -447,10 +462,13 @@ impl ::rustango::__rt::serde::Serialize for WirePost {
 }
 impl ::rustango::__rt::openapi::OpenApiSchema for WirePost {
     fn openapi_schema() -> ::rustango::__rt::openapi::Schema {
+        #[allow(unused_imports)]
+        use ::rustango::__rt::openapi::{FromSchema as _, FromTextEnum as _};
         ::rustango::__rt::openapi::Schema::object()
             .property(
                 "postId",
-                <i64 as ::rustango::__rt::openapi::OpenApiSchema>::openapi_schema()
+                (&::rustango::__rt::openapi::SchemaOf::<i64>::NEW)
+                    .field_schema()
                     .field_limits(
                         <Post as ::rustango::__rt::core::Model>::SCHEMA.field("post_id"),
                         ::core::option::Option::None,
@@ -461,7 +479,8 @@ impl ::rustango::__rt::openapi::OpenApiSchema for WirePost {
             )
             .property(
                 "headline",
-                <String as ::rustango::__rt::openapi::OpenApiSchema>::openapi_schema()
+                (&::rustango::__rt::openapi::SchemaOf::<String>::NEW)
+                    .field_schema()
                     .field_limits(
                         <Post as ::rustango::__rt::core::Model>::SCHEMA.field("title"),
                         ::core::option::Option::None,
@@ -472,9 +491,8 @@ impl ::rustango::__rt::openapi::OpenApiSchema for WirePost {
             )
             .property(
                 "summary",
-                <Option<
-                    String,
-                > as ::rustango::__rt::openapi::OpenApiSchema>::openapi_schema()
+                (&::rustango::__rt::openapi::SchemaOf::<Option<String>>::NEW)
+                    .field_schema()
                     .field_limits(
                         <Post as ::rustango::__rt::core::Model>::SCHEMA.field("summary"),
                         ::core::option::Option::None,
@@ -486,8 +504,8 @@ impl ::rustango::__rt::openapi::OpenApiSchema for WirePost {
             )
             .property(
                 "computed",
-                <String as ::rustango::__rt::openapi::OpenApiSchema>::openapi_schema(),
+                (&::rustango::__rt::openapi::SchemaOf::<String>::NEW).field_schema(),
             )
-            .required(["postId", "headline", "computed"])
+            .required::<_, &str>(["postId", "headline", "computed"])
     }
 }

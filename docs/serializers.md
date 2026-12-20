@@ -33,7 +33,7 @@ validates. You compose it with the ORM and ViewSets rather than routing writes
 - [Quick start](#quick-start) · [The `ModelSerializer` trait](#the-modelserializer-trait)
 - [Field attributes](#field-attributes) — the full reference
 - [Computed fields](#computed-fields) · [Nested serializers](#nested-serializers) · [Collections](#collections-many) · [Slug fields](#slug-related-fields)
-- [Validation](#validation) · [Unique-together](#unique-together-validation)
+- [Validation](#validation) · [Enum fields](#enum-fields) · [Unique-together](#unique-together-validation)
 - [Hyperlinked output](#hyperlinked-output) · [Serializing lists](#serializing-lists)
 - [Using a serializer with a ViewSet](#using-a-serializer-with-a-viewset) · [Validating in a custom handler](#validating-in-a-custom-handler)
 - [OpenAPI](#openapi-schemas) · [Scaffolding](#scaffolding) · [Renaming keys](#renaming-and-hiding-keys-with-serde) · [Tweaks & limits](#tweaks-and-current-limits)
@@ -176,6 +176,35 @@ impl PostSerializer {
 ```
 
 Computed fields are output-only (excluded from `writable_fields()`).
+
+---
+
+## Enum fields
+
+An enum is a fixed list of choices, like the sizes S, M and L. A model field stored
+as a [`TextEnum`](models.md#enum-fields-stored-as-text) goes into a serializer as it is:
+
+```rust
+#[derive(rustango::TextEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[text_enum(rename_all = "snake_case")]
+pub enum Status { #[default] Draft, OnAir }
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostOut {
+    pub title: String,
+    pub status: Status, // "draft" / "on_air"
+}
+```
+
+```text
+POST /api/posts {"title": "Hi", "status": "burnt"}
+422 { "error": "validation_failed", "details": { "status": ["…"] }, … }
+```
+
+The JSON holds the stored name. A name that is not in the list is a `422` that names
+the field, and the [OpenAPI](openapi.md) document lists the allowed names. To
+describe the enum yourself, implement `OpenApiSchema` for it; yours is then used.
 
 ---
 
@@ -530,6 +559,8 @@ when the project has no `lib.rs`). The command prints the line to add.
 Two things need the `tenancy` feature. `#[serializer(requires_perm = "codename")]` leaves the field out of the output unless the signed-in user holds the codename, and a write that sends it is a `403`. `#[serializer(method = "fn", context)]` gets a `SerializerContext` with the user and their codenames. Both read the user a ViewSet takes from the request; without `tenancy` there is no such user, so a `requires_perm` field is always hidden and a write that sends it is always `403`, even for a superuser. `context` sees no user either. Use these with a ViewSet on `tenant_router` (see [ViewSets](viewsets.md)).
 
 A `nested` or `many` field reads relations the query already loaded: add `select_related` / `prefetch_related` on the ViewSet (see [ViewSets](viewsets.md)); an unloaded relation renders as `null` or an empty list.
+
+The context also reads the request: `ctx.header("accept-language")`, `ctx.query("expand")` and `ctx.extension::<T>()` (see [ViewSets](viewsets.md#rendering-for-the-caller)).
 
 ---
 

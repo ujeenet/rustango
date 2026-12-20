@@ -472,6 +472,45 @@ row a queryset scope hides is not loaded, so its field renders as its default
 mount, unless `skip_object_permissions()`. Fields not loaded render as their
 default too; a `nested(strict)` one renders `null`.
 
+### A serializer per action
+
+A list often needs less than a detail page: a menu shows the name of a dish, the
+recipe shows everything. Give each action its own serializer:
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostRow { pub id: i64, pub title: String }            // the menu
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostFull { pub id: i64, pub title: String, pub body: String } // the recipe
+
+ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
+    .serializer::<PostFull>()       // every action without its own
+    .list_serializer::<PostRow>()   // the list only
+    .tenant_router("/api/posts");
+```
+
+```text
+GET /api/posts      { "count": 1, …, "results": [ { "id": 1, "title": "Hi" } ] }
+GET /api/posts/1    { "id": 1, "title": "Hi", "body": "Long text" }
+```
+
+- `list_serializer`, `retrieve_serializer`, `create_serializer` and
+  `update_serializer` each take one action; `update` is PUT and PATCH.
+  `serializer` covers the actions you did not name. An action the router serves
+  with no serializer at all, while another has one, panics at startup.
+- **An answer to a write uses the retrieve serializer**, so a client sees the same
+  object after a save as after a `GET`.
+- `?ordering=` and cursors use the list serializer: only what a list shows sorts it.
+- A list loads only the relations its own serializer shows. With a `method` field
+  it keeps every `select_related` join, as the method may read any of them.
+- If one serializer puts `requires_perm` on a column, every other one that shows or
+  writes that column needs it too. If not, the router panics at startup: a lock on
+  one door is no use when the other door is open.
+- `#[derive(ViewSet)]` has one serializer; for one per action, use the builder.
+
 ### Rendering for the caller
 
 Rows render through `from_model_in` / `to_value_in` with a
@@ -500,6 +539,27 @@ Without the codename, a create, update or partial update that sends a
 the context.
 
 Both `requires_perm` and `context` need the `tenancy` feature, like the codenames above: without it the caller is `None`, so a `requires_perm` field is always hidden and a write that sends it is always `403`, even for a superuser.
+
+**Read the request.** A `context` method can also read the request it answers:
+
+```rust
+fn title(p: &Post, ctx: &SerializerContext) -> String {
+    match ctx.header("accept-language") {
+        Some("fr") => p.title_fr.clone(),
+        _ => p.title.clone(),
+    }
+}
+```
+
+| Method | Gives |
+|---|---|
+| `ctx.header("accept-language")` | one header; always `None` for `Authorization`, `Proxy-Authorization` and `Cookie`, which hold secrets |
+| `ctx.query("expand")` | one value from `?expand=…`, decoded (for `QUERY`, from its body) |
+| `ctx.extension::<T>()` | a value your middleware put on the request |
+
+The query is text a client wrote: check it before you trust it. Printing the
+context with `{:?}` shows the user id and the superuser flag only. In your own
+handler or a unit test, `SerializerContext::with_request(&parts)` adds the request.
 
 ### Input — requests are validated and filtered
 
@@ -660,6 +720,7 @@ fields responses render and bodies may write. Every other method returns `Self`:
 | Method | Purpose |
 |---|---|
 | `serializer::<S>()` | Wire a serializer for typed output + input (tri-dialect). |
+| `list_serializer::<S>()` / `retrieve_serializer` / `create_serializer` / `update_serializer` | Another serializer for that action ([example](#a-serializer-per-action)). |
 | `select_related(&["author"])` | Join FK rows for `nested` / `slug` fields. |
 | `prefetch_related(&["tags"])` / `prefetch_related_filtered("tags", qs)` | Load `many` fields, one query per relation. |
 | `filter_fields(&["…"])` | Enable `?field=value` filtering. |
@@ -670,6 +731,7 @@ fields responses render and bodies may write. Every other method returns `Self`:
 | `max_page_size(n)` | Raise or lower the client cap itself (default 100). |
 | `envelope(Envelope::new("data").field("status", "success"))` | Put every success body inside one outer object ([example](#keeping-the-json-shape-your-clients-know)). |
 | `page_size_param("per_page")` | Rename the `?page_size=` query key. |
+| `unpaged(max_rows)` | Send every row at once, at most `max_rows`; more is a `400` ([example](#a-short-list-without-pages)). |
 | `max_offset(n)` | Deepest `?offset=` / `?page=` row; past it a 400 (default 10 000, `0` lifts it). |
 | `count(false)` | Skip the `COUNT(*)`; `count` is then `null`. |
 | `max_bulk_create(n)` | Most rows one bulk create may carry (default 1000). |
@@ -833,6 +895,29 @@ let links = page_number_links("/api/posts", 2, 10, 137).page_size_param("per_pag
 // links.next == Some("/api/posts?page=3&per_page=10")
 ```
 
+### A short list without pages
+
+Some tables are short and stay short: countries, currencies, settings. A client
+wants them all at once. `unpaged(max_rows)` sends every row:
+
+```rust
+ViewSet::for_model(Country::SCHEMA, &["id", "name"])
+    .read_only()
+    .unpaged(300)
+    .router("/api/countries", pool.clone())
+```
+
+```text
+GET /api/countries
+{ "count": 249, "results": [ … ] }
+```
+
+- `max_rows` is a safety limit, from 1 to 10 000. If more rows match, the answer is
+  a `400` that says so. You never get a list with rows missing and no warning.
+- Filters, `?search=` and `?ordering=` work; `?page=` and `?page_size=` do nothing.
+- `count` is the number of rows sent, so there is no extra `COUNT(*)` query.
+- With cursor or limit/offset pagination it panics at startup: choose one.
+
 ### Paging by hand
 
 A hand-written endpoint or an HTML list can use the same helpers the ViewSet uses. `Paginator` knows only numbers, never rows: you give it the row count and the page size, then run the query yourself with the `limit` and `offset` it works out. A page number that is too small or too big is clamped, so a bad `?page=` never errors.
@@ -908,6 +993,36 @@ your own handlers send:
   in `message`; a database-constraint `400` withholds the driver text.
 - A `5xx` never carries the cause unless `RUSTANGO_DISCLOSE_ERRORS` is set. It
   is logged; `message` is generic.
+
+**Another shape for errors.** Old clients may expect their own error body. Give
+the router an error format, a small function that writes the body:
+
+```rust
+use axum::response::{IntoResponse, Response};
+use rustango::http::api_errors::ApiError;
+use rustango::http::error_format::{ErrorContext, ErrorFormat, ErrorFormatRouterExt, ErrorRenderer};
+
+struct OldShape;
+
+impl ErrorRenderer for OldShape {
+    fn render(&self, err: &ApiError, _: &ErrorContext<'_>) -> Response {
+        axum::Json(serde_json::json!({
+            "ok": false, "reason": err.message(), "fields": err.details(),
+        }))
+        .into_response()
+    }
+}
+
+let app = posts.router("/api/posts", pool.clone()).error_format(ErrorFormat::custom(OldShape));
+```
+
+```text
+POST /api/posts {"title": "ab"}
+422 { "ok": false, "reason": "invalid input", "fields": { "title": ["…"] } }
+```
+
+It writes every refusal: a bad body, a missing permission, a `404`. The status and
+headers such as `Retry-After` stay. See [error formats](api-conventions.md).
 
 ---
 

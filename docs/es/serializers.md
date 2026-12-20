@@ -36,7 +36,7 @@ escrituras *a través* de él.
 - [Inicio rápido](#inicio-rápido) · [El trait `ModelSerializer`](#el-trait-modelserializer)
 - [Atributos de campo](#atributos-de-campo) — la referencia completa
 - [Campos calculados](#campos-calculados) · [Serializadores anidados](#serializadores-anidados) · [Colecciones](#colecciones-many) · [Campos slug](#campos-slug-relacionados)
-- [Validación](#validación) · [Validación unique-together](#validación-unique-together)
+- [Validación](#validación) · [Campos enum](#campos-enum) · [Validación unique-together](#validación-unique-together)
 - [Salida con hipervínculos](#salida-con-hipervínculos) · [Serializar listas](#serializar-listas)
 - [Usar un serializador con un ViewSet](#usar-un-serializador-con-un-viewset) · [Validar en un handler personalizado](#validar-en-un-handler-personalizado)
 - [OpenAPI](#esquemas-openapi) · [Scaffolding](#scaffolding) · [Renombrar claves](#renombrar-y-ocultar-claves-con-serde) · [Ajustes y límites](#ajustes-y-límites-actuales)
@@ -180,6 +180,35 @@ impl PostSerializer {
 ```
 
 Los campos calculados son solo de salida (excluidos de `writable_fields()`).
+
+---
+
+## Campos enum
+
+Un enum es una lista fija de opciones, como las tallas S, M y L. Un campo de modelo
+guardado como [`TextEnum`](models.md) va tal cual en un serializador:
+
+```rust
+#[derive(rustango::TextEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[text_enum(rename_all = "snake_case")]
+pub enum Status { #[default] Draft, OnAir }
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostOut {
+    pub title: String,
+    pub status: Status, // "draft" / "on_air"
+}
+```
+
+```text
+POST /api/posts {"title": "Hi", "status": "burnt"}
+422 { "error": "validation_failed", "details": { "status": ["…"] }, … }
+```
+
+El JSON lleva el nombre guardado. Un nombre que no está en la lista da un `422` que
+nombra el campo, y el documento [OpenAPI](openapi.md) lista los nombres permitidos.
+Para describir el enum tú mismo, implementa `OpenApiSchema`; entonces se usa el tuyo.
 
 ---
 
@@ -539,6 +568,8 @@ cuando el proyecto no tiene `lib.rs`). El comando imprime la línea a añadir.
 Dos cosas necesitan la feature `tenancy`. `#[serializer(requires_perm = "codename")]` deja el campo fuera de la salida salvo que el usuario conectado tenga el codename, y una escritura que lo envía es un `403`. `#[serializer(method = "fn", context)]` recibe un `SerializerContext` con el usuario y sus codenames. Ambos leen el usuario que un ViewSet toma de la petición; sin `tenancy` no existe, así que un campo `requires_perm` siempre está oculto y una escritura que lo envía siempre es `403`, incluso para un superusuario. `context` tampoco ve usuario. Úsalos con un ViewSet en `tenant_router` (consulta [ViewSets](viewsets.md)).
 
 Un campo `nested` o `many` lee relaciones que la consulta ya cargó: añade `select_related` / `prefetch_related` en el ViewSet (consulta [ViewSets](viewsets.md)); una relación no cargada se muestra como `null` o lista vacía.
+
+El contexto también lee la petición: `ctx.header("accept-language")`, `ctx.query("expand")` y `ctx.extension::<T>()` (consulta [ViewSets](viewsets.md#renderizar-para-quien-llama)).
 
 ---
 

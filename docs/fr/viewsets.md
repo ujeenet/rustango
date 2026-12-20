@@ -479,6 +479,48 @@ pas chargé, son champ rend donc sa valeur par défaut (une liste vide pour `man
 Une table liée avec un hook `"view"` fait paniquer le montage, sauf avec
 `skip_object_permissions()`. Les champs non chargés rendent aussi leur valeur par défaut ; un champ `nested(strict)` rend `null`.
 
+### Un sérialiseur par action
+
+Une liste a souvent besoin de moins qu'une page de détail : un menu montre le nom
+d'un plat, la recette montre tout. Donnez à chaque action son sérialiseur :
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostRow { pub id: i64, pub title: String }            // le menu
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostFull { pub id: i64, pub title: String, pub body: String } // la recette
+
+ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
+    .serializer::<PostFull>()       // toute action sans le sien
+    .list_serializer::<PostRow>()   // la liste seulement
+    .tenant_router("/api/posts");
+```
+
+```text
+GET /api/posts      { "count": 1, …, "results": [ { "id": 1, "title": "Hi" } ] }
+GET /api/posts/1    { "id": 1, "title": "Hi", "body": "Long text" }
+```
+
+- `list_serializer`, `retrieve_serializer`, `create_serializer` et
+  `update_serializer` règlent chacun une action ; `update` couvre PUT et PATCH.
+  `serializer` sert aux actions que vous n'avez pas nommées. Une action servie par
+  le routeur sans aucun sérialiseur, alors qu'une autre en a un, provoque un panic
+  au démarrage.
+- **La réponse à une écriture utilise le sérialiseur `retrieve`** : le client voit
+  le même objet après un enregistrement qu'après un `GET`.
+- `?ordering=` et les curseurs utilisent le sérialiseur de la liste : seul ce que la
+  liste montre peut la trier.
+- Une liste ne charge que les relations que son propre sérialiseur montre. Avec un
+  champ `method`, elle garde toutes les jointures `select_related`, car la méthode
+  peut lire chacune d'elles.
+- Si un sérialiseur met `requires_perm` sur une colonne, tous ceux qui montrent ou
+  écrivent cette colonne en ont besoin aussi. Sinon, panic au démarrage : fermer une
+  porte à clé ne sert à rien si l'autre est ouverte.
+- `#[derive(ViewSet)]` n'a qu'un sérialiseur ; pour un par action, prenez le builder.
+
 ### Rendre pour l'appelant
 
 Les lignes sont rendues via `from_model_in` / `to_value_in` avec un
@@ -507,6 +549,28 @@ Sans le codename, un create, update ou partial update qui envoie un champ
 utilise le contexte.
 
 `requires_perm` et `context` exigent tous deux la feature `tenancy`, comme les codenames ci-dessus : sans elle, l'appelant est `None`, donc un champ `requires_perm` est toujours masqué et une écriture qui l'envoie toujours en `403`, même pour un superuser.
+
+**Lire la requête.** Une méthode `context` peut aussi lire la requête :
+
+```rust
+fn title(p: &Post, ctx: &SerializerContext) -> String {
+    match ctx.header("accept-language") {
+        Some("fr") => p.title_fr.clone(),
+        _ => p.title.clone(),
+    }
+}
+```
+
+| Méthode | Donne |
+|---|---|
+| `ctx.header("accept-language")` | un en-tête ; toujours `None` pour `Authorization`, `Proxy-Authorization` et `Cookie`, qui contiennent des secrets |
+| `ctx.query("expand")` | une valeur de `?expand=…`, décodée (pour `QUERY`, lue dans son corps) |
+| `ctx.extension::<T>()` | une valeur que votre middleware a mise sur la requête |
+
+La requête est un texte écrit par le client : vérifiez-le avant de vous y fier.
+Afficher le contexte avec `{:?}` ne montre que l'id de l'utilisateur et
+l'indicateur superuser. Dans votre propre handler ou un test unitaire,
+`SerializerContext::with_request(&parts)` ajoute la requête.
 
 ### Entrée — les requêtes sont validées et filtrées
 
@@ -669,6 +733,7 @@ que les réponses affichent et que les bodies peuvent écrire. Chaque autre mét
 | Méthode | But |
 |---|---|
 | `serializer::<S>()` | Brancher un sérialiseur pour une sortie + entrée typées (tri-dialecte). |
+| `list_serializer::<S>()` / `retrieve_serializer` / `create_serializer` / `update_serializer` | Un autre sérialiseur pour cette action ([exemple](#un-sérialiseur-par-action)). |
 | `select_related(&["author"])` | Joindre les lignes FK pour les champs `nested` / `slug`. |
 | `prefetch_related(&["tags"])` / `prefetch_related_filtered("tags", qs)` | Charger les champs `many`, une requête par relation. |
 | `filter_fields(&["…"])` | Activer le filtrage `?field=value`. |
@@ -679,6 +744,7 @@ que les réponses affichent et que les bodies peuvent écrire. Chaque autre mét
 | `max_page_size(n)` | Relève ou abaisse le plafond client lui-même (100 par défaut). |
 | `envelope(Envelope::new("data").field("status", "success"))` | Met chaque corps de succès dans un objet extérieur ([exemple](#garder-la-forme-json-que-vos-clients-connaissent)). |
 | `page_size_param("per_page")` | Renomme la clé de requête `?page_size=`. |
+| `unpaged(max_rows)` | Envoie toutes les lignes d'un coup, au plus `max_rows` ; au-delà, un `400` ([exemple](#une-liste-courte-sans-pages)). |
 | `max_offset(n)` | Ligne la plus profonde pour `?offset=` / `?page=` ; au-delà un 400 (10 000 par défaut, `0` le lève). |
 | `count(false)` | Saute le `COUNT(*)` ; `count` vaut alors `null`. |
 | `max_bulk_create(n)` | Nombre maximal de lignes qu'une création groupée peut porter (1000 par défaut). |
@@ -845,6 +911,30 @@ let links = page_number_links("/api/posts", 2, 10, 137).page_size_param("per_pag
 // links.next == Some("/api/posts?page=3&per_page=10")
 ```
 
+### Une liste courte sans pages
+
+Certaines tables sont courtes et le restent : pays, devises, réglages. Le client les
+veut d'un coup. `unpaged(max_rows)` envoie toutes les lignes :
+
+```rust
+ViewSet::for_model(Country::SCHEMA, &["id", "name"])
+    .read_only()
+    .unpaged(300)
+    .router("/api/countries", pool.clone())
+```
+
+```text
+GET /api/countries
+{ "count": 249, "results": [ … ] }
+```
+
+- `max_rows` est une limite de sécurité, de 1 à 10 000. Si plus de lignes
+  correspondent, la réponse est un `400` qui le dit. Vous ne recevez jamais une liste
+  incomplète sans avertissement.
+- Les filtres, `?search=` et `?ordering=` marchent ; `?page=` et `?page_size=` ne font rien.
+- `count` est le nombre de lignes envoyées : pas de requête `COUNT(*)` en plus.
+- Avec la pagination par curseur ou limit/offset, panic au démarrage : choisissez.
+
 ### Paginer à la main
 
 Un endpoint écrit à la main ou une liste HTML peuvent utiliser les mêmes aides que le ViewSet. `Paginator` ne connaît que des nombres, jamais des lignes : vous lui donnez le nombre de lignes et la taille de page, puis vous lancez la requête vous-même avec le `limit` et l'`offset` qu'il calcule. Un numéro de page trop petit ou trop grand est ramené dans les bornes, donc un mauvais `?page=` ne produit jamais d'erreur.
@@ -923,6 +1013,37 @@ forme que celle de vos propres handlers :
   de données retient le texte du driver.
 - Un `5xx` ne porte jamais la cause, sauf si `RUSTANGO_DISCLOSE_ERRORS` est
   défini. Elle est journalisée ; `message` reste générique.
+
+**Une autre forme pour les erreurs.** D'anciens clients attendent parfois leur
+propre corps d'erreur. Donnez au routeur un format d'erreur, une petite fonction qui
+écrit le corps :
+
+```rust
+use axum::response::{IntoResponse, Response};
+use rustango::http::api_errors::ApiError;
+use rustango::http::error_format::{ErrorContext, ErrorFormat, ErrorFormatRouterExt, ErrorRenderer};
+
+struct OldShape;
+
+impl ErrorRenderer for OldShape {
+    fn render(&self, err: &ApiError, _: &ErrorContext<'_>) -> Response {
+        axum::Json(serde_json::json!({
+            "ok": false, "reason": err.message(), "fields": err.details(),
+        }))
+        .into_response()
+    }
+}
+
+let app = posts.router("/api/posts", pool.clone()).error_format(ErrorFormat::custom(OldShape));
+```
+
+```text
+POST /api/posts {"title": "ab"}
+422 { "ok": false, "reason": "invalid input", "fields": { "title": ["…"] } }
+```
+
+Il écrit chaque refus : corps invalide, permission manquante, `404`. Le statut et les
+en-têtes comme `Retry-After` restent. Voir les [formats d'erreur](api-conventions.md).
 
 ---
 
