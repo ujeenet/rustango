@@ -14,6 +14,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `JobCtx::enqueue` queues a follow-up where the job came from: the same queue, and on a tenant worker the same tenant. Inside an `atomic` block on `JobCtx::pool` it joins the block, and a worker wakes after the commit. `pool` is `None` on the in-memory queue.
 - `TenantJobs::on_tenant_ready` runs a hook for each tenant once its job tables are ready, also for one created while the workers run. A failing hook is retried with backoff and holds up no other tenant.
 
+- Queries on a pool or a pooled connection read the driver's rows directly, without a second stream around them.
+
 ### Fixed
 
 - Engine v2 fills each tenant's content types and permission codenames after its migrations, as engine v1 does; before, `GenericForeignKey::for_target` failed in a new tenant. `seed-permissions` now also adds missing content types.

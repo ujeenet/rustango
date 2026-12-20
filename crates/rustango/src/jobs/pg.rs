@@ -121,7 +121,7 @@ use crate::sql::{BootIndex, DialectKind, Pool};
 /// Database-backed job queue over [`crate::sql::Pool`] (PostgreSQL,
 /// MySQL 8+ or SQLite).
 ///
-/// Cheap to clone; the state is all behind `Arc`. Workers start only
+/// Share it as `Arc<PgJobQueue>`. Workers start only
 /// when you call [`PgJobQueue::start`].
 ///
 /// Rows are not bound to a tenant: for one queue per tenant use
