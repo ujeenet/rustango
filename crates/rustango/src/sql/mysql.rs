@@ -116,6 +116,34 @@ pub struct MySql;
 #[cfg(feature = "mysql")]
 pub static DIALECT: &MySql = &MySql;
 
+/// `FROM` the rows of an `information_schema` view for the bound `table` or
+/// `db.table`, its only bind and the first in the statement. A join, because
+/// MySQL compares the pair to a subquery only after reading every table on
+/// the server.
+macro_rules! named_table {
+    ($alias:literal, $view:literal) => {
+        named_table!($alias, $view, "")
+    };
+    ($alias:literal, $view:literal, $side:literal) => {
+        concat!(
+            "FROM (SELECT ? AS n) q JOIN information_schema.",
+            $view,
+            " ",
+            $alias,
+            " ON ",
+            $alias,
+            ".",
+            $side,
+            "TABLE_SCHEMA = IF(LOCATE('.', q.n) > 0, \
+             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()) AND ",
+            $alias,
+            ".",
+            $side,
+            "TABLE_NAME = SUBSTRING_INDEX(q.n, '.', -1)"
+        )
+    };
+}
+
 /// The columns and joins of [`Dialect::moved_foreign_keys_sql`]; its
 /// `WHERE` scope goes between this and [`moved_fks_match`].
 macro_rules! moved_fks_select {
@@ -638,14 +666,14 @@ impl Dialect for MySql {
     // or every run would restate the column.
     fn ci_columns_sql(&self, table: &str) -> Option<CompiledStatement> {
         Some(CompiledStatement::with_text(
-            "SELECT CAST(COLUMN_NAME AS CHAR) FROM information_schema.COLUMNS \
-                  WHERE (TABLE_SCHEMA, TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
-             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
-             FROM (SELECT ? AS n) q) \
-                  AND RIGHT(COLLATION_NAME, 3) = '_ci' \
+            concat!(
+                "SELECT CAST(COLUMN_NAME AS CHAR) ",
+                named_table!("c", "COLUMNS"),
+                " WHERE RIGHT(COLLATION_NAME, 3) = '_ci' \
                   AND EXISTS (SELECT 1 FROM information_schema.COLLATIONS WHERE COLLATION_NAME \
                   IN ('utf8mb4_0900_as_cs', 'utf8mb4_uca1400_as_cs'))"
-                .to_owned(),
+            )
+            .to_owned(),
             [table.to_owned()],
         ))
     }
@@ -861,27 +889,27 @@ impl Dialect for MySql {
         }
         let within = self.within_databases(siblings);
         Some(Cow::Owned(format!(
-            "SELECT DISTINCT CAST(NULLIF(k.TABLE_SCHEMA, DATABASE()) AS CHAR), \
-             CAST(k.TABLE_NAME AS CHAR) FROM information_schema.KEY_COLUMN_USAGE k \
-             WHERE k.TABLE_SCHEMA IN {within} \
-             AND (k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
-             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
-             FROM (SELECT ? AS n) q)"
+            concat!(
+                "SELECT DISTINCT CAST(NULLIF(k.TABLE_SCHEMA, DATABASE()) AS CHAR), \
+                 CAST(k.TABLE_NAME AS CHAR) ",
+                named_table!("k", "KEY_COLUMN_USAGE", "REFERENCED_"),
+                " WHERE k.TABLE_SCHEMA IN {}"
+            ),
+            within
         )))
     }
 
     /// `CAST AS CHAR`: information_schema columns decode as binary otherwise.
     fn foreign_key_names_sql(&self) -> Option<&'static str> {
-        Some(
-            "SELECT CAST(k.CONSTRAINT_NAME AS CHAR) FROM information_schema.KEY_COLUMN_USAGE k \
-             WHERE (k.TABLE_SCHEMA, k.TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
-             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
-             FROM (SELECT ? AS n) q) AND k.COLUMN_NAME = ? \
+        Some(concat!(
+            "SELECT CAST(k.CONSTRAINT_NAME AS CHAR) ",
+            named_table!("k", "KEY_COLUMN_USAGE"),
+            " WHERE k.COLUMN_NAME = ? \
              AND k.REFERENCED_TABLE_NAME IS NOT NULL AND NOT EXISTS (\
              SELECT 1 FROM information_schema.KEY_COLUMN_USAGE o \
              WHERE o.TABLE_SCHEMA = k.TABLE_SCHEMA AND o.TABLE_NAME = k.TABLE_NAME \
-             AND o.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND o.ORDINAL_POSITION > 1)",
-        )
+             AND o.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND o.ORDINAL_POSITION > 1)"
+        ))
     }
 
     /// The derived table binds each parameter once, in text order. It sits
@@ -905,41 +933,35 @@ impl Dialect for MySql {
     }
 
     fn foreign_key_columns_sql(&self) -> Option<&'static str> {
-        Some(
+        Some(concat!(
             "SELECT CAST(CONSTRAINT_NAME AS CHAR), CAST(COLUMN_NAME AS CHAR), \
-             CAST(REFERENCED_TABLE_NAME AS CHAR) \
-             FROM information_schema.KEY_COLUMN_USAGE \
-             WHERE (TABLE_SCHEMA, TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
-             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
-             FROM (SELECT ? AS n) q) \
-             AND REFERENCED_TABLE_NAME IS NOT NULL \
-             ORDER BY CONSTRAINT_NAME, ORDINAL_POSITION",
-        )
+             CAST(REFERENCED_TABLE_NAME AS CHAR) ",
+            named_table!("c", "KEY_COLUMN_USAGE"),
+            " WHERE REFERENCED_TABLE_NAME IS NOT NULL \
+             ORDER BY CONSTRAINT_NAME, ORDINAL_POSITION"
+        ))
     }
 
     fn sole_leading_column_sql(&self) -> Option<&'static str> {
-        Some(
-            "SELECT CAST(s.COLUMN_NAME AS CHAR) FROM information_schema.STATISTICS s \
-             WHERE (s.TABLE_SCHEMA, s.TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
-             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
-             FROM (SELECT ? AS n) q) AND s.INDEX_NAME = ? \
+        Some(concat!(
+            "SELECT CAST(s.COLUMN_NAME AS CHAR) ",
+            named_table!("s", "STATISTICS"),
+            " WHERE s.INDEX_NAME = ? \
              AND s.SEQ_IN_INDEX = 1 AND NOT EXISTS (\
              SELECT 1 FROM information_schema.STATISTICS o \
              WHERE o.TABLE_SCHEMA = s.TABLE_SCHEMA AND o.TABLE_NAME = s.TABLE_NAME \
              AND o.COLUMN_NAME = s.COLUMN_NAME AND o.SEQ_IN_INDEX = 1 \
              AND o.INDEX_NAME <> s.INDEX_NAME \
-             AND o.SUB_PART IS NULL AND o.INDEX_TYPE = 'BTREE')",
-        )
+             AND o.SUB_PART IS NULL AND o.INDEX_TYPE = 'BTREE')"
+        ))
     }
 
     /// Each FK column must sit at its position in the index, unprefixed.
     fn composite_fks_needing_index_sql(&self) -> Option<&'static str> {
-        Some(
-            "SELECT CAST(k.CONSTRAINT_NAME AS CHAR) FROM information_schema.KEY_COLUMN_USAGE k \
-             WHERE (k.TABLE_SCHEMA, k.TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
-             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
-             FROM (SELECT ? AS n) q) \
-             AND k.REFERENCED_TABLE_NAME IS NOT NULL AND k.ORDINAL_POSITION = 2 \
+        Some(concat!(
+            "SELECT CAST(k.CONSTRAINT_NAME AS CHAR) ",
+            named_table!("k", "KEY_COLUMN_USAGE"),
+            " WHERE k.REFERENCED_TABLE_NAME IS NOT NULL AND k.ORDINAL_POSITION = 2 \
              AND NOT EXISTS (SELECT 1 FROM information_schema.KEY_COLUMN_USAGE f \
              WHERE f.TABLE_SCHEMA = k.TABLE_SCHEMA AND f.TABLE_NAME = k.TABLE_NAME \
              AND f.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND NOT EXISTS (\
@@ -957,8 +979,8 @@ impl Dialect for MySql {
              WHERE s.TABLE_SCHEMA = j.TABLE_SCHEMA AND s.TABLE_NAME = j.TABLE_NAME \
              AND s.INDEX_NAME = j.INDEX_NAME AND s.SEQ_IN_INDEX = f.ORDINAL_POSITION \
              AND s.COLUMN_NAME = f.COLUMN_NAME AND s.SUB_PART IS NULL \
-             AND s.INDEX_TYPE = 'BTREE')))",
-        )
+             AND s.INDEX_TYPE = 'BTREE')))"
+        ))
     }
 
     fn modifies_whole_column(&self) -> bool {
@@ -976,47 +998,42 @@ impl Dialect for MySql {
 
     /// `PRIMARY` and multi-column indexes are left out.
     fn unique_index_names_sql(&self) -> Option<&'static str> {
-        Some(
-            "SELECT CAST(s.INDEX_NAME AS CHAR) FROM information_schema.STATISTICS s \
-             WHERE (s.TABLE_SCHEMA, s.TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
-             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
-             FROM (SELECT ? AS n) q) AND s.COLUMN_NAME = ? \
+        Some(concat!(
+            "SELECT CAST(s.INDEX_NAME AS CHAR) ",
+            named_table!("s", "STATISTICS"),
+            " WHERE s.COLUMN_NAME = ? \
              AND s.NON_UNIQUE = 0 AND s.INDEX_NAME <> 'PRIMARY' AND NOT EXISTS (\
              SELECT 1 FROM information_schema.STATISTICS o \
              WHERE o.TABLE_SCHEMA = s.TABLE_SCHEMA AND o.TABLE_NAME = s.TABLE_NAME \
-             AND o.INDEX_NAME = s.INDEX_NAME AND o.SEQ_IN_INDEX > 1)",
-        )
+             AND o.INDEX_NAME = s.INDEX_NAME AND o.SEQ_IN_INDEX > 1)"
+        ))
     }
 
     fn unique_columns_sql(&self) -> Option<&'static str> {
-        Some(
-            "SELECT CAST(s.COLUMN_NAME AS CHAR) FROM information_schema.STATISTICS s \
-             WHERE (s.TABLE_SCHEMA, s.TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
-             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
-             FROM (SELECT ? AS n) q) AND s.NON_UNIQUE = 0 \
+        Some(concat!(
+            "SELECT CAST(s.COLUMN_NAME AS CHAR) ",
+            named_table!("s", "STATISTICS"),
+            " WHERE s.NON_UNIQUE = 0 \
              AND s.INDEX_NAME <> 'PRIMARY' AND s.COLUMN_NAME IS NOT NULL \
              AND s.SUB_PART IS NULL AND NOT EXISTS (\
              SELECT 1 FROM information_schema.STATISTICS o \
              WHERE o.TABLE_SCHEMA = s.TABLE_SCHEMA AND o.TABLE_NAME = s.TABLE_NAME \
-             AND o.INDEX_NAME = s.INDEX_NAME AND o.SEQ_IN_INDEX > 1)",
-        )
+             AND o.INDEX_NAME = s.INDEX_NAME AND o.SEQ_IN_INDEX > 1)"
+        ))
     }
 
     fn fk_delete_actions_sql(&self) -> Option<&'static str> {
-        Some(
-            "SELECT CAST(k.COLUMN_NAME AS CHAR), CAST(r.DELETE_RULE AS CHAR) \
-             FROM information_schema.KEY_COLUMN_USAGE k \
-             JOIN information_schema.REFERENTIAL_CONSTRAINTS r \
+        Some(concat!(
+            "SELECT CAST(k.COLUMN_NAME AS CHAR), CAST(r.DELETE_RULE AS CHAR) ",
+            named_table!("k", "KEY_COLUMN_USAGE"),
+            " JOIN information_schema.REFERENTIAL_CONSTRAINTS r \
              ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA \
              AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME \
-             WHERE (k.TABLE_SCHEMA, k.TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
-             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
-             FROM (SELECT ? AS n) q) \
-             AND k.REFERENCED_TABLE_NAME IS NOT NULL AND NOT EXISTS (\
+             WHERE k.REFERENCED_TABLE_NAME IS NOT NULL AND NOT EXISTS (\
              SELECT 1 FROM information_schema.KEY_COLUMN_USAGE o \
              WHERE o.TABLE_SCHEMA = k.TABLE_SCHEMA AND o.TABLE_NAME = k.TABLE_NAME \
-             AND o.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND o.ORDINAL_POSITION > 1)",
-        )
+             AND o.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND o.ORDINAL_POSITION > 1)"
+        ))
     }
 
     fn foreign_key_index_sql(&self) -> Option<&'static str> {
@@ -1648,6 +1665,29 @@ fn write_mysql_bulk_update(
 mod tests {
     use super::*;
     use crate::core::FieldType;
+
+    /// Compared to a subquery, the pair reads every table on the server
+    /// (4,600 rows against 25 on one with 4,300 tables).
+    #[test]
+    fn a_lookup_of_one_table_reads_only_that_table() {
+        let d = MySql;
+        let siblings = d.referencing_tables_sql(&["other"]).unwrap();
+        let ci = d.ci_columns_sql("t").unwrap();
+        for sql in [
+            d.foreign_key_names_sql().unwrap(),
+            d.foreign_key_columns_sql().unwrap(),
+            d.sole_leading_column_sql().unwrap(),
+            d.composite_fks_needing_index_sql().unwrap(),
+            d.unique_index_names_sql().unwrap(),
+            d.unique_columns_sql().unwrap(),
+            d.fk_delete_actions_sql().unwrap(),
+            siblings.as_ref(),
+            ci.sql.as_str(),
+        ] {
+            assert!(!sql.contains("= (SELECT"), "reads the whole server: {sql}");
+            assert!(sql.contains("FROM (SELECT ? AS n) q JOIN"), "{sql}");
+        }
+    }
 
     #[test]
     fn name_is_mysql() {
