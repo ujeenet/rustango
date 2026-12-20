@@ -236,9 +236,8 @@ fn the_clock_changes_are_as_the_page_says() {
 #[test]
 fn the_example_has_the_crates_migrations() {
     let project = root().join("crates/rustango-schedules/examples/app");
-    for (name, shipped) in rustango_schedules::MIGRATIONS {
-        let name = Path::new(name).file_name().unwrap();
-        let path = project.join("sched/migrations").join(name);
+    for (id, shipped) in rustango_schedules::MIGRATIONS {
+        let path = project.join(format!("sched/migrations/{id}.json"));
         let here = std::fs::read_to_string(&path).unwrap();
         assert_eq!(here.trim(), shipped.trim(), "{}", path.display());
     }
