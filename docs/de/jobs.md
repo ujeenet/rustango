@@ -515,7 +515,7 @@ readinessProbe:
 
 | Pfad | Antwort |
 |---|---|
-| `/health` | 200, sobald der Prozess startet, auch während er lange auf Migrationen wartet. 503, wenn sich die Hauptschleife von `run-workers` 30 Sekunden nicht bewegt hat. Kubernetes startet den Pod dann neu. |
+| `/health` | 200, sobald der Prozess startet, auch während er lange auf Migrationen wartet. 503, wenn sich die Hauptschleife von `run-workers` oder, mit Tenancy, die Schleife, die die Tenant-Jobs verteilt, 30 Sekunden nicht bewegt hat. Kubernetes startet den Pod dann neu. |
 | `/ready` | 503, während er auf Migrationen wartet und während er stoppt. 200, wenn die Worker laufen und die Datenbank antwortet (mit Tenancy: die Registry). |
 
 `/health` beobachtet den Prozess, nicht deine Jobs: Ein langsamer Job lässt es

@@ -768,6 +768,23 @@ async fn idle_tenants_are_probed_at_their_cap<DB: TenantDb>(tt: &TwoTenants<DB>,
     assert!((10..=20).contains(&probes), "{probes} probes in 3 s");
 }
 
+/// The supervisor's loop beats while it turns, also with no work; a hung
+/// loop stops beating, which `/health` of `run-workers` reports.
+async fn supervisor_beats_until_it_hangs<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let limit = Duration::from_millis(1500);
+    for _ in 0..3 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(workers.beat_within(limit), "a running loop stopped beating");
+    }
+    workers.hang();
+    tokio::time::sleep(limit + Duration::from_millis(500)).await;
+    assert!(!workers.beat_within(limit), "a hung loop still beats");
+    drop(workers);
+}
+
 /// Two processes' workers on the same tenants run each job once: the
 /// claim, not the worker id, makes a row one worker's.
 async fn two_supervisors_run_each_job_once<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
@@ -1720,6 +1737,7 @@ rows! {
     background_pool_neither_evicts_nor_creates: "0",
     idle_tenants_are_probed_at_their_cap: "0",
     two_supervisors_run_each_job_once: "0",
+    supervisor_beats_until_it_hangs: "0",
     delayed_job_runs_on_time: "0",
     known_due_time_gets_no_jitter: "0",
     follow_up_stays_on_its_tenant: "0",

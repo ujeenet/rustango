@@ -2652,8 +2652,8 @@ impl Cli {
             ),
             None => None,
         };
-        super::workers::run_until_stopped(&on_signal.flag(), probes, pool, stop_services(running))
-            .await;
+        let stop = stop_services(running);
+        super::workers::run_until_stopped(&on_signal.flag(), probes, pool, Vec::new(), stop).await;
         run_shutdown_hook(self.on_shutdown.take()).await;
         Ok(())
     }

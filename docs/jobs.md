@@ -492,7 +492,7 @@ readinessProbe:
 
 | Path | Answer |
 |---|---|
-| `/health` | 200 as soon as the process starts, also during a long wait for migrations. 503 when the main loop of `run-workers` has not moved for 30 seconds. Kubernetes then restarts the pod. |
+| `/health` | 200 as soon as the process starts, also during a long wait for migrations. 503 when the main loop of `run-workers`, or under tenancy the loop that hands out tenant jobs, has not moved for 30 seconds. Kubernetes then restarts the pod. |
 | `/ready` | 503 while it waits for migrations and while it stops. 200 when the workers run and the database answers (with tenancy: the registry). |
 
 `/health` watches the process, not your jobs: one slow job does not make it fail,

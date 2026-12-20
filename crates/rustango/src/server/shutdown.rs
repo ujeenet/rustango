@@ -1105,3 +1105,47 @@ mod tests {
         );
     }
 }
+
+/// When a loop last showed it still turns. `/health` of `run-workers` reads
+/// it, so a hung loop restarts the pod; reading it is no I/O.
+#[cfg(any(
+    feature = "manage",
+    all(feature = "jobs-postgres", feature = "tenancy")
+))]
+#[derive(Clone)]
+pub(crate) struct Pulse(std::sync::Arc<std::sync::Mutex<std::time::Instant>>);
+
+#[cfg(any(
+    feature = "manage",
+    all(feature = "jobs-postgres", feature = "tenancy")
+))]
+#[cfg_attr(not(feature = "manage"), allow(dead_code))]
+impl Pulse {
+    pub(crate) fn new() -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(
+            std::time::Instant::now(),
+        )))
+    }
+
+    pub(crate) fn beat(&self) {
+        *self.last() = std::time::Instant::now();
+    }
+
+    pub(crate) fn beat_within(&self, limit: std::time::Duration) -> bool {
+        self.last().elapsed() <= limit
+    }
+
+    /// Pretend the last beat was `ago`, for tests.
+    #[cfg(all(test, feature = "manage", feature = "sqlite"))]
+    pub(crate) fn stop_for(&self, ago: std::time::Duration) {
+        if let Some(at) = std::time::Instant::now().checked_sub(ago) {
+            *self.last() = at;
+        }
+    }
+
+    fn last(&self) -> std::sync::MutexGuard<'_, std::time::Instant> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}

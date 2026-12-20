@@ -207,6 +207,8 @@ struct Shared {
     /// Table shapes by tenant id and pool scope, shared by dispatch and workers.
     shapes: std::sync::Mutex<HashMap<(i64, u64), TableShape>>,
     prefix: String,
+    /// Beats on each turn of the supervisor's loop.
+    pulse: crate::server::shutdown::Pulse,
     #[cfg(feature = "testkit")]
     stats: Stats,
 }
@@ -260,6 +262,8 @@ struct Stats {
     planned_late: std::sync::atomic::AtomicU64,
     /// Each tenant's latest state name, by org id.
     phases: std::sync::Mutex<HashMap<i64, &'static str>>,
+    /// Set: the supervisor's loop stops, as if hung.
+    hang: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(feature = "testkit")]
@@ -380,6 +384,7 @@ impl TenantJobs {
                 wake: std::sync::Mutex::new(None),
                 shapes: std::sync::Mutex::default(),
                 prefix: pg::worker_id_prefix(),
+                pulse: crate::server::shutdown::Pulse::new(),
                 #[cfg(feature = "testkit")]
                 stats: Stats::default(),
             }),
@@ -575,6 +580,7 @@ impl TenantJobs {
         // A tenant a migration run parks stops here too, in any binary.
         pools.watch_maintenance();
         let (stop, stop_rx) = watch::channel(false);
+        self.shared.pulse.beat();
         let supervisor = Supervisor::new(pools, Arc::clone(&self.shared), self.config.clone());
         let task = tokio::spawn(supervisor.run(rx, stop_rx));
         Ok(TenantWorkers {
@@ -729,6 +735,29 @@ impl std::fmt::Debug for TenantWorkers {
 }
 
 impl TenantWorkers {
+    /// The supervisor's pulse: it beats at least every second while the loop turns.
+    #[cfg_attr(not(feature = "manage"), allow(dead_code))]
+    pub(crate) fn pulse(&self) -> crate::server::shutdown::Pulse {
+        self.shared.pulse.clone()
+    }
+
+    /// Whether the supervisor's loop turned within `limit`, for tests.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn beat_within(&self, limit: Duration) -> bool {
+        self.shared.pulse.beat_within(limit)
+    }
+
+    /// Stop the supervisor's loop where it is, as a bug would, for tests.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn hang(&self) {
+        let hang = &self.shared.stats.hang;
+        hang.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.shared.wake(0);
+    }
+
     /// Stop every tenant's jobs at once under one grace period, then hand
     /// the aborted ones back on the pools they ran on. Idempotent.
     pub async fn shutdown(&self) {
@@ -1032,6 +1061,16 @@ impl<DB: TenantDb> Supervisor<DB> {
         // Registry reads race the stop: a slow registry never holds up a shutdown.
         if or_stop(&mut stop, self.relist()).await.is_some() {
             loop {
+                self.shared.pulse.beat();
+                #[cfg(feature = "testkit")]
+                if self
+                    .shared
+                    .stats
+                    .hang
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    std::future::pending::<()>().await;
+                }
                 self.start_due_turns();
                 let next = self.next_wake();
                 tokio::select! {

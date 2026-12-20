@@ -513,7 +513,7 @@ readinessProbe:
 
 | Chemin | Réponse |
 |---|---|
-| `/health` | 200 dès le démarrage du processus, même pendant une longue attente des migrations. 503 quand la boucle principale de `run-workers` n'a pas bougé depuis 30 secondes. Kubernetes redémarre alors le pod. |
+| `/health` | 200 dès le démarrage du processus, même pendant une longue attente des migrations. 503 quand la boucle principale de `run-workers`, ou en multi-tenant la boucle qui distribue les jobs des tenants, n'a pas bougé depuis 30 secondes. Kubernetes redémarre alors le pod. |
 | `/ready` | 503 pendant l'attente des migrations et pendant l'arrêt. 200 quand les workers tournent et que la base répond (en tenancy : le registre). |
 
 `/health` surveille le processus, pas vos tâches : une tâche lente ne la fait pas

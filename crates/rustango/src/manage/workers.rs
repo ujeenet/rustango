@@ -1,8 +1,10 @@
 //! `run-workers`: the job queues and the scheduler without an HTTP listener.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use crate::server::shutdown::Pulse;
 
 /// What a `Cli` run starts: the web server or only its workers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,28 +145,6 @@ pub(super) fn probe_addr(flag: Option<String>, setting: Option<&str>) -> Option<
         .or_else(|| setting.filter(|a| !a.is_empty()).map(str::to_owned))
 }
 
-/// When the worker process last showed it still runs.
-#[derive(Clone)]
-pub(crate) struct Pulse(Arc<Mutex<Instant>>);
-
-impl Pulse {
-    fn new() -> Self {
-        Self(Arc::new(Mutex::new(Instant::now())))
-    }
-
-    fn beat(&self) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
-    }
-
-    fn beat_within(&self, limit: Duration) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .elapsed()
-            <= limit
-    }
-}
-
 /// How long `/health` stays 200 without a beat: one comes every [`TICK`].
 const PULSE_LIMIT: Duration = Duration::from_secs(30);
 
@@ -197,11 +177,17 @@ impl Probes {
     }
 
     /// The workers run: `/ready` pings `pool` until `stop` is set, and
-    /// `/health` fails once `pulse` stops.
-    fn open(&self, pool: crate::sql::Pool, pulse: Pulse, stop: Arc<AtomicBool>) {
+    /// `/health` fails once `pulse` stops, or one of `loops` before the stop.
+    fn open(&self, pool: crate::sql::Pool, pulse: Pulse, loops: Vec<Pulse>, stop: Arc<AtomicBool>) {
+        let stopped = stop.clone();
         let app = crate::http::health::HealthRouter::new(pool)
             .status_only()
-            .live_check(move || pulse.beat_within(PULSE_LIMIT))
+            .live_check(move || {
+                // A stopping loop no longer beats; the main pulse covers the drain.
+                pulse.beat_within(PULSE_LIMIT)
+                    && (stopped.load(Ordering::SeqCst)
+                        || loops.iter().all(|p| p.beat_within(PULSE_LIMIT)))
+            })
             .check("workers", move || {
                 let stopping = stop.load(Ordering::SeqCst);
                 async move {
@@ -228,16 +214,18 @@ pub(crate) const HEARTBEAT: Duration = Duration::from_secs(60);
 
 /// What both `run-workers` paths do once the workers are up: open `probes`
 /// on `pool`, log, hold until `stop`, then run `shutdown` (scheduler, then
-/// queues). The probes answer until it ends.
+/// queues). The probes answer until it ends; `loops` are the pulses of the
+/// worker loops `/health` also follows, such as the tenant job supervisor.
 pub(crate) async fn run_until_stopped(
     stop: &Arc<AtomicBool>,
     probes: Option<Probes>,
     pool: crate::sql::Pool,
+    loops: Vec<Pulse>,
     shutdown: impl std::future::Future<Output = ()>,
 ) {
     let pulse = Pulse::new();
     if let Some(p) = &probes {
-        p.open(pool, pulse.clone(), stop.clone());
+        p.open(pool, pulse.clone(), loops, stop.clone());
     }
     tracing::info!(target: "rustango::workers", "workers started");
     hold_until_stopped(stop, HEARTBEAT, &pulse).await;
@@ -317,6 +305,7 @@ mod tests {
         assert_eq!(on(None, None), None);
     }
 
+    #[cfg(feature = "sqlite")]
     async fn status(app: &axum::Router, path: &str) -> (u16, String) {
         use tower::ServiceExt as _;
         let req = axum::http::Request::get(path)
@@ -341,20 +330,21 @@ mod tests {
         assert_eq!(status(&app, "/health").await.0, 200);
         assert_eq!(status(&app, "/ready").await.0, 503);
 
-        let pulse = Pulse::new();
+        let (pulse, supervisor) = (Pulse::new(), Pulse::new());
         let stop = Arc::new(AtomicBool::new(false));
-        probes.open(pool, pulse.clone(), stop.clone());
+        probes.open(pool, pulse.clone(), vec![supervisor.clone()], stop.clone());
         let ok = (200, r#"{"status":"ok"}"#.to_owned());
         assert_eq!(status(&app, "/health").await, ok);
         assert_eq!(status(&app, "/ready").await, ok);
 
         let error = (503, r#"{"status":"error"}"#.to_owned());
-        if let Some(old) = Instant::now().checked_sub(PULSE_LIMIT * 2) {
-            *pulse.0.lock().unwrap() = old;
+        for p in [&pulse, &supervisor] {
+            p.stop_for(PULSE_LIMIT * 2);
             assert_eq!(status(&app, "/health").await, error);
+            p.beat();
+            assert_eq!(status(&app, "/health").await, ok);
         }
-        pulse.beat();
-        assert_eq!(status(&app, "/health").await, ok);
+        supervisor.stop_for(PULSE_LIMIT * 2);
 
         // One answer is reused for a second.
         stop.store(true, Ordering::SeqCst);

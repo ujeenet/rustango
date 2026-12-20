@@ -1691,7 +1691,15 @@ impl<DB: TenantDb> Builder<DB> {
         let registry = self.pools.registry_pool();
         let jobs = self.pending_jobs();
         let served = jobs.start(Router::new()).await?.1;
-        crate::manage::workers::run_until_stopped(&stop, probes, registry, served.shutdown()).await;
+        let loops = served.pulses();
+        crate::manage::workers::run_until_stopped(
+            &stop,
+            probes,
+            registry,
+            loops,
+            served.shutdown(),
+        )
+        .await;
         Ok(())
     }
 
@@ -1795,6 +1803,16 @@ struct ServedJobs {
 }
 
 impl ServedJobs {
+    /// The loops `/health` of `run-workers` follows.
+    #[cfg(feature = "manage")]
+    fn pulses(&self) -> Vec<crate::server::shutdown::Pulse> {
+        #[allow(unused_mut)]
+        let mut loops = Vec::new();
+        #[cfg(feature = "jobs-postgres")]
+        loops.extend(self.tenants.as_ref().map(crate::jobs::TenantWorkers::pulse));
+        loops
+    }
+
     async fn shutdown(self) {
         // The scheduler feeds the queues: it stops first, then the app's queue, then the tenants'.
         #[cfg(feature = "manage")]
