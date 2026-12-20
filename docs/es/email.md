@@ -105,6 +105,7 @@ email_subject_prefix = "[My App] "        # before mail_admins / mail_managers s
 admins               = ["ops@example.com"]
 managers             = ["team@example.com"]
 # file_email_dir     = "var/mail"         # needed with backend = "file"
+# allow_recipients  = ["*@example.com"]   # only these may get mail (see below)
 ```
 
 `smtp_username` y `smtp_password` solo funcionan juntos. Sin ninguno de los dos,
@@ -113,6 +114,48 @@ el mailer se conecta sin iniciar sesión.
 El backend SMTP necesita la característica `email-smtp`, que `batteries` (y así las plantillas
 `fullstack` y `tenant`) ya activa. Con la plantilla `api`, pasa `--features email-smtp` a
 `cargo rustango new` o añádela a la línea `rustango` de tu `Cargo.toml`.
+
+### Escribe solo a quien permites
+
+Un servidor de pruebas suele usar una copia de los datos reales. Un clic equivocado, y clientes reales
+reciben un correo de prueba. `allow_recipients` es una lista de invitados en la puerta: quien no está en
+ella no recibe correo.
+
+```toml
+# config/staging_settings.toml
+[mail]
+allow_recipients = ["*@example.com", "ada@partner.example"]
+```
+
+| Escribes | Quién puede recibir correo |
+|---|---|
+| nada (por defecto) | todos |
+| `"ada@partner.example"` | esta única dirección |
+| `"*@example.com"` | toda dirección de `example.com`, no de `sub.example.com` |
+| `[]` | nadie: se rechaza todo el correo |
+
+Se comprueban To, Cc y Bcc. Una dirección que no está en la lista detiene el mensaje **entero**, para
+todos, y `send` devuelve `MailError::RecipientNotAllowed`:
+
+```text
+recipient not allowed: eve@live.test (not in [mail] allow_recipients); nothing was sent
+```
+
+En el dominio dan igual mayúsculas y minúsculas. Antes de la `@` sí importan: `Ada@` no es `ada@`.
+Una entrada que no es ni dirección ni `*@domain` (como `example.com`) da `MailError::Config`, así que un
+error de escritura detiene la app al arrancar. Desde el entorno, escribe una lista:
+`RUSTANGO__MAIL__ALLOW_RECIPIENTS='["*@example.com"]'`. Un correo en cola que se rechaza falla para
+siempre; no se reintenta.
+
+La lista cubre todo mailer de `from_settings`, el que das a `Cli::mailer` (cuando la `Cli` tiene tus
+ajustes) y `sendtestemail`. ¿Creas un mailer y lo usas sin `Cli`? Entonces ponle la lista tú mismo:
+
+```rust
+use rustango::email::RecipientAllowList;
+
+let list = RecipientAllowList::parse(["*@example.com"])?;
+let mailer = list.wrap(Arc::new(my_mailer));
+```
 
 ### Mantén la contraseña SMTP fuera de git
 
@@ -441,7 +484,7 @@ trabajo con el mailer, mira
 
 **`MailError`:** `InvalidMessage` (incompleto) · `BadHeader` (inyección CRLF) ·
 `Transport` (fallo de backend/entrega, el único que `EmailJob` reintenta) ·
-`Rejected` (el servidor SMTP rechaza el mensaje de forma definitiva) · `Config` (sección `[mail]` incorrecta).
+`Rejected` (el servidor SMTP rechaza el mensaje de forma definitiva) · `RecipientNotAllowed` (`allow_recipients`) · `Config` (sección `[mail]` incorrecta).
 
 ---
 

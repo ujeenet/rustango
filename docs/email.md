@@ -106,6 +106,7 @@ email_subject_prefix = "[My App] "        # before mail_admins / mail_managers s
 admins               = ["ops@example.com"]
 managers             = ["team@example.com"]
 # file_email_dir     = "var/mail"         # needed with backend = "file"
+# allow_recipients  = ["*@example.com"]   # only these may get mail (see below)
 ```
 
 `smtp_username` and `smtp_password` only take effect together. With neither, the
@@ -114,6 +115,48 @@ mailer connects without logging in.
 The SMTP backend needs the `email-smtp` feature, which `batteries` (and so the `fullstack` and
 `tenant` templates) already turns on. With the `api` template, pass `--features email-smtp` to
 `cargo rustango new`, or add it to the `rustango` line in your `Cargo.toml`.
+
+### Only mail the people you allow
+
+A test server often runs on a copy of the live data. One wrong click, and real customers get a test
+email. `allow_recipients` is a guest list at the door: whoever is not on it gets no mail.
+
+```toml
+# config/staging_settings.toml
+[mail]
+allow_recipients = ["*@example.com", "ada@partner.example"]
+```
+
+| You write | Who may get mail |
+|---|---|
+| nothing (the default) | everyone |
+| `"ada@partner.example"` | this one address |
+| `"*@example.com"` | every address at `example.com`, not at `sub.example.com` |
+| `[]` | nobody: all mail is refused |
+
+To, Cc and Bcc are all checked. One address that is not on the list stops the **whole** message, for
+everyone, and `send` returns `MailError::RecipientNotAllowed`:
+
+```text
+recipient not allowed: eve@live.test (not in [mail] allow_recipients); nothing was sent
+```
+
+Upper and lower case do not matter in the domain. They do matter before the `@`: `Ada@` is not `ada@`.
+An entry that is neither an address nor `*@domain` (such as `example.com`) is a `MailError::Config`, so a
+typo stops the app at boot. From the environment, write a list:
+`RUSTANGO__MAIL__ALLOW_RECIPIENTS='["*@example.com"]'`. A queued email that is refused fails for good; it
+is not retried.
+
+The list covers every mailer from `from_settings`, the one you give `Cli::mailer` (when the `Cli` has your
+settings), and `sendtestemail`. Do you build a mailer and use it without `Cli`? Then put the list around
+it yourself:
+
+```rust
+use rustango::email::RecipientAllowList;
+
+let list = RecipientAllowList::parse(["*@example.com"])?;
+let mailer = list.wrap(Arc::new(my_mailer));
+```
 
 ### Keep the SMTP password out of git
 
@@ -443,7 +486,7 @@ type with the mailer, see [Step 4 of the jobs guide](jobs.md#step-4--wire-it-int
 
 **`MailError`:** `InvalidMessage` (incomplete) · `BadHeader` (CRLF injection) ·
 `Transport` (backend/delivery failure, the only one `EmailJob` retries) ·
-`Rejected` (the SMTP server refused the message for good) · `Config` (bad `[mail]` section).
+`Rejected` (the SMTP server refused the message for good) · `RecipientNotAllowed` (`allow_recipients`) · `Config` (bad `[mail]` section).
 
 ---
 

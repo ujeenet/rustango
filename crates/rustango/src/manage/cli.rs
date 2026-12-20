@@ -1039,7 +1039,8 @@ impl Cli {
     /// `Extension<BoxedMailer>` and [`Cli::jobs`] gets it from
     /// [`JobsInit::mailer`](crate::jobs::JobsInit::mailer). Without it a
     /// set `[mail] backend` builds one. The prod tier refuses a mailer
-    /// that keeps mail in the process (`console`, `memory`).
+    /// that keeps mail in the process (`console`, `memory`). `[mail]
+    /// allow_recipients` limits this mailer too.
     #[cfg(feature = "email")]
     #[must_use]
     pub fn mailer(mut self, mailer: crate::email::BoxedMailer) -> Self {
@@ -1055,6 +1056,12 @@ impl Cli {
         tier: &crate::env::Tier,
     ) -> Result<Option<crate::email::BoxedMailer>, Box<dyn std::error::Error>> {
         let mailer = match self.mailer.take() {
+            #[cfg(feature = "config")]
+            Some(m) => Some(match self.settings_for_layers.as_ref() {
+                Some(s) => crate::email::limit_recipients(&s.mail, m)?,
+                None => m,
+            }),
+            #[cfg(not(feature = "config"))]
             Some(m) => Some(m),
             #[cfg(feature = "config")]
             None => match self
@@ -6622,6 +6629,32 @@ mod app_services_tests {
         assert!(sends.is_some());
         // No mailer and no queue: nothing to start.
         assert!(Cli::new().app_services(&prod).unwrap().is_none());
+    }
+
+    /// `[mail] allow_recipients` limits the mailer given in code and the
+    /// one from the settings; a bad entry stops the boot.
+    #[cfg(all(feature = "email", feature = "config"))]
+    #[tokio::test]
+    async fn the_recipient_allow_list_limits_every_mailer() {
+        use crate::email::{Email, InMemoryMailer, MailError};
+        let tier = crate::env::Tier::new("dev");
+        let mut s = crate::config::Settings::default();
+        s.mail.allow_recipients = Some(vec!["*@example.com".into()]);
+        let memory = std::sync::Arc::new(InMemoryMailer::new());
+        let given = Cli::new().with_settings(&s).mailer(memory.clone());
+        s.mail.backend = Some("null".into());
+        for mut cli in [given, Cli::new().with_settings(&s)] {
+            let m = cli.resolve_mailer(&tier).unwrap().expect("a mailer");
+            let mail = |to: &str| Email::new().to(to).subject("s").body("b");
+            m.send(&mail("a@example.com")).await.unwrap();
+            let e = m.send(&mail("a@live.test")).await.unwrap_err();
+            assert!(matches!(e, MailError::RecipientNotAllowed(_)), "{e}");
+        }
+        assert_eq!(memory.count(), 1);
+        s.mail.allow_recipients = Some(vec!["example.com".into()]);
+        let mut bad = Cli::new().with_settings(&s).mailer(memory);
+        let e = bad.resolve_mailer(&tier).err().expect("a bad entry");
+        assert!(e.to_string().contains("`example.com`"), "{e}");
     }
 
     /// A per-process lockout stops a prod boot that mounts a login route, and

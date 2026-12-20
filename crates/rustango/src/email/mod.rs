@@ -57,6 +57,9 @@ use async_trait::async_trait;
 
 #[cfg(any(test, not(feature = "email-smtp")))]
 mod address;
+mod recipients;
+pub use recipients::RecipientAllowList;
+
 #[cfg(feature = "email-smtp")]
 pub mod smtp;
 
@@ -396,6 +399,13 @@ pub enum MailError {
     /// 550–555). Auth and connect failures stay [`Self::Transport`].
     #[error("rejected: {0}")]
     Rejected(String),
+    /// Recipients a [`RecipientAllowList`] does not name. Nobody got the
+    /// message, the allowed recipients neither.
+    #[error(
+        "recipient not allowed: {} (not in [mail] allow_recipients); nothing was sent",
+        .0.join(", ")
+    )]
+    RecipientNotAllowed(Vec<String>),
     /// The `[mail]` settings cannot build the backend they ask for.
     #[error("mail config: {0}")]
     Config(String),
@@ -428,14 +438,16 @@ fn validate_like_smtp(email: &Email) -> Result<(), MailError> {
     email.validate()?;
     let addrs = email.to.iter().chain(&email.cc).chain(&email.bcc);
     for addr in addrs.chain(&email.from).chain(&email.reply_to) {
-        check_mailbox(addr)?;
+        mailbox_parts(addr)?;
     }
     Ok(())
 }
 
+/// The local part and the domain `SmtpMailer` would send `addr` to.
 #[cfg(feature = "email-smtp")]
-fn check_mailbox(addr: &str) -> Result<(), MailError> {
-    smtp::parse_mailbox(addr).map(drop)
+fn mailbox_parts(addr: &str) -> Result<(String, String), MailError> {
+    let m = smtp::parse_mailbox(addr)?;
+    Ok((m.email.user().to_owned(), m.email.domain().to_owned()))
 }
 
 /// `true` when `SmtpMailer` would accept `s` as a bare address (no display name).
@@ -451,12 +463,8 @@ pub(crate) fn is_address(s: &str) -> bool {
 }
 
 #[cfg(not(feature = "email-smtp"))]
-fn check_mailbox(addr: &str) -> Result<(), MailError> {
-    if address::is_mailbox(addr) {
-        Ok(())
-    } else {
-        Err(MailError::InvalidMessage(format!("bad address `{addr}`")))
-    }
+fn mailbox_parts(addr: &str) -> Result<(String, String), MailError> {
+    address::mailbox(addr).ok_or_else(|| MailError::InvalidMessage(format!("bad address `{addr}`")))
 }
 
 // ------------------------------------------------------------------ Mailer trait
@@ -923,7 +931,7 @@ async fn send_to_list(
 /// feature; also for `file` without `file_email_dir` or an unknown
 /// backend. Falling back to the console put reset links in logs (#1923).
 /// On the prod tier an unset backend is an error too; `console` must be
-/// named.
+/// named. A bad `allow_recipients` entry is one as well.
 #[cfg(feature = "config")]
 pub fn from_settings(s: &crate::config::MailSettings) -> Result<BoxedMailer, MailError> {
     from_settings_on_tier(s, &crate::env::tier_from_env())
@@ -941,7 +949,7 @@ fn from_settings_on_tier(
                 .into(),
         ));
     }
-    Ok(match s.backend.as_deref() {
+    let mailer: BoxedMailer = match s.backend.as_deref() {
         Some("smtp") => smtp_from_settings(s)?,
         Some("memory") => Arc::new(InMemoryMailer::new()),
         Some("null" | "none") => Arc::new(NullMailer),
@@ -960,7 +968,20 @@ fn from_settings_on_tier(
                 "unknown mail.backend `{other}`; use console, memory, null, file or smtp"
             )))
         }
-    })
+    };
+    limit_recipients(s, mailer)
+}
+
+/// `mailer` behind `[mail] allow_recipients`, when it is set.
+#[cfg(feature = "config")]
+pub(crate) fn limit_recipients(
+    s: &crate::config::MailSettings,
+    mailer: BoxedMailer,
+) -> Result<BoxedMailer, MailError> {
+    match &s.allow_recipients {
+        Some(list) => Ok(RecipientAllowList::parse(list)?.wrap(mailer)),
+        None => Ok(mailer),
+    }
 }
 
 /// `backend = "smtp"`: an [`SmtpMailer`] or an error, never the console.
@@ -1259,11 +1280,8 @@ mod tests {
             }
         }
         for c in &cases {
-            assert_eq!(
-                address::is_mailbox(c),
-                smtp::parse_mailbox(c).is_ok(),
-                "{c:?}"
-            );
+            // The parts too: the recipient allow list compares them.
+            assert_eq!(address::mailbox(c), mailbox_parts(c).ok(), "{c:?}");
             assert_eq!(
                 address::is_address(c),
                 c.parse::<lettre::Address>().is_ok(),
