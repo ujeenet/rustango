@@ -800,6 +800,7 @@ dt:nth-last-of-type(1), dd:nth-last-of-type(1) { border-bottom: 0; }
   .list-table tr { position: relative; padding: var(--rg-s3) var(--rg-s3) var(--rg-s3) 44px; border-bottom: 1px solid var(--rg-border); }
   .list-table td { height: auto; padding: 2px 0; border: 0; white-space: normal; display: flex; gap: var(--rg-s2); text-align: left !important; }
   .list-table td[data-label]::before { content: attr(data-label); min-width: 96px; color: var(--rg-fg-subtle); font-size: var(--rg-fs-sm); }
+  .content .list-table td:first-child { padding-left: 0; }
   .list-table td.col-check { position: absolute; left: var(--rg-s3); top: var(--rg-s3); width: auto; padding: 0; }
   .list-table td.col-actions { justify-content: flex-start; padding-top: 6px; }
   .content .list-card .list-table { display: block; }
