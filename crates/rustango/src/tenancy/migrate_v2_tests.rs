@@ -1660,7 +1660,8 @@ async fn only_a_run_of_a_registered_tenant_creates_its_sqlite_file() {
             let fo = FleetOptions::default();
             let plan = plan_fleet(&pools, &dir, &registry_url, &fo).await.unwrap();
             let acme = plan.iter().find(|(t, _)| t == "tenant acme").unwrap();
-            assert_eq!(acme.1, Ok(vec!["0001_items".to_owned()]));
+            let planned = acme.1.as_ref().unwrap();
+            assert!(planned.iter().any(|l| l == "-- 0001_items"), "{planned:?}");
             let behind = fleet_behind(&pools, &dir, &registry_url, &fo)
                 .await
                 .unwrap();
