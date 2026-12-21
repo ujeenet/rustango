@@ -444,7 +444,7 @@ async fn the_history_shows_what_ran(pool: &Pool) {
     }
     assert!(!all.body.contains("<b>loud"), "an error is not escaped");
     let failed = get(&app, &format!("{PAGE}?state=history&result=failed")).await.body;
-    assert!(failed.contains("1 matching runs."), "{failed}");
+    assert!(failed.contains("1 matching run."), "{failed}");
     assert!(failed.contains(&loud) && !failed.contains(&done), "{failed}");
     let typed = get(&app, &format!("{PAGE}?state=history&type=ajp:mail")).await.body;
     assert!(typed.contains(&done) && !typed.contains(&loud), "{typed}");
@@ -740,6 +740,22 @@ async fn a_clashing_id_is_not_called_a_unique_key(pool: &Pool) {
         "{}",
         r.location
     );
+}
+
+/// A job that may try for ever shows its tries, not the largest number.
+async fn a_job_without_a_limit_shows_none(pool: &Pool) {
+    let q = queue(pool);
+    let done = q.enqueue(&Stubborn {}, Dispatch::now()).await.unwrap();
+    let id = done.id().as_str().to_owned();
+    let app = app(pool);
+    let one = get(&app, &format!("{PAGE}/{id}")).await.body;
+    assert!(one.contains("0 of 3"), "{one}");
+    exec(pool, "UPDATE rustango_jobs SET max_attempts = 2147483647", vec![]).await;
+    for path in [format!("{PAGE}/{id}"), format!("{PAGE}?state=waiting")] {
+        let r = get(&app, &path).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        assert!(!r.body.contains("2147483647"), "{path}: {}", r.body);
+    }
 }
 
 /// Every retry gives the original three runs, not all the runs so far.
@@ -1635,6 +1651,7 @@ tri_dialect_test! {
         a_retry_does_not_block_a_bury,
         a_delete_without_an_enqueue_time_takes_one_row,
         a_clashing_id_is_not_called_a_unique_key,
+        a_job_without_a_limit_shows_none,
         an_invalid_index_is_built_again,
         two_boots_build_an_index_once,
     ],

@@ -23,7 +23,7 @@
     {% if filtered %}<a href="{{ clear_url }}">Clear</a>{% endif %}
   </form>
   {% if filtered %}
-  <p class="help-text bulk-bar">{{ matched }} matching {% if window_full %}in the {{ window }} {% if summary %}runs{% else %}jobs{% endif %} searched. There may be more: go on to the next page.{% elif summary %}runs.{% else %}jobs.{% endif %}</p>
+  <p class="help-text bulk-bar">{{ matched }} matching {% if window_full %}in the {{ window }} {% if summary %}runs{% else %}jobs{% endif %} searched. There may be more: go on to the next page.{% else %}{% if summary %}run{% else %}job{% endif %}{% if matched != 1 %}s{% endif %}.{% endif %}</p>
   {% endif %}
   {% if summary %}
   <p class="help-text bulk-bar">{% if summary.waiting %}The oldest waiting job has been due for {{ summary.waiting }}. If that grows, no worker is free for it: check that the workers run, its queue and its limit.{% else %}No waiting job is overdue.{% endif %}</p>

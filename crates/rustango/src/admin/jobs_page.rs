@@ -75,6 +75,12 @@ pub(crate) fn job_path(prefix: &str, id: &str) -> String {
     format!("{prefix}{PATH}/{}", url_encode(id))
 }
 
+/// The most tries a page shows: none for a job that may try for ever, such as
+/// a schedule's clock.
+fn shown_limit(max: Option<i32>) -> Option<i32> {
+    max.filter(|&n| n != i32::MAX)
+}
+
 fn when(at: Option<DateTime<Utc>>) -> Value {
     at.map_or(Value::Null, |at| {
         json!(at.format("%Y-%m-%d %H:%M:%S UTC").to_string())
@@ -233,7 +239,7 @@ pub(crate) async fn list_view(
                 "name": r.name,
                 "queue": r.queue,
                 "attempts": r.attempts,
-                "max_attempts": r.max_attempts,
+                "max_attempts": shown_limit(r.max_attempts),
                 "out_of_attempts": q.view != JobsView::Dead && r.out_of_attempts(),
                 "reclaimed": q.view == JobsView::Waiting && r.attempts > 0 && r.error.is_none(),
                 "at": when(Some(r.at)),
@@ -369,7 +375,7 @@ pub(crate) async fn detail_view(
             "queue": job.queue,
             "unique_key": job.unique_key,
             "attempts": job.attempts,
-            "max_attempts": job.max_attempts,
+            "max_attempts": shown_limit(job.max_attempts),
             "out_of_attempts": job.out_of_attempts(),
             "created_at": when(job.created_at),
             "run_at": when(job.run_at),

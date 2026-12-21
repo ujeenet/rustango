@@ -16,7 +16,7 @@ use rustango::jobs::{
     DatabaseJobQueue, Dispatch, HistoryMode, Job, JobError, JobId, JobQueue, JobRegistry, JobSink,
     JobState, PayloadCodec, RunFilter, RunHistory, RunOutcome,
 };
-use rustango::sql::Pool;
+use rustango::sql::{DialectKind, Pool};
 use rustango::tri_dialect_test;
 use serde::{Deserialize, Serialize};
 
@@ -450,12 +450,12 @@ async fn lock_runs(pool: &Pool) -> Lock {
 
 async fn lock_with(pool: &Pool, mut conn: rustango::sql::PoolConn) -> Lock {
     use rustango::sql::{sqlx, PoolConn, PooledConn};
-    let (take, give) = match pool.dialect().name() {
-        "postgres" => (
+    let (take, give) = match pool.dialect().kind() {
+        DialectKind::Postgres => (
             "BEGIN; LOCK TABLE rustango_job_runs IN ACCESS EXCLUSIVE MODE",
             "ROLLBACK",
         ),
-        "mysql" => ("LOCK TABLES rustango_job_runs WRITE", "UNLOCK TABLES"),
+        DialectKind::Mysql => ("LOCK TABLES rustango_job_runs WRITE", "UNLOCK TABLES"),
         _ => ("BEGIN IMMEDIATE", "ROLLBACK"),
     };
     async fn run(conn: &mut PoolConn, sql: &'static str) {
@@ -510,7 +510,7 @@ impl Job for SlowSecond {
 /// A locked history holds no job: each ends once and in time, and what the
 /// server runs after the lock changes nothing any more.
 async fn a_locked_history_holds_no_job(pool: &Pool) {
-    if pool.dialect().name() == "sqlite" {
+    if pool.dialect().kind() == DialectKind::Sqlite {
         return a_locked_file_is_waited_for_once(pool).await;
     }
     let quick = Duration::from_secs(4);
@@ -584,7 +584,7 @@ async fn a_locked_file_is_waited_for_once(pool: &Pool) {
 
 /// The server commits just after the client gave up: the ending counts, once.
 async fn a_late_commit_is_the_ending(pool: &Pool) {
-    if pool.dialect().name() != "postgres" {
+    if pool.dialect().kind() != DialectKind::Postgres {
         return;
     }
     exec(
@@ -607,16 +607,18 @@ async fn a_late_commit_is_the_ending(pool: &Pool) {
     exec(pool, "DELETE FROM rustango_job_runs").await;
     let old = held_by_a_worker(pool, &Plain(Do::Sleep(300))).await;
     exec(pool, "UPDATE rustango_jobs SET locked_by = 'gone'").await;
+    // Stopped first, or it runs the freed job again.
+    old.shutdown().await;
     let freed = DatabaseJobQueue::reclaim_stuck_jobs(pool, Duration::ZERO).await;
     assert_eq!(freed.unwrap(), 1, "its own commit was taken for a lost lease");
-    old.shutdown().await;
-    assert_eq!(outcomes(&rows(pool).await), ["lost"]);
+    let got = rows(pool).await;
+    assert_eq!(outcomes(&got), ["lost"], "{got:#?}");
 }
 
 /// A row that cannot be read is unlocked all the same, with a history or not.
 async fn an_unreadable_row_is_reclaimed(pool: &Pool) {
     // Only SQLite stores text that is no time.
-    if pool.dialect().name() != "sqlite" {
+    if pool.dialect().kind() != DialectKind::Sqlite {
         return;
     }
     for start in ["created_at", "NULL"] {
@@ -715,6 +717,8 @@ async fn older_workers_and_tables_go_on(pool: &Pool) {
     let new = recording(pool).await;
     new.dispatch(&Plain(Do::Succeed)).await.unwrap();
     // The older release's claim, and its worker's death.
+    // SQLite keeps milliseconds: a lock of this one is not yet older than now.
+    tokio::time::sleep(Duration::from_millis(5)).await;
     exec(
         pool,
         "UPDATE rustango_jobs SET locked_by = 'old', locked_at = created_at, attempt = attempt + 1",
