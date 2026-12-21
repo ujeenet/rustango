@@ -54,6 +54,7 @@ pub mod lorem;
 pub(crate) mod tera_adapter;
 
 /// JSON input with a size limit.
+#[cfg(any(feature = "forms", feature = "_http_layers"))]
 pub(crate) mod json;
 
 /// Minimal RFC 4180 CSV writer — zero deps. See [`csv::CsvWriter`].

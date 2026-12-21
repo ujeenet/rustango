@@ -3,6 +3,7 @@
 use serde::de::DeserializeOwned;
 
 /// The most JSON one request or field may hold, whatever limits an app sets.
+#[cfg(feature = "forms")]
 pub(crate) const MAX_JSON_BYTES: usize = 64 * 1024 * 1024;
 
 /// Why [`parse_max`] refused the text.
