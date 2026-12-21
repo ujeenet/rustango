@@ -57,7 +57,7 @@ async fn act(what: Do, attempt: u32) -> Result<(), JobError> {
 }
 
 macro_rules! job {
-    ($name:ident, $wire:literal, $($extra:tt)*) => {
+    ($name:ident, $wire:literal, { $($extra:tt)* }) => {
         #[derive(Serialize, Deserialize)]
         struct $name(Do);
 
@@ -74,29 +74,25 @@ macro_rules! job {
     };
 }
 
-job!(Plain, "history:plain", const MAX_ATTEMPTS: u32 = 3;);
-job!(OneTry, "history:one_try", const MAX_ATTEMPTS: u32 = 1;);
-job!(
-    Quiet,
-    "history:quiet",
+job!(Plain, "history:plain", {
+    const MAX_ATTEMPTS: u32 = 3;
+});
+job!(OneTry, "history:one_try", {
+    const MAX_ATTEMPTS: u32 = 1;
+});
+job!(Quiet, "history:quiet", {
     const HISTORY: HistoryMode = HistoryMode::FailuresOnly;
-);
-job!(
-    Hidden,
-    "history:hidden",
+});
+job!(Hidden, "history:hidden", {
     const HISTORY: HistoryMode = HistoryMode::Never;
-);
-job!(
-    Sealed,
-    "history:sealed",
+});
+job!(Sealed, "history:sealed", {
     const PAYLOAD: PayloadCodec = PayloadCodec::Sealed;
-);
-job!(
-    SealedOpen,
-    "history:sealed_open",
-    const PAYLOAD: PayloadCodec = PayloadCodec::Sealed;,
+});
+job!(SealedOpen, "history:sealed_open", {
+    const PAYLOAD: PayloadCodec = PayloadCodec::Sealed;
     const HISTORY_ERRORS: bool = true;
-);
+});
 
 async fn register(q: &DatabaseJobQueue) {
     macro_rules! with_attempt {
