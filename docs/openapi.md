@@ -184,7 +184,9 @@ PATCH, DELETE), and it stays in sync with the ViewSet's configuration:
   renames it.
 - **`operationId`** → `list_post`, `create_post`, `retrieve_post`, `update_post`,
   `partial_update_post`, `destroy_post` (action + the snake-cased schema name). An
-  action named `publish` is `publish_post`; a bulk delete is `bulk_destroy_post`.
+  action named `publish` is `publish_post`; a bulk delete is `bulk_destroy_post`. An
+  action name on several methods puts the method first: `get_report_post`,
+  `post_report_post`.
 
 ### Your own actions in the document
 

@@ -13,11 +13,12 @@ use axum::http::{header, request::Parts, Method, Request};
 use axum::Json;
 use rustango::api::viewset::{
     DetailCtx, HookError, ListCtx, Nested, OnMissing, RouteAction, ThrottleRule, ViewSet,
-    ViewSetFilter, ViewSetPerms, WriteCtx, WriteHooks,
+    ViewSetFilter, ViewSetPerms, ViewSetThrottle, WriteCtx, WriteHooks,
 };
 use rustango::auth::{AuthenticatedUser, UserId};
 use rustango::core::{Column as _, Filter, Model as _, ModelSchema, Op, SqlValue, WhereExpr};
 use rustango::http::api_errors::ApiError;
+use rustango::orm::audit::AuditLog;
 use rustango::sql::{Auto, CounterPool as _, FetcherPool as _, ForeignKey, Pool};
 use rustango::testkit::assertions::QueryCounter;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
@@ -61,6 +62,27 @@ pub struct Memo {
     pub title: String,
     #[rustango(soft_delete)]
     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// A tree: deleting a node deletes the nodes under it.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "vrt_node", app = "vs_routes_tri", audit(track = "name"))]
+pub struct Node {
+    #[rustango(primary_key)]
+    pub id: i64,
+    #[rustango(max_length = 40)]
+    pub name: String,
+    #[rustango(fk = "vrt_node", on = "id", on_delete = "cascade")]
+    pub parent_id: Option<i64>,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "vrt_label", app = "vs_routes_tri")]
+pub struct Label {
+    #[rustango(primary_key)]
+    pub id: i64,
+    #[rustango(unique, citext, max_length = 40)]
+    pub name: String,
 }
 
 fn title(row: Option<&Value>) -> &str {
@@ -345,6 +367,17 @@ async fn a_list_action_reaches_only_listed_rows(pool: &Pool) {
     // The item route still answers beside it.
     let (status, _) = send(&app, "GET /cards/1", &[], Value::Null).await;
     assert_eq!(status, 200);
+
+    // Documented: an action hides the row whose lookup value is its name.
+    let app = cards()
+        .lookup_field("slug")
+        .list_action(RouteAction::new("a", Method::GET), |_: ListCtx<Card>| async move {
+            Ok::<_, HookError>("action")
+        })
+        .router("/cards", pool.clone());
+    let (status, v) = send(&app, "GET /cards/a", &[], Value::Null).await;
+    assert_eq!((status, v), (200, json!("action")));
+    assert_eq!(send(&app, "DELETE /cards/a", &[], Value::Null).await.0, 405);
 }
 
 /// A signed-in member granted `codes` (full codenames).
@@ -371,6 +404,22 @@ async fn member(pool: &Pool, codes: &[&str]) -> AuthenticatedUser {
     AuthenticatedUser::new(UserId::new(id), "member")
 }
 
+/// `card_ids` for any other table.
+async fn ids_of(pool: &Pool, table: &str) -> Vec<i64> {
+    let mut ids: Vec<i64> = match table {
+        "node" => {
+            let rows = Node::objects().fetch(pool).await.expect("nodes");
+            rows.iter().map(|n| n.id).collect()
+        }
+        _ => {
+            let rows = Label::objects().fetch(pool).await.expect("labels");
+            rows.iter().map(|l| l.id).collect()
+        }
+    };
+    ids.sort_unstable();
+    ids
+}
+
 fn gated(pool: &Pool, who: Option<AuthenticatedUser>) -> axum::Router {
     let cn = |c: &str| vec![format!("vrt_card.{c}")];
     let vs = ViewSet::for_model(Card::SCHEMA, &["id", "slug", "title"])
@@ -394,6 +443,23 @@ fn gated(pool: &Pool, who: Option<AuthenticatedUser>) -> axum::Router {
             RouteAction::new("ping", Method::GET).public(),
             |_: DetailCtx<Card>| async move { Ok::<_, HookError>("pong") },
         )
+        .detail_action(
+            RouteAction::new("report", Method::GET).perms(["vrt_card.report"]),
+            |_: DetailCtx<Card>| async move { Ok::<_, HookError>("report") },
+        )
+        .list_action(
+            RouteAction::new("export", Method::POST).perms(["vrt_card.export"]),
+            |_: ListCtx<Card>| async move { Ok::<_, HookError>("export") },
+        )
+        .list_action(
+            RouteAction::new("archive", Method::POST).perms_any(["vrt_card.a", "vrt_card.b"]),
+            |_: ListCtx<Card>| async move { Ok::<_, HookError>("archive") },
+        )
+        .list_action(
+            RouteAction::new("totals", Method::GET).perms(["vrt_card.report"]),
+            |_: ListCtx<Card>| async move { Ok::<_, HookError>("totals") },
+        )
+        .bulk_destroy(5)
         .router("/cards", pool.clone());
     match who {
         Some(who) => vs.layer(axum::Extension(who)),
@@ -424,6 +490,46 @@ async fn actions_check_their_codenames(pool: &Pool) {
     assert_eq!(status, 403, "retrieve is not held");
 }
 
+/// A `GET` action with codenames of its own needs the read codename as well;
+/// `perms_any` takes one of its list.
+async fn list_and_read_actions_check_their_codenames(pool: &Pool) {
+    for (codes, line, expected) in [
+        (&[][..], "GET /cards/1/report", 403),
+        (&["vrt_card.report"][..], "GET /cards/1/report", 403),
+        (&["vrt_card.view"][..], "GET /cards/1/report", 403),
+        (&["vrt_card.report", "vrt_card.view"][..], "GET /cards/1/report", 200),
+        (&["vrt_card.report"][..], "GET /cards/totals", 403),
+        (&["vrt_card.report", "vrt_card.view"][..], "GET /cards/totals", 200),
+        (&["vrt_card.view"][..], "POST /cards/export", 403),
+        (&["vrt_card.export"][..], "POST /cards/export", 200),
+        (&["vrt_card.view"][..], "POST /cards/archive", 403),
+        (&["vrt_card.b"][..], "POST /cards/archive", 200),
+    ] {
+        let app = gated(pool, Some(member(pool, codes).await));
+        let (status, v) = send(&app, line, &[], Value::Null).await;
+        assert_eq!(status, expected, "{codes:?} {line}: {v}");
+    }
+    let anon = gated(pool, None);
+    for line in ["POST /cards/export", "POST /cards/archive", "GET /cards/totals"] {
+        assert_eq!(send(&anon, line, &[], Value::Null).await.0, 401, "{line}");
+    }
+}
+
+/// A bulk delete needs the delete codename.
+async fn bulk_delete_checks_the_delete_codename(pool: &Pool) {
+    let line = "DELETE /cards?id__in=1,3";
+    let all = card_ids(pool).await;
+    let anon = gated(pool, None);
+    assert_eq!(send(&anon, line, &[], Value::Null).await.0, 401);
+    let viewer = member(pool, &["vrt_card.view", "vrt_card.change"]).await;
+    let viewer = gated(pool, Some(viewer));
+    assert_eq!(send(&viewer, line, &[], Value::Null).await.0, 403);
+    assert_eq!(card_ids(pool).await, all);
+    let deleter = gated(pool, Some(member(pool, &["vrt_card.delete"]).await));
+    assert_eq!(send(&deleter, line, &[], Value::Null).await.0, 204);
+    assert_eq!(card_ids(pool).await, [2, 4, 5, 6, 7]);
+}
+
 /// `throttle_all` covers actions; an action's own rule beats it.
 async fn actions_fall_under_the_throttle(pool: &Pool) {
     let app = cards()
@@ -449,6 +555,52 @@ async fn actions_fall_under_the_throttle(pool: &Pool) {
     };
     assert_eq!(hits("GET /cards/1/one", 2).await, [200, 429]);
     assert_eq!(hits("GET /cards/1/two", 3).await, [200, 200, 429]);
+}
+
+/// One name on two methods: each method has its own rule and its own count.
+async fn each_method_of_an_action_has_its_own_throttle(pool: &Pool) {
+    let ok = |_: DetailCtx<Card>| async move { Ok::<_, HookError>("ok") };
+    let app = cards()
+        .detail_action(RouteAction::new("report", Method::GET), ok)
+        .detail_action(
+            RouteAction::new("report", Method::POST).throttle(ThrottleRule::new(1, 60)),
+            ok,
+        )
+        .detail_action(
+            RouteAction::new("report", Method::PUT).throttle(ThrottleRule::new(2, 60)),
+            ok,
+        )
+        .router("/cards", pool.clone());
+    for (method, expected) in [
+        ("POST", [200, 429, 429]),
+        ("PUT", [200, 200, 429]),
+        ("GET", [200, 200, 200]),
+    ] {
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            got.push(send(&app, &format!("{method} /cards/1/report"), &[], Value::Null).await.0);
+        }
+        assert_eq!(got, expected, "{method}");
+    }
+}
+
+/// Each row spends one unit; more rows than the window holds is a `413`.
+async fn bulk_delete_spends_the_destroy_throttle_per_row(pool: &Pool) {
+    let app = || {
+        let rule = ThrottleRule::new(3, 60);
+        cards()
+            .throttle(ViewSetThrottle::default().with_destroy(Some(rule)))
+            .bulk_destroy(5)
+            .router("/cards", pool.clone())
+    };
+    let (status, v) = send(&app(), "DELETE /cards?id__in=1,3,6,7", &[], Value::Null).await;
+    assert_eq!(status, 413, "{v}");
+    let app = app();
+    let (status, _) = send(&app, "DELETE /cards?id__in=1,3", &[], Value::Null).await;
+    assert_eq!(status, 204);
+    let (status, _) = send(&app, "DELETE /cards?id__in=6,7", &[], Value::Null).await;
+    assert_eq!(status, 429, "two spent, one left");
+    assert_eq!(card_ids(pool).await, [2, 4, 5, 6, 7]);
 }
 
 fn under_boards(vs: ViewSet) -> ViewSet {
@@ -603,6 +755,147 @@ async fn bulk_delete_skips_when_the_hook_says_so(pool: &Pool) {
     assert_eq!(status, 204);
 }
 
+/// A long body is refused as soon as it names more than `max` keys.
+async fn bulk_delete_refuses_a_long_list_fast(pool: &Pool) {
+    let app = cards().bulk_destroy(5).router("/cards", pool.clone());
+    let keys: Vec<i64> = (1..=150_000).collect();
+    let start = std::time::Instant::now();
+    let (status, v) = send(&app, "DELETE /cards", &[], json!(keys)).await;
+    assert_eq!(status, 400, "{v}");
+    let took = start.elapsed();
+    assert!(took.as_secs() < 5, "grows with the square of the list: {took:?}");
+}
+
+/// 1 <- 2 <- 3, and 4 alone.
+async fn nodes(pool: &Pool) -> ViewSet {
+    use rustango::testkit::matrix::fresh_table;
+    fresh_table::<Node>(pool).await;
+    for (id, parent_id) in [(1, None), (2, Some(1)), (3, Some(2)), (4, None)] {
+        let name = format!("n{id}");
+        Node { id, name, parent_id }.insert(pool).await.expect("node");
+    }
+    AuditLog::objects()
+        .filter("entity_table", "vrt_node")
+        .delete_on(pool)
+        .await
+        .expect("clear audit rows");
+    ViewSet::for_model(Node::SCHEMA, &["id", "name"])
+        .allow_anonymous()
+        .bulk_destroy(5)
+}
+
+/// The nodes with a `delete` audit row, one entry per row.
+async fn audited_deletes(pool: &Pool) -> Vec<String> {
+    let rows = AuditLog::objects()
+        .filter("entity_table", "vrt_node")
+        .filter("operation", "delete")
+        .fetch(pool)
+        .await
+        .expect("audit rows");
+    let mut pks: Vec<String> = rows.into_iter().map(|r| r.entity_pk).collect();
+    pks.sort_unstable();
+    pks
+}
+
+/// A selected child the parent's cascade already took is deleted, not missing;
+/// each row that went has one audit entry.
+async fn bulk_delete_takes_a_parent_and_its_child(pool: &Pool) {
+    let app = nodes(pool).await.router("/nodes", pool.clone());
+    let (status, v) = send(&app, "DELETE /nodes?id__in=1,2", &[], Value::Null).await;
+    assert_eq!(status, 204, "{v}");
+    assert_eq!(ids_of(pool, "node").await, [4]);
+    assert_eq!(audited_deletes(pool).await, ["1", "2", "3"]);
+}
+
+/// Refuses the last row after it is deleted.
+struct RefuseAfter;
+
+impl WriteHooks for RefuseAfter {
+    type Model = Node;
+
+    async fn after_delete(&self, ctx: &mut WriteCtx<'_, Node>) -> Result<(), HookError> {
+        match ctx.key() {
+            Some(SqlValue::I64(4)) => Err(ApiError::conflict("keep it").into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// An `after_delete` error brings back every row and leaves no audit entry.
+async fn an_after_delete_error_undoes_the_bulk_delete(pool: &Pool) {
+    let app = nodes(pool)
+        .await
+        .write_hooks(RefuseAfter)
+        .router("/nodes", pool.clone());
+    let (status, v) = send(&app, "DELETE /nodes?id__in=3,4", &[], Value::Null).await;
+    assert_eq!((status, &v["message"]), (409, &json!("keep it")), "{v}");
+    assert_eq!(ids_of(pool, "node").await, [1, 2, 3, 4]);
+    assert!(audited_deletes(pool).await.is_empty());
+}
+
+/// Gives card 3 to another owner just before its delete.
+struct MoveAway;
+
+impl WriteHooks for MoveAway {
+    type Model = Card;
+
+    async fn before_delete(&self, ctx: &mut WriteCtx<'_, Card>) -> Result<(), HookError> {
+        if let Some(old) = ctx.old().filter(|c| c.slug == "c") {
+            let mut row = old.clone();
+            row.owner_id = 8;
+            row.save_on(ctx.tx()).await?;
+        }
+        Ok(())
+    }
+}
+
+/// A selected row the delete leaves behind stops the whole bulk delete.
+async fn bulk_delete_stops_when_a_row_stays(pool: &Pool) {
+    let app = cards()
+        .write_hooks(MoveAway)
+        .bulk_destroy(5)
+        .router("/cards", pool.clone());
+    let all = card_ids(pool).await;
+    let (status, v) = send(&app, "DELETE /cards?id__in=1,3", &[], Value::Null).await;
+    assert_eq!(status, 404, "{v}");
+    assert_eq!(card_ids(pool).await, all);
+    assert_eq!(card(pool, 3).await.unwrap().owner_id, 7, "rolled back");
+}
+
+/// A row others point at is a `409`, and the rows beside it stay.
+async fn bulk_delete_of_a_referenced_row_is_a_conflict(pool: &Pool) {
+    let app = ViewSet::for_model(Board::SCHEMA, &["id", "name"])
+        .allow_anonymous()
+        .bulk_destroy(5)
+        .router("/boards", pool.clone());
+    let (status, v) = send(&app, "DELETE /boards?id__in=4,1", &[], Value::Null).await;
+    assert_eq!(status, 409, "{v}");
+    assert_eq!(Board::objects().count(pool).await.unwrap(), 4);
+}
+
+/// A case-insensitive lookup field matches in a bulk delete as in the URL.
+async fn bulk_delete_keeps_a_case_insensitive_lookup(pool: &Pool) {
+    rustango::testkit::matrix::fresh_table::<Label>(pool).await;
+    for (id, name) in [(1, "Hello"), (2, "World"), (3, "Stay"), (4, "Last")] {
+        let name = name.into();
+        Label { id, name }.insert(pool).await.expect("label");
+    }
+    let app = ViewSet::for_model(Label::SCHEMA, &["id", "name"])
+        .allow_anonymous()
+        .lookup_field("name")
+        .bulk_destroy(5)
+        .router("/labels", pool.clone());
+    let (status, _) = send(&app, "GET /labels/HELLO", &[], Value::Null).await;
+    assert_eq!(status, 200, "the item route");
+    let (status, v) = send(&app, "DELETE /labels?name__in=HELLO,world", &[], Value::Null).await;
+    assert_eq!(status, 204, "{v}");
+    let (status, v) = send(&app, "DELETE /labels?name__in=last,LAST", &[], Value::Null).await;
+    assert_eq!(status, 204, "one row, named twice: {v}");
+    let (status, _) = send(&app, "DELETE /labels?name__in=stay,nope", &[], Value::Null).await;
+    assert_eq!(status, 404);
+    assert_eq!(ids_of(pool, "label").await, [3]);
+}
+
 /// The same queries for one key or several.
 async fn bulk_delete_runs_a_fixed_number_of_queries(pool: &Pool) {
     let app = cards().bulk_destroy(5).router("/cards", pool.clone());
@@ -666,6 +959,16 @@ tri_dialect_test! {
         bulk_delete_runs_a_fixed_number_of_queries,
         bulk_delete_by_lookup_and_soft_delete,
         two_bulk_deletes_share_keys,
+        list_and_read_actions_check_their_codenames,
+        bulk_delete_checks_the_delete_codename,
+        each_method_of_an_action_has_its_own_throttle,
+        bulk_delete_spends_the_destroy_throttle_per_row,
+        bulk_delete_refuses_a_long_list_fast,
+        bulk_delete_takes_a_parent_and_its_child,
+        an_after_delete_error_undoes_the_bulk_delete,
+        bulk_delete_stops_when_a_row_stays,
+        bulk_delete_of_a_referenced_row_is_a_conflict,
+        bulk_delete_keeps_a_case_insensitive_lookup,
     ],
 }
 
@@ -773,6 +1076,29 @@ async fn wrong_setups_do_not_mount() {
             "mounted twice",
         ),
         (
+            plain().allow_anonymous().detail_action(
+                RouteAction::new("go", Method::POST).object_action("publsh"),
+                noop,
+            ),
+            "/x",
+            "no object-permission hook",
+        ),
+        (
+            plain().allow_anonymous().list_action(
+                RouteAction::new("go", Method::POST).object_action("publish"),
+                |_: ListCtx<Card>| async move { Ok::<_, HookError>("") },
+            ),
+            "/x",
+            "a list action has no row",
+        ),
+        (
+            plain()
+                .allow_anonymous()
+                .detail_action(RouteAction::new("go", Method::POST).public(), noop),
+            "/x",
+            "public() is for a GET action",
+        ),
+        (
             plain()
                 .allow_anonymous()
                 .nested_under(Nested::new(Board::SCHEMA, "board")),
@@ -809,6 +1135,14 @@ async fn wrong_setups_do_not_mount() {
         .bulk_destroy(5)
         .detail_action(RouteAction::new("go", Method::POST), noop);
     assert_eq!(mounts(fine, "/b/{b}/c").await, "");
+    // The four built-in hooks are optional, as on the CRUD routes.
+    let optional = ViewSet::for_model(Memo::SCHEMA, &["id", "title"])
+        .allow_anonymous()
+        .detail_action(
+            RouteAction::new("go", Method::POST).object_action("delete"),
+            |_: DetailCtx<Memo>| async move { Ok::<_, HookError>("") },
+        );
+    assert_eq!(mounts(optional, "/x").await, "");
 }
 
 /// The document lists each action, the parent parameter and the bulk delete.
@@ -864,6 +1198,22 @@ fn the_openapi_document_lists_the_new_routes() {
     assert_eq!(stats["requestBody"]["content"]["application/json"]["schema"]["type"], "integer");
     let publish = &paths["/boards/{board_id}/cards/{pk}/publish"];
     assert!(publish["post"]["responses"]["404"].is_object(), "{publish}");
+
+    // One name on two methods still gives two operation ids.
+    let ok = |_: DetailCtx<Card>| async move { Ok::<_, HookError>("") };
+    let twice = ViewSet::for_model(Card::SCHEMA, &["id", "title"])
+        .allow_anonymous()
+        .detail_action(RouteAction::new("report", Method::GET), ok)
+        .detail_action(
+            RouteAction::new("report", Method::POST).throttle(ThrottleRule::new(1, 60)),
+            ok,
+        )
+        .openapi_paths("/cards", "Card");
+    let report = serde_json::to_value(&twice[2].1).unwrap();
+    assert_eq!(report["get"]["operationId"], "get_report_card");
+    assert_eq!(report["post"]["operationId"], "post_report_card");
+    assert!(report["get"]["responses"]["429"].is_null(), "{report}");
+    assert!(report["post"]["responses"]["429"].is_object(), "{report}");
 
     let gated = ViewSet::for_model(Card::SCHEMA, &["id", "title"])
         .allow_anonymous()

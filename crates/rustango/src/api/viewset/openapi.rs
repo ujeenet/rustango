@@ -132,9 +132,15 @@ impl ViewSet {
         for a in &self.actions {
             let path = a.path(self, collection, item);
             let r = &a.route;
+            // An id is unique in the document: a name on several methods adds them.
+            let shared = self.actions.iter().filter(|b| b.route.name == r.name).count() > 1;
+            let method = match shared {
+                true => format!("{}_", r.method.as_str().to_ascii_lowercase()),
+                false => String::new(),
+            };
             let mut op = Operation::new()
                 .summary(format!("{} {tag}", r.name))
-                .operation_id(format!("{}_{}", snake(&r.name), snake(tag)))
+                .operation_id(format!("{method}{}_{}", snake(&r.name), snake(tag)))
                 .tag(tag)
                 .response("400", malformed_body());
             op = match r.response {
@@ -150,7 +156,7 @@ impl ViewSet {
             }
             let (need, base) = a.needs(self);
             let need = if need.is_empty() { base.unwrap_or(need) } else { need };
-            let op = self.gated(op, need, &format!("action:{}", r.name));
+            let op = self.gated(op, need, &a.label());
             let at = match out.iter().position(|(p, _)| *p == path) {
                 Some(i) => i,
                 None => {

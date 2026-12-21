@@ -25,9 +25,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
-- ViewSet actions: `detail_action` and `list_action` add routes that get a row or a queryset only after the codenames, scopes and object-permission hooks passed; `DetailCtx::in_tx` locks and checks the row again. `RouteAction` sets codenames, a throttle, the object-permission hook and the OpenAPI body shapes; `ViewSetThrottle::with_actions` limits all actions without a rule of their own.
+- ViewSet actions: `detail_action` and `list_action` add routes that get a row or a queryset only after the codenames, scopes and object-permission hooks passed; `DetailCtx::in_tx` locks and checks the row again. `RouteAction` sets codenames, a throttle, the object-permission hook and the OpenAPI body shapes; `ViewSetThrottle::with_actions` limits all actions without a rule of their own, each method with its own count. A misspelt hook name does not mount.
 - `ViewSet::nested_under(Nested::new(..))` serves rows under one parent row; the parent is checked first by one query, and the foreign key is pinned.
-- `ViewSet::bulk_destroy(max)`: `DELETE` on the collection deletes many rows by key in one transaction, all or nothing unless `WriteHooks::missing_on_bulk_delete` answers `OnMissing::Skip`.
+- `ViewSet::bulk_destroy(max)`: `DELETE` on the collection deletes many rows by key in one transaction, all or nothing unless `WriteHooks::missing_on_bulk_delete` answers `OnMissing::Skip`. A parent and a child its cascade deletes may go together.
 - `ViewSet::openapi_paths` describes actions, bulk delete, the parent key and its `404` on nested routes, lookup fields, `upsert_on_put` and singletons.
 - `QueryCounter::transactions()` counts the transactions a test began.
 - `#[serializer(computed_batch = "fn")]` fills a field for every row a ViewSet renders with one async call, so a count per row costs one query per page.

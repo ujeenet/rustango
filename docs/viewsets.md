@@ -1441,8 +1441,8 @@ The options of a `RouteAction`:
 | `new(name, method)` | needed | the last part of the URL, and `GET`, `POST`, `PUT`, `PATCH` or `DELETE` |
 | `.perms([..])` | none | the caller needs **all** of these codenames |
 | `.perms_any([..])` | none | the caller needs **one** of these codenames |
-| `.public()` | off | a `GET` action that does not also need the list or retrieve codename |
-| `.object_action("publish")` | `change`; nothing for `GET` | the object-permission hook that judges the row |
+| `.public()` | off | a `GET` action that does not also need the list or retrieve codename; another method panics at startup |
+| `.object_action("publish")` | `change`; nothing for `GET` | the object-permission hook that judges the row; only on a `detail_action`. Your own hook name must be registered, else the router panics at startup; `view`, `add`, `change` and `delete` may have no hook |
 | `.throttle(ThrottleRule::new(5, 60))` | the ViewSet's `actions` rule | its own limit, here 5 calls in 60 seconds |
 | `.request::<T>()`, `.response::<T>()` | not described | the body shapes in the [OpenAPI document](openapi.md#your-own-actions-in-the-document); needs the `openapi` feature |
 
@@ -1468,11 +1468,16 @@ Good to know:
 
 - An action has the URL `<prefix>/<name>` (list) or `<prefix>/{pk}/<name>` (row).
   A name is lowercase letters, digits, `_` and `-`. The names of the built-in routes
-  (`list`, `create`, `destroy`, ...) are taken. The same name may serve several methods.
+  (`list`, `create`, `destroy`, ...) are taken. The same name may serve several methods;
+  each method then has its own codenames and its own throttle count.
+- A list action wins over a row with the same key in the URL. With `lookup_field("slug")`
+  and a list action `count`, `/api/posts/count` is the action, for every method. A post
+  whose slug is `count` is hidden behind it. Pick an action name that no slug uses.
 - `ctx.json::<T>()` answers a `400` when the body does not fit `T`.
 - With more rows than `view_hook_scan_cap`, a list action answers a `400`, as a list does.
 - A wrong setup (another model's handler, a taken name, a list action on a
-  singleton) stops the router at startup with the fix in the message.
+  singleton, a hook name nobody registered) stops the router at startup with the fix
+  in the message.
 
 ### `nested_under`: rows under a parent row
 
@@ -1547,7 +1552,10 @@ DELETE /api/posts?id__in=1,999      404   (999 is missing: nothing is deleted)
   ```
 - At most `max` keys (and never over 1 000); duplicates count once. Any other query
   parameter, or an empty list, is a `400`. With a `lookup_field`, the keys are its
-  values: `?slug__in=a,b`.
+  values: `?slug__in=a,b`. They match as in the URL: exactly, or in any case when the
+  field is `citext`.
+- You may name a parent and its child together. If the database deletes the child along
+  with the parent (`on_delete = "cascade"`), both count as deleted.
 - Each row spends one unit of the `destroy` throttle. More keys than the throttle
   allows in one window is a `413`.
 - A row that other rows still point at is a `409`, and nothing is deleted.

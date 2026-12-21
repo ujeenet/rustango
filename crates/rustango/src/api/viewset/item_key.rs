@@ -231,8 +231,7 @@ pub(super) async fn find(
         .await
         .map_err(|e| json_server_error("viewset::lookup", &e))?
         .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "not found"))?;
-    // Exact, as other backends compare; a case-insensitive field keeps its rule.
-    let op = if field.case_insensitive {
+    let op = if ignores_case(field) {
         Op::Eq
     } else {
         Op::ExactEq
@@ -244,6 +243,12 @@ pub(super) async fn find(
         None if probe => Ok(Found::Missing(Some(key))),
         None => Err(json_error(StatusCode::NOT_FOUND, "not found")),
     }
+}
+
+/// Whether a key of `field` matches in any case. Every other key is compared
+/// exactly, whatever the collation, as other backends compare.
+pub(super) fn ignores_case(field: &FieldSchema) -> bool {
+    field.case_insensitive && field.ty == FieldType::String
 }
 
 /// The primary key, as text, of the row where `field op value`.

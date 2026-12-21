@@ -1,7 +1,7 @@
 //! `DELETE` on the collection: many rows by key in one transaction, all or
 //! nothing unless the app's hook says to skip the missing ones.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -11,7 +11,7 @@ use axum::response::Response;
 use serde_json::{json, Value};
 
 use super::hooked::{give_up, AppCode};
-use super::item_key::{key_json, key_text};
+use super::item_key::{self, key_json, key_text};
 use super::write_hooks::{Event, Failed, OnMissing};
 use super::{destroy_failure, enter, json_error, json_server_error, no_content, perm_refusal};
 use super::{pk_field_or_500, read_capped, scope_filters, spend_throttle, wrote};
@@ -200,16 +200,16 @@ async fn keys_of(
             "name the rows to delete with `{param}=a,b` or a JSON array body"
         )));
     }
-    let mut keys: Vec<SqlValue> = Vec::with_capacity(raws.len());
+    let max = state.vs.bulk_destroy.unwrap_or(MAX_BULK_DESTROY);
+    let (mut keys, mut seen) = (Vec::new(), HashSet::new());
     for raw in &raws {
         let key = crate::forms::parse_pk_string(field, raw).map_err(|e| bad(&e.to_string()))?;
-        if !keys.contains(&key) {
+        if seen.insert(key.to_display_string()) {
+            if keys.len() == max {
+                return Err(bad(&format!("a bulk delete takes at most {max} keys")));
+            }
             keys.push(key);
         }
-    }
-    let max = state.vs.bulk_destroy.unwrap_or(MAX_BULK_DESTROY);
-    if keys.len() > max {
-        return Err(bad(&format!("a bulk delete takes at most {max} keys")));
     }
     Ok(keys)
 }
@@ -274,19 +274,19 @@ impl Bulk<'_> {
             .judge_locked_rows(tx, parts, q, Some("delete"))
             .await
             .map_err(|e| Failed::read(hooked, "viewset::bulk_destroy::read", &e))?;
+        let rows = RowsByKey::new(&judged, key_field);
         let (mut deleted, mut pks, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+        let mut taken = HashSet::new();
         for (key, stored) in self.keys {
-            // Exact, whatever the collation: `Hello` names no `hello` row.
-            let row = stored.as_ref().and_then(|s| {
-                judged
-                    .iter()
-                    .find(|(row, _)| row_names(row, key_field, s))
-            });
-            match row {
-                Some((_, Verdict::Refused)) => {
+            match stored.as_ref().and_then(|_| rows.get(key)) {
+                Some((_, (_, Verdict::Refused))) => {
                     return Err(json_error(StatusCode::FORBIDDEN, "forbidden").into())
                 }
-                Some((row, Verdict::Allowed)) => {
+                Some((i, (row, Verdict::Allowed))) => {
+                    // Two spellings of a case-insensitive key name one row.
+                    if !taken.insert(i) {
+                        continue;
+                    }
                     let pk = crate::auth::object_permissions::row_pk(row, pk_field)
                         .ok_or_else(|| json_server_error("viewset::bulk_destroy", &"no key"))?;
                     pks.push(pk);
@@ -331,6 +331,7 @@ impl Bulk<'_> {
             Op::In,
             SqlValue::List(pks.to_vec()),
         ));
+        let left = crate::core::CountQuery::new(schema, by_pk.clone());
         let rows = narrow(by_pk.clone(), self.scope.to_vec());
         let app = self.app.filter(|a| a.has_hooks());
         let mut old = Vec::new();
@@ -380,8 +381,18 @@ impl Bulk<'_> {
         let n = crate::orm::audit::remove_rows_tx(tx, schema, (rows, by_pk), stamp.as_ref())
             .await
             .map_err(|e| destroy_failure(hooked, &e))?;
+        // MySQL and SQLite do not count a row a cascade from its parent took
+        // first, so a short count asks whether any selected row is left.
         if usize::try_from(n).unwrap_or(0) != pks.len() {
-            return Err(json_error(StatusCode::NOT_FOUND, "not found").into());
+            let left = match stamp {
+                Some(_) => 1,
+                None => crate::sql::count_rows_on(&mut *tx, &left)
+                    .await
+                    .map_err(|e| Failed::read(hooked, "viewset::bulk_destroy::left", &e))?,
+            };
+            if left != 0 {
+                return Err(json_error(StatusCode::NOT_FOUND, "not found").into());
+            }
         }
         if let (Some(app), Some(budget)) = (app, budget) {
             for (pk, row) in pks.iter().zip(&old) {
@@ -405,13 +416,41 @@ impl Bulk<'_> {
     }
 }
 
-/// Whether the locked `row` is the one `key` (as stored) names, compared
-/// exactly.
-fn row_names(row: &Value, field: &'static FieldSchema, key: &SqlValue) -> bool {
-    let Some(text) = row.get(field.name).and_then(key_text) else {
-        return false;
-    };
-    crate::forms::parse_pk_string(field, &text).is_ok_and(|v| {
-        v == *key || v.to_display_string() == key.to_display_string()
-    })
+/// The judged rows by the key that names each: exact, so `Hello` names no
+/// `hello` row whatever the collation, and then by lowercase where the field
+/// [ignores case](item_key::ignores_case).
+struct RowsByKey<'a> {
+    judged: &'a [(Value, Verdict)],
+    exact: HashMap<String, usize>,
+    lower: HashMap<String, usize>,
+}
+
+impl<'a> RowsByKey<'a> {
+    fn new(judged: &'a [(Value, Verdict)], field: &'static FieldSchema) -> Self {
+        let mut rows = Self {
+            judged,
+            exact: HashMap::new(),
+            lower: HashMap::new(),
+        };
+        let any_case = item_key::ignores_case(field);
+        for (i, (row, _)) in judged.iter().enumerate() {
+            let text = row.get(field.name).and_then(key_text);
+            let Some(Ok(key)) = text.map(|t| crate::forms::parse_pk_string(field, &t)) else {
+                continue;
+            };
+            let key = key.to_display_string();
+            if any_case {
+                rows.lower.insert(key.to_lowercase(), i);
+            }
+            rows.exact.insert(key, i);
+        }
+        rows
+    }
+
+    /// The row `key` names, with its place among the judged ones.
+    fn get(&self, key: &SqlValue) -> Option<(usize, &'a (Value, Verdict))> {
+        let key = key.to_display_string();
+        let i = self.exact.get(&key).or_else(|| self.lower.get(&key.to_lowercase()))?;
+        Some((*i, &self.judged[*i]))
+    }
 }

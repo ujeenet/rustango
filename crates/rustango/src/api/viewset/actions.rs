@@ -110,12 +110,15 @@ impl RouteAction {
     }
 
     /// A `GET` action that does not also need the list or retrieve codenames.
+    /// Any other method does not mount with it.
     pub fn public(mut self) -> Self {
         self.public = true;
         self
     }
 
     /// The object-permission hook that judges the row, instead of `change`.
+    /// A name with no registered hook does not mount, unless it is one of the
+    /// optional `view`, `add`, `change` and `delete`.
     pub fn object_action(mut self, hook: &'static str) -> Self {
         self.object_action = Some(hook);
         self
@@ -384,8 +387,9 @@ impl ViewSet {
     ///
     /// # Panics
     /// At mount, when `M` is not this ViewSet's model, the name is taken or
-    /// not a plain word, or a write action has no codenames without
-    /// [`Self::allow_anonymous`].
+    /// not a plain word, a write action has no codenames without
+    /// [`Self::allow_anonymous`], or [`RouteAction::public`] or
+    /// [`RouteAction::object_action`] does not fit.
     pub fn detail_action<M, F, Fut, R>(self, action: RouteAction, handler: F) -> Self
     where
         M: Model + DecodeModel + Send + Sync + 'static,
@@ -495,6 +499,23 @@ impl ViewSet {
                 "{at}: use GET, POST, PUT, PATCH or DELETE"
             );
             assert!(
+                a.route.method == Method::GET || !a.route.public,
+                "{at}: public() is for a GET action; a write names its codenames with perms(..)"
+            );
+            if let Some(hook) = a.route.object_action {
+                assert!(
+                    a.kind == Kind::Detail,
+                    "{at}: a list action has no row for object_action(\"{hook}\") to judge"
+                );
+                // The built-in hooks are optional; any other name is a typo.
+                assert!(
+                    ["view", "add", "change", "delete"].contains(&hook)
+                        || crate::auth::object_permissions::has_hook(table, hook),
+                    "{at}: no object-permission hook \"{hook}\" is registered for `{table}`; \
+                     fix the name or add register_object_permission!"
+                );
+            }
+            assert!(
                 !(a.kind == Kind::List && self.item.is_singleton()),
                 "{at}: a singleton has no list; use detail_action"
             );
@@ -528,17 +549,13 @@ impl ViewSet {
             .collect()
     }
 
-    /// The throttle of an action label: a built-in name, or `action:<name>`.
+    /// The throttle of an action label: a built-in name, or [`Mounted::label`].
     pub(super) fn throttle_rule(&self, label: &str) -> Option<ThrottleRule> {
-        match label.strip_prefix("action:") {
-            Some(name) => self
-                .actions
-                .iter()
-                .find(|a| a.route.name == name)
-                .and_then(|a| a.route.throttle)
-                .or(self.throttle.actions),
-            None => self.throttle.for_action(label),
+        if !label.starts_with("action:") {
+            return self.throttle.for_action(label);
         }
+        let own = self.actions.iter().find(|a| a.label() == label);
+        own.and_then(|a| a.route.throttle).or(self.throttle.actions)
     }
 
     /// The action routes: `(path, methods)`, one entry per path.
@@ -602,8 +619,9 @@ impl Mounted {
         }
     }
 
-    fn label(&self) -> String {
-        format!("action:{}", self.route.name)
+    /// Names the action's throttle rule and count, one per method.
+    pub(super) fn label(&self) -> String {
+        format!("action:{}:{}", self.route.method, self.route.name)
     }
 }
 
