@@ -86,6 +86,8 @@ mod postgres_logins;
 pub mod query_counter;
 mod range;
 mod reserved;
+#[cfg(feature = "admin")]
+pub(crate) mod row_total;
 /// Per-tenant physical names for `#[rustango(schema = "…")]`.
 pub(crate) mod schema_alias;
 /// Validated names for tenant database and login DDL.

@@ -6,7 +6,7 @@ use crate::core::{CountQuery, SelectQuery};
 /// Rows the admin counts before it shows "N+".
 pub(crate) const DEFAULT_COUNT_CAP: u64 = 10_000;
 
-/// The most rows one admin count reads. See [`super::Builder::count_cap`].
+/// The most rows one admin count reads. See `admin::Builder::count_cap`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CountCap(i64);
 

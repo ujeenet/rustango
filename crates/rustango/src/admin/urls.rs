@@ -239,7 +239,7 @@ pub(crate) struct Config {
     /// with indexes. `?count=skip` does the same per request.
     pub(crate) skip_count_tables: HashSet<String>,
     /// Most rows a list counts before it shows "N+". See [`Builder::count_cap`].
-    pub(crate) count_cap: super::row_total::CountCap,
+    pub(crate) count_cap: crate::sql::row_total::CountCap,
     /// Most rows a list scans to run a `"view"` hook. `None`: 10 000.
     pub(crate) view_hook_scan_cap: Option<usize>,
     /// Opt-in session auth. When `Some`, the Builder mounts
@@ -571,7 +571,7 @@ impl Builder {
     /// "10,000+ rows", the pager has no last page and facets have no counts.
     #[must_use]
     pub fn count_cap(mut self, rows: u64) -> Self {
-        self.config.count_cap = super::row_total::CountCap::new(rows);
+        self.config.count_cap = crate::sql::row_total::CountCap::new(rows);
         self
     }
 
@@ -1366,7 +1366,7 @@ impl AppState {
     }
 
     /// See [`Builder::count_cap`].
-    pub(crate) fn count_cap(&self) -> super::row_total::CountCap {
+    pub(crate) fn count_cap(&self) -> crate::sql::row_total::CountCap {
         self.config.count_cap
     }
 

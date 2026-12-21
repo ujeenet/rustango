@@ -97,6 +97,7 @@ impl JobsPerm {
 /// rustango::inventory::submit! { rustango::jobs::ProtectedJob::new("app:clock") }
 /// ```
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct ProtectedJob(&'static str);
 
 impl ProtectedJob {
@@ -367,7 +368,7 @@ pub(crate) struct ListPage {
     /// A filter read all [`WINDOW`] rows before the page filled.
     pub(crate) window_full: bool,
     /// Rows in each state, up to the cap; with a filter, matches in the window.
-    pub(crate) counts: Vec<(JobsView, crate::admin::row_total::RowTotal)>,
+    pub(crate) counts: Vec<(JobsView, crate::sql::row_total::RowTotal)>,
     pub(crate) matched: Option<usize>,
 }
 
@@ -376,7 +377,7 @@ pub(crate) async fn list(
     pool: &Pool,
     shape: &Shape,
     q: &ListQuery,
-    cap: crate::admin::row_total::CountCap,
+    cap: crate::sql::row_total::CountCap,
 ) -> Result<ListPage, ExecError> {
     // PG: a read-only transaction with a statement limit. MySQL takes the
     // limit as a hint in each statement; SQLite has none.
@@ -453,7 +454,7 @@ async fn list_on(
     mut on: Reader<'_, '_>,
     shape: &Shape,
     q: &ListQuery,
-    cap: crate::admin::row_total::CountCap,
+    cap: crate::sql::row_total::CountCap,
 ) -> Result<ListPage, ExecError> {
     let d = on.dialect();
     let view = q.view;

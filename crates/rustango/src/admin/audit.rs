@@ -17,11 +17,11 @@ use serde_json::Value;
 use super::errors::AdminError;
 use super::helpers::{chrome_context, ListQuery};
 use super::render;
-use super::row_total::{CountCap, RowTotal};
 use super::templates::render_with_chrome;
 use super::urls::AppState;
 use super::views::{fetch_capped_facet, FacetRow};
 use crate::orm::audit::AuditPerm;
+use crate::sql::row_total::{CountCap, RowTotal};
 
 /// Page size for the `/__audit` activity feed. Matches the per-table
 /// admin list views (50 by default).
