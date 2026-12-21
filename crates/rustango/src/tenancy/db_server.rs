@@ -1384,11 +1384,16 @@ mod tests {
         .unwrap();
         crate::testkit::migrate_framework(&pool).await.unwrap();
         let mut row = pg("db.internal");
-        row.admin_password = Some(sealed(&LoginPassword::new("first-pass").unwrap()).unwrap());
+        row.admin_password = Some(
+            sealed(&LoginPassword::new(crate::testkit::secrets::password("first")).unwrap())
+                .unwrap(),
+        );
         row.insert(&pool).await.unwrap();
         let stale = row.clone();
         let id = row.id.get().copied().unwrap();
-        let newer = sealed(&LoginPassword::new("second-pass").unwrap()).unwrap();
+        let newer =
+            sealed(&LoginPassword::new(crate::testkit::secrets::password("second")).unwrap())
+                .unwrap();
         DbServer::objects()
             .where_(DbServer::id.eq(id))
             .update()

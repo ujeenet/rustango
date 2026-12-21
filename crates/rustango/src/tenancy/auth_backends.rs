@@ -1175,11 +1175,15 @@ mod tests {
     /// tenant, so a password change or another tenant never hits.
     #[test]
     fn basic_cache_key_binds_hash_and_tenant() {
-        let k = basic_cache_key("t", "alice", "pw", "$argon2id$a");
-        assert_eq!(k, basic_cache_key("t", "alice", "pw", "$argon2id$a"));
-        assert_ne!(k, basic_cache_key("t", "alice", "pw", "$argon2id$b"));
-        assert_ne!(k, basic_cache_key("u", "alice", "pw", "$argon2id$a"));
-        assert_ne!(k, basic_cache_key("t", "alice", "pw2", "$argon2id$a"));
+        let (pw, pw2) = (
+            crate::testkit::secrets::password("user"),
+            crate::testkit::secrets::password("other"),
+        );
+        let k = basic_cache_key("t", "alice", &pw, "$argon2id$a");
+        assert_eq!(k, basic_cache_key("t", "alice", &pw, "$argon2id$a"));
+        assert_ne!(k, basic_cache_key("t", "alice", &pw, "$argon2id$b"));
+        assert_ne!(k, basic_cache_key("u", "alice", &pw, "$argon2id$a"));
+        assert_ne!(k, basic_cache_key("t", "alice", &pw2, "$argon2id$a"));
         assert_ne!(
             basic_cache_key("t", "ab", "c", "h"),
             basic_cache_key("t", "a", "bc", "h")
@@ -1188,7 +1192,12 @@ mod tests {
 
     #[test]
     fn basic_cache_hit_needs_the_same_user() {
-        let key = basic_cache_key("t-hit", "bob", "pw", "h");
+        let key = basic_cache_key(
+            "t-hit",
+            "bob",
+            &crate::testkit::secrets::password("user"),
+            "h",
+        );
         assert!(!basic_cache_hit("t-hit", &key, 7));
         basic_cache_put("t-hit", key, 7);
         assert!(basic_cache_hit("t-hit", &key, 7));
@@ -1398,7 +1407,7 @@ mod tests {
             return;
         }
         let (pool, mut user) = jwt_user("basic_burst_gate").await;
-        user.password_hash = password::hash("s3cret-basic").unwrap();
+        user.password_hash = password::hash(&crate::testkit::secrets::password("basic")).unwrap();
         user.save(&pool).await.unwrap();
         let call = |pass: String| {
             let pool = pool.clone();
@@ -1420,13 +1429,15 @@ mod tests {
         };
         // Known client, and the credential sits in the verified cache.
         assert!(matches!(
-            call("s3cret-basic".into()).await.unwrap(),
+            call(crate::testkit::secrets::password("basic"))
+                .await
+                .unwrap(),
             Ok(Some(_))
         ));
         let guesses: Vec<_> = (0..99).map(|i| call(format!("guess{i}"))).collect();
         // The right one arrives while the wrong ones are in flight.
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        let right = call("s3cret-basic".into());
+        let right = call(crate::testkit::secrets::password("basic"));
         let mut misses = 0;
         for g in guesses {
             match g.await.unwrap() {
@@ -1455,7 +1466,9 @@ mod tests {
         }
         assert!(
             matches!(
-                call("s3cret-basic".into()).await.unwrap(),
+                call(crate::testkit::secrets::password("basic"))
+                    .await
+                    .unwrap(),
                 Err(AuthError::Refused(_))
             ),
             "the right password passed a locked account"

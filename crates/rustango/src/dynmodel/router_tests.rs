@@ -951,7 +951,11 @@ mod tenants {
             )
             .await;
             let u = tt
-                .seed_users(side, &["dyn-owner"], "a-long-test-password")
+                .seed_users(
+                    side,
+                    &["dyn-owner"],
+                    &crate::testkit::secrets::password("user"),
+                )
                 .await
                 .unwrap()
                 .remove(0);
@@ -1078,7 +1082,11 @@ mod tenants {
         let pool = tt.pool(side).await.unwrap();
         let name = format!("dyn-{side:?}-{table}").to_lowercase();
         let u = tt
-            .seed_users(side, &[name.as_str()], "a-long-test-password")
+            .seed_users(
+                side,
+                &[name.as_str()],
+                &crate::testkit::secrets::password("user"),
+            )
             .await
             .unwrap()
             .remove(0);
@@ -1110,7 +1118,11 @@ mod tenants {
         // B's user holds nothing: a read in the wrong schema refuses A's user.
         let other = table_and_user(tt, Side::B, "dyn_ac", &defs, &[]).await;
         let none = tt
-            .seed_users(Side::A, &["dyn-a-none"], "a-long-test-password")
+            .seed_users(
+                Side::A,
+                &["dyn-a-none"],
+                &crate::testkit::secrets::password("user"),
+            )
             .await
             .unwrap()
             .remove(0);
