@@ -29,6 +29,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `ViewSet::nested_under(Nested::new(..))` serves rows under one parent row; the parent is checked first by one query, and the foreign key is pinned.
 - `ViewSet::bulk_destroy(max)`: `DELETE` on the collection deletes many rows by key in one transaction, all or nothing unless `WriteHooks::missing_on_bulk_delete` answers `OnMissing::Skip`.
 - `#[serializer(computed_batch = "fn")]` fills a field for every row a ViewSet renders with one async call, so a count per row costs one query per page.
+- `#[serializer(many(writable))]` on a list of keys stores many-to-many links with their row: the difference only, in the row's transaction, each new key checked against the target's scopes, `"view"` hook and `related_filter`. Hooks read it with `WriteCtx::links`.
 
 - `RetryPolicy` takes a random part of up to half off each backoff, so clients that failed together do not retry together.
 - `AzureConfig::sas(account_url, token, container)` signs every Azure Blob call with a SAS token. The URL must be `https`, `Debug` hides the token, and presigned URLs are refused, as they would hand out the app's own SAS.

@@ -77,6 +77,24 @@ tokio::task_local! {
     pub(crate) static WRITE_TENANT: WriteScope;
 }
 
+tokio::task_local! {
+    /// The many-to-many links a row's write changes, for its entry.
+    static LINK_CHANGES: Map<String, Value>;
+}
+
+/// Run `fut`, the write or the recording of one row, with `links` added to
+/// the entry it makes: `{relation: {"added": [..], "removed": [..]}}`.
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+pub(crate) async fn with_link_changes<T>(
+    links: Map<String, Value>,
+    fut: impl std::future::Future<Output = T>,
+) -> T {
+    if links.is_empty() {
+        return fut.await;
+    }
+    LINK_CHANGES.scope(links, fut).await
+}
+
 /// Where writes go. With `pool` set (a `with_tenant` pass), a source
 /// bound to `tenant` is kept only on writes through that pool (#2123).
 #[derive(Clone)]
@@ -285,6 +303,16 @@ impl PendingEntry {
     /// model ([`FieldSchema::is_credential`](crate::core::FieldSchema::is_credential))
     /// masked, whichever path built the entry.
     fn logged_changes(&self) -> Value {
+        let mut changes = self.column_changes();
+        let _ = LINK_CHANGES.try_with(|links| {
+            if let Value::Object(map) = &mut changes {
+                map.extend(links.clone());
+            }
+        });
+        changes
+    }
+
+    fn column_changes(&self) -> Value {
         let Some(model) = crate::core::ModelEntry::for_table(self.entity_table) else {
             return self.changes.clone();
         };
@@ -1741,15 +1769,31 @@ impl TxUpdate {
         pk: crate::core::SqlValue,
     ) -> Result<u64, crate::sql::ExecError> {
         let n = crate::sql::update_tx(query, tx).await?;
-        if let (true, Some(record)) = (n > 0, self.0) {
-            record(tx, pk)
-                .await
-                .map_err(|e| crate::sql::ExecError::AuditWrite {
-                    table: query.model.table,
-                    source: Box::new(e),
-                })?;
+        if n > 0 {
+            self.record(tx, query.model.table, pk).await?;
         }
         Ok(n)
+    }
+
+    /// Record the row `pk` as updated: its links changed, no column did.
+    ///
+    /// # Errors
+    /// A failed audit write.
+    pub(crate) async fn record(
+        self,
+        tx: &mut crate::sql::PoolTx<'_>,
+        table: &'static str,
+        pk: crate::core::SqlValue,
+    ) -> Result<(), crate::sql::ExecError> {
+        let Some(record) = self.0 else {
+            return Ok(());
+        };
+        record(tx, pk)
+            .await
+            .map_err(|e| crate::sql::ExecError::AuditWrite {
+                table,
+                source: Box::new(e),
+            })
     }
 }
 

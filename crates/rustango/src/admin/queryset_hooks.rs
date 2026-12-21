@@ -136,7 +136,7 @@ pub(crate) async fn hidden_fk_target(
         })
         .collect();
     let admits =
-        |t: &FkTarget, row: &serde_json::Value| is_allowed(t.model.table, "view", parts, Some(row));
+        |t: &FkTarget, row: &serde_json::Value| is_allowed(t.rows.model.table, "view", parts, Some(row));
     let owner_scope: Vec<WhereExpr> = RowScope::of(owner, parts)
         .0
         .into_iter()

@@ -529,6 +529,11 @@ impl ViewSet {
                 required.push(key);
             }
         }
+        // Never required: a body without the key changes no link.
+        let bridge = self.serializers.write(kind);
+        for link in bridge.map_or(&[][..], |b| b.link_fields()) {
+            s = s.property(link.key, Schema::array_of(field_type_to_schema(link.ty)));
+        }
         s.required(required)
     }
 

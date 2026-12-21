@@ -110,6 +110,7 @@ mod bulk_destroy;
 mod envelope;
 mod hooked;
 mod item_key;
+mod links;
 mod nested;
 #[cfg(feature = "openapi")]
 mod openapi;
@@ -125,6 +126,7 @@ pub(crate) use write_hooks::HookCaller;
 pub use write_hooks::{HookError, OnMissing, WriteCtx, WriteHooks};
 
 use hooked::AppCode;
+use links::LinkWrite;
 use serializers::{Bridged, Guarded, RenderPlan, RenderPlans, Serializers, Shape};
 
 use write_hooks::{Event, Failed};
@@ -485,6 +487,9 @@ trait SerializerBridge: Send + Sync {
     /// field declares `#[serializer(source = "…")]`.
     fn writable_field_names(&self) -> &'static [&'static str];
 
+    /// The `many(writable)` fields.
+    fn link_fields(&self) -> &'static [crate::sql::m2m::LinkField];
+
     /// `(JSON key, codename)` of each writable `requires_perm` field.
     fn write_perms(&self) -> &'static [(&'static str, &'static str)];
 
@@ -545,8 +550,22 @@ where
                     fill.await?;
                 }
             }
+            for read in &related.links {
+                let field = read.field();
+                if field.perm.is_some_and(|p| !ctx.has_perm(p)) {
+                    continue;
+                }
+                let owners = models.iter().map(S::link_owner).collect();
+                let mut keys = read.load(&acq.pool, owners).await?;
+                for (s, m) in out.iter_mut().zip(&models) {
+                    let mine = keys.remove(&S::link_owner(m).to_display_string());
+                    s.fill_link(field.key, mine.unwrap_or_default())
+                        .map_err(|e| crate::sql::sqlx::Error::Decode(Box::new(e)))?;
+                }
+            }
             // After the page's own reads gave their connection back.
-            if let Some(fill) = S::computed_batch(&models, &mut out, ctx, &acq.pool) {
+            let fill = S::computed_batch(&models, &mut out, ctx, &acq.pool);
+            if let Some(fill) = fill.filter(|_| !models.is_empty()) {
                 fill.await?;
             }
             Ok(out
@@ -663,6 +682,10 @@ where
 
     fn writable_field_names(&self) -> &'static [&'static str] {
         S::writable_fields()
+    }
+
+    fn link_fields(&self) -> &'static [crate::sql::m2m::LinkField] {
+        S::link_fields()
     }
 
     fn write_perms(&self) -> &'static [(&'static str, &'static str)] {
@@ -1136,6 +1159,9 @@ struct Related {
     /// Queryset-scope filters per prefetched table; the child queryset
     /// applies the global scopes itself.
     child_scopes: Vec<(&'static str, Vec<WhereExpr>)>,
+    /// The `many(writable)` keys it shows.
+    #[cfg(feature = "serializer")]
+    links: Vec<links::LinkRead>,
     #[cfg(feature = "serializer")]
     ctx: crate::api::serializer::SerializerContext,
 }
@@ -1715,12 +1741,14 @@ impl ViewSet {
         self
     }
 
-    /// Narrow the rows FK `field` may point at on create and update, like
-    /// DRF's related queryset; `backend` runs against the target model.
+    /// Narrow the rows FK `field`, or a `many(writable)` relation, may point
+    /// at on create and update; `backend` runs against the target model.
     /// The target's global scopes always apply. Another row is a `422`.
     #[must_use]
     pub fn related_filter(mut self, field: &str, backend: impl ViewSetFilter) -> Self {
-        self.assert_known_names("related_filter", [field], false);
+        if !self.schema.m2m.iter().any(|r| r.name == field) {
+            self.assert_known_names("related_filter", [field], false);
+        }
         self.related_filters
             .push((field.to_owned(), std::sync::Arc::new(backend)));
         self
@@ -2628,9 +2656,15 @@ impl ViewSetState {
         } else {
             crate::api::serializer::SerializerContext::anonymous()
         };
+        let links = plan
+            .links
+            .iter()
+            .filter_map(|l| links::LinkRead::for_request(l, parts, hooks))
+            .collect();
         Related {
             plan,
             child_scopes,
+            links,
             ctx,
         }
     }
@@ -3001,6 +3035,8 @@ struct WriteSet {
     ),
     /// The rows of this model the request reaches.
     owner_scope: Vec<WhereExpr>,
+    /// Its `many(writable)` fields.
+    links: Vec<LinkWrite>,
 }
 
 /// The serializer fields one principal may not write (`requires_perm`).
@@ -3137,6 +3173,12 @@ impl WriteSet {
             fk_targets,
             view_gate: (parts.clone(), state.vs.hooks),
             owner_scope: scope_filters(state, parts, &HashMap::new()),
+            links: state
+                .plans
+                .written(write)
+                .iter()
+                .map(|l| LinkWrite::for_request(state, parts, l))
+                .collect(),
         })
     }
 
@@ -3165,7 +3207,7 @@ impl WriteSet {
     ) -> Result<Option<(usize, Refusal)>, crate::sql::ExecError> {
         let (parts, hooks) = &self.view_gate;
         let admits =
-            |t: &FkTarget, row: &Value| hooks.allows(t.model.table, "view", parts, Some(row));
+            |t: &FkTarget, row: &Value| hooks.allows(t.rows.model.table, "view", parts, Some(row));
         let hidden = fk_target::first_hidden_in(
             &acq.pool,
             tx,
@@ -3218,7 +3260,8 @@ impl WriteSet {
         for key in form.keys() {
             let read = types
                 .field(key)
-                .is_some_and(|f| self.is_writable(f.name) && f.accepts_input(kind));
+                .is_some_and(|f| self.is_writable(f.name) && f.accepts_input(kind))
+                || self.links.iter().any(|l| l.key() == key);
             // A codename-locked key has its own refusal (403).
             if !read && !self.perm_locked.keys.iter().any(|n| n == key) {
                 errs.add(key, "unknown or read-only field");
@@ -5420,10 +5463,15 @@ async fn create_one(
             return json_error(StatusCode::BAD_REQUEST, &msg);
         }
     }
+    let links = match write_set.sent_links(json, None) {
+        Ok(l) => l,
+        Err(resp) => return resp,
+    };
     let pk = if let Some(app) = app {
         let rows = [hooked::NewRow {
             json,
             values: collected,
+            links,
         }];
         let checks = (write_set, add_hooks);
         match hooked::save_new(state, acq, app, checks, (&rows, false), pk_field).await {
@@ -5521,8 +5569,16 @@ async fn create_many(
     let mut collected = Vec::with_capacity(rows.len());
     for (i, (row, json)) in rows.iter().enumerate() {
         // A bulk body is always JSON.
-        match write_set.new_values((row, json, Encoding::Json), Some(i)) {
-            Ok(values) => collected.push(hooked::NewRow { json, values }),
+        let values = match write_set.new_values((row, json, Encoding::Json), Some(i)) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        match write_set.sent_links(json, Some(i)) {
+            Ok(links) => collected.push(hooked::NewRow {
+                json,
+                values,
+                links,
+            }),
             Err(resp) => return resp,
         }
     }
@@ -5959,6 +6015,7 @@ impl Edit<'_> {
         let json = write_json(state, kind, &form, json);
         write_set.refuse_perm_locked(&json)?;
         write_set.refuse_strict(state, &form, kind)?;
+        let sent = write_set.sent_links(&json, None)?;
 
         let mut stored_row = SelectQuery::by_pk(schema, pk_field.column, pk_val.clone());
         stored_row.where_clause = narrow(stored_row.where_clause, self.scope.to_vec());
@@ -5987,6 +6044,13 @@ impl Edit<'_> {
                 json
             }
         };
+        // Before app code runs: what it sees passed every check.
+        let mut changes = Vec::new();
+        if let (Some((_, tx)), false) = (&mut locked, sent.is_empty()) {
+            changes = write_set
+                .link_changes(&acq.pool, tx, pk_val, &sent)
+                .await?;
+        }
         let mut budget = self.app.map(AppCode::budget);
         if let (Some(app), Some(budget), Some((_, tx))) = (self.app, &mut budget, &mut locked) {
             let over = partial.then_some(&stored_row);
@@ -6007,7 +6071,7 @@ impl Edit<'_> {
         let mut old = None;
         if let (Some(app), Some(budget), Some((_, tx))) = (app, &mut budget, &mut locked) {
             old = app.load(tx, &stored_row).await?;
-            let row = (old.as_deref(), Some(pk_val));
+            let row = (old.as_deref(), Some(pk_val), &sent[..]);
             let on = (&mut **tx, &mut *after);
             app.hook(Event::BeforeSave, budget, on, row, &mut written)
                 .await?;
@@ -6025,7 +6089,7 @@ impl Edit<'_> {
             .map_err(|e| Failed::read(hooked, "viewset::update::fk", &e))?
             .map_err(|e| e.into_response(bridge, None))?;
 
-        let unchanged = written.is_empty();
+        let unchanged = written.is_empty() && sent.is_empty();
         if unchanged && app.is_none() {
             // Only locked fields: answer as an update that changed nothing.
             if write_set.sends_locked(form) {
@@ -6078,11 +6142,27 @@ impl Edit<'_> {
             return found(n).map(|()| edited);
         };
         if !unchanged {
-            let n = recorder
-                .run(tx, &query, pk_val.clone())
+            let links = write_set.audited_links(&changes);
+            let only_links = !links.is_empty();
+            let row = async {
+                match query.set.is_empty() {
+                    false => recorder.run(tx, &query, pk_val.clone()).await,
+                    // Only links, and no column that stamps an update.
+                    true if only_links => recorder
+                        .record(tx, schema.table, pk_val.clone())
+                        .await
+                        .map(|()| 1),
+                    true => Ok(1),
+                }
+            };
+            let n = crate::orm::audit::with_link_changes(links, row)
                 .await
                 .map_err(|e| Failed::write("viewset::update", &e, None))?;
             found(n)?;
+            write_set
+                .apply_links((&mut *tx, &mut *after), pk_val, changes)
+                .await
+                .map_err(|e| Failed::write("viewset::update::links", &e, None))?;
         }
         let mut written_row = WrittenRow::edited(state, self.parts);
         let admit = async |tx: &mut crate::sql::PoolTx<'static>, row: &WrittenRow| {
@@ -6101,7 +6181,7 @@ impl Edit<'_> {
             .await
             .map_err(|e| e.into_failed("viewset::update", None))?;
         if let (Some(app), Some(budget)) = (app, &mut budget) {
-            let row = (old.as_deref(), Some(pk_val));
+            let row = (old.as_deref(), Some(pk_val), &sent[..]);
             let on = (&mut *tx, after);
             app.hook(Event::AfterSave, budget, on, row, &mut written)
                 .await?;
@@ -6235,7 +6315,7 @@ impl Removal<'_> {
             let mut q = SelectQuery::new(schema);
             q.where_clause = row.clone();
             old = app.load(tx, &q).await?;
-            let at = (old.as_deref(), Some(pk_val));
+            let at = (old.as_deref(), Some(pk_val), &[][..]);
             let on = (&mut *tx, &mut *after);
             app.hook(Event::BeforeDelete, budget, on, at, &mut no_values)
                 .await?;
@@ -6274,7 +6354,7 @@ impl Removal<'_> {
             .map_err(|e| destroy_failure(self.app.is_some(), &e))?;
         found(n)?;
         if let Some((app, budget)) = &mut app {
-            let at = (old.as_deref(), Some(pk_val));
+            let at = (old.as_deref(), Some(pk_val), &[][..]);
             app.hook(Event::AfterDelete, budget, (tx, after), at, &mut no_values)
                 .await?;
         }

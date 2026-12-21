@@ -11,6 +11,7 @@ use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 
+use super::links::SentLinks;
 use super::{json_error, json_server_error, write_failure, ViewSet, WriteAction};
 use crate::core::{Column, Model, ModelSchema, SelectQuery, SqlValue, UserId};
 use crate::http::api_errors::ApiError;
@@ -238,6 +239,15 @@ impl<'a, M: Model> WriteCtx<'a, M> {
         Ok(())
     }
 
+    /// The keys the body sent for the `many(writable)` relation `name`, each
+    /// once; `None` when this write leaves its links alone. The ones stored
+    /// for targets the caller cannot see stay, and are not listed.
+    #[must_use]
+    pub fn links(&self, name: &str) -> Option<&'a [SqlValue]> {
+        let sent = self.call.links.iter().find(|l| l.relation == name)?;
+        Some(&sent.keys)
+    }
+
     /// The write's transaction: a query on it commits or rolls back with the
     /// row. A query on a pool would wait for the locks this write holds.
     pub fn tx(&mut self) -> &mut PoolTx<'static> {
@@ -295,6 +305,7 @@ pub(super) struct Call<'a> {
     pub(super) locked: &'a [(&'static str, &'static str)],
     pub(super) old: Option<&'a StoredRow>,
     pub(super) key: Option<&'a SqlValue>,
+    pub(super) links: &'a [SentLinks],
     pub(super) values: &'a mut Values,
     pub(super) settable: bool,
     pub(super) tx: &'a mut PoolTx<'static>,
@@ -429,13 +440,14 @@ impl ViewSet {
         self
     }
 
-    /// Whether a write of this kind runs app code in its transaction.
+    /// Whether a write of this kind runs app code, or stores links, in its
+    /// transaction.
     pub(super) fn runs_in_tx(&self, kind: crate::core::WriteKind) -> bool {
         self.hooked.bridge.is_some()
             || self
                 .serializers
                 .write(kind)
-                .is_some_and(|b| b.checks_in_tx())
+                .is_some_and(|b| b.checks_in_tx() || !b.link_fields().is_empty())
     }
 
     /// App code needs the write in one transaction, its audit entry included.
@@ -455,8 +467,8 @@ impl ViewSet {
         if let Some(needs) = crate::orm::audit::outside_tx(self.schema, updates, deletes) {
             panic!(
                 "ViewSet `{table}`: its audit entry for {needs} is written outside the \
-                 transaction, so write_hooks and validate_in cannot undo it. Derive the model \
-                 with #[rustango(audit(..))], or drop the hooks"
+                 transaction, so write_hooks, validate_in and many(writable) cannot undo it. \
+                 Derive the model with #[rustango(audit(..))], or drop them"
             );
         }
     }

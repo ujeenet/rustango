@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use super::links::MountedLink;
 use super::{Prefetch, SerializerBridge, ViewSet, WriteAction};
 use crate::core::{Join, WriteKind};
 
@@ -70,13 +71,18 @@ pub(super) struct RenderPlan {
     pub(super) joins: Vec<Join>,
     /// Each prefetched relation and the table it reads.
     pub(super) prefetch: Vec<(Prefetch, &'static str)>,
+    /// The `many(writable)` fields it shows.
+    #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
+    pub(super) links: Vec<MountedLink>,
 }
 
-/// The two shapes a ViewSet answers with.
+/// The two shapes a ViewSet answers with, and the links its writes store.
 #[derive(Clone, Default)]
 pub(super) struct RenderPlans {
     pub(super) list: RenderPlan,
     pub(super) item: RenderPlan,
+    created: Vec<MountedLink>,
+    updated: Vec<MountedLink>,
 }
 
 /// One of [`RenderPlans`].
@@ -92,6 +98,14 @@ impl RenderPlans {
         match shape {
             Shape::List => &self.list,
             Shape::Item => &self.item,
+        }
+    }
+
+    /// The `many(writable)` fields of a write's body.
+    pub(super) fn written(&self, kind: WriteKind) -> &[MountedLink] {
+        match kind {
+            WriteKind::Insert => &self.created,
+            WriteKind::Update => &self.updated,
         }
     }
 }
@@ -214,6 +228,8 @@ impl ViewSet {
         let plans = RenderPlans {
             list: self.render_plan(self.serializers.list()),
             item: self.render_plan(self.serializers.retrieve()),
+            created: self.mounted_links(self.serializers.write(WriteKind::Insert)),
+            updated: self.mounted_links(self.serializers.write(WriteKind::Update)),
         };
         for p in &self.prefetch {
             let loaded = [&plans.list, &plans.item]
@@ -281,6 +297,7 @@ impl ViewSet {
             bridge: Some(bridge.clone()),
             joins,
             prefetch,
+            links: self.mounted_links(Some(bridge)),
         }
     }
 }

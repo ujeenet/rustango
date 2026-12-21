@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use super::write_hooks::{Budget, Call, Event, Failed, HookCaller, Hooked, OnMissing};
 use super::write_hooks::{StoredRow, Values};
+use super::links::{audited_new, SentLinks};
 use super::{json_error, AcquiredConn, Bridged, ClaimFailed, RoutingClaims, ViewSetState};
 use super::{WriteSet, WrittenRow};
 use crate::core::{InsertQuery, SelectQuery, SqlValue, WriteKind};
@@ -25,7 +26,8 @@ pub(super) struct AppCode<'a> {
 }
 
 impl<'a> AppCode<'a> {
-    /// `None` when this write runs no app code in its transaction.
+    /// `None` when this write needs no transaction of its own: no app code,
+    /// and no links to store with the row.
     pub(super) fn of(
         state: &'a ViewSetState,
         acq: &AcquiredConn,
@@ -36,7 +38,8 @@ impl<'a> AppCode<'a> {
         let check = write_set
             .and_then(|w| w.bridge.as_ref())
             .filter(|b| b.checks_in_tx());
-        if hooked.bridge.is_none() && check.is_none() {
+        let links = write_set.is_some_and(|w| !w.links.is_empty());
+        if hooked.bridge.is_none() && check.is_none() && !links {
             return None;
         }
         let caller = ViewSetState::caller(parts, acq).ok().flatten();
@@ -81,7 +84,7 @@ impl<'a> AppCode<'a> {
         event: Event,
         budget: &mut Budget,
         (tx, after): (&mut PoolTx<'static>, &mut Vec<AfterCommit>),
-        (old, key): (Option<&StoredRow>, Option<&SqlValue>),
+        (old, key, links): (Option<&StoredRow>, Option<&SqlValue>, &[SentLinks]),
         values: &mut Values,
     ) -> Result<(), Failed> {
         let Some(bridge) = &self.hooked.bridge else {
@@ -93,6 +96,7 @@ impl<'a> AppCode<'a> {
             locked: &self.locked,
             old,
             key,
+            links,
             values,
             settable: matches!(event, Event::BeforeSave),
             tx,
@@ -118,6 +122,7 @@ impl<'a> AppCode<'a> {
             locked: &self.locked,
             old: None,
             key: None,
+            links: &[],
             values: &mut values,
             settable: false,
             tx,
@@ -159,10 +164,12 @@ pub(super) async fn give_up(tx: WriteTx, failed: Failed, retry: &mut bool) -> Re
     Err(failed.into_response())
 }
 
-/// One row of a create: its body as the serializer read it, and its values.
+/// One row of a create: its body as the serializer read it, its values and
+/// the links it sends.
 pub(super) struct NewRow<'a> {
     pub(super) json: &'a Value,
     pub(super) values: Values,
+    pub(super) links: Vec<SentLinks>,
 }
 
 /// Insert `rows` in one transaction with the app's code around them.
@@ -211,12 +218,17 @@ async fn insert_all(
     let bridge = write_set.bridge.as_ref();
     let entry = |i: usize| bulk.then_some(i);
     let mut budget = app.budget();
+    let sent: Vec<&[SentLinks]> = rows.iter().map(|r| &r.links[..]).collect();
+    write_set
+        .check_new_links(&acq.pool, tx, &sent, bulk)
+        .await?;
     for row in rows {
         app.check(&mut budget, tx, None, row.json, None).await?;
     }
     let mut values: Vec<Values> = rows.iter().map(|r| r.values.clone()).collect();
-    for v in &mut values {
-        app.hook(Event::BeforeSave, &mut budget, (tx, after), (None, None), v)
+    for (v, &links) in values.iter_mut().zip(&sent) {
+        let row = (None, None, links);
+        app.hook(Event::BeforeSave, &mut budget, (tx, after), row, v)
             .await?;
     }
     // What a hook set passes the same rules as what the client sent.
@@ -253,7 +265,8 @@ async fn insert_all(
             on_conflict: None,
             generated: vec![],
         };
-        let pk = crate::orm::audit::insert_tx_on(tx, &query, pk_field)
+        let insert = crate::orm::audit::insert_tx_on(tx, &query, pk_field);
+        let pk = crate::orm::audit::with_link_changes(audited_new(sent[i]), insert)
             .await
             .map_err(|e| Failed::write("viewset::create", &e, entry(i)))?;
         claim
@@ -262,15 +275,14 @@ async fn insert_all(
             .map_err(|e| e.into_failed("viewset::create", entry(i)))?;
         pks.push(pk);
     }
-    for (v, pk) in values.iter_mut().zip(&pks) {
-        app.hook(
-            Event::AfterSave,
-            &mut budget,
-            (tx, after),
-            (None, Some(pk)),
-            v,
-        )
-        .await?;
+    write_set
+        .insert_links((tx, after), &sent, &pks)
+        .await
+        .map_err(|e| Failed::write("viewset::create::links", &e, None))?;
+    for ((v, pk), &links) in values.iter_mut().zip(&pks).zip(&sent) {
+        let row = (None, Some(pk), links);
+        app.hook(Event::AfterSave, &mut budget, (tx, after), row, v)
+            .await?;
     }
     // Last, so nothing the app did can leave a row out of the caller's reach.
     for (i, pk) in pks.iter().enumerate() {

@@ -95,6 +95,9 @@ pub(crate) struct SerializerFieldAttrs {
     /// `#[serializer(computed_batch = "fn")]`: one async call fills the
     /// field for every row a ViewSet renders at once.
     computed_batch: Option<syn::Ident>,
+    /// `#[serializer(many(writable))]` on a `Vec` of keys: the linked rows
+    /// of an m2m relation, stored with the row by a ViewSet.
+    links: bool,
 }
 
 impl SerializerFieldAttrs {
@@ -348,6 +351,15 @@ pub(crate) fn parse_serializer_field_attrs(
                 out.validate = Some(s.value());
                 return Ok(());
             }
+            if meta.path.is_ident("many") && meta.input.peek(syn::token::Paren) {
+                return meta.parse_nested_meta(|inner| {
+                    if inner.path.is_ident("writable") {
+                        out.links = true;
+                        return Ok(());
+                    }
+                    Err(inner.error("unknown many argument (supported: `writable`)"))
+                });
+            }
             if meta.path.is_ident("many") {
                 let _eq: syn::Token![=] = meta.input.parse()?;
                 out.many = Some(meta.input.parse()?);
@@ -412,7 +424,7 @@ pub(crate) fn parse_serializer_field_attrs(
                  `read_only`, `write_only`, `source`, `skip`, `method`, \
                  `validate`, `nested`, `many`, `slug`, `max_length`, \
                  `min_length`, `min`, `max`, `requires_perm`, `context`, \
-                 `computed_batch`)",
+                 `computed_batch`, `many(writable)`)",
             ))
         })?;
     }
@@ -454,6 +466,25 @@ pub(crate) fn parse_serializer_field_attrs(
             field,
             "`computed_batch` fills the field on its own; drop `method`, `source`, \
              `nested`, `many`, `slug` and `write_only`",
+        ));
+    }
+    if out.links
+        && (out.computed()
+            || out.nested
+            || out.many.is_some()
+            || out.slug.is_some()
+            || out.read_only
+            || out.skip
+            || out.validate.is_some()
+            || out.max_length.is_some()
+            || out.min_length.is_some()
+            || out.min.is_some()
+            || out.max.is_some())
+    {
+        return Err(syn::Error::new_spanned(
+            field,
+            "`many(writable)` holds related keys; only `source`, `requires_perm` and \
+             `write_only` go with it",
         ));
     }
     if out.slug.is_some() && (out.method.is_some() || out.nested || out.many.is_some()) {
@@ -617,7 +648,11 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
                     #unloaded,
                 )
             }
-        } else if fi.attrs.write_only || fi.attrs.skip || fi.attrs.computed_batch.is_some() {
+        } else if fi.attrs.write_only
+            || fi.attrs.skip
+            || fi.attrs.links
+            || fi.attrs.computed_batch.is_some()
+        {
             // Not read from model — use default
             quote! { #ident: ::core::default::Default::default() }
         } else if let Some(src) = &fi.attrs.source {
@@ -635,6 +670,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
         !fi.attrs.read_only
             && !fi.attrs.skip
             && !fi.serde.skip_de
+            && !fi.attrs.links
             && !fi.attrs.computed()
             && !fi.attrs.nested
             && fi.attrs.many.is_none()
@@ -919,6 +955,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             !fi.attrs.write_only
                 && !fi.serde.skip_ser
                 && !fi.attrs.skip
+                && !fi.attrs.links
                 && !fi.attrs.computed()
                 && !fi.attrs.nested
                 && fi.attrs.many.is_none()
@@ -1289,7 +1326,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
     // Writable fields a caller without the codename may not send.
     let write_perm_lits: Vec<_> = fields_info
         .iter()
-        .filter(is_writable)
+        .filter(|fi| is_writable(fi) || fi.attrs.links)
         .filter_map(|fi| {
             let perm = fi.attrs.requires_perm.as_ref()?;
             let key = &fi.de_name;
@@ -1330,6 +1367,59 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             .clone()
             .unwrap_or_else(|| ident_name(&fi.ident))
     };
+    // `many(writable)`: what the ViewSet stores and shows.
+    let links: Vec<&FieldInfo> = fields_info.iter().filter(|fi| fi.attrs.links).collect();
+    let link_methods = if links.is_empty() {
+        quote! {}
+    } else {
+        let fields = links.iter().map(|fi| {
+            let (key, relation, ty, shown) = (&fi.de_name, source_of(fi), &fi.ty, is_shown(fi));
+            let perm = match &fi.attrs.requires_perm {
+                Some(p) => quote!(::core::option::Option::Some(#p)),
+                None => quote!(::core::option::Option::None),
+            };
+            quote! {
+                #root::__rt::sql::m2m::LinkField {
+                    key: #key,
+                    relation: #relation,
+                    ty: <#ty as #root::__rt::sql::m2m::LinkKeys>::TYPE,
+                    shown: #shown,
+                    perm: #perm,
+                }
+            }
+        });
+        let fills = links.iter().map(|fi| {
+            let (key, ident) = (&fi.de_name, &fi.ident);
+            quote! {
+                #key => {
+                    self.#ident = #root::__rt::serde_json::from_value(
+                        #root::__rt::serde_json::Value::Array(__keys),
+                    )?;
+                }
+            }
+        });
+        quote! {
+            fn link_fields() -> &'static [#root::__rt::sql::m2m::LinkField] {
+                &[ #( #fields ),* ]
+            }
+
+            fn link_owner(model: &Self::Model) -> #root::__rt::core::SqlValue {
+                model.__rustango_pk_value()
+            }
+
+            fn fill_link(
+                &mut self,
+                __key: &str,
+                __keys: ::std::vec::Vec<#root::__rt::serde_json::Value>,
+            ) -> ::core::result::Result<(), #root::__rt::serde_json::Error> {
+                match __key {
+                    #( #fills )*
+                    _ => {}
+                }
+                ::core::result::Result::Ok(())
+            }
+        }
+    };
     // App code may read any loaded FK, so then no join is known unused.
     let joined_fields = if fields_info.iter().any(|fi| fi.attrs.computed()) {
         quote! {}
@@ -1349,7 +1439,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
         .iter()
         .filter(|fi| !fi.attrs.skip)
         .filter_map(|fi| {
-            let (shown, written) = (is_shown(&fi), is_writable(&fi));
+            let (shown, written) = (is_shown(&fi), is_writable(&fi) || fi.attrs.links);
             if !shown && !written {
                 return None;
             }
@@ -1435,6 +1525,8 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             #prefetch_many
 
             #computed_batch
+
+            #link_methods
 
             #has_strict_nested
 

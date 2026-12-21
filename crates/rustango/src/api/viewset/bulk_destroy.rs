@@ -340,7 +340,7 @@ impl Bulk<'_> {
                 let row = app.load(tx, &q).await?;
                 let mut none = Vec::new();
                 let on = (&mut *tx, &mut *after);
-                app.hook(Event::BeforeDelete, budget, on, (row.as_deref(), Some(pk)), &mut none)
+                app.hook(Event::BeforeDelete, budget, on, (row.as_deref(), Some(pk), &[]), &mut none)
                     .await?;
                 old.push(row);
             }
@@ -387,7 +387,7 @@ impl Bulk<'_> {
             for (pk, row) in pks.iter().zip(&old) {
                 let mut none = Vec::new();
                 let on = (&mut *tx, &mut *after);
-                app.hook(Event::AfterDelete, budget, on, (row.as_deref(), Some(pk)), &mut none)
+                app.hook(Event::AfterDelete, budget, on, (row.as_deref(), Some(pk), &[]), &mut none)
                     .await?;
             }
         }

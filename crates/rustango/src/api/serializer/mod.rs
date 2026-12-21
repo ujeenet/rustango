@@ -579,6 +579,26 @@ pub trait ModelSerializer: serde::Serialize + Sized {
         None
     }
 
+    /// The `many(writable)` fields. The macro writes this.
+    #[doc(hidden)]
+    fn link_fields() -> &'static [crate::sql::m2m::LinkField] {
+        &[]
+    }
+
+    /// The key a `many(writable)` relation links `model` by.
+    #[doc(hidden)]
+    fn link_owner(model: &Self::Model) -> crate::core::SqlValue {
+        let _ = model;
+        crate::core::SqlValue::Null
+    }
+
+    /// Set the `many(writable)` field a body calls `key`.
+    #[doc(hidden)]
+    fn fill_link(&mut self, key: &str, keys: Vec<Value>) -> Result<(), serde_json::Error> {
+        let _ = (key, keys);
+        Ok(())
+    }
+
     /// Whether a field is `computed_batch`. The macro writes this.
     #[doc(hidden)]
     fn has_computed_batch() -> bool {

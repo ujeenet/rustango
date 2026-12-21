@@ -130,6 +130,7 @@ Everything is controlled by `#[serializer(...)]` on each field. The full set:
 | `requires_perm = "codename"` | output and input only for a caller holding the codename; see [ViewSets](viewsets.md#permissions-and-throttling) | per caller | per caller |
 | `method = "fn", context` | the method also takes the caller: `fn(&Model, &SerializerContext)` | yes | no |
 | `many = ChildSer` | inits `Vec::new()`; fill via `set_<field>(&[Child])` | yes | no |
+| `many(writable)` | `Vec::new()`; a ViewSet reads and stores the linked keys | yes | yes, through a ViewSet |
 | `slug = "name"` | clones `model.<source>.value()?.name` | yes | no |
 | `validate = "fn"` | per-field validator run by `validate(&self)` | n/a | n/a |
 | `validate_in = "fn"` on the struct | async check of the whole body in the write's transaction; see [Validation](#validation) | n/a | n/a |
@@ -218,7 +219,7 @@ The function returns a map from the **primary key** of a row to its value.
 
 - A row that is not in the map keeps the default of its type (`0`, `""`, `None`).
 - It runs once for a list page, a single row and a bulk create alike. An empty
-  page runs it with no rows.
+  page does not run it.
 - With `tenant_router`, `pool` is the pool of the tenant that asks.
 - `requires_perm` works here too. If the caller may not see the field, the
   function does not run.
@@ -319,6 +320,31 @@ let mut s = PostWithTags::from_model(&post);
 s.set_tags(&tags);                       // generated setter, named set_<field>
 let json = s.to_value();
 ```
+
+### Change the links too: `many(writable)`
+
+A many-to-many relation is like stickers on a box: one box has many stickers,
+one sticker design sits on many boxes. `many(writable)` lets a client say which
+stickers a box has. The body holds the **keys** of the linked rows, and the
+answer shows them the same way.
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Service)]
+pub struct ServiceSerializer {
+    #[serializer(read_only)]
+    pub id: Auto<i64>,
+    pub name: String,
+    #[serializer(many(writable))]
+    pub methods: Vec<i64>,
+}
+```
+
+The field is a `Vec` of the target's key: `i64`, `i32`, `String` or `Uuid`. Its
+name is the name of the `m2m(...)` relation on the model; use `source = "..."`
+for another name. `requires_perm` and `write_only` work here too. Only a
+ViewSet reads and stores the links. See
+[ViewSets](viewsets.md#many-to-many-links-in-the-body-manywritable) for the rules.
 
 ---
 
