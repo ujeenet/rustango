@@ -2441,7 +2441,7 @@ jobs:
           # `other_backends`: also built on SQLite and MySQL, so a PG-only
           # call fails here. `admin_demo` is PG-only and `mcp_demo` SQLite-only
           # by design. Not yet: `cookbook_blog`'s rustango dep forces
-          # `postgres`, and `tenant_user_extension` calls PG-only `Tenant::conn`.
+          # `postgres`.
           - example: getting_started_blog
             migrate: true
             migrate_cmd: dbmigrate apply
@@ -2481,6 +2481,7 @@ jobs:
             migrate: false
           - example: tenant_user_extension
             migrate: false
+            other_backends: true
           # Their committed system chains went stale unseen (#2054).
           - example: platform_commerce
             migrate: true

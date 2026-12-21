@@ -42,7 +42,7 @@
 //! ```
 //!
 //! Without a batch size each model is one `DELETE`, which on a big table
-//! holds its locks until it ends. [`PruneOptions::with_batch`] splits it.
+//! holds its locks until it ends. [`PruneOptions::with_batch`](crate::orm::prunable::PruneOptions::with_batch) splits it.
 //!
 //! Or programmatically from a background job:
 //!

@@ -152,6 +152,7 @@ Eine Vorlage schaltet einen sinnvollen Satz ein; `--features` ergänzt die Opt-i
 | `email-smtp` | SMTP-Transport für das E-Mail-Framework (in `fullstack` und `tenant` schon enthalten; für `api`) |
 | `mcp` | Model-Context-Protocol-Server für KI-Agenten (nur Tenant-Template) |
 | `http2` | Klartext-HTTP/2 (h2c) neben HTTP/1 bereitstellen |
+| `azure-identity` | Microsoft-Entra-ID-Tokens für Azure-Dienste (in `fullstack` und `tenant` schon enthalten; für `api`) |
 | `static-files` / `security-headers` | Auslieferung statischer Dateien mit gehashten Asset-Namen / Security-Header und CSP-Builder, ohne Admin |
 | `test-client` | Prozessinterner HTTP-Testclient, ohne Admin |
 | `testkit` / `test_utils` | Nur-Test-Schema-Builder, Factories und Konstruktoren |

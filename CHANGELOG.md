@@ -104,6 +104,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- `cargo rustango new --features` offers `azure-identity`.
+- The example `tenant_user_extension` builds on SQLite and MySQL too.
 - `cargo rustango new`: the development image (`Dockerfile.dev`) no longer runs as root. An older project that copies it needs `docker compose down` and new `cargo-*` volumes once.
 - A `Serializer` with a `TextEnum` field compiles with the `openapi` feature and lists the enum's names; so does one with no required field. Before, both were compile errors.
 - On a narrow screen the last row of the admin Details card no longer shows a short stray line under its label.

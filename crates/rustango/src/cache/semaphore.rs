@@ -1,4 +1,4 @@
-//! At most N holders at once, over every process that shares a [`Cache`].
+//! At most N holders at once, over every process that shares a [`Cache`](crate::cache::Cache).
 //!
 //! A [`DistributedLock`](super::distributed_lock::DistributedLock) lets one
 //! caller in; a [`Semaphore`] lets `permits` callers in. Use it for a partner
@@ -24,7 +24,7 @@
 //! ## How it works
 //!
 //! Each permit is one slot key, `permit:<name>:<slot>`, taken with
-//! [`Cache::add`]. The key expires after `ttl`, so a crashed process frees its
+//! [`Cache::add`](crate::cache::Cache::add). The key expires after `ttl`, so a crashed process frees its
 //! permits by itself. A live permit is renewed every third of `ttl`.
 //!
 //! ## Clocks

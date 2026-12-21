@@ -461,7 +461,7 @@ impl Cache for DatabaseCache {
         Ok(Some(value))
     }
 
-    /// One statement per [`GET_MANY_CHUNK`] keys; a `CASE` names each row's key,
+    /// One statement per `GET_MANY_CHUNK` keys; a `CASE` names each row's key,
     /// since MySQL's `VARBINARY` key does not decode as text.
     async fn get_many(&self, keys: &[&str]) -> Result<HashMap<String, String>, CacheError> {
         let dialect = self.pool.dialect();

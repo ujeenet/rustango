@@ -14,7 +14,7 @@
 //! ## Endpoints
 //!
 //! - **`GET /health`** returns `200 OK`. It only shows that the process
-//!   is alive. With [`HealthRouter::live_check`] it returns `503` once
+//!   is alive. With [`HealthRouter::live_check`](crate::http::health::HealthRouter::live_check) it returns `503` once
 //!   your check says no.
 //! - **`GET /ready`** pings the database with `SELECT 1` and runs any
 //!   probes you added. It returns `200 OK` only if all of them pass,
