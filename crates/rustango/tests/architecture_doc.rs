@@ -1,6 +1,6 @@
 //! Backing test for `docs/architecture.md`: its example, compiled and run.
 //! One request goes through urls, view, service and model.
-#![cfg(all(feature = "sqlite", feature = "testkit"))]
+#![cfg(all(feature = "sqlite", feature = "testkit", feature = "_axum"))]
 
 #[path = "support/doc_snippet.rs"]
 mod doc_snippet;

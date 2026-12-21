@@ -158,18 +158,10 @@ fn domain_literal(s: &str) -> Parsed<'_, String> {
     Some((s[..end + 2].to_owned(), rest))
 }
 
-// ---- `email_address` 0.2 rules, as lettre's `Address::new` applies them.
+// ---- `email_address` 0.2.10 rules, as lettre's `Address::new` applies them.
 
 fn is_atext(c: char) -> bool {
-    c.is_alphanumeric() || "!#$%&'*+-/=?^_`{|}~".contains(c) || is_utf8_non_ascii(c)
-}
-
-/// `email_address` tests the code point's bytes, not its UTF-8 form.
-fn is_utf8_non_ascii(c: char) -> bool {
-    matches!(
-        (c as u32).to_be_bytes(),
-        [0x00, 0x00, 0xC2..=0xDF, 0x80..=0xBF]
-    )
+    is_ascii_atext(c) || !c.is_ascii()
 }
 
 fn is_atom(s: &str) -> bool {
@@ -200,7 +192,7 @@ fn is_qcontent(s: &str) -> bool {
         c == '\x21'
             || ('\x23'..='\x5B').contains(&c)
             || ('\x5D'..='\x7E').contains(&c)
-            || is_utf8_non_ascii(c)
+            || !c.is_ascii()
     };
     let mut chars = s.chars();
     while let Some(c) = chars.next() {

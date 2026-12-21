@@ -1114,7 +1114,7 @@ mod tests {
         ("a@ x.com", true),
         ("jöhn@example.com", true),
         ("例え@example.com", true),
-        ("jo☃hn@example.com", false),
+        ("jo☃hn@example.com", true),
         ("\"john\"@example.com", true),
         ("\"john doe\"@example.com", true),
         ("\"\"@x.com", false),

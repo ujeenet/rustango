@@ -2,6 +2,7 @@
 //! with the change of the job's own row, and never at the cost of the job.
 
 #![cfg(all(
+    feature = "_aead",
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
     feature = "jobs-postgres",
     feature = "testkit"
