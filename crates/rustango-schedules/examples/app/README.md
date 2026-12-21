@@ -12,6 +12,8 @@ cargo run --example app --features sqlite,admin-staff -- runserver
 
 Open <http://localhost:8080/admin> and click **Schedules**.
 
+`create-admin` asks for the password in a terminal. In a script, set `RUSTANGO_PASSWORD` instead.
+
 Add a user who may look and press **Run now**, and nothing else:
 
 ```bash
