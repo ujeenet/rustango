@@ -407,6 +407,15 @@ Also available: `assert_status` / `assert_status_in` / `assert_status_4xx` /
 
 To count queries, use `rustango::sql::query_counter` (`assert_num_queries`, `QueryCounter`): every query bumps it, so it lives in `sql`. `testkit::assertions::query_counter` re-exports it.
 
+`QueryCounter::transactions()` counts the transactions begun. A `BEGIN` is not a query, so `current()` does not show it. Like `current()`, it panics outside `QueryCounter::scope`:
+
+```rust
+QueryCounter::scope(async {
+    save_order(&pool).await;
+    assert_eq!(QueryCounter::transactions(), 1); // all of it in one transaction
+}).await;
+```
+
 ---
 
 ## See also

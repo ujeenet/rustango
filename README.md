@@ -246,6 +246,8 @@ let app = Router::new().merge(PostViewSet::router("/api/posts", pool.clone()));
 
 `#[derive(Serializer)]` is a declarative JSON façade over a model (read-only / write-only / renamed / computed `method` fields, per-field `validate`, nested FK serialization, and `many` collections). JWT ships a full lifecycle (issue with custom claims, verify without a DB hit, refresh, re-check permissions, revoke/blacklist). OpenAPI 3.1 auto-derives from your serializers + viewsets. ViewSets answer in rustango's own shape (a `{count, page, results, …}` list envelope and `{error, message, status}` errors); `jsonapi` and `problem_details` are adapters you apply in your own handlers. The HTTP `QUERY` method (RFC 10008) is supported for body-carrying reads.
 
+The `ViewSet::for_model` builder goes further: a serializer per action, write hooks inside the row's transaction, your own actions, rows nested under a parent, all-or-nothing bulk delete, a slug in the URL, `PUT` that creates, one settings row per user, and many-to-many links in the body.
+
 📖 [ViewSets](https://github.com/ujeenet/rustango/blob/main/docs/viewsets.md) · [serializers](https://github.com/ujeenet/rustango/blob/main/docs/serializers.md) · [JWT](https://github.com/ujeenet/rustango/blob/main/docs/auth-jwt-api.md) · [OpenAPI](https://github.com/ujeenet/rustango/blob/main/docs/openapi.md) · [QUERY method](https://github.com/ujeenet/rustango/blob/main/docs/query-method.md)
 
 ## HTML views & forms

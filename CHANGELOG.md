@@ -25,9 +25,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
-- ViewSet actions: `detail_action` and `list_action` add routes that get a row or a queryset only after the codenames, scopes and object-permission hooks passed; `DetailCtx::in_tx` locks and checks the row again.
+- ViewSet actions: `detail_action` and `list_action` add routes that get a row or a queryset only after the codenames, scopes and object-permission hooks passed; `DetailCtx::in_tx` locks and checks the row again. `RouteAction` sets codenames, a throttle, the object-permission hook and the OpenAPI body shapes; `ViewSetThrottle::with_actions` limits all actions without a rule of their own.
 - `ViewSet::nested_under(Nested::new(..))` serves rows under one parent row; the parent is checked first by one query, and the foreign key is pinned.
 - `ViewSet::bulk_destroy(max)`: `DELETE` on the collection deletes many rows by key in one transaction, all or nothing unless `WriteHooks::missing_on_bulk_delete` answers `OnMissing::Skip`.
+- `ViewSet::openapi_paths` describes actions, bulk delete, the parent key and its `404` on nested routes, lookup fields, `upsert_on_put` and singletons.
+- `QueryCounter::transactions()` counts the transactions a test began.
 - `#[serializer(computed_batch = "fn")]` fills a field for every row a ViewSet renders with one async call, so a count per row costs one query per page.
 - `#[serializer(many(writable))]` on a list of keys stores many-to-many links with their row: the difference only, in the row's transaction, each new key checked against the target's scopes, `"view"` hook and `related_filter`. Hooks read it with `WriteCtx::links`.
 

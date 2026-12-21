@@ -32,7 +32,7 @@ validates. You compose it with the ORM and ViewSets rather than routing writes
 ## Table of contents
 - [Quick start](#quick-start) · [The `ModelSerializer` trait](#the-modelserializer-trait)
 - [Field attributes](#field-attributes) — the full reference
-- [Computed fields](#computed-fields) · [Nested serializers](#nested-serializers) · [Collections](#collections-many) · [Slug fields](#slug-related-fields)
+- [Computed fields](#computed-fields) · [One query per page](#one-query-for-the-whole-page-computed_batch) · [Nested serializers](#nested-serializers) · [Collections](#collections-many) · [Writable links](#change-the-links-too-manywritable) · [Slug fields](#slug-related-fields)
 - [Validation](#validation) · [Enum fields](#enum-fields) · [Unique-together](#unique-together-validation)
 - [Hyperlinked output](#hyperlinked-output) · [Serializing lists](#serializing-lists)
 - [Using a serializer with a ViewSet](#using-a-serializer-with-a-viewset) · [Validating in a custom handler](#validating-in-a-custom-handler)
@@ -717,8 +717,9 @@ A few sharp edges and escape hatches worth knowing:
 - **Custom output shape.** For a fully bespoke JSON object, post-process the
   `to_value()` result, or write `impl ModelSerializer` by hand (with your own
   `serde::Serialize`) instead of deriving it.
-- **Writable nested objects** aren't supported — `nested` / `many` / `slug`
-  fields are output-only. Accept writes as scalar ids and resolve them yourself.
+- **Writable nested objects** aren't supported — `nested` / `many = Child` / `slug`
+  fields are output-only. To write a relation, send keys: the foreign key column for
+  one row, [`many(writable)`](#change-the-links-too-manywritable) for a list.
 - **Built-in validators are length/range/choice only** — `max_length` /
   `min_length` / `min` / `max` (and inherited `choices`) are declarative; other
   rules (`email`, regex, …) are functions you write (see

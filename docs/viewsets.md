@@ -39,12 +39,14 @@ is a reference for every knob.
 ## Table of contents
 - [API views vs HTML views](#api-views-vs-html-views) — JSON for clients, or HTML pages?
 - [Build a REST blog API](#build-a-rest-blog-api) — the full walkthrough
-- [The serializer marriage: input + output](#the-serializer-marriage-input--output)
+- [The serializer marriage: input + output](#the-serializer-marriage-input--output) · [A serializer per action](#a-serializer-per-action) · [Many-to-many links](#many-to-many-links-in-the-body-manywritable)
 - [The two ways to define a ViewSet](#the-two-ways-to-define-a-viewset)
 - [The CRUD endpoints](#the-crud-endpoints) · [Choosing which to expose](#choosing-which-operations-to-expose)
 - [`#[viewset(...)]` reference](#viewset-attribute-reference) · [Builder reference](#builder-reference)
 - [Filtering, search & ordering](#filtering-search-and-ordering) · [Pagination](#pagination)
 - [Validation](#validation) · [Permissions & throttling](#permissions-and-throttling) · [Custom actions](#custom-actions-beyond-crud)
+- [Write hooks](#run-your-own-code-when-a-row-is-saved-write_hooks) · [Lookup field, upsert, singleton](#find-a-row-by-another-field-create-by-put-one-row-per-user)
+- [Nested routes](#nested_under-rows-under-a-parent-row) · [Bulk delete](#bulk_destroy-delete-many-rows-at-once)
 - [Mounting](#mounting) · [Backends](#backend-support)
 
 ---
@@ -676,7 +678,8 @@ let router = ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
 ```
 
 Reach for the builder when you need SQLite/MySQL, multi-tenancy, a runtime-built
-config, or the extras (throttling, custom filter backends, cursor pagination).
+config, or the extras (throttling, cursor pagination, write hooks, actions, nested
+routes, bulk delete, a serializer per action).
 
 ---
 
@@ -1183,6 +1186,16 @@ ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
     .router("/api/posts", pool);
 ```
 
+Or give each action its own rule; one you leave out has no limit:
+
+```rust
+use rustango::api::viewset::{ThrottleRule, ViewSetThrottle};
+
+.throttle(ViewSetThrottle::default()
+    .with_create(Some(ThrottleRule::new(10, 60)))
+    .with_actions(Some(ThrottleRule::new(30, 60)))) // your own actions, each its own count
+```
+
 Over-limit → `429 Too Many Requests` + `Retry-After`. Counters are per-process;
 the client key is the trusted client IP (`TrustedRealIp`, else the socket; see [security.md](security.md)).
 Under `tenant_router` each tenant has its own budgets.
@@ -1238,6 +1251,7 @@ PATCH /api/posts/1 {"title": "New"}
 | `before_save` | the body passed every check, nothing is written yet |
 | `after_save` | the row is written, not yet committed |
 | `before_delete` / `after_delete` | around a delete or a soft delete |
+| `missing_on_bulk_delete` | a [bulk delete](#bulk_destroy-delete-many-rows-at-once) names rows the caller cannot reach |
 
 Everything happens in one **transaction**: all of it is saved, or none of it. If a hook
 returns an error, the row goes back to what it was.
@@ -1413,11 +1427,24 @@ What happens before your handler runs:
 
 `DetailCtx` gives you `row()`, `key()`, `parts()`, `json::<T>()` for the body,
 `user_id()`, `is_superuser()` and `unscoped_pool()`. That last one is the plain
-database: no scope or hook applies there, and its name says so.
+database: no scope or hook applies there, and its name says so. `query_params()` reads
+the `?key=value` part, and `into_row()` gives you the row to keep.
 
 `ctx.in_tx(..)` opens a transaction, locks the row, checks it again (it may have
 changed since), and runs your code. `Ok` commits; an error rolls back. Return a
 `HookError`: `?` works on both `ApiError` and database errors.
+
+The options of a `RouteAction`:
+
+| Option | Default | What it does |
+|---|---|---|
+| `new(name, method)` | needed | the last part of the URL, and `GET`, `POST`, `PUT`, `PATCH` or `DELETE` |
+| `.perms([..])` | none | the caller needs **all** of these codenames |
+| `.perms_any([..])` | none | the caller needs **one** of these codenames |
+| `.public()` | off | a `GET` action that does not also need the list or retrieve codename |
+| `.object_action("publish")` | `change`; nothing for `GET` | the object-permission hook that judges the row |
+| `.throttle(ThrottleRule::new(5, 60))` | the ViewSet's `actions` rule | its own limit, here 5 calls in 60 seconds |
+| `.request::<T>()`, `.response::<T>()` | not described | the body shapes in the [OpenAPI document](openapi.md#your-own-actions-in-the-document); needs the `openapi` feature |
 
 ### `list_action`: work on the list
 
@@ -1440,11 +1467,10 @@ backends, and the `view` hook up to `view_hook_scan_cap`.
 Good to know:
 
 - An action has the URL `<prefix>/<name>` (list) or `<prefix>/{pk}/<name>` (row).
-  The names of the five routes (`list`, `create`, `destroy`, ...) are taken.
-- `throttle_all(..)` covers actions too; `RouteAction::throttle(rule)` gives one
-  its own limit.
-- `.request::<T>()` and `.response::<T>()` (with the `openapi` feature) put the
-  body shapes in the OpenAPI document.
+  A name is lowercase letters, digits, `_` and `-`. The names of the built-in routes
+  (`list`, `create`, `destroy`, ...) are taken. The same name may serve several methods.
+- `ctx.json::<T>()` answers a `400` when the body does not fit `T`.
+- With more rows than `view_hook_scan_cap`, a list action answers a `400`, as a list does.
 - A wrong setup (another model's handler, a taken name, a list action on a
   singleton) stops the router at startup with the fix in the message.
 
@@ -1475,6 +1501,7 @@ POST /api/posts/7/comments {"body": "Hi", "post": 8}   201  (saved under post 7)
   scopes and hooks are enough. With neither, the router panics at startup.
 - A child ViewSet with codenames also needs the parent's `view` codename
   (`post.view`). Change that with `.parent_perms([..])`.
+- A key that cannot be read, such as `/api/posts/abc/comments`, is a `400`.
 - The foreign key (`post`) is pinned: a body cannot move a comment to another post.
 - One level only. The prefix has exactly one `{..}` part.
 
@@ -1497,13 +1524,35 @@ DELETE /api/posts?id__in=1,999      404   (999 is missing: nothing is deleted)
   transaction. A missing or hidden key is a `404` and nothing is deleted.
 - A row you can see but may not delete (its `delete` hook says no) is a `403`, and
   nothing is deleted.
-- To delete the rows that exist and skip the rest, answer `OnMissing::Skip` from
-  `WriteHooks::missing_on_bulk_delete`. The answer is then `200` with
-  `{"deleted": [1], "missing": [999]}`, so the client knows.
+- To delete the rows that exist and skip the rest, say so in a
+  [hook](#run-your-own-code-when-a-row-is-saved-write_hooks). The default is
+  `OnMissing::Stop`, the `404` above:
+
+  ```rust
+  impl WriteHooks for PostHooks {
+      type Model = Post;
+
+      async fn missing_on_bulk_delete(
+          &self,
+          _ctx: &mut WriteCtx<'_, Post>,
+          _keys: &[SqlValue],
+      ) -> Result<OnMissing, HookError> {
+          Ok(OnMissing::Skip)
+      }
+  }
+  ```
+
+  ```text
+  DELETE /api/posts?id__in=1,999      200 {"deleted": [1], "missing": [999]}
+  ```
 - At most `max` keys (and never over 1 000); duplicates count once. Any other query
   parameter, or an empty list, is a `400`. With a `lookup_field`, the keys are its
   values: `?slug__in=a,b`.
-- Each row spends one unit of the `destroy` throttle.
+- Each row spends one unit of the `destroy` throttle. More keys than the throttle
+  allows in one window is a `413`.
+- A row that other rows still point at is a `409`, and nothing is deleted.
+- The router panics at startup when `max` is 0 or over 1 000, or when the ViewSet has no
+  delete route (`read_only()`, `without(Destroy)` or `singleton()`).
 - It runs the same number of queries for 2 keys or 100, unless you have per-row
   `before_delete` / `after_delete` hooks.
 

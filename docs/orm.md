@@ -113,6 +113,11 @@ let by_id = Post::objects()
     .filter_op("id", Op::Eq, SqlValue::I64(42))
     .fetch(&pool).await?;
 
+// Exact text: on MySQL `Op::Eq` also finds "Hello" and "héllo", `Op::ExactEq` does not
+let by_slug = Post::objects()
+    .filter_op("slug", Op::ExactEq, SqlValue::String("hello".into()))
+    .fetch(&pool).await?;
+
 // OR / nested
 let qs = Post::objects().where_raw(WhereExpr::Or(vec![
     Post::status.eq("draft").into(),
