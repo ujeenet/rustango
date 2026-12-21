@@ -253,7 +253,7 @@ avec une erreur. Votre code n'y est pour rien : relancez le bloc et ça marche.
 use rustango::sql::{atomic_retry, raw_execute_pool, RetryOptions};
 
 atomic_retry(&pool, RetryOptions::new(3), |_tx| {
-    let p = pool.clone();   // un clone neuf pour chaque passage
+    let p = pool.clone();   // a fresh clone for each run
     Box::pin(async move {
         raw_execute_pool("UPDATE stock SET n = n - 1 WHERE id = 1", vec![], &p).await
     })

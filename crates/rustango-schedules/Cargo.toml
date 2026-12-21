@@ -40,7 +40,7 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }
-rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["testkit"] }
+rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["testkit", "totp"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 tempfile = "3"
 tower = { workspace = true, features = ["util"] }

@@ -50,6 +50,11 @@ impl Job for Doomed {
 
 async fn setup(pool: &Pool) {
     rustango::testkit::migrate_framework(pool).await.unwrap();
+    // `migrate` makes it in an app; without it the login refuses, as it
+    // must when the second factor cannot be read.
+    rustango::admin::totp_store::ensure_table(pool)
+        .await
+        .unwrap();
     for table in ["rustango_jobs", "rustango_jobs_failed", "rustango_job_runs"] {
         drop_table(pool, table).await;
     }

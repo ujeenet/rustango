@@ -256,7 +256,7 @@ macht das für dich:
 use rustango::sql::{atomic_retry, raw_execute_pool, RetryOptions};
 
 atomic_retry(&pool, RetryOptions::new(3), |_tx| {
-    let p = pool.clone();   // ein frischer Klon für jeden Lauf
+    let p = pool.clone();   // a fresh clone for each run
     Box::pin(async move {
         raw_execute_pool("UPDATE stock SET n = n - 1 WHERE id = 1", vec![], &p).await
     })
