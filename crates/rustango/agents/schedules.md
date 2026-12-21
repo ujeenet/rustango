@@ -47,6 +47,7 @@ Schedules::new()
 ## Options
 
 - Crate: `Schedule::every(Duration)` (60 seconds or more), `Schedule::cron("m h day month weekday")`, `.zone(..)` (default UTC), `.catch_up(true)`, `.spread(..)`; `install_tenant(&jobs)` for every tenant.
+- A schedule's admin page lists its last runs. The start, end and time need `.run_history(RunHistory::new())` on the queue. `.keep_runs(..)`: how long the list goes back (default 90 days).
 
 ## Errors
 

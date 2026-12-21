@@ -35,6 +35,7 @@ failures.
 - [Retries and backoff](#retries-and-backoff)
 - [The job context: id, attempt, stop](#the-job-context-id-attempt-stop)
 - [The dead-letter handler](#the-dead-letter-handler)
+- [Run history: when did it run, and how long?](#run-history-when-did-it-run-and-how-long)
 - [The Jobs page in the admin](#the-jobs-page-in-the-admin)
 - [The persistent queue (production)](#the-persistent-queue-production) · [Sealed payloads](#sealed-payloads-keep-a-jobs-data-secret)
 - [Who started this job?](#who-started-this-job)
@@ -721,9 +722,15 @@ On the database queue a dead job first moves to `rustango_jobs_failed` (name,
 payload, attempts, error, context, queue name, unique key and limit), then the callback
 runs. A panicking or missing callback loses nothing. The callback runs at most
 once: a crash between the move and the callback skips it, so treat the table,
-not the callback, as the record. Delete old rows on a schedule:
+not the callback, as the record. Dead jobs stay until you say otherwise, because
+you can still retry them. Let the queue delete old ones, or do it yourself:
 
 ```rust
+// The queue does it, about once an hour.
+let queue = DatabaseJobQueue::with_workers(pool.clone(), 4)
+    .purge_failed_after(Duration::from_secs(90 * 86_400));
+
+// Or by hand.
 DatabaseJobQueue::purge_failed_jobs(&pool, Duration::from_secs(30 * 86_400)).await?;
 ```
 
@@ -767,6 +774,147 @@ SQLite, the build is a normal one.
 
 ---
 
+## Run history: when did it run, and how long?
+
+A finished job leaves the queue without a trace, like a guest who cleans up and
+goes home. That keeps the table small. But then nobody can say whether last
+night's report ran at all.
+
+The **run history** is the guest book. The queue writes one row for every run
+that ended: when it was due, when it started and finished, how long it took, and
+how it went. A **run** is one try of a job. A job that needed three tries has
+three runs.
+
+It is off by default. Turn it on where you build the queue:
+
+```rust
+use rustango::jobs::{DatabaseJobQueue, RunHistory};
+
+let queue = DatabaseJobQueue::with_workers(pool.clone(), 4)
+    .run_history(RunHistory::new());
+```
+
+That is all. `migrate` already made the table, `rustango_job_runs`, in the same
+database as the jobs. Under tenancy, call the same method on `TenantJobs`: each
+tenant's runs stay in its own database.
+
+Each run has one **result**:
+
+| Result | What it means |
+|---|---|
+| `ok` | It went well. |
+| `retry` | It failed and will run again. |
+| `failed` | It failed for good. The job is on the Dead tab. |
+| `lost` | The worker went away in the middle: a crash, or a stop that did not wait. The job runs again if it has tries left. |
+
+You see the runs on the [Jobs page](#the-jobs-page-in-the-admin), under
+**History**, and on the page of each job.
+
+### Your jobs come first
+
+The history never changes what happens to a job. If a row cannot be written, the
+job still finishes, retries or fails as it would without a history. There is no
+waiting. The log gets one warning per database, not one per job.
+
+### How long are runs kept?
+
+Good runs stay 7 days. All other runs stay 90 days, because you look for them
+later. The running queue deletes old rows about once an hour, in small steps, so
+jobs are not held up. You choose the ages:
+
+```rust
+use rustango::jobs::{HistoryMode, RunHistory};
+
+let history = RunHistory::new()
+    .keep_ok(Duration::from_secs(86_400))              // good runs: one day
+    .keep_failures(Duration::from_secs(30 * 86_400))   // all others: 30 days
+    .mode(HistoryMode::FailuresOnly);                  // write only runs that did not go well
+```
+
+**How big does it get?** Count about 230 MB for a million runs. A queue with
+100,000 jobs a day keeps 700,000 good runs in 7 days: about 160 MB. For a busy
+queue of tiny jobs use `HistoryMode::FailuresOnly`, or say it on the noisy job
+type alone:
+
+```rust
+impl Job for Heartbeat {
+    const NAME: &'static str = "heartbeat";
+    const HISTORY: HistoryMode = HistoryMode::FailuresOnly;   // or HistoryMode::Never
+    // ...
+}
+```
+
+When the queue and the job type disagree, the stricter one wins.
+
+Good to know:
+
+- **To switch it off, use `run_history(RunHistory::off())`** for a while. It
+  writes nothing new and still deletes old rows. Without any `run_history` call
+  nobody deletes them.
+- Each queue deletes the rows of its own [name](#the-persistent-queue-production) only.
+  So two queues can keep their runs for different times.
+- The settings belong to the process that runs the workers. Give all processes
+  the same ones.
+- Under tenancy a suspended tenant is not visited. Call
+  `DatabaseJobQueue::purge_runs(&pool, &RunHistory::new())` on its pool if its
+  old runs must go too.
+
+### Read it from your code
+
+```rust
+use rustango::jobs::{DatabaseJobQueue, RunFilter, RunOutcome};
+
+// What failed since yesterday? Newest first, 50 at a time.
+let yesterday = chrono::Utc::now() - chrono::Duration::days(1);
+let failed = RunFilter::new().outcome(RunOutcome::Failed).since(yesterday);
+let page = DatabaseJobQueue::runs(&pool, &failed).await?;
+for run in &page.runs {
+    println!("{} failed after {:?}: {:?}", run.name, run.duration, run.error);
+}
+// The next page, if there is one.
+if let Some(next) = page.next {
+    let older = DatabaseJobQueue::runs(&pool, &failed.before(next)).await?;
+    println!("and {} more", older.runs.len());
+}
+
+// How is each job type doing?
+for t in DatabaseJobQueue::run_summary(&pool, yesterday).await? {
+    println!("{}: {} good, {} not, average {:?}", t.name, t.ok, t.failed, t.average);
+}
+```
+
+- `RunFilter` also has `job_type`, `job`, `until` and `limit` (500 at most).
+- A `JobRun` has `due_at`, `started_at`, `finished_at` and `duration`, and
+  `waited()`: how long it stood in the queue.
+- `last_runs(&pool, &ids)` gives the newest run of each job you name.
+- `run_summary` reads every run of the period, so a month costs more than a day.
+
+### Errors can hold personal data
+
+The history never stores the payload. It does store the error text, cut at 4 KB,
+and an error can quote anything: "no mailbox for ann@example.com".
+
+- A [sealed job](#sealed-payloads-keep-a-jobs-data-secret) keeps its secrets: the
+  history shows only the length and a hash of its error. If the texts are
+  harmless, set `const HISTORY_ERRORS: bool = true` on the job.
+- Somebody asks you to delete their data? `DatabaseJobQueue::forget_runs(&pool, &job_id)`
+  blanks the errors of that job. **Delete** on the Jobs page does the same.
+- When a tenant is purged, its history goes with its database. Your backups still
+  have it, as they have everything else.
+
+### What it cannot know
+
+- During a deploy, workers of the version before 0.98 do not write the history.
+  Their runs, and some `lost` rows, are missing.
+- The wait compares two clocks: the one of the server that queued the job and the
+  one of the database. If they disagree, a wait can be a little wrong. It is never
+  below zero.
+- The in-memory queue has no history. The tasks of
+  `rustango::scheduler::Scheduler` have none either: they are not jobs. Use
+  [schedules](schedules.md), or let the task dispatch a job.
+
+---
+
 ## The Jobs page in the admin
 
 The admin has a page for background jobs. It needs the features `admin` and
@@ -776,13 +924,14 @@ piece of work for a worker, such as "send this email". The page shows the jobs o
 the database this admin uses: the app database, or the tenant's own database in a
 tenant admin.
 
-The page has three tabs, one per **state** (where a job stands now):
+The page has a tab for each **state** (where a job stands now), and one for what is over:
 
 | Tab | What it means |
 |---|---|
 | Dead | It failed for good. It does not run again on its own. |
 | Waiting | The job waits for a worker. A job that failed and will try again waits here too, with its last error. |
 | Running | A worker has it now. The badge "out of attempts" means it has no tries left. |
+| History | Runs that ended. It stays empty until you [turn the run history on](#run-history-when-did-it-run-and-how-long). |
 
 [![The Jobs page on the Dead tab: three failed jobs with their type, queue, attempts, time and error](img/jobs-page.png)](img/jobs-page.png)
 
@@ -791,13 +940,27 @@ to see its details: type, queue, attempts, times, the worker that holds it, and
 the full error.
 
 A running job shows **Last seen**. That is the last time its worker said "I am
-still on it", every 10 seconds by default. It is not the time the job started.
+still on it", every 10 seconds by default. It is not the time the job started. With
+the run history on, **Started** stands beside it.
+
+The **History** tab shows each run: its type, result, start, end, execution time
+(how long the job worked), wait (how long it stood in the queue), attempt and the
+beginning of the error. Below the list you find one line per job type: how many
+runs went well, the average time and the longest time, over the latest 10,000
+runs. Above the list stands how long the oldest waiting job has been due. Look
+there first when the history is quiet: workers that are switched off write no
+runs, so silence alone is not good news.
+
+A finished job opens from its history. You see its runs, not its payload: that
+went away with the job. There are no buttons, because there is nothing left to
+retry.
 
 [![One dead job: Retry and Delete buttons, the error, the payload, and when it was queued and failed](img/jobs-page-detail.png)](img/jobs-page-detail.png)
 
 You can filter by job type and queue. A filter must match exactly. On a big
-table a filter looks at 2,000 jobs of the tab at a time. The page tells you
-when there may be more, and "next" goes on. A list shows 50 jobs per page.
+table a filter looks at 2,000 rows of the tab at a time. The page tells you
+when there may be more, and "next" goes on. A list shows 50 rows per page. The
+History tab can also filter by result.
 
 ### What you can do
 
@@ -805,7 +968,7 @@ when there may be more, and "next" goes on. A list shows 50 jobs per page.
 |---|---|---|
 | Retry | A dead job | It waits again, **under the same job id**, and is due now. It gets its tries again: a job with `MAX_ATTEMPTS = 5` gets 5 more runs, on every retry. |
 | Cancel | A waiting job | It is removed and will not run. A job that already started cannot be cancelled. |
-| Delete | A dead job, or a live one with no tries left that no worker runs now | The row is removed for good. |
+| Delete | A dead job, or a live one with no tries left that no worker runs now | The row is removed for good. Its runs stay in the history, but their error texts are blanked. |
 
 Retry keeps the attempt count. So inside the job, `ctx.attempt()` keeps rising:
 a job that died after 1 run sees `2` on its first retry. A run that a worker
@@ -839,7 +1002,7 @@ Four permissions (codenames) guard the page. A superuser holds all of them.
 
 | Codename | Lets you |
 |---|---|
-| `rustango_jobs.view` | See the page, the errors and the sizes |
+| `rustango_jobs.view` | See the page, the history, the errors and the sizes |
 | `rustango_jobs.view_payload` | See a job's input (its payload) |
 | `rustango_jobs.manage` | Retry and cancel |
 | `rustango_jobs.delete` | Delete |
@@ -866,6 +1029,9 @@ if let Some(url) = ctx.job_url(job_id.as_str()) {
     // show a link to `url`
 }
 ```
+
+If your page shows why a job failed, ask `ctx.may_view_jobs()` first. It is the
+same right, as a yes or no.
 
 The path `__jobs` belongs to this page. A model whose table is named `__jobs`
 stops the admin build with a clear error. Rename that table.
@@ -1043,13 +1209,17 @@ let text = match states.get(&id) {
     Some(JobState::Waiting { attempts, .. }) => format!("Failed {attempts} times, will try again."),
     Some(JobState::Running) => "Running.".to_owned(),
     Some(JobState::Failed { .. }) => "It failed and will not run again.".to_owned(),
+    Some(JobState::Finished { finished_at, .. }) => format!("Done at {finished_at}."),
     _ => "Finished or cancelled.".to_owned(),
 };
 ```
 
 - **No entry means the row is gone:** the job finished, was cancelled, or was
-  never in this database. The queue does not keep finished jobs, so save the
-  result yourself if you need to tell these apart.
+  never in this database. The queue does not keep finished jobs.
+- **`Finished`** needs the [run history](#run-history-when-did-it-run-and-how-long).
+  It means: the job is gone, and its last run went well. A cancelled job never
+  says it. After the history deleted the run (7 days by default) there is no
+  entry again, so save a result you need for longer.
 - `Waiting` also carries `last_error`, and `Failed` carries `error`. An error can
   quote your data: show it to staff, not to the user.
 - Ask for many ids in one call. It reads them in batches, not one by one.
@@ -1489,8 +1659,9 @@ be picked up). Import the trait whose method you call. `TenantJobs` is a
 workers). `TenantJobs` also has `on_tenant_ready`. Both queues have `on_dead_letter` and
 `shutdown_grace`. The `DatabaseJobQueue` adds `ensure_table`,
 `with_workers`, `new`, `poll_interval`, `heartbeat_interval`,
-`queue_name`, `reclaim_stuck_after`, `no_reclaim`, `reclaim_stuck_jobs` and
-`purge_failed_jobs`.
+`queue_name`, `reclaim_stuck_after`, `no_reclaim`, `reclaim_stuck_jobs`,
+`purge_failed_jobs`, `purge_failed_after`, `run_history`, `runs`, `last_runs`,
+`run_summary`, `purge_runs` and `forget_runs`.
 `jobs::inmemory_from_settings(&settings.jobs)` builds an `InMemoryJobQueue` with
 `[jobs] concurrency` workers (default 4).
 
@@ -1500,6 +1671,8 @@ workers). `TenantJobs` also has `on_tenant_ready`. Both queues have `on_dead_let
 |---|---|---|
 | `NAME` | required | Routes a row to its handler. Unique per queue. |
 | `MAX_ATTEMPTS` | `5` | One run plus four retries, then dead-letter. |
+| `HISTORY` | `HistoryMode::All` | Which runs the [run history](#run-history-when-did-it-run-and-how-long) keeps: `All`, `FailuresOnly` or `Never`. |
+| `HISTORY_ERRORS` | `false` | `true` keeps a sealed job's error text in the history. |
 | `PAYLOAD` | `PayloadCodec::Plain` | `PayloadCodec::Sealed` encrypts the payload ([sealed payloads](#sealed-payloads-keep-a-jobs-data-secret)). |
 
 **`Cli` hooks**

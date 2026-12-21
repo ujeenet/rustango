@@ -601,7 +601,8 @@ What a staff user sees:
   doesn't know are refused; the permission forms offer a picker of the known ones.
 
 - The [Jobs page](jobs.md#the-jobs-page-in-the-admin) shows with
-  `rustango_jobs.view`; `rustango_jobs.manage` adds retry and cancel. Staff can't
+  `rustango_jobs.view`, with its [run history](jobs.md#run-history-when-did-it-run-and-how-long);
+  `rustango_jobs.manage` adds retry and cancel. Staff can't
   hold `rustango_jobs.view_payload` or `rustango_jobs.delete`.
 
 The migration seeds a managed `staff` role that holds `auth.access_admin`.
@@ -867,7 +868,7 @@ All paths are relative to `admin_prefix`:
 | `/<table>/__autocomplete` | GET | FK typeahead JSON (`?q=`). |
 | `/__docs` | GET | Model reference. |
 | `/__audit` (or `audit_url`) | GET | Activity feed + cleanup. |
-| `/__jobs` | GET | Background jobs (feature `jobs-postgres`): `?state=dead` (default), `waiting` or `running`. See [the Jobs page](jobs.md#the-jobs-page-in-the-admin). |
+| `/__jobs` | GET | Background jobs (feature `jobs-postgres`): `?state=dead` (default), `waiting`, `running` or `history`. See [the Jobs page](jobs.md#the-jobs-page-in-the-admin). |
 | `/__jobs/<id>` | GET | One job. |
 | `/__jobs/<id>/retry`, `/cancel`, `/delete` | POST | Act on it. |
 | `/login`, `/logout` | GET/POST | Session auth (when enabled). |

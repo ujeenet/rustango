@@ -1,6 +1,6 @@
 # Background jobs
 
-A job is work that runs after the request has answered: send a mail, build an export, call a slow API. Cargo features: `jobs` for the in-memory queue, `jobs-postgres` for the queue in your database (all three databases, despite the name); other names: queue, worker, async task, delayed job, named queues, rate-limited jobs.
+A job is work that runs after the request has answered: send a mail, build an export, call a slow API. Cargo features: `jobs` for the in-memory queue, `jobs-postgres` for the queue in your database (all three databases, despite the name); other names: queue, worker, async task, delayed job, named queues, rate-limited jobs, run history, job duration.
 
 ## When to use
 
@@ -61,7 +61,8 @@ In an app: `Cli::new().jobs(|init| async move { .. })` builds the queue, and han
 
 - `const PAYLOAD: PayloadCodec = PayloadCodec::Sealed;` encrypts the payload. It needs `RUSTANGO_SECRET_KEY`.
 - `Dispatch::now().limit(JobLimit::new("smtp", n)?)`: at most `n` with this key at once, over all servers.
-- `DatabaseJobQueue::states(&pool, &ids)`: waiting, running or failed. `register_with(..)`: a handler that holds a mailer or a pool.
+- `.run_history(RunHistory::new())` on the queue keeps one row per run: started, finished, how long, result. Off by default. Read it with `DatabaseJobQueue::runs(&pool, &RunFilter::new())`, `run_summary` or the Jobs page.
+- `DatabaseJobQueue::states(&pool, &ids)`: waiting, running, failed, or finished (needs the run history). `register_with(..)`: a handler that holds a mailer or a pool.
 - Many tenants: `TenantJobs::new().workers(n)`, `Cli::tenant_jobs(jobs)`, then `jobs.on(&t).dispatch(..)`; named queues with `.queue(QueueLimits::new(..))`.
 
 ## Errors
@@ -70,8 +71,7 @@ In an app: `Cli::new().jobs(|init| async move { .. })` builds the queue, and han
 
 ## Traps
 
-- A job can run twice. Make it safe to repeat; use `ctx.idempotency_key(..)` for payments.
-- `InMemoryJobQueue` loses its jobs at a restart.
+- A job can run twice. Make it safe to repeat; use `ctx.idempotency_key(..)` for payments. `InMemoryJobQueue` loses its jobs at a restart.
 - Inside `atomic` the job waits for the commit, and a rollback removes it.
 - Under tenancy use `TenantJobs`. One shared queue with an `org_id` in the payload mixes tenants.
 
