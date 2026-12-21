@@ -420,6 +420,7 @@ pub(crate) fn rehash_update(
             eq("id", SqlValue::I64(id)),
             eq("password_hash", SqlValue::String(old.to_owned())),
         ]),
+        lock_wait: None,
     }
 }
 

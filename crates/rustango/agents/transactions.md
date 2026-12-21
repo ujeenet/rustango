@@ -67,7 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## Errors
 
 - `ExecError::NestedAtomic`: two calls at once in the block. `InAtomic`: a second transaction on its pool.
-- `err.is_transient()` is true for deadlocks and busy databases.
+- `err.is_transient()` is true for deadlocks, busy databases and a lock wait that ran out. `UpdateQuery::lock_wait(limit)` and `InsertQuery::lock_wait(limit)` set that wait for one statement (MySQL, MariaDB; PostgreSQL refuses it).
 
 ## Traps
 

@@ -344,6 +344,35 @@ Calling `.skip_locked()` / `.nowait()` / `.no_key()` / `.of(…)` without a prio
 
 **Must run inside a transaction.** `FOR UPDATE` outside a tx is a no-op on PostgreSQL (the implicit single-statement tx releases the lock immediately) and an error on MySQL. Open it with `rustango::sql::write_transaction(&pool)` and read with `.fetch_on(&mut tx)`; that works on every backend.
 
+### Limiting how long a write waits for a lock
+
+A write waits when another transaction holds its row or its table. MySQL waits 50 seconds for a row by default. `.lock_wait(limit)` makes one insert or update give up earlier. No session setting changes, so the next statement waits as before.
+
+```rust
+use std::time::Duration;
+use rustango::sql::update_on;
+
+let update = Job::objects()
+    .where_(Job::id.eq(7))
+    .update()
+    .set("status", "done")
+    .compile()?
+    .lock_wait(Duration::from_secs(2));
+match update_on(&update, &pool).await {
+    Ok(changed) => println!("{changed} changed"),
+    Err(e) if e.is_transient() => println!("somebody holds it, try later"),
+    Err(e) => return Err(e.into()),
+}
+```
+
+An insert takes it too: `InsertQuery::new(..).lock_wait(limit)`, run with `insert_on`.
+
+| Database | What happens |
+|---|---|
+| MySQL, MariaDB | Counted in whole seconds, rounded up, at least 1. It covers table and row locks. |
+| PostgreSQL | It has no limit for one statement: the call returns `SqlError::FeatureNotSupportedInDialect` and sends nothing. |
+| SQLite | No row or table locks, so nothing changes. The pool's busy timeout bounds the wait for the file. |
+
 ### Combining queries (union, intersection, difference)
 
 Merge two or more queries over the same model with SQL set operators: `.union()`, `.intersection()`, and `.difference()`.

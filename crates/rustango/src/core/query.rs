@@ -1394,6 +1394,9 @@ pub struct InsertQuery {
     /// Bound `Auto` columns whose value the writer just generated
     /// (a fresh `default_uuid_v7`), so they cannot clash.
     pub generated: Vec<&'static str>,
+    /// How long the statement waits for a lock another session holds; see
+    /// [`Self::lock_wait`](fn@Self::lock_wait).
+    pub lock_wait: Option<std::time::Duration>,
 }
 
 /// `INSERT INTO model (columns) <source>`: rows copied by one statement,
@@ -1421,7 +1424,34 @@ impl InsertQuery {
             returning: Vec::new(),
             on_conflict: None,
             generated: Vec::new(),
+            lock_wait: None,
         }
+    }
+
+    /// Wait at most `limit` for a table or row lock another session holds,
+    /// then fail with a lock wait error ([`ExecError::is_transient`]
+    /// says `true`). For this statement only: no session setting changes.
+    ///
+    /// * MySQL and MariaDB count whole seconds: `limit` is rounded up, at least 1.
+    /// * PostgreSQL has no such limit for one statement, so running it there
+    ///   is [`SqlError::FeatureNotSupportedInDialect`].
+    /// * SQLite has no table or row locks: the pool's busy timeout bounds
+    ///   the wait for the file, and this does nothing.
+    ///
+    /// ```
+    /// # use rustango::core::{InsertQuery, Model as _, SqlValue};
+    /// # #[derive(rustango::Model)] #[rustango(table = "notes")] pub struct Note { #[rustango(primary_key)] id: i64 }
+    /// use std::time::Duration;
+    /// let insert = InsertQuery::new(Note::SCHEMA, vec!["id"], vec![SqlValue::I64(1)])
+    ///     .lock_wait(Duration::from_secs(2));
+    /// ```
+    ///
+    /// [`ExecError::is_transient`]: crate::sql::ExecError::is_transient
+    /// [`SqlError::FeatureNotSupportedInDialect`]: crate::sql::SqlError::FeatureNotSupportedInDialect
+    #[must_use]
+    pub fn lock_wait(mut self, limit: std::time::Duration) -> Self {
+        self.lock_wait = Some(limit);
+        self
     }
 
     /// Mark `columns` as holding values the writer generated (the `generated` field).
@@ -1722,6 +1752,9 @@ pub struct UpdateQuery {
     pub model: &'static ModelSchema,
     pub set: Vec<Assignment>,
     pub where_clause: WhereExpr,
+    /// How long the statement waits for a lock another session holds; see
+    /// [`Self::lock_wait`](fn@Self::lock_wait).
+    pub lock_wait: Option<std::time::Duration>,
 }
 
 impl UpdateQuery {
@@ -1739,7 +1772,16 @@ impl UpdateQuery {
             model,
             set,
             where_clause,
+            lock_wait: None,
         }
+    }
+
+    /// Wait at most `limit` for a table or row lock another session holds, as
+    /// [`InsertQuery::lock_wait`](fn@InsertQuery::lock_wait).
+    #[must_use]
+    pub fn lock_wait(mut self, limit: std::time::Duration) -> Self {
+        self.lock_wait = Some(limit);
+        self
     }
 
     /// Check each `SET column = value` against the field's declared

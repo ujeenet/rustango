@@ -2012,6 +2012,34 @@ mod tests {
         );
     }
 
+    /// Both servers get the limit, rounded up to whole seconds.
+    #[test]
+    fn a_lock_wait_limit_is_the_statements_own() {
+        use crate::core::{Assignment, InsertQuery, SqlValue, UpdateQuery, WhereExpr};
+        static T: crate::core::ModelSchema = {
+            const ID: crate::core::FieldSchema =
+                crate::core::FieldSchema::new("id", "id", FieldType::I64);
+            let mut t = crate::core::ModelSchema::new("T", "t");
+            t.fields = &[ID];
+            t
+        };
+        let lead = "/*!80000  */ /*M! SET STATEMENT lock_wait_timeout=2, \
+                    innodb_lock_wait_timeout=2 FOR */ ";
+        let hint = " /*+ SET_VAR(lock_wait_timeout = 2) SET_VAR(innodb_lock_wait_timeout = 2) */ ";
+        let limit = std::time::Duration::from_millis(1_001);
+        let insert = InsertQuery::new(&T, vec!["id"], vec![SqlValue::I64(1)]);
+        let sql = MySql.compile_insert(&insert.clone().lock_wait(limit));
+        assert_eq!(
+            sql.unwrap().sql,
+            format!("{lead}INSERT{hint}INTO `t` (`id`) VALUES (?)")
+        );
+        assert!(!MySql.compile_insert(&insert).unwrap().sql.contains("/*"));
+        let set = vec![Assignment::new("id", SqlValue::I64(2))];
+        let update = UpdateQuery::new(&T, set, WhereExpr::And(vec![])).lock_wait(limit);
+        let sql = MySql.compile_update(&update).unwrap().sql;
+        assert_eq!(sql, format!("{lead}UPDATE{hint}`t` SET `id` = ?"));
+    }
+
     #[test]
     fn conflict_do_update_with_empty_target_translates() {
         let model = empty_model_with("t", &[("a", FieldType::String), ("b", FieldType::String)]);
@@ -2551,6 +2579,7 @@ mod tests {
             returning: vec!["id"],
             on_conflict: None,
             generated: vec![],
+            lock_wait: None,
         };
         let err = MySql.compile_insert(&q).unwrap_err();
         assert!(matches!(

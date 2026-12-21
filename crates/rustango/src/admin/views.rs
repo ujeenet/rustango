@@ -2520,6 +2520,7 @@ pub(crate) async fn create_submit(
         returning: vec![pk_field.column],
         on_conflict: None,
         generated: vec![],
+        lock_wait: None,
     };
     // A database-assigned key is not known yet, so `pk` is empty then.
     let typed_pk = query
@@ -3117,6 +3118,7 @@ pub(crate) async fn update_submit(
             op: Op::Eq,
             value: pk_value.clone(),
         }),
+        lock_wait: None,
     };
     crate::orm::signals::admin::send_admin_pre_save(crate::orm::signals::admin::AdminSaveContext {
         table: model.table,

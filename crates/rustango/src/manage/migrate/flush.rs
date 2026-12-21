@@ -212,6 +212,7 @@ pub(super) async fn delete_all_in_tx(
                 .map(|c| Assignment::new(c, SqlValue::Null))
                 .collect(),
             where_clause: WhereExpr::And(Vec::new()),
+            lock_wait: None,
         };
         crate::sql::update_tx(&unlink, &mut tx)
             .await
