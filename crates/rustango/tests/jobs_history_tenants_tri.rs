@@ -8,6 +8,7 @@
 
 use std::time::{Duration, Instant};
 
+use rustango::orm::audit::{with_tenant_source, AuditSource};
 use rustango::core::SqlValue;
 use rustango::jobs::{
     DatabaseJobQueue, Dispatch, Job, JobError, JobRegistry, JobSink, RunFilter, RunHistory,
@@ -99,17 +100,23 @@ async fn each_tenant_has_its_own_history<DB: TenantDb>(tt: &TwoTenants<DB>) {
     );
     let jobs = recording().await;
     let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    // Both by user 7 of tenant A: a name only A's own history may show.
+    let user = || AuditSource::User { id: "7".into() };
+    let slug = &tt.org(Side::A).slug;
     for (side, n) in [(Side::A, 3), (Side::B, 1)] {
         let q = jobs.for_org(tt.org(side), tt.pools()).await.unwrap();
         for _ in 0..n {
-            q.dispatch(&Work { ms: 1 }).await.unwrap();
+            with_tenant_source(user(), slug.clone(), q.dispatch(&Work { ms: 1 }))
+                .await
+                .unwrap();
         }
     }
     wait_count(&a, "rustango_job_runs", 3).await;
     wait_count(&b, "rustango_job_runs", 1).await;
     workers.shutdown().await;
-    assert!(runs(&a).await.iter().all(|r| r.0 == "ok"));
-    assert_eq!(count(&a, "rustango_job_runs").await, 3);
+    let by = |who: &str| ("ok".to_owned(), Some(who.to_owned()));
+    assert_eq!(runs(&a).await, vec![by("user:7"); 3]);
+    assert_eq!(runs(&b).await, [by("system")]);
     tt.assert_not_in_registry("rustango_job_runs").await;
 }
 

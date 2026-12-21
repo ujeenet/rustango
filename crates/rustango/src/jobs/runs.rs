@@ -374,69 +374,150 @@ pub(crate) struct Change {
     pub(crate) binds: Vec<SqlValue>,
 }
 
+/// The longest a write waits for the history: its table may be locked by a
+/// maintenance command. MySQL counts lock waits in whole seconds.
+const HISTORY_LIMIT: Duration = Duration::from_secs(1);
+/// How long a database's history rests after such a wait.
+const HISTORY_PAUSE: Duration = Duration::from_secs(60);
+
 /// End a run: change the job's row by `change`, every statement under the
 /// lease check, and add `row` only when each changed one. `false`: the lease
 /// is gone, and nothing is written.
 ///
-/// A failed history part costs one more try of the change alone, no wait.
+/// A failed history part costs one more try of the change alone; a locked
+/// history [`HISTORY_LIMIT`] before it, once per [`HISTORY_PAUSE`].
 pub(super) async fn end_run(
     pool: &Pool,
-    shape: Option<&TableShape>,
+    shape: &TableShape,
     change: &[Change],
     row: Option<&EndedRun>,
 ) -> Result<bool, ExecError> {
-    if let Some(row) = row {
-        match write_all(pool, change, Some(row)).await {
-            Ok(held) => return Ok(held),
-            Err(e) => {
-                let first = shape.is_none_or(TableShape::first_history_warning);
-                if first {
-                    tracing::warn!(
-                        target: "rustango::jobs::runs", id = row.run.job_id, error = %e,
-                        "the run history of this database was not written; jobs go on without it"
-                    );
-                }
-            }
-        }
+    let Some(row) = row.filter(|_| !shape.history_rests()) else {
+        return change_only(pool, change).await;
+    };
+    let (blocked, error) = match with_history(pool, change, row).await {
+        Ok(held) => return Ok(held),
+        Err(Failed::Job(e)) => return Err(e),
+        Err(Failed::History { blocked, error }) => (blocked, error),
+    };
+    if blocked {
+        shape.rest_history(HISTORY_PAUSE);
+        tracing::warn!(
+            target: "rustango::jobs::runs", id = row.run.job_id, error,
+            "the run history of this database is locked; jobs go on without it for a minute"
+        );
+    } else if shape.first_history_warning() {
+        tracing::warn!(
+            target: "rustango::jobs::runs", id = row.run.job_id, error,
+            "the run history of this database was not written; jobs go on without it"
+        );
     }
-    write_all(pool, change, None).await
+    // The server may have committed the first try after the client gave up.
+    Ok(change_only(pool, change).await? || is_written(pool, row).await)
 }
 
-async fn write_all(
-    pool: &Pool,
-    change: &[Change],
-    row: Option<&EndedRun>,
-) -> Result<bool, ExecError> {
+/// Why a write with history failed.
+enum Failed {
+    /// Before the history's part, by a wait the change alone would repeat.
+    Job(ExecError),
+    History {
+        /// Another session holds the history's table.
+        blocked: bool,
+        error: String,
+    },
+}
+
+/// The change without a history row.
+async fn change_only(pool: &Pool, change: &[Change]) -> Result<bool, ExecError> {
+    if let [one] = change {
+        let changed = crate::sql::raw_execute_pool(&one.sql, one.binds.clone(), pool).await?;
+        return Ok(changed > 0);
+    }
+    in_one_transaction(pool, change, None).await.map_err(|e| e.0)
+}
+
+/// The change and its history row, both or none.
+async fn with_history(pool: &Pool, change: &[Change], row: &EndedRun) -> Result<bool, Failed> {
     let d = pool.dialect();
-    match (change, row) {
-        ([one], None) => {
-            let changed = crate::sql::raw_execute_pool(&one.sql, one.binds.clone(), pool).await?;
-            return Ok(changed > 0);
-        }
+    match change {
         // One round trip: the row comes only from a change that met the job.
-        ([one], Some(row)) if d.kind() == DialectKind::Postgres => {
+        // An open block needs the savepoint of the other branch.
+        [one] if d.kind() == DialectKind::Postgres && !crate::sql::in_atomic(pool) => {
             let (cols, vals, more) = row.insert_parts(d, one.binds.len() + 1);
+            // The server may run it after this client gave up: the attempt
+            // keeps it off a later run of the same job on the same worker.
             let sql = format!(
-                "WITH ended AS ({} RETURNING 1) INSERT INTO {RUNS} ({cols}) SELECT {vals} FROM ended",
-                one.sql
+                "WITH ended AS ({} AND attempt = {} RETURNING 1) \
+                 INSERT INTO {RUNS} ({cols}) SELECT {vals} FROM ended",
+                one.sql, row.run.attempt
             );
             let mut binds = one.binds.clone();
             binds.extend(more);
-            return Ok(crate::sql::raw_execute_pool(&sql, binds, pool).await? > 0);
+            // Not on the history's time. Dropped part way, it is discarded.
+            let mut conn = pool.acquire().await.map_err(Failed::Job)?;
+            let write = crate::sql::raw_execute_on(&sql, binds, &mut conn);
+            match tokio::time::timeout(HISTORY_LIMIT, write).await {
+                Ok(Ok(changed)) => Ok(changed > 0),
+                Ok(Err(e)) => Err(Failed::History {
+                    blocked: false,
+                    error: e.to_string(),
+                }),
+                Err(_) => Err(Failed::History {
+                    blocked: true,
+                    error: format!("it took over {HISTORY_LIMIT:?}"),
+                }),
+            }
         }
-        _ => {}
+        _ => in_one_transaction(pool, change, Some(row))
+            .await
+            .map_err(|(e, in_history)| {
+                if !in_history && e.is_transient() && !e.is_deadlock() {
+                    return Failed::Job(e);
+                }
+                Failed::History {
+                    blocked: in_history && e.is_lock_wait(),
+                    error: e.to_string(),
+                }
+            }),
     }
+}
+
+/// The change and the row in one transaction; an error says whether the
+/// history's own statement failed. The server ends its lock waits, so the
+/// transaction never outlives this call.
+async fn in_one_transaction(
+    pool: &Pool,
+    change: &[Change],
+    row: Option<&EndedRun>,
+) -> Result<bool, (ExecError, bool)> {
+    let d = pool.dialect();
+    let kind = d.kind();
     let change = change.to_vec();
     let insert = row.map(|row| {
         let (cols, vals, binds) = row.insert_parts(d, 1);
-        Change {
-            sql: format!("INSERT INTO {RUNS} ({cols}) VALUES ({vals})"),
-            binds,
-        }
+        let hint = match kind {
+            DialectKind::Mysql => {
+                let secs = HISTORY_LIMIT.as_secs();
+                format!("/*+ SET_VAR(lock_wait_timeout={secs}) SET_VAR(innodb_lock_wait_timeout={secs}) */ ")
+            }
+            DialectKind::Postgres | DialectKind::Sqlite => String::new(),
+        };
+        let sql = format!("INSERT {hint}INTO {RUNS} ({cols}) VALUES ({vals})");
+        Change { sql, binds }
     });
+    let in_history = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let at = std::sync::Arc::clone(&in_history);
     let done = crate::sql::atomic(pool, move |tx| {
         Box::pin(async move {
+            let history = |on| at.store(on, std::sync::atomic::Ordering::Relaxed);
             let mut tx = tx.lock().await?;
+            // Before the change locks the job's row; the insert then never waits.
+            if insert.is_some() && kind == DialectKind::Postgres {
+                history(true);
+                let lock = format!("LOCK TABLE {RUNS} IN ROW EXCLUSIVE MODE NOWAIT");
+                crate::sql::raw_execute_tx(&lock, Vec::new(), &mut tx).await?;
+                history(false);
+            }
             for (n, one) in change.into_iter().enumerate() {
                 if crate::sql::raw_execute_tx(&one.sql, one.binds, &mut tx).await? == 0 {
                     // Lost between two statements: roll the first back.
@@ -448,7 +529,9 @@ async fn write_all(
                 }
             }
             if let Some(insert) = insert {
+                history(true);
                 crate::sql::raw_execute_tx(&insert.sql, insert.binds, &mut tx).await?;
+                history(false);
             }
             Ok(true)
         })
@@ -456,8 +539,33 @@ async fn write_all(
     .await;
     match done {
         Err(ExecError::AtomicAborted) => Ok(false),
-        done => done,
+        done => done.map_err(|e| (e, in_history.load(std::sync::atomic::Ordering::Relaxed))),
     }
+}
+
+/// Whether `row` is in the history: then the run ended with it, and the
+/// change that found no job came second. A read that fails counts as no.
+async fn is_written(pool: &Pool, row: &EndedRun) -> bool {
+    let d = pool.dialect();
+    let run = &row.run;
+    let sql = format!(
+        "SELECT COUNT(*) FROM {RUNS} WHERE job_id = {} AND attempt = {} AND worker = {} \
+         AND outcome = '{}' AND started_at = {}",
+        d.placeholder(1),
+        d.placeholder(2),
+        d.placeholder(3),
+        row.outcome.as_str(),
+        d.placeholder(4),
+    );
+    let binds = vec![
+        SqlValue::I64(run.job_id),
+        SqlValue::I32(run.attempt),
+        SqlValue::String(clip_chars(&run.worker, WORKER_MAX_CHARS)),
+        SqlValue::DateTime(run.started_at),
+    ];
+    let read = crate::sql::raw_query_pool::<(i64,)>(&sql, binds, pool);
+    let found = tokio::time::timeout(HISTORY_LIMIT, read).await;
+    matches!(found, Ok(Ok(rows)) if rows.first().is_some_and(|r| r.0 > 0))
 }
 
 // ------------------------------------------------------------------ claims
@@ -552,6 +660,41 @@ impl Default for Pace {
             every: Duration::from_secs(3600),
             limit: Duration::from_secs(20),
             again: Duration::from_secs(10),
+        }
+    }
+}
+
+/// How a clean-up ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Clean {
+    Done,
+    /// It ran out of time with old rows left.
+    More,
+    Failed,
+}
+
+/// A database's place in the clean-up plan.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Turns {
+    /// Sweeps that failed in a row.
+    failed: u32,
+}
+
+impl Turns {
+    /// The wait after a sweep: soon after a failure, then ever longer, so
+    /// one bad statement never costs an hour nor a lasting one a flood.
+    pub(crate) fn after(&mut self, clean: Clean, pace: &Pace) -> Duration {
+        self.failed = match clean {
+            Clean::Failed => self.failed.saturating_add(1),
+            Clean::Done | Clean::More => 0,
+        };
+        match clean {
+            Clean::Done => pace.every,
+            Clean::More => pace.again,
+            Clean::Failed => {
+                let wait = pace.again * 2_u32.saturating_pow(self.failed.min(16));
+                wait.min(pace.every.max(pace.again))
+            }
         }
     }
 }
@@ -724,27 +867,46 @@ impl Retention {
         self.runs.is_some() || self.dead.is_some()
     }
 
-    /// One clean-up of `queues` on `pool` in `limit`; `true` when old rows are
-    /// left. A failure is logged and waits for the next sweep.
+    /// One clean-up of `queues` on `pool` in `limit`. A failure is logged and
+    /// skips nothing else.
     pub(super) async fn sweep(
         &self,
         pool: &Pool,
         shape: &TableShape,
         queues: &[Option<&str>],
         limit: Duration,
-    ) -> bool {
+    ) -> Clean {
         let until = Instant::now() + limit;
-        let mut more = false;
+        let mut clean = Clean::Done;
         for queue in queues {
-            match self.sweep_queue(pool, shape, *queue, until).await {
-                Ok(left) => more |= left,
-                Err(e) => tracing::warn!(
-                    target: "rustango::jobs::runs", queue, error = %e,
+            for what in [What::Runs, What::DeadJobs] {
+                // A sweep keeps its own time; this ends a statement that hangs.
+                let limit = until.saturating_duration_since(Instant::now()) + SWEEP_STATEMENT;
+                let sweep = self.sweep_queue(pool, shape, *queue, what, until);
+                let error = match tokio::time::timeout(limit, sweep).await {
+                    Ok(Ok(swept)) => {
+                        if swept.deleted > 0 {
+                            tracing::info!(
+                                target: "rustango::jobs::runs", queue, ?what,
+                                deleted = swept.deleted, "deleted old rows"
+                            );
+                        }
+                        if swept.more && clean == Clean::Done {
+                            clean = Clean::More;
+                        }
+                        continue;
+                    }
+                    Ok(Err(e)) => e.to_string(),
+                    Err(_) => "it took too long".to_owned(),
+                };
+                clean = Clean::Failed;
+                tracing::warn!(
+                    target: "rustango::jobs::runs", queue, ?what, error,
                     "cleaning up old job rows failed; the next sweep tries again"
-                ),
+                );
             }
         }
-        more
+        clean
     }
 
     async fn sweep_queue(
@@ -752,39 +914,45 @@ impl Retention {
         pool: &Pool,
         shape: &TableShape,
         queue: Option<&str>,
+        what: What,
         until: Instant,
-    ) -> Result<bool, JobError> {
-        let columns = shape.get(pool).await?;
+    ) -> Result<Swept, JobError> {
         let filter = |columns: Columns| {
             QueueFilter::of(queue, columns).map_err(|e| JobError::Queue(e.to_owned()))
         };
-        let mut more = false;
-        let mut log = |what: &str, swept: Swept| {
-            more |= swept.more;
-            if swept.deleted > 0 {
-                tracing::info!(
-                    target: "rustango::jobs::runs", queue, deleted = swept.deleted,
-                    "deleted old {what}"
-                );
+        let swept = match (what, &self.runs, self.dead) {
+            (What::Runs, Some(history), _) => {
+                let columns = shape.get(pool).await?;
+                if !(columns.started_at && shape.has_runs(pool).await) {
+                    if !runs_here(pool).await.map_err(JobError::Store)? {
+                        return Ok(Swept::default());
+                    }
+                    // Migrated while this process runs: record from now on.
+                    if super::pg::has_start(pool).await? {
+                        shape.forget();
+                    }
+                }
+                purge_history(pool, filter(columns)?, history, Some(until)).await
             }
+            (What::DeadJobs, _, Some(keep)) => {
+                let columns = shape.get(pool).await?;
+                purge_dead(pool, filter(columns.of_dead())?, keep, Some(until)).await
+            }
+            (What::Runs, None, _) | (What::DeadJobs, _, None) => return Ok(Swept::default()),
         };
-        if let Some(history) = &self.runs {
-            if shape.has_runs(pool).await {
-                let swept = purge_history(pool, filter(columns)?, history, Some(until)).await;
-                log("job runs", swept.map_err(JobError::Store)?);
-            } else if runs_here(pool).await.map_err(JobError::Store)? {
-                // Migrated while this process runs: record from now on.
-                shape.forget();
-            }
-        }
-        if let Some(keep) = self.dead {
-            let queue = filter(columns.of_dead())?;
-            let swept = purge_dead(pool, queue, keep, Some(until)).await;
-            log("dead jobs", swept.map_err(JobError::Store)?);
-        }
-        Ok(more)
+        swept.map_err(JobError::Store)
     }
 }
+
+/// The two tables a clean-up looks after.
+#[derive(Clone, Copy, Debug)]
+enum What {
+    Runs,
+    DeadJobs,
+}
+
+/// The most time a clean-up waits for one statement.
+const SWEEP_STATEMENT: Duration = Duration::from_secs(5);
 
 /// A single-database queue's clean-up timer.
 pub(super) async fn clean_loop(
@@ -795,15 +963,16 @@ pub(super) async fn clean_loop(
     mut stop: super::StopSignal,
 ) {
     let pace = retention.pace;
+    let mut turns = Turns::default();
     let mut wait = super::pg::jitter(pace.first);
     loop {
         tokio::select! {
             () = tokio::time::sleep(wait) => {}
             () = stop.wait() => return,
         }
-        let more = retention
+        let clean = retention
             .sweep(&pool, &shape, &[queue.as_deref()], pace.limit)
             .await;
-        wait = super::pg::jitter(if more { pace.again } else { pace.every });
+        wait = super::pg::jitter(turns.after(clean, &pace));
     }
 }

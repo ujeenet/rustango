@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, watch, Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 use super::pg::{self, jitter, unit_random, Claim, QueueCore, QueueFilter, TableShape, Worker};
-use super::runs::{Retention, RunHistory};
+use super::runs::{Retention, RunHistory, Turns};
 use super::{
     DeadLetterFn, Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobRegistry,
     JobSink, Origin, PayloadCodec, QueueName, Running, StopSignal,
@@ -303,7 +303,7 @@ struct Shared {
     shapes: std::sync::Mutex<HashMap<(i64, u64), TableShape>>,
     prefix: String,
     /// When each tenant's old rows are next cleaned up; none before the first.
-    clean_ups: std::sync::Mutex<HashMap<i64, Instant>>,
+    clean_ups: std::sync::Mutex<HashMap<i64, (Instant, Turns)>>,
     /// Named queues some clone runs, and those a dispatch was warned about.
     queues: std::sync::Mutex<(Vec<QueueName>, Vec<QueueName>)>,
     /// Beats on each turn of the supervisor's loop.
@@ -330,7 +330,7 @@ impl Shared {
             .retain(|(id, _), _| *id != org_id);
     }
 
-    fn clean_ups(&self) -> std::sync::MutexGuard<'_, HashMap<i64, Instant>> {
+    fn clean_ups(&self) -> std::sync::MutexGuard<'_, HashMap<i64, (Instant, Turns)>> {
         self.clean_ups
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1645,7 +1645,7 @@ impl<DB: TenantDb> Supervisor<DB> {
             at = t.ready.due(now).map_or(at, |hook| at.min(hook));
             // Old rows left over, or no slot was free: come back for them.
             if let Some(clean) = self.shared.clean_ups().get(&org_id) {
-                at = at.min(*clean);
+                at = at.min(clean.0);
             }
         }
         let saturated = std::mem::take(&mut t.saturated);
@@ -1976,19 +1976,21 @@ impl<DB: TenantDb> Turn<DB> {
         let later = |wait| Instant::now() + jitter(wait);
         let slot = {
             let mut due = self.shared.clean_ups();
-            let at = *due.entry(id).or_insert_with(|| later(pace.first));
+            let (at, turns) = *due
+                .entry(id)
+                .or_insert_with(|| (later(pace.first), Turns::default()));
             if at > Instant::now() {
                 return;
             }
             let slot = self.clean_slots.try_acquire().ok();
             // Another turn of this tenant finds it taken.
             let wait = if slot.is_some() { pace.every } else { pace.again };
-            due.insert(id, later(wait));
-            slot
+            due.insert(id, (later(wait), turns));
+            slot.map(|slot| (slot, turns))
         };
-        if slot.is_none() {
+        let Some((_slot, mut turns)) = slot else {
             return;
-        }
+        };
         slots.probe = None;
         let queues: Vec<Option<&str>> = self
             .lanes
@@ -1996,19 +1998,9 @@ impl<DB: TenantDb> Turn<DB> {
             .map(|l| l.name.as_ref().map(QueueName::as_str))
             .collect();
         let limit = pace.limit.min(CLEAN_UP_TIME);
-        let sweep = retention.sweep(pool, shape, &queues, limit);
-        // The bound is for a statement that hangs; a sweep keeps its own time.
-        let sweep = tokio::time::timeout(limit + STEP_TIMEOUT, sweep);
-        match sweep.await {
-            Ok(false) => {}
-            Ok(true) => {
-                self.shared.clean_ups().insert(id, later(pace.again));
-            }
-            Err(_) => tracing::warn!(
-                target: "rustango::jobs::tenant", slug = %self.slug.slug,
-                "cleaning up old job rows timed out; the next sweep tries again"
-            ),
-        }
+        let clean = retention.sweep(pool, shape, &queues, limit).await;
+        let wait = later(turns.after(clean, &pace));
+        self.shared.clean_ups().insert(id, (wait, turns));
     }
 
     /// Only a schema tenant with its own role is mended by `ensure-tenant-roles`.
@@ -2142,7 +2134,7 @@ impl<DB: TenantDb> Turn<DB> {
                     bg.pool(),
                     seat_age,
                     cluster.is_some(),
-                    columns,
+                    (&shape, columns),
                     &self.slug.slug,
                 );
                 match tokio::time::timeout(STEP_TIMEOUT, reclaim).await {

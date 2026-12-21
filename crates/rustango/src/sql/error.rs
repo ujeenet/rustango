@@ -753,6 +753,12 @@ impl ExecError {
         db.code().as_deref() == Some("40P01")
     }
 
+    /// A lock another session holds: MySQL 1205, PG 55P03.
+    #[cfg(feature = "jobs-postgres")]
+    pub(crate) fn is_lock_wait(&self) -> bool {
+        matches!(self, Self::Driver(e) if crate::migrate::lock_wait::is_lock_wait(e))
+    }
+
     /// The login may not do this, on any backend (see [`is_permission_denied`]).
     #[cfg(any(feature = "tenancy", feature = "jobs-postgres"))]
     pub(crate) fn is_permission_denied(&self) -> bool {

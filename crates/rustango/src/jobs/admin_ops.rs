@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 
 use super::pg::{as_text, id_marks, local_now, whole_micros, Carried, CARRIED};
-use super::run_list::{self, JobRun, RunFilter, RunSummary, RunsRead};
+use super::run_list::{self, JobRun, RunFilter, RunSummary};
 use super::runs::{Change, RunOutcome, RUNS};
 use super::JobId;
 use crate::core::{FieldType, SqlValue};
@@ -541,8 +541,8 @@ async fn list_on(
     };
     let mut runs = Vec::new();
     if view == JobsView::History && !shown.is_empty() {
-        let RunsRead(sql, binds) = RunsRead::by_id(d, &select(d), &shown);
-        runs = RunsRead::runs(on.rows(&sql, binds).await?);
+        let (sql, binds) = run_list::by_id_sql(d, &select(d), &shown);
+        runs = run_list::runs_of_rows(on.rows(&sql, binds).await?);
     }
     let rows = if shown.is_empty() || view == JobsView::History {
         Vec::new()
@@ -1280,7 +1280,7 @@ mod tests {
         let Some(pool) = crate::testkit::matrix::Backend::Postgres.pool().await else {
             return;
         };
-        for t in [LIVE, DEAD] {
+        for t in [LIVE, DEAD, RUNS] {
             crate::testkit::matrix::drop_table(&pool, t).await;
         }
         super::super::pg::PgJobQueue::ensure_table(&pool)
@@ -1295,6 +1295,9 @@ mod tests {
              CASE WHEN n % 100 = 0 THEN now() END, CASE WHEN n % 100 = 0 THEN 'w' END, \
              CASE WHEN n % 3 = 0 THEN 'k' || (n % 7) END, CASE WHEN n % 3 = 0 THEN 2 END \
              FROM generate_series(1, 1000000) n",
+            "INSERT INTO rustango_job_runs (job_id, attempt, name, outcome, started_at, finished_at, duration_us, worker) \
+             SELECT n, 1, 'big:' || (n % 50), 'ok', now(), now(), 5, 'w' FROM generate_series(1, 1000000) n",
+            "ANALYZE rustango_job_runs",
             "ANALYZE rustango_jobs",
             "ANALYZE rustango_jobs_failed",
         ];
@@ -1315,6 +1318,7 @@ mod tests {
                     after: Some(cursor),
                     name,
                     queue: None,
+                    outcome: None,
                 };
                 let (sql, binds) = window_sql(d, &shape(), &q, WINDOW);
                 let plan: Vec<(String,)> =
@@ -1328,6 +1332,7 @@ mod tests {
                     JobsView::Waiting => "rustango_jobs_pickup_idx",
                     JobsView::Running => "rustango_jobs_locked_idx",
                     JobsView::Dead => "rustango_jobs_failed_at_idx",
+                    JobsView::History => "rustango_job_runs_pkey",
                 };
                 assert!(plan.contains(index), "{view:?}: {plan}");
                 assert!(!plan.contains("Seq Scan"), "{view:?}: {plan}");

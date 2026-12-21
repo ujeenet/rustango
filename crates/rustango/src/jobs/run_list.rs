@@ -33,10 +33,13 @@ pub struct JobRun {
     pub queue: Option<String>,
     /// Who queued it, as in the audit log.
     pub source: Option<String>,
+    /// How it ended.
     pub outcome: RunOutcome,
     /// When it could start at the earliest.
     pub due_at: Option<DateTime<Utc>>,
+    /// When a worker took it, by the database's clock.
     pub started_at: DateTime<Utc>,
+    /// When it came back; for a lost run, when its worker was last seen.
     pub finished_at: DateTime<Utc>,
     /// How long the job's own code worked.
     pub duration: Duration,
@@ -97,6 +100,7 @@ impl RunFilter {
         self
     }
 
+    /// Runs that ended this way.
     #[must_use]
     pub fn outcome(mut self, outcome: RunOutcome) -> Self {
         self.outcome = Some(outcome);
@@ -203,6 +207,7 @@ fn any_outcome() -> String {
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct RunPage {
+    /// The runs of this page.
     pub runs: Vec<JobRun>,
     /// Pass it to [`RunFilter::before`] for the next page; `None` on the last.
     pub next: Option<i64>,
@@ -271,26 +276,19 @@ fn run_of(cells: RunCells) -> Option<JobRun> {
     })
 }
 
-/// A read of whole runs `rest` picks, for a pool or a page's own transaction.
-pub(crate) struct RunsRead(pub(crate) String, pub(crate) Vec<SqlValue>);
+/// The read of the runs with these history ids, newest first, with its binds;
+/// `select` as the caller starts its statements.
+#[cfg(feature = "admin")]
+pub(crate) fn by_id_sql(d: &dyn Dialect, select: &str, ids: &[i64]) -> (String, Vec<SqlValue>) {
+    let marks = id_marks(d, ids.len());
+    (
+        format!("{select} {RUN_COLUMNS} FROM {RUNS} WHERE id IN ({marks}) ORDER BY id DESC"),
+        ids.iter().copied().map(SqlValue::I64).collect(),
+    )
+}
 
-impl RunsRead {
-    /// The runs with these history ids, newest first; `select` as the caller
-    /// starts its statements.
-    #[cfg(feature = "admin")]
-    pub(crate) fn by_id(d: &dyn Dialect, select: &str, ids: &[i64]) -> Self {
-        Self(
-            format!(
-                "{select} {RUN_COLUMNS} FROM {RUNS} WHERE id IN ({}) ORDER BY id DESC",
-                id_marks(d, ids.len())
-            ),
-            ids.iter().copied().map(SqlValue::I64).collect(),
-        )
-    }
-
-    pub(crate) fn runs(rows: Vec<RunCells>) -> Vec<JobRun> {
-        rows.into_iter().filter_map(run_of).collect()
-    }
+pub(crate) fn runs_of_rows(rows: Vec<RunCells>) -> Vec<JobRun> {
+    rows.into_iter().filter_map(run_of).collect()
 }
 
 /// [`DatabaseJobQueue::runs`], on a table known to be there.
@@ -310,7 +308,7 @@ pub(crate) async fn page(pool: &Pool, filter: &RunFilter) -> Result<RunPage, Exe
     rows.truncate(limit);
     let next = rows.last().filter(|_| more).map(|r| r.0);
     Ok(RunPage {
-        runs: RunsRead::runs(rows),
+        runs: runs_of_rows(rows),
         next,
     })
 }
@@ -338,7 +336,7 @@ pub(super) async fn last_of(
         );
         let binds = keys.into_iter().map(SqlValue::I64).collect();
         let rows: Vec<RunCells> = crate::sql::raw_query_pool(&sql, binds, pool).await?;
-        for run in RunsRead::runs(rows) {
+        for run in runs_of_rows(rows) {
             // A recreated job table reuses row ids; the time tells them apart.
             if let Some(id) = batch.iter().find(|id| run.job == ***id) {
                 found.insert((*id).clone(), run);

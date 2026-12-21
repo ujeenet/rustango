@@ -307,7 +307,7 @@ pub(crate) struct Columns {
     /// `rustango_job_gate` exists.
     gate: bool,
     /// `rustango_jobs.started_at`.
-    started_at: bool,
+    pub(super) started_at: bool,
     /// `rustango_jobs_failed.queue_name`.
     dead_queue_name: bool,
 }
@@ -413,6 +413,8 @@ struct Seen {
     runs: tokio::sync::OnceCell<bool>,
     /// Told that the history cannot be written here.
     warned: std::sync::atomic::AtomicBool,
+    /// Until when no history is written: its table was locked.
+    rests: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 impl TableShape {
@@ -443,6 +445,23 @@ impl TableShape {
     /// `true` once until the tables are read again: one warning per database.
     pub(super) fn first_history_warning(&self) -> bool {
         !self.seen().warned.swap(true, Ordering::Relaxed)
+    }
+
+    /// Whether the history rests now; see [`Self::rest_history`].
+    pub(super) fn history_rests(&self) -> bool {
+        let seen = self.seen();
+        let until = seen.rests.lock();
+        let until = *until.unwrap_or_else(std::sync::PoisonError::into_inner);
+        until.is_some_and(|until| std::time::Instant::now() < until)
+    }
+
+    /// Write no history here for `pause`, so a locked table costs one wait,
+    /// not one per job.
+    pub(super) fn rest_history(&self, pause: Duration) {
+        let seen = self.seen();
+        let until = seen.rests.lock();
+        *until.unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(std::time::Instant::now() + pause);
     }
 
     /// Read the columns again at the next use: a migrate changed them.
@@ -1351,7 +1370,8 @@ impl PgJobQueue {
             queue_name: cols.contains_key("queue_name"),
             context: cols.contains_key("context"),
         };
-        reclaim_in(pool, older_than, QueueFilter::All, false, columns, None)
+        let lease = (&TableShape::default(), columns);
+        reclaim_in(pool, older_than, QueueFilter::All, false, lease, None)
             .await
             .map_err(JobError::Store)
     }
@@ -2179,7 +2199,7 @@ impl Worker {
         change: &[Change],
         row: Option<&EndedRun>,
     ) -> Result<bool, JobError> {
-        end_run(pool, Some(&self.shape), change, row)
+        end_run(pool, &self.shape, change, row)
             .await
             .map_err(JobError::Store)
     }
@@ -2348,6 +2368,11 @@ pub(crate) async fn probe(
     Ok((columns, due))
 }
 
+/// Whether `rustango_jobs` has the start by now, whatever the shape says.
+pub(super) async fn has_start(pool: &Pool) -> Result<bool, JobError> {
+    Ok(own_table(pool, "rustango_jobs").await?.contains_key("started_at"))
+}
+
 /// Unlock `worker`'s rows on `pool` locked longer than `older_than`.
 #[cfg(feature = "tenancy")]
 pub(crate) async fn reclaim_for(
@@ -2364,7 +2389,7 @@ pub(crate) async fn reclaim_for(
         older_than,
         queue,
         false,
-        columns.lease(),
+        (&worker.shape, columns.lease()),
         Some(tenant),
     )
     .await
@@ -2378,11 +2403,11 @@ pub(crate) async fn reclaim_seats(
     pool: &Pool,
     older_than: Duration,
     every_row: bool,
-    columns: Columns,
+    (shape, columns): (&TableShape, Columns),
     tenant: &str,
 ) -> Result<u64, JobError> {
-    let (all, columns) = (QueueFilter::All, columns.lease());
-    reclaim_in(pool, older_than, all, !every_row, columns, Some(tenant))
+    let (all, lease) = (QueueFilter::All, (shape, columns.lease()));
+    reclaim_in(pool, older_than, all, !every_row, lease, Some(tenant))
         .await
         .map_err(JobError::Store)
 }
@@ -2454,7 +2479,7 @@ async fn reclaim_in(
     older_than: Duration,
     queue: QueueFilter<'_>,
     limited_only: bool,
-    columns: LeaseColumns,
+    (shape, columns): (&TableShape, LeaseColumns),
     tenant: Option<&str>,
 ) -> Result<u64, crate::sql::ExecError> {
     use crate::core::SqlValue;
@@ -2521,7 +2546,7 @@ async fn reclaim_in(
             None => None,
         };
         // One row that fails never stops the sweep.
-        match end_run(pool, None, &[Change { sql, binds }], lost.as_ref()).await {
+        match end_run(pool, shape, &[Change { sql, binds }], lost.as_ref()).await {
             Ok(freed) => reclaimed += u64::from(freed),
             Err(e) => {
                 tracing::warn!(target: "rustango::jobs::pg", id = row.id, error = %e, "unlocking a stuck job failed");
@@ -2551,7 +2576,8 @@ impl Held {
     }
 }
 
-/// The locked rows `filter` takes, in one statement.
+/// The locked rows `filter` takes: one statement, and one more when a run
+/// among them is recorded. Only the first must succeed.
 async fn read_held(
     pool: &Pool,
     filter: &str,
@@ -2559,24 +2585,48 @@ async fn read_held(
     columns: LeaseColumns,
     tenant: Option<&str>,
 ) -> Result<Vec<Held>, crate::sql::ExecError> {
-    if !columns.started_at {
-        let sql = format!("SELECT id, attempt FROM rustango_jobs WHERE {filter}");
-        let rows: Vec<(i64, i32)> = crate::sql::raw_query_pool(&sql, binds, pool).await?;
-        let held = |(id, attempt)| Held {
-            id,
-            attempt,
-            run: None,
-        };
-        return Ok(rows.into_iter().map(held).collect());
-    }
-    let d = pool.dialect();
-    let or_null = |has: bool, col: &str| {
-        if has {
-            as_text(d, col)
-        } else {
-            as_text(d, "NULL")
-        }
+    let recorded = if columns.started_at {
+        "CASE WHEN started_at IS NULL THEN 0 ELSE 1 END"
+    } else {
+        "0"
     };
+    let int = pool.dialect().cast_type(crate::core::FieldType::I64);
+    let sql = format!(
+        "SELECT id, attempt, CAST({recorded} AS {}) FROM rustango_jobs WHERE {filter}",
+        int.unwrap_or("BIGINT")
+    );
+    let rows: Vec<(i64, i32, i64)> =
+        crate::sql::raw_query_pool(&sql, binds.clone(), pool).await?;
+    let mut runs = std::collections::HashMap::new();
+    if rows.iter().any(|r| r.2 != 0) {
+        match read_recorded(pool, filter, binds, columns, tenant).await {
+            Ok(read) => runs = read,
+            Err(e) => tracing::warn!(
+                target: "rustango::jobs::runs", error = %e,
+                "reading lost runs failed; their jobs go on without a history row"
+            ),
+        }
+    }
+    let held = |(id, attempt, _)| Held {
+        id,
+        attempt,
+        run: runs.remove(&(id, attempt)),
+    };
+    Ok(rows.into_iter().map(held).collect())
+}
+
+/// The recorded runs among those rows, with their last heartbeats, by job
+/// row and attempt.
+async fn read_recorded(
+    pool: &Pool,
+    filter: &str,
+    binds: Vec<crate::core::SqlValue>,
+    columns: LeaseColumns,
+    tenant: Option<&str>,
+) -> Result<std::collections::HashMap<(i64, i32), (OpenRun, DateTime<Utc>)>, crate::sql::ExecError>
+{
+    let d = pool.dialect();
+    let or_null = |has: bool, col: &str| as_text(d, if has { col } else { "NULL" });
     type Row = (
         i64,
         i32,
@@ -2585,36 +2635,32 @@ async fn read_held(
         Option<String>,
         DateTime<Utc>,
         Option<DateTime<Utc>>,
-        Option<DateTime<Utc>>,
+        DateTime<Utc>,
         DateTime<Utc>,
         Option<String>,
     );
     let sql = format!(
         "SELECT id, attempt, name, {}, {}, run_at, created_at, started_at, locked_at, locked_by \
-         FROM rustango_jobs WHERE {filter}",
+         FROM rustango_jobs WHERE {filter} AND started_at IS NOT NULL",
         or_null(columns.queue_name, "queue_name"),
         or_null(columns.context, "context"),
     );
     let rows: Vec<Row> = crate::sql::raw_query_pool(&sql, binds, pool).await?;
-    let held = |(id, attempt, name, queue, context, due, created, started, beat, by): Row| Held {
-        id,
-        attempt,
-        run: started.map(|started_at| {
-            let run = OpenRun {
-                job_id: id,
-                job_created_at: created,
-                attempt,
-                name,
-                queue,
-                source: source_of(context.as_deref(), tenant),
-                due_at: Some(due),
-                started_at,
-                worker: by.unwrap_or_default(),
-            };
-            (run, beat)
-        }),
+    let run = |(id, attempt, name, queue, context, due, created, started_at, beat, by): Row| {
+        let run = OpenRun {
+            job_id: id,
+            job_created_at: created,
+            attempt,
+            name,
+            queue,
+            source: source_of(context.as_deref(), tenant),
+            due_at: Some(due),
+            started_at,
+            worker: by.unwrap_or_default(),
+        };
+        ((id, attempt), (run, beat))
     };
-    Ok(rows.into_iter().map(held).collect())
+    Ok(rows.into_iter().map(run).collect())
 }
 
 /// A JSON or text column read as text on every backend.
@@ -2646,7 +2692,7 @@ async fn sweep_loop(
                 .map(|queue| (queue, columns.lease()))
                 .map_err(|e| JobError::Queue(e.to_owned()))
         }) {
-            Ok((queue, columns)) => reclaim_in(&pool, older_than, queue, false, columns, None)
+            Ok((queue, columns)) => reclaim_in(&pool, older_than, queue, false, (&shape, columns), None)
                 .await
                 .map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
@@ -3588,7 +3634,7 @@ async fn release_lost(
         let lost = row.lost("the worker was stopped before this run finished");
         end_run(
             pool,
-            Some(&worker.shape),
+            &worker.shape,
             &[Change { sql, binds }],
             lost.as_ref(),
         )

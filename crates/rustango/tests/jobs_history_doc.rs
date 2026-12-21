@@ -45,7 +45,7 @@ mod blocks {
             .keep_failures(Duration::from_secs(30 * 86_400))   // all others: 30 days
             .mode(HistoryMode::FailuresOnly);                  // write only runs that did not go well
         // doc-snippet:end
-        drop(history);
+        let _ = history;
     }
 
     use rustango::jobs::{DatabaseJobQueue, HistoryMode, Job};
