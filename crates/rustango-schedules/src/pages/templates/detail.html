@@ -33,15 +33,16 @@
     {% if runs.rows | length > 0 %}
     <div class="table-wrap">
     <table class="table list-table">
-      <thead><tr><th scope="col">Due</th><th scope="col">Started</th><th scope="col">Finished</th><th scope="col">Execution time</th><th scope="col">Result</th></tr></thead>
+      <thead><tr><th scope="col">Due</th><th scope="col">Result</th><th scope="col">Started</th><th scope="col">Finished</th><th scope="col">Execution time</th><th scope="col">Error</th></tr></thead>
       <tbody>
       {% for r in runs.rows %}
       <tr>
         <td data-label="Due">{{ r.due.at }}{% if r.by_hand %} <span class="faint">by hand</span>{% endif %}</td>
+        <td data-label="Result"><span class="badge {{ r.badge }}">{{ r.result }}</span>{% if r.tries %} <span class="faint">try {{ r.tries }}</span>{% endif %}{% if r.url %} <a href="{{ r.url }}">Job</a>{% endif %}</td>
         <td data-label="Started">{% if r.started %}{{ r.started.at }}{% endif %}</td>
         <td data-label="Finished">{% if r.finished %}{{ r.finished.at }}{% endif %}</td>
         <td data-label="Execution time">{% if r.took %}{{ r.took }}{% endif %}</td>
-        <td data-label="Result"><span class="badge {{ r.badge }}">{{ r.result }}</span>{% if r.tries %} <span class="faint">try {{ r.tries }}</span>{% endif %}{% if r.url %} <a href="{{ r.url }}">Job</a>{% endif %}{% if r.error %} <span class="faint">{{ r.error }}</span>{% endif %}</td>
+        <td data-label="Error">{% if r.error %}<span class="faint">{{ r.error }}</span>{% endif %}</td>
       </tr>
       {% endfor %}
       </tbody>

@@ -217,7 +217,7 @@ pub(crate) async fn list_view(
             json!({
                 "label": view_label(*view),
                 "url": list_url(&state, &q, *view, None),
-                "count": total.label(("job", "jobs")),
+                "count": total.label(if *view == JobsView::History { ("run", "runs") } else { ("job", "jobs") }),
                 "active": *view == q.view,
             })
         })

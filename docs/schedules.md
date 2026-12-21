@@ -340,9 +340,10 @@ The page of a schedule has a table **Last runs**. Every due time gets one line, 
 | Column | What it says |
 |---|---|
 | **Due** | When it should start. "by hand" means someone pressed **Run now** |
+| **Result** | How it went |
 | **Started**, **Finished** | When a worker really began and ended the job |
 | **Execution time** | How long the job worked |
-| **Result** | How it went |
+| **Error** | Why it failed, if you may see errors |
 
 A run that never became a job is there too: "Skipped: too late", "Task missing", "Payload not read". So a gap in the
 night does not vanish when the morning run goes well.

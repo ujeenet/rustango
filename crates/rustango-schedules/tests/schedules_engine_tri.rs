@@ -594,10 +594,14 @@ async fn a_run_leads_to_its_jobs_times(pool: &Pool) {
     let r = s.create(&home, draft, now).await.unwrap();
     let due = r.next_run_at.unwrap();
     tick(&s, &home, due).await;
+    // The next clock runs too, with nothing to start.
+    run_sql(pool, "UPDATE sched_schedule SET enabled = (1 = 0)").await;
+    make_clocks_due(pool).await;
+    let clock = epoch(pool).await;
     queue.start().await;
-    until("both jobs ran", || async {
+    until("both jobs and the clock ran", || async {
         let page = DatabaseJobQueue::runs(pool, &RunFilter::new()).await;
-        page.unwrap().runs.len() == 2
+        page.unwrap().runs.len() >= 2 && epoch(pool).await > clock
     })
     .await;
     queue.shutdown().await;

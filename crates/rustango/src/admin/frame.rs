@@ -282,6 +282,7 @@ impl AdminViewCtx {
 /// use std::time::Duration;
 /// use rustango::admin::duration_words;
 ///
+/// assert_eq!(duration_words(Duration::from_micros(40)), "under 0.1 ms");
 /// assert_eq!(duration_words(Duration::from_micros(400)), "0.4 ms");
 /// assert_eq!(duration_words(Duration::from_millis(12)), "12 ms");
 /// assert_eq!(duration_words(Duration::from_millis(1250)), "1.25 s");
@@ -292,7 +293,9 @@ impl AdminViewCtx {
 pub fn duration_words(took: std::time::Duration) -> String {
     let secs = took.as_secs();
     // Rounded down, so the unit never changes under the number.
-    if took.as_micros() < 1_000 {
+    if took.as_micros() < 100 {
+        "under 0.1 ms".to_owned()
+    } else if took.as_micros() < 1_000 {
         format!("0.{} ms", took.as_micros() / 100)
     } else if secs < 1 {
         format!("{} ms", took.as_millis())

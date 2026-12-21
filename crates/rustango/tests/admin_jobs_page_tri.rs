@@ -439,7 +439,7 @@ async fn the_history_shows_what_ran(pool: &Pool) {
 
     let all = get(&app, &format!("{PAGE}?state=history")).await;
     assert_eq!(all.status, StatusCode::OK, "{}", all.body);
-    for word in [&done, &loud, "Will try again", "Failed", "By type", "No job is waiting"] {
+    for word in [&done, &loud, "Will try again", "Failed", "By type", "3 runs", "No waiting job is overdue"] {
         assert!(all.body.contains(word), "no {word}: {}", all.body);
     }
     assert!(!all.body.contains("<b>loud"), "an error is not escaped");
