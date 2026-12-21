@@ -336,7 +336,10 @@ storage-s3 = ["storage", "_reqwest", "dep:http-body", "dep:hmac"]
 # Azure Blob Storage backend (`rustango::storage::azure::AzureBlobStorage`).
 # Shared Key for server calls, service SAS for presigned URLs; hand-rolled
 # over reqwest like `storage-s3`. No Azure SDK dependency.
-storage-azure = ["storage", "_signing", "_reqwest", "dep:http-body"]
+storage-azure = ["storage", "_signing", "_reqwest", "dep:http-body", "azure-identity"]
+# Microsoft Entra ID sign-in (`rustango::azure::AzureCredential`): access
+# tokens for Azure services, shared by storage and your own calls.
+azure-identity = ["_reqwest", "tokio/fs"]
 
 # OpenAPI 3.1 spec builder + Swagger UI router (`rustango::api::openapi`).
 # Pure-Rust types you assemble into a spec, serialized to JSON via serde.

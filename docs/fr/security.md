@@ -891,6 +891,12 @@ POST est envoyé une seule fois quoi que dise la règle, car un second POST pour
 créer une seconde commande. Si le vôtre peut être répété sans risque, dites-le sur
 la requête avec `.send_with_retry(true)`.
 
+L'attente double après chaque essai, de `initial_backoff` (200 ms) à
+`max_backoff` (10 s). Une part au hasard, jusqu'à la moitié, est retirée de
+chaque attente, pour que mille clients qui ont échoué au même instant ne
+frappent pas tous à nouveau au même instant. Un en-tête `Retry-After` du
+serveur passe avant.
+
 ---
 
 ## Garder les secrets hors de vos journaux
@@ -976,6 +982,18 @@ let redis_url = secrets.get("REDIS_URL").await?;          // None when unset
 ```
 
 Pour extraire des secrets depuis Vault, AWS Secrets Manager ou GCP Secret Manager, implémentez le trait vous-même — ce n'est qu'une seule méthode async, `get`. En test, utilisez `InMemorySecrets::new().with(&[("DB_PASSWORD", "x")])`.
+
+Erreurs (`SecretsError`). Un backend que vous écrivez choisit celle qui
+convient, pour que l'appelant distingue « absent », « interdit » et
+« réessayer plus tard » :
+
+| Erreur | Sens |
+|---|---|
+| `NotFound(key)` | `require` n'a trouvé aucune valeur pour `key`. |
+| `Invalid(why)` | La clé ou la valeur stockée n'est pas valide pour ce backend. |
+| `Denied(why)` | Le backend a refusé l'accès. Vérifiez les droits de l'app. |
+| `Unavailable(why)` | Le backend était injoignable ou occupé. Réessayez plus tard. |
+| `Backend(why)` | Toute autre panne. |
 
 ---
 
