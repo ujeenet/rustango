@@ -1888,11 +1888,24 @@ On SIGTERM the server:
 Kubernetes takes a stopping pod out of its Service a moment after it sends
 SIGTERM, so a few new connections still arrive and are refused. Add a short
 `preStop` sleep, so the pod keeps serving until it is removed. Set
-`terminationGracePeriodSeconds` above the sleep plus `shutdown_timeout_secs`:
+`terminationGracePeriodSeconds` above the sum of what may run:
+
+| Step | At most |
+|---|---|
+| The `preStop` sleep | 5 s in the example |
+| Open requests | `shutdown_timeout_secs`, 20 s |
+| Freeing the permits of closed streams | 5 s |
+| The scheduler, if you run one | its `shutdown_grace`, 10 s |
+| The job queue, if you run one | its `shutdown_grace`, 5 s |
+| Freeing the permits of stopped jobs | 5 s |
+| Your `on_shutdown` | up to you |
+
+That is about 50 s for a server with everything on, so the Kubernetes default of
+30 is too low:
 
 ```yaml
 spec:
-  terminationGracePeriodSeconds: 30
+  terminationGracePeriodSeconds: 60
   containers:
     - name: web
       lifecycle:
