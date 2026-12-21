@@ -478,6 +478,22 @@ async fn run_now_twice_starts_one_job(pool: &Pool) {
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
 }
 
+/// The last job links to the Jobs page only for a user who may see jobs.
+async fn the_last_job_links_with_its_right(pool: &Pool) {
+    let app = app(pool).await;
+    let uri = format!("/sched_schedule/{}", id_of(pool, "nightly").await);
+    let (runner, _) = login(&app, pool, Some(&["view", "run"])).await;
+    let r = send(&app, "POST", &format!("{uri}/run"), "seen=0", &runner).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    let job = row(pool, "nightly").await.last_job_id.expect("a last job");
+    let link = format!(r#"href="/__jobs/{job}""#);
+    let page = send(&app, "GET", &uri, "", &runner).await.body;
+    assert!(page.contains(&job) && !page.contains(&link), "{page}");
+    let (viewer, _) = login(&app, pool, Some(&["view", "rustango_jobs.view"])).await;
+    let page = send(&app, "GET", &uri, "", &viewer).await.body;
+    assert!(page.contains(&link), "{page}");
+}
+
 /// Presets write their time, a refused form keeps what was typed, a preview
 /// saves nothing, and an edit leaves alone what its right does not cover.
 async fn a_form_saves_what_it_shows(pool: &Pool) {
@@ -696,6 +712,7 @@ tri_dialect_test! {
         a_payload_shows_only_with_its_right,
         each_action_writes_one_audit_row,
         run_now_twice_starts_one_job,
+        the_last_job_links_with_its_right,
         a_form_saves_what_it_shows,
         the_list_names_each_state,
         opening_the_page_repairs_the_clock,

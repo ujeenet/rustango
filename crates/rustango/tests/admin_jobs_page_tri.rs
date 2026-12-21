@@ -481,6 +481,28 @@ async fn delete_hits_the_right_row(pool: &Pool) {
     hold(pool, &spent).await;
     let page = get(&app, &format!("{PAGE}?state=running")).await;
     assert!(page.body.contains("out of attempts"), "{}", page.body);
+    let detail = get(&app, &format!("{PAGE}/{spent}")).await.body;
+    assert!(
+        !detail.contains("/delete"),
+        "a held job offers delete: {detail}"
+    );
+    let r = post(&app, &format!("{PAGE}/{spent}/delete")).await;
+    assert!(r.location.contains("_notice=job_running"), "{}", r.location);
+    // Its worker is gone: the lock is older than any lease.
+    let sql = format!(
+        "UPDATE rustango_jobs SET locked_at = {} WHERE id = {}",
+        ph(pool, 1),
+        ph(pool, 2)
+    );
+    let old = Utc::now() - chrono::Duration::hours(1);
+    exec(
+        pool,
+        &sql,
+        vec![SqlValue::DateTime(old), SqlValue::I64(row_id(&spent))],
+    )
+    .await;
+    let detail = get(&app, &format!("{PAGE}/{spent}")).await.body;
+    assert!(detail.contains("/delete"), "{detail}");
     let r = post(&app, &format!("{PAGE}/{spent}/delete")).await;
     assert!(r.location.contains("_notice=deleted"), "{}", r.location);
     assert_eq!(count(pool, "rustango_jobs", "").await, 1);
@@ -491,6 +513,59 @@ async fn delete_hits_the_right_row(pool: &Pool) {
         assert!(changes.get("error").is_none() && changes["error_sha256"].is_string());
         assert!(!changes.to_string().contains("boom") && !changes.to_string().contains("ann@"));
     }
+}
+
+/// A live row with the dead job's id, and no holder of its unique key: the
+/// id clashed, whatever MySQL's error says.
+async fn a_clashing_id_is_not_called_a_unique_key(pool: &Pool) {
+    issued_up_to(pool, 100).await;
+    let d = dead(
+        pool,
+        DeadRow {
+            job_id: 60,
+            unique: Some("k-60"),
+            ..Default::default()
+        },
+    )
+    .await;
+    let sql = format!(
+        "INSERT INTO rustango_jobs (id, name, payload, attempt, max_attempts, run_at, created_at) \
+         VALUES (60, 'ajp:other', {}, 0, 1, {}, {})",
+        ph(pool, 1),
+        ph(pool, 2),
+        ph(pool, 3)
+    );
+    let now = SqlValue::DateTime(Utc::now());
+    exec(
+        pool,
+        &sql,
+        vec![SqlValue::Json(serde_json::json!({})), now.clone(), now],
+    )
+    .await;
+    let r = post(&app(pool), &format!("{PAGE}/{d}/retry")).await;
+    assert!(
+        r.location.contains("_notice=job_id_taken"),
+        "{}",
+        r.location
+    );
+}
+
+/// Two very old dead rows of one job id: a delete takes one of them.
+async fn a_delete_without_an_enqueue_time_takes_one_row(pool: &Pool) {
+    for _ in 0..2 {
+        dead(
+            pool,
+            DeadRow {
+                job_id: 77,
+                created: None,
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+    let r = post(&app(pool), &format!("{PAGE}/77/delete")).await;
+    assert!(r.location.contains("_notice=deleted"), "{}", r.location);
+    assert_eq!(count(pool, "rustango_jobs_failed", "").await, 1);
 }
 
 /// A job that died runs again under its own id: the attempt keeps rising,
@@ -518,8 +593,6 @@ async fn retry_keeps_the_job_id_and_the_budget(pool: &Pool) {
         wait_until(|| !RUNS.lock().unwrap().is_empty()).await,
         "never ran"
     );
-    let buried = wait_until(|| true).await;
-    let _ = buried;
     let start = Instant::now();
     while count(pool, "rustango_jobs_failed", "").await == 0
         && start.elapsed() < Duration::from_secs(10)
@@ -589,7 +662,7 @@ async fn retry_refusals_keep_the_dead_row(pool: &Pool) {
     if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
         // The id is above what the sequence handed out.
         assert!(
-            r.location.contains("_notice=job_id_taken"),
+            r.location.contains("_notice=job_id_ahead"),
             "{}",
             r.location
         );
@@ -825,6 +898,64 @@ async fn issued_up_to(pool: &Pool, id: i64) {
     }
 }
 
+/// The live table lost `context`: a dead row holding one waits for `migrate`.
+async fn drop_live_context(pool: &Pool) -> String {
+    let d = dead(pool, DeadRow::default()).await;
+    exec(
+        pool,
+        "UPDATE rustango_jobs_failed SET context = '{\"a\": 1}'",
+        vec![],
+    )
+    .await;
+    exec(
+        pool,
+        "ALTER TABLE rustango_jobs DROP COLUMN context",
+        vec![],
+    )
+    .await;
+    d
+}
+
+/// A dead row with a value the live table cannot hold is refused and kept.
+async fn a_row_needing_a_missing_column_waits_for_migrate(pool: &Pool) {
+    let d = drop_live_context(pool).await;
+    issued_up_to(pool, 100).await;
+    let r = post(&app(pool), &format!("{PAGE}/{d}/retry")).await;
+    assert!(r.location.contains("_notice=job_migrate"), "{}", r.location);
+    assert_eq!(count(pool, "rustango_jobs_failed", "").await, 1);
+}
+
+/// Purged while the retry waits for its lock: the job is gone, not stranded.
+async fn a_purge_under_a_stranded_retry_says_gone(pool: &Pool) {
+    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+        return; // No row locks to wait on.
+    }
+    let d = drop_live_context(pool).await;
+    let holder = pool.clone();
+    let purge = tokio::spawn(async move {
+        rustango::sql::atomic(&holder, |tx| {
+            Box::pin(async move {
+                let mut tx = tx.lock().await?;
+                let _: Vec<(i64,)> = rustango::sql::raw_query_tx(
+                    "SELECT id FROM rustango_jobs_failed FOR UPDATE",
+                    vec![],
+                    &mut tx,
+                )
+                .await?;
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                rustango::sql::raw_execute_tx("DELETE FROM rustango_jobs_failed", vec![], &mut tx)
+                    .await?;
+                Ok(())
+            })
+        })
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let r = post(&app(pool), &format!("{PAGE}/{d}/retry")).await;
+    purge.await.unwrap().expect("purge");
+    assert!(r.location.contains("_notice=job_gone"), "{}", r.location);
+}
+
 /// Two retries at once: one moves the job, the other finds it gone.
 async fn two_retries_at_once_move_it_once(pool: &Pool) {
     let app = app(pool);
@@ -887,25 +1018,45 @@ async fn cancel_racing_a_claim_has_one_winner(pool: &Pool) {
         Ok(())
     })
     .await;
-    q.start().await;
     let app = app(pool);
-    let mut cancelled = 0;
     let before = MAIL_RUNS.load(Ordering::SeqCst);
+    let mut ids = Vec::new();
     for n in 0..50 {
         let id = q
             .enqueue(&Mail { to: format!("{n}") }, Dispatch::now())
             .await
             .unwrap()
             .id()
-            .clone();
-        let r = post(&app, &format!("{PAGE}/{}/cancel", id.as_str())).await;
+            .as_str()
+            .to_owned();
+        ids.push(id);
+    }
+    // The workers start as the 50 cancels go out.
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(ids.len() + 1));
+    let cancels = ids.iter().map(|id| {
+        let (barrier, app) = (barrier.clone(), app.clone());
+        async move {
+            barrier.wait().await;
+            post(&app, &format!("{PAGE}/{id}/cancel")).await
+        }
+    });
+    let start = async {
+        barrier.wait().await;
+        q.start().await;
+    };
+    let (replies, ()) = tokio::join!(futures_util::future::join_all(cancels), start);
+    let mut cancelled = 0;
+    for r in replies {
         if r.location.contains("_notice=job_cancelled") {
             cancelled += 1;
         } else {
+            // Claimed first: running, or already done and gone.
             assert!(
                 r.location.contains("_notice=job_started")
-                    || r.location.contains("_notice=job_gone"),
-                "{}",
+                    || r.location.contains("_notice=job_gone")
+                    || r.status == StatusCode::NOT_FOUND,
+                "{} {}",
+                r.status,
                 r.location
             );
         }
@@ -920,8 +1071,12 @@ async fn cancel_racing_a_claim_has_one_winner(pool: &Pool) {
     assert_eq!(ran() + cancelled, 50);
 }
 
-/// A retry holding its dead row does not hold up another job's burial.
+/// A retry holding its dead row does not hold up another job's burial: the
+/// retry waits inside its transaction while a worker buries a job.
 async fn a_retry_does_not_block_a_bury(pool: &Pool) {
+    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+        return; // One writer: everything waits on everything.
+    }
     let d = dead(
         pool,
         DeadRow {
@@ -930,14 +1085,42 @@ async fn a_retry_does_not_block_a_bury(pool: &Pool) {
         },
     )
     .await;
+    issued_up_to(pool, 1_000).await;
     let q = queue(pool);
     q.register_with(|_: Flaky, _| async move { Err(JobError::Fatal("no".into())) })
         .await;
     q.enqueue(&Flaky { n: 2 }, Dispatch::now()).await.unwrap();
+    // An open insert of id 900 makes the retry wait after its row lock.
+    let (release, held) = tokio::sync::oneshot::channel::<()>();
+    let (blocked, holding) = tokio::sync::oneshot::channel::<()>();
+    let sql = format!(
+        "INSERT INTO rustango_jobs (id, name, payload, attempt, max_attempts, run_at, created_at) \
+         VALUES (900, 'ajp:holder', {}, 0, 1, {}, {})",
+        ph(pool, 1),
+        ph(pool, 2),
+        ph(pool, 3)
+    );
+    let holder = pool.clone();
+    let hold = tokio::spawn(async move {
+        rustango::sql::atomic(&holder, move |tx| {
+            Box::pin(async move {
+                let mut tx = tx.lock().await?;
+                let now = SqlValue::DateTime(Utc::now());
+                let binds = vec![SqlValue::Json(serde_json::json!({})), now.clone(), now];
+                rustango::sql::raw_execute_tx(&sql, binds, &mut tx).await?;
+                let _ = blocked.send(());
+                let _ = tokio::time::timeout(Duration::from_secs(8), held).await;
+                Err::<(), _>(rustango::sql::ExecError::AtomicAborted)
+            })
+        })
+        .await
+    });
+    holding.await.unwrap();
     let app = app(pool);
+    let retry = tokio::spawn(async move { post(&app, &format!("{PAGE}/{d}/retry")).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
     let start = Instant::now();
     q.start().await;
-    let r = post(&app, &format!("{PAGE}/{d}/retry")).await;
     while count(
         pool,
         "rustango_jobs_failed",
@@ -949,13 +1132,91 @@ async fn a_retry_does_not_block_a_bury(pool: &Pool) {
         assert!(start.elapsed() < Duration::from_secs(5), "bury waited");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    assert!(!retry.is_finished(), "the retry did not wait");
+    let _ = release.send(());
+    let _ = hold.await.unwrap();
+    let r = retry.await.unwrap();
     q.shutdown().await;
+    assert!(r.location.contains("_notice=job_retried"), "{}", r.location);
+}
+
+/// PostgreSQL: an index a crashed concurrent build left invalid is built
+/// again, on an empty table and on one with rows.
+async fn an_invalid_index_is_built_again(pool: &Pool) {
+    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+        return;
+    }
+    for rows in [0, 3] {
+        for n in 0..rows {
+            dead(
+                pool,
+                DeadRow {
+                    job_id: 300 + n,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        exec(
+            pool,
+            "UPDATE pg_index SET indisvalid = false \
+             WHERE indexrelid = to_regclass('rustango_jobs_failed_job_idx')",
+            vec![],
+        )
+        .await;
+        assert!(!index_valid(pool, "rustango_jobs_failed_job_idx").await);
+        PgJobQueue::ensure_table(pool).await.unwrap();
+        assert!(
+            index_valid(pool, "rustango_jobs_failed_job_idx").await,
+            "still invalid with {rows} rows"
+        );
+    }
+}
+
+/// PostgreSQL: a boot starting while another builds an index returns only
+/// once the index is there and valid.
+async fn two_boots_build_an_index_once(pool: &Pool) {
+    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+        return;
+    }
+    exec(
+        pool,
+        "INSERT INTO rustango_jobs_failed (job_id, name, payload, attempts, error, failed_at) \
+         SELECT g, 'ajp:bulk', '{}', 1, 'x', NOW() FROM generate_series(1, 1000000) g",
+        vec![],
+    )
+    .await;
+    exec(pool, "DROP INDEX rustango_jobs_failed_job_idx", vec![]).await;
+    let boot = || async {
+        PgJobQueue::ensure_table(pool).await.unwrap();
+        index_valid(pool, "rustango_jobs_failed_job_idx").await
+    };
+    let late = async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        boot().await
+    };
+    let (a, b) = tokio::join!(boot(), late);
     assert!(
-        r.location.contains("_notice=job_retried")
-            || pool.dialect().kind() == rustango::sql::DialectKind::Postgres,
-        "{}",
-        r.location
+        a && b,
+        "a boot returned before the index was valid: {a} {b}"
     );
+    let n: Vec<(i64,)> = rustango::sql::raw_query_pool(
+        "SELECT COUNT(*) FROM pg_indexes WHERE indexname = 'rustango_jobs_failed_job_idx'",
+        vec![],
+        pool,
+    )
+    .await
+    .unwrap();
+    assert_eq!(n, [(1,)]);
+}
+
+/// The index exists and PostgreSQL may use it.
+async fn index_valid(pool: &Pool, name: &str) -> bool {
+    let sql = format!("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('{name}')");
+    let rows: Vec<(bool,)> = rustango::sql::raw_query_pool(&sql, vec![], pool)
+        .await
+        .unwrap();
+    rows.first().is_some_and(|r| r.0)
 }
 
 tri_dialect_test! {
@@ -976,9 +1237,15 @@ tri_dialect_test! {
         a_filter_searches_a_window,
         no_job_tables_is_a_notice,
         two_retries_at_once_move_it_once,
+        a_row_needing_a_missing_column_waits_for_migrate,
+        a_purge_under_a_stranded_retry_says_gone,
         retry_racing_a_purge_ends_one_way,
         cancel_racing_a_claim_has_one_winner,
         a_retry_does_not_block_a_bury,
+        a_delete_without_an_enqueue_time_takes_one_row,
+        a_clashing_id_is_not_called_a_unique_key,
+        an_invalid_index_is_built_again,
+        two_boots_build_an_index_once,
     ],
 }
 
