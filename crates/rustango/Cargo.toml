@@ -711,6 +711,8 @@ libc = { workspace = true, optional = true }
 # re-enable postgres and make `--no-default-features` meaningless.
 # `test_utils` lets tests build a `Tenant` without a server.
 rustango       = { path = ".", default-features = false, features = ["testkit", "test_utils"] }
+# Unit tests make random secrets (`testkit::secrets`) in every feature set.
+rand           = { workspace = true }
 # `test-util` pauses the clock for timeout tests.
 tokio          = { workspace = true, features = ["test-util"] }
 chrono         = { workspace = true }

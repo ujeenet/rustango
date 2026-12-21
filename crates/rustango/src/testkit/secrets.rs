@@ -37,7 +37,12 @@ pub fn key(label: &str) -> [u8; 32] {
 pub fn password(label: &str) -> String {
     static PASSWORDS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
     kept(&PASSWORDS, label, || loop {
-        let password = crate::crypto::random::random_alphanum(24);
+        use rand::Rng as _;
+        let password: String = rand::rngs::OsRng
+            .sample_iter(rand::distributions::Alphanumeric)
+            .take(24)
+            .map(char::from)
+            .collect();
         let has = |class: fn(&u8) -> bool| password.bytes().any(|b| class(&b));
         if has(u8::is_ascii_uppercase) && has(u8::is_ascii_lowercase) && has(u8::is_ascii_digit) {
             return password;
