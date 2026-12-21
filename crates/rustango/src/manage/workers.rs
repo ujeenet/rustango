@@ -38,6 +38,10 @@ pub enum WorkersError {
         "run-workers: cannot tell whether the shared cache is in the registry's database: {0}"
     )]
     CacheUnknown(String),
+    /// The registry holds an event bus's table, or that could not be read.
+    #[cfg(feature = "sse")]
+    #[error("run-workers: {0}")]
+    Events(#[from] crate::http::sse::BusError),
 }
 
 /// Refuse a shared `DatabaseCache` in the registry's database: workers use only

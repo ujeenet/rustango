@@ -26,14 +26,14 @@ const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Where a table is: its server, database and, on Postgres, schema. Two pools
 /// with other logins or host names still compare equal.
-#[cfg(all(feature = "cache", feature = "manage"))]
+#[cfg(all(any(feature = "cache", feature = "sse"), feature = "manage"))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TablePlace {
     db: DbIdentity,
     schema: Option<String>,
 }
 
-#[cfg(all(feature = "cache", feature = "manage"))]
+#[cfg(all(any(feature = "cache", feature = "sse"), feature = "manage"))]
 impl TablePlace {
     /// The place of a table `pool` creates, `schema`-qualified (a database on
     /// MySQL) or not. `Ok(None)` for an in-memory SQLite database.

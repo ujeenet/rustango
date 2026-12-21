@@ -245,7 +245,7 @@ A `KeyedEventBus` lives in one process. `ClusterEventBus<K, T>` is the same bus
 for all of them: a worker, or another pod, publishes and your open streams get
 it. It carries events in one of two ways:
 
-| | `connect` | `table` |
+| | `connect_postgres` | `table` |
 |---|---|---|
 | Database | PostgreSQL | any |
 | How | `LISTEN`/`NOTIFY` | rows in `rustango_events` |
@@ -254,16 +254,31 @@ it. It carries events in one of two ways:
 
 `PgEventBus` is the old name of the same type.
 
-### PostgreSQL: `connect`
+Both take an `EventChannel`. It says three things: whose events these are (an
+`EventScope`: one tenant, or the whole app), the channel's name, and the secret
+that signs them. Every process passes the same three.
+
+| `EventChannel` | Default | Meaning |
+|---|---|---|
+| `new(scope, name, &secret)` | required | The app's name in the scope and `name` are 1 to 63 bytes each |
+| `.capacity(n)` | 64 | Events one subscriber may fall behind before it gets `Recv::Resync` |
+| `.previous_secret(&old)` | none | Also read events signed with `old`, while you change the secret |
+
+`EventScope::global("shop")` is the whole app `shop`;
+`EventScope::tenant("shop", &tenant)` is one tenant in it.
+
+### PostgreSQL: `connect_postgres`
 
 ```rust
 use rustango::auth::signed_cookie::SessionSecret;
-use rustango::http::sse::ClusterEventBus;
+use rustango::http::sse::{ClusterEventBus, EventChannel, EventScope};
 
-// In every process, on the same channel name and secret:
+// The same in every process:
 let secret = SessionSecret::require_from_env()?;
+let channel =
+    EventChannel::new(EventScope::global("shop"), "notifications", &secret).capacity(100);
 let bus: ClusterEventBus<i64, Notification> =
-    ClusterEventBus::connect(&pool, "notifications", 100, &secret).await?;
+    ClusterEventBus::connect_postgres(&pool, channel).await?;
 
 let mut sub = bus.subscribe(user.id);            // web process
 bus.publish(&user.id, &notification).await?;      // any process
@@ -275,12 +290,15 @@ bus.publish(&user.id, &notification).await?;      // any process
   and not at all on a rollback.
 - A lost connection is re-opened, and every subscriber gets `Recv::Resync`.
 - `LISTEN` and `NOTIFY` need no privilege and are database-wide, so the
-  channel on the wire is an HMAC of the name and the pool's schema under
-  `secret`. SQL without the secret, such as a schema tenant's role, can
+  channel on the wire is an HMAC of the name, the scope and the pool's schema
+  under `secret`. SQL without the secret, such as a schema tenant's role, can
   neither listen in nor inject, and a bus on a schema-scoped pool only hears
   its own schema. Tenants with their own database are apart anyway.
 - Each bus keeps one connection of its pool for `LISTEN`: build one per
   process (it is `Clone`), not one per request.
+- `ClusterEventBus::connect(&pool, name, capacity, &secret)` is the older form.
+  It is deprecated and uses a channel of its own: a `connect` bus and a
+  `connect_postgres` bus do not hear each other.
 
 ### Any database: `table`
 
@@ -288,22 +306,19 @@ Think of a notice board. A publisher pins a note on it (a row in
 `rustango_events`), and each process looks at the board once a second.
 
 ```rust
-use rustango::http::sse::{ClusterEventBus, EventScope};
+use rustango::http::sse::{ClusterEventBus, EventChannel, EventScope};
 
-// One tenant's bus, on the tenant's own database. A process that holds one
-// `TenantSlug` builds it with `EventScope::tenant`; an app without tenants
-// uses `EventScope::global()`.
-let scope = EventScope::tenant(&tenant);
-let bus: ClusterEventBus<i64, Notification> =
-    ClusterEventBus::table(&pool, &scope, "shop", "orders", 100, &secret)?;
+// One tenant's bus, on the tenant's own database. `tenant` is a `TenantSlug`;
+// an app without tenants uses `EventScope::global("shop")`.
+let channel = EventChannel::new(EventScope::tenant("shop", &tenant), "orders", &secret);
+let bus: ClusterEventBus<i64, Notification> = ClusterEventBus::table(&pool, channel)?;
 
 let mut sub = bus.subscribe(user.id);
 bus.publish(&user.id, &notification).await?;
 ```
 
-`"shop"` is the app and `"orders"` the channel. Every process passes the same
-scope, app, channel and secret. Another tenant, or another app on the same
-database, never gets the events.
+`"shop"` is the app and `"orders"` the channel. Another tenant, or another app
+on the same database, never gets the events.
 
 - `migrate` creates the table: in the single database, or in every tenant.
   An app that never runs `migrate` runs `manage createeventstable`, or calls
@@ -315,28 +330,35 @@ database, never gets the events.
 - Inside an `atomic` block the row commits with the block. A block that commits
   late is still delivered: the poller remembers the ids it did not see and asks
   for them for ten minutes. So events can arrive out of order.
-- You get `Recv::Resync` when more than 1000 events came in one second, or when
-  the database was away for more than five minutes.
-- Rows are deleted after ten minutes, by the pollers.
+- You get `Recv::Resync` when more than 1000 events came in one second (and once
+  more five seconds later, for blocks that were still open), when the process
+  or the database was away for more than five minutes, when the table was not
+  there at the first `subscribe`, or when it was made anew.
+- Rows are deleted after ten minutes: by the pollers, and by a publisher about
+  once a minute, in the background, so the table stays small when nobody
+  listens. All times are the database's, so a wrong clock on a pod does no harm.
+- `run-workers` never writes the registry. A bus on the registry's database
+  stops it at start, and one made later gets `BusError::InRegistry`. Give the
+  bus a tenant's pool.
 - Each row is signed with `secret`, so a row written by plain SQL is dropped.
-  To change the secret, deploy it with `.previous_secret(&old)`: both are then
+  To change the secret, add `.previous_secret(&old)` to the channel: both are then
   read. A process still on the old secret alone misses events sent with the new
   one until it is updated. Remove the old one once every process has the new one.
 - The signature hides nothing. Whoever can read the table can read the events:
   send ids, not secrets.
 
-The numbers above are fixed. `capacity` (100 in the example) is yours: how many
-events one subscriber may fall behind before it gets `Recv::Resync`.
+The numbers above are fixed; `capacity` is yours.
 
 What can go wrong, as `BusError`:
 
 | Error | When | What to do |
 |---|---|---|
-| `NotPostgres` | `connect` on MySQL or SQLite | Use `table` |
-| `Channel` | An empty channel name, or one over 63 bytes | Pick a shorter name |
+| `NotPostgres` | `connect_postgres` on MySQL or SQLite | Use `table` |
+| `Channel` | A channel or app name that is empty, over 63 bytes or has a NUL | Pick another name |
 | `TooLarge` | An event over 7999 bytes, on both transports | Send an id |
 | `Encode` | The event does not turn into JSON | Fix its `Serialize` |
 | `Db` | The query failed, for example because `rustango_events` is missing | Run `migrate` or `manage createeventstable` |
+| `InRegistry` | `run-workers`, with a bus on the tenant registry's database | Use the tenant's pool |
 
 ## Auth & tenancy
 
@@ -361,7 +383,7 @@ authenticated, per-agent SSE channel is built on this same `sse` foundation.
 and lock-light, but it only reaches clients connected to *this* process. Running
 multiple app instances behind a load balancer? A client connected to node A
 won't see an event sent on node B. Use a
-[`ClusterEventBus`](#across-processes): `connect` on PostgreSQL, `table` on any
+[`ClusterEventBus`](#across-processes): `connect_postgres` on PostgreSQL, `table` on any
 database. Single-node (the common case) needs none of this.
 
 Also size `EventBus::new(capacity)` for your burst rate: it's the per-subscriber

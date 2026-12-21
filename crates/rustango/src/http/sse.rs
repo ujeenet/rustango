@@ -259,7 +259,11 @@ where
 // ------------------------------------------------------------------ across processes
 
 mod cluster;
-pub use cluster::{ensure_events_table, BusError, ClusterEventBus, EventScope, PgEventBus};
+#[cfg(all(feature = "manage", feature = "tenancy"))]
+pub(crate) use cluster::forbid_registry;
+pub use cluster::{
+    ensure_events_table, BusError, ClusterEventBus, EventChannel, EventScope, PgEventBus,
+};
 
 #[cfg(test)]
 mod tests {

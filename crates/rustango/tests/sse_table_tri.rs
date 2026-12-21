@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use rustango::auth::signed_cookie::SessionSecret;
 use rustango::core::SqlValue;
-use rustango::http::sse::{ClusterEventBus, EventScope, Recv, Subscription};
-use rustango::sql::{atomic, DialectKind, ExecError, Pool};
+use rustango::http::sse::{ClusterEventBus, EventChannel, EventScope, Recv, Subscription};
+use rustango::sql::{atomic, raw_execute_pool, raw_query_pool, DialectKind, ExecError, Pool};
 use rustango::tenancy::TenantDb;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango::two_tenants_test;
@@ -22,9 +22,43 @@ fn secret(b: u8) -> SessionSecret {
 
 async fn bus<DB: TenantDb>(tt: &TwoTenants<DB>, side: Side, app: &str, key: u8) -> (Pool, Bus) {
     let pool = tt.pool(side).await.unwrap();
-    let scope = EventScope::tenant(&tt.tenant_slug(side));
-    let bus = Bus::table(&pool, &scope, app, "orders", 16, &secret(key)).unwrap();
+    let bus = Bus::table(&pool, orders(tt, side, app, key)).unwrap();
     (pool, bus)
+}
+
+fn orders<DB: TenantDb>(tt: &TwoTenants<DB>, side: Side, app: &str, key: u8) -> EventChannel {
+    let scope = EventScope::tenant(app, &tt.tenant_slug(side));
+    EventChannel::new(scope, "orders", &secret(key)).capacity(16)
+}
+
+async fn run(pool: &Pool, sql: &str) {
+    raw_execute_pool(sql, vec![], pool).await.unwrap();
+}
+
+async fn count(pool: &Pool) -> i64 {
+    let sql = "SELECT COUNT(*) FROM rustango_events";
+    let rows: Vec<(i64,)> = raw_query_pool(sql, vec![], pool).await.unwrap();
+    rows[0].0
+}
+
+/// `n` rows of a channel nobody reads, written `ago` seconds ago.
+async fn fill(pool: &Pool, n: usize, ago: u32) {
+    let at = pool.dialect().utc_now_plus_secs_sql(&format!("-{ago}"));
+    let row = format!("('nobody', '{{}}', 'x', {at})");
+    let rows = vec![row; n].join(", ");
+    run(pool, &format!("INSERT INTO rustango_events (channel, payload, mac, created_at) VALUES {rows}")).await;
+}
+
+/// Wait until the table holds `n` rows; the rows left after `secs`.
+async fn shrinks_to(pool: &Pool, n: i64, secs: u64) -> i64 {
+    let until = tokio::time::Instant::now() + Duration::from_secs(secs);
+    loop {
+        let left = count(pool).await;
+        if left <= n || tokio::time::Instant::now() > until {
+            return left;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }
 
 /// The next event within `secs`, or `None`.
@@ -131,8 +165,9 @@ async fn other_apps_and_forged_rows_get_nothing<DB: TenantDb>(tt: &TwoTenants<DB
 /// While the secret rotates, a bus on the new one still reads the old.
 async fn a_previous_secret_is_still_read<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let (_, old) = bus(tt, Side::A, "app", 1).await;
-    let (_, new) = bus(tt, Side::A, "app", 2).await;
-    let new = new.previous_secret(&secret(1));
+    let pool = tt.pool(Side::A).await.unwrap();
+    let both = orders(tt, Side::A, "app", 2).previous_secret(&secret(1));
+    let new = Bus::table(&pool, both).unwrap();
     let mut sub = new.subscribe(4);
     settle().await;
     old.publish(&4, &"from-old".to_owned()).await.unwrap();
@@ -158,8 +193,112 @@ async fn a_rollback_sends_nothing<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert_eq!(next(&mut sub, 2).await, None);
 }
 
+/// A poller works off a backlog of old rows at once; the fresh ones stay.
+async fn a_poller_purges_a_backlog<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let (pool, bus) = bus(tt, Side::A, "app", 1).await;
+    fill(&pool, 5000, 3600).await;
+    fill(&pool, 3, 60).await;
+    let _sub = bus.subscribe(1);
+    assert_eq!(shrinks_to(&pool, 3, 15).await, 3);
+}
+
+/// With no subscriber anywhere a publish purges, after its commit.
+async fn a_publish_purges_too<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let (pool, bus) = bus(tt, Side::A, "app", 1).await;
+    fill(&pool, 5000, 3600).await;
+    let inner = bus.clone();
+    let probe = pool.clone();
+    let r: Result<(), ExecError> = atomic(&pool, |_tx| {
+        Box::pin(async move {
+            inner.publish(&1, &"x".to_owned()).await.expect("publish");
+            assert_eq!(count(&probe).await, 5001, "purged inside the block");
+            Ok(())
+        })
+    })
+    .await;
+    r.unwrap();
+    assert_eq!(shrinks_to(&pool, 1, 15).await, 1);
+}
+
+/// Over 1000 rows in one poll: a resync, and a second one for blocks that
+/// commit after it.
+async fn a_flood_resyncs_twice<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let (pool, bus) = bus(tt, Side::A, "app", 1).await;
+    let mut sub = bus.subscribe(1);
+    settle().await;
+    fill(&pool, 1100, 0).await;
+    assert_eq!(next(&mut sub, 5).await, Some(Recv::Resync));
+    assert_eq!(next(&mut sub, 10).await, Some(Recv::Resync), "late commits");
+    assert_eq!(next(&mut sub, 3).await, None, "and no more");
+    bus.publish(&1, &"after".to_owned()).await.unwrap();
+    assert_eq!(next(&mut sub, 5).await, event("after"));
+}
+
+/// A poller that finds no table says so once it is there.
+async fn an_outage_ends_with_a_resync<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let (_, bus) = bus(tt, Side::A, "app", 1).await;
+    // A schema tenant's own login does not own the table.
+    let ddl = tt.pools().ddl_pool(tt.org(Side::A)).await.unwrap();
+    run(&ddl, "ALTER TABLE rustango_events RENAME TO events_away").await;
+    let mut sub = bus.subscribe(1);
+    settle().await;
+    run(&ddl, "ALTER TABLE events_away RENAME TO rustango_events").await;
+    assert_eq!(next(&mut sub, 5).await, Some(Recv::Resync));
+    bus.publish(&1, &"back".to_owned()).await.unwrap();
+    assert_eq!(next(&mut sub, 5).await, event("back"));
+}
+
+/// A row read before its MAC is written is asked for again.
+async fn an_unsigned_row_is_asked_for_again<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let (pool, bus) = bus(tt, Side::A, "app", 1).await;
+    let mut sub = bus.subscribe(1);
+    settle().await;
+    let (inner, own) = (bus.clone(), pool.clone());
+    let mac = Arc::new(std::sync::Mutex::new(String::new()));
+    let out = Arc::clone(&mac);
+    let r: Result<(), ExecError> = atomic(&pool, |_tx| {
+        Box::pin(async move {
+            inner.publish(&1, &"signed late".to_owned()).await.expect("publish");
+            let sql = "SELECT mac FROM rustango_events";
+            let rows: Vec<(String,)> = raw_query_pool(sql, vec![], &own).await.unwrap();
+            *out.lock().unwrap() = rows[0].0.clone();
+            run(&own, "UPDATE rustango_events SET mac = ''").await;
+            Ok(())
+        })
+    })
+    .await;
+    r.unwrap();
+    assert_eq!(next(&mut sub, 3).await, None, "delivered unsigned");
+    let mac = mac.lock().unwrap().clone();
+    run(&pool, &format!("UPDATE rustango_events SET mac = '{mac}'")).await;
+    assert_eq!(next(&mut sub, 5).await, event("signed late"));
+}
+
+/// The MAC covers the id: a good row copied to another id is not an event.
+async fn a_copied_row_is_refused<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let (pool, bus) = bus(tt, Side::A, "app", 1).await;
+    let mut sub = bus.subscribe(1);
+    settle().await;
+    bus.publish(&1, &"once".to_owned()).await.unwrap();
+    assert_eq!(next(&mut sub, 5).await, event("once"));
+    run(
+        &pool,
+        "INSERT INTO rustango_events (channel, payload, mac, created_at) \
+         SELECT channel, payload, mac, created_at FROM rustango_events",
+    )
+    .await;
+    assert_eq!(count(&pool).await, 2);
+    assert_eq!(next(&mut sub, 3).await, None, "a replay got through");
+}
+
 two_tenants_test! {
     scenarios: [
+        a_poller_purges_a_backlog,
+        a_publish_purges_too,
+        a_flood_resyncs_twice,
+        an_outage_ends_with_a_resync,
+        an_unsigned_row_is_asked_for_again,
+        a_copied_row_is_refused,
         events_reach_every_bus_of_the_tenant,
         a_late_commit_is_still_delivered,
         other_apps_and_forged_rows_get_nothing,

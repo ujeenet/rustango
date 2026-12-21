@@ -12,7 +12,7 @@ use crate::auth::signed_cookie::SessionSecret;
 use crate::sql::Pool;
 
 mod table;
-pub use table::{ensure_events_table, EventScope};
+pub use table::ensure_events_table;
 
 /// The largest payload, in bytes: PostgreSQL's `NOTIFY` limit, for both transports.
 const MAX_PAYLOAD: usize = 7999;
@@ -21,9 +21,10 @@ const MAX_PAYLOAD: usize = 7999;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum BusError {
-    #[error("ClusterEventBus::connect needs a PostgreSQL pool; use `table`")]
+    #[error("`connect_postgres` needs a PostgreSQL pool; use `table`")]
     NotPostgres,
-    #[error("invalid channel `{0}`: 1 to 63 bytes")]
+    /// A bad channel or app name.
+    #[error("invalid name `{0}`: 1 to 63 bytes, no NUL")]
     Channel(String),
     #[error("event of {0} bytes is over the {MAX_PAYLOAD}-byte limit")]
     TooLarge(usize),
@@ -31,6 +32,96 @@ pub enum BusError {
     Encode(String),
     #[error("database: {0}")]
     Db(String),
+    /// `run-workers` writes the tenants' databases only.
+    #[error("`rustango_events` in the tenant registry: workers use only the tenants' databases")]
+    InRegistry,
+}
+
+/// Whose events a bus carries: one tenant's or the whole app's, and which
+/// app's. It goes into the wire channel and the MAC, so two scopes never meet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventScope {
+    whose: String,
+    app: String,
+}
+
+impl EventScope {
+    /// Events of the whole app `app`.
+    #[must_use]
+    pub fn global(app: &str) -> Self {
+        Self {
+            whose: "global".to_owned(),
+            app: app.to_owned(),
+        }
+    }
+
+    /// Events of one tenant in `app`: the namespace holds the org id, so a
+    /// reused slug is a new scope.
+    #[cfg(feature = "tenancy")]
+    #[must_use]
+    pub fn tenant(app: &str, tenant: &crate::core::tenant::TenantSlug) -> Self {
+        Self {
+            whose: format!("tenant:{}", tenant.namespace()),
+            app: app.to_owned(),
+        }
+    }
+}
+
+/// What a [`ClusterEventBus`] listens to and signs with. Every process passes
+/// the same scope, name and secret.
+///
+/// ```
+/// use rustango::auth::signed_cookie::SessionSecret;
+/// use rustango::http::sse::{EventChannel, EventScope};
+/// let secret = SessionSecret::from_bytes(vec![7; 32]);
+/// let orders = EventChannel::new(EventScope::global("shop"), "orders", &secret).capacity(100);
+/// # drop(orders);
+/// ```
+#[derive(Clone)]
+#[must_use]
+pub struct EventChannel {
+    scope: EventScope,
+    name: String,
+    capacity: usize,
+    secret: SessionSecret,
+    previous: Option<SessionSecret>,
+}
+
+impl EventChannel {
+    /// Channel `name` of `scope`, with room for 64 waiting events per key.
+    pub fn new(scope: EventScope, name: impl Into<String>, secret: &SessionSecret) -> Self {
+        Self {
+            scope,
+            name: name.into(),
+            capacity: 64,
+            secret: secret.clone(),
+            previous: None,
+        }
+    }
+
+    /// Events a slow subscriber may fall behind before it gets
+    /// [`Recv::Resync`](super::Recv::Resync).
+    pub fn capacity(mut self, events: usize) -> Self {
+        self.capacity = events;
+        self
+    }
+
+    /// Also read events sent under `previous`, while every process moves to a
+    /// new secret.
+    pub fn previous_secret(mut self, previous: &SessionSecret) -> Self {
+        self.previous = Some(previous.clone());
+        self
+    }
+
+    /// The scope as it goes into the wire channel, on `transport`.
+    fn scope_on(&self, transport: &str) -> Result<String, BusError> {
+        check_name(&self.name)?;
+        check_name(&self.scope.app)?;
+        Ok(format!(
+            "{transport}\0{}\0{}",
+            self.scope.whose, self.scope.app
+        ))
+    }
 }
 
 fn db(e: crate::sql::ExecError) -> BusError {
@@ -43,7 +134,7 @@ fn db(e: crate::sql::ExecError) -> BusError {
 ///
 /// Two transports:
 ///
-/// - [`Self::connect`]: PostgreSQL `LISTEN`/`NOTIFY`. Inside an `atomic`
+/// - [`Self::connect_postgres`]: PostgreSQL `LISTEN`/`NOTIFY`. Inside an `atomic`
 ///   block an event is sent at the commit. After a lost connection every
 ///   subscriber gets [`Recv::Resync`](super::Recv::Resync).
 /// - [`Self::table`]: rows in `rustango_events`, on any database, polled
@@ -125,9 +216,9 @@ fn wire_channel(secret: &SessionSecret, scope: &str, name: &str) -> String {
     format!("rgo_ev_{}", &crate::hex::hex_encode(&mac)[..40])
 }
 
-fn check_channel(channel: &str) -> Result<(), BusError> {
-    if channel.is_empty() || channel.len() > 63 {
-        return Err(BusError::Channel(channel.to_owned()));
+fn check_name(name: &str) -> Result<(), BusError> {
+    if name.is_empty() || name.len() > 63 || name.contains('\0') {
+        return Err(BusError::Channel(name.to_owned()));
     }
     Ok(())
 }
@@ -153,80 +244,89 @@ where
     K: Serialize + DeserializeOwned + Eq + Hash + Clone + Send + Sync + 'static,
     T: Serialize + DeserializeOwned + Clone + Send + 'static,
 {
-    /// `LISTEN` on `channel` and start delivering. `capacity` is each
-    /// key's buffer, as for [`KeyedEventBus::new`]. Every process passes
-    /// the same `secret`; buses on different secrets never meet.
+    /// A bus over PostgreSQL's `LISTEN`/`NOTIFY`, delivering from now on. It
+    /// keeps one connection open. On another database use [`Self::table`].
     ///
     /// # Errors
     /// [`BusError::NotPostgres`], [`BusError::Channel`], or the
     /// connection failing.
     #[cfg(feature = "postgres")]
+    pub async fn connect_postgres(pool: &Pool, channel: EventChannel) -> Result<Self, BusError> {
+        let pg = pool.as_postgres().ok_or(BusError::NotPostgres)?;
+        let scope = channel.scope_on(&Pool::pg_schema_scope(pg))?;
+        let wire = |secret| wire_channel(secret, &scope, &channel.name);
+        let mut wires = vec![wire(&channel.secret)];
+        wires.extend(channel.previous.as_ref().map(wire));
+        Self::listen_to(pool, wires, channel.capacity).await
+    }
+
+    /// The first form of [`Self::connect_postgres`], on its own channel: the
+    /// two do not hear each other.
+    ///
+    /// # Errors
+    /// As [`Self::connect_postgres`].
+    #[cfg(feature = "postgres")]
+    #[deprecated(since = "0.98.0", note = "use `connect_postgres` with an `EventChannel`")]
     pub async fn connect(
         pool: &Pool,
         channel: &str,
         capacity: usize,
         secret: &SessionSecret,
     ) -> Result<Self, BusError> {
+        let pg = pool.as_postgres().ok_or(BusError::NotPostgres)?;
+        check_name(channel)?;
+        let wire = wire_channel(secret, &Pool::pg_schema_scope(pg), channel);
+        Self::listen_to(pool, vec![wire], capacity).await
+    }
+
+    /// Listen on every one of `wires` and send on the first.
+    #[cfg(feature = "postgres")]
+    async fn listen_to(
+        pool: &Pool,
+        wires: Vec<String>,
+        capacity: usize,
+    ) -> Result<Self, BusError> {
         let pg = pool.as_postgres().ok_or(BusError::NotPostgres)?.clone();
-        check_channel(channel)?;
-        let wire = wire_channel(secret, &Pool::pg_schema_scope(&pg), channel);
-        let listener = listen::listen(&pg, &wire).await?;
+        let listener = listen::listen(&pg, &wires).await?;
         let local = KeyedEventBus::new(capacity);
         let (bump, resync) = watch::channel(0);
-        let feed = listen::feed::<K, T>(pg, wire.clone(), local.clone(), bump, listener);
+        let channel = wires[0].as_str().into();
+        let feed = listen::feed::<K, T>(pg, wires, local.clone(), bump, listener);
         Ok(Self {
             local,
-            channel: wire.into(),
+            channel,
             resync,
             transport: Transport::Listen(pool.clone(), Arc::new(AbortOnDrop(tokio::spawn(feed)))),
         })
     }
 
     /// A bus over the `rustango_events` table on `pool`, on any database.
-    /// `scope` and `app` go into the channel and every message's MAC, so
-    /// two tenants or two apps on one table never meet. Nothing is read
-    /// until the first [`Self::subscribe`]; `migrate` creates the table
-    /// (`manage createeventstable` without it).
+    /// Nothing is read until the first [`Self::subscribe`]; `migrate` creates
+    /// the table (`manage createeventstable` without it).
     ///
     /// # Errors
-    /// [`BusError::Channel`] for an empty name or one over 63 bytes.
-    pub fn table(
-        pool: &Pool,
-        scope: &EventScope,
-        app: &str,
-        channel: &str,
-        capacity: usize,
-        secret: &SessionSecret,
-    ) -> Result<Self, BusError> {
-        check_channel(channel)?;
-        let scope = format!("table\0{}\0{app}", scope.key());
-        let wire = wire_channel(secret, &scope, channel);
-        let local = KeyedEventBus::new(capacity);
+    /// [`BusError::Channel`] for an app or channel name that is empty or over
+    /// 63 bytes.
+    pub fn table(pool: &Pool, channel: EventChannel) -> Result<Self, BusError> {
+        let scope = channel.scope_on("table")?;
+        let wire = wire_channel(&channel.secret, &scope, &channel.name);
+        let local = KeyedEventBus::new(channel.capacity);
         let (bump, resync) = watch::channel(0);
         let route = Arc::new(table::LocalRoute {
             local: local.clone(),
             bump,
             channel: wire.clone(),
         });
-        let link = table::Link::new(pool, scope, channel, secret.clone(), route);
+        let link = table::Link::new(pool, scope, &channel.name, channel.secret, route);
+        if let Some(previous) = channel.previous {
+            link.accept_previous(previous);
+        }
         Ok(Self {
             local,
             channel: wire.into(),
             resync,
             transport: Transport::Table(link),
         })
-    }
-
-    /// Also read messages sent under `previous`, while every process moves
-    /// to a new secret. Table transport only.
-    #[must_use]
-    pub fn previous_secret(self, previous: &SessionSecret) -> Self {
-        match &self.transport {
-            #[cfg(feature = "postgres")]
-            Transport::Listen(..) => {}
-            Transport::Table(link) => link.accept_previous(previous.clone()),
-        }
-        self
     }
 
     /// The channel name on the wire.
@@ -242,7 +342,18 @@ where
     /// # Errors
     /// [`BusError::TooLarge`] past 7999 bytes, or the database failing.
     pub async fn publish(&self, key: &K, event: &T) -> Result<(), BusError> {
-        self.send(&encode(key, event)?).await.map_err(db)
+        let payload = encode(key, event)?;
+        self.allowed().await?;
+        self.send(&payload).await.map_err(db)
+    }
+
+    /// A worker's table must not be the registry's.
+    async fn allowed(&self) -> Result<(), BusError> {
+        match &self.transport {
+            #[cfg(feature = "postgres")]
+            Transport::Listen(..) => Ok(()),
+            Transport::Table(link) => refuse_registry(link.pool()).await,
+        }
     }
 
     /// [`Self::publish`] that keeps the driver's error, for an `atomic`
@@ -253,8 +364,10 @@ where
         key: &K,
         event: &T,
     ) -> Result<(), crate::sql::ExecError> {
-        let payload = encode(key, event)
-            .map_err(|e| crate::sql::ExecError::Driver(sqlx::Error::Protocol(e.to_string())))?;
+        let refused =
+            |e: BusError| crate::sql::ExecError::Driver(sqlx::Error::Protocol(e.to_string()));
+        let payload = encode(key, event).map_err(refused)?;
+        self.allowed().await.map_err(refused)?;
         self.send(&payload).await
     }
 
@@ -277,6 +390,12 @@ where
     /// Subscribe to `key`'s events from every process.
     #[must_use]
     pub fn subscribe(&self, key: K) -> Subscription<T> {
+        self.subscribe_on(None, key)
+    }
+
+    /// [`Self::subscribe`], reading the table on `pool` from now on: a bus
+    /// that outlives its first pool. `None` keeps the bus's own.
+    pub(crate) fn subscribe_on(&self, pool: Option<&Pool>, key: K) -> Subscription<T> {
         let mut sub = self.local.subscribe(key);
         let mut resync = self.resync.clone();
         resync.mark_unchanged();
@@ -284,7 +403,7 @@ where
         match &self.transport {
             #[cfg(feature = "postgres")]
             Transport::Listen(..) => {}
-            Transport::Table(link) => link.listen(),
+            Transport::Table(link) => link.listen(pool.unwrap_or(link.pool())),
         }
         sub
     }
@@ -294,6 +413,66 @@ where
     pub fn receiver_count(&self, key: &K) -> usize {
         self.local.receiver_count(key)
     }
+}
+
+/// The registry of a `run-workers` process, which workers never write.
+#[cfg(all(feature = "manage", feature = "tenancy"))]
+mod registry {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock, PoisonError};
+
+    use super::{table, BusError};
+    use crate::sql::Pool;
+    use crate::tenancy::db_identity::TablePlace;
+
+    static REGISTRY: OnceLock<TablePlace> = OnceLock::new();
+    /// Tables already compared, by [`Pool::scope_key`].
+    static CHECKED: Mutex<Option<HashMap<u64, bool>>> = Mutex::new(None);
+
+    /// Refuse the events table in `registry` for the rest of this process, and
+    /// say which bus, if any, is on it already.
+    pub(crate) async fn forbid(registry: &Pool) -> Result<(), BusError> {
+        let place = TablePlace::of(registry, None).await.map_err(BusError::Db)?;
+        // `None`: an in-memory SQLite registry, which no other pool reaches.
+        let Some(place) = place else { return Ok(()) };
+        let _ = REGISTRY.set(place);
+        for pool in table::tables() {
+            refuse(&pool).await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn refuse(pool: &Pool) -> Result<(), BusError> {
+        let Some(registry) = REGISTRY.get() else {
+            return Ok(());
+        };
+        let key = pool.scope_key();
+        let checked = || CHECKED.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = checked().get_or_insert_default().get(&key).copied();
+        let same = match known {
+            Some(same) => same,
+            None => {
+                let place = TablePlace::of(pool, None).await.map_err(BusError::Db)?;
+                let same = place.as_ref() == Some(registry);
+                checked().get_or_insert_default().insert(key, same);
+                same
+            }
+        };
+        if same {
+            return Err(BusError::InRegistry);
+        }
+        Ok(())
+    }
+}
+#[cfg(all(feature = "manage", feature = "tenancy"))]
+pub(crate) use registry::forbid as forbid_registry;
+#[cfg(all(feature = "manage", feature = "tenancy"))]
+use registry::refuse as refuse_registry;
+
+#[cfg(not(all(feature = "manage", feature = "tenancy")))]
+#[allow(clippy::unused_async)]
+async fn refuse_registry(_: &Pool) -> Result<(), BusError> {
+    Ok(())
 }
 
 #[cfg(feature = "postgres")]
@@ -309,7 +488,7 @@ mod listen {
 
     pub(super) async fn listen(
         pg: &crate::sql::PgPool,
-        channel: &str,
+        channels: &[String],
     ) -> Result<PgListener, BusError> {
         // A listener keeps its own connection, on the pool's options and hook.
         let own = crate::sql::pg_listener_pool(pg);
@@ -317,7 +496,7 @@ mod listen {
             .await
             .map_err(|e| BusError::Db(e.to_string()))?;
         listener
-            .listen(channel)
+            .listen_all(channels.iter().map(String::as_str))
             .await
             .map_err(|e| BusError::Db(e.to_string()))?;
         Ok(listener)
@@ -327,7 +506,7 @@ mod listen {
     /// re-opened, then every subscriber is told to resync.
     pub(super) async fn feed<K, T>(
         pg: crate::sql::PgPool,
-        channel: String,
+        channels: Vec<String>,
         local: KeyedEventBus<K, T>,
         bump: watch::Sender<u64>,
         mut listener: PgListener,
@@ -335,14 +514,15 @@ mod listen {
         K: DeserializeOwned + Eq + Hash + Clone + Send + Sync + 'static,
         T: DeserializeOwned + Clone + Send + 'static,
     {
+        let channel = channels[0].as_str();
         loop {
             match listener.try_recv().await {
-                Ok(Some(note)) => super::deliver(&local, &channel, note.payload()),
+                Ok(Some(note)) => super::deliver(&local, note.channel(), note.payload()),
                 Ok(None) | Err(_) => {
                     tracing::warn!(target: "rustango::sse::pg", channel, "event bus connection lost; reconnecting");
                     let mut wait = Duration::from_millis(100);
                     listener = loop {
-                        match listen(&pg, &channel).await {
+                        match listen(&pg, &channels).await {
                             Ok(l) => break l,
                             Err(e) => {
                                 tracing::warn!(target: "rustango::sse::pg", channel, error = %e, "event bus reconnect failed");
@@ -375,13 +555,47 @@ mod tests {
         SessionSecret::from_bytes(vec![b; 32])
     }
 
+    fn channel(name: &str) -> EventChannel {
+        EventChannel::new(EventScope::global("app"), name, &secret(1))
+    }
+
+    /// Ten buses on one table share one poller, whichever pool they came with.
+    #[tokio::test]
+    async fn one_poller_for_every_bus_of_a_table() {
+        let pool = pool().await;
+        let bus =
+            |name: &str| ClusterEventBus::<i64, String>::table(&pool, channel(name)).unwrap();
+        let buses: Vec<_> = (0..10).map(|n| bus(&format!("c{n}"))).collect();
+        let _subs: Vec<_> = buses.iter().map(|b| b.subscribe(1)).collect();
+        let pollers: std::collections::HashSet<_> = buses
+            .iter()
+            .map(|b| match &b.transport {
+                Transport::Table(link) => link.poller_id(),
+                #[cfg(feature = "postgres")]
+                Transport::Listen(..) => unreachable!(),
+            })
+            .collect();
+        assert_eq!(pollers.len(), 1);
+    }
+
+    /// The app and the channel are both checked.
+    #[tokio::test]
+    async fn bad_names_are_refused() {
+        let pool = pool().await;
+        let long = "x".repeat(64);
+        for (app, name) in [("", "a"), ("a", ""), (long.as_str(), "a"), ("a\0b", "a")] {
+            let c = EventChannel::new(EventScope::global(app), name, &secret(1));
+            let e = ClusterEventBus::<i64, String>::table(&pool, c).err();
+            assert!(matches!(e, Some(BusError::Channel(_))), "{app:?} {name:?}");
+        }
+    }
+
     /// No subscriber, no poller; the last one gone, the poller stops.
     #[tokio::test]
     async fn only_a_subscribed_bus_polls() {
         let pool = pool().await;
         let bus: ClusterEventBus<i64, String> =
-            ClusterEventBus::table(&pool, &EventScope::global(), "app", "idle", 8, &secret(1))
-                .unwrap();
+            ClusterEventBus::table(&pool, channel("idle")).unwrap();
         let Transport::Table(link) = &bus.transport else {
             unreachable!()
         };
@@ -405,8 +619,8 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[test]
     fn tenant_scopes_differ() {
-        let a = EventScope::tenant(&crate::core::tenant::TenantSlug::new(1, "acme"));
-        let b = EventScope::tenant(&crate::core::tenant::TenantSlug::new(2, "acme"));
+        let a = EventScope::tenant("app", &crate::core::tenant::TenantSlug::new(1, "acme"));
+        let b = EventScope::tenant("app", &crate::core::tenant::TenantSlug::new(2, "acme"));
         assert_ne!(a, b, "a reused slug is a new scope");
     }
 }

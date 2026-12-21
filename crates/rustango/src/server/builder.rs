@@ -1717,6 +1717,10 @@ impl<DB: TenantDb> Builder<DB> {
             crate::manage::workers::refuse_registry_cache(crate::cache::shared(), &registry)
                 .await?;
         }
+        #[cfg(feature = "sse")]
+        crate::http::sse::forbid_registry(&self.pools.registry_pool())
+            .await
+            .map_err(crate::manage::workers::WorkersError::Events)?;
         if let Some((dir, fleet)) = wait {
             self.fleet = fleet;
             self.fleet.stop = Some(stop.clone());

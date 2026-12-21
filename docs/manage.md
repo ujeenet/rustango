@@ -1880,7 +1880,8 @@ On SIGTERM the server:
    in `Shutdown::cut`, such as the MCP stream ([WebSockets](websockets.md)).
 4. Waits for open connections up to `[server] shutdown_timeout_secs`
    (default 20; `server::Builder::drain_timeout` in code), then logs a warning
-   and closes the rest.
+   and closes the rest. Permits that closed streams held are freed first, for up
+   to five seconds.
 5. Stops the scheduler, the `Cli::jobs` queue and the `Cli::tenant_jobs` workers, in that order, then runs
    `Cli::on_shutdown`.
 

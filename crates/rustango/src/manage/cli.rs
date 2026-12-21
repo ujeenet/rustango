@@ -239,6 +239,9 @@ async fn run_boot_hooks(
 
 /// Run the [`Cli::on_shutdown`] hook, if one was registered.
 async fn run_shutdown_hook(hook: Option<ShutdownFn>) {
+    // What the stopped jobs held.
+    #[cfg(feature = "cache")]
+    crate::cache::distributed_lock::finish_releases().await;
     if let Some(hook) = hook {
         tracing::info!(target: "rustango::shutdown", "running shutdown hook");
         hook().await;
@@ -1665,15 +1668,6 @@ impl Cli {
                     .into(),
             );
         }
-        #[cfg(feature = "mcp")]
-        if let Some(events) = self.mcp_events.take() {
-            if !self.tenancy {
-                return Err("Cli::mcp_events writes to the tenants' databases and needs .tenancy()".into());
-            }
-            events
-                .install()
-                .map_err(|e| format!("Cli::mcp_events: {e}"))?;
-        }
         self.command_set = command::CommandSet::build(&self.commands)?;
         // The setting is the process default, so tasks the server spawns see it too.
         if let Some(t) = self.table_lock_setting()? {
@@ -1682,6 +1676,19 @@ impl Cli {
         let table_lock = crate::migrate::take_table_lock_flag(&mut args)?
             .unwrap_or_else(crate::migrate::TableLockTimeout::current);
         let verb = args.first().map_or("", String::as_str);
+        #[cfg(feature = "mcp")]
+        if let Some(events) = self.mcp_events.take() {
+            if !self.tenancy {
+                return Err("Cli::mcp_events writes to the tenants' databases and needs .tenancy()".into());
+            }
+            // Any other verb loads the secret when it first changes a grant.
+            let set = if crate::logging::is_long_running_verb(verb) {
+                events.install()
+            } else {
+                events.install_lazily()
+            };
+            set.map_err(|e| format!("Cli::mcp_events: {e}"))?;
+        }
         // A management verb's stdout is its output (`dumpdata > fx.json`),
         // so its logs go to stderr, also through `#[rustango::main]`'s subscriber.
         if !crate::logging::is_long_running_verb(verb) {

@@ -188,12 +188,14 @@ Cli::new().tenancy().mcp_events(McpEvents::new()).run().await?;
   again under its own token.
 - Each process looks once a second, only at tenants with an open stream here. A
   tenant without one costs no query.
-- Events are signed with `RUSTANGO_SESSION_SECRET`. On prod the app does not
-  start without it. While you change the secret, add
+- Events are signed with `RUSTANGO_SESSION_SECRET`. On prod `runserver` and
+  `run-workers` do not start without it. Other verbs, like `migrate`, need it
+  only when they change a grant, like `grant-skill`. While you change the secret, add
   `.previous_secret(old)`; `.secret(key)` uses another key.
-- An app without `Cli` calls `McpEvents::new().install()?` at boot. It returns
-  `false` when an earlier call already turned events on, and an error on prod
-  without a valid secret.
+- An app without `Cli` calls `McpEvents::new().install()?` at boot. It gives
+  `McpEventsError::Secret` on prod without a valid secret, and
+  `McpEventsError::AlreadyInstalled` when events are already on with other
+  secrets. The same settings twice are fine.
 - `Cli::mcp_events` without `.tenancy()` is refused at start.
 
 | `McpEvents` option | Default | Meaning |

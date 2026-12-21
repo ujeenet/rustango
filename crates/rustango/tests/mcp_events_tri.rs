@@ -13,7 +13,8 @@ use axum::Router;
 use futures_util::StreamExt as _;
 use rustango::auth::signed_cookie::SessionSecret;
 use rustango::core::tenant::TenantSlug;
-use rustango::mcp::McpEvents;
+use rustango::http::sse::{ClusterEventBus, EventChannel, EventScope};
+use rustango::mcp::{McpEvents, McpEventsError};
 use rustango::sql::{atomic, raw_query_pool, ExecError, Pool};
 use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
@@ -28,7 +29,24 @@ use tower::ServiceExt as _;
 /// Install `McpEvents` once: the setting is the process's.
 fn on() {
     let secret = SessionSecret::from_bytes(b"mcp-events-tri-secret-32-bytes!!".to_vec());
-    let _ = McpEvents::new().secret(secret).install().unwrap();
+    McpEvents::new()
+        .secret(secret)
+        .previous_secret(old_secret())
+        .install()
+        .unwrap();
+}
+
+fn old_secret() -> SessionSecret {
+    SessionSecret::from_bytes(b"mcp-events-tri-old-32-bytes!!!!!".to_vec())
+}
+
+/// The same secrets twice are fine; others are an error, not ignored.
+#[test]
+fn a_second_configuration_is_an_error() {
+    on();
+    on();
+    let other = McpEvents::new().secret(old_secret()).install();
+    assert!(matches!(other, Err(McpEventsError::AlreadyInstalled)));
 }
 
 fn app<DB: TenantDb>(tt: &TwoTenants<DB>) -> Router {
@@ -137,6 +155,21 @@ async fn changes_reach_the_agents_stream<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert_eq!(events(&b.pool).await, 0);
 }
 
+/// A process still on the old secret reaches the streams of one on the new.
+async fn the_previous_secret_is_heard<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    let a = world(tt, Side::A).await;
+    let mut mine = open(tt, Side::A, &a.token).await;
+    let scope = EventScope::tenant("mcp", &a.tenant);
+    let old: ClusterEventBus<(), serde_json::Value> = ClusterEventBus::table(
+        &a.pool,
+        EventChannel::new(scope, "list_changed", &old_secret()),
+    )
+    .unwrap();
+    let change = serde_json::json!({"agent": null, "kind": "tools"});
+    old.publish(&(), &change).await.unwrap();
+    assert_eq!(heard(&mut mine, 2500).await, ["tools"]);
+}
+
 /// Another agent of the tenant does not hear of this one's grant.
 async fn a_grant_is_for_its_agent_only<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let a = world(tt, Side::A).await;
@@ -178,6 +211,7 @@ async fn a_grant_and_its_event_are_one<DB: TenantDb>(tt: &TwoTenants<DB>) {
 two_tenants_test! {
     scenarios: [
         changes_reach_the_agents_stream,
+        the_previous_secret_is_heard,
         a_grant_is_for_its_agent_only,
         a_grant_and_its_event_are_one,
     ],

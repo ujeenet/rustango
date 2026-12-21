@@ -525,6 +525,9 @@ async fn serve_with(
             );
         }
     }
+    // The permits of the streams that just closed.
+    #[cfg(feature = "cache")]
+    crate::cache::distributed_lock::finish_releases().await;
     Ok(())
 }
 
@@ -922,6 +925,44 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(closed_by_server(&mut client).await);
+    }
+
+    /// The server returns after the release of the permit its last stream
+    /// held: cut off, the permit would stay taken until its TTL.
+    #[cfg(feature = "cache")]
+    #[tokio::test]
+    async fn a_streams_permit_is_freed_before_the_server_returns() {
+        use crate::cache::{BoxedCache, CacheScope};
+        use axum::response::sse::{Event, Sse};
+        use futures_util::StreamExt as _;
+        let cache: BoxedCache =
+            std::sync::Arc::new(crate::cache::testing::SharedMemory::default());
+        let ttl = std::time::Duration::from_secs(90);
+        let one = std::num::NonZeroU32::MIN;
+        let seats = CacheScope::global(cache).semaphore("s", one, ttl).unwrap();
+        let held = seats.clone();
+        let app = axum::Router::new().route(
+            "/events",
+            axum::routing::get(move |shutdown: Shutdown| async move {
+                let permit = held.try_acquire().await.unwrap();
+                let first = futures_util::stream::iter([Ok::<_, std::convert::Infallible>(
+                    Event::default().data("open"),
+                )]);
+                let endless = first.chain(futures_util::stream::pending()).map(move |e| {
+                    let _ = &permit;
+                    e
+                });
+                Sse::new(shutdown.cut(endless))
+            }),
+        );
+        let (addr, stop, server) = spawn_drained(app, std::time::Duration::from_secs(60)).await;
+        let client = tokio::spawn(async move { get(addr, "/events").await });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(seats.try_acquire().await.is_err(), "the stream holds it");
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+        assert!(seats.try_acquire().await.is_ok(), "still held after the server");
+        drop(client);
     }
 
     /// A WebSocket gets Close 1001 at the stop signal, and the drain waits for it.

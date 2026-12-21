@@ -741,6 +741,36 @@ fn cache_table(prefix: &str) -> String {
     format!("{prefix}_{n}")
 }
 
+/// `createeventstable` makes the table a bus publishes to, and may run twice.
+#[cfg(feature = "sse")]
+async fn createeventstable_makes_the_table(pool: &Pool) {
+    use rustango::http::sse::{ClusterEventBus, EventChannel, EventScope};
+    let _ = rustango::sql::raw_execute_pool("DROP TABLE rustango_events", Vec::new(), pool).await;
+    let secret = rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![1; 32]);
+    let channel = EventChannel::new(EventScope::global("app"), "made", &secret);
+    let bus: ClusterEventBus<i64, String> = ClusterEventBus::table(pool, channel).unwrap();
+    let e = bus.publish(&1, &"x".to_owned()).await.unwrap_err();
+    assert!(matches!(e, rustango::http::sse::BusError::Db(_)), "{e}");
+    let dir = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        rustango::manage::migrate::run_with_writer(
+            pool,
+            dir.path(),
+            args(&["createeventstable"]),
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap();
+        bus.publish(&1, &"x".to_owned()).await.unwrap();
+    }
+    rustango::sql::raw_execute_pool("DROP TABLE rustango_events", Vec::new(), pool)
+        .await
+        .unwrap();
+}
+
+#[cfg(not(feature = "sse"))]
+async fn createeventstable_makes_the_table(_: &Pool) {}
+
 /// `clearsessions` before `createcachetable` has nothing to clear, and says so.
 async fn clearsessions_without_a_cache_table_has_nothing_to_clear(pool: &Pool) {
     let table = cache_table("cc_missing");
@@ -839,6 +869,7 @@ tri_dialect_test! {
         check_reports_unapplied_and_unmade_migrations,
         migrate_target_names_each_direction,
         unfinished_migration_is_refused_until_faked,
+        createeventstable_makes_the_table,
         clearsessions_without_a_cache_table_has_nothing_to_clear,
         clearsessions_finds_the_cache_table_through_the_search_path,
         clearsessions_on_a_schema_qualified_table,

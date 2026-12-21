@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rustango::auth::signed_cookie::SessionSecret;
 use rustango::core::SqlValue;
-use rustango::http::sse::{PgEventBus, Recv, Subscription};
+use rustango::http::sse::{EventChannel, EventScope, PgEventBus, Recv, Subscription};
 use rustango::sql::Pool;
 
 fn secret() -> SessionSecret {
@@ -20,6 +20,10 @@ async fn pool() -> Option<Pool> {
 
 fn channel() -> String {
     format!("t{}", uuid::Uuid::new_v4().simple())
+}
+
+fn on(name: &str, secret: &SessionSecret) -> EventChannel {
+    EventChannel::new(EventScope::global("app"), name, secret).capacity(16)
 }
 
 async fn next(sub: &mut Subscription<String>) -> Option<Recv<String>> {
@@ -44,10 +48,10 @@ async fn an_event_reaches_the_keys_subscribers_on_every_bus() {
         return;
     };
     let ch = channel();
-    let web: PgEventBus<i64, String> = PgEventBus::connect(&pool, &ch, 16, &secret())
+    let web: PgEventBus<i64, String> = PgEventBus::connect_postgres(&pool, on(&ch, &secret()))
         .await
         .unwrap();
-    let worker: PgEventBus<i64, String> = PgEventBus::connect(&pool, &ch, 16, &secret())
+    let worker: PgEventBus<i64, String> = PgEventBus::connect_postgres(&pool, on(&ch, &secret()))
         .await
         .unwrap();
     let (mut alice, mut bob) = (web.subscribe(1), web.subscribe(2));
@@ -65,7 +69,7 @@ async fn a_publish_in_a_block_waits_for_the_commit() {
         eprintln!("DATABASE_URL not set — skipping");
         return;
     };
-    let bus: PgEventBus<i64, String> = PgEventBus::connect(&pool, &channel(), 16, &secret())
+    let bus: PgEventBus<i64, String> = PgEventBus::connect_postgres(&pool, on(&channel(), &secret()))
         .await
         .unwrap();
     let mut sub = bus.subscribe(1);
@@ -110,10 +114,10 @@ async fn another_schemas_bus_does_not_hear_it() {
             .expect("connect"),
     );
     let ch = channel();
-    let a: PgEventBus<i64, String> = PgEventBus::connect(&pool, &ch, 16, &secret())
+    let a: PgEventBus<i64, String> = PgEventBus::connect_postgres(&pool, on(&ch, &secret()))
         .await
         .unwrap();
-    let b: PgEventBus<i64, String> = PgEventBus::connect(&other, &ch, 16, &secret())
+    let b: PgEventBus<i64, String> = PgEventBus::connect_postgres(&other, on(&ch, &secret()))
         .await
         .unwrap();
     let (mut on_a, mut on_b) = (a.subscribe(1), b.subscribe(1));
@@ -130,7 +134,7 @@ async fn a_lost_connection_resyncs_then_delivers() {
         return;
     };
     let ch = channel();
-    let bus: PgEventBus<i64, String> = PgEventBus::connect(&pool, &ch, 16, &secret())
+    let bus: PgEventBus<i64, String> = PgEventBus::connect_postgres(&pool, on(&ch, &secret()))
         .await
         .unwrap();
     let mut sub = bus.subscribe(1);
@@ -155,7 +159,7 @@ async fn an_oversized_event_is_refused() {
         eprintln!("DATABASE_URL not set — skipping");
         return;
     };
-    let bus: PgEventBus<i64, String> = PgEventBus::connect(&pool, &channel(), 16, &secret())
+    let bus: PgEventBus<i64, String> = PgEventBus::connect_postgres(&pool, on(&channel(), &secret()))
         .await
         .unwrap();
     let err = bus.publish(&1, &"x".repeat(9000)).await.unwrap_err();
@@ -175,11 +179,11 @@ async fn a_connection_without_the_secret_cannot_listen_or_inject() {
         return;
     };
     let ch = channel();
-    let bus: PgEventBus<i64, String> = PgEventBus::connect(&pool, &ch, 16, &secret())
+    let bus: PgEventBus<i64, String> = PgEventBus::connect_postgres(&pool, on(&ch, &secret()))
         .await
         .unwrap();
     let other: PgEventBus<i64, String> =
-        PgEventBus::connect(&pool, &ch, 16, &SessionSecret::from_bytes(vec![8; 32]))
+        PgEventBus::connect_postgres(&pool, on(&ch, &SessionSecret::from_bytes(vec![8; 32])))
             .await
             .unwrap();
     let spy_pool = sqlx::postgres::PgPoolOptions::new()
@@ -206,4 +210,46 @@ async fn a_connection_without_the_secret_cannot_listen_or_inject() {
         nothing_within(&mut on_other, 300).await,
         "another secret heard it"
     );
+}
+
+/// While the secret rotates, a bus on the new one still hears the old.
+#[tokio::test]
+async fn a_previous_secret_is_still_heard() {
+    let Some(pool) = pool().await else {
+        eprintln!("DATABASE_URL not set — skipping");
+        return;
+    };
+    let (ch, new) = (channel(), SessionSecret::from_bytes(vec![8; 32]));
+    let old: PgEventBus<i64, String> = PgEventBus::connect_postgres(&pool, on(&ch, &secret()))
+        .await
+        .unwrap();
+    let both = on(&ch, &new).previous_secret(&secret());
+    let bus: PgEventBus<i64, String> = PgEventBus::connect_postgres(&pool, both).await.unwrap();
+    let mut sub = bus.subscribe(1);
+    old.publish(&1, &"old".to_owned()).await.unwrap();
+    assert_eq!(next(&mut sub).await, Some(Recv::Event("old".into())));
+    bus.publish(&1, &"new".to_owned()).await.unwrap();
+    assert_eq!(next(&mut sub).await, Some(Recv::Event("new".into())));
+}
+
+/// The deprecated `connect` still talks to itself, and another app's bus on
+/// the same channel name hears nothing.
+#[tokio::test]
+#[allow(deprecated)]
+async fn connect_still_works_on_its_own_channel() {
+    let Some(pool) = pool().await else {
+        eprintln!("DATABASE_URL not set — skipping");
+        return;
+    };
+    let ch = channel();
+    let old: PgEventBus<i64, String> = PgEventBus::connect(&pool, &ch, 16, &secret())
+        .await
+        .unwrap();
+    let scoped: PgEventBus<i64, String> = PgEventBus::connect_postgres(&pool, on(&ch, &secret()))
+        .await
+        .unwrap();
+    let (mut sub, mut other) = (old.subscribe(1), scoped.subscribe(1));
+    old.publish(&1, &"kept".to_owned()).await.unwrap();
+    assert_eq!(next(&mut sub).await, Some(Recv::Event("kept".into())));
+    assert!(nothing_within(&mut other, 300).await);
 }

@@ -722,6 +722,39 @@ mod tests {
         .await;
     }
 
+    /// An open stream asks for its place again at each re-check: it takes one
+    /// once the cache is back, and ends when the others have them all.
+    #[cfg(feature = "cache")]
+    #[tokio::test]
+    async fn an_open_stream_is_counted_again() {
+        use crate::cache::{with_test_shared, BoxedCache};
+        let (pool, agent, _, _) = world(jwt(), false).await;
+        let shared: BoxedCache = std::sync::Arc::new(crate::cache::testing::SharedMemory::default());
+        with_test_shared(Some(shared), async {
+            // Opened while the cache was down: no permit yet.
+            let open = |pool: crate::sql::Pool| {
+                let scope = agent.tenant_binding().namespace();
+                let slot = StreamSlot::acquire(&scope, agent.agent_id.get(), NO_CAP).unwrap();
+                let live = Liveness { pool, registry: None };
+                let seat = ClusterSeat::of(&agent, 1);
+                let every = Duration::from_millis(50);
+                drain(agent_sse(live, agent.clone(), None, every, (slot, seat), Shutdown::default()))
+            };
+            let first = open(pool.clone());
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(!first.is_finished());
+            assert!(!ClusterSeat::of(&agent, 1).hold().await, "the open stream is not counted");
+            let second = open(pool.clone());
+            tokio::time::timeout(Duration::from_secs(5), second)
+                .await
+                .expect("a stream over the cap stayed open")
+                .unwrap();
+            assert!(!first.is_finished());
+            first.abort();
+        })
+        .await;
+    }
+
     /// Open a stream re-checking every 50ms, check it stays open, revoke, expect it to end.
     async fn assert_ends_on_revoke(
         pool: crate::sql::Pool,

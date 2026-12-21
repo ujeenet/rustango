@@ -372,7 +372,7 @@ impl DatabaseCache {
         // agree on what "expired" means.
         let expired = format!("expires <> 0 AND expires < {p1}");
         let batch = usize::try_from(PURGE_BATCH).unwrap_or(usize::MAX);
-        let sql = crate::sql::delete_batch_sql(dialect, &table, "cache_key", &expired, batch);
+        let sql = crate::sql::delete_batch_sql(dialect, &table, "cache_key", &expired, "expires", batch);
         self.write(sql, vec![SqlValue::I64(now)])
             .await
             .map(Option::unwrap_or_default)

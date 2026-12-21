@@ -140,20 +140,22 @@ pub(crate) fn quote_qualified(d: &dyn Dialect, name: &str) -> String {
 
 /// `DELETE` of at most `limit` rows of `table` (quoted) matching `cond`, by
 /// `key`: MySQL rejects `LIMIT` inside `IN (…)`; PG has no `DELETE … LIMIT`.
+/// `by` is the indexed column `cond` filters: a batch reads its own rows only.
 #[cfg(any(feature = "cache", feature = "sse"))]
 pub(crate) fn delete_batch_sql(
     d: &dyn Dialect,
     table: &str,
     key: &str,
     cond: &str,
+    by: &str,
     limit: usize,
 ) -> String {
     if d.kind() == super::DialectKind::Mysql {
-        format!("DELETE FROM {table} WHERE {cond} ORDER BY {key} LIMIT {limit}")
+        format!("DELETE FROM {table} WHERE {cond} ORDER BY {by} LIMIT {limit}")
     } else {
         format!(
             "DELETE FROM {table} WHERE {key} IN \
-             (SELECT {key} FROM {table} WHERE {cond} ORDER BY {key} LIMIT {limit})"
+             (SELECT {key} FROM {table} WHERE {cond} ORDER BY {by} LIMIT {limit})"
         )
     }
 }

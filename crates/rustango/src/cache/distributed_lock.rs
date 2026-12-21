@@ -324,14 +324,17 @@ impl Drop for ReleaseOnDrop {
             return;
         }
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            let _task = rt.spawn(async move {
+            let task = rt.spawn(async move {
                 for guard in guards {
                     guard.release().await;
                 }
             });
-            // Only a run the scheduler owns is tracked; anyone else's drop is best effort.
+            // A scheduler waits for its own; the server's stop for the rest.
             #[cfg(feature = "scheduler")]
-            let _ = RELEASES.try_with(|r| r.push(_task));
+            let own = RELEASES.try_with(ReleaseRegistry::clone).ok();
+            #[cfg(not(feature = "scheduler"))]
+            let own: Option<ReleaseRegistry> = None;
+            own.as_ref().unwrap_or(process_releases()).push(task);
         }
     }
 }
@@ -343,12 +346,24 @@ tokio::task_local! {
 }
 
 /// Join handles of the lock releases a scheduler's aborted jobs spawned.
-/// One per scheduler, so two schedulers never wait on each other's releases.
-#[cfg(feature = "scheduler")]
+/// One per scheduler, so two schedulers never wait on each other's releases,
+/// and one for the rest of the process.
 #[derive(Clone, Default)]
 pub(crate) struct ReleaseRegistry(Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>);
 
-#[cfg(feature = "scheduler")]
+/// Releases of guards dropped outside a scheduler's job.
+fn process_releases() -> &'static ReleaseRegistry {
+    static REST: std::sync::OnceLock<ReleaseRegistry> = std::sync::OnceLock::new();
+    REST.get_or_init(ReleaseRegistry::default)
+}
+
+/// Wait, a few seconds at most, for the releases still running: cut off by
+/// the process's exit, a permit stays taken until its TTL.
+#[cfg_attr(not(feature = "_axum"), allow(dead_code))]
+pub(crate) async fn finish_releases() {
+    process_releases().drain(Duration::from_secs(5)).await;
+}
+
 impl ReleaseRegistry {
     fn push(&self, task: tokio::task::JoinHandle<()>) {
         let mut tasks = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -358,6 +373,7 @@ impl ReleaseRegistry {
 
     /// Run `fut` so a `once_per_period` run or a permit dropped inside it registers its release here.
     /// The scope also covers the drop of `fut`, so an abort is seen too.
+    #[cfg(feature = "scheduler")]
     pub(crate) fn scope<F: std::future::Future>(
         &self,
         fut: F,
