@@ -214,6 +214,17 @@ builds one mailer per process and gives every handler `Extension<BoxedMailer>`;
 `console` or `memory` mailer there. You can also build one with `from_settings`
 and give it to your routes yourself, as below. A handler takes it as an argument.
 
+The short way, with a mailer you made in code. Every handler and every job in
+`Cli::jobs` now has this one:
+
+```rust
+use std::sync::Arc;
+use rustango::email::BoxedMailer;
+
+let mailer: BoxedMailer = Arc::new(my_mailer); // any `Mailer`, also your own
+rustango::manage::Cli::new().mailer(mailer).run().await?;
+```
+
 This example adds a contact form to the app from [Getting started](getting-started.md).
 First the route, in a new file. Add `pub mod contact;` to `src/lib.rs`:
 
@@ -393,7 +404,7 @@ you. `register_email_job` gives a job queue a handler that holds your mailer.
 only a `Transport` failure retries. Attachment bytes are queued as base64.
 On a database queue the email is sealed under `RUSTANGO_SECRET_KEY`, so
 `rustango_jobs` never holds its body or links in plain text; see
-[sealed payloads](jobs.md#the-persistent-queue-production).
+[sealed payloads](jobs.md#sealed-payloads-keep-a-jobs-data-secret).
 
 Here is the contact form from [Send from a handler](#send-from-a-handler), changed
 to queue the email. The route now holds the queue instead of the mailer:

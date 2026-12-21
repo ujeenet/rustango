@@ -13,6 +13,11 @@ attribute. For *querying* models once they're declared, see the
 > **New to a term here?** *model*, *primary key*, *foreign key*, *migration*,
 > *nullable* — see the [glossary](glossary.md).
 
+> **You do not know the table when you write the code?** Your customers design
+> their own tables, or the table belongs to another program. Then use a
+> **dynamic model** (also called a runtime model): the same queries and REST
+> endpoints, with no struct. See [Runtime models](runtime-models.md).
+
 > **Source:** `rustango::Model` (`#[derive(Model)]`), `rustango::core`
 > (`Model` trait, `ModelSchema`, `FieldType`, `Auto`, `ForeignKey`), and the
 > dialect type mappings in `rustango::sql::{dialect, mysql, sqlite}` — always
@@ -692,6 +697,8 @@ The `schema` value can be a logical name each tenant resolves to its own databas
 
 ## See also
 
+- [Runtime models](runtime-models.md) — dynamic models, for tables known only
+  while the app runs.
 - [ORM cookbook](orm.md) — querying, filters, aggregations, joins, transactions
   (what to do with a model once it's declared).
 - [Serializers](serializers.md) — shape a model into JSON for an API.

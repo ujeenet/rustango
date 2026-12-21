@@ -26,7 +26,10 @@ use tower::ServiceExt as _;
 /// The page's own `CREATE TABLE`.
 fn page_table() -> String {
     let page = include_str!("../../../docs/runtime-models.md");
-    let sql = page.split("```sql\n").nth(1).expect("the page has the table");
+    let sql = page
+        .split("```sql\n")
+        .nth(1)
+        .expect("the page has the table");
     sql.split("```").next().unwrap().to_owned()
 }
 
