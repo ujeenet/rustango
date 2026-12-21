@@ -230,6 +230,41 @@ impl ViewSet {
                 .description(format!("Primary key of the parent ({})", n.parent.table)),
         )
     }
+
+    /// What [`admit_parent`] answers before any route, where the route does
+    /// not document that status itself.
+    #[cfg(feature = "openapi")]
+    pub(super) fn document_parent_check(&self, item: &mut crate::api::openapi::PathItem) {
+        use crate::api::openapi::Response;
+        let Some(n) = &self.nested else {
+            return;
+        };
+        let mut answers = vec![("404", "the parent is missing or hidden")];
+        if n.parent.primary_key().is_some_and(|f| f.ty != crate::core::FieldType::String) {
+            answers.push(("400", "malformed parent key"));
+        }
+        // Unset means the parent's `view` codename when the child has any.
+        if n.perms.as_ref().map_or_else(|| self.has_codenames(), |p| !p.is_empty()) {
+            #[cfg(feature = "tenancy")]
+            answers.push(("401", "authentication required"));
+            answers.push(("403", "permission denied"));
+        }
+        let ops = [
+            &mut item.get,
+            &mut item.post,
+            &mut item.put,
+            &mut item.patch,
+            &mut item.delete,
+            &mut item.query,
+        ];
+        for op in ops.into_iter().flatten() {
+            for (code, text) in &answers {
+                op.responses
+                    .entry((*code).to_owned())
+                    .or_insert_with(|| Response::new(*text));
+            }
+        }
+    }
 }
 
 /// Check the parent the URL names: its codenames, then the row, read once.

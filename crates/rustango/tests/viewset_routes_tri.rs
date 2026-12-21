@@ -853,9 +853,24 @@ fn the_openapi_document_lists_the_new_routes() {
     assert_eq!(params("/boards/{board_id}/cards"), ["board_id"]);
     let collection = &paths["/boards/{board_id}/cards"];
     assert!(collection["delete"]["responses"]["204"].is_object(), "{collection}");
+    // The parent's check answers on every route, the list too.
+    for code in ["400", "404"] {
+        assert!(collection["get"]["responses"][code].is_object(), "{code}: {collection}");
+        assert!(collection["post"]["responses"][code].is_object(), "{code}: {collection}");
+    }
+    assert!(collection["get"]["responses"]["403"].is_null(), "{collection}");
     let stats = &paths["/boards/{board_id}/cards/stats"]["get"];
     assert_eq!(stats["operationId"], "stats_card");
     assert_eq!(stats["requestBody"]["content"]["application/json"]["schema"]["type"], "integer");
     let publish = &paths["/boards/{board_id}/cards/{pk}/publish"];
     assert!(publish["post"]["responses"]["404"].is_object(), "{publish}");
+
+    let gated = ViewSet::for_model(Card::SCHEMA, &["id", "title"])
+        .allow_anonymous()
+        .nested_under(
+            Nested::new(Board::SCHEMA, "board").parent_unfiltered().parent_perms(["board.see"]),
+        )
+        .openapi_paths("/boards/{board_id}/cards", "Card");
+    let list = serde_json::to_value(gated[0].1.get.as_ref().unwrap()).unwrap();
+    assert!(list["responses"]["403"].is_object(), "{list}");
 }

@@ -1,5 +1,5 @@
-//! ViewSet → OpenAPI: auto-generate path items for the 5 standard CRUD
-//! routes a [`ViewSet`] mounts.
+//! ViewSet → OpenAPI: auto-generate path items for the routes a [`ViewSet`]
+//! mounts: CRUD, bulk delete and its extra actions.
 //!
 //! ## Quick start
 //!
@@ -120,6 +120,7 @@ impl ViewSet {
         if let Some(parent) = self.parent_param(&prefix) {
             for (_, item) in &mut paths {
                 *item = std::mem::take(item).parameter(parent.clone());
+                self.document_parent_check(item);
             }
         }
         paths
