@@ -749,7 +749,8 @@ mod atomic;
 #[cfg(any(
     all(feature = "signals", feature = "sso"),
     feature = "jobs-postgres",
-    feature = "cache"
+    feature = "cache",
+    feature = "sse"
 ))]
 pub(crate) use atomic::after_commit_on;
 #[cfg(feature = "_axum")]
