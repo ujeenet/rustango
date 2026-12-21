@@ -117,12 +117,12 @@ impl Link {
     }
 
     /// Whether this table's poller runs now.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "sqlite"))]
     pub(super) fn polling(&self) -> bool {
         lock(&self.poller.task).as_ref().is_some_and(|t| !t.is_finished())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "sqlite"))]
     pub(super) fn poller_id(&self) -> usize {
         Arc::as_ptr(&self.poller) as usize
     }
