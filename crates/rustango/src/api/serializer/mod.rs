@@ -455,6 +455,24 @@ impl<'a, S: ModelSerializer> PrefetchBatch<'a, S> {
     }
 }
 
+/// The work [`ModelSerializer::computed_batch`] returns.
+#[doc(hidden)]
+pub type ComputedBatch<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<(), crate::sql::ExecError>> + Send + 'a>,
+>;
+
+/// A `computed_batch` function's answer as `pk text → value`, so each row
+/// finds its own by its key.
+#[doc(hidden)]
+pub fn computed_by_key<K, T>(map: std::collections::HashMap<K, T>) -> std::collections::HashMap<String, T>
+where
+    K: Into<crate::core::SqlValue>,
+{
+    map.into_iter()
+        .map(|(k, v)| (k.into().to_display_string(), v))
+        .collect()
+}
+
 /// The serializer trait. `#[derive(Serializer)]` implements it.
 ///
 /// The macro writes `from_model` and `writable_fields` for you. The
@@ -558,6 +576,25 @@ pub trait ModelSerializer: serde::Serialize + Sized {
         Self: 'a,
     {
         let _ = (relation, batch);
+        None
+    }
+
+    /// Whether a field is `computed_batch`. The macro writes this.
+    #[doc(hidden)]
+    fn has_computed_batch() -> bool {
+        false
+    }
+
+    /// Fill the `computed_batch` fields of `out`, one call per field for the
+    /// whole batch. The macro writes this; `None` when there is none.
+    #[doc(hidden)]
+    fn computed_batch<'a>(
+        models: &'a [Self::Model],
+        out: &'a mut [Self],
+        ctx: &'a SerializerContext,
+        pool: &'a crate::sql::Pool,
+    ) -> Option<ComputedBatch<'a>> {
+        let _ = (models, out, ctx, pool);
         None
     }
 

@@ -93,7 +93,7 @@ feature). The trait surface:
 | `many` | `fn(&[Self::Model]) -> Vec<Self>` | Batch `from_model`. Overridable. |
 | `many_to_value` | `fn(&[Self::Model]) -> serde_json::Value` | Batch → JSON array. Overridable. |
 | `readable_source_fields` | `fn() -> &'static [&'static str]` | The **model columns** the output copies straight from the model (`source`-resolved; not `write_only`, `skip`, computed or relation fields). `?ordering=` on a ViewSet falls back to these. Generated. |
-| `writable_fields` | `fn() -> &'static [&'static str]` | Serializer field names accepted on write (excludes `read_only`, `skip`, `method`, `nested`, `many`, `slug`). |
+| `writable_fields` | `fn() -> &'static [&'static str]` | Serializer field names accepted on write (excludes `read_only`, `skip`, `method`, `computed_batch`, `nested`, `many`, `slug`). |
 | `writable_source_fields` | `fn() -> &'static [&'static str]` | The **model columns** of the writable fields (`source`-resolved). The ViewSet write path persists only these. Generated. |
 | `from_writable_json` | `fn(&Value) -> Result<Self, FormErrors>` | Build an instance from a request body using only the writable fields (the rest default); per-field parse errors → `FormErrors`. Generated. |
 | `validate_patch` | `fn(&Self::Model, &Value) -> Result<(), FormErrors>` | Validate a partial update: field rules run only on the keys the body sends; the cross-field hook runs on the stored row with those keys laid over it. Generated. |
@@ -124,6 +124,7 @@ Everything is controlled by `#[serializer(...)]` on each field. The full set:
 | `source = "x"` | maps from `model.x` (renames) | yes | yes |
 | `skip` | `Default::default()` — set it yourself | yes | no |
 | `method = "fn"` | calls `Self::fn(&model)` | yes | no |
+| `computed_batch = "fn"` | `Default::default()`; a ViewSet fills it with one call per page | yes | no |
 | `nested` | walks an FK → `Child::from_model(parent)` | yes | no |
 | `nested(strict)` | same, but `from_model` panics if the FK wasn't loaded (a ViewSet renders `null` instead) | yes | no |
 | `requires_perm = "codename"` | output and input only for a caller holding the codename; see [ViewSets](viewsets.md#permissions-and-throttling) | per caller | per caller |
@@ -134,7 +135,8 @@ Everything is controlled by `#[serializer(...)]` on each field. The full set:
 | `validate_in = "fn"` on the struct | async check of the whole body in the write's transaction; see [Validation](#validation) | n/a | n/a |
 
 **Mutually exclusive** (compile errors if combined): `read_only` + `write_only`;
-`method` + `source`; `slug` + any of `method` / `nested` / `many`.
+`method` + `source`; `computed_batch` + `method` / `source` / `nested` / `many` /
+`slug` / `write_only`; `slug` + any of `method` / `nested` / `many`.
 
 **Declarative validators.** `max_length = N`, `min_length = N`, `min = N`, and
 `max = N` add write-time validation to a field without changing its output shape
@@ -177,6 +179,56 @@ impl PostSerializer {
 ```
 
 Computed fields are output-only (excluded from `writable_fields()`).
+
+### One query for the whole page: `computed_batch`
+
+A `method` sees one row and cannot ask the database. If you count the comments
+of each post, one query per post is slow: 50 posts, 50 queries.
+`computed_batch` gets **all** rows of the page at once, so it needs one query.
+Think of one trip to the shop with a list, not one trip per item.
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostSerializer {
+    #[serializer(read_only)]
+    pub id: Auto<i64>,
+    pub title: String,
+    #[serializer(computed_batch = "comment_counts")]
+    pub comments: i64,
+}
+
+impl PostSerializer {
+    async fn comment_counts(
+        _ctx: &SerializerContext,
+        pool: &Pool,
+        posts: &[Post],
+    ) -> Result<HashMap<i64, i64>, ExecError> {
+        let ids: Vec<i64> = posts.iter().filter_map(|p| p.id.get().copied()).collect();
+        let mut counts = HashMap::new();
+        for c in Comment::objects().where_(Comment::post_id.is_in(ids)).fetch(pool).await? {
+            *counts.entry(c.post_id).or_insert(0) += 1;
+        }
+        Ok(counts)
+    }
+}
+```
+
+The function returns a map from the **primary key** of a row to its value.
+
+- A row that is not in the map keeps the default of its type (`0`, `""`, `None`).
+- It runs once for a list page, a single row and a bulk create alike. An empty
+  page runs it with no rows.
+- With `tenant_router`, `pool` is the pool of the tenant that asks.
+- `requires_perm` works here too. If the caller may not see the field, the
+  function does not run.
+- If it fails on a read, the answer is a `500`. If it fails after a write, the
+  row is already saved, so the answer is a `2xx` with only the key
+  (`{"id": 7}`) and the error goes to the log. A client then does not send the
+  same row twice.
+- Only a ViewSet runs it, and only for its own serializer. Inside a `nested`
+  or `many` serializer, and in a plain `from_model`, the field keeps its
+  default, so leave it out of a serializer you use there.
 
 ---
 

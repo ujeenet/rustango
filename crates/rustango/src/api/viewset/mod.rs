@@ -418,6 +418,9 @@ trait SerializerBridge: Send + Sync {
     #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
     fn uses_context(&self) -> bool;
 
+    /// Whether it has a `computed_batch` field.
+    fn computes_batches(&self) -> bool;
+
     /// The table `relation`'s `many` field renders, or why it cannot load;
     /// `None` without such a field.
     fn prefetch_table(
@@ -542,6 +545,10 @@ where
                     fill.await?;
                 }
             }
+            // After the page's own reads gave their connection back.
+            if let Some(fill) = S::computed_batch(&models, &mut out, ctx, &acq.pool) {
+                fill.await?;
+            }
             Ok(out
                 .iter()
                 .zip(&models)
@@ -556,6 +563,10 @@ where
 
     fn uses_context(&self) -> bool {
         S::uses_context()
+    }
+
+    fn computes_batches(&self) -> bool {
+        S::has_computed_batch()
     }
 
     fn prefetch_table(
@@ -5147,6 +5158,17 @@ impl WrittenRow {
     }
 }
 
+/// The key alone, and a log line: the row is saved, so an error answer would
+/// make a client write it twice.
+fn saved_but(
+    pk_field: &'static crate::core::FieldSchema,
+    pk: &SqlValue,
+    e: &crate::sql::ExecError,
+) -> Value {
+    tracing::error!(target: "rustango::viewset", error = %e, "saved, but the answer failed; echoing the key only");
+    key_only(pk_field, pk)
+}
+
 /// `{pk: value}`, for a created row the read-back does not show.
 fn key_only(pk_field: &'static crate::core::FieldSchema, pk: &SqlValue) -> Value {
     let value = match pk {
@@ -5431,6 +5453,7 @@ async fn create_one(
     let obj = match fetch_by_pk_scoped(state, acq, pk_field, pk.clone(), &fields, read_back).await {
         // Outside a global scope or filter backend: echo the key alone.
         Ok(row) => row.unwrap_or_else(|| key_only(pk_field, &pk)),
+        Err(e) if read_back.may_answer_key() => saved_but(pk_field, &pk, &e),
         Err(e) => return json_server_error("viewset::create::read_back", &e),
     };
     let location = match at {
@@ -5652,8 +5675,12 @@ async fn created_many(
     fields: &[&'static crate::core::FieldSchema],
     read_back: &ReadBack,
 ) -> Response {
-    match fetch_many_by_pk_scoped(state, acq, pk_field, pks, fields, read_back).await {
+    match fetch_many_by_pk_scoped(state, acq, pk_field, pks.clone(), fields, read_back).await {
         Ok(created) => state.vs.success(StatusCode::CREATED, Value::Array(created)),
+        Err(e) if read_back.may_answer_key() => {
+            let keys = pks.iter().map(|pk| saved_but(pk_field, pk, &e)).collect();
+            state.vs.success(StatusCode::CREATED, Value::Array(keys))
+        }
         Err(e) => json_server_error("viewset::bulk_create::read_back", &e),
     }
 }
@@ -5860,11 +5887,15 @@ async fn update_inner(
     }
 
     let fields = state.effective_fields();
+    let saved_pk = pk_val.clone();
     match fetch_by_pk_scoped(&state, &mut acq, pk_field, pk_val, &fields, &read_back).await {
         Ok(Some(obj)) => state.vs.success(StatusCode::OK, obj),
         // The UPDATE committed; a row a filter backend or global scope hides answers 204.
         Ok(None) if edited == Edited::Written => no_content(),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "not found"),
+        Err(e) if edited == Edited::Written && read_back.may_answer_key() => {
+            state.vs.success(StatusCode::OK, saved_but(pk_field, &saved_pk, &e))
+        }
         Err(e) => json_server_error("viewset::update::read_back", &e),
     }
 }
@@ -6307,6 +6338,16 @@ impl ReadBack {
 
     fn scope(&self) -> &[WhereExpr] {
         &self.scope
+    }
+
+    /// Whether app code renders the answer (`computed_batch`): its failure
+    /// answers the key, not a `500`.
+    fn may_answer_key(&self) -> bool {
+        self.related
+            .plan
+            .bridge
+            .as_ref()
+            .is_some_and(|b| b.computes_batches())
     }
 
     /// The `pks` the "view" hook admits, in order: all of them when unhooked.

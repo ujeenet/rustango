@@ -1824,6 +1824,7 @@ jobs:
           binary(=viewset_write_hooks_tri) |
           binary(=viewset_item_key_tri) |
           binary(=viewset_routes_tri) |
+          binary(=viewset_computed_batch_tri) |
           binary(=viewset_serializer_patch_tri) |
           binary(=viewset_acting_subject_tri) |
           binary(=unique_together_validator_tri) |

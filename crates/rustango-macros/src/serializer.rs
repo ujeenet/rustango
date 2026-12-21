@@ -92,6 +92,16 @@ pub(crate) struct SerializerFieldAttrs {
     /// `#[serializer(method = "fn", context)]` — the method also takes
     /// the caller: `fn(model: &T, ctx: &SerializerContext)`.
     context: bool,
+    /// `#[serializer(computed_batch = "fn")]`: one async call fills the
+    /// field for every row a ViewSet renders at once.
+    computed_batch: Option<syn::Ident>,
+}
+
+impl SerializerFieldAttrs {
+    /// Computed, not read from a column: `method` or `computed_batch`.
+    fn computed(&self) -> bool {
+        self.method.is_some() || self.computed_batch.is_some()
+    }
 }
 
 pub(crate) fn parse_serializer_container_attrs(
@@ -392,11 +402,17 @@ pub(crate) fn parse_serializer_field_attrs(
                 out.context = true;
                 return Ok(());
             }
+            if meta.path.is_ident("computed_batch") {
+                let s: LitStr = meta.value()?.parse()?;
+                out.computed_batch = Some(syn::Ident::new(&s.value(), s.span()));
+                return Ok(());
+            }
             Err(meta.error(
                 "unknown serializer field attribute (supported: \
                  `read_only`, `write_only`, `source`, `skip`, `method`, \
                  `validate`, `nested`, `many`, `slug`, `max_length`, \
-                 `min_length`, `min`, `max`, `requires_perm`, `context`)",
+                 `min_length`, `min`, `max`, `requires_perm`, `context`, \
+                 `computed_batch`)",
             ))
         })?;
     }
@@ -424,6 +440,20 @@ pub(crate) fn parse_serializer_field_attrs(
         return Err(syn::Error::new_spanned(
             field,
             "`requires_perm` hides an output field; a `write_only` field has no output",
+        ));
+    }
+    if out.computed_batch.is_some()
+        && (out.method.is_some()
+            || out.source.is_some()
+            || out.nested
+            || out.many.is_some()
+            || out.slug.is_some()
+            || out.write_only)
+    {
+        return Err(syn::Error::new_spanned(
+            field,
+            "`computed_batch` fills the field on its own; drop `method`, `source`, \
+             `nested`, `many`, `slug` and `write_only`",
         ));
     }
     if out.slug.is_some() && (out.method.is_some() || out.nested || out.many.is_some()) {
@@ -587,7 +617,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
                     #unloaded,
                 )
             }
-        } else if fi.attrs.write_only || fi.attrs.skip {
+        } else if fi.attrs.write_only || fi.attrs.skip || fi.attrs.computed_batch.is_some() {
             // Not read from model — use default
             quote! { #ident: ::core::default::Default::default() }
         } else if let Some(src) = &fi.attrs.source {
@@ -605,7 +635,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
         !fi.attrs.read_only
             && !fi.attrs.skip
             && !fi.serde.skip_de
-            && fi.attrs.method.is_none()
+            && !fi.attrs.computed()
             && !fi.attrs.nested
             && fi.attrs.many.is_none()
             && fi.attrs.slug.is_none()
@@ -889,7 +919,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             !fi.attrs.write_only
                 && !fi.serde.skip_ser
                 && !fi.attrs.skip
-                && fi.attrs.method.is_none()
+                && !fi.attrs.computed()
                 && !fi.attrs.nested
                 && fi.attrs.many.is_none()
                 && fi.attrs.slug.is_none()
@@ -1109,9 +1139,55 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
         }
         insert
     });
-    let own_context = fields_info
+    let own_context = fields_info.iter().any(|fi| {
+        fi.attrs.requires_perm.is_some() || fi.attrs.context || fi.attrs.computed_batch.is_some()
+    });
+    // `computed_batch`: each function once per batch, skipped for a caller
+    // who may not see its field.
+    let batch_fills: Vec<_> = fields_info
         .iter()
-        .any(|fi| fi.attrs.requires_perm.is_some() || fi.attrs.context);
+        .filter_map(|fi| {
+            let func = fi.attrs.computed_batch.as_ref()?;
+            let ident = &fi.ident;
+            let shown = match &fi.attrs.requires_perm {
+                Some(p) => quote!(__ctx.has_perm(#p)),
+                None => quote!(true),
+            };
+            Some(quote! {
+                if #shown {
+                    let mut __by_key = #root::__rt::serializer::computed_by_key(
+                        Self::#func(__ctx, __pool, __models).await?,
+                    );
+                    for (__s, __m) in __out.iter_mut().zip(__models) {
+                        if let ::core::option::Option::Some(__v) =
+                            __by_key.remove(&__m.__rustango_pk_value().to_display_string())
+                        {
+                            __s.#ident = __v;
+                        }
+                    }
+                }
+            })
+        })
+        .collect();
+    let computed_batch = if batch_fills.is_empty() {
+        quote! {}
+    } else {
+        quote! {
+            fn has_computed_batch() -> bool { true }
+
+            fn computed_batch<'__a>(
+                __models: &'__a [Self::Model],
+                __out: &'__a mut [Self],
+                __ctx: &'__a #root::__rt::serializer::SerializerContext,
+                __pool: &'__a #root::__rt::sql::Pool,
+            ) -> ::core::option::Option<#root::__rt::serializer::ComputedBatch<'__a>> {
+                ::core::option::Option::Some(::std::boxed::Box::pin(async move {
+                    #( #batch_fills )*
+                    ::core::result::Result::Ok(())
+                }))
+            }
+        }
+    };
     let child_context = fields_info
         .iter()
         .filter(|fi| fi.attrs.nested || fi.attrs.many.is_some())
@@ -1254,8 +1330,8 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             .clone()
             .unwrap_or_else(|| ident_name(&fi.ident))
     };
-    // A `method` may read any loaded FK, so then no join is known unused.
-    let joined_fields = if fields_info.iter().any(|fi| fi.attrs.method.is_some()) {
+    // App code may read any loaded FK, so then no join is known unused.
+    let joined_fields = if fields_info.iter().any(|fi| fi.attrs.computed()) {
         quote! {}
     } else {
         let sources = fields_info
@@ -1277,9 +1353,10 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             if !shown && !written {
                 return None;
             }
-            let column = match &fi.attrs.method {
-                Some(_) => format!("fn {}", ident_name(&fi.ident)),
-                None => source_of(fi),
+            let column = if fi.attrs.computed() {
+                format!("fn {}", ident_name(&fi.ident))
+            } else {
+                source_of(fi)
             };
             let perm = match &fi.attrs.requires_perm {
                 Some(p) => quote!(::core::option::Option::Some(#p)),
@@ -1356,6 +1433,8 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             #context_methods
 
             #prefetch_many
+
+            #computed_batch
 
             #has_strict_nested
 
