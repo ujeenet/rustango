@@ -2024,6 +2024,24 @@ async fn tenant_runs_a_limited_job_beside_free_ones<DB: TenantDb>(tt: &TwoTenant
 /// A dead pod left a limited row locked in a queue this process does not
 /// run: its seat is freed, so the key's next job runs.
 async fn dead_seat_in_another_queue_is_freed<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let ran_live = seat_in_another_queue(tt, chrono::Duration::hours(1), 10).await;
+    assert!(ran_live, "a dead pod's seat in another queue held the key");
+}
+
+/// A seat two minutes old in a queue this process does not run is kept:
+/// that queue's workers may beat slower than this one's short reclaim age.
+async fn fresh_seat_in_another_queue_is_kept<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let ran_live = seat_in_another_queue(tt, chrono::Duration::minutes(2), 3).await;
+    assert!(!ran_live, "a live seat in another queue was taken away");
+}
+
+/// A `k` seat locked `age` ago in queue `other`, then a `k` job here:
+/// whether it ran within `secs`.
+async fn seat_in_another_queue<DB: TenantDb>(
+    tt: &TwoTenants<DB>,
+    age: chrono::Duration,
+    secs: u64,
+) -> bool {
     use rustango::core::SqlValue;
     let jobs = tenant_jobs().reclaim_stuck_after(Duration::from_millis(1));
     register(&jobs).await;
@@ -2049,7 +2067,7 @@ async fn dead_seat_in_another_queue_is_freed<DB: TenantDb>(tt: &TwoTenants<DB>, 
         a.dialect().placeholder(1),
         ids[0].0
     );
-    let old = SqlValue::DateTime(chrono::Utc::now() - chrono::Duration::hours(1));
+    let old = SqlValue::DateTime(chrono::Utc::now() - age);
     rustango::sql::raw_execute_pool(&lock, vec![old], &a)
         .await
         .unwrap();
@@ -2057,9 +2075,9 @@ async fn dead_seat_in_another_queue_is_freed<DB: TenantDb>(tt: &TwoTenants<DB>, 
         .await
         .unwrap();
     let workers = jobs.start(tt.pools().clone()).await.expect("start");
-    let ran_live = wait_until(Duration::from_secs(10), || !ran("live").is_empty()).await;
+    let ran_live = wait_until(Duration::from_secs(secs), || !ran("live").is_empty()).await;
     workers.shutdown().await;
-    assert!(ran_live, "a dead pod's seat in another queue held the key");
+    ran_live
 }
 
 /// Another claim holds the gate: the tenant waits a moment, never `blocked`.
@@ -2100,11 +2118,77 @@ async fn busy_gate_is_not_a_full_limit<DB: TenantDb>(tt: &TwoTenants<DB>, row: R
         jobs.phase_of(id) == Some("blocked")
     })
     .await;
+    let start = jobs.probe_stats().probes;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // 50 ms each time would be about 30 turns; doubling to 500 ms about 4.
+    let turns = jobs.probe_stats().probes - start;
     drop(held);
     let later = wait_until(Duration::from_secs(5), || !ran("gated").is_empty()).await;
     workers.shutdown().await;
     assert!(!blocked, "a busy gate put the tenant in `blocked`");
+    assert!(turns <= 15, "{turns} turns in 1.5 s against a busy gate");
     assert!(later, "the job never ran once the gate was free");
+}
+
+/// Two claimers at once take different rows: a row another claim holds
+/// locked is skipped, never waited for (MySQL's claim reads it in a
+/// derived table, where `SKIP LOCKED` must still apply).
+async fn claims_skip_a_locked_row<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
+    let a = tt.pool(Side::A).await.unwrap();
+    let sender = PgJobQueue::with_workers(a.clone(), 0).allow_unregistered_dispatch();
+    sender.dispatch(&mark("held")).await.unwrap();
+    sender.dispatch(&mark("free")).await.unwrap();
+    let ids: Vec<(i64,)> =
+        rustango::sql::raw_query_pool("SELECT MIN(id) FROM rustango_jobs", Vec::new(), &a)
+            .await
+            .unwrap();
+    let lock = format!(
+        "SELECT id FROM rustango_jobs WHERE id = {} FOR UPDATE",
+        ids[0].0
+    );
+    // The first claimer: it holds the earliest row's lock.
+    let held = match (row, &a) {
+        #[cfg(feature = "postgres")]
+        (Row::PgDatabase, Pool::Postgres(pg)) => {
+            let mut tx = pg.begin().await.unwrap();
+            rustango::sql::sqlx::query(rustango::sql::sqlx::AssertSqlSafe(lock))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            GateHeld::Pg(tx)
+        }
+        #[cfg(feature = "mysql")]
+        (Row::MySql, Pool::Mysql(my)) => {
+            let mut tx = my.begin().await.unwrap();
+            rustango::sql::sqlx::query(rustango::sql::sqlx::AssertSqlSafe(lock))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            GateHeld::My(tx)
+        }
+        // SQLite has one writer and no row locks.
+        _ => return,
+    };
+    let queue = PgJobQueue::with_workers(a, 1).poll_interval(Duration::from_millis(100));
+    queue
+        .register_with(|m: Mark, _ctx: JobCtx| async move {
+            RAN.lock().unwrap().push(Ran {
+                tag: m.tag,
+                tenant: None,
+                warehouse: None,
+                at: Instant::now(),
+            });
+            Ok(())
+        })
+        .await;
+    queue.start().await;
+    let skipped = wait_until(Duration::from_secs(3), || !ran("free").is_empty()).await;
+    drop(held);
+    let both = wait_until(Duration::from_secs(5), || !ran("held").is_empty()).await;
+    queue.shutdown().await;
+    assert!(skipped, "the second claimer waited on the first one's row");
+    assert!(both, "the held row never ran once free");
+    assert_eq!(ran("held").len() + ran("free").len(), 2, "a row ran twice");
 }
 
 /// A gate lock held by the test.
@@ -2315,6 +2399,8 @@ rows! {
     database_queue_runs_a_limited_job_beside_free_ones: "0",
     tenant_runs_a_limited_job_beside_free_ones: "0",
     dead_seat_in_another_queue_is_freed: "0",
+    fresh_seat_in_another_queue_is_kept: "0",
+    claims_skip_a_locked_row: "0",
     busy_gate_is_not_a_full_limit: "0",
     tenant_login_locks_the_gate: "0",
     stale_shape_never_runs_a_limit_unlimited: "0",

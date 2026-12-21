@@ -2492,8 +2492,12 @@ async fn pick_mysql(my: &crate::sql::MySqlPool, p: Pickup<'_>) -> Result<(Pick, 
     let limits = limit_and(claim, &full, dialect, keys_at);
     let q = queue.and("?");
     let limited = if fold {
+        // The hint: on a big backlog MySQL reads every unlocked row
+        // through `locked_idx` (200 ms at 300k), not the limited ones.
+        // A missing index is only a warning.
         format!(
-            "EXISTS (SELECT 1 FROM `rustango_jobs` WHERE locked_at IS NULL \
+            "EXISTS (SELECT /*+ INDEX(rustango_jobs rustango_jobs_limit_idx) */ 1 \
+             FROM `rustango_jobs` WHERE locked_at IS NULL \
              AND run_at <= ?{q}{skipped} AND limit_key IS NOT NULL)"
         )
     } else {
@@ -2610,7 +2614,8 @@ async fn pick_sqlite(sq: &crate::sql::SqlitePool, p: Pickup<'_>) -> Result<(Pick
     };
     // One statement under the one writer: a free claim takes a
     // limited row with room too, counted as it claims, so SQLite
-    // never needs the gate's second pass.
+    // never needs the gate's second pass. Each limited row it looks at
+    // costs one count of that key's running rows.
     let limits = if fold {
         " AND (j.limit_key IS NULL OR j.limit_max > (SELECT COUNT(*) FROM \
          rustango_jobs AS seat WHERE seat.locked_at IS NOT NULL \

@@ -52,8 +52,9 @@ const RELEASE_BOUND: Duration = Duration::from_millis(500);
 const FAULT_RELIST_FIRST: Duration = Duration::from_secs(1);
 /// Backoff bounds of a tenant whose due jobs wait on a full limit.
 const LIMIT_FULL: (Duration, Duration) = (Duration::from_millis(250), Duration::from_secs(5));
-/// The wait after a busy gate: its holder's claim ends in milliseconds.
-const GATE_BUSY: Duration = Duration::from_millis(50);
+/// The wait after a busy gate, doubling while it stays busy: its holder's
+/// claim ends in milliseconds.
+const GATE_BUSY: (Duration, Duration) = (Duration::from_millis(50), Duration::from_millis(500));
 
 // ------------------------------------------------------------------ JobTenant
 
@@ -1021,6 +1022,8 @@ struct TenantState {
     next: Option<Instant>,
     /// A turn found the tenant permit taken: re-queue it when one ends.
     saturated: bool,
+    /// Its last turn met a busy gate.
+    gate_busy: bool,
     /// A turn of it is probing; at most one does at a time.
     probing: bool,
     /// Due while it was probing: probe it when that probe ends.
@@ -1476,6 +1479,8 @@ impl<DB: TenantDb> Supervisor<DB> {
         }
         t.ready.put_back(hooks, now);
         let mut job_due = None;
+        let gate_was_busy =
+            std::mem::replace(&mut t.gate_busy, matches!(outcome, Outcome::GateBusy));
         let (phase, wait) = match outcome {
             Outcome::Ran => {
                 t.backoff = Duration::ZERO;
@@ -1546,7 +1551,14 @@ impl<DB: TenantDb> Supervisor<DB> {
                 }
                 (Phase::Blocked, t.backoff)
             }
-            Outcome::GateBusy => (Phase::Busy, GATE_BUSY),
+            // Again and again busy: the holder is slow, so back off to 500 ms.
+            Outcome::GateBusy => {
+                if !gate_was_busy {
+                    t.backoff = Duration::ZERO;
+                }
+                t.backoff = grow(t.backoff, GATE_BUSY);
+                (Phase::Busy, t.backoff)
+            }
         };
         if phase != t.phase {
             log_phase(t, phase);
@@ -1680,6 +1692,7 @@ impl<DB: TenantDb> Supervisor<DB> {
                 backoff: Duration::ZERO,
                 next: None,
                 saturated: false,
+                gate_busy: false,
                 probing: false,
                 after_probe: false,
                 since: Instant::now(),
@@ -2010,9 +2023,11 @@ impl<DB: TenantDb> Turn<DB> {
         };
         if let Some(older_than) = self.reclaim_after() {
             let mut reclaimed = None;
-            // A dead pod's seat in a queue no one here runs still counts.
-            if due.stale_seat(older_than) {
-                let reclaim = pg::reclaim_seats(bg.pool(), older_than, cluster.is_some());
+            // A dead pod's seat in a queue no one here runs still counts. That
+            // queue's workers may beat slower: never below the default age.
+            let seat_age = older_than.max(pg::DEFAULT_RECLAIM_AFTER);
+            if due.stale_seat(seat_age) {
+                let reclaim = pg::reclaim_seats(bg.pool(), seat_age, cluster.is_some());
                 match tokio::time::timeout(STEP_TIMEOUT, reclaim).await {
                     Ok(Ok(n)) => *reclaimed.get_or_insert(0) += n,
                     Ok(Err(e)) => {

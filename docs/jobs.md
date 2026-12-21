@@ -1142,7 +1142,9 @@ jobs.on(&t).enqueue(&SendMail { to }, Dispatch::now().limit(limit)).await?;
 - A limited job with room takes its turn by `run_at`, so a long line of free
   jobs never pushes it to the back.
 - With `reclaim_stuck_after`, a seat a dead process left locked is freed in
-  every queue, also in queues this process does not run.
+  every queue, also in queues this process does not run. There it waits at
+  least 5 minutes, since those workers may beat slower. Give every worker on
+  one database the same heartbeat and `reclaim_stuck_after`.
 - Cost: a job without a limit pays nothing extra. A limited job takes about 4
   database round trips to claim on PostgreSQL instead of 1.
 - `DatabaseJobQueue` and `InMemoryJobQueue` honour `Dispatch::limit` too.
