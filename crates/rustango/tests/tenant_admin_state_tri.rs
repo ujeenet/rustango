@@ -6,6 +6,7 @@
 
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "testkit"))]
 
+use rustango::testkit::secrets;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -23,8 +24,6 @@ use rustango::tenancy::{
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
-
-const PASSWORD: &str = "tenant-admin-state-pw";
 
 /// Router builds are counted process-wide; scenarios on other backends
 /// must not build one mid-count.
@@ -155,7 +154,8 @@ impl Tenant {
         let mut user = rustango::testkit::user();
         user.username = unique("u");
         user.is_superuser = is_superuser;
-        user.password_hash = rustango::auth::passwords::hash(PASSWORD).unwrap();
+        user.password_hash =
+            rustango::auth::passwords::hash(&secrets::password("tenant-admin-state-pw")).unwrap();
         user.insert(&self.db).await.expect("seed user");
         if !is_superuser {
             // The tenant admin lets a non-superuser in with this.
@@ -173,7 +173,11 @@ impl Tenant {
     }
 
     async fn login(&self, user: &User) -> String {
-        let form = format!("username={}&password={PASSWORD}&_csrf=t", user.username);
+        let form = format!(
+            "username={}&password={pw_tenant_admin_state_pw}&_csrf=t",
+            user.username,
+            pw_tenant_admin_state_pw = secrets::password("tenant-admin-state-pw")
+        );
         let (status, body, cookie) = self.send("POST", "/__login", form, "").await;
         cookie.unwrap_or_else(|| panic!("no session cookie: {status} {body}"))
     }

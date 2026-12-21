@@ -5,6 +5,7 @@
 
 #![cfg(all(feature = "tenancy", feature = "testkit"))]
 
+use rustango::testkit::secrets;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -27,8 +28,6 @@ use rustango::tenancy::{
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
-
-const PASSWORD: &str = "console-access-tri-pw";
 
 async fn setup(_pool: &Pool) {}
 
@@ -200,7 +199,11 @@ impl Site {
         user: &User,
         next: Option<&str>,
     ) -> (String, Option<String>) {
-        let mut form = format!("username={}&password={PASSWORD}&_csrf=t", user.username);
+        let mut form = format!(
+            "username={}&password={pw_console_access_tri_pw}&_csrf=t",
+            user.username,
+            pw_console_access_tri_pw = secrets::password("console-access-tri-pw")
+        );
         if let Some(n) = next {
             form.push_str(&format!("&next={}", urlencode(n)));
         }
@@ -216,7 +219,8 @@ impl Site {
         let mut user = rustango::testkit::user();
         user.username = unique("u");
         user.is_superuser = is_superuser;
-        user.password_hash = rustango::auth::passwords::hash(PASSWORD).unwrap();
+        user.password_hash =
+            rustango::auth::passwords::hash(&secrets::password("console-access-tri-pw")).unwrap();
         user.insert(&self.db).await.expect("seed user");
         user
     }

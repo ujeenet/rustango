@@ -4,6 +4,7 @@
 //! The work is spawned, so the only place a failure can land is the
 //! run — these check that it does, rather than vanishing with the task.
 
+use rustango::testkit::secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -57,7 +58,7 @@ async fn boot() -> Booted {
 
     let registry = pools.registry_pool();
     let username = unique("op");
-    let password = "letmein-please";
+    let password = &secrets::password("letmein-please");
     let mut op = Operator::new(
         username.clone(),
         rustango::auth::passwords::hash(password).unwrap(),

@@ -10,6 +10,7 @@
 
 #![cfg(feature = "email-smtp")]
 
+use rustango::testkit::secrets;
 use std::time::Duration;
 
 use rustango::email::smtp::{SmtpMailer, TlsMode};
@@ -354,7 +355,7 @@ async fn an_smtp_auth_failure_is_not_a_rejection() {
     let mailer = SmtpMailer::builder("127.0.0.1")
         .port(port)
         .tls(TlsMode::None)
-        .credentials("app", "wrong")
+        .credentials("app", &secrets::password("wrong"))
         .build()
         .expect("build ok");
     let email = Email::new()

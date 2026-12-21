@@ -9,6 +9,7 @@
 //! against is not the engine — `TenantPools::prewarm_database_tenants`
 //! shipped in v0.27.7 — it is the surface: no route, no button, no link.
 
+use rustango::testkit::secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -60,7 +61,7 @@ async fn boot(edit: bool) -> Booted {
 
     let registry = pools.registry_pool();
     let username = unique("op");
-    let password = "letmein";
+    let password = &secrets::password("letmein");
     let mut op = rustango::tenancy::Operator::new(
         username.clone(),
         rustango::auth::passwords::hash(password).unwrap(),

@@ -2,6 +2,7 @@
 //! The operator console nested under a path prefix keeps its links and
 //! redirects under that prefix (#2007).
 
+use rustango::testkit::secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -57,7 +58,7 @@ async fn boot() -> Booted {
     let username = unique("op");
     let mut op = rustango::tenancy::Operator::new(
         username.clone(),
-        rustango::auth::passwords::hash("letmein").unwrap(),
+        rustango::auth::passwords::hash(&secrets::password("letmein")).unwrap(),
     );
     op.insert(&registry).await.expect("seed operator");
 
@@ -117,8 +118,9 @@ async fn login(b: &Booted, next: &str) -> (String, String) {
             .header("x-csrf-token", "t")
             .header("content-type", "application/x-www-form-urlencoded")
             .body(Body::from(format!(
-                "username={}&password=letmein&next={next}",
-                b.username
+                "username={}&password={pw_letmein}&next={next}",
+                b.username,
+                pw_letmein = secrets::password("letmein")
             )))
             .unwrap(),
     )

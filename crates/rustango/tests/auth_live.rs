@@ -3,6 +3,7 @@
 //!
 //! Reads `DATABASE_URL`. Skips silently when unset.
 
+use rustango::testkit::secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustango::auth::passwords as password;
@@ -109,29 +110,37 @@ async fn create_operator_and_authenticate_round_trip() {
             &username,
             "--skip-validation",
             "--password",
-            "hunter2",
+            &secrets::password("hunter2"),
         ],
     )
     .await
     .unwrap();
 
     // Right password authenticates.
-    let op = authenticate_operator(&pool.clone().into(), &username, "hunter2")
-        .await
-        .unwrap();
+    let op = authenticate_operator(
+        &pool.clone().into(),
+        &username,
+        &secrets::password("hunter2"),
+    )
+    .await
+    .unwrap();
     assert!(op.is_some(), "right password should authenticate");
     assert_eq!(op.unwrap().username, username);
 
     // Wrong password rejects.
-    let op = authenticate_operator(&pool.clone().into(), &username, "wrong")
+    let op = authenticate_operator(&pool.clone().into(), &username, &secrets::password("wrong"))
         .await
         .unwrap();
     assert!(op.is_none(), "wrong password should reject");
 
     // Unknown username rejects.
-    let op = authenticate_operator(&pool.clone().into(), "nobody", "hunter2")
-        .await
-        .unwrap();
+    let op = authenticate_operator(
+        &pool.clone().into(),
+        "nobody",
+        &secrets::password("hunter2"),
+    )
+    .await
+    .unwrap();
     assert!(op.is_none(), "unknown user should reject");
 
     rmig::drop_all(&pool.clone().into()).await.unwrap();
@@ -228,7 +237,7 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
             &user,
             "--skip-validation",
             "--password",
-            "hunter2",
+            &secrets::password("hunter2"),
             "--superuser",
         ],
     )
@@ -240,7 +249,7 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
     let scoped = pools.scoped_pool(&org).await.unwrap();
     let tenant = TenantSlug::of(&org).unwrap();
     let auth = rustango::testkit::password_verified(
-        authenticate_user(&scoped, &tenant, &user, "hunter2")
+        authenticate_user(&scoped, &tenant, &user, &secrets::password("hunter2"))
             .await
             .unwrap(),
     );
@@ -250,7 +259,7 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
     assert!(u.is_superuser);
 
     // Wrong password rejects.
-    let auth = authenticate_user(&scoped, &tenant, &user, "wrong")
+    let auth = authenticate_user(&scoped, &tenant, &user, &secrets::password("wrong"))
         .await
         .unwrap();
     assert!(auth.is_none());
@@ -269,7 +278,7 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
             .unwrap();
     }
     let u = rustango::testkit::password_verified(
-        authenticate_user(&scoped, &tenant, &user, "hunter2")
+        authenticate_user(&scoped, &tenant, &user, &secrets::password("hunter2"))
             .await
             .unwrap(),
     )
@@ -336,7 +345,7 @@ async fn hard_wall_operator_credential_does_not_authenticate_against_tenant() {
     // Operator's exact username + password — should NOT authenticate
     // as a tenant user (the hard wall).
     let tenant = TenantSlug::of(&org).unwrap();
-    let auth = authenticate_user(&scoped, &tenant, &op_user, "secret")
+    let auth = authenticate_user(&scoped, &tenant, &op_user, &secrets::password("secret"))
         .await
         .unwrap();
     assert!(
@@ -388,7 +397,7 @@ async fn hard_wall_tenant_user_credential_does_not_authenticate_as_operator() {
             &slug,
             &user,
             "--password",
-            "Top-secret-pw-1",
+            &secrets::password("Top-secret-pw-1"),
             "--superuser",
         ],
     )
@@ -397,9 +406,13 @@ async fn hard_wall_tenant_user_credential_does_not_authenticate_as_operator() {
 
     // The tenant user (even superuser) must NOT authenticate as an
     // operator — the username doesn't exist in rustango_operators.
-    let op = authenticate_operator(&pool.clone().into(), &user, "Top-secret-pw-1")
-        .await
-        .unwrap();
+    let op = authenticate_operator(
+        &pool.clone().into(),
+        &user,
+        &secrets::password("Top-secret-pw-1"),
+    )
+    .await
+    .unwrap();
     assert!(
         op.is_none(),
         "tenant user (even superuser) must not authenticate as operator"
@@ -411,7 +424,7 @@ async fn hard_wall_tenant_user_credential_does_not_authenticate_as_operator() {
 
 #[test]
 fn password_helpers_match_in_test_only() {
-    let h = password::hash("hunter2").unwrap();
-    assert!(password::verify("hunter2", &h).unwrap());
-    assert!(!password::verify("wrong", &h).unwrap());
+    let h = password::hash(&secrets::password("hunter2")).unwrap();
+    assert!(password::verify(&secrets::password("hunter2"), &h).unwrap());
+    assert!(!password::verify(&secrets::password("wrong"), &h).unwrap());
 }

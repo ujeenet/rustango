@@ -4,6 +4,7 @@
 
 #![cfg(all(feature = "tenancy", feature = "totp", feature = "testkit"))]
 
+use rustango::testkit::secrets;
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -25,7 +26,6 @@ use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
 
-const PASSWORD: &str = "tenant-totp-tri-pw";
 const KEY: &str = "tenant-totp-tri-secret-key-0123456789";
 const SECRET: &[u8] = b"tenant-totp-tri-session-secret-32";
 const PENDING: &str = "rustango_tenant_totp";
@@ -211,8 +211,9 @@ impl Site {
 
     async fn login_on(&self, host: &str, user: &User) -> Reply {
         let form = format!(
-            "username={}&password={PASSWORD}&_csrf=t&next=%2F__admin%2F",
-            user.username
+            "username={}&password={pw_tenant_totp_tri_pw}&_csrf=t&next=%2F__admin%2F",
+            user.username,
+            pw_tenant_totp_tri_pw = secrets::password("tenant-totp-tri-pw")
         );
         self.send(host, "POST", "/__login", form, "").await
     }
@@ -232,7 +233,8 @@ impl Site {
         let mut user = rustango::testkit::user();
         user.username = unique("u");
         user.is_superuser = true;
-        user.password_hash = rustango::auth::passwords::hash(PASSWORD).unwrap();
+        user.password_hash =
+            rustango::auth::passwords::hash(&secrets::password("tenant-totp-tri-pw")).unwrap();
         user.insert(&self.db).await.expect("seed user");
         user
     }
@@ -292,7 +294,7 @@ impl Site {
     }
 
     async fn jwt_login(&self, user: &User, code: Option<&str>) -> (StatusCode, serde_json::Value) {
-        let mut body = serde_json::json!({"username": user.username, "password": PASSWORD});
+        let mut body = serde_json::json!({"username": user.username, "password": &secrets::password("tenant-totp-tri-pw")});
         if let Some(c) = code {
             body["totp_code"] = c.into();
         }
@@ -441,8 +443,11 @@ async fn basic_auth_refuses_an_enrolled_user(pool: &Pool) {
     for site in sites(pool).await {
         let user = site.user().await;
         let basic = |site: &Site| {
-            let creds = base64::engine::general_purpose::STANDARD
-                .encode(format!("{}:{PASSWORD}", user.username));
+            let creds = base64::engine::general_purpose::STANDARD.encode(format!(
+                "{}:{pw_tenant_totp_tri_pw}",
+                user.username,
+                pw_tenant_totp_tri_pw = secrets::password("tenant-totp-tri-pw")
+            ));
             Request::builder()
                 .header(header::AUTHORIZATION, format!("Basic {creds}"))
                 .extension(site.slug.clone())
@@ -477,11 +482,14 @@ async fn the_form_and_jwt_share_the_code_lock(pool: &Pool) {
                 None
             );
         }
-        let Some(Authenticated::NeedsCode(owed)) =
-            authenticate_user(&site.db, &site.slug, &user.username, PASSWORD)
-                .await
-                .unwrap()
-        else {
+        let Some(Authenticated::NeedsCode(owed)) = authenticate_user(
+            &site.db,
+            &site.slug,
+            &user.username,
+            &secrets::password("tenant-totp-tri-pw"),
+        )
+        .await
+        .unwrap() else {
             panic!("an enrolled user owes a code");
         };
         let wrong = owed
@@ -510,16 +518,26 @@ async fn authenticate_user_owes_the_code(pool: &Pool) {
     let _g = SUITE.lock().await;
     for site in sites(pool).await {
         let user = site.user().await;
-        let plain = authenticate_user(&site.db, &site.slug, &user.username, PASSWORD)
-            .await
-            .expect("authenticate");
+        let plain = authenticate_user(
+            &site.db,
+            &site.slug,
+            &user.username,
+            &secrets::password("tenant-totp-tri-pw"),
+        )
+        .await
+        .expect("authenticate");
         assert!(matches!(plain, Some(Authenticated::Done(_))), "{plain:?}");
 
         let (secret, _) = site.enrol(&user).await;
         let owed = || async {
-            match authenticate_user(&site.db, &site.slug, &user.username, PASSWORD)
-                .await
-                .expect("authenticate")
+            match authenticate_user(
+                &site.db,
+                &site.slug,
+                &user.username,
+                &secrets::password("tenant-totp-tri-pw"),
+            )
+            .await
+            .expect("authenticate")
             {
                 Some(Authenticated::NeedsCode(owed)) => owed,
                 other => panic!("an enrolled user passed on the password: {other:?}"),

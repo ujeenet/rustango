@@ -9,6 +9,7 @@
     feature = "testkit"
 ))]
 
+use rustango::testkit::secrets;
 use std::time::Duration;
 
 use rustango::auth::flows::{confirm_password_reset, AuthFlowError, LinkScope, PasswordReset};
@@ -18,16 +19,15 @@ use rustango::tenancy::TenantDb;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 
 const SECRET: &[u8] = b"a-strong-32-byte-secret-key-here";
-const STRONG: &str = "brand-new-strong-password-7!";
 
 /// `ada` in both tenants, the same id in each; that id.
 async fn seed<DB: TenantDb>(tt: &TwoTenants<DB>) -> i64 {
     let a = tt
-        .seed_users(Side::A, &["ada"], "old-password-1")
+        .seed_users(Side::A, &["ada"], &secrets::password("old-password-1"))
         .await
         .unwrap();
     let b = tt
-        .seed_users(Side::B, &["ada"], "old-password-1")
+        .seed_users(Side::B, &["ada"], &secrets::password("old-password-1"))
         .await
         .unwrap();
     let id = *a[0].id.get().unwrap();
@@ -62,7 +62,13 @@ async fn a_link_for_another_tenant_does_not_reset_this_one<DB: TenantDb>(tt: &Tw
         SECRET,
         Duration::from_secs(600),
     );
-    let res = confirm_password_reset(&tenant_b, &url, STRONG, SECRET).await;
+    let res = confirm_password_reset(
+        &tenant_b,
+        &url,
+        &secrets::password("brand-new-strong-password-7!"),
+        SECRET,
+    )
+    .await;
     assert_eq!(res, Err(AuthFlowError::WrongScope), "a's link reset b");
     assert_eq!(hash(tt, Side::B, id).await, old_b);
     assert_eq!(hash(tt, Side::A, id).await, old_a);
@@ -79,9 +85,14 @@ async fn a_link_resets_in_its_own_tenant<DB: TenantDb>(tt: &TwoTenants<DB>) {
         SECRET,
         Duration::from_secs(600),
     );
-    confirm_password_reset(&tenant_b, &url, STRONG, SECRET)
-        .await
-        .expect("own tenant");
+    confirm_password_reset(
+        &tenant_b,
+        &url,
+        &secrets::password("brand-new-strong-password-7!"),
+        SECRET,
+    )
+    .await
+    .expect("own tenant");
     assert_ne!(hash(tt, Side::B, id).await, old_b);
     assert_eq!(
         hash(tt, Side::A, id).await,

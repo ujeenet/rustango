@@ -5,6 +5,7 @@
 #![allow(irrefutable_let_patterns)]
 
 use rustango::tenancy::operator_console::OperatorConsole;
+use rustango::testkit::secrets;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -279,7 +280,7 @@ async fn boot_with(permissions: bool) -> Env {
     .router();
     let mut op = Operator::new(
         "op",
-        rustango::auth::passwords::hash("op-pass-123").unwrap(),
+        rustango::auth::passwords::hash(&secrets::password("op-pass-123")).unwrap(),
     );
     op.insert(&registry).await.unwrap();
 
@@ -512,7 +513,10 @@ impl Env {
                 .header(header::COOKIE, "rustango_csrf=t")
                 .header("x-csrf-token", "t")
                 .header("content-type", "application/x-www-form-urlencoded")
-                .body(Body::from("username=op&password=op-pass-123"))
+                .body(Body::from(format!(
+                    "username=op&password={pw_op_pass_123}",
+                    pw_op_pass_123 = secrets::password("op-pass-123")
+                )))
                 .unwrap(),
         )
         .await;
@@ -1305,7 +1309,7 @@ async fn check_deploy_reports_an_unopenable_tenant_without_its_url() {
         ),
         "{out}"
     );
-    assert!(!out.contains("hunter2"), "{out}");
+    assert!(!out.contains(&secrets::password("hunter2")), "{out}");
 }
 
 /// A table probe that fails is an error, not "no tables" (#2359).
@@ -2022,7 +2026,8 @@ async fn bare_admin() -> (Router, Pool, Idp) {
         .insert(&pool)
         .await
         .unwrap();
-    let mut root = AdminUser::new_with_password("root", "pw-123456789", true).unwrap();
+    let mut root =
+        AdminUser::new_with_password("root", &secrets::password("pw-123456789"), true).unwrap();
     root.email = Some("root@example.com".into());
     root.insert(&pool).await.unwrap();
     let app = rustango::admin::Builder::new(pool.clone())
@@ -2286,7 +2291,8 @@ async fn bare_password_login(app: &Router, extra: &str) -> axum::response::Respo
             .header(header::COOKIE, "rustango_csrf=t")
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from(format!(
-                "_csrf=t&username=root&password=pw-123456789{extra}"
+                "_csrf=t&username=root&password={pw_pw_123456789}{extra}",
+                pw_pw_123456789 = secrets::password("pw-123456789")
             )))
             .unwrap(),
     )
@@ -3059,7 +3065,7 @@ async fn shared_provider_changes_are_audited() {
 async fn an_operator_password_change_is_audited() {
     let _g = SUITE.lock().await;
     let env = boot().await;
-    let form = "current_password=op-pass-123&new_password=Another-strong-pass-9!&confirm_password=Another-strong-pass-9!";
+    let form = &format!("current_password={pw_op_pass_123}&new_password={pw_another_strong_pass_9_}&confirm_password={pw_another_strong_pass_9_}", pw_op_pass_123 = secrets::password("op-pass-123"), pw_another_strong_pass_9_ = secrets::password("Another-strong-pass-9!"));
     assert_eq!(
         env.console_post("/change-password", form.into()).await,
         StatusCode::SEE_OTHER
@@ -3152,7 +3158,8 @@ impl Env {
     async fn password_user(&self, name: &str, superuser: bool) -> i64 {
         let mut u = rustango::testkit::user();
         u.username = name.into();
-        u.password_hash = rustango::auth::passwords::hash("pw-123456789").unwrap();
+        u.password_hash =
+            rustango::auth::passwords::hash(&secrets::password("pw-123456789")).unwrap();
         u.email = Some(format!("{name}@example.com"));
         u.is_superuser = superuser;
         u.insert(self.pool()).await.unwrap();
@@ -3183,7 +3190,8 @@ impl Env {
                 .header(header::COOKIE, "rustango_csrf=t")
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(Body::from(format!(
-                    "_csrf=t&username={name}&password=pw-123456789"
+                    "_csrf=t&username={name}&password={pw_pw_123456789}",
+                    pw_pw_123456789 = secrets::password("pw-123456789")
                 )))
                 .unwrap(),
         )
@@ -3314,7 +3322,10 @@ async fn sso_refusals_are_throttled_apart_from_passwords() {
                 .header(header::HOST, &env.tenants[0].host)
                 .header(header::COOKIE, "rustango_csrf=t")
                 .header("content-type", "application/x-www-form-urlencoded")
-                .body(Body::from("_csrf=t&username=ann&password=pw-123456789"))
+                .body(Body::from(format!(
+                    "_csrf=t&username=ann&password={pw_pw_123456789}",
+                    pw_pw_123456789 = secrets::password("pw-123456789")
+                )))
                 .unwrap(),
             Some(ip),
         ),
@@ -3522,7 +3533,7 @@ async fn a_password_change_keeps_the_session_expiry() {
             .header("x-csrf-token", "t")
             .header("content-type", "application/x-www-form-urlencoded")
             .body(Body::from(
-                "_csrf=t&current_password=pw-123456789&new_password=Another-strong-pass-9!&confirm_password=Another-strong-pass-9!",
+                format!("_csrf=t&current_password={pw_pw_123456789}&new_password={pw_another_strong_pass_9_}&confirm_password={pw_another_strong_pass_9_}", pw_pw_123456789 = secrets::password("pw-123456789"), pw_another_strong_pass_9_ = secrets::password("Another-strong-pass-9!")),
             ))
             .unwrap(),
     )
@@ -3567,7 +3578,8 @@ async fn bare_admin_password_login_honours_sso_only() {
         ))
         .console_access(rustango::admin::access::ConsoleAccess::AnyActiveUser)
         .build();
-    let mut ed = AdminUser::new_with_password("ed", "pw-123456789", false).unwrap();
+    let mut ed =
+        AdminUser::new_with_password("ed", &secrets::password("pw-123456789"), false).unwrap();
     ed.insert(&pool).await.unwrap();
     let key = rustango::auth::sso::resolve_by_slug(&pool, "corp", String::new())
         .await
@@ -3597,7 +3609,8 @@ async fn bare_admin_password_login_honours_sso_only() {
                     .header(header::COOKIE, "rustango_csrf=t")
                     .header("content-type", "application/x-www-form-urlencoded")
                     .body(Body::from(format!(
-                        "_csrf=t&username={name}&password=pw-123456789"
+                        "_csrf=t&username={name}&password={password}",
+                        password = secrets::password("pw-123456789")
                     )))
                     .unwrap(),
             )
@@ -4263,7 +4276,8 @@ impl Env {
                 .header(header::COOKIE, "rustango_csrf=t")
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(Body::from(format!(
-                    "_csrf=t&username={name}&password=pw-123456789{extra}"
+                    "_csrf=t&username={name}&password={pw_pw_123456789}{extra}",
+                    pw_pw_123456789 = secrets::password("pw-123456789")
                 )))
                 .unwrap(),
         )

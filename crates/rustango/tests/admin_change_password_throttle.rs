@@ -9,6 +9,7 @@ use axum::http::{header, Request, StatusCode};
 use rustango::admin::{AdminUser, Builder};
 use rustango::auth::signed_cookie::SessionSecret;
 use rustango::sql::Pool;
+use rustango::testkit::secrets;
 use tower::ServiceExt as _;
 
 const CSRF: &str = "csrftokencsrftoken";
@@ -53,7 +54,7 @@ async fn boot_with_pool(name: &str) -> (axum::Router, String, Pool) {
     rustango::admin::totp_store::ensure_table(&pool)
         .await
         .unwrap();
-    AdminUser::new_with_password(name, "correct-horse", true)
+    AdminUser::new_with_password(name, &secrets::password("correct-horse"), true)
         .unwrap()
         .insert(&pool)
         .await
@@ -64,7 +65,13 @@ async fn boot_with_pool(name: &str) -> (axum::Router, String, Pool) {
         .build();
 
     let login = |pass: &str| format!("username={name}&password={pass}");
-    let resp = post(&app, "/login", "", login("correct-horse")).await;
+    let resp = post(
+        &app,
+        "/login",
+        "",
+        login(&secrets::password("correct-horse")),
+    )
+    .await;
     let session = resp
         .headers()
         .get_all(header::SET_COOKIE)
@@ -84,15 +91,33 @@ async fn change_password_misses_lock_the_account() {
     let (app, session) = boot(&name).await;
     let login = |pass: &str| format!("username={name}&password={pass}");
     let change = |current: &str| {
-        format!("current_password={current}&new_password=another-pass-9&new_password_confirm=another-pass-9")
+        format!("current_password={current}&new_password={pw_another_pass_9}&new_password_confirm={pw_another_pass_9}", pw_another_pass_9 = secrets::password("another-pass-9"))
     };
     for _ in 0..5 {
-        let r = post(&app, "/account/password", &session, change("wrong")).await;
+        let r = post(
+            &app,
+            "/account/password",
+            &session,
+            change(&secrets::password("wrong")),
+        )
+        .await;
         assert_eq!(r.status(), StatusCode::OK);
     }
-    let r = post(&app, "/account/password", &session, change("correct-horse")).await;
+    let r = post(
+        &app,
+        "/account/password",
+        &session,
+        change(&secrets::password("correct-horse")),
+    )
+    .await;
     assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS, "change-password");
-    let r = post(&app, "/login", "", login("correct-horse")).await;
+    let r = post(
+        &app,
+        "/login",
+        "",
+        login(&secrets::password("correct-horse")),
+    )
+    .await;
     assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS, "login");
 }
 
@@ -101,8 +126,10 @@ async fn change_password_misses_lock_the_account() {
 async fn new_password_length_counts_characters_not_bytes() {
     let (app, session) = boot("cpwlen").await;
     let short = "%C3%A9".repeat(10);
-    let body =
-        format!("current_password=correct-horse&new_password={short}&new_password_confirm={short}");
+    let body = format!(
+        "current_password={pw_correct_horse}&new_password={short}&new_password_confirm={short}",
+        pw_correct_horse = secrets::password("correct-horse")
+    );
     let r = post(&app, "/account/password", &session, body).await;
     let html = String::from_utf8(
         axum::body::to_bytes(r.into_body(), usize::MAX)
@@ -140,7 +167,7 @@ async fn a_failed_update_hides_the_driver_error() {
     .await
     .unwrap();
     let body =
-        "current_password=correct-horse&new_password=another-pass-9&new_password_confirm=another-pass-9";
+        &format!("current_password={pw_correct_horse}&new_password={pw_another_pass_9}&new_password_confirm={pw_another_pass_9}", pw_correct_horse = secrets::password("correct-horse"), pw_another_pass_9 = secrets::password("another-pass-9"));
     let r = post(&app, "/account/password", &session, body.to_owned()).await;
     let html = String::from_utf8(
         axum::body::to_bytes(r.into_body(), usize::MAX)

@@ -10,6 +10,7 @@ use rustango::core::{Column as _, Filter, Op, SelectQuery, WhereExpr};
 use rustango::orm::casts::{CastValue as _, EncryptedString};
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::tenancy::auth::authenticate_user;
+use rustango::testkit::secrets;
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
 
@@ -179,14 +180,14 @@ async fn new_org_and_operator_forms_stamp_created_at(pool: &Pool) {
 
 async fn admin_created_user_can_log_in(pool: &Pool) {
     let name = unique("adm");
-    let (status, body) = create_user(pool, &name, "pw-1763-first").await;
+    let (status, body) = create_user(pool, &name, &secrets::password("pw-1763-first")).await;
     assert!(status.is_redirection(), "{status}: {body}");
     let user = user_named(pool, &name).await;
     assert!(
         user.password_hash.starts_with("$argon2"),
         "stored in the clear"
     );
-    assert!(logs_in(pool, &name, "pw-1763-first").await);
+    assert!(logs_in(pool, &name, &secrets::password("pw-1763-first")).await);
     // The detail page never shows the hash.
     let pk = user.id.get().copied().unwrap();
     let (_, detail) = send(
@@ -236,12 +237,12 @@ async fn a_login_upgrades_a_weak_hash(pool: &Pool) {
 
 async fn editing_a_user_keeps_or_rotates_the_password(pool: &Pool) {
     let name = unique("edt");
-    create_user(pool, &name, "pw-1763-older").await;
+    create_user(pool, &name, &secrets::password("pw-1763-older")).await;
     let pk = user_named(pool, &name).await.id.get().copied().unwrap();
     let uri = format!("/rustango_users/{pk}");
 
     // An empty password keeps the stored one.
-    let edit = |pw: &'static str| {
+    let edit = |pw: &str| {
         form(&[
             ("username", name.as_str()),
             ("password_hash", pw),
@@ -251,14 +252,20 @@ async fn editing_a_user_keeps_or_rotates_the_password(pool: &Pool) {
     };
     let (status, body) = send(pool, Method::POST, &uri, edit("")).await;
     assert!(status.is_redirection(), "{status}: {body}");
-    assert!(logs_in(pool, &name, "pw-1763-older").await);
+    assert!(logs_in(pool, &name, &secrets::password("pw-1763-older")).await);
     assert!(user_named(pool, &name).await.password_changed_at.is_none());
 
     // A new one replaces it and ends older sessions.
-    let (status, body) = send(pool, Method::POST, &uri, edit("pw-1763-newer")).await;
+    let (status, body) = send(
+        pool,
+        Method::POST,
+        &uri,
+        edit(&secrets::password("pw-1763-newer")),
+    )
+    .await;
     assert!(status.is_redirection(), "{status}: {body}");
-    assert!(logs_in(pool, &name, "pw-1763-newer").await);
-    assert!(!logs_in(pool, &name, "pw-1763-older").await);
+    assert!(logs_in(pool, &name, &secrets::password("pw-1763-newer")).await);
+    assert!(!logs_in(pool, &name, &secrets::password("pw-1763-older")).await);
     assert!(user_named(pool, &name).await.password_changed_at.is_some());
 
     // The audit log records the change, never the hash.
@@ -279,7 +286,7 @@ async fn editing_a_user_keeps_or_rotates_the_password(pool: &Pool) {
 /// Deactivating a user in the admin ends its sessions and JWT refresh.
 async fn deactivating_a_user_ends_its_sessions(pool: &Pool) {
     let name = unique("off");
-    create_user(pool, &name, "pw-1412-strong").await;
+    create_user(pool, &name, &secrets::password("pw-1412-strong")).await;
     let pk = user_named(pool, &name).await.id.get().copied().unwrap();
     let uri = format!("/rustango_users/{pk}");
     // An unchecked checkbox is absent from the form.
@@ -415,8 +422,8 @@ async fn user_pk(pool: &Pool, name: &str) -> i64 {
 async fn api_key_owner_is_superuser_only(pool: &Pool) {
     use rustango::tenancy::auth_backends::ApiKey;
     let (owner, other) = (unique("kown"), unique("koth"));
-    create_user(pool, &owner, "pw-2520-owner-a").await;
-    create_user(pool, &other, "pw-2520-owner-b").await;
+    create_user(pool, &owner, &secrets::password("pw-2520-owner-a")).await;
+    create_user(pool, &other, &secrets::password("pw-2520-owner-b")).await;
     let (owner_pk, other_pk) = (user_pk(pool, &owner).await, user_pk(pool, &other).await);
     rustango::tenancy::create_api_key(
         rustango::auth::permissions::UserId::new(owner_pk),
@@ -503,7 +510,7 @@ async fn user_superuser_fields_are_superuser_only(pool: &Pool) {
         "/rustango_users",
         form(&[
             ("username", name.as_str()),
-            ("password_hash", "pw-2521-owner"),
+            ("password_hash", &secrets::password("pw-2521-owner")),
             ("email", email.as_str()),
             ("is_superuser", "true"),
             ("active", "true"),
@@ -517,10 +524,11 @@ async fn user_superuser_fields_are_superuser_only(pool: &Pool) {
     assert!(user.email.is_none(), "a non-superuser set an email on add");
     forget_stray_sso_rules(pool, user.id.get().copied().unwrap()).await;
     assert!(
-        logs_in(pool, &name, "pw-2521-owner").await,
+        logs_in(pool, &name, &secrets::password("pw-2521-owner")).await,
         "active {}, password ok {}, SSO lets a password in {}",
         user.active,
-        rustango::auth::passwords::verify("pw-2521-owner", &user.password_hash).unwrap_or(false),
+        rustango::auth::passwords::verify(&secrets::password("pw-2521-owner"), &user.password_hash)
+            .unwrap_or(false),
         rustango::auth::sso::lifecycle::password_login_allowed(pool, None, &user).await
     );
 
@@ -548,7 +556,7 @@ async fn user_superuser_fields_are_superuser_only(pool: &Pool) {
         &uri,
         form(&[
             ("username", renamed.as_str()),
-            ("password_hash", "pw-2521-taken"),
+            ("password_hash", &secrets::password("pw-2521-taken")),
             ("email", "taken-2521@example.com"),
             ("is_superuser", "true"),
             ("active", "true"),
@@ -560,8 +568,8 @@ async fn user_superuser_fields_are_superuser_only(pool: &Pool) {
     let user = user_named(pool, &renamed).await;
     assert!(!user.is_superuser, "a non-superuser granted superuser");
     assert!(user.email.is_none(), "a non-superuser set the email");
-    assert!(logs_in(pool, &renamed, "pw-2521-owner").await);
-    assert!(!logs_in(pool, &renamed, "pw-2521-taken").await);
+    assert!(logs_in(pool, &renamed, &secrets::password("pw-2521-owner")).await);
+    assert!(!logs_in(pool, &renamed, &secrets::password("pw-2521-taken")).await);
 }
 
 /// A non-superuser cannot edit or delete a superuser's row (#2521).
@@ -573,7 +581,7 @@ async fn superuser_rows_are_superuser_only(pool: &Pool) {
         "/rustango_users",
         form(&[
             ("username", name.as_str()),
-            ("password_hash", "pw-2521-root"),
+            ("password_hash", secrets::password("pw-2521-root").as_str()),
             ("is_superuser", "true"),
             ("active", "true"),
             ("data", ""),
@@ -620,7 +628,7 @@ async fn admin_password_fields_apply_the_policy(pool: &Pool) {
     let name = unique("weak");
     let (status, html) = create_user(pool, &name, WEAK).await;
     refused(status, &html);
-    create_user(pool, &name, "pw-policy-strong").await;
+    create_user(pool, &name, &secrets::password("pw-policy-strong")).await;
     let pk = user_pk(pool, &name).await;
     let edit = form(&[
         ("username", name.as_str()),
@@ -630,7 +638,7 @@ async fn admin_password_fields_apply_the_policy(pool: &Pool) {
     ]);
     let (status, html) = send(pool, Method::POST, &format!("/rustango_users/{pk}"), edit).await;
     refused(status, &html);
-    assert!(logs_in(pool, &name, "pw-policy-strong").await);
+    assert!(logs_in(pool, &name, &secrets::password("pw-policy-strong")).await);
 
     // Operator, through the registry admin.
     let op = unique("weakop");
@@ -842,7 +850,7 @@ async fn link_sources(pool: &Pool, subjects: &[&str]) -> Vec<Option<String>> {
 /// the admin's own user table and stays.
 async fn deleting_a_user_deletes_its_links(pool: &Pool) {
     let name = unique("gone");
-    let (status, body) = create_user(pool, &name, "pw-links-gone").await;
+    let (status, body) = create_user(pool, &name, &secrets::password("pw-links-gone")).await;
     assert!(status.is_redirection(), "{status}: {body}");
     let id = user_pk(pool, &name).await;
     let tenant = seed_link(pool, "tenant", id).await;

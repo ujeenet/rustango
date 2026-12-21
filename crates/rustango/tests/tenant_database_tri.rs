@@ -6,6 +6,7 @@
 
 #![cfg(feature = "tenancy")]
 
+use rustango::testkit::secrets;
 use std::time::Duration;
 
 use rustango::sql::connect_diagnosis::ConnectFault;
@@ -282,7 +283,7 @@ async fn probe_reports_rights(admin: &ServerAdmin, admin_url: Option<&str>) {
     assert!(!plain.can_create_user, "{plain:?}");
     assert!(!plain.can_provision());
 
-    let wrong = ServerAdmin::probe_url(&as_user(url, a.as_str(), "wrong"), T)
+    let wrong = ServerAdmin::probe_url(&as_user(url, a.as_str(), &secrets::password("wrong")), T)
         .await
         .expect("a refused login is a report");
     assert!(!wrong.can_login, "{wrong:?}");
@@ -304,9 +305,15 @@ async fn failed_grant_rolls_back(
         .expect("admin pool");
     // The emitters are crate-private: the limited admin is plain DDL here.
     let sql = if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
-        format!("CREATE ROLE \"{lim}\" LOGIN PASSWORD 'rb-pass'")
+        format!(
+            "CREATE ROLE \"{lim}\" LOGIN PASSWORD '{}'",
+            secrets::password("rb-pass")
+        )
     } else {
-        format!("CREATE USER `{lim}`@`%` IDENTIFIED BY 'rb-pass'")
+        format!(
+            "CREATE USER `{lim}`@`%` IDENTIFIED BY '{}'",
+            secrets::password("rb-pass")
+        )
     };
     rustango::sql::raw_execute_pool(&sql, vec![], &pool)
         .await
@@ -321,9 +328,12 @@ async fn failed_grant_rolls_back(
 
     // Short: on Postgres the refused second connection waits this out.
     let short = Duration::from_secs(2);
-    let limited = ServerAdmin::connect(&as_user(admin_url, lim.as_str(), "rb-pass"), short)
-        .await
-        .expect("limited admin connects");
+    let limited = ServerAdmin::connect(
+        &as_user(admin_url, lim.as_str(), &secrets::password("rb-pass")),
+        short,
+    )
+    .await
+    .expect("limited admin connects");
     let failed = limited
         .create_tenant_database(&a, &login_for(&a), &LoginPassword::generate())
         .await;

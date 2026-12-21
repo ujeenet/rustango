@@ -11,6 +11,7 @@
 use rustango::sql::sqlx;
 use rustango::tenancy::manage::run_with_writer;
 use rustango::tenancy::{TenantPools, TenantPoolsConfig};
+use rustango::testkit::secrets;
 
 use tokio::sync::Mutex;
 
@@ -65,7 +66,12 @@ async fn change_operator_password_round_trip() {
         &pools,
         &url,
         &dir,
-        args(&["create-operator", "alice", "--password", "old-secret-123"]),
+        args(&[
+            "create-operator",
+            "alice",
+            "--password",
+            &secrets::password("old-secret-123"),
+        ]),
         &mut buf,
     )
     .await
@@ -81,9 +87,9 @@ async fn change_operator_password_round_trip() {
             "change-operator-password",
             "alice",
             "--current",
-            "old-secret-123",
+            &secrets::password("old-secret-123"),
             "--password",
-            "new-secret-456",
+            &secrets::password("new-secret-456"),
         ]),
         &mut buf2,
     )
@@ -103,11 +109,13 @@ async fn change_operator_password_round_trip() {
             .unwrap();
     let stored_hash = stored.expect("operator row");
     assert!(
-        rustango::auth::passwords::verify("new-secret-456", &stored_hash).unwrap(),
+        rustango::auth::passwords::verify(&secrets::password("new-secret-456"), &stored_hash)
+            .unwrap(),
         "new password failed to verify against updated hash"
     );
     assert!(
-        !rustango::auth::passwords::verify("old-secret-123", &stored_hash).unwrap(),
+        !rustango::auth::passwords::verify(&secrets::password("old-secret-123"), &stored_hash)
+            .unwrap(),
         "old password still verifies — UPDATE didn't take"
     );
 

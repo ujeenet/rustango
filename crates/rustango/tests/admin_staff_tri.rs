@@ -8,6 +8,7 @@
     feature = "testkit"
 ))]
 
+use rustango::testkit::secrets;
 use std::path::Path;
 
 use axum::body::Body;
@@ -20,8 +21,6 @@ use rustango::admin::AdminUser;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
-
-const PASSWORD: &str = "admin-staff-tri-pw-1";
 
 #[derive(Model, Debug, Clone)]
 #[rustango(
@@ -239,7 +238,12 @@ fn staff_app(pool: &Pool) -> Router {
 }
 
 async fn user(pool: &Pool, prefix: &str, superuser: bool) -> AdminUser {
-    let mut u = AdminUser::new_with_password(unique(prefix), PASSWORD, superuser).unwrap();
+    let mut u = AdminUser::new_with_password(
+        unique(prefix),
+        &secrets::password("admin-staff-tri-pw-1"),
+        superuser,
+    )
+    .unwrap();
     u.insert(pool).await.expect("admin user");
     // The shared database may hold another suite's SSO link to this reused id.
     #[cfg(feature = "sso")]
@@ -324,7 +328,11 @@ async fn send(app: &Router, method: &str, uri: &str, form: &str, cookie: &str) -
 }
 
 async fn sign_in(app: &Router, u: &AdminUser) -> Reply {
-    let form = format!("_csrf=t&username={}&password={PASSWORD}", u.username);
+    let form = format!(
+        "_csrf=t&username={}&password={pw_admin_staff_tri_pw_1}",
+        u.username,
+        pw_admin_staff_tri_pw_1 = secrets::password("admin-staff-tri-pw-1")
+    );
     send(app, "POST", "/login", &form, "").await
 }
 
