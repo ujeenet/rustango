@@ -62,6 +62,8 @@ pub(crate) mod boot_gate;
 // The migrate CLI dispatcher. `migrate::run` takes a `&crate::sql::Pool`
 // and routes each verb to its companion in `crate::migrate::runner`.
 #[cfg(feature = "manage")]
+mod args;
+#[cfg(feature = "manage")]
 mod cli;
 #[cfg(feature = "manage")]
 mod command;
@@ -73,6 +75,10 @@ mod serve_args;
 #[cfg(feature = "manage")]
 pub(crate) mod workers;
 
+#[cfg(feature = "manage")]
+pub use crate::cli_args::ArgError;
+#[cfg(feature = "manage")]
+pub use args::{ArgSpec, ParsedArgs};
 #[cfg(feature = "manage")]
 pub use cli::*;
 #[cfg(feature = "manage")]

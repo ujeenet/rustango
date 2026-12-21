@@ -964,6 +964,7 @@ async fn fleet_work<DB: TenantDb>(
         run_id: &report.run_id,
         plan: plan.clone(),
         parallel: k,
+        hooks: pools.migrated_hooks(),
         fo,
     };
     planning.refuse_blockers(&surveyed).await?;
@@ -1004,6 +1005,7 @@ async fn fleet_work<DB: TenantDb>(
         run_id: &run_id,
         plan,
         parallel: k,
+        hooks: pools.migrated_hooks(),
         fo,
     };
     let seen = orgs.iter().map(|o| o.slug.clone()).collect();
@@ -1038,7 +1040,8 @@ async fn fleet_rounds<DB: TenantDb>(
         }
         let (current, work): (Vec<Surveyed>, Vec<Surveyed>) = std::mem::take(&mut surveyed)
             .into_iter()
-            .partition(|s| s.current);
+            // A hook runs on a current tenant too: its last run may have failed there.
+            .partition(|s| s.current && (fo.expand_only || fleet.hooks.is_empty()));
         boxed(|| fleet.record_current(&current, report)).await?;
         // Contract files only once every tenant reached its expand head.
         let gated = !fo.allow_mixed_heads
@@ -1634,8 +1637,13 @@ struct Fleet<'a> {
     plan: std::sync::Arc<crate::migrate::v2::plan::TipPlanner>,
     /// Tenants worked on at once, and so the tenant connections open.
     parallel: usize,
+    /// Run on each tenant once its migrations are in.
+    hooks: &'a super::MigratedHooks,
     fo: &'a FleetOptions,
 }
+
+/// The class of a tenant whose migrations are in but whose hook failed.
+const HOOK_FAILED: &str = "hook";
 
 impl Fleet<'_> {
     fn opts(&self, t: &Target, dry_run: bool, expand: bool) -> Options {
@@ -1865,9 +1873,17 @@ impl Fleet<'_> {
             }
         };
         // The last stage: the tables are all there.
-        if ran.is_ok() && !expand {
-            super::migrate::seed_tenant_rows(pool, &t.slug).await;
-        }
+        let ran = match ran {
+            Ok(applied) if !expand => {
+                super::migrate::seed_tenant_rows(pool, &t.slug).await;
+                self.hooks
+                    .run(&t.org, pool, applied.clone())
+                    .await
+                    .map(|()| applied)
+                    .map_err(|e| (HOOK_FAILED, e.to_string()))
+            }
+            ran => ran,
+        };
         let head = run::applied_ids(pool, &tenant_opts(t))
             .await
             .ok()
@@ -2082,6 +2098,7 @@ pub(crate) async fn migrate_tenant<DB: TenantDb>(
         run_id: &run_id,
         plan: std::sync::Arc::new(plan),
         parallel: 1,
+        hooks: pools.migrated_hooks(),
         fo: &fo,
     };
     // Provisioning is a fresh install: the fleet's extension rule holds.
@@ -2099,7 +2116,7 @@ pub(crate) async fn migrate_tenant<DB: TenantDb>(
         .await
         .map_err(|(_, e)| e)?];
     let mut report = FleetReport::default();
-    if one[0].current {
+    if one[0].current && fleet.hooks.is_empty() {
         fleet.record_current(&one, &mut report).await?;
         return Ok(report.tenants.remove(0));
     }
@@ -2112,6 +2129,9 @@ pub(crate) async fn migrate_tenant<DB: TenantDb>(
     }
     let out = fleet.migrate_one(target, false).await?;
     match &out.error {
+        Some(e) if out.error_class.as_deref() == Some(HOOK_FAILED) => {
+            Err(TenancyError::Validation(e.clone()))
+        }
         Some(e) => Err(TenancyError::Validation(format!(
             "tenant `{}` did not migrate: {e}",
             org.slug

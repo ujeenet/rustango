@@ -1,0 +1,44 @@
+[package]
+name = "rustango-schedules"
+# Its own version: it releases apart from rustango.
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Interval and cron schedules for rustango jobs, kept in the database."
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = []
+postgres = ["rustango/postgres"]
+mysql = ["rustango/mysql"]
+sqlite = ["rustango/sqlite"]
+tenancy = ["rustango/tenancy"]
+# The schedule pages in the admin.
+admin = ["rustango/admin", "dep:axum", "dep:tera"]
+# Staff logins for that admin.
+admin-staff = ["admin", "rustango/admin-staff"]
+
+[dependencies]
+rustango = { path = "../rustango", version = "0.97.2", default-features = false, features = ["jobs-postgres", "manage"] }
+axum = { workspace = true, optional = true }
+chrono = { workspace = true }
+# The cron parser, on jiff's time zones: the system's data, else its own copy.
+croner = { version = "5.1", default-features = false, features = ["jiff"] }
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-zoneinfo", "tzdb-bundle-always"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tera = { workspace = true, optional = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+rustango = { path = "../rustango", version = "0.97.2", default-features = false, features = ["testkit"] }
+tokio = { workspace = true, features = ["time"] }
+tempfile = "3"
+tower = { workspace = true, features = ["util"] }

@@ -134,6 +134,11 @@ async fn metrics_for_prometheus() {
     .inc();
     reg.histogram("http_request_duration_seconds", &[("path", "/api/posts")])
         .observe(0.024);
+    let depth = reg.gauge("queue_depth", &[("queue", "mail")]);
+    depth.set(12.0);
+    let open = reg.gauge("uploads_open", &[]);
+    open.inc();
+    open.dec();
 
     let req = axum::http::Request::get("/metrics")
         .body(axum::body::Body::empty())
@@ -145,6 +150,9 @@ async fn metrics_for_prometheus() {
         .unwrap();
     let text = String::from_utf8(body.to_vec()).unwrap();
     assert!(text.contains("http_requests_total"), "{text}");
+    let gauges = "# TYPE queue_depth gauge\nqueue_depth{queue=\"mail\"} 12\n\
+                  # TYPE uploads_open gauge\nuploads_open 0\n";
+    assert!(text.contains(gauges), "{text}");
 }
 
 #[tokio::test]

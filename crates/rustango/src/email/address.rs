@@ -5,17 +5,15 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// `true` when lettre would parse `input` as a `Mailbox`.
-pub(super) fn is_mailbox(input: &str) -> bool {
+/// The local part and domain of `input` when lettre would parse it as a `Mailbox`.
+pub(super) fn mailbox(input: &str) -> Option<(String, String)> {
     let s = input.trim_start_matches(char::is_whitespace);
     // nom's `alt`: the first branch that parses wins, no backtracking after.
-    let parsed = name_addr(s).or_else(|| addr_spec(s));
-    let Some(((user, domain), rest)) = parsed else {
-        return false;
-    };
-    rest.trim_start_matches(char::is_whitespace).is_empty()
+    let ((user, domain), rest) = name_addr(s).or_else(|| addr_spec(s))?;
+    let ok = rest.trim_start_matches(char::is_whitespace).is_empty()
         && valid_user(&user)
-        && valid_domain(&domain)
+        && valid_domain(&domain);
+    ok.then_some((user, domain))
 }
 
 /// `true` when lettre would parse `input` as a bare `Address`.

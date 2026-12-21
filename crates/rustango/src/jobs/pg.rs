@@ -244,6 +244,90 @@ impl TableShape {
     }
 }
 
+/// Where a job stands; see [`PgJobQueue::states`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum JobState {
+    /// Due now or later, after this many runs that failed.
+    #[non_exhaustive]
+    Waiting {
+        attempts: u32,
+        last_error: Option<String>,
+    },
+    /// On a worker.
+    Running,
+    /// Out of attempts, or failed for good; it does not run again.
+    #[non_exhaustive]
+    Failed { attempts: u32, error: String },
+}
+
+/// Ids per statement of [`PgJobQueue::states`].
+const STATES_BATCH: usize = 500;
+
+/// Add the states of `ids` to `found`.
+async fn read_states(
+    pool: &Pool,
+    ids: &[JobId],
+    found: &mut std::collections::HashMap<JobId, JobState>,
+) -> Result<(), crate::sql::ExecError> {
+    use crate::core::SqlValue;
+    let keys: Vec<i64> = ids.iter().filter_map(|id| Some(id.row_key()?.0)).collect();
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let marks: Vec<String> = (1..=keys.len())
+        .map(|n| pool.dialect().placeholder(n))
+        .collect();
+    let marks = marks.join(", ");
+    let binds = || keys.iter().copied().map(SqlValue::I64).collect::<Vec<_>>();
+    // A recreated table reuses row ids; the time in the id tells them apart.
+    let mut add = |row: i64, created: Option<DateTime<Utc>>, state: JobState| {
+        let mine = |id: &&JobId| {
+            id.row_key()
+                .is_some_and(|(key, at)| key == row && (at.is_none() || at == created))
+        };
+        if let Some(id) = ids.iter().find(mine) {
+            found.insert(id.clone(), state);
+        }
+    };
+    let runs = |n: i32| u32::try_from(n).unwrap_or(0);
+    // The live table first: a job that dies in between is then in the second.
+    type Live = (
+        i64,
+        Option<DateTime<Utc>>,
+        i32,
+        Option<String>,
+        Option<String>,
+    );
+    let sql = format!(
+        "SELECT id, created_at, attempt, locked_by, last_error FROM rustango_jobs \
+         WHERE id IN ({marks})"
+    );
+    let live: Vec<Live> = crate::sql::raw_query_pool(&sql, binds(), pool).await?;
+    for (row, created, attempt, locked_by, last_error) in live {
+        let state = if locked_by.is_some() {
+            JobState::Running
+        } else {
+            JobState::Waiting {
+                attempts: runs(attempt),
+                last_error,
+            }
+        };
+        add(row, created, state);
+    }
+    let sql = format!(
+        "SELECT job_id, created_at, attempts, error FROM rustango_jobs_failed \
+         WHERE job_id IN ({marks})"
+    );
+    let dead: Vec<(i64, Option<DateTime<Utc>>, i32, String)> =
+        crate::sql::raw_query_pool(&sql, binds(), pool).await?;
+    for (row, created, attempts, error) in dead {
+        let attempts = runs(attempts);
+        add(row, created, JobState::Failed { attempts, error });
+    }
+    Ok(())
+}
+
 /// Both tables must exist: a missing `rustango_jobs_failed` would show only
 /// at the first dead job.
 async fn read_columns(pool: &Pool) -> Result<Columns, JobError> {
@@ -639,6 +723,12 @@ impl PgJobQueue {
         )
     }
 
+    /// The database this queue stores its jobs in.
+    #[must_use]
+    pub fn pool(&self) -> &Pool {
+        &self.pool
+    }
+
     /// Build a queue from a [`crate::sql::Pool`] with `worker_count`
     /// worker tasks. Call [`Self::start`] to spawn them.
     #[must_use]
@@ -793,6 +883,24 @@ impl PgJobQueue {
         reclaim_in(pool, older_than, QueueFilter::All)
             .await
             .map_err(JobError::Store)
+    }
+
+    /// Where these jobs stand in `pool`'s database. A job that finished, was
+    /// cancelled or never was there has no entry: its row is gone.
+    ///
+    /// # Errors
+    /// [`JobError::Store`] when the tables cannot be read.
+    pub async fn states(
+        pool: &Pool,
+        ids: &[JobId],
+    ) -> Result<std::collections::HashMap<JobId, JobState>, JobError> {
+        let mut found = std::collections::HashMap::new();
+        for batch in ids.chunks(STATES_BATCH) {
+            read_states(pool, batch, &mut found)
+                .await
+                .map_err(JobError::Store)?;
+        }
+        Ok(found)
     }
 
     /// Delete dead jobs that moved to `rustango_jobs_failed` at least
@@ -1873,17 +1981,104 @@ async fn unpick(pool: &Pool, worker: &Worker, id: i64) {
     }
 }
 
+/// Waits between the tries of a finishing write, each ±10 %.
+const FINISH_WAITS: [Duration; 4] = [
+    Duration::from_millis(50),
+    Duration::from_millis(150),
+    Duration::from_millis(400),
+    Duration::from_millis(700),
+];
+
+/// Most time the retries may take: below the shutdown grace (5 s) and the
+/// reclaim age (5 min), so neither hands out the row in between.
+const FINISH_BUDGET: Duration = Duration::from_secs(2);
+
+/// Run a finishing write, again after a short wait while it fails: left
+/// unwritten, a finished job would run again. `false` once this worker no
+/// longer holds the row.
+async fn finish_write<F, Fut>(
+    pool: &Pool,
+    worker: &Worker,
+    id: i64,
+    what: &str,
+    write: F,
+) -> Result<bool, JobError>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = Result<bool, JobError>>,
+{
+    let mut last = match write().await {
+        Err(e) => e,
+        held => return held,
+    };
+    let retries = async {
+        for wait in FINISH_WAITS {
+            tracing::warn!(target: "rustango::jobs::pg", id, error = %last, "job {what} failed; trying again");
+            if !hold_for(pool, worker, id, jitter(wait)).await {
+                return Some(false);
+            }
+            match write().await {
+                Err(e) => last = e,
+                Ok(held) => return Some(held),
+            }
+        }
+        None
+    };
+    let held = tokio::time::timeout(FINISH_BUDGET, retries).await;
+    held.ok().flatten().ok_or(last)
+}
+
+/// Wait `wait`, refreshing the lease meanwhile; `false` when it is gone.
+async fn hold_for(pool: &Pool, worker: &Worker, id: i64, wait: Duration) -> bool {
+    let until = tokio::time::Instant::now() + wait;
+    loop {
+        if !heartbeat(pool, &worker.id, id).await {
+            return false;
+        }
+        let left = until.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        tokio::time::sleep(left.min(worker.heartbeat)).await;
+    }
+}
+
+/// `wait` ±10 %, so tenants and processes do not act in step.
+pub(crate) fn jitter(wait: Duration) -> Duration {
+    wait.mul_f64(0.9 + 0.2 * unit_random())
+}
+
+/// A number in `[0, 1)`, not for secrets.
+pub(crate) fn unit_random() -> f64 {
+    let bits = uuid::Uuid::new_v4().as_u128() >> 75;
+    #[allow(clippy::cast_precision_loss)]
+    let unit = bits as f64 / (1u64 << 53) as f64;
+    unit
+}
+
 /// Log a finishing write that failed or found the lease gone.
-fn log_finish(what: &str, id: i64, worker: &Worker, res: Result<u64, crate::sql::ExecError>) {
+fn log_finish(what: &str, id: i64, worker: &Worker, res: Result<bool, JobError>) {
     match res {
-        Ok(0) => {
+        Ok(false) => {
             tracing::warn!(target: "rustango::jobs::pg", id, worker = %worker.id, "job lease lost; {what} skipped")
         }
-        Ok(_) => {}
+        Ok(true) => {}
         Err(e) => {
             tracing::error!(target: "rustango::jobs::pg", id, error = %e, "job {what} failed")
         }
     }
+}
+
+/// Run a write that names the lease holder; `false` when it met no row.
+async fn held_write(
+    pool: &Pool,
+    sql: &str,
+    binds: Vec<crate::core::SqlValue>,
+) -> Result<bool, JobError> {
+    crate::sql::raw_execute_pool(sql, binds, pool)
+        .await
+        .map(|rows| rows > 0)
+        .map_err(JobError::Store)
 }
 
 /// Delete a finished job — only while this worker still holds it.
@@ -1896,12 +2091,9 @@ async fn finish_job(pool: &Pool, worker: &Worker, id: i64) {
         d.placeholder(2),
     );
     let binds = vec![SqlValue::I64(id), SqlValue::String(worker.id.clone())];
-    log_finish(
-        "delete",
-        id,
-        worker,
-        crate::sql::raw_execute_pool(&sql, binds, pool).await,
-    );
+    let write = || held_write(pool, &sql, binds.clone());
+    let done = finish_write(pool, worker, id, "delete", write).await;
+    log_finish("delete", id, worker, done);
 }
 
 /// MySQL's `TEXT` holds 65,535 bytes; a longer write fails in strict mode.
@@ -1932,12 +2124,9 @@ async fn schedule_retry(
         SqlValue::I64(id),
         SqlValue::String(worker.id.clone()),
     ];
-    log_finish(
-        "retry",
-        id,
-        worker,
-        crate::sql::raw_execute_pool(&sql, binds, pool).await,
-    );
+    let write = || held_write(pool, &sql, binds.clone());
+    let done = finish_write(pool, worker, id, "retry", write).await;
+    log_finish("retry", id, worker, done);
 }
 
 async fn handle_dead_letter(
@@ -1956,16 +2145,16 @@ async fn handle_dead_letter(
     }
     // Kept before the callback runs, which may panic or be unset. The
     // callback is at most once: a crash after the move skips it.
-    let buried = match worker.shape.get(pool).await {
-        Ok(columns) => bury(pool, worker, job, columns, error)
+    let write = || async move {
+        let columns = worker.shape.get(pool).await?;
+        bury(pool, worker, job, columns, error)
             .await
-            .map_err(JobError::Store),
-        Err(e) => Err(e),
+            .map_err(JobError::Store)
     };
-    match buried {
+    match finish_write(pool, worker, job.id, "dead letter", write).await {
         Ok(true) => {}
         // The lease went: not ours to finish.
-        Ok(false) | Err(JobError::Store(crate::sql::ExecError::AtomicAborted)) => return,
+        Ok(false) => return,
         Err(e) => {
             // Left in place, its attempts spent: a reclaim dead-letters it
             // again instead of running it.
@@ -2004,7 +2193,7 @@ async fn handle_dead_letter(
 }
 
 /// Move a dead job to `rustango_jobs_failed` in one transaction, copying
-/// its row. `false`, or `AtomicAborted`, when this worker no longer holds it.
+/// its row. `false` when this worker no longer holds it.
 async fn bury(
     pool: &Pool,
     worker: &Worker,
@@ -2048,7 +2237,7 @@ async fn bury(
         d.placeholder(2),
     );
     let delete_binds = vec![SqlValue::I64(job.id), SqlValue::String(worker.id.clone())];
-    crate::sql::atomic(pool, move |tx| {
+    let moved = crate::sql::atomic(pool, move |tx| {
         Box::pin(async move {
             let mut tx = tx.lock().await?;
             if crate::sql::raw_execute_tx(&copy, copy_binds, &mut tx).await? == 0 {
@@ -2061,7 +2250,11 @@ async fn bury(
             Ok(true)
         })
     })
-    .await
+    .await;
+    match moved {
+        Err(crate::sql::ExecError::AtomicAborted) => Ok(false),
+        moved => moved,
+    }
 }
 
 /// Spend a dead job's attempts, so a reclaim dead-letters it again
@@ -2086,7 +2279,7 @@ async fn spend_attempts(pool: &Pool, worker: &Worker, id: i64, error: &str) {
         "attempt spend",
         id,
         worker,
-        crate::sql::raw_execute_pool(&sql, binds, pool).await,
+        held_write(pool, &sql, binds).await,
     );
 }
 

@@ -606,6 +606,10 @@ pub struct MailSettings {
     /// urgent list than `admins`.
     #[serde(default)]
     pub managers: Vec<String>,
+    /// The only recipients mail may go to: `"ada@example.com"` or a whole
+    /// domain, `"*@example.com"`. Anyone else in To, Cc or Bcc refuses the
+    /// message. Unset means no limit; `[]` refuses all mail.
+    pub allow_recipients: Option<Vec<String>>,
     /// Directory the `"file"` mail backend writes `.eml` files to
     /// instead of sending. Required with `backend = "file"`: unset, the
     /// resolver returns an error.
@@ -625,6 +629,7 @@ with_setters!(MailSettings {
     with_email_subject_prefix => email_subject_prefix: Option<String>,
     with_admins => admins: Vec<String>,
     with_managers => managers: Vec<String>,
+    with_allow_recipients => allow_recipients: Option<Vec<String>>,
     with_file_email_dir => file_email_dir: Option<std::path::PathBuf>,
 });
 
@@ -1253,6 +1258,7 @@ impl std::fmt::Debug for MailSettings {
             .field("email_subject_prefix", &self.email_subject_prefix)
             .field("admins", &self.admins)
             .field("managers", &self.managers)
+            .field("allow_recipients", &self.allow_recipients)
             .field("file_email_dir", &self.file_email_dir)
             .finish()
     }
