@@ -7,7 +7,9 @@
 // `Pool` is single-variant in a sqlite-only build.
 #![allow(irrefutable_let_patterns)]
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::Arc;
 
 use axum::body::Body;

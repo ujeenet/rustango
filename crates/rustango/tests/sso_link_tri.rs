@@ -9,7 +9,9 @@ use rustango::auth::sso::link::{
 use rustango::auth::sso::{list_enabled, resolve_by_slug, LinkSource, ProviderKey, SsoProvider};
 use rustango::orm::casts::{Cast, EncryptedString};
 use rustango::sql::{Auto, Pool};
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use rustango::{tri_dialect_test, Model};
 
 #[path = "support/member_sign_in.rs"]

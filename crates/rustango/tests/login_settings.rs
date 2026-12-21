@@ -10,7 +10,9 @@
     feature = "passwords"
 ))]
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::Arc;
 use std::time::Duration;
 

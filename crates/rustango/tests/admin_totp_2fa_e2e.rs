@@ -16,7 +16,9 @@ use rustango::admin::{totp_store, AdminUser, Builder};
 use rustango::auth::signed_cookie::SessionSecret;
 use rustango::auth::totp::TotpSecret;
 use rustango::sql::{FetcherPool as _, Pool};
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use tower::ServiceExt as _;
 
 // `Builder::build()` merges the login/protected routes at the router

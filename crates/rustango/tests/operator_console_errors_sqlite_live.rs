@@ -2,7 +2,9 @@
 //! Operator console errors log the driver text and show an opaque
 //! message (#2034).
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 

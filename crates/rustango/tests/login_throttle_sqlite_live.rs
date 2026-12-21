@@ -7,7 +7,9 @@
 
 #![cfg(all(feature = "sqlite", feature = "admin"))]
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::net::SocketAddr;
 
 use axum::body::{to_bytes, Body};

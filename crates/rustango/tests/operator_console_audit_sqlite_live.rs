@@ -8,7 +8,9 @@
 //! the newest entry first, and a page past the end that is not a dead
 //! end.
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 

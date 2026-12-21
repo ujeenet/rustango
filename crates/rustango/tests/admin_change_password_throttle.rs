@@ -9,7 +9,9 @@ use axum::http::{header, Request, StatusCode};
 use rustango::admin::{AdminUser, Builder};
 use rustango::auth::signed_cookie::SessionSecret;
 use rustango::sql::Pool;
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use tower::ServiceExt as _;
 
 const CSRF: &str = "csrftokencsrftoken";

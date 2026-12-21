@@ -12,7 +12,9 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "passwords"))]
 
 use rustango::sql::Pool;
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 
 fn slug() -> rustango::core::tenant::TenantSlug {
     rustango::core::tenant::TenantSlug::new(1, "t")

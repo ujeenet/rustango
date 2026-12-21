@@ -3,7 +3,9 @@
 //! single-use set-password link, from the console, the CLI and the webhook.
 //! The link reaches the operator once and is never stored, audited or logged.
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 

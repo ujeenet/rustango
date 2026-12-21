@@ -1,7 +1,9 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "admin"))]
 //! Tenant admin permission gaps (#1858, #1859, #1860, #1863). SQLite, no service.
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 

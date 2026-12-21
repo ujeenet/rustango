@@ -5,7 +5,9 @@
 //! happen: a mistyped confirmation, a database-mode purge without the
 //! explicit flag, an unauthenticated post.
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 

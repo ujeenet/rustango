@@ -7,7 +7,9 @@
 
 #![cfg(all(feature = "tenancy", feature = "testkit", feature = "sqlite"))]
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

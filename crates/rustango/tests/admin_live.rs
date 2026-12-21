@@ -10,7 +10,9 @@ use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::migrate;
 use rustango::sql::sqlx;
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use rustango::Model;
 use sqlx::Row;
 use tokio::sync::Mutex;

@@ -3,7 +3,9 @@
 //!
 //! Reads `DATABASE_URL`. Skips silently when unset.
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustango::auth::passwords as password;

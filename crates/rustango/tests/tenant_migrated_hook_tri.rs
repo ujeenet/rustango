@@ -240,6 +240,14 @@ async fn case<DB: TenantDb>(engine: Engine, kind: BackendKind, mode: StorageMode
     let dir = engine.project(env.tmp.path());
     let url = env.url.clone();
     let registry = Pool::connect(&url).await.expect("registry");
+    // MariaDB refuses engine v2; engine v1 still runs there.
+    if matches!(engine, Engine::V2)
+        && rustango::testkit::matrix::Needs::EngineV2
+            .unmet(&registry, "tenant_migrated_hook_tri (engine v2)")
+            .await
+    {
+        return;
+    }
     let hook = Hook::default();
     let pools = {
         let hook = hook.clone();

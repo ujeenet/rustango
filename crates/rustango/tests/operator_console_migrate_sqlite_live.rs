@@ -4,7 +4,9 @@
 //! The work is spawned, so the only place a failure can land is the
 //! run — these check that it does, rather than vanishing with the task.
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 

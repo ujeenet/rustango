@@ -8,7 +8,9 @@
     feature = "testkit"
 ))]
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::http::{header, request::Parts, Request};

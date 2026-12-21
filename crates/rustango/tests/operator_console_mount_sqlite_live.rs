@@ -2,7 +2,9 @@
 //! The operator console nested under a path prefix keeps its links and
 //! redirects under that prefix (#2007).
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 

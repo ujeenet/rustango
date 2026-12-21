@@ -6,7 +6,9 @@
 
 #![cfg(feature = "tenancy")]
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::time::Duration;
 
 use rustango::sql::connect_diagnosis::ConnectFault;

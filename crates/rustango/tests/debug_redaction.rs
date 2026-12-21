@@ -1,7 +1,9 @@
 //! `{:?}` of a credential-holding type never prints the secret: a `dbg!`,
 //! a `?row` tracing field or a panic message would leak it.
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 
 fn secret() -> String {
     secrets::password("debug-leak")

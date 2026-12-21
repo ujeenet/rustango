@@ -10,7 +10,9 @@ use rustango::core::{Column as _, Filter, Op, SelectQuery, WhereExpr};
 use rustango::orm::casts::{CastValue as _, EncryptedString};
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::tenancy::auth::authenticate_user;
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
 

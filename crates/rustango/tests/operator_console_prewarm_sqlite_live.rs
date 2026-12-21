@@ -9,7 +9,9 @@
 //! against is not the engine — `TenantPools::prewarm_database_tenants`
 //! shipped in v0.27.7 — it is the surface: no route, no button, no link.
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 

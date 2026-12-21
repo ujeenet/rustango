@@ -13,7 +13,9 @@ use axum::Router;
 use http_body_util::BodyExt;
 use rustango::admin::AdminUser;
 use rustango::sql::{FetcherPool as _, Pool};
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use rustango::tri_dialect_test;
 use tower::ServiceExt as _;
 

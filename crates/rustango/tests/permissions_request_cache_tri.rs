@@ -3,7 +3,9 @@
 
 #![cfg(all(feature = "admin", feature = "tenancy"))]
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::future::Future;
 
 use axum::body::Body;

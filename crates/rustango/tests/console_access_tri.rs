@@ -5,7 +5,9 @@
 
 #![cfg(all(feature = "tenancy", feature = "testkit"))]
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;

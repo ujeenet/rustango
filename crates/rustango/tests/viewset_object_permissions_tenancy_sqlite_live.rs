@@ -3,7 +3,9 @@
 
 #![cfg(all(feature = "tenancy", feature = "sqlite"))]
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::Arc;
 
 use axum::body::Body;

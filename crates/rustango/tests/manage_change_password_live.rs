@@ -11,7 +11,9 @@
 use rustango::sql::sqlx;
 use rustango::tenancy::manage::run_with_writer;
 use rustango::tenancy::{TenantPools, TenantPoolsConfig};
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 
 use tokio::sync::Mutex;
 

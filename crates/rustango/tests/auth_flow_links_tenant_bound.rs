@@ -9,7 +9,9 @@
     feature = "testkit"
 ))]
 
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::time::Duration;
 
 use rustango::auth::flows::{confirm_password_reset, AuthFlowError, LinkScope, PasswordReset};

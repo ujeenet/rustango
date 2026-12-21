@@ -17,7 +17,9 @@ use rustango::core::SqlValue;
 use rustango::orm::casts::{Cast, EncryptedString};
 use rustango::sql::{Auto, FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::tenancy::member_auth::TenantAccounts;
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use rustango::{tri_dialect_test, Model};
 
 /// `rustango_sso_providers` before the policy columns.

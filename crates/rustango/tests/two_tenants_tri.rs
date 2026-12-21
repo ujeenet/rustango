@@ -7,7 +7,9 @@ use rustango::auth::User;
 use rustango::core::Model as _;
 use rustango::sql::Auto;
 use rustango::tenancy::TenantDb;
-use rustango::testkit::secrets;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
 
 #[derive(rustango::Model, Debug, Clone)]
