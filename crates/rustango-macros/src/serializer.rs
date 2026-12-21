@@ -16,6 +16,8 @@ pub(crate) struct SerializerContainerAttrs {
     /// the cross-field method if declared; aggregates all errors into
     /// one `FormErrors`.
     cross_validate: Option<syn::Ident>,
+    /// `#[serializer(validate_in = "fn")]`: an async check in the write's transaction.
+    validate_in: Option<syn::Ident>,
 }
 
 #[derive(Default)]
@@ -90,6 +92,19 @@ pub(crate) struct SerializerFieldAttrs {
     /// `#[serializer(method = "fn", context)]` — the method also takes
     /// the caller: `fn(model: &T, ctx: &SerializerContext)`.
     context: bool,
+    /// `#[serializer(computed_batch = "fn")]`: one async call fills the
+    /// field for every row a ViewSet renders at once.
+    computed_batch: Option<syn::Ident>,
+    /// `#[serializer(many(writable))]` on a `Vec` of keys: the linked rows
+    /// of an m2m relation, stored with the row by a ViewSet.
+    links: bool,
+}
+
+impl SerializerFieldAttrs {
+    /// Computed, not read from a column: `method` or `computed_batch`.
+    fn computed(&self) -> bool {
+        self.method.is_some() || self.computed_batch.is_some()
+    }
 }
 
 pub(crate) fn parse_serializer_container_attrs(
@@ -97,6 +112,7 @@ pub(crate) fn parse_serializer_container_attrs(
 ) -> syn::Result<SerializerContainerAttrs> {
     let mut model: Option<syn::Path> = None;
     let mut cross_validate: Option<syn::Ident> = None;
+    let mut validate_in: Option<syn::Ident> = None;
     for attr in &input.attrs {
         if !attr.path().is_ident("serializer") {
             continue;
@@ -116,9 +132,14 @@ pub(crate) fn parse_serializer_container_attrs(
                 cross_validate = Some(syn::Ident::new(&s.value(), s.span()));
                 return Ok(());
             }
+            if meta.path.is_ident("validate_in") {
+                let s: LitStr = meta.value()?.parse()?;
+                validate_in = Some(syn::Ident::new(&s.value(), s.span()));
+                return Ok(());
+            }
             Err(meta.error(
                 "unknown serializer container attribute \
-                 (supported: `model`, `validate`)",
+                 (supported: `model`, `validate`, `validate_in`)",
             ))
         })?;
     }
@@ -131,6 +152,7 @@ pub(crate) fn parse_serializer_container_attrs(
     Ok(SerializerContainerAttrs {
         model,
         cross_validate,
+        validate_in,
     })
 }
 
@@ -329,6 +351,15 @@ pub(crate) fn parse_serializer_field_attrs(
                 out.validate = Some(s.value());
                 return Ok(());
             }
+            if meta.path.is_ident("many") && meta.input.peek(syn::token::Paren) {
+                return meta.parse_nested_meta(|inner| {
+                    if inner.path.is_ident("writable") {
+                        out.links = true;
+                        return Ok(());
+                    }
+                    Err(inner.error("unknown many argument (supported: `writable`)"))
+                });
+            }
             if meta.path.is_ident("many") {
                 let _eq: syn::Token![=] = meta.input.parse()?;
                 out.many = Some(meta.input.parse()?);
@@ -383,11 +414,17 @@ pub(crate) fn parse_serializer_field_attrs(
                 out.context = true;
                 return Ok(());
             }
+            if meta.path.is_ident("computed_batch") {
+                let s: LitStr = meta.value()?.parse()?;
+                out.computed_batch = Some(syn::Ident::new(&s.value(), s.span()));
+                return Ok(());
+            }
             Err(meta.error(
                 "unknown serializer field attribute (supported: \
                  `read_only`, `write_only`, `source`, `skip`, `method`, \
                  `validate`, `nested`, `many`, `slug`, `max_length`, \
-                 `min_length`, `min`, `max`, `requires_perm`, `context`)",
+                 `min_length`, `min`, `max`, `requires_perm`, `context`, \
+                 `computed_batch`, `many(writable)`)",
             ))
         })?;
     }
@@ -415,6 +452,39 @@ pub(crate) fn parse_serializer_field_attrs(
         return Err(syn::Error::new_spanned(
             field,
             "`requires_perm` hides an output field; a `write_only` field has no output",
+        ));
+    }
+    if out.computed_batch.is_some()
+        && (out.method.is_some()
+            || out.source.is_some()
+            || out.nested
+            || out.many.is_some()
+            || out.slug.is_some()
+            || out.write_only)
+    {
+        return Err(syn::Error::new_spanned(
+            field,
+            "`computed_batch` fills the field on its own; drop `method`, `source`, \
+             `nested`, `many`, `slug` and `write_only`",
+        ));
+    }
+    if out.links
+        && (out.computed()
+            || out.nested
+            || out.many.is_some()
+            || out.slug.is_some()
+            || out.read_only
+            || out.skip
+            || out.validate.is_some()
+            || out.max_length.is_some()
+            || out.min_length.is_some()
+            || out.min.is_some()
+            || out.max.is_some())
+    {
+        return Err(syn::Error::new_spanned(
+            field,
+            "`many(writable)` holds related keys; only `source`, `requires_perm` and \
+             `write_only` go with it",
         ));
     }
     if out.slug.is_some() && (out.method.is_some() || out.nested || out.many.is_some()) {
@@ -578,7 +648,11 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
                     #unloaded,
                 )
             }
-        } else if fi.attrs.write_only || fi.attrs.skip {
+        } else if fi.attrs.write_only
+            || fi.attrs.skip
+            || fi.attrs.links
+            || fi.attrs.computed_batch.is_some()
+        {
             // Not read from model — use default
             quote! { #ident: ::core::default::Default::default() }
         } else if let Some(src) = &fi.attrs.source {
@@ -596,7 +670,8 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
         !fi.attrs.read_only
             && !fi.attrs.skip
             && !fi.serde.skip_de
-            && fi.attrs.method.is_none()
+            && !fi.attrs.links
+            && !fi.attrs.computed()
             && !fi.attrs.nested
             && fi.attrs.many.is_none()
             && fi.attrs.slug.is_none()
@@ -880,7 +955,8 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             !fi.attrs.write_only
                 && !fi.serde.skip_ser
                 && !fi.attrs.skip
-                && fi.attrs.method.is_none()
+                && !fi.attrs.links
+                && !fi.attrs.computed()
                 && !fi.attrs.nested
                 && fi.attrs.many.is_none()
                 && fi.attrs.slug.is_none()
@@ -955,7 +1031,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
     let patch_validate_call = if has_run_validations {
         quote! { __merged.__rustango_validate_patch(__obj) }
     } else {
-        quote! { let _ = &__merged; ::core::result::Result::Ok(()) }
+        quote! { let _ = (&__merged, __obj); ::core::result::Result::Ok(()) }
     };
     let patch_validate_helper = if has_run_validations {
         quote! {
@@ -1010,7 +1086,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
                 quote! {
                     .property(
                         #name_lit,
-                        <#ty as #root::__rt::openapi::OpenApiSchema>::openapi_schema()
+                        (&#root::__rt::openapi::SchemaOf::<#ty>::NEW).field_schema()
                             #limits_call
                             #nullable_call,
                     )
@@ -1029,9 +1105,11 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             quote! {
                 impl #root::__rt::openapi::OpenApiSchema for #struct_name {
                     fn openapi_schema() -> #root::__rt::openapi::Schema {
+                        #[allow(unused_imports)]
+                        use #root::__rt::openapi::{FromSchema as _, FromTextEnum as _};
                         #root::__rt::openapi::Schema::object()
                             #( #property_calls )*
-                            .required([ #( #required_lits ),* ])
+                            .required::<_, &str>([ #( #required_lits ),* ])
                     }
                 }
             }
@@ -1098,9 +1176,55 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
         }
         insert
     });
-    let own_context = fields_info
+    let own_context = fields_info.iter().any(|fi| {
+        fi.attrs.requires_perm.is_some() || fi.attrs.context || fi.attrs.computed_batch.is_some()
+    });
+    // `computed_batch`: each function once per batch, skipped for a caller
+    // who may not see its field.
+    let batch_fills: Vec<_> = fields_info
         .iter()
-        .any(|fi| fi.attrs.requires_perm.is_some() || fi.attrs.context);
+        .filter_map(|fi| {
+            let func = fi.attrs.computed_batch.as_ref()?;
+            let ident = &fi.ident;
+            let shown = match &fi.attrs.requires_perm {
+                Some(p) => quote!(__ctx.has_perm(#p)),
+                None => quote!(true),
+            };
+            Some(quote! {
+                if #shown {
+                    let mut __by_key = #root::__rt::serializer::computed_by_key(
+                        Self::#func(__ctx, __pool, __models).await?,
+                    );
+                    for (__s, __m) in __out.iter_mut().zip(__models) {
+                        if let ::core::option::Option::Some(__v) =
+                            __by_key.remove(&__m.__rustango_pk_value().to_display_string())
+                        {
+                            __s.#ident = __v;
+                        }
+                    }
+                }
+            })
+        })
+        .collect();
+    let computed_batch = if batch_fills.is_empty() {
+        quote! {}
+    } else {
+        quote! {
+            fn has_computed_batch() -> bool { true }
+
+            fn computed_batch<'__a>(
+                __models: &'__a [Self::Model],
+                __out: &'__a mut [Self],
+                __ctx: &'__a #root::__rt::serializer::SerializerContext,
+                __pool: &'__a #root::__rt::sql::Pool,
+            ) -> ::core::option::Option<#root::__rt::serializer::ComputedBatch<'__a>> {
+                ::core::option::Option::Some(::std::boxed::Box::pin(async move {
+                    #( #batch_fills )*
+                    ::core::result::Result::Ok(())
+                }))
+            }
+        }
+    };
     let child_context = fields_info
         .iter()
         .filter(|fi| fi.attrs.nested || fi.attrs.many.is_some())
@@ -1202,7 +1326,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
     // Writable fields a caller without the codename may not send.
     let write_perm_lits: Vec<_> = fields_info
         .iter()
-        .filter(is_writable)
+        .filter(|fi| is_writable(fi) || fi.attrs.links)
         .filter_map(|fi| {
             let perm = fi.attrs.requires_perm.as_ref()?;
             let key = &fi.de_name;
@@ -1218,6 +1342,140 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             }
         }
     };
+    let validate_in = container.validate_in.as_ref().map(|method| {
+        quote! {
+            const CHECKS_IN_TX: bool = true;
+
+            fn check_in_tx<'__a>(
+                &'__a self,
+                __ctx: &'__a mut #root::__rt::serializer::ValidateCtx<'_>,
+            ) -> ::std::pin::Pin<::std::boxed::Box<
+                dyn ::core::future::Future<
+                    Output = ::core::result::Result<(), #root::__rt::serializer::HookError>,
+                > + ::core::marker::Send + '__a,
+            >> {
+                ::std::boxed::Box::pin(async move {
+                    self.#method(__ctx).await.map_err(::core::convert::Into::into)
+                })
+            }
+        }
+    });
+    let is_shown = |fi: &&FieldInfo| !fi.attrs.write_only && !fi.serde.skip_ser;
+    let source_of = |fi: &FieldInfo| {
+        fi.attrs
+            .source
+            .clone()
+            .unwrap_or_else(|| ident_name(&fi.ident))
+    };
+    // `many(writable)`: what the ViewSet stores and shows.
+    let links: Vec<&FieldInfo> = fields_info.iter().filter(|fi| fi.attrs.links).collect();
+    let link_methods = if links.is_empty() {
+        quote! {}
+    } else {
+        let fields = links.iter().map(|fi| {
+            let (key, relation, ty, shown) = (&fi.de_name, source_of(fi), &fi.ty, is_shown(fi));
+            let perm = match &fi.attrs.requires_perm {
+                Some(p) => quote!(::core::option::Option::Some(#p)),
+                None => quote!(::core::option::Option::None),
+            };
+            quote! {
+                #root::__rt::sql::m2m::LinkField {
+                    key: #key,
+                    relation: #relation,
+                    ty: <#ty as #root::__rt::sql::m2m::LinkKeys>::TYPE,
+                    shown: #shown,
+                    perm: #perm,
+                }
+            }
+        });
+        let fills = links.iter().map(|fi| {
+            let (key, ident) = (&fi.de_name, &fi.ident);
+            quote! {
+                #key => {
+                    self.#ident = #root::__rt::serde_json::from_value(
+                        #root::__rt::serde_json::Value::Array(__keys),
+                    )?;
+                }
+            }
+        });
+        quote! {
+            fn link_fields() -> &'static [#root::__rt::sql::m2m::LinkField] {
+                &[ #( #fields ),* ]
+            }
+
+            fn link_owner(model: &Self::Model) -> #root::__rt::core::SqlValue {
+                model.__rustango_pk_value()
+            }
+
+            fn fill_link(
+                &mut self,
+                __key: &str,
+                __keys: ::std::vec::Vec<#root::__rt::serde_json::Value>,
+            ) -> ::core::result::Result<(), #root::__rt::serde_json::Error> {
+                match __key {
+                    #( #fills )*
+                    _ => {}
+                }
+                ::core::result::Result::Ok(())
+            }
+        }
+    };
+    // App code may read any loaded FK, so then no join is known unused.
+    let joined_fields = if fields_info.iter().any(|fi| fi.attrs.computed()) {
+        quote! {}
+    } else {
+        let sources = fields_info
+            .iter()
+            .filter(|fi| fi.attrs.nested || fi.attrs.slug.is_some())
+            .map(source_of);
+        quote! {
+            fn joined_fields() -> ::core::option::Option<&'static [&'static str]> {
+                ::core::option::Option::Some(&[ #( #sources ),* ])
+            }
+        }
+    };
+    // A computed field has no column: `fn` cannot be a field's name.
+    let field_guards = fields_info
+        .iter()
+        .filter(|fi| !fi.attrs.skip)
+        .filter_map(|fi| {
+            let (shown, written) = (is_shown(&fi), is_writable(&fi) || fi.attrs.links);
+            if !shown && !written {
+                return None;
+            }
+            let column = if fi.attrs.computed() {
+                format!("fn {}", ident_name(&fi.ident))
+            } else {
+                source_of(fi)
+            };
+            let perm = match &fi.attrs.requires_perm {
+                Some(p) => quote!(::core::option::Option::Some(#p)),
+                None => quote!(::core::option::Option::None),
+            };
+            let child = (shown && (fi.attrs.nested || fi.attrs.many.is_some())).then(|| {
+                let ty = &fi.ty;
+                quote!(__out.child::<<#ty as #root::__rt::serializer::RenderIn>::Ser>();)
+            });
+            Some(quote! {
+                __out.field(#column, #perm, (#shown, #written));
+                #child
+            })
+        });
+    let field_guards = quote! {
+        fn field_guards(__out: &mut #root::__rt::serializer::FieldGuards) {
+            #( #field_guards )*
+        }
+    };
+    #[cfg(feature = "openapi")]
+    let shape = quote! {
+        fn shape() -> ::core::option::Option<#root::__rt::openapi::Schema> {
+            ::core::option::Option::Some(
+                <Self as #root::__rt::openapi::OpenApiSchema>::openapi_schema(),
+            )
+        }
+    };
+    #[cfg(not(feature = "openapi"))]
+    let shape = quote! {};
     // The trait defaults fit a serializer that neither reads the caller
     // nor holds a serializer that might.
     let has_children = fields_info
@@ -1266,9 +1524,19 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
 
             #prefetch_many
 
+            #computed_batch
+
+            #link_methods
+
             #has_strict_nested
 
             #write_perms
+
+            #joined_fields
+
+            #field_guards
+
+            #shape
 
             fn related_tables() -> ::std::vec::Vec<(&'static str, &'static str)> {
                 ::std::vec![ #( #related_tables ),* ]
@@ -1315,16 +1583,30 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
                 __stored: &Self::Model,
                 __body: &#root::__rt::serde_json::Value,
             ) -> ::core::result::Result<(), #root::__rt::forms::FormErrors> {
+                let __obj = __body.as_object();
+                let __merged =
+                    <Self as #root::__rt::serializer::ModelSerializer>::merged_with(__stored, __body)?;
+                #patch_validate_call
+            }
+
+            fn merged_with(
+                __stored: &Self::Model,
+                __body: &#root::__rt::serde_json::Value,
+            ) -> ::core::result::Result<Self, #root::__rt::forms::FormErrors> {
+                #[allow(unused_mut)]
                 let mut __errors = #root::__rt::forms::FormErrors::default();
                 let __obj = __body.as_object();
                 #[allow(unused_mut)]
                 let mut __merged = #patch_base;
                 #( #patch_overlays )*
-                if !__errors.is_empty() {
-                    return ::core::result::Result::Err(__errors);
+                if __errors.is_empty() {
+                    ::core::result::Result::Ok(__merged)
+                } else {
+                    ::core::result::Result::Err(__errors)
                 }
-                #patch_validate_call
             }
+
+            #validate_in
 
             #trait_validate_override
         }

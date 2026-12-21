@@ -101,6 +101,12 @@ pub(crate) fn install(hook: ChangedHook) {
     let _ = HOOK.set(hook);
 }
 
+/// Whether a sender is installed.
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+pub(super) fn listening() -> bool {
+    HOOK.get().is_some()
+}
+
 /// Send the context `make` builds, if a sender is installed. No receiver
 /// ever connected costs one atomic load: `make` does not run.
 pub(super) async fn emit(make: impl FnOnce() -> M2mChangedContext) {

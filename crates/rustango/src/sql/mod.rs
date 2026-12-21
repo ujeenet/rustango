@@ -182,11 +182,13 @@ pub(crate) use executor::{
 pub(crate) use executor::{caught, in_block, refuse_ddl_in_block, Ddl};
 #[cfg(feature = "serializer")]
 pub(crate) use executor::{check_prefetch_related, prefetch_related_of};
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+pub(crate) use executor::{commit_then, AfterCommit};
 pub(crate) use executor::{ensure_indexes, index_names, BootIndex};
 // Only the ViewSet's serializer render path reads hidden parents as unloaded.
 #[cfg(feature = "dyn_models")]
 pub(crate) use executor::rows_as_json_strict_on;
-#[cfg(all(feature = "serializer", any(feature = "admin", feature = "tenancy")))]
+#[cfg(any(feature = "admin", feature = "tenancy"))]
 pub(crate) use executor::select_rows_scoped_related;
 pub(crate) use executor::{in_migration_step, migration_step};
 pub(crate) use executor::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
