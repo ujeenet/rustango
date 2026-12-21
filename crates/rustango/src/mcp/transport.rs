@@ -155,6 +155,7 @@ async fn sse_in(
         StreamCaps::from_env(),
         crate::server::shutdown::Shutdown::from_extensions(&extensions),
     )
+    .await
 }
 
 /// Where a stream re-checks that its agent and its tenant still exist.
@@ -198,7 +199,7 @@ impl Liveness {
 }
 
 /// The agent's stream, or `429` when it or its tenant has too many open.
-fn open_capped(
+async fn open_capped(
     live: Liveness,
     agent: super::McpAgent,
     token: Option<JwtBound>,
@@ -206,45 +207,56 @@ fn open_capped(
     shutdown: crate::server::shutdown::Shutdown,
 ) -> Response {
     let scope = agent.tenant_binding().namespace();
-    let Some(slot) = StreamSlot::acquire(&scope, agent.agent_id.get(), caps) else {
-        return (
+    let full = || {
+        (
             StatusCode::TOO_MANY_REQUESTS,
             "too many open notification streams",
         )
-            .into_response();
+            .into_response()
     };
+    let Some(slot) = StreamSlot::acquire(&scope, agent.agent_id.get(), caps) else {
+        return full();
+    };
+    let mut seat = ClusterSeat::of(&agent, caps.per_agent_cluster);
+    if !seat.hold().await {
+        return full();
+    }
     agent_sse(
         live,
         agent,
         token,
         KEEP_ALIVE * RECHECK_EVERY_KEEP_ALIVES,
-        slot,
+        (slot, seat),
         shutdown,
     )
 }
 
-/// How many streams may be open at once in this process; `0` is no cap.
+/// How many streams may be open at once; `0` is no cap.
 #[derive(Clone, Copy, Debug)]
 struct StreamCaps {
     per_agent: usize,
     per_tenant: usize,
+    /// Per agent over every process; `0`, the default, asks no cache.
+    per_agent_cluster: u32,
 }
 
 impl StreamCaps {
+    const PER_AGENT_CLUSTER_VAR: &'static str = "RUSTANGO_MCP_SSE_PER_AGENT_CLUSTER";
     const PER_AGENT_VAR: &'static str = "RUSTANGO_MCP_SSE_PER_AGENT";
     const PER_TENANT_VAR: &'static str = "RUSTANGO_MCP_SSE_PER_TENANT";
 
-    /// The env overrides, else 8 per agent and 256 per tenant.
+    /// The env overrides, else 8 per agent and 256 per tenant in this process.
     fn from_env() -> Self {
-        let read = |var: &str, default: usize| {
+        fn read<N: std::str::FromStr>(var: &str, default: N) -> N {
             std::env::var(var)
                 .ok()
                 .and_then(|v| v.trim().parse().ok())
                 .unwrap_or(default)
-        };
+        }
         Self {
             per_agent: read(Self::PER_AGENT_VAR, 8),
             per_tenant: read(Self::PER_TENANT_VAR, 256),
+            per_agent_cluster: read(Self::PER_AGENT_CLUSTER_VAR, 0),
         }
     }
 }
@@ -309,6 +321,105 @@ impl Drop for StreamSlot {
     }
 }
 
+/// A stream's place under its agent's cap over every process: one permit in
+/// the shared cache. While the cache is down the stream runs without one,
+/// under the caps of this process only.
+struct ClusterSeat {
+    #[cfg(feature = "cache")]
+    seats: Option<crate::cache::semaphore::Semaphore>,
+    #[cfg(feature = "cache")]
+    permit: Option<crate::cache::semaphore::Permit>,
+}
+
+/// How long a crashed process keeps a seat; a live stream renews at a third.
+#[cfg(feature = "cache")]
+const SEAT_TTL: Duration = Duration::from_secs(90);
+
+impl ClusterSeat {
+    #[cfg(all(test, feature = "sqlite", feature = "testkit"))]
+    fn none() -> Self {
+        Self {
+            #[cfg(feature = "cache")]
+            seats: None,
+            #[cfg(feature = "cache")]
+            permit: None,
+        }
+    }
+
+    #[cfg(not(feature = "cache"))]
+    fn of(_: &super::McpAgent, cap: u32) -> Self {
+        if cap > 0 {
+            warn_no_shared_cap("this build has no `cache` feature");
+        }
+        Self {}
+    }
+
+    #[cfg(feature = "cache")]
+    fn of(agent: &super::McpAgent, cap: u32) -> Self {
+        // Over what a semaphore holds: the most it holds is the stricter cap.
+        let cap = cap.min(crate::cache::semaphore::MAX_PERMITS);
+        let seats = std::num::NonZeroU32::new(cap).and_then(|cap| {
+            let Some(cache) = crate::cache::shared_store() else {
+                warn_no_shared_cap("no shared cache is configured");
+                return None;
+            };
+            crate::cache::CacheScope::for_tenant(cache, &agent.tenant_binding())
+                .semaphore(format!("mcp-streams:{}", agent.agent_id.get()), cap, SEAT_TTL)
+                .map_err(|e| warn_no_shared_cap(&e.to_string()))
+                .ok()
+        });
+        Self {
+            seats,
+            permit: None,
+        }
+    }
+
+    /// Hold a good permit, taking one when it is missing or was lost.
+    /// `false` when every place is taken.
+    #[allow(clippy::unused_async)]
+    async fn hold(&mut self) -> bool {
+        #[cfg(feature = "cache")]
+        if let Some(seats) = &self.seats {
+            use crate::cache::semaphore::SemaphoreError;
+            if self.permit.as_ref().is_some_and(|p| !p.is_lost()) {
+                return true;
+            }
+            // Its key may outlive the permit: it must not count against us.
+            if let Some(lost) = self.permit.take() {
+                lost.release().await;
+            }
+            match seats.try_acquire().await {
+                Ok(permit) => self.permit = Some(permit),
+                Err(SemaphoreError::Full) => return false,
+                Err(error) => tracing::warn!(
+                    target: "rustango::mcp::transport", %error,
+                    "mcp stream not counted over every process; this process's caps apply"
+                ),
+            }
+        }
+        true
+    }
+}
+
+fn warn_no_shared_cap(why: &str) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        tracing::warn!(
+            target: "rustango::mcp::transport",
+            why,
+            "{} is not applied; this process's caps apply",
+            StreamCaps::PER_AGENT_CLUSTER_VAR
+        );
+    });
+}
+
+/// What an open stream waits for.
+enum Got {
+    Frame(Result<super::notifications::ScopedFrame, tokio::sync::broadcast::error::RecvError>),
+    /// A change from any process: these notifications.
+    Lists(&'static [&'static str]),
+}
+
 /// A JWT stream's token: it ends at `exp` or when its JTI is revoked (#2303).
 struct JwtBound {
     jwt: std::sync::Arc<JwtLifecycle>,
@@ -330,13 +441,14 @@ fn agent_sse(
     agent: super::McpAgent,
     token: Option<JwtBound>,
     recheck_every: Duration,
-    slot: StreamSlot,
+    (slot, mut seat): (StreamSlot, ClusterSeat),
     shutdown: crate::server::shutdown::Shutdown,
 ) -> Response {
     use tokio::sync::broadcast::error::RecvError;
     // Own tenant's channel: another tenant's burst cannot make it lag.
     let tenant = agent.tenant_binding();
     let mut rx = super::notifications::subscribe(&tenant);
+    let mut lists = super::cluster::feed(&live.pool, &tenant);
     let exp = token.as_ref().map(|t| t.exp);
     let stream = async_stream::stream! {
         // Held while the stream lives; the client going away frees it.
@@ -375,12 +487,23 @@ fn agent_sse(
                             }
                         }
                     }
+                    // Lost in a cache outage, and the others are all in use.
+                    if !seat.hold().await {
+                        break;
+                    }
                     continue;
                 }
-                r = rx.recv() => r,
+                r = rx.recv() => Got::Frame(r),
+                m = super::cluster::next(&mut lists, agent.agent_id.get()) => Got::Lists(m),
             };
             match received {
-                Ok(frame) => {
+                Got::Lists(methods) => {
+                    for method in methods {
+                        let body = super::notifications::bare_body(method);
+                        yield Ok::<Event, std::convert::Infallible>(Event::default().data(body));
+                    }
+                }
+                Got::Frame(Ok(frame)) => {
                     if super::notifications::frame_visible(&frame, &tenant, agent.agent_id.get()) {
                         yield Ok::<Event, std::convert::Infallible>(Event::default().data(frame.body));
                     }
@@ -388,9 +511,9 @@ fn agent_sse(
                 }
                 // This client fell behind the buffer. Skip what it
                 // missed rather than closing the connection.
-                Err(RecvError::Lagged(_)) => continue,
+                Got::Frame(Err(RecvError::Lagged(_))) => continue,
                 // Every sender is gone, so end the stream.
-                Err(RecvError::Closed) => break,
+                Got::Frame(Err(RecvError::Closed)) => break,
             }
         }
     };
@@ -470,6 +593,7 @@ mod tests {
     const NO_CAP: StreamCaps = StreamCaps {
         per_agent: 0,
         per_tenant: 0,
+        per_agent_cluster: 0,
     };
 
     /// `agent_sse` with an uncapped slot.
@@ -499,7 +623,7 @@ mod tests {
     ) -> Response {
         let scope = agent.tenant_binding().namespace();
         let slot = StreamSlot::acquire(&scope, agent.agent_id.get(), NO_CAP).unwrap();
-        agent_sse(live, agent, token, recheck, slot, Shutdown::default())
+        agent_sse(live, agent, token, recheck, (slot, ClusterSeat::none()), Shutdown::default())
     }
 
     /// Past either cap a stream is refused; a closed stream frees its place.
@@ -509,6 +633,7 @@ mod tests {
         let caps = StreamCaps {
             per_agent: 2,
             per_tenant: 3,
+            per_agent_cluster: 0,
         };
         let a1 = StreamSlot::acquire(&tenant, 1, caps).unwrap();
         let a2 = StreamSlot::acquire(&tenant, 1, caps).unwrap();
@@ -537,6 +662,7 @@ mod tests {
         let caps = StreamCaps {
             per_agent: 1,
             per_tenant: 0,
+        per_agent_cluster: 0,
         };
         let scope = agent.tenant_binding().namespace();
         let held = StreamSlot::acquire(&scope, agent.agent_id.get(), caps).unwrap();
@@ -544,9 +670,89 @@ mod tests {
             pool,
             registry: None,
         };
-        let resp = open_capped(live, agent, None, caps, Shutdown::default());
+        let resp = open_capped(live, agent, None, caps, Shutdown::default()).await;
         assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
         drop(held);
+    }
+
+    /// Two processes share the agent's cap; with the cache down each keeps
+    /// its own caps, and the stream is counted again once it is back.
+    #[cfg(feature = "cache")]
+    #[tokio::test]
+    async fn the_cluster_cap_counts_every_process() {
+        use crate::cache::{with_test_shared, BoxedCache};
+        let (pool, agent, _, _) = world(jwt(), false).await;
+        let mut other_agent = agent.clone();
+        other_agent.agent_id = crate::core::AgentId::new(i64::MAX - 444);
+        let mut other_tenant = agent.clone();
+        other_tenant.org_id += 1;
+        let shared: BoxedCache = std::sync::Arc::new(crate::cache::testing::SharedMemory::default());
+        let down: BoxedCache = std::sync::Arc::new(crate::cache::testing::Down);
+        let mut late = with_test_shared(Some(down), async {
+            let mut one = ClusterSeat::of(&agent, 1);
+            let mut two = ClusterSeat::of(&agent, 1);
+            assert!(one.hold().await && two.hold().await, "cache down");
+            assert!(one.seats.is_some() && one.permit.is_none());
+            two
+        })
+        .await;
+        with_test_shared(Some(shared), async {
+            // Each seat is another process's: no count here is involved.
+            let mut one = ClusterSeat::of(&agent, 1);
+            assert!(one.hold().await && one.hold().await);
+            late.seats = ClusterSeat::of(&agent, 1).seats;
+            assert!(!late.hold().await, "counted once the cache is back");
+            assert!(ClusterSeat::of(&other_agent, 1).hold().await);
+            assert!(ClusterSeat::of(&other_tenant, 1).hold().await);
+
+            let caps = StreamCaps {
+                per_agent: 0,
+                per_tenant: 0,
+                per_agent_cluster: 1,
+            };
+            let live = Liveness {
+                pool: pool.clone(),
+                registry: None,
+            };
+            let resp = open_capped(live, agent.clone(), None, caps, Shutdown::default()).await;
+            assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+            one.permit.take().unwrap().release().await;
+            assert!(late.hold().await, "a closed stream frees its place");
+        })
+        .await;
+    }
+
+    /// An open stream asks for its place again at each re-check: it takes one
+    /// once the cache is back, and ends when the others have them all.
+    #[cfg(feature = "cache")]
+    #[tokio::test]
+    async fn an_open_stream_is_counted_again() {
+        use crate::cache::{with_test_shared, BoxedCache};
+        let (pool, agent, _, _) = world(jwt(), false).await;
+        let shared: BoxedCache = std::sync::Arc::new(crate::cache::testing::SharedMemory::default());
+        with_test_shared(Some(shared), async {
+            // Opened while the cache was down: no permit yet.
+            let open = |pool: crate::sql::Pool| {
+                let scope = agent.tenant_binding().namespace();
+                let slot = StreamSlot::acquire(&scope, agent.agent_id.get(), NO_CAP).unwrap();
+                let live = Liveness { pool, registry: None };
+                let seat = ClusterSeat::of(&agent, 1);
+                let every = Duration::from_millis(50);
+                drain(agent_sse(live, agent.clone(), None, every, (slot, seat), Shutdown::default()))
+            };
+            let first = open(pool.clone());
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(!first.is_finished());
+            assert!(!ClusterSeat::of(&agent, 1).hold().await, "the open stream is not counted");
+            let second = open(pool.clone());
+            tokio::time::timeout(Duration::from_secs(5), second)
+                .await
+                .expect("a stream over the cap stayed open")
+                .unwrap();
+            assert!(!first.is_finished());
+            first.abort();
+        })
+        .await;
     }
 
     /// Open a stream re-checking every 50ms, check it stays open, revoke, expect it to end.
@@ -614,7 +820,7 @@ mod tests {
             agent,
             token,
             Duration::from_secs(3600),
-            slot,
+            (slot, ClusterSeat::none()),
             Shutdown::on(on_stop),
         );
         let body = drain(resp);

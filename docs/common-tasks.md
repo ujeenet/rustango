@@ -51,6 +51,9 @@ with the code. The pages assume the app from
 | Keep a slow result in memory on every server | `StampedCache` keeps it; `invalidate` makes every server load it again. | [Keep built values in memory](caching.md#keep-built-values-in-memory-stampedcache) |
 | Try a transaction again after a deadlock | Wrap the block in `atomic_retry` with `RetryOptions::new(3)`. | [Run it again after a conflict](transactions.md#run-it-again-after-a-conflict) |
 | Run a command for every tenant | Add `--all-tenants` to an app command. | [Custom subcommands](manage.md#custom-subcommands) |
+| Push live updates to a browser | Make a `KeyedEventBus`, `subscribe` in an SSE or WebSocket handler and `send` from any other handler. | [Server-Sent Events and WebSockets](websockets.md) |
+| Send a live event to browsers on every server | Use a `ClusterEventBus`: `table` on any database, `connect_postgres` for no delay on PostgreSQL. | [Across processes](websockets.md#across-processes) |
+| Tell AI agents on every server that their tools changed | Call `Cli::mcp_events(McpEvents::new())`. | [MCP](mcp.md) |
 | Test a view | Wrap your router in `TestClient` and send requests in process, with no server. | [Testing](testing.md#step-1--drive-your-app-with-testclient) |
 | Make the app faster | Keep mimalloc on, size the pool to the database, and measure with `oha` before and after. | [Making Rustango fast on axum](speed-tuning.md) · [Database tuning](database-tuning.md) |
 | Use the ORM from actix-web | Turn off default features, call `configure_pools` before `Pool::connect`, and share one `Pool` through `web::Data`. | [Rustango with actix-web](actix-web.md) |

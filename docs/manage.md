@@ -136,6 +136,7 @@ project and name the `dbmigrate` verb to use.
 | Verb | What it does |
 |---|---|
 | `createcachetable` / `create-cache-table` `[--table <name>]` | Create the cache table (and the session table when sessions go to the DB) |
+| `createeventstable` | Create the table of [`ClusterEventBus::table`](websockets.md#across-processes), for an app that never runs `migrate` |
 | `clear-cache [--table <name>]` / `clearsessions` | Empty it; returns the number of rows deleted. With no table yet, reports that nothing needs clearing |
 | `sendtestemail --to <addr> [--from <addr>] [--subject <text>]` | Send a fixed test email through the configured backend. `--from` defaults to `[mail] from_address`, `--subject` to `rustango: test email`. |
 
@@ -1879,18 +1880,32 @@ On SIGTERM the server:
    in `Shutdown::cut`, such as the MCP stream ([WebSockets](websockets.md)).
 4. Waits for open connections up to `[server] shutdown_timeout_secs`
    (default 20; `server::Builder::drain_timeout` in code), then logs a warning
-   and closes the rest.
+   and closes the rest. Permits that closed streams held are freed first, for up
+   to five seconds.
 5. Stops the scheduler, the `Cli::jobs` queue and the `Cli::tenant_jobs` workers, in that order, then runs
    `Cli::on_shutdown`.
 
 Kubernetes takes a stopping pod out of its Service a moment after it sends
 SIGTERM, so a few new connections still arrive and are refused. Add a short
 `preStop` sleep, so the pod keeps serving until it is removed. Set
-`terminationGracePeriodSeconds` above the sleep plus `shutdown_timeout_secs`:
+`terminationGracePeriodSeconds` above the sum of what may run:
+
+| Step | At most |
+|---|---|
+| The `preStop` sleep | 5 s in the example |
+| Open requests | `shutdown_timeout_secs`, 20 s |
+| Freeing the permits of closed streams | 5 s |
+| The scheduler, if you run one | its `shutdown_grace`, 10 s |
+| The job queue, if you run one | its `shutdown_grace`, 5 s |
+| Freeing the permits of stopped jobs | 5 s |
+| Your `on_shutdown` | up to you |
+
+That is about 50 s for a server with everything on, so the Kubernetes default of
+30 is too low:
 
 ```yaml
 spec:
-  terminationGracePeriodSeconds: 30
+  terminationGracePeriodSeconds: 60
   containers:
     - name: web
       lifecycle:

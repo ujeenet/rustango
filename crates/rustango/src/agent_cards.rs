@@ -28,6 +28,7 @@ cards! {
     I18n = "i18n.md",
     Jobs = "jobs.md",
     Jwt = "jwt.md",
+    LiveEvents = "live-events.md",
     Locks = "locks.md",
     LoggingMetrics = "logging-metrics.md",
     Manage = "manage.md",

@@ -47,6 +47,7 @@ pub(crate) const SINGLE_DB_VERBS: &[&str] = &[
     "clearsessions",
     "createcachetable",
     "create-cache-table",
+    "createeventstable",
     "sendtestemail",
     "reseal-jobs",
     "inspectdb",

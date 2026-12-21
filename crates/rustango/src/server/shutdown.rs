@@ -525,7 +525,51 @@ async fn serve_with(
             );
         }
     }
+    // The permits of the streams that just closed.
+    #[cfg(feature = "cache")]
+    ReleaseRegistry::process().drain(RELEASE_WAIT).await;
     Ok(())
+}
+
+/// How long a stopping process waits for its last releases.
+#[cfg(feature = "cache")]
+#[cfg_attr(not(feature = "_axum"), allow(dead_code))]
+pub(crate) const RELEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Lock and permit releases still running in the background. Cut off by the
+/// exit, a permit stays taken until its TTL. One per scheduler, so two never
+/// wait on each other's, and one for the rest of the process.
+#[cfg(feature = "cache")]
+#[derive(Clone, Default)]
+pub(crate) struct ReleaseRegistry(
+    std::sync::Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+);
+
+#[cfg(feature = "cache")]
+impl ReleaseRegistry {
+    /// Releases of guards dropped outside a scheduler's job.
+    pub(crate) fn process() -> &'static Self {
+        static REST: std::sync::OnceLock<ReleaseRegistry> = std::sync::OnceLock::new();
+        REST.get_or_init(Self::default)
+    }
+
+    pub(crate) fn push(&self, task: tokio::task::JoinHandle<()>) {
+        let mut tasks = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        tasks.retain(|t| !t.is_finished());
+        tasks.push(task);
+    }
+
+    /// Wait, up to `timeout`, for the registered releases to finish.
+    #[cfg_attr(not(feature = "_axum"), allow(dead_code))]
+    pub(crate) async fn drain(&self, timeout: std::time::Duration) {
+        let tasks = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        let _ = tokio::time::timeout(timeout, async {
+            for t in tasks {
+                let _ = t.await;
+            }
+        })
+        .await;
+    }
 }
 
 #[cfg(all(test, feature = "_axum"))]
@@ -922,6 +966,44 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(closed_by_server(&mut client).await);
+    }
+
+    /// The server returns after the release of the permit its last stream
+    /// held: cut off, the permit would stay taken until its TTL.
+    #[cfg(feature = "cache")]
+    #[tokio::test]
+    async fn a_streams_permit_is_freed_before_the_server_returns() {
+        use crate::cache::{BoxedCache, CacheScope};
+        use axum::response::sse::{Event, Sse};
+        use futures_util::StreamExt as _;
+        let cache: BoxedCache =
+            std::sync::Arc::new(crate::cache::testing::SharedMemory::default());
+        let ttl = std::time::Duration::from_secs(90);
+        let one = std::num::NonZeroU32::MIN;
+        let seats = CacheScope::global(cache).semaphore("s", one, ttl).unwrap();
+        let held = seats.clone();
+        let app = axum::Router::new().route(
+            "/events",
+            axum::routing::get(move |shutdown: Shutdown| async move {
+                let permit = held.try_acquire().await.unwrap();
+                let first = futures_util::stream::iter([Ok::<_, std::convert::Infallible>(
+                    Event::default().data("open"),
+                )]);
+                let endless = first.chain(futures_util::stream::pending()).map(move |e| {
+                    let _ = &permit;
+                    e
+                });
+                Sse::new(shutdown.cut(endless))
+            }),
+        );
+        let (addr, stop, server) = spawn_drained(app, std::time::Duration::from_secs(60)).await;
+        let client = tokio::spawn(async move { get(addr, "/events").await });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(seats.try_acquire().await.is_err(), "the stream holds it");
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+        assert!(seats.try_acquire().await.is_ok(), "still held after the server");
+        drop(client);
     }
 
     /// A WebSocket gets Close 1001 at the stop signal, and the drain waits for it.

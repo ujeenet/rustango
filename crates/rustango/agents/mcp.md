@@ -57,9 +57,12 @@ Then give an agent the right to call it: `create_agent`, `create_skill` with `&[
 
 - `ctx.pool` is the tenant's database, `ctx.agent` the caller, `ctx.progress` and `ctx.cancel` are for long work.
 - `[mcp]` settings with `secure_tenant_router_from_settings(&settings.mcp)`: `rate_limit_per_minute`, `allowed_origins`, `max_body_bytes` (1 MiB).
+- `Cli::mcp_events(McpEvents::new())`: open streams on every server hear at once that a skill was granted or changed. Needs `migrate` and the same `RUSTANGO_SESSION_SECRET` everywhere.
+- `RUSTANGO_MCP_SSE_PER_AGENT_CLUSTER=4`: at most 4 open streams per agent over all servers. Needs a shared cache.
 
 ## Errors
 
+- `McpEventsError::AlreadyInstalled`: `McpEvents` was turned on twice with different secrets.
 - 401: no token, or a token of another tenant. `TOOL_FORBIDDEN`: the agent has no skill with this tool.
 
 ## Traps

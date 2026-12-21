@@ -218,6 +218,9 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::sql::pool` | Pool de conexiones: pings fallidos, errores de `after_connect`, checkpoints WAL de SQLite |
 | `rustango::sql::lock` | Cláusulas de bloqueo de fila |
 | `rustango::sql::temp` | Limpieza de tablas temporales de una `TempConn` sin terminar |
+| `rustango::sse` | Eventos de `KeyedEventBus` de otro proceso que no se pudieron leer |
+| `rustango::sse::pg` | `ClusterEventBus::connect_postgres`: una conexión `LISTEN` perdida o fallida |
+| `rustango::sse::table` | `ClusterEventBus::table`: consultas fallidas y eventos con una firma incorrecta |
 | `rustango::sso` | Enlace de cuentas SSO |
 | `rustango::sso::landing` | Reglas de destino SSO: una regla saltada (solo id y tenant) o una tabla de reglas ilegible |
 | `rustango::stamped_cache` | `StampedCache`: la caché compartida falló, o se perdió una invalidación |

@@ -45,6 +45,7 @@ Good to know before you write code:
 - [HTTP client and webhooks](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/http-client.md): safe calls to other services; `http-client`, `webhook`, `webhook-delivery`
 - [Secrets and Azure login](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/secrets.md): keys, encrypted columns, Entra ID tokens; `secrets`, `casts`, `azure-identity`
 - [Events](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/events.md): signals, Server-Sent Events, WebSockets; `signals`, `sse`, `websocket`
+- [Live events across servers](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/live-events.md): send an event from one server to the browsers on all of them, `ClusterEventBus`; `sse`
 - [MCP server](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/mcp.md): let AI agents call your app; `mcp`
 - [Translations](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/i18n.md): languages, plurals; no feature needed
 - [Logging and metrics](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/logging-metrics.md): `runtime`, `admin`

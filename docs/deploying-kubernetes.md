@@ -69,8 +69,10 @@ A rollout waits for `/ready`. If migrations can take longer than the Deployment'
 --wait` has its own `--timeout` (5 min by default). A pre-upgrade hook Job runs before that clock starts, which is
 one reason to move long migrations into a Job.
 
-On SIGTERM the server stops accepting, gives open requests `[server] shutdown_timeout_secs` (20 s) and exits. Keep
-that under `terminationGracePeriodSeconds` (30 s).
+On SIGTERM the server stops accepting, gives open requests `[server] shutdown_timeout_secs` (20 s), waits up to 5 s
+for permits to be freed, stops the scheduler and the job queue, and exits. The Kubernetes default of 30 s is too
+short for all of that with a `preStop` sleep: set `terminationGracePeriodSeconds: 60`. The steps and their limits
+are in [Shutdown](manage.md#shutdown).
 
 ## Expand, then contract
 

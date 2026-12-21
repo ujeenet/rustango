@@ -239,6 +239,12 @@ async fn run_boot_hooks(
 
 /// Run the [`Cli::on_shutdown`] hook, if one was registered.
 async fn run_shutdown_hook(hook: Option<ShutdownFn>) {
+    // What the stopped jobs held.
+    #[cfg(feature = "cache")]
+    {
+        use crate::server::shutdown::{ReleaseRegistry, RELEASE_WAIT};
+        ReleaseRegistry::process().drain(RELEASE_WAIT).await;
+    }
     if let Some(hook) = hook {
         tracing::info!(target: "rustango::shutdown", "running shutdown hook");
         hook().await;
@@ -393,6 +399,9 @@ pub struct Cli {
     /// Set via [`Cli::with_tenant_pools`].
     #[cfg(feature = "tenancy")]
     tenant_pools: Option<crate::tenancy::TenantPoolsConfig>,
+    /// See [`Cli::mcp_events`].
+    #[cfg(feature = "mcp")]
+    mcp_events: Option<crate::mcp::McpEvents>,
     /// See [`Cli::tenant_jobs`].
     #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
     tenant_jobs: Option<crate::jobs::TenantJobs>,
@@ -498,6 +507,8 @@ impl Cli {
             provisioning_dir: None,
             #[cfg(feature = "tenancy")]
             tenant_pools: None,
+            #[cfg(feature = "mcp")]
+            mcp_events: None,
             #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
             tenant_jobs: None,
             #[cfg(feature = "tenancy")]
@@ -891,6 +902,24 @@ impl Cli {
     #[must_use]
     pub fn with_tenant_pools(mut self, config: crate::tenancy::TenantPoolsConfig) -> Self {
         self.tenant_pools = Some(config);
+        self
+    }
+
+    /// Send MCP list changes (a skill granted or revoked, a tool added to a
+    /// skill) to the open streams of every process, not only this one. Each
+    /// change writes one row to the tenant's `rustango_events` table, with
+    /// the change; a process polls a tenant once a second while it holds a
+    /// stream of that tenant. `manage grant-skill` then reaches running
+    /// servers too. Needs [`Cli::tenancy`].
+    ///
+    /// ```no_run
+    /// use rustango::{manage::Cli, mcp::McpEvents};
+    /// let _cli = Cli::new().tenancy().mcp_events(McpEvents::new());
+    /// ```
+    #[cfg(feature = "mcp")]
+    #[must_use]
+    pub fn mcp_events(mut self, events: crate::mcp::McpEvents) -> Self {
+        self.mcp_events = Some(events);
         self
     }
 
@@ -1650,6 +1679,19 @@ impl Cli {
         let table_lock = crate::migrate::take_table_lock_flag(&mut args)?
             .unwrap_or_else(crate::migrate::TableLockTimeout::current);
         let verb = args.first().map_or("", String::as_str);
+        #[cfg(feature = "mcp")]
+        if let Some(events) = self.mcp_events.take() {
+            if !self.tenancy {
+                return Err("Cli::mcp_events writes to the tenants' databases and needs .tenancy()".into());
+            }
+            // Any other verb loads the secret when it first changes a grant.
+            let set = if crate::logging::is_long_running_verb(verb) {
+                events.install()
+            } else {
+                events.install_lazily()
+            };
+            set.map_err(|e| format!("Cli::mcp_events: {e}"))?;
+        }
         // A management verb's stdout is its output (`dumpdata > fx.json`),
         // so its logs go to stderr, also through `#[rustango::main]`'s subscriber.
         if !crate::logging::is_long_running_verb(verb) {

@@ -371,15 +371,8 @@ impl DatabaseCache {
         // Keep no-TTL rows. Use the same clock as `get`/`set` so both
         // agree on what "expired" means.
         let expired = format!("expires <> 0 AND expires < {p1}");
-        // MySQL rejects LIMIT inside IN (…); PG has no DELETE … LIMIT.
-        let sql = if dialect.kind() == DialectKind::Mysql {
-            format!("DELETE FROM {table} WHERE {expired} LIMIT {PURGE_BATCH}")
-        } else {
-            format!(
-                "DELETE FROM {table} WHERE cache_key IN \
-                 (SELECT cache_key FROM {table} WHERE {expired} LIMIT {PURGE_BATCH})"
-            )
-        };
+        let batch = usize::try_from(PURGE_BATCH).unwrap_or(usize::MAX);
+        let sql = crate::sql::delete_batch_sql(dialect, &table, "cache_key", &expired, "expires", batch);
         self.write(sql, vec![SqlValue::I64(now)])
             .await
             .map(Option::unwrap_or_default)

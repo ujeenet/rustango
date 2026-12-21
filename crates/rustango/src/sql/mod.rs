@@ -113,6 +113,8 @@ pub use connect_diagnosis::{ConnectDiagnosis, ConnectFault};
 pub(crate) use dialect::is_uuid_expr;
 #[cfg(any(feature = "cache", feature = "postgres"))]
 pub(crate) use dialect::quote_qualified;
+#[cfg(any(feature = "cache", feature = "sse"))]
+pub(crate) use dialect::delete_batch_sql;
 pub(crate) use dialect::BASE_TABLE;
 // Its callers outside `sql` (media listing, inspectdb) are feature-gated.
 #[allow(unused_imports)]
@@ -151,7 +153,8 @@ pub use vector::Vector;
 #[cfg(any(
     all(feature = "signals", feature = "sso"),
     feature = "jobs-postgres",
-    feature = "cache"
+    feature = "cache",
+    feature = "sse"
 ))]
 pub(crate) use executor::after_commit_on;
 #[cfg(feature = "_axum")]
@@ -162,7 +165,7 @@ pub(crate) use executor::in_any_block;
 pub(crate) use executor::insert_or_ignore_tx;
 #[cfg(feature = "tenancy")]
 pub(crate) use executor::lock_on;
-#[cfg(any(feature = "jobs-postgres", all(feature = "sse", feature = "postgres")))]
+#[cfg(any(feature = "jobs-postgres", feature = "sse"))]
 pub(crate) use executor::raw_write;
 #[cfg(any(feature = "tenancy", feature = "cache"))]
 pub(crate) use executor::refuse_in_block;

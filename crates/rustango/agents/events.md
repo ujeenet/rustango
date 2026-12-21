@@ -62,7 +62,7 @@ Your `Cargo.toml` needs `async-stream` and `futures-util` for the SSE part.
 ## Options
 
 - WebSocket: `WsHub::new(bus).keepalive(..)` and `ws_handler`, see the guide.
-- Several servers on PostgreSQL: `PgEventBus::connect(&pool, "name", 100, &secret)`, then `publish(&key, &event)`.
+- Several servers: `ClusterEventBus` on any database, see [live events](live-events.md).
 - Requests: `RequestSignalsLayer` with `connect_request_started` and `connect_request_finished`.
 
 ## Errors
@@ -72,7 +72,7 @@ Your `Cargo.toml` needs `async-stream` and `futures-util` for the SSE part.
 ## Traps
 
 - No ORM write sends a signal by itself. Call `send_post_save(..)` after the save, or after the commit.
-- `EventBus` lives in one process. A browser on another server hears nothing.
+- `EventBus` lives in one process. A browser on another server hears nothing: use a [`ClusterEventBus`](live-events.md).
 - Check the login before `subscribe`, and use the tenant and the user as the key.
 
 ## Full guide

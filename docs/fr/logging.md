@@ -220,6 +220,9 @@ la racine `rustango::`, donc `RUST_LOG=rustango=warn` les atteint tous :
 | `rustango::sql::pool` | Pool de connexions : pings échoués, erreurs de `after_connect`, checkpoints WAL SQLite |
 | `rustango::sql::lock` | Clauses de verrou de ligne |
 | `rustango::sql::temp` | Nettoyage des tables temporaires d'une `TempConn` inachevée |
+| `rustango::sse` | Événements `KeyedEventBus` d'un autre processus qui n'ont pas pu être lus |
+| `rustango::sse::pg` | `ClusterEventBus::connect_postgres` : une connexion `LISTEN` perdue ou en échec |
+| `rustango::sse::table` | `ClusterEventBus::table` : requêtes en échec et événements avec une mauvaise signature |
 | `rustango::sso` | Liaison de comptes SSO |
 | `rustango::sso::landing` | Règles d'arrivée SSO : une règle sautée (id et tenant seulement) ou une table de règles illisible |
 | `rustango::stamped_cache` | `StampedCache` : le cache partagé a échoué, ou une invalidation est perdue |

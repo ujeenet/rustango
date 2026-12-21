@@ -749,7 +749,8 @@ mod atomic;
 #[cfg(any(
     all(feature = "signals", feature = "sso"),
     feature = "jobs-postgres",
-    feature = "cache"
+    feature = "cache",
+    feature = "sse"
 ))]
 pub(crate) use atomic::after_commit_on;
 #[cfg(feature = "_axum")]
@@ -860,7 +861,7 @@ pub(crate) async fn insert_or_ignore_tx(
 }
 
 /// [`raw_execute_pool`] that joins an open [`atomic`] block on `pool`.
-#[cfg(any(feature = "jobs-postgres", all(feature = "sse", feature = "postgres")))]
+#[cfg(any(feature = "jobs-postgres", feature = "sse"))]
 pub(crate) async fn raw_write(
     pool: &Pool,
     sql: &str,

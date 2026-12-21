@@ -114,8 +114,28 @@ async fn with_tenant_jobs(cli: Cli, log: PathBuf) -> Cli {
 }
 
 /// `Cli::tenant_tasks` with one pass over the tenants: `task <slug> <queued jobs>` each.
+/// A worker's bus on the registry sends nothing.
+#[cfg(all(feature = "tenancy", feature = "sse"))]
+async fn publish_in_the_registry(log: &Path) {
+    use rustango::http::sse::BusError;
+    match registry_bus().await.publish(&1, &1).await {
+        Err(BusError::InRegistry) => append(log, "event refused"),
+        other => append(log, &format!("event: {other:?}")),
+    }
+}
+
+#[cfg(all(feature = "tenancy", feature = "sse"))]
+async fn registry_bus() -> rustango::http::sse::ClusterEventBus<i64, i64> {
+    use rustango::http::sse::{ClusterEventBus, EventChannel, EventScope};
+    let secret = rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![1; 32]);
+    let channel = EventChannel::new(EventScope::global("app"), "all", &secret);
+    let url = std::env::var("DATABASE_URL").unwrap();
+    let registry = rustango::sql::Pool::connect(&url).await.unwrap();
+    ClusterEventBus::table(&registry, channel).unwrap()
+}
+
 #[cfg(feature = "tenancy")]
-fn with_tenant_task(cli: Cli, log: PathBuf) -> Cli {
+fn with_tenant_task(cli: Cli, log: PathBuf, workers: bool) -> Cli {
     cli.tenant_tasks(move |pools| async move {
         tokio::spawn(async move {
             let log = &log;
@@ -130,6 +150,10 @@ fn with_tenant_task(cli: Cli, log: PathBuf) -> Cli {
                 })
                 .await
                 .expect("the tenant list");
+            if workers {
+                #[cfg(feature = "sse")]
+                publish_in_the_registry(log).await;
+            }
             append(log, "task done");
         });
         Ok(())
@@ -137,7 +161,7 @@ fn with_tenant_task(cli: Cli, log: PathBuf) -> Cli {
 }
 
 /// What the cases below start: `CHILD` is `single`, `probed`, `tenancy`, `wait`,
-/// `tenancy_wait`, `tenancy_cache`, `v1` (all `run-workers`), `tenancy_serve`
+/// `tenancy_wait`, `tenancy_cache`, `tenancy_events`, `v1` (all `run-workers`), `tenancy_serve`
 /// (`runserver` with a tenant task only), or `apply` / `tenancy_apply` (`dbmigrate apply`).
 #[tokio::test]
 #[ignore = "started by the cases below as a child process"]
@@ -157,6 +181,12 @@ async fn child() {
             cache
         )));
     }
+    #[cfg(all(feature = "tenancy", feature = "sse"))]
+    let _bus = if mode == "tenancy_events" {
+        Some(registry_bus().await)
+    } else {
+        None
+    };
     let mut cli = Cli::new();
     if let Some(dir) = dir {
         cli = cli.migrations_dir(dir);
@@ -179,7 +209,7 @@ async fn child() {
             if !serves {
                 cli = with_tenant_jobs(cli, log.clone()).await;
             }
-            cli = with_tenant_task(cli, log.clone());
+            cli = with_tenant_task(cli, log.clone(), !serves);
         }
         #[cfg(not(feature = "tenancy"))]
         unreachable!("the tenancy modes are started only under the tenancy feature");
@@ -638,6 +668,8 @@ async fn tenancy_workers<DB: rustango::tenancy::TenantDb>(
         log.contains(&format!("task {b} 0")),
         "run-workers runs the tenant task too: {log}"
     );
+    #[cfg(feature = "sse")]
+    assert!(log.contains("event refused"), "{log}");
     assert_eq!(
         registry_only(snapshot(&registry).await),
         before,
@@ -683,6 +715,18 @@ async fn registry_cache<DB: rustango::tenancy::TenantDb>(
 }
 
 /// An engine v2 project with one table, for the wait cases.
+/// An event bus on the registry stops the boot.
+#[cfg(all(feature = "tenancy", feature = "sse"))]
+async fn registry_events<DB: rustango::tenancy::TenantDb>(
+    tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
+) {
+    let out = tempfile::tempdir().unwrap();
+    let mut run = Run::start(tt.registry_url(), "tenancy_events", out, None);
+    assert_eq!(run.exit().await.code(), Some(3), "{}", run.stderr());
+    let err = run.stderr();
+    assert!(err.contains("`rustango_events` in the tenant registry"), "{err}");
+}
+
 #[cfg(any(feature = "sqlite", feature = "tenancy"))]
 fn v2_project() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
@@ -978,6 +1022,8 @@ macro_rules! tenancy_cases {
                 return;
             };
             tenancy_workers(&tt).await;
+            #[cfg(feature = "sse")]
+            registry_events(&tt).await;
             #[cfg(feature = "cache")]
             registry_cache(&tt, stringify!($ctor) == "schema").await;
         }

@@ -456,8 +456,8 @@ The place you hold is called a *permit*.
 - **A crashed pod blocks nobody for long.** Its permits end after `ttl`.
 - **`permit.lost()`** returns when the renewals failed for too long, for example
   while the cache is down. Stop the work then: soon another pod may take the place.
-- **Dropping a permit frees it** in the background. In a scheduler job, shutdown
-  waits for that.
+- **Dropping a permit frees it** in the background. A server or `run-workers`
+  that stops waits up to five seconds for that, so the next pod can take the place.
 
 | Option | Rule |
 |---|---|

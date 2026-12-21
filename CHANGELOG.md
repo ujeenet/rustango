@@ -6,6 +6,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Breaking changes
 
+- `PgEventBus::connect` is gone: use `connect_postgres(&pool, EventChannel)`, which names the app and can also read a previous secret. It uses another channel on the wire. See UPGRADING.md.
 - `Secrets::require` returns `SecretsError::NotFound` for a missing secret, not `Backend`. `SecretsError` gains `NotFound`, `Invalid`, `Denied` and `Unavailable`, so a backend can say why a read failed.
 - `AzureIdentity` moved from `rustango::storage::azure` to `rustango::azure`; `AzureIdentity::workload_identity_from_env()` returns `AzureAuthError`; its variants are `#[non_exhaustive]` and built with `client_secret(..)`, `workload_identity(..)` or `user_assigned(..)`. See UPGRADING.md.
 - The structs behind the `register_*!` macros are `#[non_exhaustive]` and built with `new`, so they can gain options after 1.0; an `AdminDerivedField` hook takes one `DeriveContext`. The macros are unchanged. See UPGRADING.md.
@@ -19,6 +20,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Azure storage on Entra ID: a token living five minutes or less is cached, not fetched for every call, and callers that get a 401 at the same time share one new token. A managed identity's token request never goes through a proxy.
 - A `DbTx` dropped without `commit` or `rollback` is rolled back by the release ping and its connection kept, so an in-memory or attached SQLite database on it survives; a failed rollback, or a commit or rollback cut off mid-exchange, still closes it.
 - Tenant pools never create a missing SQLite file, even with `mode=rwc` in the URL or `url_template`: a purged tenant gets `TenancyError::DatabaseMissing`, not a new empty database. Provisioning and a migration run of a registered tenant still create the file; `dbmigrate` reads (`apply --plan`, `status`, `check --drift`) and the console's connection test no longer do, `status` and `check --drift` report `database file missing`, and `apply --plan` still lists what the new file would get.
+
+- `PgEventBus` is now an alias of `ClusterEventBus`, and `BusError` exists without the `postgres` feature.
+- A server waits, up to five seconds, for the locks and permits its last streams and jobs drop, so an MCP stream's cluster seat is free at once after a deploy, not after 90 seconds.
+- `DatabaseCache` purges expired rows in the order of their expiry, so a batch no longer sorts the whole backlog.
+- A dead worker's job limit seat in a queue no other process here runs is freed after at least five minutes, so a worker with a short `reclaim_stuck_after` does not free the seats of slower ones.
+- `grant_skill` and `revoke_skill` run in one transaction and notify after the commit, so a rolled back grant tells nobody.
+- A tenant whose job gate stays busy is asked less often: 50 ms, growing to half a second.
 
 ### Performance
 
@@ -38,6 +46,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `#[serializer(many(writable))]` on a list of keys stores many-to-many links with their row: the difference only, in the row's transaction, each new key checked against the target's scopes, `"view"` hook and `related_filter`. Hooks read it with `WriteCtx::links`.
 - `TenantJobs::queue(QueueLimits::new(QueueName))` runs named queues per tenant, each with its own per-tenant places and worker cap; `TenantQueue::queue(name)` dispatches there, and follow-ups stay in it.
 - Job limits over every process: `TenantJobs::per_tenant_cluster(n)` and `Dispatch::limit(JobLimit)`, counted from running rows and claimed through the tenant's `rustango_job_gate`. `DatabaseJobQueue` and `InMemoryJobQueue` honour limits too. A limited job is not starved by a free backlog, a dead pod's seat is freed in any queue, and an idle poll of a table without limited rows costs one statement, as before.
+- `Cli::mcp_events(McpEvents::new())` tells an agent's open MCP streams in every process when a skill is granted or revoked or gets new tools, also from `manage grant-skill`: one row in the tenant's `rustango_events`, in the change's transaction. Off by default; a second call with other secrets is an error.
+- `RUSTANGO_MCP_SSE_PER_AGENT_CLUSTER` caps an agent's open MCP streams over every process, counted in the shared cache. While the cache is down the per-process caps apply, with a warning.
+- `ClusterEventBus::table` carries `KeyedEventBus` events between processes on any database, through the `rustango_events` table: polled once a second, only while someone listens, sent with the `atomic` block, signed, and scoped to one tenant or the app. An `EventChannel` holds the scope, name, capacity and secrets; rows are purged after ten minutes, also when nobody listens. `run-workers` refuses a bus on the tenant registry (`BusError::InRegistry`). `manage createeventstable` makes the table without `migrate`.
 - `RetryPolicy` takes a random part of up to half off each backoff, so clients that failed together do not retry together.
 - `AzureConfig::sas(account_url, token, container)` signs every Azure Blob call with a SAS token. The URL must be `https`, `Debug` hides the token, and presigned URLs are refused, as they would hand out the app's own SAS.
 - `Storage::list(prefix, after, limit)` pages through files on `LocalStorage`, `InMemoryStorage`, `S3Storage` (ListObjectsV2) and `AzureBlobStorage` (List Blobs); a backend an app writes answers that it cannot list. `ObjectMeta` gains `etag`, `last_modified` and the object's own `metadata`.
@@ -67,7 +78,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `migrate` creates the `DatabaseCache` table `rustango_cache` in the single database and in every tenant, never in the registry, so a tenant's cache, locks and permits work without setup, also for a schema tenant's own role.
 - `run-workers` refuses to start when the shared cache is a `DatabaseCache` in the registry's database: workers use only the tenants' databases.
 - `run-workers --probe-addr <addr>` (or `RUSTANGO_PROBE_ADDR`, `[workers] probe_addr`) answers `/health` and `/ready` for a worker-only deployment, also while it waits for migrations. `/health` fails when the main loop or the tenant job supervisor stops turning. Off by default. `HealthRouter::live_check` makes `/health` fail when your own check says the process no longer works.
-- `tenancy::add_skill_tools` adds tools to an existing MCP skill: only the missing ones, all or none, and it tells the tenant's open streams on this process after the commit.
+- `tenancy::add_skill_tools` adds tools to an existing MCP skill: only the missing ones, all or none, and it tells the tenant's open streams after the commit.
 - `--all-tenants` runs an app or crate command once per active tenant, beside `--tenant <slug>`. A failing tenant does not stop the others; the command then fails and names each one. See UPGRADING.md.
 - `manage::ArgSpec` reads an app command's arguments as the built-in verbs read theirs: switches, options (`--days 3` or `--days=3`) and positionals. Unknown flags are refused; `--help` prints the usage. Built-in verbs accept `--flag=value` too.
 - `Cli::tenant_tasks(|pools| ..)` hands your own background tasks the server's tenant pools as a `TenantPoolsHandle` (`for_each_tenant`, `with_tenant`, `active_tenants`), in `run-server` and `run-workers`. `CommandContext::tenant_pools` gives app commands the same handle.

@@ -224,6 +224,11 @@ pub(crate) mod testing {
         async fn delete(&self, k: &str) -> Result<(), CacheError> {
             self.0.delete(k).await
         }
+        async fn delete_if(&self, k: &str, v: &str) -> Result<bool, CacheError> {
+            // As far away as a real one: a release cut short is seen.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            self.0.delete_if(k, v).await
+        }
         async fn exists(&self, k: &str) -> Result<bool, CacheError> {
             self.0.exists(k).await
         }
