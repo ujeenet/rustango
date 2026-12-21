@@ -20,6 +20,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - `PgEventBus` is now an alias of `ClusterEventBus`, and `BusError` exists without the `postgres` feature.
 - A dead worker's job limit seat in a queue no other process here runs is freed after at least five minutes, so a worker with a short `reclaim_stuck_after` does not free the seats of slower ones.
+- `grant_skill` and `revoke_skill` run in one transaction and notify after the commit, so a rolled back grant tells nobody.
 - A tenant whose job gate stays busy is asked less often: 50 ms, growing to half a second.
 
 ### Performance
@@ -31,6 +32,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - `TenantJobs::queue(QueueLimits::new(QueueName))` runs named queues per tenant, each with its own per-tenant places and worker cap; `TenantQueue::queue(name)` dispatches there, and follow-ups stay in it.
 - Job limits over every process: `TenantJobs::per_tenant_cluster(n)` and `Dispatch::limit(JobLimit)`, counted from running rows and claimed through the tenant's `rustango_job_gate`. `DatabaseJobQueue` and `InMemoryJobQueue` honour limits too. A limited job is not starved by a free backlog, a dead pod's seat is freed in any queue, and an idle poll of a table without limited rows costs one statement, as before.
+- `Cli::mcp_events(McpEvents::new())` tells an agent's open MCP streams in every process when a skill is granted or revoked or gets new tools, also from `manage grant-skill`: one row in the tenant's `rustango_events`, in the change's transaction. Off by default.
+- `RUSTANGO_MCP_SSE_PER_AGENT_CLUSTER` caps an agent's open MCP streams over every process, counted in the shared cache. While the cache is down the per-process caps apply, with a warning.
 - `ClusterEventBus::table` carries `KeyedEventBus` events between processes on any database, through the `rustango_events` table: polled once a second, only while someone listens, sent with the `atomic` block, signed, and scoped to one tenant or the app. `manage createeventstable` makes the table without `migrate`.
 - `RetryPolicy` takes a random part of up to half off each backoff, so clients that failed together do not retry together.
 - `AzureConfig::sas(account_url, token, container)` signs every Azure Blob call with a SAS token. The URL must be `https`, `Debug` hides the token, and presigned URLs are refused, as they would hand out the app's own SAS.
@@ -53,7 +56,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `migrate` creates the `DatabaseCache` table `rustango_cache` in the single database and in every tenant, never in the registry, so a tenant's cache, locks and permits work without setup, also for a schema tenant's own role.
 - `run-workers` refuses to start when the shared cache is a `DatabaseCache` in the registry's database: workers use only the tenants' databases.
 - `run-workers --probe-addr <addr>` (or `RUSTANGO_PROBE_ADDR`, `[workers] probe_addr`) answers `/health` and `/ready` for a worker-only deployment, also while it waits for migrations. `/health` fails when the main loop or the tenant job supervisor stops turning. Off by default. `HealthRouter::live_check` makes `/health` fail when your own check says the process no longer works.
-- `tenancy::add_skill_tools` adds tools to an existing MCP skill: only the missing ones, all or none, and it tells the tenant's open streams on this process after the commit.
+- `tenancy::add_skill_tools` adds tools to an existing MCP skill: only the missing ones, all or none, and it tells the tenant's open streams after the commit.
 - `--all-tenants` runs an app or crate command once per active tenant, beside `--tenant <slug>`. A failing tenant does not stop the others; the command then fails and names each one. See UPGRADING.md.
 - `manage::ArgSpec` reads an app command's arguments as the built-in verbs read theirs: switches, options (`--days 3` or `--days=3`) and positionals. Unknown flags are refused; `--help` prints the usage. Built-in verbs accept `--flag=value` too.
 - `Cli::tenant_tasks(|pools| ..)` hands your own background tasks the server's tenant pools as a `TenantPoolsHandle` (`for_each_tenant`, `with_tenant`, `active_tenants`), in `run-server` and `run-workers`. `CommandContext::tenant_pools` gives app commands the same handle.

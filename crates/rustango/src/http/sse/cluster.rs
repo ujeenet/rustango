@@ -21,7 +21,7 @@ const MAX_PAYLOAD: usize = 7999;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum BusError {
-    #[error("PgEventBus needs a PostgreSQL pool")]
+    #[error("ClusterEventBus::connect needs a PostgreSQL pool; use `table`")]
     NotPostgres,
     #[error("invalid channel `{0}`: 1 to 63 bytes")]
     Channel(String),
@@ -240,21 +240,35 @@ where
     /// # Errors
     /// [`BusError::TooLarge`] past 7999 bytes, or the database failing.
     pub async fn publish(&self, key: &K, event: &T) -> Result<(), BusError> {
-        let payload = encode(key, event)?;
+        self.send(&encode(key, event)?).await.map_err(db)
+    }
+
+    /// [`Self::publish`] that keeps the driver's error, for an `atomic`
+    /// block that decides by it whether to run again.
+    #[cfg(feature = "mcp")]
+    pub(crate) async fn publish_in_block(
+        &self,
+        key: &K,
+        event: &T,
+    ) -> Result<(), crate::sql::ExecError> {
+        let payload = encode(key, event)
+            .map_err(|e| crate::sql::ExecError::Driver(sqlx::Error::Protocol(e.to_string())))?;
+        self.send(&payload).await
+    }
+
+    async fn send(&self, payload: &str) -> Result<(), crate::sql::ExecError> {
         match &self.transport {
             #[cfg(feature = "postgres")]
             Transport::Listen(pool, _) => {
                 use crate::core::SqlValue;
                 let binds = vec![
                     SqlValue::String(self.channel.to_string()),
-                    SqlValue::String(payload),
+                    SqlValue::String(payload.to_owned()),
                 ];
-                crate::sql::raw_write(pool, "SELECT pg_notify($1, $2)", binds)
-                    .await
-                    .map_err(db)?;
+                crate::sql::raw_write(pool, "SELECT pg_notify($1, $2)", binds).await?;
                 Ok(())
             }
-            Transport::Table(link) => link.publish(&payload).await.map_err(db),
+            Transport::Table(link) => link.publish(payload).await,
         }
     }
 

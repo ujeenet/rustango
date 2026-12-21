@@ -393,6 +393,9 @@ pub struct Cli {
     /// Set via [`Cli::with_tenant_pools`].
     #[cfg(feature = "tenancy")]
     tenant_pools: Option<crate::tenancy::TenantPoolsConfig>,
+    /// See [`Cli::mcp_events`].
+    #[cfg(feature = "mcp")]
+    mcp_events: Option<crate::mcp::McpEvents>,
     /// See [`Cli::tenant_jobs`].
     #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
     tenant_jobs: Option<crate::jobs::TenantJobs>,
@@ -498,6 +501,8 @@ impl Cli {
             provisioning_dir: None,
             #[cfg(feature = "tenancy")]
             tenant_pools: None,
+            #[cfg(feature = "mcp")]
+            mcp_events: None,
             #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
             tenant_jobs: None,
             #[cfg(feature = "tenancy")]
@@ -891,6 +896,24 @@ impl Cli {
     #[must_use]
     pub fn with_tenant_pools(mut self, config: crate::tenancy::TenantPoolsConfig) -> Self {
         self.tenant_pools = Some(config);
+        self
+    }
+
+    /// Send MCP list changes (a skill granted or revoked, a tool added to a
+    /// skill) to the open streams of every process, not only this one. Each
+    /// change writes one row to the tenant's `rustango_events` table, with
+    /// the change; a process polls a tenant once a second while it holds a
+    /// stream of that tenant. `manage grant-skill` then reaches running
+    /// servers too. Needs [`Cli::tenancy`].
+    ///
+    /// ```no_run
+    /// use rustango::{manage::Cli, mcp::McpEvents};
+    /// let _cli = Cli::new().tenancy().mcp_events(McpEvents::new());
+    /// ```
+    #[cfg(feature = "mcp")]
+    #[must_use]
+    pub fn mcp_events(mut self, events: crate::mcp::McpEvents) -> Self {
+        self.mcp_events = Some(events);
         self
     }
 
@@ -1641,6 +1664,15 @@ impl Cli {
                         a single-database app uses Cli::seed"
                     .into(),
             );
+        }
+        #[cfg(feature = "mcp")]
+        if let Some(events) = self.mcp_events.take() {
+            if !self.tenancy {
+                return Err("Cli::mcp_events writes to the tenants' databases and needs .tenancy()".into());
+            }
+            events
+                .install()
+                .map_err(|e| format!("Cli::mcp_events: {e}"))?;
         }
         self.command_set = command::CommandSet::build(&self.commands)?;
         // The setting is the process default, so tasks the server spawns see it too.

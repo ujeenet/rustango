@@ -324,6 +324,19 @@ database, never gets the events.
 - The signature hides nothing. Whoever can read the table can read the events:
   send ids, not secrets.
 
+The numbers above are fixed. `capacity` (100 in the example) is yours: how many
+events one subscriber may fall behind before it gets `Recv::Resync`.
+
+What can go wrong, as `BusError`:
+
+| Error | When | What to do |
+|---|---|---|
+| `NotPostgres` | `connect` on MySQL or SQLite | Use `table` |
+| `Channel` | An empty channel name, or one over 63 bytes | Pick a shorter name |
+| `TooLarge` | An event over 7999 bytes, on both transports | Send an id |
+| `Encode` | The event does not turn into JSON | Fix its `Serialize` |
+| `Db` | The query failed, for example because `rustango_events` is missing | Run `migrate` or `manage createeventstable` |
+
 ## Auth & tenancy
 
 A browser sends cookies on a cross-origin WebSocket handshake and the CSRF

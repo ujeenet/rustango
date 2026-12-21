@@ -127,7 +127,7 @@ Status values for the comparison:
 | Signals and events | Signals | done | Model signals and a typed event bus. |
 | Testing | TestCase, test client, fixtures, Selenium live server | partial | Test client, rollback per test, factories, one suite on three backends. No browser driver. Browser tests: planned (1.6.0). |
 | CLI | `manage.py`, `shell` | done | Manage verbs, `make:*` generators, `check --deploy`. No interactive shell. See [manage](manage.md). Interactive shell: planned (1.6.0). |
-| Real time | Channels (package) | partial | WebSockets and SSE built in. The cross-process bus is PostgreSQL only; no presence. |
+| Real time | Channels (package) | partial | WebSockets and SSE built in. The cross-process bus works on every database; no presence. |
 | Compile-time checks | Errors show at run time | done | Ahead: models, queries and field names are checked by the compiler. |
 | Ecosystem | Thousands of packages, about 20 years of use | partial | Far smaller. Any axum or tower crate works, but there are few packages made for this framework. |
 

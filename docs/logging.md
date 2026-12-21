@@ -191,7 +191,7 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::login` | Login throttle and lockout state a tenant purge could not clear |
 | `rustango::logging` | This subsystem's own warnings |
 | `rustango::manage` | `manage` verbs |
-| `rustango::mcp` | A skill was given a tool this process has not registered |
+| `rustango::mcp` | A skill was given a tool this process has not registered; a stream that gets no list changes from other processes |
 | `rustango::media::auth` | Media-router authorization refusals |
 | `rustango::messages` | Flash messages |
 | `rustango::migrate` | Migration runner |
