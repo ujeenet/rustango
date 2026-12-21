@@ -988,10 +988,11 @@ jobs:
   # before releases" gate. Complements `deny` (RustSec advisories) with
   # a broader vuln DB (GHSA), plus committed-secret and IaC/misconfig
   # scanning. The git hooks run the same checks opt-in locally
-  # (PRECOMMIT_TRIVY / PREPUSH_TRIVY). Vulns + secrets block on
-  # HIGH/CRITICAL (fixable only). Misconfig and unfixed vulns are
-  # report-only: they go to code scanning as SARIF, so a finding stays
-  # on record without blocking a release.
+  # (PRECOMMIT_TRIVY / PREPUSH_TRIVY). Vulns, secrets and Dockerfile
+  # misconfig block on HIGH/CRITICAL (fixable only), and so do the base
+  # images the example apps ship on. Unfixed vulns are report-only: they
+  # go to code scanning as SARIF, so a finding stays on record without
+  # blocking a release.
   trivy:
     needs: already_green
     if: needs.already_green.outputs.skip != 'true'
@@ -1013,17 +1014,35 @@ jobs:
           echo "${TRIVY_SHA256}  ${tarball}" | sha256sum -c -
           sudo tar -xzf "${tarball}" -C /usr/local/bin trivy
           trivy --version
-      - name: Vulnerabilities + secrets (blocking)
+      - name: Vulnerabilities, secrets, misconfigurations (blocking)
         run: |
           trivy fs \
-            --scanners vuln,secret \
+            --scanners vuln,secret,misconfig \
             --severity HIGH,CRITICAL \
             --ignore-unfixed \
             --exit-code 1 \
             --skip-dirs target \
             --no-progress \
             .
-      - name: Misconfigurations + unfixed vulnerabilities (report-only)
+      # The last `FROM` of each example Dockerfile is what production runs.
+      - name: Shipped base images (blocking)
+        run: |
+          images=$(for f in crates/rustango/examples/*/Dockerfile; do
+            awk '/^FROM /{i=$2} END{print i}' "$f"
+          done | sort -u)
+          test -n "$images"
+          status=0
+          for image in $images; do
+            trivy image \
+              --scanners vuln \
+              --severity HIGH,CRITICAL \
+              --ignore-unfixed \
+              --exit-code 1 \
+              --no-progress \
+              "$image" || status=1
+          done
+          exit $status
+      - name: Unfixed vulnerabilities + misconfigurations (report-only)
         run: |
           trivy fs \
             --scanners vuln,misconfig \
