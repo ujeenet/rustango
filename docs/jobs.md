@@ -876,6 +876,39 @@ panics is a `Retryable` failure; the worker keeps running.
 Both the dispatch-and-run flow and `reclaim_stuck_jobs` are dogfooded
 against SQLite in `jobs_sqlite_live.rs`.
 
+### Where does my job stand?
+
+`enqueue` gives you the job's id. Store it as text, and later ask the database
+queue about it. This is how a page can say "your export is still running":
+
+```rust
+use rustango::jobs::{DatabaseJobQueue, Dispatch, JobId, JobState};
+
+let queued = queue.enqueue(&BuildExport { user_id: user.id }, Dispatch::now()).await?;
+export.job_id = queued.id().as_str().to_owned();   // save it with your row
+
+// Later, in another request:
+let id = JobId::from(export.job_id.clone());
+let states = DatabaseJobQueue::states(&pool, &[id.clone()]).await?;
+let text = match states.get(&id) {
+    Some(JobState::Waiting { attempts: 0, .. }) => "In the queue.".to_owned(),
+    Some(JobState::Waiting { attempts, .. }) => format!("Failed {attempts} times, will try again."),
+    Some(JobState::Running) => "Running.".to_owned(),
+    Some(JobState::Failed { .. }) => "It failed and will not run again.".to_owned(),
+    _ => "Finished or cancelled.".to_owned(),
+};
+```
+
+- **No entry means the row is gone:** the job finished, was cancelled, or was
+  never in this database. The queue does not keep finished jobs, so save the
+  result yourself if you need to tell these apart.
+- `Waiting` also carries `last_error`, and `Failed` carries `error`. An error can
+  quote your data: show it to staff, not to the user.
+- Ask for many ids in one call. It reads them in batches, not one by one.
+- Pass the pool of the database the job is in. For a tenant's job that is the
+  tenant's pool.
+- It reads the job tables, so an `InMemoryJobQueue` has nothing to show here.
+
 ---
 
 ## Who started this job?
@@ -1291,6 +1324,7 @@ handle.shutdown().await;
 | `Retryable(String)` | re-queue with exponential backoff, up to `MAX_ATTEMPTS` |
 | `Fatal(String)` | skip retries → dead-letter immediately |
 | `Queue(String)` | internal queue error (serialization/registration) |
+| `Invalid { what, reason }` | a queue name or a limit you gave is not allowed; nothing was queued |
 | `TableMissing { table }` | a job table is missing; run `ensure_table` |
 | `Store(ExecError)` | the queue's own read or write failed |
 
