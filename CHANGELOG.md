@@ -6,11 +6,15 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Breaking changes
 
+- `Secrets::require` returns `SecretsError::NotFound` for a missing secret, not `Backend`. `SecretsError` gains `NotFound`, `Invalid`, `Denied` and `Unavailable`, so a backend can say why a read failed.
+- `AzureIdentity` moved from `rustango::storage::azure` to `rustango::azure`; `AzureIdentity::workload_identity_from_env()` returns `AzureAuthError`; its variants are `#[non_exhaustive]` and built with `client_secret(..)`, `workload_identity(..)` or `user_assigned(..)`. See UPGRADING.md.
 - The structs behind the `register_*!` macros are `#[non_exhaustive]` and built with `new`, so they can gain options after 1.0; an `AdminDerivedField` hook takes one `DeriveContext`. The macros are unchanged. See UPGRADING.md.
 
 ### Changed
 
 - A dead job keeps its `max_attempts` and every other column both job tables share. Boot indexes on PostgreSQL are built `CONCURRENTLY` on a table with rows, one boot at a time, and an invalid one is rebuilt.
+- S3 and Azure storage errors from a failed request no longer contain the request URL, which can carry a signature or SAS token.
+- Azure storage on Entra ID: a token living five minutes or less is cached, not fetched for every call, and callers that get a 401 at the same time share one new token. A managed identity's token request never goes through a proxy.
 - A `DbTx` dropped without `commit` or `rollback` is rolled back by the release ping and its connection kept, so an in-memory or attached SQLite database on it survives; a failed rollback, or a commit or rollback cut off mid-exchange, still closes it.
 - Tenant pools never create a missing SQLite file, even with `mode=rwc` in the URL or `url_template`: a purged tenant gets `TenancyError::DatabaseMissing`, not a new empty database. Provisioning and a migration run of a registered tenant still create the file; `dbmigrate` reads (`apply --plan`, `status`, `check --drift`) and the console's connection test no longer do, `status` and `check --drift` report `database file missing`, and `apply --plan` still lists what the new file would get.
 
@@ -22,6 +26,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Added
 
 - Admin: a Jobs page at `/__jobs` lists waiting, running and dead jobs of the admin's database, with retry, cancel and delete. Four codenames guard it (`rustango_jobs.view`, `view_payload`, `manage`, `delete`); sealed payloads are never opened, and the audit log keeps only the error's length and hash. `ProtectedJob` keeps a job type from being cancelled or deleted there; `AdminViewCtx::job_url` links to a job. See UPGRADING.md.
+- `TenantJobs::queue(QueueLimits::new(QueueName))` runs named queues per tenant, each with its own per-tenant places and worker cap; `TenantQueue::queue(name)` dispatches there, and follow-ups stay in it.
+- Job limits over every process: `TenantJobs::per_tenant_cluster(n)` and `Dispatch::limit(JobLimit)`, counted from running rows and claimed through the tenant's `rustango_job_gate`. `DatabaseJobQueue` and `InMemoryJobQueue` honour limits too. A limited job is not starved by a free backlog, a dead pod's seat is freed in any queue, and an idle poll of a table without limited rows costs one statement, as before.
+- `RetryPolicy` takes a random part of up to half off each backoff, so clients that failed together do not retry together.
+- `AzureConfig::sas(account_url, token, container)` signs every Azure Blob call with a SAS token. The URL must be `https`, `Debug` hides the token, and presigned URLs are refused, as they would hand out the app's own SAS.
+- `Storage::list(prefix, after, limit)` pages through files on `LocalStorage`, `InMemoryStorage`, `S3Storage` (ListObjectsV2) and `AzureBlobStorage` (List Blobs); a backend an app writes answers that it cannot list. `ObjectMeta` gains `etag`, `last_modified` and the object's own `metadata`.
+- `rustango::azure::AzureCredential` (feature `azure-identity`) gets Entra ID access tokens for any Azure service: one cached token per scope, shared by clones and concurrent callers, renewed before it ends, and dropped after a 401 with `refused`. `AzureIdentity::from_env()` picks workload identity or the managed identity. `AzureConfig::with_credential` lets storage share it.
 - JWT: `encode_claims` / `decode_claims` sign and verify your own claims struct; `Claims::from_typed` and `Claims::to_typed` do the same for key pairs and JWKS. Every check runs on the token's claims first.
 - `jwt::Validation::allow_expired()` reads a token whose `exp` has passed (logout, "link expired" pages). Off by default; signature, algorithm, `nbf`, `iss` and `aud` are still checked.
 - `sql::atomic_retry(&pool, RetryOptions::new(3), ..)` runs an `atomic` block again when it lost a deadlock, a serialization failure or a lock wait, with a jittered pause. Inside an open block it runs once. `ExecError::is_transient()` is public.
@@ -32,6 +42,14 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `ViewSet::envelope(Envelope::new("data").field("status", "success"))` puts every success body in one outer object, also in the OpenAPI document. Errors stay outside.
 - `ViewSet::page_size_param("per_page")` renames the page-size query key, in the OpenAPI document too; `PageLinks::page_size_param` does the same for next and previous links.
 - `JobCtx::enqueue` queues a follow-up where the job came from: the same queue, and on a tenant worker the same tenant. Inside an `atomic` block on `JobCtx::pool` it joins the block, and a worker wakes after the commit. `pool` is `None` on the in-memory queue.
+- `Cache::delete_if` and `Cache::touch_if` delete or extend a key only while it still holds the expected value, in one atomic step on every built-in backend. `DistributedLock` releases with it, so a slow holder never frees the next holder's lock.
+- `DistributedLock::acquire(name, ttl, wait)` waits for a taken lock, with growing random pauses. Its error tells a timeout, a cache outage and a call inside an `atomic` block apart.
+- `cache::semaphore::Semaphore` (and `CacheScope::semaphore` per tenant) lets at most N holders in at once, over all pods. A permit is renewed while held, `permit.lost()` tells you to stop, and a crashed pod's permits end after their `ttl`.
+- `cache::StampedCache` (and `CacheScope::stamped` per tenant) keeps built values in memory and checks a small shared stamp at each read. `invalidate` makes every pod load again, after the commit.
+- `migrate` creates the `DatabaseCache` table `rustango_cache` in the single database and in every tenant, never in the registry, so a tenant's cache, locks and permits work without setup, also for a schema tenant's own role.
+- `run-workers` refuses to start when the shared cache is a `DatabaseCache` in the registry's database: workers use only the tenants' databases.
+- `run-workers --probe-addr <addr>` (or `RUSTANGO_PROBE_ADDR`, `[workers] probe_addr`) answers `/health` and `/ready` for a worker-only deployment, also while it waits for migrations. `/health` fails when the main loop or the tenant job supervisor stops turning. Off by default. `HealthRouter::live_check` makes `/health` fail when your own check says the process no longer works.
+- `tenancy::add_skill_tools` adds tools to an existing MCP skill: only the missing ones, all or none, and it tells the tenant's open streams on this process after the commit.
 - `--all-tenants` runs an app or crate command once per active tenant, beside `--tenant <slug>`. A failing tenant does not stop the others; the command then fails and names each one. See UPGRADING.md.
 - `manage::ArgSpec` reads an app command's arguments as the built-in verbs read theirs: switches, options (`--days 3` or `--days=3`) and positionals. Unknown flags are refused; `--help` prints the usage. Built-in verbs accept `--flag=value` too.
 - `Cli::tenant_tasks(|pools| ..)` hands your own background tasks the server's tenant pools as a `TenantPoolsHandle` (`for_each_tenant`, `with_tenant`, `active_tenants`), in `run-server` and `run-workers`. `CommandContext::tenant_pools` gives app commands the same handle.
@@ -51,6 +69,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- On a narrow screen the last row of the admin Details card no longer shows a short stray line under its label.
 - On a narrow screen the first value of an admin list row lines up with the others, and a list without checkboxes keeps no empty gap on the left.
 - Admin forms are no longer 8 px wider than the window on a desktop: the save bar ends where the page does.
 - The admin sidebar shows a model's `verbose_name_plural`, else its `verbose_name`, as the home page does. Before, it showed the Rust struct name.

@@ -176,9 +176,9 @@ impl PoolId {
 }
 
 /// A pool's identity that does not keep it open: a cache of runtime
-/// models must not hold an evicted tenant pool. The weak handle keeps the
-/// address from being reused, so `addr` still names one pool.
-#[cfg(feature = "dyn_models")]
+/// models or of values must not hold an evicted tenant pool. The weak handle
+/// keeps the address from being reused, so `addr` still names one pool.
+#[cfg(any(feature = "dyn_models", feature = "cache"))]
 #[derive(Clone)]
 pub(crate) enum PoolRef {
     #[cfg(feature = "postgres")]
@@ -189,7 +189,7 @@ pub(crate) enum PoolRef {
     Sqlite(super::db_pool::WeakDbPool<sqlx::Sqlite>),
 }
 
-#[cfg(feature = "dyn_models")]
+#[cfg(any(feature = "dyn_models", feature = "cache"))]
 impl PoolRef {
     pub(crate) fn of(pool: &Pool) -> Self {
         match pool {
@@ -214,17 +214,22 @@ impl PoolRef {
     }
 
     /// `true` when `pool` is a clone of this one.
+    #[cfg(feature = "dyn_models")]
     #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
     pub(crate) fn is(&self, pool: &Pool) -> bool {
         self.addr() == key_of(pool)
     }
 
+    #[cfg(feature = "dyn_models")]
     #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
     pub(crate) fn same(&self, other: &Self) -> bool {
         self.addr() == other.addr()
     }
 
-    #[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "admin", feature = "tenancy", feature = "cache")),
+        allow(dead_code)
+    )]
     /// `true` once the pool is closed or dropped.
     pub(crate) fn is_closed(&self) -> bool {
         match self {

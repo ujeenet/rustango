@@ -1126,6 +1126,8 @@ jobs:
           - sqlite,storage-s3
           # Shares `storage::transport` with S3; each must build alone.
           - sqlite,storage-azure
+          # The Azure credential alone, without storage.
+          - sqlite,azure-identity
           # `StorageRegistry::from_settings` with no remote driver.
           - sqlite,config,storage
           # Both enable `crypto` and did not compile alone.
@@ -1516,6 +1518,7 @@ jobs:
           --health-retries 30
     env:
       REDIS_TEST_URL: redis://127.0.0.1:6379/
+      RUSTANGO_REQUIRE_LIVE: redis
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
@@ -1531,6 +1534,7 @@ jobs:
       - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test cache_redis_incr_live
       - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test cache_redis_prefix_live
       - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test cache_redis_timeout_live
+      - run: cargo nextest run --profile live -p rustango --features cache,cache-redis --test cache_redis_coordination_live
 
   # The S3 live suites gate on `RUSTANGO_S3_TEST_*`, which appeared
   # nowhere in `.github/` and were `#[ignore]`d nowhere either — so they
@@ -1869,6 +1873,7 @@ jobs:
           (binary(=rustango) & test(/^migrate::runner::tests::a_failed_table_probe_is_an_error$/)) |
           binary(=agent_grants_unique_tri) |
           binary(=mcp_resources_order_tri) |
+          binary(=mcp_add_skill_tools_tri) |
           binary(=admin_totp_replay_tri) |
           binary(=operator_console_totp_tri) |
           binary(=tenant_admin_tables_tri) |
@@ -1926,6 +1931,8 @@ jobs:
           binary(=cache_delete_prefix_live) |
           binary(=cache_db_long_keys_tri) |
           binary(=cache_db_incr_tri) |
+          binary(=cache_coordination_tri) |
+          binary(=cache_tenant_tri) |
           binary(=session_statements_tri) |
           binary(=tenant_cache_keys_tri) |
           binary(=tenant_registry_cache_tri) |

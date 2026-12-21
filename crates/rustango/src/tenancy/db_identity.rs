@@ -24,6 +24,38 @@ pub(crate) enum DbIdentity {
 /// How long a probe waits for a server: it only adds a check, so it is short.
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// Where a table is: its server, database and, on Postgres, schema. Two pools
+/// with other logins or host names still compare equal.
+#[cfg(all(feature = "cache", feature = "manage"))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TablePlace {
+    db: DbIdentity,
+    schema: Option<String>,
+}
+
+#[cfg(all(feature = "cache", feature = "manage"))]
+impl TablePlace {
+    /// The place of a table `pool` creates, `schema`-qualified (a database on
+    /// MySQL) or not. `Ok(None)` for an in-memory SQLite database.
+    pub(crate) async fn of(
+        pool: &crate::sql::Pool,
+        schema: Option<&str>,
+    ) -> Result<Option<Self>, String> {
+        let backend = BackendKind::of(pool);
+        let db = match schema {
+            Some(name) if backend == BackendKind::MySql => DbIdentity::on_server(pool, name).await,
+            _ => DbIdentity::of_pool(pool).await,
+        }?;
+        let schema = match schema {
+            Some(s) if backend == BackendKind::Postgres => Some(s.to_owned()),
+            _ => crate::migrate::ensure::creation_schema(pool)
+                .await
+                .map_err(|e| e.to_string())?,
+        };
+        Ok(db.map(|db| Self { db, schema }))
+    }
+}
+
 impl DbIdentity {
     /// Database `name` on the server behind an admin `pool`: known
     /// without the tenant's login, which a retried purge may have dropped.

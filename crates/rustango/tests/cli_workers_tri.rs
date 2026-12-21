@@ -26,6 +26,8 @@ const CHILD: &str = "RUSTANGO_TEST_CLI_WORKERS_CHILD";
 const OUT: &str = "RUSTANGO_TEST_CLI_WORKERS_OUT";
 const DIR: &str = "RUSTANGO_TEST_CLI_WORKERS_DIR";
 const QUEUE: &str = "cli_workers_tri";
+/// Mode `tenancy_cache`: the shared cache's database and table.
+const CACHE: &str = "RUSTANGO_TEST_CLI_WORKERS_CACHE";
 
 #[derive(Serialize, Deserialize)]
 struct Ping;
@@ -134,9 +136,9 @@ fn with_tenant_task(cli: Cli, log: PathBuf) -> Cli {
     })
 }
 
-/// What the cases below start: `CHILD` is `single`, `tenancy`, `wait`,
-/// `tenancy_wait`, `v1` (all `run-workers`), `tenancy_serve` (`runserver` with a
-/// tenant task only), or `apply` / `tenancy_apply` (`dbmigrate apply`).
+/// What the cases below start: `CHILD` is `single`, `probed`, `tenancy`, `wait`,
+/// `tenancy_wait`, `tenancy_cache`, `v1` (all `run-workers`), `tenancy_serve`
+/// (`runserver` with a tenant task only), or `apply` / `tenancy_apply` (`dbmigrate apply`).
 #[tokio::test]
 #[ignore = "started by the cases below as a child process"]
 async fn child() {
@@ -146,6 +148,15 @@ async fn child() {
     let out = PathBuf::from(std::env::var(OUT).unwrap());
     let log = out.join("log");
     let dir = std::env::var_os(DIR).map(PathBuf::from);
+    #[cfg(feature = "cache")]
+    if let Ok(cache) = std::env::var(CACHE) {
+        let (table, url) = cache.split_once('@').unwrap();
+        let pool = rustango::sql::Pool::connect(url).await.unwrap();
+        let cache = rustango::cache::DatabaseCache::new(pool, table);
+        assert!(rustango::cache::configure_shared(std::sync::Arc::new(
+            cache
+        )));
+    }
     let mut cli = Cli::new();
     if let Some(dir) = dir {
         cli = cli.migrations_dir(dir);
@@ -227,16 +238,58 @@ struct Run {
     child: std::process::Child,
     out: tempfile::TempDir,
     port: u16,
+    /// `RUSTANGO_PROBE_ADDR`'s port; mode `single` gets no such variable.
+    probes: u16,
     err: PathBuf,
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 impl Run {
     fn start(url: &str, mode: &str, out: tempfile::TempDir, dir: Option<&Path>) -> Self {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        Self::start_probing(url, mode, out, dir, free_port())
+    }
+
+    /// Tenant workers with a shared `DatabaseCache` on `table` at `cache_url`.
+    #[cfg(all(feature = "tenancy", feature = "cache"))]
+    fn with_cache(registry_url: &str, cache_url: &str, table: &str) -> Self {
+        let cache = format!("{table}@{cache_url}");
+        let out = tempfile::tempdir().unwrap();
+        Self::spawn(
+            registry_url,
+            "tenancy_cache",
+            out,
+            None,
+            free_port(),
+            Some(cache),
+        )
+    }
+
+    fn start_probing(
+        url: &str,
+        mode: &str,
+        out: tempfile::TempDir,
+        dir: Option<&Path>,
+        probes: u16,
+    ) -> Self {
+        Self::spawn(url, mode, out, dir, probes, None)
+    }
+
+    fn spawn(
+        url: &str,
+        mode: &str,
+        out: tempfile::TempDir,
+        dir: Option<&Path>,
+        probes: u16,
+        cache: Option<String>,
+    ) -> Self {
+        let port = free_port();
         let err = out.path().join("stderr");
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
         cmd.args(["--ignored", "--exact", "child", "--nocapture"])
@@ -250,6 +303,12 @@ impl Run {
         if let Some(dir) = dir {
             cmd.env(DIR, dir);
         }
+        if let Some(cache) = cache {
+            cmd.env(CACHE, cache);
+        }
+        if mode != "single" {
+            cmd.env("RUSTANGO_PROBE_ADDR", format!("127.0.0.1:{probes}"));
+        }
         // Schema tenants: the child derives the fixture's tenant logins.
         #[cfg(all(feature = "postgres", feature = "tenancy"))]
         {
@@ -262,6 +321,7 @@ impl Run {
             child: cmd.spawn().unwrap(),
             out,
             port,
+            probes,
             err,
         }
     }
@@ -272,6 +332,34 @@ impl Run {
 
     fn log(&self) -> String {
         std::fs::read_to_string(self.out.path().join("log")).unwrap_or_default()
+    }
+
+    /// The status `path` answers on the probe port; `None`: nothing listens.
+    async fn probe(&self, path: &str) -> Option<u16> {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", self.probes))
+            .await
+            .ok()?;
+        let req = format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+        s.write_all(req.as_bytes()).await.ok()?;
+        let mut reply = String::new();
+        s.read_to_string(&mut reply).await.ok()?;
+        reply.split(' ').nth(1)?.parse().ok()
+    }
+
+    /// Up but not ready: what a pod that waits for migrations must answer.
+    async fn assert_waiting(&self) {
+        until("the probes to listen", async || self.probe("/health").await).await;
+        assert_eq!(self.probe("/health").await, Some(200), "{}", self.stderr());
+        assert_eq!(self.probe("/ready").await, Some(503), "{}", self.stderr());
+    }
+
+    async fn until_ready(&self) {
+        until("/ready to answer 200", async || {
+            (self.probe("/ready").await == Some(200)).then_some(())
+        })
+        .await;
+        assert_eq!(self.probe("/health").await, Some(200));
     }
 
     async fn exit(&mut self) -> std::process::ExitStatus {
@@ -324,6 +412,11 @@ async fn workers_run_and_stop(url: &str, mode: &str) {
             .is_err(),
         "run-workers listens on {}",
         run.port
+    );
+    assert_eq!(
+        run.probe("/health").await,
+        None,
+        "probes are off by default"
     );
     let status = run.sigterm_and_exit().await;
     assert_eq!(status.code(), Some(0), "{}", run.stderr());
@@ -536,6 +629,7 @@ async fn tenancy_workers<DB: rustango::tenancy::TenantDb>(
         "run-workers listens on {}",
         run.port
     );
+    run.until_ready().await;
     let status = run.sigterm_and_exit().await;
     assert_eq!(status.code(), Some(0), "{}", run.stderr());
     let log = run.log();
@@ -549,6 +643,43 @@ async fn tenancy_workers<DB: rustango::tenancy::TenantDb>(
         before,
         "run-workers wrote to the registry"
     );
+}
+
+/// A shared cache in the registry's database stops the boot, also through
+/// another login name or a qualified table; one elsewhere does not.
+#[cfg(all(feature = "tenancy", feature = "cache"))]
+async fn registry_cache<DB: rustango::tenancy::TenantDb>(
+    tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
+    schema: bool,
+) {
+    use rustango::testkit::two_tenants::Side;
+    let registry = tt.registry_url();
+    let org = tt.org(Side::A);
+    // `rustango_cache` of the registry, then one of a tenant.
+    let elsewhere = match &org.schema_name {
+        Some(s) => (registry.to_owned(), format!("{s}.rustango_cache")),
+        None => (
+            org.database_url.clone().unwrap(),
+            "rustango_cache".to_owned(),
+        ),
+    };
+    let sep = if registry.contains('?') { '&' } else { '?' };
+    let alias = if schema {
+        format!("{registry}{sep}application_name=other")
+    } else {
+        registry.to_owned()
+    };
+    let mut run = Run::with_cache(registry, &alias, "rustango_cache");
+    assert_eq!(run.exit().await.code(), Some(3), "{}", run.stderr());
+    assert!(
+        run.stderr().contains("the registry's database"),
+        "{}",
+        run.stderr()
+    );
+    let mut run = Run::with_cache(registry, &elsewhere.0, &elsewhere.1);
+    run.until_ready().await;
+    let status = run.sigterm_and_exit().await;
+    assert_eq!(status.code(), Some(0), "{}", run.stderr());
 }
 
 /// An engine v2 project with one table, for the wait cases.
@@ -577,10 +708,12 @@ async fn sqlite_waits_for_migrations_and_never_applies_them() {
     let project = v2_project();
     let dir = project.path().join("migrations");
     let mut run = Run::start(&url, "wait", tempfile::tempdir().unwrap(), Some(&dir));
+    run.assert_waiting().await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     if let Ok(Some(s)) = run.child.try_wait() {
         panic!("run-workers exited with {s}: {}", run.stderr());
     }
+    run.assert_waiting().await;
     assert_eq!(
         run.log(),
         "",
@@ -592,12 +725,29 @@ async fn sqlite_waits_for_migrations_and_never_applies_them() {
         run.log().contains("job-ran").then_some(())
     })
     .await;
+    run.until_ready().await;
     assert_eq!(
         run.sigterm_and_exit().await.code(),
         Some(0),
         "{}",
         run.stderr()
     );
+}
+
+/// A taken probe port stops the boot, before anything runs.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_a_taken_probe_port_stops_the_boot() {
+    let (url, _db) = url(rustango::testkit::matrix::Backend::Sqlite)
+        .await
+        .unwrap();
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let out = tempfile::tempdir().unwrap();
+    let mut run = Run::start_probing(&url, "probed", out, None, port);
+    assert_eq!(run.exit().await.code(), Some(3), "{}", run.stderr());
+    assert!(run.stderr().contains("--probe-addr"), "{}", run.stderr());
+    assert_eq!(run.log(), "", "the workers started");
 }
 
 /// Without a ledger there is nothing to wait on: refused, and
@@ -749,10 +899,12 @@ async fn tenancy_wait(backend: rustango::testkit::matrix::Backend, name: &str) {
         tempfile::tempdir().unwrap(),
         Some(&dir),
     );
+    run.assert_waiting().await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     if let Ok(Some(s)) = run.child.try_wait() {
         panic!("run-workers exited with {s}: {}", run.stderr());
     }
+    run.assert_waiting().await;
     assert_eq!(snapshot(&pool).await, before, "the workers migrated");
     let tenant = rustango::sql::Pool::connect(&tenant_url).await.unwrap();
     assert!(
@@ -776,6 +928,7 @@ async fn tenancy_wait(backend: rustango::testkit::matrix::Backend, name: &str) {
         run.log().contains("tenant-job-ran").then_some(())
     })
     .await;
+    run.until_ready().await;
     assert_eq!(
         run.sigterm_and_exit().await.code(),
         Some(0),
@@ -825,6 +978,8 @@ macro_rules! tenancy_cases {
                 return;
             };
             tenancy_workers(&tt).await;
+            #[cfg(feature = "cache")]
+            registry_cache(&tt, stringify!($ctor) == "schema").await;
         }
     )*};
 }

@@ -82,6 +82,37 @@ impl CacheScope {
         )
     }
 
+    /// At most `permits` holders at once for this tenant, over every process;
+    /// platform-wide for a global scope. A permit is renewed while held and
+    /// ends `ttl` after a crash.
+    ///
+    /// # Errors
+    /// More than 256 permits, or a `ttl` under 30 s.
+    pub fn semaphore(
+        &self,
+        name: impl Into<String>,
+        permits: std::num::NonZeroU32,
+        ttl: std::time::Duration,
+    ) -> Result<super::semaphore::Semaphore, super::semaphore::SemaphoreError> {
+        let (root, space) = self.parts();
+        super::semaphore::Semaphore::in_space(root, space, name.into(), permits, ttl)
+    }
+
+    /// Values of this tenant kept in this process and checked against a shared
+    /// stamp; see [`StampedCache`](super::StampedCache). `capacity` is per
+    /// tenant; `max_age` bounds a value whose invalidation was lost.
+    #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+    #[must_use]
+    pub fn stamped<V: Clone + Send + Sync + 'static>(
+        &self,
+        name: impl Into<String>,
+        capacity: usize,
+        max_age: std::time::Duration,
+    ) -> super::StampedCache<V> {
+        let (root, space) = self.parts();
+        super::StampedCache::in_space(root, space, name.into(), capacity, max_age)
+    }
+
     /// Sessions of this tenant; unscoped for a global request.
     #[cfg(feature = "sessions")]
     #[must_use]
@@ -120,6 +151,30 @@ impl CacheScope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two tenants on one root cache: each has its own permits and values.
+    #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+    #[tokio::test]
+    async fn tenants_on_one_cache_share_no_permit_and_no_value() {
+        let root: BoxedCache = std::sync::Arc::new(crate::cache::InMemoryCache::new());
+        let of = |id, slug| CacheScope::for_tenant(root.clone(), &TenantSlug::new(id, slug));
+        let (one, age) = (
+            std::num::NonZeroU32::MIN,
+            std::time::Duration::from_secs(30),
+        );
+        let mut held = Vec::new();
+        for (id, scope) in [(1, of(1, "acme")), (2, of(2, "globex"))] {
+            let permit = scope
+                .semaphore("api", one, age)
+                .unwrap()
+                .try_acquire()
+                .await;
+            held.push(permit.expect("another tenant took the permit"));
+            let values = scope.stamped::<i32>("c", 10, age);
+            let value = values.get_or_load("k", || async { Ok::<_, ()>(id) }).await;
+            assert_eq!(value, Ok(id), "another tenant's value");
+        }
+    }
 
     /// No tenant context mounted: no scope, so a session cannot load across hosts.
     #[tokio::test]

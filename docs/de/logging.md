@@ -195,6 +195,7 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::login` | Login-Drossel- und Sperrzustand, den ein Tenant-Purge nicht löschen konnte |
 | `rustango::logging` | Warnungen dieses Subsystems selbst |
 | `rustango::manage` | `manage`-Verben |
+| `rustango::mcp` | Ein Skill bekam ein Tool, das dieser Prozess nicht registriert hat |
 | `rustango::media::auth` | Ablehnungen der Media-Router-Autorisierung |
 | `rustango::messages` | Flash-Messages |
 | `rustango::migrate` | Migrations-Runner |
@@ -207,6 +208,7 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::request_timeout` | Request-Timeout |
 | `rustango::scheduler` | Cron / geplante Tasks |
 | `rustango::security_stores` | Sicherheits-Stores, die beim Start pro Prozess zählen, und ein nicht erreichbares `[cache]`-Redis |
+| `rustango::semaphore` | `Semaphore`-Permits, die nicht erneuert werden konnten oder verloren gingen |
 | `rustango::server` | Serverstart und -shutdown |
 | `rustango::session` | Session- und Schlüsseldateien: geladen, erzeugt, Rechte verschärft |
 | `rustango::sessions` | Fehler des Session-Stores in `SessionLayer` |
@@ -217,6 +219,7 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::sql::temp` | Aufräumen der Temp-Tabellen einer unfertigen `TempConn` |
 | `rustango::sso` | SSO-Kontoverknüpfung |
 | `rustango::sso::landing` | SSO-Landing-Regeln: eine übersprungene Regel (nur ID und Tenant) oder eine unlesbare Regeltabelle |
+| `rustango::stamped_cache` | `StampedCache`: Der gemeinsame Cache fiel aus, oder eine Invalidierung ging verloren |
 | `rustango::static_files` | Statische Datei-Mounts |
 | `rustango::template_views` | Template-basierte Views |
 | `rustango::tenancy` | Mandantenfähigkeit, allgemein |

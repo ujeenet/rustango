@@ -792,7 +792,8 @@ pub(crate) enum Retried {
 
 /// Move a dead job back to the live table under its own id and enqueue
 /// time, so its `JobId` and links stay valid. Attempts are kept, so a
-/// handler's `(id, attempt)` fence holds; it gets the stored budget again.
+/// handler's `(id, attempt)` fence holds; it gets its original runs again,
+/// kept in `budget` as `max_attempts` rises.
 pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retried, ExecError> {
     let Some(created) = key.1 else {
         return Ok(Retried::NoEnqueueTime);
@@ -800,30 +801,35 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
     let d = pool.dialect();
     // Optional columns both tables have are copied; one only the dead table
     // has must be empty, or the job would run without its queue, key or limit.
-    let carried = Carried::of(&shape.dead, &shape.live);
     let stranded: Vec<&'static str> = CARRIED
         .iter()
         .copied()
         .filter(|c| shape.dead.contains_key(*c) && !shape.live.contains_key(*c))
         .collect();
     let (filter, key_binds) = key_where(d, "job_id", (key.0, Some(created)));
+    let keeps_budget = shape.live.contains_key("budget");
     // Read after the lock, not filtered on: a row purged meanwhile is gone.
-    let filled = if stranded.is_empty() {
+    let mut arms: String = stranded
+        .iter()
+        .map(|c| format!(" WHEN {c} IS NOT NULL THEN '{c}'"))
+        .collect();
+    // The next retry would take the raised `max_attempts` for the budget.
+    if !keeps_budget && shape.dead.contains_key("max_attempts") {
+        arms.push_str(" WHEN max_attempts IS NOT NULL THEN 'budget'");
+    }
+    let filled = if arms.is_empty() {
         null_of(d, FieldType::String)
     } else {
-        let arms: String = stranded
-            .iter()
-            .map(|c| format!(" WHEN {c} IS NOT NULL THEN '{c}'"))
-            .collect();
         format!("CASE{arms} END")
     };
     let lock = d.update_lock_suffix().unwrap_or("");
     // Locked by primary key only: a lock taken through the `job_id` index
     // deadlocks a purge on MySQL, which locks the row before its index entries.
     let read = format!(
-        "SELECT id, attempts, {max}, name, {unique}, {filled} FROM {DEAD} WHERE id = {p1}{lock}",
+        "SELECT id, attempts, {max}, {budget}, name, {unique}, {filled} FROM {DEAD} WHERE id = {p1}{lock}",
         p1 = d.placeholder(1),
         max = shape.col_or_null(d, JobsView::Dead, "max_attempts", FieldType::I32),
+        budget = shape.col_or_null(d, JobsView::Dead, "budget", FieldType::I32),
         unique = shape.col_or_null(d, JobsView::Dead, "unique_key", FieldType::String),
     );
     let check = format!("SELECT id FROM {DEAD}{filter}");
@@ -842,13 +848,18 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
         .to_vec();
     select_list.extend([d.placeholder(1), d.placeholder(2)]);
     select_list.extend(["created_at", "error"].map(str::to_owned));
+    let carried = Carried::of(&shape.dead, &shape.live).without("budget");
     cols.extend(carried.names());
     select_list.extend(carried.names().map(str::to_owned));
+    if keeps_budget {
+        cols.push("budget");
+        select_list.push(d.placeholder(3));
+    }
     let insert = format!(
         "INSERT INTO {LIVE} ({}) SELECT {} FROM {DEAD} WHERE id = {}",
         cols.join(", "),
         select_list.join(", "),
-        d.placeholder(3)
+        d.placeholder(if keeps_budget { 4 } else { 3 })
     );
     let remove = format!("DELETE FROM {DEAD} WHERE id = {}", d.placeholder(1));
     let ahead = (d.kind() == DialectKind::Postgres).then_some(
@@ -869,6 +880,7 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
                 i64,
                 i32,
                 Option<i32>,
+                Option<i32>,
                 String,
                 Option<String>,
                 Option<String>,
@@ -880,11 +892,12 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
                 }
                 None => Vec::new(),
             };
-            let Some((dead_id, attempts, max, name, unique, filled)) = rows.into_iter().next()
+            let Some((dead_id, attempts, max, budget, name, unique, filled)) =
+                rows.into_iter().next()
             else {
                 return Ok(Retried::Gone);
             };
-            if let Some(col) = filled.and_then(|f| stranded.iter().find(|c| **c == f)) {
+            if let Some(col) = filled.and_then(|f| CARRIED.into_iter().find(|c| *c == f)) {
                 return Ok(Retried::Stranded(col));
             }
             if let Some(sql) = ahead {
@@ -899,12 +912,16 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
                 }
             }
             // Old rows kept no budget: one more run.
-            let max_attempts = attempts.saturating_add(max.unwrap_or(1).max(1));
-            let binds = vec![
+            let budget = budget.or(max).unwrap_or(1).max(1);
+            let max_attempts = attempts.saturating_add(budget);
+            let mut binds = vec![
                 SqlValue::I32(max_attempts),
                 SqlValue::DateTime(whole_micros(local_now())),
-                SqlValue::I64(dead_id),
             ];
+            if keeps_budget {
+                binds.push(SqlValue::I32(budget));
+            }
+            binds.push(SqlValue::I64(dead_id));
             match crate::sql::raw_execute_tx(&insert, binds, &mut tx).await {
                 Err(e) if e.is_unique_violation() => {
                     *slot
@@ -1137,9 +1154,10 @@ mod tests {
             "INSERT INTO rustango_jobs_failed (job_id, name, payload, attempts, error, created_at, failed_at) \
              SELECT n, 'big:' || (n % 50), '{}'::jsonb, 1, 'e', now(), now() - n * interval '1 second' \
              FROM generate_series(1, 1000000) n",
-            "INSERT INTO rustango_jobs (name, payload, max_attempts, run_at, created_at, locked_at, locked_by) \
+            "INSERT INTO rustango_jobs (name, payload, max_attempts, run_at, created_at, locked_at, locked_by, limit_key, limit_max) \
              SELECT 'big:' || (n % 50), '{}'::jsonb, 5, now() + n * interval '1 second', now(), \
-             CASE WHEN n % 100 = 0 THEN now() END, CASE WHEN n % 100 = 0 THEN 'w' END \
+             CASE WHEN n % 100 = 0 THEN now() END, CASE WHEN n % 100 = 0 THEN 'w' END, \
+             CASE WHEN n % 3 = 0 THEN 'k' || (n % 7) END, CASE WHEN n % 3 = 0 THEN 2 END \
              FROM generate_series(1, 1000000) n",
             "ANALYZE rustango_jobs",
             "ANALYZE rustango_jobs_failed",
@@ -1169,7 +1187,13 @@ mod tests {
                         .unwrap();
                 let plan: Vec<String> = plan.into_iter().map(|r| r.0).collect();
                 let plan = plan.join("\n");
-                assert!(plan.contains("Index"), "{view:?}: {plan}");
+                eprintln!("{view:?}:\n{plan}");
+                let index = match view {
+                    JobsView::Waiting => "rustango_jobs_pickup_idx",
+                    JobsView::Running => "rustango_jobs_locked_idx",
+                    JobsView::Dead => "rustango_jobs_failed_at_idx",
+                };
+                assert!(plan.contains(index), "{view:?}: {plan}");
                 assert!(!plan.contains("Seq Scan"), "{view:?}: {plan}");
             }
         }
