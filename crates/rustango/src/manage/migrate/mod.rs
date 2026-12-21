@@ -337,6 +337,19 @@ async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
                 "`{verb}` needs the `cache` feature on rustango"
             )))
         }
+        // The table a `ClusterEventBus::table` writes to.
+        #[cfg(feature = "sse")]
+        "createeventstable" => {
+            crate::http::sse::ensure_events_table(pool)
+                .await
+                .map_err(|e| MigrateError::Validation(format!("createeventstable: {e}")))?;
+            writeln!(writer, "createeventstable: ensured table rustango_events exists")?;
+            Ok(())
+        }
+        #[cfg(not(feature = "sse"))]
+        "createeventstable" => Err(MigrateError::Validation(
+            "`createeventstable` needs the `sse` feature on rustango".to_owned(),
+        )),
         "sendtestemail" => crate::migrate::boxed(|| sendtestemail_cmd(&args[1..], writer)).await,
         #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
         "reseal-jobs" => {
@@ -493,6 +506,14 @@ fn print_help<W: Write>(w: &mut W, dir: &Path) -> std::io::Result<()> {
             "      Idempotent CREATE TABLE IF NOT EXISTS for DatabaseCache."
         )?;
         writeln!(w, "      Default table: rustango_cache. Safe to re-run.\n")?;
+    }
+    #[cfg(feature = "sse")]
+    {
+        writeln!(w, "  createeventstable")?;
+        writeln!(
+            w,
+            "      Create rustango_events for ClusterEventBus::table. Safe to re-run.\n"
+        )?;
     }
     #[cfg(all(feature = "jobs-postgres", feature = "_aead"))]
     {

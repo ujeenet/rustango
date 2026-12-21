@@ -1932,6 +1932,7 @@ jobs:
           binary(=cache_db_incr_tri) |
           binary(=cache_coordination_tri) |
           binary(=cache_tenant_tri) |
+          binary(=sse_table_tri) |
           binary(=session_statements_tri) |
           binary(=tenant_cache_keys_tri) |
           binary(=tenant_registry_cache_tri) |

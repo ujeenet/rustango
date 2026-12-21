@@ -235,23 +235,35 @@ bus.send(&user.id, Notification { kind: "info".into(), message: "Saved".into() }
 ```
 
 **Lag contract.** `Recv::Resync` means events were missed: the subscriber fell
-more than `capacity` behind, or (on `PgEventBus`) the database connection
-dropped. Nothing is replayed, so the client reloads what it shows and keeps
+more than `capacity` behind, or (on a `ClusterEventBus`) the database was
+away or the table grew too fast. Nothing is replayed, so the client reloads what it shows and keeps
 listening. `recv()` gives `None` once the bus is gone.
 
 ## Across processes
 
-`PgEventBus<K, T>` (features `sse` + `postgres`) is the keyed bus over
-PostgreSQL `LISTEN`/`NOTIFY`, so a worker in another process can publish:
+A `KeyedEventBus` lives in one process. `ClusterEventBus<K, T>` is the same bus
+for all of them: a worker, or another pod, publishes and your open streams get
+it. It carries events in one of two ways:
+
+| | `connect` | `table` |
+|---|---|---|
+| Database | PostgreSQL | any |
+| How | `LISTEN`/`NOTIFY` | rows in `rustango_events` |
+| Delay | almost none | up to a second |
+| Cost | one open connection per bus | one small query a second, only while someone listens |
+
+`PgEventBus` is the old name of the same type.
+
+### PostgreSQL: `connect`
 
 ```rust
 use rustango::auth::signed_cookie::SessionSecret;
-use rustango::http::sse::PgEventBus;
+use rustango::http::sse::ClusterEventBus;
 
 // In every process, on the same channel name and secret:
 let secret = SessionSecret::require_from_env()?;
-let bus: PgEventBus<i64, Notification> =
-    PgEventBus::connect(&pool, "notifications", 100, &secret).await?;
+let bus: ClusterEventBus<i64, Notification> =
+    ClusterEventBus::connect(&pool, "notifications", 100, &secret).await?;
 
 let mut sub = bus.subscribe(user.id);            // web process
 bus.publish(&user.id, &notification).await?;      // any process
@@ -269,6 +281,48 @@ bus.publish(&user.id, &notification).await?;      // any process
   its own schema. Tenants with their own database are apart anyway.
 - Each bus keeps one connection of its pool for `LISTEN`: build one per
   process (it is `Clone`), not one per request.
+
+### Any database: `table`
+
+Think of a notice board. A publisher pins a note on it (a row in
+`rustango_events`), and each process looks at the board once a second.
+
+```rust
+use rustango::http::sse::{ClusterEventBus, EventScope};
+
+// One tenant's bus, on the tenant's own database. A process that holds one
+// `TenantSlug` builds it with `EventScope::tenant`; an app without tenants
+// uses `EventScope::global()`.
+let scope = EventScope::tenant(&tenant);
+let bus: ClusterEventBus<i64, Notification> =
+    ClusterEventBus::table(&pool, &scope, "shop", "orders", 100, &secret)?;
+
+let mut sub = bus.subscribe(user.id);
+bus.publish(&user.id, &notification).await?;
+```
+
+`"shop"` is the app and `"orders"` the channel. Every process passes the same
+scope, app, channel and secret. Another tenant, or another app on the same
+database, never gets the events.
+
+- `migrate` creates the table: in the single database, or in every tenant.
+  An app that never runs `migrate` runs `manage createeventstable`, or calls
+  `sse::ensure_events_table(&pool)` at boot.
+- Nobody listens, nothing runs. The first `subscribe` starts one poller for the
+  table, whatever the number of buses on it, and it stops after the last one.
+  A tenant without an open stream costs no query.
+- A new subscriber gets events from its first poll on, not older ones.
+- Inside an `atomic` block the row commits with the block. A block that commits
+  late is still delivered: the poller remembers the ids it did not see and asks
+  for them for ten minutes. So events can arrive out of order.
+- You get `Recv::Resync` when more than 1000 events came in one second, or when
+  the database was away for more than five minutes.
+- Rows are deleted after ten minutes, by the pollers.
+- Each row is signed with `secret`, so a row written by plain SQL is dropped.
+  To change the secret, deploy it with `.previous_secret(&old)`: both are then
+  read. Remove the old one once every process has the new one.
+- The signature hides nothing. Whoever can read the table can read the events:
+  send ids, not secrets.
 
 ## Auth & tenancy
 
@@ -292,9 +346,9 @@ authenticated, per-agent SSE channel is built on this same `sse` foundation.
 `EventBus` is an **in-process** `tokio::sync::broadcast` — fan-out is instant
 and lock-light, but it only reaches clients connected to *this* process. Running
 multiple app instances behind a load balancer? A client connected to node A
-won't see an event sent on node B. On PostgreSQL, use
-[`PgEventBus`](#across-processes); otherwise bridge the bus to an external
-pub/sub (e.g. Redis). Single-node (the common case) needs none of this.
+won't see an event sent on node B. Use a
+[`ClusterEventBus`](#across-processes): `connect` on PostgreSQL, `table` on any
+database. Single-node (the common case) needs none of this.
 
 Also size `EventBus::new(capacity)` for your burst rate: it's the per-subscriber
 buffer, and a client that falls further behind than `capacity` gets a

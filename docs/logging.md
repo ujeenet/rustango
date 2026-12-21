@@ -212,6 +212,9 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::sql` | Query execution |
 | `rustango::sql::pool` | Connection pool: failed pings, `after_connect` errors, SQLite WAL checkpoints |
 | `rustango::sql::lock` | Row-lock clauses |
+| `rustango::sse` | `KeyedEventBus` events from another process that could not be read |
+| `rustango::sse::pg` | `ClusterEventBus::connect`: a lost or failed `LISTEN` connection |
+| `rustango::sse::table` | `ClusterEventBus::table`: failed polls, and events with a bad signature |
 | `rustango::sql::temp` | Temp-table cleanup of an unfinished `TempConn` |
 | `rustango::sso` | SSO account linking |
 | `rustango::sso::landing` | SSO landing rules: a skipped rule (id and tenant only) or an unreadable rules table |

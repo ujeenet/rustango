@@ -136,6 +136,7 @@ project and name the `dbmigrate` verb to use.
 | Verb | What it does |
 |---|---|
 | `createcachetable` / `create-cache-table` `[--table <name>]` | Create the cache table (and the session table when sessions go to the DB) |
+| `createeventstable` | Create the table of [`ClusterEventBus::table`](websockets.md#across-processes), for an app that never runs `migrate` |
 | `clear-cache [--table <name>]` / `clearsessions` | Empty it; returns the number of rows deleted. With no table yet, reports that nothing needs clearing |
 | `sendtestemail --to <addr> [--from <addr>] [--subject <text>]` | Send a fixed test email through the configured backend. `--from` defaults to `[mail] from_address`, `--subject` to `rustango: test email`. |
 

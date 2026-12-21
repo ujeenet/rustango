@@ -111,6 +111,8 @@ pub use connect_diagnosis::{ConnectDiagnosis, ConnectFault};
 pub(crate) use dialect::is_uuid_expr;
 #[cfg(any(feature = "cache", feature = "postgres"))]
 pub(crate) use dialect::quote_qualified;
+#[cfg(any(feature = "cache", feature = "sse"))]
+pub(crate) use dialect::delete_batch_sql;
 pub(crate) use dialect::BASE_TABLE;
 // Its callers outside `sql` (media listing, inspectdb) are feature-gated.
 #[allow(unused_imports)]
