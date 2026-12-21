@@ -247,12 +247,13 @@ publicar:
 
 ```rust
 use rustango::auth::signed_cookie::SessionSecret;
-use rustango::http::sse::PgEventBus;
+use rustango::http::sse::{EventChannel, EventScope, PgEventBus};
 
 // In every process, on the same channel name and secret:
 let secret = SessionSecret::require_from_env()?;
-let bus: PgEventBus<i64, Notification> =
-    PgEventBus::connect(&pool, "notifications", 100, &secret).await?;
+let channel =
+    EventChannel::new(EventScope::global("shop"), "notifications", &secret).capacity(100);
+let bus: PgEventBus<i64, Notification> = PgEventBus::connect_postgres(&pool, channel).await?;
 
 let mut sub = bus.subscribe(user.id);            // web process
 bus.publish(&user.id, &notification).await?;      // any process

@@ -59,7 +59,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - Send ids, not secrets: who can read the table can read the events.
 - Build the bus once per process and clone it. Do not build one per request.
 - Check the login before `subscribe`, and use the user as the key.
-- `connect` is the old form. It does not hear `connect_postgres`.
 - Events can come twice after a `Resync` and out of order. Reload, do not count.
 
 ## Full guide

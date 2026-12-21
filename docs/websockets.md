@@ -296,9 +296,6 @@ bus.publish(&user.id, &notification).await?;      // any process
   its own schema. Tenants with their own database are apart anyway.
 - Each bus keeps one connection of its pool for `LISTEN`: build one per
   process (it is `Clone`), not one per request.
-- `ClusterEventBus::connect(&pool, name, capacity, &secret)` is the older form.
-  It is deprecated and uses a channel of its own: a `connect` bus and a
-  `connect_postgres` bus do not hear each other.
 
 ### Any database: `table`
 

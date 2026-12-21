@@ -252,43 +252,13 @@ where
     /// connection failing.
     #[cfg(feature = "postgres")]
     pub async fn connect_postgres(pool: &Pool, channel: EventChannel) -> Result<Self, BusError> {
-        let pg = pool.as_postgres().ok_or(BusError::NotPostgres)?;
-        let scope = channel.scope_on(&Pool::pg_schema_scope(pg))?;
+        let pg = pool.as_postgres().ok_or(BusError::NotPostgres)?.clone();
+        let scope = channel.scope_on(&Pool::pg_schema_scope(&pg))?;
         let wire = |secret| wire_channel(secret, &scope, &channel.name);
         let mut wires = vec![wire(&channel.secret)];
         wires.extend(channel.previous.as_ref().map(wire));
-        Self::listen_to(pool, wires, channel.capacity).await
-    }
-
-    /// The first form of [`Self::connect_postgres`], on its own channel: the
-    /// two do not hear each other.
-    ///
-    /// # Errors
-    /// As [`Self::connect_postgres`].
-    #[cfg(feature = "postgres")]
-    #[deprecated(since = "0.98.0", note = "use `connect_postgres` with an `EventChannel`")]
-    pub async fn connect(
-        pool: &Pool,
-        channel: &str,
-        capacity: usize,
-        secret: &SessionSecret,
-    ) -> Result<Self, BusError> {
-        let pg = pool.as_postgres().ok_or(BusError::NotPostgres)?;
-        check_name(channel)?;
-        let wire = wire_channel(secret, &Pool::pg_schema_scope(pg), channel);
-        Self::listen_to(pool, vec![wire], capacity).await
-    }
-
-    /// Listen on every one of `wires` and send on the first.
-    #[cfg(feature = "postgres")]
-    async fn listen_to(
-        pool: &Pool,
-        wires: Vec<String>,
-        capacity: usize,
-    ) -> Result<Self, BusError> {
-        let pg = pool.as_postgres().ok_or(BusError::NotPostgres)?.clone();
         let listener = listen::listen(&pg, &wires).await?;
-        let local = KeyedEventBus::new(capacity);
+        let local = KeyedEventBus::new(channel.capacity);
         let (bump, resync) = watch::channel(0);
         let channel = wires[0].as_str().into();
         let feed = listen::feed::<K, T>(pg, wires, local.clone(), bump, listener);

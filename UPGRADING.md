@@ -161,7 +161,19 @@ untouched.
 - **A dead job keeps its limit only when `rustango_jobs_failed` has the limit columns.** Run `migrate` before retrying dead limited jobs, or they come back without their limit.
 - **`migrate` splits the pickup index on PG and SQLite.** `rustango_jobs_free_idx` and `rustango_jobs_limit_idx` cover `(queue_name, run_at)` for free and limited rows; MySQL keeps `rustango_jobs_limit_idx` on `(limit_key, run_at)` and filters free rows out of `rustango_jobs_queue_idx`.
 - **`migrate` creates a `rustango_events` table** in the single database and in every tenant when the `sse` feature is on. It stays empty until you use `ClusterEventBus::table` or `Cli::mcp_events`.
-- **`ClusterEventBus::connect` is deprecated.** Use `connect_postgres(&pool, EventChannel::new(EventScope::global("app"), "name", &secret).capacity(100))`. It uses another channel on the wire, so move all processes in one deploy; until then the old and the new ones do not hear each other.
+- **`PgEventBus::connect` is gone.** Use `connect_postgres` with an `EventChannel`:
+
+  ```rust
+  // before
+  let bus = PgEventBus::connect(&pool, "notifications", 100, &secret).await?;
+  // after
+  use rustango::http::sse::{EventChannel, EventScope, PgEventBus};
+  let channel =
+      EventChannel::new(EventScope::global("my-app"), "notifications", &secret).capacity(100);
+  let bus = PgEventBus::connect_postgres(&pool, channel).await?;
+  ```
+
+  The channel on the wire is a new one. During a rolling deploy, old and new processes do not hear each other's events; it ends when the last old process is gone.
 - **`grant_skill` and `revoke_skill` join your `atomic` block.** Open MCP streams are told after the block commits, no longer at once. With `Cli::mcp_events` on, a grant fails when `rustango_events` is missing: run `migrate` first.
 - **Give all job workers on one database the same heartbeat and `reclaim_stuck_after`.** Workers free each other's dead job limit seats, so they must agree on when a worker is dead.
 - **Tenant pools no longer create SQLite files.** A database-mode SQLite tenant whose file is missing fails with the new `TenancyError::DatabaseMissing`, even with `mode=rwc` in its URL or in `url_template`. Provision the tenant, or run its migrations, before it serves requests; both still create the file. `dbmigrate` reads and the console's connection test no longer create it either.

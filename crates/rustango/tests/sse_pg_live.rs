@@ -232,24 +232,22 @@ async fn a_previous_secret_is_still_heard() {
     assert_eq!(next(&mut sub).await, Some(Recv::Event("new".into())));
 }
 
-/// The deprecated `connect` still talks to itself, and another app's bus on
-/// the same channel name hears nothing.
+/// Another app's bus on the same channel name hears nothing.
 #[tokio::test]
-#[allow(deprecated)]
-async fn connect_still_works_on_its_own_channel() {
+async fn another_apps_bus_does_not_hear_it() {
     let Some(pool) = pool().await else {
         eprintln!("DATABASE_URL not set — skipping");
         return;
     };
     let ch = channel();
-    let old: PgEventBus<i64, String> = PgEventBus::connect(&pool, &ch, 16, &secret())
+    let mine: PgEventBus<i64, String> = PgEventBus::connect_postgres(&pool, on(&ch, &secret()))
         .await
         .unwrap();
-    let scoped: PgEventBus<i64, String> = PgEventBus::connect_postgres(&pool, on(&ch, &secret()))
-        .await
-        .unwrap();
-    let (mut sub, mut other) = (old.subscribe(1), scoped.subscribe(1));
-    old.publish(&1, &"kept".to_owned()).await.unwrap();
-    assert_eq!(next(&mut sub).await, Some(Recv::Event("kept".into())));
-    assert!(nothing_within(&mut other, 300).await);
+    let theirs = EventChannel::new(EventScope::global("other"), &*ch, &secret());
+    let theirs: PgEventBus<i64, String> =
+        PgEventBus::connect_postgres(&pool, theirs).await.unwrap();
+    let (mut sub, mut other) = (mine.subscribe(1), theirs.subscribe(1));
+    mine.publish(&1, &"mine".to_owned()).await.unwrap();
+    assert_eq!(next(&mut sub).await, Some(Recv::Event("mine".into())));
+    assert!(nothing_within(&mut other, 300).await, "crossed apps");
 }

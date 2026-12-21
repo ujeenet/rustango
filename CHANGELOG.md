@@ -6,6 +6,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Breaking changes
 
+- `PgEventBus::connect` is gone: use `connect_postgres(&pool, EventChannel)`, which names the app and can also read a previous secret. It uses another channel on the wire. See UPGRADING.md.
 - `Secrets::require` returns `SecretsError::NotFound` for a missing secret, not `Backend`. `SecretsError` gains `NotFound`, `Invalid`, `Denied` and `Unavailable`, so a backend can say why a read failed.
 - `AzureIdentity` moved from `rustango::storage::azure` to `rustango::azure`; `AzureIdentity::workload_identity_from_env()` returns `AzureAuthError`; its variants are `#[non_exhaustive]` and built with `client_secret(..)`, `workload_identity(..)` or `user_assigned(..)`. See UPGRADING.md.
 - The structs behind the `register_*!` macros are `#[non_exhaustive]` and built with `new`, so they can gain options after 1.0; an `AdminDerivedField` hook takes one `DeriveContext`. The macros are unchanged. See UPGRADING.md.
@@ -19,7 +20,6 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Tenant pools never create a missing SQLite file, even with `mode=rwc` in the URL or `url_template`: a purged tenant gets `TenancyError::DatabaseMissing`, not a new empty database. Provisioning and a migration run of a registered tenant still create the file; `dbmigrate` reads (`apply --plan`, `status`, `check --drift`) and the console's connection test no longer do, `status` and `check --drift` report `database file missing`, and `apply --plan` still lists what the new file would get.
 
 - `PgEventBus` is now an alias of `ClusterEventBus`, and `BusError` exists without the `postgres` feature.
-- `ClusterEventBus::connect` is deprecated for `connect_postgres(&pool, EventChannel)`, which can also read a previous secret. The two use different channels. See UPGRADING.md.
 - A server waits, up to five seconds, for the locks and permits its last streams and jobs drop, so an MCP stream's cluster seat is free at once after a deploy, not after 90 seconds.
 - `DatabaseCache` purges expired rows in the order of their expiry, so a batch no longer sorts the whole backlog.
 - A dead worker's job limit seat in a queue no other process here runs is freed after at least five minutes, so a worker with a short `reclaim_stuck_after` does not free the seats of slower ones.
