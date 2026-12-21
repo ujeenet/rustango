@@ -2948,9 +2948,9 @@ combine with the existing dialect features:
 
 ```toml
 [dependencies]
-rustango = { version = "0.97", features = ["sqlite"] }
+rustango = { version = "0.98", features = ["sqlite"] }
 # or both at once:
-rustango = { version = "0.97", features = ["postgres", "sqlite"] }
+rustango = { version = "0.98", features = ["postgres", "sqlite"] }
 ```
 
 The macro emits per-backend trait impls only when the feature is
@@ -3421,7 +3421,7 @@ UPDATE`, `INSERT … RETURNING`) translated to portable equivalents.
 
 ```toml
 # Tri-dialect media
-rustango = { version = "0.97", default-features = false, features = ["sqlite", "media", "storage"] }
+rustango = { version = "0.98", default-features = false, features = ["sqlite", "media", "storage"] }
 ```
 
 ```rust,ignore
@@ -3483,7 +3483,7 @@ your framework-exposed **tools** over JSON-RPC 2.0 / Streamable HTTP.
 
 ```toml
 # Cargo.toml
-rustango = { version = "0.97", features = ["mcp"] }
+rustango = { version = "0.98", features = ["mcp"] }
 # mcp pulls tenancy + sse + serializer + openapi automatically.
 ```
 

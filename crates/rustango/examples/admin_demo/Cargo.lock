@@ -1480,7 +1480,7 @@ dependencies = [
 
 [[package]]
 name = "rustango"
-version = "0.97.2"
+version = "0.98.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -1536,7 +1536,7 @@ dependencies = [
 
 [[package]]
 name = "rustango-macros"
-version = "0.97.2"
+version = "0.98.0"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

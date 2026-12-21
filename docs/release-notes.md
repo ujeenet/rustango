@@ -25,9 +25,9 @@ Two conventions worth knowing:
 
 Newest first. Each entry links [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) for the steps and the GitHub release page for the full notes.
 
-### 0.98.0 (not released yet)
+### 0.98.0 (2026-12-21)
 
-This release is about background work you can watch, and about apps that run on several servers. APIs also learn many new tricks. Read the "can break" list before you upgrade. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0980)
+This release is about background work you can watch, and about apps that run on several servers. APIs also learn many new tricks. Read the "can break" list before you upgrade. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0980) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.98.0)
 
 What is new, and who needs it:
 

@@ -4,6 +4,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.98.0] — 2026-12-21
+
 ### Breaking changes
 
 - `PgEventBus::connect` is gone: use `connect_postgres(&pool, EventChannel)`, which names the app and can also read a previous secret. It uses another channel on the wire. See UPGRADING.md.
@@ -20,7 +22,6 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Azure storage on Entra ID: a token living five minutes or less is cached, not fetched for every call, and callers that get a 401 at the same time share one new token. A managed identity's token request never goes through a proxy.
 - A `DbTx` dropped without `commit` or `rollback` is rolled back by the release ping and its connection kept, so an in-memory or attached SQLite database on it survives; a failed rollback, or a commit or rollback cut off mid-exchange, still closes it.
 - Tenant pools never create a missing SQLite file, even with `mode=rwc` in the URL or `url_template`: a purged tenant gets `TenancyError::DatabaseMissing`, not a new empty database. Provisioning and a migration run of a registered tenant still create the file; `dbmigrate` reads (`apply --plan`, `status`, `check --drift`) and the console's connection test no longer do, `status` and `check --drift` report `database file missing`, and `apply --plan` still lists what the new file would get.
-
 - `PgEventBus` is now an alias of `ClusterEventBus`, and `BusError` exists without the `postgres` feature.
 - A server waits, up to five seconds, for the locks and permits its last streams and jobs drop, so an MCP stream's cluster seat is free at once after a deploy, not after 90 seconds.
 - `DatabaseCache` purges expired rows in the order of their expiry, so a batch no longer sorts the whole backlog.
@@ -99,7 +100,6 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `DatabaseJobQueue::states` tells where stored job ids stand: waiting, running or failed, with the error. With the run history on it also says `Finished`, so code that reads "no entry" as "done" must accept both.
 - `PgJobQueue::pool`, `TenantQueue::pool` and `TenantQueue::tenant` tell where a queue keeps its jobs and for whom, so an add-on can write its own rows and queue a job in one transaction.
 - New workspace crate `rustango-schedules` 0.1.0 (not published yet): interval and cron schedules kept in the database, with time zones, seeds from code and run now, one start per period however many servers run. Single database and per tenant. With its `admin` feature the admin gets pages to see, add, edit, switch, run and reset them, each action by its own permission and in the audit log.
-
 - Queries on a pool or a pooled connection read the driver's rows directly, without a second stream around them.
 
 ### Fixed

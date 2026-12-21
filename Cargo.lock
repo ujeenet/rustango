@@ -329,7 +329,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cargo-rustango"
-version = "0.97.2"
+version = "0.98.0"
 dependencies = [
  "toml",
 ]
@@ -2189,7 +2189,7 @@ dependencies = [
 
 [[package]]
 name = "rustango"
-version = "0.97.2"
+version = "0.98.0"
 dependencies = [
  "argon2",
  "async-stream",
@@ -2265,7 +2265,7 @@ dependencies = [
 
 [[package]]
 name = "rustango-macros"
-version = "0.97.2"
+version = "0.98.0"
 dependencies = [
  "prettyplease",
  "proc-macro-crate",

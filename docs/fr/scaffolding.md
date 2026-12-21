@@ -37,7 +37,7 @@ C'est presque toujours ce que vous voulez, et c'est pour cela que la commande d'
 Cela vaut la peine de le savoir lorsque vous voulez délibérément une version plus ancienne — pour coller à un projet qui y est déjà, ou pour reproduire un rapport. Épinglez le générateur, pas le projet :
 
 ```sh
-cargo install cargo-rustango --version 0.97.2
+cargo install cargo-rustango --version 0.98.0
 ```
 
 Vérifiez laquelle vous avez avec `cargo rustango --version`. Mettre à jour plus tard, c'est la même commande avec `--force`, et cela n'affecte que les projets que vous générez ensuite — l'épinglage d'un projet existant est une ligne dans son propre `Cargo.toml`, que vous modifiez vous-même.
@@ -167,7 +167,7 @@ cargo rgo new shop --alias rgo
 
 ```toml
 [dependencies]
-rgo = { package = "rustango", version = "0.97", default-features = false, features = ["batteries"] }
+rgo = { package = "rustango", version = "0.98", default-features = false, features = ["batteries"] }
 
 [features]
 postgres = ["rgo/postgres"]

@@ -153,7 +153,7 @@ untouched.
 
 ---
 
-## Unreleased
+## 0.98.0
 
 - **The Jobs page.** `migrate` adds a nullable `budget` to `rustango_jobs`, and `budget`, `max_attempts` and an index on `job_id` to `rustango_jobs_failed`; old dead rows retry with one more run. `migrate` adds four codenames under `rustango_jobs`; grant `rustango_jobs.view` to users who should see the page (a superuser already does). Workers still on an older version do not record the runs of a job they bury, so its retry gives one. The admin path `__jobs` is taken: a model whose table is named `__jobs` now stops the admin build, so rename it.
 - **`migrate` adds job run history storage.** `rustango_jobs` gets a nullable `started_at`, and each tenant (or the single database) gets an empty `rustango_job_runs`. Nothing is written until you call `run_history(RunHistory::new())`. Without the table jobs run as before, with one warning per database. Workers on an older version do not write runs.

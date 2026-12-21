@@ -970,7 +970,7 @@ Affiche la version du framework **Rustango**.
 
 ```bash
 $ cargo run -- version
-rustango 0.97.2
+rustango 0.98.0
 ```
 
 ### `about`
@@ -983,7 +983,7 @@ support en cas de problème.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.97.2
+  version:        0.98.0
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local

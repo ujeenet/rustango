@@ -37,7 +37,7 @@ Eso es casi siempre lo que quieres, y por eso el comando de instalación de arri
 Conviene saberlo cuando quieres deliberadamente una versión anterior — para que coincida con un proyecto que ya está en ella, o para reproducir un reporte. Fija el generador, no el proyecto:
 
 ```sh
-cargo install cargo-rustango --version 0.97.2
+cargo install cargo-rustango --version 0.98.0
 ```
 
 Comprueba cuál tienes con `cargo rustango --version`. Actualizarlo más adelante es el mismo comando con `--force`, y solo afecta a los proyectos que generes después — la fijación de un proyecto existente es una línea en su propio `Cargo.toml`, que editas tú.
@@ -167,7 +167,7 @@ cargo rgo new shop --alias rgo
 
 ```toml
 [dependencies]
-rgo = { package = "rustango", version = "0.97", default-features = false, features = ["batteries"] }
+rgo = { package = "rustango", version = "0.98", default-features = false, features = ["batteries"] }
 
 [features]
 postgres = ["rgo/postgres"]

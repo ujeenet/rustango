@@ -11,7 +11,7 @@ The goal is to finish the work that has to happen before 1.0 and stabilise it, t
 | 0.95.0 | Released 12 December 2026 | The big clean-up of the public API. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) lists each break and its fix. |
 | 0.96.0 | Released 16 December 2026 | Migrations and jobs reliability, tenant database logins, shared single sign-on, the new admin look. |
 | 0.97.0 | Released 18 December 2026 | Models defined at run time, one error format, permission sources, staff logins for the admin, sealed job payloads. |
-| 0.98.0 | January 2027 (target) | Coordination between several servers, a Jobs page and job run history, schedules with cron expressions, many more ViewSet options, speed. |
+| 0.98.0 | Released 21 December 2026 | Coordination between several servers, a Jobs page and job run history, schedules with cron expressions, many more ViewSet options, speed. |
 | 0.99.0 | After 0.98.0 | The last release that is allowed to break the API. Your own error type in a transaction, wrong column names and negative limits refused, a rate limit per signed-in user, secure cookies by default, sorting and pickers in the admin, HTML error pages by default, a better deploy guide. |
 | 1.0.0 | After 0.99.0, once axum 0.9 is out | axum 0.9 and the API freeze. |
 | 1.1.0 | February 2027 (target) | Identity and access: 2FA recovery codes, ready-made sign-up and password reset pages, sign-in for the users of an app without tenants. |

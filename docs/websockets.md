@@ -391,7 +391,7 @@ buffer, and a client that falls further behind than `capacity` gets a
 
 ```toml
 # Cargo.toml — both are in `batteries`, not in the default set.
-rustango = { version = "0.97", features = ["sse", "websocket"] }
+rustango = { version = "0.98", features = ["sse", "websocket"] }
 ```
 
 - **`sse`** — the `EventBus` broadcast bus (no extra dependencies). Enough for

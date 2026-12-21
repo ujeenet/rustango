@@ -15,7 +15,7 @@ The code is in `rustango::dynmodel`, behind the cargo feature `dyn_models`,
 which is part of `batteries`.
 
 ```toml
-rustango = { version = "0.97", features = ["dyn_models"] }
+rustango = { version = "0.98", features = ["dyn_models"] }
 ```
 
 ### When to use it, and when not
