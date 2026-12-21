@@ -970,7 +970,7 @@ mod tests {
 
     /// The server returns after the release of the permit its last stream
     /// held: cut off, the permit would stay taken until its TTL.
-    #[cfg(feature = "cache")]
+    #[cfg(all(feature = "cache", feature = "tenancy"))]
     #[tokio::test]
     async fn a_streams_permit_is_freed_before_the_server_returns() {
         use crate::cache::{BoxedCache, CacheScope};

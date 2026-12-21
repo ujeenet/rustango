@@ -565,6 +565,7 @@ fn an_action_without_a_serializer_does_not_mount() {
 }
 
 /// `cost` without its codename, shown or written, next to one with it.
+#[cfg(feature = "sqlite")]
 #[derive(Serializer, serde::Deserialize, Default)]
 #[serializer(model = Shelf)]
 struct ShelfOpen {
@@ -590,12 +591,14 @@ fn a_column_guarded_in_one_serializer_only_does_not_mount() {
     }
 }
 
+#[cfg(feature = "sqlite")]
 #[derive(Serializer, serde::Deserialize, Default)]
 #[serializer(model = Book)]
 struct TitleOnly {
     pub title: String,
 }
 
+#[cfg(feature = "sqlite")]
 #[derive(Serializer, serde::Deserialize, Default)]
 #[serializer(model = Book)]
 struct TitleLocked {

@@ -1175,6 +1175,9 @@ jobs:
           - postgres,testkit,tenancy,media
           # Single-variant `Pool`: test let-else on it warned here.
           - sqlite,admin,tenancy
+          # The database job queue: with the admin alone, and per tenant.
+          - sqlite,jobs-postgres,admin
+          - sqlite,tenancy,jobs-postgres
           # Slim `default` (0.90): admin on its own, and the full set.
           - postgres,admin
           - postgres,batteries

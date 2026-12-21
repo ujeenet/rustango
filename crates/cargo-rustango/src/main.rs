@@ -1379,6 +1379,10 @@ mod tests {
             "Dockerfile.dev must set WORKDIR /app to match docker-compose.yml's bind \
              mount target, got `{body}`"
         );
+        assert!(
+            body.contains("\n    && chown -R app:app /app /usr/local/cargo\nUSER app\n"),
+            "Dockerfile.dev must not run as root, got `{body}`"
+        );
     }
 
     /// #1272 — fullstack generates the admin helper and mounts it, names
