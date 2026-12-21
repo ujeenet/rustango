@@ -28,6 +28,9 @@ pub struct Settings {
     /// `[jobs]`: background job runner.
     pub jobs: JobsSettings,
 
+    /// `[workers]`: the `run-workers` process.
+    pub workers: WorkersSettings,
+
     /// `[mail]`: mailer.
     pub mail: MailSettings,
 
@@ -83,6 +86,7 @@ with_setters!(Settings {
     with_tenancy => tenancy: TenancySettings,
     with_cache => cache: CacheSettings,
     with_jobs => jobs: JobsSettings,
+    with_workers => workers: WorkersSettings,
     with_mail => mail: MailSettings,
     with_server => server: ServerSettings,
     with_auth => auth: AuthSettings,
@@ -557,6 +561,21 @@ pub struct JobsSettings {
 with_setters!(JobsSettings {
     with_backend => backend: Option<String>,
     with_concurrency => concurrency: Option<u32>,
+});
+
+/// The `run-workers` process. `Cli` reads it; `runserver` does not.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct WorkersSettings {
+    /// Where `run-workers` answers `/health` and `/ready`, e.g.
+    /// `"0.0.0.0:8081"`. `None` opens no port. `--probe-addr` and
+    /// `RUSTANGO_PROBE_ADDR` win over it.
+    pub probe_addr: Option<String>,
+}
+
+with_setters!(WorkersSettings {
+    with_probe_addr => probe_addr: Option<String>,
 });
 
 /// Mailer. User-wired: read by `email::from_settings`, which you call,

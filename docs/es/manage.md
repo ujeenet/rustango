@@ -1227,8 +1227,8 @@ Un Job los lee en su `podFailurePolicy`: vea [Desplegar en Kubernetes](deploying
 
 Ejecuta lo que registran `Cli::jobs` y `Cli::scheduler` (base única) o `Cli::tenant_jobs` (tenancy), sin
 listener HTTP. Espera las migraciones como `[migrate] boot = "wait"` (motor v2;
-`"off"` se salta la espera), nunca las aplica y se detiene con SIGTERM. No acepta
-opciones. Ver [Trabajos](jobs.md#run-workers-el-mismo-binario-sin-http).
+`"off"` se salta la espera), nunca las aplica y se detiene con SIGTERM.
+`--probe-addr <addr>` responde allí a `/health` y `/ready`, para Kubernetes. Ver [Trabajos](jobs.md#run-workers-el-mismo-binario-sin-http).
 
 ```bash
 cargo run -- run-workers

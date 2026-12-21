@@ -359,7 +359,7 @@ async fn bootstrap_previews_create_their_tables(backend: Backend) {
     #[cfg(feature = "passkey")]
     tables.push("rustango_webauthn_credentials");
     #[cfg(feature = "jobs-postgres")]
-    tables.extend(["rustango_jobs", "rustango_jobs_failed"]);
+    tables.extend(["rustango_jobs", "rustango_jobs_failed", "rustango_job_gate"]);
     for t in &tables {
         rustango::sql::raw_execute_pool(&format!("DROP TABLE {t}"), Vec::new(), &pool)
             .await
@@ -436,6 +436,11 @@ async fn migrate_adopts_an_older_jobs_table(backend: Backend) {
                  run_at {now} NOT NULL, locked_at {now}, locked_by {name}, last_error TEXT, \
                  created_at {now} NOT NULL)"
             ),
+            format!(
+                "CREATE TABLE rustango_jobs_failed (id {id}, job_id BIGINT NOT NULL, \
+                 name {name} NOT NULL, payload {json} NOT NULL, attempts INTEGER NOT NULL, \
+                 error TEXT NOT NULL, failed_at {now} NOT NULL)"
+            ),
             "INSERT INTO rustango_jobs (name, payload, max_attempts, run_at, created_at) \
              VALUES ('old', '{}', 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00')"
                 .to_owned(),
@@ -449,17 +454,44 @@ async fn migrate_adopts_an_older_jobs_table(backend: Backend) {
         rustango::manage::migrate::run_with_writer(&pool, &dir, args, &mut out)
             .await
             .unwrap_or_else(|e| panic!("{verb:?}: {e}"));
-        let rows: Vec<(String, Option<String>, Option<String>)> = rustango::sql::raw_query_pool(
-            "SELECT name, queue_name, unique_key FROM rustango_jobs",
+        type Old = (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<i32>,
+        );
+        let rows: Vec<Old> = rustango::sql::raw_query_pool(
+            "SELECT name, queue_name, unique_key, limit_key, limit_max FROM rustango_jobs",
             Vec::new(),
             &pool,
         )
         .await
         .unwrap_or_else(|e| panic!("{verb:?}: the columns were not added: {e}"));
-        assert_eq!(rows, [("old".to_owned(), None, None)], "{verb:?}");
+        assert_eq!(
+            rows,
+            [("old".to_owned(), None, None, None, None)],
+            "{verb:?}"
+        );
+        let gate: Vec<(i64,)> = rustango::sql::raw_query_pool(
+            "SELECT COUNT(*) FROM rustango_job_gate WHERE id = 1",
+            Vec::new(),
+            &pool,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{verb:?}: no rustango_job_gate: {e}"));
+        assert_eq!(gate, [(1,)], "{verb:?}: the gate has no row");
         DatabaseJobQueue::purge_failed_jobs(&pool, std::time::Duration::ZERO)
             .await
             .unwrap_or_else(|e| panic!("{verb:?}: no rustango_jobs_failed: {e}"));
+        let dead: Vec<(Option<String>, Option<i32>)> = rustango::sql::raw_query_pool(
+            "SELECT limit_key, limit_max FROM rustango_jobs_failed",
+            Vec::new(),
+            &pool,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{verb:?}: no limit columns on the dead jobs: {e}"));
+        assert!(dead.is_empty());
     }
 }
 

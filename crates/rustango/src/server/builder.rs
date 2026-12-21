@@ -1686,7 +1686,7 @@ impl<DB: TenantDb> Builder<DB> {
         })
     }
 
-    /// `run-workers`: no listener. Wait for the fleet when `wait` names the
+    /// `run-workers`: no listener but the probes, when `probe_addr` is set. Wait for the fleet when `wait` names the
     /// migrations dir, start the tenant workers and the app's queue, hold
     /// until a stop signal, then stop them.
     ///
@@ -1696,18 +1696,27 @@ impl<DB: TenantDb> Builder<DB> {
     pub(crate) fn run_workers(
         self,
         wait: Option<(std::path::PathBuf, crate::tenancy::migrate_v2::FleetOptions)>,
+        probe_addr: Option<String>,
     ) -> BoxFut<'static, Result<(), Box<dyn std::error::Error>>> {
-        Box::pin(self.run_workers_inner(wait))
+        Box::pin(self.run_workers_inner(wait, probe_addr))
     }
 
     #[cfg(feature = "manage")]
     async fn run_workers_inner(
         mut self,
         wait: Option<(std::path::PathBuf, crate::tenancy::migrate_v2::FleetOptions)>,
+        probe_addr: Option<String>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let on_signal = crate::server::shutdown::StopOnSignal::listen();
         let stop = on_signal.flag();
+        let probes = crate::manage::workers::Probes::bind(probe_addr.as_deref()).await?;
         crate::tenancy::boot_checks_read_only(self.pools.as_ref()).await?;
+        #[cfg(feature = "cache")]
+        {
+            let registry = self.pools.registry_pool();
+            crate::manage::workers::refuse_registry_cache(crate::cache::shared(), &registry)
+                .await?;
+        }
         if let Some((dir, fleet)) = wait {
             self.fleet = fleet;
             self.fleet.stop = Some(stop.clone());
@@ -1716,9 +1725,18 @@ impl<DB: TenantDb> Builder<DB> {
         if let Some((registry, _)) = self.migrator.take() {
             registry.close().await;
         }
+        let registry = self.pools.registry_pool();
         let jobs = self.pending_jobs();
         let served = jobs.start(Router::new()).await?.1;
-        crate::manage::workers::run_until_stopped(&stop, served.shutdown()).await;
+        let loops = served.pulses();
+        crate::manage::workers::run_until_stopped(
+            &stop,
+            probes,
+            registry,
+            loops,
+            served.shutdown(),
+        )
+        .await;
         Ok(())
     }
 
@@ -1844,6 +1862,16 @@ struct ServedJobs {
 }
 
 impl ServedJobs {
+    /// The loops `/health` of `run-workers` follows.
+    #[cfg(feature = "manage")]
+    fn pulses(&self) -> Vec<crate::server::shutdown::Pulse> {
+        #[allow(unused_mut)]
+        let mut loops = Vec::new();
+        #[cfg(feature = "jobs-postgres")]
+        loops.extend(self.tenants.as_ref().map(crate::jobs::TenantWorkers::pulse));
+        loops
+    }
+
     async fn shutdown(self) {
         // The scheduler feeds the queues: it stops first, then the app's queue, then the tenants'.
         #[cfg(feature = "manage")]

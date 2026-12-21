@@ -198,6 +198,7 @@ la racine `rustango::`, donc `RUST_LOG=rustango=warn` les atteint tous :
 | `rustango::login` | État de limitation et de verrouillage de connexion qu'une purge de tenant n'a pas pu effacer |
 | `rustango::logging` | Avertissements de ce sous-système lui-même |
 | `rustango::manage` | Verbes `manage` |
+| `rustango::mcp` | Un skill a reçu un outil que ce processus n'a pas enregistré |
 | `rustango::media::auth` | Refus d'autorisation du routeur média |
 | `rustango::messages` | Messages flash |
 | `rustango::migrate` | Exécuteur de migrations |
@@ -210,6 +211,7 @@ la racine `rustango::`, donc `RUST_LOG=rustango=warn` les atteint tous :
 | `rustango::request_timeout` | Délai par requête |
 | `rustango::scheduler` | Cron / tâches planifiées |
 | `rustango::security_stores` | Magasins de sécurité qui comptent par processus au démarrage, et un Redis `[cache]` injoignable |
+| `rustango::semaphore` | Permis d'un `Semaphore` non renouvelés ou perdus |
 | `rustango::server` | Démarrage et arrêt du serveur |
 | `rustango::session` | Fichiers de clé de session et secrets : chargés, générés, droits resserrés |
 | `rustango::sessions` | Échecs du stockage de sessions dans `SessionLayer` |
@@ -220,6 +222,7 @@ la racine `rustango::`, donc `RUST_LOG=rustango=warn` les atteint tous :
 | `rustango::sql::temp` | Nettoyage des tables temporaires d'une `TempConn` inachevée |
 | `rustango::sso` | Liaison de comptes SSO |
 | `rustango::sso::landing` | Règles d'arrivée SSO : une règle sautée (id et tenant seulement) ou une table de règles illisible |
+| `rustango::stamped_cache` | `StampedCache` : le cache partagé a échoué, ou une invalidation est perdue |
 | `rustango::static_files` | Montages de fichiers statiques |
 | `rustango::template_views` | Vues adossées à des templates |
 | `rustango::tenancy` | Multi-tenancy, général |

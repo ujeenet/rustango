@@ -1,5 +1,5 @@
 //! Tenant keys of the app cache, locks, idempotency, pages, rate limits,
-//! sessions, flags and spent token ids: `tenant:#org:<id>:<slug>:<area>:<rest>`. Login throttle,
+//! sessions, flags, permits, stamps and spent token ids: `tenant:#org:<id>:<slug>:<area>:<rest>`. Login throttle,
 //! lockout and the MCP key cache keep their own layout.
 //!
 //! Global keys keep their old bytes, and none of them can start with `tenant:`.
@@ -19,6 +19,8 @@ pub(crate) enum Area {
     Flag,
     Session,
     Jti,
+    Permit,
+    Stamp,
 }
 
 impl Area {
@@ -32,6 +34,8 @@ impl Area {
             Self::Flag => "flag",
             Self::Session => "session",
             Self::Jti => "jti",
+            Self::Permit => "permit",
+            Self::Stamp => "stamp",
         }
     }
 
@@ -133,7 +137,7 @@ impl KeySpace {
 mod tests {
     use super::*;
 
-    const AREAS: [Area; 8] = [
+    const AREAS: [Area; 10] = [
         Area::App,
         Area::Lock,
         Area::Idem,
@@ -142,6 +146,8 @@ mod tests {
         Area::Flag,
         Area::Session,
         Area::Jti,
+        Area::Permit,
+        Area::Stamp,
     ];
 
     /// No app, page or rate-limit key is a global spent-token key.
@@ -174,7 +180,9 @@ mod tests {
                 "x:1",
                 "flag:x:1",
                 "session:x:1",
-                "~jti:x:1"
+                "~jti:x:1",
+                "permit:x:1",
+                "stamp:x:1"
             ]
         );
     }
@@ -217,6 +225,8 @@ mod tests {
                 "tenant:#org:1:acme:flag:x:1",
                 "tenant:#org:1:acme:session:x:1",
                 "tenant:#org:1:acme:jti:x:1",
+                "tenant:#org:1:acme:permit:x:1",
+                "tenant:#org:1:acme:stamp:x:1",
             ]
         );
         assert!(KeySpace::Global.purge_prefixes().is_empty());

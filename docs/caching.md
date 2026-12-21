@@ -32,6 +32,7 @@ JSON helpers. Swap the backend without touching a single call site.
 - [Swapping backends](#swapping-backends)
 - [Feature flags](#feature-flags)
 - [Caching under multi-tenancy](#caching-under-multi-tenancy)
+- [Sharing work between pods](#sharing-work-between-pods)
 - [Caching whole pages](#caching-whole-pages)
 - [Reference](#reference)
 - [See also](#see-also)
@@ -325,6 +326,32 @@ A stored value counts only in the exact form `incr` writes (`"7"`, `"-3"`);
 `"+7"`, `"007"`, `" 5"` or `"abc"` count as 0 everywhere. A text value with a
 NUL character is refused on every backend; store such data with `set_bytes`.
 
+**Act only if the value is still yours.** A *pod* is one running copy of your
+app. `delete_if(key, expected)` deletes a key only while it still holds the
+value you expect. `touch_if(key, expected, ttl)` gives it a new lifetime under
+the same rule. Both answer `true` when they did it.
+
+```rust
+// Write our own mark, for one minute.
+cache.set("export:owner", "pod-7", Some(Duration::from_secs(60))).await?;
+
+// Still ours? Then keep it one more minute.
+let kept = cache.touch_if("export:owner", "pod-7", Some(Duration::from_secs(60))).await?;
+
+// Done: remove our mark, but never the mark of another pod.
+let removed = cache.delete_if("export:owner", "pod-7").await?;
+```
+
+Think of a coat check: you get a coat back only with the right ticket. The check
+and the action are one step in every built-in backend, so no other pod can write
+in between. A `DistributedLock` is released this way: a slow pod never frees the
+lock of the next one. If you write your own `Cache`, implement both: the default
+reads first and acts second, which is not safe against a race.
+
+Inside an `atomic` block on the cache's own database both return
+`CacheError::Refused`, because the answer is needed at once. A lock released
+there is freed when the block ends.
+
 Two things worth knowing:
 
 | | |
@@ -335,8 +362,23 @@ Two things worth knowing:
 The unscoped `Cache::clear()` is still process-global, so reach for the scoped
 view whenever a single tenant's change is what triggered the invalidation.
 
+**Where the table lives.** `migrate` creates the table `rustango_cache` in every
+tenant's own place: its database, or its schema. It never creates one in the
+*registry*, the database that lists your tenants. So a `DatabaseCache` for one
+tenant needs no setup:
+
+```rust
+// `pool` is the tenant's pool, for example `ctx.pool()` in a tenant job.
+let cache = Arc::new(DatabaseCache::new(pool.clone(), "rustango_cache"));
+let locks = CacheScope::for_tenant(cache, &tenant).locks();
+```
+
+Workers use only the tenants' databases. If the shared cache
+(`configure_shared`) keeps its table in the registry's database, `run-workers`
+stops at boot and says so. Give it Redis, or a database of its own.
+
 Tenant keys are `tenant:#org:<id>:<slug>:<area>:<rest>`, one area each for
-app keys, locks, idempotency, pages, `KeyBy::Tenant` rate limits, sessions and
+app keys, locks, permits, stamps, idempotency, pages, `KeyBy::Tenant` rate limits, sessions and
 flag overrides. Login throttle, account lockout and the MCP key cache keep
 their own layout and their own purge. A tenant app `clear()` drops only the `app` area, so it never frees
 a running job's lock.
@@ -346,6 +388,139 @@ delete the old tenant's keys, call
 `rustango::tenancy::decommission::clear_on_purge(cache)` at boot for each cache
 that holds them. The purge deletes every area there
 (`CacheScope::for_tenant(cache, &tenant).purge()` does the same by hand).
+
+---
+
+## Sharing work between pods
+
+A *pod* is one running copy of your app. These tools let several pods work
+together. Use Redis or `DatabaseCache` for them: a memory cache is seen by one
+pod only.
+
+### Wait for a lock
+
+A *lock* lets one pod at a time do a job. `try_acquire` asks once and gives up.
+`acquire(name, ttl, wait)` asks again and again, for as long as you allow:
+
+```rust
+use rustango::cache::distributed_lock::{AcquireError, DistributedLock};
+
+let lock = DistributedLock::new(cache.clone());
+// The lock lives for one minute; wait for it for at most ten seconds.
+match lock.acquire("import", Duration::from_secs(60), Duration::from_secs(10)).await {
+    Ok(guard) => {
+        run_import().await;
+        guard.release().await;
+    }
+    Err(AcquireError::TimedOut) => println!("another pod is still importing"),
+    Err(e) => return Err(e.into()),
+}
+```
+
+The pause between two tries grows from about 50 ms to one second and is a bit
+random, so waiting pods do not all knock at the same moment.
+
+| Error | What it means |
+|---|---|
+| `TimedOut` | Somebody else held the lock the whole time. |
+| `Refused` | You asked inside an `atomic` block. A wait there would keep the database transaction open. Take the lock first, then open the block. |
+| `Cache` | The cache did not answer, so nobody knows who has the lock. |
+
+The lock is not extended while you work. Pick a `ttl` longer than the job.
+
+### Let only a few in: `Semaphore`
+
+A *semaphore* is a lock with several places. Think of a car park with five
+spots: the sixth car waits until one leaves. Use it when a partner API allows
+only five calls at a time, over all your pods together.
+
+```rust
+use std::num::NonZeroU32;
+
+let five = NonZeroU32::new(5).expect("not zero");
+// Each tenant has its own five places. `Semaphore::new(cache, ..)` has one set for all.
+let calls = CacheScope::for_tenant(cache.clone(), &tenant)
+    .semaphore("partner-api", five, Duration::from_secs(30))?;
+
+let permit = calls.acquire(Duration::from_secs(10)).await?;
+tokio::select! {
+    answer = call_partner() => save(answer?).await?,
+    () = permit.lost() => return Err("we lost our place".into()),
+}
+permit.release().await;
+```
+
+The place you hold is called a *permit*.
+
+- **You do not extend it yourself.** A permit is renewed every third of `ttl`.
+- **A crashed pod blocks nobody for long.** Its permits end after `ttl`.
+- **`permit.lost()`** returns when the renewals failed for too long, for example
+  while the cache is down. Stop the work then: soon another pod may take the place.
+- **Dropping a permit frees it** in the background. In a scheduler job, shutdown
+  waits for that.
+
+| Option | Rule |
+|---|---|
+| `permits` | 1 to 256. More is the error `TooManyPermits`. Use the same number in every pod. |
+| `ttl` | At least 30 seconds, else `TtlTooShort`. |
+| `try_acquire()` / `acquire(wait)` | Ask once, or try for as long as `wait`. |
+
+`Full` means every place is in use. `Cache` means the cache did not answer.
+`Refused` means you asked inside an `atomic` block.
+
+**Keep the clocks in step.** With `DatabaseCache`, each pod uses its own clock to
+decide what has expired. Clocks may differ by at most one sixth of `ttl`: 5
+seconds for a `ttl` of 30 seconds. Redis uses its own clock only.
+
+### Keep built values in memory: `StampedCache`
+
+Some values are slow to build: a decrypted key, a compiled template. You want to
+keep them in memory, but then every pod must learn when one changes.
+
+`StampedCache` solves this with a *stamp*: a small random word in the shared
+cache. The value stays in your pod's memory. At each read the pod looks at the
+stamp. Same stamp: use the value in memory. New stamp: build it again. It is like
+the date on a milk carton: you check the date, you do not taste the milk.
+
+```rust
+use rustango::cache::StampedCache;
+
+// At most 500 values per tenant, and none older than ten minutes.
+let keys: StampedCache<Arc<ApiKey>> = CacheScope::for_tenant(cache.clone(), &tenant)
+    .stamped("api-keys", 500, Duration::from_secs(600));
+
+// Runs `decrypt_key` only when there is no current value.
+let key = keys.get_or_load("stripe", || decrypt_key(&pool, "stripe")).await?;
+
+// The key changed: tell every pod, after the commit.
+rustango::sql::atomic(&pool, move |_tx| Box::pin(async move {
+    save_new_key(&tx_pool).await?;
+    keys.invalidate(&tx_pool, "stripe").await?;
+    Ok::<_, AppError>(())
+})).await?;
+```
+
+- **`capacity`** (here 500) counts values per tenant. The one unused for longest
+  goes first.
+- **`max_age`** is required. If a pod dies between the commit and the new stamp,
+  the old value lives for at most this long.
+- **`invalidate`** inside an `atomic` block waits for the commit. After a rollback
+  nothing changes. Call it in the same block as the write.
+- **Inside an `atomic` block** `get_or_load` always loads and keeps nothing, so
+  data that is not committed never stays in memory.
+- **Shared cache down?** It loads every time and keeps nothing.
+
+**When does it pay?** Each read asks the shared cache once. With `DatabaseCache`
+that is one query, so use it only when building the value costs more than one
+query. For one plain row, just read the row.
+
+`StampedCache::new(cache, name, capacity, max_age)` is the same for the whole
+platform, without a tenant. Calling it again with the same cache, name and type
+gives the same values, so you can build the handle in each request.
+
+"The same cache" means: for a `DatabaseCache`, the same pool and the same table,
+even if you build a new `DatabaseCache` each time. For any other cache, such as
+Redis, build it once and clone its `Arc`: a new one starts with no values.
 
 ---
 
@@ -388,7 +563,7 @@ Under tenancy, mount the layer inside the tenancy layer; see
 
 **`Cache` trait:** `get` · `set(key, value, ttl)` · `set_forever` · `delete` ·
 `exists` / `has_key` · `clear` · `delete_prefix` · `incr` / `decr` · `add`
-(set-if-absent) · `touch` (new TTL) · `get_bytes` / `set_bytes` ·
+(set-if-absent) · `touch` (new TTL) · `delete_if` / `touch_if` (only if the value matches) · `get_bytes` / `set_bytes` ·
 `get_many` / `set_many` / `delete_many` · `get_or(key, default)`.
 
 **Free helpers:** `get_or_set(cache, key, factory, ttl)` ·

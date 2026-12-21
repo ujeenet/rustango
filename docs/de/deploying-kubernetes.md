@@ -61,6 +61,9 @@ readinessProbe:
   periodSeconds: 5
 ```
 
+Ein Pod, der nur `run-workers` ausführt, hat keinen Web-Port. Starte ihn mit `--probe-addr 0.0.0.0:8081` und
+prüfe diesen Port genauso: siehe [Probes für `run-workers`](jobs.md#probes-für-run-workers).
+
 Ein Rollout wartet auf `/ready`. Können Migrationen länger dauern als `progressDeadlineSeconds` des Deployments
 (standardmäßig 600 s), erhöhe den Wert, sonst markiert Kubernetes den Rollout als fehlgeschlagen, während der Pod noch
 arbeitet. `helm upgrade --wait` hat ein eigenes `--timeout` (standardmäßig 5 min). Ein Job als pre-upgrade-Hook läuft,

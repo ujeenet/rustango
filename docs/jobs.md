@@ -440,9 +440,9 @@ A binary that registers its queue with `Cli::jobs` (or `Cli::tenant_jobs` with
 cargo run -- run-workers
 ```
 
-It takes no flags. It never migrates: it waits until the database (under
+It never migrates: it waits until the database (under
 tenancy the registry and every tenant) holds every migration of this binary,
-then starts the queue and the scheduler, and binds no port. That needs an engine
+then starts the queue and the scheduler, and binds no port unless you ask for [probes](#probes-for-run-workers). That needs an engine
 v2 project; on engine v1, or to skip the wait, set `[migrate] boot = "off"`.
 `[migrate] database_url` is used for the wait like at boot. The `seed` and
 `before_serve` hooks do not run. It logs `workers running` every minute on
@@ -469,6 +469,40 @@ Cli::new()
 pool would be the registry's. The scheduler's `every` ticks from each process's own start, so run one
 `run-workers` pod for it, or guard the task with `once_per_period`. Under tenancy start your own loop in
 [`Cli::tenant_tasks`](tenancy.md#tenant-pools-in-a-background-task), which gets every tenant's pool.
+
+#### Probes for `run-workers`
+
+A *probe* is a small HTTP question that Kubernetes asks your pod again and again:
+"are you alive?" and "are you ready?". A worker has no web server, so by default
+nothing answers. Give it an address, and it answers these two questions and
+nothing else:
+
+```bash
+cargo run -- run-workers --probe-addr 0.0.0.0:8081
+curl -i http://127.0.0.1:8081/ready
+```
+
+```yaml
+livenessProbe:
+  httpGet: { path: /health, port: 8081 }
+  periodSeconds: 10
+readinessProbe:
+  httpGet: { path: /ready, port: 8081 }
+  periodSeconds: 5
+```
+
+| Path | Answer |
+|---|---|
+| `/health` | 200 as soon as the process starts, also during a long wait for migrations. 503 when the main loop of `run-workers`, or under tenancy the loop that hands out tenant jobs, has not moved for 30 seconds. Kubernetes then restarts the pod. |
+| `/ready` | 503 while it waits for migrations and while it stops. 200 when the workers run and the database answers (with tenancy: the registry). |
+
+`/health` watches the process, not your jobs: one slow job does not make it fail,
+and a database that is down does not either. A restart would not repair those.
+
+The address comes from `--probe-addr`, then the variable `RUSTANGO_PROBE_ADDR`,
+then `probe_addr` under `[workers]` in the settings file. If the port is taken,
+the process stops at once and says so. The answers hold only a status, no names
+and no errors. Keep the port inside your cluster anyway.
 
 ### A dedicated worker process (production)
 
@@ -1042,6 +1076,82 @@ default, that is about 3 reads a second in total.
   does not answer never holds a job's slot.
 - A shutdown takes at most `shutdown_grace`, plus half a second to hand the
   aborted jobs back.
+
+### Named queues
+
+Every tenant has one queue with no name. You can add more, for example a
+`bulk` queue for big imports, so slow work never blocks quick emails. Think of
+the lanes at a supermarket: a full cart in one lane does not stop the
+"10 items or less" lane.
+
+```rust
+use std::num::NonZeroUsize;
+use rustango::jobs::{JobSink as _, QueueLimits, QueueName, TenantJobs};
+
+let bulk = QueueName::new("bulk")?;
+let jobs = TenantJobs::new()
+    .workers(NonZeroUsize::new(8).unwrap())
+    .queue(
+        QueueLimits::new(bulk.clone())
+            .per_tenant(NonZeroUsize::new(2).unwrap()) // jobs per tenant, per process
+            .workers(NonZeroUsize::new(4).unwrap()),   // at most 4 of the 8 workers
+    );
+
+// In a handler:
+jobs.on(&t).queue(bulk).dispatch(&ImportFile { id }).await?;
+```
+
+- A queue name is 1 to 64 characters: `a-z`, `0-9`, `_`, `-`, `.` and `:`.
+- `per_tenant` (default 1) caps one tenant's jobs of that queue in one process.
+  `workers` caps the whole queue over all tenants; by default it may use every
+  worker.
+- When one queue is full, the tenant's turn takes a job from its other queues.
+  It never waits for a place while it holds a worker.
+- A follow-up job (`ctx.enqueue`) goes to the queue of the job that queued it.
+- The unnamed queue never runs a named queue's jobs. You can dispatch to a
+  queue this process does not run: another process runs it. The log warns once.
+
+### Limits over all processes
+
+With several pods, `per_tenant` counts per pod. Two limits count over every
+pod, because they count the running rows in the tenant's own `rustango_jobs`.
+No Redis and no extra database are needed.
+
+```rust
+use std::num::NonZeroU32;
+use rustango::jobs::{Dispatch, JobLimit, JobSink as _, TenantJobs};
+
+// At most 3 jobs of one tenant run at once, over all pods and queues.
+let jobs = TenantJobs::new().per_tenant_cluster(NonZeroU32::new(3).unwrap());
+
+// At most 2 jobs with this key run at once, for example per mail server.
+let limit = JobLimit::new("smtp:mail.example.com", NonZeroU32::new(2).unwrap())?;
+jobs.on(&t).enqueue(&SendMail { to }, Dispatch::now().limit(limit)).await?;
+```
+
+- A key covers every job type and queue of one tenant. Each waiting job is
+  checked against its own maximum.
+- A job with a limit is claimed through a one-row table, `rustango_job_gate`
+  (a *gate*: only one worker passes at a time). `migrate` creates it, and the
+  `limit_key` and `limit_max` columns, in every tenant. Without them a limited
+  dispatch is refused with the fix, and workers never run a limited job
+  without its limit.
+- When the gate is busy, the worker gives its slot back and tries again in
+  about 50 ms. When a limit is full, the tenant waits 250 ms, then up to 5 s.
+  A job that ends in this process wakes it sooner.
+- A limited job with room takes its turn by `run_at`, so a long line of free
+  jobs never pushes it to the back.
+- With `reclaim_stuck_after`, a seat a dead process left locked is freed in
+  every queue, also in queues this process does not run.
+- Cost: a job without a limit pays nothing extra. A limited job takes about 4
+  database round trips to claim on PostgreSQL instead of 1.
+- `DatabaseJobQueue` and `InMemoryJobQueue` honour `Dispatch::limit` too.
+- A dead limited job keeps its key in `rustango_jobs_failed`.
+
+The limit holds once every worker on the table runs 0.98 with the same
+settings. Update all workers before you use limits. One gap: when a reclaim
+frees a job whose worker is in fact still alive (see `reclaim_stuck_after`),
+that job may run beside a new one for a moment.
 
 ### Without the supervisor
 
