@@ -6,12 +6,20 @@
 //! [`StampedCache::invalidate`] writes a new one, so every process builds the
 //! value again at its next read.
 //!
-//! ```ignore
+//! ```no_run
+//! # use rustango::{cache::{BoxedCache, StampedCache}, sql::Pool};
+//! # use std::{sync::Arc, time::Duration};
+//! # struct ApiKey;
+//! # async fn decrypt_key(_: &Pool, _: &str) -> Result<Arc<ApiKey>, std::io::Error> { Ok(Arc::new(ApiKey)) }
+//! # async fn run(redis: BoxedCache, pool: Pool) -> Result<(), Box<dyn std::error::Error>> {
 //! let keys = StampedCache::<Arc<ApiKey>>::new(redis, "api-keys", 500, Duration::from_secs(600));
 //! let key = keys.get_or_load("stripe", || decrypt_key(&pool, "stripe")).await?;
 //!
 //! // After a change, in the same block as the write:
 //! keys.invalidate(&pool, "stripe").await?;
+//! # let _ = key;
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! ## Cost

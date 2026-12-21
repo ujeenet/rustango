@@ -4,7 +4,12 @@
 //! caller in; a [`Semaphore`] lets `permits` callers in. Use it for a partner
 //! API that allows five calls at a time, or for work that needs much memory.
 //!
-//! ```ignore
+//! ```no_run
+//! # use rustango::cache::{semaphore::Semaphore, BoxedCache};
+//! # use std::{num::NonZeroU32, time::Duration};
+//! # async fn call_partner() -> Result<(), std::io::Error> { Ok(()) }
+//! # async fn run(redis: BoxedCache) -> Result<(), Box<dyn std::error::Error>> {
+//! let five = NonZeroU32::new(5).unwrap();
 //! let calls = Semaphore::new(redis, "partner-api", five, Duration::from_secs(30))?;
 //! let permit = calls.acquire(Duration::from_secs(10)).await?;
 //! tokio::select! {
@@ -12,6 +17,8 @@
 //!     () = permit.lost() => return Err("the permit ran out".into()),
 //! }
 //! permit.release().await;
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! ## How it works
