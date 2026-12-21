@@ -997,8 +997,9 @@ mod tests {
 
     #[test]
     fn password_debug_hides_it() {
-        let pw = LoginPassword::new("s3cret").unwrap();
-        assert!(!format!("{pw:?}").contains("s3cret"));
+        let secret = crate::testkit::secrets::password("login");
+        let pw = LoginPassword::new(secret.as_str()).unwrap();
+        assert!(!format!("{pw:?}").contains(&secret));
         assert!(LoginPassword::new("").is_err());
         assert!(LoginPassword::new("a\0b").is_err());
     }

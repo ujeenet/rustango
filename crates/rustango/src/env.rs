@@ -1076,17 +1076,18 @@ mod tests {
 
     #[test]
     fn builder_assembles_full_postgres_url() {
+        let password = crate::testkit::secrets::password("user");
         let url = DatabaseUrlBuilder::new(DbDriver::Postgres)
             .host("db.internal")
             .port(6543)
             .user("svc")
-            .password("secret")
+            .password(&password)
             .database("app")
             .params("sslmode=require")
             .build();
         assert_eq!(
             url,
-            "postgres://svc:secret@db.internal:6543/app?sslmode=require"
+            format!("postgres://svc:{password}@db.internal:6543/app?sslmode=require")
         );
     }
 
