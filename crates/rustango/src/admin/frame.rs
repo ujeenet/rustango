@@ -254,15 +254,54 @@ impl AdminViewCtx {
     #[cfg(feature = "jobs-postgres")]
     #[must_use]
     pub fn job_url(&self, id: &str) -> Option<String> {
+        self.may_view_jobs()
+            .then(|| super::jobs_page::job_path(&self.state.config.admin_prefix, id))
+    }
+
+    /// Whether this user may see the jobs, their runs and why one failed:
+    /// the Jobs page's own `rustango_jobs.view`. Ask before a page of yours
+    /// shows a job's error.
+    #[cfg(feature = "jobs-postgres")]
+    #[must_use]
+    pub fn may_view_jobs(&self) -> bool {
         self.state
             .jobs_may(crate::jobs::admin_ops::JobsPerm::View)
-            .then(|| super::jobs_page::job_path(&self.state.config.admin_prefix, id))
     }
 
     /// `path` under this admin's mount, such as `/blog_post/stats`.
     #[must_use]
     pub fn url(&self, path: &str) -> String {
         format!("{}{path}", self.state.config.admin_prefix)
+    }
+}
+
+/// How long something took, for a page: `"0.4 ms"`, `"12 ms"`, `"1.25 s"`,
+/// `"2 min 5 s"`, `"1 h 2 min"`.
+///
+/// ```
+/// use std::time::Duration;
+/// use rustango::admin::duration_words;
+///
+/// assert_eq!(duration_words(Duration::from_micros(400)), "0.4 ms");
+/// assert_eq!(duration_words(Duration::from_millis(12)), "12 ms");
+/// assert_eq!(duration_words(Duration::from_millis(1250)), "1.25 s");
+/// assert_eq!(duration_words(Duration::from_secs(125)), "2 min 5 s");
+/// assert_eq!(duration_words(Duration::from_secs(3725)), "1 h 2 min");
+/// ```
+#[must_use]
+pub fn duration_words(took: std::time::Duration) -> String {
+    let secs = took.as_secs();
+    // Rounded down, so the unit never changes under the number.
+    if took.as_micros() < 1_000 {
+        format!("0.{} ms", took.as_micros() / 100)
+    } else if secs < 1 {
+        format!("{} ms", took.as_millis())
+    } else if secs < 60 {
+        format!("{secs}.{:02} s", took.subsec_millis() / 10)
+    } else if secs < 3_600 {
+        format!("{} min {} s", secs / 60, secs % 60)
+    } else {
+        format!("{} h {} min", secs / 3_600, secs % 3_600 / 60)
     }
 }
 

@@ -81,6 +81,7 @@ async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::drop_table;
     drop_table(pool, "rustango_jobs").await;
     drop_table(pool, "rustango_jobs_failed").await;
+    drop_table(pool, "rustango_job_runs").await;
     PgJobQueue::ensure_table(pool).await.expect("job tables");
     rustango::orm::audit::ensure_table(pool)
         .await
@@ -395,6 +396,119 @@ async fn codenames_decide_what_a_user_sees(pool: &Pool) {
         .show_only(["some_model"])
         .build();
     assert_eq!(get(&shown_only, PAGE).await.status, StatusCode::OK);
+}
+
+/// Never works, and says so with markup in it.
+#[derive(Serialize, Deserialize)]
+struct Loud;
+
+impl Job for Loud {
+    const NAME: &'static str = "ajp:loud";
+    const MAX_ATTEMPTS: u32 = 2;
+    fn retry_backoff(_: u32) -> Duration {
+        Duration::from_millis(1)
+    }
+    async fn run(&self) -> Result<(), JobError> {
+        Err(JobError::Retryable("<b>loud</b> cause".into()))
+    }
+}
+
+/// The History tab lists ended runs, by type and result, with a summary;
+/// a finished job opens from it, without its payload or a button.
+async fn the_history_shows_what_ran(pool: &Pool) {
+    let q = queue(pool).run_history(rustango::jobs::RunHistory::new());
+    q.register::<Mail>().await;
+    q.register::<Loud>().await;
+    let mail = Mail {
+        to: "ann@example.com".into(),
+    };
+    let done = q.enqueue(&mail, Dispatch::now()).await.unwrap();
+    let done = done.id().as_str().to_owned();
+    let loud = q.enqueue(&Loud, Dispatch::now()).await.unwrap();
+    let loud = loud.id().as_str().to_owned();
+    let app = app(pool);
+    let empty = get(&app, &format!("{PAGE}?state=history")).await.body;
+    assert!(empty.contains("No runs") && empty.contains("run_history("), "{empty}");
+    q.start().await;
+    let end = Instant::now() + Duration::from_secs(10);
+    while count(pool, "rustango_job_runs", "").await < 3 {
+        assert!(Instant::now() < end, "three runs never ended");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    q.shutdown().await;
+
+    let all = get(&app, &format!("{PAGE}?state=history")).await;
+    assert_eq!(all.status, StatusCode::OK, "{}", all.body);
+    for word in [&done, &loud, "Will try again", "Failed", "By type", "No job is waiting"] {
+        assert!(all.body.contains(word), "no {word}: {}", all.body);
+    }
+    assert!(!all.body.contains("<b>loud"), "an error is not escaped");
+    let failed = get(&app, &format!("{PAGE}?state=history&result=failed")).await.body;
+    assert!(failed.contains("1 matching runs."), "{failed}");
+    assert!(failed.contains(&loud) && !failed.contains(&done), "{failed}");
+    let typed = get(&app, &format!("{PAGE}?state=history&type=ajp:mail")).await.body;
+    assert!(typed.contains(&done) && !typed.contains(&loud), "{typed}");
+
+    let page = get(&app, &format!("{PAGE}/{done}")).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains("Finished") && page.body.contains("This job is done"));
+    assert!(!page.body.contains("<h2>Payload</h2>") && !page.body.contains("/retry"));
+    for action in ["retry", "cancel", "delete"] {
+        let r = post(&app, &format!("{PAGE}/{done}/{action}")).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{action}");
+    }
+    let page = get(&app, &format!("{PAGE}/{loud}")).await.body;
+    assert_eq!(page.matches("data-label=\"Result\"").count(), 2, "{page}");
+    assert!(page.contains("/retry") && page.contains("<h2>Payload</h2>"));
+
+    // Deleting the job blanks why it failed; when it ran stays.
+    let r = post(&app, &format!("{PAGE}/{loud}/delete")).await;
+    assert!(r.location.contains("_notice=deleted"), "{}", r.location);
+    let page = get(&app, &format!("{PAGE}/{loud}")).await.body;
+    assert!(page.contains("This job is gone"), "{page}");
+    assert_eq!(page.matches("data-label=\"Result\"").count(), 2, "{page}");
+    assert!(!page.contains("loud&lt;") && !page.contains(" cause"), "{page}");
+    assert_eq!(
+        count(pool, "rustango_job_runs", " WHERE error IS NOT NULL").await,
+        0
+    );
+
+    let none = app_with(pool, &["other.view"]);
+    for uri in [format!("{PAGE}?state=history"), format!("{PAGE}/{done}")] {
+        assert_eq!(get(&none, &uri).await.status, StatusCode::FORBIDDEN);
+    }
+}
+
+/// A recorded run's start stands beside its heartbeat, and an overdue job
+/// beside the history: stopped workers write no runs.
+async fn a_start_and_an_overdue_job_show(pool: &Pool) {
+    let r = waiting(pool, "r@example.com").await;
+    hold(pool, &r).await;
+    let sql = format!(
+        "UPDATE rustango_jobs SET started_at = {}",
+        ph(pool, 1)
+    );
+    exec(pool, &sql, vec![SqlValue::DateTime(created(0))]).await;
+    waiting(pool, "w@example.com").await;
+    let sql = format!(
+        "UPDATE rustango_jobs SET run_at = {} WHERE locked_at IS NULL",
+        ph(pool, 1)
+    );
+    let due = Utc::now() - chrono::Duration::minutes(125);
+    exec(pool, &sql, vec![SqlValue::DateTime(due)]).await;
+    let app = app(pool);
+    for uri in [format!("{PAGE}?state=running"), format!("{PAGE}/{r}")] {
+        let body = get(&app, &uri).await.body;
+        assert!(body.contains("Last seen") && body.contains("Started"), "{body}");
+        let start = created(0).format("%Y-%m-%d %H:%M:%S UTC").to_string();
+        assert!(body.contains(&start), "{body}");
+    }
+    let history = get(&app, &format!("{PAGE}?state=history")).await.body;
+    assert!(history.contains("due for 2 h 5 min"), "{history}");
+    rustango::testkit::matrix::drop_table(pool, "rustango_job_runs").await;
+    let older = get(&app, &format!("{PAGE}?state=history")).await;
+    assert_eq!(older.status, StatusCode::OK);
+    assert!(!older.body.contains("state=history"), "a tab without a table");
 }
 
 /// Every action: no codename 403, read-only 403, garbage or wrong time 404.
@@ -1442,6 +1556,8 @@ tri_dialect_test! {
     scenarios: [
         lists_and_details_find_each_state,
         codenames_decide_what_a_user_sees,
+        the_history_shows_what_ran,
+        a_start_and_an_overdue_job_show,
         every_action_checks_its_codename_and_read_only,
         cancel_drops_only_a_waiting_job,
         delete_hits_the_right_row,

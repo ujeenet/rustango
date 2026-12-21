@@ -16,13 +16,26 @@
     <input type="hidden" name="state" value="{{ state }}">
     <label>Job type <input class="input" type="text" name="type" value="{{ filter_type | default(value='') }}" autocomplete="off"></label>
     <label>Queue <input class="input" type="text" name="queue" value="{{ filter_queue | default(value='') }}" autocomplete="off"></label>
+    {% if summary %}
+    <label>Result <select name="result"><option value="">Any</option>{% for o in results %}<option value="{{ o.value }}"{% if o.on %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select></label>
+    {% endif %}
     <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
     {% if filtered %}<a href="{{ clear_url }}">Clear</a>{% endif %}
   </form>
   {% if filtered %}
-  <p class="help-text bulk-bar">{{ matched }} matching {% if window_full %}in the {{ window }} jobs searched. There may be more: go on to the next page.{% else %}jobs.{% endif %}</p>
+  <p class="help-text bulk-bar">{{ matched }} matching {% if window_full %}in the {{ window }} {% if summary %}runs{% else %}jobs{% endif %} searched. There may be more: go on to the next page.{% elif summary %}runs.{% else %}jobs.{% endif %}</p>
   {% endif %}
-  {% if rows | length == 0 %}
+  {% if summary %}
+  <p class="help-text bulk-bar">{% if summary.waiting %}The oldest waiting job has been due for {{ summary.waiting }}. If that grows, no worker is running.{% else %}No job is waiting for a worker.{% endif %}</p>
+  {% if runs | length == 0 %}
+  <div class="empty">
+    <h2>No runs{% if filtered %} match{% endif %}.</h2>
+    {% if not filtered %}<p>Runs show up here once the queue records them: <code>run_history(RunHistory::new())</code> where the app sets up its queue.</p>{% endif %}
+  </div>
+  {% else %}
+  {% include "jobs_runs.html" %}
+  {% endif %}
+  {% elif rows | length == 0 %}
   <div class="empty">
     <h2>No {{ state_label | lower }} jobs{% if filtered %} match{% endif %}.</h2>
   </div>
@@ -30,7 +43,7 @@
   <div class="table-wrap">
   <table class="table list-table">
     <thead>
-      <tr><th scope="col">Id</th><th scope="col">Type</th><th scope="col">Queue</th><th scope="col">Attempts</th><th scope="col">{{ at_label }}</th><th scope="col">Error</th></tr>
+      <tr><th scope="col">Id</th><th scope="col">Type</th><th scope="col">Queue</th><th scope="col">Attempts</th>{% if started %}<th scope="col">Started</th>{% endif %}<th scope="col">{{ at_label }}</th><th scope="col">Error</th></tr>
     </thead>
     <tbody>
     {% for r in rows %}
@@ -41,6 +54,7 @@
         <td data-label="Attempts">{{ r.attempts }}{% if r.max_attempts %} of {{ r.max_attempts }}{% endif %}
           {% if r.out_of_attempts %}<span class="badge b-warning">out of attempts</span>{% endif %}
           {% if r.reclaimed %}<span class="badge b-neutral">reclaimed</span>{% endif %}</td>
+        {% if started %}<td data-label="Started">{% if r.started %}{{ r.started }}{% endif %}</td>{% endif %}
         <td data-label="{{ at_label }}">{{ r.at }}</td>
         <td data-label="Error">{% if r.error %}<span class="faint">{{ r.error }}</span>{% endif %}</td>
       </tr>
@@ -55,6 +69,31 @@
   {% if first_url %}<a href="{{ first_url }}">&larr; first page</a>{% endif %}
   {% if next_url %}<a rel="next" href="{{ next_url }}">next &rarr;</a>{% endif %}
 </nav>
+{% endif %}
+{% if summary and summary.types | length > 0 %}
+<section class="card list-card" aria-label="Summary">
+  <div class="card-head"><h2>By type</h2></div>
+  <p class="help-text bulk-bar">Over the latest {{ summary.runs }} runs, without the filter.</p>
+  <div class="table-wrap">
+  <table class="table list-table">
+    <thead>
+      <tr><th scope="col">Type</th><th scope="col">OK</th><th scope="col">Not OK</th><th scope="col">Average time</th><th scope="col">Longest</th><th scope="col">Last run</th></tr>
+    </thead>
+    <tbody>
+    {% for t in summary.types %}
+      <tr>
+        <td data-label="Type"><code>{{ t.name }}</code></td>
+        <td data-label="OK">{{ t.ok }}</td>
+        <td data-label="Not OK">{{ t.failed }}</td>
+        <td data-label="Average time">{{ t.average }}</td>
+        <td data-label="Longest">{{ t.longest }}</td>
+        <td data-label="Last run">{{ t.last }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
 {% endif %}
 {% endif %}
 {% endblock body %}
