@@ -16,7 +16,9 @@ use rustango::jobs::{DatabaseJobQueue, Job as _, JobRegistry as _, TenantJobs};
 use rustango::sql::FetcherPool as _;
 use rustango::tenancy::TenantDb;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
-use rustango_schedules::{ClockRow, Draft, Home, Schedule, ScheduleRow, ScheduleRun, Schedules, Tick};
+use rustango_schedules::{
+    ClockRow, Draft, Home, Schedule, ScheduleRow, ScheduleRun, Schedules, Tick,
+};
 
 const HOUR: Duration = Duration::from_secs(3600);
 

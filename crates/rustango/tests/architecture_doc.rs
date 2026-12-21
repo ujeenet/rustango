@@ -114,7 +114,10 @@ use blog::models::Post;
 
 #[test]
 fn the_page_publishes_the_compiled_snippets() {
-    doc_snippet::assert_published_in_english(include_str!("architecture_doc.rs"), "architecture.md");
+    doc_snippet::assert_published_in_english(
+        include_str!("architecture_doc.rs"),
+        "architecture.md",
+    );
 }
 
 async fn publish(pool: &Pool, id: i64) -> (u16, serde_json::Value) {

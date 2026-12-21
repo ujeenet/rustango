@@ -1682,7 +1682,9 @@ impl Cli {
         #[cfg(feature = "mcp")]
         if let Some(events) = self.mcp_events.take() {
             if !self.tenancy {
-                return Err("Cli::mcp_events writes to the tenants' databases and needs .tenancy()".into());
+                return Err(
+                    "Cli::mcp_events writes to the tenants' databases and needs .tenancy()".into(),
+                );
             }
             // Any other verb loads the secret when it first changes a grant.
             let set = if crate::logging::is_long_running_verb(verb) {

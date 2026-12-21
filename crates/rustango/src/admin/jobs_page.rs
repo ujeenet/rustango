@@ -142,10 +142,13 @@ fn result(outcome: RunOutcome) -> (&'static str, &'static str) {
 /// A run as the history and the job's page show it.
 fn run_json(state: &AppState, run: &JobRun, error_chars: usize) -> Value {
     let (label, badge) = result(run.outcome);
-    let error = run.error.as_ref().map(|e| match e.char_indices().nth(error_chars) {
-        Some((end, _)) => format!("{}…", &e[..end]),
-        None => e.clone(),
-    });
+    let error = run
+        .error
+        .as_ref()
+        .map(|e| match e.char_indices().nth(error_chars) {
+            Some((end, _)) => format!("{}…", &e[..end]),
+            None => e.clone(),
+        });
     json!({
         "url": job_url(state, &run.job),
         "job": run.job.as_str(),

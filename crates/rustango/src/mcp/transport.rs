@@ -364,7 +364,11 @@ impl ClusterSeat {
                 return None;
             };
             crate::cache::CacheScope::for_tenant(cache, &agent.tenant_binding())
-                .semaphore(format!("mcp-streams:{}", agent.agent_id.get()), cap, SEAT_TTL)
+                .semaphore(
+                    format!("mcp-streams:{}", agent.agent_id.get()),
+                    cap,
+                    SEAT_TTL,
+                )
                 .map_err(|e| warn_no_shared_cap(&e.to_string()))
                 .ok()
         });
@@ -623,7 +627,14 @@ mod tests {
     ) -> Response {
         let scope = agent.tenant_binding().namespace();
         let slot = StreamSlot::acquire(&scope, agent.agent_id.get(), NO_CAP).unwrap();
-        agent_sse(live, agent, token, recheck, (slot, ClusterSeat::none()), Shutdown::default())
+        agent_sse(
+            live,
+            agent,
+            token,
+            recheck,
+            (slot, ClusterSeat::none()),
+            Shutdown::default(),
+        )
     }
 
     /// Past either cap a stream is refused; a closed stream frees its place.
@@ -662,7 +673,7 @@ mod tests {
         let caps = StreamCaps {
             per_agent: 1,
             per_tenant: 0,
-        per_agent_cluster: 0,
+            per_agent_cluster: 0,
         };
         let scope = agent.tenant_binding().namespace();
         let held = StreamSlot::acquire(&scope, agent.agent_id.get(), caps).unwrap();
@@ -686,7 +697,8 @@ mod tests {
         other_agent.agent_id = crate::core::AgentId::new(i64::MAX - 444);
         let mut other_tenant = agent.clone();
         other_tenant.org_id += 1;
-        let shared: BoxedCache = std::sync::Arc::new(crate::cache::testing::SharedMemory::default());
+        let shared: BoxedCache =
+            std::sync::Arc::new(crate::cache::testing::SharedMemory::default());
         let down: BoxedCache = std::sync::Arc::new(crate::cache::testing::Down);
         let mut late = with_test_shared(Some(down), async {
             let mut one = ClusterSeat::of(&agent, 1);
@@ -729,21 +741,35 @@ mod tests {
     async fn an_open_stream_is_counted_again() {
         use crate::cache::{with_test_shared, BoxedCache};
         let (pool, agent, _, _) = world(jwt(), false).await;
-        let shared: BoxedCache = std::sync::Arc::new(crate::cache::testing::SharedMemory::default());
+        let shared: BoxedCache =
+            std::sync::Arc::new(crate::cache::testing::SharedMemory::default());
         with_test_shared(Some(shared), async {
             // Opened while the cache was down: no permit yet.
             let open = |pool: crate::sql::Pool| {
                 let scope = agent.tenant_binding().namespace();
                 let slot = StreamSlot::acquire(&scope, agent.agent_id.get(), NO_CAP).unwrap();
-                let live = Liveness { pool, registry: None };
+                let live = Liveness {
+                    pool,
+                    registry: None,
+                };
                 let seat = ClusterSeat::of(&agent, 1);
                 let every = Duration::from_millis(50);
-                drain(agent_sse(live, agent.clone(), None, every, (slot, seat), Shutdown::default()))
+                drain(agent_sse(
+                    live,
+                    agent.clone(),
+                    None,
+                    every,
+                    (slot, seat),
+                    Shutdown::default(),
+                ))
             };
             let first = open(pool.clone());
             tokio::time::sleep(Duration::from_millis(500)).await;
             assert!(!first.is_finished());
-            assert!(!ClusterSeat::of(&agent, 1).hold().await, "the open stream is not counted");
+            assert!(
+                !ClusterSeat::of(&agent, 1).hold().await,
+                "the open stream is not counted"
+            );
             let second = open(pool.clone());
             tokio::time::timeout(Duration::from_secs(5), second)
                 .await

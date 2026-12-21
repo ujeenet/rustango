@@ -976,8 +976,7 @@ mod tests {
         use crate::cache::{BoxedCache, CacheScope};
         use axum::response::sse::{Event, Sse};
         use futures_util::StreamExt as _;
-        let cache: BoxedCache =
-            std::sync::Arc::new(crate::cache::testing::SharedMemory::default());
+        let cache: BoxedCache = std::sync::Arc::new(crate::cache::testing::SharedMemory::default());
         let ttl = std::time::Duration::from_secs(90);
         let one = std::num::NonZeroU32::MIN;
         let seats = CacheScope::global(cache).semaphore("s", one, ttl).unwrap();
@@ -1002,7 +1001,10 @@ mod tests {
         assert!(seats.try_acquire().await.is_err(), "the stream holds it");
         stop.send(()).unwrap();
         server.await.unwrap().unwrap();
-        assert!(seats.try_acquire().await.is_ok(), "still held after the server");
+        assert!(
+            seats.try_acquire().await.is_ok(),
+            "still held after the server"
+        );
         drop(client);
     }
 

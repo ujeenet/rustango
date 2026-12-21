@@ -264,8 +264,7 @@ impl AdminViewCtx {
     #[cfg(feature = "jobs-postgres")]
     #[must_use]
     pub fn may_view_jobs(&self) -> bool {
-        self.state
-            .jobs_may(crate::jobs::admin_ops::JobsPerm::View)
+        self.state.jobs_may(crate::jobs::admin_ops::JobsPerm::View)
     }
 
     /// `path` under this admin's mount, such as `/blog_post/stats`.

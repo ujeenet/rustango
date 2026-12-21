@@ -330,7 +330,11 @@ impl EndedRun {
             ("queue_name", text(&run.queue)),
             (
                 "source",
-                text(&run.source.as_deref().map(|s| clip_chars(s, SOURCE_MAX_CHARS))),
+                text(
+                    &run.source
+                        .as_deref()
+                        .map(|s| clip_chars(s, SOURCE_MAX_CHARS)),
+                ),
             ),
             (
                 "outcome",
@@ -433,7 +437,9 @@ async fn change_only(pool: &Pool, change: &[Change]) -> Result<bool, ExecError> 
         let changed = crate::sql::raw_execute_pool(&one.sql, one.binds.clone(), pool).await?;
         return Ok(changed > 0);
     }
-    in_one_transaction(pool, change, None).await.map_err(|e| e.0)
+    in_one_transaction(pool, change, None)
+        .await
+        .map_err(|e| e.0)
 }
 
 /// The change and its history row, both or none.
@@ -780,7 +786,10 @@ async fn purge(
     let mut from: Option<DateTime<Utc>> = None;
     loop {
         let mut binds = vec![SqlValue::DateTime(cutoff)];
-        let mut sql = format!("SELECT id, {at} FROM {table} WHERE {at} <= {}", d.placeholder(1));
+        let mut sql = format!(
+            "SELECT id, {at} FROM {table} WHERE {at} <= {}",
+            d.placeholder(1)
+        );
         if let Some(outcome) = old.outcome {
             binds.push(SqlValue::String(outcome.as_str().to_owned()));
             sql.push_str(&format!(" AND outcome = {}", d.placeholder(binds.len())));
@@ -793,8 +802,7 @@ async fn purge(
         sql.push_str(&old.queue.and(&d.placeholder(binds.len() + 1)));
         binds.extend(old.queue.name().map(|n| SqlValue::String(n.to_owned())));
         sql.push_str(&format!(" ORDER BY {at} LIMIT {BATCH}"));
-        let rows: Vec<(i64, DateTime<Utc>)> =
-            crate::sql::raw_query_pool(&sql, binds, pool).await?;
+        let rows: Vec<(i64, DateTime<Utc>)> = crate::sql::raw_query_pool(&sql, binds, pool).await?;
         let Some(last) = rows.last() else {
             return Ok(done);
         };

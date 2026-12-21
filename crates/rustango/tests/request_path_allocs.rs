@@ -342,7 +342,12 @@ fn the_tenancy_stack_allocation_budget() {
 
 /// A cached tenant pool costs a request a few KB: the paths that build one
 /// are boxed, not part of the extractor's future.
-#[cfg(all(feature = "tenancy", feature = "manage", feature = "config", feature = "sqlite"))]
+#[cfg(all(
+    feature = "tenancy",
+    feature = "manage",
+    feature = "config",
+    feature = "sqlite"
+))]
 #[test]
 fn a_cached_tenant_pool_is_cheap_to_extract() {
     use rustango::core::tenant::{BackendKind, Org};

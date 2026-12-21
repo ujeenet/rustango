@@ -2370,7 +2370,9 @@ pub(crate) async fn probe(
 
 /// Whether `rustango_jobs` has the start by now, whatever the shape says.
 pub(super) async fn has_start(pool: &Pool) -> Result<bool, JobError> {
-    Ok(own_table(pool, "rustango_jobs").await?.contains_key("started_at"))
+    Ok(own_table(pool, "rustango_jobs")
+        .await?
+        .contains_key("started_at"))
 }
 
 /// Unlock `worker`'s rows on `pool` locked longer than `older_than`.
@@ -2595,8 +2597,7 @@ async fn read_held(
         "SELECT id, attempt, CAST({recorded} AS {}) FROM rustango_jobs WHERE {filter}",
         int.unwrap_or("BIGINT")
     );
-    let rows: Vec<(i64, i32, i64)> =
-        crate::sql::raw_query_pool(&sql, binds.clone(), pool).await?;
+    let rows: Vec<(i64, i32, i64)> = crate::sql::raw_query_pool(&sql, binds.clone(), pool).await?;
     let mut runs = std::collections::HashMap::new();
     if rows.iter().any(|r| r.2 != 0) {
         match read_recorded(pool, filter, binds, columns, tenant).await {
@@ -2692,9 +2693,11 @@ async fn sweep_loop(
                 .map(|queue| (queue, columns.lease()))
                 .map_err(|e| JobError::Queue(e.to_owned()))
         }) {
-            Ok((queue, columns)) => reclaim_in(&pool, older_than, queue, false, (&shape, columns), None)
-                .await
-                .map_err(|e| e.to_string()),
+            Ok((queue, columns)) => {
+                reclaim_in(&pool, older_than, queue, false, (&shape, columns), None)
+                    .await
+                    .map_err(|e| e.to_string())
+            }
             Err(e) => Err(e.to_string()),
         };
         match swept {
@@ -3003,9 +3006,7 @@ async fn pick_postgres(
     };
     let limits = limit_and(claim, &full, dialect, keys_at);
     let q = queue.and("$3");
-    let start = take
-        .stamp
-        .set(dialect, &db_now, keys_at + 2 * full.len());
+    let start = take.stamp.set(dialect, &db_now, keys_at + 2 * full.len());
     let limited = if fold {
         format!(
             "EXISTS (SELECT 1 FROM rustango_jobs WHERE locked_at IS NULL \
@@ -3386,7 +3387,10 @@ async fn run_one(
     if super::attempts_spent(runs.saturating_sub(1), max_attempts) {
         let msg = "no attempts left: an earlier run stopped without finishing";
         // No row: the run that stopped is in the history as lost.
-        let end = DeadEnd { error: msg, row: None };
+        let end = DeadEnd {
+            error: msg,
+            row: None,
+        };
         handle_dead_letter(pool, dead_letter, worker, &job, &entry, end, tenant).await;
         return;
     }
@@ -3632,13 +3636,7 @@ async fn release_lost(
         );
         let binds = vec![SqlValue::I64(row.id), me()];
         let lost = row.lost("the worker was stopped before this run finished");
-        end_run(
-            pool,
-            &worker.shape,
-            &[Change { sql, binds }],
-            lost.as_ref(),
-        )
-        .await?;
+        end_run(pool, &worker.shape, &[Change { sql, binds }], lost.as_ref()).await?;
     }
     Ok(())
 }

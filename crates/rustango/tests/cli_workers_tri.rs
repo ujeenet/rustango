@@ -731,7 +731,10 @@ async fn registry_events<DB: rustango::tenancy::TenantDb>(
     let mut run = Run::start(tt.registry_url(), "tenancy_events", out, None);
     assert_eq!(run.exit().await.code(), Some(3), "{}", run.stderr());
     let err = run.stderr();
-    assert!(err.contains("`rustango_events` in the tenant registry"), "{err}");
+    assert!(
+        err.contains("`rustango_events` in the tenant registry"),
+        "{err}"
+    );
 }
 
 #[cfg(any(feature = "sqlite", feature = "tenancy"))]
@@ -962,7 +965,11 @@ async fn tenancy_wait(backend: rustango::testkit::matrix::Backend, name: &str) {
         !snapshot(&tenant).await.iter().any(|l| l.contains("cw_t")),
         "the workers migrated the tenant"
     );
-    assert_eq!(run.log(), "", "the workers or the tenant task ran too early");
+    assert_eq!(
+        run.log(),
+        "",
+        "the workers or the tenant task ran too early"
+    );
     let mut second = apply(&registry_url);
     assert_eq!(second.exit().await.code(), Some(0), "{}", second.stderr());
     // Once the fleet is current, the workers start and run a tenant job.

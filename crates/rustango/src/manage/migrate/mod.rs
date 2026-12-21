@@ -343,7 +343,10 @@ async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
             crate::http::sse::ensure_events_table(pool)
                 .await
                 .map_err(|e| MigrateError::Validation(format!("createeventstable: {e}")))?;
-            writeln!(writer, "createeventstable: ensured table rustango_events exists")?;
+            writeln!(
+                writer,
+                "createeventstable: ensured table rustango_events exists"
+            )?;
             Ok(())
         }
         #[cfg(not(feature = "sse"))]

@@ -534,8 +534,7 @@ mod tests {
     #[tokio::test]
     async fn one_poller_for_every_bus_of_a_table() {
         let pool = pool().await;
-        let bus =
-            |name: &str| ClusterEventBus::<i64, String>::table(&pool, channel(name)).unwrap();
+        let bus = |name: &str| ClusterEventBus::<i64, String>::table(&pool, channel(name)).unwrap();
         let buses: Vec<_> = (0..10).map(|n| bus(&format!("c{n}"))).collect();
         let _subs: Vec<_> = buses.iter().map(|b| b.subscribe(1)).collect();
         let pollers: std::collections::HashSet<_> = buses

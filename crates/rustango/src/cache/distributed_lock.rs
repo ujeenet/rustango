@@ -335,7 +335,9 @@ impl Drop for ReleaseOnDrop {
             let own = RELEASES.try_with(ReleaseRegistry::clone).ok();
             #[cfg(not(feature = "scheduler"))]
             let own: Option<ReleaseRegistry> = None;
-            own.as_ref().unwrap_or(ReleaseRegistry::process()).push(task);
+            own.as_ref()
+                .unwrap_or(ReleaseRegistry::process())
+                .push(task);
         }
     }
 }

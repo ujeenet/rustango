@@ -1984,7 +1984,11 @@ impl<DB: TenantDb> Turn<DB> {
             }
             let slot = self.clean_slots.try_acquire().ok();
             // Another turn of this tenant finds it taken.
-            let wait = if slot.is_some() { pace.every } else { pace.again };
+            let wait = if slot.is_some() {
+                pace.every
+            } else {
+                pace.again
+            };
             due.insert(id, (later(wait), turns));
             slot.map(|slot| (slot, turns))
         };

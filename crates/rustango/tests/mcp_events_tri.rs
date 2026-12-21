@@ -137,18 +137,26 @@ async fn changes_reach_the_agents_stream<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let mut theirs = open(tt, Side::B, &b.token).await;
     let all = ["tools", "prompts", "resources"];
 
-    grant_skill(&a.pool, &a.tenant, "bot", "reader").await.unwrap();
+    grant_skill(&a.pool, &a.tenant, "bot", "reader")
+        .await
+        .unwrap();
     assert_eq!(heard(&mut mine, 2500).await, all);
     assert_eq!(events(&a.pool).await, 1, "one row per change");
     // Granted already: no change, no event.
-    grant_skill(&a.pool, &a.tenant, "bot", "reader").await.unwrap();
+    grant_skill(&a.pool, &a.tenant, "bot", "reader")
+        .await
+        .unwrap();
     assert_eq!(events(&a.pool).await, 1);
 
     let b_tool = ["b".to_owned()];
-    add_skill_tools(&a.pool, &a.tenant, "reader", &b_tool).await.unwrap();
+    add_skill_tools(&a.pool, &a.tenant, "reader", &b_tool)
+        .await
+        .unwrap();
     assert_eq!(heard(&mut mine, 2500).await, ["tools"]);
 
-    revoke_skill(&a.pool, &a.tenant, "bot", "reader").await.unwrap();
+    revoke_skill(&a.pool, &a.tenant, "bot", "reader")
+        .await
+        .unwrap();
     assert_eq!(heard(&mut mine, 2500).await, all);
 
     assert_eq!(heard(&mut theirs, 100).await, Vec::<String>::new());
@@ -175,7 +183,9 @@ async fn a_grant_is_for_its_agent_only<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let a = world(tt, Side::A).await;
     let other = create_agent(&a.pool, "other").await.unwrap().token;
     let mut others = open(tt, Side::A, &other).await;
-    grant_skill(&a.pool, &a.tenant, "bot", "reader").await.unwrap();
+    grant_skill(&a.pool, &a.tenant, "bot", "reader")
+        .await
+        .unwrap();
     assert_eq!(heard(&mut others, 2500).await, Vec::<String>::new());
 }
 

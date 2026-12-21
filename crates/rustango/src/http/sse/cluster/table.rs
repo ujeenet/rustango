@@ -119,7 +119,9 @@ impl Link {
     /// Whether this table's poller runs now.
     #[cfg(all(test, feature = "sqlite"))]
     pub(super) fn polling(&self) -> bool {
-        lock(&self.poller.task).as_ref().is_some_and(|t| !t.is_finished())
+        lock(&self.poller.task)
+            .as_ref()
+            .is_some_and(|t| !t.is_finished())
     }
 
     #[cfg(all(test, feature = "sqlite"))]
@@ -137,7 +139,14 @@ impl Link {
     }
 
     /// The MAC over version, scope, channel, id, time and payload.
-    fn mac(&self, key: &SessionSecret, wire: &str, id: i64, at: DateTime<Utc>, payload: &str) -> String {
+    fn mac(
+        &self,
+        key: &SessionSecret,
+        wire: &str,
+        id: i64,
+        at: DateTime<Utc>,
+        payload: &str,
+    ) -> String {
         let msg = format!(
             "{}\0{wire}\0{id}\0{}\0{payload}",
             self.scope,
@@ -783,12 +792,16 @@ mod tests {
     #[cfg(feature = "sqlite")]
     async fn add(pool: &Pool, ids: impl Iterator<Item = i64>) {
         let now = pool.dialect().utc_now_sql();
-        let rows: Vec<String> = ids.map(|id| format!("({id}, 'c', '', 'x', {now})")).collect();
+        let rows: Vec<String> = ids
+            .map(|id| format!("({id}, 'c', '', 'x', {now})"))
+            .collect();
         let sql = format!(
             "INSERT INTO {TABLE} (id, channel, payload, mac, created_at) VALUES {}",
             rows.join(", ")
         );
-        crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await.expect("insert");
+        crate::sql::raw_execute_pool(&sql, Vec::new(), pool)
+            .await
+            .expect("insert");
     }
 
     /// A skip ahead keeps the gaps it had, notes the new ones near the top

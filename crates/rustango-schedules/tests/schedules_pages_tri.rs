@@ -20,14 +20,14 @@ use rustango::admin::access::ConsoleAccess;
 use rustango::admin::staff::{AdminRole, AdminRolePermission, AdminUserRole};
 use rustango::admin::AdminUser;
 use rustango::auth::signed_cookie::SessionSecret;
-use rustango::jobs::{HistoryMode, RunHistory, DatabaseJobQueue, Job, JobError, JobQueue as _, JobRegistry as _};
+use rustango::jobs::{
+    DatabaseJobQueue, HistoryMode, Job, JobError, JobQueue as _, JobRegistry as _, RunHistory,
+};
 use rustango::orm::audit::{self, AuditEntry, AuditFilter};
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::testkit::matrix::{drop_table, fresh_table};
 use rustango::tri_dialect_test;
-use rustango_schedules::{
-    ClockRow, Draft, Home, Schedule, ScheduleRow, ScheduleRun, Schedules,
-};
+use rustango_schedules::{ClockRow, Draft, Home, Schedule, ScheduleRow, ScheduleRun, Schedules};
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt as _;
 
@@ -601,7 +601,10 @@ async fn an_old_try_is_not_the_end(pool: &Pool) {
     run_sql(pool, "UPDATE rustango_job_runs SET outcome = 'retry'").await;
     let shown = page().await;
     assert_eq!(results(&shown), ["Ended, result not recorded"], "{shown}");
-    assert!(!shown.contains("refused marker") && shown.contains(TIMES), "{shown}");
+    assert!(
+        !shown.contains("refused marker") && shown.contains(TIMES),
+        "{shown}"
+    );
 
     // The next job runs its second try after that first one.
     run(1).await;

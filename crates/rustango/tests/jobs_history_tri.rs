@@ -76,13 +76,25 @@ macro_rules! job {
 
 job!(Plain, "history:plain", const MAX_ATTEMPTS: u32 = 3;);
 job!(OneTry, "history:one_try", const MAX_ATTEMPTS: u32 = 1;);
-job!(Quiet, "history:quiet", const HISTORY: HistoryMode = HistoryMode::FailuresOnly;);
-job!(Hidden, "history:hidden", const HISTORY: HistoryMode = HistoryMode::Never;);
-job!(Sealed, "history:sealed", const PAYLOAD: PayloadCodec = PayloadCodec::Sealed;);
+job!(
+    Quiet,
+    "history:quiet",
+    const HISTORY: HistoryMode = HistoryMode::FailuresOnly;
+);
+job!(
+    Hidden,
+    "history:hidden",
+    const HISTORY: HistoryMode = HistoryMode::Never;
+);
+job!(
+    Sealed,
+    "history:sealed",
+    const PAYLOAD: PayloadCodec = PayloadCodec::Sealed;
+);
 job!(
     SealedOpen,
     "history:sealed_open",
-    const PAYLOAD: PayloadCodec = PayloadCodec::Sealed;
+    const PAYLOAD: PayloadCodec = PayloadCodec::Sealed;,
     const HISTORY_ERRORS: bool = true;
 );
 
@@ -139,18 +151,19 @@ async fn rows(pool: &Pool) -> Vec<Row> {
     let got: Vec<Cells> = rustango::sql::raw_query_pool(sql, vec![], pool)
         .await
         .expect("history rows");
-    let row = |(job, attempt, name, outcome, due_at, started_at, finished_at, us, error, worker)| Row {
-        job,
-        attempt,
-        name,
-        outcome,
-        due_at,
-        started_at,
-        finished_at,
-        us,
-        error,
-        worker,
-    };
+    let row =
+        |(job, attempt, name, outcome, due_at, started_at, finished_at, us, error, worker)| Row {
+            job,
+            attempt,
+            name,
+            outcome,
+            due_at,
+            started_at,
+            finished_at,
+            us,
+            error,
+            worker,
+        };
     got.into_iter().map(row).collect()
 }
 
@@ -550,7 +563,11 @@ async fn a_locked_history_holds_no_job(pool: &Pool) {
     let second = "rustango_jobs WHERE attempt = 2 AND locked_by IS NOT NULL";
     wait_count(pool, second, 1).await;
     lock.free().await;
-    assert_eq!(count(pool, second).await, 1, "a late write ended the next run");
+    assert_eq!(
+        count(pool, second).await,
+        1,
+        "a late write ended the next run"
+    );
     wait_count(pool, "rustango_jobs", 0).await;
     q.shutdown().await;
     assert_eq!(TURNS.load(Ordering::SeqCst), 2);
@@ -611,7 +628,11 @@ async fn a_late_commit_is_the_ending(pool: &Pool) {
     // Stopped first, or it runs the freed job again.
     old.shutdown().await;
     let freed = DatabaseJobQueue::reclaim_stuck_jobs(pool, Duration::ZERO).await;
-    assert_eq!(freed.unwrap(), 1, "its own commit was taken for a lost lease");
+    assert_eq!(
+        freed.unwrap(),
+        1,
+        "its own commit was taken for a lost lease"
+    );
     let got = rows(pool).await;
     assert_eq!(outcomes(&got), ["lost"], "{got:#?}");
 }
@@ -648,9 +669,10 @@ async fn an_unreadable_row_is_reclaimed(pool: &Pool) {
 async fn a_table_that_appears_is_used(pool: &Pool) {
     drop_runs(pool).await;
     let ms = Duration::from_millis;
-    let q = bare(pool)
-        .run_history(RunHistory::new())
-        .clean_up_pace([ms(50), ms(50), ms(500), ms(50)]);
+    let q =
+        bare(pool)
+            .run_history(RunHistory::new())
+            .clean_up_pace([ms(50), ms(50), ms(500), ms(50)]);
     register(&q).await;
     q.start().await;
     q.dispatch(&Plain(Do::Succeed)).await.unwrap();
@@ -668,9 +690,12 @@ async fn a_table_and_column_that_appear_are_used(pool: &Pool) {
             drop_runs(pool).await;
         }
         exec(pool, "ALTER TABLE rustango_jobs DROP COLUMN started_at").await;
-        let q = bare(pool)
-            .run_history(RunHistory::new())
-            .clean_up_pace([ms(50), ms(50), ms(500), ms(50)]);
+        let q = bare(pool).run_history(RunHistory::new()).clean_up_pace([
+            ms(50),
+            ms(50),
+            ms(500),
+            ms(50),
+        ]);
         register(&q).await;
         q.start().await;
         q.dispatch(&Plain(Do::Succeed)).await.unwrap();
@@ -693,7 +718,11 @@ async fn a_failed_clean_up_is_tried_again_soon(pool: &Pool) {
     drain(&q, pool).await;
     assert_eq!(count(pool, "rustango_jobs_failed").await, 1);
     drop_runs(pool).await;
-    exec(pool, "CREATE TABLE rustango_job_runs (id INTEGER PRIMARY KEY)").await;
+    exec(
+        pool,
+        "CREATE TABLE rustango_job_runs (id INTEGER PRIMARY KEY)",
+    )
+    .await;
     let q = bare(pool)
         .run_history(RunHistory::new())
         .purge_failed_after(Duration::ZERO)
@@ -885,7 +914,10 @@ async fn off_sends_the_same_statements(pool: &Pool) {
     drop_runs(pool).await;
     exec(pool, "ALTER TABLE rustango_jobs DROP COLUMN started_at").await;
     let before = statements_of(pool, q()).await;
-    println!("{}: off {off:?}, on {on:?}, before {before:?}", pool.dialect().name());
+    println!(
+        "{}: off {off:?}, on {on:?}, before {before:?}",
+        pool.dialect().name()
+    );
     assert!(off.0 >= 42, "the statements were not counted: {off:?}");
     assert_eq!(off, before);
     assert_eq!(off.1, 0, "the history's table was named");
@@ -907,9 +939,8 @@ async fn old_runs(pool: &Pool, queue: Option<&str>, outcome: &str, age: Duration
         let values: Vec<String> = chunk
             .iter()
             .map(|_| {
-                let queue = queue.map_or("NULL".to_owned(), |q| {
-                    bind(SqlValue::String(q.to_owned()))
-                });
+                let queue =
+                    queue.map_or("NULL".to_owned(), |q| bind(SqlValue::String(q.to_owned())));
                 let outcome = bind(SqlValue::String(outcome.to_owned()));
                 let started = bind(SqlValue::DateTime(at));
                 let finished = bind(SqlValue::DateTime(at));
@@ -995,7 +1026,9 @@ async fn a_queue_deletes_only_its_own_old_rows(pool: &Pool) {
     assert_eq!(count(pool, "rustango_jobs_failed").await, 1);
 
     dead(DAY).await;
-    let asked = fast(bare(pool)).queue_name("mail").purge_failed_after(90 * DAY);
+    let asked = fast(bare(pool))
+        .queue_name("mail")
+        .purge_failed_after(90 * DAY);
     asked.start().await;
     wait_count(pool, "rustango_jobs_failed", 1).await;
     asked.shutdown().await;
@@ -1083,7 +1116,9 @@ async fn runs_are_filtered_and_paged(pool: &Pool) {
     // The id's time counts: a recreated table reuses row ids.
     let reused = JobId::from(format!("{}-7", good.as_str().split('-').next().unwrap()));
     assert!(runs(RunFilter::new().job(&reused)).await.runs.is_empty());
-    let failed = runs(RunFilter::new().outcome(RunOutcome::Failed)).await.runs;
+    let failed = runs(RunFilter::new().outcome(RunOutcome::Failed))
+        .await
+        .runs;
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0].name, "history:one_try");
     assert_eq!(

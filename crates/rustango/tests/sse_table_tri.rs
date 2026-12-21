@@ -46,7 +46,11 @@ async fn fill(pool: &Pool, n: usize, ago: u32) {
     let at = pool.dialect().utc_now_plus_secs_sql(&format!("-{ago}"));
     let row = format!("('nobody', '{{}}', 'x', {at})");
     let rows = vec![row; n].join(", ");
-    run(pool, &format!("INSERT INTO rustango_events (channel, payload, mac, created_at) VALUES {rows}")).await;
+    run(
+        pool,
+        &format!("INSERT INTO rustango_events (channel, payload, mac, created_at) VALUES {rows}"),
+    )
+    .await;
 }
 
 /// Wait until the table holds `n` rows; the rows left after `secs`.
@@ -111,7 +115,10 @@ async fn a_late_commit_is_still_delivered<DB: TenantDb>(tt: &TwoTenants<DB>) {
         tokio::spawn(async move {
             let r: Result<(), ExecError> = atomic(&pool, |_tx| {
                 Box::pin(async move {
-                    early.publish(&1, &"first".to_owned()).await.expect("publish A");
+                    early
+                        .publish(&1, &"first".to_owned())
+                        .await
+                        .expect("publish A");
                     started.notify_one();
                     release.notified().await;
                     Ok(())
@@ -129,7 +136,11 @@ async fn a_late_commit_is_still_delivered<DB: TenantDb>(tt: &TwoTenants<DB>) {
     tokio::time::sleep(Duration::from_millis(1500)).await;
     release.notify_one();
     block.await.unwrap();
-    assert_eq!(next(&mut sub, 5).await, event("first"), "a late commit was lost");
+    assert_eq!(
+        next(&mut sub, 5).await,
+        event("first"),
+        "a late commit was lost"
+    );
 }
 
 /// Another app's bus and a row with a bad MAC on the right channel get
@@ -158,7 +169,11 @@ async fn other_apps_and_forged_rows_get_nothing<DB: TenantDb>(tt: &TwoTenants<DB
         .await
         .unwrap();
     mine.publish(&3, &"real".to_owned()).await.unwrap();
-    assert_eq!(next(&mut sub, 5).await, event("real"), "a forged row came first");
+    assert_eq!(
+        next(&mut sub, 5).await,
+        event("real"),
+        "a forged row came first"
+    );
     assert_eq!(next(&mut other, 3).await, None, "another app got it");
 }
 
@@ -182,7 +197,10 @@ async fn a_rollback_sends_nothing<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let inner = bus.clone();
     let r: Result<(), ExecError> = atomic(&pool, |_tx| {
         Box::pin(async move {
-            inner.publish(&5, &"undone".to_owned()).await.expect("publish");
+            inner
+                .publish(&5, &"undone".to_owned())
+                .await
+                .expect("publish");
             Err(ExecError::Driver(rustango::sql::sqlx::Error::RowNotFound))
         })
     })
@@ -258,7 +276,10 @@ async fn an_unsigned_row_is_asked_for_again<DB: TenantDb>(tt: &TwoTenants<DB>) {
     let out = Arc::clone(&mac);
     let r: Result<(), ExecError> = atomic(&pool, |_tx| {
         Box::pin(async move {
-            inner.publish(&1, &"signed late".to_owned()).await.expect("publish");
+            inner
+                .publish(&1, &"signed late".to_owned())
+                .await
+                .expect("publish");
             let sql = "SELECT mac FROM rustango_events";
             let rows: Vec<(String,)> = raw_query_pool(sql, vec![], &own).await.unwrap();
             *out.lock().unwrap() = rows[0].0.clone();

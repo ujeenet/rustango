@@ -8,12 +8,12 @@
 
 use std::time::{Duration, Instant};
 
-use rustango::orm::audit::{with_tenant_source, AuditSource};
 use rustango::core::SqlValue;
 use rustango::jobs::{
     DatabaseJobQueue, Dispatch, Job, JobError, JobRegistry, JobSink, RunFilter, RunHistory,
     TenantJobs,
 };
+use rustango::orm::audit::{with_tenant_source, AuditSource};
 use rustango::sql::Pool;
 use rustango::tenancy::TenantDb;
 use rustango::testkit::two_tenants::{Side, TwoTenants};

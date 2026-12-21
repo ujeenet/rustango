@@ -69,9 +69,10 @@ async fn a_publish_in_a_block_waits_for_the_commit() {
         eprintln!("DATABASE_URL not set — skipping");
         return;
     };
-    let bus: PgEventBus<i64, String> = PgEventBus::connect_postgres(&pool, on(&channel(), &secret()))
-        .await
-        .unwrap();
+    let bus: PgEventBus<i64, String> =
+        PgEventBus::connect_postgres(&pool, on(&channel(), &secret()))
+            .await
+            .unwrap();
     let mut sub = bus.subscribe(1);
     let b = bus.clone();
     let rolled: Result<(), _> = rustango::sql::atomic(&pool, move |_tx| {
@@ -159,9 +160,10 @@ async fn an_oversized_event_is_refused() {
         eprintln!("DATABASE_URL not set — skipping");
         return;
     };
-    let bus: PgEventBus<i64, String> = PgEventBus::connect_postgres(&pool, on(&channel(), &secret()))
-        .await
-        .unwrap();
+    let bus: PgEventBus<i64, String> =
+        PgEventBus::connect_postgres(&pool, on(&channel(), &secret()))
+            .await
+            .unwrap();
     let err = bus.publish(&1, &"x".repeat(9000)).await.unwrap_err();
     assert!(
         matches!(err, rustango::http::sse::BusError::TooLarge(_)),

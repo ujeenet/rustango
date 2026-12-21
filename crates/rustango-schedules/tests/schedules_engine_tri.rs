@@ -612,7 +612,10 @@ async fn a_run_leads_to_its_jobs_times(pool: &Pool) {
     let job = JobId::from(got[0].job_id.clone().unwrap());
     let last = DatabaseJobQueue::last_runs(pool, &[job.clone()]).await;
     let run = &last.unwrap()[&job];
-    assert_eq!((run.outcome, run.name.as_str()), (RunOutcome::Ok, Chain::NAME));
+    assert_eq!(
+        (run.outcome, run.name.as_str()),
+        (RunOutcome::Ok, Chain::NAME)
+    );
     assert!(run.started_at <= run.finished_at);
     // The clock ran too, and well: that is not worth a row.
     let clocks = RunFilter::new().job_type(CLOCK);

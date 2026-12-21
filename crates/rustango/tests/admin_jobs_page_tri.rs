@@ -428,7 +428,10 @@ async fn the_history_shows_what_ran(pool: &Pool) {
     let loud = loud.id().as_str().to_owned();
     let app = app(pool);
     let empty = get(&app, &format!("{PAGE}?state=history")).await.body;
-    assert!(empty.contains("No runs") && empty.contains("run_history("), "{empty}");
+    assert!(
+        empty.contains("No runs") && empty.contains("run_history("),
+        "{empty}"
+    );
     q.start().await;
     let end = Instant::now() + Duration::from_secs(10);
     while count(pool, "rustango_job_runs", "").await < 3 {
@@ -439,14 +442,28 @@ async fn the_history_shows_what_ran(pool: &Pool) {
 
     let all = get(&app, &format!("{PAGE}?state=history")).await;
     assert_eq!(all.status, StatusCode::OK, "{}", all.body);
-    for word in [&done, &loud, "Failed, tries left", "By type", "3 runs", "No waiting job is overdue"] {
+    for word in [
+        &done,
+        &loud,
+        "Failed, tries left",
+        "By type",
+        "3 runs",
+        "No waiting job is overdue",
+    ] {
         assert!(all.body.contains(word), "no {word}: {}", all.body);
     }
     assert!(!all.body.contains("<b>loud"), "an error is not escaped");
-    let failed = get(&app, &format!("{PAGE}?state=history&result=failed")).await.body;
+    let failed = get(&app, &format!("{PAGE}?state=history&result=failed"))
+        .await
+        .body;
     assert!(failed.contains("1 matching run."), "{failed}");
-    assert!(failed.contains(&loud) && !failed.contains(&done), "{failed}");
-    let typed = get(&app, &format!("{PAGE}?state=history&type=ajp:mail")).await.body;
+    assert!(
+        failed.contains(&loud) && !failed.contains(&done),
+        "{failed}"
+    );
+    let typed = get(&app, &format!("{PAGE}?state=history&type=ajp:mail"))
+        .await
+        .body;
     assert!(typed.contains(&done) && !typed.contains(&loud), "{typed}");
 
     let page = get(&app, &format!("{PAGE}/{done}")).await;
@@ -467,7 +484,10 @@ async fn the_history_shows_what_ran(pool: &Pool) {
     let page = get(&app, &format!("{PAGE}/{loud}")).await.body;
     assert!(page.contains("This job is gone"), "{page}");
     assert_eq!(page.matches("data-label=\"Result\"").count(), 2, "{page}");
-    assert!(!page.contains("loud&lt;") && !page.contains(" cause"), "{page}");
+    assert!(
+        !page.contains("loud&lt;") && !page.contains(" cause"),
+        "{page}"
+    );
     assert_eq!(
         count(pool, "rustango_job_runs", " WHERE error IS NOT NULL").await,
         0
@@ -485,7 +505,11 @@ async fn walk(app: &Router, uri: &str) -> Vec<String> {
     for _ in 0..20 {
         let body = get(app, &uri).await.body.replace("&#x2F;", "/");
         let links = body.split(r#"<td data-label="Job"><a class="mono" href=""#);
-        seen.extend(links.skip(1).map(|l| l.split('"').next().unwrap().to_owned()));
+        seen.extend(
+            links
+                .skip(1)
+                .map(|l| l.split('"').next().unwrap().to_owned()),
+        );
         let Some(next) = body.split(r#"rel="next" href=""#).nth(1) else {
             return seen;
         };
@@ -537,10 +561,7 @@ async fn the_history_pages_lose_no_run(pool: &Pool) {
 async fn a_start_and_an_overdue_job_show(pool: &Pool) {
     let r = waiting(pool, "r@example.com").await;
     hold(pool, &r).await;
-    let sql = format!(
-        "UPDATE rustango_jobs SET started_at = {}",
-        ph(pool, 1)
-    );
+    let sql = format!("UPDATE rustango_jobs SET started_at = {}", ph(pool, 1));
     exec(pool, &sql, vec![SqlValue::DateTime(created(0))]).await;
     waiting(pool, "w@example.com").await;
     let sql = format!(
@@ -552,7 +573,10 @@ async fn a_start_and_an_overdue_job_show(pool: &Pool) {
     let app = app(pool);
     for uri in [format!("{PAGE}?state=running"), format!("{PAGE}/{r}")] {
         let body = get(&app, &uri).await.body;
-        assert!(body.contains("Last seen") && body.contains("Started"), "{body}");
+        assert!(
+            body.contains("Last seen") && body.contains("Started"),
+            "{body}"
+        );
         let start = created(0).format("%Y-%m-%d %H:%M:%S UTC").to_string();
         assert!(body.contains(&start), "{body}");
     }
@@ -561,7 +585,10 @@ async fn a_start_and_an_overdue_job_show(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, "rustango_job_runs").await;
     let older = get(&app, &format!("{PAGE}?state=history")).await;
     assert_eq!(older.status, StatusCode::OK);
-    assert!(!older.body.contains("state=history"), "a tab without a table");
+    assert!(
+        !older.body.contains("state=history"),
+        "a tab without a table"
+    );
 }
 
 /// Every action: no codename 403, read-only 403, garbage or wrong time 404.
@@ -750,7 +777,12 @@ async fn a_job_without_a_limit_shows_none(pool: &Pool) {
     let app = app(pool);
     let one = get(&app, &format!("{PAGE}/{id}")).await.body;
     assert!(one.contains("0 of 3"), "{one}");
-    exec(pool, "UPDATE rustango_jobs SET max_attempts = 2147483647", vec![]).await;
+    exec(
+        pool,
+        "UPDATE rustango_jobs SET max_attempts = 2147483647",
+        vec![],
+    )
+    .await;
     for path in [format!("{PAGE}/{id}"), format!("{PAGE}?state=waiting")] {
         let r = get(&app, &path).await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.body);

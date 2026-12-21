@@ -52,8 +52,7 @@ struct Installed {
     keys: OnceLock<Keys>,
 }
 
-static INSTALLED: crate::boot_slot::BootSlot<Option<Installed>> =
-    crate::boot_slot::BootSlot::new();
+static INSTALLED: crate::boot_slot::BootSlot<Option<Installed>> = crate::boot_slot::BootSlot::new();
 
 impl Installed {
     fn keys(&self) -> Result<&Keys, SessionSecretError> {
