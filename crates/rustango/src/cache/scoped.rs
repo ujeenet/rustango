@@ -159,6 +159,11 @@ impl Cache for ScopedCache {
         self.inner.stores_nothing()
     }
 
+    #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+    fn as_database(&self) -> Option<&super::DatabaseCache> {
+        self.inner.as_database()
+    }
+
     async fn incr(&self, key: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
         self.inner.incr(&self.k(key), by, ttl).await
     }
@@ -178,6 +183,19 @@ impl Cache for ScopedCache {
         ttl: Option<Duration>,
     ) -> Result<bool, CacheError> {
         self.inner.replace(&self.k(key), value, ttl).await
+    }
+
+    async fn delete_if(&self, key: &str, expected: &str) -> Result<bool, CacheError> {
+        self.inner.delete_if(&self.k(key), expected).await
+    }
+
+    async fn touch_if(
+        &self,
+        key: &str,
+        expected: &str,
+        ttl: Option<Duration>,
+    ) -> Result<bool, CacheError> {
+        self.inner.touch_if(&self.k(key), expected, ttl).await
     }
 
     /// The returned map uses the caller's **unprefixed** keys. The

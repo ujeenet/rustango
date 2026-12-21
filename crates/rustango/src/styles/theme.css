@@ -784,7 +784,7 @@ dt:nth-last-of-type(1), dd:nth-last-of-type(1) { border-bottom: 0; }
   .savebar .btn-ghost, .savebar .btn-secondary { display: none; }
   .dirty-hint { display: none; }
   .content .side-card .facts { grid-template-columns: auto 1fr; }
-  .side-card .facts dt { border-bottom: 1px solid var(--rg-border); padding-bottom: 10px; }
+  .side-card .facts dt:not(:nth-last-of-type(1)) { border-bottom: 1px solid var(--rg-border); padding-bottom: 10px; }
   /* the drawer holds the navigation; the bar keeps the title */
   .topbar-title .breadcrumb { display: none; }
   .form-submit-row { margin: var(--rg-s4) calc(var(--rg-s4) * -1) -88px; padding: var(--rg-s3) var(--rg-s4); }

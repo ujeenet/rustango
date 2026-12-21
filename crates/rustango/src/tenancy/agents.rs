@@ -1457,6 +1457,98 @@ pub async fn add_skill_resource(
     Ok(res)
 }
 
+/// Add `tools` (by name) to a skill that already exists, and return how many
+/// were new. Tools the skill already has are left alone, so calling it again
+/// is safe. All tools are added, or none.
+///
+/// When something was new, the tenant's open MCP streams on this process are
+/// told that the tool list changed, after the commit. A name no tool is
+/// registered under is added with a warning, as [`create_skill`] accepts it.
+///
+/// # Errors
+/// [`AgentError::NotFound`] if the skill codename doesn't exist.
+pub async fn add_skill_tools(
+    pool: &Pool,
+    tenant: &crate::core::tenant::TenantSlug,
+    skill_codename: &str,
+    tools: &[String],
+) -> Result<usize, AgentError> {
+    let (codename, wanted) = (skill_codename.to_owned(), tools.to_vec());
+    let (tenant, inner) = (tenant.clone(), pool.clone());
+    let added = crate::sql::atomic(pool, |_tx| {
+        Box::pin(async move {
+            let added = insert_missing_tools(&inner, &codename, wanted).await?;
+            if added.is_some_and(|n| n > 0) {
+                crate::sql::after_commit_on(&inner, move || {
+                    crate::mcp::notify_tools_list_changed(&tenant, None);
+                });
+            }
+            Ok(added)
+        })
+    })
+    .await?
+    .ok_or_else(|| AgentError::NotFound(skill_codename.to_owned()))?;
+    if added > 0 {
+        for name in tools {
+            if crate::mcp::tools::find_tool(name).is_none() {
+                tracing::warn!(
+                    target: "rustango::mcp",
+                    skill = skill_codename,
+                    tool = %name,
+                    "skill names a tool this process has not registered"
+                );
+            }
+        }
+    }
+    Ok(added)
+}
+
+/// [`add_skill_tools`] in the caller's transaction; `None`: no such skill.
+async fn insert_missing_tools(
+    pool: &Pool,
+    codename: &str,
+    wanted: Vec<String>,
+) -> Result<Option<usize>, ExecError> {
+    use crate::core::Column as _;
+    use crate::sql::FetcherPool as _;
+
+    // The row lock makes two callers take turns: no unique key stops a double.
+    let skill = AgentSkill::objects()
+        .where_(AgentSkill::codename.eq(codename))
+        .select_for_update()
+        .fetch(pool)
+        .await?
+        .into_iter()
+        .find(|s| s.codename == codename);
+    let Some(skill) = skill else {
+        return Ok(None);
+    };
+    let skill_id = skill.id.require()?;
+    // Locked too: on MySQL a plain read could show a snapshot from before the wait.
+    let mut have: std::collections::HashSet<String> = AgentSkillTool::objects()
+        .where_(AgentSkillTool::skill_id.eq(skill_id))
+        .select_for_update()
+        .fetch(pool)
+        .await?
+        .into_iter()
+        .map(|t| t.tool_name)
+        .collect();
+    let mut added = 0;
+    for tool_name in wanted {
+        if have.insert(tool_name.clone()) {
+            AgentSkillTool {
+                id: Auto::default(),
+                skill_id,
+                tool_name,
+            }
+            .insert(pool)
+            .await?;
+            added += 1;
+        }
+    }
+    Ok(Some(added))
+}
+
 /// Fetch the granted skills (by codename) — each is an MCP prompt source
 /// (its `instructions` is the prompt body).
 ///

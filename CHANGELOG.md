@@ -32,7 +32,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `QueryCounter::transactions()` counts the transactions a test began.
 - `#[serializer(computed_batch = "fn")]` fills a field for every row a ViewSet renders with one async call, so a count per row costs one query per page.
 - `#[serializer(many(writable))]` on a list of keys stores many-to-many links with their row: the difference only, in the row's transaction, each new key checked against the target's scopes, `"view"` hook and `related_filter`. Hooks read it with `WriteCtx::links`.
-
+- `TenantJobs::queue(QueueLimits::new(QueueName))` runs named queues per tenant, each with its own per-tenant places and worker cap; `TenantQueue::queue(name)` dispatches there, and follow-ups stay in it.
+- Job limits over every process: `TenantJobs::per_tenant_cluster(n)` and `Dispatch::limit(JobLimit)`, counted from running rows and claimed through the tenant's `rustango_job_gate`. `DatabaseJobQueue` and `InMemoryJobQueue` honour limits too. A limited job is not starved by a free backlog, a dead pod's seat is freed in any queue, and an idle poll of a table without limited rows costs one statement, as before.
 - `RetryPolicy` takes a random part of up to half off each backoff, so clients that failed together do not retry together.
 - `AzureConfig::sas(account_url, token, container)` signs every Azure Blob call with a SAS token. The URL must be `https`, `Debug` hides the token, and presigned URLs are refused, as they would hand out the app's own SAS.
 - `Storage::list(prefix, after, limit)` pages through files on `LocalStorage`, `InMemoryStorage`, `S3Storage` (ListObjectsV2) and `AzureBlobStorage` (List Blobs); a backend an app writes answers that it cannot list. `ObjectMeta` gains `etag`, `last_modified` and the object's own `metadata`.
@@ -55,6 +56,14 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `ViewSet::upsert_on_put()`: `PUT` on a missing key creates the row, with the create codename and rules; two racing creates end as one create and one replace.
 - `ViewSet::singleton()` serves the one row the filter backends leave at the prefix itself (`GET`, `PUT`, `PATCH`), such as `/api/me/settings`.
 - `JobCtx::enqueue` queues a follow-up where the job came from: the same queue, and on a tenant worker the same tenant. Inside an `atomic` block on `JobCtx::pool` it joins the block, and a worker wakes after the commit. `pool` is `None` on the in-memory queue.
+- `Cache::delete_if` and `Cache::touch_if` delete or extend a key only while it still holds the expected value, in one atomic step on every built-in backend. `DistributedLock` releases with it, so a slow holder never frees the next holder's lock.
+- `DistributedLock::acquire(name, ttl, wait)` waits for a taken lock, with growing random pauses. Its error tells a timeout, a cache outage and a call inside an `atomic` block apart.
+- `cache::semaphore::Semaphore` (and `CacheScope::semaphore` per tenant) lets at most N holders in at once, over all pods. A permit is renewed while held, `permit.lost()` tells you to stop, and a crashed pod's permits end after their `ttl`.
+- `cache::StampedCache` (and `CacheScope::stamped` per tenant) keeps built values in memory and checks a small shared stamp at each read. `invalidate` makes every pod load again, after the commit.
+- `migrate` creates the `DatabaseCache` table `rustango_cache` in the single database and in every tenant, never in the registry, so a tenant's cache, locks and permits work without setup, also for a schema tenant's own role.
+- `run-workers` refuses to start when the shared cache is a `DatabaseCache` in the registry's database: workers use only the tenants' databases.
+- `run-workers --probe-addr <addr>` (or `RUSTANGO_PROBE_ADDR`, `[workers] probe_addr`) answers `/health` and `/ready` for a worker-only deployment, also while it waits for migrations. `/health` fails when the main loop or the tenant job supervisor stops turning. Off by default. `HealthRouter::live_check` makes `/health` fail when your own check says the process no longer works.
+- `tenancy::add_skill_tools` adds tools to an existing MCP skill: only the missing ones, all or none, and it tells the tenant's open streams on this process after the commit.
 - `--all-tenants` runs an app or crate command once per active tenant, beside `--tenant <slug>`. A failing tenant does not stop the others; the command then fails and names each one. See UPGRADING.md.
 - `manage::ArgSpec` reads an app command's arguments as the built-in verbs read theirs: switches, options (`--days 3` or `--days=3`) and positionals. Unknown flags are refused; `--help` prints the usage. Built-in verbs accept `--flag=value` too.
 - `Cli::tenant_tasks(|pools| ..)` hands your own background tasks the server's tenant pools as a `TenantPoolsHandle` (`for_each_tenant`, `with_tenant`, `active_tenants`), in `run-server` and `run-workers`. `CommandContext::tenant_pools` gives app commands the same handle.
@@ -75,6 +84,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Fixed
 
 - A `Serializer` with a `TextEnum` field compiles with the `openapi` feature and lists the enum's names; so does one with no required field. Before, both were compile errors.
+- On a narrow screen the last row of the admin Details card no longer shows a short stray line under its label.
 - On a narrow screen the first value of an admin list row lines up with the others, and a list without checkboxes keeps no empty gap on the left.
 - Admin forms are no longer 8 px wider than the window on a desktop: the save bar ends where the page does.
 - The admin sidebar shows a model's `verbose_name_plural`, else its `verbose_name`, as the home page does. Before, it showed the Rust struct name.

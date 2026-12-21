@@ -196,6 +196,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::login` | Estado de limitación y bloqueo de login que la purga de un tenant no pudo borrar |
 | `rustango::logging` | Avisos del propio subsistema |
 | `rustango::manage` | Verbos de `manage` |
+| `rustango::mcp` | Un skill recibió una herramienta que este proceso no ha registrado |
 | `rustango::media::auth` | Rechazos de autorización del router de medios |
 | `rustango::messages` | Mensajes flash |
 | `rustango::migrate` | Ejecutor de migraciones |
@@ -208,6 +209,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::request_timeout` | Timeout por petición |
 | `rustango::scheduler` | Cron / tareas programadas |
 | `rustango::security_stores` | Almacenes de seguridad que cuentan por proceso al arrancar, y un Redis de `[cache]` inalcanzable |
+| `rustango::semaphore` | Permisos de un `Semaphore` que no se pudieron renovar o se perdieron |
 | `rustango::server` | Arranque y apagado del servidor |
 | `rustango::session` | Archivos de clave de sesión y secretos: cargados, generados, permisos restringidos |
 | `rustango::sessions` | Fallos del almacén de sesiones en `SessionLayer` |
@@ -218,6 +220,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::sql::temp` | Limpieza de tablas temporales de una `TempConn` sin terminar |
 | `rustango::sso` | Enlace de cuentas SSO |
 | `rustango::sso::landing` | Reglas de destino SSO: una regla saltada (solo id y tenant) o una tabla de reglas ilegible |
+| `rustango::stamped_cache` | `StampedCache`: la caché compartida falló, o se perdió una invalidación |
 | `rustango::static_files` | Montajes de archivos estáticos |
 | `rustango::template_views` | Vistas basadas en plantillas |
 | `rustango::tenancy` | Multi-tenancy, general |

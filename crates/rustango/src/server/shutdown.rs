@@ -248,6 +248,8 @@ pub(crate) enum AddrFrom {
     RunServer,
     /// The address passed to `serve(addr)` in code.
     Code,
+    /// `run-workers`: `--probe-addr`, `RUSTANGO_PROBE_ADDR` or `[workers] probe_addr`.
+    Probes,
 }
 
 /// A failed bind, worded for the operator: which address, why, and how to
@@ -298,6 +300,12 @@ impl std::fmt::Display for BindError {
                  or set [server] bind in config/<env>_settings.toml"
             ),
             AddrFrom::Code => write!(f, " for serve(), e.g. serve(\"127.0.0.1:8081\")"),
+            AddrFrom::Probes => write!(
+                f,
+                ", e.g.:\n    run-workers --probe-addr 0.0.0.0:8081\n    \
+                 RUSTANGO_PROBE_ADDR=0.0.0.0:8081\n    \
+                 or set [workers] probe_addr in config/<env>_settings.toml"
+            ),
         }
     }
 }
@@ -334,6 +342,22 @@ pub async fn serve_until_drained(
     drain: std::time::Duration,
 ) -> std::io::Result<()> {
     drain_on(Box::pin(shutdown_signal()), listener, app, drain).await
+}
+
+/// Serve `app` until the task is aborted, through a drain too: a worker's
+/// probes answer while its last jobs finish.
+#[cfg(feature = "manage")]
+pub(crate) async fn serve_probes(
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+) -> std::io::Result<()> {
+    drain_on(
+        Box::pin(std::future::pending()),
+        listener,
+        app,
+        std::time::Duration::ZERO,
+    )
+    .await
 }
 
 /// Per-connection time limits of the serve loop.
@@ -1079,5 +1103,49 @@ mod tests {
             closed_by_server(&mut client).await,
             "idle keep-alive stayed open"
         );
+    }
+}
+
+/// When a loop last showed it still turns. `/health` of `run-workers` reads
+/// it, so a hung loop restarts the pod; reading it is no I/O.
+#[cfg(any(
+    feature = "manage",
+    all(feature = "jobs-postgres", feature = "tenancy")
+))]
+#[derive(Clone)]
+pub(crate) struct Pulse(std::sync::Arc<std::sync::Mutex<std::time::Instant>>);
+
+#[cfg(any(
+    feature = "manage",
+    all(feature = "jobs-postgres", feature = "tenancy")
+))]
+#[cfg_attr(not(feature = "manage"), allow(dead_code))]
+impl Pulse {
+    pub(crate) fn new() -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(
+            std::time::Instant::now(),
+        )))
+    }
+
+    pub(crate) fn beat(&self) {
+        *self.last() = std::time::Instant::now();
+    }
+
+    pub(crate) fn beat_within(&self, limit: std::time::Duration) -> bool {
+        self.last().elapsed() <= limit
+    }
+
+    /// Pretend the last beat was `ago`, for tests.
+    #[cfg(all(test, feature = "manage", feature = "sqlite"))]
+    pub(crate) fn stop_for(&self, ago: std::time::Duration) {
+        if let Some(at) = std::time::Instant::now().checked_sub(ago) {
+            *self.last() = at;
+        }
+    }
+
+    fn last(&self) -> std::sync::MutexGuard<'_, std::time::Instant> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }

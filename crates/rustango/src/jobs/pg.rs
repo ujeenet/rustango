@@ -50,8 +50,13 @@
 //!     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 //!     context      JSONB, -- the enqueuer's audit source and timezone
 //!     queue_name   TEXT,  -- see `PgJobQueue::queue_name`
-//!     unique_key   TEXT   -- see `Dispatch::unique`; UNIQUE with `name`
+//!     unique_key   TEXT,  -- see `Dispatch::unique`; UNIQUE with `name`
+//!     limit_key    TEXT,  -- see `Dispatch::limit`
+//!     limit_max    INTEGER
 //! );
+//! -- One row, locked while a limited job is claimed:
+//! CREATE TABLE rustango_job_gate (id INTEGER PRIMARY KEY);
+//! INSERT INTO rustango_job_gate (id) VALUES (1);
 //! ```
 //!
 //! Dead jobs move to `rustango_jobs_failed`, which a queue needs too; see
@@ -68,6 +73,8 @@
 //!     context    JSONB,
 //!     queue_name TEXT,
 //!     unique_key TEXT,
+//!     limit_key  TEXT,    -- kept, so a retried dead job keeps its limit
+//!     limit_max  INTEGER,
 //!     created_at TIMESTAMPTZ,
 //!     failed_at  TIMESTAMPTZ NOT NULL
 //! );
@@ -145,6 +152,7 @@ pub struct PgJobQueue {
     shape: TableShape,
     reclaim_after: Option<Duration>,
     sweeper: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    limited: Arc<LimitedPoll>,
 }
 
 /// A queue's handlers and the rows it claims, apart from the pool it runs
@@ -178,6 +186,35 @@ pub(crate) struct DbSink {
     core: QueueCore,
     shape: TableShape,
     notify: Arc<Notify>,
+    limited: Arc<LimitedPoll>,
+}
+
+/// A database queue's look for limited rows, shared by its workers.
+#[derive(Default)]
+pub(crate) struct LimitedPoll {
+    /// The last free claim saw a due limited row.
+    seen: std::sync::atomic::AtomicBool,
+    /// When a look last found none claimable: the next waits a poll.
+    none_at: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+impl LimitedPoll {
+    fn wanted(&self, poll: Duration) -> bool {
+        use std::sync::atomic::Ordering;
+        self.seen.load(Ordering::Relaxed)
+            && self
+                .none_at
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none_or(|at| at.elapsed() >= poll)
+    }
+
+    fn found_none(&self) {
+        *self
+            .none_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
+    }
 }
 
 impl DbSink {
@@ -192,10 +229,19 @@ impl DbSink {
         opts: Dispatch,
     ) -> Result<Enqueued, JobError> {
         let notify = self.notify.clone();
+        let queue = self.core.queue_name.as_deref();
         self.core
-            .enqueue_on(&self.pool, &self.shape, payload, opts, None, move || {
-                notify.notify_one();
-            })
+            .enqueue_on(
+                &self.pool,
+                &self.shape,
+                queue,
+                payload,
+                opts,
+                None,
+                move || {
+                    notify.notify_one();
+                },
+            )
             .await
     }
 }
@@ -229,18 +275,52 @@ pub(crate) struct Columns {
     context: bool,
     queue_name: bool,
     unique_key: bool,
+    /// `limit_key` and `limit_max`.
+    limits: bool,
+    /// `rustango_jobs_failed` has them too.
+    failed_limits: bool,
+    /// `rustango_job_gate` exists.
+    gate: bool,
 }
+
+impl Columns {
+    /// Whether a limited job can be stored and claimed here.
+    pub(crate) fn can_limit(self) -> bool {
+        self.limits && self.gate
+    }
+}
+
+/// The table a limited claim locks one row of.
+const GATE_TABLE: &str = "rustango_job_gate";
+
+/// The table a limit needs and this database lacks: migrate adds the
+/// columns and the gate together.
+const NO_LIMIT: JobError = JobError::TableMissing { table: GATE_TABLE };
 
 /// [`Columns`], read once per pool: warmed at `start`, else on first use
 /// through the caller's open block, so it never waits on a second connection.
 /// The tenant workers keep one per tenant and pool source.
 #[derive(Clone, Default)]
-pub(crate) struct TableShape(Arc<tokio::sync::OnceCell<Columns>>);
+pub(crate) struct TableShape(Arc<std::sync::Mutex<Arc<tokio::sync::OnceCell<Columns>>>>);
 
 impl TableShape {
     /// A failed read is an error, not a missing column, and is not cached.
     pub(crate) async fn get(&self, pool: &Pool) -> Result<Columns, JobError> {
-        self.0.get_or_try_init(|| read_columns(pool)).await.copied()
+        let cell = Arc::clone(
+            &self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        cell.get_or_try_init(|| read_columns(pool)).await.copied()
+    }
+
+    /// Read the columns again at the next use: a migrate changed them.
+    fn forget(&self) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::default();
     }
 }
 
@@ -332,7 +412,7 @@ async fn read_states(
 /// at the first dead job.
 async fn read_columns(pool: &Pool) -> Result<Columns, JobError> {
     let cols = own_table(pool, "rustango_jobs").await?;
-    own_table(pool, "rustango_jobs_failed").await?;
+    let failed = own_table(pool, "rustango_jobs_failed").await?;
     let want = context_type(pool).to_ascii_lowercase();
     let context = match cols.get("context") {
         Some(ty) if *ty == want => true,
@@ -351,10 +431,17 @@ async fn read_columns(pool: &Pool) -> Result<Columns, JobError> {
             false
         }
     };
+    let gate = !live_column_types(pool, GATE_TABLE)
+        .await
+        .map_err(JobError::Store)?
+        .is_empty();
     Ok(Columns {
         context,
         queue_name: cols.contains_key("queue_name"),
         unique_key: cols.contains_key("unique_key"),
+        limits: cols.contains_key("limit_key") && cols.contains_key("limit_max"),
+        failed_limits: failed.contains_key("limit_key") && failed.contains_key("limit_max"),
+        gate,
     })
 }
 
@@ -494,7 +581,9 @@ CREATE TABLE IF NOT EXISTS rustango_jobs (
     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     context      JSONB,
     queue_name   TEXT,
-    unique_key   TEXT
+    unique_key   TEXT,
+    limit_key    TEXT,
+    limit_max    INTEGER
 )";
 
 const CREATE_JOBS_TABLE_SQL_MYSQL: &str = "\
@@ -511,7 +600,9 @@ CREATE TABLE IF NOT EXISTS `rustango_jobs` (
     `created_at`   DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     `context`      JSON,
     `queue_name`   VARCHAR(255),
-    `unique_key`   VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin
+    `unique_key`   VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+    `limit_key`    VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+    `limit_max`    INT
 )";
 
 /// `run_at` and `created_at` take their DEFAULT from the dialect, not
@@ -535,7 +626,9 @@ CREATE TABLE IF NOT EXISTS rustango_jobs (
     created_at   TEXT     NOT NULL DEFAULT {now},
     context      TEXT,
     queue_name   TEXT,
-    unique_key   TEXT
+    unique_key   TEXT,
+    limit_key    TEXT,
+    limit_max    INTEGER
 )"
     )
 }
@@ -569,6 +662,42 @@ const JOBS_INDEXES: &[BootIndex] = &[
     },
 ];
 
+/// Free and limited rows apart, so neither pickup walks the other's
+/// backlog. Partial: PG and SQLite only.
+const SPLIT_INDEXES: &[BootIndex] = &[
+    BootIndex {
+        name: "rustango_jobs_free_idx",
+        columns: &["queue_name", "run_at"],
+        unique: false,
+        partial: Some("locked_at IS NULL AND limit_key IS NULL"),
+    },
+    BootIndex {
+        name: "rustango_jobs_limit_idx",
+        columns: &["queue_name", "run_at"],
+        unique: false,
+        partial: Some("locked_at IS NULL AND limit_key IS NOT NULL"),
+    },
+];
+
+/// MySQL has no partial index: limited rows by key, the free pickup
+/// filters them out of `rustango_jobs_queue_idx`.
+const MYSQL_LIMIT_INDEX: &[BootIndex] = &[BootIndex {
+    name: "rustango_jobs_limit_idx",
+    columns: &["limit_key", "run_at"],
+    unique: false,
+    partial: None,
+}];
+
+/// Every index of `rustango_jobs` on `d`'s backend.
+fn jobs_indexes(d: &dyn crate::sql::Dialect) -> Vec<BootIndex> {
+    let limits = if d.supports_partial_index() {
+        SPLIT_INDEXES
+    } else {
+        MYSQL_LIMIT_INDEX
+    };
+    JOBS_INDEXES.iter().chain(limits).copied().collect()
+}
+
 const FAILED_INDEXES: &[BootIndex] = &[BootIndex {
     name: "rustango_jobs_failed_at_idx",
     columns: &["failed_at"],
@@ -588,8 +717,8 @@ fn jobs_table_sql(d: &dyn crate::sql::Dialect) -> String {
 /// `rustango_jobs`, the columns an older one lacks, and its indexes.
 async fn ensure_jobs_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
     crate::sql::run_ddl_idempotent(&jobs_table_sql(pool.dialect()), pool).await?;
-    // An older table lacks `context` (before 0.60.1) or
-    // `queue_name` (before 0.61.2). Look first: on PG even a no-op
+    // An older table lacks `context` (before 0.60.1), `queue_name`
+    // (before 0.61.2) or the limit columns (before 0.98.0). Look first: on PG even a no-op
     // ADD COLUMN takes ACCESS EXCLUSIVE.
     let cols = live_column_types(pool, "rustango_jobs").await?;
     let mysql = pool.dialect().kind() == DialectKind::Mysql;
@@ -606,6 +735,7 @@ async fn ensure_jobs_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
         ("unique_key", unique_type),
     ]
     .into_iter()
+    .chain(limit_columns(pool.dialect()))
     .filter(|(col, _)| !cols.contains_key(*col))
     .map(|(col, ty)| format!("ALTER TABLE rustango_jobs ADD COLUMN {col} {ty}"))
     .collect();
@@ -613,12 +743,72 @@ async fn ensure_jobs_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
         crate::migrate::ensure::run_statements(pool, &add).await?;
     }
     // After the columns exist; only the missing ones, so a boot takes no table lock.
-    crate::sql::ensure_indexes(pool, "rustango_jobs", JOBS_INDEXES).await
+    crate::sql::ensure_indexes(pool, "rustango_jobs", &jobs_indexes(pool.dialect())).await
 }
 
-/// `rustango_jobs_failed` and its index.
+/// `limit_key` and `limit_max` with their types on `d`'s backend; the key
+/// is binary on MySQL, so keys compare as on the other backends.
+fn limit_columns(d: &dyn crate::sql::Dialect) -> [(&'static str, &'static str); 2] {
+    if d.kind() == DialectKind::Mysql {
+        [
+            (
+                "limit_key",
+                "VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin",
+            ),
+            ("limit_max", "INT"),
+        ]
+    } else {
+        [("limit_key", "TEXT"), ("limit_max", "INTEGER")]
+    }
+}
+
+/// `rustango_job_gate` on `d`'s backend.
+fn gate_table_sql(d: &dyn crate::sql::Dialect) -> String {
+    let id = if d.kind() == DialectKind::Mysql {
+        "INT NOT NULL"
+    } else {
+        "INTEGER"
+    };
+    format!(
+        "CREATE TABLE IF NOT EXISTS {} ({} {id} PRIMARY KEY)",
+        d.quote_ident(GATE_TABLE),
+        d.quote_ident("id")
+    )
+}
+
+const GATE_ROW_SQL: &str = "INSERT INTO rustango_job_gate (id) VALUES (1)";
+
+/// `rustango_job_gate` and its one row.
+async fn ensure_gate_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
+    crate::sql::run_ddl_idempotent(&gate_table_sql(pool.dialect()), pool).await?;
+    let has: Vec<(i64,)> = crate::sql::raw_query_pool(
+        "SELECT COUNT(*) FROM rustango_job_gate WHERE id = 1",
+        Vec::new(),
+        pool,
+    )
+    .await?;
+    if has.first().is_some_and(|(n,)| *n > 0) {
+        return Ok(());
+    }
+    match crate::sql::raw_execute_pool(GATE_ROW_SQL, Vec::new(), pool).await {
+        // Another `migrate` added it meanwhile.
+        Err(e) if e.is_unique_violation() => Ok(()),
+        done => done.map(drop),
+    }
+}
+
+/// `rustango_jobs_failed`, the limit columns an older one lacks, and its index.
 async fn ensure_failed_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
     crate::sql::run_ddl_idempotent(create_failed_table_sql(pool.dialect().kind()), pool).await?;
+    let cols = live_column_types(pool, "rustango_jobs_failed").await?;
+    let add: Vec<String> = limit_columns(pool.dialect())
+        .into_iter()
+        .filter(|(col, _)| !cols.contains_key(*col))
+        .map(|(col, ty)| format!("ALTER TABLE rustango_jobs_failed ADD COLUMN {col} {ty}"))
+        .collect();
+    if !add.is_empty() {
+        crate::migrate::ensure::run_statements(pool, &add).await?;
+    }
     crate::sql::ensure_indexes(pool, "rustango_jobs_failed", FAILED_INDEXES).await
 }
 
@@ -641,7 +831,16 @@ inventory::submit! {
         table: "rustango_jobs",
         holder: crate::migrate::ensure::BootstrapHolder::Tenant,
         ensure: |pool| Box::pin(ensure_jobs_table(pool)),
-        ddl: |d| Ok(preview(jobs_table_sql(d), "rustango_jobs", JOBS_INDEXES, d)),
+        ddl: |d| Ok(preview(jobs_table_sql(d), "rustango_jobs", &jobs_indexes(d), d)),
+    }
+}
+
+inventory::submit! {
+    crate::migrate::ensure::BootstrapTable {
+        table: GATE_TABLE,
+        holder: crate::migrate::ensure::BootstrapHolder::Tenant,
+        ensure: |pool| Box::pin(ensure_gate_table(pool)),
+        ddl: |d| Ok(vec![gate_table_sql(d), GATE_ROW_SQL.to_owned()]),
     }
 }
 
@@ -673,6 +872,8 @@ CREATE TABLE IF NOT EXISTS rustango_jobs_failed (
     context    JSONB,
     queue_name TEXT,
     unique_key TEXT,
+    limit_key  TEXT,
+    limit_max  INTEGER,
     created_at TIMESTAMPTZ,
     failed_at  TIMESTAMPTZ NOT NULL
 )"
@@ -689,6 +890,8 @@ CREATE TABLE IF NOT EXISTS `rustango_jobs_failed` (
     `context`    JSON,
     `queue_name` VARCHAR(255),
     `unique_key` VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+    `limit_key`  VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+    `limit_max`  INT,
     `created_at` DATETIME(6),
     `failed_at`  DATETIME(6)  NOT NULL
 )"
@@ -705,6 +908,8 @@ CREATE TABLE IF NOT EXISTS rustango_jobs_failed (
     context    TEXT,
     queue_name TEXT,
     unique_key TEXT,
+    limit_key  TEXT,
+    limit_max  INTEGER,
     created_at TEXT,
     failed_at  TEXT    NOT NULL
 )"
@@ -747,6 +952,7 @@ impl PgJobQueue {
             shape: TableShape::default(),
             reclaim_after: Some(DEFAULT_RECLAIM_AFTER),
             sweeper: Mutex::new(None),
+            limited: Arc::default(),
         }
     }
 
@@ -831,6 +1037,7 @@ impl PgJobQueue {
             core: self.core.clone(),
             shape: self.shape.clone(),
             notify: self.notify.clone(),
+            limited: Arc::clone(&self.limited),
         }
     }
 
@@ -853,15 +1060,17 @@ impl PgJobQueue {
 
     /// Create the `rustango_jobs` table, its pickup index and its
     /// `locked_at` reclaim index if they are missing, and
-    /// `rustango_jobs_failed` for dead jobs. `migrate` runs it, so a boot
-    /// after `migrate` needs no call; safe to call every boot anyway.
-    /// MySQL gets plain indexes because it has no partial indexes.
+    /// `rustango_jobs_failed` for dead jobs, and `rustango_job_gate` for job
+    /// limits. `migrate` runs it, so a boot after `migrate` needs no call;
+    /// safe to call every boot anyway. MySQL gets plain indexes because it
+    /// has no partial indexes.
     ///
     /// # Errors
     /// The driver's DDL error.
     pub async fn ensure_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
         ensure_jobs_table(pool).await?;
-        ensure_failed_table(pool).await
+        ensure_failed_table(pool).await?;
+        ensure_gate_table(pool).await
     }
 
     /// Clear `locked_at` on any row locked at least `older_than` ago, by the
@@ -880,7 +1089,7 @@ impl PgJobQueue {
     /// `rustango_jobs`; [`JobError::Store`] for the driver error.
     pub async fn reclaim_stuck_jobs(pool: &Pool, older_than: Duration) -> Result<u64, JobError> {
         own_table(pool, "rustango_jobs").await?;
-        reclaim_in(pool, older_than, QueueFilter::All)
+        reclaim_in(pool, older_than, QueueFilter::All, false)
             .await
             .map_err(JobError::Store)
     }
@@ -962,7 +1171,10 @@ impl JobSink for PgJobQueue {
 
     /// Only a job no worker holds: queued, or waiting on a retry.
     async fn cancel(&self, id: &JobId) -> Result<bool, JobError> {
-        self.core.cancel_on(&self.pool, &self.shape, id).await
+        let queue = self.core.queue_name.as_deref();
+        self.core
+            .cancel_on(&self.pool, &self.shape, queue, id)
+            .await
     }
 }
 
@@ -1032,13 +1244,16 @@ impl JobQueue for PgJobQueue {
 }
 
 impl QueueCore {
-    /// Insert `payload` on `pool`; `wake` runs once it is visible, after
-    /// the commit inside a block. The stored context names `pool`'s tenant;
-    /// a sealed payload is bound to `tenant`, the org id its workers run as.
+    /// Insert `payload` on `pool` into `queue`; `wake` runs once it is
+    /// visible, after the commit inside a block. The stored context names
+    /// `pool`'s tenant; a sealed payload is bound to `tenant`, the org id its
+    /// workers run as, and to `queue`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn enqueue_on<T: Job>(
         &self,
         pool: &Pool,
         shape: &TableShape,
+        queue: Option<&str>,
         payload: &T,
         opts: Dispatch,
         tenant: Option<i64>,
@@ -1057,9 +1272,7 @@ impl QueueCore {
         }
         let value = serde_json::to_value(payload).map_err(|e| JobError::Queue(e.to_string()))?;
         // The queue a worker claims it from: `QueueFilter::of` below refuses a mismatch.
-        let value = super::sealed::store::<T>(value, || {
-            Aad::new(T::NAME, self.queue_name.as_deref(), tenant)
-        })?;
+        let value = super::sealed::store::<T>(value, || Aad::new(T::NAME, queue, tenant))?;
         let max_attempts = i32::try_from(super::max_attempts(payload)).unwrap_or(i32::MAX);
         let dialect = pool.dialect();
         // Whole µs, as every backend stores it, so the id returned here is
@@ -1089,11 +1302,21 @@ impl QueueCore {
                 binds.push(SqlValue::Json(ctx));
             }
         }
-        let queue = QueueFilter::of(self.queue_name.as_deref(), columns)
-            .map_err(|e| JobError::Queue(e.to_owned()))?;
+        let queue = QueueFilter::of(queue, columns).map_err(|e| JobError::Queue(e.to_owned()))?;
         if let Some(name) = queue.name() {
             cols.push("queue_name");
             binds.push(SqlValue::String(name.to_owned()));
+        }
+        if let Some(limit) = opts.job_limit() {
+            // Stored where no worker gates it, it would run unlimited.
+            if !columns.can_limit() {
+                return Err(NO_LIMIT);
+            }
+            cols.extend(["limit_key", "limit_max"]);
+            binds.push(SqlValue::String(limit.key().to_owned()));
+            binds.push(SqlValue::I32(
+                i32::try_from(limit.max().get()).unwrap_or(i32::MAX),
+            ));
         }
         let unique = opts.unique_key();
         if let Some(key) = unique {
@@ -1141,6 +1364,7 @@ impl QueueCore {
         &self,
         pool: &Pool,
         shape: &TableShape,
+        queue: Option<&str>,
         id: &JobId,
     ) -> Result<bool, JobError> {
         use crate::core::SqlValue;
@@ -1150,8 +1374,7 @@ impl QueueCore {
             )));
         };
         let columns = shape.get(pool).await?;
-        let queue = QueueFilter::of(self.queue_name.as_deref(), columns)
-            .map_err(|e| JobError::Queue(e.to_owned()))?;
+        let queue = QueueFilter::of(queue, columns).map_err(|e| JobError::Queue(e.to_owned()))?;
         let d = pool.dialect();
         let mut sql = format!(
             "DELETE FROM rustango_jobs WHERE id = {} AND locked_at IS NULL",
@@ -1262,85 +1485,287 @@ impl Skip {
     }
 }
 
-/// When a pool's queue next has work, by [`next_due`].
+/// When one queue next has work, by [`next_due`].
 #[cfg(feature = "tenancy")]
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Due {
-    /// The database's clock, which lease times use.
-    pub(crate) db_now: DateTime<Utc>,
-    /// The earliest `run_at` of an unlocked row (the enqueuer's clock).
-    pub(crate) next_run: Option<DateTime<Utc>>,
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct QueueDue {
+    /// The earliest `run_at` of an unlocked row without a limit (any row on
+    /// a table without the limit columns), on the enqueuer's clock.
+    pub(crate) next_free: Option<DateTime<Utc>>,
+    /// The earliest `run_at` of an unlocked limited row.
+    pub(crate) next_limited: Option<DateTime<Utc>>,
     /// The oldest `locked_at`, on the database's clock.
     pub(crate) oldest_lock: Option<DateTime<Utc>>,
 }
 
+/// `at` is due by this host's clock, as `pick_one` reads it.
+pub(crate) fn due_now(at: Option<DateTime<Utc>>) -> bool {
+    at.is_some_and(|at| at <= local_now())
+}
+
 #[cfg(feature = "tenancy")]
-impl Due {
-    /// A row is claimable now, by this host's clock as `pick_one` reads it.
-    pub(crate) fn is_due(&self) -> bool {
-        self.next_run.is_some_and(|at| at <= local_now())
+impl QueueDue {
+    /// An unlimited row is claimable now.
+    pub(crate) fn free_due(&self) -> bool {
+        due_now(self.next_free)
     }
 
-    /// How long until the next unlocked row is due; `None` with none queued.
-    pub(crate) fn wait(&self) -> Option<Duration> {
-        self.next_run
-            .map(|at| (at - local_now()).to_std().unwrap_or_default())
+    /// A limited row is due now; whether its key has room is not known yet.
+    pub(crate) fn limited_due(&self) -> bool {
+        due_now(self.next_limited)
     }
 
-    /// A lock older than `older_than` by the database's clock.
-    pub(crate) fn stale_lock(&self, older_than: Duration) -> bool {
-        let Ok(age) = chrono::Duration::from_std(older_than) else {
-            return false;
-        };
-        self.oldest_lock.is_some_and(|at| at + age <= self.db_now)
+    /// The earliest unlocked row, limited or not.
+    pub(crate) fn next_run(&self) -> Option<DateTime<Utc>> {
+        match (self.next_free, self.next_limited) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 }
 
-/// One autocommit, non-locking statement: when `queue`'s next row is due
-/// and its oldest lock. Plain reads, so MySQL takes no gap lock that would
-/// hold a dispatch insert, as a claim on an empty queue does.
+/// When a tenant's queues next have work, by [`next_due`].
+#[cfg(feature = "tenancy")]
+#[derive(Debug, Clone)]
+pub(crate) struct Due {
+    /// The database's clock, which lease times use.
+    pub(crate) db_now: DateTime<Utc>,
+    /// One per queue asked for, in that order; empty for a named queue on
+    /// a table without `queue_name`.
+    pub(crate) queues: Vec<QueueDue>,
+    /// Running rows over the whole table, when asked for.
+    pub(crate) running: Option<i64>,
+    /// The oldest lock that holds a limit's seat in any queue: of a limited
+    /// row, or of any row when running rows are counted.
+    pub(crate) oldest_seat: Option<DateTime<Utc>>,
+}
+
+#[cfg(feature = "tenancy")]
+impl Due {
+    /// How long until a queue's next unlocked row is due; `None` with none queued.
+    pub(crate) fn wait(&self) -> Option<Duration> {
+        let next = self.queues.iter().filter_map(QueueDue::next_run).min()?;
+        Some((next - local_now()).to_std().unwrap_or_default())
+    }
+
+    /// A lock older than `older_than` by the database's clock, in queue `at`.
+    pub(crate) fn stale_lock(&self, at: usize, older_than: Duration) -> bool {
+        let Ok(age) = chrono::Duration::from_std(older_than) else {
+            return false;
+        };
+        self.queues
+            .get(at)
+            .and_then(|q| q.oldest_lock)
+            .is_some_and(|at| at + age <= self.db_now)
+    }
+
+    /// A seat's lock older than `older_than`, in any queue.
+    pub(crate) fn stale_seat(&self, older_than: Duration) -> bool {
+        chrono::Duration::from_std(older_than)
+            .is_ok_and(|age| self.oldest_seat.is_some_and(|at| at + age <= self.db_now))
+    }
+}
+
+/// The probe statement and its binds, in text order. One queue on a table
+/// without limits and no count reads as it always did; otherwise one
+/// `UNION ALL` branch per queue, each with its own `MIN` reads, never a
+/// `GROUP BY` over the backlog.
+#[cfg(feature = "tenancy")]
+fn probe_sql(
+    d: &dyn crate::sql::Dialect,
+    queues: &[QueueFilter<'_>],
+    skip: &Skip,
+    limits: bool,
+    count_running: bool,
+) -> (String, Vec<String>) {
+    let now = d.utc_now_sql();
+    let mut binds: Vec<String> = Vec::new();
+    // The ` AND …` of queue `q` and the skipped names, bound from the next placeholder.
+    let filter = |q: QueueFilter<'_>, binds: &mut Vec<String>, with_skip: bool| {
+        let mut out = q.and(&d.placeholder(binds.len() + 1));
+        binds.extend(q.name().map(str::to_owned));
+        if with_skip {
+            out.push_str(&skip.and(d, binds.len() + 1));
+            binds.extend(skip.names().iter().cloned());
+        }
+        out
+    };
+    if let ([q], false, false) = (queues, limits, count_running) {
+        let q1 = filter(*q, &mut binds, true);
+        let q2 = filter(*q, &mut binds, false);
+        let sql = format!(
+            "SELECT {now} AS db_now, \
+             (SELECT MIN(run_at) FROM rustango_jobs WHERE locked_at IS NULL{q1}) AS next_run, \
+             (SELECT MIN(locked_at) FROM rustango_jobs WHERE locked_at IS NOT NULL{q2}) AS oldest_lock"
+        );
+        return (sql, binds);
+    }
+    let mut branches = Vec::with_capacity(queues.len());
+    for (i, q) in queues.iter().enumerate() {
+        let label = match q.name() {
+            Some(name) => {
+                binds.push(name.to_owned());
+                d.placeholder(binds.len())
+            }
+            None => "NULL".to_owned(),
+        };
+        let free_f = filter(*q, &mut binds, true);
+        let (free, limited) = if limits {
+            let lim_f = filter(*q, &mut binds, true);
+            (
+                " AND limit_key IS NULL",
+                format!(
+                    "(SELECT MIN(run_at) FROM rustango_jobs WHERE locked_at IS NULL \
+                     AND limit_key IS NOT NULL{lim_f})"
+                ),
+            )
+        } else {
+            ("", "NULL".to_owned())
+        };
+        let lock_f = filter(*q, &mut binds, false);
+        let running = if count_running && i == 0 {
+            format!("({RUNNING_SQL})")
+        } else {
+            "NULL".to_owned()
+        };
+        // A dead worker's seat in a queue no one here runs is freed too.
+        let seat = match (i, count_running, limits) {
+            (0, true, _) => {
+                "(SELECT MIN(locked_at) FROM rustango_jobs WHERE locked_at IS NOT NULL)"
+            }
+            (0, false, true) => {
+                "(SELECT MIN(locked_at) FROM rustango_jobs WHERE locked_at IS NOT NULL \
+                 AND limit_key IS NOT NULL)"
+            }
+            _ => "NULL",
+        };
+        branches.push(format!(
+            "SELECT {now} AS db_now, {label} AS queue_name, \
+             (SELECT MIN(run_at) FROM rustango_jobs WHERE locked_at IS NULL{free_f}{free}) AS next_run, \
+             {limited} AS next_limited, \
+             (SELECT MIN(locked_at) FROM rustango_jobs WHERE locked_at IS NOT NULL{lock_f}) AS oldest_lock, \
+             {running} AS running, {seat} AS oldest_seat"
+        ));
+    }
+    (branches.join(" UNION ALL "), binds)
+}
+
+/// One autocommit, non-locking statement: when each of `queues` next has
+/// work and its oldest lock. Plain reads, so MySQL takes no gap lock that
+/// would hold a dispatch insert, as a claim on an empty queue does.
 #[cfg(feature = "tenancy")]
 pub(crate) async fn next_due(
     pool: &Pool,
-    queue: QueueFilter<'_>,
+    queues: &[QueueFilter<'_>],
     skip: &Skip,
+    limits: bool,
+    count_running: bool,
 ) -> Result<Due, JobError> {
     use crate::core::SqlValue;
-    let d = pool.dialect();
-    let named = usize::from(queue.name().is_some());
-    // Raw like every statement here: `rustango_jobs` is a bootstrap table with no model.
-    let sql = format!(
-        "SELECT {now} AS db_now, \
-         (SELECT MIN(run_at) FROM rustango_jobs WHERE locked_at IS NULL{q1}{s1}) AS next_run, \
-         (SELECT MIN(locked_at) FROM rustango_jobs WHERE locked_at IS NOT NULL{q2}) AS oldest_lock",
-        now = d.utc_now_sql(),
-        q1 = queue.and(&d.placeholder(1)),
-        s1 = skip.and(d, 1 + named),
-        q2 = queue.and(&d.placeholder(1 + named + skip.names().len())),
+    type Branch = (
+        DateTime<Utc>,
+        Option<String>,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+        Option<i64>,
+        Option<DateTime<Utc>>,
     );
-    // In text order: the backends with `?` have no other.
-    let binds = queue
+    let (sql, binds) = probe_sql(pool.dialect(), queues, skip, limits, count_running);
+    let binds: Vec<SqlValue> = binds.into_iter().map(SqlValue::String).collect();
+    let no_row = || JobError::Store(crate::sql::ExecError::Driver(sqlx::Error::RowNotFound));
+    // Raw like every statement here: `rustango_jobs` is a bootstrap table with no model.
+    if let ([_], false, false) = (queues, limits, count_running) {
+        let rows: Vec<(DateTime<Utc>, Option<DateTime<Utc>>, Option<DateTime<Utc>>)> =
+            crate::sql::raw_query_pool(&sql, binds, pool)
+                .await
+                .map_err(JobError::Store)?;
+        let (db_now, next_free, oldest_lock) = rows.into_iter().next().ok_or_else(no_row)?;
+        return Ok(Due {
+            db_now,
+            queues: vec![QueueDue {
+                next_free,
+                next_limited: None,
+                oldest_lock,
+            }],
+            running: None,
+            oldest_seat: None,
+        });
+    }
+    let rows: Vec<Branch> = crate::sql::raw_query_pool(&sql, binds, pool)
+        .await
+        .map_err(JobError::Store)?;
+    let db_now = rows.first().map(|r| r.0).ok_or_else(no_row)?;
+    let mut due = Due {
+        db_now,
+        queues: vec![QueueDue::default(); queues.len()],
+        running: None,
+        oldest_seat: None,
+    };
+    for (_, label, next_free, next_limited, oldest_lock, running, seat) in rows {
+        due.running = due.running.or(running);
+        due.oldest_seat = due.oldest_seat.or(seat);
+        // Labelled by name: a `UNION ALL` keeps no order.
+        if let Some(at) = queues.iter().position(|q| q.name() == label.as_deref()) {
+            due.queues[at] = QueueDue {
+                next_free,
+                next_limited,
+                oldest_lock,
+            };
+        }
+    }
+    Ok(due)
+}
+
+/// The next limited row of `queue` whose key has room, and whether a due
+/// limited row waits on a full key. Plain reads: counts of running rows
+/// only, then one `MIN` that leaves the full keys out.
+pub(crate) async fn limited_due(
+    pool: &Pool,
+    queue: QueueFilter<'_>,
+    skip: &Skip,
+) -> Result<(Option<DateTime<Utc>>, bool), JobError> {
+    use crate::core::SqlValue;
+    let d = pool.dialect();
+    let running: KeyCounts = crate::sql::raw_query_pool(RUNNING_KEYS_SQL, Vec::new(), pool)
+        .await
+        .map_err(JobError::Store)?;
+    let first = 1 + usize::from(queue.name().is_some());
+    let mut sql = format!(
+        "SELECT MIN(run_at) FROM rustango_jobs WHERE locked_at IS NULL AND limit_key IS NOT NULL{}{}",
+        queue.and(&d.placeholder(1)),
+        skip.and(d, first),
+    );
+    let mut binds: Vec<SqlValue> = queue
         .name()
         .into_iter()
         .chain(skip.names().iter().map(String::as_str))
-        .chain(queue.name())
         .map(|n| SqlValue::String(n.to_owned()))
         .collect();
-    let rows: Vec<(DateTime<Utc>, Option<DateTime<Utc>>, Option<DateTime<Utc>>)> =
-        crate::sql::raw_query_pool(&sql, binds, pool)
+    let any = sql.clone();
+    let any_binds = binds.clone();
+    sql.push_str(&limit_and(
+        Claim::Gated { cluster: None },
+        &running,
+        d,
+        first + skip.names().len(),
+    ));
+    for (key, n) in &running {
+        binds.push(SqlValue::String(key.clone()));
+        binds.push(SqlValue::I64(*n));
+    }
+    let read = |sql: String, binds| async move {
+        crate::sql::raw_query_pool::<(Option<DateTime<Utc>>,)>(&sql, binds, pool)
             .await
-            .map_err(JobError::Store)?;
-    let (db_now, next_run, oldest_lock) =
-        rows.into_iter()
-            .next()
-            .ok_or(JobError::Store(crate::sql::ExecError::Driver(
-                sqlx::Error::RowNotFound,
-            )))?;
-    Ok(Due {
-        db_now,
-        next_run,
-        oldest_lock,
-    })
+            .map_err(JobError::Store)
+            .map(|rows| rows.into_iter().next().and_then(|(at,)| at))
+    };
+    let next = read(sql, binds).await?;
+    if due_now(next) || running.is_empty() {
+        return Ok((next, false));
+    }
+    // None claimable now: blocked when a due one waits on a full key.
+    Ok((next, due_now(read(any, any_binds).await?)))
 }
 
 // --------------------------------------------------------------------- worker loop
@@ -1351,6 +1776,98 @@ pub(crate) struct Worker {
     pub(crate) heartbeat: Duration,
     pub(crate) shape: TableShape,
     pub(crate) queue_name: Option<Arc<str>>,
+}
+
+/// One pickup of a database queue's worker. A due limited row goes first
+/// while one is claimable, so a steady free backlog never starves it; a
+/// look that finds none claimable waits a poll for the whole queue.
+async fn pick_next(sink: &DbSink, worker: &Worker, poll: Duration) -> Result<Pick, JobError> {
+    let DbSink {
+        pool,
+        core,
+        limited,
+        ..
+    } = sink;
+    let columns = worker.shape.get(pool).await?;
+    let queue = QueueFilter::of(worker.queue_name.as_deref(), columns)
+        .map_err(|e| JobError::Queue(e.to_owned()))?;
+    let skip = Skip(core.unhandled.skip());
+    if columns.can_limit() && limited.wanted(poll) {
+        if let Some(job) = pick_limited(pool, worker, columns, queue, &skip, limited).await? {
+            return Ok(job);
+        }
+    }
+    let plain = Claim::plain(columns);
+    let (picked, limited_due) = claim_next(pool, worker, columns, queue, &skip, plain).await?;
+    limited
+        .seen
+        .store(limited_due, std::sync::atomic::Ordering::Relaxed);
+    if limited_due && !columns.can_limit() {
+        // Limited rows and no gate in the shape: it is older than a migrate.
+        worker.shape.forget();
+    }
+    if !matches!(picked, Pick::Empty) || !columns.can_limit() || !limited.wanted(poll) {
+        return Ok(picked);
+    }
+    Ok(pick_limited(pool, worker, columns, queue, &skip, limited)
+        .await?
+        .unwrap_or(Pick::Empty))
+}
+
+/// A row through the gate when a limited one has room; `None` when the gate
+/// is busy (the free claim runs) or none is claimable (the queue waits).
+async fn pick_limited(
+    pool: &Pool,
+    worker: &Worker,
+    columns: Columns,
+    queue: QueueFilter<'_>,
+    skip: &Skip,
+    limited: &LimitedPoll,
+) -> Result<Option<Pick>, JobError> {
+    if !due_now(limited_due(pool, queue, skip).await?.0) {
+        limited.found_none();
+        return Ok(None);
+    }
+    let gated = Claim::Gated { cluster: None };
+    match claim_next(pool, worker, columns, queue, skip, gated)
+        .await?
+        .0
+    {
+        job @ Pick::Job(_) => Ok(Some(job)),
+        Pick::Busy => Ok(None),
+        Pick::Empty | Pick::Full | Pick::NoGate => {
+            limited.found_none();
+            Ok(None)
+        }
+    }
+}
+
+/// [`pick_one`] for `worker`. A lost gate is `TableMissing`; a limited row
+/// claimed through a shape read before its columns existed goes back unrun.
+async fn claim_next(
+    pool: &Pool,
+    worker: &Worker,
+    columns: Columns,
+    queue: QueueFilter<'_>,
+    skip: &Skip,
+    claim: Claim,
+) -> Result<(Pick, bool), JobError> {
+    let (pick, limited_due) = pick_one(pool, &worker.id, columns.context, queue, skip, claim)
+        .await
+        .map_err(|e| JobError::Store(e.into()))?;
+    match pick {
+        Pick::NoGate => Err(NO_LIMIT),
+        Pick::Job(row) if row.limited && claim == Claim::Any => {
+            tracing::warn!(
+                target: "rustango::jobs::pg", id = row.id, worker = %worker.id,
+                "a limited job met a table shape read before migrate; reading it again"
+            );
+            unpick(pool, worker, row.id).await;
+            worker.shape.forget();
+            Ok((Pick::Empty, false))
+        }
+        pick => Ok((pick, limited_due)),
+    }
 }
 
 async fn worker_loop(
@@ -1365,27 +1882,14 @@ async fn worker_loop(
     } = &*sink;
     let origin = Origin::Database(sink.clone());
     while !stop.is_set() {
-        let picked = match worker.shape.get(pool).await.and_then(|columns| {
-            QueueFilter::of(worker.queue_name.as_deref(), columns)
-                .map(|queue| (columns, queue))
-                .map_err(|e| JobError::Queue(e.to_owned()))
-        }) {
-            Ok((columns, queue)) => {
-                let skip = Skip(core.unhandled.skip());
-                pick_one(pool, &worker.id, columns.context, queue, &skip)
-                    .await
-                    .map_err(|e| JobError::Store(e.into()))
-            }
-            Err(e) => Err(e),
-        };
-        match picked {
+        match pick_next(&sink, &worker, poll_interval).await {
             // Stop fired during the pick: hand the row back unrun.
-            Ok(Some(row)) if stop.is_set() => unpick(pool, &worker, row.id).await,
-            Ok(Some(row)) => {
+            Ok(Pick::Job(row)) if stop.is_set() => unpick(pool, &worker, row.id).await,
+            Ok(Pick::Job(row)) => {
                 run_one(pool, core, &dead_letter, &worker, row, &stop, &origin).await;
                 // Loop again immediately — there might be more.
             }
-            Ok(None) => {
+            Ok(Pick::Empty | Pick::Busy | Pick::Full | Pick::NoGate) => {
                 // No work — wait for either a poll tick or a notify.
                 tokio::select! {
                     () = tokio::time::sleep(poll_interval) => {}
@@ -1404,17 +1908,33 @@ async fn worker_loop(
     }
 }
 
-/// `worker`'s rows on `pool`: its table shape and [`next_due`].
+/// `queues` on `pool` by [`next_due`], with the table's shape. A named
+/// queue on a table without `queue_name` is left empty.
 #[cfg(feature = "tenancy")]
 pub(crate) async fn probe(
     pool: &Pool,
-    worker: &Worker,
+    shape: &TableShape,
+    queues: &[Option<&str>],
     unhandled: &Unhandled,
-) -> Result<Due, JobError> {
-    let columns = worker.shape.get(pool).await?;
-    let queue = QueueFilter::of(worker.queue_name.as_deref(), columns)
-        .map_err(|e| JobError::Queue(e.to_owned()))?;
-    next_due(pool, queue, &Skip(unhandled.skip())).await
+    count_running: bool,
+) -> Result<(Columns, Due), JobError> {
+    let columns = shape.get(pool).await?;
+    let asked: Vec<QueueFilter<'_>> = queues
+        .iter()
+        .filter_map(|q| QueueFilter::of(*q, columns).ok())
+        .collect();
+    let skip = Skip(unhandled.skip());
+    let mut due = next_due(pool, &asked, &skip, columns.limits, count_running).await?;
+    // Back in the order asked, a missing queue empty.
+    let mut found = std::mem::take(&mut due.queues).into_iter();
+    due.queues = queues
+        .iter()
+        .map(|q| match QueueFilter::of(*q, columns) {
+            Ok(_) => found.next().unwrap_or_default(),
+            Err(_) => QueueDue::default(),
+        })
+        .collect();
+    Ok((columns, due))
 }
 
 /// Unlock `worker`'s rows on `pool` locked longer than `older_than`.
@@ -1427,47 +1947,82 @@ pub(crate) async fn reclaim_for(
     let columns = worker.shape.get(pool).await?;
     let queue = QueueFilter::of(worker.queue_name.as_deref(), columns)
         .map_err(|e| JobError::Queue(e.to_owned()))?;
-    reclaim_in(pool, older_than, queue)
+    reclaim_in(pool, older_than, queue, false)
         .await
         .map_err(JobError::Store)
+}
+
+/// Free the stale seats in every queue: limited rows, or every row when
+/// `every_row` (a cluster limit counts them all).
+#[cfg(feature = "tenancy")]
+pub(crate) async fn reclaim_seats(
+    pool: &Pool,
+    older_than: Duration,
+    every_row: bool,
+) -> Result<u64, JobError> {
+    reclaim_in(pool, older_than, QueueFilter::All, !every_row)
+        .await
+        .map_err(JobError::Store)
+}
+
+/// How a slice of tenant jobs ended.
+#[cfg(feature = "tenancy")]
+pub(crate) struct Slice {
+    pub(crate) ran: usize,
+    /// It stopped at a full limit.
+    pub(crate) blocked: bool,
+    /// It stopped at a gate another claim held.
+    pub(crate) busy: bool,
 }
 
 /// Claim and run jobs on `pool` one after another, up to `max_jobs` or
 /// `budget`, as one tenant worker's turn. The jobs run.
 #[cfg(feature = "tenancy")]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_slice(
     pool: &Pool,
     core: &QueueCore,
     dead_letter: &Arc<Mutex<Option<DeadLetterFn>>>,
     worker: &Worker,
+    claim: Claim,
     stop: &StopSignal,
     origin: &Origin,
     (max_jobs, budget): (usize, Duration),
-) -> Result<usize, JobError> {
+) -> Result<Slice, JobError> {
     let started = tokio::time::Instant::now();
     let columns = worker.shape.get(pool).await?;
     let queue = QueueFilter::of(worker.queue_name.as_deref(), columns)
         .map_err(|e| JobError::Queue(e.to_owned()))?;
-    let mut ran = 0;
-    while ran < max_jobs && started.elapsed() < budget && !stop.is_set() {
+    let mut slice = Slice {
+        ran: 0,
+        blocked: false,
+        busy: false,
+    };
+    while slice.ran < max_jobs && started.elapsed() < budget && !stop.is_set() {
         let skip = Skip(core.unhandled.skip());
-        let picked = pick_one(pool, &worker.id, columns.context, queue, &skip)
-            .await
-            .map_err(|e| JobError::Store(e.into()))?;
+        let (picked, _) = claim_next(pool, worker, columns, queue, &skip, claim).await?;
         match picked {
             // Stop fired during the pick: hand the row back unrun.
-            Some(row) if stop.is_set() => {
+            Pick::Job(row) if stop.is_set() => {
                 unpick(pool, worker, row.id).await;
                 break;
             }
-            Some(row) => {
+            Pick::Job(row) => {
                 run_one(pool, core, dead_letter, worker, row, stop, origin).await;
-                ran += 1;
+                slice.ran += 1;
             }
-            None => break,
+            Pick::Busy => {
+                slice.busy = true;
+                break;
+            }
+            Pick::Full => {
+                slice.blocked = true;
+                break;
+            }
+            Pick::Empty | Pick::NoGate => break,
         }
     }
-    Ok(ran)
+    Ok(slice)
 }
 
 /// [`PgJobQueue::reclaim_stuck_jobs`] over the rows `queue` claims. A row's
@@ -1476,6 +2031,7 @@ async fn reclaim_in(
     pool: &Pool,
     older_than: Duration,
     queue: QueueFilter<'_>,
+    limited_only: bool,
 ) -> Result<u64, crate::sql::ExecError> {
     use crate::core::SqlValue;
     let d = pool.dialect();
@@ -1495,9 +2051,14 @@ async fn reclaim_in(
     // `<=`: SQLite's clock has whole ms, so ZERO still frees a lock
     // taken in this tick.
     let stale = format!(
-        "SELECT id FROM rustango_jobs WHERE locked_at IS NOT NULL AND locked_at <= {}{}",
+        "SELECT id FROM rustango_jobs WHERE locked_at IS NOT NULL AND locked_at <= {}{}{}",
         d.placeholder(1),
         queue.and(&d.placeholder(2)),
+        if limited_only {
+            " AND limit_key IS NOT NULL"
+        } else {
+            ""
+        },
     );
     let mut binds = vec![SqlValue::DateTime(cutoff)];
     if let Some(name) = queue.name() {
@@ -1536,7 +2097,7 @@ async fn sweep_loop(
             QueueFilter::of(queue_name.as_deref(), columns)
                 .map_err(|e| JobError::Queue(e.to_owned()))
         }) {
-            Ok(queue) => reclaim_in(&pool, older_than, queue)
+            Ok(queue) => reclaim_in(&pool, older_than, queue, false)
                 .await
                 .map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
@@ -1558,7 +2119,7 @@ async fn sweep_loop(
 }
 
 #[derive(Debug)]
-struct PickedJob {
+pub(crate) struct PickedJob {
     id: i64,
     name: String,
     payload: Value,
@@ -1568,193 +2129,556 @@ struct PickedJob {
     created_at: Option<DateTime<Utc>>,
     /// The enqueuer's context, empty on a table without the column.
     context: crate::core::task_context::TaskContext,
+    /// It has a `limit_key`.
+    limited: bool,
 }
 
+/// How a pickup treats job limits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Claim {
+    /// A table without the limit columns: every row, as before they existed.
+    Any,
+    /// Rows without a limit, with no lock: the usual claim.
+    Free,
+    /// Under the gate: rows without a limit and limited rows whose key has
+    /// room, none while the table runs `cluster` jobs or more.
+    Gated { cluster: Option<u32> },
+}
+
+impl Claim {
+    /// The plain claim `columns` allows.
+    pub(crate) fn plain(columns: Columns) -> Self {
+        if columns.limits {
+            Self::Free
+        } else {
+            Self::Any
+        }
+    }
+}
+
+/// What one pickup found.
+pub(crate) enum Pick {
+    Job(PickedJob),
+    /// Nothing claimable now.
+    Empty,
+    /// Another worker holds the gate: give the worker slot back.
+    Busy,
+    /// The `cluster` limit is reached.
+    Full,
+    /// The gate's row is gone: a limited claim never runs without it.
+    NoGate,
+}
+
+/// Running jobs by limit key.
+type KeyCounts = Vec<(String, i64)>;
+
+/// A gate's verdict before the pick.
+enum GateRead {
+    Open(KeyCounts),
+    Busy,
+    Full,
+}
+
+/// Read the gate in a claim's transaction: lock its row (none on SQLite,
+/// whose write transaction is already exclusive), then count. Fresh
+/// statements, so the counts see every claim committed before the lock.
+macro_rules! read_gate {
+    ($tx:expr, $lock:expr, $cluster:expr) => {{
+        let mut open = true;
+        if let Some(lock) = $lock {
+            match crate::sql::audited::query(lock)
+                .fetch_optional(&mut *$tx)
+                .await
+            {
+                Ok(Some(_)) => {}
+                Ok(None) => return Ok((Pick::NoGate, false)),
+                Err(e) if lock_busy(&e) => open = false,
+                Err(e) => return Err(e),
+            }
+        }
+        if !open {
+            GateRead::Busy
+        } else {
+            let mut full = false;
+            if let Some(max) = $cluster {
+                let (n,): (i64,) = crate::sql::audited::query_as(RUNNING_SQL)
+                    .fetch_one(&mut *$tx)
+                    .await?;
+                full = n >= i64::from(max);
+            }
+            if full {
+                GateRead::Full
+            } else {
+                let keys: KeyCounts = crate::sql::audited::query_as(RUNNING_KEYS_SQL)
+                    .fetch_all(&mut *$tx)
+                    .await?;
+                GateRead::Open(keys)
+            }
+        }
+    }};
+}
+
+/// Every running row of the table.
+const RUNNING_SQL: &str = "SELECT COUNT(*) FROM rustango_jobs WHERE locked_at IS NOT NULL";
+
+/// Running rows by limit key: only locked rows, never the backlog.
+const RUNNING_KEYS_SQL: &str = "SELECT limit_key, COUNT(*) FROM rustango_jobs \
+     WHERE locked_at IS NOT NULL AND limit_key IS NOT NULL GROUP BY limit_key";
+
+/// Lock the gate's one row; `NOWAIT`, so a busy gate frees the worker at once.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+const GATE_LOCK_SQL: &str = "SELECT id FROM rustango_job_gate WHERE id = 1 FOR UPDATE NOWAIT";
+
+/// The gate is held by another claim: PG 55P03, MySQL 3572 (MariaDB
+/// 1205), SQLite busy with any extended code.
+fn lock_busy(e: &sqlx::Error) -> bool {
+    let sqlx::Error::Database(db) = e else {
+        return false;
+    };
+    #[cfg(feature = "mysql")]
+    if let Some(m) = db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
+        return matches!(m.number(), 3572 | 1205);
+    }
+    let code = db.code();
+    let code = code.as_deref();
+    #[cfg(feature = "sqlite")]
+    if db.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some() {
+        return code
+            .and_then(|c| c.parse::<i32>().ok())
+            .is_some_and(|c| c & 0xff == 5);
+    }
+    code == Some("55P03")
+}
+
+/// The ` AND …` a claim adds for limits, its keys bound from `first` on:
+/// [`Claim::Free`] takes unlimited rows only, [`Claim::Gated`] leaves out
+/// the rows whose own maximum their key's running count has reached.
+fn limit_and(claim: Claim, full: &KeyCounts, d: &dyn crate::sql::Dialect, first: usize) -> String {
+    match claim {
+        Claim::Any => String::new(),
+        Claim::Free => " AND limit_key IS NULL".to_owned(),
+        Claim::Gated { .. } if full.is_empty() => String::new(),
+        Claim::Gated { .. } => {
+            let at: Vec<String> = (0..full.len())
+                .map(|i| {
+                    let key = d.exact_text_eq("limit_key", &d.placeholder(first + 2 * i));
+                    format!(
+                        "({key} AND limit_max <= {})",
+                        d.placeholder(first + 2 * i + 1)
+                    )
+                })
+                .collect();
+            format!(" AND (limit_key IS NULL OR NOT ({}))", at.join(" OR "))
+        }
+    }
+}
+
+/// One claim, ready to run on any backend: see [`pick_one`].
+struct Pickup<'a> {
+    worker_id: &'a str,
+    now: DateTime<Utc>,
+    /// The database's clock: the lease starts there, as the heartbeat and
+    /// the reclaim read it.
+    db_now: String,
+    with_context: bool,
+    queue: QueueFilter<'a>,
+    skip: &'a Skip,
+    /// The skipped names' condition.
+    skipped: String,
+    /// The first placeholder of the full keys.
+    keys_at: usize,
+    /// The gated claim's cap; `None` for a claim without the gate.
+    cluster: Option<Option<u32>>,
+    claim: Claim,
+    cols: &'static str,
+    /// Read whether a limited row is due in the claim itself.
+    fold: bool,
+    dialect: &'static dyn crate::sql::Dialect,
+}
+
+/// One pickup by `claim`, and whether a limited row of the queue is due:
+/// a [`Claim::Free`] claim reads that in the same statement, so a table
+/// that holds no limited row pays no extra round trip.
 async fn pick_one(
     pool: &Pool,
     worker_id: &str,
     with_context: bool,
     queue: QueueFilter<'_>,
     skip: &Skip,
-) -> Result<Option<PickedJob>, sqlx::Error> {
-    use crate::core::task_context::TaskContext;
-    let now: DateTime<Utc> = local_now();
-    // The lease starts on the database's clock, as the heartbeat and the
-    // reclaim read it.
-    let db_now = pool.dialect().utc_now_sql();
-    // Binds 1 and 2 are the worker and the time, then the queue's name.
+    claim: Claim,
+) -> Result<(Pick, bool), sqlx::Error> {
+    let dialect = pool.dialect();
+    // Binds 1 and 2 are the worker and the time, then the queue's name,
+    // the skipped names and the full keys.
     let first = 3 + usize::from(queue.name().is_some());
-    let skipped = skip.and(pool.dialect(), first);
-    let cols = if with_context {
-        "id, name, payload, attempt, max_attempts, created_at, context"
-    } else {
-        "id, name, payload, attempt, max_attempts, created_at"
+    let skipped = skip.and(dialect, first);
+    let keys_at = first + skip.names().len();
+    let cluster = match claim {
+        Claim::Gated { cluster } => Some(cluster),
+        Claim::Any | Claim::Free => None,
+    };
+    // A table read without the limit columns takes every column, so a
+    // limited row claimed through a stale shape is seen and handed back.
+    let cols = match (claim, with_context) {
+        (Claim::Any, _) => "*",
+        (_, true) => "id, name, payload, attempt, max_attempts, created_at, context",
+        (_, false) => "id, name, payload, attempt, max_attempts, created_at",
+    };
+    let p = Pickup {
+        worker_id,
+        now: local_now(),
+        db_now: dialect.utc_now_sql(),
+        with_context,
+        queue,
+        skip,
+        skipped,
+        keys_at,
+        cluster,
+        claim,
+        cols,
+        fold: claim == Claim::Free,
+        dialect,
     };
     match pool {
         #[cfg(feature = "postgres")]
-        Pool::Postgres(pg) => {
-            use sqlx::Row as _;
-            let sql = format!(
-                "WITH next AS (
-                     SELECT id FROM rustango_jobs
-                      WHERE locked_at IS NULL AND run_at <= $2{q}{skipped}
-                      ORDER BY run_at, id
-                      FOR UPDATE SKIP LOCKED
-                      LIMIT 1
-                 )
-                 UPDATE rustango_jobs
-                    SET locked_at = {db_now}, locked_by = $1, attempt = attempt + 1
-                  WHERE id IN (SELECT id FROM next)
-                 RETURNING {cols}",
-                q = queue.and("$3"),
-            );
-            let mut pick = crate::sql::audited::query(sql).bind(worker_id).bind(now);
-            if let Some(name) = queue.name() {
-                pick = pick.bind(name);
-            }
-            for name in skip.names() {
-                pick = pick.bind(name);
-            }
-            let row = pick.fetch_optional(pg).await?;
-            let Some(row) = row else { return Ok(None) };
-            Ok(Some(PickedJob {
-                id: row.try_get("id")?,
-                name: row.try_get("name")?,
-                payload: row.try_get("payload")?,
-                attempt: row.try_get("attempt")?,
-                max_attempts: row.try_get("max_attempts")?,
-                created_at: decode_created_at(row.try_get("created_at")),
-                context: TaskContext::from_stored(if with_context {
-                    decode_context(row.try_get("context"))
-                } else {
-                    None
-                }),
-            }))
-        }
+        Pool::Postgres(pg) => pick_postgres(pg, p).await,
         #[cfg(feature = "mysql")]
-        Pool::Mysql(my) => {
-            use sqlx::Row as _;
-            // MySQL has no `UPDATE … RETURNING`, so do it in three
-            // steps inside one transaction: reserve an id with
-            // `FOR UPDATE SKIP LOCKED`, update it, then read the row.
-            // The claim is the worker's own: it never joins a caller's block.
-            // READ COMMITTED takes no gap locks, so a claim never holds up
-            // a dispatch's insert. `SET TRANSACTION` covers this one only.
-            let mut tx = my
-                .begin_with("SET TRANSACTION ISOLATION LEVEL READ COMMITTED; START TRANSACTION")
-                .await?;
-            // `LIMIT` must come before `FOR UPDATE SKIP LOCKED`.
-            // MySQL rejects the other order with a 1064 syntax error,
-            // even though PG and SQLite accept both.
-            let pick = format!(
-                "SELECT id FROM `rustango_jobs`
-                  WHERE locked_at IS NULL AND run_at <= ?{q}{skipped}
-                  ORDER BY run_at, id
-                  LIMIT 1
-                  FOR UPDATE SKIP LOCKED",
-                q = queue.and("?"),
-            );
-            let mut pick = crate::sql::audited::query_as(pick).bind(now);
-            if let Some(name) = queue.name() {
-                pick = pick.bind(name);
-            }
-            for name in skip.names() {
-                pick = pick.bind(name);
-            }
-            let id_row: Option<(i64,)> = pick.fetch_optional(&mut *tx).await?;
-            let Some((id,)) = id_row else {
-                tx.commit().await?;
-                return Ok(None);
-            };
-            let claim = format!(
-                "UPDATE `rustango_jobs` \
-                    SET locked_at = {db_now}, locked_by = ?, attempt = attempt + 1 WHERE id = ?"
-            );
-            crate::sql::audited::query(claim)
-                .bind(worker_id)
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-            let sql = format!("SELECT {cols} FROM `rustango_jobs` WHERE id = ?");
-            let row = crate::sql::audited::query(sql)
-                .bind(id)
-                .fetch_one(&mut *tx)
-                .await?;
-            tx.commit().await?;
-            let payload_json: sqlx::types::Json<Value> = row.try_get("payload")?;
-            let context: Option<sqlx::types::Json<Value>> = if with_context {
-                decode_context(row.try_get("context"))
-            } else {
-                None
-            };
-            Ok(Some(PickedJob {
-                id: row.try_get("id")?,
-                name: row.try_get("name")?,
-                payload: payload_json.0,
-                attempt: row.try_get("attempt")?,
-                max_attempts: row.try_get("max_attempts")?,
-                created_at: decode_created_at(row.try_get("created_at")),
-                context: TaskContext::from_stored(context.map(|c| c.0)),
-            }))
-        }
+        Pool::Mysql(my) => pick_mysql(my, p).await,
         #[cfg(feature = "sqlite")]
-        Pool::Sqlite(sq) => {
-            use sqlx::Row as _;
-            // sqlx's `begin()` is a deferred `BEGIN`, so no lock yet; the
-            // single `UPDATE … RETURNING` takes the write lock, and SQLite
-            // serializes writers, so the pickup is exclusive.
-            // The claim is the worker's own: it never joins a caller's block.
-            let mut tx = sq.begin().await?;
-            // Use the canonical encoding, not `to_rfc3339()`. This
-            // string is compared against `run_at`, which has a fixed
-            // six-digit fraction. chrono's RFC3339 width varies with
-            // the value, and `+` sorts below `.`, so a due job could
-            // read as not yet due.
-            let now_str = crate::sql::encode_datetime(now);
-            let sql = format!(
-                "UPDATE rustango_jobs
-                    SET locked_at = {db_now}, locked_by = ?, attempt = attempt + 1
-                  WHERE id = (
-                      SELECT id FROM rustango_jobs
-                       WHERE locked_at IS NULL AND run_at <= ?{q}{skipped}
-                       ORDER BY run_at, id
-                       LIMIT 1
-                  )
-                  RETURNING {cols}",
-                q = queue.and("?"),
-            );
-            let mut pick = crate::sql::audited::query(sql)
-                .bind(worker_id)
-                .bind(&now_str);
-            if let Some(name) = queue.name() {
-                pick = pick.bind(name);
+        Pool::Sqlite(sq) => pick_sqlite(sq, p).await,
+    }
+}
+
+/// [`pick_one`] on PostgreSQL.
+#[cfg(feature = "postgres")]
+async fn pick_postgres(pg: &crate::sql::PgPool, p: Pickup<'_>) -> Result<(Pick, bool), sqlx::Error> {
+    use crate::core::task_context::TaskContext;
+    use sqlx::Row as _;
+    let Pickup {
+        worker_id,
+        now,
+        db_now,
+        with_context,
+        queue,
+        skip,
+        skipped,
+        keys_at,
+        cluster,
+        claim,
+        cols,
+        fold,
+        dialect,
+    } = p;
+    // The gated claim reads in fresh statements: READ COMMITTED, whatever the default.
+    let mut tx = match cluster {
+        Some(_) => Some(
+            pg.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+                .await?,
+        ),
+        None => None,
+    };
+    let full = match (&mut tx, cluster) {
+        (Some(tx), Some(cluster)) => {
+            match read_gate!(&mut **tx, Some(GATE_LOCK_SQL), cluster) {
+                GateRead::Open(full) => full,
+                GateRead::Busy => return Ok((Pick::Busy, false)),
+                GateRead::Full => return Ok((Pick::Full, false)),
             }
-            for name in skip.names() {
-                pick = pick.bind(name);
-            }
-            let row = pick.fetch_optional(&mut *tx).await?;
-            tx.commit().await?;
-            let Some(row) = row else { return Ok(None) };
-            let payload_text: String = row.try_get("payload")?;
-            let payload: Value = serde_json::from_str(&payload_text).unwrap_or(Value::Null);
-            let context: Option<String> = if with_context {
-                decode_context(row.try_get("context"))
-            } else {
-                None
-            };
-            Ok(Some(PickedJob {
-                id: row.try_get("id")?,
-                name: row.try_get("name")?,
-                payload,
-                attempt: row.try_get("attempt")?,
-                max_attempts: row.try_get("max_attempts")?,
-                created_at: decode_created_at(row.try_get("created_at")),
-                context: TaskContext::from_stored(
-                    context.and_then(|c| serde_json::from_str(&c).ok()),
-                ),
-            }))
+        }
+        _ => Vec::new(),
+    };
+    let limits = limit_and(claim, &full, dialect, keys_at);
+    let q = queue.and("$3");
+    let limited = if fold {
+        format!(
+            "EXISTS (SELECT 1 FROM rustango_jobs WHERE locked_at IS NULL \
+             AND run_at <= $2{q}{skipped} AND limit_key IS NOT NULL)"
+        )
+    } else {
+        "FALSE".to_owned()
+    };
+    // Always one row: the claimed one or NULLs, with the limited flag.
+    let sql = format!(
+        "WITH next AS (
+             SELECT id FROM rustango_jobs
+              WHERE locked_at IS NULL AND run_at <= $2{q}{skipped}{limits}
+              ORDER BY run_at, id
+              FOR UPDATE SKIP LOCKED
+              LIMIT 1
+         ), done AS (
+             UPDATE rustango_jobs
+                SET locked_at = {db_now}, locked_by = $1, attempt = attempt + 1
+              WHERE id IN (SELECT id FROM next)
+             RETURNING {cols}
+         )
+         SELECT done.*, {limited} AS limited_due
+           FROM (SELECT 1) AS one LEFT JOIN done ON TRUE",
+    );
+    let mut pick = crate::sql::audited::query(sql).bind(worker_id).bind(now);
+    if let Some(name) = queue.name() {
+        pick = pick.bind(name);
+    }
+    for name in skip.names() {
+        pick = pick.bind(name);
+    }
+    for (key, running) in &full {
+        pick = pick.bind(key).bind(running);
+    }
+    let row = match &mut tx {
+        Some(tx) => pick.fetch_one(&mut **tx).await?,
+        None => pick.fetch_one(pg).await?,
+    };
+    if let Some(tx) = tx {
+        tx.commit().await?;
+    }
+    let limited_due: bool = row.try_get("limited_due")?;
+    let Some(id) = row.try_get::<Option<i64>, _>("id")? else {
+        return Ok((Pick::Empty, limited_due));
+    };
+    let job = PickedJob {
+        id,
+        name: row.try_get("name")?,
+        payload: row.try_get("payload")?,
+        attempt: row.try_get("attempt")?,
+        max_attempts: row.try_get("max_attempts")?,
+        created_at: decode_created_at(row.try_get("created_at")),
+        context: TaskContext::from_stored(if with_context {
+            decode_context(row.try_get("context"))
+        } else {
+            None
+        }),
+        limited: has_limit(row.try_get("limit_key")),
+    };
+    Ok((Pick::Job(job), limited_due))
+}
+
+/// [`pick_one`] on MySQL.
+#[cfg(feature = "mysql")]
+async fn pick_mysql(my: &crate::sql::MySqlPool, p: Pickup<'_>) -> Result<(Pick, bool), sqlx::Error> {
+    use crate::core::task_context::TaskContext;
+    use sqlx::Row as _;
+    let Pickup {
+        worker_id,
+        now,
+        db_now,
+        with_context,
+        queue,
+        skip,
+        skipped,
+        keys_at,
+        cluster,
+        claim,
+        cols,
+        fold,
+        dialect,
+    } = p;
+    // MySQL has no `UPDATE … RETURNING`, so do it in three
+    // steps inside one transaction: reserve an id with
+    // `FOR UPDATE SKIP LOCKED`, update it, then read the row.
+    // The claim is the worker's own: it never joins a caller's block.
+    // READ COMMITTED takes no gap locks, so a claim never holds up
+    // a dispatch's insert. `SET TRANSACTION` covers this one only.
+    let mut tx = my
+        .begin_with("SET TRANSACTION ISOLATION LEVEL READ COMMITTED; START TRANSACTION")
+        .await?;
+    let full = match cluster {
+        Some(cluster) => match read_gate!(&mut *tx, Some(GATE_LOCK_SQL), cluster) {
+            GateRead::Open(full) => full,
+            GateRead::Busy => return Ok((Pick::Busy, false)),
+            GateRead::Full => return Ok((Pick::Full, false)),
+        },
+        None => Vec::new(),
+    };
+    let limits = limit_and(claim, &full, dialect, keys_at);
+    let q = queue.and("?");
+    let limited = if fold {
+        format!(
+            "EXISTS (SELECT 1 FROM `rustango_jobs` WHERE locked_at IS NULL \
+             AND run_at <= ?{q}{skipped} AND limit_key IS NOT NULL)"
+        )
+    } else {
+        "0".to_owned()
+    };
+    // Always one row, as on PG. `LIMIT` must come before `FOR UPDATE
+    // SKIP LOCKED`: MySQL rejects the other order (1064).
+    let pick = format!(
+        "SELECT nxt.id, {limited} AS limited_due
+           FROM (SELECT 1 AS one) AS one
+           LEFT JOIN (
+             SELECT id FROM `rustango_jobs`
+              WHERE locked_at IS NULL AND run_at <= ?{q}{skipped}{limits}
+              ORDER BY run_at, id
+              LIMIT 1
+              FOR UPDATE SKIP LOCKED
+           ) AS nxt ON TRUE",
+    );
+    let mut pick = crate::sql::audited::query_as(pick);
+    // The flag's binds come first in the text.
+    let rounds = if fold { 2 } else { 1 };
+    for _ in 0..rounds {
+        pick = pick.bind(now);
+        if let Some(name) = queue.name() {
+            pick = pick.bind(name);
+        }
+        for name in skip.names() {
+            pick = pick.bind(name);
         }
     }
+    for (key, running) in &full {
+        pick = pick.bind(key).bind(running);
+    }
+    let (id, limited_due): (Option<i64>, i64) = pick.fetch_one(&mut *tx).await?;
+    let limited_due = limited_due != 0;
+    let Some(id) = id else {
+        tx.commit().await?;
+        return Ok((Pick::Empty, limited_due));
+    };
+    let claim = format!(
+        "UPDATE `rustango_jobs` \
+            SET locked_at = {db_now}, locked_by = ?, attempt = attempt + 1 WHERE id = ?"
+    );
+    crate::sql::audited::query(claim)
+        .bind(worker_id)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let sql = format!("SELECT {cols} FROM `rustango_jobs` WHERE id = ?");
+    let row = crate::sql::audited::query(sql)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let payload_json: sqlx::types::Json<Value> = row.try_get("payload")?;
+    let context: Option<sqlx::types::Json<Value>> = if with_context {
+        decode_context(row.try_get("context"))
+    } else {
+        None
+    };
+    let job = PickedJob {
+        id: row.try_get("id")?,
+        name: row.try_get("name")?,
+        payload: payload_json.0,
+        attempt: row.try_get("attempt")?,
+        max_attempts: row.try_get("max_attempts")?,
+        created_at: decode_created_at(row.try_get("created_at")),
+        context: TaskContext::from_stored(context.map(|c| c.0)),
+        limited: has_limit(row.try_get("limit_key")),
+    };
+    Ok((Pick::Job(job), limited_due))
+}
+
+/// [`pick_one`] on SQLite.
+#[cfg(feature = "sqlite")]
+async fn pick_sqlite(sq: &crate::sql::SqlitePool, p: Pickup<'_>) -> Result<(Pick, bool), sqlx::Error> {
+    use crate::core::task_context::TaskContext;
+    use sqlx::Row as _;
+    let Pickup {
+        worker_id,
+        now,
+        db_now,
+        with_context,
+        queue,
+        skip,
+        skipped,
+        keys_at,
+        cluster,
+        claim,
+        cols,
+        fold,
+        dialect,
+    } = p;
+    // sqlx's `begin()` is a deferred `BEGIN`, so no lock yet; the
+    // single `UPDATE … RETURNING` takes the write lock, and SQLite
+    // serializes writers, so the pickup is exclusive. A gated claim
+    // counts first, so it takes the write lock at `BEGIN IMMEDIATE`.
+    // The claim is the worker's own: it never joins a caller's block.
+    let tx = match cluster {
+        Some(_) => sq.begin_with("BEGIN IMMEDIATE").await,
+        None => sq.begin().await,
+    };
+    let mut tx = match tx {
+        Err(e) if lock_busy(&e) => return Ok((Pick::Busy, false)),
+        tx => tx?,
+    };
+    let full = match cluster {
+        Some(cluster) => match read_gate!(&mut *tx, None::<&str>, cluster) {
+            GateRead::Open(full) => full,
+            GateRead::Busy => return Ok((Pick::Busy, false)),
+            GateRead::Full => return Ok((Pick::Full, false)),
+        },
+        None => Vec::new(),
+    };
+    // One statement under the one writer: a free claim takes a
+    // limited row with room too, counted as it claims, so SQLite
+    // never needs the gate's second pass.
+    let limits = if fold {
+        " AND (j.limit_key IS NULL OR j.limit_max > (SELECT COUNT(*) FROM \
+         rustango_jobs AS seat WHERE seat.locked_at IS NOT NULL \
+         AND seat.limit_key = j.limit_key))"
+            .to_owned()
+    } else {
+        limit_and(claim, &full, dialect, keys_at)
+    };
+    // Use the canonical encoding, not `to_rfc3339()`. This
+    // string is compared against `run_at`, which has a fixed
+    // six-digit fraction. chrono's RFC3339 width varies with
+    // the value, and `+` sorts below `.`, so a due job could
+    // read as not yet due.
+    let now_str = crate::sql::encode_datetime(now);
+    let sql = format!(
+        "UPDATE rustango_jobs
+            SET locked_at = {db_now}, locked_by = ?, attempt = attempt + 1
+          WHERE id = (
+              SELECT id FROM rustango_jobs AS j
+               WHERE locked_at IS NULL AND run_at <= ?{q}{skipped}{limits}
+               ORDER BY run_at, id
+               LIMIT 1
+          )
+          RETURNING {cols}",
+        q = queue.and("?"),
+    );
+    let mut pick = crate::sql::audited::query(sql)
+        .bind(worker_id)
+        .bind(&now_str);
+    if let Some(name) = queue.name() {
+        pick = pick.bind(name);
+    }
+    for name in skip.names() {
+        pick = pick.bind(name);
+    }
+    for (key, running) in &full {
+        pick = pick.bind(key).bind(running);
+    }
+    let row = pick.fetch_optional(&mut *tx).await?;
+    tx.commit().await?;
+    let Some(row) = row else {
+        return Ok((Pick::Empty, false));
+    };
+    let payload_text: String = row.try_get("payload")?;
+    let payload: Value = serde_json::from_str(&payload_text).unwrap_or(Value::Null);
+    let context: Option<String> = if with_context {
+        decode_context(row.try_get("context"))
+    } else {
+        None
+    };
+    let job = PickedJob {
+        id: row.try_get("id")?,
+        name: row.try_get("name")?,
+        payload,
+        attempt: row.try_get("attempt")?,
+        max_attempts: row.try_get("max_attempts")?,
+        created_at: decode_created_at(row.try_get("created_at")),
+        context: TaskContext::from_stored(
+            context.and_then(|c| serde_json::from_str(&c).ok()),
+        ),
+        limited: has_limit(row.try_get("limit_key")),
+    };
+    Ok((Pick::Job(job), false))
+}
+
+/// A claimed row's `limit_key` is set; a table without the column has none.
+fn has_limit(got: Result<Option<String>, sqlx::Error>) -> bool {
+    matches!(got, Ok(Some(_)))
 }
 
 /// The row is already locked here: an unreadable `created_at` only narrows
@@ -2205,10 +3129,13 @@ async fn bury(
     let d = pool.dialect();
     let mut to = vec!["job_id", "name", "payload", "attempts", "created_at"];
     let mut from = vec!["id", "name", "payload", "attempt", "created_at"];
+    let limits = columns.limits && columns.failed_limits;
     for (present, col) in [
         (columns.context, "context"),
         (columns.queue_name, "queue_name"),
         (columns.unique_key, "unique_key"),
+        (limits, "limit_key"),
+        (limits, "limit_max"),
     ] {
         if present {
             to.push(col);
@@ -2642,10 +3569,11 @@ mod tests {
         let reclaim = || PgJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(3));
         {
             let _slow = skew_clock(-hour);
-            let job = pick_one(&pool, "w", false, QueueFilter::All, &Skip(None))
+            let job = pick_one(&pool, "w", false, QueueFilter::All, &Skip(None), Claim::Any)
                 .await
-                .expect("pick");
-            assert!(job.is_some(), "picked");
+                .expect("pick")
+                .0;
+            assert!(matches!(job, Pick::Job(_)), "picked");
         }
         assert_eq!(reclaim().await.expect("reclaim"), 0, "slow worker's pickup");
         {
@@ -2680,10 +3608,11 @@ mod tests {
         .await
         .expect("insert");
         for round in 0..20 {
-            let job = pick_one(&pool, "w", false, QueueFilter::All, &Skip(None))
+            let job = pick_one(&pool, "w", false, QueueFilter::All, &Skip(None), Claim::Any)
                 .await
-                .expect("pick");
-            assert!(job.is_some(), "round {round}: picked");
+                .expect("pick")
+                .0;
+            assert!(matches!(job, Pick::Job(_)), "round {round}: picked");
             let freed = PgJobQueue::reclaim_stuck_jobs(&pool, Duration::ZERO)
                 .await
                 .expect("reclaim");
@@ -2715,5 +3644,95 @@ mod tests {
     async fn register_lookup_returns_none_for_unknown_name() {
         let q = PgJobQueue::with_workers(dummy_pool(), 0);
         assert!(q.core.registry.lock().await.lookup("unknown").is_none());
+    }
+    /// The probe of the unnamed queue alone keeps its old shape; queues and
+    /// limits add `UNION ALL` branches, never a `GROUP BY` over the backlog.
+    #[cfg(all(feature = "sqlite", feature = "tenancy"))]
+    #[test]
+    fn probe_sql_is_pinned() {
+        let d = crate::sql::Sqlite;
+        let skip = Skip(None);
+        let (one, binds) = probe_sql(&d, &[QueueFilter::Unnamed], &skip, false, false);
+        let now = crate::sql::Dialect::utc_now_sql(&d);
+        assert_eq!(
+            one,
+            format!(
+                "SELECT {now} AS db_now, \
+                 (SELECT MIN(run_at) FROM rustango_jobs WHERE locked_at IS NULL AND queue_name IS NULL) AS next_run, \
+                 (SELECT MIN(locked_at) FROM rustango_jobs WHERE locked_at IS NOT NULL AND queue_name IS NULL) AS oldest_lock"
+            )
+        );
+        assert!(binds.is_empty());
+        let queues = [QueueFilter::Unnamed, QueueFilter::Named("bulk")];
+        let (two, binds) = probe_sql(&d, &queues, &skip, true, true);
+        assert_eq!(two.matches(" UNION ALL ").count(), 1);
+        assert!(!two.contains("GROUP BY"), "{two}");
+        assert_eq!(two.matches("limit_key IS NULL").count(), 2);
+        assert_eq!(two.matches("limit_key IS NOT NULL").count(), 2);
+        assert_eq!(two.matches(RUNNING_SQL).count(), 1);
+        // Label, then the name in each of its three reads, in text order.
+        assert_eq!(binds, vec!["bulk"; 4]);
+    }
+
+    /// An idle poll of a table that holds no limited row reads nothing for limits.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn an_idle_poll_reads_nothing_for_limits() {
+        use crate::sql::query_counter::QueryCounter;
+        let sqlite = crate::sql::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("pool");
+        let pool = Pool::Sqlite(sqlite);
+        PgJobQueue::ensure_table(&pool).await.expect("table");
+        let q = PgJobQueue::with_workers(pool.clone(), 0);
+        let sink = q.sink();
+        let worker = Worker {
+            id: "w".into(),
+            heartbeat: Duration::from_secs(1),
+            shape: TableShape::default(),
+            queue_name: None,
+        };
+        // Warm: the shape's catalog reads are not the poll's.
+        assert!(worker.shape.get(&pool).await.expect("shape").can_limit());
+        let (picked, reads) = QueryCounter::scope(async {
+            let picked = pick_next(&sink, &worker, Duration::from_secs(1)).await;
+            (picked, QueryCounter::current())
+        })
+        .await;
+        assert!(matches!(picked, Ok(Pick::Empty)));
+        assert_eq!(reads, 0, "an idle poll read limits");
+    }
+
+    /// A limited dispatch to a table without the gate is refused, never stored unlimited.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_limit_without_the_gate_is_refused() {
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Limited;
+        impl Job for Limited {
+            const NAME: &'static str = "test:limited";
+            async fn run(&self) -> Result<(), JobError> {
+                Ok(())
+            }
+        }
+        let pool = Pool::connect("sqlite::memory:").await.expect("pool");
+        PgJobQueue::ensure_table(&pool).await.expect("table");
+        crate::sql::raw_execute_pool("DROP TABLE rustango_job_gate", Vec::new(), &pool)
+            .await
+            .expect("drop the gate");
+        let q = PgJobQueue::with_workers(pool.clone(), 0);
+        q.register::<Limited>().await;
+        let limit = super::super::JobLimit::new("k", std::num::NonZeroU32::MIN).unwrap();
+        let err = q
+            .enqueue(&Limited, Dispatch::now().limit(limit))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, JobError::TableMissing { table: GATE_TABLE }),
+            "{err}"
+        );
+        assert_eq!(q.pending_count().await, 0);
     }
 }

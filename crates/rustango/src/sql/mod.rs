@@ -146,11 +146,15 @@ pub use server::{
 pub use temp::{TempConn, TempHost, TempModel, TempTableError};
 pub use vector::Vector;
 // Always-on: tri-dialect entry points + traits that don't pin on PG.
-#[cfg(any(all(feature = "signals", feature = "sso"), feature = "jobs-postgres"))]
+#[cfg(any(
+    all(feature = "signals", feature = "sso"),
+    feature = "jobs-postgres",
+    feature = "cache"
+))]
 pub(crate) use executor::after_commit_on;
 #[cfg(feature = "_axum")]
 pub(crate) use executor::atomic_request;
-#[cfg(any(feature = "jobs", all(feature = "admin", feature = "cache")))]
+#[cfg(any(feature = "jobs", feature = "cache"))]
 pub(crate) use executor::in_any_block;
 #[cfg(feature = "tenancy")]
 pub(crate) use executor::insert_or_ignore_tx;
@@ -291,7 +295,7 @@ pub(crate) use pool::tag_tenant_database;
 #[cfg(feature = "dyn_models")]
 pub(crate) use pool::tenant_schema_of;
 pub(crate) use pool::PoolId;
-#[cfg(feature = "dyn_models")]
+#[cfg(any(feature = "dyn_models", feature = "cache"))]
 pub(crate) use pool::PoolRef;
 pub(crate) use pool::PoolRole;
 pub(crate) use pool::TenantPlace;

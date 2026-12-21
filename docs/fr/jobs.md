@@ -460,9 +460,9 @@ lancer seulement ceux-ci :
 cargo run -- run-workers
 ```
 
-Il ne prend pas d'options. Il ne migre jamais : il attend que la base (sous
+Il ne migre jamais : il attend que la base (sous
 tenancy, le registre et chaque tenant) ait chaque migration de ce binaire, puis
-démarre la file et le planificateur, sans ouvrir de port. Il faut un projet en
+démarre la file et le planificateur, sans ouvrir de port, sauf si vous demandez des [sondes](#sondes-pour-run-workers). Il faut un projet en
 moteur v2 ; en moteur v1, ou pour ne pas attendre, posez `[migrate] boot = "off"`.
 `[migrate] database_url` sert à l'attente comme au démarrage. Les hooks `seed` et
 `before_serve` ne s'exécutent pas. Il journalise `workers running` chaque minute
@@ -491,6 +491,41 @@ démarrage de chaque processus ; lancez donc un seul pod `run-workers` pour lui,
 protégez la tâche avec `once_per_period`. Avec la tenancy, lancez votre propre
 boucle dans [`Cli::tenant_tasks`](tenancy.md#pools-des-tenants-dans-une-tâche-de-fond),
 qui reçoit le pool de chaque tenant.
+
+#### Sondes pour `run-workers`
+
+Une *sonde* est une petite question HTTP que Kubernetes pose sans cesse à votre
+pod : « es-tu vivant ? » et « es-tu prêt ? ». Un worker n'a pas de serveur web :
+par défaut, rien ne répond. Donnez-lui une adresse, et il répond à ces deux
+questions, et à rien d'autre :
+
+```bash
+cargo run -- run-workers --probe-addr 0.0.0.0:8081
+curl -i http://127.0.0.1:8081/ready
+```
+
+```yaml
+livenessProbe:
+  httpGet: { path: /health, port: 8081 }
+  periodSeconds: 10
+readinessProbe:
+  httpGet: { path: /ready, port: 8081 }
+  periodSeconds: 5
+```
+
+| Chemin | Réponse |
+|---|---|
+| `/health` | 200 dès le démarrage du processus, même pendant une longue attente des migrations. 503 quand la boucle principale de `run-workers`, ou en multi-tenant la boucle qui distribue les jobs des tenants, n'a pas bougé depuis 30 secondes. Kubernetes redémarre alors le pod. |
+| `/ready` | 503 pendant l'attente des migrations et pendant l'arrêt. 200 quand les workers tournent et que la base répond (en tenancy : le registre). |
+
+`/health` surveille le processus, pas vos tâches : une tâche lente ne la fait pas
+échouer, une base en panne non plus. Un redémarrage ne réparerait pas cela.
+
+L'adresse vient de `--probe-addr`, puis de la variable `RUSTANGO_PROBE_ADDR`,
+puis de `probe_addr` sous `[workers]` dans le fichier de réglages. Si le port est
+pris, le processus s'arrête tout de suite et le dit. Les réponses contiennent
+seulement un statut, sans noms ni erreurs. Gardez quand même ce port à
+l'intérieur de votre cluster.
 
 ### Un processus worker dédié (production)
 
@@ -1092,6 +1127,84 @@ lectures par seconde au total.
   qui ne répond pas ne tient jamais la place d'une tâche.
 - Un arrêt prend au plus `shutdown_grace`, plus une demi-seconde pour rendre
   les tâches interrompues.
+
+### Files nommées
+
+Chaque tenant a une file sans nom. Tu peux en ajouter, par exemple une file
+`bulk` pour les gros imports, pour que le travail lent ne bloque jamais les
+e-mails rapides. Pense aux caisses du supermarché : un chariot plein à une
+caisse n'arrête pas la caisse rapide.
+
+```rust
+use std::num::NonZeroUsize;
+use rustango::jobs::{JobSink as _, QueueLimits, QueueName, TenantJobs};
+
+let bulk = QueueName::new("bulk")?;
+let jobs = TenantJobs::new()
+    .workers(NonZeroUsize::new(8).unwrap())
+    .queue(
+        QueueLimits::new(bulk.clone())
+            .per_tenant(NonZeroUsize::new(2).unwrap()) // jobs par tenant, par processus
+            .workers(NonZeroUsize::new(4).unwrap()),   // au plus 4 des 8 workers
+    );
+
+// Dans un handler :
+jobs.on(&t).queue(bulk).dispatch(&ImportFile { id }).await?;
+```
+
+- Un nom de file a 1 à 64 caractères : `a-z`, `0-9`, `_`, `-`, `.` et `:`.
+- `per_tenant` (1 par défaut) limite les jobs d'un tenant dans cette file dans
+  un processus. `workers` limite toute la file sur tous les tenants ; par défaut
+  elle peut utiliser tous les workers.
+- Quand une file est pleine, le tour du tenant prend un job dans ses autres
+  files. Il n'attend jamais une place pendant qu'il tient un worker.
+- Un job de suite (`ctx.enqueue`) va dans la file du job qui l'a créé.
+- La file sans nom n'exécute jamais les jobs d'une file nommée. Tu peux envoyer
+  dans une file que ce processus n'exécute pas : un autre processus l'exécute.
+  Le log prévient une fois.
+
+### Limites sur tous les processus
+
+Avec plusieurs pods, `per_tenant` compte par pod. Deux limites comptent sur tous
+les pods, car elles comptent les lignes en cours dans la propre `rustango_jobs`
+du tenant. Pas besoin de Redis ni d'une autre base.
+
+```rust
+use std::num::NonZeroU32;
+use rustango::jobs::{Dispatch, JobLimit, JobSink as _, TenantJobs};
+
+// Au plus 3 jobs d'un tenant à la fois, sur tous les pods et toutes les files.
+let jobs = TenantJobs::new().per_tenant_cluster(NonZeroU32::new(3).unwrap());
+
+// Au plus 2 jobs avec cette clé à la fois, par exemple par serveur mail.
+let limit = JobLimit::new("smtp:mail.example.com", NonZeroU32::new(2).unwrap())?;
+jobs.on(&t).enqueue(&SendMail { to }, Dispatch::now().limit(limit)).await?;
+```
+
+- Une clé couvre tous les types de jobs et toutes les files d'un tenant. Chaque
+  job en attente est comparé à son propre maximum.
+- Un job limité est pris à travers une table d'une ligne, `rustango_job_gate`
+  (une *porte* : un seul worker passe à la fois). `migrate` la crée dans chaque
+  tenant, avec les colonnes `limit_key` et `limit_max`. Sans elles, un envoi
+  limité est refusé avec la solution, et les workers n'exécutent jamais un job
+  limité sans sa limite.
+- Si la porte est occupée, le worker rend sa place et réessaie après environ
+  50 ms. Si une limite est pleine, le tenant attend 250 ms, puis jusqu'à 5 s.
+  Un job qui se termine dans ce processus le réveille plus tôt.
+- Un job limité qui a de la place passe à son tour selon `run_at`. Une longue
+  file de jobs libres ne le renvoie donc jamais à la fin.
+- Avec `reclaim_stuck_after`, une place qu'un processus mort a laissée
+  verrouillée est libérée dans toutes les files, même celles que ce processus
+  n'exécute pas.
+- Coût : un job sans limite ne paie rien de plus. Un job limité demande environ
+  4 allers-retours vers la base sur PostgreSQL au lieu de 1.
+- `DatabaseJobQueue` et `InMemoryJobQueue` respectent aussi `Dispatch::limit`.
+- Un job mort limité garde sa clé dans `rustango_jobs_failed`.
+
+La limite tient dès que chaque worker sur la table utilise 0.98 avec les mêmes
+réglages. Mets à jour tous les workers avant d'utiliser les limites. Un trou :
+quand un reclaim libère un job dont le worker est en fait encore vivant (voir
+`reclaim_stuck_after`), ce job peut tourner un instant à côté d'un nouveau.
 
 ### Sans le superviseur
 

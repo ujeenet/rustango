@@ -358,6 +358,51 @@ impl Cache for RedisCache {
         }
     }
 
+    /// Compare and `DEL` in one script: another client cannot write in between.
+    async fn delete_if(&self, key: &str, expected: &str) -> Result<bool, CacheError> {
+        super::check_text(expected)?;
+        let mut conn = self.conn.clone();
+        redis::Script::new(
+            r"if redis.call('GET', KEYS[1]) == ARGV[1] then
+                return redis.call('DEL', KEYS[1])
+              end
+              return 0",
+        )
+        .key(key)
+        .arg(expected)
+        .invoke_async::<bool>(&mut conn)
+        .await
+        .map_err(|e| CacheError::Connection(e.to_string()))
+    }
+
+    /// Compare and `PEXPIRE` in one script; `0` drops the TTL.
+    async fn touch_if(
+        &self,
+        key: &str,
+        expected: &str,
+        ttl: Option<Duration>,
+    ) -> Result<bool, CacheError> {
+        super::check_text(expected)?;
+        let mut conn = self.conn.clone();
+        redis::Script::new(
+            r"if redis.call('GET', KEYS[1]) ~= ARGV[1] then
+                return 0
+              end
+              if ARGV[2] == '0' then
+                redis.call('PERSIST', KEYS[1])
+              else
+                redis.call('PEXPIRE', KEYS[1], ARGV[2])
+              end
+              return 1",
+        )
+        .key(key)
+        .arg(expected)
+        .arg(self.effective_ttl_ms(ttl).unwrap_or(0))
+        .invoke_async::<bool>(&mut conn)
+        .await
+        .map_err(|e| CacheError::Connection(e.to_string()))
+    }
+
     async fn delete(&self, key: &str) -> Result<(), CacheError> {
         let mut conn = self.conn.clone();
         conn.del::<_, ()>(key)

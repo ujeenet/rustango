@@ -1813,7 +1813,11 @@ where
 
 /// Run `f` once the open [`atomic`] block on `pool` commits, or now when
 /// none is open: a write joined to that block is not committed before.
-#[cfg(any(all(feature = "signals", feature = "sso"), feature = "jobs-postgres"))]
+#[cfg(any(
+    all(feature = "signals", feature = "sso"),
+    feature = "jobs-postgres",
+    feature = "cache"
+))]
 pub(crate) fn after_commit_on<F>(pool: &Pool, f: F)
 where
     F: FnOnce() + Send + 'static,

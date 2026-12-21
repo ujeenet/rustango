@@ -219,6 +219,25 @@ create_skill(&pool, "calculator", "Calculator", "does arithmetic",
 grant_skill(&pool, &rustango::core::tenant::TenantSlug::new(1, "acme"), "calc-bot", "calculator").await?;
 ```
 
+**Ajouter des tools à un skill plus tard.** `create_skill` crée un skill une
+seule fois. Pour donner d'autres tools à un skill existant, appelez
+`add_skill_tools`. `tenant` est le `TenantSlug` de la requête.
+
+```rust
+use rustango::tenancy::add_skill_tools;
+
+let added = add_skill_tools(&pool, &tenant, "calculator",
+                            &["add".into(), "subtract".into()]).await?;
+// added == 1: `add` was already there.
+```
+
+La fonction ajoute seulement les noms que le skill n'a pas encore : vous pouvez
+donc l'appeler à chaque démarrage. Tous les noms sont enregistrés, ou aucun. S'il
+y a du nouveau, les agents connectés à ce processus apprennent que la liste des
+tools a changé. Un agent avec un JWT voit le nouveau tool après son prochain
+token. Un nom sans tool enregistré est aussi accepté, avec un avertissement dans
+le log : vérifiez l'orthographe.
+
 Le client échange son credential contre un **JWT épinglé au tenant et à portée
 limitée** à `POST /mcp/token` (ou via le flux OAuth `client_credentials` à
 `/mcp/oauth/token`). Le serveur résout le grant en claims `skills` + `tools` du
