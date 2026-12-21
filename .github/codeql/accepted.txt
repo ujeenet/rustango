@@ -1,0 +1,7 @@
+# Alerts we have read and accept. One per line: <rule id> <file> <reason>.
+# Only this rule in this file is left out; the rule stays on everywhere else.
+# A line that matches nothing fails the full scan (develop, main, weekly), so
+# the list cannot go stale.
+
+rust/non-https-url crates/rustango/src/azure.rs Azure's metadata service has no https; the code refuses http to any host outside the machine and its local link.
+rust/cleartext-storage-database crates/rustango/src/sql/audited.rs All SQL passes here and the rule goes by names such as "account"; MySQL takes a new login password only as text and stores a hash.

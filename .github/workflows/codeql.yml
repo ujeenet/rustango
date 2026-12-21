@@ -36,6 +36,14 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: none
           config-file: ./.github/codeql/codeql-config.yml
+      # Not uploaded yet: the next step takes out the alerts we have accepted.
       - uses: github/codeql-action/analyze@v4
         with:
+          category: "/language:${{ matrix.language }}"
+          upload: failure-only
+          output: codeql-results
+      - run: python3 .github/scripts/codeql-accepted.py "${{ matrix.language }}" codeql-results
+      - uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: codeql-results
           category: "/language:${{ matrix.language }}"
