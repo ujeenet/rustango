@@ -50,7 +50,9 @@ impl ViewSet {
     }
 
     pub(super) fn bulk_destroys(&self) -> bool {
-        self.bulk_destroy.is_some() && self.mounts(WriteAction::Destroy) && !self.item.is_singleton()
+        self.bulk_destroy.is_some()
+            && self.mounts(WriteAction::Destroy)
+            && !self.item.is_singleton()
     }
 
     pub(super) fn assert_bulk_fits(&self) {
@@ -264,7 +266,11 @@ impl Bulk<'_> {
         // In key order, so two bulk deletes lock their shared rows alike.
         let mut q = SelectQuery::new(schema);
         q.where_clause = narrow(
-            WhereExpr::Predicate(Filter::new(key_field.column, Op::In, SqlValue::List(stored))),
+            WhereExpr::Predicate(Filter::new(
+                key_field.column,
+                Op::In,
+                SqlValue::List(stored),
+            )),
             self.scope.to_vec(),
         );
         q.order_by = schema.with_pk_tiebreak(Vec::new());
@@ -341,8 +347,14 @@ impl Bulk<'_> {
                 let row = app.load(tx, &q).await?;
                 let mut none = Vec::new();
                 let on = (&mut *tx, &mut *after);
-                app.hook(Event::BeforeDelete, budget, on, (row.as_deref(), Some(pk), &[]), &mut none)
-                    .await?;
+                app.hook(
+                    Event::BeforeDelete,
+                    budget,
+                    on,
+                    (row.as_deref(), Some(pk), &[]),
+                    &mut none,
+                )
+                .await?;
                 old.push(row);
             }
         }
@@ -398,8 +410,14 @@ impl Bulk<'_> {
             for (pk, row) in pks.iter().zip(&old) {
                 let mut none = Vec::new();
                 let on = (&mut *tx, &mut *after);
-                app.hook(Event::AfterDelete, budget, on, (row.as_deref(), Some(pk), &[]), &mut none)
-                    .await?;
+                app.hook(
+                    Event::AfterDelete,
+                    budget,
+                    on,
+                    (row.as_deref(), Some(pk), &[]),
+                    &mut none,
+                )
+                .await?;
             }
         }
         Ok(())
@@ -450,7 +468,10 @@ impl<'a> RowsByKey<'a> {
     /// The row `key` names, with its place among the judged ones.
     fn get(&self, key: &SqlValue) -> Option<(usize, &'a (Value, Verdict))> {
         let key = key.to_display_string();
-        let i = self.exact.get(&key).or_else(|| self.lower.get(&key.to_lowercase()))?;
+        let i = self
+            .exact
+            .get(&key)
+            .or_else(|| self.lower.get(&key.to_lowercase()))?;
         Some((*i, &self.judged[*i]))
     }
 }

@@ -240,11 +240,17 @@ impl ViewSet {
             return;
         };
         let mut answers = vec![("404", "the parent is missing or hidden")];
-        if n.parent.primary_key().is_some_and(|f| f.ty != crate::core::FieldType::String) {
+        if n.parent
+            .primary_key()
+            .is_some_and(|f| f.ty != crate::core::FieldType::String)
+        {
             answers.push(("400", "malformed parent key"));
         }
         // Unset means the parent's `view` codename when the child has any.
-        if n.perms.as_ref().map_or_else(|| self.has_codenames(), |p| !p.is_empty()) {
+        if n.perms
+            .as_ref()
+            .map_or_else(|| self.has_codenames(), |p| !p.is_empty())
+        {
             #[cfg(feature = "tenancy")]
             answers.push(("401", "authentication required"));
             answers.push(("403", "permission denied"));

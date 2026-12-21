@@ -12,9 +12,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- A dead job keeps its `max_attempts`, and a new `budget` column on both job tables holds the original number of runs, so every retry gives that many again.
+- `purge_failed_jobs` deletes by key in batches of 500, so it no longer deadlocks with a retry on MySQL.
+- Boot indexes on PostgreSQL are built `CONCURRENTLY` on a table with rows, one boot at a time, and an invalid one is rebuilt.
 - S3 and Azure storage errors from a failed request no longer contain the request URL, which can carry a signature or SAS token.
 - Azure storage on Entra ID: a token living five minutes or less is cached, not fetched for every call, and callers that get a 401 at the same time share one new token. A managed identity's token request never goes through a proxy.
-
 - A `DbTx` dropped without `commit` or `rollback` is rolled back by the release ping and its connection kept, so an in-memory or attached SQLite database on it survives; a failed rollback, or a commit or rollback cut off mid-exchange, still closes it.
 - Tenant pools never create a missing SQLite file, even with `mode=rwc` in the URL or `url_template`: a purged tenant gets `TenancyError::DatabaseMissing`, not a new empty database. Provisioning and a migration run of a registered tenant still create the file; `dbmigrate` reads (`apply --plan`, `status`, `check --drift`) and the console's connection test no longer do, `status` and `check --drift` report `database file missing`, and `apply --plan` still lists what the new file would get.
 
@@ -25,6 +27,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- Admin: a Jobs page at `/__jobs` lists waiting, running and dead jobs of the admin's database, with retry, cancel and delete. Four codenames guard it (`rustango_jobs.view`, `view_payload`, `manage`, `delete`); sealed payloads are never opened, and the audit log keeps only the error's length and hash. `ProtectedJob` keeps a job type from being cancelled or deleted there; `AdminViewCtx::job_url` links to a job. A retry keeps the job's id, queue, unique key and limit. See UPGRADING.md.
+- Schedules: the schedule page links its last job to the Jobs page, and the clock job cannot be cancelled or deleted there.
 - ViewSet actions: `detail_action` and `list_action` add routes that get a row or a queryset only after the codenames, scopes and object-permission hooks passed; `DetailCtx::in_tx` locks and checks the row again. `RouteAction` sets codenames, a throttle, the object-permission hook and the OpenAPI body shapes; `ViewSetThrottle::with_actions` limits all actions without a rule of their own, each method with its own count. A misspelt hook name does not mount.
 - `ViewSet::nested_under(Nested::new(..))` serves rows under one parent row; the parent is checked first by one query, and the foreign key is pinned.
 - `ViewSet::bulk_destroy(max)`: `DELETE` on the collection deletes many rows by key in one transaction, all or nothing unless `WriteHooks::missing_on_bulk_delete` answers `OnMissing::Skip`. A parent and a child its cascade deletes may go together.

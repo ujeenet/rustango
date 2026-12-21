@@ -35,6 +35,7 @@ failures.
 - [Retries and backoff](#retries-and-backoff)
 - [The job context: id, attempt, stop](#the-job-context-id-attempt-stop)
 - [The dead-letter handler](#the-dead-letter-handler)
+- [The Jobs page in the admin](#the-jobs-page-in-the-admin)
 - [The persistent queue (production)](#the-persistent-queue-production) · [Sealed payloads](#sealed-payloads-keep-a-jobs-data-secret)
 - [Who started this job?](#who-started-this-job)
 - [Jobs under multi-tenancy](#jobs-under-multi-tenancy)
@@ -717,7 +718,7 @@ The test confirms the callback fires exactly once for a `Fatal` job, with the
 job's `name` and `error` intact.
 
 On the database queue a dead job first moves to `rustango_jobs_failed` (name,
-payload, attempts, error, context, queue name and unique key), then the callback
+payload, attempts, error, context, queue name, unique key and limit), then the callback
 runs. A panicking or missing callback loses nothing. The callback runs at most
 once: a crash between the move and the callback skips it, so treat the table,
 not the callback, as the record. Delete old rows on a schedule:
@@ -742,11 +743,149 @@ CREATE TABLE rustango_jobs_failed (
     context    JSONB,
     queue_name TEXT,
     unique_key TEXT,
+    limit_key  TEXT,
+    limit_max  INTEGER,
     created_at TIMESTAMPTZ,
-    failed_at  TIMESTAMPTZ NOT NULL
+    failed_at  TIMESTAMPTZ NOT NULL,
+    max_attempts INTEGER,
+    budget     INTEGER
 );
 CREATE INDEX rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at);
+CREATE INDEX rustango_jobs_failed_job_idx ON rustango_jobs_failed (job_id);
 ```
+
+`max_attempts` is the run limit the job died with. `budget` is how many runs a
+retry gives; it is empty until the first retry, and then `max_attempts` counts.
+`rustango_jobs` has a `budget INTEGER` column too.
+
+**Missing indexes.** `migrate` and `ensure_table` add them to tables you already
+have. On PostgreSQL a table with rows gets them with `CREATE INDEX CONCURRENTLY`:
+slower, but jobs keep running meanwhile. It waits for older open transactions to
+end. Two servers that start together take turns. An index that a crash left half
+built is dropped and built again. Inside an `atomic` block, and on MySQL and
+SQLite, the build is a normal one.
+
+---
+
+## The Jobs page in the admin
+
+The admin has a page for background jobs. It needs the features `admin` and
+`jobs-postgres`; there is nothing else to turn on. Open `/admin/__jobs` (your
+admin prefix, then `/__jobs`), or click **Jobs** in the sidebar. A **job** is one
+piece of work for a worker, such as "send this email". The page shows the jobs of
+the database this admin uses: the app database, or the tenant's own database in a
+tenant admin.
+
+The page has three tabs, one per **state** (where a job stands now):
+
+| Tab | What it means |
+|---|---|
+| Dead | It failed for good. It does not run again on its own. |
+| Waiting | The job waits for a worker. A job that failed and will try again waits here too, with its last error. |
+| Running | A worker has it now. The badge "out of attempts" means it has no tries left. |
+
+The page opens on Dead, because that is why people come here. Click a job id
+to see its details: type, queue, attempts, times, the worker that holds it, and
+the full error.
+
+You can filter by job type and queue. A filter must match exactly. On a big
+table a filter looks at 2,000 jobs of the tab at a time. The page tells you
+when there may be more, and "next" goes on. A list shows 50 jobs per page.
+
+### What you can do
+
+| Button | When | What happens |
+|---|---|---|
+| Retry | A dead job | It waits again, **under the same job id**, and is due now. It gets its tries again: a job with `MAX_ATTEMPTS = 5` gets 5 more runs, on every retry. |
+| Cancel | A waiting job | It is removed and will not run. A job that already started cannot be cancelled. |
+| Delete | A dead job, or a live one with no tries left that no worker runs now | The row is removed for good. |
+
+Retry keeps the attempt count. So inside the job, `ctx.attempt()` keeps rising:
+a job that died after 1 run sees `2` on its first retry. A run that a worker
+lost may still be busy somewhere, and a retry does not stop it. **Make handlers
+idempotent**: running one twice must be safe. If your job writes to another
+system, send `ctx.idempotency_key(..)` with it: the key stays the same after a
+retry, because the job id does.
+
+A retried job also keeps its queue, unique key and [limit](#limits-over-all-processes).
+An example: a job with a limit of 1 waits after the retry until the running job
+with the same key ends.
+
+A live job can be deleted when its tries are used up and no worker holds it. A
+worker that is gone counts as holding it for 5 minutes.
+
+A worker in the same process starts a retried job at once. A worker in another
+process finds it at its next check (for a tenant worker that is up to
+`idle_poll_max`, 5 minutes by default).
+
+Some retries are refused, and the page says why:
+
+- Another job that waits or runs holds the same unique key. The page opens that job.
+- The dead row is very old and has no enqueue time. Dispatch a new job instead.
+- The jobs table lacks a column the job needs. Run `migrate`, then retry.
+- The job id is in use again, or (PostgreSQL) is higher than any id the jobs
+  table gave out, for example after a restore. Dispatch a new job instead.
+
+### Who may do what
+
+Four permissions (codenames) guard the page. A superuser holds all of them.
+
+| Codename | Lets you |
+|---|---|
+| `rustango_jobs.view` | See the page, the errors and the sizes |
+| `rustango_jobs.view_payload` | See a job's input (its payload) |
+| `rustango_jobs.manage` | Retry and cancel |
+| `rustango_jobs.delete` | Delete |
+
+```rust
+// This user can look and retry, but not delete.
+let admin = rustango::admin::Builder::new(pool)
+    .with_user_perms(["rustango_jobs.view".to_owned(), "rustango_jobs.manage".to_owned()])
+    .build();
+```
+
+Admin staff logins can hold `view` and `manage` only. A read-only admin
+(`.read_only(["rustango_jobs"])` or `.read_only_all()`) shows the page but
+no buttons. The admin's table list (`show_only`) does not hide this page:
+the codenames do. `migrate` adds the four codenames to every tenant. Without the
+right codename the page answers 403 and the sidebar has no link.
+
+Your own admin page can link to a job. `job_url` gives `None` when the user may
+not see jobs, so no dead link shows up:
+
+```rust
+// `ctx` is the page's `AdminViewCtx`; `job_id` came from `enqueue`.
+if let Some(url) = ctx.job_url(job_id.as_str()) {
+    // show a link to `url`
+}
+```
+
+The path `__jobs` belongs to this page. A model whose table is named `__jobs`
+stops the admin build with a clear error. Rename that table.
+
+### What the page never shows
+
+- A **sealed** payload (a job with `PayloadCodec::Sealed`) is never opened.
+  The page shows only "sealed", its key id and its size.
+- A plain payload needs `view_payload`. Without it you see only its size.
+- Of the job's context, only "queued by" is shown.
+
+Every action writes one entry to the audit log ("Activity"). The entry keeps
+the job type, queue, attempts and sizes, plus the error's length and a hash.
+It never keeps the error text or the payload: an error can quote personal data,
+and the audit log lives longer.
+
+### Jobs that must stay
+
+A job type can ask not to be cancelled or deleted from the page. Retry still
+works. The schedules crate does this for its clock job:
+
+```rust
+rustango::inventory::submit! { rustango::jobs::ProtectedJob::new("app:clock") }
+```
+
+The page lists only the database queue (`DatabaseJobQueue`, `TenantJobs`).
+The in-memory queue lives in one process, so no page can show it.
 
 ---
 
@@ -1181,7 +1320,8 @@ jobs.on(&t).enqueue(&SendMail { to }, Dispatch::now().limit(limit)).await?;
 - Cost: a job without a limit pays nothing extra. A limited job takes about 4
   database round trips to claim on PostgreSQL instead of 1.
 - `DatabaseJobQueue` and `InMemoryJobQueue` honour `Dispatch::limit` too.
-- A dead limited job keeps its key in `rustango_jobs_failed`.
+- A dead limited job keeps its key in `rustango_jobs_failed`. A retry from the
+  admin's Jobs page puts the limit back, so the job waits for a free seat again.
 
 The limit holds once every worker on the table runs 0.98 with the same
 settings. Update all workers before you use limits. One gap: when a reclaim

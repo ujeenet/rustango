@@ -600,6 +600,10 @@ What a staff user sees:
   grants, and can't rename or delete a managed role. Codenames the admin
   doesn't know are refused; the permission forms offer a picker of the known ones.
 
+- The [Jobs page](jobs.md#the-jobs-page-in-the-admin) shows with
+  `rustango_jobs.view`; `rustango_jobs.manage` adds retry and cancel. Staff can't
+  hold `rustango_jobs.view_payload` or `rustango_jobs.delete`.
+
 The migration seeds a managed `staff` role that holds `auth.access_admin`.
 Run `migrate` first: the role verbs make missing tables, but only the migration seeds `staff`. Then manage roles from the command line:
 
@@ -863,12 +867,18 @@ All paths are relative to `admin_prefix`:
 | `/<table>/__autocomplete` | GET | FK typeahead JSON (`?q=`). |
 | `/__docs` | GET | Model reference. |
 | `/__audit` (or `audit_url`) | GET | Activity feed + cleanup. |
+| `/__jobs` | GET | Background jobs (feature `jobs-postgres`): `?state=dead` (default), `waiting` or `running`. See [the Jobs page](jobs.md#the-jobs-page-in-the-admin). |
+| `/__jobs/<id>` | GET | One job. |
+| `/__jobs/<id>/retry`, `/cancel`, `/delete` | POST | Act on it. |
 | `/login`, `/logout` | GET/POST | Session auth (when enabled). |
 | `/account/password`, `/account/totp` | GET/POST | Self-serve password change / TOTP enrollment. |
 | `/account/totp/disable` | POST | Turn TOTP off with a current code. |
 
 Custom routes registered with `register_admin_view!` mount at
 `/<table>/<suffix>`.
+
+With `jobs-postgres`, a model whose table is named `__jobs` makes `build()` panic,
+because the Jobs page has that path. Rename the table.
 
 ---
 

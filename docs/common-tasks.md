@@ -44,6 +44,7 @@ with the code. The pages assume the app from
 | Keep slow jobs away from fast ones | Give each tenant a second, named queue with its own number of workers. | [Named queues](jobs.md#named-queues) |
 | Run at most N jobs at once, over all servers | Dispatch with a `JobLimit`, or cap a tenant with `per_tenant_cluster`. | [Limits over all processes](jobs.md#limits-over-all-processes) |
 | Show whether a job is waiting, running or failed | `DatabaseJobQueue::states` gives a `JobState` for each job id. | [Where does my job stand?](jobs.md#where-does-my-job-stand) |
+| Retry, cancel or look at a job by hand | Open the admin's Jobs page, `/__jobs`. It needs the permission `rustango_jobs.view`. | [The Jobs page](jobs.md#the-jobs-page-in-the-admin) |
 | Run something every hour | `Cli::scheduler` with `every(..)` for a fixed pause. For "07:00 on Monday", kept in the database, use the add-on `rustango-schedules`. | [Running the workers](jobs.md#running-the-workers-cli--production) · [Schedules](schedules.md) |
 | Let only one server do a task | Take a `DistributedLock`: `acquire` waits for it, up to the time you say. | [Wait for a lock](caching.md#wait-for-a-lock) |
 | Let only a few servers do a task | Take a permit from a `Semaphore`. | [Let only a few in](caching.md#let-only-a-few-in-semaphore) |

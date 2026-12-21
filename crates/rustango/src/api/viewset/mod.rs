@@ -5949,9 +5949,9 @@ async fn update_inner(
         // The UPDATE committed; a row a filter backend or global scope hides answers 204.
         Ok(None) if edited == Edited::Written => no_content(),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "not found"),
-        Err(e) if edited == Edited::Written && read_back.may_answer_key() => {
-            state.vs.success(StatusCode::OK, saved_but(pk_field, &saved_pk, &e))
-        }
+        Err(e) if edited == Edited::Written && read_back.may_answer_key() => state
+            .vs
+            .success(StatusCode::OK, saved_but(pk_field, &saved_pk, &e)),
         Err(e) => json_server_error("viewset::update::read_back", &e),
     }
 }
@@ -6047,9 +6047,7 @@ impl Edit<'_> {
         // Before app code runs: what it sees passed every check.
         let mut changes = Vec::new();
         if let (Some((_, tx)), false) = (&mut locked, sent.is_empty()) {
-            changes = write_set
-                .link_changes(&acq.pool, tx, pk_val, &sent)
-                .await?;
+            changes = write_set.link_changes(&acq.pool, tx, pk_val, &sent).await?;
         }
         let mut budget = self.app.map(AppCode::budget);
         if let (Some(app), Some(budget), Some((_, tx))) = (self.app, &mut budget, &mut locked) {

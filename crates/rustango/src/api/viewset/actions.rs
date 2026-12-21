@@ -299,7 +299,10 @@ impl<M: Model + DecodeModel + Send + Sync + 'static> DetailCtx<M> {
     pub async fn in_tx<T, F>(&mut self, work: F) -> Result<T, HookError>
     where
         T: Send,
-        F: for<'t> FnOnce(&'t mut M, &'t mut PoolTx<'static>) -> BoxFuture<'t, Result<T, HookError>>,
+        F: for<'t> FnOnce(
+            &'t mut M,
+            &'t mut PoolTx<'static>,
+        ) -> BoxFuture<'t, Result<T, HookError>>,
     {
         let mut tx = crate::sql::write_tx(&self.req.pool).await?;
         let judged = self
@@ -401,7 +404,13 @@ impl ViewSet {
         let run: Run = Arc::new(move |call: Call| {
             let handler = Arc::clone(&handler);
             Box::pin(async move {
-                let Target::Row { q, key, hooks, hook } = call.target else {
+                let Target::Row {
+                    q,
+                    key,
+                    hooks,
+                    hook,
+                } = call.target
+                else {
                     return json_server_error("viewset::action", &"a detail action without a row");
                 };
                 let rows = crate::sql::select_rows_scoped_related::<M>(&q, &call.req.pool).await;
@@ -484,9 +493,10 @@ impl ViewSet {
             );
             assert!(
                 !name.is_empty()
-                    && name
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'),
+                    && name.bytes().all(|b| b.is_ascii_lowercase()
+                        || b.is_ascii_digit()
+                        || b == b'_'
+                        || b == b'-'),
                 "{at}: a name is lowercase letters, digits, `_` and `-`"
             );
             assert!(
@@ -494,8 +504,14 @@ impl ViewSet {
                 "{at}: the name is a built-in route's; pick another"
             );
             assert!(
-                [Method::GET, Method::POST, Method::PUT, Method::PATCH, Method::DELETE]
-                    .contains(&a.route.method),
+                [
+                    Method::GET,
+                    Method::POST,
+                    Method::PUT,
+                    Method::PATCH,
+                    Method::DELETE
+                ]
+                .contains(&a.route.method),
                 "{at}: use GET, POST, PUT, PATCH or DELETE"
             );
             assert!(
@@ -569,9 +585,10 @@ impl ViewSet {
             let path = a.path(self, collection, item);
             let filter = axum::routing::MethodFilter::try_from(a.route.method.clone())
                 .expect("checked at mount");
-            let handler = move |State(state): State<Arc<ViewSetState>>,
-                                ItemPk(pk): ItemPk,
-                                req: axum::extract::Request| handle(state, i, pk, req);
+            let handler =
+                move |State(state): State<Arc<ViewSetState>>,
+                      ItemPk(pk): ItemPk,
+                      req: axum::extract::Request| handle(state, i, pk, req);
             match routes.iter_mut().find(|(p, _)| *p == path) {
                 Some((_, mr)) => *mr = std::mem::take(mr).on(filter, handler),
                 None => routes.push((path, axum::routing::on(filter, handler))),
@@ -702,7 +719,10 @@ async fn rows_target(
     acq: &super::AcquiredConn,
 ) -> Result<Target, Response> {
     let schema = state.vs.schema;
-    let mut scope = narrow(WhereExpr::And(Vec::new()), scope_filters(state, parts, params));
+    let mut scope = narrow(
+        WhereExpr::And(Vec::new()),
+        scope_filters(state, parts, params),
+    );
     if !state.vs.hooks.any(schema.table, "view") {
         return Ok(Target::Rows(scope));
     }

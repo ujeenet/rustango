@@ -51,6 +51,16 @@
 #[cfg(feature = "jobs-postgres")]
 pub mod pg;
 
+/// What the admin's Jobs page reads and changes.
+#[cfg(all(feature = "admin", feature = "jobs-postgres"))]
+pub(crate) mod admin_ops;
+#[cfg(all(feature = "admin", feature = "jobs-postgres"))]
+pub use admin_ops::ProtectedJob;
+
+/// Wakes for the database queues this process runs.
+#[cfg(feature = "jobs-postgres")]
+pub(crate) mod local_wake;
+
 mod init;
 pub use init::{JobsInit, JobsInitError};
 
@@ -260,6 +270,14 @@ impl JobId {
                 )?),
             )),
         }
+    }
+
+    /// The row key of an id [`Self::of_row`] wrote exactly; `None` for any
+    /// other text, so a page answers one 404 for every bad id.
+    #[cfg(all(feature = "admin", feature = "jobs-postgres"))]
+    pub(crate) fn parse(text: &str) -> Option<(i64, Option<chrono::DateTime<chrono::Utc>>)> {
+        let (id, at) = Self::from(text.to_owned()).row_key()?;
+        (id > 0 && Self::of_row(id, at).as_str() == text).then_some((id, at))
     }
 
     /// The id as text, e.g. for an idempotency-key header.

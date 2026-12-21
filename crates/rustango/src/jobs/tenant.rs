@@ -699,6 +699,7 @@ impl TenantJobs {
                     "these tenant job workers already run; shut them down first".into(),
                 ));
             }
+            super::local_wake::add_tenants(tx.clone());
             *wake = Some(tx);
         }
         // A tenant a migration run parks stops here too, in any binary.

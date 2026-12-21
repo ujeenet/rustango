@@ -1379,6 +1379,10 @@ impl Dialect for MySql {
         Some(" LOCK IN SHARE MODE")
     }
 
+    fn update_lock_suffix(&self) -> Option<&'static str> {
+        Some(" FOR UPDATE")
+    }
+
     // GET_LOCK names are server-wide: suffix the bound database so tenants don't share one.
     fn acquire_session_lock_sql(&self) -> Option<String> {
         Some(format!(

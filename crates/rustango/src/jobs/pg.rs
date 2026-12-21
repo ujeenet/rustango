@@ -52,7 +52,8 @@
 //!     queue_name   TEXT,  -- see `PgJobQueue::queue_name`
 //!     unique_key   TEXT,  -- see `Dispatch::unique`; UNIQUE with `name`
 //!     limit_key    TEXT,  -- see `Dispatch::limit`
-//!     limit_max    INTEGER
+//!     limit_max    INTEGER,
+//!     budget       INTEGER -- set by a retry: the runs the next one gives
 //! );
 //! -- One row, locked while a limited job is claimed:
 //! CREATE TABLE rustango_job_gate (id INTEGER PRIMARY KEY);
@@ -76,9 +77,12 @@
 //!     limit_key  TEXT,    -- kept, so a retried dead job keeps its limit
 //!     limit_max  INTEGER,
 //!     created_at TIMESTAMPTZ,
-//!     failed_at  TIMESTAMPTZ NOT NULL
+//!     failed_at  TIMESTAMPTZ NOT NULL,
+//!     max_attempts INTEGER, -- the runs a retry gives again, unless `budget` is set
+//!     budget     INTEGER
 //! );
 //! CREATE INDEX rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at);
+//! CREATE INDEX rustango_jobs_failed_job_idx ON rustango_jobs_failed (job_id);
 //! ```
 //!
 //! ## Several queues on one table
@@ -275,12 +279,63 @@ pub(crate) struct Columns {
     context: bool,
     queue_name: bool,
     unique_key: bool,
+    /// The optional columns both tables have, which `bury` copies.
+    carried: Carried,
+    /// `rustango_jobs_failed.max_attempts`, which an older table lacks.
+    failed_max_attempts: bool,
     /// `limit_key` and `limit_max`.
     limits: bool,
-    /// `rustango_jobs_failed` has them too.
-    failed_limits: bool,
     /// `rustango_job_gate` exists.
     gate: bool,
+}
+
+/// Optional columns a dead job keeps and a retry puts back, in both tables.
+pub(crate) const CARRIED: [&str; 6] = [
+    "context",
+    "queue_name",
+    "unique_key",
+    "limit_key",
+    "limit_max",
+    "budget",
+];
+
+/// Which of [`CARRIED`] a pair of tables both have, one bit each.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct Carried(u8);
+
+impl Carried {
+    /// The [`CARRIED`] columns in both `from` and `to`.
+    pub(crate) fn of(
+        from: &std::collections::HashMap<String, String>,
+        to: &std::collections::HashMap<String, String>,
+    ) -> Self {
+        Self(
+            CARRIED
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| from.contains_key(**c) && to.contains_key(**c))
+                .fold(0, |bits, (i, _)| bits | (1 << i)),
+        )
+    }
+
+    /// These columns less `name`.
+    #[must_use]
+    pub(crate) fn without(self, name: &str) -> Self {
+        let bit = CARRIED
+            .iter()
+            .position(|c| *c == name)
+            .map_or(0, |i| 1 << i);
+        Self(self.0 & !bit)
+    }
+
+    /// The shared columns, in [`CARRIED`] order.
+    pub(crate) fn names(self) -> impl Iterator<Item = &'static str> {
+        CARRIED
+            .iter()
+            .enumerate()
+            .filter(move |(i, _)| self.0 & (1 << i) != 0)
+            .map(|(_, c)| *c)
+    }
 }
 
 impl Columns {
@@ -341,8 +396,14 @@ pub enum JobState {
     Failed { attempts: u32, error: String },
 }
 
-/// Ids per statement of [`PgJobQueue::states`].
-const STATES_BATCH: usize = 500;
+/// Ids per statement of [`PgJobQueue::states`] and `purge_failed_jobs`.
+const ID_BATCH: usize = 500;
+
+/// Placeholders for an `IN (..)` list of `n` ids.
+fn id_marks(d: &dyn crate::sql::Dialect, n: usize) -> String {
+    let marks: Vec<String> = (1..=n).map(|n| d.placeholder(n)).collect();
+    marks.join(", ")
+}
 
 /// Add the states of `ids` to `found`.
 async fn read_states(
@@ -355,10 +416,7 @@ async fn read_states(
     if keys.is_empty() {
         return Ok(());
     }
-    let marks: Vec<String> = (1..=keys.len())
-        .map(|n| pool.dialect().placeholder(n))
-        .collect();
-    let marks = marks.join(", ");
+    let marks = id_marks(pool.dialect(), keys.len());
     let binds = || keys.iter().copied().map(SqlValue::I64).collect::<Vec<_>>();
     // A recreated table reuses row ids; the time in the id tells them apart.
     let mut add = |row: i64, created: Option<DateTime<Utc>>, state: JobState| {
@@ -439,8 +497,14 @@ async fn read_columns(pool: &Pool) -> Result<Columns, JobError> {
         context,
         queue_name: cols.contains_key("queue_name"),
         unique_key: cols.contains_key("unique_key"),
+        // A `context` of another type would not copy.
+        carried: if context {
+            Carried::of(&cols, &failed)
+        } else {
+            Carried::of(&cols, &failed).without("context")
+        },
+        failed_max_attempts: failed.contains_key("max_attempts"),
         limits: cols.contains_key("limit_key") && cols.contains_key("limit_max"),
-        failed_limits: failed.contains_key("limit_key") && failed.contains_key("limit_max"),
         gate,
     })
 }
@@ -448,7 +512,7 @@ async fn read_columns(pool: &Pool) -> Result<Columns, JobError> {
 /// `table`'s columns, or `TableMissing` when the connection's own schema lacks
 /// it: a schema tenant never uses another schema's job tables. An empty read
 /// is probed: MySQL hides a table the login has no right on, which is a denial.
-async fn own_table(
+pub(crate) async fn own_table(
     pool: &Pool,
     table: &'static str,
 ) -> Result<std::collections::HashMap<String, String>, JobError> {
@@ -484,7 +548,7 @@ async fn own_table(
 
 /// The columns and lowercased types of the `table` an unqualified name finds,
 /// if it is in the connection's own schema. Joins an open block on `pool`.
-async fn live_column_types(
+pub(crate) async fn live_column_types(
     pool: &Pool,
     table: &str,
 ) -> Result<std::collections::HashMap<String, String>, crate::sql::ExecError> {
@@ -512,13 +576,20 @@ const NO_UNIQUE_COLUMN: &str = "rustango_jobs has no `unique_key` column, so a u
      cannot be held; run `migrate` (or call PgJobQueue::ensure_table), then restart";
 
 /// `at` cut to whole microseconds, the precision every backend stores.
-fn whole_micros(at: DateTime<Utc>) -> DateTime<Utc> {
+pub(crate) fn whole_micros(at: DateTime<Utc>) -> DateTime<Utc> {
     DateTime::from_timestamp_micros(at.timestamp_micros()).unwrap_or(at)
 }
 
 /// This process's clock. Lease times (`locked_at`) use the database's
 /// instead, so hosts whose clocks disagree still agree on a lease.
-fn local_now() -> DateTime<Utc> {
+/// The database's clock, which lease times use.
+pub(crate) async fn db_now(pool: &Pool) -> Result<DateTime<Utc>, crate::sql::ExecError> {
+    let sql = format!("SELECT {} AS now", pool.dialect().utc_now_sql());
+    let now: Vec<(DateTime<Utc>,)> = crate::sql::raw_query_pool(&sql, vec![], pool).await?;
+    Ok(now.into_iter().next().ok_or(sqlx::Error::RowNotFound)?.0)
+}
+
+pub(crate) fn local_now() -> DateTime<Utc> {
     let now = Utc::now();
     #[cfg(test)]
     let now = now + tests::SKEW.with(std::cell::Cell::get);
@@ -583,7 +654,8 @@ CREATE TABLE IF NOT EXISTS rustango_jobs (
     queue_name   TEXT,
     unique_key   TEXT,
     limit_key    TEXT,
-    limit_max    INTEGER
+    limit_max    INTEGER,
+    budget       INTEGER
 )";
 
 const CREATE_JOBS_TABLE_SQL_MYSQL: &str = "\
@@ -602,7 +674,8 @@ CREATE TABLE IF NOT EXISTS `rustango_jobs` (
     `queue_name`   VARCHAR(255),
     `unique_key`   VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
     `limit_key`    VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
-    `limit_max`    INT
+    `limit_max`    INT,
+    `budget`       INT
 )";
 
 /// `run_at` and `created_at` take their DEFAULT from the dialect, not
@@ -628,7 +701,8 @@ CREATE TABLE IF NOT EXISTS rustango_jobs (
     queue_name   TEXT,
     unique_key   TEXT,
     limit_key    TEXT,
-    limit_max    INTEGER
+    limit_max    INTEGER,
+    budget       INTEGER
 )"
     )
 }
@@ -698,12 +772,21 @@ fn jobs_indexes(d: &dyn crate::sql::Dialect) -> Vec<BootIndex> {
     JOBS_INDEXES.iter().chain(limits).copied().collect()
 }
 
-const FAILED_INDEXES: &[BootIndex] = &[BootIndex {
-    name: "rustango_jobs_failed_at_idx",
-    columns: &["failed_at"],
-    unique: false,
-    partial: None,
-}];
+/// By failure time for the list and purge; by job id for a lookup, retry or delete.
+const FAILED_INDEXES: &[BootIndex] = &[
+    BootIndex {
+        name: "rustango_jobs_failed_at_idx",
+        columns: &["failed_at"],
+        unique: false,
+        partial: None,
+    },
+    BootIndex {
+        name: "rustango_jobs_failed_job_idx",
+        columns: &["job_id"],
+        unique: false,
+        partial: None,
+    },
+];
 
 /// `rustango_jobs` on `d`'s backend.
 fn jobs_table_sql(d: &dyn crate::sql::Dialect) -> String {
@@ -718,7 +801,7 @@ fn jobs_table_sql(d: &dyn crate::sql::Dialect) -> String {
 async fn ensure_jobs_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
     crate::sql::run_ddl_idempotent(&jobs_table_sql(pool.dialect()), pool).await?;
     // An older table lacks `context` (before 0.60.1), `queue_name`
-    // (before 0.61.2) or the limit columns (before 0.98.0). Look first: on PG even a no-op
+    // (before 0.61.2) or the limit columns and `budget` (before 0.98.0). Look first: on PG even a no-op
     // ADD COLUMN takes ACCESS EXCLUSIVE.
     let cols = live_column_types(pool, "rustango_jobs").await?;
     let mysql = pool.dialect().kind() == DialectKind::Mysql;
@@ -736,6 +819,7 @@ async fn ensure_jobs_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
     ]
     .into_iter()
     .chain(limit_columns(pool.dialect()))
+    .chain([budget_column(pool.dialect())])
     .filter(|(col, _)| !cols.contains_key(*col))
     .map(|(col, ty)| format!("ALTER TABLE rustango_jobs ADD COLUMN {col} {ty}"))
     .collect();
@@ -744,6 +828,19 @@ async fn ensure_jobs_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
     }
     // After the columns exist; only the missing ones, so a boot takes no table lock.
     crate::sql::ensure_indexes(pool, "rustango_jobs", &jobs_indexes(pool.dialect())).await
+}
+
+fn int_type(d: &dyn crate::sql::Dialect) -> &'static str {
+    if d.kind() == DialectKind::Mysql {
+        "INT"
+    } else {
+        "INTEGER"
+    }
+}
+
+/// The runs a retry gives, once one raised `max_attempts`; NULL before.
+fn budget_column(d: &dyn crate::sql::Dialect) -> (&'static str, &'static str) {
+    ("budget", int_type(d))
 }
 
 /// `limit_key` and `limit_max` with their types on `d`'s backend; the key
@@ -797,12 +894,16 @@ async fn ensure_gate_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
     }
 }
 
-/// `rustango_jobs_failed`, the limit columns an older one lacks, and its index.
+/// `rustango_jobs_failed`, the 0.98.0 columns an older one lacks, and its indexes.
 async fn ensure_failed_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
     crate::sql::run_ddl_idempotent(create_failed_table_sql(pool.dialect().kind()), pool).await?;
     let cols = live_column_types(pool, "rustango_jobs_failed").await?;
     let add: Vec<String> = limit_columns(pool.dialect())
         .into_iter()
+        .chain([
+            ("max_attempts", int_type(pool.dialect())),
+            budget_column(pool.dialect()),
+        ])
         .filter(|(col, _)| !cols.contains_key(*col))
         .map(|(col, ty)| format!("ALTER TABLE rustango_jobs_failed ADD COLUMN {col} {ty}"))
         .collect();
@@ -875,7 +976,9 @@ CREATE TABLE IF NOT EXISTS rustango_jobs_failed (
     limit_key  TEXT,
     limit_max  INTEGER,
     created_at TIMESTAMPTZ,
-    failed_at  TIMESTAMPTZ NOT NULL
+    failed_at  TIMESTAMPTZ NOT NULL,
+    max_attempts INTEGER,
+    budget INTEGER
 )"
         }
         DialectKind::Mysql => {
@@ -893,7 +996,9 @@ CREATE TABLE IF NOT EXISTS `rustango_jobs_failed` (
     `limit_key`  VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
     `limit_max`  INT,
     `created_at` DATETIME(6),
-    `failed_at`  DATETIME(6)  NOT NULL
+    `failed_at`  DATETIME(6)  NOT NULL,
+    `max_attempts` INT,
+    `budget` INT
 )"
         }
         DialectKind::Sqlite => {
@@ -911,7 +1016,9 @@ CREATE TABLE IF NOT EXISTS rustango_jobs_failed (
     limit_key  TEXT,
     limit_max  INTEGER,
     created_at TEXT,
-    failed_at  TEXT    NOT NULL
+    failed_at  TEXT    NOT NULL,
+    max_attempts INTEGER,
+    budget INTEGER
 )"
         }
     }
@@ -1104,7 +1211,7 @@ impl PgJobQueue {
         ids: &[JobId],
     ) -> Result<std::collections::HashMap<JobId, JobState>, JobError> {
         let mut found = std::collections::HashMap::new();
-        for batch in ids.chunks(STATES_BATCH) {
+        for batch in ids.chunks(ID_BATCH) {
             read_states(pool, batch, &mut found)
                 .await
                 .map_err(JobError::Store)?;
@@ -1127,13 +1234,29 @@ impl PgJobQueue {
         else {
             return Ok(0);
         };
-        let sql = format!(
-            "DELETE FROM rustango_jobs_failed WHERE failed_at <= {}",
-            pool.dialect().placeholder(1)
+        let d = pool.dialect();
+        let old = format!(
+            "SELECT id FROM rustango_jobs_failed WHERE failed_at <= {} ORDER BY id",
+            d.placeholder(1)
         );
-        crate::sql::raw_execute_pool(&sql, vec![SqlValue::DateTime(cutoff)], pool)
-            .await
-            .map_err(JobError::Store)
+        let ids: Vec<(i64,)> =
+            crate::sql::raw_query_pool(&old, vec![SqlValue::DateTime(cutoff)], pool)
+                .await
+                .map_err(JobError::Store)?;
+        // By key only: a delete by `failed_at` locks that index before the row,
+        // a retry the row first, and MySQL deadlocks the two (1213).
+        let mut purged = 0;
+        for batch in ids.chunks(ID_BATCH) {
+            let sql = format!(
+                "DELETE FROM rustango_jobs_failed WHERE id IN ({})",
+                id_marks(d, batch.len())
+            );
+            let binds = batch.iter().map(|(id,)| SqlValue::I64(*id)).collect();
+            purged += crate::sql::raw_execute_pool(&sql, binds, pool)
+                .await
+                .map_err(JobError::Store)?;
+        }
+        Ok(purged)
     }
 }
 
@@ -1194,6 +1317,7 @@ impl JobQueue for PgJobQueue {
             tracing::error!(target: "rustango::jobs::pg", "{}", problem.message);
         }
         let (mut run, stop) = Running::new();
+        super::local_wake::add_queue(&self.notify);
         let sink = Arc::new(self.sink());
         for n in 0..self.worker_count {
             let sink = sink.clone();
@@ -2038,9 +2162,7 @@ async fn reclaim_in(
     // Workers stamp `locked_at` with the database's clock, so the
     // cutoff is taken from it too, then bound: no backend needs its
     // own `NOW() - INTERVAL` SQL.
-    let now = format!("SELECT {} AS now", d.utc_now_sql());
-    let now: Vec<(DateTime<Utc>,)> = crate::sql::raw_query_pool(&now, vec![], pool).await?;
-    let (now,) = now.into_iter().next().ok_or(sqlx::Error::RowNotFound)?;
+    let now = db_now(pool).await?;
     // Older than any time stored: nothing to reclaim.
     let Some(cutoff) = chrono::Duration::from_std(older_than)
         .ok()
@@ -2351,7 +2473,10 @@ async fn pick_one(
 
 /// [`pick_one`] on PostgreSQL.
 #[cfg(feature = "postgres")]
-async fn pick_postgres(pg: &crate::sql::PgPool, p: Pickup<'_>) -> Result<(Pick, bool), sqlx::Error> {
+async fn pick_postgres(
+    pg: &crate::sql::PgPool,
+    p: Pickup<'_>,
+) -> Result<(Pick, bool), sqlx::Error> {
     use crate::core::task_context::TaskContext;
     use sqlx::Row as _;
     let Pickup {
@@ -2378,13 +2503,11 @@ async fn pick_postgres(pg: &crate::sql::PgPool, p: Pickup<'_>) -> Result<(Pick, 
         None => None,
     };
     let full = match (&mut tx, cluster) {
-        (Some(tx), Some(cluster)) => {
-            match read_gate!(&mut **tx, Some(GATE_LOCK_SQL), cluster) {
-                GateRead::Open(full) => full,
-                GateRead::Busy => return Ok((Pick::Busy, false)),
-                GateRead::Full => return Ok((Pick::Full, false)),
-            }
-        }
+        (Some(tx), Some(cluster)) => match read_gate!(&mut **tx, Some(GATE_LOCK_SQL), cluster) {
+            GateRead::Open(full) => full,
+            GateRead::Busy => return Ok((Pick::Busy, false)),
+            GateRead::Full => return Ok((Pick::Full, false)),
+        },
         _ => Vec::new(),
     };
     let limits = limit_and(claim, &full, dialect, keys_at);
@@ -2454,7 +2577,10 @@ async fn pick_postgres(pg: &crate::sql::PgPool, p: Pickup<'_>) -> Result<(Pick, 
 
 /// [`pick_one`] on MySQL.
 #[cfg(feature = "mysql")]
-async fn pick_mysql(my: &crate::sql::MySqlPool, p: Pickup<'_>) -> Result<(Pick, bool), sqlx::Error> {
+async fn pick_mysql(
+    my: &crate::sql::MySqlPool,
+    p: Pickup<'_>,
+) -> Result<(Pick, bool), sqlx::Error> {
     use crate::core::task_context::TaskContext;
     use sqlx::Row as _;
     let Pickup {
@@ -2569,7 +2695,10 @@ async fn pick_mysql(my: &crate::sql::MySqlPool, p: Pickup<'_>) -> Result<(Pick, 
 
 /// [`pick_one`] on SQLite.
 #[cfg(feature = "sqlite")]
-async fn pick_sqlite(sq: &crate::sql::SqlitePool, p: Pickup<'_>) -> Result<(Pick, bool), sqlx::Error> {
+async fn pick_sqlite(
+    sq: &crate::sql::SqlitePool,
+    p: Pickup<'_>,
+) -> Result<(Pick, bool), sqlx::Error> {
     use crate::core::task_context::TaskContext;
     use sqlx::Row as _;
     let Pickup {
@@ -2668,9 +2797,7 @@ async fn pick_sqlite(sq: &crate::sql::SqlitePool, p: Pickup<'_>) -> Result<(Pick
         attempt: row.try_get("attempt")?,
         max_attempts: row.try_get("max_attempts")?,
         created_at: decode_created_at(row.try_get("created_at")),
-        context: TaskContext::from_stored(
-            context.and_then(|c| serde_json::from_str(&c).ok()),
-        ),
+        context: TaskContext::from_stored(context.and_then(|c| serde_json::from_str(&c).ok())),
         limited: has_limit(row.try_get("limit_key")),
     };
     Ok((Pick::Job(job), false))
@@ -3021,7 +3148,7 @@ async fn finish_job(pool: &Pool, worker: &Worker, id: i64) {
 }
 
 /// MySQL's `TEXT` holds 65,535 bytes; a longer write fails in strict mode.
-const LAST_ERROR_MAX_BYTES: usize = 65_535;
+pub(crate) const LAST_ERROR_MAX_BYTES: usize = 65_535;
 
 async fn schedule_retry(
     pool: &Pool,
@@ -3129,18 +3256,14 @@ async fn bury(
     let d = pool.dialect();
     let mut to = vec!["job_id", "name", "payload", "attempts", "created_at"];
     let mut from = vec!["id", "name", "payload", "attempt", "created_at"];
-    let limits = columns.limits && columns.failed_limits;
-    for (present, col) in [
-        (columns.context, "context"),
-        (columns.queue_name, "queue_name"),
-        (columns.unique_key, "unique_key"),
-        (limits, "limit_key"),
-        (limits, "limit_max"),
-    ] {
-        if present {
-            to.push(col);
-            from.push(col);
-        }
+    // Kept for a retry's budget.
+    if columns.failed_max_attempts {
+        to.push("max_attempts");
+        from.push("max_attempts");
+    }
+    for col in columns.carried.names() {
+        to.push(col);
+        from.push(col);
     }
     let copy = format!(
         "INSERT INTO rustango_jobs_failed ({}, error, failed_at) \

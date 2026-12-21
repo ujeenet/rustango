@@ -316,6 +316,14 @@ pub fn admin_codenames(serves: impl Fn(&str) -> bool) -> std::collections::BTree
             out.insert(format!("{}.{}", v.table, v.required_perm()));
         }
     }
+    // The Jobs page, whatever the allow list; no delete or payloads for staff.
+    #[cfg(feature = "jobs-postgres")]
+    out.extend(
+        crate::jobs::admin_ops::JobsPerm::ALL
+            .into_iter()
+            .filter(|p| p.staff_may())
+            .map(crate::jobs::admin_ops::JobsPerm::codename),
+    );
     out
 }
 

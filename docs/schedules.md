@@ -324,6 +324,7 @@ The list shows every schedule with one state:
 | **Task missing** | The code does not list its job | List the job with `task`, or delete the schedule |
 
 Open a schedule to see why it has this state, its next five runs, its last job, its payload and its history.
+The last job is a link to the admin's [Jobs page](jobs.md#the-jobs-page-in-the-admin) for a user who holds `rustango_jobs.view`.
 
 [![One schedule: its state, the next five runs, the job with its payload, and the history](img/schedules-detail.png)](img/schedules-detail.png)
 
@@ -420,7 +421,7 @@ someone pressed **Run now**.
 
 There is no extra process to run. `runserver` starts the workers, and one of them carries the clock: a small waiting job
 that starts what is due and then queues the next clock. The database makes sure that only one clock is live, so ten servers
-still start each run once.
+still start each run once. The Jobs page shows this clock job too, but refuses to cancel or delete it.
 
 You can also move the work to its own process:
 

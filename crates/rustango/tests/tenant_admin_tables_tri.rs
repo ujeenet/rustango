@@ -460,9 +460,10 @@ async fn migrate_adopts_an_older_jobs_table(backend: Backend) {
             Option<String>,
             Option<String>,
             Option<i32>,
+            Option<i32>,
         );
         let rows: Vec<Old> = rustango::sql::raw_query_pool(
-            "SELECT name, queue_name, unique_key, limit_key, limit_max FROM rustango_jobs",
+            "SELECT name, queue_name, unique_key, limit_key, limit_max, budget FROM rustango_jobs",
             Vec::new(),
             &pool,
         )
@@ -470,7 +471,7 @@ async fn migrate_adopts_an_older_jobs_table(backend: Backend) {
         .unwrap_or_else(|e| panic!("{verb:?}: the columns were not added: {e}"));
         assert_eq!(
             rows,
-            [("old".to_owned(), None, None, None, None)],
+            [("old".to_owned(), None, None, None, None, None)],
             "{verb:?}"
         );
         let gate: Vec<(i64,)> = rustango::sql::raw_query_pool(
@@ -484,13 +485,14 @@ async fn migrate_adopts_an_older_jobs_table(backend: Backend) {
         DatabaseJobQueue::purge_failed_jobs(&pool, std::time::Duration::ZERO)
             .await
             .unwrap_or_else(|e| panic!("{verb:?}: no rustango_jobs_failed: {e}"));
-        let dead: Vec<(Option<String>, Option<i32>)> = rustango::sql::raw_query_pool(
-            "SELECT limit_key, limit_max FROM rustango_jobs_failed",
+        type Dead = (Option<String>, Option<i32>, Option<i32>, Option<i32>);
+        let dead: Vec<Dead> = rustango::sql::raw_query_pool(
+            "SELECT limit_key, limit_max, max_attempts, budget FROM rustango_jobs_failed",
             Vec::new(),
             &pool,
         )
         .await
-        .unwrap_or_else(|e| panic!("{verb:?}: no limit columns on the dead jobs: {e}"));
+        .unwrap_or_else(|e| panic!("{verb:?}: no 0.98 columns on the dead jobs: {e}"));
         assert!(dead.is_empty());
     }
 }

@@ -38,6 +38,7 @@ cola de tareas, íntegramente en Rust.
 - [Reintentos y backoff](#reintentos-y-backoff)
 - [El contexto del trabajo: id, intento, parada](#el-contexto-del-trabajo-id-intento-parada)
 - [El handler dead-letter](#el-handler-dead-letter)
+- [La página Jobs en el admin](#la-página-jobs-en-el-admin)
 - [La cola persistente (producción)](#la-cola-persistente-producción)
 - [¿Quién inició este job?](#quién-inició-este-job)
 - [Trabajos con multi-tenancy](#trabajos-con-multi-tenancy)
@@ -765,10 +766,115 @@ CREATE TABLE rustango_jobs_failed (
     queue_name TEXT,
     unique_key TEXT,
     created_at TIMESTAMPTZ,
-    failed_at  TIMESTAMPTZ NOT NULL
+    failed_at  TIMESTAMPTZ NOT NULL,
+    max_attempts INTEGER
 );
 CREATE INDEX rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at);
+CREATE INDEX rustango_jobs_failed_job_idx ON rustango_jobs_failed (job_id);
 ```
+
+---
+
+## La página Jobs en el admin
+
+El admin tiene una página para los trabajos en segundo plano. Abre
+`/admin/__jobs` (el prefijo de tu admin, luego `/__jobs`). Un **job** es una
+tarea para un worker, por ejemplo «envía este correo». La página muestra los
+jobs de la base de datos que usa este admin: la base de la app, o la base
+propia del tenant en un admin de tenant.
+
+La página tiene tres pestañas, una por **estado** (dónde está un job ahora):
+
+| Pestaña | Qué significa |
+|---|---|
+| Dead | Falló para siempre. No vuelve a correr solo. |
+| Waiting | El job espera a un worker. Un job que falló y lo intentará otra vez también espera aquí, con su último error. |
+| Running | Un worker lo tiene ahora. La etiqueta «out of attempts» dice que no le quedan intentos. |
+
+Dead es la primera pestaña, porque por eso se abre la página. Haz clic en un id
+para ver los detalles: tipo, cola, intentos, horas, el worker que lo tiene y el
+error completo.
+
+Puedes filtrar por tipo de job y cola. Un filtro debe coincidir exactamente. En
+una tabla grande, un filtro mira los 2.000 jobs más nuevos de la pestaña. La
+página avisa cuando puede haber más, y «next» sigue.
+
+### Qué puedes hacer
+
+| Botón | Cuándo | Qué pasa |
+|---|---|---|
+| Retry | Un job muerto | Vuelve a esperar, **con el mismo id**, y toca ya. Recibe sus intentos otra vez: un job con `MAX_ATTEMPTS = 5` recibe 5 ejecuciones más. |
+| Cancel | Un job que espera | Se borra y no corre. Un job que ya empezó no se puede cancelar. |
+| Delete | Un job muerto, o uno vivo sin intentos que ningún worker esté corriendo | La fila se borra para siempre. |
+
+Retry guarda la cuenta de intentos. Dentro del job, `ctx.attempt()` sigue
+subiendo: un job que murió tras 1 ejecución ve `2` en su primer retry. Una
+ejecución que un worker perdió puede seguir viva, y un retry no la para. **Haz
+los handlers idempotentes**: correr dos veces debe ser seguro. Si tu job
+escribe en otro sistema, usa el id del job y el intento como clave de esa
+escritura.
+
+Un worker en el mismo proceso empieza el retry enseguida. Un worker en otro
+proceso lo ve en su siguiente revisión (para un worker de tenant, hasta
+`idle_poll_max`, 5 minutos por defecto).
+
+Algunos retry se rechazan, y la página dice por qué:
+
+- Otro job que espera tiene la misma clave única. La página enlaza ese job.
+- La fila muerta es muy vieja y no tiene hora de encolado. Lanza un job nuevo.
+- A la tabla de jobs le falta una columna que el job necesita. Corre `migrate` y vuelve a probar.
+
+### Quién puede hacer qué
+
+Cuatro permisos (codenames) protegen la página. Un superusuario los tiene todos.
+
+| Codename | Te deja |
+|---|---|
+| `rustango_jobs.view` | Ver la página, los errores y los tamaños |
+| `rustango_jobs.view_payload` | Ver la entrada de un job (su payload) |
+| `rustango_jobs.manage` | Retry y cancel |
+| `rustango_jobs.delete` | Delete |
+
+```rust
+// Este usuario mira y hace retry, pero no borra.
+let admin = rustango::admin::Builder::new(pool)
+    .with_user_perms(["rustango_jobs.view".to_owned(), "rustango_jobs.manage".to_owned()])
+    .build();
+```
+
+Los logins de staff del admin solo pueden tener `view` y `manage`. Un admin de
+solo lectura (`.read_only(["rustango_jobs"])` o `.read_only_all()`) muestra la
+página sin botones. La lista de tablas del admin (`show_only`) no oculta esta
+página: lo hacen los codenames. `migrate` añade los cuatro codenames a cada
+tenant.
+
+La ruta `__jobs` es de esta página. Un modelo con la tabla `__jobs` detiene la
+construcción del admin con un error claro. Cambia el nombre de esa tabla.
+
+### Lo que la página nunca muestra
+
+- Un payload **sellado** (un job con `PayloadCodec::Sealed`) nunca se abre. La
+  página muestra solo «sealed», el id de la clave y el tamaño.
+- Un payload normal necesita `view_payload`. Sin él ves solo el tamaño.
+- Del contexto del job, solo se muestra «queued by».
+
+Cada acción escribe una entrada en el log de auditoría («Activity»). Guarda el
+tipo, la cola, los intentos y los tamaños, más la longitud y un hash del error.
+Nunca guarda el texto del error ni el payload: un error puede citar datos
+personales, y el log de auditoría vive más tiempo.
+
+### Jobs que deben quedarse
+
+Un tipo de job puede pedir que la página no lo cancele ni lo borre. Retry sigue
+funcionando. El crate de schedules lo hace con su job de reloj:
+
+```rust
+rustango::inventory::submit! { rustango::jobs::ProtectedJob::new("app:clock") }
+```
+
+La página muestra solo la cola en base de datos (`DatabaseJobQueue`,
+`TenantJobs`). La cola en memoria vive en un proceso, así que ninguna página
+puede mostrarla.
 
 ---
 

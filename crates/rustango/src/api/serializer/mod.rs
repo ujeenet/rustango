@@ -464,7 +464,9 @@ pub type ComputedBatch<'a> = std::pin::Pin<
 /// A `computed_batch` function's answer as `pk text → value`, so each row
 /// finds its own by its key.
 #[doc(hidden)]
-pub fn computed_by_key<K, T>(map: std::collections::HashMap<K, T>) -> std::collections::HashMap<String, T>
+pub fn computed_by_key<K, T>(
+    map: std::collections::HashMap<K, T>,
+) -> std::collections::HashMap<String, T>
 where
     K: Into<crate::core::SqlValue>,
 {

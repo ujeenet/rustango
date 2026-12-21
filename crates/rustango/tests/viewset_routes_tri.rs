@@ -195,7 +195,12 @@ impl ViewSetFilter for Owner {
     }
 }
 
-async fn send(app: &axum::Router, line: &str, headers: &[(&str, &str)], body: Value) -> (u16, Value) {
+async fn send(
+    app: &axum::Router,
+    line: &str,
+    headers: &[(&str, &str)],
+    body: Value,
+) -> (u16, Value) {
     let (method, uri) = line.split_once(' ').unwrap();
     let mut req = Request::builder()
         .method(method)
@@ -294,10 +299,20 @@ async fn a_detail_action_gets_the_checked_row(pool: &Pool) {
     let (status, v) = send(&app, "GET /cards/1/shout", &[], Value::Null).await;
     assert_eq!((status, &v["t"]), (200, &json!("A")), "{v}");
     for hidden in ["2", "5", "99"] {
-        let (status, _) = send(&app, &format!("GET /cards/{hidden}/shout"), &[], Value::Null).await;
+        let (status, _) = send(
+            &app,
+            &format!("GET /cards/{hidden}/shout"),
+            &[],
+            Value::Null,
+        )
+        .await;
         assert_eq!(status, 404, "card {hidden}");
     }
-    assert_eq!(SHOUTED.load(Ordering::SeqCst), before + 1, "ran for card 1 only");
+    assert_eq!(
+        SHOUTED.load(Ordering::SeqCst),
+        before + 1,
+        "ran for card 1 only"
+    );
 
     // A POST also needs "change"; `object_action` picks another hook.
     let (status, _) = send(&app, "POST /cards/3/publish", &[], Value::Null).await;
@@ -371,9 +386,10 @@ async fn a_list_action_reaches_only_listed_rows(pool: &Pool) {
     // Documented: an action hides the row whose lookup value is its name.
     let app = cards()
         .lookup_field("slug")
-        .list_action(RouteAction::new("a", Method::GET), |_: ListCtx<Card>| async move {
-            Ok::<_, HookError>("action")
-        })
+        .list_action(
+            RouteAction::new("a", Method::GET),
+            |_: ListCtx<Card>| async move { Ok::<_, HookError>("action") },
+        )
         .router("/cards", pool.clone());
     let (status, v) = send(&app, "GET /cards/a", &[], Value::Null).await;
     assert_eq!((status, v), (200, json!("action")));
@@ -497,9 +513,17 @@ async fn list_and_read_actions_check_their_codenames(pool: &Pool) {
         (&[][..], "GET /cards/1/report", 403),
         (&["vrt_card.report"][..], "GET /cards/1/report", 403),
         (&["vrt_card.view"][..], "GET /cards/1/report", 403),
-        (&["vrt_card.report", "vrt_card.view"][..], "GET /cards/1/report", 200),
+        (
+            &["vrt_card.report", "vrt_card.view"][..],
+            "GET /cards/1/report",
+            200,
+        ),
         (&["vrt_card.report"][..], "GET /cards/totals", 403),
-        (&["vrt_card.report", "vrt_card.view"][..], "GET /cards/totals", 200),
+        (
+            &["vrt_card.report", "vrt_card.view"][..],
+            "GET /cards/totals",
+            200,
+        ),
         (&["vrt_card.view"][..], "POST /cards/export", 403),
         (&["vrt_card.export"][..], "POST /cards/export", 200),
         (&["vrt_card.view"][..], "POST /cards/archive", 403),
@@ -510,7 +534,11 @@ async fn list_and_read_actions_check_their_codenames(pool: &Pool) {
         assert_eq!(status, expected, "{codes:?} {line}: {v}");
     }
     let anon = gated(pool, None);
-    for line in ["POST /cards/export", "POST /cards/archive", "GET /cards/totals"] {
+    for line in [
+        "POST /cards/export",
+        "POST /cards/archive",
+        "GET /cards/totals",
+    ] {
         assert_eq!(send(&anon, line, &[], Value::Null).await.0, 401, "{line}");
     }
 }
@@ -578,7 +606,11 @@ async fn each_method_of_an_action_has_its_own_throttle(pool: &Pool) {
     ] {
         let mut got = Vec::new();
         for _ in 0..3 {
-            got.push(send(&app, &format!("{method} /cards/1/report"), &[], Value::Null).await.0);
+            got.push(
+                send(&app, &format!("{method} /cards/1/report"), &[], Value::Null)
+                    .await
+                    .0,
+            );
         }
         assert_eq!(got, expected, "{method}");
     }
@@ -623,7 +655,13 @@ async fn nested_routes_check_the_parent_first(pool: &Pool) {
     assert_eq!(status, 404, "card 5 is on board 2");
     let (status, _) = send(&app, "GET /boards/1/cards/1/shout", &[], Value::Null).await;
     assert_eq!(status, 200);
-    let (status, _) = send(&app, "GET /boards/2/cards/5/shout", &[("x-user", "8")], Value::Null).await;
+    let (status, _) = send(
+        &app,
+        "GET /boards/2/cards/5/shout",
+        &[("x-user", "8")],
+        Value::Null,
+    )
+    .await;
     assert_eq!(status, 200, "board 2 is user 8's");
     let (status, _) = send(&app, "GET /boards/2/cards/5/shout", &[], Value::Null).await;
     assert_eq!(status, 404);
@@ -642,7 +680,13 @@ async fn nested_routes_check_the_parent_first(pool: &Pool) {
     let (status, _) = send(&app, "DELETE /boards/2/cards?id__in=5", &[], Value::Null).await;
     assert_eq!(status, 404);
     assert!(card(pool, 5).await.is_some());
-    let (status, _) = send(&app, &format!("DELETE /boards/1/cards?id__in={id}"), &[], Value::Null).await;
+    let (status, _) = send(
+        &app,
+        &format!("DELETE /boards/1/cards?id__in={id}"),
+        &[],
+        Value::Null,
+    )
+    .await;
     assert_eq!(status, 204);
 
     // A parent deleted since is a 404.
@@ -662,7 +706,11 @@ async fn nested_checks_the_parents_codename(pool: &Pool) {
     let cn = |c: &str| vec![format!("vrt_card.{c}")];
     let app = |who: AuthenticatedUser| {
         let vs = ViewSet::for_model(Card::SCHEMA, &["id", "slug"])
-            .permissions(ViewSetPerms::default().with_list(cn("view")).with_retrieve(cn("view")))
+            .permissions(
+                ViewSetPerms::default()
+                    .with_list(cn("view"))
+                    .with_retrieve(cn("view")),
+            )
             .read_only();
         under_boards(vs)
             .router("/boards/{board_id}/cards", pool.clone())
@@ -729,7 +777,10 @@ impl WriteHooks for SkipMissing {
         keys: &[SqlValue],
     ) -> Result<OnMissing, HookError> {
         let keys: Vec<String> = keys.iter().map(SqlValue::to_display_string).collect();
-        self.0.lock().unwrap().push(format!("missing {}", keys.join(",")));
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("missing {}", keys.join(",")));
         Ok(OnMissing::Skip)
     }
 }
@@ -763,7 +814,10 @@ async fn bulk_delete_refuses_a_long_list_fast(pool: &Pool) {
     let (status, v) = send(&app, "DELETE /cards", &[], json!(keys)).await;
     assert_eq!(status, 400, "{v}");
     let took = start.elapsed();
-    assert!(took.as_secs() < 5, "grows with the square of the list: {took:?}");
+    assert!(
+        took.as_secs() < 5,
+        "grows with the square of the list: {took:?}"
+    );
 }
 
 /// 1 <- 2 <- 3, and 4 alone.
@@ -772,7 +826,14 @@ async fn nodes(pool: &Pool) -> ViewSet {
     fresh_table::<Node>(pool).await;
     for (id, parent_id) in [(1, None), (2, Some(1)), (3, Some(2)), (4, None)] {
         let name = format!("n{id}");
-        Node { id, name, parent_id }.insert(pool).await.expect("node");
+        Node {
+            id,
+            name,
+            parent_id,
+        }
+        .insert(pool)
+        .await
+        .expect("node");
     }
     AuditLog::objects()
         .filter("entity_table", "vrt_node")
@@ -887,7 +948,13 @@ async fn bulk_delete_keeps_a_case_insensitive_lookup(pool: &Pool) {
         .router("/labels", pool.clone());
     let (status, _) = send(&app, "GET /labels/HELLO", &[], Value::Null).await;
     assert_eq!(status, 200, "the item route");
-    let (status, v) = send(&app, "DELETE /labels?name__in=HELLO,world", &[], Value::Null).await;
+    let (status, v) = send(
+        &app,
+        "DELETE /labels?name__in=HELLO,world",
+        &[],
+        Value::Null,
+    )
+    .await;
     assert_eq!(status, 204, "{v}");
     let (status, v) = send(&app, "DELETE /labels?name__in=last,LAST", &[], Value::Null).await;
     assert_eq!(status, 204, "one row, named twice: {v}");
@@ -1061,9 +1128,10 @@ async fn wrong_setups_do_not_mount() {
                 .allow_anonymous()
                 .filter_backend(Owner)
                 .singleton()
-                .list_action(RouteAction::new("go", Method::GET), |_: ListCtx<Card>| {
-                    async move { Ok::<_, HookError>("") }
-                }),
+                .list_action(
+                    RouteAction::new("go", Method::GET),
+                    |_: ListCtx<Card>| async move { Ok::<_, HookError>("") },
+                ),
             "/x",
             "a singleton has no list",
         ),
@@ -1119,8 +1187,16 @@ async fn wrong_setups_do_not_mount() {
             "/b/{b}/c",
             "must be a foreign key",
         ),
-        (plain().allow_anonymous().bulk_destroy(0), "/x", "takes 1 to 1000"),
-        (plain().allow_anonymous().bulk_destroy(1001), "/x", "takes 1 to 1000"),
+        (
+            plain().allow_anonymous().bulk_destroy(0),
+            "/x",
+            "takes 1 to 1000",
+        ),
+        (
+            plain().allow_anonymous().bulk_destroy(1001),
+            "/x",
+            "takes 1 to 1000",
+        ),
         (
             plain().read_only().bulk_destroy(5),
             "/x",
@@ -1154,7 +1230,9 @@ fn the_openapi_document_lists_the_new_routes() {
     ))
     .bulk_destroy(5)
     .list_action(
-        RouteAction::new("stats", Method::GET).request::<i64>().response::<i64>(),
+        RouteAction::new("stats", Method::GET)
+            .request::<i64>()
+            .response::<i64>(),
         |_: ListCtx<Card>| async move { Ok::<_, HookError>("") },
     );
     let paths: HashMap<String, Value> = vs
@@ -1183,19 +1261,37 @@ fn the_openapi_document_lists_the_new_routes() {
             .map(|p| p["name"].as_str().unwrap().to_owned())
             .collect()
     };
-    assert_eq!(params("/boards/{board_id}/cards/{pk}/shout"), ["pk", "board_id"]);
+    assert_eq!(
+        params("/boards/{board_id}/cards/{pk}/shout"),
+        ["pk", "board_id"]
+    );
     assert_eq!(params("/boards/{board_id}/cards"), ["board_id"]);
     let collection = &paths["/boards/{board_id}/cards"];
-    assert!(collection["delete"]["responses"]["204"].is_object(), "{collection}");
+    assert!(
+        collection["delete"]["responses"]["204"].is_object(),
+        "{collection}"
+    );
     // The parent's check answers on every route, the list too.
     for code in ["400", "404"] {
-        assert!(collection["get"]["responses"][code].is_object(), "{code}: {collection}");
-        assert!(collection["post"]["responses"][code].is_object(), "{code}: {collection}");
+        assert!(
+            collection["get"]["responses"][code].is_object(),
+            "{code}: {collection}"
+        );
+        assert!(
+            collection["post"]["responses"][code].is_object(),
+            "{code}: {collection}"
+        );
     }
-    assert!(collection["get"]["responses"]["403"].is_null(), "{collection}");
+    assert!(
+        collection["get"]["responses"]["403"].is_null(),
+        "{collection}"
+    );
     let stats = &paths["/boards/{board_id}/cards/stats"]["get"];
     assert_eq!(stats["operationId"], "stats_card");
-    assert_eq!(stats["requestBody"]["content"]["application/json"]["schema"]["type"], "integer");
+    assert_eq!(
+        stats["requestBody"]["content"]["application/json"]["schema"]["type"],
+        "integer"
+    );
     let publish = &paths["/boards/{board_id}/cards/{pk}/publish"];
     assert!(publish["post"]["responses"]["404"].is_object(), "{publish}");
 
@@ -1218,7 +1314,9 @@ fn the_openapi_document_lists_the_new_routes() {
     let gated = ViewSet::for_model(Card::SCHEMA, &["id", "title"])
         .allow_anonymous()
         .nested_under(
-            Nested::new(Board::SCHEMA, "board").parent_unfiltered().parent_perms(["board.see"]),
+            Nested::new(Board::SCHEMA, "board")
+                .parent_unfiltered()
+                .parent_perms(["board.see"]),
         )
         .openapi_paths("/boards/{board_id}/cards", "Card");
     let list = serde_json::to_value(gated[0].1.get.as_ref().unwrap()).unwrap();

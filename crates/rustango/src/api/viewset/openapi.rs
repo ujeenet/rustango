@@ -114,7 +114,10 @@ impl ViewSet {
         } else {
             let collection = self.collection_path_item(&tag, item_schema_ref);
             let item = self.item_path_item(&tag, item_schema_ref);
-            vec![(collection_path.clone(), collection), (item_path.clone(), item)]
+            vec![
+                (collection_path.clone(), collection),
+                (item_path.clone(), item),
+            ]
         };
         paths.extend(self.action_path_items(&collection_path, &item_path, &tag));
         if let Some(parent) = self.parent_param(&prefix) {
@@ -127,13 +130,23 @@ impl ViewSet {
     }
 
     /// One path item per action path, its methods documented as `enter` gates them.
-    fn action_path_items(&self, collection: &str, item: &str, tag: &str) -> Vec<(String, PathItem)> {
+    fn action_path_items(
+        &self,
+        collection: &str,
+        item: &str,
+        tag: &str,
+    ) -> Vec<(String, PathItem)> {
         let mut out: Vec<(String, PathItem)> = Vec::new();
         for a in &self.actions {
             let path = a.path(self, collection, item);
             let r = &a.route;
             // An id is unique in the document: a name on several methods adds them.
-            let shared = self.actions.iter().filter(|b| b.route.name == r.name).count() > 1;
+            let shared = self
+                .actions
+                .iter()
+                .filter(|b| b.route.name == r.name)
+                .count()
+                > 1;
             let method = match shared {
                 true => format!("{}_", r.method.as_str().to_ascii_lowercase()),
                 false => String::new(),
@@ -155,7 +168,11 @@ impl ViewSet {
                 op = op.response("404", Response::new("not found"));
             }
             let (need, base) = a.needs(self);
-            let need = if need.is_empty() { base.unwrap_or(need) } else { need };
+            let need = if need.is_empty() {
+                base.unwrap_or(need)
+            } else {
+                need
+            };
             let op = self.gated(op, need, &a.label());
             let at = match out.iter().position(|(p, _)| *p == path) {
                 Some(i) => i,
@@ -311,10 +328,16 @@ impl ViewSet {
                     Response::new("the rows found deleted; the missing keys skipped")
                         .json_content(self.enveloped(skipped)),
                 )
-                .response("400", Response::new("no keys, too many, or another parameter"))
+                .response(
+                    "400",
+                    Response::new("no keys, too many, or another parameter"),
+                )
                 .response("404", Response::new("a key names no row you reach"))
                 .response("409", Response::new("still referenced by other rows"))
-                .response("413", Response::new("more keys than the destroy throttle allows"));
+                .response(
+                    "413",
+                    Response::new("more keys than the destroy throttle allows"),
+                );
             p = p.delete(self.gated(op, self.perms.destroy_need(), "destroy"));
         }
 

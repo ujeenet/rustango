@@ -54,6 +54,9 @@ mod forms;
 pub mod frame;
 mod helpers;
 pub mod inlines;
+/// `{admin_prefix}/__jobs`: the database queue's jobs.
+#[cfg(feature = "jobs-postgres")]
+mod jobs_page;
 pub mod list_filters;
 pub(crate) mod login_facts;
 mod login_view;
@@ -82,7 +85,6 @@ pub mod user;
 // `render_value_for_input` for its `/orgs/{slug}/edit` form. The
 // signatures stay internal to the crate.
 pub(crate) mod render;
-mod row_total;
 pub(crate) mod templates;
 pub(crate) mod urls;
 mod views;

@@ -66,7 +66,7 @@ In an app: `Cli::new().jobs(|init| async move { .. })` builds the queue, and han
 
 ## Errors
 
-- `JobError::TableMissing`: migrate, or call `ensure_table`. A job that used all its tries is in `rustango_jobs_failed`.
+- `JobError::TableMissing`: migrate, or call `ensure_table`. A job that used all its tries is in `rustango_jobs_failed`: retry it on the admin's Jobs page (`/__jobs`, permissions `rustango_jobs.view` and `.manage`).
 
 ## Traps
 
