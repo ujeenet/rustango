@@ -51,6 +51,19 @@
 #[cfg(feature = "jobs-postgres")]
 pub mod pg;
 
+/// The run history: one row per ended run, and its clean-up.
+#[cfg(feature = "jobs-postgres")]
+pub(crate) mod runs;
+#[cfg(feature = "jobs-postgres")]
+#[doc(hidden)]
+pub use runs::delete_older;
+#[cfg(feature = "jobs-postgres")]
+pub use runs::{RunHistory, RunOutcome};
+#[cfg(feature = "jobs-postgres")]
+pub(crate) mod run_list;
+#[cfg(feature = "jobs-postgres")]
+pub use run_list::{JobRun, RunFilter, RunPage, RunSummary};
+
 /// What the admin's Jobs page reads and changes.
 #[cfg(all(feature = "admin", feature = "jobs-postgres"))]
 pub(crate) mod admin_ops;
@@ -120,7 +133,8 @@ pub enum JobError {
     /// A table the database queue needs is missing.
     #[error("job table `{table}` does not exist; run `migrate` or call PgJobQueue::ensure_table")]
     TableMissing {
-        /// `rustango_jobs`, `rustango_jobs_failed` or `rustango_job_gate`.
+        /// `rustango_jobs`, `rustango_jobs_failed`, `rustango_job_gate` or
+        /// `rustango_job_runs`.
         table: &'static str,
     },
     /// A queue name or a job limit the caller built is not valid.
@@ -172,6 +186,18 @@ pub enum PayloadCodec {
     Sealed,
 }
 
+/// Which ended runs of a job the run history keeps; see `RunHistory`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum HistoryMode {
+    /// Every run.
+    All,
+    /// Only runs that failed or were lost with their worker.
+    FailuresOnly,
+    /// None.
+    Never,
+}
+
 /// One unit of background work.
 ///
 /// `NAME` identifies the job kind for routing (the queue uses it to find
@@ -187,6 +213,16 @@ pub trait Job: Send + Sync + Sized + Serialize + DeserializeOwned + 'static {
     /// [`PayloadCodec::Sealed`] for one that carries secrets, such as a
     /// reset link. The job name and unique key stay plain.
     const PAYLOAD: PayloadCodec = PayloadCodec::Plain;
+
+    /// Which runs of this job the history of a database queue keeps. The
+    /// stricter of this and the queue's own mode counts. It does nothing
+    /// until the queue has a `RunHistory`.
+    const HISTORY: HistoryMode = HistoryMode::All;
+
+    /// Whether the history keeps the error text of a sealed job. By default
+    /// it keeps only the length and a hash: the text can quote the payload.
+    /// Without effect on a plain job.
+    const HISTORY_ERRORS: bool = false;
 
     /// Cap on **total** runs, not extra retries. The default of 5 is
     /// one run plus four retries; 3 gives two retries. 0 counts as 1.
@@ -1184,6 +1220,10 @@ struct Registered {
     name: &'static str,
     current_shape: fn(serde_json::Value) -> serde_json::Value,
     codec: PayloadCodec,
+    #[cfg(feature = "jobs-postgres")]
+    history: HistoryMode,
+    #[cfg(feature = "jobs-postgres")]
+    history_errors: bool,
 }
 
 /// `payload` as this release writes `T`. A row an older release stored
@@ -1197,6 +1237,17 @@ fn current_shape<T: Job>(payload: serde_json::Value) -> serde_json::Value {
 }
 
 impl Registered {
+    /// `error` as the history keeps it: a sealed job's text is withheld, as
+    /// it can quote the payload and outlives the job.
+    #[cfg(feature = "jobs-postgres")]
+    fn history_error(&self, error: &str) -> String {
+        if self.codec == PayloadCodec::Sealed && !self.history_errors {
+            let hash = crate::crypto::internal::sha256_hex(error.as_bytes());
+            return format!("withheld: {} bytes, sha256 {hash}", error.len());
+        }
+        error.to_owned()
+    }
+
     /// The dead letter for a job of this type, its payload in the current
     /// shape; a sealed job's is redacted.
     fn dead_letter(
@@ -1220,19 +1271,18 @@ impl Registered {
     }
 }
 
-/// Job names a worker picked and found no handler for. Pickups leave them in
-/// the table, so a name is handed back once, not in a loop.
+/// A small set of job names that pickups read without the registry's lock.
 #[cfg(feature = "jobs-postgres")]
 #[derive(Default)]
-pub(crate) struct Unhandled {
+pub(crate) struct NameSet {
     /// Read at every pickup, so the usual empty set costs no lock.
     any: std::sync::atomic::AtomicBool,
     names: std::sync::Mutex<Arc<[String]>>,
 }
 
 #[cfg(feature = "jobs-postgres")]
-impl Unhandled {
-    /// The names to leave out of a pickup; `None` when there are none.
+impl NameSet {
+    /// The names; `None` when there are none.
     fn skip(&self) -> Option<Arc<[String]>> {
         self.any
             .load(std::sync::atomic::Ordering::Acquire)
@@ -1267,10 +1317,15 @@ impl Unhandled {
 #[derive(Default)]
 pub(crate) struct HandlerRegistry {
     handlers: HashMap<&'static str, Registered>,
-    /// Written only under the registry's lock, so a handler registered
-    /// meanwhile is never left out.
+    /// Names a worker picked and found no handler for. Pickups leave them in
+    /// the table, so a name is handed back once, not in a loop. Written only
+    /// under the registry's lock, so a handler registered meanwhile is never
+    /// left out.
     #[cfg(feature = "jobs-postgres")]
-    unhandled: Arc<Unhandled>,
+    unhandled: Arc<NameSet>,
+    /// Types with [`HistoryMode::Never`]: their claims store no start.
+    #[cfg(feature = "jobs-postgres")]
+    unrecorded: Arc<NameSet>,
 }
 
 impl HandlerRegistry {
@@ -1330,8 +1385,18 @@ impl HandlerRegistry {
             name: T::NAME,
             current_shape: current_shape::<T>,
             codec: T::PAYLOAD,
+            #[cfg(feature = "jobs-postgres")]
+            history: T::HISTORY,
+            #[cfg(feature = "jobs-postgres")]
+            history_errors: T::HISTORY_ERRORS,
         };
         self.handlers.insert(T::NAME, entry);
+        #[cfg(feature = "jobs-postgres")]
+        if T::HISTORY == HistoryMode::Never {
+            self.unrecorded.note(T::NAME);
+        } else {
+            self.unrecorded.forget(T::NAME);
+        }
         #[cfg(feature = "jobs-postgres")]
         self.unhandled.forget(T::NAME);
     }

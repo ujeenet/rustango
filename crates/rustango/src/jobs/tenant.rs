@@ -12,6 +12,7 @@ use tokio::sync::{mpsc, watch, Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 use super::pg::{self, jitter, unit_random, Claim, QueueCore, QueueFilter, TableShape, Worker};
+use super::runs::{Retention, RunHistory};
 use super::{
     DeadLetterFn, Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobRegistry,
     JobSink, Origin, PayloadCodec, QueueName, Running, StopSignal,
@@ -46,6 +47,10 @@ const PROBES: usize = 4;
 const HOOKS: usize = 4;
 /// Bound on one run of a ready hook; its tenant's jobs wait that long.
 const HOOK_TIMEOUT: Duration = Duration::from_secs(10);
+/// Clean-ups of old rows at once, on slots of their own.
+const CLEAN_UPS: usize = 2;
+/// Most time one clean-up holds its tenant's turn.
+const CLEAN_UP_TIME: Duration = Duration::from_secs(1);
 /// How long past the grace aborted jobs' rows may take to go back.
 const RELEASE_BOUND: Duration = Duration::from_millis(500);
 /// First wait between list reads that tenant faults ask for; it doubles.
@@ -206,6 +211,7 @@ struct Config {
     heartbeat: Duration,
     reclaim_after: Option<Duration>,
     shutdown_grace: Duration,
+    retention: Retention,
 }
 
 impl Config {
@@ -296,6 +302,8 @@ struct Shared {
     /// Table shapes by tenant id and pool scope, shared by dispatch and workers.
     shapes: std::sync::Mutex<HashMap<(i64, u64), TableShape>>,
     prefix: String,
+    /// When each tenant's old rows are next cleaned up; none before the first.
+    clean_ups: std::sync::Mutex<HashMap<i64, Instant>>,
     /// Named queues some clone runs, and those a dispatch was warned about.
     queues: std::sync::Mutex<(Vec<QueueName>, Vec<QueueName>)>,
     /// Beats on each turn of the supervisor's loop.
@@ -320,6 +328,12 @@ impl Shared {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|(id, _), _| *id != org_id);
+    }
+
+    fn clean_ups(&self) -> std::sync::MutexGuard<'_, HashMap<i64, Instant>> {
+        self.clean_ups
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Whether a supervisor of these jobs runs now.
@@ -469,6 +483,7 @@ impl TenantJobs {
                 heartbeat: pg::DEFAULT_HEARTBEAT,
                 reclaim_after: Some(pg::DEFAULT_RECLAIM_AFTER),
                 shutdown_grace: super::DEFAULT_SHUTDOWN_GRACE,
+                retention: Retention::default(),
             },
             shared: Arc::new(Shared {
                 core: QueueCore::default(),
@@ -477,6 +492,7 @@ impl TenantJobs {
                 wake: std::sync::Mutex::new(None),
                 shapes: std::sync::Mutex::default(),
                 prefix: pg::worker_id_prefix(),
+                clean_ups: std::sync::Mutex::default(),
                 queues: std::sync::Mutex::default(),
                 pulse: crate::server::shutdown::Pulse::new(),
                 #[cfg(feature = "testkit")]
@@ -566,6 +582,40 @@ impl TenantJobs {
     #[must_use]
     pub fn shutdown_grace(mut self, grace: Duration) -> Self {
         self.config.shutdown_grace = grace;
+        self
+    }
+
+    /// Keep a row in each tenant's `rustango_job_runs` for each run that
+    /// ended there; as `DatabaseJobQueue::run_history`. Workers write it in
+    /// the tenant's own database, never in the registry.
+    ///
+    /// Old rows are deleted while the tenant's workers run. A suspended
+    /// tenant is not visited: call `DatabaseJobQueue::purge_runs` for it.
+    #[must_use]
+    pub fn run_history(mut self, history: RunHistory) -> Self {
+        self.config.retention.runs = Some(history);
+        self
+    }
+
+    /// Delete a tenant's dead jobs `age` after they died, of the queues these
+    /// workers run. Default: never, as a dead job can still be retried.
+    #[must_use]
+    pub fn purge_failed_after(mut self, age: Duration) -> Self {
+        self.config.retention.dead = Some(age);
+        self
+    }
+
+    /// The clean-up's timers (first, every, limit, again), for tests.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn clean_up_pace(mut self, [first, every, limit, again]: [Duration; 4]) -> Self {
+        self.config.retention.pace = super::runs::Pace {
+            first,
+            every,
+            limit,
+            again,
+        };
         self
     }
 
@@ -953,7 +1003,8 @@ impl TenantWorkers {
 #[derive(Clone)]
 struct Lease {
     locked_by: String,
-    pool: Arc<std::sync::Mutex<Option<Pool>>>,
+    tenant: TenantSlug,
+    held: Arc<std::sync::Mutex<Option<(Pool, Worker)>>>,
 }
 
 /// One tenant's slots in this process: its turns, and per queue (by lane
@@ -1199,6 +1250,7 @@ struct Supervisor<DB: TenantDb> {
     global: Arc<Semaphore>,
     probes: Arc<Semaphore>,
     hook_slots: Arc<Semaphore>,
+    clean_slots: Arc<Semaphore>,
     ready_hooks: Vec<ReadyHook>,
     lanes: Arc<[Lane]>,
     /// Per lane, the cap of [`QueueLimits::workers`] over all tenants.
@@ -1246,6 +1298,7 @@ impl<DB: TenantDb> Supervisor<DB> {
             pools,
             shared,
             hook_slots: Arc::new(Semaphore::new(HOOKS)),
+            clean_slots: Arc::new(Semaphore::new(CLEAN_UPS)),
             ready_hooks,
             lanes,
             lane_slots,
@@ -1393,7 +1446,8 @@ impl<DB: TenantDb> Supervisor<DB> {
             self.seq += 1;
             let lease = Lease {
                 locked_by: format!("{}:t{org_id}:j{}", self.shared.prefix, self.seq),
-                pool: Arc::default(),
+                tenant: t.slug.clone(),
+                held: Arc::default(),
             };
             let slots = Slots {
                 probe: Some(ProbeSlot {
@@ -1427,6 +1481,7 @@ impl<DB: TenantDb> Supervisor<DB> {
                 stop: t.running.signal(),
                 global: Arc::clone(&self.global),
                 hook_slots: Arc::clone(&self.hook_slots),
+                clean_slots: Arc::clone(&self.clean_slots),
                 lanes: Arc::clone(&self.lanes),
                 lane_slots: Arc::clone(&self.lane_slots),
                 seats: Arc::clone(&t.permit),
@@ -1588,6 +1643,10 @@ impl<DB: TenantDb> Supervisor<DB> {
         }
         if matches!(phase, Phase::Idle | Phase::Busy) {
             at = t.ready.due(now).map_or(at, |hook| at.min(hook));
+            // Old rows left over, or no slot was free: come back for them.
+            if let Some(clean) = self.shared.clean_ups().get(&org_id) {
+                at = at.min(*clean);
+            }
         }
         let saturated = std::mem::take(&mut t.saturated);
         self.schedule(org_id, at);
@@ -1719,6 +1778,7 @@ impl<DB: TenantDb> Supervisor<DB> {
             if let Some(t) = self.tenants.remove(&id) {
                 log_phase(&t, Phase::Parked);
                 self.shared.forget_shapes(id);
+                self.shared.clean_ups().remove(&id);
                 self.retired.insert(id, t.permit);
                 // Its queued jobs stay; they resume if it comes back.
                 let deadline = Instant::now() + self.config.shutdown_grace;
@@ -1767,13 +1827,15 @@ fn released_by(deadline: Instant) -> Instant {
 async fn stop_tenant(running: Running<Lease>, deadline: Instant) {
     let mut releases = tokio::task::JoinSet::new();
     for lease in running.stop_by(deadline).await {
-        let pool = lease
-            .pool
+        let held = lease
+            .held
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        if let Some(pool) = pool {
-            releases.spawn(async move { pg::release_worker_rows(&pool, &lease.locked_by).await });
+        if let Some((pool, worker)) = held {
+            releases.spawn(async move {
+                pg::release_worker_rows(&pool, &worker, Some(&lease.tenant.slug)).await;
+            });
         }
     }
     let all = tokio::time::timeout_at(released_by(deadline), async {
@@ -1837,6 +1899,7 @@ struct Turn<DB: TenantDb> {
     stop: StopSignal,
     global: Arc<Semaphore>,
     hook_slots: Arc<Semaphore>,
+    clean_slots: Arc<Semaphore>,
     lanes: Arc<[Lane]>,
     lane_slots: Arc<[Option<Arc<Semaphore>>]>,
     seats: Arc<Seats>,
@@ -1902,6 +1965,52 @@ impl<DB: TenantDb> Turn<DB> {
         }
     }
 
+    /// Delete this tenant's old history and dead jobs when that is due, in a
+    /// time budget of its own. It never fails or parks the turn.
+    async fn clean_up(&self, pool: &Pool, shape: &TableShape, slots: &mut Slots) {
+        let retention = &self.config.retention;
+        let (pace, id) = (retention.pace, self.slug.org_id);
+        if !retention.cleans() || self.stop.is_set() {
+            return;
+        }
+        let later = |wait| Instant::now() + jitter(wait);
+        let slot = {
+            let mut due = self.shared.clean_ups();
+            let at = *due.entry(id).or_insert_with(|| later(pace.first));
+            if at > Instant::now() {
+                return;
+            }
+            let slot = self.clean_slots.try_acquire().ok();
+            // Another turn of this tenant finds it taken.
+            let wait = if slot.is_some() { pace.every } else { pace.again };
+            due.insert(id, later(wait));
+            slot
+        };
+        if slot.is_none() {
+            return;
+        }
+        slots.probe = None;
+        let queues: Vec<Option<&str>> = self
+            .lanes
+            .iter()
+            .map(|l| l.name.as_ref().map(QueueName::as_str))
+            .collect();
+        let limit = pace.limit.min(CLEAN_UP_TIME);
+        let sweep = retention.sweep(pool, shape, &queues, limit);
+        // The bound is for a statement that hangs; a sweep keeps its own time.
+        let sweep = tokio::time::timeout(limit + STEP_TIMEOUT, sweep);
+        match sweep.await {
+            Ok(false) => {}
+            Ok(true) => {
+                self.shared.clean_ups().insert(id, later(pace.again));
+            }
+            Err(_) => tracing::warn!(
+                target: "rustango::jobs::tenant", slug = %self.slug.slug,
+                "cleaning up old job rows timed out; the next sweep tries again"
+            ),
+        }
+    }
+
     /// Only a schema tenant with its own role is mended by `ensure-tenant-roles`.
     fn fix(&self) -> Fix {
         if self.org.storage_mode == StorageMode::Schema
@@ -1919,6 +2028,7 @@ impl<DB: TenantDb> Turn<DB> {
             heartbeat: self.config.heartbeat,
             shape: self.shared.shape(self.slug.org_id, pool),
             queue_name: self.lanes[lane].name.as_ref().map(QueueName::arc),
+            history: self.config.retention.mode(),
         }
     }
 
@@ -2028,7 +2138,13 @@ impl<DB: TenantDb> Turn<DB> {
             // queue's workers may beat slower: never below the default age.
             let seat_age = older_than.max(pg::DEFAULT_RECLAIM_AFTER);
             if due.stale_seat(seat_age) {
-                let reclaim = pg::reclaim_seats(bg.pool(), seat_age, cluster.is_some());
+                let reclaim = pg::reclaim_seats(
+                    bg.pool(),
+                    seat_age,
+                    cluster.is_some(),
+                    columns,
+                    &self.slug.slug,
+                );
                 match tokio::time::timeout(STEP_TIMEOUT, reclaim).await {
                     Ok(Ok(n)) => *reclaimed.get_or_insert(0) += n,
                     Ok(Err(e)) => {
@@ -2043,7 +2159,7 @@ impl<DB: TenantDb> Turn<DB> {
             }
             for lane in (0..self.lanes.len()).filter(|l| due.stale_lock(*l, older_than)) {
                 let worker = self.worker(bg.pool(), lane);
-                let reclaim = pg::reclaim_for(bg.pool(), &worker, older_than);
+                let reclaim = pg::reclaim_for(bg.pool(), &worker, older_than, &self.slug.slug);
                 match tokio::time::timeout(STEP_TIMEOUT, reclaim).await {
                     Ok(Ok(n)) => *reclaimed.get_or_insert(0) += n,
                     Ok(Err(e)) => {
@@ -2071,6 +2187,7 @@ impl<DB: TenantDb> Turn<DB> {
         // An instant, not a wait: the hooks and the close below take time.
         let next_job = due.wait().map(|wait| Instant::now() + wait);
         self.run_hooks(bg.pool(), slots, hooks).await;
+        self.clean_up(bg.pool(), &shape, slots).await;
         let any_due = due.queues.iter().any(|q| q.free_due() || q.limited_due());
         if !any_due {
             bg.close().await;
@@ -2144,12 +2261,13 @@ impl<DB: TenantDb> Turn<DB> {
                 Err(_) => return timed_out("resolving the tenant's pool"),
             },
         };
+        let worker = self.worker(&pool, lane);
         *self
             .lease
-            .pool
+            .held
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pool.clone());
-        let worker = self.worker(&pool, lane);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((pool.clone(), worker.clone()));
         let queue = self.lanes[lane].name.clone();
         #[cfg(feature = "_failpoints")]
         if matches!(claim, Claim::Gated { .. }) {

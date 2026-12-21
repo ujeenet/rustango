@@ -1763,6 +1763,8 @@ jobs:
           -E '(binary(=jobs_mysql_live) |
           binary(=jobs_worker_survives_tri) |
           binary(=jobs_clock_chain_tri) |
+          binary(=jobs_history_tri) |
+          binary(=jobs_history_tenants_tri) |
           binary(=jobs_tenant_tri) |
           binary(=schedules_engine_tri) |
           binary(=schedules_pages_tri) |
