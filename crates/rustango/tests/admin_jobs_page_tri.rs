@@ -20,7 +20,9 @@ use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
 use rustango::core::SqlValue;
 use rustango::jobs::pg::PgJobQueue;
-use rustango::jobs::{Dispatch, Job, JobCtx, JobError, JobQueue, JobRegistry, JobSink, UniqueKey};
+use rustango::jobs::{
+    Dispatch, Job, JobCtx, JobError, JobLimit, JobQueue, JobRegistry, JobSink, UniqueKey,
+};
 use rustango::orm::audit::AuditLog;
 use rustango::prelude::*;
 use rustango::sql::Pool;
@@ -51,6 +53,21 @@ impl Job for Flaky {
     const MAX_ATTEMPTS: u32 = 3;
     async fn run(&self) -> Result<(), JobError> {
         Ok(())
+    }
+}
+
+/// Never works; three quick runs, then dead.
+#[derive(Serialize, Deserialize)]
+struct Stubborn {}
+
+impl Job for Stubborn {
+    const NAME: &'static str = "ajp:stubborn";
+    const MAX_ATTEMPTS: u32 = 3;
+    fn retry_backoff(_: u32) -> Duration {
+        Duration::from_millis(1)
+    }
+    async fn run(&self) -> Result<(), JobError> {
+        Err(JobError::Retryable("again".into()))
     }
 }
 
@@ -548,6 +565,102 @@ async fn a_clashing_id_is_not_called_a_unique_key(pool: &Pool) {
         "{}",
         r.location
     );
+}
+
+/// Every retry gives the original three runs, not all the runs so far.
+async fn each_retry_gives_the_original_runs(pool: &Pool) {
+    let q = queue(pool);
+    q.register::<Stubborn>().await;
+    q.start().await;
+    let done = q.enqueue(&Stubborn {}, Dispatch::now()).await.unwrap();
+    let id = done.id().as_str().to_owned();
+    let app = app(pool);
+    let mut deaths = Vec::new();
+    for round in 0..3 {
+        if round > 0 {
+            let r = post(&app, &format!("{PAGE}/{id}/retry")).await;
+            assert!(r.location.contains("_notice=job_retried"), "{}", r.location);
+        }
+        let start = Instant::now();
+        while count(pool, "rustango_jobs_failed", "").await == 0 {
+            assert!(start.elapsed() < Duration::from_secs(20), "round {round}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let dead: Vec<(i32, Option<i32>)> = rustango::sql::raw_query_pool(
+            "SELECT attempts, budget FROM rustango_jobs_failed",
+            vec![],
+            pool,
+        )
+        .await
+        .unwrap();
+        deaths.extend(dead);
+    }
+    q.shutdown().await;
+    assert_eq!(deaths, [(3, None), (6, Some(3)), (9, Some(3))]);
+}
+
+/// A retried limited job keeps its limit: listed as waiting, it runs only
+/// once the seat another process holds is free.
+async fn a_retried_job_still_obeys_its_limit(pool: &Pool) {
+    let limit = || JobLimit::new("one-at-a-time", std::num::NonZeroU32::MIN).unwrap();
+    let q = queue(pool);
+    q.register_with(|_: Flaky, _| async move {
+        if FAIL.load(Ordering::SeqCst) {
+            return Err(JobError::Fatal("down".into()));
+        }
+        Ok(())
+    })
+    .await;
+    let done = q
+        .enqueue(&Flaky { n: 1 }, Dispatch::now().limit(limit()))
+        .await
+        .unwrap();
+    let id = done.id().as_str().to_owned();
+    q.start().await;
+    let start = Instant::now();
+    while count(pool, "rustango_jobs_failed", "").await == 0 {
+        assert!(start.elapsed() < Duration::from_secs(20), "never died");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    FAIL.store(false, Ordering::SeqCst);
+    // Another process runs a job of the same key.
+    let held = queue(pool)
+        .enqueue(
+            &Mail { to: "x".into() },
+            Dispatch::after(Duration::from_secs(3600)).limit(limit()),
+        )
+        .await
+        .unwrap();
+    hold(pool, held.id().as_str()).await;
+
+    let app = app(pool);
+    let r = post(&app, &format!("{PAGE}/{id}/retry")).await;
+    assert!(r.location.contains("_notice=job_retried"), "{}", r.location);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let live: Vec<(Option<String>, Option<i32>)> = rustango::sql::raw_query_pool(
+        "SELECT limit_key, limit_max FROM rustango_jobs WHERE locked_at IS NULL",
+        vec![],
+        pool,
+    )
+    .await
+    .unwrap();
+    assert_eq!(live, [(Some("one-at-a-time".to_owned()), Some(1))]);
+    let page = get(&app, &format!("{PAGE}?state=waiting")).await.body;
+    assert!(page.contains(&id), "{page}");
+
+    exec(
+        pool,
+        "DELETE FROM rustango_jobs WHERE locked_by = 'w1'",
+        vec![],
+    )
+    .await;
+    let start = Instant::now();
+    while count(pool, "rustango_jobs", "").await > 0 {
+        assert!(start.elapsed() < Duration::from_secs(20), "never ran");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    q.shutdown().await;
+    assert_eq!(count(pool, "rustango_jobs_failed", "").await, 0);
 }
 
 /// Two very old dead rows of one job id: a delete takes one of them.
@@ -1071,6 +1184,42 @@ async fn cancel_racing_a_claim_has_one_winner(pool: &Pool) {
     assert_eq!(ran() + cancelled, 50);
 }
 
+/// A cancel that saw the job waiting, then waits behind a claim: the claim
+/// wins and the row stays.
+async fn a_cancel_behind_a_claim_loses(pool: &Pool) {
+    let id = waiting(pool, "c@example.com").await;
+    let sql = format!(
+        "UPDATE rustango_jobs SET locked_at = {}, locked_by = 'w1' WHERE id = {}",
+        ph(pool, 1),
+        ph(pool, 2)
+    );
+    let binds = vec![SqlValue::DateTime(Utc::now()), SqlValue::I64(row_id(&id))];
+    let (claimed, claiming) = tokio::sync::oneshot::channel::<()>();
+    let claimer = pool.clone();
+    let claim = tokio::spawn(async move {
+        rustango::sql::atomic(&claimer, move |tx| {
+            Box::pin(async move {
+                let mut tx = tx.lock().await?;
+                rustango::sql::raw_execute_tx(&sql, binds, &mut tx).await?;
+                let _ = claimed.send(());
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                Ok(())
+            })
+        })
+        .await
+    });
+    claiming.await.unwrap();
+    let start = Instant::now();
+    let r = post(&app(pool), &format!("{PAGE}/{id}/cancel")).await;
+    assert!(
+        start.elapsed() > Duration::from_millis(400),
+        "it never waited"
+    );
+    claim.await.unwrap().unwrap();
+    assert!(r.location.contains("_notice=job_started"), "{}", r.location);
+    assert_eq!(count(pool, "rustango_jobs", "").await, 1);
+}
+
 /// A retry holding its dead row does not hold up another job's burial: the
 /// retry waits inside its transaction while a worker buries a job.
 async fn a_retry_does_not_block_a_bury(pool: &Pool) {
@@ -1241,6 +1390,9 @@ tri_dialect_test! {
         a_purge_under_a_stranded_retry_says_gone,
         retry_racing_a_purge_ends_one_way,
         cancel_racing_a_claim_has_one_winner,
+        a_cancel_behind_a_claim_loses,
+        each_retry_gives_the_original_runs,
+        a_retried_job_still_obeys_its_limit,
         a_retry_does_not_block_a_bury,
         a_delete_without_an_enqueue_time_takes_one_row,
         a_clashing_id_is_not_called_a_unique_key,

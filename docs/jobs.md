@@ -745,7 +745,8 @@ CREATE TABLE rustango_jobs_failed (
     unique_key TEXT,
     created_at TIMESTAMPTZ,
     failed_at  TIMESTAMPTZ NOT NULL,
-    max_attempts INTEGER
+    max_attempts INTEGER,
+    budget     INTEGER
 );
 CREATE INDEX rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at);
 CREATE INDEX rustango_jobs_failed_job_idx ON rustango_jobs_failed (job_id);
@@ -780,7 +781,7 @@ when there may be more, and "next" goes on.
 
 | Button | When | What happens |
 |---|---|---|
-| Retry | A dead job | It waits again, **under the same job id**, and is due now. It gets its tries again: a job with `MAX_ATTEMPTS = 5` gets 5 more runs. |
+| Retry | A dead job | It waits again, **under the same job id**, and is due now. It gets its tries again: a job with `MAX_ATTEMPTS = 5` gets 5 more runs, on every retry. |
 | Cancel | A waiting job | It is removed and will not run. A job that already started cannot be cancelled. |
 | Delete | A dead job, or a live one with no tries left that no worker runs now | The row is removed for good. |
 
@@ -1248,7 +1249,8 @@ jobs.on(&t).enqueue(&SendMail { to }, Dispatch::now().limit(limit)).await?;
 - Cost: a job without a limit pays nothing extra. A limited job takes about 4
   database round trips to claim on PostgreSQL instead of 1.
 - `DatabaseJobQueue` and `InMemoryJobQueue` honour `Dispatch::limit` too.
-- A dead limited job keeps its key in `rustango_jobs_failed`.
+- A dead limited job keeps its key in `rustango_jobs_failed`. A retry from the
+  admin's Jobs page puts the limit back, so the job waits for a free seat again.
 
 The limit holds once every worker on the table runs 0.98 with the same
 settings. Update all workers before you use limits. One gap: when a reclaim
