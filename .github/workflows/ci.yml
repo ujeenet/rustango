@@ -702,7 +702,16 @@ jobs:
       - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
         with:
           tool: nextest
-      - uses: actions/download-artifact@v8
+      # The archive is ~8 GB and a download sometimes fails after its own
+      # retries; one more try is cheaper than a rerun of the job.
+      - id: archive
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: nextest-archive
+          path: ${{ runner.temp }}
+      - if: steps.archive.outcome == 'failure'
+        uses: actions/download-artifact@v8
         with:
           name: nextest-archive
           path: ${{ runner.temp }}
@@ -1760,7 +1769,16 @@ jobs:
       - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
         with:
           tool: nextest
-      - uses: actions/download-artifact@v8
+      # The archive is ~8 GB and a download sometimes fails after its own
+      # retries; one more try is cheaper than a rerun of the job.
+      - id: archive
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: nextest-archive
+          path: ${{ runner.temp }}
+      - if: steps.archive.outcome == 'failure'
+        uses: actions/download-artifact@v8
         with:
           name: nextest-archive
           path: ${{ runner.temp }}
@@ -2114,7 +2132,16 @@ jobs:
       - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
         with:
           tool: nextest
-      - uses: actions/download-artifact@v8
+      # The archive is ~8 GB and a download sometimes fails after its own
+      # retries; one more try is cheaper than a rerun of the job.
+      - id: archive
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: nextest-archive
+          path: ${{ runner.temp }}
+      - if: steps.archive.outcome == 'failure'
+        uses: actions/download-artifact@v8
         with:
           name: nextest-archive
           path: ${{ runner.temp }}
