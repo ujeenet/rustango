@@ -8,6 +8,7 @@
 #![allow(irrefutable_let_patterns)] // Pool enum is single-variant in sqlite-only builds.
 
 use rustango::tenancy::operator_console::OperatorConsole;
+use rustango::testkit::secrets;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -46,7 +47,6 @@ static PER_USER: std::sync::LazyLock<RateLimitLayer> =
 static UNIQ: AtomicU64 = AtomicU64::new(0);
 
 const IP_LIMIT: u32 = 3;
-const PASS: &str = "right-pass-123";
 
 fn unique(prefix: &str) -> String {
     format!(
@@ -287,7 +287,8 @@ impl Env {
     async fn user(&self, name: &str) -> i64 {
         let mut u = rustango::testkit::user();
         u.username = name.to_owned();
-        u.password_hash = rustango::auth::passwords::hash(PASS).unwrap();
+        u.password_hash =
+            rustango::auth::passwords::hash(&secrets::password("right-pass-123")).unwrap();
         // No permission tables here; a superuser skips the lookup.
         u.is_superuser = true;
         u.insert(&self.tenant).await.expect("seed user");
@@ -297,7 +298,7 @@ impl Env {
     async fn operator(&self, name: &str) {
         let mut op = Operator::new(
             name.to_owned(),
-            rustango::auth::passwords::hash(PASS).unwrap(),
+            rustango::auth::passwords::hash(&secrets::password("right-pass-123")).unwrap(),
         );
         op.insert(&self.registry).await.expect("seed operator");
     }
@@ -411,10 +412,15 @@ async fn operator_console_locks_with_429() {
     let op = unique("op");
     env.operator(&op).await;
     for _ in 0..5 {
-        let r = env.console_login(&next_ip(), &op, "wrong").await;
+        let r = env
+            .console_login(&next_ip(), &op, &secrets::password("wrong"))
+            .await;
         assert_eq!(r.status(), StatusCode::SEE_OTHER);
     }
-    assert!(is_429(&env.console_login(&next_ip(), &op, PASS).await));
+    assert!(is_429(
+        &env.console_login(&next_ip(), &op, &secrets::password("right-pass-123"))
+            .await
+    ));
 }
 
 #[tokio::test]
@@ -424,10 +430,15 @@ async fn tenant_admin_login_locks_with_429() {
     let name = unique("ta");
     env.user(&name).await;
     for _ in 0..5 {
-        let r = env.admin_login(&next_ip(), &name, "wrong").await;
+        let r = env
+            .admin_login(&next_ip(), &name, &secrets::password("wrong"))
+            .await;
         assert_eq!(r.status(), StatusCode::SEE_OTHER);
     }
-    assert!(is_429(&env.admin_login(&next_ip(), &name, PASS).await));
+    assert!(is_429(
+        &env.admin_login(&next_ip(), &name, &secrets::password("right-pass-123"))
+            .await
+    ));
 }
 
 /// The auth signals for user `name` (id `id`) while `run` runs, as
@@ -475,8 +486,11 @@ async fn tenant_admin_login_signals_name_the_tenant() {
     let name = unique("ts");
     let id = env.user(&name).await;
     let seen = auth_signals(&name, id, || async {
-        env.admin_login(&next_ip(), &name, "wrong").await;
-        let r = env.admin_login(&next_ip(), &name, PASS).await;
+        env.admin_login(&next_ip(), &name, &secrets::password("wrong"))
+            .await;
+        let r = env
+            .admin_login(&next_ip(), &name, &secrets::password("right-pass-123"))
+            .await;
         assert_eq!(r.status(), StatusCode::SEE_OTHER);
         let session = r
             .headers()
@@ -519,9 +533,13 @@ async fn member_login_signals_name_the_tenant() {
     let name = unique("ms");
     let id = env.user(&name).await;
     let seen = auth_signals(&name, id, || async {
-        let r = env.jwt_login(&next_ip(), &name, "wrong").await;
+        let r = env
+            .jwt_login(&next_ip(), &name, &secrets::password("wrong"))
+            .await;
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
-        let r = env.jwt_login(&next_ip(), &name, PASS).await;
+        let r = env
+            .jwt_login(&next_ip(), &name, &secrets::password("right-pass-123"))
+            .await;
         assert_eq!(r.status(), StatusCode::OK);
         let tokens = json_body(r).await;
         let req = Request::builder()
@@ -561,7 +579,7 @@ fn change_password_req(uri: &str, cookie: &str, current: &str) -> Request<Body> 
         .header("x-csrf-token", "t")
         .header("content-type", "application/x-www-form-urlencoded")
         .body(Body::from(format!(
-            "current_password={current}&new_password=another-pass-9&confirm_password=another-pass-9"
+            "current_password={current}&new_password={pw_another_pass_9}&confirm_password={pw_another_pass_9}", pw_another_pass_9 = secrets::password("another-pass-9")
         )))
         .unwrap()
 }
@@ -575,7 +593,9 @@ async fn change_password_misses_lock_the_account() {
 
     let op = unique("cpop");
     env.operator(&op).await;
-    let r = env.console_login(&next_ip(), &op, PASS).await;
+    let r = env
+        .console_login(&next_ip(), &op, &secrets::password("right-pass-123"))
+        .await;
     let op_cookie = r.headers()[header::SET_COOKIE]
         .to_str()
         .unwrap()
@@ -584,18 +604,25 @@ async fn change_password_misses_lock_the_account() {
         .unwrap()
         .to_owned();
     for _ in 0..5 {
-        let req = change_password_req("/change-password", &op_cookie, "wrong");
+        let req = change_password_req("/change-password", &op_cookie, &secrets::password("wrong"));
         assert_eq!(
             send(&env.console, &next_ip(), req).await.status(),
             StatusCode::SEE_OTHER
         );
     }
-    let req = change_password_req("/change-password", &op_cookie, PASS);
+    let req = change_password_req(
+        "/change-password",
+        &op_cookie,
+        &secrets::password("right-pass-123"),
+    );
     assert!(
         is_429(&send(&env.console, &next_ip(), req).await),
         "operator"
     );
-    assert!(is_429(&env.console_login(&next_ip(), &op, PASS).await));
+    assert!(is_429(
+        &env.console_login(&next_ip(), &op, &secrets::password("right-pass-123"))
+            .await
+    ));
 
     let name = unique("cpta");
     let uid = env.user(&name).await;
@@ -620,12 +647,25 @@ async fn change_password_misses_lock_the_account() {
         req
     };
     for _ in 0..5 {
-        let r = send(&env.admin, &next_ip(), tenant_req("wrong")).await;
+        let r = send(
+            &env.admin,
+            &next_ip(),
+            tenant_req(&secrets::password("wrong")),
+        )
+        .await;
         assert_eq!(r.status(), StatusCode::SEE_OTHER);
     }
-    let r = send(&env.admin, &next_ip(), tenant_req(PASS)).await;
+    let r = send(
+        &env.admin,
+        &next_ip(),
+        tenant_req(&secrets::password("right-pass-123")),
+    )
+    .await;
     assert!(is_429(&r), "tenant: {}", r.status());
-    assert!(is_429(&env.admin_login(&next_ip(), &name, PASS).await));
+    assert!(is_429(
+        &env.admin_login(&next_ip(), &name, &secrets::password("right-pass-123"))
+            .await
+    ));
 }
 
 #[tokio::test]
@@ -653,13 +693,20 @@ async fn jwt_login_locks_with_429() {
     let env = boot().await;
     let name = unique("jw");
     env.user(&name).await;
-    let ok = env.jwt_login(&next_ip(), &name, PASS).await;
+    let ok = env
+        .jwt_login(&next_ip(), &name, &secrets::password("right-pass-123"))
+        .await;
     assert_eq!(ok.status(), StatusCode::OK, "control: the login works");
     for _ in 0..5 {
-        let r = env.jwt_login(&next_ip(), &name, "wrong").await;
+        let r = env
+            .jwt_login(&next_ip(), &name, &secrets::password("wrong"))
+            .await;
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
     }
-    assert!(is_429(&env.jwt_login(&next_ip(), &name, PASS).await));
+    assert!(is_429(
+        &env.jwt_login(&next_ip(), &name, &secrets::password("right-pass-123"))
+            .await
+    ));
 }
 
 /// #1778 — refresh, me, logout and `require_bearer_for` serve a SQLite
@@ -670,11 +717,14 @@ async fn jwt_routes_serve_a_non_default_backend() {
     let env = boot().await;
     let name = unique("jr");
     env.user(&name).await;
-    let r = env.jwt_login(&next_ip(), &name, PASS).await;
+    let r = env
+        .jwt_login(&next_ip(), &name, &secrets::password("right-pass-123"))
+        .await;
     assert_eq!(r.status(), StatusCode::OK);
     assert_no_store(&r, "login");
     assert_no_store(
-        &env.jwt_login(&next_ip(), &name, "wrong").await,
+        &env.jwt_login(&next_ip(), &name, &secrets::password("wrong"))
+            .await,
         "failed login",
     );
     let tokens = json_body(r).await;
@@ -799,7 +849,9 @@ async fn a_logout_elsewhere_ends_the_access_token() {
     let env = boot().await;
     let name = unique("rv");
     let id = env.user(&name).await;
-    let r = env.jwt_login(&next_ip(), &name, PASS).await;
+    let r = env
+        .jwt_login(&next_ip(), &name, &secrets::password("right-pass-123"))
+        .await;
     assert_eq!(r.status(), StatusCode::OK);
     let access = json_body(r).await["access"].as_str().unwrap().to_owned();
     let get = |uri: &str| {
@@ -830,7 +882,9 @@ async fn a_logout_elsewhere_ends_the_access_token() {
 impl Env {
     /// Log `name` in through `/api/auth/login`; the access token.
     async fn access(&self, name: &str) -> String {
-        let r = self.jwt_login(&next_ip(), name, PASS).await;
+        let r = self
+            .jwt_login(&next_ip(), name, &secrets::password("right-pass-123"))
+            .await;
         assert_eq!(r.status(), StatusCode::OK, "login {name}");
         json_body(r).await["access"].as_str().unwrap().to_owned()
     }
@@ -866,7 +920,8 @@ async fn a_password_change_ends_the_access_token() {
     assert_eq!(env.bearer_status("/bearer", &access).await, StatusCode::OK);
 
     let mut user = env.user_row(id).await;
-    user.password_hash = rustango::auth::passwords::hash("another-password").unwrap();
+    user.password_hash =
+        rustango::auth::passwords::hash(&secrets::password("another-password")).unwrap();
     user.password_changed_at = Some(chrono::Utc::now());
     user.save(&env.tenant).await.expect("change password");
 
@@ -996,7 +1051,11 @@ async fn a_revoked_refresh_family_ends_its_access_tokens() {
     let env = boot_with(|c| c.refresh_reuse_grace_secs = 0).await;
     let name = unique("fam");
     env.user(&name).await;
-    let login = json_body(env.jwt_login(&next_ip(), &name, PASS).await).await;
+    let login = json_body(
+        env.jwt_login(&next_ip(), &name, &secrets::password("right-pass-123"))
+            .await,
+    )
+    .await;
     let first = login["access"].as_str().unwrap().to_owned();
     let refresh = login["refresh"].as_str().unwrap().to_owned();
     let r = env.refresh(&refresh).await;
@@ -1035,7 +1094,11 @@ async fn logout_ends_every_access_token_of_the_login() {
     let env = boot().await;
     let name = unique("lo");
     env.user(&name).await;
-    let login = json_body(env.jwt_login(&next_ip(), &name, PASS).await).await;
+    let login = json_body(
+        env.jwt_login(&next_ip(), &name, &secrets::password("right-pass-123"))
+            .await,
+    )
+    .await;
     let first = login["access"].as_str().unwrap().to_owned();
     let r = env.refresh(login["refresh"].as_str().unwrap()).await;
     assert_eq!(r.status(), StatusCode::OK, "rotate");
@@ -1062,7 +1125,11 @@ async fn logout_with_a_rotated_refresh_ends_the_family() {
     let env = boot().await;
     let name = unique("fam");
     env.user(&name).await;
-    let login = json_body(env.jwt_login(&next_ip(), &name, PASS).await).await;
+    let login = json_body(
+        env.jwt_login(&next_ip(), &name, &secrets::password("right-pass-123"))
+            .await,
+    )
+    .await;
     let stolen = login["refresh"].as_str().unwrap().to_owned();
     // The thief rotates the stolen token first.
     let r = env.refresh(&stolen).await;
@@ -1096,7 +1163,11 @@ async fn logout_with_an_expired_access_token_ends_the_family() {
     let env = boot_with(|c| c.access_ttl_secs = 1).await;
     let name = unique("exp");
     env.user(&name).await;
-    let login = json_body(env.jwt_login(&next_ip(), &name, PASS).await).await;
+    let login = json_body(
+        env.jwt_login(&next_ip(), &name, &secrets::password("right-pass-123"))
+            .await,
+    )
+    .await;
     let access = login["access"].as_str().unwrap().to_owned();
     let r = env.refresh(login["refresh"].as_str().unwrap()).await;
     assert_eq!(r.status(), StatusCode::OK, "thief rotates");
@@ -1128,7 +1199,12 @@ async fn logout_does_not_end_another_tenants_family() {
     let globex = boot_with(|c| c.jti_store = Some(store.clone())).await;
     let name = unique("xf");
     globex.user(&name).await;
-    let login = json_body(globex.jwt_login(&next_ip(), &name, PASS).await).await;
+    let login = json_body(
+        globex
+            .jwt_login(&next_ip(), &name, &secrets::password("right-pass-123"))
+            .await,
+    )
+    .await;
     let refresh = login["refresh"].as_str().unwrap().to_owned();
 
     let logout = Request::builder()
@@ -1167,7 +1243,11 @@ async fn the_default_store_is_shared_across_replicas() {
         let app = app.clone();
         async move { send(&app, &next_ip(), req).await.status() }
     };
-    let login = json_body(env.jwt_login(&next_ip(), &name, PASS).await).await;
+    let login = json_body(
+        env.jwt_login(&next_ip(), &name, &secrets::password("right-pass-123"))
+            .await,
+    )
+    .await;
     let access = login["access"].as_str().unwrap().to_owned();
     assert_eq!(
         me(&env.replica, "/r/api/auth/me", &access).await,
@@ -1195,7 +1275,11 @@ async fn the_default_store_is_shared_across_replicas() {
         StatusCode::UNAUTHORIZED
     );
 
-    let login = json_body(env.jwt_login(&next_ip(), &name, PASS).await).await;
+    let login = json_body(
+        env.jwt_login(&next_ip(), &name, &secrets::password("right-pass-123"))
+            .await,
+    )
+    .await;
     let refresh = login["refresh"].as_str().unwrap().to_owned();
     let post = |app: &Router, uri: &str| {
         let req = Request::builder()
@@ -1232,7 +1316,9 @@ async fn basic_counts_only_failures_per_ip() {
     env.user(&name).await;
     let ip = next_ip();
     for n in 0..(IP_LIMIT * 4) {
-        let r = env.basic(&ip, &name, PASS).await;
+        let r = env
+            .basic(&ip, &name, &secrets::password("right-pass-123"))
+            .await;
         assert_eq!(r.status(), StatusCode::OK, "request {n}");
     }
     let bad = next_ip();
@@ -1244,7 +1330,10 @@ async fn basic_counts_only_failures_per_ip() {
     // no guess and skips the limits (#2617).
     let fresh = unique("svc");
     env.user(&fresh).await;
-    assert!(is_429(&env.basic(&bad, &fresh, PASS).await));
+    assert!(is_429(
+        &env.basic(&bad, &fresh, &secrets::password("right-pass-123"))
+            .await
+    ));
 }
 
 /// Failed form logins do not lock the same user's HTTP Basic access.
@@ -1255,10 +1344,17 @@ async fn form_failures_do_not_lock_basic() {
     let name = unique("svc");
     env.user(&name).await;
     for _ in 0..5 {
-        let _ = env.admin_login(&next_ip(), &name, "wrong").await;
+        let _ = env
+            .admin_login(&next_ip(), &name, &secrets::password("wrong"))
+            .await;
     }
-    assert!(is_429(&env.admin_login(&next_ip(), &name, PASS).await));
-    let r = env.basic(&next_ip(), &name, PASS).await;
+    assert!(is_429(
+        &env.admin_login(&next_ip(), &name, &secrets::password("right-pass-123"))
+            .await
+    ));
+    let r = env
+        .basic(&next_ip(), &name, &secrets::password("right-pass-123"))
+        .await;
     assert_eq!(r.status(), StatusCode::OK, "Basic shares the form lock");
 }
 
@@ -1362,7 +1458,10 @@ async fn basic_without_a_tenant_is_refused() {
     let (parts, ()) = Request::builder()
         .header(
             header::AUTHORIZATION,
-            format!("Basic {}", b64(&format!("{name}:{PASS}"))),
+            format!(
+                "Basic {}",
+                b64(&format!("{name}:{}", secrets::password("right-pass-123")))
+            ),
         )
         .body(())
         .unwrap()
@@ -1384,7 +1483,9 @@ async fn a_full_hash_queue_answers_503_everywhere() {
     env.operator(&op).await;
 
     // Sessions first, while hashing is free.
-    let r = env.console_login(&next_ip(), &op, PASS).await;
+    let r = env
+        .console_login(&next_ip(), &op, &secrets::password("right-pass-123"))
+        .await;
     let op_cookie = r.headers()[header::SET_COOKIE]
         .to_str()
         .unwrap()
@@ -1419,7 +1520,7 @@ async fn a_full_hash_queue_answers_503_everywhere() {
     // Every slot held, so no request gets one within the wait (#1786).
     let held = rustango::auth::passwords::hold_all_hash_slots().await;
 
-    let change = "current_password=right-pass-123&new_password=another-pass-9&confirm_password=another-pass-9";
+    let change = format!("current_password={pw_right_pass_123}&new_password={pw_another_pass_9}&confirm_password={pw_another_pass_9}", pw_right_pass_123 = secrets::password("right-pass-123"), pw_another_pass_9 = secrets::password("another-pass-9"));
     let console_change = env
         .console
         .clone()
@@ -1430,7 +1531,7 @@ async fn a_full_hash_queue_answers_503_everywhere() {
                 .header(header::COOKIE, format!("rustango_csrf=t; {op_cookie}"))
                 .header("x-csrf-token", "t")
                 .header("content-type", "application/x-www-form-urlencoded")
-                .body(Body::from(change))
+                .body(Body::from(change.clone()))
                 .unwrap(),
         )
         .await
@@ -1446,7 +1547,7 @@ async fn a_full_hash_queue_answers_503_everywhere() {
                 .header(header::COOKIE, format!("rustango_csrf=t; {tenant_cookie}"))
                 .header("x-csrf-token", "t")
                 .header("content-type", "application/x-www-form-urlencoded")
-                .body(Body::from(change))
+                .body(Body::from(change.clone()))
                 .unwrap(),
         )
         .await
@@ -1454,16 +1555,26 @@ async fn a_full_hash_queue_answers_503_everywhere() {
     let answers = [
         (
             "operator login",
-            env.console_login(&next_ip(), &op, PASS).await,
+            env.console_login(&next_ip(), &op, &secrets::password("right-pass-123"))
+                .await,
         ),
         (
             "tenant admin login",
-            env.admin_login(&next_ip(), &name, PASS).await,
+            env.admin_login(&next_ip(), &name, &secrets::password("right-pass-123"))
+                .await,
         ),
-        ("basic", env.basic(&next_ip(), &name, PASS).await),
+        (
+            "basic",
+            env.basic(&next_ip(), &name, &secrets::password("right-pass-123"))
+                .await,
+        ),
         ("operator change-password", console_change),
         ("tenant change-password", admin_change),
-        ("jwt login", env.jwt_login(&next_ip(), &name, PASS).await),
+        (
+            "jwt login",
+            env.jwt_login(&next_ip(), &name, &secrets::password("right-pass-123"))
+                .await,
+        ),
     ];
     #[cfg(feature = "mcp")]
     let agent_auth =
@@ -1505,7 +1616,9 @@ async fn a_full_hash_queue_answers_503_everywhere() {
 
     // Once the queue drains, the user logs in again.
     assert_eq!(
-        env.basic(&next_ip(), &name, PASS).await.status(),
+        env.basic(&next_ip(), &name, &secrets::password("right-pass-123"))
+            .await
+            .status(),
         StatusCode::OK
     );
 }
@@ -1537,7 +1650,8 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
     let ann = unique("ann");
     let mut u = rustango::testkit::user();
     u.username = ann.clone();
-    u.password_hash = rustango::auth::passwords::hash(PASS).unwrap();
+    u.password_hash =
+        rustango::auth::passwords::hash(&secrets::password("right-pass-123")).unwrap();
     u.is_superuser = false;
     u.insert(&env.tenant).await.unwrap();
     let ann_id = u.id.get().copied().unwrap();
@@ -1555,26 +1669,42 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
     };
     policy.insert(&env.tenant).await.unwrap();
     // Before the rule both sign in.
-    assert!(has_session(&env.admin_login(&next_ip(), &ann, PASS).await));
+    assert!(has_session(
+        &env.admin_login(&next_ip(), &ann, &secrets::password("right-pass-123"))
+            .await
+    ));
     policy.sso_only = true;
     policy.save(&env.tenant).await.unwrap();
 
     // Every path, so one run names each one that lets the password through.
     let mut through = Vec::new();
-    if has_session(&env.admin_login(&next_ip(), &ann, PASS).await) {
+    if has_session(
+        &env.admin_login(&next_ip(), &ann, &secrets::password("right-pass-123"))
+            .await,
+    ) {
         through.push("form");
     }
-    if env.jwt_login(&next_ip(), &ann, PASS).await.status() != StatusCode::UNAUTHORIZED {
+    if env
+        .jwt_login(&next_ip(), &ann, &secrets::password("right-pass-123"))
+        .await
+        .status()
+        != StatusCode::UNAUTHORIZED
+    {
         through.push("json");
     }
-    if env.basic(&next_ip(), &ann, PASS).await.status() != StatusCode::UNAUTHORIZED {
+    if env
+        .basic(&next_ip(), &ann, &secrets::password("right-pass-123"))
+        .await
+        .status()
+        != StatusCode::UNAUTHORIZED
+    {
         through.push("basic");
     }
     if rustango::tenancy::authenticate_user(
         &env.tenant,
         &rustango::core::tenant::TenantSlug::new(env.org_id, env.slug.clone()),
         &ann,
-        PASS,
+        &secrets::password("right-pass-123"),
     )
     .await
     .unwrap()
@@ -1595,7 +1725,7 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
     if rustango::auth::flows::confirm_password_reset(
         &tenant,
         &url,
-        "Another-strong-pass-9!",
+        &secrets::password("Another-strong-pass-9!"),
         secret,
     )
     .await
@@ -1617,7 +1747,7 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
         if rustango::auth::flows::confirm_password_reset_single_use(
             &tenant,
             &url,
-            "Another-strong-pass-9!",
+            &secrets::password("Another-strong-pass-9!"),
             secret,
             &cache,
         )
@@ -1629,20 +1759,28 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
     }
     assert!(through.is_empty(), "the password got through: {through:?}");
     // A superuser is never locked out by sso_only.
-    assert!(has_session(&env.admin_login(&next_ip(), &boss, PASS).await));
+    assert!(has_session(
+        &env.admin_login(&next_ip(), &boss, &secrets::password("right-pass-123"))
+            .await
+    ));
     assert_eq!(
-        env.jwt_login(&next_ip(), &boss, PASS).await.status(),
+        env.jwt_login(&next_ip(), &boss, &secrets::password("right-pass-123"))
+            .await
+            .status(),
         StatusCode::OK
     );
     assert_eq!(
-        env.basic(&next_ip(), &boss, PASS).await.status(),
+        env.basic(&next_ip(), &boss, &secrets::password("right-pass-123"))
+            .await
+            .status(),
         StatusCode::OK
     );
 
     policy.password_login = "off".into();
     policy.save(&env.tenant).await.unwrap();
     assert!(!has_session(
-        &env.admin_login(&next_ip(), &boss, PASS).await
+        &env.admin_login(&next_ip(), &boss, &secrets::password("right-pass-123"))
+            .await
     ));
 }
 
@@ -1659,7 +1797,8 @@ async fn sso_only_refuses_the_reset_into_variants() {
     let ann = unique("ann-into");
     let mut u = rustango::testkit::user();
     u.username = ann.clone();
-    u.password_hash = rustango::auth::passwords::hash(PASS).unwrap();
+    u.password_hash =
+        rustango::auth::passwords::hash(&secrets::password("right-pass-123")).unwrap();
     u.is_superuser = false;
     u.insert(&env.tenant).await.unwrap();
     let ann_id = u.id.get().copied().unwrap();
@@ -1690,7 +1829,7 @@ async fn sso_only_refuses_the_reset_into_variants() {
     );
     let cache: Arc<dyn rustango::cache::Cache> = Arc::new(rustango::cache::InMemoryCache::new());
     let table = "rustango_users";
-    let pass = "Another-strong-pass-9!";
+    let pass = &secrets::password("Another-strong-pass-9!");
     assert_eq!(
         rustango::auth::flows::confirm_password_reset_into(
             &tenant,

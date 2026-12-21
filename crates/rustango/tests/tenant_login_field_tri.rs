@@ -8,6 +8,7 @@
     feature = "testkit"
 ))]
 
+use rustango::testkit::secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::http::{header, request::Parts, Request};
@@ -23,8 +24,6 @@ use rustango::tri_dialect_test;
 /// The sign-in field, the throttle and the hash queue are process-global.
 static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static UNIQ: AtomicU64 = AtomicU64::new(0);
-
-const PASS: &str = "right-pass-123";
 
 fn unique(pool: &Pool, prefix: &str) -> String {
     format!(
@@ -68,7 +67,8 @@ fn parts(user: &str, pass: &str) -> Parts {
 async fn seed(pool: &Pool, name: &str, email: Option<&str>) -> User {
     let mut u = rustango::testkit::user();
     u.username = name.to_owned();
-    u.password_hash = rustango::auth::passwords::hash(PASS).unwrap();
+    u.password_hash =
+        rustango::auth::passwords::hash(&secrets::password("right-pass-123")).unwrap();
     u.email = email.map(str::to_owned);
     u.insert(pool).await.expect("seed user");
     u
@@ -101,16 +101,29 @@ async fn email_signs_in_in_any_case(pool: &Pool) {
     let email = format!("{name}@Example.test");
     seed(pool, &name, Some(&email)).await;
 
-    assert_eq!(signs_in(pool, &email, PASS).await.as_deref(), Some(&*name));
+    assert_eq!(
+        signs_in(pool, &email, &secrets::password("right-pass-123"))
+            .await
+            .as_deref(),
+        Some(&*name)
+    );
     let shouted = email.to_uppercase();
     assert_eq!(
-        signs_in(pool, &shouted, PASS).await.as_deref(),
+        signs_in(pool, &shouted, &secrets::password("right-pass-123"))
+            .await
+            .as_deref(),
         Some(&*name),
         "a wrong-case email was refused"
     );
-    assert_eq!(signs_in(pool, &email, "wrong-pass").await, None);
+    assert_eq!(
+        signs_in(pool, &email, &secrets::password("wrong-pass")).await,
+        None
+    );
     // The username no longer signs in.
-    assert_eq!(signs_in(pool, &name, PASS).await, None);
+    assert_eq!(
+        signs_in(pool, &name, &secrets::password("right-pass-123")).await,
+        None
+    );
 }
 
 /// The lookup by username is unchanged, and never matches an email.
@@ -150,10 +163,18 @@ async fn the_lock_follows_the_email(pool: &Pool) {
         } else {
             email.clone()
         };
-        assert_eq!(signs_in(pool, &spelled, "wrong-pass").await, None);
+        assert_eq!(
+            signs_in(pool, &spelled, &secrets::password("wrong-pass")).await,
+            None
+        );
     }
     assert_eq!(
-        signs_in(pool, &format!(" {email} "), PASS).await,
+        signs_in(
+            pool,
+            &format!(" {email} "),
+            &secrets::password("right-pass-123")
+        )
+        .await,
         None,
         "the right password got past the lock"
     );

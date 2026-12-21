@@ -9,6 +9,7 @@
 
 #![cfg(all(feature = "tenancy", feature = "sqlite"))]
 
+use rustango::testkit::secrets;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -176,12 +177,17 @@ async fn the_credential_works_on_its_own_tenant() {
     let (app, template) = build_app("own");
     let _alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
-        Some(("ann", "s3cret")),
+        Some(("ann", &secrets::password("s3cret"))),
     )
     .await;
 
     assert_eq!(
-        call(&app, "alpha.localhost", "ann:s3cret").await,
+        call(
+            &app,
+            "alpha.localhost",
+            &format!("ann:{pw_s3cret}", pw_s3cret = secrets::password("s3cret"))
+        )
+        .await,
         StatusCode::OK,
         "ann exists in alpha and must authenticate there"
     );
@@ -191,7 +197,13 @@ async fn the_credential_works_on_its_own_tenant() {
         .header(HOST, "alpha.localhost")
         .header(
             header::AUTHORIZATION,
-            format!("Basic {}", b64("ann:s3cret")),
+            format!(
+                "Basic {}",
+                b64(&format!(
+                    "ann:{pw_s3cret}",
+                    pw_s3cret = secrets::password("s3cret")
+                ))
+            ),
         )
         .body(Body::empty())
         .expect("request");
@@ -210,7 +222,7 @@ async fn the_same_credential_is_refused_on_another_tenants_host() {
     let (app, template) = build_app("cross");
     let _alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
-        Some(("ann", "s3cret")),
+        Some(("ann", &secrets::password("s3cret"))),
     )
     .await;
     // `beta` exists and is reachable, but holds no `ann`. Creating its
@@ -220,7 +232,12 @@ async fn the_same_credential_is_refused_on_another_tenants_host() {
     let _beta = tenant_db(&template.replace("{slug}", "beta"), None).await;
 
     assert_eq!(
-        call(&app, "beta.localhost", "ann:s3cret").await,
+        call(
+            &app,
+            "beta.localhost",
+            &format!("ann:{pw_s3cret}", pw_s3cret = secrets::password("s3cret"))
+        )
+        .await,
         StatusCode::UNAUTHORIZED,
         "ann has no row in beta, so her credential must not authenticate \
          there. A 200 means the middleware checked her against some other \
@@ -282,11 +299,16 @@ async fn a_port_resolved_tenant_authenticates() {
     let (app, template) = port_app("port");
     let _alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
-        Some(("ann", "s3cret")),
+        Some(("ann", &secrets::password("s3cret"))),
     )
     .await;
     assert_eq!(
-        call(&app, "api.localhost", "ann:s3cret").await,
+        call(
+            &app,
+            "api.localhost",
+            &format!("ann:{pw_s3cret}", pw_s3cret = secrets::password("s3cret"))
+        )
+        .await,
         StatusCode::OK
     );
 }
@@ -300,11 +322,16 @@ async fn another_bound_tenant_is_refused() {
     )));
     let _alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
-        Some(("ann", "s3cret")),
+        Some(("ann", &secrets::password("s3cret"))),
     )
     .await;
     assert_eq!(
-        call(&app, "alpha.localhost", "ann:s3cret").await,
+        call(
+            &app,
+            "alpha.localhost",
+            &format!("ann:{pw_s3cret}", pw_s3cret = secrets::password("s3cret"))
+        )
+        .await,
         StatusCode::FORBIDDEN
     );
 }
@@ -342,7 +369,15 @@ async fn a_database_error_is_a_503_without_driver_text() {
     let _gamma = rustango::sql::Pool::connect(&template.replace("{slug}", "gamma"))
         .await
         .expect("tenant db");
-    let (status, body) = call_full(&app, "gamma.localhost", Some("ann:s3cret")).await;
+    let (status, body) = call_full(
+        &app,
+        "gamma.localhost",
+        Some(&format!(
+            "ann:{pw_s3cret}",
+            pw_s3cret = secrets::password("s3cret")
+        )),
+    )
+    .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["error"], "service_unavailable");
     let text = body.to_string();
@@ -359,10 +394,18 @@ async fn a_permission_read_error_is_a_503_without_driver_text() {
     // Users only: the permission tables are missing, so the read fails.
     let _alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
-        Some(("ann", "s3cret")),
+        Some(("ann", &secrets::password("s3cret"))),
     )
     .await;
-    let (status, body) = call_full(&app, "alpha.localhost", Some("ann:s3cret")).await;
+    let (status, body) = call_full(
+        &app,
+        "alpha.localhost",
+        Some(&format!(
+            "ann:{pw_s3cret}",
+            pw_s3cret = secrets::password("s3cret")
+        )),
+    )
+    .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["error"], "service_unavailable");
     assert!(!body.to_string().contains("no such table"), "{body}");
@@ -374,7 +417,7 @@ async fn auth_layer_refusals_are_json() {
     let (app, template) = build_app("json");
     let _alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
-        Some(("ann", "s3cret")),
+        Some(("ann", &secrets::password("s3cret"))),
     )
     .await;
     let (status, body) = call_full(&app, "alpha.localhost", None).await;
@@ -384,7 +427,15 @@ async fn auth_layer_refusals_are_json() {
     let bound = app.layer(axum::Extension(rustango::core::tenant::TenantSlug::new(
         1, "beta",
     )));
-    let (status, body) = call_full(&bound, "alpha.localhost", Some("ann:s3cret")).await;
+    let (status, body) = call_full(
+        &bound,
+        "alpha.localhost",
+        Some(&format!(
+            "ann:{pw_s3cret}",
+            pw_s3cret = secrets::password("s3cret")
+        )),
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body["error"], "forbidden");
 }
@@ -394,7 +445,7 @@ async fn alpha_without_perm_tables(ns: &str) -> (Router, String, rustango::sql::
     let (app, template) = build_app(ns);
     let alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
-        Some(("ann", "s3cret")),
+        Some(("ann", &secrets::password("s3cret"))),
     )
     .await;
     (app, template, alpha)
@@ -428,7 +479,13 @@ async fn a_viewset_permission_read_error_is_a_503() {
         .header(HOST, "alpha.localhost")
         .header(
             header::AUTHORIZATION,
-            format!("Basic {}", b64("ann:s3cret")),
+            format!(
+                "Basic {}",
+                b64(&format!(
+                    "ann:{pw_s3cret}",
+                    pw_s3cret = secrets::password("s3cret")
+                ))
+            ),
         )
         .body(Body::empty())
         .expect("request");
@@ -576,7 +633,7 @@ async fn a_backend_user_passes_the_session_gates() {
     let template = "sqlite:file:xtenant_gatebasic_{slug}?mode=memory&cache=shared";
     let alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
-        Some(("ann", "s3cret")),
+        Some(("ann", &secrets::password("s3cret"))),
     )
     .await;
     let ann = ann_id(&alpha).await;
@@ -595,7 +652,13 @@ async fn a_backend_user_passes_the_session_gates() {
         let req = get_alpha(path)
             .header(
                 header::AUTHORIZATION,
-                format!("Basic {}", b64("ann:s3cret")),
+                format!(
+                    "Basic {}",
+                    b64(&format!(
+                        "ann:{pw_s3cret}",
+                        pw_s3cret = secrets::password("s3cret")
+                    ))
+                ),
             )
             .body(Body::empty())
             .unwrap();
@@ -616,7 +679,7 @@ async fn a_session_user_reaches_the_handler_as_a_principal() {
     let template = "sqlite:file:xtenant_gatesession_{slug}?mode=memory&cache=shared";
     let alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
-        Some(("ann", "s3cret")),
+        Some(("ann", &secrets::password("s3cret"))),
     )
     .await;
     let ann = ann_id(&alpha).await;
@@ -651,7 +714,7 @@ async fn an_admin_session_is_no_principal_on_a_gate() {
     let template = "sqlite:file:xtenant_gateadmin_{slug}?mode=memory&cache=shared";
     let _alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
-        Some(("ann", "s3cret")),
+        Some(("ann", &secrets::password("s3cret"))),
     )
     .await;
     let admin = rustango::admin::session::AdminSession::new(1, "root", true);
@@ -693,7 +756,7 @@ async fn an_agent_is_refused_by_the_user_gates() {
     let template = "sqlite:file:xtenant_gateagent_{slug}?mode=memory&cache=shared";
     let alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
-        Some(("ann", "s3cret")),
+        Some(("ann", &secrets::password("s3cret"))),
     )
     .await;
     let ann = ann_id(&alpha).await;
@@ -738,7 +801,7 @@ async fn a_foreign_or_untenanted_credential_is_refused_by_the_gates() {
     let template = "sqlite:file:xtenant_gateforeign_{slug}?mode=memory&cache=shared";
     let alpha = tenant_db(
         &template.replace("{slug}", "alpha"),
-        Some(("ann", "s3cret")),
+        Some(("ann", &secrets::password("s3cret"))),
     )
     .await;
     let ann = ann_id(&alpha).await;
@@ -777,7 +840,11 @@ async fn a_foreign_or_untenanted_credential_is_refused_by_the_gates() {
 
 /// A tenant database holding `ann` (user id 1 in each) and the permission tables.
 async fn perm_tenant_db(template: &str, slug: &str) -> rustango::sql::Pool {
-    let pool = tenant_db(&template.replace("{slug}", slug), Some(("ann", "s3cret"))).await;
+    let pool = tenant_db(
+        &template.replace("{slug}", slug),
+        Some(("ann", &secrets::password("s3cret"))),
+    )
+    .await;
     rustango::auth::permissions::ensure_tables(&pool)
         .await
         .expect("permission tables");
@@ -821,7 +888,14 @@ async fn any_and_all_perm_layers_decide_per_tenant() {
 
     let at = |app: &Router, host: &'static str| {
         let app = app.clone();
-        async move { call(&app, host, "ann:s3cret").await }
+        async move {
+            call(
+                &app,
+                host,
+                &format!("ann:{pw_s3cret}", pw_s3cret = secrets::password("s3cret")),
+            )
+            .await
+        }
     };
     assert_eq!(at(&any, "alpha.localhost").await, StatusCode::OK);
     assert_eq!(at(&any, "beta.localhost").await, StatusCode::FORBIDDEN);
@@ -901,7 +975,13 @@ async fn a_handler_reads_codenames_once_per_request() {
             .header(HOST, host)
             .header(
                 header::AUTHORIZATION,
-                format!("Basic {}", b64("ann:s3cret")),
+                format!(
+                    "Basic {}",
+                    b64(&format!(
+                        "ann:{pw_s3cret}",
+                        pw_s3cret = secrets::password("s3cret")
+                    ))
+                ),
             )
             .body(Body::empty())
             .unwrap();
@@ -971,15 +1051,30 @@ async fn decorator_gates_take_any_and_all_rules() {
     .await
     .unwrap();
     assert_eq!(
-        call(&any, "alpha.localhost", "ann:s3cret").await,
+        call(
+            &any,
+            "alpha.localhost",
+            &format!("ann:{pw_s3cret}", pw_s3cret = secrets::password("s3cret"))
+        )
+        .await,
         StatusCode::OK
     );
     assert_eq!(
-        call(&any, "beta.localhost", "ann:s3cret").await,
+        call(
+            &any,
+            "beta.localhost",
+            &format!("ann:{pw_s3cret}", pw_s3cret = secrets::password("s3cret"))
+        )
+        .await,
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        call(&all, "alpha.localhost", "ann:s3cret").await,
+        call(
+            &all,
+            "alpha.localhost",
+            &format!("ann:{pw_s3cret}", pw_s3cret = secrets::password("s3cret"))
+        )
+        .await,
         StatusCode::FORBIDDEN
     );
 }
@@ -1041,15 +1136,30 @@ async fn require_perm_takes_every_rule_form() {
         .await
         .unwrap();
     assert_eq!(
-        call(&array, "alpha.localhost", "ann:s3cret").await,
+        call(
+            &array,
+            "alpha.localhost",
+            &format!("ann:{pw_s3cret}", pw_s3cret = secrets::password("s3cret"))
+        )
+        .await,
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        call(&owned, "alpha.localhost", "ann:s3cret").await,
+        call(
+            &owned,
+            "alpha.localhost",
+            &format!("ann:{pw_s3cret}", pw_s3cret = secrets::password("s3cret"))
+        )
+        .await,
         StatusCode::OK
     );
     assert_eq!(
-        call(&any, "alpha.localhost", "ann:s3cret").await,
+        call(
+            &any,
+            "alpha.localhost",
+            &format!("ann:{pw_s3cret}", pw_s3cret = secrets::password("s3cret"))
+        )
+        .await,
         StatusCode::OK
     );
 }

@@ -16,6 +16,7 @@ use rustango::admin::{totp_store, AdminUser, Builder};
 use rustango::auth::signed_cookie::SessionSecret;
 use rustango::auth::totp::TotpSecret;
 use rustango::sql::{FetcherPool as _, Pool};
+use rustango::testkit::secrets;
 use tower::ServiceExt as _;
 
 // `Builder::build()` merges the login/protected routes at the router
@@ -44,7 +45,8 @@ async fn seed() -> (Pool, TotpSecret) {
     // Two superusers (only they sign in by default): "alice" (2FA-enrolled,
     // confirmed) and "bob" (no 2FA).
     for name in ["alice", "bob"] {
-        let mut u = AdminUser::new_with_password(name, "correct horse", true).unwrap();
+        let mut u =
+            AdminUser::new_with_password(name, &secrets::password("correct horse"), true).unwrap();
         u.insert(&pool).await.unwrap();
     }
     let alice_id = AdminUser::objects()
@@ -147,16 +149,37 @@ async fn enrolled_user_is_gated_by_the_totp_code() {
     let csrf = fetch_csrf(&app).await;
 
     // Correct password, NO code → rejected (re-render, no session).
-    let (status, sess) = login(&app, &csrf, "alice", "correct horse", "").await;
+    let (status, sess) = login(
+        &app,
+        &csrf,
+        "alice",
+        &secrets::password("correct horse"),
+        "",
+    )
+    .await;
     assert!(!sess, "no session without a TOTP code: {status}");
 
     // Correct password, WRONG code → rejected.
-    let (_s, sess) = login(&app, &csrf, "alice", "correct horse", "000000").await;
+    let (_s, sess) = login(
+        &app,
+        &csrf,
+        "alice",
+        &secrets::password("correct horse"),
+        "000000",
+    )
+    .await;
     assert!(!sess, "no session with a wrong TOTP code");
 
     // Correct password + correct code → session granted (303 redirect).
     let code = rustango::auth::totp::generate(&secret, Default::default());
-    let (status, sess) = login(&app, &csrf, "alice", "correct horse", &code).await;
+    let (status, sess) = login(
+        &app,
+        &csrf,
+        "alice",
+        &secrets::password("correct horse"),
+        &code,
+    )
+    .await;
     assert!(sess, "valid code grants a session (status {status})");
     assert_eq!(status, StatusCode::SEE_OTHER, "success redirects");
 }
@@ -168,9 +191,23 @@ async fn a_used_code_cannot_sign_in_again() {
     let app = router(pool);
     let csrf = fetch_csrf(&app).await;
     let code = rustango::auth::totp::generate(&secret, Default::default());
-    let (_s, sess) = login(&app, &csrf, "alice", "correct horse", &code).await;
+    let (_s, sess) = login(
+        &app,
+        &csrf,
+        "alice",
+        &secrets::password("correct horse"),
+        &code,
+    )
+    .await;
     assert!(sess, "first use signs in");
-    let (_s, sess) = login(&app, &csrf, "alice", "correct horse", &code).await;
+    let (_s, sess) = login(
+        &app,
+        &csrf,
+        "alice",
+        &secrets::password("correct horse"),
+        &code,
+    )
+    .await;
     assert!(!sess, "a replayed TOTP code granted a second session");
 }
 
@@ -185,7 +222,8 @@ async fn session_cookie(app: &axum::Router, csrf: &str, username: &str, code: &s
                 .header("content-type", "application/x-www-form-urlencoded")
                 .header(header::COOKIE, format!("rustango_csrf={csrf}"))
                 .body(Body::from(format!(
-                    "_csrf={csrf}&username={username}&password=correct%20horse&totp_code={code}"
+                    "_csrf={csrf}&username={username}&password={pw_correct_horse}&totp_code={code}",
+                    pw_correct_horse = secrets::password("correct horse")
                 )))
                 .unwrap(),
         )
@@ -206,7 +244,7 @@ async fn session_cookie(app: &axum::Router, csrf: &str, username: &str, code: &s
 #[tokio::test]
 async fn the_enroll_page_is_never_cached() {
     let (pool, _secret) = seed().await;
-    AdminUser::new_with_password("dave", "correct horse", true)
+    AdminUser::new_with_password("dave", &secrets::password("correct horse"), true)
         .unwrap()
         .insert(&pool)
         .await
@@ -244,7 +282,7 @@ async fn the_enroll_page_is_never_cached() {
 async fn the_enrollment_code_cannot_sign_in() {
     let (pool, _secret) = seed().await;
     // A superuser without 2FA: only superusers reach the admin.
-    AdminUser::new_with_password("carol", "correct horse", true)
+    AdminUser::new_with_password("carol", &secrets::password("correct horse"), true)
         .unwrap()
         .insert(&pool)
         .await
@@ -306,14 +344,22 @@ async fn the_enrollment_code_cannot_sign_in() {
         "enrollment confirmed"
     );
 
-    let (_s, sess) = login(&app, &csrf, "carol", "correct horse", &code).await;
+    let (_s, sess) = login(
+        &app,
+        &csrf,
+        "carol",
+        &secrets::password("correct horse"),
+        &code,
+    )
+    .await;
     assert!(!sess, "the enrollment code signed in a second time");
 }
 
 /// A superuser with a confirmed device. Own user per test: the login
 /// lock is process-global.
 async fn enrolled_user(pool: &Pool, name: &str) -> (i64, TotpSecret) {
-    let mut u = AdminUser::new_with_password(name, "correct horse", true).unwrap();
+    let mut u =
+        AdminUser::new_with_password(name, &secrets::password("correct horse"), true).unwrap();
     u.insert(pool).await.unwrap();
     let id = *u.id.get().unwrap();
     let secret = TotpSecret::generate();
@@ -458,7 +504,14 @@ async fn an_unfinished_reenroll_keeps_the_old_code() {
         Some(secret.to_base32()),
         "the unfinished re-enroll replaced the factor"
     );
-    let (_s, sess) = login(&app, &csrf, "fay1756", "correct horse", "").await;
+    let (_s, sess) = login(
+        &app,
+        &csrf,
+        "fay1756",
+        &secrets::password("correct horse"),
+        "",
+    )
+    .await;
     assert!(!sess, "a pending re-enroll let the password alone sign in");
 }
 
@@ -527,7 +580,14 @@ async fn a_pending_reenroll_key_is_shown_once_and_promotes() {
         "the old factor is still the confirmed one"
     );
     let new_next = rustango::auth::totp::generate_at(&fresh, now + 30, Default::default());
-    let (_s, sess) = login(&app, &csrf, "gus1756", "correct horse", &new_next).await;
+    let (_s, sess) = login(
+        &app,
+        &csrf,
+        "gus1756",
+        &secrets::password("correct horse"),
+        &new_next,
+    )
+    .await;
     assert!(sess, "the new factor must sign in");
 }
 
@@ -538,7 +598,7 @@ async fn non_enrolled_user_logs_in_without_a_code() {
     let csrf = fetch_csrf(&app).await;
 
     // Bob has no 2FA device — a blank code is fine.
-    let (status, sess) = login(&app, &csrf, "bob", "correct horse", "").await;
+    let (status, sess) = login(&app, &csrf, "bob", &secrets::password("correct horse"), "").await;
     assert!(
         sess,
         "non-enrolled user logs in with no code (status {status})"
@@ -564,7 +624,8 @@ async fn login_from_a_foreign_origin_is_refused() {
                 .header(header::ORIGIN, "http://evil.example")
                 .header(header::COOKIE, format!("rustango_csrf={csrf}"))
                 .body(Body::from(format!(
-                    "_csrf={csrf}&username=bob&password=correct%20horse&totp_code="
+                    "_csrf={csrf}&username=bob&password={pw_correct_horse}&totp_code=",
+                    pw_correct_horse = secrets::password("correct horse")
                 )))
                 .unwrap(),
         )
@@ -589,7 +650,7 @@ async fn wrong_password_never_reaches_the_totp_step() {
 
     // Even with a valid code, a wrong password fails (no session).
     let code = rustango::auth::totp::generate(&secret, Default::default());
-    let (_s, sess) = login(&app, &csrf, "alice", "wrong", &code).await;
+    let (_s, sess) = login(&app, &csrf, "alice", &secrets::password("wrong"), &code).await;
     assert!(!sess, "wrong password is rejected regardless of the code");
 }
 
@@ -612,13 +673,14 @@ async fn fresh_install_login_works_without_the_enroll_page() {
     )
     .await
     .expect("migrate");
-    let mut u = AdminUser::new_with_password("dora", "correct horse", true).unwrap();
+    let mut u =
+        AdminUser::new_with_password("dora", &secrets::password("correct horse"), true).unwrap();
     u.insert(&pool).await.unwrap();
     let id = *u.id.get().unwrap();
 
     let app = router(pool.clone());
     let csrf = fetch_csrf(&app).await;
-    let (status, sess) = login(&app, &csrf, "dora", "correct horse", "").await;
+    let (status, sess) = login(&app, &csrf, "dora", &secrets::password("correct horse"), "").await;
     assert!(
         sess,
         "fresh install refused a valid login (status {status})"
@@ -648,11 +710,20 @@ async fn wrong_codes_at_login_and_enroll_are_audited() {
     let (id, _secret) = enrolled_user(&pool, "frank1715").await;
     let app = router(pool.clone());
     let csrf = fetch_csrf(&app).await;
-    let (_s, sess) = login(&app, &csrf, "frank1715", "correct horse", "000000").await;
+    let (_s, sess) = login(
+        &app,
+        &csrf,
+        "frank1715",
+        &secrets::password("correct horse"),
+        "000000",
+    )
+    .await;
     assert!(!sess);
     assert_eq!(failed_rows(&pool, id).await, 1, "login");
 
-    let mut gina = AdminUser::new_with_password("gina1715", "correct horse", true).unwrap();
+    let mut gina =
+        AdminUser::new_with_password("gina1715", &secrets::password("correct horse"), true)
+            .unwrap();
     gina.insert(&pool).await.unwrap();
     let gina_id = *gina.id.get().unwrap();
     let session = session_cookie(&app, &csrf, "gina1715", "").await;

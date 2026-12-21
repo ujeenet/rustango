@@ -1,6 +1,7 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "admin"))]
 //! Tenant admin permission gaps (#1858, #1859, #1860, #1863). SQLite, no service.
 
+use rustango::testkit::secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -257,7 +258,8 @@ impl Env {
         let mut user = rustango::testkit::user();
         user.username = unique("u");
         user.is_superuser = is_superuser;
-        user.password_hash = rustango::auth::passwords::hash("pw-123456789").unwrap();
+        user.password_hash =
+            rustango::auth::passwords::hash(&secrets::password("pw-123456789")).unwrap();
         user.insert(&self.tenant).await.expect("seed user");
         let uid = user.id.get().copied().unwrap();
         for p in perms {
@@ -878,7 +880,10 @@ async fn the_login_page_shows_no_crafted_message() {
         .follow(
             "/__login",
             "rustango_csrf=t",
-            "_csrf=t&username=nobody&password=wrong&next=/",
+            &format!(
+                "_csrf=t&username=nobody&password={pw_wrong}&next=/",
+                pw_wrong = secrets::password("wrong")
+            ),
         )
         .await;
     assert!(page.contains("Invalid credentials"), "{page}");
@@ -897,7 +902,10 @@ async fn the_password_page_shows_no_crafted_message() {
         .follow(
             "/__change-password",
             &cookie,
-            "_csrf=t&current_password=pw-123456789&new_password=a&confirm_password=b",
+            &format!(
+                "_csrf=t&current_password={pw_pw_123456789}&new_password=a&confirm_password=b",
+                pw_pw_123456789 = secrets::password("pw-123456789")
+            ),
         )
         .await;
     assert!(page.contains("did not match"), "{page}");
@@ -934,7 +942,8 @@ async fn seed_user(pool: &rustango::sql::Pool, name: &str) -> i64 {
     let mut user = rustango::testkit::user();
     user.username = name.to_owned();
     user.is_superuser = true;
-    user.password_hash = rustango::auth::passwords::hash("pw-123456789").unwrap();
+    user.password_hash =
+        rustango::auth::passwords::hash(&secrets::password("pw-123456789")).unwrap();
     user.insert(pool).await.expect("seed user");
     user.id.get().copied().unwrap()
 }
@@ -971,12 +980,18 @@ async fn a_lockout_in_one_org_leaves_the_other() {
     assert_eq!(id, seed_user(&other_pool, &name).await, "same id in both");
 
     for _ in 0..rustango::auth::account_lockout::DEFAULT_MAX_ATTEMPTS {
-        let (status, session) = env.login_at(&env.host, &name, "wrong").await;
+        let (status, session) = env
+            .login_at(&env.host, &name, &secrets::password("wrong"))
+            .await;
         assert_eq!((status, session), (StatusCode::SEE_OTHER, false));
     }
-    let (status, _) = env.login_at(&env.host, &name, "pw-123456789").await;
+    let (status, _) = env
+        .login_at(&env.host, &name, &secrets::password("pw-123456789"))
+        .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "locked");
-    let (status, session) = env.login_at(&other, &name, "pw-123456789").await;
+    let (status, session) = env
+        .login_at(&other, &name, &secrets::password("pw-123456789"))
+        .await;
     assert!(session, "the other org shares the lock: {status}");
 }
 

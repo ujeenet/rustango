@@ -10,6 +10,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::migrate;
 use rustango::sql::sqlx;
+use rustango::testkit::secrets;
 use rustango::Model;
 use sqlx::Row;
 use tokio::sync::Mutex;
@@ -919,7 +920,7 @@ async fn protected_router_returns_401_without_credentials() {
     let app = rustango::admin::protect_with_basic_auth(
         rustango::admin::router(pool.clone()),
         "admin",
-        "secret",
+        &secrets::password("basic"),
     );
     let response = app
         .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
@@ -956,9 +957,10 @@ async fn protected_router_rejects_wrong_credentials() {
     let app = rustango::admin::protect_with_basic_auth(
         rustango::admin::router(pool.clone()),
         "admin",
-        "secret",
+        &secrets::password("basic"),
     );
-    let creds = base64::engine::general_purpose::STANDARD.encode(b"admin:wrong");
+    let creds = base64::engine::general_purpose::STANDARD
+        .encode(format!("admin:{}", secrets::password("wrong")));
     let response = app
         .oneshot(
             Request::builder()
@@ -986,9 +988,10 @@ async fn protected_router_accepts_correct_credentials() {
     let app = rustango::admin::protect_with_basic_auth(
         rustango::admin::router(pool.clone()),
         "admin",
-        "secret",
+        &secrets::password("basic"),
     );
-    let creds = base64::engine::general_purpose::STANDARD.encode(b"admin:secret");
+    let creds = base64::engine::general_purpose::STANDARD
+        .encode(format!("admin:{}", secrets::password("basic")));
     let response = app
         .oneshot(
             Request::builder()
@@ -1016,7 +1019,7 @@ async fn protected_router_rejects_malformed_authorization() {
     let app = rustango::admin::protect_with_basic_auth(
         rustango::admin::router(pool.clone()),
         "admin",
-        "secret",
+        &secrets::password("basic"),
     );
     let response = app
         .oneshot(

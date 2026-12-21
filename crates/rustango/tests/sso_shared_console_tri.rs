@@ -3,6 +3,7 @@
 #![cfg(all(feature = "tenancy", feature = "admin-sso", feature = "testkit"))]
 
 use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
+use rustango::testkit::secrets;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -13,8 +14,6 @@ use rustango::tenancy::{Operator, TenantPools};
 use rustango::testkit::sso_check::SharedSsoProvider;
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
-
-const PASSWORD: &str = "operator-password-sso";
 
 async fn setup(pool: &Pool) {
     std::env::set_var("RUSTANGO_SECRET_KEY", "sso-shared-console-tri-key");
@@ -74,7 +73,7 @@ async fn console(pool: &Pool) -> Console {
     let app = console_on(pool, SessionSecret::from_bytes(vec![5u8; 32])).router();
     let mut op = Operator::new(
         unique("op"),
-        rustango::auth::passwords::hash(PASSWORD).unwrap(),
+        rustango::auth::passwords::hash(&secrets::password("operator-password-sso")).unwrap(),
     );
     op.insert(pool).await.expect("seed operator");
     // Operator ids restart when another suite recreates the operators table,
@@ -93,7 +92,11 @@ async fn console(pool: &Pool) -> Console {
         .send(
             "POST",
             "/login",
-            format!("username={}&password={PASSWORD}", op.username),
+            format!(
+                "username={}&password={pw_operator_password_sso}",
+                op.username,
+                pw_operator_password_sso = secrets::password("operator-password-sso")
+            ),
         )
         .await;
     assert!(
