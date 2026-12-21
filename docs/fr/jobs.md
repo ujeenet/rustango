@@ -779,7 +779,7 @@ récents de l'onglet. La page te prévient s'il peut y en avoir d'autres, et
 |---|---|---|
 | Retry | Un job mort | Il attend à nouveau, **avec le même id**, et il est dû tout de suite. Il retrouve ses essais : un job avec `MAX_ATTEMPTS = 5` a 5 passages de plus. |
 | Cancel | Un job qui attend | Il est retiré et ne tournera pas. Un job déjà lancé ne peut pas être annulé. |
-| Delete | Un job mort, ou un vivant sans essais | La ligne est retirée pour de bon. |
+| Delete | Un job mort, ou un vivant sans essais qu'aucun worker ne fait tourner | La ligne est retirée pour de bon. |
 
 Retry garde le nombre d'essais. Dans le job, `ctx.attempt()` continue de
 monter : un job mort après 1 passage voit `2` à son premier retry. Un passage

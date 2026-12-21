@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use axum::extract::{Path, Query};
 use axum::response::{IntoResponse as _, Redirect, Response};
+use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
 use super::errors::AdminError;
@@ -74,7 +75,7 @@ pub(crate) fn job_path(prefix: &str, id: &str) -> String {
     format!("{prefix}{PATH}/{}", url_encode(id))
 }
 
-fn when(at: Option<chrono::DateTime<chrono::Utc>>) -> Value {
+fn when(at: Option<DateTime<Utc>>) -> Value {
     at.map_or(Value::Null, |at| {
         json!(at.format("%Y-%m-%d %H:%M:%S UTC").to_string())
     })
@@ -214,14 +215,14 @@ async fn find(state: &AppState, id: &str) -> Result<(admin_ops::Key, JobDetail),
 }
 
 /// What this user may do to `job`.
-fn may(state: &AppState, job: &JobDetail) -> Value {
+fn may(state: &AppState, job: &JobDetail, cutoff: DateTime<Utc>) -> Value {
     let protected = admin_ops::is_protected(&job.name);
     let manage = state.jobs_may(JobsPerm::Manage);
     let delete = state.jobs_may(JobsPerm::Delete);
     json!({
         "retry": manage && job.found == Found::Dead && job.created_at.is_some(),
         "cancel": manage && job.found == Found::Waiting && !protected,
-        "delete": delete && !protected && (job.found == Found::Dead || job.out_of_attempts()),
+        "delete": delete && !protected && job.deletable(cutoff),
         "protected": protected,
     })
 }
@@ -266,7 +267,7 @@ pub(crate) async fn detail_view(
             "queued_by": admin_ops::queued_by(job.context.as_deref()),
         },
         "payload": payload,
-        "may": may(&state, &job),
+        "may": may(&state, &job, admin_ops::lease_cutoff(&state.pool).await?),
     });
     let page = AdminPage::new(format!("Job {}", job.job.as_str()), AdminHtml::default())
         .with_subtitle(job.name.clone())
@@ -309,12 +310,8 @@ fn audit(
     job: &JobDetail,
     extra: Value,
 ) -> crate::orm::audit::PendingEntry {
-    use sha2::Digest as _;
     let error = job.error.as_deref().unwrap_or("");
-    let hash: String = sha2::Sha256::digest(error.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hash = crate::crypto::internal::sha256_hex(error.as_bytes());
     let mut changes = json!({
         "__action": action,
         "name": job.name,
@@ -374,12 +371,12 @@ pub(crate) async fn retry_submit(
         Retried::Gone => back(&dead_list(&state), Notice::Job(JobNotice::Gone)),
         Retried::NoEnqueueTime => back(&page, Notice::Job(JobNotice::NoEnqueueTime)),
         Retried::Stranded(_) => back(&page, Notice::Job(JobNotice::NeedsMigrate)),
-        Retried::IdAhead | Retried::IdTaken => back(&page, Notice::Job(JobNotice::IdTaken)),
-        Retried::UniqueTaken(Some(holder)) => back(
+        Retried::IdAhead => back(&page, Notice::Job(JobNotice::IdAhead)),
+        Retried::IdTaken => back(&page, Notice::Job(JobNotice::IdTaken)),
+        Retried::UniqueTaken(holder) => back(
             &job_url(&state, &holder),
             Notice::Job(JobNotice::UniqueTaken),
         ),
-        Retried::UniqueTaken(None) => back(&page, Notice::Job(JobNotice::UniqueTaken)),
     };
     Ok(answer)
 }
@@ -416,13 +413,19 @@ pub(crate) async fn delete_submit(
     state: AppState,
 ) -> Result<Response, AdminError> {
     gate(&state, JobsPerm::Delete)?;
-    let (key, job) = find(&state, &id).await?;
+    let (_, job) = find(&state, &id).await?;
     let page = job_url(&state, &job.job);
     if admin_ops::is_protected(&job.name) {
         return Ok(back(&page, Notice::Job(JobNotice::Protected)));
     }
-    if job.found != Found::Dead && !job.out_of_attempts() {
-        return Ok(back(&page, Notice::Job(JobNotice::HasAttempts)));
+    let cutoff = admin_ops::lease_cutoff(&state.pool).await?;
+    if !job.deletable(cutoff) {
+        let why = if job.out_of_attempts() {
+            JobNotice::StillRunning
+        } else {
+            JobNotice::HasAttempts
+        };
+        return Ok(back(&page, Notice::Job(why)));
     }
     let list = format!(
         "{}?state={}",
@@ -433,7 +436,7 @@ pub(crate) async fn delete_submit(
             Found::Waiting => "waiting",
         }
     );
-    Ok(if admin_ops::delete(&state.pool, key, job.found).await? {
+    Ok(if admin_ops::delete(&state.pool, &job, cutoff).await? {
         let entry = audit(&state, "delete", &job, Value::Null);
         super::audit::emit_best_effort(&state, &entry).await;
         back(&list, Notice::Deleted)

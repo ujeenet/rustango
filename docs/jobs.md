@@ -748,7 +748,7 @@ when there may be more, and "next" goes on.
 |---|---|---|
 | Retry | A dead job | It waits again, **under the same job id**, and is due now. It gets its tries again: a job with `MAX_ATTEMPTS = 5` gets 5 more runs. |
 | Cancel | A waiting job | It is removed and will not run. A job that already started cannot be cancelled. |
-| Delete | A dead job, or a live one with no tries left | The row is removed for good. |
+| Delete | A dead job, or a live one with no tries left that no worker runs now | The row is removed for good. |
 
 Retry keeps the attempt count. So inside the job, `ctx.attempt()` keeps rising:
 a job that died after 1 run sees `2` on its first retry. A run that a worker

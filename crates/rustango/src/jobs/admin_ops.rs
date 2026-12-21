@@ -93,7 +93,7 @@ impl JobsPerm {
 /// Job types the page may not cancel or delete, such as a scheduler's own
 /// clock. Retry stays allowed.
 ///
-/// ```ignore
+/// ```
 /// rustango::inventory::submit! { rustango::jobs::ProtectedJob::new("app:clock") }
 /// ```
 #[derive(Debug)]
@@ -577,6 +577,8 @@ pub(crate) struct JobDetail {
     pub(crate) payload: String,
     /// The enqueuer's context as text.
     pub(crate) context: Option<String>,
+    /// Its own row's primary key: the dead row's, not the job's.
+    pub(crate) row: i64,
 }
 
 impl JobDetail {
@@ -584,6 +586,20 @@ impl JobDetail {
     pub(crate) fn out_of_attempts(&self) -> bool {
         self.found != Found::Dead && self.max_attempts.is_some_and(|max| self.attempts >= max)
     }
+
+    /// Dead, or spent and not held by a live worker: a lock older than
+    /// `cutoff` ([`lease_cutoff`]) is one a worker lost.
+    pub(crate) fn deletable(&self, cutoff: DateTime<Utc>) -> bool {
+        self.found == Found::Dead
+            || (self.out_of_attempts() && self.locked_at.is_none_or(|at| at <= cutoff))
+    }
+}
+
+/// Locks taken before this, by the database's clock, belong to lost workers.
+pub(crate) async fn lease_cutoff(pool: &Pool) -> Result<DateTime<Utc>, ExecError> {
+    let age = chrono::Duration::from_std(super::pg::DEFAULT_RECLAIM_AFTER)
+        .unwrap_or_else(|_| chrono::Duration::zero());
+    Ok(super::pg::db_now(pool).await? - age)
 }
 
 /// `WHERE <id> = ? AND created_at = ?` (or `IS NULL`) from placeholder 1.
@@ -633,6 +649,7 @@ pub(crate) async fn detail(
         Option<String>,
         Option<String>,
         Option<String>,
+        i64,
     );
     let views: &[JobsView] = if key.1.is_some() {
         &[JobsView::Waiting, JobsView::Dead]
@@ -653,7 +670,7 @@ pub(crate) async fn detail(
         let (filter, binds) = key_where(d, view.job_id(), key);
         let sql = format!(
             "SELECT {job}, created_at, name, {payload}, {attempts}, {max}, {time}, {lock}, {by}, {failed}, \
-             {error}, {context}, {queue}, {unique} FROM {table}{filter}",
+             {error}, {context}, {queue}, {unique}, id FROM {table}{filter}",
             job = view.job_id(),
             payload = as_text(d, "payload"),
             attempts = view.attempts(),
@@ -689,6 +706,7 @@ pub(crate) async fn detail(
                 context: r.11,
                 queue: r.12,
                 unique_key: r.13,
+                row: r.14,
             }));
         }
     }
@@ -725,41 +743,39 @@ pub(crate) async fn cancel(pool: &Pool, key: Key) -> Result<Cancelled, ExecError
     })
 }
 
-/// Delete a dead job, or a live one whose attempts are spent. `false` when
+/// Delete `job` while [`JobDetail::deletable`] still holds. `false` when
 /// no such row is there.
-pub(crate) async fn delete(pool: &Pool, key: Key, found: Found) -> Result<bool, ExecError> {
+pub(crate) async fn delete(
+    pool: &Pool,
+    job: &JobDetail,
+    cutoff: DateTime<Utc>,
+) -> Result<bool, ExecError> {
     let d = pool.dialect();
-    let sql = match found {
-        Found::Dead => {
-            let (filter, binds) = key_where(d, "job_id", key);
-            (format!("DELETE FROM {DEAD}{filter}"), binds)
-        }
-        Found::Waiting | Found::Running => {
-            if key.1.is_none() {
-                return Ok(false);
-            }
-            let (filter, binds) = key_where(d, "id", key);
-            (
-                format!("DELETE FROM {LIVE}{filter} AND attempt >= max_attempts"),
-                binds,
-            )
-        }
+    let row = SqlValue::I64(job.row);
+    let (sql, binds) = if job.found == Found::Dead {
+        (
+            format!("DELETE FROM {DEAD} WHERE id = {}", d.placeholder(1)),
+            vec![row],
+        )
+    } else {
+        (
+            format!(
+                "DELETE FROM {LIVE} WHERE id = {} AND attempt >= max_attempts \
+                 AND (locked_at IS NULL OR locked_at <= {})",
+                d.placeholder(1),
+                d.placeholder(2)
+            ),
+            vec![row, SqlValue::DateTime(cutoff)],
+        )
     };
-    Ok(crate::sql::raw_write(pool, &sql.0, sql.1).await? > 0)
+    Ok(crate::sql::raw_write(pool, &sql, binds).await? > 0)
 }
 
 /// What a retry did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Retried {
     /// Waiting again under its own id, with this many more runs.
-    Done {
-        name: String,
-        queue: Option<String>,
-        attempts: i32,
-        max_attempts: i32,
-        payload_bytes: usize,
-        error: String,
-    },
+    Done { max_attempts: i32 },
     /// Someone else retried, deleted or purged it.
     Gone,
     /// A dead row with no enqueue time: dispatch a new job.
@@ -769,7 +785,7 @@ pub(crate) enum Retried {
     /// PostgreSQL: the id is above what the live table's sequence handed out.
     IdAhead,
     /// A waiting or running job holds its unique key.
-    UniqueTaken(Option<JobId>),
+    UniqueTaken(JobId),
     /// A live row already has its id.
     IdTaken,
 }
@@ -791,20 +807,24 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
         .filter(|c| shape.dead.contains_key(*c) && !shape.live.contains_key(*c))
         .collect();
     let (filter, key_binds) = key_where(d, "job_id", (key.0, Some(created)));
-    let empty: String = stranded
-        .iter()
-        .map(|c| format!(" AND {c} IS NULL"))
-        .collect();
+    // Read after the lock, not filtered on: a row purged meanwhile is gone.
+    let filled = if stranded.is_empty() {
+        null_of(d, FieldType::String)
+    } else {
+        let arms: String = stranded
+            .iter()
+            .map(|c| format!(" WHEN {c} IS NOT NULL THEN '{c}'"))
+            .collect();
+        format!("CASE{arms} END")
+    };
     let lock = d.update_lock_suffix().unwrap_or("");
     // Locked by primary key only: a lock taken through the `job_id` index
     // deadlocks a purge on MySQL, which locks the row before its index entries.
     let read = format!(
-        "SELECT id, attempts, {max}, name, {queue}, {unique}, {payload}, error FROM {DEAD} WHERE id = {p1}{empty}{lock}",
+        "SELECT id, attempts, {max}, name, {unique}, {filled} FROM {DEAD} WHERE id = {p1}{lock}",
         p1 = d.placeholder(1),
         max = shape.col_or_null(d, JobsView::Dead, "max_attempts", FieldType::I32),
-        queue = shape.col_or_null(d, JobsView::Dead, "queue_name", FieldType::String),
         unique = shape.col_or_null(d, JobsView::Dead, "unique_key", FieldType::String),
-        payload = as_text(d, "payload"),
     );
     let check = format!("SELECT id FROM {DEAD}{filter}");
     let mut cols = vec![
@@ -852,8 +872,6 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
                 String,
                 Option<String>,
                 Option<String>,
-                String,
-                String,
             );
             let there: Vec<(i64,)> = crate::sql::raw_query_tx(&check, key_binds, &mut tx).await?;
             let rows: Vec<Dead> = match there.first() {
@@ -862,14 +880,13 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
                 }
                 None => Vec::new(),
             };
-            let Some((dead_id, attempts, max, name, queue, unique, payload, error)) =
-                rows.into_iter().next()
+            let Some((dead_id, attempts, max, name, unique, filled)) = rows.into_iter().next()
             else {
-                return Ok(match (there.is_empty(), stranded.first()) {
-                    (false, Some(col)) => Retried::Stranded(col),
-                    _ => Retried::Gone,
-                });
+                return Ok(Retried::Gone);
             };
+            if let Some(col) = filled.and_then(|f| stranded.iter().find(|c| **c == f)) {
+                return Ok(Retried::Stranded(col));
+            }
             if let Some(sql) = ahead {
                 let last: Vec<(Option<i64>,)> =
                     crate::sql::raw_query_tx(sql, Vec::new(), &mut tx).await?;
@@ -898,14 +915,7 @@ pub(crate) async fn retry(pool: &Pool, shape: &Shape, key: Key) -> Result<Retrie
                 other => other?,
             };
             crate::sql::raw_execute_tx(&remove, vec![SqlValue::I64(dead_id)], &mut tx).await?;
-            Ok(Retried::Done {
-                name,
-                queue,
-                attempts,
-                max_attempts,
-                payload_bytes: payload.len(),
-                error,
-            })
+            Ok(Retried::Done { max_attempts })
         })
     })
     .await;
@@ -932,11 +942,13 @@ async fn holder(pool: &Pool, name: &str, unique: Option<String>) -> Result<Retri
     );
     let binds = vec![SqlValue::String(name.to_owned()), SqlValue::String(key)];
     let rows: Vec<(i64, DateTime<Utc>)> = crate::sql::raw_query_pool(&sql, binds, pool).await?;
-    Ok(Retried::UniqueTaken(
-        rows.into_iter()
-            .next()
-            .map(|(id, at)| JobId::of_row(id, Some(at))),
-    ))
+    // No holder: the id itself clashed (MySQL reports both as one error).
+    Ok(rows
+        .into_iter()
+        .next()
+        .map_or(Retried::IdTaken, |(id, at)| {
+            Retried::UniqueTaken(JobId::of_row(id, Some(at)))
+        }))
 }
 
 /// How the detail page shows a payload.

@@ -771,7 +771,7 @@ página avisa cuando puede haber más, y «next» sigue.
 |---|---|---|
 | Retry | Un job muerto | Vuelve a esperar, **con el mismo id**, y toca ya. Recibe sus intentos otra vez: un job con `MAX_ATTEMPTS = 5` recibe 5 ejecuciones más. |
 | Cancel | Un job que espera | Se borra y no corre. Un job que ya empezó no se puede cancelar. |
-| Delete | Un job muerto, o uno vivo sin intentos | La fila se borra para siempre. |
+| Delete | Un job muerto, o uno vivo sin intentos que ningún worker esté corriendo | La fila se borra para siempre. |
 
 Retry guarda la cuenta de intentos. Dentro del job, `ctx.attempt()` sigue
 subiendo: un job que murió tras 1 ejecución ve `2` en su primer retry. Una

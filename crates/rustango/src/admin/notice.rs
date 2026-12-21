@@ -29,11 +29,13 @@ pub(crate) enum JobNotice {
     UniqueTaken,
     Protected,
     HasAttempts,
+    IdAhead,
+    StillRunning,
 }
 
 #[cfg(feature = "jobs-postgres")]
 impl JobNotice {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 13] = [
         Self::Retried,
         Self::RetriedLater,
         Self::Cancelled,
@@ -45,6 +47,8 @@ impl JobNotice {
         Self::UniqueTaken,
         Self::Protected,
         Self::HasAttempts,
+        Self::IdAhead,
+        Self::StillRunning,
     ];
 
     fn code(self) -> &'static str {
@@ -60,6 +64,8 @@ impl JobNotice {
             Self::UniqueTaken => "job_unique",
             Self::Protected => "job_protected",
             Self::HasAttempts => "job_has_attempts",
+            Self::IdAhead => "job_id_ahead",
+            Self::StillRunning => "job_running",
         }
     }
 
@@ -80,6 +86,12 @@ impl JobNotice {
             Self::UniqueTaken => "Another job holds its unique key, so it stays dead.",
             Self::Protected => "Jobs of this type may not be cancelled or deleted here.",
             Self::HasAttempts => "It still has attempts left. Cancel it while it waits instead.",
+            Self::IdAhead => {
+                "Its id is beyond what the jobs table has handed out, so a new job could get it. Dispatch a new job."
+            }
+            Self::StillRunning => {
+                "A worker still runs its last attempt. Delete it once that ends or the worker is gone."
+            }
         }
     }
 

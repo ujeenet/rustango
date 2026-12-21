@@ -492,6 +492,13 @@ pub(crate) fn whole_micros(at: DateTime<Utc>) -> DateTime<Utc> {
 
 /// This process's clock. Lease times (`locked_at`) use the database's
 /// instead, so hosts whose clocks disagree still agree on a lease.
+/// The database's clock, which lease times use.
+pub(crate) async fn db_now(pool: &Pool) -> Result<DateTime<Utc>, crate::sql::ExecError> {
+    let sql = format!("SELECT {} AS now", pool.dialect().utc_now_sql());
+    let now: Vec<(DateTime<Utc>,)> = crate::sql::raw_query_pool(&sql, vec![], pool).await?;
+    Ok(now.into_iter().next().ok_or(sqlx::Error::RowNotFound)?.0)
+}
+
 pub(crate) fn local_now() -> DateTime<Utc> {
     let now = Utc::now();
     #[cfg(test)]
@@ -1564,9 +1571,7 @@ async fn reclaim_in(
     // Workers stamp `locked_at` with the database's clock, so the
     // cutoff is taken from it too, then bound: no backend needs its
     // own `NOW() - INTERVAL` SQL.
-    let now = format!("SELECT {} AS now", d.utc_now_sql());
-    let now: Vec<(DateTime<Utc>,)> = crate::sql::raw_query_pool(&now, vec![], pool).await?;
-    let (now,) = now.into_iter().next().ok_or(sqlx::Error::RowNotFound)?;
+    let now = db_now(pool).await?;
     // Older than any time stored: nothing to reclaim.
     let Some(cutoff) = chrono::Duration::from_std(older_than)
         .ok()

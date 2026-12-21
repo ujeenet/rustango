@@ -779,7 +779,7 @@ Die Seite sagt dir, wenn es mehr geben kann, und „next“ geht weiter.
 |---|---|---|
 | Retry | Ein toter Job | Er wartet wieder, **mit derselben Job-ID**, und ist sofort fällig. Er bekommt seine Versuche neu: ein Job mit `MAX_ATTEMPTS = 5` bekommt 5 weitere Läufe. |
 | Cancel | Ein wartender Job | Er wird entfernt und läuft nicht. Ein Job, der schon läuft, lässt sich nicht abbrechen. |
-| Delete | Ein toter Job, oder ein lebender ohne Versuche | Die Zeile wird endgültig entfernt. |
+| Delete | Ein toter Job, oder ein lebender ohne Versuche, den gerade kein Worker ausführt | Die Zeile wird endgültig entfernt. |
 
 Retry behält die Zahl der Versuche. Im Job steigt `ctx.attempt()` also weiter:
 ein Job, der nach 1 Lauf starb, sieht beim ersten Retry `2`. Ein Lauf, den ein
