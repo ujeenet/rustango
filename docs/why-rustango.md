@@ -359,7 +359,7 @@ queue.dispatch(&WelcomeEmail { to }).await?;
 
 `cargo run` serves HTTP and runs the workers and the scheduler in one process. `cargo run -- run-workers` runs only the workers and the scheduler, for a separate worker pod. There is no cron entry, and one process can serve HTTP and run the jobs. The queue table works on PostgreSQL, MySQL and SQLite. Under multi-tenancy, `Cli::tenant_jobs` runs workers for every tenant instead.
 
-Where Laravel is better: its scheduler has cron expressions and helpers such as `->daily()`; Rustango's has `every(period)` only. Laravel can also pass a model to a job and load it again when the job runs; a Rustango job payload is the plain JSON you put in it. See [Background jobs](jobs.md).
+Where Laravel is better: its scheduler has cron expressions and helpers such as `->daily()`; Rustango's has `every(period)` only, and cron expressions need the add-on crate [`rustango-schedules`](schedules.md). Laravel can also pass a model to a job and load it again when the job runs; a Rustango job payload is the plain JSON you put in it. See [Background jobs](jobs.md).
 
 ### The admin
 

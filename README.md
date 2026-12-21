@@ -74,7 +74,7 @@ async fn list(Extension(pool): Extension<Arc<Pool>>) -> Json<Vec<User>> {
 ```sh
 # Backend selection lives in your Cargo.toml — see Install above.
 # `cargo run --features sqlite` would name a feature of *your* crate, not rustango's.
-DATABASE_URL='sqlite:./var/app.db?mode=rwc' cargo run
+DATABASE_URL='sqlite:./app.db?mode=rwc' cargo run
 ```
 
 The **same code** boots on Postgres with `DATABASE_URL=postgres://…` or MySQL with `DATABASE_URL=mysql://…` — no changes. Every SQLite connection turns on sensible defaults automatically (`PRAGMA foreign_keys = ON`, `journal_mode = WAL` for file-backed DBs, `busy_timeout = 5s`).
@@ -124,6 +124,7 @@ cd myblog
 cp .env.example .env                         # edit DATABASE_URL
 docker compose up -d postgres                # starts Postgres only
 cargo run -- dbmigrate apply                 # apply migrations (the project ships 0001_initial)
+cargo run -- create-admin admin --superuser  # your login for /admin; asks for a password
 cargo run                                    # http://localhost:8080
 ```
 
