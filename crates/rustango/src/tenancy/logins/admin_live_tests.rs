@@ -624,8 +624,9 @@ async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
         login: login.login().clone(),
     };
     let q = |n: &str| root.dialect().quote_ident(n);
+    let pw = crate::testkit::secrets::password("registry");
     for sql in [
-        format!("CREATE ROLE {} LOGIN CREATEROLE PASSWORD 'pw'", q(&reg)),
+        format!("CREATE ROLE {} LOGIN CREATEROLE PASSWORD '{pw}'", q(&reg)),
         format!("CREATE ROLE {}", q(&other)),
         format!("GRANT CREATE ON DATABASE {} TO {}", q(&db), q(&reg)),
         // PG 14's default, on every version: only the owner may take it back.
@@ -634,7 +635,7 @@ async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
         raw_execute_pool(&sql, Vec::new(), &root).await.unwrap();
     }
     // One connection: every step runs on the one the lock pins.
-    let registry = root.connect_as(&reg, "pw", T).await.expect("as registry");
+    let registry = root.connect_as(&reg, &pw, T).await.expect("as registry");
     for sql in [
         format!("CREATE SCHEMA {}", q(&schema)),
         format!("CREATE TABLE {}.posts (id INT)", q(&schema)),

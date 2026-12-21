@@ -1776,7 +1776,8 @@ mod prefix_tests {
     #[tokio::test]
     async fn forbidden_page_style_carries_the_nonce() {
         let session = AdminSession::new(1, "u", false);
-        let res = crate::middleware::csp_nonce::scoped("N0nce", async {
+        let nonce = crate::testkit::secrets::password("nonce");
+        let res = crate::middleware::csp_nonce::scoped(&nonce, async {
             forbidden_page(
                 &session,
                 &super::super::access::AccessRefused::by_rule(
@@ -1790,10 +1791,6 @@ mod prefix_tests {
         let body = axum::body::to_bytes(res.into_body(), 1 << 20)
             .await
             .unwrap();
-        crate::testkit::assert_strict_csp_html(
-            &String::from_utf8_lossy(&body),
-            "N0nce",
-            "403 page",
-        );
+        crate::testkit::assert_strict_csp_html(&String::from_utf8_lossy(&body), &nonce, "403 page");
     }
 }

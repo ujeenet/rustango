@@ -374,7 +374,7 @@ mod tests {
         let prev = l.previous().expect("previous secret set").clone();
         assert_ne!(&prev, l.current());
         assert!(l.accepts(prev.expose()) && l.accepts(l.current().expose()));
-        assert!(!l.accepts("nope"));
+        assert!(!l.accepts(&crate::testkit::secrets::password("wrong")));
         let fallback = l.on_previous().unwrap();
         assert_eq!(fallback.current(), &prev);
         assert_eq!(fallback.login(), l.login());
