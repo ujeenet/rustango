@@ -248,6 +248,9 @@ rustango::two_tenants_test! { scenarios: [notes_stay_home] }
 The fixture also seeds users, compares a tenant's rows with an exact list, checks that a table is not in the
 registry, and, in schema mode, checks a tenant's search path. Needs the `testkit` and `tenancy` features.
 
+Does your function take the `Tenant` extractor? `Tenant::for_test_pools(org, &pools).await?` builds one without a
+request (feature `test_utils`), on every backend.
+
 ## Database tests with rollback
 
 Tests that write to a database must not leak state into each other.

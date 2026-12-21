@@ -193,6 +193,9 @@ the same on every process) and the tenant's `login_generation`. The tenant's
 URL holds the login name and no password. A SQLite tenant has no login: its
 isolation is its file.
 
+Do you keep the secret in a secret manager and not in the environment? Hand it
+over in code: `TenantPools::login_secrets(LoginDeriver::new(current, previous))`.
+
 `ensure-tenant-roles` manages these logins. Pick one action, or none to
 create and refresh every own login:
 

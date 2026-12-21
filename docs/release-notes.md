@@ -1,6 +1,6 @@
 # Release notes
 
-Every user-visible change ships with a changelog entry. This page is the route to them, because until now the docs site had none — a reader here could see version-labelled headings inside guides and nothing else, which is how a heading pinned to 0.42 came to read as "the docs stopped in 0.42".
+Every user-visible change ships with a changelog entry. This page tells you in plain words what each new release brings, who needs it, and what can break. The changelog has every detail.
 
 ## Where the notes live
 
@@ -24,6 +24,75 @@ Two conventions worth knowing:
 ## Releases
 
 Newest first. Each entry links [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) for the steps and the GitHub release page for the full notes.
+
+### 0.97.2 (2026-12-19)
+
+A small and safe update: faster requests and one migration fix. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0972) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.97.2)
+
+- **Faster.** A signed-in request asks the database once for the session and the user, not twice. The server needs less memory work for every request. Everyone gets this; there is nothing to do.
+- **Fixed: `dbmigrate make` after `dbmigrate adopt`.** It could stop with "already exists" when one of your models points at a framework table, such as `rustango_users`. If you saw that error, take this version. You do not have to adopt again.
+- **Can break:** only SQLite apps that read SQLite's own memory numbers. Those numbers are now off in every rustango pool. Set `RUSTANGO_DB_SQLITE_MEMORY_STATS=true` to turn them on.
+
+### 0.97.1 (2026-12-18)
+
+Better guides, no code change. [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.97.1)
+
+- New page: [Coming from Laravel](coming-from-laravel.md).
+- [Account flows](auth-flows.md#complete-example-one-database) has a complete app for password reset, email verification and magic links. [Testing](testing.md#a-signed-in-test-single-database) has a complete signed-in test. [HTML views](html-views.md#pages-in-a-single-database-app) explains apps with one database.
+- **Can break:** nothing.
+
+### 0.97.0 (2026-12-18)
+
+The biggest release of December. Read the "can break" list before you upgrade. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0970) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.97.0)
+
+What is new, and who needs it:
+
+- **Dynamic models** (also called runtime models). Use a table that your code did not know when it was compiled: a table your customer designed, or one from another program. You get normal queries, writes and REST endpoints, without a struct and without SQL. *For apps with custom objects, or beside an old database.* Guide: [Runtime models](runtime-models.md).
+- **Jobs and mail are wired for you.** `Cli::jobs` builds your job queue, `Cli::scheduler` your repeating tasks, and `Cli::mailer` one mailer for the whole app. `manage run-workers` runs the jobs without a web server, so you can put them in their own pod. *For every app with background work.* Guide: [Background jobs](jobs.md#a-job-that-reads-the-database).
+- **Sealed job payloads.** A job can keep its data encrypted in the database. Queued emails do this by themselves. *For jobs that carry tokens or personal data.* Guide: [Sealed payloads](jobs.md#sealed-payloads-keep-a-jobs-data-secret).
+- **One error format.** Every error the framework answers has the same JSON shape. You can choose RFC 7807 or write your own. The extractors `rustango::http::{Json, Form, Query, Path}` give a bad request that shape in your handlers too. *For every API.* Guide: [One error format](api-conventions.md#one-error-format).
+- **Stricter write bodies.** `ViewSet::strict_bodies(true)` answers 400 when a client sends a key you do not have, such as `titel`. *For APIs that want to catch client typos.* Guide: [ViewSet builder](viewsets.md#builder-reference).
+- **Filters inside JSON columns.** `filter("data__user__age__gte", 18)` looks into a JSON document. `filter_json_paths` opens chosen paths to the query string. *For models with a JSON column.* Guides: [ORM](orm.md#key-path-lookups), [ViewSets](viewsets.md#filtering-search-and-ordering).
+- **Staff logins for the single-database admin.** With the feature `admin-staff`, people who are not superusers can sign in and see only what their roles allow. *For teams that share one admin.* Guide: [Staff access](admin.md#staff-access).
+- **Permissions from your own tables.** A `PermissionSource` tells rustango what a user may do, so you do not copy your roles. *For apps that already have roles.* Guide: [Grants from your own tables](auth-backends.md#grants-from-your-own-tables).
+- **Redirect to a named page after a save.** `.success_url("post-detail")` sends the browser to the page of the new row. *For HTML forms.* Guide: [Named URLs](html-views.md#links-between-pages-named-urls).
+- **Its own connection pool**, with fewer trips to the database. Guide: [The pool types](database-tuning.md#the-pool-types).
+- **`[auth.jwt] issuer` and `audience`** put your app's name in every token and refuse tokens of others. Guide: [JWT auth API](auth-jwt-api.md).
+
+What can break:
+
+- **Pool types.** Write `rustango::sql::PgPool` where you wrote `sqlx::PgPool` (the same for MySQL and SQLite).
+- **Error bodies.** An unknown path, a wrong method and a crash now answer JSON, not an empty or plain-text body. The fields of `ApiError` are private: call `status()`, `code()`, `message()`.
+- **The prod tier is stricter.** It does not start with a mailer or a login lock that lives in one process only.
+- **Emails need a key.** Set `RUSTANGO_SECRET_KEY` before you queue emails in the database, and empty the email queue before you upgrade.
+- **SQLite.** It saves faster, but a power cut can lose the last saves. Raw SQL must write text in single quotes.
+- **403, not 404**, when a signed-in admin user may not view a table.
+- **`json_path`** takes a `JsonAs` instead of `true` / `false`.
+
+### 0.96.0 (2026-12-16)
+
+The release for tenants, sign-in and the new admin look. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0960) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.96.0)
+
+What is new, and who needs it:
+
+- **A new admin.** New look, phone layout, breadcrumbs, and your own colour or stylesheet. *For everyone with the admin.* Guide: [Theming and branding](admin.md#theming-and-branding).
+- **Jobs for every tenant.** `TenantJobs` runs the jobs of all tenants with one shared number of workers. New tenants get workers without a restart. *For multi-tenant apps.* Guide: [Jobs under multi-tenancy](jobs.md#jobs-under-multi-tenancy).
+- **Two-factor sign-in for tenant users.** They add an authenticator app at `/account/totp`. *For tenant apps with the `totp` feature.* Guide: [Two-factor auth](security.md#adding-two-factor-auth-totp).
+- **More single sign-on.** Approve new accounts by hand, run a hook before a sign-up, choose providers per sign-in page, sign in from your own frontend, and use one callback address for all tenants. *For apps with SSO.* Guide: [SSO](sso.md).
+- **A database login for each tenant**, with a password that is computed and never stored. *For tenants on a saved database server.* Guide: [A tenant's own login](tenant-databases.md#5-a-tenants-own-login).
+- **Many-to-many through your own model.** The link table can have more columns, such as "added by". *For links that carry data.* Guide: [Many-to-many through a model](models.md#many-to-many-through-a-model).
+- **Who may open the tenant admin.** `ConsoleAccess` has three rules. Guide: [Authentication](admin.md#authentication).
+- **Tests with two tenants.** `two_tenants_test!` gives you two tenants with different data, to prove that nothing leaks. *For tenant apps and library authors.* Guide: [Two tenants, every mode](testing.md#two-tenants-every-mode).
+- **Libraries can ship migrations.** *For authors of add-on crates.* Guide: [Library chains](migrations-v2.md#library-chains).
+- **A required column without downtime.** `make --fill` makes two files, so old code keeps working during the deploy. Guide: [Adding a required column](migrations-v2.md#adding-a-required-column).
+
+What can break:
+
+- **Run `migrate`.** Users, tenants and SSO rows have new columns, and the job tables are made for you.
+- **The tenant admin needs `auth.access_admin`.** A user without it now gets no session there. Give your SSO users a role that has it.
+- **Job queue traits.** `register` is on `JobRegistry` and `dispatch` on `JobSink`: import the one you call. A `register_with` closure takes `(job, ctx)`.
+- **`rotate-tenant-password` is gone.** Use `ensure-tenant-roles`.
+- **A tenant URL template without a user** now logs in as each tenant's own login. Run `ensure-tenant-roles` first, or put the shared user in the template.
 
 ### 0.95.0 (2026-12-12)
 

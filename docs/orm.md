@@ -34,6 +34,11 @@ Recent releases added a batch of features that aren't yet woven into every secti
 
 The CHANGELOG carries the full ticket index for each release.
 
+> **No struct for the table?** A *dynamic model* (runtime model) runs the same
+> `filter`, `order_by_desc`, `fetch` and `insert` on a table you find while the
+> app runs, for example one your customer designed. Do not build that SQL by
+> hand: see [Runtime models](runtime-models.md).
+
 ## Table of contents
 
 - [Strict and relaxed flavours](#strict-and-relaxed-flavours)
@@ -1817,7 +1822,7 @@ The helpers take `&Pool` and run on all three backends. The `audit-cleanup` verb
 
 ## Raw SQL escape hatch
 
-Drop to hand-written SQL when the query builder can't express what you need. The `sqlx` macros run a query and decode the result into a tuple, a typed `Model`, or nothing:
+Drop to hand-written SQL when the query builder can't express what you need. Is the only problem that you do not know the table name or its columns until the app runs? Then you need no SQL: use a [dynamic model](runtime-models.md). The `sqlx` macros run a query and decode the result into a tuple, a typed `Model`, or nothing:
 
 ```rust
 use rustango::sql::sqlx;
@@ -2142,6 +2147,7 @@ A quick checklist for keeping queries fast as the data grows:
 ## See also
 
 - [Models](models.md) — declaring a model: field types, primary keys, every attribute (the companion to this query guide).
+- [Runtime models](runtime-models.md) — dynamic models: query tables that have no struct.
 - [Serializers](serializers.md) — shape model rows into JSON.
 - [ViewSets](viewsets.md) — turn a model into a JSON CRUD API.
 - [The admin](admin.md) — an auto-generated UI over the same models.

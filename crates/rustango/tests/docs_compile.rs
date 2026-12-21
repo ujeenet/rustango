@@ -1,8 +1,10 @@
-//! The `rust` fences of `docs/orm.md` and the cookbook compile.
+//! The `rust` fences of `docs/orm.md`, `docs/runtime-models.md` and the
+//! cookbook compile.
 //!
 //! Each fence not in [`KNOWN_FAILING`] is generated into
-//! `tests/docs_compile/<page>_blocks.rs`, which the `docs_compile_orm` and
-//! `docs_compile_cookbook` targets compile on SQLite. This test fails when a
+//! `tests/docs_compile/<page>_blocks.rs`, which the `docs_compile_orm`,
+//! `docs_compile_runtime_models` and `docs_compile_cookbook` targets compile
+//! on SQLite. This test fails when a
 //! page and its generated file differ. Regenerate with
 //! `DOCS_COMPILE_BLESS=1 cargo test -p rustango --test docs_compile`.
 //!
@@ -93,6 +95,12 @@ const PAGES: &[Page] = &[
         name: "orm.md",
         source: "../../docs/orm.md",
         generated: "tests/docs_compile/orm_blocks.rs",
+        uncompiled_max: 0,
+    },
+    Page {
+        name: "runtime-models.md",
+        source: "../../docs/runtime-models.md",
+        generated: "tests/docs_compile/runtime_models_blocks.rs",
         uncompiled_max: 0,
     },
     Page {
