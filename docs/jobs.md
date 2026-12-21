@@ -770,10 +770,11 @@ SQLite, the build is a normal one.
 ## The Jobs page in the admin
 
 The admin has a page for background jobs. It needs the features `admin` and
-`jobs-postgres`; there is nothing else to turn on. Open `/__admin/__jobs` (your
-admin prefix, then `/__jobs`), or click **Jobs** in the sidebar. A **job** is one piece of work for a worker, such as
-"send this email". The page shows the jobs of the database this admin uses:
-the app database, or the tenant's own database in a tenant admin.
+`jobs-postgres`; there is nothing else to turn on. Open `/admin/__jobs` (your
+admin prefix, then `/__jobs`), or click **Jobs** in the sidebar. A **job** is one
+piece of work for a worker, such as "send this email". The page shows the jobs of
+the database this admin uses: the app database, or the tenant's own database in a
+tenant admin.
 
 The page has three tabs, one per **state** (where a job stands now):
 

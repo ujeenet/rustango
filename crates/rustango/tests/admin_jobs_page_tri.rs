@@ -1069,6 +1069,66 @@ async fn a_purge_under_a_stranded_retry_says_gone(pool: &Pool) {
     assert!(r.location.contains("_notice=job_gone"), "{}", r.location);
 }
 
+/// A purge that meets a retry's row lock waits; neither side is rolled back.
+async fn a_purge_behind_a_retry_does_not_deadlock(pool: &Pool) {
+    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+        return; // One writer at a time.
+    }
+    for n in 0..200 {
+        dead(
+            pool,
+            DeadRow {
+                job_id: 1_000 + n,
+                failed: Utc::now(),
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+    dead(
+        pool,
+        DeadRow {
+            job_id: 40,
+            failed: at(1_000),
+            ..Default::default()
+        },
+    )
+    .await;
+    let (locked, holding) = tokio::sync::oneshot::channel::<()>();
+    let holder = pool.clone();
+    // The retry's lock order: the row by its key, then its index entries.
+    let retry = tokio::spawn(async move {
+        rustango::sql::atomic(&holder, move |tx| {
+            Box::pin(async move {
+                let mut tx = tx.lock().await?;
+                let row: Vec<(i64,)> = rustango::sql::raw_query_tx(
+                    "SELECT id FROM rustango_jobs_failed WHERE job_id = 40",
+                    vec![],
+                    &mut tx,
+                )
+                .await?;
+                let by_key = format!(" FROM rustango_jobs_failed WHERE id = {}", row[0].0);
+                let _: Vec<(i64,)> = rustango::sql::raw_query_tx(
+                    &format!("SELECT id{by_key} FOR UPDATE"),
+                    vec![],
+                    &mut tx,
+                )
+                .await?;
+                let _ = locked.send(());
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                rustango::sql::raw_execute_tx(&format!("DELETE{by_key}"), vec![], &mut tx).await?;
+                Ok(())
+            })
+        })
+        .await
+    });
+    holding.await.unwrap();
+    let purged = PgJobQueue::purge_failed_jobs(pool, Duration::from_secs(3_600)).await;
+    retry.await.unwrap().expect("retry");
+    assert_eq!(purged.expect("purge"), 0);
+    assert_eq!(count(pool, "rustango_jobs_failed", "").await, 200);
+}
+
 /// Two retries at once: one moves the job, the other finds it gone.
 async fn two_retries_at_once_move_it_once(pool: &Pool) {
     let app = app(pool);
@@ -1388,6 +1448,7 @@ tri_dialect_test! {
         two_retries_at_once_move_it_once,
         a_row_needing_a_missing_column_waits_for_migrate,
         a_purge_under_a_stranded_retry_says_gone,
+        a_purge_behind_a_retry_does_not_deadlock,
         retry_racing_a_purge_ends_one_way,
         cancel_racing_a_claim_has_one_winner,
         a_cancel_behind_a_claim_loses,

@@ -13,6 +13,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Changed
 
 - A dead job keeps its `max_attempts`, and a new `budget` column on both job tables holds the original number of runs, so every retry gives that many again.
+- `purge_failed_jobs` deletes by key in batches of 500, so it no longer deadlocks with a retry on MySQL.
 - Boot indexes on PostgreSQL are built `CONCURRENTLY` on a table with rows, one boot at a time, and an invalid one is rebuilt.
 - S3 and Azure storage errors from a failed request no longer contain the request URL, which can carry a signature or SAS token.
 - Azure storage on Entra ID: a token living five minutes or less is cached, not fetched for every call, and callers that get a 401 at the same time share one new token. A managed identity's token request never goes through a proxy.

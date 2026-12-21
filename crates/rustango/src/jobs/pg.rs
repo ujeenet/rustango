@@ -396,8 +396,14 @@ pub enum JobState {
     Failed { attempts: u32, error: String },
 }
 
-/// Ids per statement of [`PgJobQueue::states`].
-const STATES_BATCH: usize = 500;
+/// Ids per statement of [`PgJobQueue::states`] and `purge_failed_jobs`.
+const ID_BATCH: usize = 500;
+
+/// Placeholders for an `IN (..)` list of `n` ids.
+fn id_marks(d: &dyn crate::sql::Dialect, n: usize) -> String {
+    let marks: Vec<String> = (1..=n).map(|n| d.placeholder(n)).collect();
+    marks.join(", ")
+}
 
 /// Add the states of `ids` to `found`.
 async fn read_states(
@@ -410,10 +416,7 @@ async fn read_states(
     if keys.is_empty() {
         return Ok(());
     }
-    let marks: Vec<String> = (1..=keys.len())
-        .map(|n| pool.dialect().placeholder(n))
-        .collect();
-    let marks = marks.join(", ");
+    let marks = id_marks(pool.dialect(), keys.len());
     let binds = || keys.iter().copied().map(SqlValue::I64).collect::<Vec<_>>();
     // A recreated table reuses row ids; the time in the id tells them apart.
     let mut add = |row: i64, created: Option<DateTime<Utc>>, state: JobState| {
@@ -1208,7 +1211,7 @@ impl PgJobQueue {
         ids: &[JobId],
     ) -> Result<std::collections::HashMap<JobId, JobState>, JobError> {
         let mut found = std::collections::HashMap::new();
-        for batch in ids.chunks(STATES_BATCH) {
+        for batch in ids.chunks(ID_BATCH) {
             read_states(pool, batch, &mut found)
                 .await
                 .map_err(JobError::Store)?;
@@ -1231,13 +1234,29 @@ impl PgJobQueue {
         else {
             return Ok(0);
         };
-        let sql = format!(
-            "DELETE FROM rustango_jobs_failed WHERE failed_at <= {}",
-            pool.dialect().placeholder(1)
+        let d = pool.dialect();
+        let old = format!(
+            "SELECT id FROM rustango_jobs_failed WHERE failed_at <= {} ORDER BY id",
+            d.placeholder(1)
         );
-        crate::sql::raw_execute_pool(&sql, vec![SqlValue::DateTime(cutoff)], pool)
-            .await
-            .map_err(JobError::Store)
+        let ids: Vec<(i64,)> =
+            crate::sql::raw_query_pool(&old, vec![SqlValue::DateTime(cutoff)], pool)
+                .await
+                .map_err(JobError::Store)?;
+        // By key only: a delete by `failed_at` locks that index before the row,
+        // a retry the row first, and MySQL deadlocks the two (1213).
+        let mut purged = 0;
+        for batch in ids.chunks(ID_BATCH) {
+            let sql = format!(
+                "DELETE FROM rustango_jobs_failed WHERE id IN ({})",
+                id_marks(d, batch.len())
+            );
+            let binds = batch.iter().map(|(id,)| SqlValue::I64(*id)).collect();
+            purged += crate::sql::raw_execute_pool(&sql, binds, pool)
+                .await
+                .map_err(JobError::Store)?;
+        }
+        Ok(purged)
     }
 }
 
