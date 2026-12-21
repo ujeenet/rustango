@@ -148,6 +148,7 @@ Una plantilla enciende un conjunto razonable; `--features` añade las opciones q
 | `email-smtp` | Transporte SMTP para el framework de email (ya en `fullstack` y `tenant`; para `api`) |
 | `mcp` | Servidor Model Context Protocol para agentes de IA (solo plantilla tenant) |
 | `http2` | Servir HTTP/2 sin cifrar (h2c) junto a HTTP/1 |
+| `azure-identity` | Tokens de Microsoft Entra ID para servicios de Azure (ya en `fullstack` y `tenant`; para `api`) |
 | `static-files` / `security-headers` | Servir archivos estáticos con nombres de assets con hash / cabeceras de seguridad y constructor de CSP, sin el admin |
 | `test-client` | Cliente HTTP de pruebas en proceso, sin el admin |
 | `testkit` / `test_utils` | Constructores de esquema, factorías y constructores solo para tests |

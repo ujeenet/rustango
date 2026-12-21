@@ -13,6 +13,7 @@ with the code. The pages assume the app from
 
 | Task | Answer | Read |
 |---|---|---|
+| Know where my code goes (model, view, service, URL) | Each layer has one job. The page has a table: "I want to ..., put it in ...". | [Architecture](architecture.md#where-does-my-code-go) |
 | Sign up a user | Check the password with `passwords::strength_score`, hash it with `passwords::hash`, and store the hash on the user row. | [Getting started, Step 14](getting-started.md#step-14-add-sign-up-login-and-jwt-authentication) · [Hashing on signup](auth-passwords.md#hashing-on-signup) |
 | Log in | Check the password with `passwords::verify`, then start a session or issue a JWT. | [Getting started, Step 14](getting-started.md#step-14-add-sign-up-login-and-jwt-authentication) · [Verifying on login](auth-passwords.md#verifying-on-login) · [Sessions](auth-sessions.md) |
 | Reset a password | `PasswordReset::issue` makes a signed link to email. `confirm_password_reset_single_use_into` checks it once and stores the new hash in your user table. | [Password reset](auth-flows.md#password-reset) · [Complete example](auth-flows.md#complete-example-one-database) |

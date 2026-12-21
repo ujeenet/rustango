@@ -2081,6 +2081,11 @@ async fn seat_in_another_queue<DB: TenantDb>(
 }
 
 /// Another claim holds the gate: the tenant waits a moment, never `blocked`.
+// SQLite alone has no lock to hold: the test returns at once.
+#[cfg_attr(
+    not(any(feature = "postgres", feature = "mysql")),
+    allow(unreachable_code, unused_variables, dropping_copy_types)
+)]
 async fn busy_gate_is_not_a_full_limit<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
     let a = tt.pool(Side::A).await.unwrap();
     let held = match (row, &a) {
@@ -2133,6 +2138,11 @@ async fn busy_gate_is_not_a_full_limit<DB: TenantDb>(tt: &TwoTenants<DB>, row: R
 /// Two claimers at once take different rows: a row another claim holds
 /// locked is skipped, never waited for (MySQL's claim reads it in a
 /// derived table, where `SKIP LOCKED` must still apply).
+// SQLite alone has no lock to hold: the test returns at once.
+#[cfg_attr(
+    not(any(feature = "postgres", feature = "mysql")),
+    allow(unreachable_code, unused_variables, dropping_copy_types)
+)]
 async fn claims_skip_a_locked_row<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
     let a = tt.pool(Side::A).await.unwrap();
     let sender = PgJobQueue::with_workers(a.clone(), 0).allow_unregistered_dispatch();

@@ -1709,6 +1709,7 @@ async fn only_a_run_of_a_registered_tenant_creates_its_sqlite_file() {
     }
 }
 
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 fn phased(id: &str, parents: &[&str], phase: &str, ops: Value) -> Value {
     let mut f = file(id, parents, "tenant", ops);
     f["phase"] = json!(phase);

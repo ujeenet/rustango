@@ -359,6 +359,10 @@ pub const OPTIONAL_FEATURES: &[(&str, &str)] = &[
     ),
     ("http2", "serve cleartext HTTP/2 (h2c) next to HTTP/1"),
     (
+        "azure-identity",
+        "Microsoft Entra ID tokens for Azure services (already in fullstack and tenant; for api)",
+    ),
+    (
         "static-files",
         "static file serving and hashed asset names, without admin",
     ),
@@ -1378,6 +1382,10 @@ mod tests {
             body.contains("WORKDIR /app"),
             "Dockerfile.dev must set WORKDIR /app to match docker-compose.yml's bind \
              mount target, got `{body}`"
+        );
+        assert!(
+            body.contains("\n    && chown -R app:app /app /usr/local/cargo\nUSER app\n"),
+            "Dockerfile.dev must not run as root, got `{body}`"
         );
     }
 

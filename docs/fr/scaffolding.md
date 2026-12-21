@@ -148,6 +148,7 @@ Un template active un ensemble raisonnable ; `--features` ajoute les options qu'
 | `email-smtp` | Transport SMTP pour le framework e-mail (déjà dans `fullstack` et `tenant` ; pour `api`) |
 | `mcp` | Serveur Model Context Protocol pour les agents IA (modèle tenant uniquement) |
 | `http2` | Servir HTTP/2 en clair (h2c) à côté de HTTP/1 |
+| `azure-identity` | Jetons Microsoft Entra ID pour les services Azure (déjà dans `fullstack` et `tenant` ; pour `api`) |
 | `static-files` / `security-headers` | Service de fichiers statiques avec noms d'assets hachés / en-têtes de sécurité et constructeur de CSP, sans l'admin |
 | `test-client` | Client HTTP de test en processus, sans l'admin |
 | `testkit` / `test_utils` | Constructeurs de schéma, fabriques et constructeurs réservés aux tests |

@@ -1561,6 +1561,7 @@ Make sure your reverse proxy:
 | Topic | Doc |
 |---|---|
 | Runnable version of this guide | [`examples/getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog) |
+| How the parts fit together, and where your code goes | [`docs/architecture.md`](architecture.md) |
 | Everyday tasks (sign up, upload, email, jobs, deploy) | [`docs/common-tasks.md`](common-tasks.md) |
 | Every `manage` subcommand | [`docs/manage.md`](manage.md) |
 | ORM cookbook (advanced filters, aggregations, M2M, soft delete) | [`docs/orm.md`](orm.md) |

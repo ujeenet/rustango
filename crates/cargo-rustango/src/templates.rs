@@ -438,7 +438,12 @@ pub fn dockerfile_dev() -> &'static str {
      \n\
      WORKDIR /app\n\
      \n\
-     RUN cargo install cargo-watch\n"
+     RUN cargo install cargo-watch\n\
+     # Not root. New volumes take the owner of these folders.\n\
+     RUN useradd --uid 1000 --create-home app \\\n    \
+     && mkdir -p /app/target /usr/local/cargo/registry /usr/local/cargo/git \\\n    \
+     && chown -R app:app /app /usr/local/cargo\n\
+     USER app\n"
 }
 
 /// The image you actually deploy.

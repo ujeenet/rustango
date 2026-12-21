@@ -56,6 +56,7 @@ Good to know before you write code:
 ## Start here
 
 - [Getting started](https://github.com/ujeenet/rustango/blob/main/docs/getting-started.md): build a blog step by step
+- [Architecture](https://github.com/ujeenet/rustango/blob/main/docs/architecture.md): the layers (URLs, views, services, models), the job of each, where code goes
 - [Using AI agents with Rustango](https://github.com/ujeenet/rustango/blob/main/docs/ai-agents.md): where an agent finds correct facts, and a text for your AGENTS.md
 - [Common tasks](https://github.com/ujeenet/rustango/blob/main/docs/common-tasks.md): "how do I ...", one line and one link each
 - [Scaffolding](https://github.com/ujeenet/rustango/blob/main/docs/scaffolding.md): `cargo rustango new`, templates, generated files

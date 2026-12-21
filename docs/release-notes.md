@@ -25,6 +25,35 @@ Two conventions worth knowing:
 
 Newest first. Each entry links [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) for the steps and the GitHub release page for the full notes.
 
+### 0.98.0 (not released yet)
+
+This release is about background work you can watch, and about apps that run on several servers. APIs also learn many new tricks. Read the "can break" list before you upgrade. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0980)
+
+What is new, and who needs it:
+
+- **A Jobs page in the admin.** See which jobs wait, run or failed. Try a failed job again, cancel one or delete one. Private job data stays hidden. *For every app with background jobs.* Guide: [The Jobs page](jobs.md#the-jobs-page-in-the-admin).
+- **Run history.** Switch it on, and rustango writes down each run of a job: when it started, when it finished, how long it took and how it ended. Old runs are deleted by themselves. *For the question "did last night's report run?"* Guide: [Run history](jobs.md#run-history-when-did-it-run-and-how-long).
+- **Schedules you can edit in the admin.** "Every day at 6:00 in Paris" becomes a row in the database, not a line of code. This is a separate crate, `rustango-schedules`. It is ready in the code but not on crates.io yet. Guide: [Schedules](schedules.md).
+- **Limits for jobs.** "At most two exports at a time for one customer", counted over all your servers. Jobs can also go to named queues, so slow work does not block fast work. *For apps with many customers.* Guides: [Named queues](jobs.md#named-queues), [Limits](jobs.md#limits-over-all-processes).
+- **Live events across servers, on any database.** A user is connected to server A, the change happens on server B, and the user still sees it at once or about a second later. You do not need Redis. *For live pages on more than one server.* Guide: [Across processes](websockets.md#across-processes).
+- **Locks and shared limits.** Wait for a lock, or let only a few in at a time (a *semaphore*, like a car park with ten places). *For work that must not run twice at once.* Guide: [Sharing work between pods](caching.md#sharing-work-between-pods).
+- **More from a ViewSet.** Your own buttons such as "publish", comments under a post, delete many rows at once, a nice name in the URL, many-to-many links in the body, your code before and after a save, and a different JSON shape for the list and the detail. *For every JSON API.* Guides: [Custom actions](viewsets.md#custom-actions-beyond-crud), [Write hooks](viewsets.md#run-your-own-code-when-a-row-is-saved-write_hooks), [A serializer per action](viewsets.md#a-serializer-per-action).
+- **Your own page inside the admin.** It has the same frame and the same permission checks as the other pages. Guide: [A custom page](admin.md#a-custom-page-inside-the-admin-frame).
+- **Azure without passwords.** One login for all Azure services, renewed for you. Guide: [Signing in to Azure](files.md#signing-in-to-azure-azurecredential).
+- **Do something for every tenant.** `--all-tenants` runs a command once per customer, and `Cli::on_tenant_migrated` runs your function after a customer's tables are updated. Guides: [Multi-tenancy](tenancy.md#do-something-after-a-tenant-migrates), [Commands](manage.md).
+- **Health checks for workers.** `run-workers --probe-addr` answers "are you alive?" also without a web server. *For Kubernetes.* Guide: [Probes](jobs.md#probes-for-run-workers).
+- **Faster.** Turning rows into structs is about twice as fast on PostgreSQL and 1.8 times on MySQL. There is nothing to do.
+- **New to the framework?** A new page, [Architecture](architecture.md), shows the parts of an app and where your code goes. AI agents get [short cards](ai-agents.md) of their own.
+
+What can break:
+
+- **Run `migrate` before you start the new version.** It adds columns to the job tables and a few new, empty tables. Update all your workers before you use job limits.
+- **Live events on PostgreSQL.** `PgEventBus::connect` is now `connect_postgres`. While you deploy, old and new servers do not hear each other.
+- **Missing SQLite files.** The server no longer makes an empty database when a tenant's file is gone. You get a clear error.
+- **Azure and secrets.** `AzureIdentity` moved to `rustango::azure`, and a missing secret is now the error `NotFound`.
+- **Tenants on engine v2.** Run `seed-permissions` once.
+- **Your own `--all-tenants` flag.** If one of your commands already has a flag with this name, rename it.
+
 ### 0.97.2 (2026-12-19)
 
 A small and safe update: faster requests and one migration fix. [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md#0972) · [Release page](https://github.com/ujeenet/rustango/releases/tag/v0.97.2)

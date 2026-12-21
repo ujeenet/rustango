@@ -988,10 +988,11 @@ jobs:
   # before releases" gate. Complements `deny` (RustSec advisories) with
   # a broader vuln DB (GHSA), plus committed-secret and IaC/misconfig
   # scanning. The git hooks run the same checks opt-in locally
-  # (PRECOMMIT_TRIVY / PREPUSH_TRIVY). Vulns + secrets block on
-  # HIGH/CRITICAL (fixable only). Misconfig and unfixed vulns are
-  # report-only: they go to code scanning as SARIF, so a finding stays
-  # on record without blocking a release.
+  # (PRECOMMIT_TRIVY / PREPUSH_TRIVY). Vulns, secrets and Dockerfile
+  # misconfig block on HIGH/CRITICAL (fixable only), and so do the base
+  # images the example apps ship on. Unfixed vulns are report-only: they
+  # go to code scanning as SARIF, so a finding stays on record without
+  # blocking a release.
   trivy:
     needs: already_green
     if: needs.already_green.outputs.skip != 'true'
@@ -1013,17 +1014,35 @@ jobs:
           echo "${TRIVY_SHA256}  ${tarball}" | sha256sum -c -
           sudo tar -xzf "${tarball}" -C /usr/local/bin trivy
           trivy --version
-      - name: Vulnerabilities + secrets (blocking)
+      - name: Vulnerabilities, secrets, misconfigurations (blocking)
         run: |
           trivy fs \
-            --scanners vuln,secret \
+            --scanners vuln,secret,misconfig \
             --severity HIGH,CRITICAL \
             --ignore-unfixed \
             --exit-code 1 \
             --skip-dirs target \
             --no-progress \
             .
-      - name: Misconfigurations + unfixed vulnerabilities (report-only)
+      # The last `FROM` of each example Dockerfile is what production runs.
+      - name: Shipped base images (blocking)
+        run: |
+          images=$(for f in crates/rustango/examples/*/Dockerfile; do
+            awk '/^FROM /{i=$2} END{print i}' "$f"
+          done | sort -u)
+          test -n "$images"
+          status=0
+          for image in $images; do
+            trivy image \
+              --scanners vuln \
+              --severity HIGH,CRITICAL \
+              --ignore-unfixed \
+              --exit-code 1 \
+              --no-progress \
+              "$image" || status=1
+          done
+          exit $status
+      - name: Unfixed vulnerabilities + misconfigurations (report-only)
         run: |
           trivy fs \
             --scanners vuln,misconfig \
@@ -1175,6 +1194,9 @@ jobs:
           - postgres,testkit,tenancy,media
           # Single-variant `Pool`: test let-else on it warned here.
           - sqlite,admin,tenancy
+          # The database job queue: with the admin alone, and per tenant.
+          - sqlite,jobs-postgres,admin
+          - sqlite,tenancy,jobs-postgres
           # Slim `default` (0.90): admin on its own, and the full set.
           - postgres,admin
           - postgres,batteries
@@ -2419,7 +2441,7 @@ jobs:
           # `other_backends`: also built on SQLite and MySQL, so a PG-only
           # call fails here. `admin_demo` is PG-only and `mcp_demo` SQLite-only
           # by design. Not yet: `cookbook_blog`'s rustango dep forces
-          # `postgres`, and `tenant_user_extension` calls PG-only `Tenant::conn`.
+          # `postgres`.
           - example: getting_started_blog
             migrate: true
             migrate_cmd: dbmigrate apply
@@ -2459,6 +2481,7 @@ jobs:
             migrate: false
           - example: tenant_user_extension
             migrate: false
+            other_backends: true
           # Their committed system chains went stale unseen (#2054).
           - example: platform_commerce
             migrate: true

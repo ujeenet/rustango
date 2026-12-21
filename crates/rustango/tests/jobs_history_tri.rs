@@ -464,6 +464,7 @@ async fn lock_with(pool: &Pool, mut conn: rustango::sql::PoolConn) -> Lock {
             PooledConn::Postgres(c) => sqlx::raw_sql(sql).execute(&mut **c).await.map(drop),
             #[cfg(feature = "mysql")]
             PooledConn::Mysql(c) => sqlx::raw_sql(sql).execute(&mut **c).await.map(drop),
+            #[cfg(feature = "sqlite")]
             PooledConn::Sqlite(c) => sqlx::raw_sql(sql).execute(&mut **c).await.map(drop),
             _ => unreachable!("three backends"),
         };

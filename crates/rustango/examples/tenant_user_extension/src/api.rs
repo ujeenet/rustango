@@ -13,7 +13,7 @@ use axum::routing::get;
 use axum::Router;
 
 use rustango::core::Column as _;
-use rustango::sql::sqlx::Postgres;
+use rustango::sql::FetcherPool as _;
 use rustango::tenancy::extractors::{SessionUser, Tenant};
 
 use crate::models::AppUser;
@@ -41,7 +41,7 @@ impl From<AppUser> for UserOut {
 
 async fn lookup(
     SessionUser(me): SessionUser,
-    mut tenant: Tenant<Postgres>,
+    tenant: Tenant<crate::Db>,
     Path(username): Path<String>,
 ) -> Result<Json<UserOut>, (StatusCode, String)> {
     // A user directory is for signed-in tenant users only.
@@ -50,7 +50,7 @@ async fn lookup(
     }
     let rows: Vec<AppUser> = AppUser::objects()
         .where_(AppUser::username.eq(username.clone()))
-        .fetch_on(tenant.conn().await.map_err(rustango::server_error)?)
+        .fetch(tenant.pool())
         .await
         .map_err(rustango::server_error)?;
     rows.into_iter()

@@ -17,9 +17,7 @@ use rustango::core::tenant::{BackendKind, Org, StorageMode};
 use rustango::manage::Cli;
 use rustango::sql::{CounterPool as _, Pool};
 use rustango::tenancy::manage::api::{create_tenant, CreateTenantOpts};
-use rustango::tenancy::{
-    migrate_tenants, MigrateOptions, TenancyError, TenantDb, TenantMigrated, TenantPools,
-};
+use rustango::tenancy::{migrate_tenants, MigrateOptions, TenantDb, TenantMigrated, TenantPools};
 use rustango::testkit::matrix::{live_url, ScratchDb};
 
 type HookResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
@@ -392,7 +390,7 @@ async fn one_tenant_reports_the_typed_error() {
         .await
         .expect_err("the hook fails");
     assert!(
-        matches!(&e, TenancyError::MigratedHook { slug, applied, reason, .. }
+        matches!(&e, rustango::tenancy::TenancyError::MigratedHook { slug, applied, reason, .. }
             if slug == "typed" && *applied > 0 && reason == "boom"),
         "{e:?}"
     );

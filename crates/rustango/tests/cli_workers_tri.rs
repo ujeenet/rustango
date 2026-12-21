@@ -383,12 +383,14 @@ impl Run {
     }
 
     /// Up but not ready: what a pod that waits for migrations must answer.
+    #[cfg(any(feature = "sqlite", feature = "tenancy"))]
     async fn assert_waiting(&self) {
         until("the probes to listen", async || self.probe("/health").await).await;
         assert_eq!(self.probe("/health").await, Some(200), "{}", self.stderr());
         assert_eq!(self.probe("/ready").await, Some(503), "{}", self.stderr());
     }
 
+    #[cfg(any(feature = "sqlite", feature = "tenancy"))]
     async fn until_ready(&self) {
         until("/ready to answer 200", async || {
             (self.probe("/ready").await == Some(200)).then_some(())

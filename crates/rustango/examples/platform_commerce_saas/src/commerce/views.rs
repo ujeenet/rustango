@@ -33,9 +33,9 @@ pub async fn storefront(t: Tenant<crate::Db>) -> Html<String> {
         .unwrap_or_default();
 
     tracing::debug!(tenant = %t.org.slug, products = products.len(), "rendering storefront");
+    let slug = rustango::text::html_escape(&t.org.slug);
     let mut body = format!(
-        "<!doctype html>\n<title>Commerce — {}</title>\n<h1>Catalogue — {}</h1>\n<ul>\n",
-        t.org.slug, t.org.slug
+        "<!doctype html>\n<title>Commerce — {slug}</title>\n<h1>Catalogue — {slug}</h1>\n<ul>\n"
     );
     for p in &products {
         body.push_str(&product_item(p));

@@ -5,3 +5,8 @@ ENV RUSTUP_TOOLCHAIN=$RUST_VERSION
 WORKDIR /app
 
 RUN cargo install cargo-watch
+# Not root. New volumes take the owner of these folders.
+RUN useradd --uid 1000 --create-home app \
+    && mkdir -p /app/target /usr/local/cargo/registry /usr/local/cargo/git \
+    && chown -R app:app /app /usr/local/cargo
+USER app

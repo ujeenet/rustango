@@ -148,6 +148,7 @@ A template turns on a sensible set; `--features` adds the opt-ins none of them r
 | `email-smtp` | SMTP transport for the email framework (already in `fullstack` and `tenant`; for `api`) |
 | `mcp` | Model Context Protocol server for AI agents (tenant template only) |
 | `http2` | Serve cleartext HTTP/2 (h2c) next to HTTP/1 |
+| `azure-identity` | Microsoft Entra ID tokens for Azure services (already in `fullstack` and `tenant`; for `api`) |
 | `static-files` / `security-headers` | Static file serving with hashed asset names / security headers and the CSP builder, without the admin |
 | `test-client` | In-process HTTP test client, without the admin |
 | `testkit` / `test_utils` | Test-only schema builders, factories, and constructors |
