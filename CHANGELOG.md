@@ -129,6 +129,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Release notes in plain words for 0.96.0, 0.97.0, 0.97.1 and 0.97.2.
 - For AI agents: a short card per feature in the crate's `agents/` folder, the index `llms.txt`, and the page "Using AI agents with Rustango". The examples on the cards run as doctests.
 - README: `email-smtp` and `csrf` are on by default or with `batteries`; `dyn_models` and `http2` are in the feature table.
+- New page "Architecture": the layers of an app, the job of each one, where your code goes, what the structure asks of you and what it gives you. Its example is compiled and run.
 - Getting started, the deploy step: it sets `JWT_SECRET`, makes the secrets once, creates the first admin on the server, and shows how to use your own Windows computer as the server.
 - Roadmap: 0.99.0 is on it, and features that shipped since 0.95.0 are no longer listed as planned.
 - New page "Recommended add-on crates" (all locales): the sign-in provider and the CMS, and which Rustango version each one needs.
