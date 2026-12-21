@@ -259,9 +259,7 @@ where
 // ------------------------------------------------------------------ across processes
 
 mod cluster;
-#[cfg(feature = "postgres")]
-pub use cluster::PgEventBus;
-pub use cluster::{ensure_events_table, BusError, ClusterEventBus, EventScope};
+pub use cluster::{ensure_events_table, BusError, ClusterEventBus, EventScope, PgEventBus};
 
 #[cfg(test)]
 mod tests {
