@@ -567,8 +567,10 @@ mod tests {
         let pool = pool().await;
         let bus: ClusterEventBus<i64, String> =
             ClusterEventBus::table(&pool, channel("idle")).unwrap();
-        let Transport::Table(link) = &bus.transport else {
-            unreachable!()
+        let link = match &bus.transport {
+            Transport::Table(link) => link,
+            #[cfg(feature = "postgres")]
+            Transport::Listen(..) => unreachable!(),
         };
         bus.publish(&1, &"unheard".to_owned()).await.unwrap();
         assert!(!link.polling(), "a bus nobody listens to polled");
