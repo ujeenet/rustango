@@ -1,0 +1,67 @@
+# Dynamic models (runtime models)
+
+A dynamic model, also called a runtime model, queries, writes and serves a table that your code does not know when it is compiled. Cargo feature: `dyn_models`; other names: custom objects, user-defined tables, reflection, introspection, schema at run time.
+
+## When to use
+
+- Use it when customers add their own tables or fields, or for a table of another program.
+- Don't build SQL strings with table or column names: this feature checks the names for you.
+- Don't use it when you know the columns: a normal [model](models.md) is checked by the compiler and has migrations and admin pages. For a legacy table that never changes, `manage inspectdb` writes the struct.
+
+## Cargo feature
+
+`dyn_models` (in `batteries`). `viewset` and `DynRouter` also need `admin` or `tenancy`.
+
+## Example
+
+```rust
+use rustango::dynmodel::{DynIdent, DynModel, ReflectOptions};
+use rustango::sql::{raw_execute_pool, Pool};
+use serde_json::json;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let pool = Pool::connect("sqlite::memory:").await?;
+    // The table of another program.
+    let ddl = "CREATE TABLE orders (id INTEGER PRIMARY KEY, status VARCHAR(20) NOT NULL, token TEXT)";
+    raw_execute_pool(ddl, vec![], &pool).await?;
+
+    // Read the columns once, at start-up, and keep the model (it is cheap to clone).
+    let options = ReflectOptions::default().secret(&["token"]);
+    let orders = DynModel::reflect_with(&DynIdent::new("orders")?, options, &pool).await?;
+
+    let new = json!({"status": "open"});
+    orders.insert(new.as_object().unwrap(), &pool).await?;
+    let open = orders.objects().filter("status", "open").limit(20).fetch(&pool).await?;
+    assert_eq!(open.len(), 1);
+
+    // A read-only REST API over the columns you name.
+    let _api: axum::Router = orders
+        .viewset(&["id", "status"])?
+        .filter_fields(&["status"])
+        .read_only()
+        .router("/api/orders", pool);
+    Ok(())
+}
+```
+
+## Options
+
+- `ReflectOptions`: `.secret(..)` (never shown, filtered or written), `.read_only(..)`, `.soft_delete("deleted_at")`.
+- No table yet? Create it yourself (`raw_execute_pool`, names through `DynIdent`), then describe it with a `DynModelSpec` and `DynModel::from_spec`. rustango does not create the table: see the guide.
+- Write calls: `insert`, `update(pk, ..)`, `delete`; query calls: `filter`, `order_by_asc`, `order_by_desc`, `limit`, `fetch`.
+
+## Errors
+
+- `DynModelError`: a wrong name, an unknown column, a table without a usable primary key. In a handler `?` turns it into an `ApiError`.
+
+## Traps
+
+- Reflect after the migrations ran. A model does not see a later `ALTER TABLE`: reflect again.
+- Writes over HTTP need permission codenames and the `tenancy` feature; without them only a read-only router builds.
+- In a multi-tenant app pass the tenant's pool, and reflect per tenant if their tables differ.
+- No signals, no admin pages and no relations.
+
+## Full guide
+
+[Runtime models](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md)

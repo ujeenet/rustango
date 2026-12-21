@@ -36,7 +36,7 @@ failures.
 - [The job context: id, attempt, stop](#the-job-context-id-attempt-stop)
 - [The dead-letter handler](#the-dead-letter-handler)
 - [The Jobs page in the admin](#the-jobs-page-in-the-admin)
-- [The persistent queue (production)](#the-persistent-queue-production)
+- [The persistent queue (production)](#the-persistent-queue-production) · [Sealed payloads](#sealed-payloads-keep-a-jobs-data-secret)
 - [Who started this job?](#who-started-this-job)
 - [Jobs under multi-tenancy](#jobs-under-multi-tenancy)
 - [Scheduled sweeps under multi-tenancy](#scheduled-sweeps-under-multi-tenancy)
@@ -921,6 +921,8 @@ queue.start().await;
 queue.dispatch(&WelcomeEmail { to: "ada@example.com".into() }).await?;
 ```
 
+### Sealed payloads: keep a job's data secret
+
 **Payloads are plain JSON unless the job is sealed.** `rustango_jobs` and
 `rustango_jobs_failed` keep a plain job's payload as you passed it. For a job
 that carries a secret, such as a reset link, seal it:
@@ -1014,6 +1016,39 @@ panics is a `Retryable` failure; the worker keeps running.
 
 Both the dispatch-and-run flow and `reclaim_stuck_jobs` are dogfooded
 against SQLite in `jobs_sqlite_live.rs`.
+
+### Where does my job stand?
+
+`enqueue` gives you the job's id. Store it as text, and later ask the database
+queue about it. This is how a page can say "your export is still running":
+
+```rust
+use rustango::jobs::{DatabaseJobQueue, Dispatch, JobId, JobState};
+
+let queued = queue.enqueue(&BuildExport { user_id: user.id }, Dispatch::now()).await?;
+export.job_id = queued.id().as_str().to_owned();   // save it with your row
+
+// Later, in another request:
+let id = JobId::from(export.job_id.clone());
+let states = DatabaseJobQueue::states(&pool, &[id.clone()]).await?;
+let text = match states.get(&id) {
+    Some(JobState::Waiting { attempts: 0, .. }) => "In the queue.".to_owned(),
+    Some(JobState::Waiting { attempts, .. }) => format!("Failed {attempts} times, will try again."),
+    Some(JobState::Running) => "Running.".to_owned(),
+    Some(JobState::Failed { .. }) => "It failed and will not run again.".to_owned(),
+    _ => "Finished or cancelled.".to_owned(),
+};
+```
+
+- **No entry means the row is gone:** the job finished, was cancelled, or was
+  never in this database. The queue does not keep finished jobs, so save the
+  result yourself if you need to tell these apart.
+- `Waiting` also carries `last_error`, and `Failed` carries `error`. An error can
+  quote your data: show it to staff, not to the user.
+- Ask for many ids in one call. It reads them in batches, not one by one.
+- Pass the pool of the database the job is in. For a tenant's job that is the
+  tenant's pool.
+- It reads the job tables, so an `InMemoryJobQueue` has nothing to show here.
 
 ---
 
@@ -1431,6 +1466,7 @@ handle.shutdown().await;
 | `Retryable(String)` | re-queue with exponential backoff, up to `MAX_ATTEMPTS` |
 | `Fatal(String)` | skip retries → dead-letter immediately |
 | `Queue(String)` | internal queue error (serialization/registration) |
+| `Invalid { what, reason }` | a queue name or a limit you gave is not allowed; nothing was queued |
 | `TableMissing { table }` | a job table is missing; run `ensure_table` |
 | `Store(ExecError)` | the queue's own read or write failed |
 
@@ -1455,7 +1491,7 @@ workers). `TenantJobs` also has `on_tenant_ready`. Both queues have `on_dead_let
 |---|---|---|
 | `NAME` | required | Routes a row to its handler. Unique per queue. |
 | `MAX_ATTEMPTS` | `5` | One run plus four retries, then dead-letter. |
-| `PAYLOAD` | `PayloadCodec::Plain` | `PayloadCodec::Sealed` encrypts the payload ([sealed payloads](#the-persistent-queue-production)). |
+| `PAYLOAD` | `PayloadCodec::Plain` | `PayloadCodec::Sealed` encrypts the payload ([sealed payloads](#sealed-payloads-keep-a-jobs-data-secret)). |
 
 **`Cli` hooks**
 

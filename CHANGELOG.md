@@ -91,6 +91,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - German, French and Spanish pages now carry the sections that were English-only (raw `_on` calls, in-list limits, password hasher chain, passkeys, session owners, API key ids, security-store warnings, two-tenant tests, CSP for WASM, sign-up approval and more); doc comments no longer cite old issue numbers.
 - Two new pages (all locales): running rustango on actix-web, and tuning its speed on axum.
 - Speed page (all locales): load many rows with one `is_in` query instead of a query per id.
+- Dynamic models (runtime models) have a full guide with a complete example, and the README, the models and ORM guides, common tasks, the glossary and the cookbook now lead to it.
+- Release notes in plain words for 0.96.0, 0.97.0, 0.97.1 and 0.97.2.
+- For AI agents: a short card per feature in the crate's `agents/` folder, the index `llms.txt`, and the page "Using AI agents with Rustango". The examples on the cards run as doctests.
+- README: `email-smtp` and `csrf` are on by default or with `batteries`; `dyn_models` and `http2` are in the feature table.
 - New page "Recommended add-on crates" (all locales): the sign-in provider and the CMS, and which Rustango version each one needs.
 
 ## [0.97.2] — 2026-12-19

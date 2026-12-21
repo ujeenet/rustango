@@ -20,8 +20,30 @@ with the code. The pages assume the app from
 | Sign in with a one-time code | For the 6-digit code from an authenticator app, check it with `totp::verify`. For an emailed one-click link, use `MagicLink` and `verify_single_use`. | [Two-factor auth (TOTP)](security.md#adding-two-factor-auth-totp) · [Magic-link login](auth-flows.md#magic-link-login) |
 | Upload to S3 from the browser | `MediaManager::begin_upload` returns a presigned PUT. The browser sends the file straight to the bucket with every header in `ticket.headers`, so the bucket's CORS rule must allow them. | [The media library](files.md#the-media-library) · [S3-compatible storage](files.md#production-s3-compatible-storage) |
 | Upload a file | `save_uploads` checks the file and writes it to a `Storage`; you save the returned key on a model. | [Upload an avatar, end to end](files.md#upload-an-avatar-end-to-end) |
+| List the files in a storage folder | `storage.list("invoices/2026/", None, 100)` gives one page of files; pass `page.next` back for the next page. | [Save, load, and serve files](files.md#step-2--save-load-and-serve-files) |
+| Use a table my code does not know (custom objects, dynamic models) | `DynModel::reflect` builds a model from a live table. You query and write it like a normal model, with no SQL. | [Runtime models](runtime-models.md) |
+| Give a REST API to tables my customers create | A `DynRouter` reads the table name from the URL and serves only the tables you allow. | [Runtime models: REST](runtime-models.md#rest-endpoints) |
+| Filter on a key inside a JSON column | Write the path with two underscores: `.filter("data__user__age__gte", 18)`. In an API, open a path with `filter_json_paths`. | [Key-path lookups](orm.md#key-path-lookups) · [ViewSet filters](viewsets.md#filtering-search-and-ordering) |
+| Refuse unknown keys in a request body | Call `.strict_bodies(true)` on the `ViewSet`: a wrong key is a 400 that names it. | [ViewSet builder](viewsets.md#builder-reference) |
+| Give every API error the same JSON shape | It is on by default. Extract with `rustango::http::{Json, Form, Query, Path}`, so a bad body has it too. | [One error format](api-conventions.md#one-error-format) |
+| Go to the new row's page after a form is saved | Give `success_url` a route name: `.success_url("post-detail")`. | [Named URLs](html-views.md#links-between-pages-named-urls) |
+| Let staff into the admin without making them superusers | Turn on `admin-staff`, make a role with `create-admin-role`, and give it with `grant-admin-role`. | [Staff access](admin.md#staff-access) |
+| Use my own role tables for permissions | Implement `PermissionSource` and pass it to `Cli::with_grant_source`. | [Grants from your own tables](auth-backends.md#grants-from-your-own-tables) |
+| Put my own data in a JWT and read it back | `encode_claims` signs your struct and `decode_claims` checks the token and gives the struct back. | [Your own claims struct](auth-jwt.md#your-own-claims-struct) |
 | Send an email | Build an `Email`, pick a mailer, and call `email.send(&mailer)`. | [Sending email](email.md#step-1--build-an-email) |
-| Run a background job | Implement `Job`, register it on a queue, start the queue, and `dispatch` from a handler. | [Background jobs](jobs.md#step-1--define-a-job) |
+| Use one mailer in the whole app | Set `[mail] backend`, or call `Cli::mailer`. Every handler and job gets it. | [Send from a handler](email.md#send-from-a-handler) |
+| Run a background job | Implement `Job`, register it on a queue in `Cli::jobs`, and `dispatch` from a handler. | [Background jobs](jobs.md#step-1--define-a-job) |
+| Run jobs without a web server | `cargo run -- run-workers` runs the queue and the scheduler only. | [`run-workers`](jobs.md#run-workers-the-same-binary-no-http) |
+| Keep a job's data secret in the database | Set `const PAYLOAD: PayloadCodec = PayloadCodec::Sealed` on the job. | [Sealed payloads](jobs.md#sealed-payloads-keep-a-jobs-data-secret) |
+| Keep slow jobs away from fast ones | Give each tenant a second, named queue with its own number of workers. | [Named queues](jobs.md#named-queues) |
+| Run at most N jobs at once, over all servers | Dispatch with a `JobLimit`, or cap a tenant with `per_tenant_cluster`. | [Limits over all processes](jobs.md#limits-over-all-processes) |
+| Show whether a job is waiting, running or failed | `DatabaseJobQueue::states` gives a `JobState` for each job id. | [Where does my job stand?](jobs.md#where-does-my-job-stand) |
+| Run something every hour | `Cli::scheduler` with `every(..)` for a fixed pause. For "07:00 on Monday", kept in the database, use the add-on `rustango-schedules`. | [Running the workers](jobs.md#running-the-workers-cli--production) · [Schedules](schedules.md) |
+| Let only one server do a task | Take a `DistributedLock`: `acquire` waits for it, up to the time you say. | [Wait for a lock](caching.md#wait-for-a-lock) |
+| Let only a few servers do a task | Take a permit from a `Semaphore`. | [Let only a few in](caching.md#let-only-a-few-in-semaphore) |
+| Keep a slow result in memory on every server | `StampedCache` keeps it; `invalidate` makes every server load it again. | [Keep built values in memory](caching.md#keep-built-values-in-memory-stampedcache) |
+| Try a transaction again after a deadlock | Wrap the block in `atomic_retry` with `RetryOptions::new(3)`. | [Run it again after a conflict](transactions.md#run-it-again-after-a-conflict) |
+| Run a command for every tenant | Add `--all-tenants` to an app command. | [Custom subcommands](manage.md#custom-subcommands) |
 | Test a view | Wrap your router in `TestClient` and send requests in process, with no server. | [Testing](testing.md#step-1--drive-your-app-with-testclient) |
 | Make the app faster | Keep mimalloc on, size the pool to the database, and measure with `oha` before and after. | [Making Rustango fast on axum](speed-tuning.md) · [Database tuning](database-tuning.md) |
 | Use the ORM from actix-web | Turn off default features, call `configure_pools` before `Pool::connect`, and share one `Pool` through `web::Data`. | [Rustango with actix-web](actix-web.md) |

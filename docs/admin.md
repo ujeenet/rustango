@@ -499,6 +499,10 @@ rustango::register_admin_view!("posts", "stats", Method::GET, "Statistics", stat
   to, `"new"` the Add link, `"{id}"` one row. The codenames work as before.
 - **`read_only(table)`** says whether the admin is read-only there for everyone.
   Ask it before a write that needs a codename of your own, such as `publish`.
+- **`reads_audit()`** says whether the user may read the audit log for your
+  table. Ask it before you show a link to the history.
+- **`is_tenant_admin()`** (feature `tenancy`) says whether this is one tenant's
+  admin. Pass the context to `TenantJobs::on(&ctx)` to queue a job for that tenant.
 
 ---
 
