@@ -780,7 +780,7 @@ The server needs a secret key to sign tokens. Make one with at least 32 random b
 echo "JWT_SECRET=$(openssl rand -base64 32)" >> .env
 ```
 
-In PowerShell, run the same three lines Step 18 uses for `RUSTANGO_SESSION_SECRET`, then add the value to `.env` as `JWT_SECRET=...`. Use a different key in production, and keep it out of git. `.env` is already in `.gitignore`.
+In PowerShell, run the `New-Secret` function from [Step 18](#on-a-windows-computer), then add the value to `.env` as `JWT_SECRET=...`. Use a different key in production, and keep it out of git. `.env` is already in `.gitignore`.
 
 ### 14c. Register, log in, check the token
 
@@ -1425,37 +1425,49 @@ Ship this layout to the server:
 └── config/
 ```
 
-On the server, set the environment and run from that folder:
+The server also needs its secrets. Make them **once** and keep them in a file. If you make new ones at each start, every start signs everybody out:
 
 ```bash
-export RUSTANGO_ENV=prod
-export DATABASE_URL=postgres://prod-host/myblog
-export RUSTANGO_SESSION_SECRET=$(openssl rand -base64 32)
+sudo sh -c 'umask 077; cat > /etc/myblog.env' <<EOF
+RUSTANGO_ENV=prod
+DATABASE_URL=postgres://user:password@prod-host/myblog
+RUSTANGO_SESSION_SECRET=$(openssl rand -base64 32)
+JWT_SECRET=$(openssl rand -base64 32)
+EOF
+```
+
+| Name | What it does | Without it |
+|---|---|---|
+| `RUSTANGO_ENV` | Turns the production rules on | The server uses the development settings |
+| `DATABASE_URL` | Says where your database is | The server does not start |
+| `RUSTANGO_SESSION_SECRET` | Signs the admin's login cookie | The server does not start in production |
+| `JWT_SECRET` | Signs the API tokens from [Step 14b](#14b-the-signing-key) | `/api/login` answers 500 |
+
+Load the file and run from the folder:
+
+```bash
+sudo -s                          # the file is readable for root only
+set -a; . /etc/myblog.env; set +a
 
 cd /opt/myblog
-./myblog dbmigrate apply     # run the migrations
-./myblog check --deploy      # audit the settings
-./myblog                     # serve (a supervisor does this for you, see below)
+./myblog dbmigrate apply                  # run the migrations
+./myblog create-admin alice --superuser   # your login for /admin; asks for a password
+./myblog check --deploy                   # audit the settings
+./myblog                                  # serve (a supervisor does this for you, see below)
 ```
+
+The production database is a new, empty one. The `alice` from your own computer is not in it, so `create-admin` runs here too, one time.
 
 **With Docker.** `cargo rustango new` wrote a multi-stage `Dockerfile`. The first stage (`rust:1-bookworm`) builds the release binary. The last stage is `debian:bookworm-slim` with only the binary, `migrations/` and `config/`; it runs as a non-root user with `RUSTANGO_ENV=prod`, exposes port 8080, and checks `/health`, which `.with_health()` mounts. If your app has a `templates/` folder, add a `COPY templates /app/templates` line. The comment at the top of the file shows how to build for another backend.
 
 ```bash
 docker build -t myblog .
-docker run --rm -p 8080:8080 \
-  -e DATABASE_URL=postgres://prod-host/myblog \
-  -e RUSTANGO_SESSION_SECRET="$(openssl rand -base64 32)" \
-  myblog
+docker run --rm -p 8080:8080 --env-file /etc/myblog.env myblog
 ```
 
-**With systemd.** A short unit runs the binary and restarts it when it fails. Put the environment in a file only root can read:
+The file is the one you made above.
 
-```
-# /etc/myblog.env: one NAME=value per line, no `export`; chmod 600
-RUSTANGO_ENV=prod
-DATABASE_URL=postgres://prod-host/myblog
-RUSTANGO_SESSION_SECRET=...
-```
+**With systemd.** A short unit runs the binary and restarts it when it fails. It reads the same `/etc/myblog.env`:
 
 ```ini
 # /etc/systemd/system/myblog.service
@@ -1486,16 +1498,48 @@ several replicas, or on Kubernetes, run `./myblog dbmigrate apply` from the buil
 start the app pods with `[migrate] boot = "wait"`: they serve `/ready` 503 until the Job is done. A Job exit of 65
 needs a fix; 69 and 75 succeed on a retry. See [Deploying on Kubernetes](deploying-kubernetes.md).
 
-In PowerShell:
+### On a Windows computer
+
+You can use your own Windows computer as the server. Build with `cargo build --release`, then make the folder `C:\myblog` with `target\release\myblog.exe`, `migrations\` and `config\` in it.
+
+This makes the secrets one time and writes them to `C:\myblog\.env`. The app reads that file when it starts in that folder:
 
 ```powershell
-$env:RUSTANGO_ENV = "prod"
-$env:DATABASE_URL = "postgres://prod-host/myblog"
-$bytes = New-Object byte[] 32
-[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-$env:RUSTANGO_SESSION_SECRET = [Convert]::ToBase64String($bytes)
+function New-Secret {
+    $bytes = New-Object byte[] 32
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    [Convert]::ToBase64String($bytes)
+}
+
+cd C:\myblog
+@"
+RUSTANGO_ENV=prod
+DATABASE_URL=postgres://user:password@localhost/myblog
+RUSTANGO_SESSION_SECRET=$(New-Secret)
+JWT_SECRET=$(New-Secret)
+"@ | Set-Content -Encoding ascii .env
+
 .\myblog.exe dbmigrate apply
+.\myblog.exe create-admin alice --superuser
+.\myblog.exe check --deploy
+.\myblog.exe
 ```
+
+Open <http://localhost:8080> on the same computer. If you set `allowed_hosts`, add `"localhost"` to the list for this test, or the server refuses the request.
+
+The server stops when you close the window. To start it with Windows, make a scheduled task in a PowerShell window opened **as administrator**:
+
+```powershell
+$action   = New-ScheduledTaskAction -Execute "C:\myblog\myblog.exe" -WorkingDirectory "C:\myblog"
+$trigger  = New-ScheduledTaskTrigger -AtStartup
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+Register-ScheduledTask -TaskName "myblog" -Action $action -Trigger $trigger -Settings $settings -User "NT AUTHORITY\LOCAL SERVICE"
+Start-ScheduledTask -TaskName "myblog"
+```
+
+Do not open port 8080 to the internet. Put a reverse proxy with HTTPS in front, as below.
+
+### Before you open it to the world
 
 If a model has an encrypted field (`EncryptedString`), also set `RUSTANGO_SECRET_KEY` to 32 or more random bytes (`openssl rand -base64 48`) and back it up: without it the server refuses to start, and without the same key the stored values cannot be read. The blog in this guide has no such field, so it runs without one.
 
