@@ -501,14 +501,27 @@ async fn in_one_transaction(
     let change = change.to_vec();
     let insert = row.map(|row| {
         let (cols, vals, binds) = row.insert_parts(d, 1);
-        let hint = match kind {
+        // MariaDB ignores `SET_VAR` and takes `SET STATEMENT` instead.
+        let (maria, hint) = match kind {
             DialectKind::Mysql => {
                 let secs = HISTORY_LIMIT.as_secs();
-                format!("/*+ SET_VAR(lock_wait_timeout={secs}) SET_VAR(innodb_lock_wait_timeout={secs}) */ ")
+                let mut maria = String::new();
+                crate::sql::mysql::ByServer {
+                    mysql: "",
+                    mariadb: &format!(
+                        "SET STATEMENT lock_wait_timeout={secs}, innodb_lock_wait_timeout={secs} FOR"
+                    ),
+                }
+                .write(&mut maria);
+                maria.push(' ');
+                (
+                    maria,
+                    format!("/*+ SET_VAR(lock_wait_timeout={secs}) SET_VAR(innodb_lock_wait_timeout={secs}) */ "),
+                )
             }
-            DialectKind::Postgres | DialectKind::Sqlite => String::new(),
+            DialectKind::Postgres | DialectKind::Sqlite => (String::new(), String::new()),
         };
-        let sql = format!("INSERT {hint}INTO {RUNS} ({cols}) VALUES ({vals})");
+        let sql = format!("{maria}INSERT {hint}INTO {RUNS} ({cols}) VALUES ({vals})");
         Change { sql, binds }
     });
     let in_history = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
