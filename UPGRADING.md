@@ -156,7 +156,7 @@ untouched.
 ## Unreleased
 
 - **The Jobs page.** Boot adds `max_attempts` and an index on `job_id` to `rustango_jobs_failed`; old dead rows retry with one more run. `migrate` adds four codenames under `rustango_jobs`; grant `rustango_jobs.view` to staff who should see the page. The admin path `__jobs` is taken: a model whose table is named `__jobs` now stops the admin build, so rename it.
-- **Boot indexes on PostgreSQL are built `CONCURRENTLY`** (not inside an `atomic` block). A failed build drops its half-made index, and boot fails as before.
+- **Boot indexes on PostgreSQL are built `CONCURRENTLY`** when the table has rows and no `atomic` block is open. Boots take an advisory lock per table while they build, so a second boot waits for the first. An index a crashed build left invalid is dropped and built again.
 - **Tenant pools no longer create SQLite files.** A database-mode SQLite tenant whose file is missing fails with the new `TenancyError::DatabaseMissing`, even with `mode=rwc` in its URL or in `url_template`. Provision the tenant, or run its migrations, before it serves requests; both still create the file. `dbmigrate` reads and the console's connection test no longer create it either.
 - **A dropped `DbTx` keeps its connection.** It is rolled back by the release ping and reused, no longer closed; one dropped during its `commit` or `rollback` is still closed.
 - **Engine v2 with tenants: run `seed-permissions` once.** It adds the content types and permission codenames that earlier versions left out. Tenants that get a new migration are filled on their own.

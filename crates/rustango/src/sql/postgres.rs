@@ -113,6 +113,21 @@ impl Dialect for Postgres {
          AND i.relnamespace = (SELECT n.oid FROM pg_namespace n WHERE n.nspname = current_schema())"
     }
 
+    fn invalid_index_names_sql(&self) -> Option<&'static str> {
+        Some(
+            "SELECT i.relname::text FROM pg_index x \
+             JOIN pg_class i ON i.oid = x.indexrelid \
+             WHERE x.indrelid = to_regclass($1) AND NOT x.indisvalid \
+             AND i.relnamespace = (SELECT n.oid FROM pg_namespace n WHERE n.nspname = current_schema())",
+        )
+    }
+
+    fn index_build_lock_sql(&self) -> Option<&'static str> {
+        Some(
+            "SELECT pg_try_advisory_lock(hashtextextended('rustango_index:' || current_schema() || '.' || $1, 0))",
+        )
+    }
+
     fn default_schemas_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT unnest(current_schemas(false))::text UNION \

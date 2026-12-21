@@ -1812,28 +1812,84 @@ pub(crate) async fn ensure_indexes(
     table: &str,
     indexes: &[BootIndex],
 ) -> Result<(), ExecError> {
-    let have = index_names(pool, table).await?;
-    // A plain PG build blocks the table's writes until it ends; inside a
-    // block the backend refuses CONCURRENTLY, so the plain one runs there.
     let d = pool.dialect();
-    let concurrent = d.supports_concurrent_index() && !atomic::in_block(pool);
-    for ix in indexes {
-        if have.contains(ix.name) {
-            continue;
+    if let Some(lock) = d.index_build_lock_sql().filter(|_| !atomic::in_block(pool)) {
+        return ensure_indexes_locked(pool, lock, table, indexes).await;
+    }
+    // In a block the lock would hold a transaction open that another boot's
+    // concurrent build waits for; the plain build there skips any it finds.
+    let have = index_names(pool, table).await?;
+    for ix in indexes.iter().filter(|ix| !have.contains(ix.name)) {
+        run_ddl_idempotent(&ix.ddl(d, table), pool).await?;
+    }
+    Ok(())
+}
+
+/// How often a boot tries the index lock another boot holds.
+const INDEX_LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// [`ensure_indexes`] under a lock per table, so an invalid index is a
+/// failed build, never one in progress: it is dropped and built again.
+/// Concurrent only on a table with rows. All on one connection, closed on
+/// drop, so its session lock never reaches the pool.
+async fn ensure_indexes_locked(
+    pool: &Pool,
+    lock: &str,
+    table: &str,
+    indexes: &[BootIndex],
+) -> Result<(), ExecError> {
+    let d = pool.dialect();
+    let mut conn = pool.acquire().await?;
+    conn.close_on_drop();
+    let named = || vec![SqlValue::String(table.to_owned())];
+    loop {
+        let got: Vec<(bool,)> = raw_query_on(lock, named(), &mut conn).await?;
+        if got.first().is_some_and(|g| g.0) {
+            break;
+        }
+        tokio::time::sleep(INDEX_LOCK_RETRY).await;
+    }
+    let names = |rows: Vec<(String,)>| -> Vec<String> { rows.into_iter().map(|(n,)| n).collect() };
+    let all = names(raw_query_on(d.index_names_sql(), named(), &mut conn).await?);
+    let invalid = match d.invalid_index_names_sql() {
+        Some(sql) => names(raw_query_on(sql, named(), &mut conn).await?),
+        None => Vec::new(),
+    };
+    let missing: Vec<&BootIndex> = indexes
+        .iter()
+        .filter(|ix| !all.iter().any(|n| n == ix.name) || invalid.iter().any(|n| n == ix.name))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    // A plain build of an empty table is instant and waits on no old transaction.
+    let probe = format!("SELECT 1 FROM {} LIMIT 1", d.quote_ident(table));
+    let rows: Vec<(i32,)> = raw_query_on(&probe, Vec::new(), &mut conn).await?;
+    let concurrent = !rows.is_empty() && d.supports_concurrent_index();
+    let drop_sql = |name: &str| {
+        format!(
+            "DROP INDEX {}IF EXISTS {}",
+            if concurrent { "CONCURRENTLY " } else { "" },
+            d.quote_ident(name)
+        )
+    };
+    for ix in missing {
+        if invalid.iter().any(|n| n == ix.name) {
+            raw_execute_on(&drop_sql(ix.name), Vec::new(), &mut conn).await?;
         }
         let ddl = if concurrent {
             ix.ddl_with(d, table, true)
         } else {
             ix.ddl(d, table)
         };
-        let built = run_ddl_idempotent(&ddl, pool).await;
+        let built = match raw_execute_on(&ddl, Vec::new(), &mut conn).await {
+            // A twin from a process without the lock.
+            Err(ExecError::Driver(e)) if crate::sql::is_pg_dup_object_error(&e) => Ok(0),
+            other => other,
+        };
         if built.is_err() && concurrent {
-            // A failed concurrent build leaves an invalid index the next boot would skip.
-            let drop = format!(
-                "DROP INDEX CONCURRENTLY IF EXISTS {}",
-                d.quote_ident(ix.name)
-            );
-            if let Err(e) = run_ddl_idempotent(&drop, pool).await {
+            // Ours under the lock: a failed concurrent build leaves it invalid.
+            if let Err(e) = raw_execute_on(&drop_sql(ix.name), Vec::new(), &mut conn).await {
                 tracing::warn!(target: "rustango::sql", index = ix.name, error = %e, "dropping a failed index build failed");
             }
         }

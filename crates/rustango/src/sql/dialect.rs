@@ -1060,6 +1060,22 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     #[doc(hidden)]
     fn index_names_sql(&self) -> &'static str;
 
+    /// [`Self::index_names_sql`]'s indexes a failed concurrent build left
+    /// unusable. `None` where builds cannot leave one.
+    #[doc(hidden)]
+    fn invalid_index_names_sql(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Binding `(table)`, one bool: try the session lock that serializes boot
+    /// index builds on the table in this schema. A try, not a wait: a
+    /// concurrent build waits for every open transaction, a waiting lock's too.
+    /// `None` where index builds need no lock.
+    #[doc(hidden)]
+    fn index_build_lock_sql(&self) -> Option<&'static str> {
+        None
+    }
+
     /// One row, one text column: the schema (MySQL: database) unqualified
     /// names land in. `NULL` when the connection is on none.
     #[doc(hidden)]
