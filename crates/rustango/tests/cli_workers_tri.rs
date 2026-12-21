@@ -141,6 +141,11 @@ fn with_tenant_task(cli: Cli, log: PathBuf, workers: bool) -> Cli {
             let log = &log;
             pools
                 .for_each_tenant(|org, pool| async move {
+                    if std::env::var(CHILD).as_deref() == Ok("tenancy_wait")
+                        && !snapshot(&pool).await.iter().any(|l| l.contains("cw_t"))
+                    {
+                        append(log, "task before the migration");
+                    }
                     let queue = rustango::jobs::pg::PgJobQueue::with_workers(pool, 0);
                     append(
                         log,
@@ -955,6 +960,7 @@ async fn tenancy_wait(backend: rustango::testkit::matrix::Backend, name: &str) {
         !snapshot(&tenant).await.iter().any(|l| l.contains("cw_t")),
         "the workers migrated the tenant"
     );
+    assert_eq!(run.log(), "", "the workers or the tenant task ran too early");
     let mut second = apply(&registry_url);
     assert_eq!(second.exit().await.code(), Some(0), "{}", second.stderr());
     // Once the fleet is current, the workers start and run a tenant job.
@@ -963,16 +969,18 @@ async fn tenancy_wait(backend: rustango::testkit::matrix::Backend, name: &str) {
         .dispatch(&Ping)
         .await
         .unwrap();
-    assert_eq!(
-        run.log(),
-        "",
-        "the workers or the tenant task ran before the fleet was current"
-    );
     until("the workers to start", async || {
         run.log().contains("tenant-job-ran").then_some(())
     })
     .await;
     run.until_ready().await;
+    // Workers may start as soon as the last tenant is current, so the task
+    // itself says whether its tenant was.
+    until("the tenant task", async || {
+        run.log().contains("task waiting").then_some(())
+    })
+    .await;
+    assert!(!run.log().contains("before the migration"), "{}", run.log());
     assert_eq!(
         run.sigterm_and_exit().await.code(),
         Some(0),
