@@ -20,7 +20,7 @@ use rustango::admin::access::ConsoleAccess;
 use rustango::admin::staff::{AdminRole, AdminRolePermission, AdminUserRole};
 use rustango::admin::AdminUser;
 use rustango::auth::signed_cookie::SessionSecret;
-use rustango::jobs::{DatabaseJobQueue, Job, JobError, JobQueue as _, JobRegistry as _};
+use rustango::jobs::{HistoryMode, RunHistory, DatabaseJobQueue, Job, JobError, JobQueue as _, JobRegistry as _};
 use rustango::orm::audit::{self, AuditEntry, AuditFilter};
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::testkit::matrix::{drop_table, fresh_table};
@@ -510,7 +510,7 @@ async fn the_last_runs_show_their_times(pool: &Pool) {
         let queue = DatabaseJobQueue::with_workers(pool.clone(), 1)
             .poll_interval(Duration::from_millis(25));
         let queue = if on {
-            queue.run_history(rustango::jobs::RunHistory::new())
+            queue.run_history(RunHistory::new())
         } else {
             queue
         };
@@ -542,14 +542,105 @@ async fn the_last_runs_show_their_times(pool: &Pool) {
         run_sql(pool, "DELETE FROM rustango_jobs_failed").await;
         let page = send(&app, "GET", &uri, "", &viewer).await.body;
         assert!(page.contains("by hand"), "{page}");
-        assert_eq!(page.contains("turn the job history on"), !on, "{page}");
+        assert!(page.contains("run_history("), "{page}");
         // The first run's job left no trace, the second its history.
-        assert_eq!(page.contains("Did not finish"), on, "{page}");
-        assert!(page.contains("Queued"), "{page}");
+        assert_eq!(results(&page).contains(&"Failed"), on, "{page}");
+        assert_eq!(results(&page).last(), Some(&"Not recorded"), "{page}");
         assert!(!page.contains(MARKER), "{page}");
         let page = send(&app, "GET", &uri, "", &root).await.body;
         assert_eq!(page.contains("refused marker"), on, "{page}");
     }
+}
+
+/// The results of the last runs, newest first.
+fn results(page: &str) -> Vec<&str> {
+    let cells = page.split(r#"<td data-label="Result"><span class="badge "#);
+    cells
+        .skip(1)
+        .filter_map(|c| c.split(['>', '<']).nth(1))
+        .collect()
+}
+
+/// What the history no longer has, or has only of an earlier try, is never
+/// told as how the job ended.
+async fn an_old_try_is_not_the_end(pool: &Pool) {
+    let history = RunHistory::new().mode(HistoryMode::FailuresOnly);
+    let queue = DatabaseJobQueue::with_workers(pool.clone(), 1)
+        .poll_interval(Duration::from_millis(25))
+        .run_history(history);
+    queue.register::<Ping>().await;
+    queue.register::<Doomed>().await;
+    schedules().install(&queue).await.unwrap();
+    let queue = Arc::new(queue);
+    let app = builder(pool).build().layer(Extension(queue.clone()));
+    let (root, _) = login(&app, pool, None).await;
+    let uri = format!("/sched_schedule/{}", id_of(pool, "nightly").await);
+    let run = |seen: u8| {
+        let (app, uri, root) = (&app, format!("{uri}/run"), &root);
+        async move {
+            let r = send(app, "POST", &uri, &format!("seen={seen}"), root).await;
+            assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+        }
+    };
+    let page = || async { send(&app, "GET", &uri, "", &root).await.body };
+    const TIMES: &str = r#"<td data-label="Started"></td>"#;
+
+    run(0).await;
+    queue.start().await;
+    until("no job is left", || async {
+        jobs(pool, Doomed::NAME).await == 0
+    })
+    .await;
+    queue.shutdown().await;
+    run_sql(pool, "DELETE FROM rustango_jobs_failed").await;
+    let shown = page().await;
+    assert_eq!(results(&shown), ["Failed"], "{shown}");
+    assert!(shown.contains("refused marker") && !shown.contains(TIMES));
+
+    // As if that try had been repeated, and the good one expired.
+    run_sql(pool, "UPDATE rustango_job_runs SET outcome = 'retry'").await;
+    let shown = page().await;
+    assert_eq!(results(&shown), ["Ended, result not recorded"], "{shown}");
+    assert!(!shown.contains("refused marker") && shown.contains(TIMES), "{shown}");
+
+    // The next job runs its second try after that first one.
+    run(1).await;
+    run_sql(
+        pool,
+        "UPDATE rustango_jobs SET attempt = 2, locked_by = 'w', locked_at = created_at \
+         WHERE name = 'sched_test:doomed'",
+    )
+    .await;
+    let of = "FROM rustango_jobs WHERE name = 'sched_test:doomed'";
+    let sql = format!(
+        "UPDATE rustango_job_runs SET job_id = (SELECT id {of}), \
+         job_created_at = (SELECT created_at {of})"
+    );
+    run_sql(pool, &sql).await;
+    let shown = page().await;
+    assert_eq!(results(&shown), ["Running", "Not recorded"], "{shown}");
+    assert!(!shown.contains("refused marker"), "{shown}");
+    assert_eq!(shown.matches(TIMES).count(), 2, "{shown}");
+
+    // A good run is not kept in this mode: gone, and not queued.
+    run_sql(pool, "DELETE FROM rustango_jobs").await;
+    run_sql(
+        pool,
+        "UPDATE sched_schedule SET task = 'sched_test:ping', payload = '{\"n\":1}'",
+    )
+    .await;
+    let queue = DatabaseJobQueue::with_workers(pool.clone(), 1)
+        .poll_interval(Duration::from_millis(25))
+        .run_history(history);
+    queue.register::<Ping>().await;
+    run(2).await;
+    queue.start().await;
+    until("the good job ran", || async {
+        jobs(pool, Ping::NAME).await == 0
+    })
+    .await;
+    queue.shutdown().await;
+    assert_eq!(results(&page().await)[0], "Not recorded");
 }
 
 /// Presets write their time, a refused form keeps what was typed, a preview
@@ -772,6 +863,7 @@ tri_dialect_test! {
         run_now_twice_starts_one_job,
         the_last_job_links_with_its_right,
         the_last_runs_show_their_times,
+        an_old_try_is_not_the_end,
         a_form_saves_what_it_shows,
         the_list_names_each_state,
         opening_the_page_repairs_the_clock,

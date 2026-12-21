@@ -439,7 +439,7 @@ async fn the_history_shows_what_ran(pool: &Pool) {
 
     let all = get(&app, &format!("{PAGE}?state=history")).await;
     assert_eq!(all.status, StatusCode::OK, "{}", all.body);
-    for word in [&done, &loud, "Will try again", "Failed", "By type", "3 runs", "No waiting job is overdue"] {
+    for word in [&done, &loud, "Failed, tries left", "By type", "3 runs", "No waiting job is overdue"] {
         assert!(all.body.contains(word), "no {word}: {}", all.body);
     }
     assert!(!all.body.contains("<b>loud"), "an error is not escaped");
@@ -477,6 +477,59 @@ async fn the_history_shows_what_ran(pool: &Pool) {
     for uri in [format!("{PAGE}?state=history"), format!("{PAGE}/{done}")] {
         assert_eq!(get(&none, &uri).await.status, StatusCode::FORBIDDEN);
     }
+}
+
+/// Every job link of the history from `uri` on, following "next".
+async fn walk(app: &Router, uri: &str) -> Vec<String> {
+    let (mut uri, mut seen) = (uri.to_owned(), Vec::new());
+    for _ in 0..20 {
+        let body = get(app, &uri).await.body.replace("&#x2F;", "/");
+        let links = body.split(r#"<td data-label="Job"><a class="mono" href=""#);
+        seen.extend(links.skip(1).map(|l| l.split('"').next().unwrap().to_owned()));
+        let Some(next) = body.split(r#"rel="next" href=""#).nth(1) else {
+            return seen;
+        };
+        uri = next.split('"').next().unwrap().replace("&amp;", "&");
+    }
+    panic!("the pages never end");
+}
+
+/// The pages show each run once, newest first, with a filter too, also when
+/// what it looks for is beyond the rows one page searches.
+async fn the_history_pages_lose_no_run(pool: &Pool) {
+    let add = |job: i64, outcome: &'static str| async move {
+        let sql = format!(
+            "INSERT INTO rustango_job_runs (job_id, job_created_at, attempt, name, outcome, \
+             started_at, finished_at, duration_us, worker) \
+             VALUES ({job}, {}, 1, 'ajp:mail', '{outcome}', {}, {}, 5, 'w')",
+            ph(pool, 1),
+            ph(pool, 2),
+            ph(pool, 3),
+        );
+        let time = SqlValue::DateTime(created(job));
+        exec(pool, &sql, vec![time.clone(), time.clone(), time]).await;
+    };
+    let link = |job: i64| format!("{PAGE}/{job}-{}", created(job).timestamp_micros());
+    let app = app(pool);
+    for job in 1..=130 {
+        add(job, if job % 2 == 0 { "failed" } else { "ok" }).await;
+    }
+    let all: Vec<String> = (1..=130).rev().map(link).collect();
+    assert_eq!(walk(&app, &format!("{PAGE}?state=history")).await, all);
+    let failed: Vec<String> = (1..=130).rev().filter(|j| j % 2 == 0).map(link).collect();
+    let only = format!("{PAGE}?state=history&result=failed");
+    assert_eq!(walk(&app, &only).await, failed);
+
+    for _ in 0..6 {
+        let sql = "INSERT INTO rustango_job_runs (job_id, job_created_at, attempt, name, outcome, \
+                   started_at, finished_at, duration_us, worker) \
+                   SELECT job_id, job_created_at, attempt, name, outcome, started_at, \
+                   finished_at, duration_us, worker FROM rustango_job_runs WHERE outcome = 'ok'";
+        exec(pool, sql, vec![]).await;
+    }
+    add(131, "failed").await;
+    let failed: Vec<String> = std::iter::once(link(131)).chain(failed).collect();
+    assert_eq!(walk(&app, &only).await, failed, "past 4,095 good runs");
 }
 
 /// A recorded run's start stands beside its heartbeat, and an overdue job
@@ -1558,6 +1611,7 @@ tri_dialect_test! {
         codenames_decide_what_a_user_sees,
         the_history_shows_what_ran,
         a_start_and_an_overdue_job_show,
+        the_history_pages_lose_no_run,
         every_action_checks_its_codename_and_read_only,
         cancel_drops_only_a_waiting_job,
         delete_hits_the_right_row,

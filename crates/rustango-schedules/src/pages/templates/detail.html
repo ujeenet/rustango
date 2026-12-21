@@ -48,7 +48,7 @@
       </tbody>
     </table>
     </div>
-    {% if runs.history_off %}<p class="help-text bulk-bar">To see when each job started and finished, turn the job history on: <code>run_history(RunHistory::new())</code> where the app sets up its queue.</p>{% endif %}
+    {% if runs.unrecorded %}<p class="help-text bulk-bar">"Not recorded" means the job is gone and the job history has no such run: the history is off, it does not keep good runs, or the run was too old. To turn it on: <code>run_history(RunHistory::new())</code> where the app sets up its queue.</p>{% endif %}
     {% else %}<p class="empty-note">None yet.</p>{% endif %}
   </section>
   <section class="card record-fields">

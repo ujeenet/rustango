@@ -126,7 +126,8 @@ fn view_label(view: JobsView) -> &'static str {
 fn result(outcome: RunOutcome) -> (&'static str, &'static str) {
     match outcome {
         RunOutcome::Ok => ("OK", "b-success"),
-        RunOutcome::Retry => ("Will try again", "b-warning"),
+        // True before the next try and after it.
+        RunOutcome::Retry => ("Failed, tries left", "b-warning"),
         RunOutcome::Failed => ("Failed", "b-error"),
         RunOutcome::Lost => ("Lost", "b-neutral"),
     }

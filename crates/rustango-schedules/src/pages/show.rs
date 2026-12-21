@@ -157,29 +157,50 @@ fn job_words(job: Option<&JobState>) -> &'static str {
     }
 }
 
-/// How one due time went: its word and badge.
-fn run_words(
-    run: &ScheduleRun,
-    job: Option<&JobRun>,
-    state: Option<&JobState>,
-) -> (&'static str, &'static str) {
+/// How one due time went.
+struct Went<'a> {
+    word: &'static str,
+    badge: &'static str,
+    /// The job's run that says so; `None` when its newest stored one is not
+    /// the end of the story.
+    run: Option<&'a JobRun>,
+    /// The job is gone, and the history cannot say how it ended.
+    unknown: bool,
+}
+
+fn went<'a>(run: &ScheduleRun, job: Option<&'a JobRun>, state: Option<&JobState>) -> Went<'a> {
+    let said = |word, badge, run| Went {
+        word,
+        badge,
+        run,
+        unknown: false,
+    };
+    let unknown = |word| Went {
+        word,
+        badge: "b-neutral",
+        run: None,
+        unknown: true,
+    };
     match (run.outcome, state) {
-        (Outcome::SkippedLate, _) => ("Skipped: too late", "b-warning"),
-        (Outcome::TaskMissing, _) => ("Task missing", "b-error"),
-        (Outcome::BadPayload, _) => ("Payload not read", "b-error"),
-        (Outcome::BadSchedule, _) => ("Time not read", "b-error"),
+        (Outcome::SkippedLate, _) => said("Skipped: too late", "b-warning", None),
+        (Outcome::TaskMissing, _) => said("Task missing", "b-error", None),
+        (Outcome::BadPayload, _) => said("Payload not read", "b-error", None),
+        (Outcome::BadSchedule, _) => said("Time not read", "b-error", None),
         // A job still there says more than its last run.
-        (Outcome::Started, Some(JobState::Running)) => ("Running", "b-info"),
+        (Outcome::Started, Some(JobState::Running)) => said("Running", "b-info", None),
         (Outcome::Started, Some(JobState::Waiting { attempts: 0, .. })) => {
-            ("Waiting for a worker", "b-info")
+            said("Waiting for a worker", "b-info", None)
         }
-        (Outcome::Started, Some(JobState::Waiting { .. })) => ("Will try again", "b-warning"),
-        (Outcome::Started, Some(JobState::Failed { .. })) => ("Failed", "b-error"),
+        (Outcome::Started, Some(JobState::Waiting { .. })) => {
+            said("Will try again", "b-warning", job)
+        }
+        (Outcome::Started, Some(JobState::Failed { .. })) => said("Failed", "b-error", job),
         (Outcome::Started, _) => match job.map(|j| j.outcome) {
-            Some(RunOutcome::Ok) => ("OK", "b-success"),
-            // Gone after a run that did not end well.
-            Some(_) => ("Did not finish", "b-neutral"),
-            None => ("Queued", "b-neutral"),
+            Some(RunOutcome::Ok) => said("OK", "b-success", job),
+            Some(RunOutcome::Failed) => said("Failed", "b-error", job),
+            // Another try or a cancel followed it, of which no run is kept.
+            Some(_) => unknown("Ended, result not recorded"),
+            None => unknown("Not recorded"),
         },
     }
 }
@@ -204,13 +225,20 @@ async fn runs(page: &Page, row: &ScheduleRow) -> Result<Value, Error> {
         Err(JobError::TableMissing { .. }) => HashMap::new(),
         Err(e) => return Err(Error::Store(store(e))),
     };
+    let mut unrecorded = false;
     let shown: Vec<Value> = runs
         .iter()
         .map(|run| {
             let id = run.job_id.clone().map(JobId::from);
             let job = id.as_ref().and_then(|id| last.get(id));
             let state = id.as_ref().and_then(|id| states.get(id));
-            let (result, badge) = run_words(run, job, state);
+            let Went {
+                word,
+                badge,
+                run: job,
+                unknown,
+            } = went(run, job, state);
+            unrecorded |= unknown;
             let error = match run.outcome {
                 Outcome::Started => page.may.job_error(job.and_then(|j| j.error.as_ref())),
                 _ => page.may.start_error(run.error.as_ref()),
@@ -222,16 +250,14 @@ async fn runs(page: &Page, row: &ScheduleRow) -> Result<Value, Error> {
                 "finished": job.map(|j| moment(&row.zone, j.finished_at)),
                 "took": job.map(|j| duration_words(j.duration)),
                 "tries": job.map(|j| j.attempt).filter(|n| *n > 1),
-                "result": result,
+                "result": word,
                 "badge": badge,
                 "url": run.job_id.as_deref().and_then(|id| page.ctx.job_url(id)),
                 "error": error,
             })
         })
         .collect();
-    // Jobs that ended with no run recorded: the history is off.
-    let unrecorded = ids.iter().any(|id| !last.contains_key(id) && !states.contains_key(id));
-    Ok(json!({ "rows": shown, "history_off": last.is_empty() && unrecorded }))
+    Ok(json!({ "rows": shown, "unrecorded": unrecorded }))
 }
 
 /// The states of the last jobs of `rows`, by job id.
