@@ -2273,6 +2273,29 @@ fn limit_and(claim: Claim, full: &KeyCounts, d: &dyn crate::sql::Dialect, first:
     }
 }
 
+/// One claim, ready to run on any backend: see [`pick_one`].
+struct Pickup<'a> {
+    worker_id: &'a str,
+    now: DateTime<Utc>,
+    /// The database's clock: the lease starts there, as the heartbeat and
+    /// the reclaim read it.
+    db_now: String,
+    with_context: bool,
+    queue: QueueFilter<'a>,
+    skip: &'a Skip,
+    /// The skipped names' condition.
+    skipped: String,
+    /// The first placeholder of the full keys.
+    keys_at: usize,
+    /// The gated claim's cap; `None` for a claim without the gate.
+    cluster: Option<Option<u32>>,
+    claim: Claim,
+    cols: &'static str,
+    /// Read whether a limited row is due in the claim itself.
+    fold: bool,
+    dialect: &'static dyn crate::sql::Dialect,
+}
+
 /// One pickup by `claim`, and whether a limited row of the queue is due:
 /// a [`Claim::Free`] claim reads that in the same statement, so a table
 /// that holds no limited row pays no extra round trip.
@@ -2284,15 +2307,11 @@ async fn pick_one(
     skip: &Skip,
     claim: Claim,
 ) -> Result<(Pick, bool), sqlx::Error> {
-    use crate::core::task_context::TaskContext;
-    let now: DateTime<Utc> = local_now();
-    // The lease starts on the database's clock, as the heartbeat and the
-    // reclaim read it.
-    let db_now = pool.dialect().utc_now_sql();
+    let dialect = pool.dialect();
     // Binds 1 and 2 are the worker and the time, then the queue's name,
     // the skipped names and the full keys.
     let first = 3 + usize::from(queue.name().is_some());
-    let skipped = skip.and(pool.dialect(), first);
+    let skipped = skip.and(dialect, first);
     let keys_at = first + skip.names().len();
     let cluster = match claim {
         Claim::Gated { cluster } => Some(cluster),
@@ -2305,282 +2324,356 @@ async fn pick_one(
         (_, true) => "id, name, payload, attempt, max_attempts, created_at, context",
         (_, false) => "id, name, payload, attempt, max_attempts, created_at",
     };
-    let fold = claim == Claim::Free;
+    let p = Pickup {
+        worker_id,
+        now: local_now(),
+        db_now: dialect.utc_now_sql(),
+        with_context,
+        queue,
+        skip,
+        skipped,
+        keys_at,
+        cluster,
+        claim,
+        cols,
+        fold: claim == Claim::Free,
+        dialect,
+    };
     match pool {
         #[cfg(feature = "postgres")]
-        Pool::Postgres(pg) => {
-            use sqlx::Row as _;
-            // The gated claim reads in fresh statements: READ COMMITTED, whatever the default.
-            let mut tx = match cluster {
-                Some(_) => Some(
-                    pg.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
-                        .await?,
-                ),
-                None => None,
-            };
-            let full = match (&mut tx, cluster) {
-                (Some(tx), Some(cluster)) => {
-                    match read_gate!(&mut **tx, Some(GATE_LOCK_SQL), cluster) {
-                        GateRead::Open(full) => full,
-                        GateRead::Busy => return Ok((Pick::Busy, false)),
-                        GateRead::Full => return Ok((Pick::Full, false)),
-                    }
-                }
-                _ => Vec::new(),
-            };
-            let limits = limit_and(claim, &full, pool.dialect(), keys_at);
-            let q = queue.and("$3");
-            let limited = if fold {
-                format!(
-                    "EXISTS (SELECT 1 FROM rustango_jobs WHERE locked_at IS NULL \
-                     AND run_at <= $2{q}{skipped} AND limit_key IS NOT NULL)"
-                )
-            } else {
-                "FALSE".to_owned()
-            };
-            // Always one row: the claimed one or NULLs, with the limited flag.
-            let sql = format!(
-                "WITH next AS (
-                     SELECT id FROM rustango_jobs
-                      WHERE locked_at IS NULL AND run_at <= $2{q}{skipped}{limits}
-                      ORDER BY run_at, id
-                      FOR UPDATE SKIP LOCKED
-                      LIMIT 1
-                 ), done AS (
-                     UPDATE rustango_jobs
-                        SET locked_at = {db_now}, locked_by = $1, attempt = attempt + 1
-                      WHERE id IN (SELECT id FROM next)
-                     RETURNING {cols}
-                 )
-                 SELECT done.*, {limited} AS limited_due
-                   FROM (SELECT 1) AS one LEFT JOIN done ON TRUE",
-            );
-            let mut pick = crate::sql::audited::query(sql).bind(worker_id).bind(now);
-            if let Some(name) = queue.name() {
-                pick = pick.bind(name);
-            }
-            for name in skip.names() {
-                pick = pick.bind(name);
-            }
-            for (key, running) in &full {
-                pick = pick.bind(key).bind(running);
-            }
-            let row = match &mut tx {
-                Some(tx) => pick.fetch_one(&mut **tx).await?,
-                None => pick.fetch_one(pg).await?,
-            };
-            if let Some(tx) = tx {
-                tx.commit().await?;
-            }
-            let limited_due: bool = row.try_get("limited_due")?;
-            let Some(id) = row.try_get::<Option<i64>, _>("id")? else {
-                return Ok((Pick::Empty, limited_due));
-            };
-            let job = PickedJob {
-                id,
-                name: row.try_get("name")?,
-                payload: row.try_get("payload")?,
-                attempt: row.try_get("attempt")?,
-                max_attempts: row.try_get("max_attempts")?,
-                created_at: decode_created_at(row.try_get("created_at")),
-                context: TaskContext::from_stored(if with_context {
-                    decode_context(row.try_get("context"))
-                } else {
-                    None
-                }),
-                limited: has_limit(row.try_get("limit_key")),
-            };
-            Ok((Pick::Job(job), limited_due))
-        }
+        Pool::Postgres(pg) => pick_postgres(pg, p).await,
         #[cfg(feature = "mysql")]
-        Pool::Mysql(my) => {
-            use sqlx::Row as _;
-            // MySQL has no `UPDATE … RETURNING`, so do it in three
-            // steps inside one transaction: reserve an id with
-            // `FOR UPDATE SKIP LOCKED`, update it, then read the row.
-            // The claim is the worker's own: it never joins a caller's block.
-            // READ COMMITTED takes no gap locks, so a claim never holds up
-            // a dispatch's insert. `SET TRANSACTION` covers this one only.
-            let mut tx = my
-                .begin_with("SET TRANSACTION ISOLATION LEVEL READ COMMITTED; START TRANSACTION")
-                .await?;
-            let full = match cluster {
-                Some(cluster) => match read_gate!(&mut *tx, Some(GATE_LOCK_SQL), cluster) {
-                    GateRead::Open(full) => full,
-                    GateRead::Busy => return Ok((Pick::Busy, false)),
-                    GateRead::Full => return Ok((Pick::Full, false)),
-                },
-                None => Vec::new(),
-            };
-            let limits = limit_and(claim, &full, pool.dialect(), keys_at);
-            let q = queue.and("?");
-            let limited = if fold {
-                format!(
-                    "EXISTS (SELECT 1 FROM `rustango_jobs` WHERE locked_at IS NULL \
-                     AND run_at <= ?{q}{skipped} AND limit_key IS NOT NULL)"
-                )
-            } else {
-                "0".to_owned()
-            };
-            // Always one row, as on PG. `LIMIT` must come before `FOR UPDATE
-            // SKIP LOCKED`: MySQL rejects the other order (1064).
-            let pick = format!(
-                "SELECT nxt.id, {limited} AS limited_due
-                   FROM (SELECT 1 AS one) AS one
-                   LEFT JOIN (
-                     SELECT id FROM `rustango_jobs`
-                      WHERE locked_at IS NULL AND run_at <= ?{q}{skipped}{limits}
-                      ORDER BY run_at, id
-                      LIMIT 1
-                      FOR UPDATE SKIP LOCKED
-                   ) AS nxt ON TRUE",
-            );
-            let mut pick = crate::sql::audited::query_as(pick);
-            // The flag's binds come first in the text.
-            let rounds = if fold { 2 } else { 1 };
-            for _ in 0..rounds {
-                pick = pick.bind(now);
-                if let Some(name) = queue.name() {
-                    pick = pick.bind(name);
-                }
-                for name in skip.names() {
-                    pick = pick.bind(name);
-                }
-            }
-            for (key, running) in &full {
-                pick = pick.bind(key).bind(running);
-            }
-            let (id, limited_due): (Option<i64>, i64) = pick.fetch_one(&mut *tx).await?;
-            let limited_due = limited_due != 0;
-            let Some(id) = id else {
-                tx.commit().await?;
-                return Ok((Pick::Empty, limited_due));
-            };
-            let claim = format!(
-                "UPDATE `rustango_jobs` \
-                    SET locked_at = {db_now}, locked_by = ?, attempt = attempt + 1 WHERE id = ?"
-            );
-            crate::sql::audited::query(claim)
-                .bind(worker_id)
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-            let sql = format!("SELECT {cols} FROM `rustango_jobs` WHERE id = ?");
-            let row = crate::sql::audited::query(sql)
-                .bind(id)
-                .fetch_one(&mut *tx)
-                .await?;
-            tx.commit().await?;
-            let payload_json: sqlx::types::Json<Value> = row.try_get("payload")?;
-            let context: Option<sqlx::types::Json<Value>> = if with_context {
-                decode_context(row.try_get("context"))
-            } else {
-                None
-            };
-            let job = PickedJob {
-                id: row.try_get("id")?,
-                name: row.try_get("name")?,
-                payload: payload_json.0,
-                attempt: row.try_get("attempt")?,
-                max_attempts: row.try_get("max_attempts")?,
-                created_at: decode_created_at(row.try_get("created_at")),
-                context: TaskContext::from_stored(context.map(|c| c.0)),
-                limited: has_limit(row.try_get("limit_key")),
-            };
-            Ok((Pick::Job(job), limited_due))
-        }
+        Pool::Mysql(my) => pick_mysql(my, p).await,
         #[cfg(feature = "sqlite")]
-        Pool::Sqlite(sq) => {
-            use sqlx::Row as _;
-            // sqlx's `begin()` is a deferred `BEGIN`, so no lock yet; the
-            // single `UPDATE … RETURNING` takes the write lock, and SQLite
-            // serializes writers, so the pickup is exclusive. A gated claim
-            // counts first, so it takes the write lock at `BEGIN IMMEDIATE`.
-            // The claim is the worker's own: it never joins a caller's block.
-            let tx = match cluster {
-                Some(_) => sq.begin_with("BEGIN IMMEDIATE").await,
-                None => sq.begin().await,
-            };
-            let mut tx = match tx {
-                Err(e) if lock_busy(&e) => return Ok((Pick::Busy, false)),
-                tx => tx?,
-            };
-            let full = match cluster {
-                Some(cluster) => match read_gate!(&mut *tx, None::<&str>, cluster) {
-                    GateRead::Open(full) => full,
-                    GateRead::Busy => return Ok((Pick::Busy, false)),
-                    GateRead::Full => return Ok((Pick::Full, false)),
-                },
-                None => Vec::new(),
-            };
-            // One statement under the one writer: a free claim takes a
-            // limited row with room too, counted as it claims, so SQLite
-            // never needs the gate's second pass.
-            let limits = if fold {
-                " AND (j.limit_key IS NULL OR j.limit_max > (SELECT COUNT(*) FROM \
-                 rustango_jobs AS seat WHERE seat.locked_at IS NOT NULL \
-                 AND seat.limit_key = j.limit_key))"
-                    .to_owned()
-            } else {
-                limit_and(claim, &full, pool.dialect(), keys_at)
-            };
-            // Use the canonical encoding, not `to_rfc3339()`. This
-            // string is compared against `run_at`, which has a fixed
-            // six-digit fraction. chrono's RFC3339 width varies with
-            // the value, and `+` sorts below `.`, so a due job could
-            // read as not yet due.
-            let now_str = crate::sql::encode_datetime(now);
-            let sql = format!(
-                "UPDATE rustango_jobs
-                    SET locked_at = {db_now}, locked_by = ?, attempt = attempt + 1
-                  WHERE id = (
-                      SELECT id FROM rustango_jobs AS j
-                       WHERE locked_at IS NULL AND run_at <= ?{q}{skipped}{limits}
-                       ORDER BY run_at, id
-                       LIMIT 1
-                  )
-                  RETURNING {cols}",
-                q = queue.and("?"),
-            );
-            let mut pick = crate::sql::audited::query(sql)
-                .bind(worker_id)
-                .bind(&now_str);
-            if let Some(name) = queue.name() {
-                pick = pick.bind(name);
+        Pool::Sqlite(sq) => pick_sqlite(sq, p).await,
+    }
+}
+
+/// [`pick_one`] on PostgreSQL.
+#[cfg(feature = "postgres")]
+async fn pick_postgres(pg: &crate::sql::PgPool, p: Pickup<'_>) -> Result<(Pick, bool), sqlx::Error> {
+    use crate::core::task_context::TaskContext;
+    use sqlx::Row as _;
+    let Pickup {
+        worker_id,
+        now,
+        db_now,
+        with_context,
+        queue,
+        skip,
+        skipped,
+        keys_at,
+        cluster,
+        claim,
+        cols,
+        fold,
+        dialect,
+    } = p;
+    // The gated claim reads in fresh statements: READ COMMITTED, whatever the default.
+    let mut tx = match cluster {
+        Some(_) => Some(
+            pg.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+                .await?,
+        ),
+        None => None,
+    };
+    let full = match (&mut tx, cluster) {
+        (Some(tx), Some(cluster)) => {
+            match read_gate!(&mut **tx, Some(GATE_LOCK_SQL), cluster) {
+                GateRead::Open(full) => full,
+                GateRead::Busy => return Ok((Pick::Busy, false)),
+                GateRead::Full => return Ok((Pick::Full, false)),
             }
-            for name in skip.names() {
-                pick = pick.bind(name);
-            }
-            for (key, running) in &full {
-                pick = pick.bind(key).bind(running);
-            }
-            let row = pick.fetch_optional(&mut *tx).await?;
-            tx.commit().await?;
-            let Some(row) = row else {
-                return Ok((Pick::Empty, false));
-            };
-            let payload_text: String = row.try_get("payload")?;
-            let payload: Value = serde_json::from_str(&payload_text).unwrap_or(Value::Null);
-            let context: Option<String> = if with_context {
-                decode_context(row.try_get("context"))
-            } else {
-                None
-            };
-            let job = PickedJob {
-                id: row.try_get("id")?,
-                name: row.try_get("name")?,
-                payload,
-                attempt: row.try_get("attempt")?,
-                max_attempts: row.try_get("max_attempts")?,
-                created_at: decode_created_at(row.try_get("created_at")),
-                context: TaskContext::from_stored(
-                    context.and_then(|c| serde_json::from_str(&c).ok()),
-                ),
-                limited: has_limit(row.try_get("limit_key")),
-            };
-            Ok((Pick::Job(job), false))
+        }
+        _ => Vec::new(),
+    };
+    let limits = limit_and(claim, &full, dialect, keys_at);
+    let q = queue.and("$3");
+    let limited = if fold {
+        format!(
+            "EXISTS (SELECT 1 FROM rustango_jobs WHERE locked_at IS NULL \
+             AND run_at <= $2{q}{skipped} AND limit_key IS NOT NULL)"
+        )
+    } else {
+        "FALSE".to_owned()
+    };
+    // Always one row: the claimed one or NULLs, with the limited flag.
+    let sql = format!(
+        "WITH next AS (
+             SELECT id FROM rustango_jobs
+              WHERE locked_at IS NULL AND run_at <= $2{q}{skipped}{limits}
+              ORDER BY run_at, id
+              FOR UPDATE SKIP LOCKED
+              LIMIT 1
+         ), done AS (
+             UPDATE rustango_jobs
+                SET locked_at = {db_now}, locked_by = $1, attempt = attempt + 1
+              WHERE id IN (SELECT id FROM next)
+             RETURNING {cols}
+         )
+         SELECT done.*, {limited} AS limited_due
+           FROM (SELECT 1) AS one LEFT JOIN done ON TRUE",
+    );
+    let mut pick = crate::sql::audited::query(sql).bind(worker_id).bind(now);
+    if let Some(name) = queue.name() {
+        pick = pick.bind(name);
+    }
+    for name in skip.names() {
+        pick = pick.bind(name);
+    }
+    for (key, running) in &full {
+        pick = pick.bind(key).bind(running);
+    }
+    let row = match &mut tx {
+        Some(tx) => pick.fetch_one(&mut **tx).await?,
+        None => pick.fetch_one(pg).await?,
+    };
+    if let Some(tx) = tx {
+        tx.commit().await?;
+    }
+    let limited_due: bool = row.try_get("limited_due")?;
+    let Some(id) = row.try_get::<Option<i64>, _>("id")? else {
+        return Ok((Pick::Empty, limited_due));
+    };
+    let job = PickedJob {
+        id,
+        name: row.try_get("name")?,
+        payload: row.try_get("payload")?,
+        attempt: row.try_get("attempt")?,
+        max_attempts: row.try_get("max_attempts")?,
+        created_at: decode_created_at(row.try_get("created_at")),
+        context: TaskContext::from_stored(if with_context {
+            decode_context(row.try_get("context"))
+        } else {
+            None
+        }),
+        limited: has_limit(row.try_get("limit_key")),
+    };
+    Ok((Pick::Job(job), limited_due))
+}
+
+/// [`pick_one`] on MySQL.
+#[cfg(feature = "mysql")]
+async fn pick_mysql(my: &crate::sql::MySqlPool, p: Pickup<'_>) -> Result<(Pick, bool), sqlx::Error> {
+    use crate::core::task_context::TaskContext;
+    use sqlx::Row as _;
+    let Pickup {
+        worker_id,
+        now,
+        db_now,
+        with_context,
+        queue,
+        skip,
+        skipped,
+        keys_at,
+        cluster,
+        claim,
+        cols,
+        fold,
+        dialect,
+    } = p;
+    // MySQL has no `UPDATE … RETURNING`, so do it in three
+    // steps inside one transaction: reserve an id with
+    // `FOR UPDATE SKIP LOCKED`, update it, then read the row.
+    // The claim is the worker's own: it never joins a caller's block.
+    // READ COMMITTED takes no gap locks, so a claim never holds up
+    // a dispatch's insert. `SET TRANSACTION` covers this one only.
+    let mut tx = my
+        .begin_with("SET TRANSACTION ISOLATION LEVEL READ COMMITTED; START TRANSACTION")
+        .await?;
+    let full = match cluster {
+        Some(cluster) => match read_gate!(&mut *tx, Some(GATE_LOCK_SQL), cluster) {
+            GateRead::Open(full) => full,
+            GateRead::Busy => return Ok((Pick::Busy, false)),
+            GateRead::Full => return Ok((Pick::Full, false)),
+        },
+        None => Vec::new(),
+    };
+    let limits = limit_and(claim, &full, dialect, keys_at);
+    let q = queue.and("?");
+    let limited = if fold {
+        format!(
+            "EXISTS (SELECT 1 FROM `rustango_jobs` WHERE locked_at IS NULL \
+             AND run_at <= ?{q}{skipped} AND limit_key IS NOT NULL)"
+        )
+    } else {
+        "0".to_owned()
+    };
+    // Always one row, as on PG. `LIMIT` must come before `FOR UPDATE
+    // SKIP LOCKED`: MySQL rejects the other order (1064).
+    let pick = format!(
+        "SELECT nxt.id, {limited} AS limited_due
+           FROM (SELECT 1 AS one) AS one
+           LEFT JOIN (
+             SELECT id FROM `rustango_jobs`
+              WHERE locked_at IS NULL AND run_at <= ?{q}{skipped}{limits}
+              ORDER BY run_at, id
+              LIMIT 1
+              FOR UPDATE SKIP LOCKED
+           ) AS nxt ON TRUE",
+    );
+    let mut pick = crate::sql::audited::query_as(pick);
+    // The flag's binds come first in the text.
+    let rounds = if fold { 2 } else { 1 };
+    for _ in 0..rounds {
+        pick = pick.bind(now);
+        if let Some(name) = queue.name() {
+            pick = pick.bind(name);
+        }
+        for name in skip.names() {
+            pick = pick.bind(name);
         }
     }
+    for (key, running) in &full {
+        pick = pick.bind(key).bind(running);
+    }
+    let (id, limited_due): (Option<i64>, i64) = pick.fetch_one(&mut *tx).await?;
+    let limited_due = limited_due != 0;
+    let Some(id) = id else {
+        tx.commit().await?;
+        return Ok((Pick::Empty, limited_due));
+    };
+    let claim = format!(
+        "UPDATE `rustango_jobs` \
+            SET locked_at = {db_now}, locked_by = ?, attempt = attempt + 1 WHERE id = ?"
+    );
+    crate::sql::audited::query(claim)
+        .bind(worker_id)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let sql = format!("SELECT {cols} FROM `rustango_jobs` WHERE id = ?");
+    let row = crate::sql::audited::query(sql)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let payload_json: sqlx::types::Json<Value> = row.try_get("payload")?;
+    let context: Option<sqlx::types::Json<Value>> = if with_context {
+        decode_context(row.try_get("context"))
+    } else {
+        None
+    };
+    let job = PickedJob {
+        id: row.try_get("id")?,
+        name: row.try_get("name")?,
+        payload: payload_json.0,
+        attempt: row.try_get("attempt")?,
+        max_attempts: row.try_get("max_attempts")?,
+        created_at: decode_created_at(row.try_get("created_at")),
+        context: TaskContext::from_stored(context.map(|c| c.0)),
+        limited: has_limit(row.try_get("limit_key")),
+    };
+    Ok((Pick::Job(job), limited_due))
+}
+
+/// [`pick_one`] on SQLite.
+#[cfg(feature = "sqlite")]
+async fn pick_sqlite(sq: &crate::sql::SqlitePool, p: Pickup<'_>) -> Result<(Pick, bool), sqlx::Error> {
+    use crate::core::task_context::TaskContext;
+    use sqlx::Row as _;
+    let Pickup {
+        worker_id,
+        now,
+        db_now,
+        with_context,
+        queue,
+        skip,
+        skipped,
+        keys_at,
+        cluster,
+        claim,
+        cols,
+        fold,
+        dialect,
+    } = p;
+    // sqlx's `begin()` is a deferred `BEGIN`, so no lock yet; the
+    // single `UPDATE … RETURNING` takes the write lock, and SQLite
+    // serializes writers, so the pickup is exclusive. A gated claim
+    // counts first, so it takes the write lock at `BEGIN IMMEDIATE`.
+    // The claim is the worker's own: it never joins a caller's block.
+    let tx = match cluster {
+        Some(_) => sq.begin_with("BEGIN IMMEDIATE").await,
+        None => sq.begin().await,
+    };
+    let mut tx = match tx {
+        Err(e) if lock_busy(&e) => return Ok((Pick::Busy, false)),
+        tx => tx?,
+    };
+    let full = match cluster {
+        Some(cluster) => match read_gate!(&mut *tx, None::<&str>, cluster) {
+            GateRead::Open(full) => full,
+            GateRead::Busy => return Ok((Pick::Busy, false)),
+            GateRead::Full => return Ok((Pick::Full, false)),
+        },
+        None => Vec::new(),
+    };
+    // One statement under the one writer: a free claim takes a
+    // limited row with room too, counted as it claims, so SQLite
+    // never needs the gate's second pass.
+    let limits = if fold {
+        " AND (j.limit_key IS NULL OR j.limit_max > (SELECT COUNT(*) FROM \
+         rustango_jobs AS seat WHERE seat.locked_at IS NOT NULL \
+         AND seat.limit_key = j.limit_key))"
+            .to_owned()
+    } else {
+        limit_and(claim, &full, dialect, keys_at)
+    };
+    // Use the canonical encoding, not `to_rfc3339()`. This
+    // string is compared against `run_at`, which has a fixed
+    // six-digit fraction. chrono's RFC3339 width varies with
+    // the value, and `+` sorts below `.`, so a due job could
+    // read as not yet due.
+    let now_str = crate::sql::encode_datetime(now);
+    let sql = format!(
+        "UPDATE rustango_jobs
+            SET locked_at = {db_now}, locked_by = ?, attempt = attempt + 1
+          WHERE id = (
+              SELECT id FROM rustango_jobs AS j
+               WHERE locked_at IS NULL AND run_at <= ?{q}{skipped}{limits}
+               ORDER BY run_at, id
+               LIMIT 1
+          )
+          RETURNING {cols}",
+        q = queue.and("?"),
+    );
+    let mut pick = crate::sql::audited::query(sql)
+        .bind(worker_id)
+        .bind(&now_str);
+    if let Some(name) = queue.name() {
+        pick = pick.bind(name);
+    }
+    for name in skip.names() {
+        pick = pick.bind(name);
+    }
+    for (key, running) in &full {
+        pick = pick.bind(key).bind(running);
+    }
+    let row = pick.fetch_optional(&mut *tx).await?;
+    tx.commit().await?;
+    let Some(row) = row else {
+        return Ok((Pick::Empty, false));
+    };
+    let payload_text: String = row.try_get("payload")?;
+    let payload: Value = serde_json::from_str(&payload_text).unwrap_or(Value::Null);
+    let context: Option<String> = if with_context {
+        decode_context(row.try_get("context"))
+    } else {
+        None
+    };
+    let job = PickedJob {
+        id: row.try_get("id")?,
+        name: row.try_get("name")?,
+        payload,
+        attempt: row.try_get("attempt")?,
+        max_attempts: row.try_get("max_attempts")?,
+        created_at: decode_created_at(row.try_get("created_at")),
+        context: TaskContext::from_stored(
+            context.and_then(|c| serde_json::from_str(&c).ok()),
+        ),
+        limited: has_limit(row.try_get("limit_key")),
+    };
+    Ok((Pick::Job(job), false))
 }
 
 /// A claimed row's `limit_key` is set; a table without the column has none.
