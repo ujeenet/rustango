@@ -1136,9 +1136,13 @@ jobs.on(&t).enqueue(&SendMail { to }, Dispatch::now().limit(limit)).await?;
   `limit_key` and `limit_max` columns, in every tenant. Without them a limited
   dispatch is refused with the fix, and workers never run a limited job
   without its limit.
-- When the gate is busy, the worker gives its slot back at once. When a limit
-  is full, the tenant waits 250 ms, then up to 5 s. A job that ends in this
-  process wakes it sooner.
+- When the gate is busy, the worker gives its slot back and tries again in
+  about 50 ms. When a limit is full, the tenant waits 250 ms, then up to 5 s.
+  A job that ends in this process wakes it sooner.
+- A limited job with room takes its turn by `run_at`, so a long line of free
+  jobs never pushes it to the back.
+- With `reclaim_stuck_after`, a seat a dead process left locked is freed in
+  every queue, also in queues this process does not run.
 - Cost: a job without a limit pays nothing extra. A limited job takes about 4
   database round trips to claim on PostgreSQL instead of 1.
 - `DatabaseJobQueue` and `InMemoryJobQueue` honour `Dispatch::limit` too.

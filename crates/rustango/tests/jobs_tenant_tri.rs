@@ -2118,6 +2118,10 @@ enum GateHeld {
 
 /// The tenant's own login may lock the gate: a schema tenant's role too.
 async fn tenant_login_locks_the_gate<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
+    // SQLite has no logins and no row locks: its claim takes the write lock.
+    if row == Row::Sqlite {
+        return;
+    }
     let a = tt.pool(Side::A).await.unwrap();
     if row == Row::PgSchema {
         let who: Vec<(String,)> =

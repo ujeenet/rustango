@@ -1174,9 +1174,13 @@ jobs.on(&t).enqueue(&SendMail { to }, Dispatch::now().limit(limit)).await?;
   crea en cada tenant, junto con las columnas `limit_key` y `limit_max`. Sin
   ellas, un envío con límite se rechaza con la solución, y los workers nunca
   ejecutan un job con límite sin su límite.
-- Si la puerta está ocupada, el worker devuelve su sitio enseguida. Si un límite
-  está lleno, el tenant espera 250 ms y luego hasta 5 s. Un job que termina en
-  este proceso lo despierta antes.
+- Si la puerta está ocupada, el worker devuelve su sitio y lo intenta de nuevo
+  en unos 50 ms. Si un límite está lleno, el tenant espera 250 ms y luego hasta
+  5 s. Un job que termina en este proceso lo despierta antes.
+- Un job con límite que tiene sitio pasa en su turno según `run_at`. Así, una
+  fila larga de jobs libres nunca lo manda al final.
+- Con `reclaim_stuck_after`, un sitio que un proceso muerto dejó bloqueado se
+  libera en todas las colas, también en las que este proceso no ejecuta.
 - Coste: un job sin límite no paga nada extra. Un job con límite necesita unas
   4 idas y vueltas a la base de datos en PostgreSQL en vez de 1.
 - `DatabaseJobQueue` e `InMemoryJobQueue` también respetan `Dispatch::limit`.

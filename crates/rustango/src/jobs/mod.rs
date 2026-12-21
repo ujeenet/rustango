@@ -1040,8 +1040,8 @@ impl Ledger {
         let freed = self
             .live
             .get_mut(id)
-            .filter(|j| std::mem::take(&mut j.running))
-            .and_then(|j| j.limit.clone());
+            .and_then(|j| std::mem::take(&mut j.running).then(|| j.limit.clone()))
+            .flatten();
         self.stop_running(freed.as_ref());
     }
 
@@ -1437,13 +1437,14 @@ impl InMemoryJobQueue {
     #[must_use]
     pub fn with_workers(worker_count: usize) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
+        let wake = tx.clone();
         Self {
             sink: Arc::new(MemorySink {
                 tx,
                 registry: Mutex::default(),
                 pending: Arc::default(),
                 ledger: Arc::new(std::sync::Mutex::new(Ledger {
-                    wake: Some(tx.clone()),
+                    wake: Some(wake),
                     ..Ledger::default()
                 })),
             }),

@@ -1722,8 +1722,21 @@ async fn an_older_table_gets_the_queue_index(pool: &Pool) {
     } else {
         "DROP INDEX rustango_jobs_queue_idx"
     };
+    // The split pickup indexes came later and name `queue_name` too.
+    let split: &[&str] = if mysql {
+        &[]
+    } else {
+        &[
+            "DROP INDEX rustango_jobs_free_idx",
+            "DROP INDEX rustango_jobs_limit_idx",
+        ]
+    };
     let mut tx = rustango::sql::transaction_pool(pool).await.expect("tx");
-    for sql in [drop_idx, "ALTER TABLE rustango_jobs DROP COLUMN queue_name"] {
+    let drops = split
+        .iter()
+        .copied()
+        .chain([drop_idx, "ALTER TABLE rustango_jobs DROP COLUMN queue_name"]);
+    for sql in drops {
         rustango::sql::raw_execute_tx(sql, Vec::new(), &mut tx)
             .await
             .expect(sql);

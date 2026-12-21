@@ -1195,9 +1195,13 @@ jobs.on(&t).enqueue(&SendMail { to }, Dispatch::now().limit(limit)).await?;
   `migrate` legt sie in jedem Tenant an, dazu die Spalten `limit_key` und
   `limit_max`. Fehlen sie, wird ein Job mit Limit mit dem Hinweis zur Lösung
   abgelehnt, und Worker führen nie einen Job mit Limit ohne sein Limit aus.
-- Ist das Tor belegt, gibt der Worker seinen Platz sofort zurück. Ist ein Limit
-  voll, wartet der Tenant 250 ms, dann bis zu 5 s. Ein Job, der in diesem
-  Prozess endet, weckt ihn früher.
+- Ist das Tor belegt, gibt der Worker seinen Platz zurück und versucht es nach
+  etwa 50 ms wieder. Ist ein Limit voll, wartet der Tenant 250 ms, dann bis zu
+  5 s. Ein Job, der in diesem Prozess endet, weckt ihn früher.
+- Ein Job mit Limit, der Platz hat, kommt nach `run_at` dran. Eine lange Reihe
+  freier Jobs schiebt ihn also nie ans Ende.
+- Mit `reclaim_stuck_after` wird ein Platz, den ein toter Prozess gesperrt
+  ließ, in jeder Queue frei, auch in Queues, die dieser Prozess nicht ausführt.
 - Kosten: ein Job ohne Limit zahlt nichts extra. Ein Job mit Limit braucht auf
   PostgreSQL etwa 4 Datenbank-Rundreisen statt 1.
 - `DatabaseJobQueue` und `InMemoryJobQueue` beachten `Dispatch::limit` auch.
