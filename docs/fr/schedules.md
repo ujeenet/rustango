@@ -29,6 +29,7 @@ vérifié.)
 - [Fuseaux horaires et changements d'heure](#fuseaux-horaires-et-changements-dheure)
 - [Qui décide de quoi : le code et l'admin](#qui-décide-de-quoi--le-code-et-ladmin)
 - [Les pages de l'admin](#les-pages-de-ladmin)
+- [Quand a-t-elle tourné ?](#quand-a-t-elle-tourné-)
 - [Lancer maintenant](#lancer-maintenant)
 - [Exécutions manquées](#exécutions-manquées)
 - [Droits](#droits)
@@ -332,6 +333,13 @@ Ouvrez une planification pour voir la raison de son état, ses cinq prochaines e
 historique.
 
 [![Une planification : son état, les cinq prochaines exécutions, la tâche avec son payload, et l'historique](../img/schedules-detail.png)](../img/schedules-detail.png)
+
+---
+
+## Quand a-t-elle tourné ?
+
+Les dernières exécutions d'une planification ne sont décrites qu'en anglais pour
+l'instant : [When did it run?](https://github.com/ujeenet/rustango/blob/main/docs/schedules.md#when-did-it-run)
 
 ---
 

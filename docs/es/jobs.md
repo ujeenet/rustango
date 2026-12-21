@@ -38,6 +38,7 @@ cola de tareas, íntegramente en Rust.
 - [Reintentos y backoff](#reintentos-y-backoff)
 - [El contexto del trabajo: id, intento, parada](#el-contexto-del-trabajo-id-intento-parada)
 - [El handler dead-letter](#el-handler-dead-letter)
+- [Historial de ejecuciones](#historial-de-ejecuciones)
 - [La página Jobs en el admin](#la-página-jobs-en-el-admin)
 - [La cola persistente (producción)](#la-cola-persistente-producción)
 - [¿Quién inició este job?](#quién-inició-este-job)
@@ -772,6 +773,13 @@ CREATE TABLE rustango_jobs_failed (
 CREATE INDEX rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at);
 CREATE INDEX rustango_jobs_failed_job_idx ON rustango_jobs_failed (job_id);
 ```
+
+---
+
+## Historial de ejecuciones
+
+El historial de ejecuciones (cuándo se ejecutó un trabajo, cuánto tardó, cómo
+terminó) solo está descrito en inglés por ahora: [Run history](https://github.com/ujeenet/rustango/blob/main/docs/jobs.md#run-history-when-did-it-run-and-how-long).
 
 ---
 

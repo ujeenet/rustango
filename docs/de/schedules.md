@@ -29,6 +29,7 @@ nachgesehen.)
 - [Zeitzonen und Zeitumstellung](#zeitzonen-und-zeitumstellung)
 - [Wem gehört was: Code und Admin](#wem-gehört-was-code-und-admin)
 - [Die Admin-Seiten](#die-admin-seiten)
+- [Wann lief er?](#wann-lief-er)
 - [Jetzt starten](#jetzt-starten)
 - [Verpasste Läufe](#verpasste-läufe)
 - [Rechte](#rechte)
@@ -332,6 +333,13 @@ Die Liste zeigt jeden Zeitplan mit einem Zustand:
 Verlauf.
 
 [![Ein Zeitplan: sein Zustand, die nächsten fünf Läufe, der Job mit seiner Payload und der Verlauf](../img/schedules-detail.png)](../img/schedules-detail.png)
+
+---
+
+## Wann lief er?
+
+Die letzten Läufe eines Zeitplans sind zurzeit nur auf Englisch beschrieben:
+[When did it run?](https://github.com/ujeenet/rustango/blob/main/docs/schedules.md#when-did-it-run)
 
 ---
 

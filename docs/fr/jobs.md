@@ -38,6 +38,7 @@ en Rust.
 - [Nouvelles tentatives et backoff](#nouvelles-tentatives-et-backoff)
 - [Le contexte de la tâche : id, tentative, arrêt](#le-contexte-de-la-tâche--id-tentative-arrêt)
 - [Le handler dead-letter](#le-handler-dead-letter)
+- [Historique des exécutions](#historique-des-exécutions)
 - [La page Jobs dans l'admin](#la-page-jobs-dans-ladmin)
 - [La file persistante (production)](#la-file-persistante-production)
 - [Qui a lancé ce job ?](#qui-a-lancé-ce-job-)
@@ -781,6 +782,13 @@ CREATE TABLE rustango_jobs_failed (
 CREATE INDEX rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at);
 CREATE INDEX rustango_jobs_failed_job_idx ON rustango_jobs_failed (job_id);
 ```
+
+---
+
+## Historique des exécutions
+
+L'historique des exécutions (quand une tâche a tourné, combien de temps, avec quel
+résultat) n'est décrit qu'en anglais pour l'instant : [Run history](https://github.com/ujeenet/rustango/blob/main/docs/jobs.md#run-history-when-did-it-run-and-how-long).
 
 ---
 
