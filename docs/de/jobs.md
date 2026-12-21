@@ -1297,6 +1297,8 @@ sonst loggt es eine Warnung. Ein eigener Mailer gibt standardmäßig `false` zur
 - [Scheduler](manage.md) — für *zeitbasierte* wiederkehrende Arbeit in festem
   Intervall (`Scheduler::every` + `Duration`; keine Cron-Ausdrücke), im Gegensatz zu
   On-Demand-Jobs.
+- [Zeitpläne](schedules.md) — eine Zusatz-Crate: Jobs zu festen Zeiten (auch Cron und
+  Zeitzonen), ein Start pro Periode auf vielen Servern, im Admin änderbar.
 - [E-Mail](email.md) — die kanonische „mach es in einem Job"-Workload.
 - [Caching](caching.md) — der andere Weg, Request-Handler schnell zu halten.
 - [Signals](orm.md) — Fire-and-Forget-Hooks, die oft einen Job *dispatchen*.

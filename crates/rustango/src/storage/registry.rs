@@ -369,6 +369,15 @@ impl super::Storage for PresignVia {
     async fn load_stream(&self, key: &str) -> Result<super::ByteStream, super::StorageError> {
         self.store.load_stream(key).await
     }
+
+    async fn list(
+        &self,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<super::ListPage, super::StorageError> {
+        self.store.list(prefix, after, limit).await
+    }
 }
 
 impl RegistryInner {
@@ -664,6 +673,8 @@ mod tests {
         let mut got = via.load_stream("b.csv").await.unwrap();
         let chunk = futures_util::StreamExt::next(&mut got).await.unwrap();
         assert_eq!(&chunk.unwrap()[..], b"xyz");
+        let listed = via.list("", None, 10).await.unwrap();
+        assert_eq!(listed.objects.len(), 2, "list reaches the store");
         let ttl = std::time::Duration::from_secs(60);
         let get = via.presigned_get_url("a.csv", ttl).await.unwrap();
         assert!(

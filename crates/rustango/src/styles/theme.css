@@ -417,8 +417,8 @@ p.pager { display: flex; align-items: center; gap: var(--rg-s2); flex-wrap: wrap
 .audit-trail .audit-changes { margin: var(--rg-s1) 0 0; max-height: 160px; overflow: auto; font-size: var(--rg-fs-xs); }
 .audit-trail > p { padding: var(--rg-s4) var(--rg-s5); margin: 0; }
 .form-submit-row {
-  position: sticky; bottom: 0; z-index: var(--rg-z-savebar); margin: var(--rg-s4) calc(var(--rg-s6) * -1) calc(var(--rg-s7) * -1);
-  padding: var(--rg-s3) var(--rg-s6); justify-content: flex-end;
+  position: sticky; bottom: 0; z-index: var(--rg-z-savebar); margin: var(--rg-s4) calc(var(--rg-s5) * -1) calc(var(--rg-s6) * -1);
+  padding: var(--rg-s3) var(--rg-s5); justify-content: flex-end;
   background: color-mix(in srgb, var(--rg-surface) 92%, transparent); backdrop-filter: blur(8px); border-top: 1px solid var(--rg-border);
 }
 .form-submit-row .btn-primary { order: 3; }
@@ -797,9 +797,12 @@ dt:nth-last-of-type(1), dd:nth-last-of-type(1) { border-bottom: 0; }
   .fab { display: inline-flex; position: fixed; right: var(--rg-s4); bottom: var(--rg-s4); z-index: var(--rg-z-fab); border-radius: 999px; min-height: 48px; padding: 0 20px; box-shadow: var(--rg-shadow-3); }
   .list-table thead { display: none; }
   .list-table, .list-table tbody, .list-table tr, .list-table td { display: block; width: 100%; }
-  .list-table tr { position: relative; padding: var(--rg-s3) var(--rg-s3) var(--rg-s3) 44px; border-bottom: 1px solid var(--rg-border); }
+  .list-table tr { position: relative; padding: var(--rg-s3); border-bottom: 1px solid var(--rg-border); }
+  /* Room for the checkbox only when the row has one. */
+  .list-table tr:has(> td.col-check) { padding-left: 44px; }
   .list-table td { height: auto; padding: 2px 0; border: 0; white-space: normal; display: flex; gap: var(--rg-s2); text-align: left !important; }
   .list-table td[data-label]::before { content: attr(data-label); min-width: 96px; color: var(--rg-fg-subtle); font-size: var(--rg-fs-sm); }
+  .content .list-table td:first-child { padding-left: 0; }
   .list-table td.col-check { position: absolute; left: var(--rg-s3); top: var(--rg-s3); width: auto; padding: 0; }
   .list-table td.col-actions { justify-content: flex-start; padding-top: 6px; }
   .content .list-card .list-table { display: block; }

@@ -1280,6 +1280,8 @@ por defecto.
 - [Planificador](manage.md) — para trabajo recurrente *basado en el tiempo*
   a intervalo fijo (`Scheduler::every` + `Duration`; no hay expresiones cron), en
   contraste con los trabajos bajo demanda.
+- [Horarios](schedules.md) — una crate complementaria: trabajos a horas fijas (también cron y
+  zonas horarias), un inicio por periodo con muchos servidores, se cambian en el admin.
 - [Correo](email.md) — la carga de trabajo canónica del «hazlo en un trabajo».
 - [Caché](caching.md) — la otra manera de mantener rápidos los handlers de
   peticiones.

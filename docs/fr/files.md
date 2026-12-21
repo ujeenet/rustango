@@ -96,6 +96,41 @@ Sans URL de base, `url()` renvoie `None`. Servez alors le dossier avec
 diffusez les octets par votre propre handler ([Gros fichiers](#gros-fichiers--les-diffuser-en-flux)).
 `LocalStorage` protège aussi contre la traversée de chemin dans les clés.
 
+**Lister les fichiers.** `list(prefix, after, limit)` donne une *page* : jusqu'à
+`limit` fichiers (de 1 à 1000) dont la clé commence par `prefix`, dans l'ordre
+des clés. Une page, c'est comme une page d'annuaire : `next` dit où commence la
+suivante. Renvoyez-le comme `after` ; `None` veut dire que c'était la dernière.
+
+```rust
+// Every file under "invoices/2026/", 100 at a time.
+let mut after: Option<String> = None;
+loop {
+    let page = store.list("invoices/2026/", after.as_deref(), 100).await?;
+    for obj in &page.objects {
+        println!("{} {} bytes, changed {:?}", obj.key, obj.meta.size, obj.meta.last_modified);
+    }
+    match page.next {
+        Some(next) => after = Some(next),
+        None => break,
+    }
+}
+```
+
+Tous les backends intégrés savent lister : `LocalStorage`, `InMemoryStorage`,
+`S3Storage` (il faut `s3:ListBucket`) et `AzureBlobStorage`. Un backend écrit par
+vous renvoie une erreur (« this backend cannot list objects ») tant que vous
+n'ajoutez pas `list`. Traitez `next` comme un texte opaque : chaque backend écrit
+le sien ; ne le passez donc qu'au même backend, avec le même préfixe, qui l'a donné. Un préfixe qui sortirait de la racine, comme `../`, est refusé avec
+`InvalidPath`. `LocalStorage` parcourt le dossier nommé par le préfixe à chaque
+page : gardez les très gros dossiers sur S3 ou Azure.
+
+Chaque fichier listé, et `metadata(key)`, a un `ObjectMeta` : `size`,
+`content_type`, `etag` (une marque de version qui change avec le fichier),
+`last_modified` et `metadata`, les paires nom-valeur propres au fichier (S3
+`x-amz-meta-*`, Azure `x-ms-meta-*`, noms en minuscules). Les disques local et
+mémoire n'ont ni `etag` ni `metadata` ; une liste S3 n'a ni type ni métadonnées,
+appelez donc `metadata(key)` si vous en avez besoin.
+
 ---
 
 ## Étape 3 — Accepter un téléversement
@@ -461,12 +496,101 @@ let storage: BoxedStorage = Arc::new(AzureBlobStorage::new(cfg)?);
 Avec une identité managée, une identité de charge de travail ou un secret client à la place de la clé du compte, les appels utilisent des jetons Bearer Entra ID et les URL présignées sont des SAS de délégation d'utilisateur, signées avec une clé de `Get User Delegation Key`. Cela fonctionne avec l'accès par clé partagée désactivé. Jetons et clés sont mis en cache jusqu'à peu avant leur expiration ; un 401 récupère un nouveau jeton et réessaie une fois (pas pour un corps en flux). L'identité a besoin de `Storage Blob Data Contributor` et `Storage Blob Delegator`. `AzureConfig::token_url` remplace l'URL de métadonnées ou de connexion.
 
 ```rust
-use rustango::storage::azure::{AzureConfig, AzureIdentity};
+use rustango::azure::AzureIdentity;
+use rustango::storage::azure::AzureConfig;
 
 // No account key: a managed identity. Also `AzureIdentity::workload_identity_from_env()?`
-// and `AzureIdentity::ClientSecret { tenant_id, client_id, client_secret }`.
+// and `AzureIdentity::client_secret(tenant_id, client_id, secret)`.
 let cfg = AzureConfig::entra("myaccount", AzureIdentity::managed_identity(), "uploads");
 ```
+
+Une *SAS* (signature d'accès partagé) est un texte signé qui donne certains
+droits (lire, écrire, lister) jusqu'à une date. Comme un pass d'un jour au lieu
+de la clé de la maison. `AzureConfig::sas` signe chaque appel avec :
+
+```rust
+// The token from the portal's "Shared access signature" page, with or without `?`.
+let sas = std::env::var("AZURE_STORAGE_SAS")?;
+let cfg = AzureConfig::sas("https://myaccount.blob.core.windows.net", sas, "uploads");
+```
+
+- L'URL doit commencer par `https://` : le jeton voyage dans chaque URL de
+  requête. `AzureBlobStorage::new` refuse le reste, ainsi qu'une SAS avec une
+  identité ou un credential.
+- `Debug` affiche `<redacted>` à la place du jeton, et aucun texte d'erreur ne
+  contient une URL de requête.
+- `presigned_get_url` et `presigned_put_url` renvoient `None` : une URL
+  présignée donnerait toute votre SAS au navigateur. Utilisez une clé de compte
+  ou une identité pour les téléversements directs.
+- Quand la SAS expire, les appels échouent en `403`. Mettez-en une nouvelle et
+  recréez le stockage.
+
+### Se connecter à Azure : `AzureCredential`
+
+Un *jeton d'accès* est un mot de passe de courte durée qu'Azure donne à votre
+app. Votre app le montre à un service Azure (Blob Storage, Key Vault) à chaque
+appel. `AzureCredential` (feature `azure-identity`, que `storage-azure` active)
+obtient ces jetons pour vous et les garde jusqu'à peu avant leur fin. Pensez à
+un trousseau : un trousseau, une clé par porte.
+
+```rust
+use rustango::azure::{AzureCredential, AzureIdentity};
+
+// On AKS this is workload identity; anywhere else, the managed identity.
+let cred = AzureCredential::new(AzureIdentity::from_env()?)?;
+
+// A *scope* names the service the token is for.
+let token = cred.token("https://vault.azure.net/.default").await?;
+let header = format!("Bearer {}", token.secret());
+
+// Storage can use the same credential, so both share its tokens.
+let cfg = AzureConfig::with_credential("myaccount", cred.clone(), "uploads");
+```
+
+Qui se connecte (`AzureIdentity`) :
+
+| Identité | Quand |
+|---|---|
+| `managed_identity()`, `user_assigned(client_id)` | App Service, une VM, Container Apps. La plateforme donne une identité à l'app ; aucun secret à garder. `managed_identity()` est celle attribuée par le système. |
+| `workload_identity(tenant_id, client_id, file)` | AKS. `workload_identity_from_env()` lit `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` et `AZURE_FEDERATED_TOKEN_FILE`. |
+| `client_secret(tenant_id, client_id, secret)` | Une inscription d'app avec un secret, pour un serveur hors d'Azure. |
+
+`AzureIdentity::from_env()` prend l'identité de charge de travail quand
+`AZURE_FEDERATED_TOKEN_FILE` est définie, et l'identité managée sinon.
+
+Comportement :
+
+- Un jeton par scope. Les clones les partagent. Dix appelants qui ont besoin
+  d'un nouveau jeton en même temps envoient une seule requête et partagent sa
+  réponse, une erreur aussi.
+- Un jeton est renouvelé 300 secondes avant sa fin, ou après neuf dixièmes de
+  sa vie si cela vient avant. Si le renouvellement échoue, l'ancien jeton sert
+  jusqu'à sa vraie fin.
+- Quand un service répond 401, appelez `cred.refused(scope, &token).await`. Le
+  prochain `token()` en obtient un nouveau. Si un autre appelant a déjà obtenu
+  un jeton plus récent, celui-ci est gardé.
+- Il a son propre client HTTP : pas de redirections, 30 secondes au plus par
+  requête. Une identité managée ne passe jamais par un proxy : son jeton arrive
+  en HTTP simple depuis la machine locale, et un proxy pourrait le lire.
+- `Debug` ne montre jamais un jeton ni un secret. Seul `token.secret()` le lit.
+
+Options :
+
+| Option | Ce qu'elle fait |
+|---|---|
+| `.token_url(url)` | Demander les jetons à cette URL : un cloud souverain, ou un faux serveur dans les tests. |
+| `.with_http(client)` (trait `rustango::http::reqwest::WithHttp`) | Votre propre client `reqwest`, pour un certificat racine privé. Coupez les redirections, et le proxy aussi pour une identité managée. |
+| `AZURE_AUTHORITY_HOST` | L'hôte de connexion d'un autre cloud, comme `https://login.microsoftonline.us`. |
+| `IDENTITY_ENDPOINT`, `IDENTITY_HEADER` | Définies par App Service ; lues toutes seules. |
+
+Erreurs (`AzureAuthError`). Aucune ne contient un secret, un jeton ou le corps
+de la réponse :
+
+| Erreur | Sens |
+|---|---|
+| `NotConfigured(why)` | Un réglage manque ou est faux : une variable non définie, un id de tenant qui n'est ni un GUID ni un domaine, un fichier de jeton illisible, un scope vide, ou une URL de connexion sans `https` (un secret client ou une identité de charge de travail y envoie un secret). |
+| `Rejected { status, code }` | Le service de jetons a dit non, par exemple `400` avec `code: Some("invalid_client")`. Vérifiez l'identité et ses droits. |
+| `Unavailable(why)` | Le service de jetons était injoignable, occupé (429 ou 5xx) ou n'a pas envoyé de jeton. Réessayez plus tard. |
 
 Différences avec S3 qu'un téléversement direct doit respecter :
 

@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+readme = "README.md"
 description = "Interval and cron schedules for rustango jobs, kept in the database."
 publish = false
 
@@ -38,7 +39,13 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+axum = { workspace = true }
 rustango = { path = "../rustango", version = "0.97.2", default-features = false, features = ["testkit"] }
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 tempfile = "3"
 tower = { workspace = true, features = ["util"] }
+
+# `docs/schedules.md` quotes it. Add a database feature to run it.
+[[example]]
+name = "app"
+required-features = ["admin-staff"]

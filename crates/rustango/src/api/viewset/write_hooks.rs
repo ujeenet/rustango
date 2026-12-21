@@ -29,7 +29,15 @@ const DEFAULT_HOOK_TIMEOUT: Duration = Duration::from_secs(10);
 /// Each method does nothing until you write it. An `Err` undoes the whole
 /// write. Keep slow network calls out: a hook holds the row's lock.
 ///
-/// ```ignore
+/// ```no_run
+/// # use rustango::api::viewset::{HookError, WriteCtx, WriteHooks};
+/// # #[derive(rustango::Model)] #[rustango(table = "post")]
+/// # pub struct Post {
+/// #     #[rustango(primary_key)] pub id: rustango::sql::Auto<i64>,
+/// #     #[rustango(max_length = 80)] pub title: String,
+/// #     #[rustango(max_length = 80)] pub slug: String,
+/// # }
+/// # fn slugify(s: &str) -> String { s.to_lowercase().replace(' ', "-") }
 /// struct PostHooks;
 ///
 /// impl WriteHooks for PostHooks {

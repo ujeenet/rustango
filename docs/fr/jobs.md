@@ -1293,6 +1293,8 @@ renvoie `false` par défaut.
 - [Planificateur](manage.md) — pour le travail récurrent *basé sur le temps*
   à intervalle fixe (`Scheduler::every` + `Duration` ; pas d'expressions cron), par
   opposition aux tâches à la demande.
+- [Planifications](schedules.md) — une crate complémentaire : des tâches à heures fixes (cron et
+  fuseaux horaires aussi), un départ par période sur plusieurs serveurs, modifiables dans l'admin.
 - [E-mail](email.md) — la charge de travail canonique du « faites-le dans une
   tâche ».
 - [Mise en cache](caching.md) — l'autre manière de garder les handlers de

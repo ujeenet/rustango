@@ -90,14 +90,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 
 use super::transport::{
-    canonical_header_value, send_error, status_error, stream_body, Http, Parts, Split,
-    MAX_PRESIGN_SECS,
+    body_error, canonical_header_value, meta_headers, quoted_etag, send_error, status_error,
+    stream_body, with_version, xml_blocks, xml_text, Http, Parts, Split, MAX_PRESIGN_SECS,
 };
 #[cfg(test)]
 use super::transport::{upload_timeout, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT};
 use super::{
-    already_exists, check_declared_len, validate_key, ByteStream, ObjectMeta, PutConditions,
-    Storage, StorageError,
+    already_exists, check_declared_len, list_limit, validate_key, validate_prefix, ByteStream,
+    ListPage, ListedObject, ObjectMeta, PutConditions, Storage, StorageError,
 };
 use super::{encode_key, encode_query};
 
@@ -535,7 +535,7 @@ impl S3Storage {
                 req = req.body(stream_body(framed, sent));
             }
         }
-        req.send().await.map_err(|e| send_error(&e))
+        req.send().await.map_err(send_error)
     }
 
     /// One streamed PUT. `signed` chunk-signs the body instead of
@@ -802,10 +802,7 @@ impl S3Storage {
             )
             .await?;
         let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| StorageError::Io(format!("read body: {e}")))?;
+        let text = resp.text().await.map_err(body_error)?;
         if status.is_success() {
             return Ok(Some(text));
         }
@@ -991,12 +988,7 @@ impl Storage for S3Storage {
     }
 
     async fn load(&self, key: &str) -> Result<Vec<u8>, StorageError> {
-        let bytes = self
-            .get(key)
-            .await?
-            .bytes()
-            .await
-            .map_err(|e| StorageError::Io(format!("read body: {e}")))?;
+        let bytes = self.get(key).await?.bytes().await.map_err(body_error)?;
         // Reuses the buffer when the body is uniquely owned.
         Ok(Vec::from(bytes))
     }
@@ -1087,10 +1079,66 @@ impl Storage for S3Storage {
         let size = header(reqwest::header::CONTENT_LENGTH)
             .and_then(|v| v.trim().parse::<u64>().ok())
             .ok_or_else(|| StorageError::Io(format!("S3 HEAD {key}: no Content-Length")))?;
-        Ok(Some(ObjectMeta::new(
-            size,
-            header(reqwest::header::CONTENT_TYPE),
-        )))
+        let meta = ObjectMeta::new(size, header(reqwest::header::CONTENT_TYPE))
+            .metadata(meta_headers(resp.headers(), "x-amz-meta-"));
+        Ok(Some(with_version(meta, resp.headers())))
+    }
+
+    /// ListObjectsV2; `next` is S3's continuation token. Needs `s3:ListBucket`.
+    async fn list(
+        &self,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<ListPage, StorageError> {
+        validate_prefix(prefix)?;
+        let max = list_limit(limit).to_string();
+        let mut query = vec![("list-type", "2"), ("prefix", prefix), ("max-keys", &max)];
+        if let Some(token) = after {
+            query.push(("continuation-token", token));
+        }
+        let resp = self
+            .send_signed(
+                "GET",
+                &self.bucket_path(),
+                &query,
+                Body::Bytes(b""),
+                &PutConditions::new(),
+            )
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await.map_err(body_error)?;
+        if !status.is_success() {
+            let code = xml_text(&text, "Code").unwrap_or_default();
+            return Err(status_error(
+                status,
+                format!("S3 list {prefix:?} -> {status}: {code}"),
+            ));
+        }
+        let mut objects = Vec::new();
+        for item in xml_blocks(&text, "Contents") {
+            let bad =
+                || StorageError::Io(format!("S3 list {prefix:?}: an entry has no Key or Size"));
+            let key = xml_text(item, "Key").ok_or_else(bad)?;
+            let size = xml_text(item, "Size")
+                .and_then(|v| v.trim().parse().ok())
+                .ok_or_else(bad)?;
+            let mut meta = ObjectMeta::new(size, None);
+            meta.etag = xml_text(item, "ETag").map(|e| quoted_etag(&e));
+            meta.last_modified = xml_text(item, "LastModified")
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
+                .map(Into::into);
+            objects.push(ListedObject::new(key, meta));
+        }
+        let next = if xml_text(&text, "IsTruncated").as_deref() == Some("true") {
+            // A cut-off page without a token would end the listing early.
+            Some(xml_text(&text, "NextContinuationToken").ok_or_else(|| {
+                StorageError::Io(format!("S3 list {prefix:?}: more objects but no token"))
+            })?)
+        } else {
+            None
+        };
+        Ok(ListPage::new(objects, next))
     }
 }
 
@@ -1120,20 +1168,6 @@ impl Drop for AbortOnDrop {
             });
         }
     }
-}
-
-/// The text of the first `<tag>` in `xml`, unescaped.
-fn xml_text(xml: &str, tag: &str) -> Option<String> {
-    let start = xml.find(&format!("<{tag}>"))? + tag.len() + 2;
-    let end = start + xml[start..].find(&format!("</{tag}>"))?;
-    Some(
-        xml[start..end]
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&amp;", "&"),
-    )
 }
 
 fn xml_escape(s: &str) -> String {
@@ -2325,6 +2359,79 @@ mod tests {
             b"<CompleteMultipartUploadResult><ETag>\"x-5\"</ETag></CompleteMultipartUploadResult>"
                 .to_vec(),
         )
+    }
+
+    /// Two pages: the token of the first is sent for the second.
+    #[tokio::test]
+    async fn list_pages_with_the_continuation_token() {
+        let page = |keys: &[&str], token: Option<&str>| {
+            let items: String = keys
+                .iter()
+                .map(|k| {
+                    format!(
+                        "<Contents><Key>{}</Key><LastModified>2030-01-02T03:04:05.000Z</LastModified>\
+                         <ETag>&quot;e-{k}&quot;</ETag><Size>7</Size></Contents>",
+                        xml_escape(k)
+                    )
+                })
+                .collect();
+            let tail = token.map_or("<IsTruncated>false</IsTruncated>".to_owned(), |t| {
+                format!("<IsTruncated>true</IsTruncated><NextContinuationToken>{t}</NextContinuationToken>")
+            });
+            format!("<ListBucketResult>{items}{tail}</ListBucketResult>").into_bytes()
+        };
+        let (ep, log) = serve_many(
+            move |head: &str| {
+                if head.contains("continuation-token=tok%2B1") {
+                    (200, String::new(), page(&["docs/b&c.txt"], None))
+                } else {
+                    (200, String::new(), page(&["docs/a.txt"], Some("tok+1")))
+                }
+            },
+            None,
+        )
+        .await;
+        let s = mock_storage(ep);
+        let first = s.list("docs/", None, 1).await.unwrap();
+        assert_eq!(first.objects.len(), 1);
+        let a = &first.objects[0];
+        assert_eq!((a.key.as_str(), a.meta.size), ("docs/a.txt", 7));
+        assert_eq!(a.meta.etag.as_deref(), Some("\"e-docs/a.txt\""));
+        assert_eq!(
+            a.meta.last_modified.map(|t| t.to_rfc3339()).as_deref(),
+            Some("2030-01-02T03:04:05+00:00")
+        );
+        assert_eq!(first.next.as_deref(), Some("tok+1"));
+        let second = s.list("docs/", first.next.as_deref(), 1).await.unwrap();
+        assert_eq!(second.objects[0].key, "docs/b&c.txt");
+        assert_eq!(second.next, None);
+        let lines: Vec<_> = served(&log).iter().map(request_line).collect();
+        assert_eq!(
+            lines,
+            [
+                "GET /examplebucket?list-type=2&max-keys=1&prefix=docs%2F HTTP/1.1",
+                "GET /examplebucket?continuation-token=tok%2B1&list-type=2&max-keys=1&prefix=docs%2F HTTP/1.1",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_list_without_a_token_is_an_error() {
+        let xml = b"<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>".to_vec();
+        let (ep, _log) = serve_many(move |_: &str| (200, String::new(), xml.clone()), None).await;
+        assert!(mock_storage(ep).list("", None, 10).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn head_reports_etag_date_and_own_metadata() {
+        let extra = "etag: \"abc\"\r\nlast-modified: Wed, 21 Oct 2015 07:28:00 GMT\r\n\
+                     x-amz-meta-owner: ann\r\n"
+            .to_owned();
+        let (ep, _log) = serve_many(move |_: &str| (200, extra.clone(), Vec::new()), None).await;
+        let meta = mock_storage(ep).metadata("k").await.unwrap().unwrap();
+        assert_eq!(meta.etag.as_deref(), Some("\"abc\""));
+        assert_eq!(meta.last_modified.unwrap().timestamp(), 1_445_412_480);
+        assert_eq!(meta.metadata.get("owner").map(String::as_str), Some("ann"));
     }
 
     fn multipart_storage(ep: String, split: Split) -> S3Storage {

@@ -12,6 +12,7 @@ waffles, in the way if you don't.
 | Crate | What it gives you | Version | Works with rustango |
 |---|---|---|---|
 | [`rustango-oidc-provider`](https://crates.io/crates/rustango-oidc-provider) | "Sign in with *Your App*": other apps use your app's accounts | 0.1 | 0.97 |
+| [`rustango-schedules`](https://crates.io/crates/rustango-schedules) | Jobs at set times, kept in the database, with admin pages to see and change them | 0.1 | 0.98 |
 | [`rustango-cms`](https://crates.io/crates/rustango-cms) | A page editor for content sites: page tree, live preview, headless API | 0.5 | 0.69 |
 
 **Check the last column first.** An add-on must be built for the rustango version your app uses. If the versions differ,
@@ -36,6 +37,19 @@ Pick the same database as your app: `postgres`, `mysql` or `sqlite`. Then follow
 
 **Do you want the other direction**, your users signing in *with* Google or Microsoft? You need no add-on: see
 [Single sign-on](sso.md).
+
+## rustango-schedules
+
+**Use it when** a job must run again and again: a report every morning, a clean-up every 15 minutes. Your code says which
+jobs may run. People change the times in the admin, without a new release. Each run starts once, also with ten servers.
+
+```toml
+[dependencies]
+rustango-schedules = { version = "0.1", features = ["postgres", "admin-staff"] }
+```
+
+Follow the guide: [Schedules](schedules.md). **Do you need a job only once**, now or tomorrow? You need no add-on: see
+[Background jobs](jobs.md).
 
 ## rustango-cms
 

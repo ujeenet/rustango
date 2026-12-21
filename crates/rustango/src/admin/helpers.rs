@@ -251,6 +251,8 @@ pub(crate) fn sidebar_context(
                 .map(|e| {
                     serde_json::json!({
                         "name": e.schema.name,
+                        // As the home page names it.
+                        "label": e.schema.display_label_plural(),
                         "table": e.schema.table,
                         "active": active_table == Some(e.schema.table),
                     })

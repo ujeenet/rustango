@@ -129,6 +129,7 @@ impl Settings {
         feat!("storage");
         feat!("storage-s3");
         feat!("storage-azure");
+        feat!("azure-identity");
         feat!("scheduler");
         feat!("secrets");
         feat!("totp");
