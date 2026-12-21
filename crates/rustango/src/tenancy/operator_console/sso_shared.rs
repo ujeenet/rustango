@@ -190,7 +190,8 @@ impl SharedSsoForm {
         }
         let claims = match self.required_claims.trim() {
             "" => serde_json::json!({}),
-            s => serde_json::from_str(s).map_err(|e| format!("required claims: {e}"))?,
+            s => crate::text::json::parse_max(s, 64 * 1024)
+                .map_err(|e| format!("required claims: {e}"))?,
         };
         crate::auth::sso::policy::RequiredClaims::parse(&claims).map_err(|e| e.to_string())?;
         let max = crate::auth::sso::policy::MAX_DEACTIVATE_DAYS;

@@ -313,8 +313,7 @@ pub(crate) fn encrypt_with(
     aad: &[u8],
 ) -> Result<String, AeadError> {
     let cipher = AeadKey::new(secret)?.cipher();
-    let mut nonce = [0u8; NONCE_LEN];
-    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce);
+    let nonce: [u8; NONCE_LEN] = rand::random();
     let ciphertext = cipher
         .encrypt(
             &XNonce::from(nonce),

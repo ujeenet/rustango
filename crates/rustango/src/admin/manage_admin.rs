@@ -117,7 +117,7 @@ pub async fn create_admin_cmd<W: Write + Send>(
     let (plain, generated) = if generate {
         // A 20-char password from the local generator. The bare admin
         // compiles without `tenancy`, so it cannot use that one.
-        let plain = generate_password(20);
+        let plain = generate_password();
         (plain, true)
     } else {
         // Same reader and validators as the tenancy verbs (#2589).
@@ -200,11 +200,12 @@ pub async fn create_admin_cmd<W: Write + Send>(
     Ok(())
 }
 
-/// Small password generator: `n` chars of URL-safe base64. Local, so
-/// the bare admin compiles without `tenancy`.
-fn generate_password(n: usize) -> String {
-    let mut s = crate::crypto::random::token_b64url(n);
-    s.truncate(n);
+/// A random password: 20 chars of URL-safe base64. Local, so the bare
+/// admin compiles without `tenancy`.
+fn generate_password() -> String {
+    const LEN: usize = 20;
+    let mut s = crate::crypto::random::token_b64url(LEN);
+    s.truncate(LEN);
     s
 }
 
@@ -412,7 +413,7 @@ fn new_password(verb: &str, parsed: &Parsed) -> Result<(String, bool), MigrateEr
                 "{verb}: --generate and --password are mutually exclusive"
             )));
         }
-        return Ok((generate_password(20), true));
+        return Ok((generate_password(), true));
     }
     let input = PasswordInput::from_flags(password, stdin).map_err(|e| password_error(verb, e))?;
     manage_interactive::read_new_password(input, parsed.has("--skip-validation"), "New password: ")

@@ -89,9 +89,15 @@ impl Signer {
     /// invalidates every signature already issued.
     #[must_use]
     pub fn new(secret: impl Into<Vec<u8>>) -> Self {
+        Self::for_purpose(secret, "django.core.signing.Signer")
+    }
+
+    /// A signer for one kind of token. `purpose` is a public label that
+    /// separates keys, not a secret and not a random salt.
+    pub(crate) fn for_purpose(secret: impl Into<Vec<u8>>, purpose: &'static str) -> Self {
         Self {
             secret: secret.into(),
-            salt: b"django.core.signing.Signer".to_vec(),
+            salt: purpose.into(),
             sep: ':',
         }
     }
@@ -168,7 +174,7 @@ impl TimestampSigner {
     #[must_use]
     pub fn new(secret: impl Into<Vec<u8>>) -> Self {
         Self {
-            inner: Signer::new(secret).with_salt("django.core.signing.TimestampSigner"),
+            inner: Signer::for_purpose(secret, "django.core.signing.TimestampSigner"),
         }
     }
 

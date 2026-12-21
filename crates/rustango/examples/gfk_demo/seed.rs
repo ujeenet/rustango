@@ -27,9 +27,9 @@ pub async fn run(pool: &Pool) -> Result<(), Box<dyn std::error::Error>> {
             }
         };
         let mut admin =
-            AdminUser::new_with_password(username.clone(), &password, /* superuser */ true)?;
+            AdminUser::new_with_password(username, &password, /* superuser */ true)?;
         admin.save(pool).await?;
-        println!("→ seed: admin user created: {username} / {shown}");
+        println!("→ seed: admin user created, password: {shown}");
     }
 
     // Skip the rest if we've already populated.

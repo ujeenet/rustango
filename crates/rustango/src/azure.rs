@@ -246,15 +246,22 @@ impl AzureCredential {
                     .map(|c| format!("&client_id={}", url_encode(c)))
                     .unwrap_or_default();
                 let res = url_encode(resource);
-                if let Some((url, header)) = &s.app_service {
-                    let url = s.token_url.as_deref().unwrap_or(url);
-                    let url = format!("{url}?api-version=2019-08-01&resource={res}{cid}");
-                    self.http.get(url).header("x-identity-header", header)
-                } else {
-                    let url = s.token_url.as_deref().unwrap_or(IMDS_URL);
-                    let url = format!("{url}?api-version=2018-02-01&resource={res}{cid}");
-                    self.http.get(url).header("metadata", "true")
+                let (default, version, header) = match &s.app_service {
+                    Some((url, secret)) => (
+                        url.as_str(),
+                        "2019-08-01",
+                        ("x-identity-header", secret.as_str()),
+                    ),
+                    None => (IMDS_URL, "2018-02-01", ("metadata", "true")),
+                };
+                let url = s.token_url.as_deref().unwrap_or(default);
+                if !is_safe_metadata_url(url) {
+                    return Err(AzureAuthError::NotConfigured(
+                        "the managed identity URL must be https, or http on this machine".into(),
+                    ));
                 }
+                let url = format!("{url}?api-version={version}&resource={res}{cid}");
+                self.http.get(url).header(header.0, header.1)
             }
             AzureIdentity::ClientSecret {
                 tenant_id,
@@ -366,21 +373,30 @@ impl AzureCredential {
 
 /// `https`, or `http` to a loopback host.
 fn is_safe_login_url(url: &str) -> bool {
-    if url.starts_with("https://") {
-        return true;
-    }
-    let Some(rest) = url.strip_prefix("http://") else {
-        return false;
-    };
+    url.starts_with("https://")
+        || plain_http_host(url).is_some_and(|h| matches!(h, "127.0.0.1" | "[::1]" | "localhost"))
+}
+
+/// Also plain `http` to a link-local address, which never leaves the machine's
+/// network link: Azure's metadata service has no `https`.
+fn is_safe_metadata_url(url: &str) -> bool {
+    is_safe_login_url(url)
+        || plain_http_host(url)
+            .and_then(|h| h.parse::<std::net::Ipv4Addr>().ok())
+            .is_some_and(|ip| ip.is_link_local())
+}
+
+/// The host of an `http://` URL, without its port.
+fn plain_http_host(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("http://")?;
     let host = rest.split('/').next().unwrap_or_default();
-    let host = host.rsplit_once(':').map_or(host, |(h, port)| {
+    Some(host.rsplit_once(':').map_or(host, |(h, port)| {
         if port.bytes().all(|b| b.is_ascii_digit()) {
             h
         } else {
             host
         }
-    });
-    matches!(host, "127.0.0.1" | "[::1]" | "localhost")
+    }))
 }
 
 /// The token client: no redirects, a short limit, and no proxy when the

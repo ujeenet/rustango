@@ -130,6 +130,24 @@ browser and returns the final response with the `(status, location)` chain.
 
 ---
 
+### Passwords and keys in a test
+
+Do not write a password in the source, not even in a test. Somebody copies it
+into real code one day, and security scanners report every one of them. Ask
+`testkit::secrets` for one instead (feature `testkit`):
+
+```rust
+use rustango::testkit::secrets;
+
+let password = secrets::password("ada");     // random, and good enough for the password rules
+let wrong = secrets::password("wrong");      // another label, another password
+let key: [u8; 32] = secrets::key("session"); // for a session secret or a signing key
+```
+
+The label is only a name tag. The same label gives the same password for as
+long as the test process runs, so the step that creates Ada and the step that
+signs Ada in agree. The next run gets new ones.
+
 ## Testing a real API
 
 `app()` in your tests is just your router. For a DB-backed API, build it exactly

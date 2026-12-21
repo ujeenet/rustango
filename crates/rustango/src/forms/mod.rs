@@ -79,6 +79,7 @@ use crate::core::{
     Assignment, FieldSchema, FieldType, Filter, InsertQuery, ModelSchema, Op, SqlValue,
     UpdateQuery, WhereExpr,
 };
+use crate::text::json::{parse_max, JsonInputError, MAX_JSON_BYTES};
 
 /// Write-body members typed as sent, shared by ViewSet and ModelForm JSON.
 pub(crate) mod body;
@@ -563,21 +564,21 @@ fn parse_plain(
         FieldType::HStore => {
             let map: std::collections::BTreeMap<String, Option<String>> = json_text(raw)
                 .map_err(|e| make_parse_err("hstore (JSON object)", &e))?
-                .and_then(serde_json::from_value)
+                .and_then(|v| Ok(serde_json::from_value(v)?))
                 .map_err(|e| make_parse_err("hstore (JSON object)", &e))?;
             Ok(SqlValue::HStore(map.into_iter().collect()))
         }
         // #824 — pgvector column from a form field: a JSON array of
         // numbers (`[0.1, 0.2, 0.3]`).
         FieldType::Vector(_) => {
-            let vec: Vec<f32> = serde_json::from_str(raw)
+            let vec: Vec<f32> = parse_max(raw, MAX_JSON_BYTES)
                 .map_err(|e| make_parse_err("vector (JSON array of numbers)", &e))?;
             Ok(SqlValue::Vector(vec))
         }
         // #443 — PostGIS geometry from a form field: a JSON Point object
         // (`{"x": 1.5, "y": -2.25, "srid": 4326}`; `srid` defaults to 4326).
         FieldType::Geometry(_) => {
-            let p: crate::sql::Point = serde_json::from_str(raw)
+            let p: crate::sql::Point = parse_max(raw, 4096)
                 .map_err(|e| make_parse_err("geometry (JSON {x, y, srid?})", &e))?;
             Ok(p.into())
         }
@@ -588,8 +589,8 @@ fn parse_plain(
 /// caller may store (Postgres refuses it); the inner one is text that is not JSON.
 fn json_text(
     raw: &str,
-) -> Result<Result<serde_json::Value, serde_json::Error>, crate::query::list_params::NulInValue> {
-    match serde_json::from_str::<serde_json::Value>(raw) {
+) -> Result<Result<serde_json::Value, JsonInputError>, crate::query::list_params::NulInValue> {
+    match parse_max::<serde_json::Value>(raw, MAX_JSON_BYTES) {
         Ok(v) => crate::query::list_params::reject_nul_json(&v).map(|()| Ok(v)),
         Err(e) => Ok(Err(e)),
     }

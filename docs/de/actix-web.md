@@ -316,6 +316,7 @@ async fn add_to_cart(
     let cookie = Cookie::build(CART_COOKIE, id)
         .path("/")
         .http_only(true)
+        .secure(true)
         .same_site(SameSite::Lax)
         .finish();
     Ok(HttpResponse::Ok().cookie(cookie).json(cart))
@@ -330,8 +331,8 @@ async fn show_cart(st: web::Data<AppState>, req: HttpRequest) -> ApiResult {
 ```
 
 Für einen Warenkorb reicht das. Für Logins reicht es **nicht**. Eine
-Login-Session braucht zusätzlich eine neue id nach dem Login, CSRF-Schutz, ein
-„überall abmelden“ und `.secure(true)` am Cookie hinter HTTPS. Die
+Login-Session braucht zusätzlich eine neue id nach dem Login, CSRF-Schutz und
+ein „überall abmelden“. Die
 [Sessions](auth-sessions.md) von Rustango auf axum erledigen das alles für Sie.
 
 ## Schritt 6: main und Migrationen

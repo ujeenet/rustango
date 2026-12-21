@@ -311,6 +311,7 @@ async fn add_to_cart(
     let cookie = Cookie::build(CART_COOKIE, id)
         .path("/")
         .http_only(true)
+        .secure(true)
         .same_site(SameSite::Lax)
         .finish();
     Ok(HttpResponse::Ok().cookie(cookie).json(cart))
@@ -325,9 +326,12 @@ async fn show_cart(st: web::Data<AppState>, req: HttpRequest) -> ApiResult {
 ```
 
 This is fine for a cart. It is **not** enough for logins. A login session also
-needs a new id after login, CSRF protection, a way to log out everywhere, and
-`.secure(true)` on the cookie behind HTTPS. Rustango's axum
-[sessions](auth-sessions.md) do all of that for you.
+needs a new id after login, CSRF protection and a way to log out everywhere.
+Rustango's axum [sessions](auth-sessions.md) do all of that for you.
+
+`.secure(true)` means: send this cookie over HTTPS only. Most browsers and curl
+make an exception for your own computer (`localhost`), so you can still try it
+there. Safari does not: test with another browser, or behind HTTPS.
 
 ## Step 6: main and migrations
 

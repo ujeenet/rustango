@@ -9,8 +9,6 @@ use axum::body::Body;
 use axum::http::request::Parts;
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse as _, Redirect, Response};
-use cookie::time::Duration as CookieDuration;
-use cookie::{Cookie, SameSite};
 use tera::{Context, Tera};
 use tracing::warn;
 
@@ -82,14 +80,7 @@ pub(super) fn code_url(routes: &RouteConfig) -> String {
 }
 
 fn pending_cookie(cookie_path: &str, value: &str, max_age: i64) -> HeaderValue {
-    let cookie = Cookie::build((PENDING_COOKIE, value.to_owned()))
-        .path(cookie_path.to_owned())
-        .http_only(true)
-        .same_site(SameSite::Lax)
-        .secure(crate::auth::signed_cookie::secure_cookies())
-        .max_age(CookieDuration::seconds(max_age))
-        .build();
-    HeaderValue::from_str(&cookie.to_string()).expect("cookie is ascii")
+    crate::auth::signed_cookie::console_cookie(PENDING_COOKIE, value, cookie_path, max_age)
 }
 
 fn clear_pending(mut resp: Response, cookie_path: &str) -> Response {

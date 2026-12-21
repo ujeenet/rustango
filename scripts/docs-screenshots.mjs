@@ -3,6 +3,7 @@
 // Usage: node scripts/docs-screenshots.mjs [--out DIR] [--only name,name] [--no-build]
 // Boots the `docs_screens` example (SQLite, seeded), signs in, writes PNGs to DIR.
 import { spawn, execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,7 +16,7 @@ const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d);
 const out = path.resolve(opt('--out', path.join(root, 'target/docs-screens')));
 const only = opt('--only', '') ? opt('--only', '').split(',') : null;
 const W = 1680; // the docs images are 1680 px wide
-const USER = 'admin', PASS = 'demo-password';
+const USER = 'admin', PASS = randomBytes(12).toString('hex');
 const ADMIN = 'http://127.0.0.1:18081', CONSOLE = 'http://127.0.0.1:18082';
 
 // Playwright lives in a cache dir, not in the repo.
@@ -39,7 +40,7 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), 'docs-screens-'));
 const children = [];
 function boot(mode, bind) {
   const dir = path.join(work, mode);
-  const child = spawn(bin, [mode], { env: { ...env, DOCS_SCREENS_DIR: dir, RUSTANGO_BIND: bind }, stdio: 'inherit' });
+  const child = spawn(bin, [mode], { env: { ...env, DOCS_SCREENS_DIR: dir, DOCS_SCREENS_PASSWORD: PASS, RUSTANGO_BIND: bind }, stdio: 'inherit' });
   children.push(child);
   return child;
 }

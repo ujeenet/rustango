@@ -28,6 +28,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A dead worker's job limit seat in a queue no other process here runs is freed after at least five minutes, so a worker with a short `reclaim_stuck_after` does not free the seats of slower ones.
 - `grant_skill` and `revoke_skill` run in one transaction and notify after the commit, so a rolled back grant tells nobody.
 - A tenant whose job gate stays busy is asked less often: 50 ms, growing to half a second.
+- A managed identity's token URL must be `https`, or `http` to a loopback or link-local address. Another `http` host is refused, as the login URL already was.
+- An email address may hold any non-ASCII letter or symbol before the `@`, as `email_address` 0.2.10 and RFC 6531 allow; the mail doubles and email form fields follow. Non-ASCII spaces and control characters stay refused.
+- JSON from a request is refused by size before it is parsed: 64 MiB for a form field or an MCP message, 1 MiB for the provisioning webhook, 4 KiB for a geometry. The body limits you set still apply first.
 
 ### Performance
 
@@ -48,6 +51,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `ViewSet::nested_under(Nested::new(..))` serves rows under one parent row; the parent is checked first by one query, and the foreign key is pinned.
 - `ViewSet::bulk_destroy(max)`: `DELETE` on the collection deletes many rows by key in one transaction, all or nothing unless `WriteHooks::missing_on_bulk_delete` answers `OnMissing::Skip`. A parent and a child its cascade deletes may go together.
 - `ViewSet::openapi_paths` describes actions, bulk delete, the parent key and its `404` on nested routes, lookup fields, `upsert_on_put` and singletons.
+- `testkit::secrets::password(label)` and `key(label)`: random secrets for tests, the same for one label during a run, so no test writes one in its source.
 - `QueryCounter::transactions()` counts the transactions a test began.
 - `#[serializer(computed_batch = "fn")]` fills a field for every row a ViewSet renders with one async call, so a count per row costs one query per page.
 - `#[serializer(many(writable))]` on a list of keys stores many-to-many links with their row: the difference only, in the row's transaction, each new key checked against the target's scopes, `"view"` hook and `related_filter`. Hooks read it with `WriteCtx::links`.

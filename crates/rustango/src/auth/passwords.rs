@@ -123,7 +123,7 @@ pub fn generate(length: usize) -> String {
     out
 }
 
-/// A valid argon2id hash of a fixed throwaway password at the current
+/// A valid argon2id hash of a random throwaway password at the current
 /// [`argon2_params`] cost, like a real stored hash. Backs
 /// [`verify_dummy`].
 fn dummy_hash() -> &'static str {
@@ -139,8 +139,8 @@ fn dummy_hash_for(params: Argon2Params) -> &'static str {
             return h;
         }
     }
-    let h: &'static str = hash_with(params, "rustango-timing-equalization-dummy")
-        .expect("argon2id hashing of a fixed dummy input cannot fail")
+    let h: &'static str = hash_with(params, &generate(32))
+        .expect("argon2id hashing of a dummy input cannot fail")
         .leak();
     *DUMMY.write().unwrap_or_else(PoisonError::into_inner) = Some((params, h));
     h

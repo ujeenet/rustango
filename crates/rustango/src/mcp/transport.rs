@@ -14,6 +14,7 @@ use axum::Json;
 use serde_json::Value;
 
 use crate::tenancy::jwt_lifecycle::JwtLifecycle;
+use crate::text::json::{parse_max, MAX_JSON_BYTES};
 
 use super::handlers::dispatch;
 use super::router::{AuthedMcpState, McpState};
@@ -42,7 +43,7 @@ pub(crate) async fn handle_message(
 ) -> Response {
     // Parse in two steps, so a message with valid JSON but the wrong
     // shape still yields its `id` for the error response.
-    let value: Value = match serde_json::from_slice(body) {
+    let value: Value = match parse_max(body, MAX_JSON_BYTES) {
         Ok(v) => v,
         Err(_) => return json_error(Value::Null, JsonRpcError::parse_error()),
     };

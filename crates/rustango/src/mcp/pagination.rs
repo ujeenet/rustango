@@ -58,12 +58,12 @@ pub(crate) fn paginate(
 /// The signer for pagination cursors. Its key comes from
 /// `RUSTANGO_SESSION_SECRET`, or a random one per process when that
 /// is unset. So a cursor lasts as long as the process, and verifies
-/// on any instance that shares the secret. A salt keeps this key
+/// on any instance that shares the secret. A purpose keeps this key
 /// separate from the ones other tokens use.
 fn cursor_signer() -> &'static Signer {
     use std::sync::OnceLock;
     static SIGNER: OnceLock<Signer> = OnceLock::new();
-    SIGNER.get_or_init(|| Signer::new(super::auth::jwt_secret()).with_salt("rustango.mcp.cursor"))
+    SIGNER.get_or_init(|| Signer::for_purpose(super::auth::jwt_secret(), "rustango.mcp.cursor"))
 }
 
 /// What a cursor is bound to: the agent and its tenant's namespace.

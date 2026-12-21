@@ -53,6 +53,9 @@ pub mod lorem;
 #[cfg(feature = "_tera")]
 pub(crate) mod tera_adapter;
 
+/// JSON input with a size limit.
+pub(crate) mod json;
+
 /// Minimal RFC 4180 CSV writer — zero deps. See [`csv::CsvWriter`].
 pub mod csv;
 

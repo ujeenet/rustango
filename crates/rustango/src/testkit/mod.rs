@@ -51,6 +51,10 @@ mod tracing_capture;
 #[cfg(all(any(test, feature = "testkit"), feature = "runtime"))]
 pub use tracing_capture::CaptureWriter;
 
+/// Random passwords and keys for tests. See [`secrets::password`].
+#[cfg(all(any(test, feature = "testkit"), feature = "_rand"))]
+pub mod secrets;
+
 /// Raw sqlx on run-time SQL text, for tests; semver-exempt.
 #[cfg(any(test, feature = "testkit"))]
 pub mod sql;

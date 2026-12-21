@@ -307,6 +307,9 @@ impl IntoResponse for Refusal {
     }
 }
 
+/// Largest payload read; a real one is under 2 KiB.
+const PAYLOAD_MAX_BYTES: usize = 1024 * 1024;
+
 /// `POST` handler: verify, de-duplicate, hand off, answer.
 ///
 /// Takes `Bytes`, not `Json<ProvisionPayload>` — **the signature must
@@ -354,7 +357,7 @@ async fn handle(
     }
 
     // ---- 2. Only now is the body worth parsing ----
-    let payload: ProvisionPayload = serde_json::from_slice(body)
+    let payload: ProvisionPayload = crate::text::json::parse_max(body, PAYLOAD_MAX_BYTES)
         .map_err(|e| Refusal::Malformed(format!("payload is not the expected JSON: {e}")))?;
 
     // ---- 3. Replay window ----

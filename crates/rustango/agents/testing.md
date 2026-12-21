@@ -61,6 +61,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - Client: `.header(..)`, `.form(..)`, `.with_csrf()`, `client.login(path, &[..])`, `force_login_tenant_user(..)`.
 - Three databases: `tri_dialect_test!`. Two tenants: `two_tenants_test!`; a `Tenant` value: `Tenant::for_test_pools(org, &pools)`.
+- Passwords and keys: `testkit::secrets::password("ada")`, `secrets::key("session")`, random per run. Never write one in a test.
 - `InMemoryMailer`, `InMemoryStorage`, `InMemorySecrets`, `InMemoryJobQueue` stand in for the real services.
 
 ## Errors
