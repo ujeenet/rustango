@@ -45,7 +45,7 @@ fn main() {
 - The same email is not enough: a person is linked by the provider's own id. An existing user needs `allow_email_link` or a link made by an admin.
 - The callback URL must be the same to the last character, for every host.
 - Without `RUSTANGO_SECRET_KEY` the client secret cannot be saved.
-- A provider on your own network must be listed in `RUSTANGO_OUTBOUND_ALLOW`.
+- A provider on your own network is blocked until you list it: in `RUSTANGO_OUTBOUND_ALLOW`, or in `RUSTANGO_TENANT_OUTBOUND_ALLOW` for a provider that a tenant admin added.
 
 ## Full guide
 

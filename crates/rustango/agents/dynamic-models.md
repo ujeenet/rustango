@@ -10,7 +10,7 @@ A dynamic model, also called a runtime model, queries, writes and serves a table
 
 ## Cargo feature
 
-`dyn_models` (in `batteries`).
+`dyn_models` (in `batteries`). `viewset` and `DynRouter` also need `admin` or `tenancy`.
 
 ## Example
 
@@ -48,7 +48,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## Options
 
 - `ReflectOptions`: `.secret(..)` (never shown, filtered or written), `.read_only(..)`, `.soft_delete("deleted_at")`.
-- No table yet? Describe one with a spec and let rustango create it: see the guide.
+- No table yet? Create it yourself (`raw_execute_pool`, names through `DynIdent`), then describe it with a `DynModelSpec` and `DynModel::from_spec`. rustango does not create the table: see the guide.
 - Write calls: `insert`, `update(pk, ..)`, `delete`; query calls: `filter`, `order_by_asc`, `order_by_desc`, `limit`, `fetch`.
 
 ## Errors

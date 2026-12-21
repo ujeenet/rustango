@@ -283,8 +283,9 @@ async fn split(orders: &DynModel, pool: &Pool) -> Result<(), Box<dyn std::error:
 ```
 
 In your own handler, `?` turns a `DynModelError` into an `ApiError`: a missing
-table is a 404, a bad value is a 400, and the rest is a 500 with no detail for
-the client.
+table is a 404, an unknown field or a bad value is a 400, too many different
+tables and fields in one process (`InternLimit`) is a 503, and the rest is a 500
+with no detail for the client.
 
 ```rust
 use axum::Extension;

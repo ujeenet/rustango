@@ -10,7 +10,11 @@ This runs work again and again: every few minutes in the process, or at cron tim
 
 ## Cargo feature
 
-`scheduler` (in `batteries`). The crate: `rustango-schedules = { version = "0.1", features = ["postgres", "admin"] }`.
+`scheduler` (in `batteries`). The crate:
+
+```toml
+rustango-schedules = { version = "0.1", features = ["postgres", "admin"] }
+```
 
 ## Example
 

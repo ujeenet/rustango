@@ -39,7 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## Options
 
 - `DATABASE_URL`: `postgres://..`, `mysql://..`, `sqlite://file.db?mode=rwc`.
-- `[database]`: `pool_max_size` (10), `pool_min_size`, `pool_acquire_timeout_secs` (5), `sqlite_synchronous`; each also as `RUSTANGO_DB_...`.
+- `[database]`: `pool_max_size` (10), `pool_min_size`, `pool_acquire_timeout_secs` (5), `sqlite_synchronous`. The environment names differ: `RUSTANGO_DB_MAX_CONNECTIONS`, `RUSTANGO_DB_MIN_CONNECTIONS`, `RUSTANGO_DB_ACQUIRE_TIMEOUT_SECS`, `RUSTANGO_DB_SQLITE_SYNCHRONOUS`.
 - `raw_query_on(.., &mut conn)` with `pool.acquire()`: several statements on one connection.
 - One driver only: `pool.as_postgres()`, `as_mysql()`, `as_sqlite()`.
 

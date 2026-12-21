@@ -58,7 +58,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Errors
 
-- `TimedOut` or `Full`: somebody else is in. `Refused`: you asked inside `atomic`. `Cache`: the cache did not answer.
+- Somebody else is in: `AcquireError::TimedOut` for a lock, `SemaphoreError::Full` for a semaphore.
+- Both: `Refused` when you ask inside `atomic`, `Cache` when the cache did not answer.
 
 ## Traps
 
