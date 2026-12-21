@@ -1,0 +1,149 @@
+# Rustango
+
+> Rustango is a web framework for Rust with everything included: a typed ORM with migrations, an admin, REST APIs, login and permissions, background jobs, email, file storage and multi-tenancy. The same code runs on PostgreSQL, MySQL and SQLite, and each part is a cargo feature.
+
+Good to know before you write code:
+
+- Read the card of a feature before you use it. A card is one short page with a working example, the options, the errors and the traps. The cards also ship inside the crate, in its `agents/` folder, so they fit your installed version.
+- `features = ["batteries"]` turns on most features. The database (`postgres`, `mysql`, `sqlite`), `tenancy`, `mcp`, `sso`, `admin-staff` and `cache-redis` are named on their own.
+- Use the ORM, not SQL text. For a table you only know at run time use dynamic models (`dyn_models`).
+- Change the model, then run `cargo run -- dbmigrate make` and `cargo run -- dbmigrate apply`. Don't write migration files by hand.
+
+## Agent cards
+
+- [Models](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/models.md): one struct is one table; no feature needed
+- [Queries](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/queries.md): filter, join, count, group, bulk write, upsert; no feature needed
+- [Dynamic models (runtime models)](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/dynamic-models.md): query, write and serve tables your code does not know in advance; `dyn_models`
+- [Migrations](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/migrations.md): change the database to fit the models; `manage`
+- [Transactions](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/transactions.md): all or nothing, and `atomic_retry` after a deadlock; no feature needed
+- [Database, pools and raw SQL](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/database.md): `postgres`, `mysql`, `sqlite`
+- [ViewSets](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/viewsets.md): a JSON REST API from a model; `admin`
+- [Serializers](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/serializers.md): the JSON shape and the checks of input; `serializer`
+- [OpenAPI](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/openapi.md): API description, Swagger UI and Redoc; `openapi`
+- [Errors and request bodies](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/errors.md): one error format, `rustango::http::Json`; `admin` or `template_views`
+- [Forms](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/forms.md): typed form input with all errors at once; `forms`
+- [HTML views](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/html-views.md): list, detail and form pages from templates; `template_views`
+- [Admin](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/admin.md): a back office for every model; `admin`, `admin-sso`
+- [Admin staff](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/admin-staff.md): roles for admin users who are not superusers; `admin-staff`
+- [Custom admin pages](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/admin-pages.md): your own page in the admin frame; `admin`
+- [Tenancy](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/tenancy.md): many customers, data kept apart; `tenancy`
+- [Permissions and roles](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/permissions.md): who may do what, also from your own tables; `tenancy`
+- [Passwords](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/passwords.md): argon2id hashes and strength checks; `passwords`
+- [Sessions](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/sessions.md): cookie login for websites; `sessions`
+- [JWT](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/jwt.md): signed tokens, your own claims struct; `jwt`, `jwt-asym`, `jwt-jwks`
+- [API keys and signed requests](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/api-keys.md): logins for programs; `api_keys`, `hmac-auth`
+- [Two-factor login and passkeys](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/two-factor.md): `totp`, `passkey`
+- [SSO and social login](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/sso.md): Google, Microsoft, GitHub, OpenID Connect; `sso`, `admin-sso`, `oauth2`
+- [Account flows and signed links](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/account-flows.md): password reset, email check, magic link; `auth_flows`, `signed_url`
+- [Background jobs](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/jobs.md): queues, retries, limits, sealed payloads, named queues; `jobs`, `jobs-postgres`
+- [Schedules and cron](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/schedules.md): work at set times; `scheduler`, crate `rustango-schedules`
+- [Cache](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/cache.md): memory, Redis, database, whole pages, feature flags; `cache`, `cache-redis`, `cache-page`
+- [Locks, semaphores and StampedCache](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/locks.md): several servers work together; `cache`
+- [Email and notifications](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/email.md): `email`, `email-smtp`, `notifications`
+- [File storage, uploads and media](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/storage.md): disk, S3, Azure, listing files; `storage`, `storage-s3`, `storage-azure`, `uploads`, `media`
+- [HTTP client and webhooks](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/http-client.md): safe calls to other services; `http-client`, `webhook`, `webhook-delivery`
+- [Secrets and Azure login](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/secrets.md): keys, encrypted columns, Entra ID tokens; `secrets`, `casts`, `azure-identity`
+- [Events](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/events.md): signals, Server-Sent Events, WebSockets; `signals`, `sse`, `websocket`
+- [MCP server](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/mcp.md): let AI agents call your app; `mcp`
+- [Translations](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/i18n.md): languages, plurals; no feature needed
+- [Logging and metrics](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/logging-metrics.md): `runtime`, `admin`
+- [Middleware](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/middleware.md): CSRF, CORS, rate limits, headers, static files; `csrf`, `security-headers`, `compression`, `csp-nonce`, `static-files`
+- [The app and its commands](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/manage.md): `Cli`, settings, generators, your own commands; `manage`, `runserver`, `config`, `http2`
+- [Testing](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/testing.md): test client, rollback, two tenants; `testkit`, `test-client`, `test_utils`
+
+## Start here
+
+- [Getting started](https://github.com/ujeenet/rustango/blob/main/docs/getting-started.md): build a blog step by step
+- [Using AI agents with Rustango](https://github.com/ujeenet/rustango/blob/main/docs/ai-agents.md): where an agent finds correct facts, and a text for your AGENTS.md
+- [Common tasks](https://github.com/ujeenet/rustango/blob/main/docs/common-tasks.md): "how do I ...", one line and one link each
+- [Scaffolding](https://github.com/ujeenet/rustango/blob/main/docs/scaffolding.md): `cargo rustango new`, templates, generated files
+- [Glossary](https://github.com/ujeenet/rustango/blob/main/docs/glossary.md): every term in plain words
+- [Why Rustango](https://github.com/ujeenet/rustango/blob/main/docs/why-rustango.md): an honest comparison
+- [Coming from Laravel](https://github.com/ujeenet/rustango/blob/main/docs/coming-from-laravel.md): the same ideas under other names
+- [Videos](https://github.com/ujeenet/rustango/blob/main/docs/videos.md): walkthroughs to watch
+
+## Data
+
+- [Models](https://github.com/ujeenet/rustango/blob/main/docs/models.md): fields, keys, relations, indexes, every attribute
+- [ORM cookbook](https://github.com/ujeenet/rustango/blob/main/docs/orm.md): queries, joins, aggregates, bulk writes, JSON, soft delete, audit, raw SQL
+- [Runtime models (dynamic models)](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md): tables known only at run time; `dyn_models`
+- [Transactions](https://github.com/ujeenet/rustango/blob/main/docs/transactions.md): `atomic`, retry, isolation, hooks after commit
+- [Migrations engine v2](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2.md): `dbmigrate make`, `apply`, `down`
+- [Migration operations](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-operations.md): every operation in a file
+- [Rust data steps](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-data-steps.md): change rows with Rust code in a migration
+- [Adopt a table](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-adopt.md): a table you made by hand
+- [Rolling back](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-rollback.md): what can be undone, and what not
+- [Switch from v1 to v2](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-switch.md): for older projects
+- [Migrations engine v1](https://github.com/ujeenet/rustango/blob/main/docs/migrations.md): for older projects and MariaDB
+- [Database tuning](https://github.com/ujeenet/rustango/blob/main/docs/database-tuning.md): pool sizes and SQLite settings
+- [Schema aliases](https://github.com/ujeenet/rustango/blob/main/docs/schema-aliases.md): tables that live in another database or schema
+
+## Web and APIs
+
+- [ViewSets](https://github.com/ujeenet/rustango/blob/main/docs/viewsets.md): CRUD REST APIs with filters, pages and permissions
+- [Serializers](https://github.com/ujeenet/rustango/blob/main/docs/serializers.md): JSON output and input checks
+- [OpenAPI](https://github.com/ujeenet/rustango/blob/main/docs/openapi.md): API description from your code
+- [The QUERY method](https://github.com/ujeenet/rustango/blob/main/docs/query-method.md): search with a request body
+- [API conventions](https://github.com/ujeenet/rustango/blob/main/docs/api-conventions.md): names, errors, the error format
+- [HTML views](https://github.com/ujeenet/rustango/blob/main/docs/html-views.md): pages from templates, forms, error pages
+- [URL names](https://github.com/ujeenet/rustango/blob/main/docs/urls.md): links by name, not by path
+- [Middleware](https://github.com/ujeenet/rustango/blob/main/docs/middleware.md): the full list, order, your own
+- [WebSockets and SSE](https://github.com/ujeenet/rustango/blob/main/docs/websockets.md): live updates for browsers
+- [Rustango with actix-web](https://github.com/ujeenet/rustango/blob/main/docs/actix-web.md): use the ORM in another server
+
+## Admin and tenants
+
+- [The admin](https://github.com/ujeenet/rustango/blob/main/docs/admin.md): lists, forms, filters, actions, own pages, staff access
+- [Multi-tenancy](https://github.com/ujeenet/rustango/blob/main/docs/tenancy.md): registry, tenants, storage modes, pools
+- [The operator console](https://github.com/ujeenet/rustango/blob/main/docs/operator-console.md): the page where you manage tenants
+- [Tenant databases](https://github.com/ujeenet/rustango/blob/main/docs/tenant-databases.md): create databases on a saved server
+
+## Login and security
+
+- [Security guide](https://github.com/ujeenet/rustango/blob/main/docs/security.md): headers, CORS, rate limits, CSRF, two-factor, webhooks, secrets
+- [Passwords](https://github.com/ujeenet/rustango/blob/main/docs/auth-passwords.md): hashing and checks
+- [Sessions](https://github.com/ujeenet/rustango/blob/main/docs/auth-sessions.md): cookie login
+- [Auth backends](https://github.com/ujeenet/rustango/blob/main/docs/auth-backends.md): login chain, permissions, roles, your own role tables
+- [Access decorators](https://github.com/ujeenet/rustango/blob/main/docs/auth-decorators.md): guards for a route
+- [JWT](https://github.com/ujeenet/rustango/blob/main/docs/auth-jwt.md): sign and check tokens
+- [JWT auth API](https://github.com/ujeenet/rustango/blob/main/docs/auth-jwt-api.md): ready login, refresh and logout routes
+- [API keys](https://github.com/ujeenet/rustango/blob/main/docs/auth-api-keys.md): logins for programs
+- [HMAC request signing](https://github.com/ujeenet/rustango/blob/main/docs/auth-hmac.md): requests nobody can change or repeat
+- [Account flows](https://github.com/ujeenet/rustango/blob/main/docs/auth-flows.md): reset, verify, magic link
+- [SSO](https://github.com/ujeenet/rustango/blob/main/docs/sso.md): OpenID Connect and social login
+
+## Background work and services
+
+- [Background jobs](https://github.com/ujeenet/rustango/blob/main/docs/jobs.md): queues, retries, limits, sealed payloads, tenants
+- [Schedules](https://github.com/ujeenet/rustango/blob/main/docs/schedules.md): cron times that staff can change
+- [Caching](https://github.com/ujeenet/rustango/blob/main/docs/caching.md): backends, pages, locks, semaphores, StampedCache, feature flags
+- [Sending email](https://github.com/ujeenet/rustango/blob/main/docs/email.md): mailers, templates, notifications
+- [Files, uploads and media](https://github.com/ujeenet/rustango/blob/main/docs/files.md): disks, S3, Azure, static files
+- [Internationalization](https://github.com/ujeenet/rustango/blob/main/docs/i18n.md): translations and plurals
+- [MCP server](https://github.com/ujeenet/rustango/blob/main/docs/mcp.md): tools for AI agents
+- [Add-on crates](https://github.com/ujeenet/rustango/blob/main/docs/addon-crates.md): extra crates we recommend
+
+## Run it
+
+- [`manage` commands](https://github.com/ujeenet/rustango/blob/main/docs/manage.md): every command and your own commands
+- [Testing](https://github.com/ujeenet/rustango/blob/main/docs/testing.md): test client, database tests, two tenants
+- [Logging](https://github.com/ujeenet/rustango/blob/main/docs/logging.md): levels, files, access log, metrics
+- [Deploying on Kubernetes](https://github.com/ujeenet/rustango/blob/main/docs/deploying-kubernetes.md): boot, workers, migrations
+- [Speed tuning](https://github.com/ujeenet/rustango/blob/main/docs/speed-tuning.md): make an app fast
+- [Benchmarks](https://github.com/ujeenet/rustango/blob/main/docs/benchmarks.md): numbers and how we measured
+
+## More examples
+
+- [Cookbook](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/cookbook_blog/COOKBOOK.md): a runnable app with one chapter per feature
+- [Changelog](https://github.com/ujeenet/rustango/blob/main/CHANGELOG.md): every change
+- [Upgrading](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md): what to change in your code
+- [API reference](https://docs.rs/rustango): every type and function
+
+## Optional
+
+- [Release notes](https://github.com/ujeenet/rustango/blob/main/docs/release-notes.md): what is new in each version, in plain words
+- [Roadmap](https://github.com/ujeenet/rustango/blob/main/docs/roadmap.md): done, partial and planned
+- [Stability promise](https://github.com/ujeenet/rustango/blob/main/docs/stability.md): what may change
+- [Migration test matrix](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-test-matrix.md): for people who work on rustango
+- [Migration test runbook](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-test-runbook.md): for people who work on rustango
+- [ORM inventory](https://github.com/ujeenet/rustango/blob/main/docs/orm-extract-inventory.md): for people who work on rustango

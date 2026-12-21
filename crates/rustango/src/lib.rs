@@ -72,6 +72,7 @@
 //! | `admin` | Auto-generated admin UI + session auth; `#[derive(ViewSet)]` REST endpoints (also under `tenancy`). |
 //! | `tenancy` | Multi-tenant resolver, per-tenant pools, operator console. |
 //! | `serializer` | `#[derive(Serializer)]` JSON serializers. |
+//! | `dyn_models` | [`dynmodel`]: dynamic (runtime) models for tables not known at compile time. |
 //! | `jwt` / `oauth2` | Token auth; social / OIDC login. |
 //! | `jobs` / `jobs-postgres` | Background jobs (in-memory / durable). |
 //! | `cache` / `cache-redis` | Cache layer; Redis backend. |
@@ -81,9 +82,13 @@
 //!
 //! Every feature is listed in the crate's `Cargo.toml` with a one-line note.
 //!
+//! AI agents: read the one-page card of a feature in this package's `agents/`
+//! folder ([on GitHub](https://github.com/ujeenet/rustango/tree/main/crates/rustango/agents/)),
+//! listed in [`llms.txt`](https://github.com/ujeenet/rustango/blob/main/llms.txt).
+//!
 //! # Where to look
 //!
-//! - ORM — [`core`], [`sql`] (pools, backends), [`query`], [`migrate`], [`orm`]
+//! - ORM — [`core`], [`sql`] (pools, backends), [`query`], [`migrate`], [`orm`], [`dynmodel`]
 //! - Web — [`http`], [`middleware`], [`api`], [`templates`], [`forms`]
 //! - Auth and tenants — [`auth`], [`tenancy`], [`admin`]
 //! - Background work — [`jobs`], [`scheduler`], [`email`], [`notifications`], [`cache`]
@@ -144,6 +149,18 @@ macro_rules! with_setters {
         }
     };
 }
+
+/// The examples of the cards in `agents/`, as doctests. Every feature they
+/// use must be on, so they run under `--all-features`.
+#[cfg(all(
+    doctest,
+    feature = "batteries",
+    feature = "sqlite",
+    feature = "tenancy",
+    feature = "mcp",
+    feature = "admin-staff"
+))]
+mod agent_cards;
 
 pub(crate) mod cli_args;
 /// The built-in `manage` verbs and the did-you-mean hint, for both CLIs.
