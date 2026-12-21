@@ -2479,7 +2479,16 @@ impl TenantPools<sqlx::Postgres> {
         if let Some(pool) = self.cached_scoped_pool(&org.slug, &source, of).await {
             return Ok(pool);
         }
-        let build = self.build_schema_mode(org, schema, registry, source.clone(), of, setup);
+        // Boxed: inlined, the connect path made every tenant request, cached pool
+        // or not and on any backend, carry a 50 KB future.
+        let build = Box::pin(self.build_schema_mode(
+            org,
+            schema,
+            registry,
+            source.clone(),
+            of,
+            setup,
+        ));
         // A refusing build never shares its outcome with a request that would set the role up.
         if self.config.max_cached_scoped_pools == 0 || setup == OnUnready::Refuse {
             return build.await;

@@ -340,6 +340,58 @@ fn the_tenancy_stack_allocation_budget() {
     );
 }
 
+/// A cached tenant pool costs a request a few KB: the paths that build one
+/// are boxed, not part of the extractor's future.
+#[cfg(all(feature = "tenancy", feature = "manage", feature = "config", feature = "sqlite"))]
+#[test]
+fn a_cached_tenant_pool_is_cheap_to_extract() {
+    use rustango::core::tenant::{BackendKind, Org};
+    use rustango::sql::Pool;
+    let _serial = serial();
+    let rt = current_thread();
+    let tmp = tempfile::tempdir().unwrap();
+    let url = |name: &str| format!("sqlite://{}?mode=rwc", tmp.path().join(name).display());
+    let routes = plaintext_routes().route(
+        "/tenant",
+        axum::routing::get(|t: rustango::tenancy::extractors::TenantScope| async move {
+            assert_eq!(t.org.slug, "acme");
+            "Hello, World!"
+        }),
+    );
+    let app = rt.block_on(async {
+        let registry = Pool::connect_sqlite(&url("reg.db")).await.unwrap();
+        let pool = Pool::from(registry.clone());
+        rustango::testkit::create_tables_for::<Org>(&pool)
+            .await
+            .unwrap();
+        // A tenant pool never creates its file.
+        std::fs::File::create(tmp.path().join("acme.db")).unwrap();
+        let mut org = Org::new("acme");
+        org.display_name = "Acme".into();
+        org.backend_kind = BackendKind::Sqlite;
+        org.database_url = Some(url("acme.db"));
+        org.host_pattern = Some("acme.localhost".into());
+        org.insert(&pool).await.unwrap();
+        rustango::server::Builder::<rustango::sql::sqlx::Sqlite>::from_pool(
+            registry,
+            url("reg.db"),
+            "localhost",
+        )
+        .api(routes)
+        .into_router()
+        .await
+        .unwrap()
+    });
+    let host = [("host", "acme.localhost")];
+    let (_, plain) = request_cost(&app, &rt, "/plaintext", &host);
+    let (_, tenant) = request_cost(&app, &rt, "/tenant", &host);
+    let extra = tenant - plain;
+    assert!(
+        extra <= 16 * 1024,
+        "the tenant extractor allocated {extra} bytes per request"
+    );
+}
+
 /// Allocations and bytes of one `GET /plaintext` through `app`, after a warm-up.
 #[cfg(all(feature = "manage", feature = "config", feature = "sqlite"))]
 fn plaintext_cost(app: axum::Router, rt: &tokio::runtime::Runtime) -> (usize, usize) {
