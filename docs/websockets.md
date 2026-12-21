@@ -320,7 +320,8 @@ database, never gets the events.
 - Rows are deleted after ten minutes, by the pollers.
 - Each row is signed with `secret`, so a row written by plain SQL is dropped.
   To change the secret, deploy it with `.previous_secret(&old)`: both are then
-  read. Remove the old one once every process has the new one.
+  read. A process still on the old secret alone misses events sent with the new
+  one until it is updated. Remove the old one once every process has the new one.
 - The signature hides nothing. Whoever can read the table can read the events:
   send ids, not secrets.
 
