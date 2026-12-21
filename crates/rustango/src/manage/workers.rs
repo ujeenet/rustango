@@ -77,6 +77,26 @@ pub(crate) async fn refuse_registry_cache(
     Ok(())
 }
 
+/// Refuse every event bus on the registry's `rustango_events`, now and later.
+#[cfg(all(feature = "tenancy", feature = "sse"))]
+pub(crate) async fn refuse_registry_events(
+    registry: &crate::sql::Pool,
+) -> Result<(), WorkersError> {
+    use crate::http::sse::{forbid_tables, BusError};
+    use crate::tenancy::db_identity::TablePlace;
+    let place = TablePlace::of(registry, None).await.map_err(BusError::Db)?;
+    // `None`: an in-memory SQLite registry, which no other pool reaches.
+    let Some(place) = place.map(Arc::new) else {
+        return Ok(());
+    };
+    forbid_tables(Box::new(move |pool| {
+        let place = Arc::clone(&place);
+        Box::pin(async move { Ok(TablePlace::of(&pool, None).await?.as_ref() == Some(&*place)) })
+    }))
+    .await?;
+    Ok(())
+}
+
 /// The registrations `run-workers` can use in this build, as prose.
 pub(crate) fn registrable() -> String {
     #[allow(unused_mut)]

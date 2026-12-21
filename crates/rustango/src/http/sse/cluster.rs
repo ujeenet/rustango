@@ -415,27 +415,29 @@ where
     }
 }
 
-/// The registry of a `run-workers` process, which workers never write.
+/// Tables this process must not write: the registry's, under `run-workers`.
 #[cfg(all(feature = "manage", feature = "tenancy"))]
 mod registry {
     use std::collections::HashMap;
+    use std::future::Future;
+    use std::pin::Pin;
     use std::sync::{Mutex, OnceLock, PoisonError};
 
     use super::{table, BusError};
     use crate::sql::Pool;
-    use crate::tenancy::db_identity::TablePlace;
 
-    static REGISTRY: OnceLock<TablePlace> = OnceLock::new();
-    /// Tables already compared, by [`Pool::scope_key`].
+    /// Whether a pool's tables are the registry's.
+    type IsRegistry =
+        dyn Fn(Pool) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send>> + Send + Sync;
+
+    static IS_REGISTRY: OnceLock<Box<IsRegistry>> = OnceLock::new();
+    /// Its answers, by [`Pool::scope_key`].
     static CHECKED: Mutex<Option<HashMap<u64, bool>>> = Mutex::new(None);
 
-    /// Refuse the events table in `registry` for the rest of this process, and
-    /// say which bus, if any, is on it already.
-    pub(crate) async fn forbid(registry: &Pool) -> Result<(), BusError> {
-        let place = TablePlace::of(registry, None).await.map_err(BusError::Db)?;
-        // `None`: an in-memory SQLite registry, which no other pool reaches.
-        let Some(place) = place else { return Ok(()) };
-        let _ = REGISTRY.set(place);
+    /// Refuse those tables for the rest of this process, and fail when a bus
+    /// is on one already.
+    pub(crate) async fn forbid(is_registry: Box<IsRegistry>) -> Result<(), BusError> {
+        let _ = IS_REGISTRY.set(is_registry);
         for pool in table::tables() {
             refuse(&pool).await?;
         }
@@ -443,7 +445,7 @@ mod registry {
     }
 
     pub(crate) async fn refuse(pool: &Pool) -> Result<(), BusError> {
-        let Some(registry) = REGISTRY.get() else {
+        let Some(is_registry) = IS_REGISTRY.get() else {
             return Ok(());
         };
         let key = pool.scope_key();
@@ -452,8 +454,7 @@ mod registry {
         let same = match known {
             Some(same) => same,
             None => {
-                let place = TablePlace::of(pool, None).await.map_err(BusError::Db)?;
-                let same = place.as_ref() == Some(registry);
+                let same = is_registry(pool.clone()).await.map_err(BusError::Db)?;
                 checked().get_or_insert_default().insert(key, same);
                 same
             }
@@ -465,7 +466,7 @@ mod registry {
     }
 }
 #[cfg(all(feature = "manage", feature = "tenancy"))]
-pub(crate) use registry::forbid as forbid_registry;
+pub(crate) use registry::forbid as forbid_tables;
 #[cfg(all(feature = "manage", feature = "tenancy"))]
 use registry::refuse as refuse_registry;
 

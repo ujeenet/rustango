@@ -527,8 +527,49 @@ async fn serve_with(
     }
     // The permits of the streams that just closed.
     #[cfg(feature = "cache")]
-    crate::cache::distributed_lock::finish_releases().await;
+    ReleaseRegistry::process().drain(RELEASE_WAIT).await;
     Ok(())
+}
+
+/// How long a stopping process waits for its last releases.
+#[cfg(feature = "cache")]
+#[cfg_attr(not(feature = "_axum"), allow(dead_code))]
+pub(crate) const RELEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Lock and permit releases still running in the background. Cut off by the
+/// exit, a permit stays taken until its TTL. One per scheduler, so two never
+/// wait on each other's, and one for the rest of the process.
+#[cfg(feature = "cache")]
+#[derive(Clone, Default)]
+pub(crate) struct ReleaseRegistry(
+    std::sync::Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+);
+
+#[cfg(feature = "cache")]
+impl ReleaseRegistry {
+    /// Releases of guards dropped outside a scheduler's job.
+    pub(crate) fn process() -> &'static Self {
+        static REST: std::sync::OnceLock<ReleaseRegistry> = std::sync::OnceLock::new();
+        REST.get_or_init(Self::default)
+    }
+
+    pub(crate) fn push(&self, task: tokio::task::JoinHandle<()>) {
+        let mut tasks = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        tasks.retain(|t| !t.is_finished());
+        tasks.push(task);
+    }
+
+    /// Wait, up to `timeout`, for the registered releases to finish.
+    #[cfg_attr(not(feature = "_axum"), allow(dead_code))]
+    pub(crate) async fn drain(&self, timeout: std::time::Duration) {
+        let tasks = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        let _ = tokio::time::timeout(timeout, async {
+            for t in tasks {
+                let _ = t.await;
+            }
+        })
+        .await;
+    }
 }
 
 #[cfg(all(test, feature = "_axum"))]

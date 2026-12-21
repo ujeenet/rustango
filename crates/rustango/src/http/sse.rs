@@ -260,7 +260,7 @@ where
 
 mod cluster;
 #[cfg(all(feature = "manage", feature = "tenancy"))]
-pub(crate) use cluster::forbid_registry;
+pub(crate) use cluster::forbid_tables;
 pub use cluster::{
     ensure_events_table, BusError, ClusterEventBus, EventChannel, EventScope, PgEventBus,
 };

@@ -73,6 +73,7 @@
 //!   `CacheScope::for_tenant(cache, &tenant).locks()` to give each tenant
 //!   its own lock. Stay unscoped only for process-wide work.
 
+pub(crate) use crate::server::shutdown::ReleaseRegistry;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -334,7 +335,7 @@ impl Drop for ReleaseOnDrop {
             let own = RELEASES.try_with(ReleaseRegistry::clone).ok();
             #[cfg(not(feature = "scheduler"))]
             let own: Option<ReleaseRegistry> = None;
-            own.as_ref().unwrap_or(process_releases()).push(task);
+            own.as_ref().unwrap_or(ReleaseRegistry::process()).push(task);
         }
     }
 }
@@ -345,51 +346,15 @@ tokio::task_local! {
     static RELEASES: ReleaseRegistry;
 }
 
-/// Join handles of the lock releases a scheduler's aborted jobs spawned.
-/// One per scheduler, so two schedulers never wait on each other's releases,
-/// and one for the rest of the process.
-#[derive(Clone, Default)]
-pub(crate) struct ReleaseRegistry(Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>);
-
-/// Releases of guards dropped outside a scheduler's job.
-fn process_releases() -> &'static ReleaseRegistry {
-    static REST: std::sync::OnceLock<ReleaseRegistry> = std::sync::OnceLock::new();
-    REST.get_or_init(ReleaseRegistry::default)
-}
-
-/// Wait, a few seconds at most, for the releases still running: cut off by
-/// the process's exit, a permit stays taken until its TTL.
-#[cfg_attr(not(feature = "_axum"), allow(dead_code))]
-pub(crate) async fn finish_releases() {
-    process_releases().drain(Duration::from_secs(5)).await;
-}
-
+#[cfg(feature = "scheduler")]
 impl ReleaseRegistry {
-    fn push(&self, task: tokio::task::JoinHandle<()>) {
-        let mut tasks = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        tasks.retain(|t| !t.is_finished());
-        tasks.push(task);
-    }
-
     /// Run `fut` so a `once_per_period` run or a permit dropped inside it registers its release here.
     /// The scope also covers the drop of `fut`, so an abort is seen too.
-    #[cfg(feature = "scheduler")]
     pub(crate) fn scope<F: std::future::Future>(
         &self,
         fut: F,
     ) -> impl std::future::Future<Output = F::Output> {
         RELEASES.scope(self.clone(), fut)
-    }
-
-    /// Wait, up to `timeout`, for the registered releases to finish.
-    pub(crate) async fn drain(&self, timeout: Duration) {
-        let tasks = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
-        let _ = tokio::time::timeout(timeout, async {
-            for t in tasks {
-                let _ = t.await;
-            }
-        })
-        .await;
     }
 }
 

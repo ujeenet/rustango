@@ -241,7 +241,10 @@ async fn run_boot_hooks(
 async fn run_shutdown_hook(hook: Option<ShutdownFn>) {
     // What the stopped jobs held.
     #[cfg(feature = "cache")]
-    crate::cache::distributed_lock::finish_releases().await;
+    {
+        use crate::server::shutdown::{ReleaseRegistry, RELEASE_WAIT};
+        ReleaseRegistry::process().drain(RELEASE_WAIT).await;
+    }
     if let Some(hook) = hook {
         tracing::info!(target: "rustango::shutdown", "running shutdown hook");
         hook().await;
