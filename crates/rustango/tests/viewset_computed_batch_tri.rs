@@ -6,7 +6,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{header, Request};
@@ -244,14 +243,13 @@ async fn a_failure_after_a_write_answers_the_key(pool: &Pool) {
 /// The function gets the pool once the page's own reads returned their
 /// connection: a pool of one still answers.
 async fn a_pool_of_one_answers(pool: &Pool) {
-    let wait = Duration::from_secs(5);
     let one: Pool = match pool {
         #[cfg(feature = "postgres")]
         Pool::Postgres(_) => {
             let url = rustango::testkit::matrix::Backend::Postgres.url().unwrap();
             let p = rustango::sql::PgPoolOptions::new()
                 .max_connections(1)
-                .acquire_timeout(wait);
+                .acquire_timeout(std::time::Duration::from_secs(5));
             Pool::Postgres(p.connect(&url).await.unwrap())
         }
         #[cfg(feature = "mysql")]
@@ -259,12 +257,12 @@ async fn a_pool_of_one_answers(pool: &Pool) {
             let url = rustango::testkit::matrix::Backend::MySql.url().unwrap();
             let p = rustango::sql::MySqlPoolOptions::new()
                 .max_connections(1)
-                .acquire_timeout(wait);
+                .acquire_timeout(std::time::Duration::from_secs(5));
             Pool::Mysql(p.connect(&url).await.unwrap())
         }
-        // One in-memory database per connection string: share the given one.
+        // An in-memory database lives in its own pool: use the given one.
         #[allow(unreachable_patterns)]
-        _ => return,
+        _ => pool.clone(),
     };
     let app = shops().router("/shops", one);
     let (status, v) = send(&app, "GET /shops", None, Value::Null).await;
