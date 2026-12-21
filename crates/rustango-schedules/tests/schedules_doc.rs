@@ -67,6 +67,12 @@ mod blocks {
         renamed
     }
 
+    fn shorter_gap(init: rustango::jobs::JobsInit) -> DatabaseJobQueue {
+        let queue =
+            DatabaseJobQueue::new(init.pool().clone()).reclaim_stuck_after(Duration::from_secs(60));
+        queue
+    }
+
     fn spread() -> Schedule {
         let nightly = Schedule::cron("0 3 * * *").spread(Duration::from_secs(3600));
         nightly

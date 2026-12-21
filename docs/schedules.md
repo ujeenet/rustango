@@ -446,7 +446,8 @@ To make the gap shorter, set the queue's `reclaim_stuck_after` where you build i
 seconds):
 
 ```rust
-let queue = DatabaseJobQueue::new(init.pool().clone()).reclaim_stuck_after(Duration::from_secs(60));
+let queue =
+    DatabaseJobQueue::new(init.pool().clone()).reclaim_stuck_after(Duration::from_secs(60));
 ```
 
 With 30 seconds the clock came back 38 seconds after the kill, and the run that was due then still started. The setting

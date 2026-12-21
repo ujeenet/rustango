@@ -207,6 +207,8 @@ pub(crate) async fn lock(pool: &Pool) -> Result<i64, Error> {
     let rows: Vec<ClockRow> = ClockRow::objects()
         .where_(ClockRow::id.eq(ClockRow::ID))
         .select_for_update()
+        // Its write block already locks the whole database.
+        .silent_on_sqlite()
         .fetch(pool)
         .await?;
     let row = rows
