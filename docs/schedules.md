@@ -349,11 +349,16 @@ A run that never became a job is there too: "Skipped: too late", "Task missing",
 night does not vanish when the morning run goes well.
 
 **The start, the end and the time need the job history.** It is one line on your queue, and the example app has it:
-`.run_history(RunHistory::new())`. Without it the table says "Queued" and how to turn it on. Read more in
+`.run_history(RunHistory::new())`. Without it the table says "Not recorded" and how to turn it on. Read more in
 [Run history](jobs.md#run-history-when-did-it-run-and-how-long).
 
 If the job tried more than once, the line shows the last try. A job that your job starts itself is not in this table: it is
 a new job, and you find it on the Jobs page.
+
+**The line lives longer than the times.** The job history forgets a good run after 7 days (`keep_ok`), and with
+`HistoryMode::FailuresOnly` it never writes one. The line then says "Not recorded". That is no bad news. A job that
+tried more than once can say "Ended, result not recorded": an old failed try is still there, the good one is not.
+While a job runs, the times are empty: they come when it ends.
 
 The lines stay 90 days. The clock deletes older ones. You can choose another age:
 

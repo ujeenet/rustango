@@ -813,8 +813,13 @@ You see the runs on the [Jobs page](#the-jobs-page-in-the-admin), under
 ### Your jobs come first
 
 The history never changes what happens to a job. If a row cannot be written, the
-job still finishes, retries or fails as it would without a history. There is no
-waiting. The log gets one warning per database, not one per job.
+job still finishes, retries or fails as it would without a history. The log gets
+one warning per database, not one per job.
+
+What if something locks the history table, such as a long `ALTER TABLE`? A job
+waits for it one second at most, and then ends without a history row. After that
+the history of this database rests for a minute: jobs do not wait at all, and
+their runs are not recorded.
 
 ### How long are runs kept?
 
@@ -899,13 +904,16 @@ and an error can quote anything: "no mailbox for ann@example.com".
   harmless, set `const HISTORY_ERRORS: bool = true` on the job.
 - Somebody asks you to delete their data? `DatabaseJobQueue::forget_runs(&pool, &job_id)`
   blanks the errors of that job. **Delete** on the Jobs page does the same.
+  **Cancel** does not: a try that failed before you cancelled is still true, so
+  its error stays. Call `forget_runs` if it must go.
 - When a tenant is purged, its history goes with its database. Your backups still
   have it, as they have everything else.
 
 ### What it cannot know
 
 - During a deploy, workers of the version before 0.98 do not write the history.
-  Their runs, and some `lost` rows, are missing.
+  Their runs, and some `lost` rows, are missing. While both versions work on one
+  database, a `lost` row can also show a wrong start and a wrong execution time.
 - The wait compares two clocks: the one of the server that queued the job and the
   one of the database. If they disagree, a wait can be a little wrong. It is never
   below zero.
@@ -1219,7 +1227,10 @@ let text = match states.get(&id) {
 - **`Finished`** needs the [run history](#run-history-when-did-it-run-and-how-long).
   It means: the job is gone, and its last run went well. A cancelled job never
   says it. After the history deleted the run (7 days by default) there is no
-  entry again, so save a result you need for longer.
+  entry again, so save a result you need for longer. Does your code read "no
+  entry" as "done"? Then let it accept `Finished` too.
+- A tenant with its own schema that has no job tables yet gives
+  `JobError::TableMissing`. Run `migrate` for that tenant.
 - `Waiting` also carries `last_error`, and `Failed` carries `error`. An error can
   quote your data: show it to staff, not to the user.
 - Ask for many ids in one call. It reads them in batches, not one by one.
