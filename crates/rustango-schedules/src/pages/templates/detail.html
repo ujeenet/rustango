@@ -25,8 +25,31 @@
       <dt>Runs</dt><dd>{{ s.when }}{% if s.zone %} <span class="faint">{{ s.zone }}</span>{% endif %}</dd>
       <dt>Last run</dt><dd>{% if s.last %}{{ s.last.at }}{% if s.last.utc %} <small class="faint">{{ s.last.utc }}</small>{% endif %}{% else %}Never{% endif %}</dd>
       {% if s.job %}<dt>Its job</dt><dd>{{ s.job }} {% if last_job_url %}<a href="{{ last_job_url }}"><code>{{ last_job }}</code></a>{% else %}<code>{{ last_job }}</code>{% endif %}</dd>{% endif %}
-      {% if why_not %}<dt>Error</dt><dd><pre>{{ why_not }}</pre></dd>{% endif %}
+      {% if why_not %}<dt>Error</dt><dd><pre class="audit-changes">{{ why_not }}</pre></dd>{% endif %}
     </dl>
+  </section>
+  <section class="card list-card" aria-label="Last runs">
+    <div class="card-head"><h2>Last runs</h2></div>
+    {% if runs.rows | length > 0 %}
+    <div class="table-wrap">
+    <table class="table list-table">
+      <thead><tr><th scope="col">Due</th><th scope="col">Result</th><th scope="col">Started</th><th scope="col">Finished</th><th scope="col">Execution time</th><th scope="col">Error</th></tr></thead>
+      <tbody>
+      {% for r in runs.rows %}
+      <tr>
+        <td data-label="Due">{{ r.due.at }}{% if r.by_hand %} <span class="faint">by hand</span>{% endif %}</td>
+        <td data-label="Result"><span class="badge {{ r.badge }}">{{ r.result }}</span>{% if r.tries %} <span class="faint">try {{ r.tries }}</span>{% endif %}{% if r.url %} <a href="{{ r.url }}">Job</a>{% endif %}</td>
+        <td data-label="Started">{% if r.started %}{{ r.started.at }}{% endif %}</td>
+        <td data-label="Finished">{% if r.finished %}{{ r.finished.at }}{% endif %}</td>
+        <td data-label="Execution time">{% if r.took %}{{ r.took }}{% endif %}</td>
+        <td data-label="Error">{% if r.error %}<span class="faint">{{ r.error }}</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% if runs.unrecorded %}<p class="help-text bulk-bar">"Not recorded" means the job is gone and the job history has no such run: the history is off, it does not keep good runs, or the run was too old. To turn it on: <code>run_history(RunHistory::new())</code> where the app sets up its queue.</p>{% endif %}
+    {% else %}<p class="empty-note">None yet.</p>{% endif %}
   </section>
   <section class="card record-fields">
     <div class="card-head"><h2>{% if s.enabled %}Next runs{% else %}Next runs, if it were on{% endif %}</h2></div>

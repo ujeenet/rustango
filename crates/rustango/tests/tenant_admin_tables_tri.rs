@@ -359,7 +359,12 @@ async fn bootstrap_previews_create_their_tables(backend: Backend) {
     #[cfg(feature = "passkey")]
     tables.push("rustango_webauthn_credentials");
     #[cfg(feature = "jobs-postgres")]
-    tables.extend(["rustango_jobs", "rustango_jobs_failed", "rustango_job_gate"]);
+    tables.extend([
+        "rustango_jobs",
+        "rustango_jobs_failed",
+        "rustango_job_gate",
+        "rustango_job_runs",
+    ]);
     for t in &tables {
         rustango::sql::raw_execute_pool(&format!("DROP TABLE {t}"), Vec::new(), &pool)
             .await
@@ -482,6 +487,17 @@ async fn migrate_adopts_an_older_jobs_table(backend: Backend) {
         .await
         .unwrap_or_else(|e| panic!("{verb:?}: no rustango_job_gate: {e}"));
         assert_eq!(gate, [(1,)], "{verb:?}: the gate has no row");
+        let unstarted: Vec<(i64,)> = rustango::sql::raw_query_pool(
+            "SELECT COUNT(*) FROM rustango_jobs WHERE started_at IS NULL",
+            Vec::new(),
+            &pool,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{verb:?}: no started_at: {e}"));
+        assert_eq!(unstarted, [(1,)], "{verb:?}");
+        DatabaseJobQueue::purge_runs(&pool, &rustango::jobs::RunHistory::new())
+            .await
+            .unwrap_or_else(|e| panic!("{verb:?}: no rustango_job_runs: {e}"));
         DatabaseJobQueue::purge_failed_jobs(&pool, std::time::Duration::ZERO)
             .await
             .unwrap_or_else(|e| panic!("{verb:?}: no rustango_jobs_failed: {e}"));

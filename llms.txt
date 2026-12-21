@@ -36,7 +36,7 @@ Good to know before you write code:
 - [Two-factor login and passkeys](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/two-factor.md): `totp`, `passkey`
 - [SSO and social login](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/sso.md): Google, Microsoft, GitHub, OpenID Connect; `sso`, `admin-sso`, `oauth2`
 - [Account flows and signed links](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/account-flows.md): password reset, email check, magic link; `auth_flows`, `signed_url`
-- [Background jobs](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/jobs.md): queues, retries, limits, sealed payloads, named queues; `jobs`, `jobs-postgres`
+- [Background jobs](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/jobs.md): queues, retries, limits, sealed payloads, named queues, run history; `jobs`, `jobs-postgres`
 - [Schedules and cron](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/schedules.md): work at set times; `scheduler`, crate `rustango-schedules`
 - [Cache](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/cache.md): memory, Redis, database, whole pages, feature flags; `cache`, `cache-redis`, `cache-page`
 - [Locks, semaphores and StampedCache](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/locks.md): several servers work together; `cache`
@@ -116,7 +116,7 @@ Good to know before you write code:
 
 ## Background work and services
 
-- [Background jobs](https://github.com/ujeenet/rustango/blob/main/docs/jobs.md): queues, retries, limits, sealed payloads, tenants
+- [Background jobs](https://github.com/ujeenet/rustango/blob/main/docs/jobs.md): queues, retries, limits, sealed payloads, tenants, run history (start, finish, execution time)
 - [Schedules](https://github.com/ujeenet/rustango/blob/main/docs/schedules.md): cron times that staff can change
 - [Caching](https://github.com/ujeenet/rustango/blob/main/docs/caching.md): backends, pages, locks, semaphores, StampedCache, feature flags
 - [Sending email](https://github.com/ujeenet/rustango/blob/main/docs/email.md): mailers, templates, notifications

@@ -38,6 +38,7 @@ vollständig in Rust.
 - [Retries und Backoff](#retries-und-backoff)
 - [Der Job-Kontext: ID, Versuch, Stopp](#der-job-kontext-id-versuch-stopp)
 - [Der Dead-Letter-Handler](#der-dead-letter-handler)
+- [Lauf-Historie](#lauf-historie)
 - [Die Jobs-Seite im Admin](#die-jobs-seite-im-admin)
 - [Die persistente Queue (Produktion)](#die-persistente-queue-produktion)
 - [Wer hat diesen Job gestartet?](#wer-hat-diesen-job-gestartet)
@@ -782,6 +783,13 @@ CREATE TABLE rustango_jobs_failed (
 CREATE INDEX rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at);
 CREATE INDEX rustango_jobs_failed_job_idx ON rustango_jobs_failed (job_id);
 ```
+
+---
+
+## Lauf-Historie
+
+Die Beschreibung der Lauf-Historie (wann lief ein Job, wie lange, wie ging er aus)
+gibt es zurzeit nur auf Englisch: [Run history](https://github.com/ujeenet/rustango/blob/main/docs/jobs.md#run-history-when-did-it-run-and-how-long).
 
 ---
 

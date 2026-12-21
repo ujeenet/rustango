@@ -187,6 +187,7 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::i18n` | Translation keys kept out of the database, catalog reloads that failed |
 | `rustango::jobs` | Background job queues |
 | `rustango::jobs::pg` | Database job queue: start, pickup errors, a table without its `context` column |
+| `rustango::jobs::runs` | Run history: a row that was not written, a clean-up that failed |
 | `rustango::jti_store` | The in-memory JWT revocation store is full |
 | `rustango::login` | Login throttle and lockout state a tenant purge could not clear |
 | `rustango::logging` | This subsystem's own warnings |

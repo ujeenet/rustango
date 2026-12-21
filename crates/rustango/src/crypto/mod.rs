@@ -11,6 +11,7 @@
     feature = "totp",
     feature = "tenancy",
     feature = "passkey",
+    feature = "jobs-postgres",
 ))]
 pub(crate) mod internal;
 

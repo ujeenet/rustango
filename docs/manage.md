@@ -774,6 +774,9 @@ systemd send. The drain then never runs, the container is killed after
 its grace period, and in-flight jobs are lost with nothing logged. The
 generated worker awaits `server::shutdown::shutdown_signal()`, which takes both.
 
+It also keeps a [run history](jobs.md#run-history-when-did-it-run-and-how-long): when each job
+started, when it finished and how it went. Remove the `.run_history(..)` line if you do not want it.
+
 ```bash
 cargo run -- make:worker JobsWorker
 ```

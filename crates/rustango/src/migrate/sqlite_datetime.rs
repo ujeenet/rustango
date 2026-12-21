@@ -50,8 +50,13 @@ const FRAMEWORK_COLUMNS: &[(&str, &str)] = &[
     ("rustango_jobs", "run_at"),
     ("rustango_jobs", "locked_at"),
     ("rustango_jobs", "created_at"),
+    ("rustango_jobs", "started_at"),
     ("rustango_jobs_failed", "created_at"),
     ("rustango_jobs_failed", "failed_at"),
+    ("rustango_job_runs", "job_created_at"),
+    ("rustango_job_runs", "due_at"),
+    ("rustango_job_runs", "started_at"),
+    ("rustango_job_runs", "finished_at"),
 ];
 
 /// Outcome of one sweep, so the caller can report what happened.

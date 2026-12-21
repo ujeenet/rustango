@@ -12,24 +12,25 @@ use chrono::{DateTime, Utc};
 use common::{at, clocks_of, epoch, jobs, make_clocks_due, row, run_sql, until, Ping, CLOCK};
 use rustango::jobs::{DatabaseJobQueue, Job, JobError, JobQueue as _, JobRegistry as _};
 use rustango::orm::audit::{current_source, with_source, AuditSource};
-use rustango::sql::{atomic, sqlx, ExecError, Pool};
+use rustango::sql::{atomic, sqlx, ExecError, FetcherPool as _, Pool};
 use rustango::testkit::matrix::{drop_table, fresh_table};
 use rustango::tri_dialect_test;
 use rustango_schedules::{
-    ClockRow, Draft, Error, Home, Outcome, Schedule, ScheduleRow, Schedules, Tick,
+    ClockRow, Draft, Error, Home, Outcome, Schedule, ScheduleRow, ScheduleRun, Schedules, Tick,
 };
 use serde::{Deserialize, Serialize};
 
 const HOUR: Duration = Duration::from_secs(3600);
 
 async fn setup(pool: &Pool) {
-    for table in ["rustango_jobs", "rustango_jobs_failed"] {
+    for table in ["rustango_jobs", "rustango_jobs_failed", "rustango_job_runs"] {
         drop_table(pool, table).await;
     }
     DatabaseJobQueue::ensure_table(pool).await.unwrap();
     rustango::orm::audit::ensure_table(pool).await.unwrap();
     fresh_table::<ScheduleRow>(pool).await;
     fresh_table::<ClockRow>(pool).await;
+    fresh_table::<ScheduleRun>(pool).await;
 }
 
 /// Records the audit source it ran with.
@@ -513,6 +514,130 @@ async fn a_seed_follows_the_code_until_edited(pool: &Pool) {
     assert_eq!(id(&row(pool, "morning").await), id(&first), "the same row");
 }
 
+/// The runs of `schedule`, oldest first.
+async fn runs(pool: &Pool, schedule: i64) -> Vec<ScheduleRun> {
+    ScheduleRun::objects()
+        .filter("schedule_id", schedule)
+        .order_by(&[("id", false)])
+        .fetch(pool)
+        .await
+        .unwrap()
+}
+
+/// Each due time leaves one record, a skipped one too, and no good run hides
+/// it. "Run now" is there; a renamed key keeps them all.
+async fn each_due_time_leaves_a_record(pool: &Pool) {
+    let s = pings().seed("old-key", Schedule::every(HOUR), &Ping { n: 1 });
+    let (_q, home) = home(pool, &s).await;
+    let r = row(pool, "old-key").await;
+    let due = r.next_run_at.unwrap();
+    let late = due + chrono::Duration::hours(5) + chrono::Duration::minutes(7);
+    assert_eq!(started(tick(&s, &home, late).await), 0);
+    let next = row(pool, "old-key").await.next_run_at.unwrap();
+    assert_eq!(started(tick(&s, &home, next).await), 1);
+    let hand = next + chrono::Duration::minutes(3);
+    let job = s.run_now(&home, id(&r), 1, hand).await.unwrap();
+
+    pings()
+        .seed("new-key", Schedule::every(HOUR), &Ping { n: 1 })
+        .renamed_from("old-key")
+        .sync(&home, hand)
+        .await
+        .unwrap();
+    let got = runs(pool, id(&row(pool, "new-key").await)).await;
+    let said: Vec<_> = got
+        .iter()
+        .map(|r| (r.outcome, r.due_at, r.queued_at, r.by_hand))
+        .collect();
+    let want = [
+        (Outcome::SkippedLate, due, late, false),
+        (Outcome::Started, next, next, false),
+        (Outcome::Started, hand, hand, true),
+    ];
+    assert_eq!(said, want);
+    assert_eq!(got[0].job_id, None);
+    assert!(got[1].job_id.is_some());
+    assert_eq!(got[2].job_id.as_deref(), Some(job.as_str()));
+}
+
+/// Queues one more job, which is no run of the schedule.
+#[derive(Serialize, Deserialize)]
+struct Chain;
+
+impl Job for Chain {
+    const NAME: &'static str = "sched_test:chain";
+    async fn run(&self) -> Result<(), JobError> {
+        unreachable!("registered with a closure")
+    }
+}
+
+/// A run's job has its three times in the job history; a follow-up job has
+/// its own run there, and none on the schedule.
+async fn a_run_leads_to_its_jobs_times(pool: &Pool) {
+    use rustango::jobs::{Dispatch, JobId, RunFilter, RunHistory, RunOutcome};
+    let s = Schedules::new().task::<Chain>().task::<Ping>();
+    let queue = DatabaseJobQueue::with_workers(pool.clone(), 1)
+        .poll_interval(Duration::from_millis(25))
+        .run_history(RunHistory::new());
+    queue.register::<Ping>().await;
+    queue
+        .register_with(|_: Chain, ctx| async move {
+            let next = ctx.enqueue(&Ping { n: 2 }, Dispatch::now()).await;
+            next.map(drop)
+        })
+        .await;
+    s.install(&queue).await.unwrap();
+    let queue = Arc::new(queue);
+    let home = Home::from(Arc::clone(&queue));
+    let draft = Draft::new("chain", Chain::NAME, "null", Schedule::every(HOUR));
+    let now = Utc::now();
+    let r = s.create(&home, draft, now).await.unwrap();
+    let due = r.next_run_at.unwrap();
+    tick(&s, &home, due).await;
+    // The next clock runs too, with nothing to start.
+    run_sql(pool, "UPDATE sched_schedule SET enabled = (1 = 0)").await;
+    make_clocks_due(pool).await;
+    let clock = epoch(pool).await;
+    queue.start().await;
+    until("both jobs and the clock ran", || async {
+        let page = DatabaseJobQueue::runs(pool, &RunFilter::new()).await;
+        page.unwrap().runs.len() >= 2 && epoch(pool).await > clock
+    })
+    .await;
+    queue.shutdown().await;
+
+    let got = runs(pool, id(&r)).await;
+    assert_eq!(got.len(), 1, "a follow-up job is no run: {got:?}");
+    assert_eq!(got[0].due_at, due);
+    let job = JobId::from(got[0].job_id.clone().unwrap());
+    let last = DatabaseJobQueue::last_runs(pool, &[job.clone()]).await;
+    let run = &last.unwrap()[&job];
+    assert_eq!((run.outcome, run.name.as_str()), (RunOutcome::Ok, Chain::NAME));
+    assert!(run.started_at <= run.finished_at);
+    // The clock ran too, and well: that is not worth a row.
+    let clocks = RunFilter::new().job_type(CLOCK);
+    let clocks = DatabaseJobQueue::runs(pool, &clocks).await.unwrap();
+    assert!(clocks.runs.is_empty(), "{clocks:?}");
+}
+
+/// The clock deletes what is older than `keep_runs`, in more than one batch.
+async fn the_clock_deletes_old_runs(pool: &Pool) {
+    let s = pings()
+        .seed("kept", Schedule::every(HOUR), &Ping { n: 1 })
+        .keep_runs(Duration::from_secs(30 * 86_400));
+    let (_q, home) = home(pool, &s).await;
+    let r = row(pool, "kept").await;
+    let due = r.next_run_at.unwrap();
+    let old = |days: i64| ScheduleRun::at(id(&r), due - chrono::Duration::days(days));
+    for _ in 0..1100 {
+        old(31).insert(pool).await.unwrap();
+    }
+    old(29).insert(pool).await.unwrap();
+    assert_eq!(started(tick(&s, &home, due).await), 1);
+    let left = runs(pool, id(&r)).await;
+    assert_eq!(left.len(), 2, "the new run and the one of 29 days ago");
+}
+
 async fn a_bad_schedule_is_refused(pool: &Pool) {
     let s = pings();
     let (_q, home) = home(pool, &s).await;
@@ -581,6 +706,9 @@ tri_dialect_test! {
         run_now_starts_one_job_per_click,
         jobs_carry_who_started_them,
         a_seed_follows_the_code_until_edited,
+        each_due_time_leaves_a_record,
+        a_run_leads_to_its_jobs_times,
+        the_clock_deletes_old_runs,
         a_bad_schedule_is_refused,
     ],
 }

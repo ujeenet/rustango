@@ -5,15 +5,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use rustango::core::{Column as _, TextEnum as _};
-use rustango::jobs::{exponential_backoff, Dispatch, Job, JobError, JobSink, UniqueKey};
+use rustango::core::{Column as _, Model as _, TextEnum as _};
+use rustango::jobs::{
+    exponential_backoff, Dispatch, HistoryMode, Job, JobError, JobSink, UniqueKey,
+};
 use rustango::orm::audit::{with_source, AuditSource};
 use rustango::sql::{ExecError, FetcherPool as _, Pool, UpdaterPool as _};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{block, store, Error};
 use crate::home::Home;
-use crate::models::{ClockRow, Outcome, ScheduleRow};
+use crate::models::{ClockRow, Outcome, ScheduleRow, ScheduleRun};
 use crate::schedule::next_shifted;
 use crate::task::NotStarted;
 use crate::Declared;
@@ -23,6 +25,9 @@ const MAX_WAIT: chrono::Duration = chrono::Duration::hours(1);
 
 /// Most schedules one clock starts; the rest are due for its successor.
 const BATCH: i64 = 100;
+
+/// Most time one clock deletes old runs.
+const CLEAN_UP: Duration = Duration::from_secs(5);
 
 /// The clock job. Its key holds the epoch, as a running job still holds its own.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +42,8 @@ impl Job for Clock {
     const NAME: &'static str = "sched:clock";
     /// Never dead: every error is worth another try.
     const MAX_ATTEMPTS: u32 = u32::MAX;
+    /// Its good runs say nothing: each due time has its own record.
+    const HISTORY: HistoryMode = HistoryMode::FailuresOnly;
 
     fn retry_backoff(failed_attempt: u32) -> Duration {
         exponential_backoff(Duration::from_secs(1), failed_attempt).min(Duration::from_secs(60))
@@ -147,8 +154,17 @@ async fn fire(
             }
         },
     };
+    let id = row.id.require().map_err(ExecError::from)?;
+    let mut run = ScheduleRun {
+        due_at: due,
+        outcome,
+        error: error.clone(),
+        job_id: job.as_ref().map(|id| id.as_str().to_owned()),
+        ..ScheduleRun::at(id, now)
+    };
+    run.insert(home.pool()).await?;
     let mut change = ScheduleRow::objects()
-        .where_(ScheduleRow::id.eq(row.id.require().map_err(ExecError::from)?))
+        .where_(ScheduleRow::id.eq(id))
         .update()
         .set("next_run_at", following)
         .set("last_outcome", outcome.as_str())
@@ -162,6 +178,14 @@ async fn fire(
     }
     change.execute(home.pool()).await?;
     Ok(outcome)
+}
+
+/// Delete the runs handled at `cutoff` or before; `true` when some are left.
+pub(crate) async fn delete_runs(pool: &Pool, cutoff: DateTime<Utc>) -> Result<bool, Error> {
+    let table = ScheduleRun::SCHEMA.table;
+    rustango::jobs::delete_older(pool, table, "queued_at", cutoff, CLEAN_UP)
+        .await
+        .map_err(|e| Error::Store(store(e)))
 }
 
 /// Queue the clock of `epoch` for the earliest due time. A duplicate, and

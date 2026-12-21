@@ -11,13 +11,15 @@
   <form method="post" action="{{ job.url }}/delete" data-confirm="Delete this job? This cannot be undone." data-confirm-label="Delete">{{ csrf_input | safe }}<button type="submit" class="btn btn-danger btn-sm">Delete</button></form>
   {% endif %}
 </div>
-{% if job.dead and not job.created_at %}
+{% if job.gone %}
+<div class="alert alert-info" role="note"><p>{% if job.finished %}This job is done. Its payload went with it; its runs stay here for a while.{% else %}This job is gone. It was cancelled or deleted, or a later good run was not recorded. The runs below stay for a while.{% endif %}</p></div>
+{% elif job.dead and not job.created_at %}
 <div class="alert alert-warning" role="alert"><p>This old job has no enqueue time, so it cannot come back. Dispatch a new job instead.</p></div>
 {% endif %}
 <div class="record-layout">
 <div class="record-main">
   <section class="card record-fields">
-    <div class="card-head"><h2>State</h2><span class="badge {% if job.dead %}b-error{% else %}b-info{% endif %}">{{ job.state }}</span>{% if job.out_of_attempts %}<span class="badge b-warning">out of attempts</span>{% endif %}{% if may.protected %}<span class="badge b-neutral">protected</span>{% endif %}</div>
+    <div class="card-head"><h2>State</h2><span class="badge {% if job.dead %}b-error{% elif job.finished %}b-success{% elif job.gone %}b-neutral{% else %}b-info{% endif %}">{{ job.state }}</span>{% if job.out_of_attempts %}<span class="badge b-warning">out of attempts</span>{% endif %}{% if may.protected %}<span class="badge b-neutral">protected</span>{% endif %}</div>
     <dl>
       <dt>Type</dt><dd><code>{{ job.name }}</code></dd>
       <dt>Queue</dt><dd>{% if job.queue %}{{ job.queue }}{% else %}<span class="faint">default</span>{% endif %}</dd>
@@ -25,6 +27,14 @@
       {% if job.error %}<dt>Error</dt><dd><pre class="audit-changes">{{ job.error }}</pre></dd>{% endif %}
     </dl>
   </section>
+  {% if runs | length > 0 %}
+  <section class="card list-card" aria-label="Runs">
+    <div class="card-head"><h2>Runs</h2></div>
+    {% include "jobs_runs.html" %}
+    {% if more_runs %}<p class="help-text bulk-bar">Only the newest {{ runs | length }} runs are shown.</p>{% endif %}
+  </section>
+  {% endif %}
+  {% if payload %}
   <section class="card record-fields">
     <div class="card-head"><h2>Payload</h2></div>
     <div class="card-body">
@@ -38,6 +48,7 @@
     {% endif %}
     </div>
   </section>
+  {% endif %}
 </div>
 <aside class="record-side">
   <section class="card side-card">
@@ -48,6 +59,7 @@
       <dt>Queued</dt><dd>{% if job.created_at %}{{ job.created_at }}{% else %}<span class="faint">no enqueue time</span>{% endif %}</dd>
       {% if job.queued_by %}<dt>Queued by</dt><dd>{{ job.queued_by }}</dd>{% endif %}
       {% if job.run_at %}<dt>Due</dt><dd>{{ job.run_at }}</dd>{% endif %}
+      {% if job.started_at %}<dt>Started</dt><dd>{{ job.started_at }}</dd>{% endif %}
       {% if job.locked_at %}<dt>Last seen</dt><dd>{{ job.locked_at }}</dd>{% endif %}
       {% if job.locked_by %}<dt>Worker</dt><dd class="mono">{{ job.locked_by }}</dd>{% endif %}
       {% if job.failed_at %}<dt>Failed</dt><dd>{{ job.failed_at }}</dd>{% endif %}

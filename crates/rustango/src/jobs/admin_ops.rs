@@ -8,7 +8,9 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 
-use super::pg::{local_now, whole_micros, Carried, CARRIED};
+use super::pg::{as_text, id_marks, local_now, whole_micros, Carried, CARRIED};
+use super::run_list::{self, JobRun, RunFilter, RunSummary};
+use super::runs::{Change, RunOutcome, RUNS};
 use super::JobId;
 use crate::core::{FieldType, SqlValue};
 use crate::sql::{DialectKind, ExecError, Pool};
@@ -24,6 +26,8 @@ pub(crate) const PAGE_SIZE: usize = 50;
 pub(crate) const WINDOW: usize = 2_000;
 /// Characters of an error the list shows.
 const ERROR_PREVIEW: usize = 200;
+/// The newest runs the history's summary counts.
+pub(crate) const SUMMARY_RUNS: usize = 10_000;
 /// The most of a plain payload the detail page shows.
 pub(crate) const PAYLOAD_SHOWN: usize = 64 * 1024;
 /// A list statement's time limit, so a bad plan cannot hold up workers.
@@ -117,16 +121,19 @@ pub(crate) fn is_protected(name: &str) -> bool {
         .any(|p| p.0 == name)
 }
 
-/// The columns of both job tables in this database.
+/// The columns of the job tables in this database.
 #[derive(Clone, Debug)]
 pub(crate) struct Shape {
     live: HashMap<String, String>,
     dead: HashMap<String, String>,
+    /// `rustango_job_runs` is there.
+    pub(crate) runs: bool,
 }
 
 impl Shape {
-    /// `None` when the connection's own schema lacks a job table: one catalog
-    /// read when the first is missing. Never another schema's tables.
+    /// `None` when the connection's own schema lacks one of the two queue
+    /// tables: one catalog read when the first is missing. Never another
+    /// schema's tables.
     pub(crate) async fn read(pool: &Pool) -> Result<Option<Self>, ExecError> {
         let live = super::pg::live_column_types(pool, LIVE).await?;
         if live.is_empty() {
@@ -136,14 +143,23 @@ impl Shape {
         if dead.is_empty() {
             return Ok(None);
         }
-        Ok(Some(Self { live, dead }))
+        let runs = super::runs::runs_here(pool).await?;
+        Ok(Some(Self { live, dead, runs }))
     }
 
     fn has(&self, view: JobsView, col: &str) -> bool {
         match view {
             JobsView::Dead => self.dead.contains_key(col),
             JobsView::Waiting | JobsView::Running => self.live.contains_key(col),
+            // Made whole in one release.
+            JobsView::History => true,
         }
+    }
+
+    /// The views this database has a table for.
+    fn views(&self) -> impl Iterator<Item = JobsView> + '_ {
+        let there = |v: &JobsView| self.runs || *v != JobsView::History;
+        JobsView::ALL.into_iter().filter(there)
     }
 
     /// `col` of `view`'s table, or a typed NULL when the table lacks it.
@@ -161,6 +177,14 @@ impl Shape {
         }
     }
 
+    /// When a live row's run began, or a typed NULL.
+    fn started_or_null(&self, d: &dyn crate::sql::Dialect, view: JobsView) -> String {
+        match view {
+            JobsView::Dead => null_of(d, FieldType::DateTime),
+            _ => self.col_or_null(d, view, "started_at", FieldType::DateTime),
+        }
+    }
+
     /// `col` as text, or a typed NULL.
     fn text_or_null(&self, d: &dyn crate::sql::Dialect, view: JobsView, col: &str) -> String {
         if self.has(view, col) {
@@ -173,14 +197,6 @@ impl Shape {
 
 fn null_of(d: &dyn crate::sql::Dialect, ty: FieldType) -> String {
     format!("CAST(NULL AS {})", d.cast_type(ty).unwrap_or("TEXT"))
-}
-
-/// A JSON or text column read as text on every backend.
-fn as_text(d: &dyn crate::sql::Dialect, col: &str) -> String {
-    format!(
-        "CAST({col} AS {})",
-        d.cast_type(FieldType::String).unwrap_or("TEXT")
-    )
 }
 
 /// `SELECT`, with MySQL's per-statement time limit for a list read.
@@ -200,16 +216,19 @@ pub(crate) enum JobsView {
     Running,
     /// In the dead table: the index on `failed_at`.
     Dead,
+    /// The ended runs, not jobs: by their own id.
+    History,
 }
 
 impl JobsView {
-    pub(crate) const ALL: [Self; 3] = [Self::Waiting, Self::Running, Self::Dead];
+    pub(crate) const ALL: [Self; 4] = [Self::Waiting, Self::Running, Self::Dead, Self::History];
 
     pub(crate) fn slug(self) -> &'static str {
         match self {
             Self::Waiting => "waiting",
             Self::Running => "running",
             Self::Dead => "dead",
+            Self::History => "history",
         }
     }
 
@@ -221,15 +240,17 @@ impl JobsView {
         match self {
             Self::Waiting | Self::Running => LIVE,
             Self::Dead => DEAD,
+            Self::History => RUNS,
         }
     }
 
-    /// The time the list is ordered by.
+    /// The time each row shows, and jobs are ordered by.
     fn at(self) -> &'static str {
         match self {
             Self::Waiting => "run_at",
             Self::Running => "locked_at",
             Self::Dead => "failed_at",
+            Self::History => "finished_at",
         }
     }
 
@@ -238,24 +259,25 @@ impl JobsView {
             Self::Waiting => "locked_at IS NULL",
             Self::Running => "locked_at IS NOT NULL",
             Self::Dead => "failed_at IS NOT NULL",
+            Self::History => "id > 0",
         }
     }
 
-    /// Newest first for dead jobs, next due (or longest held) first otherwise.
+    /// Newest first for what is over, next due (or longest held) first otherwise.
     fn descending(self) -> bool {
-        self == Self::Dead
+        matches!(self, Self::Dead | Self::History)
     }
 
     fn job_id(self) -> &'static str {
         match self {
             Self::Waiting | Self::Running => "id",
-            Self::Dead => "job_id",
+            Self::Dead | Self::History => "job_id",
         }
     }
 
     fn attempts(self) -> &'static str {
         match self {
-            Self::Waiting | Self::Running => "attempt",
+            Self::Waiting | Self::Running | Self::History => "attempt",
             Self::Dead => "attempts",
         }
     }
@@ -263,12 +285,15 @@ impl JobsView {
     fn error(self) -> &'static str {
         match self {
             Self::Waiting | Self::Running => "last_error",
-            Self::Dead => "error",
+            Self::Dead | Self::History => "error",
         }
     }
 
     fn order(self) -> String {
         let dir = if self.descending() { " DESC" } else { "" };
+        if self == Self::History {
+            return format!("id{dir}");
+        }
         format!("{at}{dir}, id{dir}", at = self.at())
     }
 }
@@ -302,6 +327,10 @@ impl Cursor {
         d: &dyn crate::sql::Dialect,
         first: usize,
     ) -> (String, Vec<SqlValue>) {
+        if view == JobsView::History {
+            let sql = format!(" AND id < {}", d.placeholder(first));
+            return (sql, vec![SqlValue::I64(self.id)]);
+        }
         let (wide, strict) = if view.descending() {
             ("<=", "<")
         } else {
@@ -332,11 +361,13 @@ pub(crate) struct ListQuery {
     pub(crate) name: Option<String>,
     /// Exact queue name.
     pub(crate) queue: Option<String>,
+    /// How a run ended, for [`JobsView::History`] only.
+    pub(crate) outcome: Option<RunOutcome>,
 }
 
 impl ListQuery {
-    fn filtered(&self) -> bool {
-        self.name.is_some() || self.queue.is_some()
+    pub(crate) fn filtered(&self) -> bool {
+        self.name.is_some() || self.queue.is_some() || self.outcome.is_some()
     }
 }
 
@@ -349,6 +380,8 @@ pub(crate) struct ListRow {
     pub(crate) attempts: i32,
     pub(crate) max_attempts: Option<i32>,
     pub(crate) at: DateTime<Utc>,
+    /// When its run began, when the history records it.
+    pub(crate) started_at: Option<DateTime<Utc>>,
     /// The first characters of the error.
     pub(crate) error: Option<String>,
 }
@@ -363,13 +396,27 @@ impl ListRow {
 /// A page of the list.
 #[derive(Debug)]
 pub(crate) struct ListPage {
+    /// Jobs; for [`JobsView::History`] none, but `runs`.
     pub(crate) rows: Vec<ListRow>,
+    pub(crate) runs: Vec<JobRun>,
+    /// Only for [`JobsView::History`].
+    pub(crate) summary: Option<HistorySummary>,
     pub(crate) next: Option<Cursor>,
     /// A filter read all [`WINDOW`] rows before the page filled.
     pub(crate) window_full: bool,
     /// Rows in each state, up to the cap; with a filter, matches in the window.
     pub(crate) counts: Vec<(JobsView, crate::sql::row_total::RowTotal)>,
     pub(crate) matched: Option<usize>,
+}
+
+/// What stands above the history.
+#[derive(Debug)]
+pub(crate) struct HistorySummary {
+    /// Per type, over the newest [`SUMMARY_RUNS`] runs.
+    pub(crate) types: Vec<RunSummary>,
+    /// When the oldest waiting job was or is due: stopped workers write no
+    /// runs, so a quiet history alone proves nothing.
+    pub(crate) oldest_due: Option<DateTime<Utc>>,
 }
 
 /// One page of `q`, read-only and time-limited.
@@ -427,7 +474,8 @@ impl Reader<'_, '_> {
     }
 }
 
-/// The light read of the list: own id, time, type and queue, in index order.
+/// The light read of the list: own id, time, type, queue and a run's outcome,
+/// in index order.
 fn window_sql(
     d: &dyn crate::sql::Dialect,
     shape: &Shape,
@@ -439,10 +487,15 @@ fn window_sql(
         .after
         .map_or((String::new(), Vec::new()), |c| c.and(view, d, 1));
     let sql = format!(
-        "{select} id, {at}, name, {queue} FROM {table} WHERE {state}{after} ORDER BY {order} LIMIT {limit}",
+        "{select} id, {at}, name, {queue}, {outcome} FROM {table} WHERE {state}{after} ORDER BY {order} LIMIT {limit}",
         select = select(d),
         at = view.at(),
         queue = shape.col_or_null(d, view, "queue_name", FieldType::String),
+        outcome = if view == JobsView::History {
+            "outcome".to_owned()
+        } else {
+            null_of(d, FieldType::String)
+        },
         table = view.table(),
         state = view.state(),
         order = view.order(),
@@ -461,14 +514,16 @@ async fn list_on(
     let filtered = q.filtered();
     let limit = if filtered { WINDOW } else { PAGE_SIZE + 1 };
     let (sql, binds) = window_sql(d, shape, q, limit);
-    type Light = (i64, DateTime<Utc>, String, Option<String>);
+    type Light = (i64, DateTime<Utc>, String, Option<String>, Option<String>);
     let window: Vec<Light> = on.rows(&sql, binds).await?;
     let read = window.len();
     // Exact, as a handler is looked up; MySQL's collation would not be.
     let hits: Vec<&Light> = window
         .iter()
-        .filter(|(_, _, name, queue)| {
+        .filter(|(_, _, name, queue, outcome)| {
             q.name.as_deref().is_none_or(|n| n == name)
+                && q.outcome
+                    .is_none_or(|o| Some(o.as_str()) == outcome.as_deref())
                 && q.queue
                     .as_deref()
                     .is_none_or(|w| Some(w) == queue.as_deref())
@@ -484,12 +539,17 @@ async fn list_on(
     } else {
         (None, false)
     };
-    let rows = if shown.is_empty() {
+    let mut runs = Vec::new();
+    if view == JobsView::History && !shown.is_empty() {
+        let (sql, binds) = run_list::by_id_sql(d, &select(d), &shown);
+        runs = run_list::runs_of_rows(on.rows(&sql, binds).await?);
+    }
+    let rows = if shown.is_empty() || view == JobsView::History {
         Vec::new()
     } else {
-        let marks: Vec<String> = (1..=shown.len()).map(|n| d.placeholder(n)).collect();
         let sql = format!(
-            "{select} id, {job}, created_at, name, {queue}, {attempts}, {max}, {at}, SUBSTR({error}, 1, {ERROR_PREVIEW}) \
+            "{select} id, {job}, created_at, name, {queue}, {attempts}, {max}, {at}, {started}, \
+             SUBSTR({error}, 1, {ERROR_PREVIEW}) \
              FROM {table} WHERE id IN ({marks}) ORDER BY {order}",
             select = select(d),
             job = view.job_id(),
@@ -497,9 +557,10 @@ async fn list_on(
             attempts = view.attempts(),
             max = shape.col_or_null(d, view, "max_attempts", FieldType::I32),
             at = view.at(),
+            started = shape.started_or_null(d, view),
             error = view.error(),
             table = view.table(),
-            marks = marks.join(", "),
+            marks = id_marks(d, shown.len()),
             order = view.order(),
         );
         type Full = (
@@ -511,26 +572,28 @@ async fn list_on(
             i32,
             Option<i32>,
             DateTime<Utc>,
+            Option<DateTime<Utc>>,
             Option<String>,
         );
         let binds = shown.iter().copied().map(SqlValue::I64).collect();
         let full: Vec<Full> = on.rows(&sql, binds).await?;
         full.into_iter()
             .map(
-                |(_, job, created, name, queue, attempts, max, at, error)| ListRow {
+                |(_, job, created, name, queue, attempts, max, at, started_at, error)| ListRow {
                     job: JobId::of_row(job, created),
                     name,
                     queue,
                     attempts,
                     max_attempts: max,
                     at,
+                    started_at,
                     error,
                 },
             )
             .collect()
     };
     let mut counts = Vec::with_capacity(JobsView::ALL.len());
-    for v in JobsView::ALL {
+    for v in shape.views() {
         let sql = format!(
             "{select} COUNT(*) FROM (SELECT 1 AS one FROM {table} WHERE {state} LIMIT {probe}) counted",
             select = select(d),
@@ -541,13 +604,60 @@ async fn list_on(
         let n: Vec<(i64,)> = on.rows(&sql, Vec::new()).await?;
         counts.push((v, cap.total(n.first().map_or(0, |r| r.0))));
     }
+    let summary = if view == JobsView::History {
+        Some(history_summary(&mut on, &select(d)).await?)
+    } else {
+        None
+    };
     Ok(ListPage {
         rows,
+        runs,
+        summary,
         next,
         window_full,
         counts,
         matched,
     })
+}
+
+async fn history_summary(
+    on: &mut Reader<'_, '_>,
+    select: &str,
+) -> Result<HistorySummary, ExecError> {
+    let latest = format!(
+        "(SELECT name, outcome, duration_us, finished_at FROM {RUNS} \
+         ORDER BY id DESC LIMIT {SUMMARY_RUNS}) latest"
+    );
+    let sql = run_list::summary_sql(on.dialect(), select, &latest);
+    let types: Vec<run_list::SummaryCells> = on.rows(&sql, Vec::new()).await?;
+    let waiting = JobsView::Waiting;
+    let sql = format!(
+        "{select} run_at FROM {LIVE} WHERE {} ORDER BY {} LIMIT 1",
+        waiting.state(),
+        waiting.order()
+    );
+    let oldest: Vec<(DateTime<Utc>,)> = on.rows(&sql, Vec::new()).await?;
+    Ok(HistorySummary {
+        types: types.into_iter().map(run_list::summary_of).collect(),
+        oldest_due: oldest.first().map(|r| r.0),
+    })
+}
+
+/// The newest runs of the job `key` names, up to a page's most; `true` when
+/// it has more.
+pub(crate) async fn runs_of(
+    pool: &Pool,
+    shape: &Shape,
+    key: Key,
+) -> Result<(Vec<JobRun>, bool), ExecError> {
+    if !shape.runs {
+        return Ok((Vec::new(), false));
+    }
+    let filter = RunFilter::new()
+        .job(&JobId::of_row(key.0, key.1))
+        .limit(run_list::MAX_LIMIT);
+    let page = run_list::page(pool, &filter).await?;
+    Ok((page.runs, page.next.is_some()))
 }
 
 /// Where a looked-up job stands.
@@ -572,6 +682,8 @@ pub(crate) struct JobDetail {
     pub(crate) run_at: Option<DateTime<Utc>>,
     pub(crate) locked_at: Option<DateTime<Utc>>,
     pub(crate) locked_by: Option<String>,
+    /// When its run began, when the history records it.
+    pub(crate) started_at: Option<DateTime<Utc>>,
     pub(crate) failed_at: Option<DateTime<Utc>>,
     pub(crate) error: Option<String>,
     /// The stored payload as text; a sealed one stays sealed.
@@ -651,6 +763,7 @@ pub(crate) async fn detail(
         Option<String>,
         Option<String>,
         i64,
+        Option<DateTime<Utc>>,
     );
     let views: &[JobsView] = if key.1.is_some() {
         &[JobsView::Waiting, JobsView::Dead]
@@ -671,7 +784,7 @@ pub(crate) async fn detail(
         let (filter, binds) = key_where(d, view.job_id(), key);
         let sql = format!(
             "SELECT {job}, created_at, name, {payload}, {attempts}, {max}, {time}, {lock}, {by}, {failed}, \
-             {error}, {context}, {queue}, {unique}, id FROM {table}{filter}",
+             {error}, {context}, {queue}, {unique}, id, {started} FROM {table}{filter}",
             job = view.job_id(),
             payload = as_text(d, "payload"),
             attempts = view.attempts(),
@@ -682,6 +795,7 @@ pub(crate) async fn detail(
             context = shape.text_or_null(d, view, "context"),
             queue = shape.col_or_null(d, view, "queue_name", FieldType::String),
             unique = shape.col_or_null(d, view, "unique_key", FieldType::String),
+            started = shape.started_or_null(d, view),
             table = view.table(),
         );
         let rows: Vec<Row> = crate::sql::raw_query_pool(&sql, binds, pool).await?;
@@ -708,6 +822,7 @@ pub(crate) async fn detail(
                 queue: r.12,
                 unique_key: r.13,
                 row: r.14,
+                started_at: r.15,
             }));
         }
     }
@@ -744,10 +859,12 @@ pub(crate) async fn cancel(pool: &Pool, key: Key) -> Result<Cancelled, ExecError
     })
 }
 
-/// Delete `job` while [`JobDetail::deletable`] still holds. `false` when
-/// no such row is there.
+/// Delete `job` while [`JobDetail::deletable`] still holds, and blank its
+/// errors in the history with it. `false` when no such row is there.
 pub(crate) async fn delete(
     pool: &Pool,
+    shape: &Shape,
+    key: Key,
     job: &JobDetail,
     cutoff: DateTime<Utc>,
 ) -> Result<bool, ExecError> {
@@ -769,7 +886,22 @@ pub(crate) async fn delete(
             vec![row, SqlValue::DateTime(cutoff)],
         )
     };
-    Ok(crate::sql::raw_write(pool, &sql, binds).await? > 0)
+    if !shape.runs {
+        return Ok(crate::sql::raw_write(pool, &sql, binds).await? > 0);
+    }
+    let blank = run_list::forget(d, key);
+    crate::sql::atomic(pool, move |tx| {
+        Box::pin(async move {
+            let mut tx = tx.lock().await?;
+            if crate::sql::raw_execute_tx(&sql, binds, &mut tx).await? == 0 {
+                return Ok(false);
+            }
+            let Change { sql, binds } = blank;
+            crate::sql::raw_execute_tx(&sql, binds, &mut tx).await?;
+            Ok(true)
+        })
+    })
+    .await
 }
 
 /// What a retry did.
@@ -1005,13 +1137,6 @@ impl PayloadView {
     }
 }
 
-/// Who queued a job, from its stored context; never the rest of it.
-pub(crate) fn queued_by(context: Option<&str>) -> Option<String> {
-    let value = serde_json::from_str(context?).ok()?;
-    let ctx = crate::core::task_context::TaskContext::from_stored(Some(value));
-    ctx.source().map(crate::orm::audit::AuditSource::as_token)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1034,6 +1159,7 @@ mod tests {
         Shape {
             live: cols(&["id", "queue_name", "max_attempts"]),
             dead: cols(&["id", "queue_name"]),
+            runs: true,
         }
     }
 
@@ -1063,9 +1189,18 @@ mod tests {
                 after: Some(after),
                 name: Some("send".into()),
                 queue: Some("mail".into()),
+                outcome: None,
             };
             for (name, d) in dialects() {
                 let (sql, binds) = window_sql(d, &shape(), &q, WINDOW);
+                if view == JobsView::History {
+                    // By its own key: the id alone.
+                    assert!(matches!(binds[..], [SqlValue::I64(7)]), "{name}: {sql}");
+                    let at = d.placeholder(1);
+                    assert!(sql.contains(&format!(" AND id < {at} ORDER BY id DESC LIMIT")));
+                    assert!(!sql.contains("send") && !sql.contains("mail"), "{sql}");
+                    continue;
+                }
                 assert_eq!(binds.len(), 3, "{name}: {sql}");
                 assert!(matches!(binds[2], SqlValue::I64(7)), "{name}");
                 assert!(
@@ -1145,7 +1280,7 @@ mod tests {
         let Some(pool) = crate::testkit::matrix::Backend::Postgres.pool().await else {
             return;
         };
-        for t in [LIVE, DEAD] {
+        for t in [LIVE, DEAD, RUNS] {
             crate::testkit::matrix::drop_table(&pool, t).await;
         }
         super::super::pg::PgJobQueue::ensure_table(&pool)
@@ -1160,6 +1295,9 @@ mod tests {
              CASE WHEN n % 100 = 0 THEN now() END, CASE WHEN n % 100 = 0 THEN 'w' END, \
              CASE WHEN n % 3 = 0 THEN 'k' || (n % 7) END, CASE WHEN n % 3 = 0 THEN 2 END \
              FROM generate_series(1, 1000000) n",
+            "INSERT INTO rustango_job_runs (job_id, attempt, name, outcome, started_at, finished_at, duration_us, worker) \
+             SELECT n, 1, 'big:' || (n % 50), 'ok', now(), now(), 5, 'w' FROM generate_series(1, 1000000) n",
+            "ANALYZE rustango_job_runs",
             "ANALYZE rustango_jobs",
             "ANALYZE rustango_jobs_failed",
         ];
@@ -1180,6 +1318,7 @@ mod tests {
                     after: Some(cursor),
                     name,
                     queue: None,
+                    outcome: None,
                 };
                 let (sql, binds) = window_sql(d, &shape(), &q, WINDOW);
                 let plan: Vec<(String,)> =
@@ -1193,6 +1332,7 @@ mod tests {
                     JobsView::Waiting => "rustango_jobs_pickup_idx",
                     JobsView::Running => "rustango_jobs_locked_idx",
                     JobsView::Dead => "rustango_jobs_failed_at_idx",
+                    JobsView::History => "rustango_job_runs_pkey",
                 };
                 assert!(plan.contains(index), "{view:?}: {plan}");
                 assert!(!plan.contains("Seq Scan"), "{view:?}: {plan}");

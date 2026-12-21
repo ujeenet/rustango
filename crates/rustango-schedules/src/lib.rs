@@ -49,8 +49,9 @@ mod pages;
 pub mod schedule;
 mod task;
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use rustango::jobs::{DatabaseJobQueue, Job, JobCtx, JobError, JobRegistry};
@@ -60,7 +61,7 @@ pub use command::{sync_migrations, MIGRATIONS};
 pub use edit::Draft;
 pub use error::Error;
 pub use home::Home;
-pub use models::{ClockRow, Kind, Outcome, ScheduleRow};
+pub use models::{ClockRow, Kind, Outcome, ScheduleRow, ScheduleRun};
 pub use schedule::{next_after, Schedule, ScheduleError, When};
 
 use clock::Clock;
@@ -71,13 +72,20 @@ use task::Task;
 #[derive(Clone, Default)]
 pub struct Schedules {
     declared: Arc<Declared>,
+    /// When this process last deleted old runs, per tenant id.
+    cleaned: Arc<Mutex<HashMap<Option<i64>, Instant>>>,
 }
+
+/// How long runs stay unless the app says otherwise.
+const KEEP_RUNS: Duration = Duration::from_secs(90 * 86_400);
 
 /// What the code declares, shared with the clock's handler.
 #[derive(Clone, Default)]
 pub(crate) struct Declared {
     tasks: BTreeMap<&'static str, Task>,
     pub(crate) seeds: Vec<Seed>,
+    /// [`Schedules::keep_runs`]; `None` for the default.
+    keep_runs: Option<Duration>,
     /// The first mistake in the declarations, told by `install`.
     mistake: Option<String>,
 }
@@ -142,6 +150,21 @@ impl Schedules {
             Some(seed) => seed.renamed_from.push(old.into()),
             None => declared.mistake("`renamed_from` comes after the seed it renames".to_owned()),
         }
+        self
+    }
+
+    /// How long the record of each due time stays: when it was due, and what
+    /// became of it. Default: 90 days. The clock deletes older ones.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// let schedules = rustango_schedules::Schedules::new()
+    ///     .keep_runs(Duration::from_secs(30 * 86_400));
+    /// ```
+    #[must_use]
+    pub fn keep_runs(mut self, age: Duration) -> Self {
+        Arc::make_mut(&mut self.declared).keep_runs = Some(age);
         self
     }
 
@@ -229,12 +252,43 @@ impl Schedules {
     }
 
     /// Run the clock that holds `epoch`, at `now`: start every due schedule
-    /// and queue the next clock, or change nothing. The workers call it.
+    /// and queue the next clock, or change nothing. Old runs are deleted
+    /// after it, at most once an hour. The workers call it.
     ///
     /// # Errors
     /// [`Error::Store`]; the whole run is rolled back.
     pub async fn clock(&self, home: &Home, epoch: i64, now: DateTime<Utc>) -> Result<Tick, Error> {
-        clock::tick(&self.declared, home, epoch, now).await
+        let tick = clock::tick(&self.declared, home, epoch, now).await?;
+        if tick != Tick::Stale {
+            self.clean_up(home, now).await;
+        }
+        Ok(tick)
+    }
+
+    /// Delete old runs when an hour has passed since the last time. A
+    /// failure is logged: it never stops the clock.
+    async fn clean_up(&self, home: &Home, now: DateTime<Utc>) {
+        let cleaned = || self.cleaned.lock().unwrap_or_else(PoisonError::into_inner);
+        let tenant = home.tenant_id();
+        let recent = |at: &Instant| at.elapsed() < Duration::from_secs(3600);
+        if cleaned().get(&tenant).is_some_and(recent) {
+            return;
+        }
+        let keep = self.declared.keep_runs.unwrap_or(KEEP_RUNS);
+        let age = chrono::Duration::from_std(keep).ok();
+        let Some(cutoff) = age.and_then(|age| now.checked_sub_signed(age)) else {
+            return;
+        };
+        match clock::delete_runs(home.pool(), cutoff).await {
+            Ok(false) => {
+                cleaned().insert(tenant, Instant::now());
+            }
+            // Old rows are left: the next clock goes on.
+            Ok(true) => {}
+            Err(e) => tracing::warn!(
+                target: "rustango::schedules", error = %e, "deleting old schedule runs failed"
+            ),
+        }
     }
 }
 

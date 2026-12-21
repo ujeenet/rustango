@@ -59,6 +59,8 @@ pub(crate) const TEMPLATES: &[(&str, &str)] = &[
         "jobs_detail.html",
         include_str!("templates/jobs_detail.html"),
     ),
+    #[cfg(feature = "jobs-postgres")]
+    ("jobs_runs.html", include_str!("templates/jobs_runs.html")),
     (
         "totp_enroll.html",
         include_str!("templates/totp_enroll.html"),

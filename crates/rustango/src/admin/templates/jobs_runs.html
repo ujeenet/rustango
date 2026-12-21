@@ -1,0 +1,22 @@
+<div class="table-wrap">
+<table class="table list-table">
+  <thead>
+    <tr>{% if run_types %}<th scope="col">Job</th><th scope="col">Type</th>{% endif %}<th scope="col">Result</th><th scope="col">Started</th><th scope="col">Finished</th><th scope="col">Execution time</th><th scope="col">Wait</th><th scope="col">Attempt</th><th scope="col">Error</th></tr>
+  </thead>
+  <tbody>
+  {% for r in runs %}
+    <tr>
+      {% if run_types %}<td data-label="Job"><a class="mono" href="{{ r.url }}">{{ r.job }}</a></td>
+      <td data-label="Type"><code>{{ r.name }}</code></td>{% endif %}
+      <td data-label="Result"><span class="badge {{ r.badge }}">{{ r.result }}</span></td>
+      <td data-label="Started">{{ r.started }}</td>
+      <td data-label="Finished">{{ r.finished }}</td>
+      <td data-label="Execution time">{{ r.took }}</td>
+      <td data-label="Wait">{% if r.waited %}{{ r.waited }}{% endif %}</td>
+      <td data-label="Attempt">{{ r.attempt }}</td>
+      <td data-label="Error">{% if r.error %}<span class="faint">{{ r.error }}</span>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>

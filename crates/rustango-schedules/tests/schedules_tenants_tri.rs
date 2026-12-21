@@ -16,12 +16,12 @@ use rustango::jobs::{DatabaseJobQueue, Job as _, JobRegistry as _, TenantJobs};
 use rustango::sql::FetcherPool as _;
 use rustango::tenancy::TenantDb;
 use rustango::testkit::two_tenants::{Side, TwoTenants};
-use rustango_schedules::{ClockRow, Draft, Home, Schedule, ScheduleRow, Schedules, Tick};
+use rustango_schedules::{ClockRow, Draft, Home, Schedule, ScheduleRow, ScheduleRun, Schedules, Tick};
 
 const HOUR: Duration = Duration::from_secs(3600);
 
 async fn tables<DB: TenantDb>(tt: &TwoTenants<DB>) {
-    tt.create_tables(&[ScheduleRow::SCHEMA, ClockRow::SCHEMA])
+    tt.create_tables(&[ScheduleRow::SCHEMA, ClockRow::SCHEMA, ScheduleRun::SCHEMA])
         .await
         .unwrap();
     for side in [Side::A, Side::B] {
@@ -71,6 +71,7 @@ async fn each_tenant_runs_its_own_clock<DB: TenantDb>(tt: &TwoTenants<DB>) {
     }
     tt.assert_not_in_registry("sched_schedule").await;
     tt.assert_not_in_registry("sched_clock").await;
+    tt.assert_not_in_registry("sched_run").await;
 }
 
 /// A change on one tenant leaves the other's rows and clock alone, and each
@@ -102,6 +103,10 @@ async fn a_change_stays_in_its_tenant<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert_eq!(jobs(b.pool(), Ping::NAME).await, 0);
     assert_eq!(epoch(b.pool()).await, before);
     assert_eq!(row(b.pool(), "nightly").await.run_count, 0);
+    for (home, n) in [(&a, 1), (&b, 0)] {
+        let runs = ScheduleRun::objects().fetch(home.pool()).await.unwrap();
+        assert_eq!(runs.len(), n, "another tenant's run");
+    }
     tt.assert_not_in_registry("sched_schedule").await;
 }
 

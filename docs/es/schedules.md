@@ -27,6 +27,7 @@ Piensa en un despertador. El **trabajo** es lo que haces cuando suena. El **work
 - [Zonas horarias y cambios de hora](#zonas-horarias-y-cambios-de-hora)
 - [Quién manda en qué: el código y el admin](#quién-manda-en-qué-el-código-y-el-admin)
 - [Las páginas del admin](#las-páginas-del-admin)
+- [¿Cuándo se ejecutó?](#cuándo-se-ejecutó)
 - [Ejecutar ahora](#ejecutar-ahora)
 - [Ejecuciones perdidas](#ejecuciones-perdidas)
 - [Permisos](#permisos)
@@ -147,7 +148,8 @@ y el payload. No necesitas seeds: puedes solo listar tareas y crear todos los ho
 
 ```rust
 async fn queue(init: JobsInit) -> Result<DatabaseJobQueue, JobsInitError> {
-    let queue = DatabaseJobQueue::new(init.pool().clone());
+    // Keeps when each job ran, so the schedule's page can show it.
+    let queue = DatabaseJobQueue::new(init.pool().clone()).run_history(RunHistory::new());
     queue.register::<SendDigest>().await;
     queue.register::<CleanUp>().await;
     schedules()
@@ -328,6 +330,13 @@ Abre un horario para ver por qué tiene ese estado, sus próximas cinco ejecucio
 historial.
 
 [![Un horario: su estado, las próximas cinco ejecuciones, el trabajo con su payload y el historial](../img/schedules-detail.png)](../img/schedules-detail.png)
+
+---
+
+## ¿Cuándo se ejecutó?
+
+Las últimas ejecuciones de una programación solo están descritas en inglés por
+ahora: [When did it run?](https://github.com/ujeenet/rustango/blob/main/docs/schedules.md#when-did-it-run)
 
 ---
 

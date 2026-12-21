@@ -53,7 +53,8 @@
 //!     unique_key   TEXT,  -- see `Dispatch::unique`; UNIQUE with `name`
 //!     limit_key    TEXT,  -- see `Dispatch::limit`
 //!     limit_max    INTEGER,
-//!     budget       INTEGER -- set by a retry: the runs the next one gives
+//!     budget       INTEGER, -- set by a retry: the runs the next one gives
+//!     started_at   TIMESTAMPTZ -- set while a run the history records goes on
 //! );
 //! -- One row, locked while a limited job is claimed:
 //! CREATE TABLE rustango_job_gate (id INTEGER PRIMARY KEY);
@@ -84,6 +85,9 @@
 //! CREATE INDEX rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at);
 //! CREATE INDEX rustango_jobs_failed_job_idx ON rustango_jobs_failed (job_id);
 //! ```
+//!
+//! With [`PgJobQueue::run_history`] each ended run leaves a row in
+//! `rustango_job_runs`; `migrate` makes that table too.
 //!
 //! ## Several queues on one table
 //!
@@ -121,11 +125,16 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use tokio::sync::{Mutex, Notify};
 
+use super::run_list::{self, JobRun, RunFilter, RunPage, RunSummary};
+use super::runs::{
+    clear_start, end_run, runs_here, Change, EndedRun, OpenRun, Retention, RunHistory, RunOutcome,
+    Stamp, RUNS,
+};
 use super::sealed::{Aad, Stored};
 use super::{
-    DeadLetterFn, Dispatch, Enqueued, HandlerRegistry, Job, JobCtx, JobDeadLetter, JobError, JobId,
-    JobQueue, JobRegistry, JobSink, LeaseLoss, Next, Origin, Registered, Running, StopSignal,
-    Unhandled, UniqueKey, DEFAULT_SHUTDOWN_GRACE,
+    DeadLetterFn, Dispatch, Enqueued, HandlerRegistry, HistoryMode, Job, JobCtx, JobDeadLetter,
+    JobError, JobId, JobQueue, JobRegistry, JobSink, LeaseLoss, NameSet, Next, Origin, Registered,
+    Running, StopSignal, UniqueKey, DEFAULT_SHUTDOWN_GRACE,
 };
 use crate::sql::{BootIndex, DialectKind, Pool};
 
@@ -155,8 +164,10 @@ pub struct PgJobQueue {
     heartbeat_interval: Duration,
     shape: TableShape,
     reclaim_after: Option<Duration>,
-    sweeper: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The reclaim and the clean-up, stopped with the workers.
+    sweepers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     limited: Arc<LimitedPoll>,
+    retention: Retention,
 }
 
 /// A queue's handlers and the rows it claims, apart from the pool it runs
@@ -165,7 +176,9 @@ pub struct PgJobQueue {
 pub(crate) struct QueueCore {
     pub(crate) registry: Arc<Mutex<HandlerRegistry>>,
     /// The registry's own set, read at each pickup without its lock.
-    pub(crate) unhandled: Arc<Unhandled>,
+    pub(crate) unhandled: Arc<NameSet>,
+    /// The job types whose claims store no start, read the same way.
+    pub(crate) unrecorded: Arc<NameSet>,
     pub(crate) queue_name: Option<Arc<str>>,
     /// [`PgJobQueue::allow_unregistered_dispatch`].
     pub(crate) allow_unregistered: bool,
@@ -176,6 +189,7 @@ impl Default for QueueCore {
         let registry = HandlerRegistry::default();
         Self {
             unhandled: registry.unhandled.clone(),
+            unrecorded: registry.unrecorded.clone(),
             registry: Arc::new(Mutex::new(registry)),
             queue_name: None,
             allow_unregistered: false,
@@ -224,6 +238,11 @@ impl LimitedPoll {
 impl DbSink {
     pub(crate) fn pool(&self) -> &Pool {
         &self.pool
+    }
+
+    /// Where a worker claims, and whose jobs.
+    fn on(&self) -> (&Pool, &QueueCore) {
+        (&self.pool, &self.core)
     }
 
     /// Insert `payload` and wake a worker, after the commit inside a block.
@@ -287,6 +306,10 @@ pub(crate) struct Columns {
     limits: bool,
     /// `rustango_job_gate` exists.
     gate: bool,
+    /// `rustango_jobs.started_at`.
+    pub(super) started_at: bool,
+    /// `rustango_jobs_failed.queue_name`.
+    dead_queue_name: bool,
 }
 
 /// Optional columns a dead job keeps and a retry puts back, in both tables.
@@ -343,6 +366,30 @@ impl Columns {
     pub(crate) fn can_limit(self) -> bool {
         self.limits && self.gate
     }
+
+    /// These columns as a [`QueueFilter`] on the dead table reads them.
+    pub(super) fn of_dead(self) -> Self {
+        Self {
+            queue_name: self.dead_queue_name,
+            ..self
+        }
+    }
+
+    fn lease(self) -> LeaseColumns {
+        LeaseColumns {
+            started_at: self.started_at,
+            queue_name: self.queue_name,
+            context: self.context,
+        }
+    }
+}
+
+/// The columns of `rustango_jobs` a lost run is read from.
+#[derive(Clone, Copy)]
+struct LeaseColumns {
+    started_at: bool,
+    queue_name: bool,
+    context: bool,
 }
 
 /// The table a limited claim locks one row of.
@@ -356,22 +403,69 @@ const NO_LIMIT: JobError = JobError::TableMissing { table: GATE_TABLE };
 /// through the caller's open block, so it never waits on a second connection.
 /// The tenant workers keep one per tenant and pool source.
 #[derive(Clone, Default)]
-pub(crate) struct TableShape(Arc<std::sync::Mutex<Arc<tokio::sync::OnceCell<Columns>>>>);
+pub(crate) struct TableShape(Arc<std::sync::Mutex<Arc<Seen>>>);
+
+/// One read of a database's tables.
+#[derive(Default)]
+struct Seen {
+    columns: tokio::sync::OnceCell<Columns>,
+    /// `rustango_job_runs` exists: read only for a queue with a history.
+    runs: tokio::sync::OnceCell<bool>,
+    /// Told that the history cannot be written here.
+    warned: std::sync::atomic::AtomicBool,
+    /// Until when no history is written: its table was locked.
+    rests: std::sync::Mutex<Option<std::time::Instant>>,
+}
 
 impl TableShape {
-    /// A failed read is an error, not a missing column, and is not cached.
-    pub(crate) async fn get(&self, pool: &Pool) -> Result<Columns, JobError> {
-        let cell = Arc::clone(
+    fn seen(&self) -> Arc<Seen> {
+        Arc::clone(
             &self
                 .0
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        cell.get_or_try_init(|| read_columns(pool)).await.copied()
+        )
+    }
+
+    /// A failed read is an error, not a missing column, and is not cached.
+    pub(crate) async fn get(&self, pool: &Pool) -> Result<Columns, JobError> {
+        let seen = self.seen();
+        let columns = seen.columns.get_or_try_init(|| read_columns(pool)).await;
+        columns.copied()
+    }
+
+    /// Whether this database can take history rows. A read that fails counts
+    /// as no and is not cached: jobs go on.
+    pub(super) async fn has_runs(&self, pool: &Pool) -> bool {
+        let seen = self.seen();
+        let runs = seen.runs.get_or_try_init(|| runs_here(pool));
+        runs.await.is_ok_and(|here| *here)
+    }
+
+    /// `true` once until the tables are read again: one warning per database.
+    pub(super) fn first_history_warning(&self) -> bool {
+        !self.seen().warned.swap(true, Ordering::Relaxed)
+    }
+
+    /// Whether the history rests now; see [`Self::rest_history`].
+    pub(super) fn history_rests(&self) -> bool {
+        let seen = self.seen();
+        let until = seen.rests.lock();
+        let until = *until.unwrap_or_else(std::sync::PoisonError::into_inner);
+        until.is_some_and(|until| std::time::Instant::now() < until)
+    }
+
+    /// Write no history here for `pause`, so a locked table costs one wait,
+    /// not one per job.
+    pub(super) fn rest_history(&self, pause: Duration) {
+        let seen = self.seen();
+        let until = seen.rests.lock();
+        *until.unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(std::time::Instant::now() + pause);
     }
 
     /// Read the columns again at the next use: a migrate changed them.
-    fn forget(&self) {
+    pub(super) fn forget(&self) {
         *self
             .0
             .lock()
@@ -394,13 +488,17 @@ pub enum JobState {
     /// Out of attempts, or failed for good; it does not run again.
     #[non_exhaustive]
     Failed { attempts: u32, error: String },
+    /// Gone, and the last run in its history ended well. Said only of a queue
+    /// with [`PgJobQueue::run_history`], while the history keeps that run.
+    #[non_exhaustive]
+    Finished { finished_at: DateTime<Utc> },
 }
 
-/// Ids per statement of [`PgJobQueue::states`] and `purge_failed_jobs`.
+/// Ids per statement of [`PgJobQueue::states`].
 const ID_BATCH: usize = 500;
 
 /// Placeholders for an `IN (..)` list of `n` ids.
-fn id_marks(d: &dyn crate::sql::Dialect, n: usize) -> String {
+pub(super) fn id_marks(d: &dyn crate::sql::Dialect, n: usize) -> String {
     let marks: Vec<String> = (1..=n).map(|n| d.placeholder(n)).collect();
     marks.join(", ")
 }
@@ -506,6 +604,8 @@ async fn read_columns(pool: &Pool) -> Result<Columns, JobError> {
         failed_max_attempts: failed.contains_key("max_attempts"),
         limits: cols.contains_key("limit_key") && cols.contains_key("limit_max"),
         gate,
+        started_at: cols.contains_key("started_at"),
+        dead_queue_name: failed.contains_key("queue_name"),
     })
 }
 
@@ -613,7 +713,7 @@ impl<'a> QueueFilter<'a> {
     }
 
     /// The ` AND …` to append to a `WHERE`, its name bound at `placeholder`.
-    fn and(self, placeholder: &str) -> String {
+    pub(super) fn and(self, placeholder: &str) -> String {
         match self {
             Self::All => String::new(),
             Self::Unnamed => " AND queue_name IS NULL".to_owned(),
@@ -621,7 +721,7 @@ impl<'a> QueueFilter<'a> {
         }
     }
 
-    fn name(self) -> Option<&'a str> {
+    pub(super) fn name(self) -> Option<&'a str> {
         match self {
             Self::Named(name) => Some(name),
             Self::All | Self::Unnamed => None,
@@ -655,7 +755,8 @@ CREATE TABLE IF NOT EXISTS rustango_jobs (
     unique_key   TEXT,
     limit_key    TEXT,
     limit_max    INTEGER,
-    budget       INTEGER
+    budget       INTEGER,
+    started_at   TIMESTAMPTZ
 )";
 
 const CREATE_JOBS_TABLE_SQL_MYSQL: &str = "\
@@ -675,7 +776,8 @@ CREATE TABLE IF NOT EXISTS `rustango_jobs` (
     `unique_key`   VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
     `limit_key`    VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
     `limit_max`    INT,
-    `budget`       INT
+    `budget`       INT,
+    `started_at`   DATETIME(6)
 )";
 
 /// `run_at` and `created_at` take their DEFAULT from the dialect, not
@@ -702,7 +804,8 @@ CREATE TABLE IF NOT EXISTS rustango_jobs (
     unique_key   TEXT,
     limit_key    TEXT,
     limit_max    INTEGER,
-    budget       INTEGER
+    budget       INTEGER,
+    started_at   TEXT
 )"
     )
 }
@@ -801,8 +904,8 @@ fn jobs_table_sql(d: &dyn crate::sql::Dialect) -> String {
 async fn ensure_jobs_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
     crate::sql::run_ddl_idempotent(&jobs_table_sql(pool.dialect()), pool).await?;
     // An older table lacks `context` (before 0.60.1), `queue_name`
-    // (before 0.61.2) or the limit columns and `budget` (before 0.98.0). Look first: on PG even a no-op
-    // ADD COLUMN takes ACCESS EXCLUSIVE.
+    // (before 0.61.2) or the limit columns, `budget` and `started_at` (before
+    // 0.98.0). Look first: on PG even a no-op ADD COLUMN takes ACCESS EXCLUSIVE.
     let cols = live_column_types(pool, "rustango_jobs").await?;
     let mysql = pool.dialect().kind() == DialectKind::Mysql;
     let queue_type = if mysql { "VARCHAR(255)" } else { "TEXT" };
@@ -819,7 +922,10 @@ async fn ensure_jobs_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
     ]
     .into_iter()
     .chain(limit_columns(pool.dialect()))
-    .chain([budget_column(pool.dialect())])
+    .chain([
+        budget_column(pool.dialect()),
+        ("started_at", time_type(pool.dialect())),
+    ])
     .filter(|(col, _)| !cols.contains_key(*col))
     .map(|(col, ty)| format!("ALTER TABLE rustango_jobs ADD COLUMN {col} {ty}"))
     .collect();
@@ -835,6 +941,14 @@ fn int_type(d: &dyn crate::sql::Dialect) -> &'static str {
         "INT"
     } else {
         "INTEGER"
+    }
+}
+
+fn time_type(d: &dyn crate::sql::Dialect) -> &'static str {
+    match d.kind() {
+        DialectKind::Postgres => "TIMESTAMPTZ",
+        DialectKind::Mysql => "DATETIME(6)",
+        DialectKind::Sqlite => "TEXT",
     }
 }
 
@@ -914,7 +1028,7 @@ async fn ensure_failed_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
 }
 
 /// What `migrate --dry-run` shows for a missing job table.
-fn preview(
+pub(super) fn preview(
     table_sql: String,
     table: &str,
     indexes: &[BootIndex],
@@ -1058,8 +1172,9 @@ impl PgJobQueue {
             heartbeat_interval: DEFAULT_HEARTBEAT,
             shape: TableShape::default(),
             reclaim_after: Some(DEFAULT_RECLAIM_AFTER),
-            sweeper: Mutex::new(None),
+            sweepers: Mutex::default(),
             limited: Arc::default(),
+            retention: Retention::default(),
         }
     }
 
@@ -1138,6 +1253,52 @@ impl PgJobQueue {
         self
     }
 
+    /// Keep a row in `rustango_job_runs` for each run that ended: when it
+    /// started and finished, how long it took, how it went. Off by default.
+    ///
+    /// A run never waits for its history or fails because of it: without the
+    /// table (`migrate` makes it) jobs run on, with one warning.
+    ///
+    /// This process also deletes rows of this queue older than `history`
+    /// keeps, also with [`Self::no_reclaim`].
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    /// use rustango::jobs::{DatabaseJobQueue, RunHistory};
+    ///
+    /// # fn demo(pool: rustango::sql::Pool) {
+    /// let queue = DatabaseJobQueue::with_workers(pool, 4)
+    ///     .run_history(RunHistory::new().keep_ok(Duration::from_secs(86_400)));
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn run_history(mut self, history: RunHistory) -> Self {
+        self.retention.runs = Some(history);
+        self
+    }
+
+    /// Delete this queue's dead jobs `age` after they died. Default: never,
+    /// as a dead job can still be retried.
+    #[must_use]
+    pub fn purge_failed_after(mut self, age: Duration) -> Self {
+        self.retention.dead = Some(age);
+        self
+    }
+
+    /// The clean-up's timers (first, every, limit, again), for tests.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn clean_up_pace(mut self, [first, every, limit, again]: [Duration; 4]) -> Self {
+        self.retention.pace = super::runs::Pace {
+            first,
+            every,
+            limit,
+            again,
+        };
+        self
+    }
+
     fn sink(&self) -> DbSink {
         DbSink {
             pool: self.pool.clone(),
@@ -1148,9 +1309,15 @@ impl PgJobQueue {
         }
     }
 
-    /// The `locked_by` of worker `n`.
-    fn worker_id(&self, n: usize) -> String {
-        format!("{}:w{n}", self.worker_id_prefix)
+    /// Worker `n`, with the `locked_by` it writes.
+    fn worker(&self, n: usize) -> Worker {
+        Worker {
+            id: format!("{}:w{n}", self.worker_id_prefix),
+            heartbeat: self.heartbeat_interval,
+            shape: self.shape.clone(),
+            queue_name: self.core.queue_name.clone(),
+            history: self.retention.mode(),
+        }
     }
 
     /// Set a callback invoked for jobs that exhaust retries or return
@@ -1167,9 +1334,10 @@ impl PgJobQueue {
 
     /// Create the `rustango_jobs` table, its pickup index and its
     /// `locked_at` reclaim index if they are missing, and
-    /// `rustango_jobs_failed` for dead jobs, and `rustango_job_gate` for job
-    /// limits. `migrate` runs it, so a boot after `migrate` needs no call;
-    /// safe to call every boot anyway. MySQL gets plain indexes because it
+    /// `rustango_jobs_failed` for dead jobs, `rustango_job_gate` for job
+    /// limits and `rustango_job_runs` for the run history. `migrate` runs it,
+    /// so a boot after `migrate` needs no call; safe to call every boot
+    /// anyway. MySQL gets plain indexes because it
     /// has no partial indexes.
     ///
     /// # Errors
@@ -1177,7 +1345,8 @@ impl PgJobQueue {
     pub async fn ensure_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
         ensure_jobs_table(pool).await?;
         ensure_failed_table(pool).await?;
-        ensure_gate_table(pool).await
+        ensure_gate_table(pool).await?;
+        super::runs::ensure_runs_table(pool).await
     }
 
     /// Clear `locked_at` on any row locked at least `older_than` ago, by the
@@ -1195,28 +1364,118 @@ impl PgJobQueue {
     /// [`JobError::TableMissing`] when the connection's own schema has no
     /// `rustango_jobs`; [`JobError::Store`] for the driver error.
     pub async fn reclaim_stuck_jobs(pool: &Pool, older_than: Duration) -> Result<u64, JobError> {
-        own_table(pool, "rustango_jobs").await?;
-        reclaim_in(pool, older_than, QueueFilter::All, false)
+        let cols = own_table(pool, "rustango_jobs").await?;
+        let columns = LeaseColumns {
+            started_at: cols.contains_key("started_at"),
+            queue_name: cols.contains_key("queue_name"),
+            context: cols.contains_key("context"),
+        };
+        let lease = (&TableShape::default(), columns);
+        reclaim_in(pool, older_than, QueueFilter::All, false, lease, None)
             .await
             .map_err(JobError::Store)
     }
 
-    /// Where these jobs stand in `pool`'s database. A job that finished, was
-    /// cancelled or never was there has no entry: its row is gone.
+    /// Where these jobs stand in `pool`'s database. A job that was cancelled
+    /// or never was there has no entry: its row is gone. So has a finished
+    /// one, unless the run history holds its run: [`JobState::Finished`].
     ///
     /// # Errors
-    /// [`JobError::Store`] when the tables cannot be read.
+    /// [`JobError::TableMissing`] when the connection's own schema has no job
+    /// tables; [`JobError::Store`] when they cannot be read.
     pub async fn states(
         pool: &Pool,
         ids: &[JobId],
     ) -> Result<std::collections::HashMap<JobId, JobState>, JobError> {
+        own_table(pool, "rustango_jobs").await?;
+        own_table(pool, "rustango_jobs_failed").await?;
         let mut found = std::collections::HashMap::new();
         for batch in ids.chunks(ID_BATCH) {
             read_states(pool, batch, &mut found)
                 .await
                 .map_err(JobError::Store)?;
         }
+        let gone: Vec<&JobId> = ids.iter().filter(|id| !found.contains_key(id)).collect();
+        if !gone.is_empty() && runs_here(pool).await.map_err(JobError::Store)? {
+            let last = run_list::last_of(pool, &gone).await;
+            for (id, run) in last.map_err(JobError::Store)? {
+                // Cancelled or deleted after a run that failed is not finished.
+                if run.outcome == RunOutcome::Ok {
+                    let finished_at = run.finished_at;
+                    found.insert(id, JobState::Finished { finished_at });
+                }
+            }
+        }
         Ok(found)
+    }
+
+    /// The runs `filter` asks for, newest first, a page at a time.
+    ///
+    /// ```no_run
+    /// use rustango::jobs::{DatabaseJobQueue, JobError, RunFilter, RunOutcome};
+    ///
+    /// # async fn demo(pool: rustango::sql::Pool) -> Result<(), JobError> {
+    /// let failed = RunFilter::new().outcome(RunOutcome::Failed);
+    /// let page = DatabaseJobQueue::runs(&pool, &failed).await?;
+    /// for run in &page.runs {
+    ///     println!("{} took {:?}: {:?}", run.name, run.duration, run.error);
+    /// }
+    /// if let Some(next) = page.next {
+    ///     let older = DatabaseJobQueue::runs(&pool, &failed.before(next)).await?;
+    ///     println!("{} more", older.runs.len());
+    /// }
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// [`JobError::TableMissing`] when the connection's own schema has no
+    /// `rustango_job_runs`; [`JobError::Store`] for the driver error.
+    pub async fn runs(pool: &Pool, filter: &RunFilter) -> Result<RunPage, JobError> {
+        own_table(pool, RUNS).await?;
+        run_list::page(pool, filter).await.map_err(JobError::Store)
+    }
+
+    /// The newest run of each job in `ids`; a job without one is not in the map.
+    ///
+    /// # Errors
+    /// As [`Self::runs`].
+    pub async fn last_runs(
+        pool: &Pool,
+        ids: &[JobId],
+    ) -> Result<std::collections::HashMap<JobId, JobRun>, JobError> {
+        own_table(pool, RUNS).await?;
+        let ids: Vec<&JobId> = ids.iter().collect();
+        run_list::last_of(pool, &ids).await.map_err(JobError::Store)
+    }
+
+    /// Per job type: how many runs since `since` ended well or not, how long
+    /// they took, and the last one. It reads every run of that time, so a
+    /// longer period costs more.
+    ///
+    /// # Errors
+    /// As [`Self::runs`].
+    pub async fn run_summary(
+        pool: &Pool,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<RunSummary>, JobError> {
+        run_list::summary(pool, since).await
+    }
+
+    /// Blank the error texts in the history of job `id`, such as when a
+    /// person asks you to delete their data. The runs stay, with their times.
+    /// Returns the runs changed.
+    ///
+    /// # Errors
+    /// As [`Self::runs`].
+    pub async fn forget_runs(pool: &Pool, id: &JobId) -> Result<u64, JobError> {
+        own_table(pool, RUNS).await?;
+        let Some(key) = id.row_key() else {
+            return Ok(0);
+        };
+        let Change { sql, binds } = run_list::forget(pool.dialect(), key);
+        crate::sql::raw_write(pool, &sql, binds)
+            .await
+            .map_err(JobError::Store)
     }
 
     /// Delete dead jobs that moved to `rustango_jobs_failed` at least
@@ -1226,37 +1485,27 @@ impl PgJobQueue {
     /// [`JobError::TableMissing`] when the connection's own schema has no
     /// `rustango_jobs_failed`; [`JobError::Store`] for the driver error.
     pub async fn purge_failed_jobs(pool: &Pool, older_than: Duration) -> Result<u64, JobError> {
-        use crate::core::SqlValue;
         own_table(pool, "rustango_jobs_failed").await?;
-        let Some(cutoff) = chrono::Duration::from_std(older_than)
-            .ok()
-            .and_then(|age| local_now().checked_sub_signed(age))
-        else {
-            return Ok(0);
-        };
-        let d = pool.dialect();
-        let old = format!(
-            "SELECT id FROM rustango_jobs_failed WHERE failed_at <= {} ORDER BY id",
-            d.placeholder(1)
-        );
-        let ids: Vec<(i64,)> =
-            crate::sql::raw_query_pool(&old, vec![SqlValue::DateTime(cutoff)], pool)
-                .await
-                .map_err(JobError::Store)?;
-        // By key only: a delete by `failed_at` locks that index before the row,
-        // a retry the row first, and MySQL deadlocks the two (1213).
-        let mut purged = 0;
-        for batch in ids.chunks(ID_BATCH) {
-            let sql = format!(
-                "DELETE FROM rustango_jobs_failed WHERE id IN ({})",
-                id_marks(d, batch.len())
-            );
-            let binds = batch.iter().map(|(id,)| SqlValue::I64(*id)).collect();
-            purged += crate::sql::raw_execute_pool(&sql, binds, pool)
-                .await
-                .map_err(JobError::Store)?;
-        }
-        Ok(purged)
+        super::runs::purge_dead(pool, QueueFilter::All, older_than, None)
+            .await
+            .map(|swept| swept.deleted)
+            .map_err(JobError::Store)
+    }
+
+    /// Delete run history older than `history` keeps, of every queue in
+    /// `pool`'s database. A running queue does it for its own rows; use this
+    /// where no workers run, such as for a suspended tenant. Returns the rows
+    /// deleted.
+    ///
+    /// # Errors
+    /// [`JobError::TableMissing`] when the connection's own schema has no
+    /// `rustango_job_runs`; [`JobError::Store`] for the driver error.
+    pub async fn purge_runs(pool: &Pool, history: &RunHistory) -> Result<u64, JobError> {
+        own_table(pool, RUNS).await?;
+        super::runs::purge_history(pool, QueueFilter::All, history, None)
+            .await
+            .map(|swept| swept.deleted)
+            .map_err(JobError::Store)
     }
 }
 
@@ -1324,12 +1573,7 @@ impl JobQueue for PgJobQueue {
             let dead_letter = self.dead_letter.clone();
             let stop = stop.clone();
             let poll = self.poll_interval;
-            let worker = Worker {
-                id: self.worker_id(n),
-                heartbeat: self.heartbeat_interval,
-                shape: self.shape.clone(),
-                queue_name: self.core.queue_name.clone(),
-            };
+            let worker = self.worker(n);
             run.spawn(n, async move {
                 worker_loop(sink, dead_letter, stop, poll, worker).await;
             });
@@ -1345,7 +1589,17 @@ impl JobQueue for PgJobQueue {
                 self.shape.clone(),
                 self.core.queue_name.clone(),
             );
-            *self.sweeper.lock().await = Some(tokio::spawn(sweep));
+            self.sweepers.lock().await.push(tokio::spawn(sweep));
+        }
+        if self.retention.cleans() {
+            let clean = super::runs::clean_loop(
+                self.pool.clone(),
+                self.retention,
+                self.shape.clone(),
+                self.core.queue_name.clone(),
+                stop.clone(),
+            );
+            self.sweepers.lock().await.push(tokio::spawn(clean));
         }
         *slot = Some(run);
     }
@@ -1353,12 +1607,12 @@ impl JobQueue for PgJobQueue {
     async fn shutdown(&self) {
         let mut slot = self.run.lock().await;
         let Some(run) = slot.take() else { return };
-        if let Some(sweeper) = self.sweeper.lock().await.take() {
+        for sweeper in self.sweepers.lock().await.drain(..) {
             sweeper.abort();
         }
         for n in run.stop(self.shutdown_grace).await {
             // Hand the aborted job back now rather than at the next reclaim.
-            release_worker_rows(&self.pool, &self.worker_id(n)).await;
+            release_worker_rows(&self.pool, &self.worker(n), None).await;
         }
     }
 
@@ -1587,25 +1841,32 @@ async fn unique_holder(
 
 /// The job names this process has no handler for, left out of a read of due
 /// rows. With none, the usual case, the SQL is as if this did not exist.
+#[derive(Clone)]
 pub(crate) struct Skip(pub(crate) Option<Arc<[String]>>);
 
 impl Skip {
-    fn names(&self) -> &[String] {
+    pub(super) fn names(&self) -> &[String] {
         self.0.as_deref().unwrap_or_default()
     }
 
-    /// The ` AND …` to append to a `WHERE`, its names bound from
-    /// placeholder `first` on. Compared exactly, as handlers are looked up:
-    /// MySQL's collation would also leave out a name that differs in case.
-    fn and(&self, d: &dyn crate::sql::Dialect, first: usize) -> String {
+    /// The row's `name` is one of these, bound from placeholder `first` on;
+    /// `None` without names. Compared exactly, as handlers are looked up:
+    /// MySQL's collation would also take a name that differs in case.
+    pub(super) fn any_of(&self, d: &dyn crate::sql::Dialect, first: usize) -> Option<String> {
         if self.names().is_empty() {
-            return String::new();
+            return None;
         }
         let same: Vec<String> = (first..)
             .take(self.names().len())
             .map(|n| d.exact_text_eq("name", &d.placeholder(n)))
             .collect();
-        format!(" AND NOT ({})", same.join(" OR "))
+        Some(same.join(" OR "))
+    }
+
+    /// The ` AND …` to append to a `WHERE`, its names bound as in [`Self::any_of`].
+    fn and(&self, d: &dyn crate::sql::Dialect, first: usize) -> String {
+        self.any_of(d, first)
+            .map_or_else(String::new, |any| format!(" AND NOT ({any})"))
     }
 }
 
@@ -1895,11 +2156,53 @@ pub(crate) async fn limited_due(
 // --------------------------------------------------------------------- worker loop
 
 /// One worker's identity: the `locked_by` it writes and checks.
+#[derive(Clone)]
 pub(crate) struct Worker {
     pub(crate) id: String,
     pub(crate) heartbeat: Duration,
     pub(crate) shape: TableShape,
     pub(crate) queue_name: Option<Arc<str>>,
+    /// Which runs its queue records.
+    pub(crate) history: HistoryMode,
+}
+
+impl Worker {
+    /// What this worker's claims write as the start, with one warning per
+    /// database that cannot keep the history asked for.
+    async fn stamp(&self, pool: &Pool, columns: Columns, core: &QueueCore) -> Stamp {
+        let wanted = self.history != HistoryMode::Never;
+        if wanted && columns.started_at && self.shape.has_runs(pool).await {
+            return Stamp::Now {
+                except: Skip(core.unrecorded.skip()),
+            };
+        }
+        if wanted && self.shape.first_history_warning() {
+            tracing::warn!(
+                target: "rustango::jobs::pg", worker = %self.id,
+                "this database lacks `rustango_job_runs` or `rustango_jobs.started_at`, so its \
+                 runs are not recorded; run `migrate` (or call PgJobQueue::ensure_table)"
+            );
+        }
+        Stamp::of_off(columns.started_at)
+    }
+
+    /// Clears the start of a row this worker unlocks.
+    async fn clear_start(&self, pool: &Pool) -> &'static str {
+        // Warm since the claim.
+        clear_start(self.shape.get(pool).await.is_ok_and(|c| c.started_at))
+    }
+
+    /// [`end_run`] under this worker's lease.
+    async fn end(
+        &self,
+        pool: &Pool,
+        change: &[Change],
+        row: Option<&EndedRun>,
+    ) -> Result<bool, JobError> {
+        end_run(pool, &self.shape, change, row)
+            .await
+            .map_err(JobError::Store)
+    }
 }
 
 /// One pickup of a database queue's worker. A due limited row goes first
@@ -1917,12 +2220,12 @@ async fn pick_next(sink: &DbSink, worker: &Worker, poll: Duration) -> Result<Pic
         .map_err(|e| JobError::Queue(e.to_owned()))?;
     let skip = Skip(core.unhandled.skip());
     if columns.can_limit() && limited.wanted(poll) {
-        if let Some(job) = pick_limited(pool, worker, columns, queue, &skip, limited).await? {
+        if let Some(job) = pick_limited(sink, worker, columns, queue, &skip).await? {
             return Ok(job);
         }
     }
     let plain = Claim::plain(columns);
-    let (picked, limited_due) = claim_next(pool, worker, columns, queue, &skip, plain).await?;
+    let (picked, limited_due) = claim_next(sink.on(), worker, columns, queue, &skip, plain).await?;
     limited
         .seen
         .store(limited_due, std::sync::atomic::Ordering::Relaxed);
@@ -1933,7 +2236,7 @@ async fn pick_next(sink: &DbSink, worker: &Worker, poll: Duration) -> Result<Pic
     if !matches!(picked, Pick::Empty) || !columns.can_limit() || !limited.wanted(poll) {
         return Ok(picked);
     }
-    Ok(pick_limited(pool, worker, columns, queue, &skip, limited)
+    Ok(pick_limited(sink, worker, columns, queue, &skip)
         .await?
         .unwrap_or(Pick::Empty))
 }
@@ -1941,19 +2244,19 @@ async fn pick_next(sink: &DbSink, worker: &Worker, poll: Duration) -> Result<Pic
 /// A row through the gate when a limited one has room; `None` when the gate
 /// is busy (the free claim runs) or none is claimable (the queue waits).
 async fn pick_limited(
-    pool: &Pool,
+    sink: &DbSink,
     worker: &Worker,
     columns: Columns,
     queue: QueueFilter<'_>,
     skip: &Skip,
-    limited: &LimitedPoll,
 ) -> Result<Option<Pick>, JobError> {
+    let DbSink { pool, limited, .. } = sink;
     if !due_now(limited_due(pool, queue, skip).await?.0) {
         limited.found_none();
         return Ok(None);
     }
     let gated = Claim::Gated { cluster: None };
-    match claim_next(pool, worker, columns, queue, skip, gated)
+    match claim_next(sink.on(), worker, columns, queue, skip, gated)
         .await?
         .0
     {
@@ -1969,14 +2272,18 @@ async fn pick_limited(
 /// [`pick_one`] for `worker`. A lost gate is `TableMissing`; a limited row
 /// claimed through a shape read before its columns existed goes back unrun.
 async fn claim_next(
-    pool: &Pool,
+    (pool, core): (&Pool, &QueueCore),
     worker: &Worker,
     columns: Columns,
     queue: QueueFilter<'_>,
     skip: &Skip,
     claim: Claim,
 ) -> Result<(Pick, bool), JobError> {
-    let (pick, limited_due) = pick_one(pool, &worker.id, columns.context, queue, skip, claim)
+    let take = Take {
+        context: columns.context,
+        stamp: worker.stamp(pool, columns, core).await,
+    };
+    let (pick, limited_due) = pick_one(pool, &worker.id, &take, queue, skip, claim)
         .await
         .map_err(|e| JobError::Store(e.into()))?;
     match pick {
@@ -2039,7 +2346,7 @@ pub(crate) async fn probe(
     pool: &Pool,
     shape: &TableShape,
     queues: &[Option<&str>],
-    unhandled: &Unhandled,
+    unhandled: &NameSet,
     count_running: bool,
 ) -> Result<(Columns, Due), JobError> {
     let columns = shape.get(pool).await?;
@@ -2061,19 +2368,32 @@ pub(crate) async fn probe(
     Ok((columns, due))
 }
 
+/// Whether `rustango_jobs` has the start by now, whatever the shape says.
+pub(super) async fn has_start(pool: &Pool) -> Result<bool, JobError> {
+    Ok(own_table(pool, "rustango_jobs").await?.contains_key("started_at"))
+}
+
 /// Unlock `worker`'s rows on `pool` locked longer than `older_than`.
 #[cfg(feature = "tenancy")]
 pub(crate) async fn reclaim_for(
     pool: &Pool,
     worker: &Worker,
     older_than: Duration,
+    tenant: &str,
 ) -> Result<u64, JobError> {
     let columns = worker.shape.get(pool).await?;
     let queue = QueueFilter::of(worker.queue_name.as_deref(), columns)
         .map_err(|e| JobError::Queue(e.to_owned()))?;
-    reclaim_in(pool, older_than, queue, false)
-        .await
-        .map_err(JobError::Store)
+    reclaim_in(
+        pool,
+        older_than,
+        queue,
+        false,
+        (&worker.shape, columns.lease()),
+        Some(tenant),
+    )
+    .await
+    .map_err(JobError::Store)
 }
 
 /// Free the stale seats in every queue: limited rows, or every row when
@@ -2083,8 +2403,11 @@ pub(crate) async fn reclaim_seats(
     pool: &Pool,
     older_than: Duration,
     every_row: bool,
+    (shape, columns): (&TableShape, Columns),
+    tenant: &str,
 ) -> Result<u64, JobError> {
-    reclaim_in(pool, older_than, QueueFilter::All, !every_row)
+    let (all, lease) = (QueueFilter::All, (shape, columns.lease()));
+    reclaim_in(pool, older_than, all, !every_row, lease, Some(tenant))
         .await
         .map_err(JobError::Store)
 }
@@ -2124,7 +2447,7 @@ pub(crate) async fn run_slice(
     };
     while slice.ran < max_jobs && started.elapsed() < budget && !stop.is_set() {
         let skip = Skip(core.unhandled.skip());
-        let (picked, _) = claim_next(pool, worker, columns, queue, &skip, claim).await?;
+        let (picked, _) = claim_next((pool, core), worker, columns, queue, &skip, claim).await?;
         match picked {
             // Stop fired during the pick: hand the row back unrun.
             Pick::Job(row) if stop.is_set() => {
@@ -2156,6 +2479,8 @@ async fn reclaim_in(
     older_than: Duration,
     queue: QueueFilter<'_>,
     limited_only: bool,
+    (shape, columns): (&TableShape, LeaseColumns),
+    tenant: Option<&str>,
 ) -> Result<u64, crate::sql::ExecError> {
     use crate::core::SqlValue;
     let d = pool.dialect();
@@ -2172,8 +2497,8 @@ async fn reclaim_in(
     };
     // `<=`: SQLite's clock has whole ms, so ZERO still frees a lock
     // taken in this tick.
-    let stale = format!(
-        "SELECT id FROM rustango_jobs WHERE locked_at IS NOT NULL AND locked_at <= {}{}{}",
+    let filter = format!(
+        "locked_at IS NOT NULL AND locked_at <= {}{}{}",
         d.placeholder(1),
         queue.and(&d.placeholder(2)),
         if limited_only {
@@ -2186,22 +2511,169 @@ async fn reclaim_in(
     if let Some(name) = queue.name() {
         binds.push(SqlValue::String(name.to_owned()));
     }
-    let ids: Vec<(i64,)> = crate::sql::raw_query_pool(&stale, binds, pool).await?;
+    let held = read_held(pool, &filter, binds, columns, tenant).await?;
+    let mut records = None;
+    let mut reclaimed = 0;
+    let mut failed = None;
     // One row at a time by key: a range UPDATE locks the `locked_at`
     // index before the row, the heartbeat the row first, and MySQL
     // deadlocks the two (1213). The cutoff is checked again per row.
-    let sql = format!(
-        "UPDATE rustango_jobs SET locked_at = NULL, locked_by = NULL \
-          WHERE id = {} AND locked_at IS NOT NULL AND locked_at <= {}",
-        d.placeholder(1),
-        d.placeholder(2),
-    );
-    let mut reclaimed = 0;
-    for (id,) in ids {
-        let binds = vec![SqlValue::I64(id), SqlValue::DateTime(cutoff)];
-        reclaimed += crate::sql::raw_execute_pool(&sql, binds, pool).await?;
+    for row in held {
+        // The attempt too: a row claimed anew meanwhile is another run.
+        let sql = format!(
+            "UPDATE rustango_jobs SET locked_at = NULL, locked_by = NULL{} \
+              WHERE id = {} AND locked_at IS NOT NULL AND locked_at <= {} AND attempt = {}",
+            clear_start(columns.started_at),
+            d.placeholder(1),
+            d.placeholder(2),
+            d.placeholder(3),
+        );
+        let binds = vec![
+            SqlValue::I64(row.id),
+            SqlValue::DateTime(cutoff),
+            SqlValue::I32(row.attempt),
+        ];
+        let lost = match row.lost("the worker stopped without finishing this run") {
+            // Read once, and only after a recorded run was lost.
+            Some(lost) => {
+                let here = match records {
+                    Some(here) => here,
+                    None => runs_here(pool).await.unwrap_or(false),
+                };
+                records = Some(here);
+                here.then_some(lost)
+            }
+            None => None,
+        };
+        // One row that fails never stops the sweep.
+        match end_run(pool, shape, &[Change { sql, binds }], lost.as_ref()).await {
+            Ok(freed) => reclaimed += u64::from(freed),
+            Err(e) => {
+                tracing::warn!(target: "rustango::jobs::pg", id = row.id, error = %e, "unlocking a stuck job failed");
+                failed = Some(e);
+            }
+        }
     }
-    Ok(reclaimed)
+    match failed {
+        Some(e) if reclaimed == 0 => Err(e),
+        _ => Ok(reclaimed),
+    }
+}
+
+/// A locked row a dead or stopped worker leaves.
+struct Held {
+    id: i64,
+    attempt: i32,
+    /// The run it was in the middle of, with its last heartbeat.
+    run: Option<(OpenRun, DateTime<Utc>)>,
+}
+
+impl Held {
+    /// The history row of the run that ended here; `None` when it is not recorded.
+    fn lost(&self, why: &str) -> Option<EndedRun> {
+        let (run, last_beat) = self.run.clone()?;
+        Some(run.lost(last_beat, why))
+    }
+}
+
+/// The locked rows `filter` takes: one statement, and one more when a run
+/// among them is recorded. Only the first must succeed.
+async fn read_held(
+    pool: &Pool,
+    filter: &str,
+    binds: Vec<crate::core::SqlValue>,
+    columns: LeaseColumns,
+    tenant: Option<&str>,
+) -> Result<Vec<Held>, crate::sql::ExecError> {
+    let recorded = if columns.started_at {
+        "CASE WHEN started_at IS NULL THEN 0 ELSE 1 END"
+    } else {
+        "0"
+    };
+    let int = pool.dialect().cast_type(crate::core::FieldType::I64);
+    let sql = format!(
+        "SELECT id, attempt, CAST({recorded} AS {}) FROM rustango_jobs WHERE {filter}",
+        int.unwrap_or("BIGINT")
+    );
+    let rows: Vec<(i64, i32, i64)> =
+        crate::sql::raw_query_pool(&sql, binds.clone(), pool).await?;
+    let mut runs = std::collections::HashMap::new();
+    if rows.iter().any(|r| r.2 != 0) {
+        match read_recorded(pool, filter, binds, columns, tenant).await {
+            Ok(read) => runs = read,
+            Err(e) => tracing::warn!(
+                target: "rustango::jobs::runs", error = %e,
+                "reading lost runs failed; their jobs go on without a history row"
+            ),
+        }
+    }
+    let held = |(id, attempt, _)| Held {
+        id,
+        attempt,
+        run: runs.remove(&(id, attempt)),
+    };
+    Ok(rows.into_iter().map(held).collect())
+}
+
+/// The recorded runs among those rows, with their last heartbeats, by job
+/// row and attempt.
+async fn read_recorded(
+    pool: &Pool,
+    filter: &str,
+    binds: Vec<crate::core::SqlValue>,
+    columns: LeaseColumns,
+    tenant: Option<&str>,
+) -> Result<std::collections::HashMap<(i64, i32), (OpenRun, DateTime<Utc>)>, crate::sql::ExecError>
+{
+    let d = pool.dialect();
+    let or_null = |has: bool, col: &str| as_text(d, if has { col } else { "NULL" });
+    type Row = (
+        i64,
+        i32,
+        String,
+        Option<String>,
+        Option<String>,
+        DateTime<Utc>,
+        Option<DateTime<Utc>>,
+        DateTime<Utc>,
+        DateTime<Utc>,
+        Option<String>,
+    );
+    let sql = format!(
+        "SELECT id, attempt, name, {}, {}, run_at, created_at, started_at, locked_at, locked_by \
+         FROM rustango_jobs WHERE {filter} AND started_at IS NOT NULL",
+        or_null(columns.queue_name, "queue_name"),
+        or_null(columns.context, "context"),
+    );
+    let rows: Vec<Row> = crate::sql::raw_query_pool(&sql, binds, pool).await?;
+    let run = |(id, attempt, name, queue, context, due, created, started_at, beat, by): Row| {
+        let run = OpenRun {
+            job_id: id,
+            job_created_at: created,
+            attempt,
+            name,
+            queue,
+            source: source_of(context.as_deref(), tenant),
+            due_at: Some(due),
+            started_at,
+            worker: by.unwrap_or_default(),
+        };
+        ((id, attempt), (run, beat))
+    };
+    Ok(rows.into_iter().map(run).collect())
+}
+
+/// A JSON or text column read as text on every backend.
+pub(super) fn as_text(d: &dyn crate::sql::Dialect, col: &str) -> String {
+    let text = d.cast_type(crate::core::FieldType::String);
+    format!("CAST({col} AS {})", text.unwrap_or("TEXT"))
+}
+
+/// Who queued a job, from its stored context, for a page or a record of
+/// `tenant`; never the rest of the context.
+pub(crate) fn source_of(context: Option<&str>, tenant: Option<&str>) -> Option<String> {
+    let value = serde_json::from_str(context?).ok()?;
+    crate::core::task_context::TaskContext::from_stored(Some(value)).source_token(tenant)
 }
 
 /// [`PgJobQueue::reclaim_stuck_after`]'s sweep of this queue's own rows, so
@@ -2217,9 +2689,10 @@ async fn sweep_loop(
     while !stop.is_set() {
         let swept = match shape.get(&pool).await.and_then(|columns| {
             QueueFilter::of(queue_name.as_deref(), columns)
+                .map(|queue| (queue, columns.lease()))
                 .map_err(|e| JobError::Queue(e.to_owned()))
         }) {
-            Ok(queue) => reclaim_in(&pool, older_than, queue, false)
+            Ok((queue, columns)) => reclaim_in(&pool, older_than, queue, false, (&shape, columns), None)
                 .await
                 .map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
@@ -2253,6 +2726,17 @@ pub(crate) struct PickedJob {
     context: crate::core::task_context::TaskContext,
     /// It has a `limit_key`.
     limited: bool,
+    /// When it was due and started; `None` for a run that is not recorded.
+    recorded: Option<(Option<DateTime<Utc>>, DateTime<Utc>)>,
+    /// When this process had it.
+    claimed: std::time::Instant,
+}
+
+/// What a claim reads and writes beyond the row itself.
+struct Take {
+    /// The `context` column is there.
+    context: bool,
+    stamp: Stamp,
 }
 
 /// How a pickup treats job limits.
@@ -2402,7 +2886,7 @@ struct Pickup<'a> {
     /// The database's clock: the lease starts there, as the heartbeat and
     /// the reclaim read it.
     db_now: String,
-    with_context: bool,
+    take: &'a Take,
     queue: QueueFilter<'a>,
     skip: &'a Skip,
     /// The skipped names' condition.
@@ -2412,7 +2896,7 @@ struct Pickup<'a> {
     /// The gated claim's cap; `None` for a claim without the gate.
     cluster: Option<Option<u32>>,
     claim: Claim,
-    cols: &'static str,
+    cols: String,
     /// Read whether a limited row is due in the claim itself.
     fold: bool,
     dialect: &'static dyn crate::sql::Dialect,
@@ -2424,7 +2908,7 @@ struct Pickup<'a> {
 async fn pick_one(
     pool: &Pool,
     worker_id: &str,
-    with_context: bool,
+    take: &Take,
     queue: QueueFilter<'_>,
     skip: &Skip,
     claim: Claim,
@@ -2441,16 +2925,23 @@ async fn pick_one(
     };
     // A table read without the limit columns takes every column, so a
     // limited row claimed through a stale shape is seen and handed back.
-    let cols = match (claim, with_context) {
-        (Claim::Any, _) => "*",
-        (_, true) => "id, name, payload, attempt, max_attempts, created_at, context",
-        (_, false) => "id, name, payload, attempt, max_attempts, created_at",
+    let cols = if claim == Claim::Any {
+        "*".to_owned()
+    } else {
+        let mut cols = "id, name, payload, attempt, max_attempts, created_at".to_owned();
+        if take.context {
+            cols.push_str(", context");
+        }
+        if take.stamp.records() {
+            cols.push_str(", run_at, started_at");
+        }
+        cols
     };
     let p = Pickup {
         worker_id,
         now: local_now(),
         db_now: dialect.utc_now_sql(),
-        with_context,
+        take,
         queue,
         skip,
         skipped,
@@ -2483,7 +2974,7 @@ async fn pick_postgres(
         worker_id,
         now,
         db_now,
-        with_context,
+        take,
         queue,
         skip,
         skipped,
@@ -2512,6 +3003,9 @@ async fn pick_postgres(
     };
     let limits = limit_and(claim, &full, dialect, keys_at);
     let q = queue.and("$3");
+    let start = take
+        .stamp
+        .set(dialect, &db_now, keys_at + 2 * full.len());
     let limited = if fold {
         format!(
             "EXISTS (SELECT 1 FROM rustango_jobs WHERE locked_at IS NULL \
@@ -2530,7 +3024,7 @@ async fn pick_postgres(
               LIMIT 1
          ), done AS (
              UPDATE rustango_jobs
-                SET locked_at = {db_now}, locked_by = $1, attempt = attempt + 1
+                SET locked_at = {db_now}, locked_by = $1, attempt = attempt + 1{start}
               WHERE id IN (SELECT id FROM next)
              RETURNING {cols}
          )
@@ -2546,6 +3040,9 @@ async fn pick_postgres(
     }
     for (key, running) in &full {
         pick = pick.bind(key).bind(running);
+    }
+    for name in take.stamp.names() {
+        pick = pick.bind(name);
     }
     let row = match &mut tx {
         Some(tx) => pick.fetch_one(&mut **tx).await?,
@@ -2565,12 +3062,18 @@ async fn pick_postgres(
         attempt: row.try_get("attempt")?,
         max_attempts: row.try_get("max_attempts")?,
         created_at: decode_created_at(row.try_get("created_at")),
-        context: TaskContext::from_stored(if with_context {
+        context: TaskContext::from_stored(if take.context {
             decode_context(row.try_get("context"))
         } else {
             None
         }),
         limited: has_limit(row.try_get("limit_key")),
+        recorded: take
+            .stamp
+            .records()
+            .then(|| decode_start(row.try_get("run_at"), row.try_get("started_at")))
+            .flatten(),
+        claimed: std::time::Instant::now(),
     };
     Ok((Pick::Job(job), limited_due))
 }
@@ -2587,7 +3090,7 @@ async fn pick_mysql(
         worker_id,
         now,
         db_now,
-        with_context,
+        take,
         queue,
         skip,
         skipped,
@@ -2665,13 +3168,14 @@ async fn pick_mysql(
     };
     let claim = format!(
         "UPDATE `rustango_jobs` \
-            SET locked_at = {db_now}, locked_by = ?, attempt = attempt + 1 WHERE id = ?"
+            SET locked_at = {db_now}, locked_by = ?, attempt = attempt + 1{} WHERE id = ?",
+        take.stamp.set(dialect, &db_now, 2)
     );
-    crate::sql::audited::query(claim)
-        .bind(worker_id)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    let mut claim = crate::sql::audited::query(claim).bind(worker_id);
+    for name in take.stamp.names() {
+        claim = claim.bind(name);
+    }
+    claim.bind(id).execute(&mut *tx).await?;
     let sql = format!("SELECT {cols} FROM `rustango_jobs` WHERE id = ?");
     let row = crate::sql::audited::query(sql)
         .bind(id)
@@ -2679,7 +3183,7 @@ async fn pick_mysql(
         .await?;
     tx.commit().await?;
     let payload_json: sqlx::types::Json<Value> = row.try_get("payload")?;
-    let context: Option<sqlx::types::Json<Value>> = if with_context {
+    let context: Option<sqlx::types::Json<Value>> = if take.context {
         decode_context(row.try_get("context"))
     } else {
         None
@@ -2693,6 +3197,12 @@ async fn pick_mysql(
         created_at: decode_created_at(row.try_get("created_at")),
         context: TaskContext::from_stored(context.map(|c| c.0)),
         limited: has_limit(row.try_get("limit_key")),
+        recorded: take
+            .stamp
+            .records()
+            .then(|| decode_start(row.try_get("run_at"), row.try_get("started_at")))
+            .flatten(),
+        claimed: std::time::Instant::now(),
     };
     Ok((Pick::Job(job), limited_due))
 }
@@ -2709,7 +3219,7 @@ async fn pick_sqlite(
         worker_id,
         now,
         db_now,
-        with_context,
+        take,
         queue,
         skip,
         skipped,
@@ -2761,7 +3271,7 @@ async fn pick_sqlite(
     let now_str = crate::sql::encode_datetime(now);
     let sql = format!(
         "UPDATE rustango_jobs
-            SET locked_at = {db_now}, locked_by = ?, attempt = attempt + 1
+            SET locked_at = {db_now}, locked_by = ?, attempt = attempt + 1{start}
           WHERE id = (
               SELECT id FROM rustango_jobs AS j
                WHERE locked_at IS NULL AND run_at <= ?{q}{skipped}{limits}
@@ -2770,10 +3280,14 @@ async fn pick_sqlite(
           )
           RETURNING {cols}",
         q = queue.and("?"),
+        start = take.stamp.set(dialect, &db_now, 2),
     );
-    let mut pick = crate::sql::audited::query(sql)
-        .bind(worker_id)
-        .bind(&now_str);
+    let mut pick = crate::sql::audited::query(sql).bind(worker_id);
+    // In text order: the start's names stand before the rest.
+    for name in take.stamp.names() {
+        pick = pick.bind(name);
+    }
+    pick = pick.bind(&now_str);
     if let Some(name) = queue.name() {
         pick = pick.bind(name);
     }
@@ -2790,7 +3304,7 @@ async fn pick_sqlite(
     };
     let payload_text: String = row.try_get("payload")?;
     let payload: Value = serde_json::from_str(&payload_text).unwrap_or(Value::Null);
-    let context: Option<String> = if with_context {
+    let context: Option<String> = if take.context {
         decode_context(row.try_get("context"))
     } else {
         None
@@ -2804,6 +3318,12 @@ async fn pick_sqlite(
         created_at: decode_created_at(row.try_get("created_at")),
         context: TaskContext::from_stored(context.and_then(|c| serde_json::from_str(&c).ok())),
         limited: has_limit(row.try_get("limit_key")),
+        recorded: take
+            .stamp
+            .records()
+            .then(|| decode_start(row.try_get("run_at"), row.try_get("started_at")))
+            .flatten(),
+        claimed: std::time::Instant::now(),
     };
     Ok((Pick::Job(job), false))
 }
@@ -2811,6 +3331,15 @@ async fn pick_sqlite(
 /// A claimed row's `limit_key` is set; a table without the column has none.
 fn has_limit(got: Result<Option<String>, sqlx::Error>) -> bool {
     matches!(got, Ok(Some(_)))
+}
+
+/// When a recorded run was due and started; the start is NULL for a type
+/// the history leaves out.
+fn decode_start(
+    due: Result<DateTime<Utc>, sqlx::Error>,
+    started: Result<Option<DateTime<Utc>>, sqlx::Error>,
+) -> Option<(Option<DateTime<Utc>>, DateTime<Utc>)> {
+    Some((due.ok(), started.ok().flatten()?))
 }
 
 /// The row is already locked here: an unreadable `created_at` only narrows
@@ -2856,7 +3385,9 @@ async fn run_one(
     let max_attempts = u32::try_from(job.max_attempts).unwrap_or(0);
     if super::attempts_spent(runs.saturating_sub(1), max_attempts) {
         let msg = "no attempts left: an earlier run stopped without finishing";
-        handle_dead_letter(pool, dead_letter, worker, &job, &entry, msg, tenant).await;
+        // No row: the run that stopped is in the history as lost.
+        let end = DeadEnd { error: msg, row: None };
+        handle_dead_letter(pool, dead_letter, worker, &job, &entry, end, tenant).await;
         return;
     }
 
@@ -2872,23 +3403,56 @@ async fn run_one(
         aad: Aad::new(&job.name, worker.queue_name.as_deref(), org_id(tenant)),
     };
     let handler = run_scope(pool, tenant, (entry.handler)(stored, ctx));
-    let run = job.context.clone().install(handler);
-    let (outcome, held) = run_with_heartbeat(pool, worker, job.id, loss, run).await;
+    let handler = job.context.clone().install(handler);
+    // Its own clock around the handler, so a database's or host's never counts.
+    let run = async {
+        let began = std::time::Instant::now();
+        (handler.await, began.elapsed())
+    };
+    let ((outcome, took), held) = run_with_heartbeat(pool, worker, job.id, loss, run).await;
     if !held {
         // Another worker may own the row now; its outcome is not ours to write.
         tracing::warn!(target: "rustango::jobs::pg", id = job.id, worker = %worker.id, "job lease lost; result dropped");
         return;
     }
 
+    let since_claim = job.claimed.elapsed();
+    let row = |outcome: RunOutcome, error: Option<&str>| {
+        let (due_at, started_at) = job.recorded?;
+        if !super::runs::records(worker.history, entry.history, outcome) {
+            return None;
+        }
+        let run = OpenRun {
+            job_id: job.id,
+            job_created_at: job.created_at,
+            attempt: job.attempt,
+            name: job.name.clone(),
+            queue: worker.queue_name.as_deref().map(str::to_owned),
+            source: job.context.source_token(slug_of(tenant)),
+            due_at,
+            started_at,
+            worker: worker.id.clone(),
+        };
+        let finished_at = started_at
+            .checked_add_signed(chrono::Duration::from_std(since_claim).unwrap_or_default())
+            .map_or(started_at, whole_micros);
+        let error = error.map(|e| entry.history_error(e));
+        Some(run.ended(outcome, finished_at, took, error.as_deref()))
+    };
     match outcome.next(runs, max_attempts) {
-        Next::Done => finish_job(pool, worker, job.id).await,
+        Next::Done => finish_job(pool, worker, job.id, row(RunOutcome::Ok, None)).await,
         Next::Retry { wait, error } => {
             let backoff = chrono::Duration::from_std(wait).unwrap_or_default();
             let next_run: DateTime<Utc> = local_now() + backoff;
-            schedule_retry(pool, worker, job.id, next_run, &error).await;
+            let row = row(RunOutcome::Retry, Some(&error));
+            schedule_retry(pool, worker, job.id, next_run, &error, row).await;
         }
         Next::DeadLetter(msg) => {
-            handle_dead_letter(pool, dead_letter, worker, &job, &entry, &msg, tenant).await;
+            let end = DeadEnd {
+                error: &msg,
+                row: row(RunOutcome::Failed, Some(&msg)),
+            };
+            handle_dead_letter(pool, dead_letter, worker, &job, &entry, end, tenant).await;
         }
     }
 }
@@ -2906,6 +3470,14 @@ fn run_tenant(origin: &Origin) -> Option<&RunTenant> {
         Origin::Tenant(run) => Some(run.tenant().slug()),
         Origin::Memory(_) | Origin::Database(_) => None,
     }
+}
+
+/// The slug the stored contexts name that tenant by.
+fn slug_of(tenant: Option<&RunTenant>) -> Option<&str> {
+    #[cfg(feature = "tenancy")]
+    return tenant.map(|t| t.slug.as_str());
+    #[cfg(not(feature = "tenancy"))]
+    tenant.map(|t| match *t {})
 }
 
 /// The org id a sealed payload of this run is bound to.
@@ -3008,17 +3580,67 @@ async fn heartbeat(pool: &Pool, worker_id: &str, id: i64) -> bool {
     }
 }
 
-/// Unlock every row `worker_id` still holds.
-pub(crate) async fn release_worker_rows(pool: &Pool, worker_id: &str) {
+/// Most time the history may take of a stop: past it the rows go back alone.
+const RELEASE_HISTORY: Duration = Duration::from_millis(200);
+
+/// Unlock every row `worker` still holds; a run the history records ends as lost.
+pub(crate) async fn release_worker_rows(pool: &Pool, worker: &Worker, tenant: Option<&str>) {
     use crate::core::SqlValue;
+    let columns = worker.shape.get(pool).await.ok();
+    let recorded = worker.history != HistoryMode::Never && worker.shape.has_runs(pool).await;
+    if let Some(columns) = columns.filter(|_| recorded) {
+        let release = release_lost(pool, worker, columns.lease(), tenant);
+        match tokio::time::timeout(RELEASE_HISTORY, release).await {
+            Ok(Ok(())) => return,
+            Ok(Err(e)) => {
+                tracing::warn!(target: "rustango::jobs::pg", worker = %worker.id, error = %e, "recording a stopped run failed");
+            }
+            Err(_) => {
+                tracing::warn!(target: "rustango::jobs::pg", worker = %worker.id, "recording a stopped run took too long");
+            }
+        }
+    }
     let sql = format!(
-        "UPDATE rustango_jobs SET locked_at = NULL, locked_by = NULL WHERE locked_by = {}",
+        "UPDATE rustango_jobs SET locked_at = NULL, locked_by = NULL{} WHERE locked_by = {}",
+        clear_start(columns.is_some_and(|c| c.started_at)),
         pool.dialect().placeholder(1),
     );
-    let binds = vec![SqlValue::String(worker_id.to_owned())];
+    let binds = vec![SqlValue::String(worker.id.clone())];
     if let Err(e) = crate::sql::raw_execute_pool(&sql, binds, pool).await {
-        tracing::error!(target: "rustango::jobs::pg", worker = worker_id, error = %e, "releasing an aborted job failed");
+        tracing::error!(target: "rustango::jobs::pg", worker = %worker.id, error = %e, "releasing an aborted job failed");
     }
+}
+
+/// Unlock `worker`'s rows, each with the history row of its lost run.
+async fn release_lost(
+    pool: &Pool,
+    worker: &Worker,
+    columns: LeaseColumns,
+    tenant: Option<&str>,
+) -> Result<(), crate::sql::ExecError> {
+    use crate::core::SqlValue;
+    let d = pool.dialect();
+    let me = || SqlValue::String(worker.id.clone());
+    let filter = format!("locked_by = {}", d.placeholder(1));
+    for row in read_held(pool, &filter, vec![me()], columns, tenant).await? {
+        let sql = format!(
+            "UPDATE rustango_jobs SET locked_at = NULL, locked_by = NULL{} \
+             WHERE id = {} AND locked_by = {}",
+            clear_start(columns.started_at),
+            d.placeholder(1),
+            d.placeholder(2),
+        );
+        let binds = vec![SqlValue::I64(row.id), me()];
+        let lost = row.lost("the worker was stopped before this run finished");
+        end_run(
+            pool,
+            &worker.shape,
+            &[Change { sql, binds }],
+            lost.as_ref(),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// Unlock a row this worker picked but did not run, refunding the attempt.
@@ -3026,8 +3648,9 @@ async fn unpick(pool: &Pool, worker: &Worker, id: i64) {
     use crate::core::SqlValue;
     let d = pool.dialect();
     let sql = format!(
-        "UPDATE rustango_jobs SET locked_at = NULL, locked_by = NULL, attempt = attempt - 1 \
+        "UPDATE rustango_jobs SET locked_at = NULL, locked_by = NULL, attempt = attempt - 1{} \
          WHERE id = {} AND locked_by = {}",
+        worker.clear_start(pool).await,
         d.placeholder(1),
         d.placeholder(2),
     );
@@ -3125,20 +3748,8 @@ fn log_finish(what: &str, id: i64, worker: &Worker, res: Result<bool, JobError>)
     }
 }
 
-/// Run a write that names the lease holder; `false` when it met no row.
-async fn held_write(
-    pool: &Pool,
-    sql: &str,
-    binds: Vec<crate::core::SqlValue>,
-) -> Result<bool, JobError> {
-    crate::sql::raw_execute_pool(sql, binds, pool)
-        .await
-        .map(|rows| rows > 0)
-        .map_err(JobError::Store)
-}
-
 /// Delete a finished job — only while this worker still holds it.
-async fn finish_job(pool: &Pool, worker: &Worker, id: i64) {
+async fn finish_job(pool: &Pool, worker: &Worker, id: i64, row: Option<EndedRun>) {
     use crate::core::SqlValue;
     let d = pool.dialect();
     let sql = format!(
@@ -3147,7 +3758,8 @@ async fn finish_job(pool: &Pool, worker: &Worker, id: i64) {
         d.placeholder(2),
     );
     let binds = vec![SqlValue::I64(id), SqlValue::String(worker.id.clone())];
-    let write = || held_write(pool, &sql, binds.clone());
+    let change = [Change { sql, binds }];
+    let write = || worker.end(pool, &change, row.as_ref());
     let done = finish_write(pool, worker, id, "delete", write).await;
     log_finish("delete", id, worker, done);
 }
@@ -3161,17 +3773,19 @@ async fn schedule_retry(
     id: i64,
     next_run: DateTime<Utc>,
     last_error: &str,
+    row: Option<EndedRun>,
 ) {
     use crate::core::SqlValue;
     let d = pool.dialect();
     let sql = format!(
         "UPDATE rustango_jobs \
-            SET run_at = {p1}, locked_at = NULL, locked_by = NULL, last_error = {p2} \
+            SET run_at = {p1}, locked_at = NULL, locked_by = NULL, last_error = {p2}{start} \
           WHERE id = {p3} AND locked_by = {p4}",
         p1 = d.placeholder(1),
         p2 = d.placeholder(2),
         p3 = d.placeholder(3),
         p4 = d.placeholder(4),
+        start = worker.clear_start(pool).await,
     );
     let binds = vec![
         SqlValue::DateTime(next_run),
@@ -3180,9 +3794,16 @@ async fn schedule_retry(
         SqlValue::I64(id),
         SqlValue::String(worker.id.clone()),
     ];
-    let write = || held_write(pool, &sql, binds.clone());
+    let change = [Change { sql, binds }];
+    let write = || worker.end(pool, &change, row.as_ref());
     let done = finish_write(pool, worker, id, "retry", write).await;
     log_finish("retry", id, worker, done);
+}
+
+/// How a job died: its error, and the history row of its last run.
+struct DeadEnd<'a> {
+    error: &'a str,
+    row: Option<EndedRun>,
 }
 
 async fn handle_dead_letter(
@@ -3191,7 +3812,7 @@ async fn handle_dead_letter(
     worker: &Worker,
     job: &PickedJob,
     entry: &Registered,
-    error: &str,
+    DeadEnd { error, row }: DeadEnd<'_>,
     tenant: Option<&RunTenant>,
 ) {
     // Confirm the lease first: the callback must not fire for a row
@@ -3201,11 +3822,10 @@ async fn handle_dead_letter(
     }
     // Kept before the callback runs, which may panic or be unset. The
     // callback is at most once: a crash after the move skips it.
+    let row = row.as_ref();
     let write = || async move {
         let columns = worker.shape.get(pool).await?;
-        bury(pool, worker, job, columns, error)
-            .await
-            .map_err(JobError::Store)
+        bury(pool, worker, job, columns, error, row).await
     };
     match finish_write(pool, worker, job.id, "dead letter", write).await {
         Ok(true) => {}
@@ -3214,7 +3834,7 @@ async fn handle_dead_letter(
         Err(e) => {
             // Left in place, its attempts spent: a reclaim dead-letters it
             // again instead of running it.
-            spend_attempts(pool, worker, job.id, error).await;
+            spend_attempts(pool, worker, job.id, error, row).await;
             tracing::error!(
                 target: "rustango::jobs::pg", id = job.id, job = entry.name, error = %e,
                 "keeping a dead job failed; it stays in rustango_jobs. \
@@ -3256,7 +3876,8 @@ async fn bury(
     job: &PickedJob,
     columns: Columns,
     error: &str,
-) -> Result<bool, crate::sql::ExecError> {
+    row: Option<&EndedRun>,
+) -> Result<bool, JobError> {
     use crate::core::SqlValue;
     let d = pool.dialect();
     let mut to = vec!["job_id", "name", "payload", "attempts", "created_at"];
@@ -3292,36 +3913,37 @@ async fn bury(
         d.placeholder(2),
     );
     let delete_binds = vec![SqlValue::I64(job.id), SqlValue::String(worker.id.clone())];
-    let moved = crate::sql::atomic(pool, move |tx| {
-        Box::pin(async move {
-            let mut tx = tx.lock().await?;
-            if crate::sql::raw_execute_tx(&copy, copy_binds, &mut tx).await? == 0 {
-                return Ok(false);
-            }
-            // Lost between the two: roll the copy back.
-            if crate::sql::raw_execute_tx(&delete, delete_binds, &mut tx).await? == 0 {
-                return Err(crate::sql::ExecError::AtomicAborted);
-            }
-            Ok(true)
-        })
-    })
-    .await;
-    match moved {
-        Err(crate::sql::ExecError::AtomicAborted) => Ok(false),
-        moved => moved,
-    }
+    let change = [
+        Change {
+            sql: copy,
+            binds: copy_binds,
+        },
+        Change {
+            sql: delete,
+            binds: delete_binds,
+        },
+    ];
+    worker.end(pool, &change, row).await
 }
 
 /// Spend a dead job's attempts, so a reclaim dead-letters it again
 /// instead of running it.
-async fn spend_attempts(pool: &Pool, worker: &Worker, id: i64, error: &str) {
+async fn spend_attempts(
+    pool: &Pool,
+    worker: &Worker,
+    id: i64,
+    error: &str,
+    row: Option<&EndedRun>,
+) {
     use crate::core::SqlValue;
     let d = pool.dialect();
     let sql = format!(
         "UPDATE rustango_jobs SET attempt = CASE WHEN max_attempts > attempt \
-         THEN max_attempts ELSE attempt END, last_error = {} \
+         THEN max_attempts ELSE attempt END, last_error = {}{} \
          WHERE id = {} AND locked_by = {}",
         d.placeholder(1),
+        // The run is over: a reclaim must not record it once more as lost.
+        worker.clear_start(pool).await,
         d.placeholder(2),
         d.placeholder(3),
     );
@@ -3334,7 +3956,7 @@ async fn spend_attempts(pool: &Pool, worker: &Worker, id: i64, error: &str) {
         "attempt spend",
         id,
         worker,
-        held_write(pool, &sql, binds).await,
+        worker.end(pool, &[Change { sql, binds }], row).await,
     );
 }
 
@@ -3402,12 +4024,11 @@ pub(crate) async fn reseal_rows(
     apply: bool,
 ) -> Result<SealedRows, JobError> {
     use super::sealed::{reseal, Resealed};
-    use crate::core::{FieldType, SqlValue};
+    use crate::core::SqlValue;
     let mut out = SealedRows::default();
     let d = pool.dialect();
     // Raw, as every query in this file: the job tables have no Model, and
     // their columns are read at runtime.
-    let text = d.cast_type(FieldType::String).unwrap_or("TEXT");
     for table in ["rustango_jobs", "rustango_jobs_failed"] {
         let cols = match own_table(pool, table).await {
             Ok(cols) => cols,
@@ -3421,8 +4042,9 @@ pub(crate) async fn reseal_rows(
         };
         // Text, as the workers read it: one row that is not JSON is counted, not fatal.
         let select = format!(
-            "SELECT id, name, CAST(payload AS {text}), {queue} FROM {table} \
+            "SELECT id, name, {}, {queue} FROM {table} \
              WHERE id > {} ORDER BY id LIMIT {RESEAL_PAGE}",
+            as_text(d, "payload"),
             d.placeholder(1)
         );
         // A claimed row is left: its worker opens it under either key.
@@ -3553,6 +4175,12 @@ mod tests {
         Reset
     }
 
+    #[cfg(feature = "sqlite")]
+    const TAKE: Take = Take {
+        context: false,
+        stamp: Stamp::Clear,
+    };
+
     fn dummy_pool() -> Pool {
         // Never connects. Only lets us build a `PgJobQueue` for
         // assertions that do no I/O.
@@ -3662,6 +4290,7 @@ mod tests {
             heartbeat: Duration::from_millis(20),
             shape: TableShape::default(),
             queue_name: None,
+            history: HistoryMode::Never,
         };
         let job = async {
             let _conn = sqlite.acquire().await.expect("conn");
@@ -3697,7 +4326,7 @@ mod tests {
         let reclaim = || PgJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(3));
         {
             let _slow = skew_clock(-hour);
-            let job = pick_one(&pool, "w", false, QueueFilter::All, &Skip(None), Claim::Any)
+            let job = pick_one(&pool, "w", &TAKE, QueueFilter::All, &Skip(None), Claim::Any)
                 .await
                 .expect("pick")
                 .0;
@@ -3736,7 +4365,7 @@ mod tests {
         .await
         .expect("insert");
         for round in 0..20 {
-            let job = pick_one(&pool, "w", false, QueueFilter::All, &Skip(None), Claim::Any)
+            let job = pick_one(&pool, "w", &TAKE, QueueFilter::All, &Skip(None), Claim::Any)
                 .await
                 .expect("pick")
                 .0;
@@ -3821,6 +4450,7 @@ mod tests {
             heartbeat: Duration::from_secs(1),
             shape: TableShape::default(),
             queue_name: None,
+            history: HistoryMode::Never,
         };
         // Warm: the shape's catalog reads are not the poll's.
         assert!(worker.shape.get(&pool).await.expect("shape").can_limit());

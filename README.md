@@ -288,7 +288,7 @@ One hardened middleware chain: request IDs, access logging, rate limiting (in-pr
 - **Caching** — in-memory / Redis backends, `get_or_set` memoization, and per-view response caching (`CachePageLayer`). [caching](https://github.com/ujeenet/rustango/blob/main/docs/caching.md)
 - **Email** — a renderer + `Mailable` + job-backed delivery pipeline with pluggable backends. [email](https://github.com/ujeenet/rustango/blob/main/docs/email.md)
 - **Storage & media** — pluggable `Storage` (S3/R2/B2/MinIO/local), `Media` rows, presigned uploads, collections, and tags. [files](https://github.com/ujeenet/rustango/blob/main/docs/files.md)
-- **Background jobs** — in-memory or DB queue (`FOR UPDATE SKIP LOCKED` on PG/MySQL 8+, transaction-bounded `UPDATE … RETURNING` on SQLite) plus scheduled tasks. [jobs](https://github.com/ujeenet/rustango/blob/main/docs/jobs.md)
+- **Background jobs** — in-memory or DB queue (`FOR UPDATE SKIP LOCKED` on PG/MySQL 8+, transaction-bounded `UPDATE … RETURNING` on SQLite) plus scheduled tasks, and an opt-in run history: when each job started, finished and how long it took. [jobs](https://github.com/ujeenet/rustango/blob/main/docs/jobs.md)
 
 ## Signals, i18n, MCP
 
@@ -406,7 +406,7 @@ the rest of the list below except the ones you opt into by name: `mysql`, `sqlit
 | `cache-redis` | Redis backend. |
 | `cache-page` | Whole-page response caching. |
 | `jobs` | In-process background job queue. |
-| `jobs-postgres` | Database-backed queue, surviving restarts. |
+| `jobs-postgres` | Database-backed queue, surviving restarts, with an opt-in run history. |
 | `scheduler` | Fixed-interval tasks. |
 | `signals` | Model lifecycle signals. |
 | `email` | Email framework. |

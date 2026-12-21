@@ -22,7 +22,7 @@ use rustango::orm::audit::{self, AuditFilter};
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::{admin::TenantAdminBuilder, HeaderResolver, TenantDb, TenantPoolsConfig};
 use rustango::testkit::two_tenants::{Side, TwoTenants};
-use rustango_schedules::{ClockRow, Home, Schedule, ScheduleRow, Schedules};
+use rustango_schedules::{ClockRow, Home, Schedule, ScheduleRow, ScheduleRun, Schedules};
 use tower::ServiceExt as _;
 
 const PASSWORD: &str = "sched-pass-123";
@@ -35,7 +35,7 @@ fn schedules() -> Schedules {
 }
 
 async fn tenant_jobs<DB: TenantDb>(tt: &TwoTenants<DB>) -> TenantJobs {
-    tt.create_tables(&[ScheduleRow::SCHEMA, ClockRow::SCHEMA])
+    tt.create_tables(&[ScheduleRow::SCHEMA, ClockRow::SCHEMA, ScheduleRun::SCHEMA])
         .await
         .unwrap();
     let jobs = TenantJobs::new();

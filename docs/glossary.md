@@ -365,6 +365,11 @@ can return right away. See [Background jobs](jobs.md).
 
 **Worker** — a background task that takes jobs off the queue and runs them.
 
+**Run** — one try of a job. A job that fails twice and then works has three runs.
+
+**Run history** — the table that remembers each run: when it started, when it
+ended and how it went. See [Run history](jobs.md#run-history-when-did-it-run-and-how-long).
+
 **Schedule** — a stored rule that starts a job at set times, such as every night
 at 3. See [Schedules](schedules.md).
 
