@@ -162,7 +162,7 @@ pub(crate) use executor::in_any_block;
 pub(crate) use executor::insert_or_ignore_tx;
 #[cfg(feature = "tenancy")]
 pub(crate) use executor::lock_on;
-#[cfg(any(feature = "jobs-postgres", all(feature = "sse", feature = "postgres")))]
+#[cfg(any(feature = "jobs-postgres", feature = "sse"))]
 pub(crate) use executor::raw_write;
 #[cfg(any(feature = "tenancy", feature = "cache"))]
 pub(crate) use executor::refuse_in_block;

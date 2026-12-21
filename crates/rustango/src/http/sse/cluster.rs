@@ -221,8 +221,10 @@ where
     /// to a new secret. Table transport only.
     #[must_use]
     pub fn previous_secret(self, previous: &SessionSecret) -> Self {
-        if let Transport::Table(link) = &self.transport {
-            link.accept_previous(previous.clone());
+        match &self.transport {
+            #[cfg(feature = "postgres")]
+            Transport::Listen(..) => {}
+            Transport::Table(link) => link.accept_previous(previous.clone()),
         }
         self
     }
@@ -279,8 +281,10 @@ where
         let mut resync = self.resync.clone();
         resync.mark_unchanged();
         sub.resync = Some(resync);
-        if let Transport::Table(link) = &self.transport {
-            link.listen();
+        match &self.transport {
+            #[cfg(feature = "postgres")]
+            Transport::Listen(..) => {}
+            Transport::Table(link) => link.listen(),
         }
         sub
     }

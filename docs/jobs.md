@@ -1170,7 +1170,7 @@ jobs.on(&t).enqueue(&SendMail { to }, Dispatch::now().limit(limit)).await?;
   dispatch is refused with the fix, and workers never run a limited job
   without its limit.
 - When the gate is busy, the worker gives its slot back and tries again in
-  about 50 ms. When a limit is full, the tenant waits 250 ms, then up to 5 s.
+  50 ms, or up to 500 ms while the gate stays busy. When a limit is full, the tenant waits 250 ms, then up to 5 s.
   A job that ends in this process wakes it sooner.
 - A limited job with room takes its turn by `run_at`, so a long line of free
   jobs never pushes it to the back.
