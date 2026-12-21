@@ -48,7 +48,7 @@
       <dt>Queued</dt><dd>{% if job.created_at %}{{ job.created_at }}{% else %}<span class="faint">no enqueue time</span>{% endif %}</dd>
       {% if job.queued_by %}<dt>Queued by</dt><dd>{{ job.queued_by }}</dd>{% endif %}
       {% if job.run_at %}<dt>Due</dt><dd>{{ job.run_at }}</dd>{% endif %}
-      {% if job.locked_at %}<dt>Started</dt><dd>{{ job.locked_at }}</dd>{% endif %}
+      {% if job.locked_at %}<dt>Last seen</dt><dd>{{ job.locked_at }}</dd>{% endif %}
       {% if job.locked_by %}<dt>Worker</dt><dd class="mono">{{ job.locked_by }}</dd>{% endif %}
       {% if job.failed_at %}<dt>Failed</dt><dd>{{ job.failed_at }}</dd>{% endif %}
     </dl>

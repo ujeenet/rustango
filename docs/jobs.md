@@ -784,9 +784,16 @@ The page has three tabs, one per **state** (where a job stands now):
 | Waiting | The job waits for a worker. A job that failed and will try again waits here too, with its last error. |
 | Running | A worker has it now. The badge "out of attempts" means it has no tries left. |
 
+[![The Jobs page on the Dead tab: three failed jobs with their type, queue, attempts, time and error](img/jobs-page.png)](img/jobs-page.png)
+
 The page opens on Dead, because that is why people come here. Click a job id
 to see its details: type, queue, attempts, times, the worker that holds it, and
 the full error.
+
+A running job shows **Last seen**. That is the last time its worker said "I am
+still on it", every 10 seconds by default. It is not the time the job started.
+
+[![One dead job: Retry and Delete buttons, the error, the payload, and when it was queued and failed](img/jobs-page-detail.png)](img/jobs-page-detail.png)
 
 You can filter by job type and queue. A filter must match exactly. On a big
 table a filter looks at 2,000 jobs of the tab at a time. The page tells you

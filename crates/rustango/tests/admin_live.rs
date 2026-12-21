@@ -1942,7 +1942,7 @@ async fn sidebar_renders_on_admin_pages() {
     // ingredient separately rather than reconstructing the inline DOM.
     assert!(
         body.contains("__admin/admin_user")
-            && body.contains(r##"aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-table"/></svg>AdminUser</a>"##),
+            && body.contains(r##"aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-table"/></svg>AdminUsers</a>"##),
         "active sidebar link not highlighted: {body}"
     );
 

@@ -174,7 +174,8 @@ pub(crate) async fn list_view(
         .collect();
     let at_label = match q.view {
         JobsView::Waiting => "Due",
-        JobsView::Running => "Started",
+        // `locked_at` moves on every heartbeat, so it is not the start.
+        JobsView::Running => "Last seen",
         JobsView::Dead => "Failed",
     };
     Ok(render_in_frame(

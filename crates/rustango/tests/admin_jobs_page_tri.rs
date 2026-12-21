@@ -325,6 +325,14 @@ async fn lists_and_details_find_each_state(pool: &Pool) {
         "{}",
         page.body
     );
+    // A heartbeat moves `locked_at`, so neither view may call it the start.
+    let running = get(&app, &format!("{PAGE}/{r}")).await;
+    for body in [&page.body, &running.body] {
+        assert!(
+            body.contains("Last seen") && !body.contains("Started"),
+            "{body}"
+        );
+    }
     let page = get(&app, PAGE).await;
     assert!(
         page.body.contains(&d) && page.body.contains("smtp refused"),
