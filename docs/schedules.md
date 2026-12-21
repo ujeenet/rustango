@@ -348,8 +348,10 @@ Your servers were down for a while. What happens to the runs in between?
 
 - **Late by less than one period:** the job still starts, as soon as a worker is back. A daily 03:00 job starts at 03:40
   if the server was away for 40 minutes.
-- **Late by more than one period:** the old run is skipped. After three days off, yesterday's report helps nobody. The
-  next run happens at its normal time.
+- **Late by more than one period** (the run after the missed one has passed too): all missed runs are skipped, also the
+  newest, even when it is only seconds late. A job every minute, with the servers away for 4 minutes, starts nothing
+  until the next full minute. After three days off, yesterday's report helps nobody. The next run happens at its normal
+  time.
 - **With `catch_up(true)`:** it starts **once** as soon as it can, then continues as normal. It never starts one job for
   each missed run. In the admin this is **Run once when late**.
 
