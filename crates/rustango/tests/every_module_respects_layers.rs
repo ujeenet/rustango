@@ -91,6 +91,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("text::dates", L0),
     // raw sqlx entry points for tests; names nothing in the crate
     ("testkit::sql", L0),
+    ("testkit::secrets", L0),
+    ("text::json", L0),
     ("text::http_date", L0),
     ("text::base36", L0),
     ("text::base62", L0),
