@@ -37,7 +37,7 @@ zu leiten.
 - [Schnellstart](#schnellstart) · [Der `ModelSerializer`-Trait](#der-modelserializer-trait)
 - [Feldattribute](#feldattribute) — die vollständige Referenz
 - [Berechnete Felder](#berechnete-felder) · [Verschachtelte Serializer](#verschachtelte-serializer) · [Sammlungen](#sammlungen-many) · [Slug-Felder](#slug-related-felder)
-- [Validierung](#validierung) · [Unique-together-Validierung](#unique-together-validierung)
+- [Validierung](#validierung) · [Enum-Felder](#enum-felder) · [Unique-together-Validierung](#unique-together-validierung)
 - [Hyperlink-Ausgabe](#hyperlink-ausgabe) · [Listen serialisieren](#listen-serialisieren)
 - [Einen Serializer mit einem ViewSet verwenden](#einen-serializer-mit-einem-viewset-verwenden) · [Validierung in einem eigenen Handler](#validierung-in-einem-eigenen-handler)
 - [OpenAPI](#openapi-schemata) · [Scaffolding](#scaffolding) · [Schlüssel umbenennen](#schlüssel-mit-serde-umbenennen-und-verstecken) · [Feinheiten & Grenzen](#feinheiten-und-aktuelle-grenzen)
@@ -137,6 +137,7 @@ Satz:
 | `many = ChildSer` | initialisiert `Vec::new()`; füllt via `set_<field>(&[Child])` | ja | nein |
 | `slug = "name"` | klont `model.<source>.value()?.name` | ja | nein |
 | `validate = "fn"` | Validator pro Feld, ausgeführt von `validate(&self)` | n. v. | n. v. |
+| `validate_in = "fn"` an der Struct | async-Prüfung des ganzen Bodys in der Transaktion des Schreibens; siehe [Validierung](#validierung) | n. v. | n. v. |
 
 **Gegenseitig ausschließend** (Compile-Fehler bei Kombination): `read_only` +
 `write_only`; `method` + `source`; `slug` + eines von `method` / `nested` /
@@ -185,6 +186,37 @@ impl PostSerializer {
 ```
 
 Berechnete Felder sind ausgabeseitig (ausgeschlossen aus `writable_fields()`).
+
+---
+
+## Enum-Felder
+
+Ein Enum ist eine feste Liste von Möglichkeiten, wie die Größen S, M und L. Ein
+Modellfeld, das als [`TextEnum`](models.md) gespeichert wird, kommt unverändert in den
+Serializer:
+
+```rust
+#[derive(rustango::TextEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[text_enum(rename_all = "snake_case")]
+pub enum Status { #[default] Draft, OnAir }
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostOut {
+    pub title: String,
+    pub status: Status, // "draft" / "on_air"
+}
+```
+
+```text
+POST /api/posts {"title": "Hi", "status": "burnt"}
+422 { "error": "validation_failed", "details": { "status": ["…"] }, … }
+```
+
+Im JSON steht der gespeicherte Name. Ein Name, der nicht in der Liste ist, gibt einen
+`422`, der das Feld nennt, und das [OpenAPI](openapi.md)-Dokument listet die erlaubten
+Namen. Willst du das Enum selbst beschreiben, implementiere `OpenApiSchema`; dann gilt
+deine Beschreibung.
 
 ---
 
@@ -376,6 +408,46 @@ auf: Feldregeln laufen nur auf den Schlüsseln, die der Body sendet, und der
 feldübergreifende Hook sieht die gespeicherte Zeile mit diesen Schlüsseln
 darübergelegt.
 
+**Eine Prüfung, die die Datenbank fragt** — `validate` kann keine Abfrage ausführen.
+`validate_in` kann es: eine `async fn`, die in der Transaktion des Schreibens läuft, nachdem
+die einfachen Prüfungen bestanden sind.
+
+```rust
+use rustango::api::serializer::ValidateCtx;
+use rustango::http::api_errors::ApiError;
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post, validate_in = "title_is_free")]
+pub struct PostIn { pub title: String }
+
+impl PostIn {
+    async fn title_is_free(&self, ctx: &mut ValidateCtx<'_>) -> Result<(), ApiError> {
+        let mut same = Post::objects().where_(Post::title.eq(self.title.clone()));
+        if let Some(SqlValue::I64(id)) = ctx.key() {
+            same = same.where_(Post::id.ne(*id)); // die Zeile selbst zählt nicht
+        }
+        let found = same.count_on(ctx.tx()).await;
+        match found.map_err(|e| ApiError::internal(e.to_string()))? {
+            0 => Ok(()),
+            _ => Err(ApiError::validation("invalid input")
+                .with_details(serde_json::json!({ "title": ["is already taken"] }))),
+        }
+    }
+}
+```
+
+```text
+POST /api/posts {"title": "Hello"}
+422 { "error": "validation_failed", "details": { "title": ["is already taken"] }, … }
+```
+
+- Sie läuft bei Create, Bulk-Create, PUT und PATCH eines ViewSets. Bei einem PATCH ist `self`
+  die gespeicherte Zeile mit den gesendeten Änderungen.
+- `ctx.tx()` ist die Transaktion, `ctx.key()` der Schlüssel der geänderten Zeile (`None` beim
+  Anlegen), und `ctx.parts()`, `ctx.user_id()` und `ctx.is_superuser()` sagen, wer fragt.
+- Behalte auch den Unique-Constraint in der Datenbank: Zwei Anfragen können im selben Moment
+  prüfen, und nur die Datenbank sieht beide.
+
 ---
 
 ## Unique-together-Validierung
@@ -555,6 +627,8 @@ einzufügende Zeile aus.
 Zwei Dinge brauchen das Feature `tenancy`. `#[serializer(requires_perm = "codename")]` lässt das Feld aus der Ausgabe weg, außer der angemeldete Nutzer hält den Codenamen, und ein Schreibzugriff, der es sendet, ist ein `403`. `#[serializer(method = "fn", context)]` erhält einen `SerializerContext` mit dem Nutzer und seinen Codenamen. Beide lesen den Nutzer, den ein ViewSet aus dem Request nimmt; ohne `tenancy` gibt es ihn nicht, daher ist ein `requires_perm`-Feld immer verborgen und ein Schreibzugriff, der es sendet, immer `403`, auch für einen Superuser. `context` sieht ebenfalls keinen Nutzer. Nutze sie mit einem ViewSet auf `tenant_router` (siehe [ViewSets](viewsets.md)).
 
 Ein `nested`- oder `many`-Feld liest Relationen, die die Abfrage schon geladen hat: Füge `select_related` / `prefetch_related` am ViewSet hinzu (siehe [ViewSets](viewsets.md)); eine nicht geladene Relation wird als `null` oder leere Liste ausgegeben.
+
+Der Kontext liest auch die Anfrage: `ctx.header("accept-language")`, `ctx.query("expand")` und `ctx.extension::<T>()` (siehe [ViewSets](viewsets.md#für-den-aufrufer-rendern)).
 
 ---
 

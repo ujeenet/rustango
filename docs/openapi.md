@@ -119,8 +119,9 @@ impl rustango::api::openapi::OpenApiSchema for Money {
 ## Paths from ViewSets
 
 `ViewSet::openapi_paths(prefix, schema_ref)` returns the `(path, PathItem)` pairs
-for the six standard CRUD operations — list, create, retrieve, update, partial
-update, delete — wired to reference a registered component schema:
+for the standard CRUD operations (list, create, retrieve, update, partial update,
+delete) and for every extra route you switched on, wired to reference a registered
+component schema:
 
 ```rust
 for (path, item) in ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
@@ -155,6 +156,23 @@ PATCH, DELETE), and it stays in sync with the ViewSet's configuration:
   malformed pk.
 - **Gates** → `403` (and `401` with `tenancy`) on an action with permission
   codenames, and `429` with `Retry-After` on an action with a throttle.
+- **A serializer per action** → list rows reference `<Name>List` when the list has
+  its own serializer, everything else `<Name>`. `vs.openapi_schemas("Post")` gives
+  the names with their schemas; pass each to `add_schema`.
+- **Your own actions** → each `detail_action` and `list_action` gets its own path,
+  such as `/api/posts/{pk}/publish` ([example](#your-own-actions-in-the-document)).
+- **Bulk delete** → `.bulk_destroy(max)` adds a `DELETE` on the collection with the
+  `id__in` parameter and `max` in its text. The JSON array body is only named in the
+  text, because many tools refuse a body on `DELETE`.
+- **Rows under a parent** → with `.nested_under(..)` pass the prefix with its `{..}`
+  part, the same as at mount. The parent's key becomes a path parameter, and every
+  route lists the parent's `404`.
+- **Other keys** → `.lookup_field("slug")` types `{pk}` from that field;
+  `.upsert_on_put()` adds a `201` to `PUT`; `.singleton()` gives one path, the prefix
+  itself, with no list and no `{pk}`.
+- **A short list** → `.unpaged(n)` drops the page parameters.
+- **Many-to-many keys** → a `many(writable)` field is an array of keys in the bodies,
+  never required.
 - **Envelope** → `.envelope(..)` is described on every success response: the
   body under its key, each constant as an `enum` of one value.
 - **List params** → `.page_size_param(name)` is listed under its new name;
@@ -165,7 +183,38 @@ PATCH, DELETE), and it stays in sync with the ViewSet's configuration:
 - **Path param** → `{pk}` typed from the model's primary key; `.pk_param(name)`
   renames it.
 - **`operationId`** → `list_post`, `create_post`, `retrieve_post`, `update_post`,
-  `partial_update_post`, `destroy_post` (action + the snake-cased schema name).
+  `partial_update_post`, `destroy_post` (action + the snake-cased schema name). An
+  action named `publish` is `publish_post`; a bulk delete is `bulk_destroy_post`. An
+  action name on several methods puts the method first: `get_report_post`,
+  `post_report_post`.
+
+### Your own actions in the document
+
+The framework cannot guess what your handler reads and answers. Tell it with
+`.request::<T>()` and `.response::<T>()`; `T` is any type with an `OpenApiSchema`,
+such as a serializer:
+
+```rust
+use axum::http::Method;
+use rustango::api::viewset::{DetailCtx, HookError, RouteAction, ViewSet};
+
+let posts = ViewSet::for_model(Post::SCHEMA, &["id", "title"])
+    .permissions_for_model::<Post>()
+    .detail_action(
+        RouteAction::new("rename", Method::POST)
+            .perms(["post.change"])
+            .request::<RenameBody>()
+            .response::<PostSerializer>(),
+        rename_post,
+    );
+for (path, item) in posts.openapi_paths("/api/posts", "Post") {
+    spec = spec.add_path(path, item); // also /api/posts/{pk}/rename
+}
+```
+
+Without them the action is still listed, but with no body shapes. An action also
+lists its `400`, a `404` when it works on one row, and the `401`, `403` and `429` its
+codenames and throttle can give.
 
 > The ViewSet itself is documented in the [ViewSets guide](viewsets.md).
 
@@ -302,7 +351,8 @@ Type constructors: `string` · `integer` / `int32` · `number` · `boolean` ·
   `/docs` and `/redoc` for hand-written routes.
 - **Viewers load from a CDN** — fine for internal/dev docs; self-host the assets
   for offline or CSP-locked deployments.
-- **`openapi_paths` covers the standard CRUD shape.** Custom actions, or
-  hand-rolled endpoints, you add with `add_path` (hand-building section above).
+- **`openapi_paths` covers what the ViewSet serves**: CRUD, actions, bulk delete and
+  nested routes. Endpoints you wrote by hand you add with `add_path` (hand-building
+  section above).
 - Regenerate client SDKs from `/openapi.json` in CI so they never drift from the
   server.

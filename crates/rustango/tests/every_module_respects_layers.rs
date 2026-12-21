@@ -299,6 +299,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("middleware::livereload", L4),
     ("middleware::idempotency", L4),
     // testkit::
+    // documentation only: the card examples may use every layer
+    ("agent_cards", L4),
     ("testkit", L4),
     ("testkit::support", L4),
     ("testkit::matrix", L4),

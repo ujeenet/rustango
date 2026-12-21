@@ -7,6 +7,9 @@ production MCP server: register a tool with one macro, mount a router, and any
 MCP client can discover and call it over the standard JSON-RPC transport — with
 per-agent, **fail-closed** authorization and OAuth 2.1 built in.
 
+This page lets agents **use** your running app. To help an agent **write** the
+app, see [Using AI agents with Rustango](ai-agents.md).
+
 [![MCP server in Rustango: an LLM agent connects over JSON-RPC + SSE; the server authenticates the agent's JWT, lists only the tools its granted skills allow, and runs the tool handler against your app's pool](img/mcp.png)](img/mcp.png)
 
 > **New to a term here?** *MCP*, *JSON-RPC*, *tool/resource/prompt*, *agent*,

@@ -35,7 +35,7 @@ failures.
 - [Retries and backoff](#retries-and-backoff)
 - [The job context: id, attempt, stop](#the-job-context-id-attempt-stop)
 - [The dead-letter handler](#the-dead-letter-handler)
-- [The persistent queue (production)](#the-persistent-queue-production)
+- [The persistent queue (production)](#the-persistent-queue-production) · [Sealed payloads](#sealed-payloads-keep-a-jobs-data-secret)
 - [Who started this job?](#who-started-this-job)
 - [Jobs under multi-tenancy](#jobs-under-multi-tenancy)
 - [Scheduled sweeps under multi-tenancy](#scheduled-sweeps-under-multi-tenancy)
@@ -782,6 +782,8 @@ queue.start().await;
 queue.dispatch(&WelcomeEmail { to: "ada@example.com".into() }).await?;
 ```
 
+### Sealed payloads: keep a job's data secret
+
 **Payloads are plain JSON unless the job is sealed.** `rustango_jobs` and
 `rustango_jobs_failed` keep a plain job's payload as you passed it. For a job
 that carries a secret, such as a reset link, seal it:
@@ -1351,7 +1353,7 @@ workers). `TenantJobs` also has `on_tenant_ready`. Both queues have `on_dead_let
 |---|---|---|
 | `NAME` | required | Routes a row to its handler. Unique per queue. |
 | `MAX_ATTEMPTS` | `5` | One run plus four retries, then dead-letter. |
-| `PAYLOAD` | `PayloadCodec::Plain` | `PayloadCodec::Sealed` encrypts the payload ([sealed payloads](#the-persistent-queue-production)). |
+| `PAYLOAD` | `PayloadCodec::Plain` | `PayloadCodec::Sealed` encrypts the payload ([sealed payloads](#sealed-payloads-keep-a-jobs-data-secret)). |
 
 **`Cli` hooks**
 

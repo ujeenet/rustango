@@ -20,6 +20,9 @@ pub enum Op {
     /// `=` on a timestamp column. On SQLite it also matches a stored text of
     /// another spelling or precision, to the millisecond; elsewhere it is `=`.
     SameInstant,
+    /// `=` that tells text apart byte for byte, where the default collation
+    /// ignores case or accents (MySQL); `=` for other values and backends.
+    ExactEq,
     Ne,
     Lt,
     Lte,

@@ -33,6 +33,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- ViewSet actions: `detail_action` and `list_action` add routes that get a row or a queryset only after the codenames, scopes and object-permission hooks passed; `DetailCtx::in_tx` locks and checks the row again. `RouteAction` sets codenames, a throttle, the object-permission hook and the OpenAPI body shapes; `ViewSetThrottle::with_actions` limits all actions without a rule of their own, each method with its own count. A misspelt hook name does not mount.
+- `ViewSet::nested_under(Nested::new(..))` serves rows under one parent row; the parent is checked first by one query, and the foreign key is pinned.
+- `ViewSet::bulk_destroy(max)`: `DELETE` on the collection deletes many rows by key in one transaction, all or nothing unless `WriteHooks::missing_on_bulk_delete` answers `OnMissing::Skip`. A parent and a child its cascade deletes may go together.
+- `ViewSet::openapi_paths` describes actions, bulk delete, the parent key and its `404` on nested routes, lookup fields, `upsert_on_put` and singletons.
+- `QueryCounter::transactions()` counts the transactions a test began.
+- `#[serializer(computed_batch = "fn")]` fills a field for every row a ViewSet renders with one async call, so a count per row costs one query per page.
+- `#[serializer(many(writable))]` on a list of keys stores many-to-many links with their row: the difference only, in the row's transaction, each new key checked against the target's scopes, `"view"` hook and `related_filter`. Hooks read it with `WriteCtx::links`.
 - `TenantJobs::queue(QueueLimits::new(QueueName))` runs named queues per tenant, each with its own per-tenant places and worker cap; `TenantQueue::queue(name)` dispatches there, and follow-ups stay in it.
 - Job limits over every process: `TenantJobs::per_tenant_cluster(n)` and `Dispatch::limit(JobLimit)`, counted from running rows and claimed through the tenant's `rustango_job_gate`. `DatabaseJobQueue` and `InMemoryJobQueue` honour limits too. A limited job is not starved by a free backlog, a dead pod's seat is freed in any queue, and an idle poll of a table without limited rows costs one statement, as before.
 - `Cli::mcp_events(McpEvents::new())` tells an agent's open MCP streams in every process when a skill is granted or revoked or gets new tools, also from `manage grant-skill`: one row in the tenant's `rustango_events`, in the change's transaction. Off by default; a second call with other secrets is an error.
@@ -51,6 +58,14 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `RetryPolicy::retry_if(..)` chooses by status and headers which answers `HttpClient` retries. A POST still retries only with `send_with_retry(true)`.
 - `ViewSet::envelope(Envelope::new("data").field("status", "success"))` puts every success body in one outer object, also in the OpenAPI document. Errors stay outside.
 - `ViewSet::page_size_param("per_page")` renames the page-size query key, in the OpenAPI document too; `PageLinks::page_size_param` does the same for next and previous links.
+- A serializer per ViewSet action: `list_serializer`, `retrieve_serializer`, `create_serializer` and `update_serializer`, with `serializer` for the rest. A write answers with the retrieve one, and a list loads only the relations it shows. `ViewSet::openapi_schemas("Post")` gives one named schema per shape.
+- `SerializerContext::header`, `query` and `extension` let a `context` method read the request, never its `Authorization` or `Cookie`.
+- `ViewSet::unpaged(max_rows)` sends a short list at once. More rows than that is a `400`, never a list with rows missing.
+- `ViewSet::write_hooks` runs your code before and after each create, update and delete, in the row's transaction: read the old row, change a value, write other rows, stop the write. What a hook stores is checked again, a deadlock repeats the write once, and `ctx.after_commit(..)` runs work once the row is saved. `ViewSet::hook_timeout` sets the time limit, 10 seconds by default.
+- `#[serializer(validate_in = "fn")]`: an async check of a ViewSet's body in the write's transaction, so it can ask the database.
+- `ViewSet::lookup_field("slug")` names rows in the URL by a unique field, matched exactly on every backend; `Location` uses it too. New `Op::ExactEq` compares text byte for byte where MySQL's collation would not.
+- `ViewSet::upsert_on_put()`: `PUT` on a missing key creates the row, with the create codename and rules; two racing creates end as one create and one replace.
+- `ViewSet::singleton()` serves the one row the filter backends leave at the prefix itself (`GET`, `PUT`, `PATCH`), such as `/api/me/settings`.
 - `JobCtx::enqueue` queues a follow-up where the job came from: the same queue, and on a tenant worker the same tenant. Inside an `atomic` block on `JobCtx::pool` it joins the block, and a worker wakes after the commit. `pool` is `None` on the in-memory queue.
 - `Cache::delete_if` and `Cache::touch_if` delete or extend a key only while it still holds the expected value, in one atomic step on every built-in backend. `DistributedLock` releases with it, so a slow holder never frees the next holder's lock.
 - `DistributedLock::acquire(name, ttl, wait)` waits for a taken lock, with growing random pauses. Its error tells a timeout, a cache outage and a call inside an `atomic` block apart.
@@ -79,6 +94,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- A `Serializer` with a `TextEnum` field compiles with the `openapi` feature and lists the enum's names; so does one with no required field. Before, both were compile errors.
 - On a narrow screen the last row of the admin Details card no longer shows a short stray line under its label.
 - On a narrow screen the first value of an admin list row lines up with the others, and a list without checkboxes keeps no empty gap on the left.
 - Admin forms are no longer 8 px wider than the window on a desktop: the save bar ends where the page does.
@@ -98,6 +114,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - German, French and Spanish pages now carry the sections that were English-only (raw `_on` calls, in-list limits, password hasher chain, passkeys, session owners, API key ids, security-store warnings, two-tenant tests, CSP for WASM, sign-up approval and more); doc comments no longer cite old issue numbers.
 - Two new pages (all locales): running rustango on actix-web, and tuning its speed on axum.
 - Speed page (all locales): load many rows with one `is_in` query instead of a query per id.
+- Dynamic models (runtime models) have a full guide with a complete example, and the README, the models and ORM guides, common tasks, the glossary and the cookbook now lead to it.
+- Release notes in plain words for 0.96.0, 0.97.0, 0.97.1 and 0.97.2.
+- For AI agents: a short card per feature in the crate's `agents/` folder, the index `llms.txt`, and the page "Using AI agents with Rustango". The examples on the cards run as doctests.
+- README: `email-smtp` and `csrf` are on by default or with `batteries`; `dyn_models` and `http2` are in the feature table.
 - New page "Recommended add-on crates" (all locales): the sign-in provider and the CMS, and which Rustango version each one needs.
 
 ## [0.97.2] — 2026-12-19

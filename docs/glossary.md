@@ -166,6 +166,11 @@ The whole `_on` family (`fetch_on`, `count_on`, `save_on`, `insert_on`,
 `delete_on`, …) takes any executor on all three backends.
 [api-conventions](api-conventions.md#functions) spells the rule out in full.
 
+**Runtime model (dynamic model)** — a model without a Rust struct. The app looks
+at a table while it runs and builds the model from the columns it finds. Used
+for tables that customers design themselves. See
+[Runtime models](runtime-models.md).
+
 **QuerySet** — a database query you build up step by step in Rust
 (`Post::objects().filter(...).order_by(...)`) before running it. It's lazy:
 nothing hits the database until you `fetch` it.

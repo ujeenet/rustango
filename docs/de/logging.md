@@ -217,6 +217,9 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::sql::pool` | Verbindungspool: fehlgeschlagene Pings, Fehler in `after_connect`, SQLite-WAL-Checkpoints |
 | `rustango::sql::lock` | Row-Lock-Klauseln |
 | `rustango::sql::temp` | Aufräumen der Temp-Tabellen einer unfertigen `TempConn` |
+| `rustango::sse` | Nachrichten eines anderen Prozesses für `KeyedEventBus`, die nicht lesbar waren |
+| `rustango::sse::pg` | `ClusterEventBus::connect_postgres`: eine verlorene oder fehlgeschlagene `LISTEN`-Verbindung |
+| `rustango::sse::table` | `ClusterEventBus::table`: fehlgeschlagene Abfragen und Events mit falscher Signatur |
 | `rustango::sso` | SSO-Kontoverknüpfung |
 | `rustango::sso::landing` | SSO-Landing-Regeln: eine übersprungene Regel (nur ID und Tenant) oder eine unlesbare Regeltabelle |
 | `rustango::stamped_cache` | `StampedCache`: Der gemeinsame Cache fiel aus, oder eine Invalidierung ging verloren |

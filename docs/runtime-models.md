@@ -1,19 +1,127 @@
-# Runtime models
+# Runtime models (dynamic models)
 
-Some tables are only known while the app runs: per-tenant custom entities,
-warehouse tables, a legacy database. `rustango::dynmodel` (feature
-`dyn_models`, part of `batteries`) gives them the same ORM, query grammar
-and REST endpoints as a `#[derive(Model)]`, without hand-written SQL.
+A **runtime model**, also called a **dynamic model**, is a model for a table
+that your code does not know when it is compiled. A normal model is a Rust
+struct with `#[derive(Model)]`. A dynamic model has no struct: rustango looks at
+the table in the database while the app runs, and builds the model from what it
+finds. You then get the same queries, the same writes and the same REST
+endpoints as for a normal model, and you write no SQL.
+
+A picture: a normal model is a printed form, with every box fixed in advance. A
+dynamic model is a blank sheet that copies its boxes from the table in front of
+it.
+
+The code is in `rustango::dynmodel`, behind the cargo feature `dyn_models`,
+which is part of `batteries`.
+
+```toml
+rustango = { version = "0.97", features = ["dyn_models"] }
+```
+
+### When to use it, and when not
+
+| Your table | Use |
+|---|---|
+| You know its columns when you write the code | A normal [`#[derive(Model)]`](models.md) |
+| Your customers add their own tables or fields ("custom objects") | A dynamic model **from a spec** |
+| It belongs to another program: a warehouse, a legacy database | A dynamic model **from the table** (*reflect*) |
+| It is legacy, but it never changes | Run [`manage inspectdb`](manage.md#migrations-and-schema) once. It writes the structs for you |
+
+Prefer the normal model when you can. The compiler then checks your column
+names, and you also get migrations, admin pages, signals and relations. A
+dynamic model has none of these: a typo in a column name is an error when the
+code runs, not when it builds.
+
+### A complete example
+
+A shop has an `orders` table that another program made. We want to read it,
+change it, and serve it as JSON. Here is the table (SQLite; on PostgreSQL write
+`BIGSERIAL PRIMARY KEY`, on MySQL `BIGINT PRIMARY KEY AUTO_INCREMENT`):
+
+```sql
+CREATE TABLE orders (
+    id         INTEGER PRIMARY KEY,
+    status     VARCHAR(20) NOT NULL,
+    qty        INTEGER NOT NULL DEFAULT 1,
+    note       TEXT NULL,
+    card_token VARCHAR(40) NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+```rust
+use axum::Router;
+use rustango::dynmodel::{DynIdent, DynModel, DynModelError, DynRow, ReflectOptions};
+use rustango::sql::Pool;
+use serde_json::json;
+
+/// Step 1: build the model from the live table. Do this once, at start-up,
+/// after the migrations: it reads the database catalog.
+pub async fn orders_model(pool: &Pool) -> Result<DynModel, DynModelError> {
+    let options = ReflectOptions::default()
+        .secret(&["card_token"])      // never shown, never filtered on, never written
+        .read_only(&["created_at"]);  // shown, but never written
+    DynModel::reflect_with(&DynIdent::new("orders")?, options, pool).await
+}
+
+/// Step 2: write, then query.
+pub async fn new_order(orders: &DynModel, pool: &Pool) -> Result<Vec<DynRow>, DynModelError> {
+    // `insert` takes a JSON object and gives back the saved row.
+    let values = json!({"status": "open", "qty": 3, "note": "50% deposit"});
+    let row = orders.insert(values.as_object().unwrap(), pool).await?;
+
+    // `update` changes only the columns you send.
+    let id = row.get("id").and_then(|v| v.as_i64()).unwrap();
+    let patch = json!({"qty": 4});
+    orders.update(id, patch.as_object().unwrap(), pool).await?;
+
+    // The same filter words as on a normal model.
+    orders
+        .objects()
+        .filter("status", "open")
+        .filter("qty__gte", 2_i64)
+        .order_by_desc("id")
+        .limit(20)
+        .fetch(pool)
+        .await
+}
+
+/// Step 3: a read-only REST API over the columns you name.
+pub fn orders_api(orders: &DynModel, pool: Pool) -> Result<Router, DynModelError> {
+    Ok(orders
+        .viewset(&["id", "status", "qty", "note"])?
+        .filter_fields(&["status", "qty"])
+        .read_only()
+        .router("/api/orders", pool))
+}
+```
+
+Ask for it:
+
+```bash
+curl 'http://localhost:8080/api/orders?status=open&qty__gte=2'
+curl 'http://localhost:8080/api/orders/1'     # {"id":1,"note":"50% deposit","qty":4,"status":"open"}
+```
+
+This API is public, because it is read-only. For writes over HTTP, see
+[permissions](#who-may-call-it).
+
+> **Runnable version:** every Rust example on this page is compiled, and the
+> complete example runs against a real SQLite file, in
+> [`docs_compile_runtime_models.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs_compile_runtime_models.rs).
 
 ## Reflect a table
 
-```rust,ignore
+To *reflect* a table is to read its columns from the database and build the
+model from them.
+
+```rust
 use rustango::dynmodel::{DynIdent, DynModel, ReflectOptions};
 
 let table = DynIdent::new("orders")?;
 let orders = DynModel::reflect(&table, &pool).await?;
 
-// Code-only options: hide, skip, freeze or retype columns.
+// Options hide, skip, freeze or retype columns. They are code, never user input.
 let orders = DynModel::reflect_with(
     &table,
     ReflectOptions::default()
@@ -22,7 +130,14 @@ let orders = DynModel::reflect_with(
         .soft_delete("deleted_at"),
     &pool,
 ).await?;
+
+for column in orders.columns() {
+    println!("{} {:?}", column.name, column.ty);
+}
 ```
+
+A `DynModel` is cheap to clone. Keep one per table, for example in an axum
+`Extension`.
 
 A model is built in this order, and stops at the first refusal:
 
@@ -43,11 +158,13 @@ A model is built in this order, and stops at the first refusal:
 
 ## From a spec
 
-A spec is data, so it may come from a tenant's rows. It has no schema,
-soft-delete or "not secret" field; those are code decisions.
+A **spec** is a description of a table, written as data. Use it when your
+customers design their own tables: you keep one spec per table as a row in your
+database. A spec has no schema, soft-delete or "not secret" field; those are
+code decisions.
 
-```rust,ignore
-use rustango::dynmodel::{DynColumn, DynIdent, DynModelSpec, DynType};
+```rust
+use rustango::dynmodel::{DynModel, DynModelSpec, ReflectOptions};
 
 let spec: DynModelSpec = serde_json::from_str(r#"{
   "table": "ud_notes",
@@ -65,27 +182,63 @@ is the live key (or a unique NOT NULL column). `secret: true` hides a
 column; a spec cannot un-hide one. Live columns the spec does not list are
 left out.
 
-## Query and write
+A spec does not create the table. You run that `CREATE TABLE` yourself. Pass
+every name through `DynIdent` first, so a customer cannot put SQL into it:
 
-```rust,ignore
-let rows = orders
-    .objects()
-    .filter("status", "open")
-    .filter("data__customer__tier__gte", 2_i64) // JSON key path
-    .search(&["note"], "50%")                   // `%` matches itself
-    .order_by_desc("id")
-    .limit(20)
-    .fetch(&pool)
-    .await?;
+```rust
+use rustango::dynmodel::DynIdent;
+use rustango::sql::raw_execute_pool;
 
-let row = orders.insert(&serde_json::json!({"status": "open"}).as_object().unwrap(), &pool).await?;
-orders.update(row.get("id").unwrap().as_i64().unwrap(), &patch, &pool).await?;
-orders.delete(7_i64, &pool).await?;
+let table = DynIdent::new("ud_notes")?;           // refuses `x"; DROP TABLE users; --`
+let d = pool.dialect();
+let sql = format!(
+    "CREATE TABLE {} ({} BIGINT PRIMARY KEY, {} TEXT NULL)",
+    d.quote_ident(table.as_str()),
+    d.quote_ident("id"),
+    d.quote_ident("body"),
+);
+raw_execute_pool(&sql, vec![], &pool).await?;
 ```
 
-- Lookups are those of `QuerySet::filter`. A plain filter or order on a
-  JSON, binary or PostgreSQL-only column is `NotFilterable`; JSON key paths
-  work.
+Under schema-mode tenancy the tenant's own login may not create tables: use the
+pool from `TenantPools::ddl_pool(&org)` for this one statement.
+
+## Query and write
+
+```rust
+use rustango::dynmodel::{DynModel, DynModelError};
+use rustango::sql::Pool;
+use serde_json::json;
+
+async fn work(orders: &DynModel, pool: &Pool) -> Result<(), DynModelError> {
+    let rows = orders
+        .objects()
+        .filter("status", "open")
+        .filter("data__customer__tier__gte", 2_i64) // JSON key path
+        .search(&["note"], "50%")                   // `%` matches itself
+        .order_by_desc("id")
+        .limit(20)
+        .fetch(pool)
+        .await?;
+    for row in &rows {
+        println!("{:?}", row.get("status"));        // Some(String("open"))
+    }
+
+    let how_many = orders.objects().exclude("status", "done").count(pool).await?;
+    let one = orders.get(7_i64, pool).await?;       // None when there is no row 7
+
+    let row = orders.insert(json!({"status": "open"}).as_object().unwrap(), pool).await?;
+    orders.update(7_i64, json!({"status": "done"}).as_object().unwrap(), pool).await?;
+    let gone: bool = orders.delete(7_i64, pool).await?;
+    Ok(())
+}
+```
+
+- Lookups are those of `QuerySet::filter` ([the list](orm.md#supported-lookup-suffixes)).
+  A plain filter or order on a JSON, binary or PostgreSQL-only column is
+  `NotFilterable`; [JSON key paths](orm.md#key-path-lookups) work.
+- A wrong column name does not stop the chain. The error comes from `fetch`,
+  `count` or whatever call runs the query.
 - Rows are `DynRow`s, decoded strictly: a cell that does not decode is an
   error, never `null`. Credential columns are left out, and cannot be
   filtered, searched or ordered on, unless you call `.with_secrets()`.
@@ -99,40 +252,156 @@ orders.delete(7_i64, &pool).await?;
   (`WrongTarget`), before any SQL. The `_on` forms take a pool transaction
   or a tenant connection.
 
+To read your own struct from a row, use serde:
+
+```rust
+use rustango::dynmodel::DynRow;
+
+#[derive(serde::Deserialize)]
+struct Order { id: i64, status: String }
+
+fn typed(row: DynRow) -> serde_json::Result<Order> {
+    serde_json::from_value(row.into())
+}
+```
+
+Two writes that must succeed together go in one [transaction](transactions.md),
+with the `_on` forms:
+
+```rust
+use rustango::dynmodel::DynModel;
+use rustango::sql::{transaction_pool, Pool};
+use serde_json::json;
+
+async fn split(orders: &DynModel, pool: &Pool) -> Result<(), Box<dyn std::error::Error>> {
+    let mut tx = transaction_pool(pool).await?;
+    orders.update_on(7_i64, json!({"qty": 1}).as_object().unwrap(), &mut tx).await?;
+    orders.insert_on(json!({"status": "open"}).as_object().unwrap(), &mut tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+```
+
+In your own handler, `?` turns a `DynModelError` into an `ApiError`: a missing
+table is a 404, an unknown field or a bad value is a 400, too many different
+tables and fields in one process (`InternLimit`) is a 503, and the rest is a 500
+with no detail for the client.
+
+```rust
+use axum::Extension;
+use rustango::dynmodel::DynModel;
+use rustango::http::api_errors::ApiError;
+use rustango::http::Json;
+use rustango::sql::Pool;
+use serde_json::Value;
+
+async fn open_orders(
+    Extension(orders): Extension<DynModel>,
+    Extension(pool): Extension<Pool>,
+) -> Result<Json<Vec<Value>>, ApiError> {
+    let rows = orders.objects().filter("status", "open").limit(50).fetch(&pool).await?;
+    Ok(Json(rows.into_iter().map(Value::from).collect()))
+}
+```
+
 ## REST endpoints
 
-For a table your code names, `viewset` gives a `ViewSet` that mounts only
-on the model's pool and answers a bad cell with a 500:
+For a table your code names, `viewset` gives a [`ViewSet`](viewsets.md) that
+mounts only on the model's pool and answers a bad cell with a 500. A write body
+with an unknown key is a 400:
 
-```rust,ignore
+```rust
+use rustango::dynmodel::{DynIdent, DynModel};
+
+let orders = DynModel::reflect(&DynIdent::new("orders")?, &pool).await?;
 let api = orders.viewset(&["id", "status"])?.read_only().router("/api/orders", pool.clone());
 ```
 
-For tables created while the app runs, a `DynRouter` resolves the name per
-request:
+For tables created while the app runs, a `DynRouter` takes the table name from
+the URL of each request. A **resolver** decides which names it serves. There are
+two ready-made resolvers:
 
-```rust,ignore
-use rustango::dynmodel::{DynRouter, DynSpecs, DynTables};
+```rust
+use rustango::dynmodel::{DynRouter, DynSpecSource, DynSpecs, DynTables};
 
-// Listed tables and columns only; a column added later is not served.
-let tables = DynTables::allow(&[("orders", &["id", "status"])])?;
-let api = DynRouter::new(tables).tenant_router("/api/data");
+/// Your own model. Each row describes one customer table.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "table_specs")]
+pub struct TableSpec {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 63, unique)]
+    pub name: String,             // "ud_notes"
+    pub spec: serde_json::Value,  // the JSON shown under "From a spec"
+    pub version: i64,             // add 1 on every change
+}
+impl DynSpecSource for TableSpec {}
 
-// Tables declared by spec rows, under a required prefix.
-let specs = DynSpecs::new::<TableSpec>("ud_")?;
-let api = DynRouter::new(specs).tenant_router("/api/custom");
+pub fn api() -> Result<axum::Router, rustango::dynmodel::DynModelError> {
+    // 1. A fixed list. Only these tables and columns; a column added later is not served.
+    let tables = DynTables::allow(&[("orders", &["id", "status"])])?;
+
+    // 2. Tables that spec rows declare. Every name must start with the prefix.
+    let specs = DynSpecs::new::<TableSpec>("ud_")?;
+
+    Ok(axum::Router::new()
+        .merge(DynRouter::new(tables).tenant_router("/api/data"))      // /api/data/orders
+        .merge(DynRouter::new(specs).tenant_router("/api/custom")))    // /api/custom/ud_notes
+}
 ```
+
+`tenant_router(prefix)` uses the pool of the request's tenant. An app with one
+database calls `router(prefix, pool)` instead. For another rule, implement
+`DynResolve` yourself.
+
+### Who may call it
+
+A **codename** is the name of a right, such as `orders.view`. By default a
+`DynRouter` needs one for every action:
+
+| Request | Codename |
+|---|---|
+| `GET` | `{table}.view` |
+| `POST` | `{table}.add` |
+| `PUT`, `PATCH` | `{table}.change` |
+| `DELETE` | `{table}.delete` |
+
+A caller without a session gets 401. A signed-in caller without the codename gets
+403. `migrate` makes the codenames of your normal models, not of runtime tables,
+so grant these yourself:
+
+```bash
+cargo run -- grant-perm acme alice orders.view
+cargo run -- grant-perm acme editor orders.change --role
+```
+
+In code the same is `set_user_perm` or `grant_role_perm`
+([permissions](auth-backends.md#permissions-require_perm)).
+
+Codenames need user accounts, so they need the `tenancy` feature. In an app
+without it, a `DynRouter` can serve public reads only:
+
+```rust
+use rustango::dynmodel::{DynAccess, DynRouter, DynTables};
+
+let tables = DynTables::allow(&[("orders", &["id", "status"])])?
+    .view(|v| v.filter_fields(&["status"]).map(|v| v.read_only().public_reads()));
+let api = DynRouter::new(tables).access(DynAccess::Public).router("/api/data", pool.clone());
+```
+
+For writes in such an app, use `DynModel::viewset(..)` behind your own login
+layer and say `.allow_anonymous()` ([ViewSet permissions](viewsets.md#permissions-and-throttling)).
+
+### How the router behaves
 
 - A refused, unknown or missing table answers the same 404 as a path
   nothing serves. A name the allow list refuses reads no catalog; a
   missing table is remembered for a few seconds.
-- Reads and writes need the `{table}.view` / `add` / `change` / `delete`
-  codenames unless the view says otherwise (`DynView::permissions`,
-  `public_reads`, `read_only`). Shape every view with a hook:
-  `DynTables::view(|v| v.filter_fields(&["status"]))`.
+- Change the rules of a view with a hook, as above: `DynTables::view(..)` or
+  `DynSpecs::view(..)` gets each `DynView` before it is served
+  (`permissions`, `public_reads`, `read_only`, `filter_fields`, …).
 - The router checks the caller before the resolver runs, so a refused
-  caller reads no catalog: by default it needs the action's codename (401
-  without a session, 403 without the codename). Views with other codenames
+  caller reads no catalog. Views with other codenames
   take `.access(DynAccess::SignedIn)`; `public_reads` views take
   `.access(DynAccess::Public)`. `Public` runs the resolver for every
   caller, so put a rate limit in front of it.
@@ -141,8 +410,6 @@ let api = DynRouter::new(specs).tenant_router("/api/custom");
   version; an error from a changed table (a missing column, a cell that
   does not decode) also drops the entry. `invalidate` reaches only this
   process: other replicas see a new table within 5 seconds.
-- `TableSpec` is your own model with `name`, `spec` (JSON or text) and
-  `version` fields and `impl DynSpecSource for TableSpec {}`.
 
 ## Tenancy
 
@@ -151,12 +418,18 @@ let api = DynRouter::new(specs).tenant_router("/api/custom");
   and every statement names it (`"tenant"."orders"`), so a dropped tenant
   table never falls through to `public`.
 - **Schema aliases**: `ReflectOptions::in_schema("dw")` reads the table in
-  the logical schema `dw`. A shared entry is read-only: mark every column
-  read-only, else `SharedSchemaWrite`. SQLite refuses aliases.
+  the logical schema `dw` ([schema aliases](schema-aliases.md)). A shared entry
+  is read-only: mark every column read-only, else `SharedSchemaWrite`. SQLite
+  refuses aliases.
+- A model belongs to one pool. Two tenants with the same table name each get
+  their own model: never keep one `DynModel` for all tenants. `DynRouter` does
+  this for you.
 
-Out of scope: DDL, views, composite keys, relation spans,
-`select_related` / `prefetch_related` and OpenAPI for runtime tables.
-Foreign keys render as ids.
+**Limits.** A runtime model has no migrations, no admin pages, no signals, no
+audit trail and no OpenAPI entry. It does not take views, composite keys,
+relation spans (`author__name`), `select_related` or `prefetch_related`. A
+foreign key is served as its id. Aggregates and an update of many rows at once
+are not there either: use [raw SQL](orm.md#raw-sql-escape-hatch).
 
 ## Reference
 
@@ -216,7 +489,7 @@ and `view(hook)`; `DynSpecs::new::<S>(prefix)`, `options(..)` and `view(hook)`.
 | `RegisteredTable` / `ReservedTable` | A table a derived model owns, or a framework, temporary or SQLite table. |
 | `UnsupportedType` | A column type no field type carries; `skip` it. |
 | `NoSinglePrimaryKey` | No single-column primary key. |
-| `SpecMismatch { column, why }` | A spec column or an option that disagrees with the live column (`why` is a `SpecMismatchKind`: `Missing`, `Duplicate`, `Type`, `Nullable`, `PrimaryKey`, `MaxLength`, `Spec`, `SoftDelete`). |
+| `SpecMismatch { column, why }` | A spec column or an option that disagrees with the live column (`why` is a `SpecMismatchKind`: `Missing`, `Duplicate`, `Type`, `Nullable`, `PrimaryKey`, `MaxLength`, `Spec`, `SoftDelete`, `KeyType`). |
 | `UnknownField` | A field the model does not have. |
 | `InternLimit` | The 16 MiB budget for new shapes is spent. |
 | `NotFilterable` | A plain filter or order on a JSON, binary or PostgreSQL-only column. |

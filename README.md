@@ -14,6 +14,7 @@
 One `#[derive(Model)]` is the whole contract — from it Rustango emits typed queries, migration diffs, admin screens, serializers, and CRUD endpoints. A tri-dialect ORM, first-class auth, and every standard middleware ship in the box: all opt-out via cargo features, and all working on **Postgres, MySQL, and SQLite** from the same source.
 
 🗺️ **Roadmap:** [roadmap and feature status](https://github.com/ujeenet/rustango/blob/main/docs/roadmap.md) — what is done, partial and planned, before 1.0.
+🤖 **For AI agents:** [`llms.txt`](https://github.com/ujeenet/rustango/blob/main/llms.txt) is the index. One short [card per feature](https://github.com/ujeenet/rustango/tree/main/crates/rustango/agents/) ships inside the crate. [How to set up your agent](https://github.com/ujeenet/rustango/blob/main/docs/ai-agents.md).
 📚 **Docs:** [rustango.com](https://rustango.com) · [in-repo guides](https://github.com/ujeenet/rustango/tree/main/docs/) · [API reference](https://docs.rs/rustango)
 🌍 **Also in:** [Deutsch](https://github.com/ujeenet/rustango/tree/main/docs/de/) · [Español](https://github.com/ujeenet/rustango/tree/main/docs/es/) · [Français](https://github.com/ujeenet/rustango/tree/main/docs/fr/) — every published guide, not a subset.
 🍳 **Cookbook:** [`cookbook_blog/COOKBOOK.md`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/cookbook_blog/COOKBOOK.md) — a runnable, test-backed recipe for every feature below.
@@ -194,7 +195,7 @@ let stats = Post::objects()
 
 Supported: every field type (ints, floats, `String`, `bool`, `DateTime`/`Date`, `Uuid`, `Json`, `Decimal`, plus PG-only `Array`/`Range`/`HStore`/`Vector`/`Geometry`), nullable `Option<T>`, `Auto<T>` primary keys, `ForeignKey<T>` / one-to-one / many-to-many, generic FKs + composite-key FKs (ContentTypes), soft-delete, `unique_together` / `index_together`, container-level default scopes, subquery/`EXISTS` filters, bulk insert/update, transactions, and raw SQL escape hatches. `EXPLAIN` works on any queryset.
 
-📖 [ORM guide](https://github.com/ujeenet/rustango/blob/main/docs/orm.md) · [models](https://github.com/ujeenet/rustango/blob/main/docs/models.md) · [runnable ORM recipes](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/cookbook_blog/COOKBOOK.md)
+📖 [ORM guide](https://github.com/ujeenet/rustango/blob/main/docs/orm.md) · [models](https://github.com/ujeenet/rustango/blob/main/docs/models.md) · [dynamic models for tables known only at run time](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md) · [runnable ORM recipes](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/cookbook_blog/COOKBOOK.md)
 
 ## Migrations
 
@@ -245,6 +246,8 @@ let app = Router::new().merge(PostViewSet::router("/api/posts", pool.clone()));
 ```
 
 `#[derive(Serializer)]` is a declarative JSON façade over a model (read-only / write-only / renamed / computed `method` fields, per-field `validate`, nested FK serialization, and `many` collections). JWT ships a full lifecycle (issue with custom claims, verify without a DB hit, refresh, re-check permissions, revoke/blacklist). OpenAPI 3.1 auto-derives from your serializers + viewsets. ViewSets answer in rustango's own shape (a `{count, page, results, …}` list envelope and `{error, message, status}` errors); `jsonapi` and `problem_details` are adapters you apply in your own handlers. The HTTP `QUERY` method (RFC 10008) is supported for body-carrying reads.
+
+The `ViewSet::for_model` builder goes further: a serializer per action, write hooks inside the row's transaction, your own actions, rows nested under a parent, all-or-nothing bulk delete, a slug in the URL, `PUT` that creates, one settings row per user, and many-to-many links in the body.
 
 📖 [ViewSets](https://github.com/ujeenet/rustango/blob/main/docs/viewsets.md) · [serializers](https://github.com/ujeenet/rustango/blob/main/docs/serializers.md) · [JWT](https://github.com/ujeenet/rustango/blob/main/docs/auth-jwt-api.md) · [OpenAPI](https://github.com/ujeenet/rustango/blob/main/docs/openapi.md) · [QUERY method](https://github.com/ujeenet/rustango/blob/main/docs/query-method.md)
 
@@ -318,8 +321,8 @@ Everything else is a cargo feature.
 `default` is `postgres` plus the ORM, admin, config, serializers, `manage`,
 `runserver`, template views and email. `features = ["batteries"]` turns on
 the rest of the list below except the ones you opt into by name: `mysql`, `sqlite`, `tenancy`,
-`csrf`, `sso`, `admin-sso`, `admin-staff`, `passkey`, `cache-redis`, `cache-page`,
-`email-smtp`, `mcp`, `testkit` and `test_utils`.
+`sso`, `admin-sso`, `admin-staff`, `passkey`, `jwt-asym`, `jwt-jwks`, `cache-redis`, `cache-page`,
+`mcp`, `http2`, `testkit` and `test_utils`.
 
 **Backends** — pick one; every framework surface works the same on all three.
 
@@ -334,6 +337,7 @@ the rest of the list below except the ones you opt into by name: `mysql`, `sqlit
 | Feature | |
 |---|---|
 | `casts` | Typed field conversions. |
+| `dyn_models` | [Dynamic (runtime) models](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md): query, write and serve tables your code does not know in advance. |
 | `media` | Media library with collections and tags. |
 | `storage` | File storage abstraction. |
 | `storage-s3` | S3-compatible backend. |
@@ -347,6 +351,7 @@ the rest of the list below except the ones you opt into by name: `mysql`, `sqlit
 | Feature | |
 |---|---|
 | `runserver` | The development server. |
+| `http2` | HTTP/2 without TLS (h2c) on the built-in server. |
 | `manage` | `cargo run -- <verb>` CLI dispatcher. |
 | `template_views` | Generic CRUD view handlers. |
 | `forms` | Forms framework with multi-error validation. |
@@ -433,7 +438,7 @@ list as the scaffolder sees it.
 - **Guides & tutorials**: <https://rustango.com>
 - **Videos**: [walkthroughs](https://github.com/ujeenet/rustango/blob/main/docs/videos.md) — the admin, the ORM and a REST API, start to finish.
 - **Runnable cookbook**: [`cookbook_blog/COOKBOOK.md`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/cookbook_blog/COOKBOOK.md) — a test-backed recipe for every feature, on all three backends.
-- **In-repo guides** ([`docs/`](https://github.com/ujeenet/rustango/tree/main/docs/)): [getting started](https://github.com/ujeenet/rustango/blob/main/docs/getting-started.md) · [common tasks](https://github.com/ujeenet/rustango/blob/main/docs/common-tasks.md) · [models](https://github.com/ujeenet/rustango/blob/main/docs/models.md) · [ORM](https://github.com/ujeenet/rustango/blob/main/docs/orm.md) · [migrations & CLI](https://github.com/ujeenet/rustango/blob/main/docs/manage.md) · [admin](https://github.com/ujeenet/rustango/blob/main/docs/admin.md) · [viewsets](https://github.com/ujeenet/rustango/blob/main/docs/viewsets.md) · [serializers](https://github.com/ujeenet/rustango/blob/main/docs/serializers.md) · [auth](https://github.com/ujeenet/rustango/blob/main/docs/auth-flows.md) · [security](https://github.com/ujeenet/rustango/blob/main/docs/security.md) · [middleware](https://github.com/ujeenet/rustango/blob/main/docs/middleware.md) · [caching](https://github.com/ujeenet/rustango/blob/main/docs/caching.md) · [email](https://github.com/ujeenet/rustango/blob/main/docs/email.md) · [files](https://github.com/ujeenet/rustango/blob/main/docs/files.md) · [jobs](https://github.com/ujeenet/rustango/blob/main/docs/jobs.md) · [i18n](https://github.com/ujeenet/rustango/blob/main/docs/i18n.md) · [MCP](https://github.com/ujeenet/rustango/blob/main/docs/mcp.md) · [testing](https://github.com/ujeenet/rustango/blob/main/docs/testing.md) · [glossary](https://github.com/ujeenet/rustango/blob/main/docs/glossary.md)
+- **In-repo guides** ([`docs/`](https://github.com/ujeenet/rustango/tree/main/docs/)): [getting started](https://github.com/ujeenet/rustango/blob/main/docs/getting-started.md) · [common tasks](https://github.com/ujeenet/rustango/blob/main/docs/common-tasks.md) · [models](https://github.com/ujeenet/rustango/blob/main/docs/models.md) · [ORM](https://github.com/ujeenet/rustango/blob/main/docs/orm.md) · [dynamic models](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md) · [migrations & CLI](https://github.com/ujeenet/rustango/blob/main/docs/manage.md) · [admin](https://github.com/ujeenet/rustango/blob/main/docs/admin.md) · [viewsets](https://github.com/ujeenet/rustango/blob/main/docs/viewsets.md) · [serializers](https://github.com/ujeenet/rustango/blob/main/docs/serializers.md) · [auth](https://github.com/ujeenet/rustango/blob/main/docs/auth-flows.md) · [security](https://github.com/ujeenet/rustango/blob/main/docs/security.md) · [middleware](https://github.com/ujeenet/rustango/blob/main/docs/middleware.md) · [caching](https://github.com/ujeenet/rustango/blob/main/docs/caching.md) · [email](https://github.com/ujeenet/rustango/blob/main/docs/email.md) · [files](https://github.com/ujeenet/rustango/blob/main/docs/files.md) · [jobs](https://github.com/ujeenet/rustango/blob/main/docs/jobs.md) · [i18n](https://github.com/ujeenet/rustango/blob/main/docs/i18n.md) · [MCP](https://github.com/ujeenet/rustango/blob/main/docs/mcp.md) · [testing](https://github.com/ujeenet/rustango/blob/main/docs/testing.md) · [AI agents](https://github.com/ujeenet/rustango/blob/main/docs/ai-agents.md) · [glossary](https://github.com/ujeenet/rustango/blob/main/docs/glossary.md)
 - **API reference**: <https://docs.rs/rustango>
 - **Changelog**: [`CHANGELOG.md`](https://github.com/ujeenet/rustango/blob/main/CHANGELOG.md)
 

@@ -155,6 +155,7 @@ untouched.
 
 ## Unreleased
 
+- **`ViewSetThrottle::all` and `throttle_all` also limit the new ViewSet actions**, through the new `actions` field. Nothing changes for a ViewSet without actions.
 - **`migrate` adds job limit storage.** `rustango_jobs` and `rustango_jobs_failed` get the nullable `limit_key` and `limit_max` columns, and each tenant (or the single database) gets `rustango_job_gate` with one row. Update every worker to 0.98 before dispatching with `Dispatch::limit` or setting `per_tenant_cluster`: an older worker claims limited rows without the limit.
 - **`Dispatch` has a new private field and `QueueName`, `JobLimit` and `QueueLimits` are new types.** `per_tenant` now sizes the unnamed queue only; named queues have their own. A bad queue name or limit is the new `JobError::Invalid`, and a limit on a database without the gate is `JobError::TableMissing`.
 - **A dead job keeps its limit only when `rustango_jobs_failed` has the limit columns.** Run `migrate` before retrying dead limited jobs, or they come back without their limit.

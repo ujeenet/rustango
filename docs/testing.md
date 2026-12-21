@@ -248,6 +248,9 @@ rustango::two_tenants_test! { scenarios: [notes_stay_home] }
 The fixture also seeds users, compares a tenant's rows with an exact list, checks that a table is not in the
 registry, and, in schema mode, checks a tenant's search path. Needs the `testkit` and `tenancy` features.
 
+Does your function take the `Tenant` extractor? `Tenant::for_test_pools(org, &pools).await?` builds one without a
+request (feature `test_utils`), on every backend.
+
 ## Database tests with rollback
 
 Tests that write to a database must not leak state into each other.
@@ -333,8 +336,8 @@ you read a green result as coverage.
 | Variable | Suites | What they need |
 |---|---:|---|
 | *(none)* | 236 | Nothing — an in-memory or temp-file SQLite. Always run. |
-| `DATABASE_URL` | 263 | A reachable PostgreSQL server. |
-| `MYSQL_TEST_URL` | 196 | A reachable MySQL 8+ server. **Not** `DATABASE_URL`. |
+| `DATABASE_URL` | 270 | A reachable PostgreSQL server. |
+| `MYSQL_TEST_URL` | 203 | A reachable MySQL 8+ server. **Not** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 3 | A reachable Redis. |
 
 A suite reading two variables is counted under both, so the column does not sum
@@ -406,6 +409,15 @@ Also available: `assert_status` / `assert_status_in` / `assert_status_4xx` /
 `assert_redirect_chain`, `assert_cookie_not_set`, and `assert_messages`.
 
 To count queries, use `rustango::sql::query_counter` (`assert_num_queries`, `QueryCounter`): every query bumps it, so it lives in `sql`. `testkit::assertions::query_counter` re-exports it.
+
+`QueryCounter::transactions()` counts the transactions begun. A `BEGIN` is not a query, so `current()` does not show it. Like `current()`, it panics outside `QueryCounter::scope`:
+
+```rust
+QueryCounter::scope(async {
+    save_order(&pool).await;
+    assert_eq!(QueryCounter::transactions(), 1); // all of it in one transaction
+}).await;
+```
 
 ---
 
