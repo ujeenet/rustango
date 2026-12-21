@@ -203,6 +203,7 @@ cargo run --example app --features sqlite,admin-staff -- runserver
 
 Open <http://localhost:8080/admin>, sign in as `root` and click **Schedules**. Press **Run now** on `clean-up` and look
 at the terminal: the job prints one line.
+`create-admin` asks for the password in a terminal. In a script, set `RUSTANGO_PASSWORD` instead.
 
 For PostgreSQL or MySQL, change the feature and set `DATABASE_URL`:
 
@@ -348,8 +349,10 @@ Your servers were down for a while. What happens to the runs in between?
 
 - **Late by less than one period:** the job still starts, as soon as a worker is back. A daily 03:00 job starts at 03:40
   if the server was away for 40 minutes.
-- **Late by more than one period:** the old run is skipped. After three days off, yesterday's report helps nobody. The
-  next run happens at its normal time.
+- **Late by more than one period** (the run after the missed one has passed too): all missed runs are skipped, also the
+  newest, even when it is only seconds late. A job every minute, with the servers away for 4 minutes, starts nothing
+  until the next full minute. After three days off, yesterday's report helps nobody. The next run happens at its normal
+  time.
 - **With `catch_up(true)`:** it starts **once** as soon as it can, then continues as normal. It never starts one job for
   each missed run. In the admin this is **Run once when late**.
 
@@ -431,6 +434,24 @@ cargo run -- run-workers    # jobs and schedules, no web pages
 
 See [`run-workers`](jobs.md#run-workers-the-same-binary-no-http). Update all servers soon after each other. If an older
 server does not know a new job yet, its turn is missed and the page shows **Task missing** until the next run.
+
+**If a server dies while it starts the due jobs** (a kill, a power cut, the database connection lost), the clock stops
+until the queue frees its job. That takes the queue's `reclaim_stuck_after`: 5 minutes by default, plus up to one minute
+until the next sweep. In our tests (PostgreSQL and MySQL, a `kill -9` in that moment) schedules started again after 5 to 6 minutes.
+The runs in the gap are **skipped**, see [Missed runs](#missed-runs): a schedule that runs every
+minute loses 5 or 6 runs, a nightly one loses nothing unless the gap crosses its time. A server that dies at any other
+time costs nothing: the clock is only a waiting row then, and another server carries it.
+
+To make the gap shorter, set the queue's `reclaim_stuck_after` where you build it. It is at least three heartbeats (30
+seconds):
+
+```rust
+let queue = DatabaseJobQueue::new(init.pool().clone()).reclaim_stuck_after(Duration::from_secs(60));
+```
+
+With 30 seconds the clock came back 38 seconds after the kill, and the run that was due then still started. The setting
+is for the whole queue: it also frees every other job that a dead worker left locked, so keep it well above the
+heartbeat. See [Recovering crashed workers](jobs.md#the-persistent-queue-production).
 
 ---
 

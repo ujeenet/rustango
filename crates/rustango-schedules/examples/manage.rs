@@ -2,7 +2,7 @@
 //! `cargo run --example manage --features sqlite,postgres,mysql -- dbmigrate make --app sched`
 //! in the crate's folder, with `DATABASE_URL=sqlite::memory:`.
 
-#[tokio::main]
+#[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Names the crate, so the linker keeps its models.
     let _ = rustango_schedules::Schedules::new();
