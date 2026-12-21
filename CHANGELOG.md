@@ -25,6 +25,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- ViewSet actions: `detail_action` and `list_action` add routes that get a row or a queryset only after the codenames, scopes and object-permission hooks passed; `DetailCtx::in_tx` locks and checks the row again.
+- `ViewSet::nested_under(Nested::new(..))` serves rows under one parent row; the parent is checked first by one query, and the foreign key is pinned.
+- `ViewSet::bulk_destroy(max)`: `DELETE` on the collection deletes many rows by key in one transaction, all or nothing unless `WriteHooks::missing_on_bulk_delete` answers `OnMissing::Skip`.
+
 - `RetryPolicy` takes a random part of up to half off each backoff, so clients that failed together do not retry together.
 - `AzureConfig::sas(account_url, token, container)` signs every Azure Blob call with a SAS token. The URL must be `https`, `Debug` hides the token, and presigned URLs are refused, as they would hand out the app's own SAS.
 - `Storage::list(prefix, after, limit)` pages through files on `LocalStorage`, `InMemoryStorage`, `S3Storage` (ListObjectsV2) and `AzureBlobStorage` (List Blobs); a backend an app writes answers that it cannot list. `ObjectMeta` gains `etag`, `last_modified` and the object's own `metadata`.

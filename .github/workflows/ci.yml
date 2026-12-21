@@ -1823,6 +1823,7 @@ jobs:
           binary(=viewset_serializers_per_action_tri) |
           binary(=viewset_write_hooks_tri) |
           binary(=viewset_item_key_tri) |
+          binary(=viewset_routes_tri) |
           binary(=viewset_serializer_patch_tri) |
           binary(=viewset_acting_subject_tri) |
           binary(=unique_together_validator_tri) |

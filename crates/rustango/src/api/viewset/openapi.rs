@@ -106,14 +106,71 @@ impl ViewSet {
         let collection_path = prefix.clone();
         let item_path = format!("{prefix}/{{{}}}", self.pk_param_name());
         let tag = item_schema_ref.to_owned();
-        if self.item.is_singleton() {
-            return vec![(collection_path, self.item_path_item(&tag, item_schema_ref))];
+        let mut paths = if self.item.is_singleton() {
+            vec![(
+                collection_path.clone(),
+                self.item_path_item(&tag, item_schema_ref),
+            )]
+        } else {
+            let collection = self.collection_path_item(&tag, item_schema_ref);
+            let item = self.item_path_item(&tag, item_schema_ref);
+            vec![(collection_path.clone(), collection), (item_path.clone(), item)]
+        };
+        paths.extend(self.action_path_items(&collection_path, &item_path, &tag));
+        if let Some(parent) = self.parent_param(&prefix) {
+            for (_, item) in &mut paths {
+                *item = std::mem::take(item).parameter(parent.clone());
+            }
         }
+        paths
+    }
 
-        let collection = self.collection_path_item(&tag, item_schema_ref);
-        let item = self.item_path_item(&tag, item_schema_ref);
-
-        vec![(collection_path, collection), (item_path, item)]
+    /// One path item per action path, its methods documented as `enter` gates them.
+    fn action_path_items(&self, collection: &str, item: &str, tag: &str) -> Vec<(String, PathItem)> {
+        let mut out: Vec<(String, PathItem)> = Vec::new();
+        for a in &self.actions {
+            let path = a.path(self, collection, item);
+            let r = &a.route;
+            let mut op = Operation::new()
+                .summary(format!("{} {tag}", r.name))
+                .operation_id(format!("{}_{}", snake(&r.name), snake(tag)))
+                .tag(tag)
+                .response("400", malformed_body());
+            op = match r.response {
+                Some(schema) => op.response("200", Response::new("done").json_content(schema())),
+                None => op.response("200", Response::new("done")),
+            };
+            if let Some(schema) = r.request {
+                op = op.request_body(RequestBody::json(schema()));
+            }
+            let detail = a.kind == super::actions::Kind::Detail;
+            if detail {
+                op = op.response("404", Response::new("not found"));
+            }
+            let (need, base) = a.needs(self);
+            let need = if need.is_empty() { base.unwrap_or(need) } else { need };
+            let op = self.gated(op, need, &format!("action:{}", r.name));
+            let at = match out.iter().position(|(p, _)| *p == path) {
+                Some(i) => i,
+                None => {
+                    let mut p = PathItem::new();
+                    if detail && !self.item.is_singleton() {
+                        p = p.parameter(self.pk_path_param());
+                    }
+                    out.push((path, p));
+                    out.len() - 1
+                }
+            };
+            let p = std::mem::take(&mut out[at].1);
+            out[at].1 = match r.method.as_str() {
+                "GET" => p.get(op),
+                "POST" => p.post(op),
+                "PUT" => p.put(op),
+                "PATCH" => p.patch(op),
+                _ => p.delete(op),
+            };
+        }
+        out
     }
 
     /// The name and schema of each shape the serializers render, to register
@@ -219,6 +276,37 @@ impl ViewSet {
                 .response("415", unsupported_body())
                 .response("422", validation_failed());
             p = p.post(self.gated(create_op, self.perms.create_need(), "create"));
+        }
+
+        // -------- bulk delete (DELETE)
+        if self.bulk_destroys() {
+            let key = self.key_field().map_or("id", |f| f.name);
+            let max = self.bulk_destroy.unwrap_or_default();
+            let keys = Schema::array_of(Schema::string());
+            let skipped = Schema::object()
+                .property("deleted", keys.clone())
+                .property("missing", keys)
+                .required(["deleted", "missing"]);
+            let op = Operation::new()
+                .summary(format!("Delete many {tag}"))
+                .description(format!(
+                    "Up to {max} keys in `{key}__in=a,b`, or as a JSON array body. All rows \
+                     or none: a missing or hidden key is a 404 unless the app skips it."
+                ))
+                .operation_id(format!("bulk_destroy_{}", snake(tag)))
+                .tag(tag)
+                .parameter(Parameter::query(format!("{key}__in"), Schema::string()))
+                .response("204", Response::new("all deleted"))
+                .response(
+                    "200",
+                    Response::new("the rows found deleted; the missing keys skipped")
+                        .json_content(self.enveloped(skipped)),
+                )
+                .response("400", Response::new("no keys, too many, or another parameter"))
+                .response("404", Response::new("a key names no row you reach"))
+                .response("409", Response::new("still referenced by other rows"))
+                .response("413", Response::new("more keys than the destroy throttle allows"));
+            p = p.delete(self.gated(op, self.perms.destroy_need(), "destroy"));
         }
 
         // -------- query (QUERY, RFC 10008)
@@ -371,7 +459,7 @@ impl ViewSet {
 
     /// What `enter()` answers before the handler: 401/403 from the
     /// action's codenames, 429 from its throttle.
-    fn gated(
+    pub(super) fn gated(
         &self,
         mut op: Operation,
         need: crate::auth::access::Need<'_>,
@@ -385,7 +473,7 @@ impl ViewSet {
             }
             op = op.response("403", Response::new("permission denied"));
         }
-        if self.throttle.for_action(action).is_some() {
+        if self.throttle_rule(action).is_some() {
             op = op.response(
                 "429",
                 Response::new("throttled; retry after `Retry-After` seconds")
@@ -611,7 +699,7 @@ fn field_to_schema(f: &crate::core::FieldSchema) -> Schema {
     field_type_to_schema(f.ty).field_limits(Some(f), None, None, None, None)
 }
 
-fn field_type_to_schema(t: FieldType) -> Schema {
+pub(super) fn field_type_to_schema(t: FieldType) -> Schema {
     match t {
         FieldType::I16 => {
             // JSON Schema has no `int16`. Render as `int32` and clamp

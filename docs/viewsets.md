@@ -742,6 +742,9 @@ fields responses render and bodies may write. Every other method returns `Self`:
 | `lookup_field("slug")` | Name rows in the URL by this unique field ([example](#lookup_field-a-nice-url-instead-of-a-number)). |
 | `upsert_on_put()` | `PUT` on a missing key creates the row ([example](#upsert_on_put-put-creates-a-row-that-is-not-there)). |
 | `singleton()` | One row per caller at the prefix, picked by the filter backends ([example](#singleton-one-row-per-user-at-a-fixed-url)). |
+| `detail_action(action, handler)` / `list_action(..)` | An extra route on one row or on the list ([example](#custom-actions-beyond-crud)). |
+| `nested_under(Nested::new(Parent::SCHEMA, "fk"))` | Serve rows under one parent row ([example](#nested_under-rows-under-a-parent-row)). |
+| `bulk_destroy(max)` | `DELETE` on the collection deletes many rows, all or nothing ([example](#bulk_destroy-delete-many-rows-at-once)). |
 | `read_only()` | GET-only. |
 | `allow_anonymous()` | Writes without codenames are intended; without it they refuse to mount. |
 | `accept_forms()` | Also read urlencoded write bodies (default: JSON only, else `415`). |
@@ -1321,20 +1324,148 @@ PostgreSQL, MySQL and SQLite, with `router` and `tenant_router`.
 
 ## Custom actions beyond CRUD
 
-You can't add an extra action to the ViewSet itself — it is strictly the six
-CRUD routes. For extra endpoints, mount your own handlers alongside it:
+An **action** is one more route on a ViewSet, next to the five. Think of a
+"publish" button: it is not a create or an update, but it works on one row.
+Your handler runs only after the framework did every check the five routes do.
+
+### `detail_action`: work on one row
 
 ```rust
-use axum::{Router, routing::{get, post}};
+use axum::http::Method;
+use rustango::api::viewset::{DetailCtx, HookError, RouteAction, ViewSet};
 
-let api = Router::new()
-    .merge(ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"]).router("/api/posts", pool.clone()))
-    .route("/api/posts/stats", get(post_stats))
-    .route("/api/posts/bulk_archive", post(bulk_archive));
+ViewSet::for_model(Post::SCHEMA, &["id", "title", "published"])
+    .permissions_for_model::<Post>()
+    .detail_action(
+        RouteAction::new("publish", Method::POST).perms(["post.publish"]),
+        |mut ctx: DetailCtx<Post>| async move {
+            ctx.in_tx(|row, tx| Box::pin(async move {
+                row.published = true;
+                row.save_on(&mut *tx).await?;
+                Ok(())
+            }))
+            .await?;
+            Ok::<_, HookError>(axum::Json(serde_json::json!({"published": true})))
+        },
+    )
+    .tenant_router("/api/posts");
 ```
 
+```text
+POST /api/posts/42/publish      200 {"published": true}
+POST /api/posts/99/publish      404   (no such row, or you cannot see it)
+```
+
+What happens before your handler runs:
+
+- The codenames are checked. A write action (not `GET`) with no `.perms(..)` does
+  not mount, unless the ViewSet has `allow_anonymous()`. A `GET` action needs the
+  retrieve codename too, unless you call `.public()`.
+- The row is found by its key, inside the queryset scopes and filter backends.
+- The object-permission hooks judge it: `view`, and for any method but `GET` also
+  `change`. `.object_action("publish")` asks the `publish` hook instead of `change`.
+- A hidden or missing row is a `404`; a row the hook refuses is a `403`.
+
+`DetailCtx` gives you `row()`, `key()`, `parts()`, `json::<T>()` for the body,
+`user_id()`, `is_superuser()` and `unscoped_pool()`. That last one is the plain
+database: no scope or hook applies there, and its name says so.
+
+`ctx.in_tx(..)` opens a transaction, locks the row, checks it again (it may have
+changed since), and runs your code. `Ok` commits; an error rolls back. Return a
+`HookError`: `?` works on both `ApiError` and database errors.
+
+### `list_action`: work on the list
+
+```rust
+ViewSet::for_model(Post::SCHEMA, &["id", "title"])
+    .permissions_for_model::<Post>()
+    .list_action(
+        RouteAction::new("count", Method::GET),
+        |ctx: ListCtx<Post>| async move {
+            let n = ctx.queryset().count(ctx.unscoped_pool()).await?;
+            Ok::<_, HookError>(axum::Json(n))
+        },
+    )
+    .tenant_router("/api/posts");
+```
+
+`ctx.queryset()` reaches only the rows the caller may list: scopes, filter
+backends, and the `view` hook up to `view_hook_scan_cap`.
+
+Good to know:
+
+- An action has the URL `<prefix>/<name>` (list) or `<prefix>/{pk}/<name>` (row).
+  The names of the five routes (`list`, `create`, `destroy`, ...) are taken.
+- `throttle_all(..)` covers actions too; `RouteAction::throttle(rule)` gives one
+  its own limit.
+- `.request::<T>()` and `.response::<T>()` (with the `openapi` feature) put the
+  body shapes in the OpenAPI document.
+- A wrong setup (another model's handler, a taken name, a list action on a
+  singleton) stops the router at startup with the fix in the message.
+
+### `nested_under`: rows under a parent row
+
+Comments belong to a post. **Nested** routes put that in the URL:
+`/api/posts/7/comments`. The `{post_id}` part names the parent.
+
+```rust
+use rustango::api::viewset::Nested;
+
+ViewSet::for_model(Comment::SCHEMA, &["id", "post", "body"])
+    .permissions_for_model::<Comment>()
+    .nested_under(Nested::new(Post::SCHEMA, "post").parent_filter(OwnedBy::new("author_id")))
+    .tenant_router("/api/posts/{post_id}/comments");
+```
+
+```text
+GET  /api/posts/7/comments              200  (only post 7's comments)
+GET  /api/posts/8/comments              404  (not your post: no comment is read)
+POST /api/posts/7/comments {"body": "Hi", "post": 8}   201  (saved under post 7)
+```
+
+- Every route checks the parent first, with one query: a missing or hidden post is
+  a `404`, and no comment query runs. This covers actions and bulk delete too.
+- The parent's own filters (like `OwnedBy`) live on its ViewSet, not on the model.
+  So say who sees a parent: `.parent_filter(..)`, or `.parent_unfiltered()` when its
+  scopes and hooks are enough. With neither, the router panics at startup.
+- A child ViewSet with codenames also needs the parent's `view` codename
+  (`post.view`). Change that with `.parent_perms([..])`.
+- The foreign key (`post`) is pinned: a body cannot move a comment to another post.
+- One level only. The prefix has exactly one `{..}` part.
+
+### `bulk_destroy`: delete many rows at once
+
+```rust
+ViewSet::for_model(Post::SCHEMA, &["id", "title"])
+    .permissions_for_model::<Post>()
+    .bulk_destroy(100)
+    .tenant_router("/api/posts");
+```
+
+```text
+DELETE /api/posts?id__in=1,2,3      204
+DELETE /api/posts  [1, 2, 3]        204   (keys in a JSON body, for long lists)
+DELETE /api/posts?id__in=1,999      404   (999 is missing: nothing is deleted)
+```
+
+- **All or nothing.** All rows are locked and judged first, then deleted in one
+  transaction. A missing or hidden key is a `404` and nothing is deleted.
+- A row you can see but may not delete (its `delete` hook says no) is a `403`, and
+  nothing is deleted.
+- To delete the rows that exist and skip the rest, answer `OnMissing::Skip` from
+  `WriteHooks::missing_on_bulk_delete`. The answer is then `200` with
+  `{"deleted": [1], "missing": [999]}`, so the client knows.
+- At most `max` keys (and never over 1 000); duplicates count once. Any other query
+  parameter, or an empty list, is a `400`. With a `lookup_field`, the keys are its
+  values: `?slug__in=a,b`.
+- Each row spends one unit of the `destroy` throttle.
+- It runs the same number of queries for 2 keys or 100, unless you have per-row
+  `before_delete` / `after_delete` hooks.
+
 For extra `WHERE` logic, `.filter_backend(…)` contributes predicates without a
-separate route.
+separate route. All of this is builder-only; `#[viewset(...)]` users switch to the
+builder for it. It works the same on PostgreSQL, MySQL and SQLite, with `router`
+and `tenant_router`.
 
 ### Scoping rows to the authenticated principal
 

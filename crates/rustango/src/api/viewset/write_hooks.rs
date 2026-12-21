@@ -91,6 +91,29 @@ pub trait WriteHooks: Send + Sync + 'static {
         let _ = ctx;
         async { Ok(()) }
     }
+
+    /// A bulk delete named `keys` the caller cannot reach: gone, or hidden.
+    /// [`OnMissing::Stop`], the default, deletes nothing and answers `404`;
+    /// [`OnMissing::Skip`] deletes the rest and lists `keys` in the answer.
+    fn missing_on_bulk_delete(
+        &self,
+        ctx: &mut WriteCtx<'_, Self::Model>,
+        keys: &[SqlValue],
+    ) -> impl Future<Output = Result<OnMissing, HookError>> + Send {
+        let _ = (ctx, keys);
+        async { Ok(OnMissing::Stop) }
+    }
+}
+
+/// What a bulk delete does when some keys name no row the caller reaches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OnMissing {
+    /// Delete nothing; answer `404`.
+    #[default]
+    Stop,
+    /// Delete the rows found; answer `200` with `deleted` and `missing`.
+    Skip,
 }
 
 /// Why a hook stops the write. `?` makes one from an [`ApiError`], an
@@ -300,6 +323,12 @@ pub(super) trait HookBridge: Send + Sync {
     ) -> BoxFuture<'a, Result<Option<Box<StoredRow>>, ExecError>>;
 
     fn call<'a>(&'a self, event: Event, call: Call<'a>) -> BoxFuture<'a, Result<(), HookError>>;
+
+    fn missing<'a>(
+        &'a self,
+        call: Call<'a>,
+        keys: &'a [SqlValue],
+    ) -> BoxFuture<'a, Result<OnMissing, HookError>>;
 }
 
 struct Typed<H>(H);
@@ -335,6 +364,20 @@ impl<H: WriteHooks> HookBridge for Typed<H> {
                 Event::BeforeDelete => self.0.before_delete(&mut ctx).await,
                 Event::AfterDelete => self.0.after_delete(&mut ctx).await,
             }
+        })
+    }
+
+    fn missing<'a>(
+        &'a self,
+        call: Call<'a>,
+        keys: &'a [SqlValue],
+    ) -> BoxFuture<'a, Result<OnMissing, HookError>> {
+        Box::pin(async move {
+            let mut ctx = WriteCtx::<H::Model> {
+                call,
+                model: PhantomData,
+            };
+            self.0.missing_on_bulk_delete(&mut ctx, keys).await
         })
     }
 }
@@ -502,10 +545,10 @@ impl Budget {
         Self(limit)
     }
 
-    pub(super) async fn run(
+    pub(super) async fn run<T>(
         &mut self,
-        work: impl Future<Output = Result<(), HookError>>,
-    ) -> Result<(), Failed> {
+        work: impl Future<Output = Result<T, HookError>>,
+    ) -> Result<T, Failed> {
         let began = Instant::now();
         let done = tokio::time::timeout(self.0, work).await;
         self.0 = self.0.saturating_sub(began.elapsed());

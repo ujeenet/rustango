@@ -2942,7 +2942,7 @@ where
 
 /// [`select_rows_pool_with_related`] for joins whose `ON` also scopes the
 /// target: a parent the scope hides reads as not loaded, not as an error.
-#[cfg(all(feature = "serializer", any(feature = "admin", feature = "tenancy")))]
+#[cfg(any(feature = "admin", feature = "tenancy"))]
 pub(crate) async fn select_rows_scoped_related<T: DecodeModel>(
     query: &SelectQuery,
     pool: &Pool,

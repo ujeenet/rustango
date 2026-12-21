@@ -105,9 +105,12 @@
 //!     .router("/api/posts", pool.clone())
 //! ```
 
+mod actions;
+mod bulk_destroy;
 mod envelope;
 mod hooked;
 mod item_key;
+mod nested;
 #[cfg(feature = "openapi")]
 mod openapi;
 mod serializers;
@@ -115,9 +118,11 @@ mod unpaged;
 mod upsert;
 mod write_hooks;
 
+pub use actions::{DetailCtx, ListCtx, RouteAction};
 pub use envelope::Envelope;
+pub use nested::Nested;
 pub(crate) use write_hooks::HookCaller;
-pub use write_hooks::{HookError, WriteCtx, WriteHooks};
+pub use write_hooks::{HookError, OnMissing, WriteCtx, WriteHooks};
 
 use hooked::AppCode;
 use serializers::{Bridged, Guarded, RenderPlan, RenderPlans, Serializers, Shape};
@@ -278,8 +283,10 @@ pub struct ViewSetThrottle {
     pub create: Option<ThrottleRule>,
     /// Throttle for `PUT`/`PATCH /{pk}` (update).
     pub update: Option<ThrottleRule>,
-    /// Throttle for `DELETE /{pk}` (destroy).
+    /// Throttle for `DELETE /{pk}` (destroy) and a bulk delete, one unit per row.
     pub destroy: Option<ThrottleRule>,
+    /// Throttle for each extra action without a rule of its own.
+    pub actions: Option<ThrottleRule>,
 }
 
 with_setters!(ViewSetThrottle {
@@ -288,6 +295,7 @@ with_setters!(ViewSetThrottle {
     with_create => create: Option<ThrottleRule>,
     with_update => update: Option<ThrottleRule>,
     with_destroy => destroy: Option<ThrottleRule>,
+    with_actions => actions: Option<ThrottleRule>,
 });
 
 impl ViewSetThrottle {
@@ -301,6 +309,7 @@ impl ViewSetThrottle {
             create: r,
             update: r,
             destroy: r,
+            actions: r,
         }
     }
 
@@ -1063,6 +1072,12 @@ pub struct ViewSet {
     hooked: write_hooks::Hooked,
     /// How item routes name their row. See [`ViewSet::lookup_field`].
     item: item_key::ItemKey,
+    /// Routes beside the five. See [`ViewSet::detail_action`].
+    actions: Vec<actions::Mounted>,
+    /// The parent row every route sits under. See [`ViewSet::nested_under`].
+    nested: Option<nested::Nested>,
+    /// Most keys one `DELETE` on the collection takes. See [`ViewSet::bulk_destroy`].
+    bulk_destroy: Option<usize>,
     /// Deepest row a list may skip to. See [`ViewSet::max_offset`].
     max_offset: usize,
     /// Whether lists run `COUNT(*)`. See [`ViewSet::count`].
@@ -1193,6 +1208,9 @@ impl ViewSet {
             unpaged: None,
             hooked: write_hooks::Hooked::default(),
             item: item_key::ItemKey::default(),
+            actions: Vec::new(),
+            nested: None,
+            bulk_destroy: None,
             max_offset: DEFAULT_MAX_OFFSET,
             count: true,
             pk_param: "pk".to_owned(),
@@ -1984,11 +2002,14 @@ impl ViewSet {
     }
 
     fn router_with_source(
-        self,
+        mut self,
         prefix: &str,
         pool_source: PoolSource,
         throttle_store: Arc<ThrottleStore>,
     ) -> Router {
+        self.mount_nested(prefix);
+        self.assert_actions_fit();
+        self.assert_bulk_fits();
         self.assert_cursor_is_rendered();
         self.assert_unpaged_alone();
         self.assert_serializers_agree();
@@ -1998,8 +2019,12 @@ impl ViewSet {
         self.assert_no_credential_fields();
         self.assert_page_size_param_is_free();
         let gates = self.action_gates();
-        let routes: Vec<(&str, &crate::auth::access::Gate)> =
-            gates.iter().map(|(a, g)| (*a, g)).collect();
+        let extra = self.action_route_gates();
+        let routes: Vec<(&str, &crate::auth::access::Gate)> = gates
+            .iter()
+            .map(|(a, g)| (*a, g))
+            .chain(extra.iter().map(|(a, g)| (a.as_str(), g)))
+            .collect();
         crate::auth::access::require_decided(
             "ViewSet",
             self.schema.table,
@@ -2016,11 +2041,14 @@ impl ViewSet {
         let collection = prefix.clone();
         let item = format!("{prefix}/{{{}}}", self.pk_param);
 
-        let collection_route = if self.mounts(WriteAction::Create) {
+        let mut collection_route = if self.mounts(WriteAction::Create) {
             get(handle_list).post(handle_create)
         } else {
             get(handle_list)
         };
+        if self.bulk_destroys() {
+            collection_route = collection_route.delete(bulk_destroy::handle);
+        }
         // RFC 10008 QUERY: the same filtered list as GET, with the
         // criteria in the body. Gated like the `http_query` module that
         // holds the routing shim.
@@ -2039,14 +2067,17 @@ impl ViewSet {
         }
 
         // A singleton's one row lives at the prefix.
-        let router = if self.item.is_singleton() {
+        let mut router = if self.item.is_singleton() {
             Router::new().route(&collection, item_route)
         } else {
             Router::new()
                 .route(&collection, collection_route)
                 .route(&item, item_route)
+        };
+        for (path, methods) in self.action_routes(&collection, &item) {
+            router = router.route(&path, methods);
         }
-        .with_state(state);
+        let router = router.with_state(state);
         // A schema-mode tenant's runtime model names its schema in every
         // statement; an error from a moved table marks the response.
         #[cfg(feature = "dyn_models")]
@@ -3469,7 +3500,7 @@ async fn enter(
     state: &Arc<ViewSetState>,
     req: axum::extract::Request,
     need: Need<'_>,
-    action: &'static str,
+    action: &str,
 ) -> Result<(axum::http::request::Parts, Body, AcquiredConn), Response> {
     let (mut parts, body) = req.into_parts();
     // Resolve, throttle, then connect: the budget is per tenant, and a
@@ -3509,6 +3540,7 @@ async fn enter(
         PermOutcome::Allow => {}
         refused => return Err(perm_refusal(refused, &parts)),
     }
+    nested::admit_parent(state, &mut parts, &mut acq).await?;
     Ok((parts, body, acq))
 }
 
@@ -3543,7 +3575,7 @@ fn check_throttle(
     parts: &axum::http::request::Parts,
     scope: &Scope,
 ) -> Option<Response> {
-    state.vs.throttle.for_action(action)?;
+    state.vs.throttle_rule(action)?;
     spend_throttle(state, action, &ThrottleClient::new(parts, scope), 1)
 }
 
@@ -3554,7 +3586,7 @@ fn spend_throttle(
     client: &ThrottleClient,
     cost: u32,
 ) -> Option<Response> {
-    let rule = state.vs.throttle.for_action(action)?;
+    let rule = state.vs.throttle_rule(action)?;
     let key = format!("{}:{}:{}", state.vs.schema.table, action, client.0);
     state
         .throttle_store

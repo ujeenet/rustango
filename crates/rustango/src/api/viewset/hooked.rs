@@ -6,7 +6,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use serde_json::{json, Value};
 
-use super::write_hooks::{Budget, Call, Event, Failed, HookCaller, Hooked, StoredRow, Values};
+use super::write_hooks::{Budget, Call, Event, Failed, HookCaller, Hooked, OnMissing};
+use super::write_hooks::{StoredRow, Values};
 use super::{json_error, AcquiredConn, Bridged, ClaimFailed, RoutingClaims, ViewSetState};
 use super::{WriteSet, WrittenRow};
 use crate::core::{InsertQuery, SelectQuery, SqlValue, WriteKind};
@@ -98,6 +99,31 @@ impl<'a> AppCode<'a> {
             after,
         };
         budget.run(bridge.call(event, call)).await
+    }
+
+    /// Ask the app what a bulk delete does about `keys` it cannot reach.
+    pub(super) async fn missing(
+        &self,
+        budget: &mut Budget,
+        (tx, after): (&mut PoolTx<'static>, &mut Vec<AfterCommit>),
+        keys: &[SqlValue],
+    ) -> Result<OnMissing, Failed> {
+        let Some(bridge) = &self.hooked.bridge else {
+            return Ok(OnMissing::Stop);
+        };
+        let mut values = Values::new();
+        let call = Call {
+            parts: self.parts,
+            caller: self.caller,
+            locked: &self.locked,
+            old: None,
+            key: None,
+            values: &mut values,
+            settable: false,
+            tx,
+            after,
+        };
+        budget.run(bridge.missing(call, keys)).await
     }
 
     /// Run the serializer's `validate_in` on `body`, over the row `stored`
