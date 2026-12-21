@@ -287,6 +287,7 @@ impl<M: Model + DecodeModel + Send + Sync + 'static> DetailCtx<M> {
     ///     }))
     ///     .await
     /// }
+    /// # fn main() {}
     /// ```
     ///
     /// # Errors
@@ -369,6 +370,7 @@ impl ViewSet {
     /// # use axum::http::Method;
     /// # #[derive(rustango::Model)] #[rustango(table = "post")]
     /// # pub struct Post { #[rustango(primary_key)] pub id: rustango::sql::Auto<i64>, #[rustango(max_length = 80)] pub title: String }
+    /// # fn main() {
     /// ViewSet::for_model(Post::SCHEMA, &["id", "title"])
     ///     .allow_anonymous()
     ///     .detail_action(
@@ -377,6 +379,7 @@ impl ViewSet {
     ///             Ok::<_, HookError>(ctx.row().title.to_uppercase())
     ///         },
     ///     );
+    /// # }
     /// ```
     ///
     /// # Panics

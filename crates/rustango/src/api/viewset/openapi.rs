@@ -184,11 +184,13 @@ impl ViewSet {
     /// # use rustango::core::Model as _;
     /// # #[derive(rustango::Model)] #[rustango(table = "post")]
     /// # pub struct Post { #[rustango(primary_key)] pub id: rustango::sql::Auto<i64> }
+    /// # fn main() {
     /// # let posts_vs = ViewSet::for_model(Post::SCHEMA, &["id"]);
     /// let mut spec = OpenApiSpec::new("Blog API", "1.0");
     /// for (name, schema) in posts_vs.openapi_schemas("Post") {
     ///     spec = spec.add_schema(name, schema); // "Post", then "PostList"
     /// }
+    /// # }
     /// ```
     #[must_use]
     pub fn openapi_schemas(&self, item_schema_ref: &str) -> Vec<(String, Schema)> {

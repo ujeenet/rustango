@@ -51,6 +51,7 @@ const DEFAULT_HOOK_TIMEOUT: Duration = Duration::from_secs(10);
 ///         Ok(())
 ///     }
 /// }
+/// # fn main() {}
 /// ```
 pub trait WriteHooks: Send + Sync + 'static {
     /// The model of the ViewSet these hooks belong to.

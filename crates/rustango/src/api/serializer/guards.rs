@@ -8,6 +8,7 @@ use super::ModelSerializer;
 
 /// One field's column and codename. Not public API.
 #[derive(Clone, Debug)]
+#[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
 struct FieldGuard {
     model: &'static str,
     column: String,
