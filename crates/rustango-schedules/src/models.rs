@@ -1,4 +1,5 @@
-//! The two tables: the schedules, and the one row that says which clock is live.
+//! The tables: the schedules, what became of each due time, and the one row
+//! that says which clock is live.
 
 use std::time::Duration;
 
@@ -125,6 +126,55 @@ impl ScheduleRow {
         self.zone.clone_from(&schedule.zone);
         self.spread_secs = secs(schedule.spread);
         self.catch_up = schedule.catch_up;
+    }
+}
+
+/// One due time of a schedule, or one "Run now", and what became of it. The
+/// job's own times are in the job history, under [`Self::job_id`].
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "sched_run",
+    app = "sched",
+    access = "never",
+    index("schedule_id, id")
+)]
+#[non_exhaustive]
+pub struct ScheduleRun {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    /// The [`ScheduleRow::id`]; kept when its key is renamed.
+    pub schedule_id: i64,
+    /// When it was due; for "Run now", when that was asked.
+    pub due_at: DateTime<Utc>,
+    /// When it was handled, and its job queued.
+    #[rustango(index)]
+    pub queued_at: DateTime<Utc>,
+    /// Asked for by a person, not due by the clock.
+    pub by_hand: bool,
+    #[rustango(text_enum, max_length = 16)]
+    pub outcome: Outcome,
+    /// Why, when it was not [`Outcome::Started`].
+    #[rustango(secret)]
+    pub error: Option<String>,
+    /// The queued job's id in the job tables.
+    #[rustango(max_length = 64)]
+    pub job_id: Option<String>,
+}
+
+impl ScheduleRun {
+    /// A job of `schedule` due and queued by the clock at `now`.
+    #[must_use]
+    pub fn at(schedule: i64, now: DateTime<Utc>) -> Self {
+        Self {
+            id: Auto::default(),
+            schedule_id: schedule,
+            due_at: now,
+            queued_at: now,
+            by_hand: false,
+            outcome: Outcome::Started,
+            error: None,
+            job_id: None,
+        }
     }
 }
 

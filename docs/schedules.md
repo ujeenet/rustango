@@ -27,6 +27,7 @@ Think of an alarm clock. The **job** is what you do when it rings. The **worker*
 - [Time zones and clock changes](#time-zones-and-clock-changes)
 - [Who owns what: the code and the admin](#who-owns-what-the-code-and-the-admin)
 - [The admin pages](#the-admin-pages)
+- [When did it run?](#when-did-it-run)
 - [Run now](#run-now)
 - [Missed runs](#missed-runs)
 - [Rights](#rights)
@@ -147,7 +148,8 @@ payload. You need no seeds: you can list tasks only and make every schedule in t
 
 ```rust
 async fn queue(init: JobsInit) -> Result<DatabaseJobQueue, JobsInitError> {
-    let queue = DatabaseJobQueue::new(init.pool().clone());
+    // Keeps when each job ran, so the schedule's page can show it.
+    let queue = DatabaseJobQueue::new(init.pool().clone()).run_history(RunHistory::new());
     queue.register::<SendDigest>().await;
     queue.register::<CleanUp>().await;
     schedules()
@@ -324,10 +326,39 @@ The list shows every schedule with one state:
 | **Failed** | Its last job failed for good, or its payload or time cannot be read | Open it and read the error |
 | **Task missing** | The code does not list its job | List the job with `task`, or delete the schedule |
 
-Open a schedule to see why it has this state, its next five runs, its last job, its payload and its history.
+Open a schedule to see why it has this state, its last 20 runs, its next five runs, its last job, its payload and its history.
 The last job is a link to the admin's [Jobs page](jobs.md#the-jobs-page-in-the-admin) for a user who holds `rustango_jobs.view`.
 
 [![One schedule: its state, the next five runs, the job with its payload, and the history](img/schedules-detail.png)](img/schedules-detail.png)
+
+---
+
+## When did it run?
+
+The page of a schedule has a table **Last runs**. Every due time gets one line, and so does every **Run now**:
+
+| Column | What it says |
+|---|---|
+| **Due** | When it should start. "by hand" means someone pressed **Run now** |
+| **Started**, **Finished** | When a worker really began and ended the job |
+| **Execution time** | How long the job worked |
+| **Result** | How it went |
+
+A run that never became a job is there too: "Skipped: too late", "Task missing", "Payload not read". So a gap in the
+night does not vanish when the morning run goes well.
+
+**The start, the end and the time need the job history.** It is one line on your queue, and the example app has it:
+`.run_history(RunHistory::new())`. Without it the table says "Queued" and how to turn it on. Read more in
+[Run history](jobs.md#run-history-when-did-it-run-and-how-long).
+
+If the job tried more than once, the line shows the last try. A job that your job starts itself is not in this table: it is
+a new job, and you find it on the Jobs page.
+
+The lines stay 90 days. The clock deletes older ones. You can choose another age:
+
+```rust
+let schedules = schedules().keep_runs(Duration::from_secs(30 * 86_400));
+```
 
 ---
 
@@ -372,8 +403,10 @@ is the table:
 
 | Permission | What it allows |
 |---|---|
-| `sched_schedule.view` | See the list and each schedule. Needed for every page |
-| `sched_schedule.view_payload` | See the payload, and the text of an error (it can quote the payload) |
+| `sched_schedule.view` | See the list and each schedule, with the times and results of its runs. Needed for every page |
+| `sched_schedule.view_payload` | See the payload |
+| `rustango_jobs.view` | See the error text of a job that failed, and open the job |
+| `rustango_jobs.view` **and** `view_payload` | See why nothing started: this text can quote the payload |
 | `sched_schedule.change` | Change name and time, switch on and off |
 | `sched_schedule.edit_task` | Change the job and its payload |
 | `sched_schedule.run` | Run now |
@@ -529,6 +562,7 @@ for permissions: your handler must do that. Do not write to the table yourself, 
 | `.task::<T>()` | A schedule may start job `T` |
 | `.seed(key, schedule, &payload)` | Declare a schedule |
 | `.renamed_from(old_key)` | The last seed had this key before |
+| `.keep_runs(duration)` | How long the lines under **Last runs** stay. Default: 90 days |
 | `.install(&queue)` | Use them on the app's one database |
 | `.install_tenant(&jobs)` | Use them for every tenant. Call it before the workers start |
 

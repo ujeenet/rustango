@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use crate::clock::{epoch, lock, queue_clock, take_over};
 use crate::error::{block, Error};
 use crate::home::Home;
-use crate::models::{Kind, Outcome, ScheduleRow};
+use crate::models::{Kind, Outcome, ScheduleRow, ScheduleRun};
 use crate::schedule::{next_shifted, Schedule};
 use crate::task::NotStarted;
 use crate::{Declared, Schedules};
@@ -403,6 +403,12 @@ impl Schedules {
                 .set("run_count", row.run_count + 1)
                 .execute(on.pool())
                 .await?;
+            let mut run = ScheduleRun {
+                by_hand: true,
+                job_id: Some(job.as_str().to_owned()),
+                ..ScheduleRun::at(id, now)
+            };
+            run.insert(on.pool()).await?;
             let changes = json!({ ACTION: "run_now", "job": job.as_str() });
             record(on.pool(), &row, AuditOp::Action, changes).await?;
             Ok(job)

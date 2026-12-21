@@ -90,6 +90,8 @@ struct Rights {
     delete: bool,
     view_payload: bool,
     view_audit: bool,
+    /// The Jobs page's right: it opens the error texts too.
+    view_jobs: bool,
 }
 
 impl Rights {
@@ -105,7 +107,18 @@ impl Rights {
             delete: write && holds("delete"),
             view_payload: holds("view_payload"),
             view_audit: ctx.reads_audit(),
+            view_jobs: ctx.may_view_jobs(),
         }
+    }
+
+    /// Why a job failed: the Jobs page's to show.
+    fn job_error(self, why: Option<&String>) -> Option<&String> {
+        why.filter(|_| self.view_jobs)
+    }
+
+    /// Why nothing started: it can quote the payload too.
+    fn start_error(self, why: Option<&String>) -> Option<&String> {
+        self.job_error(why).filter(|_| self.view_payload)
     }
 
     fn json(self) -> Value {

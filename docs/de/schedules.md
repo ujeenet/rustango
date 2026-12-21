@@ -150,7 +150,8 @@ anlegen.
 
 ```rust
 async fn queue(init: JobsInit) -> Result<DatabaseJobQueue, JobsInitError> {
-    let queue = DatabaseJobQueue::new(init.pool().clone());
+    // Keeps when each job ran, so the schedule's page can show it.
+    let queue = DatabaseJobQueue::new(init.pool().clone()).run_history(RunHistory::new());
     queue.register::<SendDigest>().await;
     queue.register::<CleanUp>().await;
     schedules()

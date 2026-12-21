@@ -25,7 +25,9 @@ use rustango::orm::audit::{self, AuditEntry, AuditFilter};
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
 use rustango::testkit::matrix::{drop_table, fresh_table};
 use rustango::tri_dialect_test;
-use rustango_schedules::{ClockRow, Draft, Home, Schedule, ScheduleRow, Schedules};
+use rustango_schedules::{
+    ClockRow, Draft, Home, Schedule, ScheduleRow, ScheduleRun, Schedules,
+};
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt as _;
 
@@ -48,12 +50,13 @@ impl Job for Doomed {
 
 async fn setup(pool: &Pool) {
     rustango::testkit::migrate_framework(pool).await.unwrap();
-    for table in ["rustango_jobs", "rustango_jobs_failed"] {
+    for table in ["rustango_jobs", "rustango_jobs_failed", "rustango_job_runs"] {
         drop_table(pool, table).await;
     }
     DatabaseJobQueue::ensure_table(pool).await.unwrap();
     fresh_table::<ScheduleRow>(pool).await;
     fresh_table::<ClockRow>(pool).await;
+    fresh_table::<ScheduleRun>(pool).await;
     // Ids start again with each fresh table, so old entries would match.
     run_sql(
         pool,
@@ -337,7 +340,11 @@ async fn a_payload_shows_only_with_its_right(pool: &Pool) {
     let mut blind = all.to_vec();
     blind.extend(["rustango_audit_log.view_feed"]);
     let mut seeing = blind.clone();
-    seeing.push("view_payload");
+    seeing.extend(["view_payload", "rustango_jobs.view"]);
+    // Why a job failed is the Jobs page's to show.
+    let mut half = blind.clone();
+    half.push("view_payload");
+    let (half, _) = login(&app, pool, Some(&half)).await;
     let (blind, who) = login(&app, pool, Some(&blind)).await;
     let (seeing, _) = login(&app, pool, Some(&seeing)).await;
 
@@ -391,6 +398,8 @@ async fn a_payload_shows_only_with_its_right(pool: &Pool) {
 
     let page = send(&app, "GET", &uri, "", &seeing).await.body;
     assert_eq!(page.matches(MARKER).count(), 2, "payload and error: {page}");
+    let page = send(&app, "GET", &uri, "", &half).await.body;
+    assert_eq!(page.matches(MARKER).count(), 1, "the payload only: {page}");
     assert!(page.contains("run now"), "its history: {page}");
     assert!(page.contains(&who), "who did it: {page}");
     let log = entries(pool).await;
@@ -492,6 +501,55 @@ async fn the_last_job_links_with_its_right(pool: &Pool) {
     let (viewer, _) = login(&app, pool, Some(&["view", "rustango_jobs.view"])).await;
     let page = send(&app, "GET", &uri, "", &viewer).await.body;
     assert!(page.contains(&link), "{page}");
+}
+
+/// The last runs with the times of their jobs; without a job history the page
+/// says how to turn it on. A job's error needs the Jobs page's right.
+async fn the_last_runs_show_their_times(pool: &Pool) {
+    let build = |on: bool| async move {
+        let queue = DatabaseJobQueue::with_workers(pool.clone(), 1)
+            .poll_interval(Duration::from_millis(25));
+        let queue = if on {
+            queue.run_history(rustango::jobs::RunHistory::new())
+        } else {
+            queue
+        };
+        queue.register::<Ping>().await;
+        queue.register::<Doomed>().await;
+        schedules().install(&queue).await.unwrap();
+        Arc::new(queue)
+    };
+    let uri = format!("/sched_schedule/{}", {
+        build(false).await;
+        id_of(pool, "nightly").await
+    });
+    for on in [false, true] {
+        let queue = build(on).await;
+        let app = builder(pool).build().layer(Extension(queue.clone()));
+        let (root, _) = login(&app, pool, None).await;
+        let (viewer, _) = login(&app, pool, Some(&["view"])).await;
+        let page = send(&app, "GET", &uri, "", &viewer).await.body;
+        assert_eq!(page.contains("None yet."), !on, "{page}");
+        let seen = format!("seen={}", u8::from(on));
+        let r = send(&app, "POST", &format!("{uri}/run"), &seen, &root).await;
+        assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+        queue.start().await;
+        until("no job is left", || async {
+            jobs(pool, Doomed::NAME).await == 0
+        })
+        .await;
+        queue.shutdown().await;
+        run_sql(pool, "DELETE FROM rustango_jobs_failed").await;
+        let page = send(&app, "GET", &uri, "", &viewer).await.body;
+        assert!(page.contains("by hand"), "{page}");
+        assert_eq!(page.contains("turn the job history on"), !on, "{page}");
+        // The first run's job left no trace, the second its history.
+        assert_eq!(page.contains("Did not finish"), on, "{page}");
+        assert!(page.contains("Queued"), "{page}");
+        assert!(!page.contains(MARKER), "{page}");
+        let page = send(&app, "GET", &uri, "", &root).await.body;
+        assert_eq!(page.contains("refused marker"), on, "{page}");
+    }
 }
 
 /// Presets write their time, a refused form keeps what was typed, a preview
@@ -713,6 +771,7 @@ tri_dialect_test! {
         each_action_writes_one_audit_row,
         run_now_twice_starts_one_job,
         the_last_job_links_with_its_right,
+        the_last_runs_show_their_times,
         a_form_saves_what_it_shows,
         the_list_names_each_state,
         opening_the_page_repairs_the_clock,

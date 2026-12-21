@@ -7,8 +7,9 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
+use rustango::admin::duration_words;
 use rustango::core::Column as _;
-use rustango::jobs::{DatabaseJobQueue, JobId, JobState};
+use rustango::jobs::{DatabaseJobQueue, JobError, JobId, JobRun, JobState, RunOutcome};
 use rustango::orm::audit::{self, AuditFilter};
 use rustango::sql::{CounterPool as _, ExecError, FetcherPool as _};
 use serde_json::{json, Value};
@@ -18,7 +19,7 @@ use super::form::{describe, Form, WEEKDAYS};
 use super::{id_of, Page, TABLE};
 use crate::error::store;
 use crate::schedule::next_shifted;
-use crate::{Error, Kind, Outcome, Schedule, ScheduleRow};
+use crate::{Error, Kind, Outcome, Schedule, ScheduleRow, ScheduleRun};
 
 /// Past this a due schedule is late: a tenant's worker looks for new work at
 /// least every five minutes.
@@ -27,6 +28,8 @@ const LATE: chrono::Duration = chrono::Duration::minutes(5);
 const PAGE_SIZE: i64 = 50;
 const COMING: usize = 5;
 const HISTORY: i64 = 10;
+/// The newest runs the page shows.
+const RUNS: i64 = 20;
 
 /// `name` filled with `values`, each escaped.
 pub(super) fn template(name: &str, values: &Value) -> Result<String, tera::Error> {
@@ -154,6 +157,83 @@ fn job_words(job: Option<&JobState>) -> &'static str {
     }
 }
 
+/// How one due time went: its word and badge.
+fn run_words(
+    run: &ScheduleRun,
+    job: Option<&JobRun>,
+    state: Option<&JobState>,
+) -> (&'static str, &'static str) {
+    match (run.outcome, state) {
+        (Outcome::SkippedLate, _) => ("Skipped: too late", "b-warning"),
+        (Outcome::TaskMissing, _) => ("Task missing", "b-error"),
+        (Outcome::BadPayload, _) => ("Payload not read", "b-error"),
+        (Outcome::BadSchedule, _) => ("Time not read", "b-error"),
+        // A job still there says more than its last run.
+        (Outcome::Started, Some(JobState::Running)) => ("Running", "b-info"),
+        (Outcome::Started, Some(JobState::Waiting { attempts: 0, .. })) => {
+            ("Waiting for a worker", "b-info")
+        }
+        (Outcome::Started, Some(JobState::Waiting { .. })) => ("Will try again", "b-warning"),
+        (Outcome::Started, Some(JobState::Failed { .. })) => ("Failed", "b-error"),
+        (Outcome::Started, _) => match job.map(|j| j.outcome) {
+            Some(RunOutcome::Ok) => ("OK", "b-success"),
+            // Gone after a run that did not end well.
+            Some(_) => ("Did not finish", "b-neutral"),
+            None => ("Queued", "b-neutral"),
+        },
+    }
+}
+
+/// The newest runs of `row`, with what the job history knows of each.
+async fn runs(page: &Page, row: &ScheduleRow) -> Result<Value, Error> {
+    let pool = page.home.pool();
+    let runs: Vec<ScheduleRun> = ScheduleRun::objects()
+        .where_(ScheduleRun::schedule_id.eq(id_of(row)))
+        .order_by(&[("id", true)])
+        .limit(RUNS)
+        .fetch(pool)
+        .await?;
+    let ids: Vec<JobId> = runs
+        .iter()
+        .filter_map(|r| r.job_id.clone().map(JobId::from))
+        .collect();
+    let states = DatabaseJobQueue::states(pool, &ids).await;
+    let states = states.map_err(|e| Error::Store(store(e)))?;
+    let last = match DatabaseJobQueue::last_runs(pool, &ids).await {
+        Ok(last) => last,
+        Err(JobError::TableMissing { .. }) => HashMap::new(),
+        Err(e) => return Err(Error::Store(store(e))),
+    };
+    let shown: Vec<Value> = runs
+        .iter()
+        .map(|run| {
+            let id = run.job_id.clone().map(JobId::from);
+            let job = id.as_ref().and_then(|id| last.get(id));
+            let state = id.as_ref().and_then(|id| states.get(id));
+            let (result, badge) = run_words(run, job, state);
+            let error = match run.outcome {
+                Outcome::Started => page.may.job_error(job.and_then(|j| j.error.as_ref())),
+                _ => page.may.start_error(run.error.as_ref()),
+            };
+            json!({
+                "due": moment(&row.zone, run.due_at),
+                "by_hand": run.by_hand,
+                "started": job.map(|j| moment(&row.zone, j.started_at)),
+                "finished": job.map(|j| moment(&row.zone, j.finished_at)),
+                "took": job.map(|j| duration_words(j.duration)),
+                "tries": job.map(|j| j.attempt).filter(|n| *n > 1),
+                "result": result,
+                "badge": badge,
+                "url": run.job_id.as_deref().and_then(|id| page.ctx.job_url(id)),
+                "error": error,
+            })
+        })
+        .collect();
+    // Jobs that ended with no run recorded: the history is off.
+    let unrecorded = ids.iter().any(|id| !last.contains_key(id) && !states.contains_key(id));
+    Ok(json!({ "rows": shown, "history_off": last.is_empty() && unrecorded }))
+}
+
 /// The states of the last jobs of `rows`, by job id.
 async fn jobs_of(page: &Page, rows: &[ScheduleRow]) -> Result<HashMap<JobId, JobState>, Error> {
     let ids: Vec<JobId> = rows
@@ -232,13 +312,15 @@ pub(super) async fn detail(page: &Page, row: &ScheduleRow) -> Result<Value, Erro
     values["spread"] = json!((row.spread_secs > 0).then_some(row.spread_secs));
     if page.may.view_payload {
         values["payload"] = json!(row.payload);
-        let job_error = match job {
-            Some(JobState::Failed { error, .. }) => Some(error),
-            Some(JobState::Waiting { last_error, .. }) => last_error.as_ref(),
-            _ => None,
-        };
-        values["why_not"] = json!(row.last_error.as_ref().or(job_error));
     }
+    let job_error = match job {
+        Some(JobState::Failed { error, .. }) => Some(error),
+        Some(JobState::Waiting { last_error, .. }) => last_error.as_ref(),
+        _ => None,
+    };
+    let own = page.may.start_error(row.last_error.as_ref());
+    values["why_not"] = json!(own.or(page.may.job_error(job_error)));
+    values["runs"] = runs(page, row).await?;
     if let Some(schedule) = row.schedule() {
         values["coming"] = match coming(page, &schedule, row.next_run_at, now) {
             Ok(times) => json!(times),

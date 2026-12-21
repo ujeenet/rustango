@@ -67,6 +67,11 @@ mod blocks {
         renamed
     }
 
+    fn shorter_history() -> Schedules {
+        let schedules = schedules().keep_runs(Duration::from_secs(30 * 86_400));
+        schedules
+    }
+
     fn shorter_gap(init: rustango::jobs::JobsInit) -> DatabaseJobQueue {
         let queue =
             DatabaseJobQueue::new(init.pool().clone()).reclaim_stuck_after(Duration::from_secs(60));

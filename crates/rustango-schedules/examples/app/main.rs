@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use rustango::admin::access::ConsoleAccess;
 use rustango::auth::signed_cookie::SessionSecret;
-use rustango::jobs::{DatabaseJobQueue, Job, JobError, JobRegistry as _, JobsInit, JobsInitError};
+use rustango::jobs::{
+    DatabaseJobQueue, Job, JobError, JobRegistry as _, JobsInit, JobsInitError, RunHistory,
+};
 use rustango::manage::Cli;
 use rustango::sql::Pool;
 use rustango_schedules::{Schedule, Schedules};
@@ -67,7 +69,8 @@ fn schedules() -> Schedules {
 }
 
 async fn queue(init: JobsInit) -> Result<DatabaseJobQueue, JobsInitError> {
-    let queue = DatabaseJobQueue::new(init.pool().clone());
+    // Keeps when each job ran, so the schedule's page can show it.
+    let queue = DatabaseJobQueue::new(init.pool().clone()).run_history(RunHistory::new());
     queue.register::<SendDigest>().await;
     queue.register::<CleanUp>().await;
     schedules()
