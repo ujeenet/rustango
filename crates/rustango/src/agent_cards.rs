@@ -49,5 +49,6 @@ cards! {
     Testing = "testing.md",
     Transactions = "transactions.md",
     TwoFactor = "two-factor.md",
+    ViewsetRoutes = "viewset-routes.md",
     Viewsets = "viewsets.md",
 }

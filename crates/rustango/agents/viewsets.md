@@ -6,6 +6,7 @@ A ViewSet turns a model into a JSON REST API: list, create, read, update and del
 
 - Use it for JSON endpoints over one model.
 - Don't write five handlers by hand for the same thing.
+- For a "publish" route, rows under a parent, or many deletes in one call see [ViewSet routes](viewset-routes.md).
 - For HTML pages use [HTML views](html-views.md). For a table without a struct use [dynamic models](dynamic-models.md).
 
 ## Cargo feature

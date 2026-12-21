@@ -56,6 +56,8 @@ Use it in a ViewSet: `.serializer::<PostSerializer>()`.
 ## Options
 
 - Field: `read_only`, `write_only`, `source = "x"`, `skip`, `method = "fn"`, `nested`, `many = Child`, `slug = "name"`, `requires_perm = "codename"`.
+- `computed_batch = "fn"`: one call for the whole page, so a count per row costs one query, not fifty.
+- `many(writable)`: the body holds the keys of the linked many-to-many rows, and a ViewSet stores them.
 - Checks: `min_length`, `max_length`, `min`, `max`, `validate = "fn"`. Without them the model's own limits count.
 - Lists: `PostSerializer::many_to_value(&posts)`.
 
