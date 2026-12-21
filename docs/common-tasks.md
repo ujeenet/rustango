@@ -24,6 +24,12 @@ with the code. The pages assume the app from
 | Use a table my code does not know (custom objects, dynamic models) | `DynModel::reflect` builds a model from a live table. You query and write it like a normal model, with no SQL. | [Runtime models](runtime-models.md) |
 | Give a REST API to tables my customers create | A `DynRouter` reads the table name from the URL and serves only the tables you allow. | [Runtime models: REST](runtime-models.md#rest-endpoints) |
 | Filter on a key inside a JSON column | Write the path with two underscores: `.filter("data__user__age__gte", 18)`. In an API, open a path with `filter_json_paths`. | [Key-path lookups](orm.md#key-path-lookups) · [ViewSet filters](viewsets.md#filtering-search-and-ordering) |
+| Add a "publish" button to an API | Call `.detail_action(..)` on the `ViewSet`: your code runs after the permission and row checks. | [Custom actions](viewsets.md#custom-actions-beyond-crud) |
+| Put comments under a post in the URL | Call `.nested_under(Nested::new(..))` on the comments' `ViewSet`. | [Nested routes](viewsets.md#nested_under-rows-under-a-parent-row) |
+| Delete many rows with one API call | Call `.bulk_destroy(100)` on the `ViewSet`, then `DELETE /api/posts?id__in=1,2,3`. | [Bulk delete](viewsets.md#bulk_destroy-delete-many-rows-at-once) |
+| Set tags or other many-to-many links from the API | Mark the serializer field `many(writable)`; the body holds the keys. | [Links in the body](viewsets.md#many-to-many-links-in-the-body-manywritable) |
+| Use a slug instead of a number in the URL | Call `.lookup_field("slug")` on the `ViewSet`. | [lookup_field](viewsets.md#lookup_field-a-nice-url-instead-of-a-number) |
+| Show a count per row without one query per row | Use `computed_batch` on the serializer field. | [One query for the page](serializers.md#one-query-for-the-whole-page-computed_batch) |
 | Refuse unknown keys in a request body | Call `.strict_bodies(true)` on the `ViewSet`: a wrong key is a 400 that names it. | [ViewSet builder](viewsets.md#builder-reference) |
 | Give every API error the same JSON shape | It is on by default. Extract with `rustango::http::{Json, Form, Query, Path}`, so a bad body has it too. | [One error format](api-conventions.md#one-error-format) |
 | Go to the new row's page after a form is saved | Give `success_url` a route name: `.success_url("post-detail")`. | [Named URLs](html-views.md#links-between-pages-named-urls) |
@@ -38,6 +44,7 @@ with the code. The pages assume the app from
 | Keep slow jobs away from fast ones | Give each tenant a second, named queue with its own number of workers. | [Named queues](jobs.md#named-queues) |
 | Run at most N jobs at once, over all servers | Dispatch with a `JobLimit`, or cap a tenant with `per_tenant_cluster`. | [Limits over all processes](jobs.md#limits-over-all-processes) |
 | Show whether a job is waiting, running or failed | `DatabaseJobQueue::states` gives a `JobState` for each job id. | [Where does my job stand?](jobs.md#where-does-my-job-stand) |
+| Retry, cancel or look at a job by hand | Open the admin's Jobs page, `/__jobs`. It needs the permission `rustango_jobs.view`. | [The Jobs page](jobs.md#the-jobs-page-in-the-admin) |
 | Run something every hour | `Cli::scheduler` with `every(..)` for a fixed pause. For "07:00 on Monday", kept in the database, use the add-on `rustango-schedules`. | [Running the workers](jobs.md#running-the-workers-cli--production) · [Schedules](schedules.md) |
 | Let only one server do a task | Take a `DistributedLock`: `acquire` waits for it, up to the time you say. | [Wait for a lock](caching.md#wait-for-a-lock) |
 | Let only a few servers do a task | Take a permit from a `Semaphore`. | [Let only a few in](caching.md#let-only-a-few-in-semaphore) |

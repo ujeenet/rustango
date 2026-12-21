@@ -8,35 +8,21 @@ use serde_json::Value;
 use crate::core::{FieldSchema, Filter, ModelSchema, Op, SelectQuery, SqlValue, WhereExpr};
 use crate::sql::{ExecError, Pool, PoolTx};
 
-/// An FK whose target hides rows from this writer.
-pub(crate) struct FkTarget {
-    pub(crate) field: &'static FieldSchema,
+/// The rows of a table one writer may point at.
+#[derive(Clone)]
+pub(crate) struct TargetRows {
     pub(crate) model: &'static ModelSchema,
-    on: &'static FieldSchema,
-    scope: Vec<WhereExpr>,
+    /// The column that names a row.
+    pub(crate) on: &'static FieldSchema,
+    pub(crate) scope: Vec<WhereExpr>,
     /// The caller's gate judges the whole target row (the admin "view" hook).
-    gated: bool,
+    pub(crate) gated: bool,
 }
 
-impl FkTarget {
-    /// `None` unless `field` is an FK and `scope` (filters, gated) of its
-    /// target hides rows; others need no read.
-    pub(crate) fn of(
-        field: &'static FieldSchema,
-        scope: impl FnOnce(&'static ModelSchema) -> (Vec<WhereExpr>, bool),
-    ) -> Option<Self> {
-        let (crate::core::Relation::Fk { to, on } | crate::core::Relation::O2O { to, on }) =
-            field.relation?;
-        let model = crate::core::ModelEntry::for_table(to)?.schema;
-        let on = model.field_by_column(on)?;
-        let (scope, gated) = scope(model);
-        (gated || !scope.is_empty()).then_some(Self {
-            field,
-            model,
-            on,
-            scope,
-            gated,
-        })
+impl TargetRows {
+    /// Whether some rows may be out of the writer's reach.
+    pub(crate) fn narrows(&self) -> bool {
+        self.gated || !self.scope.is_empty()
     }
 
     /// What a read of the target needs: the whole row when gated.
@@ -53,6 +39,61 @@ impl FkTarget {
         let mut q = SelectQuery::by_pk(self.model, self.on.column, value.clone());
         q.where_clause = narrow(q.where_clause, self.scope.clone());
         q
+    }
+
+    /// The keys among `asked` in reach, as [`SqlValue::to_display_string`]
+    /// spells them; `admits` judges a gated row. One read per bind-cap batch.
+    pub(crate) async fn admitted(
+        &self,
+        pool: &Pool,
+        mut tx: Option<&mut PoolTx<'_>>,
+        asked: Vec<SqlValue>,
+        admits: impl Fn(&Value) -> bool,
+    ) -> Result<HashSet<String>, ExecError> {
+        let mut keys = HashSet::new();
+        if asked.is_empty() {
+            return Ok(keys);
+        }
+        let mut base = SelectQuery::new(self.model);
+        base.where_clause = narrow(base.where_clause, self.scope.clone());
+        for batch in crate::sql::select_key_batches(pool.dialect(), &base, false, asked)? {
+            let mut q = SelectQuery::by_pk_in(self.model, self.on.column, batch);
+            q.where_clause = narrow(q.where_clause, self.scope.clone());
+            for row in read_all(pool, tx.as_deref_mut(), &q, &self.fields()).await? {
+                if !self.gated || admits(&row) {
+                    keys.insert(key_text(&row, self.on));
+                }
+            }
+        }
+        Ok(keys)
+    }
+}
+
+/// An FK whose target hides rows from this writer.
+pub(crate) struct FkTarget {
+    pub(crate) field: &'static FieldSchema,
+    pub(crate) rows: TargetRows,
+}
+
+impl FkTarget {
+    /// `None` unless `field` is an FK and `scope` (filters, gated) of its
+    /// target hides rows; others need no read.
+    pub(crate) fn of(
+        field: &'static FieldSchema,
+        scope: impl FnOnce(&'static ModelSchema) -> (Vec<WhereExpr>, bool),
+    ) -> Option<Self> {
+        let (crate::core::Relation::Fk { to, on } | crate::core::Relation::O2O { to, on }) =
+            field.relation?;
+        let model = crate::core::ModelEntry::for_table(to)?.schema;
+        let on = model.field_by_column(on)?;
+        let (scope, gated) = scope(model);
+        let rows = TargetRows {
+            model,
+            on,
+            scope,
+            gated,
+        };
+        rows.narrows().then_some(Self { field, rows })
     }
 }
 
@@ -127,21 +168,11 @@ pub(crate) async fn first_hidden_in(
                 asked.push(value);
             }
         }
-        keys.clear();
-        if !asked.is_empty() {
-            // One read per bind-cap batch: a big bulk create names more keys than one IN binds.
-            let mut base = SelectQuery::new(target.model);
-            base.where_clause = narrow(base.where_clause, target.scope.clone());
-            for batch in crate::sql::select_key_batches(pool, &base, false, asked)? {
-                let mut q = SelectQuery::by_pk_in(target.model, target.on.column, batch);
-                q.where_clause = narrow(q.where_clause, target.scope.clone());
-                for row in read_all(pool, tx.as_deref_mut(), &q, &target.fields()).await? {
-                    if !target.gated || admits(target, &row) {
-                        keys.insert(key_text(&row, target.on));
-                    }
-                }
-            }
-        }
+        let judge = |row: &Value| admits(target, row);
+        let keys = target
+            .rows
+            .admitted(pool, tx.as_deref_mut(), asked, judge)
+            .await?;
         seen.push(keys);
     }
     for (idx, write) in writes.iter().enumerate() {
@@ -181,11 +212,11 @@ pub(crate) async fn first_hidden_in(
             let row = read_one(
                 pool,
                 tx.as_deref_mut(),
-                &target.probe(value),
-                &target.fields(),
+                &target.rows.probe(value),
+                &target.rows.fields(),
             )
             .await?;
-            if !row.is_some_and(|row| !target.gated || admits(target, &row)) {
+            if !row.is_some_and(|row| !target.rows.gated || admits(target, &row)) {
                 return Ok(Some((idx, target.field)));
             }
         }
@@ -194,7 +225,7 @@ pub(crate) async fn first_hidden_in(
 }
 
 /// A read key as [`SqlValue::to_display_string`] spells it.
-fn key_text(row: &Value, field: &FieldSchema) -> String {
+pub(crate) fn key_text(row: &Value, field: &FieldSchema) -> String {
     match row.get(field.name).or_else(|| row.get(field.column)) {
         Some(Value::Number(n)) => n.to_string(),
         Some(Value::String(s)) => s.clone(),

@@ -17,7 +17,14 @@ use super::tx::TxStatus;
 use super::{ExecError, PoolTx};
 use crate::sql::{Pool, PoolId};
 
-type Callback = Box<dyn FnOnce() + Send>;
+/// What runs after the commit: a callback, or work the commit waits for.
+enum Callback {
+    Sync(Box<dyn FnOnce() + Send>),
+    Async(AfterCommit),
+}
+
+/// Async work for after a commit; it logs its own failure.
+pub(crate) type AfterCommit = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// The transaction of one outermost block.
 struct Slot {
@@ -1404,6 +1411,12 @@ async fn begin_block(
         // `run` found no block on `pool`: this is its outermost transaction.
         _ => super::tx::begin(pool, immediate).await?,
     };
+    // `tx::begin` counts its own.
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    if opts.isolation.is_some() && !matches!(pool.dialect().kind(), crate::sql::DialectKind::Sqlite)
+    {
+        crate::sql::query_counter::bump_begin();
+    }
     if let Some(sql) = settings {
         super::raw_execute_tx(&sql, setting_binds(&opts.settings), &mut tx).await?;
     }
@@ -1541,7 +1554,8 @@ where
                 tx.commit().await?;
                 block.committed.store(true, Ordering::SeqCst);
                 let callbacks = block.take_callbacks();
-                BLOCK.sync_scope(Some(block), || run_callbacks(callbacks));
+                let work = BLOCK.sync_scope(Some(block), || run_callbacks(callbacks));
+                run_after_commit(work).await;
                 Ok(())
             })
             .await
@@ -1556,8 +1570,17 @@ where
     (out, true)
 }
 
-fn run_callbacks(callbacks: Vec<Callback>) {
+/// Run the sync callbacks and hand back the async work.
+fn run_callbacks(callbacks: Vec<Callback>) -> Vec<AfterCommit> {
+    let mut work = Vec::new();
     for cb in callbacks {
+        let cb = match cb {
+            Callback::Sync(cb) => cb,
+            Callback::Async(fut) => {
+                work.push(fut);
+                continue;
+            }
+        };
         // The data is committed: one panicking hook must not skip the rest.
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(cb));
         if let Err(panic) = run {
@@ -1566,6 +1589,63 @@ fn run_callbacks(callbacks: Vec<Callback>) {
                 panic = crate::panic_guard::panic_message(&*panic),
                 "on_commit callback panicked"
             );
+        }
+    }
+    work
+}
+
+/// Run `work` in order. The data is committed: a panic is logged and must
+/// not skip the rest.
+async fn run_after_commit(work: Vec<AfterCommit>) {
+    for fut in work {
+        let Err(e) = tokio::spawn(fut).await else {
+            continue;
+        };
+        if let Ok(panic) = e.try_into_panic() {
+            tracing::error!(
+                target: "rustango::error",
+                panic = crate::panic_guard::panic_message(&*panic),
+                "after-commit work panicked"
+            );
+        }
+    }
+}
+
+/// Commit `tx`, then run `after` and wait for it, also when the caller is
+/// dropped meanwhile. Inside an open [`atomic`] block on `pool` the work
+/// waits for that block's commit.
+#[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
+pub(crate) async fn commit_then(
+    pool: &Pool,
+    tx: super::WriteTx,
+    after: Vec<AfterCommit>,
+) -> Result<(), ExecError> {
+    if after.is_empty() {
+        return tx.commit().await;
+    }
+    // It runs on another task: carry the caller's task-locals.
+    let after = after.into_iter().map(|work| -> AfterCommit {
+        let carried = crate::core::task_context::Inherited::capture();
+        Box::pin(carried.scope(work))
+    });
+    match block_on(pool).filter(|b| !b.committed.load(Ordering::SeqCst)) {
+        Some(block) => {
+            tx.commit().await?;
+            block
+                .callbacks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(after.map(Callback::Async));
+            Ok(())
+        }
+        None => {
+            let after = after.collect();
+            in_background(async move {
+                tx.commit().await?;
+                run_after_commit(after).await;
+                Ok(())
+            })
+            .await
         }
     }
 }
@@ -1762,7 +1842,7 @@ where
             .callbacks
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(Box::new(move || carried.sync_scope(f)));
+            .push(Callback::Sync(Box::new(move || carried.sync_scope(f))));
     }
 }
 

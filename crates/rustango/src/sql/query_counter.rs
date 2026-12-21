@@ -72,6 +72,9 @@
 //!
 //! ## What does **not** get counted
 //!
+//! `BEGIN`, `COMMIT` and savepoints. [`QueryCounter::transactions`](crate::sql::query_counter::QueryCounter::transactions)
+//! says how many transactions a block began.
+//!
 //! The PostgreSQL `_on` **writes** (`insert_on`, `update_on`,
 //! `delete_on`, `bulk_insert_on`) take a bare sqlx executor and run
 //! uncounted. Read a 0 from a block that only writes through them as
@@ -86,6 +89,8 @@ use std::future::Future;
 struct Counts {
     current: Cell<usize>,
     total: Cell<usize>,
+    /// Transactions begun; not in the two above.
+    begun: Cell<usize>,
 }
 
 impl Counts {
@@ -111,6 +116,11 @@ pub(crate) fn bump() {
     let _ = COUNTER.try_with(|c| c.add(1));
 }
 
+/// Count one `BEGIN`. No-op outside a scope, as [`bump`].
+pub(crate) fn bump_begin() {
+    let _ = COUNTER.try_with(|c| c.begun.set(c.begun.get() + 1));
+}
+
 /// Scoped query counter. See module docs for the chained API
 /// (`scope` / `current` / `take`).
 pub struct QueryCounter;
@@ -124,14 +134,18 @@ impl QueryCounter {
     /// For the simple "assert N total at the end" case use the
     /// top-level [`assert_num_queries`] helper.
     pub async fn scope<F: Future>(fut: F) -> F::Output {
-        let (out, total) = COUNTER
+        let (out, total, begun) = COUNTER
             .scope(Counts::default(), async {
                 let out = fut.await;
-                (out, COUNTER.with(|c| c.total.get()))
+                let (total, begun) = COUNTER.with(|c| (c.total.get(), c.begun.get()));
+                (out, total, begun)
             })
             .await;
         // A nested scope's queries also count for the one around it (#1960).
-        let _ = COUNTER.try_with(|c| c.add(total));
+        let _ = COUNTER.try_with(|c| {
+            c.add(total);
+            c.begun.set(c.begun.get() + begun);
+        });
         out
     }
 
@@ -143,6 +157,18 @@ impl QueryCounter {
         COUNTER
             .try_with(|c| c.current.get())
             .expect("QueryCounter::current() called outside an active scope")
+    }
+
+    /// The transactions begun so far in the active scope. A `BEGIN` is not a
+    /// query, so [`Self::current`] does not show it; a savepoint is neither.
+    ///
+    /// # Panics
+    /// Outside [`Self::scope`], as [`Self::current`].
+    #[must_use]
+    pub fn transactions() -> usize {
+        COUNTER
+            .try_with(|c| c.begun.get())
+            .expect("QueryCounter::transactions() called outside an active scope")
     }
 
     /// Read the count and reset to 0 atomically. Useful when one test

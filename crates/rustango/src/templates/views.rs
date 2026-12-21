@@ -3029,7 +3029,12 @@ async fn hidden_fk(
         .collect();
     #[cfg(feature = "admin")]
     let admits = |t: &FkTarget, row: &Value| {
-        crate::auth::object_permissions::Hooks::All.allows(t.model.table, "view", parts, Some(row))
+        crate::auth::object_permissions::Hooks::All.allows(
+            t.rows.model.table,
+            "view",
+            parts,
+            Some(row),
+        )
     };
     #[cfg(not(feature = "admin"))]
     let admits = |_: &FkTarget, _: &Value| true;

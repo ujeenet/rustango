@@ -6321,6 +6321,13 @@ fn write_lhs_op(
                 simple_op(b, &qualified_col, " = ", value.clone(), cast);
             }
         }
+        Op::ExactEq if matches!(value, SqlValue::String(_)) => {
+            b.params.push(value.clone());
+            let ph = b.d.placeholder(b.params.len());
+            let eq = b.d.exact_text_eq(qualified_col, &ph);
+            b.sql.push_str(&eq);
+        }
+        Op::ExactEq => simple_op(b, &qualified_col, " = ", value.clone(), cast),
         Op::Ne => simple_op(b, &qualified_col, " <> ", value.clone(), cast),
         Op::Lt => simple_op(b, &qualified_col, " < ", value.clone(), cast),
         Op::Lte => simple_op(b, &qualified_col, " <= ", value.clone(), cast),
@@ -6623,6 +6630,7 @@ fn op_label(op: Op) -> &'static str {
     match op {
         Op::Eq => "=",
         Op::SameInstant => "= (instant)",
+        Op::ExactEq => "= (exact)",
         Op::Ne => "<>",
         Op::Lt => "<",
         Op::Lte => "<=",

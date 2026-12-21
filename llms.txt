@@ -18,6 +18,7 @@ Good to know before you write code:
 - [Transactions](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/transactions.md): all or nothing, and `atomic_retry` after a deadlock; no feature needed
 - [Database, pools and raw SQL](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/database.md): `postgres`, `mysql`, `sqlite`
 - [ViewSets](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/viewsets.md): a JSON REST API from a model; `admin`
+- [ViewSet actions, nested routes and bulk delete](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/viewset-routes.md): more routes on a ViewSet, upsert, one row per user; `admin`
 - [Serializers](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/serializers.md): the JSON shape and the checks of input; `serializer`
 - [OpenAPI](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/openapi.md): API description, Swagger UI and Redoc; `openapi`
 - [Errors and request bodies](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/errors.md): one error format, `rustango::http::Json`; `admin` or `template_views`

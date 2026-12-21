@@ -39,12 +39,14 @@ is a reference for every knob.
 ## Table of contents
 - [API views vs HTML views](#api-views-vs-html-views) — JSON for clients, or HTML pages?
 - [Build a REST blog API](#build-a-rest-blog-api) — the full walkthrough
-- [The serializer marriage: input + output](#the-serializer-marriage-input--output)
+- [The serializer marriage: input + output](#the-serializer-marriage-input--output) · [A serializer per action](#a-serializer-per-action) · [Many-to-many links](#many-to-many-links-in-the-body-manywritable)
 - [The two ways to define a ViewSet](#the-two-ways-to-define-a-viewset)
 - [The CRUD endpoints](#the-crud-endpoints) · [Choosing which to expose](#choosing-which-operations-to-expose)
 - [`#[viewset(...)]` reference](#viewset-attribute-reference) · [Builder reference](#builder-reference)
 - [Filtering, search & ordering](#filtering-search-and-ordering) · [Pagination](#pagination)
 - [Validation](#validation) · [Permissions & throttling](#permissions-and-throttling) · [Custom actions](#custom-actions-beyond-crud)
+- [Write hooks](#run-your-own-code-when-a-row-is-saved-write_hooks) · [Lookup field, upsert, singleton](#find-a-row-by-another-field-create-by-put-one-row-per-user)
+- [Nested routes](#nested_under-rows-under-a-parent-row) · [Bulk delete](#bulk_destroy-delete-many-rows-at-once)
 - [Mounting](#mounting) · [Backends](#backend-support)
 
 ---
@@ -472,6 +474,45 @@ row a queryset scope hides is not loaded, so its field renders as its default
 mount, unless `skip_object_permissions()`. Fields not loaded render as their
 default too; a `nested(strict)` one renders `null`.
 
+### A serializer per action
+
+A list often needs less than a detail page: a menu shows the name of a dish, the
+recipe shows everything. Give each action its own serializer:
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostRow { pub id: i64, pub title: String }            // the menu
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostFull { pub id: i64, pub title: String, pub body: String } // the recipe
+
+ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
+    .serializer::<PostFull>()       // every action without its own
+    .list_serializer::<PostRow>()   // the list only
+    .tenant_router("/api/posts");
+```
+
+```text
+GET /api/posts      { "count": 1, …, "results": [ { "id": 1, "title": "Hi" } ] }
+GET /api/posts/1    { "id": 1, "title": "Hi", "body": "Long text" }
+```
+
+- `list_serializer`, `retrieve_serializer`, `create_serializer` and
+  `update_serializer` each take one action; `update` is PUT and PATCH.
+  `serializer` covers the actions you did not name. An action the router serves
+  with no serializer at all, while another has one, panics at startup.
+- **An answer to a write uses the retrieve serializer**, so a client sees the same
+  object after a save as after a `GET`.
+- `?ordering=` and cursors use the list serializer: only what a list shows sorts it.
+- A list loads only the relations its own serializer shows. With a `method` field
+  it keeps every `select_related` join, as the method may read any of them.
+- If one serializer puts `requires_perm` on a column, every other one that shows or
+  writes that column needs it too. If not, the router panics at startup: a lock on
+  one door is no use when the other door is open.
+- `#[derive(ViewSet)]` has one serializer; for one per action, use the builder.
+
 ### Rendering for the caller
 
 Rows render through `from_model_in` / `to_value_in` with a
@@ -501,6 +542,27 @@ the context.
 
 Both `requires_perm` and `context` need the `tenancy` feature, like the codenames above: without it the caller is `None`, so a `requires_perm` field is always hidden and a write that sends it is always `403`, even for a superuser.
 
+**Read the request.** A `context` method can also read the request it answers:
+
+```rust
+fn title(p: &Post, ctx: &SerializerContext) -> String {
+    match ctx.header("accept-language") {
+        Some("fr") => p.title_fr.clone(),
+        _ => p.title.clone(),
+    }
+}
+```
+
+| Method | Gives |
+|---|---|
+| `ctx.header("accept-language")` | one header; always `None` for `Authorization`, `Proxy-Authorization` and `Cookie`, which hold secrets |
+| `ctx.query("expand")` | one value from `?expand=…`, decoded (for `QUERY`, from its body) |
+| `ctx.extension::<T>()` | a value your middleware put on the request |
+
+The query is text a client wrote: check it before you trust it. Printing the
+context with `{:?}` shows the user id and the superuser flag only. In your own
+handler or a unit test, `SerializerContext::with_request(&parts)` adds the request.
+
 ### Input — requests are validated and filtered
 
 On `create` and `update`, when a serializer is registered:
@@ -522,6 +584,50 @@ On `create` and `update`, when a serializer is registered:
 > `accept_forms()` to read `application/x-www-form-urlencoded` too; with cookie
 > or HTTP Basic auth, mount a CSRF layer as well. Form bodies skip `validate()`
 > (there's no typed value to validate) but still get writable-field filtering.
+
+#### Many-to-many links in the body: `many(writable)`
+
+A service has many payment methods. With `#[serializer(many(writable))]` on the
+field ([how to declare it](serializers.md#change-the-links-too-manywritable)), the
+client sends the whole list it wants. The framework finds the difference and stores
+only that:
+
+```bash
+curl -X PATCH localhost:8080/api/services/7 -H 'content-type: application/json' \
+     -d '{"methods": [1, 4]}'
+# {"id":7,"name":"Repair","methods":[1,4]}
+```
+
+| The body has | What happens to the links |
+|---|---|
+| `"methods": [1, 4]` | 1 and 4 are linked, others are unlinked |
+| `"methods": []` | all are unlinked |
+| no `methods` key (`PATCH` and `PUT`) | nothing changes |
+
+The row and its links are saved together, or not at all. A link that stays keeps its
+row in the link table.
+
+- **A client can link only rows it may see.** Each new key passes the target's scopes,
+  its `"view"` hook and `related_filter("methods", ..)`. A hidden row and a missing row
+  give the same answer:
+
+  ```text
+  422 {"error":"validation_failed","message":"invalid input","status":422,
+       "details":{"methods":["no such object: 99"]}}
+  ```
+- **Hidden links are safe.** If the row is linked to something the caller cannot see,
+  the answer leaves it out and an update keeps it.
+- The list must hold keys, at most 1,000; else a `422`. A key sent twice counts once.
+- The number of queries does not grow with the number of keys.
+- [Hooks](#run-your-own-code-when-a-row-is-saved-write_hooks) read the sent keys with
+  `ctx.links("methods")`; `None` means the body did not send them.
+- On an audited model the entry of the row holds
+  `"methods": {"added": [4], "removed": [2]}`. The `m2m_changed` signal comes after the
+  commit.
+- The router panics at startup when the relation does not exist, when the target or the
+  link table holds credentials or grants, or when the link table has a required column
+  that a list of keys cannot fill. Give that column a default, or serve the link table
+  with its own ViewSet.
 
 Under the hood this is the `ModelSerializer` trait's `validate()`,
 `writable_source_fields()` and `from_writable_json()` methods, all generated by
@@ -572,7 +678,8 @@ let router = ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
 ```
 
 Reach for the builder when you need SQLite/MySQL, multi-tenancy, a runtime-built
-config, or the extras (throttling, custom filter backends, cursor pagination).
+config, or the extras (throttling, cursor pagination, write hooks, actions, nested
+routes, bulk delete, a serializer per action).
 
 ---
 
@@ -660,6 +767,7 @@ fields responses render and bodies may write. Every other method returns `Self`:
 | Method | Purpose |
 |---|---|
 | `serializer::<S>()` | Wire a serializer for typed output + input (tri-dialect). |
+| `list_serializer::<S>()` / `retrieve_serializer` / `create_serializer` / `update_serializer` | Another serializer for that action ([example](#a-serializer-per-action)). |
 | `select_related(&["author"])` | Join FK rows for `nested` / `slug` fields. |
 | `prefetch_related(&["tags"])` / `prefetch_related_filtered("tags", qs)` | Load `many` fields, one query per relation. |
 | `filter_fields(&["…"])` | Enable `?field=value` filtering. |
@@ -670,12 +778,20 @@ fields responses render and bodies may write. Every other method returns `Self`:
 | `max_page_size(n)` | Raise or lower the client cap itself (default 100). |
 | `envelope(Envelope::new("data").field("status", "success"))` | Put every success body inside one outer object ([example](#keeping-the-json-shape-your-clients-know)). |
 | `page_size_param("per_page")` | Rename the `?page_size=` query key. |
+| `unpaged(max_rows)` | Send every row at once, at most `max_rows`; more is a `400` ([example](#a-short-list-without-pages)). |
 | `max_offset(n)` | Deepest `?offset=` / `?page=` row; past it a 400 (default 10 000, `0` lifts it). |
 | `count(false)` | Skip the `COUNT(*)`; `count` is then `null`. |
 | `max_bulk_create(n)` | Most rows one bulk create may carry (default 1000). |
 | `pk_param(name)` | Rename the path parameter used for detail routes (`pk_param_name()` reads it back). |
 | `openapi_query(bool)` | Describe the `QUERY` route in the generated OpenAPI document (needs OpenAPI 3.2 tooling). Off by default; the route is mounted either way. |
-| `related_filter(fk_field, backend)` | Limit which target rows a body's FK may name; any other is a `422`. |
+| `related_filter(field, backend)` | Limit which target rows a body's FK or `many(writable)` keys may name; any other is a `422`. |
+| `write_hooks(MyHooks)` / `hook_timeout(limit)` | Run your code around each write, in its transaction ([example](#run-your-own-code-when-a-row-is-saved-write_hooks)). |
+| `lookup_field("slug")` | Name rows in the URL by this unique field ([example](#lookup_field-a-nice-url-instead-of-a-number)). |
+| `upsert_on_put()` | `PUT` on a missing key creates the row ([example](#upsert_on_put-put-creates-a-row-that-is-not-there)). |
+| `singleton()` | One row per caller at the prefix, picked by the filter backends ([example](#singleton-one-row-per-user-at-a-fixed-url)). |
+| `detail_action(action, handler)` / `list_action(..)` | An extra route on one row or on the list ([example](#custom-actions-beyond-crud)). |
+| `nested_under(Nested::new(Parent::SCHEMA, "fk"))` | Serve rows under one parent row ([example](#nested_under-rows-under-a-parent-row)). |
+| `bulk_destroy(max)` | `DELETE` on the collection deletes many rows, all or nothing ([example](#bulk_destroy-delete-many-rows-at-once)). |
 | `read_only()` | GET-only. |
 | `allow_anonymous()` | Writes without codenames are intended; without it they refuse to mount. |
 | `accept_forms()` | Also read urlencoded write bodies (default: JSON only, else `415`). |
@@ -833,6 +949,29 @@ let links = page_number_links("/api/posts", 2, 10, 137).page_size_param("per_pag
 // links.next == Some("/api/posts?page=3&per_page=10")
 ```
 
+### A short list without pages
+
+Some tables are short and stay short: countries, currencies, settings. A client
+wants them all at once. `unpaged(max_rows)` sends every row:
+
+```rust
+ViewSet::for_model(Country::SCHEMA, &["id", "name"])
+    .read_only()
+    .unpaged(300)
+    .router("/api/countries", pool.clone())
+```
+
+```text
+GET /api/countries
+{ "count": 249, "results": [ … ] }
+```
+
+- `max_rows` is a safety limit, from 1 to 10 000. If more rows match, the answer is
+  a `400` that says so. You never get a list with rows missing and no warning.
+- Filters, `?search=` and `?ordering=` work; `?page=` and `?page_size=` do nothing.
+- `count` is the number of rows sent, so there is no extra `COUNT(*)` query.
+- With cursor or limit/offset pagination it panics at startup: choose one.
+
 ### Paging by hand
 
 A hand-written endpoint or an HTML list can use the same helpers the ViewSet uses. `Paginator` knows only numbers, never rows: you give it the row count and the page size, then run the query yourself with the `limit` and `offset` it works out. A page number that is too small or too big is clamped, so a bad `?page=` never errors.
@@ -908,6 +1047,36 @@ your own handlers send:
   in `message`; a database-constraint `400` withholds the driver text.
 - A `5xx` never carries the cause unless `RUSTANGO_DISCLOSE_ERRORS` is set. It
   is logged; `message` is generic.
+
+**Another shape for errors.** Old clients may expect their own error body. Give
+the router an error format, a small function that writes the body:
+
+```rust
+use axum::response::{IntoResponse, Response};
+use rustango::http::api_errors::ApiError;
+use rustango::http::error_format::{ErrorContext, ErrorFormat, ErrorFormatRouterExt, ErrorRenderer};
+
+struct OldShape;
+
+impl ErrorRenderer for OldShape {
+    fn render(&self, err: &ApiError, _: &ErrorContext<'_>) -> Response {
+        axum::Json(serde_json::json!({
+            "ok": false, "reason": err.message(), "fields": err.details(),
+        }))
+        .into_response()
+    }
+}
+
+let app = posts.router("/api/posts", pool.clone()).error_format(ErrorFormat::custom(OldShape));
+```
+
+```text
+POST /api/posts {"title": "ab"}
+422 { "ok": false, "reason": "invalid input", "fields": { "title": ["…"] } }
+```
+
+It writes every refusal: a bad body, a missing permission, a `404`. The status and
+headers such as `Retry-After` stay. See [error formats](api-conventions.md).
 
 ---
 
@@ -1017,28 +1186,388 @@ ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
     .router("/api/posts", pool);
 ```
 
+Or give each action its own rule; one you leave out has no limit:
+
+```rust
+use rustango::api::viewset::{ThrottleRule, ViewSetThrottle};
+
+.throttle(ViewSetThrottle::default()
+    .with_create(Some(ThrottleRule::new(10, 60)))
+    .with_actions(Some(ThrottleRule::new(30, 60)))) // your own actions, each its own count
+```
+
 Over-limit → `429 Too Many Requests` + `Retry-After`. Counters are per-process;
 the client key is the trusted client IP (`TrustedRealIp`, else the socket; see [security.md](security.md)).
 Under `tenant_router` each tenant has its own budgets.
 
 ---
 
-## Custom actions beyond CRUD
+## Run your own code when a row is saved: `write_hooks`
 
-You can't add an extra action to the ViewSet itself — it is strictly the six
-CRUD routes. For extra endpoints, mount your own handlers alongside it:
+A **hook** is a function of yours that the framework calls at a fixed moment. Think of
+a parcel: you may look inside before the box is closed, and stick a label on after.
+Write the moments you need; the others do nothing.
 
 ```rust
-use axum::{Router, routing::{get, post}};
+use rustango::api::viewset::{HookError, ViewSet, WriteCtx, WriteHooks};
+use rustango::core::Column as _;
+use rustango::http::api_errors::ApiError;
 
-let api = Router::new()
-    .merge(ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"]).router("/api/posts", pool.clone()))
-    .route("/api/posts/stats", get(post_stats))
-    .route("/api/posts/bulk_archive", post(bulk_archive));
+struct PostHooks { mailer: Mailer }
+
+impl WriteHooks for PostHooks {
+    type Model = Post;
+
+    async fn before_save(&self, ctx: &mut WriteCtx<'_, Post>) -> Result<(), HookError> {
+        if ctx.old().is_some_and(|post| post.locked) {
+            return Err(ApiError::conflict("this post is locked").into());
+        }
+        if let Some(title) = ctx.get(Post::title)? {
+            ctx.set(Post::slug, slugify(&title))?;
+        }
+        Ok(())
+    }
+
+    async fn after_save(&self, ctx: &mut WriteCtx<'_, Post>) -> Result<(), HookError> {
+        Event { id: Auto::Unset, name: "saved".into() }.insert_tx(ctx.tx()).await?;
+        let mailer = self.mailer.clone();
+        ctx.after_commit(async move { mailer.send_news().await });
+        Ok(())
+    }
+}
+
+ViewSet::for_model(Post::SCHEMA, &["id", "title"])
+    .write_hooks(PostHooks { mailer })
+    .tenant_router("/api/posts");
 ```
 
+```text
+PATCH /api/posts/1 {"title": "New"}
+409 { "error": "conflict", "message": "this post is locked", "status": 409 }
+```
+
+| Method | When |
+|---|---|
+| `before_save` | the body passed every check, nothing is written yet |
+| `after_save` | the row is written, not yet committed |
+| `before_delete` / `after_delete` | around a delete or a soft delete |
+| `missing_on_bulk_delete` | a [bulk delete](#bulk_destroy-delete-many-rows-at-once) names rows the caller cannot reach |
+
+Everything happens in one **transaction**: all of it is saved, or none of it. If a hook
+returns an error, the row goes back to what it was.
+
+| On `ctx` | Gives |
+|---|---|
+| `old()` | the stored row before this write, locked; `None` on a create |
+| `get(Post::title)?` | the value this write stores; `None` when it leaves the column alone |
+| `set(Post::slug, "hi")?` | stores another value, also in a column the API hides; `before_save` only |
+| `tx()` | the transaction, for your own queries |
+| `links("methods")` | the keys sent for a [`many(writable)`](#many-to-many-links-in-the-body-manywritable) relation; `None` when not sent |
+| `key()` | the primary key; `None` on a create until the row is written |
+| `parts()`, `user_id()`, `is_superuser()` | the request and the signed-in user |
+| `after_commit(work)` | work for once the row is really saved, such as a mail |
+
+Good to know:
+
+- **What you set is checked again**: the field's rules, and whether the caller may link
+  that foreign key. Before the commit the row must still be one the caller may reach,
+  else the answer is a `403`.
+- `set` refuses a column that a filter backend sets, that holds a credential, that only
+  a superuser may change, the soft-delete column, a generated column and the key of a
+  stored row. That is a mistake in the hook, so it is a logged `500`.
+- An `ApiError` is sent as it is. A failed query is a `500`. If the database stops two
+  writes that wait for each other (a **deadlock**), the whole write runs once more, hooks
+  included; another lost conflict is a `503`.
+- A hook runs also when a `PATCH` changes nothing. A bulk create runs every
+  `before_save`, then writes the rows, then runs every `after_save`.
+- `after_commit` work is dropped when the write fails. The answer waits for it, and an
+  error in it is only logged. Inside an open `atomic` block it waits for that block.
+- **Use `ctx.tx()`, not a pool**, and make no slow network call in a hook: other requests
+  wait for the row you hold. All hooks of one write have 10 seconds together, then the
+  answer is a `503`. Change it with `.hook_timeout(Duration::from_secs(3))`.
+- Model signals (`post_save` and the others) do not fire for ViewSet writes; use a hook.
+- With hooks of another model, the router panics at startup.
+- `#[derive(ViewSet)]` has no hooks; use the builder.
+
+---
+
+## Find a row by another field, create by PUT, one row per user
+
+### `lookup_field`: a nice URL instead of a number
+
+By default the URL names a row by its primary key: `/api/pages/42`. A **lookup field**
+is another column that names the row, such as a slug (a short, URL-friendly name):
+
+```rust
+ViewSet::for_model(Page::SCHEMA, &["id", "slug", "title"])
+    .lookup_field("slug")
+    .tenant_router("/api/pages");
+```
+
+```text
+GET /api/pages/hello-world      200 {"id": 42, "slug": "hello-world", "title": "Hello"}
+GET /api/pages/Hello-World      404
+POST /api/pages {"slug": "news", "title": "News"}
+201  Location: /api/pages/news
+```
+
+- The field must be unique, not null, an integer, text or a UUID, and in the fields
+  the answers show. Otherwise the router panics at startup and says why.
+- The match is exact on every database: `Hello` does not find `hello`. (MySQL
+  usually ignores case; here it does not.) On MySQL, two slugs that differ only in
+  case still clash when you save them, as a `409`.
+- After the lookup, the request goes on with the primary key, so every other rule
+  works as before.
+
+### `upsert_on_put`: PUT creates a row that is not there
+
+An **upsert** is "update, or insert if missing". With `upsert_on_put()`, a `PUT` on a
+key that has no row creates it, at that key:
+
+```rust
+ViewSet::for_model(Page::SCHEMA, &["id", "slug", "title"])
+    .lookup_field("slug")
+    .upsert_on_put()
+    .tenant_router("/api/pages");
+```
+
+```text
+PUT /api/pages/about {"title": "About us"}     201  Location: /api/pages/about
+PUT /api/pages/about {"title": "About"}        200  (the row exists now: replaced)
+```
+
+- To create, the caller needs the **create** codename; to replace, the **update** one.
+  A caller with only one of them gets a `404` or a `403` for the other case.
+- The create follows the create's rules: its writable fields, its filter-backend pins,
+  its `add` hooks and its throttle.
+- If the body names another key than the URL, the answer is a `400`. A JSON body may
+  leave the key out: it comes from the URL.
+- The key must be one the client picks: a lookup field, or a primary key the database
+  does not number. With an auto-numbered key the router panics at startup.
+- Two `PUT`s for the same new key at the same time: one creates the row, the other
+  replaces it. Inside your own open `atomic` block, the second may get a `409` or `503`.
+- A caller who may create can learn that a key is taken, even by a row it cannot see:
+  it gets a `404` there instead of a new row. Every unique field tells this much.
+
+### `singleton`: one row per user, at a fixed URL
+
+Some data has one row per user, such as settings. A **singleton** route serves that
+row at the prefix itself, with no key in the URL. Your filter backend picks the row:
+
+```rust
+ViewSet::for_model(Settings::SCHEMA, &["theme", "language"])
+    .filter_backend(OwnedBy::new("user_id"))
+    .singleton()
+    .upsert_on_put()
+    .tenant_router("/api/me/settings");
+```
+
+```text
+GET   /api/me/settings                      404   (nothing saved yet)
+PUT   /api/me/settings {"theme": "dark"}    201
+PATCH /api/me/settings {"language": "fr"}  200
+GET   /api/me/settings                      200 {"theme": "dark", "language": "fr"}
+```
+
+- It mounts `GET`, `PUT` and `PATCH` only: no list, no `POST`, no `DELETE`.
+- It needs at least one filter backend, else the router panics at startup.
+- With `upsert_on_put()`, a `PUT` creates the row. A filter backend must then pin a
+  **unique** field (here `user_id`), so two first requests cannot make two rows. Without
+  such a pin the create is a logged `500`.
+- If the scope still finds two rows, the answer is a logged `500`: fix the backend.
+
+`#[derive(ViewSet)]` has none of these three; use the builder. They work the same on
+PostgreSQL, MySQL and SQLite, with `router` and `tenant_router`.
+
+---
+
+## Custom actions beyond CRUD
+
+An **action** is one more route on a ViewSet, next to the five. Think of a
+"publish" button: it is not a create or an update, but it works on one row.
+Your handler runs only after the framework did every check the five routes do.
+
+### `detail_action`: work on one row
+
+```rust
+use axum::http::Method;
+use rustango::api::viewset::{DetailCtx, HookError, RouteAction, ViewSet};
+
+ViewSet::for_model(Post::SCHEMA, &["id", "title", "published"])
+    .permissions_for_model::<Post>()
+    .detail_action(
+        RouteAction::new("publish", Method::POST).perms(["post.publish"]),
+        |mut ctx: DetailCtx<Post>| async move {
+            ctx.in_tx(|row, tx| Box::pin(async move {
+                row.published = true;
+                row.save_on(&mut *tx).await?;
+                Ok(())
+            }))
+            .await?;
+            Ok::<_, HookError>(axum::Json(serde_json::json!({"published": true})))
+        },
+    )
+    .tenant_router("/api/posts");
+```
+
+```text
+POST /api/posts/42/publish      200 {"published": true}
+POST /api/posts/99/publish      404   (no such row, or you cannot see it)
+```
+
+What happens before your handler runs:
+
+- The codenames are checked. A write action (not `GET`) with no `.perms(..)` does
+  not mount, unless the ViewSet has `allow_anonymous()`. A `GET` action needs the
+  retrieve codename too, unless you call `.public()`.
+- The row is found by its key, inside the queryset scopes and filter backends.
+- The object-permission hooks judge it: `view`, and for any method but `GET` also
+  `change`. `.object_action("publish")` asks the `publish` hook instead of `change`.
+- A hidden or missing row is a `404`; a row the hook refuses is a `403`.
+
+`DetailCtx` gives you `row()`, `key()`, `parts()`, `json::<T>()` for the body,
+`user_id()`, `is_superuser()` and `unscoped_pool()`. That last one is the plain
+database: no scope or hook applies there, and its name says so. `query_params()` reads
+the `?key=value` part, and `into_row()` gives you the row to keep.
+
+`ctx.in_tx(..)` opens a transaction, locks the row, checks it again (it may have
+changed since), and runs your code. `Ok` commits; an error rolls back. Return a
+`HookError`: `?` works on both `ApiError` and database errors.
+
+The options of a `RouteAction`:
+
+| Option | Default | What it does |
+|---|---|---|
+| `new(name, method)` | needed | the last part of the URL, and `GET`, `POST`, `PUT`, `PATCH` or `DELETE` |
+| `.perms([..])` | none | the caller needs **all** of these codenames |
+| `.perms_any([..])` | none | the caller needs **one** of these codenames |
+| `.public()` | off | a `GET` action that does not also need the list or retrieve codename; another method panics at startup |
+| `.object_action("publish")` | `change`; nothing for `GET` | the object-permission hook that judges the row; only on a `detail_action`. Your own hook name must be registered, else the router panics at startup; `view`, `add`, `change` and `delete` may have no hook |
+| `.throttle(ThrottleRule::new(5, 60))` | the ViewSet's `actions` rule | its own limit, here 5 calls in 60 seconds |
+| `.request::<T>()`, `.response::<T>()` | not described | the body shapes in the [OpenAPI document](openapi.md#your-own-actions-in-the-document); needs the `openapi` feature |
+
+### `list_action`: work on the list
+
+```rust
+ViewSet::for_model(Post::SCHEMA, &["id", "title"])
+    .permissions_for_model::<Post>()
+    .list_action(
+        RouteAction::new("count", Method::GET),
+        |ctx: ListCtx<Post>| async move {
+            let n = ctx.queryset().count(ctx.unscoped_pool()).await?;
+            Ok::<_, HookError>(axum::Json(n))
+        },
+    )
+    .tenant_router("/api/posts");
+```
+
+`ctx.queryset()` reaches only the rows the caller may list: scopes, filter
+backends, and the `view` hook up to `view_hook_scan_cap`.
+
+Good to know:
+
+- An action has the URL `<prefix>/<name>` (list) or `<prefix>/{pk}/<name>` (row).
+  A name is lowercase letters, digits, `_` and `-`. The names of the built-in routes
+  (`list`, `create`, `destroy`, ...) are taken. The same name may serve several methods;
+  each method then has its own codenames and its own throttle count.
+- A list action wins over a row with the same key in the URL. With `lookup_field("slug")`
+  and a list action `count`, `/api/posts/count` is the action, for every method. A post
+  whose slug is `count` is hidden behind it. Pick an action name that no slug uses.
+- `ctx.json::<T>()` answers a `400` when the body does not fit `T`.
+- With more rows than `view_hook_scan_cap`, a list action answers a `400`, as a list does.
+- A wrong setup (another model's handler, a taken name, a list action on a
+  singleton, a hook name nobody registered) stops the router at startup with the fix
+  in the message.
+
+### `nested_under`: rows under a parent row
+
+Comments belong to a post. **Nested** routes put that in the URL:
+`/api/posts/7/comments`. The `{post_id}` part names the parent.
+
+```rust
+use rustango::api::viewset::Nested;
+
+ViewSet::for_model(Comment::SCHEMA, &["id", "post", "body"])
+    .permissions_for_model::<Comment>()
+    .nested_under(Nested::new(Post::SCHEMA, "post").parent_filter(OwnedBy::new("author_id")))
+    .tenant_router("/api/posts/{post_id}/comments");
+```
+
+```text
+GET  /api/posts/7/comments              200  (only post 7's comments)
+GET  /api/posts/8/comments              404  (not your post: no comment is read)
+POST /api/posts/7/comments {"body": "Hi", "post": 8}   201  (saved under post 7)
+```
+
+- Every route checks the parent first, with one query: a missing or hidden post is
+  a `404`, and no comment query runs. This covers actions and bulk delete too.
+- The parent's own filters (like `OwnedBy`) live on its ViewSet, not on the model.
+  So say who sees a parent: `.parent_filter(..)`, or `.parent_unfiltered()` when its
+  scopes and hooks are enough. With neither, the router panics at startup.
+- A child ViewSet with codenames also needs the parent's `view` codename
+  (`post.view`). Change that with `.parent_perms([..])`.
+- A key that cannot be read, such as `/api/posts/abc/comments`, is a `400`.
+- The foreign key (`post`) is pinned: a body cannot move a comment to another post.
+- One level only. The prefix has exactly one `{..}` part.
+
+### `bulk_destroy`: delete many rows at once
+
+```rust
+ViewSet::for_model(Post::SCHEMA, &["id", "title"])
+    .permissions_for_model::<Post>()
+    .bulk_destroy(100)
+    .tenant_router("/api/posts");
+```
+
+```text
+DELETE /api/posts?id__in=1,2,3      204
+DELETE /api/posts  [1, 2, 3]        204   (keys in a JSON body, for long lists)
+DELETE /api/posts?id__in=1,999      404   (999 is missing: nothing is deleted)
+```
+
+- **All or nothing.** All rows are locked and judged first, then deleted in one
+  transaction. A missing or hidden key is a `404` and nothing is deleted.
+- A row you can see but may not delete (its `delete` hook says no) is a `403`, and
+  nothing is deleted.
+- To delete the rows that exist and skip the rest, say so in a
+  [hook](#run-your-own-code-when-a-row-is-saved-write_hooks). The default is
+  `OnMissing::Stop`, the `404` above:
+
+  ```rust
+  impl WriteHooks for PostHooks {
+      type Model = Post;
+
+      async fn missing_on_bulk_delete(
+          &self,
+          _ctx: &mut WriteCtx<'_, Post>,
+          _keys: &[SqlValue],
+      ) -> Result<OnMissing, HookError> {
+          Ok(OnMissing::Skip)
+      }
+  }
+  ```
+
+  ```text
+  DELETE /api/posts?id__in=1,999      200 {"deleted": [1], "missing": [999]}
+  ```
+- At most `max` keys (and never over 1 000); duplicates count once. Any other query
+  parameter, or an empty list, is a `400`. With a `lookup_field`, the keys are its
+  values: `?slug__in=a,b`. They match as in the URL: exactly, or in any case when the
+  field is `citext`.
+- You may name a parent and its child together. If the database deletes the child along
+  with the parent (`on_delete = "cascade"`), both count as deleted.
+- Each row spends one unit of the `destroy` throttle. More keys than the throttle
+  allows in one window is a `413`.
+- A row that other rows still point at is a `409`, and nothing is deleted.
+- The router panics at startup when `max` is 0 or over 1 000, or when the ViewSet has no
+  delete route (`read_only()`, `without(Destroy)` or `singleton()`).
+- It runs the same number of queries for 2 keys or 100, unless you have per-row
+  `before_delete` / `after_delete` hooks.
+
 For extra `WHERE` logic, `.filter_backend(…)` contributes predicates without a
-separate route.
+separate route. All of this is builder-only; `#[viewset(...)]` users switch to the
+builder for it. It works the same on PostgreSQL, MySQL and SQLite, with `router`
+and `tenant_router`.
 
 ### Scoping rows to the authenticated principal
 

@@ -336,8 +336,8 @@ you read a green result as coverage.
 | Variable | Suites | What they need |
 |---|---:|---|
 | *(none)* | 236 | Nothing — an in-memory or temp-file SQLite. Always run. |
-| `DATABASE_URL` | 262 | A reachable PostgreSQL server. |
-| `MYSQL_TEST_URL` | 195 | A reachable MySQL 8+ server. **Not** `DATABASE_URL`. |
+| `DATABASE_URL` | 269 | A reachable PostgreSQL server. |
+| `MYSQL_TEST_URL` | 202 | A reachable MySQL 8+ server. **Not** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 3 | A reachable Redis. |
 
 A suite reading two variables is counted under both, so the column does not sum
@@ -409,6 +409,15 @@ Also available: `assert_status` / `assert_status_in` / `assert_status_4xx` /
 `assert_redirect_chain`, `assert_cookie_not_set`, and `assert_messages`.
 
 To count queries, use `rustango::sql::query_counter` (`assert_num_queries`, `QueryCounter`): every query bumps it, so it lives in `sql`. `testkit::assertions::query_counter` re-exports it.
+
+`QueryCounter::transactions()` counts the transactions begun. A `BEGIN` is not a query, so `current()` does not show it. Like `current()`, it panics outside `QueryCounter::scope`:
+
+```rust
+QueryCounter::scope(async {
+    save_order(&pool).await;
+    assert_eq!(QueryCounter::transactions(), 1); // all of it in one transaction
+}).await;
+```
 
 ---
 
