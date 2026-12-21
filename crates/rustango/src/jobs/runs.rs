@@ -4,7 +4,8 @@
 //! It never changes a job's fate: when the history part of a write fails,
 //! the job's part runs again alone, at once.
 //!
-//! Raw SQL like the rest of `jobs/`: the job tables have no model.
+//! The table is a model; only the job's own change comes in as SQL, as the
+//! job tables have no model.
 
 use std::time::{Duration, Instant};
 
@@ -12,17 +13,21 @@ use chrono::{DateTime, Utc};
 
 use super::pg::{live_column_types, local_now, Columns, QueueFilter, TableShape};
 use super::{HistoryMode, JobError};
-use crate::core::SqlValue;
-use crate::sql::{BootIndex, DialectKind, ExecError, Pool};
+use crate::core::{
+    Column as _, DeleteQuery, FieldSchema, FieldType, Filter, InsertQuery, Model as _, ModelSchema,
+    Op, OrderClause, SelectQuery, SqlValue, WhereExpr,
+};
+use crate::sql::{Auto, CounterPool as _, DialectKind, ExecError, Pool};
+use crate::Model;
 
 /// The history's table.
-pub(crate) const RUNS: &str = "rustango_job_runs";
+pub(crate) const RUNS: &str = RunRow::SCHEMA.table;
 
 /// The most of an error the history keeps; the full text stays with the job.
 const ERROR_MAX_BYTES: usize = 4096;
 /// Characters of the source and the worker id: MySQL's column widths.
 const SOURCE_MAX_CHARS: usize = 200;
-const WORKER_MAX_CHARS: usize = 255;
+const TEXT_MAX_CHARS: usize = 255;
 
 // ------------------------------------------------------------------ settings
 
@@ -152,90 +157,81 @@ impl RunOutcome {
 
 // ------------------------------------------------------------------ table
 
-/// By outcome and end for the clean-up and the summary; by job for its page.
-const RUNS_INDEXES: &[BootIndex] = &[
-    BootIndex {
-        name: "rustango_job_runs_done_idx",
-        columns: &["outcome", "finished_at"],
-        unique: false,
-        partial: None,
-    },
-    BootIndex {
-        name: "rustango_job_runs_job_idx",
-        columns: &["job_id"],
-        unique: false,
-        partial: None,
-    },
-];
+/// One row of the history. Indexed by outcome and end for the clean-up and
+/// the summary, by job for its page.
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "rustango_job_runs",
+    app = "jobs",
+    access = "never",
+    managed = false,
+    index("outcome, finished_at", name = "rustango_job_runs_done_idx"),
+    index("job_id", name = "rustango_job_runs_job_idx")
+)]
+pub struct RunRow {
+    #[rustango(primary_key)]
+    id: Auto<i64>,
+    #[rustango(verbose_name = "Job", help_text = "The job's row id.")]
+    job_id: i64,
+    #[rustango(
+        verbose_name = "Job created at",
+        help_text = "When the job was queued."
+    )]
+    job_created_at: Option<DateTime<Utc>>,
+    #[rustango(verbose_name = "Attempt", help_text = "Which try it was, from 1.")]
+    attempt: i32,
+    #[rustango(max_length = 255)]
+    #[rustango(verbose_name = "Name", help_text = "The job type.")]
+    name: String,
+    #[rustango(max_length = 255)]
+    #[rustango(
+        verbose_name = "Queue",
+        help_text = "The named queue; empty for the default."
+    )]
+    queue_name: Option<String>,
+    #[rustango(max_length = 200)]
+    #[rustango(verbose_name = "Source", help_text = "Who queued the job.")]
+    source: Option<String>,
+    #[rustango(max_length = 16)]
+    #[rustango(
+        verbose_name = "Outcome",
+        help_text = "`ok`, `retry`, `failed` or `lost`."
+    )]
+    outcome: String,
+    #[rustango(
+        verbose_name = "Due at",
+        help_text = "The earliest time it could start."
+    )]
+    due_at: Option<DateTime<Utc>>,
+    #[rustango(verbose_name = "Started at", help_text = "When a worker took it.")]
+    started_at: DateTime<Utc>,
+    #[rustango(verbose_name = "Finished at", help_text = "When it came back.")]
+    finished_at: DateTime<Utc>,
+    #[rustango(
+        verbose_name = "Duration",
+        help_text = "Microseconds the job's code worked."
+    )]
+    duration_us: i64,
+    #[rustango(
+        verbose_name = "Error",
+        help_text = "Why it did not end well, cut at 4 KB."
+    )]
+    error: Option<String>,
+    #[rustango(max_length = 255)]
+    #[rustango(verbose_name = "Worker", help_text = "The worker that ran it.")]
+    worker: String,
+}
 
-/// `rustango_job_runs` on `kind`'s backend. Names compare byte for byte on
+/// The table as [`ensure_runs_table`] creates it. Names compare by case on
 /// MySQL too, as handlers are looked up.
-fn runs_table_sql(kind: DialectKind) -> &'static str {
-    match kind {
-        DialectKind::Postgres => {
-            "\
-CREATE TABLE IF NOT EXISTS rustango_job_runs (
-    id             BIGSERIAL   PRIMARY KEY,
-    job_id         BIGINT      NOT NULL,
-    job_created_at TIMESTAMPTZ,
-    attempt        INTEGER     NOT NULL,
-    name           TEXT        NOT NULL,
-    queue_name     TEXT,
-    source         TEXT,
-    outcome        TEXT        NOT NULL,
-    due_at         TIMESTAMPTZ,
-    started_at     TIMESTAMPTZ NOT NULL,
-    finished_at    TIMESTAMPTZ NOT NULL,
-    duration_us    BIGINT      NOT NULL,
-    error          TEXT,
-    worker         TEXT        NOT NULL
-)"
-        }
-        DialectKind::Mysql => {
-            "\
-CREATE TABLE IF NOT EXISTS `rustango_job_runs` (
-    `id`             BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    `job_id`         BIGINT       NOT NULL,
-    `job_created_at` DATETIME(6),
-    `attempt`        INT          NOT NULL,
-    `name`           VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
-    `queue_name`     VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
-    `source`         VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
-    `outcome`        VARCHAR(16)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
-    `due_at`         DATETIME(6),
-    `started_at`     DATETIME(6)  NOT NULL,
-    `finished_at`    DATETIME(6)  NOT NULL,
-    `duration_us`    BIGINT       NOT NULL,
-    `error`          TEXT         CHARACTER SET utf8mb4,
-    `worker`         VARCHAR(255) CHARACTER SET utf8mb4 NOT NULL
-)"
-        }
-        DialectKind::Sqlite => {
-            "\
-CREATE TABLE IF NOT EXISTS rustango_job_runs (
-    id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    job_id         INTEGER NOT NULL,
-    job_created_at TEXT,
-    attempt        INTEGER NOT NULL,
-    name           TEXT    NOT NULL,
-    queue_name     TEXT,
-    source         TEXT,
-    outcome        TEXT    NOT NULL,
-    due_at         TEXT,
-    started_at     TEXT    NOT NULL,
-    finished_at    TEXT    NOT NULL,
-    duration_us    INTEGER NOT NULL,
-    error          TEXT,
-    worker         TEXT    NOT NULL
-)"
-        }
-    }
+fn bootstrap_snapshot() -> crate::migrate::SchemaSnapshot {
+    crate::migrate::SchemaSnapshot::from_models_forced(&[RunRow::SCHEMA])
+        .case_sensitive(RUNS, &["name", "queue_name", "source", "outcome"])
 }
 
 /// `rustango_job_runs` and its indexes.
 pub(super) async fn ensure_runs_table(pool: &Pool) -> Result<(), ExecError> {
-    crate::sql::run_ddl_idempotent(runs_table_sql(pool.dialect().kind()), pool).await?;
-    crate::sql::ensure_indexes(pool, RUNS, RUNS_INDEXES).await
+    Ok(crate::migrate::apply_idempotent(pool, &bootstrap_snapshot()).await?)
 }
 
 // Made with the other job tables, so switching the history on needs no migration.
@@ -244,10 +240,7 @@ inventory::submit! {
         table: RUNS,
         holder: crate::migrate::ensure::BootstrapHolder::Tenant,
         ensure: |pool| Box::pin(ensure_runs_table(pool)),
-        ddl: |d| {
-            let table = runs_table_sql(d.kind()).to_owned();
-            Ok(super::pg::preview(table, RUNS, RUNS_INDEXES, d))
-        },
+        ddl: |d| crate::migrate::ensure::idempotent_ddl(&bootstrap_snapshot(), d),
     }
 }
 
@@ -313,61 +306,36 @@ fn clip_chars(text: &str, max: usize) -> String {
 }
 
 impl EndedRun {
-    /// `(columns, values)` of its insert, bound from placeholder `first` on.
-    /// A NULL is written out: PostgreSQL cannot type one bound as text.
-    fn insert_parts(
-        &self,
-        d: &dyn crate::sql::Dialect,
-        first: usize,
-    ) -> (String, String, Vec<SqlValue>) {
+    /// The insert of its row.
+    fn insert(&self) -> InsertQuery {
         let run = &self.run;
-        let text = |s: &Option<String>| s.clone().map(SqlValue::String);
-        let cells: [(&str, Option<SqlValue>); 13] = [
-            ("job_id", Some(SqlValue::I64(run.job_id))),
-            ("job_created_at", run.job_created_at.map(SqlValue::DateTime)),
-            ("attempt", Some(SqlValue::I32(run.attempt))),
-            ("name", Some(SqlValue::String(run.name.clone()))),
-            ("queue_name", text(&run.queue)),
-            (
-                "source",
-                text(
-                    &run.source
-                        .as_deref()
-                        .map(|s| clip_chars(s, SOURCE_MAX_CHARS)),
-                ),
-            ),
+        let at = |t: DateTime<Utc>| SqlValue::DateTime(t);
+        let text = |s: &str, max| SqlValue::String(clip_chars(s, max));
+        let or_null = |v: Option<SqlValue>| v.unwrap_or(SqlValue::Null);
+        let took = i64::try_from(self.took.as_micros()).unwrap_or(i64::MAX);
+        let queue = run.queue.as_deref().map(|q| text(q, TEXT_MAX_CHARS));
+        let source = run.source.as_deref().map(|s| text(s, SOURCE_MAX_CHARS));
+        let (columns, values) = [
+            ("job_id", SqlValue::I64(run.job_id)),
+            ("job_created_at", or_null(run.job_created_at.map(at))),
+            ("attempt", SqlValue::I32(run.attempt)),
+            ("name", text(&run.name, TEXT_MAX_CHARS)),
+            ("queue_name", or_null(queue)),
+            ("source", or_null(source)),
             (
                 "outcome",
-                Some(SqlValue::String(self.outcome.as_str().to_owned())),
+                SqlValue::String(self.outcome.as_str().to_owned()),
             ),
-            ("due_at", run.due_at.map(SqlValue::DateTime)),
-            ("started_at", Some(SqlValue::DateTime(run.started_at))),
-            ("finished_at", Some(SqlValue::DateTime(self.finished_at))),
-            (
-                "duration_us",
-                Some(SqlValue::I64(
-                    i64::try_from(self.took.as_micros()).unwrap_or(i64::MAX),
-                )),
-            ),
-            ("error", text(&self.error)),
-            (
-                "worker",
-                Some(SqlValue::String(clip_chars(&run.worker, WORKER_MAX_CHARS))),
-            ),
-        ];
-        let mut binds = Vec::with_capacity(cells.len());
-        let (mut cols, mut vals) = (Vec::new(), Vec::new());
-        for (col, value) in cells {
-            cols.push(col);
-            vals.push(match value {
-                Some(v) => {
-                    binds.push(v);
-                    d.placeholder(first + binds.len() - 1)
-                }
-                None => "NULL".to_owned(),
-            });
-        }
-        (cols.join(", "), vals.join(", "), binds)
+            ("due_at", or_null(run.due_at.map(at))),
+            ("started_at", at(run.started_at)),
+            ("finished_at", at(self.finished_at)),
+            ("duration_us", SqlValue::I64(took)),
+            ("error", or_null(self.error.clone().map(SqlValue::String))),
+            ("worker", text(&run.worker, TEXT_MAX_CHARS)),
+        ]
+        .into_iter()
+        .unzip();
+        InsertQuery::new(RunRow::SCHEMA, columns, values)
     }
 }
 
@@ -448,20 +416,20 @@ async fn with_history(pool: &Pool, change: &[Change], row: &EndedRun) -> Result<
     match change {
         // One round trip: the row comes only from a change that met the job.
         // An open block needs the savepoint of the other branch.
-        [one] if d.kind() == DialectKind::Postgres && !crate::sql::in_atomic(pool) => {
-            let (cols, vals, more) = row.insert_parts(d, one.binds.len() + 1);
+        [one] if d.supports_dml_in_cte() && !crate::sql::in_atomic(pool) => {
             // The server may run it after this client gave up: the attempt
             // keeps it off a later run of the same job on the same worker.
-            let sql = format!(
-                "WITH ended AS ({} AND attempt = {} RETURNING 1) \
-                 INSERT INTO {RUNS} ({cols}) SELECT {vals} FROM ended",
-                one.sql, row.run.attempt
-            );
-            let mut binds = one.binds.clone();
-            binds.extend(more);
+            let gate = format!("{} AND attempt = {}", one.sql, row.run.attempt);
+            let write =
+                crate::sql::compile_insert_if_changed(d, (&gate, one.binds.clone()), row.insert())
+                    .map_err(|e| Failed::History {
+                        blocked: false,
+                        error: e.to_string(),
+                    })?;
             // Not on the history's time. Dropped part way, it is discarded.
             let mut conn = pool.acquire().await.map_err(Failed::Job)?;
-            let write = crate::sql::raw_execute_on(&sql, binds, &mut conn);
+            let (sql, binds) = write.into_parts();
+            let write = crate::sql::write_on(&mut conn, &sql, binds);
             match tokio::time::timeout(HISTORY_LIMIT, write).await {
                 Ok(Ok(changed)) => Ok(changed > 0),
                 Ok(Err(e)) => Err(Failed::History {
@@ -496,33 +464,15 @@ async fn in_one_transaction(
     change: &[Change],
     row: Option<&EndedRun>,
 ) -> Result<bool, (ExecError, bool)> {
-    let d = pool.dialect();
-    let kind = d.kind();
+    let on_postgres = pool.dialect().kind() == DialectKind::Postgres;
     let change = change.to_vec();
     let insert = row.map(|row| {
-        let (cols, vals, binds) = row.insert_parts(d, 1);
-        // MariaDB ignores `SET_VAR` and takes `SET STATEMENT` instead.
-        let (maria, hint) = match kind {
-            DialectKind::Mysql => {
-                let secs = HISTORY_LIMIT.as_secs();
-                let mut maria = String::new();
-                crate::sql::mysql::ByServer {
-                    mysql: "",
-                    mariadb: &format!(
-                        "SET STATEMENT lock_wait_timeout={secs}, innodb_lock_wait_timeout={secs} FOR"
-                    ),
-                }
-                .write(&mut maria);
-                maria.push(' ');
-                (
-                    maria,
-                    format!("/*+ SET_VAR(lock_wait_timeout={secs}) SET_VAR(innodb_lock_wait_timeout={secs}) */ "),
-                )
-            }
-            DialectKind::Postgres | DialectKind::Sqlite => (String::new(), String::new()),
-        };
-        let sql = format!("{maria}INSERT {hint}INTO {RUNS} ({cols}) VALUES ({vals})");
-        Change { sql, binds }
+        let insert = row.insert();
+        if on_postgres {
+            insert // the table's lock, taken first, bounds the wait
+        } else {
+            insert.lock_wait(HISTORY_LIMIT)
+        }
     });
     let in_history = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let at = std::sync::Arc::clone(&in_history);
@@ -531,10 +481,9 @@ async fn in_one_transaction(
             let history = |on| at.store(on, std::sync::atomic::Ordering::Relaxed);
             let mut tx = tx.lock().await?;
             // Before the change locks the job's row; the insert then never waits.
-            if insert.is_some() && kind == DialectKind::Postgres {
+            if insert.is_some() && on_postgres {
                 history(true);
-                let lock = format!("LOCK TABLE {RUNS} IN ROW EXCLUSIVE MODE NOWAIT");
-                crate::sql::raw_execute_tx(&lock, Vec::new(), &mut tx).await?;
+                crate::sql::lock_for_insert_tx(RunRow::SCHEMA, &mut tx).await?;
                 history(false);
             }
             for (n, one) in change.into_iter().enumerate() {
@@ -549,7 +498,7 @@ async fn in_one_transaction(
             }
             if let Some(insert) = insert {
                 history(true);
-                crate::sql::raw_execute_tx(&insert.sql, insert.binds, &mut tx).await?;
+                crate::sql::insert_tx(&insert, &mut tx).await?;
                 history(false);
             }
             Ok(true)
@@ -565,26 +514,16 @@ async fn in_one_transaction(
 /// Whether `row` is in the history: then the run ended with it, and the
 /// change that found no job came second. A read that fails counts as no.
 async fn is_written(pool: &Pool, row: &EndedRun) -> bool {
-    let d = pool.dialect();
     let run = &row.run;
-    let sql = format!(
-        "SELECT COUNT(*) FROM {RUNS} WHERE job_id = {} AND attempt = {} AND worker = {} \
-         AND outcome = '{}' AND started_at = {}",
-        d.placeholder(1),
-        d.placeholder(2),
-        d.placeholder(3),
-        row.outcome.as_str(),
-        d.placeholder(4),
-    );
-    let binds = vec![
-        SqlValue::I64(run.job_id),
-        SqlValue::I32(run.attempt),
-        SqlValue::String(clip_chars(&run.worker, WORKER_MAX_CHARS)),
-        SqlValue::DateTime(run.started_at),
-    ];
-    let read = crate::sql::raw_query_pool::<(i64,)>(&sql, binds, pool);
+    let read = RunRow::objects()
+        .where_(RunRow::job_id.eq(run.job_id))
+        .where_(RunRow::attempt.eq(run.attempt))
+        .where_(RunRow::worker.eq(clip_chars(&run.worker, TEXT_MAX_CHARS)))
+        .where_(RunRow::outcome.eq(row.outcome.as_str().to_owned()))
+        .where_(RunRow::started_at.eq(run.started_at))
+        .count(pool);
     let found = tokio::time::timeout(HISTORY_LIMIT, read).await;
-    matches!(found, Ok(Ok(rows)) if rows.first().is_some_and(|r| r.0 > 0))
+    matches!(found, Ok(Ok(n)) if n > 0)
 }
 
 // ------------------------------------------------------------------ claims
@@ -734,11 +673,68 @@ const PAUSE: Duration = Duration::from_millis(20);
 
 /// The table and rows one clean-up looks at.
 struct Old<'a> {
-    table: &'static str,
+    model: &'static ModelSchema,
     /// The indexed time a row's age counts from.
     at: &'static str,
     outcome: Option<RunOutcome>,
     queue: QueueFilter<'a>,
+}
+
+/// What a clean-up reads of `rustango_jobs_failed`, which has no model.
+static DEAD_JOBS: ModelSchema = {
+    const ID: FieldSchema = {
+        let mut id = FieldSchema::new("id", "id", FieldType::I64);
+        id.primary_key = true;
+        id
+    };
+    const QUEUE: FieldSchema = {
+        let mut queue = FieldSchema::new("queue_name", "queue_name", FieldType::String);
+        queue.nullable = true;
+        queue
+    };
+    let mut dead = ModelSchema::new("DeadJob", "rustango_jobs_failed");
+    dead.fields = &[
+        ID,
+        FieldSchema::new("failed_at", "failed_at", FieldType::DateTime),
+        QUEUE,
+    ];
+    dead
+};
+
+impl Old<'_> {
+    /// The next rows to delete, oldest first, from `from` on.
+    fn next(&self, cutoff: DateTime<Utc>, from: Option<DateTime<Utc>>) -> SelectQuery {
+        let filter = |column, op, value| WhereExpr::from(Filter::new(column, op, value));
+        let mut all = vec![filter(self.at, Op::Lte, SqlValue::DateTime(cutoff))];
+        if let Some(outcome) = self.outcome {
+            let name = SqlValue::String(outcome.as_str().to_owned());
+            all.push(filter("outcome", Op::Eq, name));
+        }
+        // Not again over rows another queue keeps longer.
+        if let Some(from) = from {
+            all.push(filter(self.at, Op::Gte, SqlValue::DateTime(from)));
+        }
+        match self.queue {
+            QueueFilter::All => {}
+            QueueFilter::Unnamed => {
+                all.push(filter("queue_name", Op::IsNull, SqlValue::Bool(true)));
+            }
+            QueueFilter::Named(name) => {
+                let name = SqlValue::String(name.to_owned());
+                all.push(filter("queue_name", Op::Eq, name));
+            }
+        }
+        let mut next = SelectQuery::new(self.model)
+            .where_clause(WhereExpr::And(all))
+            .projection(vec!["id", self.at]);
+        next.order_by = vec![OrderClause {
+            column: self.at,
+            desc: false,
+        }
+        .into()];
+        next.limit = Some(BATCH as i64);
+        next
+    }
 }
 
 /// What a clean-up did.
@@ -755,8 +751,8 @@ fn cutoff_of(keep: Duration) -> Option<DateTime<Utc>> {
     local_now().checked_sub_signed(age)
 }
 
-/// Delete the rows of `table`, a crate's own table with an `id` and an index
-/// on `at`, that are as old as `cutoff` or older; `true` when `limit` ended it
+/// Delete the rows of `model`, a crate's own with an `id` and an index on
+/// `at`, that are as old as `cutoff` or older; `true` when `limit` ended it
 /// first. For crates that keep records beside the job tables.
 ///
 /// # Errors
@@ -764,14 +760,14 @@ fn cutoff_of(keep: Duration) -> Option<DateTime<Utc>> {
 #[doc(hidden)]
 pub async fn delete_older(
     pool: &Pool,
-    table: &'static str,
+    model: &'static ModelSchema,
     at: &'static str,
     cutoff: DateTime<Utc>,
     limit: Duration,
 ) -> Result<bool, JobError> {
-    super::pg::own_table(pool, table).await?;
+    super::pg::own_table(pool, model.table).await?;
     let old = Old {
-        table,
+        model,
         at,
         outcome: None,
         queue: QueueFilter::All,
@@ -794,28 +790,10 @@ async fn purge(
     let Some(cutoff) = cutoff else {
         return Ok(done);
     };
-    let d = pool.dialect();
-    let (table, at) = (old.table, old.at);
     let mut from: Option<DateTime<Utc>> = None;
     loop {
-        let mut binds = vec![SqlValue::DateTime(cutoff)];
-        let mut sql = format!(
-            "SELECT id, {at} FROM {table} WHERE {at} <= {}",
-            d.placeholder(1)
-        );
-        if let Some(outcome) = old.outcome {
-            binds.push(SqlValue::String(outcome.as_str().to_owned()));
-            sql.push_str(&format!(" AND outcome = {}", d.placeholder(binds.len())));
-        }
-        // Not again over rows another queue keeps longer.
-        if let Some(from) = from {
-            binds.push(SqlValue::DateTime(from));
-            sql.push_str(&format!(" AND {at} >= {}", d.placeholder(binds.len())));
-        }
-        sql.push_str(&old.queue.and(&d.placeholder(binds.len() + 1)));
-        binds.extend(old.queue.name().map(|n| SqlValue::String(n.to_owned())));
-        sql.push_str(&format!(" ORDER BY {at} LIMIT {BATCH}"));
-        let rows: Vec<(i64, DateTime<Utc>)> = crate::sql::raw_query_pool(&sql, binds, pool).await?;
+        let next = old.next(cutoff, from);
+        let rows: Vec<(i64, DateTime<Utc>)> = crate::sql::select_rows_pool(&next, pool).await?;
         let Some(last) = rows.last() else {
             return Ok(done);
         };
@@ -823,12 +801,9 @@ async fn purge(
         let mut ids: Vec<i64> = rows.iter().map(|r| r.0).collect();
         // One lock order, so two processes cleaning up at once never deadlock.
         ids.sort_unstable();
-        let sql = format!(
-            "DELETE FROM {table} WHERE id IN ({})",
-            super::pg::id_marks(d, ids.len())
-        );
-        let binds = ids.iter().copied().map(SqlValue::I64).collect();
-        done.deleted += crate::sql::raw_execute_pool(&sql, binds, pool).await?;
+        let ids = ids.into_iter().map(SqlValue::I64).collect();
+        let delete = DeleteQuery::by_pk_in(old.model, "id", ids);
+        done.deleted += crate::sql::delete_pool(&delete, pool).await?;
         if rows.len() < BATCH {
             return Ok(done);
         }
@@ -848,7 +823,7 @@ pub(super) async fn purge_dead(
     until: Option<Instant>,
 ) -> Result<Swept, ExecError> {
     let old = Old {
-        table: "rustango_jobs_failed",
+        model: &DEAD_JOBS,
         at: "failed_at",
         outcome: None,
         queue,
@@ -866,7 +841,7 @@ pub(super) async fn purge_history(
     let mut done = Swept::default();
     for outcome in RunOutcome::ALL {
         let old = Old {
-            table: RUNS,
+            model: RunRow::SCHEMA,
             at: "finished_at",
             outcome: Some(outcome),
             queue,
@@ -995,5 +970,85 @@ pub(super) async fn clean_loop(
             .sweep(&pool, &shape, &[queue.as_deref()], pace.limit)
             .await;
         wait = super::pg::jitter(turns.after(clean, &pace));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ended() -> EndedRun {
+        let at = DateTime::from_timestamp(1_700_000_000, 0).expect("a time");
+        let run = OpenRun {
+            job_id: 7,
+            job_created_at: None,
+            attempt: 2,
+            name: "n".repeat(300),
+            queue: None,
+            source: Some("s".repeat(300)),
+            due_at: Some(at),
+            started_at: at,
+            worker: "w".repeat(300),
+        };
+        run.ended(RunOutcome::Failed, at, Duration::from_micros(5), Some("no"))
+    }
+
+    fn table(d: &dyn crate::sql::Dialect) -> Vec<String> {
+        crate::migrate::ensure::idempotent_ddl(&bootstrap_snapshot(), d).expect("renders")
+    }
+
+    /// A text longer than its column is cut, so no row is refused for it.
+    #[test]
+    fn a_row_always_fits_its_columns() {
+        ended().insert().validate().expect("fits");
+    }
+
+    #[cfg(feature = "mysql")]
+    #[test]
+    fn mysql_names_compare_by_case_and_can_be_indexed() {
+        let ddl = table(&crate::sql::MySql);
+        for (column, size) in [
+            ("name", 255),
+            ("queue_name", 255),
+            ("source", 200),
+            ("outcome", 16),
+        ] {
+            let typed = format!(
+                "`{column}` {}",
+                crate::sql::Dialect::cs_text_type(&crate::sql::MySql, size)
+            );
+            assert!(ddl[0].contains(&typed), "{typed}: {}", ddl[0]);
+        }
+        assert_eq!(ddl.len(), 3, "the table and two indexes: {ddl:#?}");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn sqlite_stores_text_and_integers() {
+        let ddl = table(&crate::sql::Sqlite);
+        assert!(!ddl[0].contains("VARCHAR"), "{}", ddl[0]);
+    }
+
+    /// The change and its row are one statement, the change's binds first.
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn postgres_ends_a_run_in_one_statement() {
+        let change = "DELETE FROM rustango_jobs WHERE id = $1";
+        let gate = (change, vec![SqlValue::I64(7)]);
+        let insert = ended().insert();
+        let columns = insert.columns.len();
+        let stmt = crate::sql::compile_insert_if_changed(&crate::sql::Postgres, gate, insert)
+            .expect("compiles");
+        assert_eq!(stmt.params().len(), columns + 1);
+        let sql = &stmt.sql;
+        assert!(
+            sql.starts_with(
+                "WITH \"_rustango_gate\" AS (DELETE FROM rustango_jobs WHERE id = $1 RETURNING 1) \
+                 INSERT INTO \"rustango_job_runs\" (\"job_id\", "
+            ),
+            "{sql}"
+        );
+        assert!(sql.contains(") SELECT $2, $3::TIMESTAMPTZ, $4, "), "{sql}");
+        assert!(sql.ends_with(" FROM \"_rustango_gate\""), "{sql}");
     }
 }

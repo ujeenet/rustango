@@ -182,8 +182,7 @@ async fn fire(
 
 /// Delete the runs handled at `cutoff` or before; `true` when some are left.
 pub(crate) async fn delete_runs(pool: &Pool, cutoff: DateTime<Utc>) -> Result<bool, Error> {
-    let table = ScheduleRun::SCHEMA.table;
-    rustango::jobs::delete_older(pool, table, "queued_at", cutoff, CLEAN_UP)
+    rustango::jobs::delete_older(pool, ScheduleRun::SCHEMA, "queued_at", cutoff, CLEAN_UP)
         .await
         .map_err(|e| Error::Store(store(e)))
 }

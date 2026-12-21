@@ -888,6 +888,7 @@ pub(crate) fn snapshot(c: &ColumnDef) -> FieldSnapshot {
         auto: c.auto,
         unique: false,
         case_insensitive: c.case_insensitive,
+        case_sensitive: false,
         generated_as: c.generated_as.clone(),
         db_comment: c.comment.clone(),
         fk: None,
