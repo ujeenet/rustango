@@ -76,6 +76,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- On a narrow screen the last row of the admin Details card no longer shows a short stray line under its label.
 - On a narrow screen the first value of an admin list row lines up with the others, and a list without checkboxes keeps no empty gap on the left.
 - Admin forms are no longer 8 px wider than the window on a desktop: the save bar ends where the page does.
 - The admin sidebar shows a model's `verbose_name_plural`, else its `verbose_name`, as the home page does. Before, it showed the Rust struct name.

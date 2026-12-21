@@ -171,3 +171,38 @@ async fn pending_count_decreases_as_workers_run() {
         "all three jobs should have run"
     );
 }
+
+/// `docs/jobs.md`, "Where does my job stand?": an id kept as text finds its job.
+#[tokio::test]
+async fn a_stored_job_id_tells_where_the_job_stands() {
+    use rustango::jobs::{DatabaseJobQueue, Dispatch, JobId, JobState};
+
+    async fn text(pool: &Pool, stored: &str) -> String {
+        let id = JobId::from(stored.to_owned());
+        let states = DatabaseJobQueue::states(pool, &[id.clone()])
+            .await
+            .expect("states");
+        match states.get(&id) {
+            Some(JobState::Waiting { attempts: 0, .. }) => "In the queue.".to_owned(),
+            Some(JobState::Waiting { attempts, .. }) => {
+                format!("Failed {attempts} times, will try again.")
+            }
+            Some(JobState::Running) => "Running.".to_owned(),
+            Some(JobState::Failed { .. }) => "It failed and will not run again.".to_owned(),
+            _ => "Finished or cancelled.".to_owned(),
+        }
+    }
+
+    let pool = sqlite_pool().await;
+    let queue = DatabaseJobQueue::with_workers(pool.clone(), 1);
+    queue.register::<SqlitePendingInc>().await;
+    let queued = queue
+        .enqueue(&SqlitePendingInc, Dispatch::now())
+        .await
+        .expect("enqueue");
+    let stored = queued.id().as_str().to_owned();
+    assert_eq!(text(&pool, &stored).await, "In the queue.");
+
+    assert!(queue.cancel(queued.id()).await.expect("cancel"));
+    assert_eq!(text(&pool, &stored).await, "Finished or cancelled.");
+}
