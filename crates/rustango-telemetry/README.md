@@ -7,6 +7,7 @@ goes. This crate sends traces, metrics and, if you want, logs to any collector t
 - Four metrics: how many requests, how long, how many are open, how big
 - Traces that go on into the services you call, and join those of callers you trust
 - Private by default: no error texts, no log lines, no real paths, no queries
+- Any number of pods or processes under one service name: each has an id of its own
 - A dead collector never slows a request, and holds up a stop for three seconds at most
 - The tenant on each request span, in an app with tenants
 

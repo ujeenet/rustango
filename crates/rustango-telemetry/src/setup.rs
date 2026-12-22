@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use ipnet::IpNet;
 use opentelemetry::trace::TracerProvider as _;
+use opentelemetry::KeyValue;
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::metrics::SdkMeterProvider;
@@ -20,6 +21,7 @@ use tracing_subscriber::{EnvFilter, Layer as _};
 use crate::console;
 use crate::export;
 use crate::layer::{self, Rules};
+use crate::resource;
 use crate::target::{self, Plan, Signal};
 use crate::Error;
 
@@ -35,6 +37,7 @@ pub struct Setup {
     trusted: Vec<String>,
     spans: Option<String>,
     span_events: bool,
+    resource: Vec<KeyValue>,
 }
 
 impl Setup {
@@ -84,6 +87,23 @@ impl Setup {
         self
     }
 
+    /// Facts about this app that go with everything it sends, such as
+    /// `("deployment.environment.name", "staging")`. They win over the
+    /// `OTEL_*` variables and over what the crate finds out by itself.
+    ///
+    /// Leave `service.instance.id` out, or give each running process its own.
+    pub fn resource<I, K, V>(mut self, facts: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        let facts = facts.into_iter();
+        self.resource
+            .extend(facts.map(|(k, v)| KeyValue::new(k.into(), v.into())));
+        self
+    }
+
     /// Set up the logs and the export. Call it once, before anything else logs.
     ///
     /// # Errors
@@ -124,14 +144,15 @@ impl Setup {
             reason: e.to_string(),
         })?;
         let events = self.span_events;
-        let resource = Resource::builder().build();
+        let (resource, shared_id) = resource::resource(self.resource);
         let senders = Senders::build(&plans, events, &resource)?;
 
         let mut console = console::layers(&settings.logging);
         if let Some(traces) = &senders.traces {
             // Whatever the filter says: rustango's own spans name operators and
             // double the request span.
-            let ours = filter_fn(move |m| (m.is_span() || events) && !is_rustangos(m));
+            let ours =
+                filter_fn(move |m| (m.is_span() || events) && !is_rustangos(m) && !holds_sql(m));
             console.layers.push(
                 tracing_opentelemetry::layer()
                     .with_threads(false)
@@ -149,7 +170,7 @@ impl Setup {
             let level = console::level(&settings.logging);
             console.layers.push(
                 OpenTelemetryTracingBridge::new(logs)
-                    .with_filter(level.and(filter_fn(|m| !is_the_exports(m))))
+                    .with_filter(level.and(filter_fn(|m| !is_the_exports(m) && !holds_sql(m))))
                     .boxed(),
             );
         }
@@ -166,7 +187,7 @@ impl Setup {
             opentelemetry::global::set_meter_provider(metrics.clone());
         }
         layer::set_up(rules);
-        for warning in &console.warnings {
+        for warning in console.warnings.iter().chain(&shared_id) {
             tracing::warn!(target: "rustango_telemetry", "{warning}");
         }
         plans.announce(&resource);
@@ -187,12 +208,11 @@ struct Plans {
 impl Plans {
     /// The one line that says what is sent, where to, and why not.
     fn announce(&self, resource: &Resource) {
-        let service = resource
-            .get(&"service.name".into())
-            .map_or_else(String::new, |v| v.to_string());
+        let service = resource::text(resource, "service.name");
+        let instance = resource::text(resource, "service.instance.id");
         tracing::info!(
             target: "rustango_telemetry",
-            service, traces = %self.traces, metrics = %self.metrics, logs = %self.logs,
+            service, instance, traces = %self.traces, metrics = %self.metrics, logs = %self.logs,
             "telemetry export"
         );
         let grpc = [&self.traces, &self.metrics, &self.logs]
@@ -251,6 +271,11 @@ fn network(raw: &str) -> Result<IpNet, Error> {
 
 fn is_rustangos(meta: &Metadata<'_>) -> bool {
     meta.target() == "rustango" || meta.target().starts_with("rustango::")
+}
+
+/// sqlx's line for each query, and for a slow one at `warn`: it quotes the SQL.
+fn holds_sql(meta: &Metadata<'_>) -> bool {
+    meta.target() == "sqlx::query"
 }
 
 /// Lines written while sending: sending them would write more.

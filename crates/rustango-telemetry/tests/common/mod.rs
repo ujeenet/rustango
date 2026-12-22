@@ -91,6 +91,33 @@ impl Collector {
         span
     }
 
+    /// Who sent it: the facts of every batch, of all three kinds, once each.
+    pub fn senders(&self) -> Vec<String> {
+        let mut out = self.bodies("/v1/traces", |b| {
+            let batch = ExportTraceServiceRequest::decode(b).unwrap();
+            let sent = batch.resource_spans.into_iter();
+            sent.filter_map(|r| r.resource).collect::<Vec<_>>()
+        });
+        out.extend(self.bodies("/v1/metrics", |b| {
+            let batch = ExportMetricsServiceRequest::decode(b).unwrap();
+            let sent = batch.resource_metrics.into_iter();
+            sent.filter_map(|r| r.resource).collect()
+        }));
+        out.extend(self.bodies("/v1/logs", |b| {
+            let batch = ExportLogsServiceRequest::decode(b).unwrap();
+            let sent = batch.resource_logs.into_iter();
+            sent.filter_map(|r| r.resource).collect()
+        }));
+        let mut out: Vec<String> = out
+            .iter()
+            .flatten()
+            .map(|r| labels(&r.attributes))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     pub fn logs(&self) -> Vec<LogRecord> {
         self.bodies("/v1/logs", |b| ExportLogsServiceRequest::decode(b).unwrap())
             .into_iter()
@@ -268,6 +295,7 @@ impl App {
             .env("RUSTANGO_APEX_DOMAIN", "localhost")
             .env("NO_COLOR", "1")
             .env_remove("RUSTANGO_ENV")
+            .env_remove("OTEL_RESOURCE_ATTRIBUTES")
             .envs(self.env.iter().map(|(n, v)| (n, v)));
         cmd
     }

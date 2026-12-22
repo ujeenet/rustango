@@ -36,6 +36,7 @@ opentelemetry-appender-tracing = "0.33.1"
 opentelemetry-http = { version = "0.33.1", features = ["reqwest", "reqwest-blocking"] }
 opentelemetry-instrumentation-tower = { version = "0.19", features = ["axum"] }
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["gzip-http", "http-proto", "internal-logs", "logs", "metrics", "trace"] }
+opentelemetry-resource-detectors = "0.13.1"
 opentelemetry_sdk = "0.33.1"
 reqwest = { workspace = true, features = ["blocking"] }
 thiserror = { workspace = true }

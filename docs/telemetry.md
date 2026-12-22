@@ -149,7 +149,7 @@ Outside development a key needs an `https` address. The key is never written to 
 The app says what it does when it starts:
 
 ```text
-INFO rustango_telemetry: telemetry export service="shop" traces=to http://localhost:4318/v1/traces metrics=to http://localhost:4318/v1/metrics logs=off (not switched on)
+INFO rustango_telemetry: telemetry export service="shop" instance="01a29fba-6af3-756a-8b8f-87cb46f205e4" traces=to http://localhost:4318/v1/traces metrics=to http://localhost:4318/v1/metrics logs=off (not switched on)
 ```
 
 Is something off? The reason is in the same line, for example `traces=off (OTEL_EXPORTER_OTLP_ENDPOINT is not set)`. The
@@ -314,6 +314,7 @@ Traces leave your server. So the crate sends little by default:
 | The query (`?token=...`) | Never on a span | |
 | Log lines and error texts | Not sent | `span_events(true)` |
 | The logs | Not sent | `OTEL_LOGS_EXPORTER=otlp` |
+| The text of a database query | Never sent, also not with the logs or `span_events` | |
 | The body, cookies and other headers | Never sent | |
 | Names of source files | Never sent: the path can hold your user name | |
 | rustango's own spans | Never sent: some hold the name of an operator | |
@@ -347,44 +348,59 @@ The tenant comes from the access log's memory. With `[logging] access_log = fals
 ## Where the app runs
 
 An app often runs more than once: three copies of the site and one for the [jobs](jobs.md). They all have the same
-`OTEL_SERVICE_NAME`, because they are one service. So each copy needs something that is only its own:
-`service.instance.id`.
+`OTEL_SERVICE_NAME`, because they are one service. So each copy also needs something that is only its own.
 
 Think of shop tills. Every till counts its own money. If two tills write their total on the same line of the same sheet,
-the sheet is wrong. **Without this id the copies do exactly that**, and your numbers jump up and down. Traces do not have
-this problem: each trace has a random number of its own.
+the sheet is wrong. So the crate gives each running process a number of its own, `service.instance.id`, new at every start.
+**You do not have to do anything.** Three pods, a site and a worker on one server, two processes in one container: their
+numbers do not mix. Their traces do not either: each trace has a random number.
 
-Today you set the id yourself. Two rules:
+The crate also finds out where it runs, without asking anybody and without a permission:
 
-- **One id for one running process.** Never write a fixed id into a file that several copies read. Two processes in one
-  container need two ids as well.
-- **Do not put it in `.env`.** All copies read the same file.
+| Where | What is sent |
+|---|---|
+| Everywhere | `service.instance.id`, `os.type` |
+| Linux server | `host.name`, `host.arch`, `process.pid` |
+| Mac or Windows | `process.pid`. Not the computer's name: it often holds a person's name |
+| Container | `container.id`, when it can be found. Not `host.name`: a container's name is not a server |
+| Kubernetes | `k8s.namespace.name`, when the pod has a service account token. For more, see below |
 
-The settings below also tell your monitoring service where a copy runs. Leave `service.name` out of
-`OTEL_RESOURCE_ATTRIBUTES`: it would win over `OTEL_SERVICE_NAME`.
+The command line, the user and the machine's secret id are never sent.
+
+To add a fact or to change one, use the variable `OTEL_RESOURCE_ATTRIBUTES` or the option `resource`:
+
+```rust
+let _telemetry = Setup::new()
+    .resource([("deployment.environment.name", "staging")])
+    .init()?;
+```
+
+If a fact comes from several places, the first of these wins: the option `resource`, `OTEL_SERVICE_NAME`,
+`OTEL_RESOURCE_ATTRIBUTES`, what the crate found.
+
+**Do not write a `service.instance.id` into a file that several copies read**, such as `.env` or a Deployment. Then they
+all have the same one, and their numbers are wrong. On Kubernetes the app warns about it at the start.
 
 ### On Kubernetes
 
-Kubernetes knows the names of the pod and the node. It gives them to the app when you ask in the YAML. The app needs no
-permission for that:
+The app cannot find out the name of its pod for sure, so it does not guess. Kubernetes tells it when you ask in the YAML:
 
 ```yaml
 env:
   - { name: POD_NAME, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
   - { name: POD_UID, valueFrom: { fieldRef: { fieldPath: metadata.uid } } }
-  - { name: POD_NAMESPACE, valueFrom: { fieldRef: { fieldPath: metadata.namespace } } }
   - { name: NODE_NAME, valueFrom: { fieldRef: { fieldPath: spec.nodeName } } }
-  # Must come after the four above. `web` is the name of this container.
+  # Must come after the three above. `web` is the name of this Deployment and container.
   - name: OTEL_RESOURCE_ATTRIBUTES
-    value: "service.instance.id=$(POD_NAMESPACE).$(POD_NAME).web,\
-      k8s.namespace.name=$(POD_NAMESPACE),k8s.pod.name=$(POD_NAME),k8s.pod.uid=$(POD_UID),\
-      k8s.node.name=$(NODE_NAME),k8s.deployment.name=web,k8s.container.name=web"
+    value: "k8s.pod.name=$(POD_NAME),k8s.pod.uid=$(POD_UID),k8s.node.name=$(NODE_NAME),\
+      k8s.deployment.name=web,k8s.container.name=web"
 ```
 
 - **Do you use the OpenTelemetry Operator?** The annotation `instrumentation.opentelemetry.io/inject-sdk` writes these
-  values for you, and the same id. Then leave the YAML out.
-- **Does your collector have the `k8sattributes` processor?** It adds the pod and the node by itself. It cannot make the
-  id and does not know the container, so keep those two. It does not change what the app has sent.
+  values for you, and an id made of the names of the pod and the container. Then leave the YAML out. Run only one process
+  in each container: two would get the same id.
+- **Does your collector have the `k8sattributes` processor?** It adds the pod and the node by itself. It does not know the
+  container, so keep `k8s.container.name`. It does not change what the app has sent.
 - **Stopping.** Give the pod time: `terminationGracePeriodSeconds: 60`. See [When the app stops](#when-the-app-stops) and
   [Deploying on Kubernetes](deploying-kubernetes.md#probes).
 
@@ -393,18 +409,17 @@ A complete set of files, with two web pods, a worker and a collector, is in the
 
 ### On one server
 
-systemd gives every start a new `INVOCATION_ID`, so use that. `%H` is the name of the server:
+There is nothing to add to the unit of systemd. The site and the worker are two units with one environment file:
 
 ```ini
 [Service]
 EnvironmentFile=/etc/shop.env
-ExecStart=/bin/sh -ec 'export OTEL_RESOURCE_ATTRIBUTES="service.instance.id=$$INVOCATION_ID,host.name=%H"; exec /opt/shop/shop'
+ExecStart=/opt/shop/shop
 TimeoutStopSec=60
 ```
 
-`EnvironmentFile` holds the address of the collector and `OTEL_SERVICE_NAME`. The site and the worker are two units, so
-each has its own id. Inside Docker leave `host.name` out: a container's name is not the name of a server. Docker without
-systemd can take the id from Linux: `$(cat /proc/sys/kernel/random/uuid)`.
+The file holds `OTEL_SERVICE_NAME` and the address of the collector. Often a small collector runs on the same server:
+`http://localhost:4318`.
 
 ### The numbers of one pod in Prometheus
 
@@ -423,9 +438,8 @@ otlp:
 
 Then you can write `sum by (k8s_pod_name) (...)`.
 
-**It costs space.** Each new id starts new lines in Prometheus, one set for each route and status. With a pod's name
-in the id that is once for each new pod. With `INVOCATION_ID` it is once for each start. The old lines go away when
-Prometheus deletes old data. Use `rate(...)` and not the bare number: a new copy starts to count at zero.
+**It costs space.** Every start of a process begins new lines in Prometheus, one set for each route and status. The old
+lines go away when Prometheus deletes old data. Use `rate(...)` and not the bare number: a new copy starts to count at zero.
 
 ---
 
@@ -441,8 +455,9 @@ The logs can go to the collector too:
 export OTEL_LOGS_EXPORTER=otlp
 ```
 
-Then every log line that you see is also sent, and a line that was written inside a request knows its trace. The lines of
-`hyper`, `reqwest` and `rustls` stay home: sending uses them, so sending them would write more.
+Then every log line that you see is also sent, and a line that was written inside a request knows its trace. Two kinds stay
+home. The lines of `hyper`, `reqwest` and `rustls`: sending uses them, so sending them would write more. And the lines of
+`sqlx::query`, such as `slow statement`: they quote the SQL, and that can hold a value. You still see them in your own log.
 
 What is sent includes the access log, with the visitor's address, the real path and the query (its secret words hidden).
 Read [Private data](#private-data) first.
@@ -491,6 +506,7 @@ let _telemetry = Setup::new()
     .trust_callers(["10.20.0.0/16"])
     .spans("info,my_app=debug")
     .span_events(true)
+    .resource([("deployment.environment.name", "staging")])
     .init()?;
 ```
 
@@ -501,6 +517,7 @@ let _telemetry = Setup::new()
 | `trust_callers([..])` | nobody | Whose traces a request may join. Never a network with [your proxy](#calls-from-other-services) |
 | `spans("info,my_app=debug")` | `info` | Which of your own spans are sent. The same form as `RUST_LOG`. The request span is always sent |
 | `span_events(true)` | off | Sends the log lines inside your own spans, and error texts |
+| `resource([("zone", "b")])` | none | Facts that go with everything the app sends. See [Where the app runs](#where-the-app-runs) |
 
 ---
 
@@ -516,7 +533,7 @@ The crate uses the standard OpenTelemetry variables. These are the useful ones:
 | `OTEL_EXPORTER_OTLP_COMPRESSION` | none | `gzip` sends less |
 | `OTEL_EXPORTER_OTLP_CERTIFICATE` | public ones | A PEM file with your company's own certificate |
 | `OTEL_SERVICE_NAME` | `unknown_service:` and the program's name | The app's name |
-| `OTEL_RESOURCE_ATTRIBUTES` | none | More facts about the app: `deployment.environment.name=staging` |
+| `OTEL_RESOURCE_ATTRIBUTES` | none | More facts about the app: `deployment.environment.name=staging,zone=b`. An empty value does not count |
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | everything | See [Send only a part](#send-only-a-part) |
 | `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER` | `otlp` | `none` switches one kind off |
 | `OTEL_LOGS_EXPORTER` | off | `otlp` sends the logs, `none` keeps them home |

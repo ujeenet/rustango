@@ -26,6 +26,7 @@ fn api() -> Router {
         .route("/posts/{id}", any(post))
         .route("/sign-up", get(sign_up))
         .route("/slow", get(slow))
+        .route("/slow-query", get(slow_query))
         .route("/boom", get(boom))
         .route("/spawn", get(spawn))
         .route("/calls", get(calls))
@@ -73,6 +74,32 @@ async fn sign_up() -> &'static str {
         tracing::Span::current().record("error", tracing::field::display(&refused));
     });
     "refused"
+}
+
+/// Counts further and further until one query takes longer than sqlx's second.
+async fn slow_query() -> &'static str {
+    let pool = Pool::connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let mut rows = 1_000_000_u64;
+    let span = tracing::info_span!("report");
+    loop {
+        let sql = format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {rows}) \
+             SELECT count(*) FROM n WHERE 'zzsql@example.com' <> ''"
+        );
+        let start = std::time::Instant::now();
+        rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
+            .instrument(span.clone())
+            .await
+            .unwrap();
+        if start.elapsed() > Duration::from_millis(1200) {
+            break;
+        }
+        rows *= 2;
+    }
+    span.in_scope(|| tracing::warn!("the report is done"));
+    "ok"
 }
 
 async fn slow() -> &'static str {
@@ -133,6 +160,9 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
     }
     if has("no-tenant") {
         setup = setup.tenant(TenantField::Off);
+    }
+    if has("facts") {
+        setup = setup.resource([("service.name", "code"), ("zone", "code")]);
     }
     if has("spans-off") {
         setup = setup.spans("off");
@@ -253,6 +283,120 @@ fn an_error_text_leaves_only_when_asked() {
             assert_eq!(collector.has(text), sent, "{text} with {name}={value}");
         }
     }
+}
+
+/// sqlx quotes a slow query at `warn`, and every query at `debug`.
+#[test]
+fn the_text_of_a_query_never_leaves() {
+    let collector = Collector::start();
+    let server = App::new(&collector.url)
+        .with("TEL_SETUP", "span-events")
+        .with("OTEL_LOGS_EXPORTER", "otlp")
+        .with("RUST_LOG", "info,sqlx=debug")
+        .with("RUSTANGO__SERVER__REQUEST_TIMEOUT_SECS", "60")
+        .serve();
+    assert_eq!(server.get("/slow-query", &[]), "ok");
+    let ended = server.stop();
+    // Your own log has it, so the app did write it.
+    for text in ["slow statement", "zzsql@example.com", "WITH RECURSIVE"] {
+        assert!(ended.err.contains(text), "the log: {}", ended.err);
+        assert!(!collector.has(text), "{text} was sent");
+    }
+    // Both ways out are open: the app's own line took them.
+    let done = "the report is done";
+    let report = collector.span("report");
+    assert!(report.events.iter().any(|e| e.name == done), "{report:?}");
+    let logs = collector.logs();
+    assert!(logs
+        .iter()
+        .any(|l| text(l.body.as_ref().and_then(|b| b.value.as_ref())) == done));
+}
+
+fn fact<'a>(sender: &'a str, key: &str) -> Option<&'a str> {
+    let start = format!("{key}=");
+    sender.split(' ').find_map(|f| f.strip_prefix(&start))
+}
+
+/// Two copies of one app: one service, two ids, the same id on all three kinds.
+#[test]
+fn each_process_has_its_own_id() {
+    let collector = Collector::start();
+    let copy = || App::new(&collector.url).with("OTEL_LOGS_EXPORTER", "otlp");
+    let copies = [copy().serve(), copy().serve()];
+    for copy in &copies {
+        copy.get("/sign-up", &[]);
+    }
+    for copy in copies {
+        copy.stop();
+    }
+    assert!(!collector.spans().is_empty() && !collector.logs().is_empty());
+    assert!(!collector.metric("http.server.request.duration").is_empty());
+    let senders = collector.senders();
+    assert_eq!(senders.len(), 2, "{senders:?}");
+    let ids = senders.iter().map(|s| {
+        assert_eq!(fact(s, "service.name"), Some("shop"));
+        fact(s, "service.instance.id").expect("an id")
+    });
+    let ids: Vec<_> = ids.collect();
+    assert_ne!(ids[0], ids[1]);
+}
+
+/// Code, then `OTEL_SERVICE_NAME`, then `OTEL_RESOURCE_ATTRIBUTES`, then detected.
+#[test]
+fn what_you_say_about_the_app_wins() {
+    let sender = |facts: &str, setup| {
+        let collector = Collector::start();
+        let app = App::new(&collector.url)
+            .with("OTEL_RESOURCE_ATTRIBUTES", facts)
+            .with("TEL_SETUP", setup);
+        assert!(app.run("count").ok);
+        let senders = collector.senders();
+        assert_eq!(senders.len(), 1, "{senders:?}");
+        senders.into_iter().next().unwrap()
+    };
+    let facts = "service.name=list,zone=list,service.instance.id=mine";
+    let said = sender(facts, "");
+    assert_eq!(fact(&said, "service.name"), Some("shop"));
+    assert_eq!(fact(&said, "zone"), Some("list"));
+    assert_eq!(fact(&said, "service.instance.id"), Some("mine"));
+    let coded = sender(facts, "facts");
+    assert_eq!(fact(&coded, "service.name"), Some("code"));
+    assert_eq!(fact(&coded, "zone"), Some("code"));
+    // An id that was not filled in is no id.
+    let empty = sender("service.instance.id=", "");
+    assert_eq!(fact(&empty, "service.instance.id").unwrap().len(), 36);
+}
+
+/// The detectors find the command line; it stays home, as does a guessed pod.
+#[test]
+fn the_command_line_stays_home() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url).with("HOSTNAME", "zzpod");
+    assert!(app.run("count").ok);
+    let senders = collector.senders();
+    assert_eq!(senders.len(), 1, "{senders:?}");
+    assert_eq!(fact(&senders[0], "k8s.pod.name"), None);
+    // `--exact` is in the arguments of this very process.
+    for private in ["--exact", "zzpod", "command_args", "host.id"] {
+        assert!(!collector.has(private), "{private} in {senders:?}");
+    }
+}
+
+/// On Kubernetes an id that every pod shares is said at the start.
+#[test]
+fn a_shared_id_is_said() {
+    let app = |id| {
+        App::new("")
+            .with("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+            .with("HOSTNAME", "web-7f9c-x2")
+            .with("OTEL_RESOURCE_ATTRIBUTES", id)
+            .run("version")
+            .err
+    };
+    let said = "does not name this pod";
+    assert!(app("service.instance.id=web").contains(said));
+    assert!(!app("service.instance.id=shop.web-7f9c-x2.web").contains(said));
+    assert!(!app("").contains(said));
 }
 
 /// With the logs on, a log line belongs to its request's trace.

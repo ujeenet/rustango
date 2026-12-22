@@ -57,6 +57,13 @@ mod blocks {
         Ok(())
     }
 
+    fn facts() -> Result<(), rustango_telemetry::Error> {
+        let _telemetry = Setup::new()
+            .resource([("deployment.environment.name", "staging")])
+            .init()?;
+        Ok(())
+    }
+
     fn all_options() -> Result<(), Box<dyn std::error::Error>> {
         let settings = rustango::config::Settings::load_from_env()?;
         let _telemetry = Setup::new()
@@ -65,6 +72,7 @@ mod blocks {
             .trust_callers(["10.20.0.0/16"])
             .spans("info,my_app=debug")
             .span_events(true)
+            .resource([("deployment.environment.name", "staging")])
             .init()?;
         Ok(())
     }
@@ -144,7 +152,7 @@ fn every_option_is_on_the_page() {
         .filter(|l| l.contains("(mut self"))
         .map(|l| l.split(['(', '<']).next().unwrap())
         .collect();
-    assert_eq!(names.len(), 5, "{names:?}");
+    assert_eq!(names.len(), 6, "{names:?}");
     let page = read("docs/telemetry.md");
     for name in names {
         assert!(has_row(&page, &format!("{name}("), 3), "no row for {name}");
