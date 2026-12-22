@@ -1,5 +1,8 @@
 # Laufzeit-Models
 
+> **Diese Seite ist veraltet.** Der Code steht jetzt im Crate `rustango-dynmodels`, und die Beispiele
+> unten bauen nicht mehr. Lies die [englische Seite](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md).
+
 Manche Tabellen kennt die App erst zur Laufzeit: eigene Entitäten pro
 Mandant, Warehouse-Tabellen, eine Altdatenbank. `rustango::dynmodel`
 (Feature `dyn_models`, Teil von `batteries`) gibt ihnen dasselbe ORM,

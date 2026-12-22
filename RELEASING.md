@@ -144,6 +144,10 @@ release of both. The bump script moves only their `rustango` pin.
 module changes only in a minor release, so a published `rustango-dynmodels`
 builds with every patch of its minor.
 
+Before a patch release, check this by hand: build the last published
+`rustango-dynmodels` against the patch. Do it until 0.1.0 is published and a CI
+job does the check.
+
 `cargo publish` waits for the index to catch up before it returns, so
 these can be run back to back. The token lives in
 `~/.cargo/credentials.toml`.
