@@ -550,8 +550,15 @@ impl<'d> Sql<'d> {
                 .into_iter()
                 .find(|kw| self.sql[start..].starts_with(kw));
             if let Some(kw) = kw {
-                self.sql
-                    .insert_str(start + kw.len(), &statement_vars_hint(&self.statement_vars));
+                let at = start + kw.len();
+                let hints = statement_vars_hints(&self.statement_vars);
+                // MySQL reads only the first comment, so join an index hint's.
+                if self.sql[at..].starts_with(HINT_OPEN) {
+                    self.sql
+                        .insert_str(at + HINT_OPEN.len(), &format!("{hints} "));
+                } else if !hints.is_empty() {
+                    self.sql.insert_str(at, &format!("{HINT_OPEN}{hints} */"));
+                }
                 // MariaDB ignores the hint and takes SET STATEMENT.
                 self.sql
                     .insert_str(0, &statement_vars_prefix(&self.statement_vars));
@@ -629,14 +636,23 @@ const RUN_TIME_MAX: std::time::Duration = std::time::Duration::from_secs(4_000_0
 /// The most MySQL takes for `lock_wait_timeout`: a year.
 const LOCK_WAIT_MAX_SECS: u64 = 31_536_000;
 
-/// The hint MySQL reads after the statement's first keyword, if any of
-/// `vars` has one. MariaDB ignores it.
-fn statement_vars_hint(vars: &[StatementVar]) -> String {
+/// Opens MySQL's hint comment, right after a statement's first keyword.
+const HINT_OPEN: &str = " /*+ ";
+
+/// The hints MySQL has for `vars`. MariaDB ignores them.
+fn statement_vars_hints(vars: &[StatementVar]) -> String {
     let hints: Vec<&str> = vars.iter().filter_map(|v| v.mysql.as_deref()).collect();
-    if hints.is_empty() {
-        return String::new();
+    hints.join(" ")
+}
+
+/// [`SelectQuery::index_hint`] behind the `SELECT` of the block that reads `table`.
+fn write_index_hint(b: &mut Sql<'_>, query: &SelectQuery, table: &str) {
+    if let Some(index) = query
+        .index_hint
+        .filter(|_| b.d.kind() == DialectKind::Mysql)
+    {
+        let _ = write!(b.sql, "{HINT_OPEN}INDEX({table} {index}) */");
     }
-    format!(" /*+ {} */", hints.join(" "))
 }
 
 /// What a statement with `vars` starts with: MariaDB's `SET STATEMENT`.
@@ -1423,6 +1439,12 @@ fn write_distinct_on_via_window(
             b.write_joined_label(join.alias, col);
         }
     }
+    for i in 0..query.computed.len() {
+        if !std::mem::take(&mut first_col) {
+            b.sql.push_str(", ");
+        }
+        b.write_ident(&distinct_on_value_label(i));
+    }
     // Counted over the survivors, which `sub` exposes.
     if let Some(child) = b.child_count.take() {
         write_child_count(b, "sub", child);
@@ -1430,7 +1452,9 @@ fn write_distinct_on_via_window(
     b.sql.push_str(" FROM (");
 
     // Inner SELECT: the same projection plus __rn.
-    b.sql.push_str("SELECT ");
+    b.sql.push_str("SELECT");
+    write_index_hint(b, query, scope.name);
+    b.sql.push(' ');
     let mut inner_first = true;
     if let Some(cols) = query.projection.as_ref() {
         for col in cols {
@@ -1460,6 +1484,14 @@ fn write_distinct_on_via_window(
             b.sql.push_str(" AS ");
             b.write_joined_label(join.alias, col);
         }
+    }
+    for (i, value) in query.computed.iter().enumerate() {
+        if !std::mem::take(&mut inner_first) {
+            b.sql.push_str(", ");
+        }
+        write_expr(b, value, None)?;
+        b.sql.push_str(" AS ");
+        b.write_ident(&distinct_on_value_label(i));
     }
     // Each sort key, so the outer ORDER BY can read relation and unprojected ones.
     for (i, item) in query.order_by.iter().enumerate() {
@@ -1530,6 +1562,10 @@ fn write_distinct_on_via_window(
 
 fn distinct_on_order_label(i: usize) -> String {
     format!("__rustango_order{i}")
+}
+
+fn distinct_on_value_label(i: usize) -> String {
+    format!("__rustango_value{i}")
 }
 
 /// Derived-table joins: `JOIN [LATERAL] (<subquery>) AS alias ON …`.
@@ -1670,12 +1706,9 @@ fn write_select_body_qualified(
     let scope = b.scope_or(query.model);
     // Only a SELECT that opens the statement sets its result columns.
     let opens_statement = b.sql.is_empty();
-    b.sql.push_str("SELECT ");
-    if let Some(index) = query.index_hint {
-        if b.d.kind() == DialectKind::Mysql {
-            let _ = write!(b.sql, "/*+ INDEX({} {index}) */ ", scope.name);
-        }
-    }
+    b.sql.push_str("SELECT");
+    write_index_hint(b, query, scope.name);
+    b.sql.push(' ');
     // Plain `DISTINCT` works on every dialect; `DISTINCT ON` is PG
     // only, and the other dialects already returned above.
     if let Some(distinct) = &query.distinct {

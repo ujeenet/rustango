@@ -292,6 +292,44 @@ mod tests {
         );
     }
 
+    /// MySQL reads only the first hint comment, so both hints share one.
+    #[test]
+    fn an_index_hint_and_a_time_limit_share_one_comment() {
+        let mut both = with_n(Op::Gt, 2);
+        both.index_hint = Some("t_n_idx");
+        both.run_time_limit = Some(std::time::Duration::from_secs(5));
+        let sql = MySql.compile_select(&both).unwrap().sql;
+        assert_eq!(sql.matches("/*+").count(), 1, "{sql}");
+        assert!(
+            sql.contains("SELECT /*+ MAX_EXECUTION_TIME(5000) INDEX(t t_n_idx) */ `id`"),
+            "{sql}"
+        );
+    }
+
+    /// The window form of `DISTINCT ON` keeps the values and the hint.
+    #[test]
+    fn computed_values_survive_the_distinct_on_fallback() {
+        let mut query = with_n(Op::Gt, 2).projection(vec!["id"]);
+        query.distinct = Some(crate::core::DistinctMode::On(vec!["n"]));
+        query.computed = vec![F("n") + 1_i64];
+        query.index_hint = Some("t_n_idx");
+        for (d, hint) in [
+            (&MySql as &dyn Dialect, " /*+ INDEX(t t_n_idx) */"),
+            (&Sqlite, ""),
+        ] {
+            let stmt = d.compile_select(&query).unwrap();
+            let sql = stmt.sql.replace(['`', '"'], "");
+            assert!(
+                sql.starts_with(&format!(
+                    "SELECT id, __rustango_value0 FROM (SELECT{hint} id, (n + ?) AS \
+                     __rustango_value0, ROW_NUMBER()"
+                )),
+                "{sql}"
+            );
+            assert_eq!(stmt.params().len(), 2);
+        }
+    }
+
     /// Values follow the columns; with neither, a row is a bare 1.
     #[test]
     fn computed_values_follow_the_columns() {
