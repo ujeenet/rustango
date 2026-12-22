@@ -6,14 +6,14 @@ Good to know before you write code:
 
 - Read the card of a feature before you use it. A card is one short page with a working example, the options, the errors and the traps. The cards also ship inside the crate, in its `agents/` folder, so they fit your installed version.
 - `features = ["batteries"]` turns on most features. The database (`postgres`, `mysql`, `sqlite`), `tenancy`, `mcp`, `sso`, `admin-staff` and `cache-redis` are named on their own.
-- Use the ORM, not SQL text. For a table you only know at run time use dynamic models (`dyn_models`).
+- Use the ORM, not SQL text. For a table you only know at run time use dynamic models (the crate `rustango-dynmodels`).
 - Change the model, then run `cargo run -- dbmigrate make` and `cargo run -- dbmigrate apply`. Don't write migration files by hand.
 
 ## Agent cards
 
 - [Models](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/models.md): one struct is one table; no feature needed
 - [Queries](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/queries.md): filter, join, count, group, bulk write, upsert; no feature needed
-- [Dynamic models (runtime models)](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/dynamic-models.md): query, write and serve tables your code does not know in advance; `dyn_models`
+- [Dynamic models (runtime models)](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/dynamic-models.md): query, write and serve tables your code does not know in advance; the crate `rustango-dynmodels`
 - [Migrations](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/migrations.md): change the database to fit the models; `manage`
 - [Transactions](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/transactions.md): all or nothing, and `atomic_retry` after a deadlock; no feature needed
 - [Database, pools and raw SQL](https://github.com/ujeenet/rustango/blob/main/crates/rustango/agents/database.md): `postgres`, `mysql`, `sqlite`
@@ -69,7 +69,7 @@ Good to know before you write code:
 
 - [Models](https://github.com/ujeenet/rustango/blob/main/docs/models.md): fields, keys, relations, indexes, every attribute
 - [ORM cookbook](https://github.com/ujeenet/rustango/blob/main/docs/orm.md): queries, joins, aggregates, bulk writes, JSON, soft delete, audit, raw SQL
-- [Runtime models (dynamic models)](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md): tables known only at run time; `dyn_models`
+- [Runtime models (dynamic models)](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md): tables known only at run time; the crate `rustango-dynmodels`
 - [Transactions](https://github.com/ujeenet/rustango/blob/main/docs/transactions.md): `atomic`, retry, isolation, hooks after commit
 - [Migrations engine v2](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2.md): `dbmigrate make`, `apply`, `down`
 - [Migration operations](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-operations.md): every operation in a file

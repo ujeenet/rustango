@@ -4,18 +4,17 @@
 use serde_json::{Map, Value};
 
 use super::{DynModel, DynModelError, DynRow};
-use crate::core::{
+use rustango::__dynmodels::JsonBody;
+use rustango::core::{
     Assignment, DeleteQuery, FieldSchema, InsertQuery, SqlValue, UpdateQuery, WhereExpr,
 };
-use crate::forms::body::{read_member, BodyMap, BodyValue};
-use crate::forms::{absent_takes_default, collect_insert_values_with, Encoding};
-use crate::sql::{Pool, ReusableExecutor};
+use rustango::sql::{Pool, ReusableExecutor};
 
 /// A parsed JSON fraction went through an f64: a decimal takes it as text.
-fn exact_decimal(f: &FieldSchema, v: &Value) -> Result<(), crate::forms::FormError> {
+fn exact_decimal(f: &FieldSchema, v: &Value) -> Result<(), rustango::forms::FormError> {
     match v {
-        Value::Number(n) if f.ty == crate::core::FieldType::Decimal && n.is_f64() => {
-            Err(crate::forms::FormError::Parse {
+        Value::Number(n) if f.ty == rustango::core::FieldType::Decimal && n.is_f64() => {
+            Err(rustango::forms::FormError::Parse {
                 field: f.name.to_owned(),
                 ty: "decimal",
                 value: n.to_string(),
@@ -33,8 +32,8 @@ impl DynModel {
     }
 
     /// `values` as body members; a key that is no writable column is refused.
-    fn members(&self, values: &Map<String, Value>) -> Result<BodyMap, DynModelError> {
-        let mut out = BodyMap::with_capacity(values.len());
+    fn members(&self, values: &Map<String, Value>) -> Result<JsonBody, DynModelError> {
+        let mut out = JsonBody::default();
         for (k, v) in values {
             let field = self.schema.field(k);
             match field {
@@ -46,7 +45,7 @@ impl DynModel {
                 }
                 Some(f) if Self::writable(f) => {
                     exact_decimal(f, v)?;
-                    out.insert(k.clone(), BodyValue::from_json(v, Some(f), None));
+                    out.set(f, v);
                 }
                 _ => {
                     return Err(DynModelError::UnknownField {
@@ -104,38 +103,25 @@ impl DynModel {
         values: &Map<String, Value>,
         mut exec: E,
     ) -> Result<DynRow, DynModelError> {
-        self.check_target(&exec.again())?;
+        self.on(exec.again())?;
         let members = self.members(values)?;
         // MySQL returns only an auto key: any other must be sent, or the row
         // would commit and then not be found.
-        if self.kind == crate::sql::DialectKind::Mysql
+        if self.pin.kind() == rustango::sql::DialectKind::Mysql
             && !self.pk.auto
-            && !members.contains_key(self.pk.name)
+            && !members.has(self.pk)
         {
-            return Err(crate::forms::FormError::Missing {
+            return Err(rustango::forms::FormError::Missing {
                 field: self.pk.name.to_owned(),
             }
             .into());
         }
-        // Left out: unwritable columns, and absent ones a column default fills.
-        let skip: Vec<&str> = self
-            .columns()
-            .filter(|f| {
-                !Self::writable(f)
-                    || (absent_takes_default(f, Encoding::Json) && !members.contains_key(f.name))
-            })
-            .map(|f| f.name)
-            .collect();
-        let read = |f: &FieldSchema| read_member(f, members.get(f.name), Encoding::Json);
-        let (columns, values): (Vec<_>, Vec<_>) =
-            collect_insert_values_with(self.schema, &skip, read)?
-                .into_iter()
-                .unzip();
-        let mut q = InsertQuery::new(self.schema, columns, values);
-        q.returning = vec![self.pk.column];
-        let insert = crate::sql::executor::insert_returning_on(q.clone(), exec.again());
-        let returning = self.scoped(insert).await?;
-        let pk = crate::sql::inserted_pk(&q, &returning, self.pk)?;
+        let (columns, values): (Vec<_>, Vec<_>) = members
+            .insert_values(self.schema, Self::writable)?
+            .into_iter()
+            .unzip();
+        let q = InsertQuery::new(self.schema, columns, values);
+        let pk = self.on(exec.again())?.insert(q, self.pk).await?;
         self.objects()
             .filter(self.pk.name, pk)
             .first_on(exec.again())
@@ -169,23 +155,21 @@ impl DynModel {
         patch: &Map<String, Value>,
         mut exec: E,
     ) -> Result<Option<DynRow>, DynModelError> {
-        self.check_target(&exec.again())?;
+        self.on(exec.again())?;
         let pk = pk.into();
         let members = self.members(patch)?;
-        let mut set = Vec::with_capacity(members.len());
-        for (name, member) in &members {
-            let f = self.schema.field(name).expect("members are fields");
-            set.push(Assignment::new(f.column, member.read(f)?));
+        let mut set = Vec::with_capacity(patch.len());
+        for f in self.columns() {
+            if let Some(v) = members.read(f)? {
+                set.push(Assignment::new(f.column, v));
+            }
         }
         let where_clause = self.by_pk(pk.clone())?;
         // A patch that moves the key reads the row back by its new one.
-        let read_pk = match members.get(self.pk.name) {
-            Some(m) => m.read(self.pk)?,
-            None => pk,
-        };
+        let read_pk = members.read(self.pk)?.unwrap_or(pk);
         if !set.is_empty() {
             let q = UpdateQuery::new(self.schema, set, where_clause);
-            self.scoped(crate::sql::update_on(&q, exec.again())).await?;
+            self.on(exec.again())?.update(&q).await?;
         }
         Ok(self
             .objects()
@@ -216,18 +200,17 @@ impl DynModel {
         pk: impl Into<SqlValue>,
         mut exec: E,
     ) -> Result<bool, DynModelError> {
-        self.check_target(&exec.again())?;
+        self.on(exec.again())?;
         let where_clause = self.by_pk(pk.into())?;
         let n = match self.schema.soft_delete_column {
             Some(col) => {
                 let stamp = Assignment::new(col, SqlValue::DateTime(chrono::Utc::now()));
                 let q = UpdateQuery::new(self.schema, vec![stamp], where_clause);
-                self.scoped(crate::sql::update_on(&q, exec.again())).await?
+                self.on(exec.again())?.update(&q).await?
             }
             None => {
                 let q = DeleteQuery::new(self.schema, where_clause);
-                self.scoped(crate::sql::executor::delete_on(&q, exec.again()))
-                    .await?
+                self.on(exec.again())?.delete(&q).await?
             }
         };
         Ok(n > 0)

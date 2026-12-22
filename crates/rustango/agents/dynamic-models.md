@@ -1,6 +1,6 @@
 # Dynamic models (runtime models)
 
-A dynamic model, also called a runtime model, queries, writes and serves a table that your code does not know when it is compiled. Cargo feature: `dyn_models`; other names: custom objects, user-defined tables, reflection, introspection, schema at run time.
+A dynamic model, also called a runtime model, queries, writes and serves a table that your code does not know when it is compiled. Cargo feature: none, it is the add-on crate `rustango-dynmodels`; other names: custom objects, user-defined tables, reflection, introspection, schema at run time.
 
 ## When to use
 
@@ -10,12 +10,12 @@ A dynamic model, also called a runtime model, queries, writes and serves a table
 
 ## Cargo feature
 
-`dyn_models` (in `batteries`). `viewset` and `DynRouter` also need `admin` or `tenancy`.
+Add the crate, with the database your app uses: `rustango-dynmodels = { version = "0.1", features = ["postgres", "admin"] }`. `viewset` and `DynRouter` need its feature `admin` or `tenancy`.
 
 ## Example
 
 ```rust
-use rustango::dynmodel::{DynIdent, DynModel, ReflectOptions};
+use rustango_dynmodels::{DynIdent, DynModel, ReflectOptions};
 use rustango::sql::{raw_execute_pool, Pool};
 use serde_json::json;
 
@@ -58,7 +58,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## Traps
 
 - Reflect after the migrations ran. A model does not see a later `ALTER TABLE`: reflect again.
-- Writes over HTTP need permission codenames and the `tenancy` feature; without them only a read-only router builds.
+- Writes over HTTP need permission codenames and the crate's `tenancy` feature; without them only a read-only router builds.
 - In a multi-tenant app pass the tenant's pool, and reflect per tenant if their tables differ.
 - No signals, no admin pages and no relations.
 

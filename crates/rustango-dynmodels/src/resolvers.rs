@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use axum::http::request::Parts;
 
 use super::{DynIdent, DynModel, DynModelError, DynModelSpec, DynResolve, DynView, ReflectOptions};
-use crate::sql::Pool;
+use rustango::__dynmodels as seam;
+use rustango::sql::Pool;
 
 /// Shapes each view before it is served: permissions, filters, owner.
 pub type ViewHook = fn(DynView) -> Result<DynView, DynModelError>;
@@ -114,7 +115,7 @@ impl DynResolve for DynTables {
 
 /// A model whose rows hold table specs: the table name, the spec as JSON
 /// (a JSON column or JSON text) and a version bumped on every change.
-pub trait DynSpecSource: crate::core::Model {
+pub trait DynSpecSource: rustango::core::Model {
     const NAME_FIELD: &'static str = "name";
     const SPEC_FIELD: &'static str = "spec";
     const VERSION_FIELD: &'static str = "version";
@@ -124,7 +125,7 @@ pub trait DynSpecSource: crate::core::Model {
 #[derive(Clone, Debug)]
 pub struct DynSpecs {
     prefix: String,
-    model: &'static crate::core::ModelSchema,
+    model: &'static rustango::core::ModelSchema,
     fields: [&'static str; 3],
     opts: ReflectOptions,
     hook: Option<ViewHook>,
@@ -184,11 +185,13 @@ impl DynSpecs {
         let [n, s, v] = self.fields;
         let field = |f| self.model.field(f).expect("checked in `new`");
         let fields = [field(s), field(v)];
-        let select = crate::query::QuerySet::<super::query::Unbound>::for_schema(self.model)
+        let select = seam::queryset::<super::query::Unbound>(self.model)
             .filter(n, name)
             .limit(1)
             .compile()?;
-        let rows = crate::sql::rows_as_json_strict_on(pool, &select, &fields).await?;
+        let pin = seam::TenantPin::of(pool);
+        let run = pin.on(pool).expect("a pool's own pin");
+        let rows = run.rows(&select, &fields).await?;
         let Some(row) = rows.into_iter().next() else {
             return Ok(None);
         };

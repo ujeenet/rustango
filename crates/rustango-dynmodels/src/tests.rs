@@ -5,10 +5,10 @@
 
 use super::model;
 use super::*;
-use crate::core::FieldType as F;
-use crate::sql::query_counter::QueryCounter;
-use crate::sql::{raw_execute_pool, DialectKind, Pool};
-use crate::testkit::matrix::{drop_table, live_lock, Backend};
+use rustango::core::FieldType as F;
+use rustango::sql::query_counter::QueryCounter;
+use rustango::sql::{raw_execute_pool, DialectKind, Pool};
+use rustango::testkit::matrix::{drop_table, live_lock, Backend};
 
 const BACKENDS: [Backend; 3] = [Backend::Postgres, Backend::MySql, Backend::Sqlite];
 
@@ -52,12 +52,45 @@ fn idents_refuse_what_quoting_or_lookups_could_misread() {
     );
 }
 
+/// Both kinds of junction: a through model's own table, and a bare one.
+#[allow(dead_code)]
+#[derive(rustango::Model, Debug, Clone)]
+#[rustango(
+    table = "mt_post",
+    m2m(name = "tags", to = "mt_tag", through = MtPostTag, src = "post_id", dst = "tag_id"),
+    m2m(name = "marks", to = "mt_tag", through = "dl1399_post_tags", src = "post_id", dst = "tag_id")
+)]
+pub struct MtPost {
+    #[rustango(primary_key)]
+    pub id: rustango::sql::Auto<i64>,
+}
+
+#[allow(dead_code)]
+#[derive(rustango::Model, Debug, Clone)]
+#[rustango(table = "mt_tag")]
+pub struct MtTag {
+    #[rustango(primary_key)]
+    pub id: rustango::sql::Auto<i64>,
+}
+
+#[allow(dead_code)]
+#[derive(rustango::Model, Debug, Clone)]
+#[rustango(table = "mt_post_tag", unique_together = "post_id, tag_id")]
+pub struct MtPostTag {
+    #[rustango(primary_key)]
+    pub id: rustango::sql::Auto<i64>,
+    #[rustango(fk = "mt_post", on = "id", on_delete = "cascade")]
+    pub post_id: i64,
+    #[rustango(fk = "mt_tag", on = "id", on_delete = "cascade")]
+    pub tag_id: i64,
+}
+
 /// Every refusal comes from the name alone: no SQL runs.
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn reserved_registered_and_junction_tables_are_refused_without_sql() {
     let pool = Backend::Sqlite.pool().await.unwrap();
-    let mut cases = vec![
+    let cases = [
         ("rustango_x", "reserved"),
         ("RUSTANGO_USERS", "reserved"),
         ("tmp_scratch", "reserved"),
@@ -66,10 +99,8 @@ async fn reserved_registered_and_junction_tables_are_refused_without_sql() {
         ("mt_post_tag", "reserved"),
         ("mt_post", "registered"),
         ("MT_Post", "registered"),
+        ("dl1399_post_tags", "reserved"),
     ];
-    if cfg!(feature = "manage") {
-        cases.push(("dl1399_post_tags", "reserved"));
-    }
     for (table, want) in cases {
         let (res, n) = QueryCounter::scope(async {
             let r = DynModel::reflect(&id(table), &pool).await;
@@ -458,8 +489,8 @@ async fn spec_shape_errors_need_no_sql() {
 async fn shapes_intern_by_content() {
     let _g = live_lock().lock().await;
     let (a, b) = (
-        crate::testkit::matrix::sqlite_file_pool().await,
-        crate::testkit::matrix::sqlite_file_pool().await,
+        rustango::testkit::matrix::sqlite_file_pool().await,
+        rustango::testkit::matrix::sqlite_file_pool().await,
     );
     for p in [&a, &b] {
         create(
@@ -469,7 +500,6 @@ async fn shapes_intern_by_content() {
         )
         .await;
     }
-    let hist = crate::migrate::v2::leaked_bytes();
     let used = model::interner().used();
     let ma = DynModel::reflect(&id("dyn_same"), &a).await.unwrap();
     let mb = DynModel::reflect(&id("dyn_same"), &b).await.unwrap();
@@ -483,11 +513,6 @@ async fn shapes_intern_by_content() {
         "secret is part of the key"
     );
     assert!(model::interner().used() > used);
-    assert_eq!(
-        crate::migrate::v2::leaked_bytes(),
-        hist,
-        "migrations keep their own budget"
-    );
 
     // Full: known shapes serve, new ones are refused.
     let old = model::interner().set_cap(model::interner().used());

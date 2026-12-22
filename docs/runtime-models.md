@@ -11,12 +11,18 @@ A picture: a normal model is a printed form, with every box fixed in advance. A
 dynamic model is a blank sheet that copies its boxes from the table in front of
 it.
 
-The code is in `rustango::dynmodel`, behind the cargo feature `dyn_models`,
-which is part of `batteries`.
+Dynamic models are an [add-on crate](addon-crates.md), `rustango-dynmodels`. Add
+it next to rustango and name the same database:
 
 ```toml
-rustango = { version = "0.98", features = ["dyn_models"] }
+[dependencies]
+rustango = { version = "0.98", features = ["batteries", "postgres"] }
+rustango-dynmodels = { version = "0.1", features = ["postgres", "admin"] }
 ```
+
+Add `tenancy` instead of `admin` for an app with tenants or with permission
+codenames. Before 0.99 this code was a module of rustango, `dynmodel`:
+[how to move](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md).
 
 ### When to use it, and when not
 
@@ -51,7 +57,7 @@ CREATE TABLE orders (
 
 ```rust
 use axum::Router;
-use rustango::dynmodel::{DynIdent, DynModel, DynModelError, DynRow, ReflectOptions};
+use rustango_dynmodels::{DynIdent, DynModel, DynModelError, DynRow, ReflectOptions};
 use rustango::sql::Pool;
 use serde_json::json;
 
@@ -108,7 +114,7 @@ This API is public, because it is read-only. For writes over HTTP, see
 
 > **Runnable version:** every Rust example on this page is compiled, and the
 > complete example runs against a real SQLite file, in
-> [`docs_compile_runtime_models.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/tests/docs_compile_runtime_models.rs).
+> [`docs_compile_runtime_models.rs`](https://github.com/ujeenet/rustango/blob/main/crates/rustango-dynmodels/tests/docs_compile_runtime_models.rs).
 
 ## Reflect a table
 
@@ -116,7 +122,7 @@ To *reflect* a table is to read its columns from the database and build the
 model from them.
 
 ```rust
-use rustango::dynmodel::{DynIdent, DynModel, ReflectOptions};
+use rustango_dynmodels::{DynIdent, DynModel, ReflectOptions};
 
 let table = DynIdent::new("orders")?;
 let orders = DynModel::reflect(&table, &pool).await?;
@@ -164,7 +170,7 @@ database. A spec has no schema, soft-delete or "not secret" field; those are
 code decisions.
 
 ```rust
-use rustango::dynmodel::{DynModel, DynModelSpec, ReflectOptions};
+use rustango_dynmodels::{DynModel, DynModelSpec, ReflectOptions};
 
 let spec: DynModelSpec = serde_json::from_str(r#"{
   "table": "ud_notes",
@@ -186,7 +192,7 @@ A spec does not create the table. You run that `CREATE TABLE` yourself. Pass
 every name through `DynIdent` first, so a customer cannot put SQL into it:
 
 ```rust
-use rustango::dynmodel::DynIdent;
+use rustango_dynmodels::DynIdent;
 use rustango::sql::raw_execute_pool;
 
 let table = DynIdent::new("ud_notes")?;           // refuses `x"; DROP TABLE users; --`
@@ -206,7 +212,7 @@ pool from `TenantPools::ddl_pool(&org)` for this one statement.
 ## Query and write
 
 ```rust
-use rustango::dynmodel::{DynModel, DynModelError};
+use rustango_dynmodels::{DynModel, DynModelError};
 use rustango::sql::Pool;
 use serde_json::json;
 
@@ -255,7 +261,7 @@ async fn work(orders: &DynModel, pool: &Pool) -> Result<(), DynModelError> {
 To read your own struct from a row, use serde:
 
 ```rust
-use rustango::dynmodel::DynRow;
+use rustango_dynmodels::DynRow;
 
 #[derive(serde::Deserialize)]
 struct Order { id: i64, status: String }
@@ -269,7 +275,7 @@ Two writes that must succeed together go in one [transaction](transactions.md),
 with the `_on` forms:
 
 ```rust
-use rustango::dynmodel::DynModel;
+use rustango_dynmodels::DynModel;
 use rustango::sql::{transaction_pool, Pool};
 use serde_json::json;
 
@@ -289,7 +295,7 @@ with no detail for the client.
 
 ```rust
 use axum::Extension;
-use rustango::dynmodel::DynModel;
+use rustango_dynmodels::DynModel;
 use rustango::http::api_errors::ApiError;
 use rustango::http::Json;
 use rustango::sql::Pool;
@@ -311,7 +317,7 @@ mounts only on the model's pool and answers a bad cell with a 500. A write body
 with an unknown key is a 400:
 
 ```rust
-use rustango::dynmodel::{DynIdent, DynModel};
+use rustango_dynmodels::{DynIdent, DynModel};
 
 let orders = DynModel::reflect(&DynIdent::new("orders")?, &pool).await?;
 let api = orders.viewset(&["id", "status"])?.read_only().router("/api/orders", pool.clone());
@@ -322,7 +328,7 @@ the URL of each request. A **resolver** decides which names it serves. There are
 two ready-made resolvers:
 
 ```rust
-use rustango::dynmodel::{DynRouter, DynSpecSource, DynSpecs, DynTables};
+use rustango_dynmodels::{DynRouter, DynSpecSource, DynSpecs, DynTables};
 
 /// Your own model. Each row describes one customer table.
 #[derive(Model, Debug, Clone)]
@@ -337,7 +343,7 @@ pub struct TableSpec {
 }
 impl DynSpecSource for TableSpec {}
 
-pub fn api() -> Result<axum::Router, rustango::dynmodel::DynModelError> {
+pub fn api() -> Result<axum::Router, rustango_dynmodels::DynModelError> {
     // 1. A fixed list. Only these tables and columns; a column added later is not served.
     let tables = DynTables::allow(&[("orders", &["id", "status"])])?;
 
@@ -382,7 +388,7 @@ Codenames need user accounts, so they need the `tenancy` feature. In an app
 without it, a `DynRouter` can serve public reads only:
 
 ```rust
-use rustango::dynmodel::{DynAccess, DynRouter, DynTables};
+use rustango_dynmodels::{DynAccess, DynRouter, DynTables};
 
 let tables = DynTables::allow(&[("orders", &["id", "status"])])?
     .view(|v| v.filter_fields(&["status"]).map(|v| v.read_only().public_reads()));
@@ -433,9 +439,10 @@ are not there either: use [raw SQL](orm.md#raw-sql-escape-hatch).
 
 ## Reference
 
-**Features.** `dyn_models` (in `batteries`). `DynRouter`, `DynView`,
-`DynTables`, `DynSpecs` and `DynModel::viewset` also need `admin` or
-`tenancy`; `DynRouter::tenant_router` and `DynView::owned_by` need `tenancy`.
+**Features** of `rustango-dynmodels`: `postgres`, `mysql`, `sqlite` (name your
+database), `admin` and `tenancy`. `DynRouter`, `DynView`, `DynTables`,
+`DynSpecs` and `DynModel::viewset` need `admin` or `tenancy`;
+`DynRouter::tenant_router` and `DynView::owned_by` need `tenancy`.
 
 **`ReflectOptions`** (all empty by default; code only, never from request or
 tenant data):

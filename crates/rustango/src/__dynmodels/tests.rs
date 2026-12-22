@@ -1,0 +1,127 @@
+//! What the seam promises the tenant rules rest on, and its list of names.
+
+use super::*;
+
+/// Every name `rustango-dynmodels` can reach. A new one is a new way into
+/// core: add it here only when that crate cannot do without it.
+const NAMES: &[&str] = &[
+    "enum CallerNeed",
+    "enum RequestRefused",
+    "fn check_json_path",
+    "fn is_junction",
+    "fn is_lookup",
+    "fn mount",
+    "fn not_found",
+    "fn ordered_or_by_pk",
+    "fn owner_column",
+    "fn pool_addr",
+    "fn queryset",
+    "fn viewset",
+    "struct BudgetSpent",
+    "struct CatalogError",
+    "struct Interner",
+    "struct JsonBody",
+    "struct Leak",
+    "struct LiveColumn",
+    "struct LiveTable",
+    "struct MappedType",
+    "struct Pinned",
+    "struct RequestPin",
+    "struct TablePlace",
+    "struct TenantPin",
+    "struct Throttle",
+    "struct WebAnswer",
+];
+
+/// The `pub` items at the start of a line.
+fn public_items(src: &str) -> impl Iterator<Item = String> + '_ {
+    src.lines().filter_map(|l| {
+        let mut words = l.strip_prefix("pub ")?.split_whitespace();
+        let kind = words.find(|w| !matches!(*w, "async" | "const"))?;
+        let name = words.next()?;
+        let end = name
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(name.len());
+        (kind != "use").then(|| format!("{kind} {}", &name[..end]))
+    })
+}
+
+#[test]
+fn the_seam_has_these_names_and_no_other() {
+    let (root, web) = (include_str!("mod.rs"), include_str!("web.rs"));
+    let mut found: Vec<String> = public_items(root).chain(public_items(web)).collect();
+    found.sort();
+    assert_eq!(found, NAMES);
+    // Re-exported from `web` only, so no other module leaks in through a `use`.
+    let uses: Vec<&str> = root.lines().filter(|l| l.starts_with("pub use")).collect();
+    assert!(
+        uses.iter().all(|u| u.starts_with("pub use web::")),
+        "{uses:?}"
+    );
+}
+
+/// A pin runs nothing on another pool.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_pin_gives_no_statement_on_another_pool() {
+    let own = crate::testkit::matrix::sqlite_file_pool().await;
+    let other = crate::testkit::matrix::sqlite_file_pool().await;
+    let pin = TenantPin::of(&own);
+    assert!(pin.on(&own).is_some() && pin.on(&other).is_none());
+    assert!(!pin.same(&TenantPin::of(&other)));
+    drop(own);
+    assert!(pin.is_closed(), "a pin kept a dropped pool open");
+}
+
+/// Runtime schemas and migration schemas spend separate budgets.
+#[test]
+fn runtime_schemas_leave_the_migrations_budget_alone() {
+    static OWN: Interner = Interner::new("seam test", usize::MAX);
+    let before = crate::migrate::v2::leaked_bytes();
+    let built = OWN.0.get_or_build(intern::key(&[b"seam"]), |leak| {
+        let name = leak.str("seam_t");
+        Ok::<_, ()>(ModelSchema::new(name, name))
+    });
+    assert!(built.is_ok() && OWN.used() > 0);
+    assert_eq!(crate::migrate::v2::leaked_bytes(), before);
+}
+
+/// In schema mode a model's statements name the tenant's schema, and one
+/// rendered outside a pin is an error, never a bare name.
+#[cfg(all(feature = "tenancy", feature = "postgres"))]
+#[tokio::test]
+async fn a_schema_tenants_statements_name_its_schema() {
+    use crate::sql::Dialect as _;
+    use crate::testkit::matrix::{live_lock, Backend};
+    use crate::testkit::two_tenants::{Side, TwoTenants};
+    let _g = live_lock().lock().await;
+    let test = "a_schema_tenants_statements_name_its_schema";
+    let Some(tt) = TwoTenants::<sqlx::Postgres>::schema(test).await.unwrap() else {
+        Backend::Postgres.skip_arm(test);
+        return;
+    };
+    static OWN: Interner = Interner::new("seam test", usize::MAX);
+    let render = |q: &SelectQuery| crate::sql::Postgres.compile_select(q).map(|s| s.sql);
+    for side in [Side::A, Side::B] {
+        let pool = tt.pool(side).await.unwrap();
+        let place = TablePlace::of("dyn_seam", None, &pool).unwrap();
+        let (schema, pin) = place
+            .model(&OWN, b"", |id, leak| {
+                let name = leak.str(id);
+                let mut key = FieldSchema::new("id", "id", FieldType::I64);
+                key.primary_key = true;
+                let mut schema = ModelSchema::new(name, "ignored");
+                schema.fields = leak.slice(vec![key]);
+                schema
+            })
+            .unwrap();
+        assert_eq!(schema.table, "dyn_seam");
+        let q = queryset::<crate::core::tenant::Org>(schema)
+            .compile()
+            .unwrap();
+        let sql = in_tenant_schema(pin.schema.clone(), async { render(&q).unwrap() }).await;
+        let want = format!(r#""{}"."dyn_seam""#, tt.schema_name(side));
+        assert!(sql.contains(&want), "{sql}");
+        assert!(render(&q).is_err(), "bare outside a tenant scope");
+    }
+}

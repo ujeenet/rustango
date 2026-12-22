@@ -173,7 +173,7 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::cache` | Cache backends |
 | `rustango::cache_page` | Page-cache middleware |
 | `rustango::cors` | CORS policy decisions |
-| `rustango::dyn_models` | Runtime models: a view whose own codenames the router's codename check still gates |
+| `rustango_dynmodels` | Runtime models: a view whose own codenames the router's codename check still gates |
 | `rustango::email::smtp` | SMTP transport |
 | `rustango::email_jobs` | Two queues on one jobs table given different mailers |
 | `rustango::error` | The cause behind a 5xx, which the response body withholds |

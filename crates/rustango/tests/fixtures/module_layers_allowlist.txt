@@ -34,6 +34,6 @@ jobs -> tenancy::extractors: TenantBound seals jobs to the Tenant/TenantScope ex
 auth::grants -> admin: staff grant tables and AdminUser live in admin
 auth::grants -> tenancy: a source returns TenancyError
 auth::permissions -> admin: ACCESS_ADMIN_CODENAME is defined with the admin access rule
-dynmodel -> tenancy: a tenant router resolves the request's org pool
-dynmodel -> tenancy::extractors: a tenant router refuses with TenantRejection
+__dynmodels -> tenancy: a tenant router resolves the request's org pool
+__dynmodels -> tenancy::extractors: a tenant router refuses with TenantRejection
 migrate -> admin: the system chain seeds the managed staff role

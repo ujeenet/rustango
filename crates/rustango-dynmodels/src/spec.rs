@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::DynIdent;
-use crate::core::FieldType;
+use rustango::core::FieldType;
 
 /// The portable field types a spec may name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]

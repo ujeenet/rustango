@@ -396,17 +396,17 @@ impl<DB: Database> Clone for DbPool<DB> {
 }
 
 /// A handle that does not keep the pool open; its address stays reserved.
-#[cfg(any(feature = "dyn_models", feature = "cache"))]
+#[cfg(any(feature = "_dynmodels", feature = "cache"))]
 pub(crate) struct WeakDbPool<DB: Database>(Weak<Shared<DB>>);
 
-#[cfg(any(feature = "dyn_models", feature = "cache"))]
+#[cfg(any(feature = "_dynmodels", feature = "cache"))]
 impl<DB: Database> Clone for WeakDbPool<DB> {
     fn clone(&self) -> Self {
         Self(Weak::clone(&self.0))
     }
 }
 
-#[cfg(any(feature = "dyn_models", feature = "cache"))]
+#[cfg(any(feature = "_dynmodels", feature = "cache"))]
 impl<DB: Database> WeakDbPool<DB> {
     #[cfg_attr(
         not(any(feature = "admin", feature = "tenancy", feature = "cache")),
@@ -583,7 +583,7 @@ impl<DB: Database> DbPool<DB> {
         Arc::as_ptr(&self.shared).addr()
     }
 
-    #[cfg(any(feature = "dyn_models", feature = "cache"))]
+    #[cfg(any(feature = "_dynmodels", feature = "cache"))]
     pub(crate) fn downgrade(&self) -> WeakDbPool<DB> {
         WeakDbPool(Arc::downgrade(&self.shared))
     }

@@ -72,7 +72,6 @@
 //! | `admin` | Auto-generated admin UI + session auth; `#[derive(ViewSet)]` REST endpoints (also under `tenancy`). |
 //! | `tenancy` | Multi-tenant resolver, per-tenant pools, operator console. |
 //! | `serializer` | `#[derive(Serializer)]` JSON serializers. |
-//! | `dyn_models` | [`dynmodel`]: dynamic (runtime) models for tables not known at compile time. |
 //! | `jwt` / `oauth2` | Token auth; social / OIDC login. |
 //! | `jobs` / `jobs-postgres` | Background jobs (in-memory / durable). |
 //! | `cache` / `cache-redis` | Cache layer; Redis backend. |
@@ -88,7 +87,7 @@
 //!
 //! # Where to look
 //!
-//! - ORM — [`core`], [`sql`] (pools, backends), [`query`], [`migrate`], [`orm`], [`dynmodel`]
+//! - ORM — [`core`], [`sql`] (pools, backends), [`query`], [`migrate`], [`orm`]
 //! - Web — [`http`], [`middleware`], [`api`], [`templates`], [`forms`]
 //! - Auth and tenants — [`auth`], [`tenancy`], [`admin`]
 //! - Background work — [`jobs`], [`scheduler`], [`email`], [`notifications`], [`cache`]
@@ -283,8 +282,10 @@ pub mod i18n;
 #[cfg(feature = "scheduler")]
 pub mod scheduler;
 
-#[cfg(feature = "dyn_models")]
-pub mod dynmodel;
+/// For the `rustango-dynmodels` crate only. Not public API.
+#[cfg(feature = "_dynmodels")]
+#[doc(hidden)]
+pub mod __dynmodels;
 
 pub mod text;
 

@@ -64,14 +64,14 @@ pub enum DynModelError {
     CredentialField { table: String, fields: Vec<String> },
     /// A value is missing or does not fit its column.
     #[error(transparent)]
-    Form(#[from] crate::forms::FormError),
+    Form(#[from] rustango::forms::FormError),
     /// A shared alias schema is read-only: mark every column read-only.
     #[error("schema `{logical}` is shared; a model in it must be read-only")]
     #[non_exhaustive]
     SharedSchemaWrite { logical: String },
     /// The schema alias cannot be resolved here.
     #[error(transparent)]
-    SchemaAlias(#[from] crate::sql::SchemaAliasError),
+    SchemaAlias(#[from] rustango::sql::SchemaAliasError),
     /// A JSON key path a view would refuse.
     #[error("JSON path `{path}`: {why}")]
     #[non_exhaustive]
@@ -85,10 +85,10 @@ pub enum DynModelError {
     SearchOnDelete,
     /// Building the query failed.
     #[error(transparent)]
-    Query(#[from] crate::core::QueryError),
+    Query(#[from] rustango::core::QueryError),
     /// Running it failed.
     #[error(transparent)]
-    Exec(#[from] crate::sql::ExecError),
+    Exec(#[from] rustango::sql::ExecError),
 }
 
 impl DynModelError {
@@ -146,8 +146,8 @@ pub enum SpecMismatchKind {
 #[error("catalog read: {0}")]
 pub struct CatalogFailure(String);
 
-impl From<crate::migrate::v2::catalog::CatalogError> for DynModelError {
-    fn from(e: crate::migrate::v2::catalog::CatalogError) -> Self {
+impl From<rustango::__dynmodels::CatalogError> for DynModelError {
+    fn from(e: rustango::__dynmodels::CatalogError) -> Self {
         Self::Catalog(CatalogFailure(e.0))
     }
 }

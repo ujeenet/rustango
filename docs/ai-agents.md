@@ -57,7 +57,7 @@ This project uses the Rust web framework `rustango`. Find the version in
   the `rustango` package. Find the folder with `cargo metadata --format-version 1`.
   Index: https://github.com/ujeenet/rustango/blob/main/llms.txt
 - Use the ORM, not SQL strings. For a table known only at run time use dynamic
-  models (`rustango::dynmodel`, feature `dyn_models`).
+  models (the crate `rustango-dynmodels`).
 - Never write or edit a migration for a model by hand. Change the model, run
   `cargo run -- dbmigrate make`, read the new file, run `cargo run -- dbmigrate apply`.
 - Make new files with the generators: `cargo run -- startapp`, `make:viewset`,

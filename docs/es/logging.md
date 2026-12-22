@@ -178,7 +178,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::cache` | Backends de caché |
 | `rustango::cache_page` | Middleware de caché de página |
 | `rustango::cors` | Decisiones de política CORS |
-| `rustango::dyn_models` | Modelos en tiempo de ejecución: una vista con sus propios codenames que la comprobación de codenames del router sigue bloqueando |
+| `rustango_dynmodels` | Modelos en tiempo de ejecución: una vista con sus propios codenames que la comprobación de codenames del router sigue bloqueando |
 | `rustango::email::smtp` | Transporte SMTP |
 | `rustango::email_jobs` | Dos colas en una tabla de jobs con mailers distintos |
 | `rustango::error` | La causa de un 5xx, que el cuerpo de la respuesta omite |

@@ -1,0 +1,452 @@
+//! What the `rustango-dynmodels` crate uses from core. No other crate may
+//! use it, and it has no stability promise: only a new minor version changes it.
+//!
+//! It keeps the tenant rules here. A [`TenantPin`] comes only from a pool, the
+//! schema a statement names is never handed out, and only [`TenantPin::on`]
+//! gives a way to run one.
+
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use crate::core::{
+    intern, CountQuery, DecimalSpec, DeleteQuery, FieldSchema, FieldType, GenericM2MEntry,
+    InsertQuery, Model, ModelEntry, ModelSchema, SelectQuery, SqlValue, UpdateQuery,
+};
+use crate::forms::body::{read_member, BodyMap, BodyValue};
+use crate::forms::{absent_takes_default, collect_insert_values_with, Encoding, FormError};
+use crate::migrate::v2::catalog::{self, read_table};
+use crate::migrate::v2::render::TableRef;
+use crate::migrate::v2::typemap;
+use crate::query::QuerySet;
+use crate::sql::schema_alias::{self, in_tenant_schema};
+use crate::sql::{DialectKind, ExecError, Pool, PoolId, PoolRef, SchemaAliasError, SqlExecutor};
+
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+mod web;
+#[cfg(feature = "tenancy")]
+pub use web::owner_column;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+pub use web::{
+    check_json_path, mount, not_found, viewset, CallerNeed, RequestPin, RequestRefused, Throttle,
+    WebAnswer,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// The pool a model was read from, and the tenant schema its statements
+/// name. It does not keep the pool open.
+#[derive(Clone)]
+pub struct TenantPin {
+    pool: PoolRef,
+    kind: DialectKind,
+    schema: Option<Arc<str>>,
+}
+
+impl TenantPin {
+    #[must_use]
+    pub fn of(pool: &Pool) -> Self {
+        Self {
+            pool: PoolRef::of(pool),
+            kind: pool.dialect().kind(),
+            schema: crate::sql::tenant_schema_of(pool).map(Arc::from),
+        }
+    }
+
+    #[must_use]
+    pub fn kind(&self) -> DialectKind {
+        self.kind
+    }
+
+    /// Both name one pool.
+    #[must_use]
+    pub fn same(&self, other: &Self) -> bool {
+        self.pool.same(&other.pool)
+    }
+
+    /// `true` once the pool is closed or dropped.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.pool.is_closed()
+    }
+
+    /// The one way to run a statement; `None` when `exec` runs on another pool.
+    pub fn on<'c, E: SqlExecutor<'c>>(&self, exec: E) -> Option<Pinned<E>> {
+        (exec.pool_addr() == Some(self.pool.addr())).then(|| Pinned {
+            exec,
+            schema: self.schema.clone(),
+        })
+    }
+}
+
+/// An executor on the pin's own pool. Each statement names the tenant's schema.
+pub struct Pinned<E> {
+    exec: E,
+    schema: Option<Arc<str>>,
+}
+
+impl<'c, E: SqlExecutor<'c>> Pinned<E> {
+    /// Rows as `fields`; a cell that does not decode is an error.
+    ///
+    /// # Errors
+    /// [`ExecError`].
+    pub async fn rows(
+        self,
+        query: &SelectQuery,
+        fields: &[&'static FieldSchema],
+    ) -> Result<Vec<Value>, ExecError> {
+        let run = crate::sql::rows_as_json_strict_on(self.exec, query, fields);
+        in_tenant_schema(self.schema, run).await
+    }
+
+    /// # Errors
+    /// [`ExecError`].
+    pub async fn count(self, query: &CountQuery) -> Result<i64, ExecError> {
+        in_tenant_schema(self.schema, crate::sql::count_rows_on(self.exec, query)).await
+    }
+
+    /// Insert one row; returns its key.
+    ///
+    /// # Errors
+    /// [`ExecError`].
+    pub async fn insert(
+        self,
+        mut query: InsertQuery,
+        pk: &'static FieldSchema,
+    ) -> Result<SqlValue, ExecError> {
+        query.returning = vec![pk.column];
+        let run = crate::sql::executor::insert_returning_on(query.clone(), self.exec);
+        let returning = in_tenant_schema(self.schema, run).await?;
+        crate::sql::inserted_pk(&query, &returning, pk)
+    }
+
+    /// # Errors
+    /// [`ExecError`].
+    pub async fn update(self, query: &UpdateQuery) -> Result<u64, ExecError> {
+        in_tenant_schema(self.schema, crate::sql::update_on(query, self.exec)).await
+    }
+
+    /// # Errors
+    /// [`ExecError`].
+    pub async fn delete(self, query: &DeleteQuery) -> Result<u64, ExecError> {
+        let run = crate::sql::executor::delete_on(query, self.exec);
+        in_tenant_schema(self.schema, run).await
+    }
+}
+
+/// Which pool this is, for a cache key.
+#[must_use]
+pub fn pool_addr(pool: &Pool) -> usize {
+    PoolId::addr_of(pool)
+}
+
+/// Where one table is read: an alias from code, else a schema-mode tenant's
+/// schema from the pool's tag, else the connection's own.
+pub struct TablePlace {
+    pool: Pool,
+    pin: TenantPin,
+    at: TableRef,
+    /// The model's `table_schema`: the alias or the tenant mark.
+    named: Option<String>,
+    alias: bool,
+}
+
+impl TablePlace {
+    /// Runs no SQL.
+    ///
+    /// # Errors
+    /// The alias `logical` has no schema here.
+    pub fn of(table: &str, logical: Option<&str>, pool: &Pool) -> Result<Self, SchemaAliasError> {
+        let mut pin = TenantPin::of(pool);
+        let (schema, named) = if let Some(logical) = logical {
+            if pin.kind == DialectKind::Sqlite {
+                return Err(SchemaAliasError::Unsupported {
+                    logical: logical.to_owned(),
+                    reason: schema_alias::SQLITE_UNSUPPORTED,
+                });
+            }
+            let physical = schema_alias::for_pool(pool).physical(logical)?.to_owned();
+            pin.schema = None;
+            (Some(physical), Some(logical.to_owned()))
+        } else {
+            let own = pin.schema.as_deref().map(str::to_owned);
+            let mark = own
+                .is_some()
+                .then(|| schema_alias::TENANT_SCHEMA_MARK.to_owned());
+            (own, mark)
+        };
+        Ok(Self {
+            pool: pool.clone(),
+            pin,
+            at: TableRef {
+                table: table.to_owned(),
+                schema,
+            },
+            named,
+            alias: logical.is_some(),
+        })
+    }
+
+    #[must_use]
+    pub fn kind(&self) -> DialectKind {
+        self.pin.kind
+    }
+
+    /// The live table; `None` when there is none.
+    ///
+    /// # Errors
+    /// The catalog read failed.
+    pub async fn read(&self) -> Result<Option<LiveTable>, CatalogError> {
+        match read_table(&self.pool, self.at.clone()).await {
+            Ok(live) => Ok(live.map(|t| LiveTable::of(self.pin.kind, t))),
+            Err(e) => Err(CatalogError(e.0)),
+        }
+    }
+
+    /// The alias, when its schema is shared by every tenant and so read-only.
+    #[must_use]
+    pub fn shared(&self) -> Option<&str> {
+        self.named
+            .as_deref()
+            .filter(|n| self.alias && schema_alias::refuse_shared_write(n).is_err())
+    }
+
+    /// The model `build` gives for `shape`, built once per shape. `build` gets
+    /// a short id of the shape; the table and its schema are set here.
+    ///
+    /// # Errors
+    /// [`BudgetSpent`] for a new shape past the interner's cap.
+    pub fn model(
+        &self,
+        interner: &Interner,
+        shape: &[u8],
+        build: impl FnOnce(&str, &mut Leak<'_>) -> ModelSchema,
+    ) -> Result<(&'static ModelSchema, TenantPin), BudgetSpent> {
+        let named = self.named.as_deref().map(|n| format!("in {n}"));
+        let key = intern::key(&[
+            b"dyn",
+            self.at.table.as_bytes(),
+            named.unwrap_or_default().as_bytes(),
+            shape,
+        ]);
+        let schema = interner.0.get_or_build(key, |leak| {
+            let mut schema = build(&crate::hex::hex_encode(&key[..6]), &mut Leak(leak));
+            schema.table = leak.str(&self.at.table);
+            schema.table_schema = self.named.as_deref().map(|n| leak.str(n));
+            Ok::<_, std::convert::Infallible>(schema)
+        });
+        match schema {
+            Ok(schema) => Ok((schema, self.pin.clone())),
+            Err(intern::InternError::Full(full)) => Err(BudgetSpent { bytes: full.cap }),
+            Err(intern::InternError::Build(never)) => match never {},
+        }
+    }
+}
+
+/// The interner is full: a new shape was not built.
+#[derive(Debug, Clone, Copy)]
+pub struct BudgetSpent {
+    pub bytes: usize,
+}
+
+/// Why the live catalog could not be read.
+#[derive(Debug)]
+pub struct CatalogError(pub String);
+
+/// Schemas leaked once per shape, under a byte cap.
+pub struct Interner(intern::Interner);
+
+impl Interner {
+    #[must_use]
+    pub const fn new(label: &'static str, cap: usize) -> Self {
+        Self(intern::Interner::new(label, cap))
+    }
+
+    /// Bytes leaked so far.
+    #[must_use]
+    pub fn used(&self) -> usize {
+        self.0.used()
+    }
+
+    /// Set the cap; returns the old one.
+    pub fn set_cap(&self, cap: usize) -> usize {
+        self.0.set_cap(cap)
+    }
+}
+
+/// Leaks what one schema needs, counted against the interner's cap.
+pub struct Leak<'a>(&'a mut intern::Leak);
+
+impl Leak<'_> {
+    pub fn str(&mut self, s: &str) -> &'static str {
+        self.0.str(s)
+    }
+
+    pub fn slice<T>(&mut self, v: Vec<T>) -> &'static [T] {
+        self.0.slice(v)
+    }
+}
+
+/// A table as the catalog has it now.
+pub struct LiveTable {
+    pub name: String,
+    pub columns: Vec<LiveColumn>,
+}
+
+/// One live column.
+pub struct LiveColumn {
+    pub name: String,
+    /// The catalog's type text.
+    pub raw_type: String,
+    pub nullable: bool,
+    /// `DEFAULT` as SQL text.
+    pub default: Option<String>,
+    /// The expression of a generated column.
+    pub generated: Option<String>,
+    /// The server numbers it.
+    pub auto: bool,
+    /// 1-based position in the primary key; `0` when not in it.
+    pub pk: u32,
+    /// A unique index covers every row by this column alone.
+    pub unique: bool,
+    /// `None` when no field type carries it.
+    pub mapped: Option<MappedType>,
+    kind: DialectKind,
+    facts: typemap::TypeFacts,
+}
+
+/// A live type as a field sees it.
+#[derive(Clone)]
+pub struct MappedType {
+    pub ty: FieldType,
+    pub max_length: Option<u32>,
+    pub decimal: Option<DecimalSpec>,
+    pub choices: Vec<String>,
+    pub case_insensitive: bool,
+    /// The type can be read but not written.
+    pub read_only: bool,
+}
+
+impl LiveTable {
+    fn of(kind: DialectKind, t: catalog::LiveTable) -> Self {
+        let indexes = t.indexes;
+        let unique = |c: &catalog::LiveColumn| {
+            c.pk == 0
+                && indexes.iter().any(|ix| {
+                    ix.unique
+                        && ix.valid
+                        && ix.predicate.is_none()
+                        && ix.columns == [c.name.as_str()]
+                })
+        };
+        let columns = t.columns.into_iter().map(|c| LiveColumn {
+            unique: unique(&c),
+            mapped: c.mapped(kind).map(|m| MappedType {
+                ty: m.ty,
+                max_length: m.max_length,
+                decimal: m.decimal,
+                choices: m.choices,
+                case_insensitive: m.case_insensitive,
+                read_only: m.read_only.is_some(),
+            }),
+            name: c.name,
+            raw_type: c.raw_type,
+            nullable: c.nullable,
+            default: c.default,
+            generated: c.generated.map(|g| g.expr),
+            auto: c.auto,
+            pk: c.pk,
+            kind,
+            facts: c.facts,
+        });
+        Self {
+            name: t.name,
+            columns: columns.collect(),
+        }
+    }
+}
+
+impl LiveColumn {
+    /// The live type can hold values of `ty`.
+    #[must_use]
+    pub fn holds(&self, ty: FieldType) -> bool {
+        typemap::compatible(self.kind, &self.raw_type, &self.facts, ty)
+    }
+}
+
+/// A many-to-many relation of a derived model writes `table` (ASCII
+/// case-insensitive): an auto junction, a through model's or a generic one.
+#[must_use]
+pub fn is_junction(table: &str) -> bool {
+    let plain = inventory::iter::<ModelEntry>
+        .into_iter()
+        .flat_map(|e| e.schema.m2m.iter().map(|m| m.through));
+    let generic = inventory::iter::<GenericM2MEntry>
+        .into_iter()
+        .map(|g| g.through);
+    plain.chain(generic).any(|t| t.eq_ignore_ascii_case(table))
+}
+
+/// A queryset over a runtime schema; `T` is only a marker.
+#[must_use]
+pub fn queryset<T: Model>(schema: &'static ModelSchema) -> QuerySet<T> {
+    QuerySet::for_schema(schema)
+}
+
+/// `qs` by its own order, else by the primary key.
+#[must_use]
+pub fn ordered_or_by_pk<T: Model>(qs: QuerySet<T>) -> QuerySet<T> {
+    qs.ordered_or_by_pk()
+}
+
+/// `seg` is a lookup such as `gte`, not a key path.
+#[must_use]
+pub fn is_lookup(seg: &str) -> bool {
+    crate::query::is_lookup_suffix(seg)
+}
+
+/// A JSON write body, each member read by its field's type.
+#[derive(Default)]
+pub struct JsonBody(BodyMap);
+
+impl JsonBody {
+    pub fn set(&mut self, field: &FieldSchema, value: &Value) {
+        let member = BodyValue::from_json(value, Some(field), None);
+        self.0.insert(field.name.to_owned(), member);
+    }
+
+    #[must_use]
+    pub fn has(&self, field: &FieldSchema) -> bool {
+        self.0.contains_key(field.name)
+    }
+
+    /// The value sent for `field`; `None` when it was not sent.
+    ///
+    /// # Errors
+    /// The value does not fit the field.
+    pub fn read(&self, field: &FieldSchema) -> Result<Option<SqlValue>, FormError> {
+        self.0.get(field.name).map(|m| m.read(field)).transpose()
+    }
+
+    /// `(column, value)` pairs for an INSERT. Left out: columns that are not
+    /// `writable`, and absent ones a column default fills.
+    ///
+    /// # Errors
+    /// A value is missing or does not fit its field.
+    pub fn insert_values(
+        &self,
+        schema: &'static ModelSchema,
+        writable: impl Fn(&FieldSchema) -> bool,
+    ) -> Result<Vec<(&'static str, SqlValue)>, FormError> {
+        let skip: Vec<&str> = schema
+            .fields
+            .iter()
+            .filter(|f| !writable(f) || (absent_takes_default(f, Encoding::Json) && !self.has(f)))
+            .map(|f| f.name)
+            .collect();
+        collect_insert_values_with(schema, &skip, |f| {
+            read_member(f, self.0.get(f.name), Encoding::Json)
+        })
+    }
+}

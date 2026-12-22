@@ -1,7 +1,15 @@
 //! Names a runtime model may use, checked once at the edge.
 
 use super::DynModelError;
-use crate::core::{is_plain_identifier, MAX_IDENT};
+
+/// The longest identifier every backend takes (PG truncates at 63 bytes).
+const MAX_IDENT: usize = 63;
+
+/// An ASCII identifier: a letter or `_`, then letters, digits or `_`.
+fn is_plain_identifier(name: &str) -> bool {
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    name.bytes().next().is_some_and(|b| !b.is_ascii_digit()) && name.bytes().all(word)
+}
 
 /// A table or column name: a plain ASCII identifier of at most 63 bytes,
 /// without `__` (the lookup separator). Quoting it is then exact everywhere.
@@ -69,7 +77,7 @@ impl std::fmt::Display for DynIdent {
 /// case-insensitive, as MySQL and SQLite compare): framework, temporary,
 /// SQLite and junction tables, and tables a derived model owns.
 pub(crate) fn guard_table(table: &DynIdent) -> Result<(), DynModelError> {
-    use crate::core::{GenericM2MEntry, ModelEntry};
+    use rustango::core::ModelEntry;
     let name = table.as_str();
     let lower = name.to_ascii_lowercase();
     let reserved = || DynModelError::ReservedTable {
@@ -81,20 +89,11 @@ pub(crate) fn guard_table(table: &DynIdent) -> Result<(), DynModelError> {
     {
         return Err(reserved());
     }
-    let entries = || inventory::iter::<ModelEntry>.into_iter();
-    // Both kinds of `through`: an auto junction and a through model's table.
-    let junction = entries()
-        .flat_map(|e| e.schema.m2m.iter().map(|m| m.through))
-        .chain(
-            inventory::iter::<GenericM2MEntry>
-                .into_iter()
-                .map(|g| g.through),
-        )
-        .any(|t| t.eq_ignore_ascii_case(name));
-    if junction {
+    if rustango::__dynmodels::is_junction(name) {
         return Err(reserved());
     }
-    if entries().any(|e| e.schema.table.eq_ignore_ascii_case(name)) {
+    let mut models = rustango::inventory::iter::<ModelEntry>.into_iter();
+    if models.any(|e| e.schema.table.eq_ignore_ascii_case(name)) {
         return Err(DynModelError::RegisteredTable {
             table: name.to_owned(),
         });

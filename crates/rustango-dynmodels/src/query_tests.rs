@@ -1,10 +1,10 @@
 //! Queries, strict rows and the target check, on every backend here.
 
 use super::*;
-use crate::core::{FieldType as F, SqlValue};
-use crate::sql::query_counter::QueryCounter;
-use crate::sql::{raw_execute_pool, Dialect, Pool};
-use crate::testkit::matrix::{drop_table, live_lock, Backend};
+use rustango::core::{FieldType as F, SqlValue};
+use rustango::sql::query_counter::QueryCounter;
+use rustango::sql::{raw_execute_pool, Dialect, Pool};
+use rustango::testkit::matrix::{drop_table, live_lock, Backend};
 
 const BACKENDS: [Backend; 3] = [Backend::Postgres, Backend::MySql, Backend::Sqlite];
 
@@ -21,8 +21,8 @@ async fn exec(pool: &Pool, sql: &str, binds: Vec<SqlValue>) {
 /// The live type `ty` reflects as; SQLite reads declared names.
 fn live_type(d: &dyn Dialect, ty: F) -> String {
     match (d.kind(), ty) {
-        (crate::sql::DialectKind::Sqlite, F::Json) => "JSON".into(),
-        (crate::sql::DialectKind::Sqlite, F::DateTime) => "DATETIME".into(),
+        (rustango::sql::DialectKind::Sqlite, F::Json) => "JSON".into(),
+        (rustango::sql::DialectKind::Sqlite, F::DateTime) => "DATETIME".into(),
         _ => d.column_type(ty, None),
     }
 }
@@ -42,7 +42,7 @@ async fn insert(pool: &Pool, table: &str, cols: &[&str], binds: Vec<SqlValue>) {
 }
 
 #[allow(dead_code)]
-#[derive(crate::Model, Debug, Clone)]
+#[derive(rustango::Model, Debug, Clone)]
 #[rustango(table = "dyn_golden")]
 pub struct Golden {
     #[rustango(primary_key)]
@@ -61,17 +61,17 @@ pub struct Golden {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn golden_chains_compile_alike() {
-    use crate::core::Model as _;
+    use rustango::core::Model as _;
     let pool = Backend::Sqlite.pool().await.unwrap();
     let dm = super::model::over(Golden::SCHEMA, &pool);
     let dialects: [&dyn Dialect; 3] = [
-        &crate::sql::Postgres,
-        &crate::sql::MySql,
-        &crate::sql::Sqlite,
+        &rustango::sql::Postgres,
+        &rustango::sql::MySql,
+        &rustango::sql::Sqlite,
     ];
     macro_rules! same {
         ($($chain:tt)*) => {{
-            let mut a = crate::query::QuerySet::<Golden>::new()$($chain)*.compile().unwrap();
+            let mut a = rustango::query::QuerySet::<Golden>::new()$($chain)*.compile().unwrap();
             let b = dm.objects()$($chain)*.compile().unwrap();
             a.projection = b.projection.clone();
             for d in dialects {
@@ -105,17 +105,17 @@ async fn golden_chains_compile_alike() {
     same!(.filter("data__a__b__gt", 3_i64));
     same!(.filter("data__flag", true));
     same!(.filter("data__a__isnull", true));
-    same!(.filter_op("views", crate::core::Op::Lte, 4_i32));
+    same!(.filter_op("views", rustango::core::Op::Lte, 4_i32));
     same!(.order_by_asc("title").order_by_desc("views"));
     same!(.limit(10).offset(20));
     same!(.filter("views__gt", 1_i32).order_by_desc("created").limit(5));
-    same!(.where_raw(crate::core::WhereExpr::And(vec![])));
+    same!(.where_raw(rustango::core::WhereExpr::And(vec![])));
 }
 
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn plain_filters_on_json_and_binary_are_refused() {
-    use crate::core::Model as _;
+    use rustango::core::Model as _;
     let pool = Backend::Sqlite.pool().await.unwrap();
     let dm = super::model::over(Golden::SCHEMA, &pool);
     for qs in [
@@ -384,8 +384,8 @@ async fn a_model_runs_only_on_its_own_pool() {
 fn auto_pk(d: &dyn Dialect) -> String {
     let id = d.quote_ident("id");
     match d.kind() {
-        crate::sql::DialectKind::Postgres => format!("{id} BIGSERIAL PRIMARY KEY"),
-        crate::sql::DialectKind::Mysql => format!("{id} BIGINT AUTO_INCREMENT PRIMARY KEY"),
+        rustango::sql::DialectKind::Postgres => format!("{id} BIGSERIAL PRIMARY KEY"),
+        rustango::sql::DialectKind::Mysql => format!("{id} BIGINT AUTO_INCREMENT PRIMARY KEY"),
         _ => format!("{id} INTEGER PRIMARY KEY"),
     }
 }
@@ -534,8 +534,8 @@ async fn writes_run_only_on_the_models_pool() {
 async fn viewset_is_pinned_and_strict() {
     use tower::ServiceExt as _;
     let (pool, other) = (
-        crate::testkit::matrix::sqlite_file_pool().await,
-        crate::testkit::matrix::sqlite_file_pool().await,
+        rustango::testkit::matrix::sqlite_file_pool().await,
+        rustango::testkit::matrix::sqlite_file_pool().await,
     );
     exec(
         &pool,
@@ -593,7 +593,7 @@ async fn values_round_trip_through_strict_reads() {
             continue;
         };
         let d = pool.dialect();
-        let lite = d.kind() == crate::sql::DialectKind::Sqlite;
+        let lite = d.kind() == rustango::sql::DialectKind::Sqlite;
         let ty = |t: F| match (lite, t) {
             (true, F::Date) => "DATE".to_owned(),
             (true, F::Time) => "TIME".to_owned(),
@@ -710,7 +710,7 @@ async fn decimals_take_exact_text() {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn credentials_are_not_matched_without_secrets() {
-    use crate::core::{Filter, Op, WhereExpr};
+    use rustango::core::{Filter, Op, WhereExpr};
     let pool = Backend::Sqlite.pool().await.unwrap();
     drop_table(&pool, "dyn_cred").await;
     exec(
@@ -796,7 +796,7 @@ async fn soft_delete_needs_a_writable_timestamp() {
         };
         let d = pool.dialect();
         let naive = match d.kind() {
-            crate::sql::DialectKind::Postgres => Some("TIMESTAMP NULL"),
+            rustango::sql::DialectKind::Postgres => Some("TIMESTAMP NULL"),
             _ => None,
         };
         drop_table(&pool, "dyn_sd").await;

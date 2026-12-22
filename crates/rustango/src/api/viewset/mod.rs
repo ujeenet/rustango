@@ -930,7 +930,7 @@ impl OwnedBy {
     }
 }
 
-#[cfg(all(feature = "tenancy", feature = "dyn_models"))]
+#[cfg(all(feature = "tenancy", feature = "_dynmodels"))]
 impl OwnedBy {
     /// The owner column.
     pub(crate) fn column_name(&self) -> &'static str {
@@ -1137,7 +1137,7 @@ pub struct ViewSet {
     prefetch: Vec<Prefetch>,
     /// A runtime model's pool, the only one it serves, and its tenant
     /// schema; its rows decode strictly.
-    #[cfg(feature = "dyn_models")]
+    #[cfg(feature = "_dynmodels")]
     pinned: Option<(crate::sql::PoolRef, Option<Arc<str>>)>,
 }
 
@@ -1259,7 +1259,7 @@ impl ViewSet {
             strict_bodies: false,
             related_joins: Vec::new(),
             prefetch: Vec::new(),
-            #[cfg(feature = "dyn_models")]
+            #[cfg(feature = "_dynmodels")]
             pinned: None,
         };
         vs.assert_known_names("fields", fields.iter().copied(), false);
@@ -1884,12 +1884,6 @@ impl ViewSet {
         self
     }
 
-    /// [`Self::action_gates`] for a runtime model's mount.
-    #[cfg(feature = "dyn_models")]
-    pub(crate) fn gates(&self) -> Vec<(&'static str, crate::auth::access::Gate)> {
-        self.action_gates()
-    }
-
     /// Each mounted action's rule. Reads without codenames are public; a
     /// write without them is undecided unless acknowledged.
     fn action_gates(&self) -> Vec<(&'static str, crate::auth::access::Gate)> {
@@ -1955,7 +1949,7 @@ impl ViewSet {
     /// nor [`Self::allow_anonymous`] is set; [`Self::tenant_router`] too.
     pub fn router(self, prefix: &str, pool: impl Into<crate::sql::Pool>) -> Router {
         let pool = pool.into();
-        #[cfg(feature = "dyn_models")]
+        #[cfg(feature = "_dynmodels")]
         if let Some((pin, _)) = &self.pinned {
             assert!(
                 pin.is(&pool),
@@ -1968,26 +1962,41 @@ impl ViewSet {
     }
 
     /// A ViewSet over a runtime model, bound to its pool.
-    #[cfg(feature = "dyn_models")]
+    #[cfg(feature = "_dynmodels")]
     pub(crate) fn pinned(mut self, pool: crate::sql::PoolRef, schema: Option<Arc<str>>) -> Self {
         self.pinned = Some((pool, schema));
         self
     }
 
     /// Mount a pinned ViewSet that takes each request's pool and tenant
-    /// from [`PinnedRequest`], so the mount holds no pool.
-    #[cfg(feature = "dyn_models")]
-    pub(crate) fn router_pinned(self, prefix: &str, throttle: Arc<ThrottleStore>) -> Router {
+    /// from [`PinnedRequest`], so the mount holds no pool. It mounts while the
+    /// app serves, so an undecided route is an `Err`, not a panic; `fix` says
+    /// what to call.
+    #[cfg(feature = "_dynmodels")]
+    pub(crate) fn router_pinned(
+        self,
+        prefix: &str,
+        throttle: Arc<ThrottleStore>,
+        fix: &str,
+    ) -> Result<Router, String> {
         assert!(
             self.pinned.is_some(),
             "router_pinned on an unpinned ViewSet"
         );
-        Self::router_with_source(self, prefix, PoolSource::Pinned, throttle)
+        let gates = self.action_gates();
+        let routes: Vec<_> = gates.iter().map(|(a, g)| (*a, g)).collect();
+        crate::auth::access::decided("DynRouter", self.schema.table, &routes, fix)?;
+        Ok(Self::router_with_source(
+            self,
+            prefix,
+            PoolSource::Pinned,
+            throttle,
+        ))
     }
 
     /// Strict cells for a runtime model.
     fn cells(&self) -> crate::sql::CellDecode {
-        #[cfg(feature = "dyn_models")]
+        #[cfg(feature = "_dynmodels")]
         if self.pinned.is_some() {
             return crate::sql::CellDecode::STRICT;
         }
@@ -2030,7 +2039,7 @@ impl ViewSet {
     #[cfg(feature = "tenancy")]
     #[must_use]
     pub fn tenant_router(self, prefix: &str) -> Router {
-        #[cfg(feature = "dyn_models")]
+        #[cfg(feature = "_dynmodels")]
         assert!(
             self.pinned.is_none(),
             "ViewSet `{}`: a runtime model is read per tenant; mount it with `DynRouter::tenant_router`",
@@ -2119,7 +2128,7 @@ impl ViewSet {
         let router = router.with_state(state);
         // A schema-mode tenant's runtime model names its schema in every
         // statement; an error from a moved table marks the response.
-        #[cfg(feature = "dyn_models")]
+        #[cfg(feature = "_dynmodels")]
         if let Some((_, schema)) = self.pinned {
             return router.layer(axum::middleware::from_fn(
                 move |req: axum::extract::Request, next: axum::middleware::Next| {
@@ -2154,17 +2163,17 @@ enum PoolSource {
     #[cfg(feature = "tenancy")]
     Tenant,
     /// A runtime model's pool and tenant, from [`PinnedRequest`].
-    #[cfg(feature = "dyn_models")]
+    #[cfg(feature = "_dynmodels")]
     Pinned,
 }
 
 /// On a response whose request met a table that moved under its model.
-#[cfg(feature = "dyn_models")]
+#[cfg(feature = "_dynmodels")]
 #[derive(Clone, Copy)]
 pub(crate) struct StaleSchema;
 
 /// The pool, and tenant, `DynRouter` resolved for one request.
-#[cfg(feature = "dyn_models")]
+#[cfg(feature = "_dynmodels")]
 #[derive(Clone)]
 pub(crate) struct PinnedRequest {
     pub(crate) pool: crate::sql::Pool,
@@ -2216,7 +2225,7 @@ pub(crate) struct ThrottleStore {
 
 impl ThrottleStore {
     /// The store one `DynRouter` shares across its mounts.
-    #[cfg(feature = "dyn_models")]
+    #[cfg(feature = "_dynmodels")]
     pub(crate) fn shared() -> Arc<Self> {
         Arc::new(Self::new(MAX_THROTTLE_KEYS))
     }
@@ -2514,7 +2523,7 @@ impl ViewSetState {
     async fn resolve(&self, parts: &axum::http::request::Parts) -> Result<Scope, Response> {
         match &self.pool_source {
             PoolSource::StaticPool(_) => Ok(Scope::Static),
-            #[cfg(feature = "dyn_models")]
+            #[cfg(feature = "_dynmodels")]
             PoolSource::Pinned => match parts.extensions.get::<PinnedRequest>() {
                 #[cfg(feature = "tenancy")]
                 Some(PinnedRequest { org: Some(org), .. }) => Ok(Scope::Tenant(org.clone())),
@@ -2547,7 +2556,7 @@ impl ViewSetState {
     ) -> Result<AcquiredConn, Response> {
         let pool = match (&self.pool_source, &scope) {
             (PoolSource::StaticPool(pool), _) => pool.clone(),
-            #[cfg(feature = "dyn_models")]
+            #[cfg(feature = "_dynmodels")]
             (PoolSource::Pinned, _) => {
                 let pin = self.vs.pinned.as_ref().map(|(p, _)| p);
                 match parts.extensions.get::<PinnedRequest>() {

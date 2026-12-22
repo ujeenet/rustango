@@ -4,6 +4,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.99.0] — unreleased
+
+### Breaking changes
+
+- Runtime models moved to the new crate `rustango-dynmodels`. `rustango::dynmodel` and the feature `dyn_models` are gone, also from `batteries`. Names and behaviour are the same; the log target is now `rustango_dynmodels`. See UPGRADING.md.
+
 ## [0.98.0] — 2026-12-21
 
 ### Breaking changes

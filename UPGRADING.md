@@ -153,6 +153,47 @@ untouched.
 
 ---
 
+## 0.99.0
+
+- **Runtime models are a crate now, `rustango-dynmodels`.** `rustango::dynmodel` and the feature `dyn_models` are gone. Nothing changes in your database, and every name stays the same.
+
+  1. Add the crate, with your database, plus `admin` or `tenancy` as in your app (needed for `viewset` and `DynRouter`). Take `dyn_models` out of the `rustango` features:
+
+     ```toml
+     [dependencies]
+     rustango-dynmodels = { version = "0.1", features = ["postgres", "tenancy"] }
+     ```
+
+  2. Change the path from `rustango::dynmodel` to `rustango_dynmodels`. Look at grouped imports too, a plain search does not find them:
+
+     ```rust
+     // before
+     use rustango::{dynmodel::DynModel, sql::Pool};
+     // after
+     use rustango::sql::Pool;
+     use rustango_dynmodels::DynModel;
+     ```
+
+  3. Log filters: the target `rustango::dyn_models` is now `rustango_dynmodels`.
+
+  If you had the feature through `batteries`, no feature name is wrong, so the build stops at the import:
+
+  ```text
+  error[E0432]: unresolved import `rustango::dynmodel`
+    |
+  1 | use rustango::dynmodel::DynModel;
+    |               ^^^^^^^^ could not find `dynmodel` in `rustango`
+  ```
+
+  If you named `dyn_models` yourself, Cargo stops first:
+
+  ```text
+  package `app` depends on `rustango` with feature `dyn_models` but `rustango` does not have that feature.
+  help: there is a feature `_dynmodels` with a similar name
+  ```
+
+  Do not follow that help line: `_dynmodels` is internal and gives you no models. Remove the feature and add the crate.
+
 ## 0.98.0
 
 - **The Jobs page.** `migrate` adds a nullable `budget` to `rustango_jobs`, and `budget`, `max_attempts` and an index on `job_id` to `rustango_jobs_failed`; old dead rows retry with one more run. `migrate` adds four codenames under `rustango_jobs`; grant `rustango_jobs.view` to users who should see the page (a superuser already does). Workers still on an older version do not record the runs of a job they bury, so its retry gives one. The admin path `__jobs` is taken: a model whose table is named `__jobs` now stops the admin build, so rename it.

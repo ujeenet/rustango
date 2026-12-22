@@ -433,6 +433,7 @@ const PUBLISHED_CRATES: &[&str] = &["rustango-macros", "cargo-rustango", "rustan
 const ADDON_CRATES: &[&str] = &[
     "rustango-oidc-provider",
     "rustango-schedules",
+    "rustango-dynmodels",
     "rustango-cms",
 ];
 

@@ -3,7 +3,7 @@
 //! An AI agent that does not find a feature writes its own version of it. So
 //! `llms.txt` lists every English page and every card, every card has the same
 //! short form, and every cargo feature is named by a card. The examples of the
-//! cards run as doctests (`src/agent_cards.rs`, all features on).
+//! cards run as doctests (`src/agent_cards.rs`, or the add-on crate, all features on).
 //!
 //! Backing test for `docs/ai-agents.md`: the commands it tells an agent to run
 //! exist.
@@ -181,9 +181,11 @@ fn every_card_has_the_fixed_short_form() {
 #[test]
 fn every_card_example_is_compiled() {
     let list = read(&crate_dir().join("src/agent_cards.rs"));
+    // The card of an add-on crate runs in that crate.
+    let addon = read(&crate_dir().join("../rustango-dynmodels/src/lib.rs"));
     let mut problems = Vec::new();
     for (file, text) in cards() {
-        if !list.contains(&format!("\"{file}\"")) {
+        if !list.contains(&format!("\"{file}\"")) && !addon.contains(&format!("/agents/{file}\"")) {
             problems.push(format!("src/agent_cards.rs does not list {file}"));
         }
         let fences = text.lines().filter(|l| l.starts_with("```rust"));
