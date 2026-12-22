@@ -43,8 +43,8 @@ impl Signal {
 pub(crate) struct Target {
     pub(crate) url: String,
     pub(crate) timeout: Duration,
-    /// PEM certificates to trust next to the public ones.
-    pub(crate) certificates: Option<Vec<u8>>,
+    /// Trusted next to the public ones.
+    pub(crate) certificates: Vec<reqwest::Certificate>,
 }
 
 /// A signal is sent to a target, or stays off for a reason.
@@ -70,8 +70,8 @@ fn var(name: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// What the environment says about `signal`; `wanted` is its default.
-pub(crate) fn plan(signal: Signal, wanted: bool) -> Result<Plan, Error> {
+/// What the environment says about `signal`. Logs wait to be asked for.
+pub(crate) fn plan(signal: Signal) -> Result<Plan, Error> {
     if var("OTEL_SDK_DISABLED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
         return Ok(Plan::Off("OTEL_SDK_DISABLED is true".to_owned()));
     }
@@ -79,7 +79,7 @@ pub(crate) fn plan(signal: Signal, wanted: bool) -> Result<Plan, Error> {
     match var(&switch).as_deref() {
         Some("none") => return Ok(Plan::Off(format!("{switch} is none"))),
         Some("otlp") => {}
-        None if wanted => {}
+        None if signal != Signal::Logs => {}
         None => return Ok(Plan::Off("not switched on".to_owned())),
         Some(other) => {
             return Err(Error::var(
@@ -128,20 +128,41 @@ pub(crate) fn plan(signal: Signal, wanted: bool) -> Result<Plan, Error> {
             )
         })?),
     };
-    let certificates = match signal.otlp("CERTIFICATE") {
-        None => None,
-        Some((name, path)) => Some(std::fs::read(&path).map_err(|e| {
-            Error::var(
+    for what in ["CLIENT_CERTIFICATE", "CLIENT_KEY"] {
+        if let Some((name, _)) = signal.otlp(what) {
+            return Err(Error::var(
                 name,
-                format!("names `{path}`, which could not be read: {e}"),
-            )
-        })?),
+                "is set, but this crate cannot show a client certificate; remove it, and send \
+                 through a collector near the app if yours asks for one",
+            ));
+        }
+    }
+    let certificates = match signal.otlp("CERTIFICATE") {
+        None => Vec::new(),
+        Some((name, path)) => certificates(name, &path)?,
     };
     Ok(Plan::On(Target {
         url,
         timeout,
         certificates,
     }))
+}
+
+/// A file without a certificate is refused: the export would run without it.
+fn certificates(name: String, path: &str) -> Result<Vec<reqwest::Certificate>, Error> {
+    let pem = std::fs::read(path).map_err(|e| {
+        Error::var(
+            name.clone(),
+            format!("names `{path}`, which could not be read: {e}"),
+        )
+    })?;
+    match reqwest::Certificate::from_pem_bundle(&pem) {
+        Ok(found) if !found.is_empty() => Ok(found),
+        _ => Err(Error::var(
+            name,
+            format!("names `{path}`, which holds no readable PEM certificate"),
+        )),
+    }
 }
 
 /// The address, without a place for a secret: it is printed at the start.

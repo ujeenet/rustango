@@ -220,36 +220,29 @@ pub fn attribute(span: &Span, key: &str) -> Option<String> {
 /// The app, in a folder of its own.
 pub struct App {
     dir: tempfile::TempDir,
-    port: u16,
     env: Vec<(String, String)>,
 }
 
 impl App {
-    /// It exports to `endpoint` and logs at `warn`.
+    /// It exports to `endpoint` and logs at `warn`, plus the line with its port.
     pub fn new(endpoint: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("config")).unwrap();
         std::fs::create_dir(dir.path().join("migrations")).unwrap();
         std::fs::write(
             dir.path().join("config/default.toml"),
-            "[server]\nrequest_timeout_secs = 1\n[audit]\nredact_query_params = [\"iban\"]\n",
+            "[server]\nrequest_timeout_secs = 3\n",
         )
         .unwrap();
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
         let app = Self {
             dir,
-            port,
             env: Vec::new(),
         };
         let db = app.database("app");
         app.with("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
             .with("DATABASE_URL", &db)
             .with("OTEL_SERVICE_NAME", "shop")
-            .with("RUST_LOG", "warn")
+            .with("RUST_LOG", "warn,rustango::server=info")
     }
 
     pub fn with(mut self, name: &str, value: &str) -> Self {
@@ -265,10 +258,13 @@ impl App {
 
     fn command(&self, args: &str) -> Command {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
-        cmd.args(["child", "--exact", "--ignored", "--nocapture"])
+        // The verb comes first, as in a real app; to the test runner it is one more
+        // name to look for.
+        cmd.args(args.split(' ').next())
+            .args(["child", "--exact", "--ignored", "--nocapture"])
             .current_dir(self.dir.path())
             .env("TEL_CHILD", args)
-            .env("RUSTANGO_BIND", format!("127.0.0.1:{}", self.port))
+            .env("RUSTANGO_BIND", "127.0.0.1:0")
             .env("RUSTANGO_APEX_DOMAIN", "localhost")
             .env("NO_COLOR", "1")
             .env_remove("RUSTANGO_ENV")
@@ -287,35 +283,52 @@ impl App {
         }
     }
 
+    /// The server picks a free port and says which.
     pub fn serve(&self) -> Server {
-        let err = self.dir.path().join("stderr");
+        let output = self.dir.path().join("output");
+        let file = std::fs::File::create(&output).unwrap();
         let mut child = self
             .command("runserver")
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(&err).unwrap())
+            .stdin(Stdio::null())
+            .stdout(file.try_clone().unwrap())
+            .stderr(file)
             .spawn()
             .unwrap();
         let start = Instant::now();
-        while TcpStream::connect(("127.0.0.1", self.port)).is_err() {
+        let port = loop {
+            let said = std::fs::read_to_string(&output).unwrap();
+            if let Some(port) = port(&said) {
+                break port;
+            }
             let ended = child.try_wait().unwrap();
-            assert!(
-                ended.is_none() && start.elapsed() < Duration::from_secs(60),
-                "the server did not start: {ended:?}\n{}",
-                std::fs::read_to_string(&err).unwrap()
-            );
+            if ended.is_some() || start.elapsed() > Duration::from_secs(60) {
+                let _ = child.kill();
+                panic!("the server did not start: {ended:?}\n{said}");
+            }
             std::thread::sleep(Duration::from_millis(50));
-        }
+        };
         Server {
             child,
-            port: self.port,
-            err,
+            port,
+            output,
         }
     }
+}
+
+/// The port in the server's "listening on" line, once the line is whole.
+fn port(output: &str) -> Option<u16> {
+    let rest = output.split("listening on http://127.0.0.1:").nth(1)?;
+    let (line, _) = rest.split_once('\n')?;
+    line.split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
 }
 
 pub struct Ended {
     pub ok: bool,
     pub out: String,
+    /// Of a server: stdout too.
     pub err: String,
     pub took: Duration,
 }
@@ -323,7 +336,7 @@ pub struct Ended {
 pub struct Server {
     child: Child,
     port: u16,
-    err: PathBuf,
+    output: PathBuf,
 }
 
 impl Server {
@@ -353,10 +366,6 @@ impl Server {
             .map_or_else(String::new, |(_, body)| body.to_owned())
     }
 
-    pub fn stderr(&self) -> String {
-        std::fs::read_to_string(&self.err).unwrap()
-    }
-
     /// Stop it as a server manager does, with SIGTERM.
     pub fn stop(mut self) -> Ended {
         let start = Instant::now();
@@ -368,7 +377,7 @@ impl Server {
         Ended {
             ok,
             out: String::new(),
-            err: self.stderr(),
+            err: std::fs::read_to_string(&self.output).unwrap(),
             took: start.elapsed(),
         }
     }

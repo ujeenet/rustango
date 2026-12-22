@@ -19,11 +19,21 @@ mod blocks {
     }
 
     #[rustango::main(logging = false)]
-    async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    async fn main() -> std::process::ExitCode {
+        if let Err(e) = run().await {
+            eprintln!("Error: {e}");
+            return rustango::manage::exit_code(&*e);
+        }
+        std::process::ExitCode::SUCCESS
+    }
+
+    async fn run() -> Result<(), Box<dyn std::error::Error>> {
+        let _ = dotenvy::dotenv();
         let _telemetry = rustango_telemetry::init()?;
         rustango::manage::Cli::new()
-            .with_settings_from_env()
             .api(rustango_telemetry::trace(my_app::urls::api()))
+            .with_health()
+            .with_settings_from_env()
             .run()
             .await
     }
@@ -51,13 +61,10 @@ mod blocks {
         let settings = rustango::config::Settings::load_from_env()?;
         let _telemetry = Setup::new()
             .settings(&settings)
-            .service_name("shop")
             .tenant(TenantField::Id)
             .trust_callers(["10.20.0.0/16"])
             .spans("info,my_app=debug")
-            .raw_path(true)
             .span_events(true)
-            .logs(true)
             .init()?;
         Ok(())
     }
@@ -137,7 +144,7 @@ fn every_option_is_on_the_page() {
         .filter(|l| l.contains("(mut self"))
         .map(|l| l.split(['(', '<']).next().unwrap())
         .collect();
-    assert_eq!(names.len(), 8, "{names:?}");
+    assert_eq!(names.len(), 5, "{names:?}");
     let page = read("docs/telemetry.md");
     for name in names {
         assert!(has_row(&page, &format!("{name}("), 3), "no row for {name}");

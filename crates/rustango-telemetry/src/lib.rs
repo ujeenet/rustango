@@ -33,7 +33,7 @@ pub use rustango::middleware::access_log::TenantField;
 pub use setup::{Setup, Telemetry};
 
 /// Set up the logs and the export with the default options. Call it once,
-/// first in `main`, and keep the value until `main` ends.
+/// before anything else logs, and keep the value until the app is done.
 ///
 /// # Errors
 /// See [`Error`]. With no collector address it is not an error: the logs work

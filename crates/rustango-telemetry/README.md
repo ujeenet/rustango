@@ -6,7 +6,7 @@ goes. This crate sends traces, metrics and, if you want, logs to any collector t
 - One span for each request, named after the route, with your own spans inside it
 - Four metrics: how many requests, how long, how many are open, how big
 - Traces that go on into the services you call, and join those of callers you trust
-- Private by default: no error texts, no log lines, no secrets from the address
+- Private by default: no error texts, no log lines, no real paths, no queries
 - A dead collector never slows a request, and holds up a stop for three seconds at most
 - The tenant on each request span, in an app with tenants
 
@@ -19,11 +19,21 @@ rustango-telemetry = "0.1"
 
 ```rust
 #[rustango::main(logging = false)]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> std::process::ExitCode {
+    if let Err(e) = run().await {
+        eprintln!("Error: {e}");
+        return rustango::manage::exit_code(&*e);
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let _ = dotenvy::dotenv();
     let _telemetry = rustango_telemetry::init()?;
     rustango::manage::Cli::new()
-        .with_settings_from_env()
         .api(rustango_telemetry::trace(my_app::urls::api()))
+        .with_health()
+        .with_settings_from_env()
         .run()
         .await
 }

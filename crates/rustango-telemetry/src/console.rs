@@ -64,10 +64,10 @@ pub(crate) fn layers(s: &LoggingSettings) -> Console {
     }
     if out.file.is_none() || s.file_only != Some(true) {
         // A command's stdout is its output (`dumpdata > file`).
-        let writer = if is_server(std::env::args().nth(1).as_deref()) {
-            BoxMakeWriter::new(std::io::stdout)
-        } else {
+        let writer = if std::env::args().nth(1).is_some_and(|a| is_command(&a)) {
             BoxMakeWriter::new(std::io::stderr)
+        } else {
+            BoxMakeWriter::new(std::io::stdout)
         };
         out.layers
             .push(sink(s, format, color.should_colour(), writer));
@@ -75,12 +75,31 @@ pub(crate) fn layers(s: &LoggingSettings) -> Console {
     out
 }
 
-/// The verbs that run until stopped; their stdout is their log.
-fn is_server(verb: Option<&str>) -> bool {
-    matches!(
-        verb,
-        None | Some("" | "runserver" | "run-server" | "run-workers")
-    )
+/// rustango's own commands. Its list is private; a test compares the two.
+const COMMANDS: &str = "\
+    dbshell help --help -h makemigrations dbmigrate migrate downgrade showmigrations status \
+    sqlmigrate forget-pending startapp add-data-op about check docs version --version db:dump \
+    db:restore db:info dumpdata loaddata showurls showmodels create-admin set-admin-active \
+    reset-admin-totp clear-builtin-grants create-admin-role grant-admin-role revoke-admin-role \
+    list-admin-roles flush prune clear-cache clearsessions createcachetable create-cache-table \
+    createeventstable sendtestemail reseal-jobs inspectdb reset-password change-password \
+    audit-cleanup make:viewset make:api_routes make:serializer make:form make:job \
+    make:scheduled make:worker make:notification make:middleware make:test create-tenant \
+    test-tenant-connection drop-tenant purge-tenant list-tenants check-tenants repair-tenant \
+    edit-tenant reseal-tenant-secrets list-hosts add-host remove-host set-host-enabled \
+    add-db-server edit-db-server list-db-servers test-db-server remove-db-server prewarm-pools \
+    migrate-tenants migrate-registry migrate-tenant-storage create-operator list-operators \
+    set-operator-active reset-operator-totp list-runs show-run audit-log create-user \
+    create-superuser set-superuser revoke-passkey reset-user-totp set-password-link \
+    reset-operator-password change-operator-password init-tenancy wizard init menu actions \
+    create-role adopt-role list-roles assign-role revoke-role grant-perm revoke-perm \
+    create-api-key create-agent rotate-agent-secret list-agents create-skill grant-skill \
+    revoke-skill list-skills create-user-key list-user-keys revoke-user-key \
+    map-skill-permission unmap-skill-permission seed-permissions sso-deactivate-idle";
+
+/// An app's own arguments are not a command: a server may have them.
+fn is_command(arg: &str) -> bool {
+    COMMANDS.split_whitespace().any(|c| c == arg)
 }
 
 fn sink(s: &LoggingSettings, format: &str, ansi: bool, writer: BoxMakeWriter) -> Erased {
@@ -167,17 +186,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_server_logs_to_stdout() {
-        for verb in [
-            None,
-            Some("runserver"),
-            Some("run-server"),
-            Some("run-workers"),
-        ] {
-            assert!(is_server(verb), "{verb:?}");
-        }
-        for verb in ["dumpdata", "dbmigrate", "help", "--help"] {
-            assert!(!is_server(Some(verb)), "{verb}");
+    fn the_commands_are_rustangos() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../rustango/src/cli_verbs.rs");
+        let source = std::fs::read_to_string(path).unwrap();
+        let mut theirs: Vec<&str> = ["SINGLE_DB_VERBS", "TENANCY_VERBS"]
+            .iter()
+            .flat_map(|name| {
+                let list = source.split(&format!("const {name}: &[&str] = &[")).nth(1);
+                list.unwrap().split("];").next().unwrap().lines()
+            })
+            .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+            .filter(|verb| !matches!(*verb, "runserver" | "run-server"))
+            .collect();
+        let mut ours: Vec<&str> = COMMANDS.split_whitespace().collect();
+        theirs.sort_unstable();
+        ours.sort_unstable();
+        assert_eq!(ours, theirs);
+        for app in ["runserver", "run-workers", "--port", "count"] {
+            assert!(!is_command(app), "{app}");
         }
     }
 

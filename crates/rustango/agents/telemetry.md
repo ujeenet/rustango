@@ -17,14 +17,17 @@ rustango-telemetry = "0.1"
 
 ## Example
 
-`main` sets it up. Keep the name `_telemetry`: with `let _ =` nothing is sent.
+`run()` sets it up, after the `.env` file. Keep the name `_telemetry`: with `let _ =` nothing is sent.
 
 ```text
 #[rustango::main(logging = false)]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> ExitCode { /* as generated: run(), then manage::exit_code */ }
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let _ = dotenvy::dotenv();
     let _telemetry = rustango_telemetry::init()?;
-    Cli::new().with_settings_from_env()
-        .api(rustango_telemetry::trace(urls::api())).run().await
+    Cli::new().api(rustango_telemetry::trace(urls::api()))
+        .with_settings_from_env().run().await
 }
 ```
 
@@ -46,8 +49,8 @@ async fn main() {
 
 ## Options
 
-- Variables: `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` switches it on; `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_HEADERS` (keys), `OTEL_TRACES_SAMPLER`.
-- `Setup::new()`: `.trust_callers(["10.0.0.0/8"])`, `.tenant(TenantField::Id)`, `.spans("info,my_app=debug")`, `.raw_path(true)`, `.span_events(true)`, `.logs(true)`, then `.init()?`.
+- Variables: `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` switches it on; `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_HEADERS` (keys), `OTEL_TRACES_SAMPLER`, `OTEL_LOGS_EXPORTER=otlp` (sends the logs too).
+- `Setup::new()`: `.trust_callers(["10.0.0.0/8"])`, `.tenant(TenantField::Id)`, `.spans("info,my_app=debug")`, `.span_events(true)`, then `.init()?`.
 - Calls to other services: `rustango_telemetry::inject(&mut headers)`, never automatic.
 
 ## Errors
@@ -56,7 +59,8 @@ async fn main() {
 
 ## Traps
 
-- `span_events` and `logs` send error texts, and a database error can quote an email address.
+- `span_events` and the logs send error texts, and a database error can quote an email address.
+- Never list a network with your proxy or load balancer in `trust_callers`: every visitor would be trusted.
 - Only routes given to `trace()` are traced, not the admin or `nest_with`.
 
 ## Full guide

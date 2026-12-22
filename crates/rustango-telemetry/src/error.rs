@@ -8,11 +8,11 @@ pub enum Error {
     /// Something else set up the logs first.
     #[error(
         "telemetry: the logs are already set up. Write `#[rustango::main(logging = false)]`, \
-         call `rustango_telemetry::init()` first in `main`, and drop `logging::setup()` if you have it"
+         call `rustango_telemetry::init()` before anything sets up logs, and drop `logging::setup()` if you have it"
     )]
     LogsAlreadySetUp,
     /// `init` ran before in this process.
-    #[error("telemetry: `init` was called twice; call it once, first in `main`")]
+    #[error("telemetry: `init` was called twice; call it once")]
     CalledTwice,
     /// The project's settings could not be read. Holds the place, not the text:
     /// that quotes the line, which can hold a secret.

@@ -1,9 +1,8 @@
-//! The exporters, wrapped: secrets come out of a span, and the first failure
-//! is said once.
+//! The exporters, wrapped: private data comes out of a span, and the first
+//! failure is said once.
 
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::Method;
@@ -27,16 +26,17 @@ pub(crate) struct Watched<E> {
     inner: E,
     url: String,
     failing: AtomicBool,
-    scrub: Arc<Scrub>,
+    /// Spans keep their events and error text.
+    events: bool,
 }
 
 impl<E> Watched<E> {
-    fn new(inner: E, target: &Target, scrub: Arc<Scrub>) -> Self {
+    fn new(inner: E, target: &Target) -> Self {
         Self {
             inner,
             url: target.url.clone(),
             failing: AtomicBool::new(false),
-            scrub,
+            events: false,
         }
     }
 
@@ -61,7 +61,7 @@ impl<E> Watched<E> {
 impl SpanExporter for Watched<opentelemetry_otlp::SpanExporter> {
     async fn export(&self, mut batch: Vec<SpanData>) -> OTelSdkResult {
         for span in &mut batch {
-            self.scrub.span(span);
+            scrub(span, self.events);
         }
         self.note(self.inner.export(batch).await)
     }
@@ -113,7 +113,7 @@ impl LogExporter for Watched<opentelemetry_otlp::LogExporter> {
 
 /// `opentelemetry_otlp::*Exporter::builder()` with our address, time limit and client.
 macro_rules! exporter {
-    ($kind:ident, $target:expr, $scrub:expr) => {
+    ($kind:ident, $target:expr) => {
         opentelemetry_otlp::$kind::builder()
             .with_http()
             .with_protocol(opentelemetry_otlp::Protocol::HttpBinary)
@@ -121,52 +121,38 @@ macro_rules! exporter {
             .with_timeout($target.timeout)
             .with_http_client(client($target)?)
             .build()
-            .map(|inner| Watched::new(inner, $target, $scrub))
+            .map(|inner| Watched::new(inner, $target))
             .map_err(|e| Error::Export(e.to_string()))
     };
 }
 
 pub(crate) fn spans(
     target: &Target,
-    scrub: Arc<Scrub>,
+    events: bool,
 ) -> Result<Watched<opentelemetry_otlp::SpanExporter>, Error> {
-    exporter!(SpanExporter, target, scrub)
+    exporter!(SpanExporter, target).map(|e| Watched { events, ..e })
 }
 
 pub(crate) fn metrics(
     target: &Target,
-    scrub: Arc<Scrub>,
 ) -> Result<Watched<opentelemetry_otlp::MetricExporter>, Error> {
-    exporter!(MetricExporter, target, scrub)
+    exporter!(MetricExporter, target)
 }
 
-pub(crate) fn logs(
-    target: &Target,
-    scrub: Arc<Scrub>,
-) -> Result<Watched<opentelemetry_otlp::LogExporter>, Error> {
-    exporter!(LogExporter, target, scrub)
+pub(crate) fn logs(target: &Target) -> Result<Watched<opentelemetry_otlp::LogExporter>, Error> {
+    exporter!(LogExporter, target)
 }
 
-/// A blocking client, because the SDK exports from its own plain threads. It is
-/// built on a plain thread too: reqwest refuses that inside an async runtime.
-/// No redirects, so a key goes to the named address and nowhere else.
+/// rustango's TLS in a blocking client, because the SDK exports from its own
+/// plain threads. It is built on a plain thread too: reqwest refuses that inside
+/// an async runtime. No redirects, so a key goes to the named address only.
 fn client(target: &Target) -> Result<reqwest::blocking::Client, Error> {
-    let (timeout, pem) = (target.timeout, target.certificates.clone());
+    let (timeout, certificates) = (target.timeout, target.certificates.clone());
     let build = move || {
-        // The same TLS as rustango: ring, and the public roots in the binary.
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let mut roots: Vec<_> = webpki_root_certs::TLS_SERVER_ROOT_CERTS
-            .iter()
-            .filter_map(|der| reqwest::Certificate::from_der(der.as_ref()).ok())
-            .collect();
-        if let Some(pem) = pem {
-            roots.extend(reqwest::Certificate::from_pem_bundle(&pem)?);
-        }
-        reqwest::blocking::Client::builder()
+        let builder = rustango::http::reqwest::client_builder().tls_certs_merge(certificates);
+        reqwest::blocking::ClientBuilder::from(builder)
             .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())
-            .tls_certs_only(roots)
             .build()
     };
     std::thread::spawn(build)
@@ -176,73 +162,39 @@ fn client(target: &Target) -> Result<reqwest::blocking::Client, Error> {
 }
 
 /// What comes out of a span before it leaves.
-#[derive(Debug)]
-pub(crate) struct Scrub {
-    /// Lowercase words; a query key holding one has its value hidden.
-    pub(crate) secret_words: Vec<String>,
-    pub(crate) raw_path: bool,
-    /// Keep events and error text.
-    pub(crate) events: bool,
-}
-
-impl Scrub {
-    fn span(&self, span: &mut SpanData) {
-        if !self.events {
-            span.events.events.clear();
-            span.attributes.retain(|a| !is_error_text(a.key.as_str()));
-            if let Status::Error { description } = &mut span.status {
-                *description = Cow::Borrowed("");
-            }
-        }
-        if span.span_kind == SpanKind::Server {
-            self.request(span);
+fn scrub(span: &mut SpanData, events: bool) {
+    if !events {
+        span.events.events.clear();
+        span.attributes.retain(|a| !is_error_text(a.key.as_str()));
+        if let Status::Error { description } = &mut span.status {
+            *description = Cow::Borrowed("");
         }
     }
-
-    fn request(&self, span: &mut SpanData) {
-        let route = value(&span.attributes, "http.route").cloned();
-        span.attributes.retain_mut(|a| match a.key.as_str() {
-            "url.path" if !self.raw_path => match &route {
-                Some(route) => {
-                    a.value = route.clone();
-                    true
-                }
-                // An unknown page: its path is whatever the visitor typed.
-                None => false,
-            },
-            "url.query" => {
-                a.value = Value::from(self.query(&a.value.as_str()));
+    if span.span_kind != SpanKind::Server {
+        return;
+    }
+    // The visitor typed both: the route stands for the path, the query stays home.
+    let route = value(&span.attributes, "http.route").cloned();
+    span.attributes.retain_mut(|a| match a.key.as_str() {
+        "url.path" => match &route {
+            Some(route) => {
+                a.value = route.clone();
                 true
             }
-            _ => true,
-        });
-        // A method is free text too; a made-up one must not become a span name.
-        let method = value(&span.attributes, "http.request.method").map(ToString::to_string);
-        if method.is_some_and(|m| !is_known_method(&m)) {
-            span.name = route.map_or(Cow::Borrowed("HTTP"), |r| format!("HTTP {r}").into());
-            for a in &mut span.attributes {
-                if a.key.as_str() == "http.request.method" {
-                    a.value = Value::from("_OTHER");
-                }
+            None => false,
+        },
+        "url.query" => false,
+        _ => true,
+    });
+    // A method is free text too; a made-up one must not become a span name.
+    let method = value(&span.attributes, "http.request.method").map(ToString::to_string);
+    if method.is_some_and(|m| !is_known_method(&m)) {
+        span.name = route.map_or(Cow::Borrowed("HTTP"), |r| format!("HTTP {r}").into());
+        for a in &mut span.attributes {
+            if a.key.as_str() == "http.request.method" {
+                a.value = Value::from("_OTHER");
             }
         }
-    }
-
-    pub(crate) fn query(&self, raw: &str) -> String {
-        raw.split('&')
-            .map(|pair| match pair.split_once('=') {
-                Some((key, _)) if self.is_secret(key) => format!("{key}=[redacted]"),
-                _ => pair.to_owned(),
-            })
-            .collect::<Vec<_>>()
-            .join("&")
-    }
-
-    /// Hides too much rather than too little: `monkey` holds `key`. An escaped
-    /// key could spell a secret word, so it counts as one.
-    fn is_secret(&self, key: &str) -> bool {
-        let key: String = key.to_lowercase().replace('-', "_");
-        key == "t" || key.contains(['%', '+']) || self.secret_words.iter().any(|w| key.contains(w))
     }
 }
 

@@ -85,26 +85,40 @@ It needs rustango 0.98. It has no features you must choose.
 
 ```rust
 #[rustango::main(logging = false)]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> std::process::ExitCode {
+    if let Err(e) = run().await {
+        eprintln!("Error: {e}");
+        return rustango::manage::exit_code(&*e);
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let _ = dotenvy::dotenv();
     let _telemetry = rustango_telemetry::init()?;
     rustango::manage::Cli::new()
-        .with_settings_from_env()
         .api(rustango_telemetry::trace(my_app::urls::api()))
+        .with_health()
+        .with_settings_from_env()
         .run()
         .await
 }
 ```
 
-There are three changes. Each one matters:
+This is the `main.rs` of a generated project with three changes. Keep the other lines of your `run()` as they are. Each
+change matters:
 
-1. **`logging = false`**. Only one part of a program can set up the logs. `init()` does it now, from the same `[logging]`
-   settings as before, so your logs look the same.
-2. **`let _telemetry = rustango_telemetry::init()?;`** as the first line; only `dotenvy::dotenv()` comes before it. Keep
-   the name. The value sends what is left when `main` ends. With `let _ = ...` Rust throws the value away at once, and
-   nothing is sent.
+1. **`logging = false`**. Only one part of a program can set up the logs. `init()` does it now.
+2. **`let _telemetry = rustango_telemetry::init()?;`** in `run()`, right after `dotenvy::dotenv()`. So your `.env` file is
+   read first. Keep the name. The value sends what is left when `run()` ends. With `let _ = ...` Rust throws the value
+   away at once, and nothing is sent.
 3. **`rustango_telemetry::trace(...)`** around your routes. It makes a span and the numbers for each request.
 
 If you had `.with_logging()` or `logging::setup()`, remove it.
+
+**Your logs may look different now.** A generated project does not read the `[logging]` section of `config/*.toml`:
+`#[rustango::main]` sets up plain logs before the settings are there. `init()` does read it. So a `level`, a `format` or a
+`file_dir` that did nothing until today starts to work. `RUST_LOG` still wins over `level`.
 
 ### 3. Say where to send it
 
@@ -171,7 +185,7 @@ Wait five seconds: spans leave in groups. Open <http://localhost:16686>, choose 
 ## What is sent
 
 **For each request, one span.** Its name is the method and the route, such as `GET /posts/{id}`. It holds the method, the
-route, the status code, the query, the browser's name and, with [tenants](#several-tenants), the tenant. A status of 500
+route, the status code, the browser's name and, with [tenants](#several-tenants), the tenant. A status of 500
 or more marks it as an error. A handler that panicked has `error.type=panic`. A request that was cut off, by the visitor
 or by your time limit, has `error.type=cancelled`.
 
@@ -187,6 +201,9 @@ or by your time limit, has `error.type=cancelled`.
 | `http.server.response.body.size` | How big the answers are |
 
 The numbers are split by method, route and status code.
+
+**A stream** (server-sent events, a big download) counts as answered when its headers leave. The span and the time end
+there, not with the last byte. An open **WebSocket** is the same: it is not in `active_requests`.
 
 ---
 
@@ -209,15 +226,15 @@ there.
 `.instrument(...)` is for async code. It needs `use tracing::Instrument;`. For normal code write
 `info_span!("resize").in_scope(|| ...)`.
 
-Spans of level `info` and above are sent. The log level does not change that: with `level = "warn"` your logs are quiet and
-the traces are complete. Choose other spans with the option [`spans`](#options).
+Spans of level `info` and above are sent. The log level does not change that: with `level = "warn"` your logs are quiet
+and the traces are complete. Choose other spans with the option [`spans`](#options).
 
 ---
 
 ## Calls to other services
 
-Your app calls the price service. To see both in one trace, the call must carry the trace's id. `inject` writes it into the
-headers:
+Your app calls the price service. To see both in one trace, the call must carry the trace's id. `inject` writes it into
+the headers:
 
 ```rust
 async fn price(client: &reqwest::Client, product: u32) -> Result<String, reqwest::Error> {
@@ -255,9 +272,16 @@ let _telemetry = Setup::new()
     .init()?;
 ```
 
-**Is there a proxy in front of your app?** Then every request comes from the proxy's address. Tell rustango about it with
-`[server] trusted_proxies`, so it knows the real caller. If you forget it, a request that came through a proxy is not
-trusted, whatever your list says. That is the safe side.
+**Is there a proxy or a load balancer in front of your app?** Then every request comes from the proxy's address. Two
+rules:
+
+- **Never put a network on the list that holds your proxy or load balancer.** Every visitor would look like a trusted
+  caller. Watch out for big networks such as `10.0.0.0/8`: the balancer is often in there.
+- Tell rustango about the proxy with `[server] trusted_proxies`. Then it knows the real caller, and you can list that one.
+
+There is a safety net. When a request carries a sign of a proxy (`Forwarded`, `Via`, `X-Real-IP` or any `X-Forwarded-...`
+header) and rustango does not know the proxy, the request is not trusted. But a proxy that adds no such header cannot be
+seen. The net has a hole there; the first rule has not.
 
 ---
 
@@ -281,20 +305,17 @@ Traces leave your server. So the crate sends little by default:
 
 | | By default | To change it |
 |---|---|---|
-| The path | The route: `/posts/{id}`, not `/posts/7` | `raw_path(true)` |
-| The query | Sent, but the value of a secret word is `[redacted]` | Add words with `[audit] redact_query_params` |
-| An address that no route fits | The path is left out | `raw_path(true)` |
+| The path | The route: `/posts/{id}`, not `/posts/7`. Left out when no route fits | |
+| The query (`?token=...`) | Never on a span | |
 | Log lines and error texts | Not sent | `span_events(true)` |
-| The logs | Not sent | `logs(true)` |
+| The logs | Not sent | `OTEL_LOGS_EXPORTER=otlp` |
 | The body, cookies and other headers | Never sent | |
+| Names of source files | Never sent: the path can hold your user name | |
 | rustango's own spans | Never sent: some hold the name of an operator | |
 
 **Why error texts stay home.** A database error can quote the value it refused:
-`Key (email)=(eve@example.com) already exists`. Think about it before you switch on `span_events` or `logs`. You cannot
+`Key (email)=(eve@example.com) already exists`. Think about it before you switch on `span_events` or the logs. You cannot
 call the data back.
-
-Secret words are `password`, `token`, `key`, `session`, `code` and more. The word may be a part of the name, so
-`reset_token` is hidden, and so is `monkey`. A bit too much is better than too little.
 
 A fact you put on your own span is sent as you wrote it, except `error`, `err` and `exception.*`.
 
@@ -311,8 +332,8 @@ The name of a tenant is often a customer's name. Send its number instead, or not
 let _telemetry = Setup::new().tenant(TenantField::Id).init()?;
 ```
 
-`TenantField` can be `Slug` (the default), `Id`, `Both` or `Off`. Metrics never name a tenant: a thousand tenants would make
-a thousand copies of every number.
+`TenantField` can be `Slug` (the default), `Id`, `Both` or `Off`. Metrics never name a tenant: a thousand tenants would
+make a thousand copies of every number.
 
 The tenant comes from the access log's memory. With `[logging] access_log = false` the spans have no tenant.
 
@@ -321,8 +342,8 @@ The tenant comes from the access log's memory. With `[logging] access_log = fals
 ## The logs
 
 `init()` sets up the logs from `[logging]` and `RUST_LOG`, with every option from the [logging guide](logging.md): level,
-format, colours, file. In a server they go to stdout. In a command, such as `dumpdata`, they go to stderr, so
-`cargo run -- dumpdata > data.json` stays clean.
+format, colours, file. They go to stdout. Only with one of rustango's own commands, such as `dumpdata`, they go to
+stderr, so `cargo run -- dumpdata > data.json` stays clean. Your own commands and arguments log to stdout.
 
 The logs can go to the collector too:
 
@@ -330,24 +351,26 @@ The logs can go to the collector too:
 export OTEL_LOGS_EXPORTER=otlp
 ```
 
-or `.logs(true)` in code. Then every log line that you see is also sent, and a line that was written inside a request knows
-its trace. This includes the access log with the visitor's address and the real path. Read
-[Private data](#private-data) first.
+Then every log line that you see is also sent, and a line that was written inside a request knows its trace. The lines of
+`hyper`, `reqwest` and `rustls` stay home: sending uses them, so sending them would write more.
+
+What is sent includes the access log, with the visitor's address, the real path and the query (its secret words hidden).
+Read [Private data](#private-data) first.
 
 ---
 
 ## When the app stops
 
-Spans wait a few seconds before they leave, so that many go together. When `main` ends, the value of `init()` sends the
+Spans wait a few seconds before they leave, so that many go together. When `run()` ends, the value of `init()` sends the
 rest. This works
 
 - when the server gets SIGTERM or Ctrl-C and stops in the normal way;
 - when a command is done;
-- when `main` returns an error.
+- when `run()` returns an error.
 
 It takes three seconds at most. In Kubernetes, `terminationGracePeriodSeconds` must have room for that.
 
-It does **not** work when the process ends without leaving `main`: `std::process::exit`, `panic = "abort"`, `kill -9`, the
+It does **not** work when the process ends without leaving `run()`: `std::process::exit`, `panic = "abort"`, `kill -9`, the
 command `dbshell` (it turns into the database's own program), and SIGTERM during a command that does not listen for it.
 
 ---
@@ -373,26 +396,20 @@ and `telemetry export works again` when it is back.
 let settings = rustango::config::Settings::load_from_env()?;
 let _telemetry = Setup::new()
     .settings(&settings)
-    .service_name("shop")
     .tenant(TenantField::Id)
     .trust_callers(["10.20.0.0/16"])
     .spans("info,my_app=debug")
-    .raw_path(true)
     .span_events(true)
-    .logs(true)
     .init()?;
 ```
 
 | Option | Default | What it does |
 |---|---|---|
 | `settings(&settings)` | loads them | Uses settings you have already |
-| `service_name("shop")` | none | The app's name. `OTEL_SERVICE_NAME` wins over it. With neither, it is `unknown_service:` and the program's name |
 | `tenant(TenantField::Id)` | `Slug` | How a span names the tenant |
-| `trust_callers([..])` | nobody | Whose traces a request may join |
+| `trust_callers([..])` | nobody | Whose traces a request may join. Never a network with [your proxy](#calls-from-other-services) |
 | `spans("info,my_app=debug")` | `info` | Which of your own spans are sent. The same form as `RUST_LOG`. The request span is always sent |
-| `raw_path(true)` | off | Sends `/posts/7` as well as the route |
 | `span_events(true)` | off | Sends the log lines inside your own spans, and error texts |
-| `logs(true)` | off | Sends the logs |
 
 ---
 
@@ -407,7 +424,7 @@ The crate uses the standard OpenTelemetry variables. These are the useful ones:
 | `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Milliseconds to wait for the collector |
 | `OTEL_EXPORTER_OTLP_COMPRESSION` | none | `gzip` sends less |
 | `OTEL_EXPORTER_OTLP_CERTIFICATE` | public ones | A PEM file with your company's own certificate |
-| `OTEL_SERVICE_NAME` | see [Options](#options) | The app's name |
+| `OTEL_SERVICE_NAME` | `unknown_service:` and the program's name | The app's name |
 | `OTEL_RESOURCE_ATTRIBUTES` | none | More facts about the app: `deployment.environment.name=staging` |
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | everything | See [Send only a part](#send-only-a-part) |
 | `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER` | `otlp` | `none` switches one kind off |
@@ -419,8 +436,12 @@ The crate uses the standard OpenTelemetry variables. These are the useful ones:
 One kind of data can go to its own place: put `TRACES`, `METRICS` or `LOGS` in the middle of the name, as in
 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. Such an address is used as it is, so write the whole path, with `/v1/traces`.
 
-Do you keep them in a `.env` file? Then load the file before `init()`: in a generated project that is the line
-`dotenvy::dotenv()`, and it stays the first line of `main`.
+Three variables you may meet in other guides do not work here. `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` and
+`OTEL_EXPORTER_OTLP_CLIENT_KEY` stop the start with an error. `OTEL_PROPAGATORS` is ignored: the crate always uses the
+header `traceparent`.
+
+Do you keep the variables in a `.env` file? Then load the file before `init()`, with `dotenvy::dotenv()` as in
+[Set it up](#set-it-up).
 
 ---
 
@@ -430,14 +451,14 @@ Do you keep them in a `.env` file? Then load the file before `init()`: in a gene
 
 | Error | You see | What to do |
 |---|---|---|
-| `LogsAlreadySetUp` | the logs are already set up | Write `#[rustango::main(logging = false)]`. Call `init()` first in `main`. Remove `logging::setup()` |
+| `LogsAlreadySetUp` | the logs are already set up | Write `#[rustango::main(logging = false)]`. Call `init()` before anything else sets up logs. Remove `logging::setup()` |
 | `CalledTwice` | `init` was called twice | Call it once |
 | `Settings` | the settings could not be read | The message names the file and the place in it. Correct it |
 | `Variable` | the name of a variable and what is wrong with it | Correct the variable. A list is below |
 | `KeyOverHttp` | OTEL_EXPORTER_OTLP_HEADERS holds a key, but … is plain http | Use an `https` address. Plain `http` is allowed when `RUSTANGO_ENV` is not set, `dev`, `development`, `local` or `test`, and for a collector on the same machine |
 | `Network` | trust_callers: `…` is not an address or a network | Write `10.20.0.0/16` or `10.20.0.7`, not a name |
 | `SpanFilter` | spans: `…` is not a filter | Write it like `RUST_LOG`: `info,my_app=debug` |
-| `Export` | the export could not be set up | The message says why. Often it is a certificate file with no certificate in it, or a compression other than `gzip` |
+| `Export` | the export could not be set up | The message says why. Often it is a compression other than `gzip` |
 
 The usual `Variable` messages:
 
@@ -448,6 +469,8 @@ The usual `Variable` messages:
 | ``holds a user, a password or a `?` part`` | Move the key to `OTEL_EXPORTER_OTLP_HEADERS` |
 | `could not be read at entry 2` | The second entry of the headers has no `=`. Write a comma inside a value as `%2C` |
 | `must be a number from 0 to 1 when OTEL_TRACES_SAMPLER is …` | `OTEL_TRACES_SAMPLER_ARG` is missing, or it is a percentage. Write `0.1`, not `10` |
+| `holds no readable PEM certificate` | The file is empty, or in another format. PEM starts with `-----BEGIN CERTIFICATE-----` |
+| `this crate cannot show a client certificate` | Remove the variable. If your collector asks for a client certificate, run a small collector near the app and let that one show it |
 | `write milliseconds, like 10000` | A time has no unit: not `10s` |
 
 ---
@@ -459,7 +482,7 @@ The usual `Variable` messages:
 | The start line says `off` | The reason is in the line. Often the address is not set in *this* terminal, or `.env` is loaded after `init()` |
 | No start line | Your log level is `warn`. Set `RUST_LOG=info` once |
 | ``nothing is traced: the value of `init()` is gone already`` | You wrote `let _ = rustango_telemetry::init()?;`. Write `let _telemetry = ...` |
-| ``nothing is traced: call `rustango_telemetry::init()` before `trace()` `` | `init()` must come first in `main` |
+| ``nothing is traced: call `rustango_telemetry::init()` before `trace()` `` | `init()` must come before the line with `trace()` |
 | `logging setup ignored: a tracing subscriber is already installed` | `.with_logging()` or `logging::setup()` is still there. Remove it |
 | `the collector's port 4317 speaks gRPC` | Use port 4318 |
 | `telemetry export failed … network error` | The collector is not there. Check the address. In a container `localhost` is the container itself |
@@ -474,6 +497,9 @@ The usual `Variable` messages:
 
 ## Limits
 
+- The query of an address (`?page=2`) is never on a span, not even a harmless one. Put what you need on your own span.
+- Give a route to `trace()` once. In `trace(trace(api()))` each request has two spans and is counted twice.
+- A stream ends in the trace when its headers leave. An open WebSocket is not counted as open.
 - Only the routes you give to `trace()` are traced. The admin, the operator console, routes from `nest_with`, health checks
   and static files are not.
 - A page that does not exist may be missing, and a wrong method (the answer 405) always is: both are answered outside

@@ -1,9 +1,7 @@
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ipnet::IpNet;
 use opentelemetry::trace::TracerProvider as _;
-use opentelemetry::KeyValue;
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::metrics::SdkMeterProvider;
@@ -11,7 +9,7 @@ use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use opentelemetry_sdk::Resource;
 use rustango::config::Settings;
-use rustango::middleware::access_log::{AccessLogLayer, TenantField};
+use rustango::middleware::access_log::TenantField;
 use tracing::Metadata;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::filter::{filter_fn, FilterExt as _};
@@ -20,7 +18,7 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 use tracing_subscriber::{EnvFilter, Layer as _};
 
 use crate::console;
-use crate::export::{self, Scrub};
+use crate::export;
 use crate::layer::{self, Rules};
 use crate::target::{self, Plan, Signal};
 use crate::Error;
@@ -33,13 +31,10 @@ const LAST_SEND: Duration = Duration::from_secs(3);
 #[must_use = "nothing happens until `.init()`"]
 pub struct Setup {
     settings: Option<Settings>,
-    service_name: Option<String>,
     tenant: TenantField,
     trusted: Vec<String>,
     spans: Option<String>,
-    raw_path: bool,
     span_events: bool,
-    logs: bool,
 }
 
 impl Setup {
@@ -54,12 +49,6 @@ impl Setup {
         self
     }
 
-    /// The app's name in the traces. `OTEL_SERVICE_NAME` wins over it.
-    pub fn service_name(mut self, name: impl Into<String>) -> Self {
-        self.service_name = Some(name.into());
-        self
-    }
-
     /// How a request's span names its tenant: the slug (the default), the id,
     /// both, or [`TenantField::Off`]. A metric never names one.
     pub fn tenant(mut self, field: TenantField) -> Self {
@@ -69,6 +58,9 @@ impl Setup {
 
     /// Callers whose trace a request joins, by address or network. Everyone
     /// else's request starts its own trace, with a link to theirs.
+    ///
+    /// Never list a network your proxy or load balancer is in: a request it
+    /// passes on without a forwarding header would be trusted, whoever sent it.
     pub fn trust_callers<I, S>(mut self, networks: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -85,12 +77,6 @@ impl Setup {
         self
     }
 
-    /// Send the real path (`/posts/7`) and not only its route (`/posts/{id}`).
-    pub fn raw_path(mut self, on: bool) -> Self {
-        self.raw_path = on;
-        self
-    }
-
     /// Send your log lines and error texts inside the spans. They can hold
     /// personal data: a database error quotes the value it refused.
     pub fn span_events(mut self, on: bool) -> Self {
@@ -98,14 +84,7 @@ impl Setup {
         self
     }
 
-    /// Send the logs too, at the level of `[logging]`. The same warning as for
-    /// [`span_events`](Self::span_events). `OTEL_LOGS_EXPORTER=otlp` does it as well.
-    pub fn logs(mut self, on: bool) -> Self {
-        self.logs = on;
-        self
-    }
-
-    /// Set up the logs and the export. Call it once, first in `main`.
+    /// Set up the logs and the export. Call it once, before anything else logs.
     ///
     /// # Errors
     /// See [`Error`]. With no collector address it is not an error: the logs
@@ -127,9 +106,9 @@ impl Setup {
             },
         };
         let plans = Plans {
-            traces: target::plan(Signal::Traces, true)?,
-            metrics: target::plan(Signal::Metrics, true)?,
-            logs: target::plan(Signal::Logs, self.logs)?,
+            traces: target::plan(Signal::Traces)?,
+            metrics: target::plan(Signal::Metrics)?,
+            logs: target::plan(Signal::Logs)?,
         };
         target::check_sampler()?;
         let trusted = self.trusted.iter().map(|n| network(n));
@@ -145,18 +124,8 @@ impl Setup {
             reason: e.to_string(),
         })?;
         let events = self.span_events;
-        let scrub = Arc::new(Scrub {
-            secret_words: AccessLogLayer::new()
-                .with_audit_settings(&settings.audit)
-                .redact_query_params
-                .iter()
-                .map(|w| w.to_lowercase().replace('-', "_"))
-                .collect(),
-            raw_path: self.raw_path,
-            events,
-        });
-        let resource = resource(self.service_name);
-        let senders = Senders::build(&plans, &scrub, &resource)?;
+        let resource = Resource::builder().build();
+        let senders = Senders::build(&plans, events, &resource)?;
 
         let mut console = console::layers(&settings.logging);
         if let Some(traces) = &senders.traces {
@@ -166,6 +135,8 @@ impl Setup {
             console.layers.push(
                 tracing_opentelemetry::layer()
                     .with_threads(false)
+                    // Source paths can hold a user name.
+                    .with_location(false)
                     .with_error_events_to_exceptions(events)
                     .with_error_fields_to_exceptions(events)
                     .with_error_records_to_exceptions(events)
@@ -244,7 +215,7 @@ struct Senders {
 }
 
 impl Senders {
-    fn build(plans: &Plans, scrub: &Arc<Scrub>, resource: &Resource) -> Result<Self, Error> {
+    fn build(plans: &Plans, events: bool, resource: &Resource) -> Result<Self, Error> {
         let mut out = Self {
             traces: None,
             metrics: None,
@@ -253,37 +224,22 @@ impl Senders {
         if let Plan::On(target) = &plans.traces {
             let provider = SdkTracerProvider::builder()
                 .with_resource(resource.clone())
-                .with_batch_exporter(export::spans(target, Arc::clone(scrub))?);
+                .with_batch_exporter(export::spans(target, events)?);
             out.traces = Some(provider.build());
         }
         if let Plan::On(target) = &plans.metrics {
             let provider = SdkMeterProvider::builder()
                 .with_resource(resource.clone())
-                .with_periodic_exporter(export::metrics(target, Arc::clone(scrub))?);
+                .with_periodic_exporter(export::metrics(target)?);
             out.metrics = Some(provider.build());
         }
         if let Plan::On(target) = &plans.logs {
             let provider = SdkLoggerProvider::builder()
                 .with_resource(resource.clone())
-                .with_batch_exporter(export::logs(target, Arc::clone(scrub))?);
+                .with_batch_exporter(export::logs(target)?);
             out.logs = Some(provider.build());
         }
         Ok(out)
-    }
-}
-
-/// `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES`, then `name`, then the
-/// SDK's `unknown_service:<binary>`.
-fn resource(name: Option<String>) -> Resource {
-    let resource = Resource::builder().build();
-    let unnamed = resource
-        .get(&"service.name".into())
-        .is_none_or(|v| v.as_str().starts_with("unknown_service"));
-    match name {
-        Some(name) if unnamed => Resource::builder()
-            .with_attribute(KeyValue::new("service.name", name))
-            .build(),
-        _ => resource,
     }
 }
 

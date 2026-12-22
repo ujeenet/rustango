@@ -27,7 +27,7 @@ sqlite = ["rustango/sqlite"]
 tenancy = ["rustango/tenancy"]
 
 [dependencies]
-rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["config", "manage"] }
+rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["config", "http-client", "manage"] }
 axum = { workspace = true, features = ["matched-path"] }
 axum-otel-metrics = "0.15"
 ipnet = "2"
@@ -38,17 +38,17 @@ opentelemetry-instrumentation-tower = { version = "0.19", features = ["axum"] }
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["gzip-http", "http-proto", "internal-logs", "logs", "metrics", "trace"] }
 opentelemetry_sdk = "0.33.1"
 reqwest = { workspace = true, features = ["blocking"] }
-rustls = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-appender = { workspace = true }
 tracing-opentelemetry = { version = "0.34", default-features = false }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt", "json"] }
-webpki-root-certs = { workspace = true }
 
 [dev-dependencies]
+dotenvy = { workspace = true }
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "logs", "metrics", "trace"] }
 prost = "0.14"
+rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["testkit"] }
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 

@@ -10,7 +10,7 @@ use axum::Router;
 use axum_otel_metrics::HttpMetricsLayerBuilder;
 use ipnet::IpNet;
 use opentelemetry::propagation::TextMapPropagator as _;
-use opentelemetry::trace::{SpanContext, Status, TraceContextExt as _};
+use opentelemetry::trace::{SpanContext, Status, TraceContextExt as _, TraceState};
 use opentelemetry::{Context, KeyValue};
 use opentelemetry_http::HeaderExtractor;
 use opentelemetry_instrumentation_tower::http::server::LayerBuilder;
@@ -60,7 +60,8 @@ pub(crate) fn was_set_up() -> bool {
 /// Trace and count the requests of `router`. Give it the router you pass to
 /// `Cli::api`, after [`init`](crate::init).
 ///
-/// With the export off it returns the router as it is.
+/// With the export off it returns the router as it is. Do not wrap a router
+/// twice: its requests would be counted twice.
 #[allow(clippy::missing_panics_doc)] // The layer has no setting that can fail.
 pub fn trace<S>(router: Router<S>) -> Router<S>
 where
@@ -121,7 +122,13 @@ async fn before_the_span(
     let mut outside = None;
     if !is_trusted(&rules.trusted, &req) {
         let sent = TraceContextPropagator::new().extract(&HeaderExtractor(req.headers()));
-        outside = Some(sent.span().span_context().clone()).filter(SpanContext::is_valid);
+        // Without its `tracestate`: that is free text.
+        outside = Some(sent.span().span_context())
+            .filter(|cx| cx.is_valid())
+            .map(|cx| {
+                let (trace, span, flags) = (cx.trace_id(), cx.span_id(), cx.trace_flags());
+                SpanContext::new(trace, span, flags, true, TraceState::default())
+            });
         req.headers_mut().remove("traceparent");
         req.headers_mut().remove("tracestate");
     }
@@ -210,8 +217,10 @@ fn is_trusted(trusted: &[IpNet], req: &Request) -> bool {
         .is_some_and(|ip| trusted.iter().any(|net| net.contains(&ip.to_canonical())))
 }
 
+/// `via` and the rest too: a proxy may add those and not the address.
 fn is_forwarded(headers: &HeaderMap) -> bool {
-    ["x-forwarded-for", "x-real-ip", "forwarded"]
-        .iter()
-        .any(|name| headers.contains_key(*name))
+    headers.keys().any(|name| {
+        let name = name.as_str();
+        name.starts_with("x-forwarded-") || matches!(name, "forwarded" | "via" | "x-real-ip")
+    })
 }
