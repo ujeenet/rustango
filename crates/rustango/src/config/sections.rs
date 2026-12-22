@@ -446,6 +446,21 @@ pub struct TenancySettings {
     /// `host[:port]`; never the apex or a tenant's host. Applied by
     /// `Cli::with_settings`; `RUSTANGO_SSO_CENTRAL_HOST` wins over it.
     pub sso_central_host: Option<String>,
+    /// Most tenants with their own database whose pools stay open at once.
+    /// Past it the most idle tenant's pool is closed, and opened again on
+    /// its next request. `None` means 64.
+    ///
+    /// This and the three caps below fill in
+    /// [`TenantPoolsConfig`](crate::tenancy::TenantPoolsConfig): a cap the
+    /// app changed in code wins over the setting. `0` fails to load.
+    pub max_cached_database_pools: Option<std::num::NonZeroUsize>,
+    /// Most connections of one such pool. On Postgres a tenant has two
+    /// pools, so budget twice this. `None` means 16.
+    pub database_pool_max_connections: Option<std::num::NonZeroU32>,
+    /// Most schema-mode tenants whose pools stay open at once. `None` means 16.
+    pub max_cached_scoped_pools: Option<std::num::NonZeroUsize>,
+    /// Most connections of one schema-mode tenant's queries pool. `None` means 3.
+    pub scoped_pool_max_connections: Option<std::num::NonZeroU32>,
 }
 
 /// `[tenancy.schema_aliases]`: each tenant's database (Postgres schema
@@ -507,6 +522,10 @@ with_setters!(TenancySettings {
     with_apex_domain => apex_domain: Option<String>,
     with_schema_aliases => schema_aliases: Option<SchemaAliasSettings>,
     with_sso_central_host => sso_central_host: Option<String>,
+    with_max_cached_database_pools => max_cached_database_pools: Option<std::num::NonZeroUsize>,
+    with_database_pool_max_connections => database_pool_max_connections: Option<std::num::NonZeroU32>,
+    with_max_cached_scoped_pools => max_cached_scoped_pools: Option<std::num::NonZeroUsize>,
+    with_scoped_pool_max_connections => scoped_pool_max_connections: Option<std::num::NonZeroU32>,
 });
 
 /// Which cache backend to build. User-wired: the framework builds no

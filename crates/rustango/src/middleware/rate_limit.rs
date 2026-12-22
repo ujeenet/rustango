@@ -142,10 +142,11 @@ pub enum KeyBy {
     /// `tenancy` it is [`Self::Global`].
     Tenant,
     /// One bucket per authenticated user (and tenant), from the
-    /// [`Principal`](crate::auth::Principal) an auth layer left in the request
-    /// extensions. Mount the limiter *inside* the auth layer, or it sees no
-    /// user. Anonymous requests, and every request without `tenancy`, fall
-    /// back to [`Self::Ip`].
+    /// `Principal` an auth layer left in the request extensions (feature
+    /// `tenancy`), else the login of a `SessionLayer` session (feature
+    /// `sessions`). Mount the limiter *inside* that layer, or it sees no
+    /// user. Every other request falls back to [`Self::Ip`]; without those
+    /// two features that is all of them.
     User,
     /// One bucket per API key, by the key's id, never its secret: the row
     /// id of a `require_auth` API key, or the `keyId` of a verified HMAC
@@ -288,14 +289,26 @@ async fn in_callers_tenant(_: &mut Parts, key: String) -> Bucket {
     Bucket::Shared(key)
 }
 
-#[cfg(feature = "tenancy")]
-fn user_key(parts: &Parts) -> Option<String> {
-    let p = crate::auth::Principal::from_parts(parts)?;
-    Some(format!("user:{}", p.user_id()))
-}
-
-#[cfg(not(feature = "tenancy"))]
-fn user_key(_: &Parts) -> Option<String> {
+/// The signed-in user: the `Principal` of an auth layer (`tenancy`), else the
+/// owner a `SessionLayer` session was logged in as (`sessions`).
+#[cfg_attr(
+    not(any(feature = "tenancy", feature = "sessions")),
+    allow(unused_variables)
+)]
+pub(crate) fn user_key(parts: &Parts) -> Option<String> {
+    #[cfg(feature = "tenancy")]
+    if let Some(p) = crate::auth::Principal::from_parts(parts) {
+        return Some(format!("user:{}", p.user_id()));
+    }
+    #[cfg(feature = "sessions")]
+    if let Some(owner) = parts
+        .extensions
+        .get::<crate::auth::session_store::CurrentSession>()
+        .and_then(crate::auth::session_store::CurrentSession::user)
+    {
+        // Hashed: an app picks this text, and it may be an email address.
+        return Some(format!("session:{}", hash_discriminator(owner.as_str())));
+    }
     None
 }
 

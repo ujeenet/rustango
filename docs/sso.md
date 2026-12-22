@@ -887,8 +887,8 @@ with Apple isn't a preset; it needs id_token/JWKS verification.)
 - The flow cookie is short-lived (10 min), `HttpOnly`, `SameSite=Lax`,
   and `Secure` per configuration — **not** per request scheme. Precedence
   is `security.secure_cookies` (default `true` on the `manage` path, so
-  it fails closed), falling back to "secure on the prod tier" from
-  `RUSTANGO_ENV` when nothing is set. Nothing inspects whether the
+  it fails closed), else `Secure` unless `RUSTANGO_ENV` is `dev` or
+  `test` ([Secure cookies](security.md#secure-cookies)). Nothing inspects whether the
   request actually arrived over HTTPS. The handshake carries PKCE + a
   signed `state`.
 - SSO sessions are the ordinary admin session — rotating or deactivating

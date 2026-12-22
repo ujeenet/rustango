@@ -12,13 +12,14 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::Router;
-use tower::ServiceExt as _;
 
-use super::{DynModel, DynModelError};
-use crate::api::viewset::{PinnedRequest, StaleSchema, ThrottleStore, ViewSet, ViewSetPerms};
-use crate::core::JsonAs;
-use crate::http::api_errors::ApiError;
-use crate::sql::{Pool, PoolId};
+use super::tuning::Step;
+use super::{DynModel, DynModelError, DynTuning};
+use rustango::__dynmodels::{self as seam, CallerNeed, RequestPin, Throttle};
+use rustango::api::viewset::{ViewSet, ViewSetPerms};
+use rustango::core::JsonAs;
+use rustango::http::api_errors::ApiError;
+use rustango::sql::Pool;
 
 /// Picks the view a path name serves. Gets the request's own pool (a
 /// tenant's scoped pool under `tenant_router`), never the registry.
@@ -50,7 +51,9 @@ pub struct DynView {
     perms: ViewSetPerms,
     read_only: bool,
     #[cfg(feature = "tenancy")]
-    owned_by: Option<crate::api::viewset::OwnedBy>,
+    owned_by: Option<rustango::api::viewset::OwnedBy>,
+    /// What `customize` set, run on each `ViewSet` this builds.
+    tuning: Vec<Step>,
     version: i64,
 }
 
@@ -68,14 +71,12 @@ impl std::fmt::Debug for DynView {
 fn default_perms(table: &str) -> ViewSetPerms {
     let [add, change, delete, view] =
         ["add", "change", "delete", "view"].map(|a| format!("{table}.{a}"));
-    ViewSetPerms {
-        list: vec![view.clone()],
-        retrieve: vec![view],
-        create: vec![add],
-        update: vec![change],
-        destroy: vec![delete],
-        ..ViewSetPerms::default()
-    }
+    ViewSetPerms::default()
+        .with_list(vec![view.clone()])
+        .with_retrieve(vec![view])
+        .with_create(vec![add])
+        .with_update(vec![change])
+        .with_destroy(vec![delete])
 }
 
 fn owned(names: &[&str]) -> Vec<String> {
@@ -84,8 +85,10 @@ fn owned(names: &[&str]) -> Vec<String> {
 
 impl DynView {
     /// # Errors
-    /// [`DynModelError::UnknownField`] or [`DynModelError::CredentialField`].
+    /// [`DynModelError::UnknownField`], [`DynModelError::CredentialField`], or
+    /// [`DynModelError::NoSinglePrimaryKey`] for a table without one.
     pub fn new(model: &DynModel, fields: &[&str]) -> Result<Self, DynModelError> {
+        model.key()?;
         model.check_fields(fields)?;
         Ok(Self {
             model: model.clone(),
@@ -98,6 +101,7 @@ impl DynView {
             read_only: false,
             #[cfg(feature = "tenancy")]
             owned_by: None,
+            tuning: Vec::new(),
             version: 0,
         })
     }
@@ -107,10 +111,7 @@ impl DynView {
     /// # Errors
     /// An unknown, credential or not filterable field.
     pub fn filter_fields(mut self, fields: &[&str]) -> Result<Self, DynModelError> {
-        self.model.check_fields(fields)?;
-        for f in fields {
-            self.model.check_plain(f)?;
-        }
+        self.model.check_sortable(fields)?;
         self.filter = owned(fields);
         Ok(self)
     }
@@ -133,10 +134,7 @@ impl DynView {
     /// # Errors
     /// An unknown, credential or not orderable field.
     pub fn ordering_fields(mut self, fields: &[&str]) -> Result<Self, DynModelError> {
-        self.model.check_fields(fields)?;
-        for f in fields {
-            self.model.check_plain(f)?;
-        }
+        self.model.check_sortable(fields)?;
         self.ordering = Some(owned(fields));
         Ok(self)
     }
@@ -147,11 +145,12 @@ impl DynView {
     /// [`DynModelError::JsonPath`] for a path the ViewSet would refuse.
     pub fn filter_json_paths(mut self, paths: &[(&str, JsonAs)]) -> Result<Self, DynModelError> {
         for (path, as_) in paths {
-            crate::query::list_params::check_json_filter_path(self.model.schema(), path, *as_)
-                .map_err(|why| DynModelError::JsonPath {
+            seam::check_json_path(self.model.schema(), path, *as_).map_err(|why| {
+                DynModelError::JsonPath {
                     path: (*path).to_owned(),
                     why,
-                })?;
+                }
+            })?;
             let head = path.split("__").next().unwrap_or_default();
             self.model.check_fields(&[head])?;
             self.json_paths.push(((*path).to_owned(), *as_));
@@ -188,9 +187,31 @@ impl DynView {
     /// # Errors
     /// [`DynModelError::UnknownField`] when the table has no such column.
     #[cfg(feature = "tenancy")]
-    pub fn owned_by(mut self, by: crate::api::viewset::OwnedBy) -> Result<Self, DynModelError> {
-        self.model.field_named(by.column_name())?;
+    pub fn owned_by(mut self, by: rustango::api::viewset::OwnedBy) -> Result<Self, DynModelError> {
+        self.model.field_named(seam::owner_column(&by))?;
         self.owned_by = Some(by);
+        Ok(self)
+    }
+
+    /// Set how the view pages, and more: see [`DynTuning`]. Call it again to
+    /// add to what an earlier call set.
+    ///
+    /// ```no_run
+    /// # use rustango_dynmodels::{DynModelError, DynView};
+    /// fn events(view: DynView) -> Result<DynView, DynModelError> {
+    ///     view.customize(|t| t.cursor_pagination_desc("id").page_size(50))
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// The first wrong field name in the hook.
+    pub fn customize(
+        mut self,
+        hook: impl FnOnce(&mut DynTuning) -> &mut DynTuning,
+    ) -> Result<Self, DynModelError> {
+        let mut tuning = DynTuning::new(&self.model, &self.fields);
+        hook(&mut tuning);
+        self.tuning.extend(tuning.finish()?);
         Ok(self)
     }
 
@@ -216,7 +237,7 @@ impl DynView {
     fn same(&self, other: &Self) -> bool {
         std::ptr::eq(self.model.schema(), other.model.schema())
             && self.version == other.version
-            && self.model.target.same(&other.model.target)
+            && self.model.pin.same(&other.model.pin)
     }
 
     /// The codenames `new` set, which `DynAccess::Codenames` checks up front.
@@ -276,7 +297,7 @@ impl DynView {
         if let Some(by) = self.owned_by {
             vs = vs.filter_backend(by);
         }
-        vs
+        self.tuning.iter().fold(vs, |vs, step| step(vs))
     }
 }
 
@@ -320,41 +341,15 @@ pub enum DynAccess {
 
 impl DynAccess {
     /// The refusal for a caller this level does not let through.
-    async fn refuse(
-        self,
-        parts: &mut Parts,
-        pool: &Pool,
-        org: &ReqOrg,
-        table: &str,
-    ) -> Option<Response> {
-        use crate::auth::access::{check_codenames, Need, Outcome, RequestPerms};
-        if self == Self::Public {
-            return None;
-        }
-        let caller = match caller_of(parts, org) {
-            Ok(c) => c,
-            Err(refused) => return refused.refusal(),
-        };
-        let outcome = match self {
-            Self::SignedIn if caller.is_some() => Outcome::Allow,
-            Self::SignedIn => Outcome::Unauthenticated,
-            _ => {
-                let all = [format!("{table}.{}", action(&parts.method))];
-                // Installed, so the view's own check reuses this read.
-                let perms = RequestPerms::install(&mut parts.extensions);
-                check_codenames(
-                    Need {
-                        all: &all,
-                        any: &[],
-                    },
-                    caller.as_ref(),
-                    pool,
-                    &perms,
-                )
-                .await
+    async fn refuse(self, parts: &mut Parts, pin: &RequestPin, table: &str) -> Option<Response> {
+        match self {
+            Self::Public => None,
+            Self::SignedIn => pin.refusal(parts, CallerNeed::SignedIn).await,
+            Self::Codenames => {
+                let name = format!("{table}.{}", action(&parts.method));
+                pin.refusal(parts, CallerNeed::Codename(&name)).await
             }
-        };
-        outcome.refusal()
+        }
     }
 }
 
@@ -369,27 +364,6 @@ fn action(method: &axum::http::Method) -> &'static str {
     }
 }
 
-/// The signed-in caller on this pool, as the view will see it.
-#[cfg(feature = "tenancy")]
-fn caller_of(
-    parts: &Parts,
-    org: &ReqOrg,
-) -> Result<Option<crate::auth::access::Caller>, crate::auth::access::Outcome> {
-    use crate::auth::access::Caller;
-    match org {
-        Some(org) => Caller::on_tenant(parts, org),
-        None => Caller::on_fixed(parts),
-    }
-}
-
-#[cfg(not(feature = "tenancy"))]
-fn caller_of(
-    parts: &Parts,
-    _: &ReqOrg,
-) -> Result<Option<crate::auth::access::Caller>, crate::auth::access::Outcome> {
-    crate::auth::access::Caller::on_fixed(parts)
-}
-
 /// Serves `{prefix}/{table}` and `{prefix}/{table}/{pk}` for whatever the
 /// resolver allows. Cheap to clone; clones share the view cache.
 #[derive(Clone)]
@@ -399,7 +373,7 @@ pub struct DynRouter {
     cache: Arc<Mutex<Cache>>,
     cap: usize,
     /// One throttle budget for every view, so a remount resets nothing.
-    throttle: Arc<ThrottleStore>,
+    throttle: Throttle,
 }
 
 impl std::fmt::Debug for DynRouter {
@@ -418,12 +392,6 @@ enum Source {
     Tenant,
 }
 
-/// The request's tenant, when the pool is one.
-#[cfg(feature = "tenancy")]
-type ReqOrg = Option<Arc<crate::core::tenant::Org>>;
-#[cfg(not(feature = "tenancy"))]
-type ReqOrg = ();
-
 impl DynRouter {
     #[must_use]
     pub fn new(resolver: impl DynResolve) -> Self {
@@ -432,7 +400,7 @@ impl DynRouter {
             cache: Arc::default(),
             access: DynAccess::default(),
             cap: 1024,
-            throttle: ThrottleStore::shared(),
+            throttle: Throttle::new(),
         }
     }
 
@@ -454,7 +422,7 @@ impl DynRouter {
     /// request reads the catalog. Only this process: other replicas see a
     /// new table within `MISS_TTL` (5 s), and a changed one on its first error.
     pub fn invalidate(&self, pool: &Pool, table: &str) {
-        let addr = PoolId::addr_of(pool);
+        let addr = seam::pool_addr(pool);
         let mut cache = self.lock();
         cache.generation += 1;
         cache.entries.retain(|k, _| !(k.0 == addr && k.2 == table));
@@ -505,40 +473,37 @@ impl DynRouter {
         req: Request,
     ) -> Response {
         let (mut parts, body) = req.into_parts();
-        let (pool, org) = match pool_of(source, &parts).await {
+        let pin = match pin_of(source, &parts).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        if let Some(refused) = self.access.refuse(&mut parts, &pool, &org, &table).await {
+        if let Some(refused) = self.access.refuse(&mut parts, &pin, &table).await {
             return refused;
         }
-        let key = (PoolId::addr_of(&pool), slug(&org), table);
-        let router = match self.view_router(&key, &parts, &pool, prefix).await {
+        let key = (
+            seam::pool_addr(pin.pool()),
+            pin.slug().map(str::to_owned),
+            table,
+        );
+        let router = match self.view_router(&key, &parts, pin.pool(), prefix).await {
             Ok(Some(r)) => r,
             // Refused looks like unknown: no table oracle.
-            Ok(None) => return crate::http::error_format::not_found_response(),
-            Err(e) if e.is_unknown_table() => {
-                return crate::http::error_format::not_found_response()
-            }
+            Ok(None) => return seam::not_found(),
+            Err(e) if e.is_unknown_table() => return seam::not_found(),
             Err(e @ DynModelError::InternLimit { .. }) => return ApiError::from(e).into_response(),
             // A resolver's or a view's failure is the server's, never the client's.
             Err(e) => {
-                return ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "dyn_models", e)
-                    .into_response();
+                return ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, LOG, e).into_response();
             }
         };
-        parts.extensions.insert(pinned_request(pool, org));
-        let resp = match router.oneshot(Request::from_parts(parts, body)).await {
-            Ok(r) => r,
-            Err(never) => match never {},
-        };
+        let answer = pin.serve(router, Request::from_parts(parts, body)).await;
         // The table moved under the view: the next request re-reads it.
-        if resp.extensions().get::<StaleSchema>().is_some() {
+        if answer.stale {
             let mut cache = self.lock();
             cache.generation += 1;
             cache.entries.remove(&key);
         }
-        resp
+        answer.response
     }
 
     /// The mounted router for `key`, resolving it when the resolver hands
@@ -580,7 +545,7 @@ impl DynRouter {
                 return Err(e);
             }
         };
-        if view.model.check_target(&pool).is_err() || view.model.table() != table {
+        if view.model.on(pool).is_err() || view.model.table() != table {
             return Err(DynModelError::WrongTarget {
                 table: table.to_owned(),
             });
@@ -595,7 +560,7 @@ impl DynRouter {
         let router = mount_view(&view, &format!("{prefix}/{table}"), &self.throttle)?;
         if self.access == DynAccess::Codenames && !view.has_default_perms() {
             tracing::warn!(
-                target: "rustango::dyn_models",
+                target: "rustango_dynmodels",
                 table,
                 "the view sets its own codenames, but the router still requires `{table}.<action>` first; \
                  use `DynAccess::SignedIn` (or `Public` for public reads)"
@@ -605,9 +570,7 @@ impl DynRouter {
         if cache.generation != generation {
             return Ok(Some(router));
         }
-        cache
-            .entries
-            .retain(|_, m| !m.view.model.target.is_closed());
+        cache.entries.retain(|_, m| !m.view.model.pin.is_closed());
         while cache.entries.len() >= self.cap {
             let Some(old) = cache
                 .entries
@@ -663,81 +626,37 @@ impl DynRouter {
 }
 
 /// Mount one view; its access is decided before it serves.
-fn mount_view(
-    view: &DynView,
-    path: &str,
-    throttle: &Arc<ThrottleStore>,
-) -> Result<Router, DynModelError> {
-    let vs = view.viewset();
-    let gates = vs.gates();
-    let routes: Vec<(&str, &crate::auth::access::Gate)> =
-        gates.iter().map(|(a, g)| (*a, g)).collect();
-    crate::auth::access::decided("DynRouter", view.model.table(), &routes, UNDECIDED_FIX)
-        .map_err(|why| DynModelError::Undecided { why })?;
-    Ok(vs.router_pinned(path, throttle.clone()))
+fn mount_view(view: &DynView, path: &str, throttle: &Throttle) -> Result<Router, DynModelError> {
+    seam::mount(view.viewset(), path, throttle, UNDECIDED_FIX)
+        .map_err(|why| DynModelError::Undecided { why })
 }
 
 const UNDECIDED_FIX: &str = "give the view codenames (`DynView::permissions`), or `read_only()` \
                              with `public_reads()`";
 
-#[cfg(feature = "tenancy")]
-fn slug(org: &ReqOrg) -> Option<String> {
-    org.as_ref().map(|o| o.slug.clone())
-}
+/// What logged errors name as their place.
+const LOG: &str = "rustango_dynmodels";
 
-#[cfg(not(feature = "tenancy"))]
-fn slug(_: &ReqOrg) -> Option<String> {
-    None
-}
-
+/// The request's pool and its tenant.
 #[cfg_attr(
     not(feature = "tenancy"),
-    allow(clippy::let_unit_value, unused_variables)
+    allow(unused_variables, clippy::unused_async)
 )]
-fn pinned_request(pool: Pool, org: ReqOrg) -> PinnedRequest {
-    PinnedRequest {
-        pool,
+async fn pin_of(source: &Source, parts: &Parts) -> Result<RequestPin, Response> {
+    match source {
+        Source::Static(pool) => Ok(RequestPin::fixed(pool.clone())),
         #[cfg(feature = "tenancy")]
-        org,
+        Source::Tenant => RequestPin::tenant(parts).await.map_err(refused),
     }
 }
 
-/// The request's pool, and its tenant.
-#[cfg_attr(not(feature = "tenancy"), allow(unused_variables))]
-async fn pool_of(source: &Source, parts: &Parts) -> Result<(Pool, ReqOrg), Response> {
-    match source {
-        #[cfg(feature = "tenancy")]
-        Source::Static(pool) => Ok((pool.clone(), None)),
-        #[cfg(not(feature = "tenancy"))]
-        Source::Static(pool) => Ok((pool.clone(), ())),
-        #[cfg(feature = "tenancy")]
-        Source::Tenant => {
-            use crate::tenancy::extractors::TenantRejection;
-            let org = match crate::tenancy::middleware::request_org(parts, &parts.extensions).await
-            {
-                Some(Ok(Some(org))) => org,
-                Some(Ok(None)) => return Err(TenantRejection::NotFound.into_response()),
-                Some(Err(e)) => return Err(TenantRejection::from(e).into_response()),
-                None => return Err(TenantRejection::MissingContext.into_response()),
-            };
-            match crate::tenancy::middleware::request_pool(&parts.extensions, &org).await {
-                // A schema tenant's pool must name its schema, or nothing would qualify its tables.
-                Some(Ok(pool))
-                    if org.storage_mode == crate::core::tenant::StorageMode::Schema
-                        && crate::sql::tenant_schema_of(&pool).is_none() =>
-                {
-                    let e = DynModelError::UntaggedTenantPool {
-                        tenant: org.slug.clone(),
-                    };
-                    Err(
-                        ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, "dyn_models", e)
-                            .into_response(),
-                    )
-                }
-                Some(Ok(pool)) => Ok((pool, Some(org))),
-                Some(Err(e)) => Err(TenantRejection::from(e).into_response()),
-                None => Err(TenantRejection::MissingContext.into_response()),
-            }
+#[cfg(feature = "tenancy")]
+fn refused(why: seam::RequestRefused) -> Response {
+    match why {
+        seam::RequestRefused::Answer(resp) => resp,
+        seam::RequestRefused::Untagged { tenant } => {
+            let e = DynModelError::UntaggedTenantPool { tenant };
+            ApiError::logged(StatusCode::INTERNAL_SERVER_ERROR, LOG, e).into_response()
         }
     }
 }
@@ -748,14 +667,14 @@ impl From<DynModelError> for ApiError {
         match e {
             e if e.is_unknown_table() => Self::not_found("not found"),
             DynModelError::InternLimit { .. } => {
-                Self::logged(StatusCode::SERVICE_UNAVAILABLE, "dyn_models", e)
+                Self::logged(StatusCode::SERVICE_UNAVAILABLE, LOG, e)
             }
             // Fixed text: the field list is the server's, and the table name is not the client's to learn.
             DynModelError::UnknownField { .. } => Self::bad_request("unknown field"),
             DynModelError::Form(_) | DynModelError::NotFilterable { .. } => {
                 Self::bad_request(e.to_string())
             }
-            other => Self::logged(StatusCode::INTERNAL_SERVER_ERROR, "dyn_models", other),
+            other => Self::logged(StatusCode::INTERNAL_SERVER_ERROR, LOG, other),
         }
     }
 }

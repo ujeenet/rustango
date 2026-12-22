@@ -238,9 +238,11 @@ async fn a_hand_back_needs_its_browser<DB: TenantDb>(tt: &TwoTenants<DB>) {
         !signed_in(&get(&app, a, &handoff, "").await),
         "no bind cookie"
     );
-    let other = "rustango_sso_bind=another-browser";
+    // The real cookie's name: under `Secure` it has a `__Host-` prefix.
+    let (name, _) = at.bind.split_once('=').expect("a bind cookie");
+    let other = format!("{name}=another-browser");
     assert!(
-        !signed_in(&get(&app, a, &handoff, other).await),
+        !signed_in(&get(&app, a, &handoff, &other).await),
         "another browser"
     );
     let r = get(&app, a, &handoff, &at.bind).await;
@@ -423,8 +425,10 @@ async fn a_new_start_clears_older_flow_cookies<DB: TenantDb>(tt: &TwoTenants<DB>
         "the older flow cookie is not cleared: {set:?}"
     );
     assert!(
-        set.iter()
-            .any(|c| c.starts_with("rustango_sso_c_") && !c.starts_with(&format!("{old}="))),
+        set.iter().any(|c| c
+            .trim_start_matches("__Host-")
+            .starts_with("rustango_sso_c_")
+            && !c.starts_with(&format!("{old}="))),
         "no new flow cookie: {set:?}"
     );
 }
@@ -539,8 +543,59 @@ async fn the_providers_route_lists_its_page<DB: TenantDb>(tt: &TwoTenants<DB>) {
     assert_eq!(list[0]["login_url"], "/api/auth/sso/corp");
 }
 
+/// The sealed `t` of the start and hand-back URLs is in neither the access
+/// log nor the request span, even with a custom redact list.
+async fn the_hand_off_value_stays_out_of_the_logs<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt as _};
+    use rustango::middleware::tracing_layer::TracingLayer;
+
+    let idp = Idp::start().await;
+    let App { tenant, central } = app(tt);
+    central_provider(tt, &idp).await;
+    let only = || vec!["only_this".to_owned()];
+    let logged = |r: Router| {
+        r.access_log(AccessLogLayer::new().redact(only()))
+            .layer(TracingLayer::new().redact(only()))
+    };
+    let app = App {
+        tenant: logged(tenant),
+        central: logged(central),
+    };
+
+    let buf = rustango::testkit::CaptureWriter::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(buf.clone())
+        .with_max_level(tracing::Level::INFO)
+        .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let host = tt.host(Side::A);
+    let begun = get(&app, host, "/api/auth/sso/corp?next=/dash", "").await;
+    let (_, start) = split_url(&location(&begun));
+    get(&app, CENTRAL, &start, "").await;
+    let (at, handoff) = to_handoff(&app, &idp, host).await;
+    assert!(signed_in(&get(&app, host, &handoff, &at.bind).await));
+
+    let out = buf.contents();
+    for (page, url) in [("/sso/corp/start", &start), ("/handoff", &handoff)] {
+        let value = url.split_once("?t=").expect("a hand-off value").1;
+        assert!(!out.contains(value), "{page} leaks its value: {out}");
+        // The access log line, and the span's own closing line.
+        for kind in ["rustango::access_log", "close"] {
+            assert!(
+                out.lines()
+                    .any(|l| l.contains(page) && l.contains(kind) && l.contains("t=[redacted]")),
+                "no {kind} line for {page}: {out}"
+            );
+        }
+    }
+}
+
 rustango::two_tenants_test! {
     scenarios: [
+        the_hand_off_value_stays_out_of_the_logs,
         a_hand_back_needs_its_browser,
         a_hand_back_is_for_its_origin,
         a_hand_back_is_for_its_page,

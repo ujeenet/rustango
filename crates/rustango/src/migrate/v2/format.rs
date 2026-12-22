@@ -1549,6 +1549,9 @@ pub(crate) fn op_name(op: &Op) -> &'static str {
 /// The migration `(app, id)` an op belongs to.
 pub(crate) type Owner<'a> = (&'a str, &'a str);
 
+/// What every archive table's name starts with.
+const ARCHIVE_PREFIX: &str = crate::core::framework_table("__rustango_archive_");
+
 /// The archive table of `table.column` as migration `owner` drops it
 /// (7.5): `__rustango_archive_<16 hex>`, one per drop, so a later drop of
 /// a re-added column never meets an earlier archive.
@@ -1558,7 +1561,7 @@ pub(crate) fn archive_name(owner: Owner<'_>, table: &str, column: &str) -> Strin
     let h = super::checksum::hex(&Sha256::digest(
         format!("{app}:{id}/{table}.{column}").as_bytes(),
     ));
-    format!("__rustango_archive_{}", &h[..16])
+    format!("{ARCHIVE_PREFIX}{}", &h[..16])
 }
 
 #[cfg(test)]

@@ -219,7 +219,7 @@ async fn render_login_form(
     let login_facts = super::login_facts::LoginFacts {
         two_factor: Some(cfg!(feature = "totp")),
         sso_providers: sso_providers_json.as_array().map_or(0, Vec::len),
-        secure_cookie: state.config.secure_cookies,
+        secure_cookie: state.config.secure_cookies(),
     };
     let mut ctx = serde_json::json!({
         "title": "Sign in",
@@ -577,7 +577,7 @@ async fn login_submit(
         "{name}={val}; Path=/; HttpOnly; SameSite=Lax{secure}",
         name = SESSION_COOKIE,
         val = cookie_value,
-        secure = if state.config.secure_cookies {
+        secure = if state.config.secure_cookies() {
             "; Secure"
         } else {
             ""
@@ -781,7 +781,7 @@ async fn change_password_submit(
             "{name}={val}; Path=/; HttpOnly; SameSite=Lax{secure}",
             name = SESSION_COOKIE,
             val = cookie_value,
-            secure = if state.config.secure_cookies {
+            secure = if state.config.secure_cookies() {
                 "; Secure"
             } else {
                 ""
@@ -1217,7 +1217,7 @@ async fn logout_submit(
     let cookie = format!(
         "{name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}",
         name = SESSION_COOKIE,
-        secure = if state.config.secure_cookies {
+        secure = if state.config.secure_cookies() {
             "; Secure"
         } else {
             ""

@@ -241,6 +241,15 @@ pub(crate) mod testing {
         async fn incr(&self, k: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
             self.0.incr(k, by, ttl).await
         }
+        async fn incr_within(
+            &self,
+            k: &str,
+            by: u32,
+            max: i64,
+            ttl: Option<Duration>,
+        ) -> Result<Option<i64>, CacheError> {
+            self.0.incr_within(k, by, max, ttl).await
+        }
         async fn decr(&self, k: &str, by: i64, ttl: Option<Duration>) -> Result<i64, CacheError> {
             self.0.decr(k, by, ttl).await
         }

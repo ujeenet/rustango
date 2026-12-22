@@ -14,7 +14,7 @@ use super::state::{
 };
 use super::{Code, LoadError, MAX_IDENT};
 use crate::migrate::diff::{self, DefaultText, SchemaChange};
-use crate::migrate::rebuild::TableRebuild;
+use crate::migrate::rebuild::{TableRebuild, REBUILD_PREFIX};
 use crate::migrate::snapshot::{FieldSnapshot, IndexSnapshot, SchemaSnapshot, TableSnapshot};
 use crate::sql::{Dialect, TableTarget};
 
@@ -1559,7 +1559,7 @@ impl Render<'_> {
     /// The SQLite rebuild of `t`: new table, copy, swap, then its indexes.
     fn rebuild(&self, t: &TableState, copy: &[(String, String)]) -> Vec<Unit> {
         let d = self.d;
-        let new = format!("_rustango_rebuild_{}", t.name);
+        let new = format!("{REBUILD_PREFIX}{}", t.name);
         let mut rb = TableRebuild::new(&table_snapshot(t), Vec::new());
         for (c, e) in copy {
             rb = rb.copy_as(c, e.clone());

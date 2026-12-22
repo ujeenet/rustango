@@ -520,7 +520,7 @@ async fn rows_as_json_on<'c, E: SqlExecutor<'c>>(
 }
 
 /// Rows of `query` as `fields` on any executor; a bad cell is an error.
-#[cfg(feature = "dyn_models")]
+#[cfg(feature = "_dynmodels")]
 pub(crate) async fn rows_as_json_strict_on<'c, E: SqlExecutor<'c>>(
     exec: E,
     query: &SelectQuery,

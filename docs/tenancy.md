@@ -303,8 +303,16 @@ queries pool and 1 in the held pool, 16 tenants cached;
 no idle connections kept warm, idle timeout 10 minutes, max lifetime
 30 minutes, acquire timeout 30 seconds.
 
-Connections multiply by tenant and by process. Size them with
-`Builder::tenant_pools`:
+Connections multiply by tenant and by process. Size them in the settings
+([all keys](manage.md#tenant-pool-tuning)):
+
+```toml
+[tenancy]
+max_cached_database_pools     = 200
+database_pool_max_connections = 4
+```
+
+or in code, with `Cli::with_tenant_pools` or `Builder::tenant_pools`; code wins:
 
 ```rust
 use rustango::tenancy::{TenantDb, TenantPoolsConfig};

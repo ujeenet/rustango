@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::DynIdent;
-use crate::core::FieldType;
+use rustango::core::FieldType;
 
 /// The portable field types a spec may name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -71,6 +71,8 @@ impl DynModelSpec {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct DynColumn {
+    /// Without `__` ([`DynIdent::column`]).
+    #[serde(deserialize_with = "column_name")]
     pub name: DynIdent,
     pub ty: DynType,
     pub nullable: bool,
@@ -80,6 +82,11 @@ pub struct DynColumn {
     /// Add-only: `true` hides the column; `false` keeps the name check.
     #[serde(default)]
     pub secret: bool,
+}
+
+fn column_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<DynIdent, D::Error> {
+    let name = <String as serde::Deserialize>::deserialize(d)?;
+    DynIdent::column(name).map_err(serde::de::Error::custom)
 }
 
 impl DynColumn {

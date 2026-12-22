@@ -135,7 +135,7 @@ pub use dialect::ListBind;
 pub use dialect::{Dialect, DialectKind, TableTarget};
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub(crate) use error::note_stale;
-#[cfg(all(feature = "dyn_models", any(feature = "admin", feature = "tenancy")))]
+#[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
 pub(crate) use error::watch_stale;
 pub(crate) use error::{
     driver_message, from_driver, is_permission_denied, is_transient_driver, retry_error,
@@ -202,7 +202,7 @@ pub(crate) use executor::{ensure_indexes, index_names, BootIndex};
 #[cfg(feature = "jobs-postgres")]
 pub(crate) use executor::{lock_for_insert_tx, write_on};
 // Only the ViewSet's serializer render path reads hidden parents as unloaded.
-#[cfg(feature = "dyn_models")]
+#[cfg(feature = "_dynmodels")]
 pub(crate) use executor::rows_as_json_strict_on;
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub(crate) use executor::select_rows_scoped_related;
@@ -310,10 +310,10 @@ pub use mysql::MySql;
 pub(crate) use pool::tag_role;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::tag_tenant_database;
-#[cfg(feature = "dyn_models")]
+#[cfg(feature = "_dynmodels")]
 pub(crate) use pool::tenant_schema_of;
 pub(crate) use pool::PoolId;
-#[cfg(any(feature = "dyn_models", feature = "cache"))]
+#[cfg(any(feature = "_dynmodels", feature = "cache"))]
 pub(crate) use pool::PoolRef;
 pub(crate) use pool::PoolRole;
 pub(crate) use pool::TenantPlace;

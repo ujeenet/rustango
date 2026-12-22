@@ -194,8 +194,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("api::pagination", L3),
     ("auth::access", L3),
     ("api::viewset", L3),
-    // reflected models and their routers
-    ("dynmodel", L3),
+    // what the `rustango-dynmodels` crate stands on
+    ("__dynmodels", L3),
     ("fk_target", L3),
     // auth::
     ("auth::passwords", L3),

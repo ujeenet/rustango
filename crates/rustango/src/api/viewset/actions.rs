@@ -565,6 +565,15 @@ impl ViewSet {
             .collect()
     }
 
+    /// Whether any action has a throttle.
+    pub(super) fn throttles(&self) -> bool {
+        let t = &self.throttle;
+        [t.list, t.retrieve, t.create, t.update, t.destroy, t.actions]
+            .iter()
+            .any(Option::is_some)
+            || self.actions.iter().any(|a| a.route.throttle.is_some())
+    }
+
     /// The throttle of an action label: a built-in name, or [`Mounted::label`].
     pub(super) fn throttle_rule(&self, label: &str) -> Option<ThrottleRule> {
         if !label.starts_with("action:") {

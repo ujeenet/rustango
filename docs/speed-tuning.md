@@ -158,7 +158,7 @@ endpoints. And three different web stacks all hit the same ceiling of about
    [`pool_max_size`](database-tuning.md#pool_max_size).
 
 **Under multi-tenancy (schema mode),** each tenant gets its own small pool: 3
-connections by default (`scoped_pool_max_connections` on `TenantPoolsConfig`).
+connections by default (`[tenancy] scoped_pool_max_connections`).
 One very busy tenant can hit that cap long before the database is busy. See
 the tenant pool settings in [manage](manage.md).
 

@@ -80,7 +80,7 @@ Status values:
 | Databases | SQLite | done | 3.35 or later, bundled. |
 | Databases | MariaDB | partial | Runs on the MySQL driver with migrations engine v1 only; engine v2 refuses it. |
 | Databases | MongoDB | planned | Low priority. |
-| Models | Models defined at run time | done | Behind `dyn_models` (in `batteries`). See [runtime models](runtime-models.md). |
+| Models | Models defined at run time | done | The add-on crate `rustango-dynmodels`. See [runtime models](runtime-models.md). |
 
 ## Parity with other frameworks
 

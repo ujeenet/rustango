@@ -12,10 +12,12 @@ impl DynRow {
     pub(crate) fn from_value(v: Value) -> Result<Self, super::DynModelError> {
         match v {
             Value::Object(map) => Ok(Self(map)),
-            _ => Err(crate::sql::ExecError::Driver(sqlx::Error::Decode(
-                "a decoded row is not an object".into(),
-            ))
-            .into()),
+            _ => Err(
+                rustango::sql::ExecError::Driver(rustango::sql::sqlx::Error::Decode(
+                    "a decoded row is not an object".into(),
+                ))
+                .into(),
+            ),
         }
     }
 

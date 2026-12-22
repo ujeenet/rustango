@@ -76,11 +76,6 @@ fn browser_cookie() -> crate::auth::sso::FlowCookie<'static> {
     crate::auth::sso::FlowCookie::new(BROWSER_COOKIE, "/", secure_cookies())
 }
 
-/// A plain (non-`Secure`) browser cookie only on the dev tier.
-fn cookies_ok() -> bool {
-    secure_cookies() || crate::env::tier_from_env() == "dev"
-}
-
 impl SsoSignIn {
     /// A `303` to `path` (under the tenant's path prefix) with a one-time
     /// code in the fragment (`#code=…`), binding it to this browser. The
@@ -92,7 +87,7 @@ impl SsoSignIn {
     /// under the tenant's prefix; [`HandoffError::InsecureCookies`] when
     /// cookies are not `Secure` outside the dev tier.
     pub fn redirect_with_code(&self, path: &str) -> Result<Response, HandoffError> {
-        if !cookies_ok() {
+        if !super::sso_central::cookies_ok() {
             return Err(HandoffError::InsecureCookies);
         }
         let target = if self.mount_path == "/" {

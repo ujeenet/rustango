@@ -285,7 +285,7 @@ impl<T: Model> QuerySet<T> {
     }
 
     /// A queryset over a runtime model's schema; `T` is only a marker.
-    #[cfg(feature = "dyn_models")]
+    #[cfg(feature = "_dynmodels")]
     pub(crate) fn for_schema(model: &'static ModelSchema) -> Self {
         Self {
             model,

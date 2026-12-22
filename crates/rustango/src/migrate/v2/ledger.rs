@@ -4,7 +4,7 @@
 
 use super::render::{create_table_sql_for, Unit};
 use super::state::{ColumnDef, TableState, Target};
-use crate::core::SqlValue;
+use crate::core::{framework_table, SqlValue};
 use crate::migrate::MigrateError;
 #[cfg(feature = "tenancy")]
 use crate::sql::{raw_execute_on, raw_query_on, PoolConn};
@@ -238,7 +238,7 @@ impl Ledger {
 }
 
 /// The system chain's v2 ledger table.
-pub(crate) const SYSTEM_LEDGER: &str = "__rustango_system_v2";
+pub(crate) const SYSTEM_LEDGER: &str = framework_table("__rustango_system_v2");
 
 /// The event written with the delete of a rolled-back row.
 const ROLLED_BACK: &str = "rolled_back";
@@ -369,7 +369,7 @@ fn undo_table(name: &str) -> TableState {
 /// The registry's cache of each tenant's migrate state (8.3): one row per
 /// tenant, the error class only, never driver text or row values.
 #[cfg(feature = "tenancy")]
-pub(crate) const TENANT_CACHE: &str = "__rustango_tenant_migrations__";
+pub(crate) const TENANT_CACHE: &str = framework_table("__rustango_tenant_migrations__");
 
 #[cfg(feature = "tenancy")]
 fn tenant_cache_table() -> TableState {
@@ -513,7 +513,7 @@ pub(crate) async fn cache_all(registry: &Pool) -> Result<Vec<CachedTenant>, Migr
 
 /// The registry's fleet run record (8.3): one row per fleet run.
 #[cfg(feature = "tenancy")]
-pub(crate) const FLEET_RUNS: &str = "__rustango_fleet_runs__";
+pub(crate) const FLEET_RUNS: &str = framework_table("__rustango_fleet_runs__");
 
 #[cfg(feature = "tenancy")]
 fn fleet_runs_table() -> TableState {

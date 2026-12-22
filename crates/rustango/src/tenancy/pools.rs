@@ -215,6 +215,61 @@ impl TenantPoolsConfig {
     }
 }
 
+#[cfg(all(feature = "config", feature = "manage"))]
+impl TenantPoolsConfig {
+    /// This config with the `[tenancy]` pool caps filled in. App code wins
+    /// over settings: a cap it changed from the default stays, and the
+    /// setting it hides is logged.
+    pub(crate) fn with_settings(mut self, s: &crate::config::TenancySettings) -> Self {
+        fn fill<T: PartialEq + Copy + std::fmt::Display>(
+            key: &str,
+            cap: &mut T,
+            default: T,
+            setting: Option<T>,
+        ) {
+            let Some(setting) = setting.filter(|v| v != cap) else {
+                return;
+            };
+            if *cap == default {
+                *cap = setting;
+            } else {
+                tracing::warn!(
+                    target: "rustango::tenancy::pools",
+                    kept = %cap,
+                    ignored = %setting,
+                    "[tenancy] {key} is ignored: the app already set it in code"
+                );
+            }
+        }
+        let d = Self::default();
+        fill(
+            "max_cached_database_pools",
+            &mut self.max_cached_database_pools,
+            d.max_cached_database_pools,
+            s.max_cached_database_pools.map(Into::into),
+        );
+        fill(
+            "database_pool_max_connections",
+            &mut self.database_pool_max_connections,
+            d.database_pool_max_connections,
+            s.database_pool_max_connections.map(Into::into),
+        );
+        fill(
+            "max_cached_scoped_pools",
+            &mut self.max_cached_scoped_pools,
+            d.max_cached_scoped_pools,
+            s.max_cached_scoped_pools.map(Into::into),
+        );
+        fill(
+            "scoped_pool_max_connections",
+            &mut self.scoped_pool_max_connections,
+            d.scoped_pool_max_connections,
+            s.scoped_pool_max_connections.map(Into::into),
+        );
+        self
+    }
+}
+
 impl Default for TenantPoolsConfig {
     fn default() -> Self {
         Self {
@@ -1283,7 +1338,8 @@ fn over_budget(config: &TenantPoolsConfig, registry: u32, server: i32) -> Option
         "schema-mode pools can open {need} connections (max_cached_scoped_pools {} x \
          (scoped_pool_max_connections {} + scoped_held_pool_max_connections {}) + registry \
          pool {registry}) but the server leaves {server} after reserved slots; lower \
-         TenantPoolsConfig's knobs, raise max_connections, or put a pooler in front; \
+         them under [tenancy] or on TenantPoolsConfig, raise max_connections, or put a \
+         pooler in front; \
          tenant job workers and sweeps add up to 2 connections per tenant they visit",
         config.max_cached_scoped_pools,
         config.scoped_pool_max_connections,
@@ -4521,6 +4577,35 @@ mod tests {
             msg.contains("74 connections") && !msg.contains("= 0"),
             "{msg}"
         );
+    }
+
+    /// A setting fills in a cap left at its default; app code wins otherwise.
+    #[cfg(all(feature = "config", feature = "manage"))]
+    #[test]
+    fn settings_fill_the_caps_code_left_alone() {
+        use std::num::{NonZeroU32, NonZeroUsize};
+        let s = crate::config::TenancySettings::default()
+            .with_max_cached_database_pools(NonZeroUsize::new(200))
+            .with_database_pool_max_connections(NonZeroU32::new(4))
+            .with_max_cached_scoped_pools(NonZeroUsize::new(30))
+            .with_scoped_pool_max_connections(NonZeroU32::new(5));
+        let caps = |c: &TenantPoolsConfig| {
+            (
+                c.max_cached_database_pools,
+                c.database_pool_max_connections,
+                c.max_cached_scoped_pools,
+                c.scoped_pool_max_connections,
+            )
+        };
+        let c = TenantPoolsConfig::default().with_settings(&s);
+        assert_eq!(caps(&c), (200, 4, 30, 5));
+        let code = TenantPoolsConfig {
+            max_cached_database_pools: 9,
+            ..TenantPoolsConfig::default()
+        };
+        assert_eq!(caps(&code.with_settings(&s)), (9, 4, 30, 5));
+        let unset = TenantPoolsConfig::default().with_settings(&Default::default());
+        assert_eq!(caps(&unset), caps(&TenantPoolsConfig::default()));
     }
 
     #[test]

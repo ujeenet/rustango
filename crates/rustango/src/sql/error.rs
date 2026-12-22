@@ -738,7 +738,7 @@ impl ExecError {
 
     /// The table or a column is not what the model was read as: a missing
     /// table or column, or a cell that does not decode.
-    #[cfg(all(feature = "dyn_models", any(feature = "admin", feature = "tenancy")))]
+    #[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
     pub(crate) fn is_stale_schema(&self) -> bool {
         if self.is_row_decode()
             || matches!(
@@ -1069,13 +1069,13 @@ pub fn is_pg_dup_object_error(_e: &crate::sql::sqlx::Error) -> bool {
     false
 }
 
-#[cfg(all(feature = "dyn_models", any(feature = "admin", feature = "tenancy")))]
+#[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
 tokio::task_local! {
     static STALE_SCHEMA: std::cell::Cell<bool>;
 }
 
 /// Run `fut`, and say whether it met an error [`ExecError::is_stale_schema`].
-#[cfg(all(feature = "dyn_models", any(feature = "admin", feature = "tenancy")))]
+#[cfg(all(feature = "_dynmodels", any(feature = "admin", feature = "tenancy")))]
 pub(crate) async fn watch_stale<F: std::future::Future>(fut: F) -> (F::Output, bool) {
     STALE_SCHEMA
         .scope(std::cell::Cell::new(false), async {
@@ -1088,11 +1088,11 @@ pub(crate) async fn watch_stale<F: std::future::Future>(fut: F) -> (F::Output, b
 /// Record `e` for the [`watch_stale`] around this task; a no-op outside one.
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub(crate) fn note_stale(e: &ExecError) {
-    #[cfg(feature = "dyn_models")]
+    #[cfg(feature = "_dynmodels")]
     if e.is_stale_schema() {
         let _ = STALE_SCHEMA.try_with(|c| c.set(true));
     }
-    #[cfg(not(feature = "dyn_models"))]
+    #[cfg(not(feature = "_dynmodels"))]
     let _ = e;
 }
 

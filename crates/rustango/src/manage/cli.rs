@@ -898,11 +898,26 @@ impl Cli {
     /// Past `max_cached_database_pools` the most idle tenant is
     /// evicted and reconnects on its next request. Set it above your
     /// tenant count to avoid the churn.
+    ///
+    /// Four caps can also come from `[tenancy]` in the settings, in either
+    /// call order: a cap you changed here wins, one left at its default
+    /// takes the setting.
     #[cfg(feature = "tenancy")]
     #[must_use]
     pub fn with_tenant_pools(mut self, config: crate::tenancy::TenantPoolsConfig) -> Self {
         self.tenant_pools = Some(config);
         self
+    }
+
+    /// [`Self::with_tenant_pools`]'s config with the `[tenancy]` caps in it.
+    #[cfg(feature = "tenancy")]
+    fn tenant_pools_config(&self) -> Option<crate::tenancy::TenantPoolsConfig> {
+        #[cfg(feature = "config")]
+        if let Some(s) = &self.settings_for_layers {
+            let config = self.tenant_pools.clone().unwrap_or_default();
+            return Some(config.with_settings(&s.tenancy));
+        }
+        self.tenant_pools.clone()
     }
 
     /// Send MCP list changes (a skill granted or revoked, a tool added to a
@@ -1399,6 +1414,8 @@ impl Cli {
     ///   [`Cli::bind`] call wins over both.
     /// - `Settings.tenancy.apex_domain` → the tenancy apex host.
     ///   `RUSTANGO_APEX_DOMAIN` still wins.
+    /// - The four pool caps of `Settings.tenancy` → the tenant pools, where
+    ///   [`Cli::with_tenant_pools`] left the default.
     /// - `Settings.database.url` → the database URL when no env var
     ///   names one (`DATABASE_URL`, `DB_*`, `RUSTANGO__DATABASE__URL`).
     ///
@@ -1732,6 +1749,25 @@ impl Cli {
         } else {
             None
         };
+        // After logging, so the warning is seen.
+        #[cfg(all(
+            feature = "config",
+            any(feature = "admin", feature = "tenancy", feature = "csrf")
+        ))]
+        if crate::logging::is_server_verb(verb) {
+            let off = self
+                .settings_for_layers
+                .as_ref()
+                .is_some_and(|s| s.security.secure_cookies == Some(false));
+            let env = std::env::var("RUSTANGO_ENV").ok();
+            // An earlier `set_secure_cookies(true)` beats the setting.
+            match plain_cookies_warning(off, env.as_deref()) {
+                Some(warning) if !crate::auth::signed_cookie::secure_cookies() => {
+                    tracing::warn!(target: "rustango::manage", "{warning}");
+                }
+                _ => {}
+            }
+        }
         let run = async move {
             let verb = args.first().map_or("", String::as_str);
             match verb {
@@ -1900,7 +1936,7 @@ impl Cli {
         if self.require_sealed_secrets {
             pools = pools.require_sealed_secrets();
         }
-        if let Some(cfg) = self.tenant_pools.clone() {
+        if let Some(cfg) = self.tenant_pools_config() {
             pools = pools.config(cfg);
         }
         let pools = pools.with_migrated_hooks(&self.migrated_hooks);
@@ -2915,6 +2951,7 @@ impl Cli {
         // merged with the tenant admin and dispatched beside the
         // operator console, and layers applied now would reach neither.
         // The builder applies them to the outermost router instead.
+        let tenant_pools = self.tenant_pools_config();
         let apex_flag = self.apex.take();
         let apex = apex_flag
             .clone()
@@ -2950,7 +2987,7 @@ impl Cli {
             builder = builder.require_sealed_secrets();
         }
         // Same reason as the dispatch path above.
-        if let Some(cfg) = self.tenant_pools.clone() {
+        if let Some(cfg) = tenant_pools {
             builder = builder.tenant_pools(cfg);
         }
         #[cfg(feature = "jobs-postgres")]
@@ -3671,6 +3708,21 @@ fn with_trailing_slash_redirect(api: Router, path: &str) -> Router {
             };
             axum::response::Redirect::permanent(&to)
         }),
+    )
+}
+
+/// What to say when settings turn `Secure` off and nobody named the tier: an
+/// unset `RUSTANGO_ENV` loads `dev_settings.toml`, on a server too.
+#[cfg(all(
+    feature = "config",
+    any(feature = "admin", feature = "tenancy", feature = "csrf")
+))]
+fn plain_cookies_warning(turned_off: bool, env: Option<&str>) -> Option<&'static str> {
+    let unset = env.is_none_or(|raw| raw.trim().is_empty());
+    (turned_off && unset).then_some(
+        "RUSTANGO_ENV is unset, so the dev settings are loaded, and [security] secure_cookies = \
+         false sends login cookies over plain HTTP. On a server set RUSTANGO_ENV=prod; for \
+         local work set RUSTANGO_ENV=dev",
     )
 }
 
@@ -4660,6 +4712,96 @@ mod tests {
         assert!(out.contains("skipped (cap) 1"), "{out}");
     }
 
+    /// `check --deploy` warns while a `[tenancy]` pool cap is below the
+    /// active tenants, whichever of settings and code named the cap.
+    #[cfg(all(feature = "tenancy", feature = "sqlite", feature = "config"))]
+    #[tokio::test]
+    async fn check_deploy_warns_about_a_pool_cap_below_the_tenants() {
+        use crate::core::tenant::StorageMode;
+        use crate::tenancy::TenantPoolsConfig;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
+        let registry = crate::sql::Pool::connect_sqlite(&url)
+            .await
+            .expect("connect");
+        let new = || {
+            Cli::new()
+                .tenancy()
+                .migrations_dir(tmp.path().join("migrations"))
+        };
+        let run = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        new()
+            .run_tenancy_verb_to(
+                registry.clone(),
+                &url,
+                run(&["migrate-registry"]),
+                &mut Vec::new(),
+            )
+            .await
+            .expect("migrate-registry");
+        for (slug, active) in [("a", true), ("b", true), ("gone", false)] {
+            let mut org = crate::testkit::org_with(|o| {
+                o.slug = slug.into();
+                o.storage_mode = StorageMode::Database;
+                o.database_url = Some(url.clone());
+                o.host_pattern = Some(format!("{slug}.localhost"));
+                o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
+                o.active = active;
+            });
+            org.insert(&crate::sql::Pool::from(registry.clone()))
+                .await
+                .expect("org");
+        }
+        let settings = |cap| {
+            let mut s = crate::config::Settings::default();
+            s.tenancy.max_cached_database_pools = std::num::NonZeroUsize::new(cap);
+            s
+        };
+        let code = |cap| TenantPoolsConfig {
+            max_cached_database_pools: cap,
+            ..Default::default()
+        };
+        for (cli, warned) in [
+            (new(), false),
+            (new().with_settings(&settings(1)), true),
+            (new().with_settings(&settings(2)), false),
+            // Code wins over the setting, in either call order.
+            (
+                new().with_tenant_pools(code(5)).with_settings(&settings(1)),
+                false,
+            ),
+            (
+                new().with_settings(&settings(5)).with_tenant_pools(code(1)),
+                true,
+            ),
+            // The rest of a code config stays when a setting fills in a cap.
+            (
+                new()
+                    .with_settings(&settings(1))
+                    .with_tenant_pools(TenantPoolsConfig::default()),
+                true,
+            ),
+        ] {
+            let mut out: Vec<u8> = Vec::new();
+            // Errors on the test env's unset settings; the report is still written.
+            let _ = cli
+                .run_tenancy_verb_to(
+                    registry.clone(),
+                    &url,
+                    run(&["check", "--deploy"]),
+                    &mut out,
+                )
+                .await;
+            let out = String::from_utf8_lossy(&out);
+            assert_eq!(
+                out.contains("max_cached_database_pools is 1, but 2 tenants"),
+                warned,
+                "{out}"
+            );
+            assert!(!out.contains("max_cached_scoped_pools"), "{out}");
+        }
+    }
+
     /// `check --deploy` reports the secret key only when provisioning is mounted.
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[tokio::test]
@@ -5074,6 +5216,20 @@ mod tests {
 
         let cli_no_settings = Cli::new();
         assert!(cli_no_settings.settings_for_layers.is_none());
+    }
+
+    /// Plain cookies are named only where nobody said this is a dev machine.
+    #[cfg(any(feature = "admin", feature = "tenancy", feature = "csrf"))]
+    #[test]
+    fn plain_cookies_without_a_tier_are_warned_about() {
+        for env in [None, Some(""), Some("  ")] {
+            let warning = plain_cookies_warning(true, env).expect("warned");
+            assert!(warning.contains("RUSTANGO_ENV=prod"), "{warning}");
+            assert_eq!(plain_cookies_warning(false, env), None);
+        }
+        for env in ["dev", "test", "prod", "staging"] {
+            assert_eq!(plain_cookies_warning(true, Some(env)), None, "{env}");
+        }
     }
 
     /// `apply_settings_layers` runs to completion on default

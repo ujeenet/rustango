@@ -38,6 +38,8 @@ cargo test --test bootstrap_migration
 # pool-free, so anything else fails with `missing env var 'DATABASE_URL'`
 # before it does any work.
 export DATABASE_URL=postgres://rustango:rustango@localhost:5432/rustango_demo
+# Login cookies work without HTTPS.
+export RUSTANGO_ENV=dev
 
 # Apply registry + tenant migrations. The framework tables are generated
 # from the models and applied here — there is no separate materialize

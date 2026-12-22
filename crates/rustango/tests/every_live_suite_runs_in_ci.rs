@@ -328,12 +328,12 @@ fn gates_on_pg_extension(src: &str, name: &str) -> bool {
 }
 
 /// Every integration-test target that has a MySQL arm, here and in the add-on
-/// crate of this workspace.
+/// crates of this workspace.
 ///
 /// Only top-level `.rs` files, which is exactly Cargo's auto-target rule.
 fn suites_with_a_mysql_arm() -> BTreeSet<String> {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    ["rustango", "rustango-schedules"]
+    ["rustango", "rustango-schedules", "rustango-dynmodels"]
         .iter()
         .flat_map(|name| {
             let dir = crates.join(name).join("tests");
@@ -568,6 +568,21 @@ fn every_lib_module_with_a_mysql_arm_is_selected_in_the_ci_job() {
             .map(|s| s.as_str())
             .collect::<Vec<_>>()
             .join("\n  ")
+    );
+}
+
+/// The runtime-model tests live in their crate's `src/`, so the job selects the
+/// whole package. The MariaDB row's exclusion (`- package(..)`) does not count.
+#[test]
+fn the_runtime_model_crate_runs_in_the_mysql_job() {
+    let filter = "| package(=rustango-dynmodels)";
+    let block: String = mysql_live_job()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        block.contains(filter),
+        "`mysql_live` does not select `package(=rustango-dynmodels)`"
     );
 }
 

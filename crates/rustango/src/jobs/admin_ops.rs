@@ -13,13 +13,13 @@ use super::pg::{as_text, id_marks, local_now, whole_micros, Carried, CARRIED};
 use super::run_list::{self, JobRun, RunFilter, RunSummary};
 use super::runs::{RunOutcome, RunRow, RUNS};
 use super::JobId;
-use crate::core::{FieldType, SelectQuery, SqlValue};
+use crate::core::{framework_table, FieldType, SelectQuery, SqlValue};
 use crate::sql::{Cancel, DialectKind, ExecError, Pool};
 
 /// The live table: waiting and running jobs.
-pub(crate) const LIVE: &str = "rustango_jobs";
+pub(crate) const LIVE: &str = framework_table("rustango_jobs");
 /// The dead table.
-pub(crate) const DEAD: &str = "rustango_jobs_failed";
+pub(crate) const DEAD: &str = framework_table("rustango_jobs_failed");
 
 /// Rows on one page.
 pub(crate) const PAGE_SIZE: usize = 50;

@@ -728,6 +728,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A tenant pool cap of 0, a negative number or text stops the boot.
+    #[test]
+    fn tenant_pool_caps_load_and_refuse_nonsense() {
+        const KEYS: [&str; 4] = [
+            "max_cached_database_pools",
+            "database_pool_max_connections",
+            "max_cached_scoped_pools",
+            "scoped_pool_max_connections",
+        ];
+        let root = fresh_root("tenant_caps");
+        write(
+            &root,
+            "default.toml",
+            "[tenancy]\nmax_cached_database_pools = 200\nmax_cached_scoped_pools = 30\n",
+        );
+        let env = vec![(
+            "RUSTANGO__TENANCY__MAX_CACHED_DATABASE_POOLS".to_owned(),
+            "300".to_owned(),
+        )];
+        let t = load_with_root_and_env(&root, "missing-env", env)
+            .unwrap()
+            .tenancy;
+        assert_eq!(t.max_cached_database_pools.map(|n| n.get()), Some(300));
+        assert_eq!(t.max_cached_scoped_pools.map(|n| n.get()), Some(30));
+        assert_eq!(t.database_pool_max_connections, None);
+        assert_eq!(t.scoped_pool_max_connections, None);
+        for key in KEYS {
+            for bad in ["0", "-1", "\"many\""] {
+                write(
+                    &root,
+                    "default.toml",
+                    &format!("[tenancy]\n{key} = {bad}\n"),
+                );
+                let err = load_with_root_and_env(&root, "missing-env", vec![]).unwrap_err();
+                assert!(err.to_string().contains(key), "{bad}: {err}");
+            }
+            write(&root, "default.toml", "[tenancy]\n");
+            let var = format!("RUSTANGO__TENANCY__{}", key.to_uppercase());
+            let env = vec![(var.clone(), "0".to_owned())];
+            let err = load_with_root_and_env(&root, "missing-env", env).unwrap_err();
+            assert!(err.to_string().contains(&var), "{err}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// One non-UTF-8 env var must not panic the load.
     #[cfg(unix)]
     #[test]

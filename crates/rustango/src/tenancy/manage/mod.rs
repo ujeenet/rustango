@@ -1272,7 +1272,51 @@ async fn tenancy_deploy_findings<DB: TenantDb>(
     role_schema_audit(&pools.registry_pool(), timeout, &mut out).await;
     builtin_grants_audit(pools, &mut out).await;
     unroutable_audit(&pools.registry_pool(), &mut out).await;
+    pool_cap_audit(&pools.registry_pool(), pools.pool_config(), &mut out).await;
     out
+}
+
+/// A cap on cached tenant pools below the active tenants: nothing fails, but
+/// the server keeps closing and opening pools.
+async fn pool_cap_audit(
+    registry: &crate::sql::Pool,
+    config: &crate::tenancy::TenantPoolsConfig,
+    out: &mut rustango::manage::migrate::DeployAuditFindings,
+) {
+    use crate::core::tenant::{Org, StorageMode};
+    use crate::core::Column as _;
+    use crate::sql::CounterPool as _;
+    for (mode, kind, key, cap) in [
+        (
+            StorageMode::Database,
+            "with their own database",
+            "max_cached_database_pools",
+            config.max_cached_database_pools,
+        ),
+        (
+            StorageMode::Schema,
+            "in schema mode",
+            "max_cached_scoped_pools",
+            config.max_cached_scoped_pools,
+        ),
+    ] {
+        let active = Org::objects()
+            .where_(Org::storage_mode.eq(mode))
+            .where_(Org::active.eq(true))
+            .count(registry)
+            .await;
+        match active {
+            Ok(n) if usize::try_from(n).is_ok_and(|n| n > cap) => out.warnings.push(format!(
+                "[tenancy] {key} is {cap}, but {n} tenants {kind} are active — the pools of \
+                 idle tenants are closed and opened again all the time; set it to {n} or more \
+                 and check the database server allows that many connections"
+            )),
+            Ok(_) => {}
+            Err(e) => out.warnings.push(format!(
+                "could not count the active tenants to check [tenancy] {key}: {e}"
+            )),
+        }
+    }
 }
 
 /// Each database whose sealed job payloads still need the previous key;

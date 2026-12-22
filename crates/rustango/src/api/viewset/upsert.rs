@@ -98,8 +98,8 @@ pub(super) async fn create(
         return Put::Done(json_error(StatusCode::NOT_FOUND, "not found"));
     }
     if state.vs.throttle.create.is_some() {
-        let client = ThrottleClient::new(parts, &acq.scope);
-        if let Some(resp) = spend_throttle(state, "create", &client, 1) {
+        let client = ThrottleClient::new(state.vs.throttle.key, parts, &acq.scope);
+        if let Some(resp) = spend_throttle(state, "create", &client, 1).await {
             return Put::Done(resp);
         }
     }

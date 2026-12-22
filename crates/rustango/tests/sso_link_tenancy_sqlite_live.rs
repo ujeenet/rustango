@@ -3729,7 +3729,9 @@ async fn tenant_console_sso_works_on_its_host_and_under_its_prefix() {
             )),
             "{host}: {to}"
         );
-        let flow = cookie_named(&begin, "rustango_admin_sso_flow");
+        // Secure by default, so `__Host-` where the path is `/`.
+        let prefix = if path == "/" { "__Host-" } else { "" };
+        let flow = cookie_named(&begin, &format!("{prefix}rustango_admin_sso_flow"));
         assert!(flow.contains(&format!("; Path={path};")), "{flow}");
         let resp = handshake(&app, host, login, "corp").await;
         let session = cookie_named(&resp, COOKIE_NAME);
@@ -4063,7 +4065,6 @@ impl Drop for EnvVar {
 #[tokio::test]
 async fn secure_flow_cookies_take_the_host_prefix_only_on_the_own_host() {
     let _g = SUITE.lock().await;
-    // Secure cookies come from the prod tier when nothing set them at boot.
     let _prod = EnvVar::set("RUSTANGO_ENV", "prod");
     assert!(
         rustango::auth::signed_cookie::secure_cookies(),

@@ -1432,7 +1432,7 @@ fn admin_check_provider<'a>(
     ctx: crate::admin::derived_fields::DeriveContext<'a>,
 ) -> crate::admin::derived_fields::DeriveFuture<'a> {
     let crate::admin::derived_fields::DeriveContext { values, before, .. } = ctx;
-    let dev = matches!(crate::env::tier_from_env().as_str(), "dev" | "test");
+    let dev = crate::env::is_dev_tier(&crate::env::tier_from_env());
     let out = check_provider_fields(values, before, dev);
     Box::pin(async move { out })
 }

@@ -155,6 +155,87 @@ untouched.
 
 ## 0.99.0
 
+- **Runtime models are a crate now, `rustango-dynmodels`.** `rustango::dynmodel` and the feature `dyn_models` are gone. Nothing changes in your database, and the names stay the same.
+
+  1. Add the crate, with your database, plus `admin` or `tenancy` as in your app (needed for `viewset` and `DynRouter`). Take `dyn_models` out of the `rustango` features:
+
+     ```toml
+     [dependencies]
+     rustango-dynmodels = { version = "0.1", features = ["postgres", "tenancy"] }
+     ```
+
+  2. Change the path from `rustango::dynmodel` to `rustango_dynmodels`. Look at grouped imports too, a plain search does not find them:
+
+     ```rust
+     // before
+     use rustango::{dynmodel::DynModel, sql::Pool};
+     // after
+     use rustango::sql::Pool;
+     use rustango_dynmodels::DynModel;
+     ```
+
+  3. `DynModel::pk()` returns an `Option` now: `None` for a table with a composite key or none, which used to be an error at `reflect`. If your table has one key column, add `.unwrap()` or handle `None`.
+  4. A table name with `__` is no longer refused. If you relied on that rule, check the name yourself.
+  5. Log filters: the target `rustango::dyn_models` is now `rustango_dynmodels`.
+  6. A `ViewSet` over a runtime model checks its filter backends on writes too. A `POST`, `PUT` or `PATCH` that would leave a row outside a filter answered 201 or 204 before; now it answers 403 and saves nothing. Other `ViewSet`s do not change.
+
+  If you had the feature through `batteries`, no feature name is wrong, so the build stops at the import:
+
+  ```text
+  error[E0432]: unresolved import `rustango::dynmodel`
+    |
+  1 | use rustango::dynmodel::DynModel;
+    |               ^^^^^^^^ could not find `dynmodel` in `rustango`
+  ```
+
+  If you named `dyn_models` yourself, Cargo stops first:
+
+  ```text
+  package `app` depends on `rustango` with feature `dyn_models` but `rustango` does not have that feature.
+  help: there is a feature `_dynmodels` with a similar name
+  ```
+
+  Do not follow that help line: `_dynmodels` is internal and gives you no models. Remove the feature and add the crate.
+
+- **Cookies are `Secure` unless `RUSTANGO_ENV` is `dev` or `test`.** This is for apps that do not set `[security] secure_cookies`. Before, only `prod` had `Secure` cookies.
+
+  | `RUSTANGO_ENV` | Before | After |
+  |---|---|---|
+  | `prod` | `Secure` | `Secure` |
+  | unset, `staging`, any other name | plain | `Secure` |
+  | `dev`, `test` | plain | plain |
+
+  On a server with HTTPS you do nothing. If you work over plain HTTP and the login does not stick, set `RUSTANGO_ENV=dev`, or choose in code:
+
+  ```rust
+  // first in main, for local work only
+  rustango::auth::signed_cookie::set_secure_cookies(false);
+  ```
+
+  Where cookies become `Secure`, some get a `__Host-` name, so a login that is open during the change may have to be done again. Links from the operator console into a tenant use `https`, except on a loopback host. If your tenants are on plain HTTP, set `RUSTANGO_TENANT_SCHEME=http`.
+
+  **Check your servers for `RUSTANGO_ENV`.** An app that loads settings reads `config/dev_settings.toml` when the variable is not set. In a new project that file has `secure_cookies = false`, so the login cookies are plain. The setting still wins, but the server now warns at start. Set `RUSTANGO_ENV=prod` on a server and `RUSTANGO_ENV=dev` on your laptop.
+- **A ViewSet throttle counts per signed-in user**, no longer per IP. People behind one office address do not use up each other's limit, and one user cannot get a new limit from a new address. Requests with no login, or with a bad one, still count by IP. Without the `tenancy` feature only a `SessionLayer` login (feature `sessions`) is a known user, and all other requests count by IP as before. `KeyBy::User` in the rate limiter follows the same rule. To keep the old way:
+
+  ```rust
+  // before
+  .throttle_all(60, 60)
+  // after, still by IP
+  .throttle(ViewSetThrottle::all(60, 60).with_key(ThrottleKey::Ip))
+  ```
+
+  Do this, or limit the sign-up route, if anyone can create accounts in your app.
+- **ViewSet throttles use the shared cache** if the app has one. The limit is then for all servers together, not for each. If you made the number smaller because you run several servers, set it back. Each request with a limit makes one more cache call. This works in every build that has ViewSets; Redis also needs the `cache-redis` feature. Do you use a database cache and `atomic_requests`? Then give the cache its own pool, or each server counts alone and the log says so once.
+- **Each ViewSet mount has its own limit**, by its full path. If you nest one ViewSet router in two places, a caller now has one limit for each place.
+- **`ThrottleRule` is built with `new`:**
+
+  ```rust
+  // before
+  ThrottleRule { max: 10, window_secs: 60 }
+  // after
+  ThrottleRule::new(10, 60)
+  ```
+- **New `[tenancy]` pool settings.** Nothing changes until you set them. A number you changed in `TenantPoolsConfig` wins over the setting. `check --deploy` may show a new warning when you have more active tenants than cached pools.
 - **A transaction can end with your own error.** `atomic`, `atomic_with` and `atomic_retry` have a third type parameter, the error: any `E: From<ExecError>`. Most code compiles as it is. Two kinds of calls need one small change:
 
   1. The compiler says "type annotations needed". This happens when the block ends in `Ok(..)` and its result goes into `?`, `.unwrap()` or `let _ =`, so nothing names the error. Name it in the last line of the block. The same goes for the `atomic!` macro:
