@@ -1,10 +1,9 @@
 //! What can go wrong, and an `atomic` block that can fail with it.
 
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
 
 use rustango::jobs::JobError;
-use rustango::sql::{atomic, sqlx, ExecError, Pool};
+use rustango::sql::{atomic, sqlx, ExecError, Pool, RetryError};
 
 use crate::schedule::ScheduleError;
 
@@ -47,6 +46,15 @@ pub enum Error {
     Store(#[from] ExecError),
 }
 
+impl RetryError for Error {
+    fn exec_error(&self) -> Option<&ExecError> {
+        match self {
+            Self::Store(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
 /// A queue error as the store's, so a block rolls back on it.
 pub(crate) fn store(e: JobError) -> ExecError {
     match e {
@@ -66,26 +74,5 @@ where
     F: FnOnce() -> Fut + Send + 'static,
     Fut: Future<Output = Result<T, Error>> + Send + 'static,
 {
-    let refused = Arc::new(Mutex::new(None));
-    let slot = Arc::clone(&refused);
-    let done = atomic(pool, move |_tx| {
-        Box::pin(async move {
-            body().await.map_err(|e| match e {
-                Error::Store(e) => e,
-                e => {
-                    let why = protocol(e.to_string());
-                    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(e);
-                    why
-                }
-            })
-        })
-    })
-    .await;
-    done.map_err(|e| {
-        let refused = refused
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        refused.unwrap_or(Error::Store(e))
-    })
+    atomic(pool, move |_tx| Box::pin(body())).await
 }

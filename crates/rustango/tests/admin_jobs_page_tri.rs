@@ -1281,7 +1281,7 @@ async fn a_purge_under_a_stranded_retry_says_gone(pool: &Pool) {
                 tokio::time::sleep(Duration::from_millis(600)).await;
                 rustango::sql::raw_execute_tx("DELETE FROM rustango_jobs_failed", vec![], &mut tx)
                     .await?;
-                Ok(())
+                Ok::<_, rustango::sql::ExecError>(())
             })
         })
         .await
@@ -1340,7 +1340,7 @@ async fn a_purge_behind_a_retry_does_not_deadlock(pool: &Pool) {
                 let _ = locked.send(());
                 tokio::time::sleep(Duration::from_millis(600)).await;
                 rustango::sql::raw_execute_tx(&format!("DELETE{by_key}"), vec![], &mut tx).await?;
-                Ok(())
+                Ok::<_, rustango::sql::ExecError>(())
             })
         })
         .await
@@ -1486,7 +1486,7 @@ async fn a_cancel_behind_a_claim_loses(pool: &Pool) {
                 rustango::sql::raw_execute_tx(&sql, binds, &mut tx).await?;
                 let _ = claimed.send(());
                 tokio::time::sleep(Duration::from_millis(700)).await;
-                Ok(())
+                Ok::<_, rustango::sql::ExecError>(())
             })
         })
         .await

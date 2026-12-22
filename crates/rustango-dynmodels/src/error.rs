@@ -96,6 +96,16 @@ pub enum DynModelError {
     Exec(#[from] rustango::sql::ExecError),
 }
 
+/// `atomic_retry` sees a conflict inside it.
+impl rustango::sql::RetryError for DynModelError {
+    fn exec_error(&self) -> Option<&rustango::sql::ExecError> {
+        match self {
+            Self::Exec(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
 impl DynModelError {
     /// A name no runtime model may serve, or no such table: over HTTP, one 404.
     #[must_use]

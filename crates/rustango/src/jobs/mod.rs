@@ -2341,7 +2341,7 @@ mod tests {
                 q2.dispatch(&Once).await.unwrap();
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 assert_eq!(RUNS.load(Ordering::SeqCst), 0, "ran before the commit");
-                Ok(())
+                Ok::<_, crate::sql::ExecError>(())
             })
         })
         .await

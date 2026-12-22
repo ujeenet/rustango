@@ -62,8 +62,9 @@ pub struct QuerySet<T: Model> {
     lock_mode: Option<crate::core::LockMode>,
     /// Set-algebra branches from `.union()` / `.intersection()` /
     /// `.difference()`. Each entry is a compiled
-    /// [`crate::core::CompoundBranch`]. Empty emits a plain SELECT.
-    compound: Vec<crate::core::CompoundBranch>,
+    /// [`crate::core::CompoundBranch`]. Empty emits a plain SELECT; `Err`
+    /// is the first branch that did not compile, and every terminal's error.
+    compound: Result<Vec<crate::core::CompoundBranch>, QueryError>,
     /// Head-branch `ORDER BY`, frozen at the first set-op call.
     /// `order_by` / `limit` / `offset` set BEFORE the first set-op belong
     /// to the first queryset only.
@@ -270,7 +271,7 @@ impl<T: Model> QuerySet<T> {
             order_by: Vec::new(),
             reversed: false,
             lock_mode: None,
-            compound: Vec::new(),
+            compound: Ok(Vec::new()),
             head_order_by: Vec::new(),
             head_limit: None,
             head_offset: None,
@@ -352,7 +353,7 @@ impl<T: Model> QuerySet<T> {
     /// UPDATE/DELETE carry no set operation or join; dropping one widens the write.
     fn refuse_unwritable_shape(&self) -> Result<(), QueryError> {
         let model = self.model.name;
-        if !self.compound.is_empty() {
+        if !self.compound.as_ref().map_err(Clone::clone)?.is_empty() {
             return Err(QueryError::SetOperationDml { model });
         }
         if !self.ad_hoc_joins.is_empty() || !self.subquery_joins.is_empty() {
@@ -509,11 +510,8 @@ impl<T: Model> QuerySet<T> {
     ///
     /// Works on every supported backend.
     ///
-    /// # Panics
-    /// If `other.compile()` fails, for example on a typo'd column in
-    /// the branch. A malformed branch is a programmer error. To get a
-    /// `Result` instead, pre-compile the branch and pass it to
-    /// [`Self::with_compound`].
+    /// A branch that does not compile, such as one with a misspelled
+    /// column or a negative limit, fails this queryset's `compile()`.
     #[must_use]
     pub fn union(self, other: QuerySet<T>) -> Self {
         self.add_compound(crate::core::SetOp::Union, other)
@@ -522,9 +520,6 @@ impl<T: Model> QuerySet<T> {
     /// `UNION ALL` — combine without removing duplicates. Cheaper than
     /// [`Self::union`] because the database skips the DISTINCT pass.
     /// Use it when you know the branches do not overlap.
-    ///
-    /// # Panics
-    /// As [`Self::union`].
     #[must_use]
     pub fn union_all(self, other: QuerySet<T>) -> Self {
         self.add_compound(crate::core::SetOp::UnionAll, other)
@@ -532,9 +527,6 @@ impl<T: Model> QuerySet<T> {
 
     /// Rows present in BOTH
     /// querysets. Postgres, SQLite and MySQL 8.0.31+.
-    ///
-    /// # Panics
-    /// As [`Self::union`].
     #[must_use]
     pub fn intersection(self, other: QuerySet<T>) -> Self {
         self.add_compound(crate::core::SetOp::Intersection, other)
@@ -542,9 +534,6 @@ impl<T: Model> QuerySet<T> {
 
     /// Emits `EXCEPT`: rows in this
     /// queryset but not in `other`. Postgres, SQLite and MySQL 8.0.31+.
-    ///
-    /// # Panics
-    /// As [`Self::union`].
     #[must_use]
     pub fn difference(self, other: QuerySet<T>) -> Self {
         self.add_compound(crate::core::SetOp::Difference, other)
@@ -570,18 +559,17 @@ impl<T: Model> QuerySet<T> {
     }
 
     /// Shared lowering for [`Self::union`], [`Self::union_all`],
-    /// [`Self::intersection`] and [`Self::difference`]. Compiles the
-    /// branch and appends a `CompoundBranch`. Panics if the branch
-    /// fails to compile; use [`Self::with_compound`] for the fallible
-    /// form.
-    fn add_compound(self, op: crate::core::SetOp, other: QuerySet<T>) -> Self {
+    /// [`Self::intersection`] and [`Self::difference`]. A branch that
+    /// fails to compile leaves its error for `compile()`; the first wins.
+    fn add_compound(mut self, op: crate::core::SetOp, other: QuerySet<T>) -> Self {
         match other.compile() {
             Ok(branch) => self.add_compound_compiled(op, branch),
-            Err(e) => panic!(
-                "rustango: set-algebra branch failed to compile: {e}. \
-                 Pre-compile the branch and pass via .with_compound(op, \
-                 branch) to surface this error as a Result."
-            ),
+            Err(e) => {
+                if self.compound.is_ok() {
+                    self.compound = Err(e);
+                }
+                self
+            }
         }
     }
 
@@ -595,16 +583,18 @@ impl<T: Model> QuerySet<T> {
         // queryset. Clearing the live slots means anything chained after
         // this point applies to the combined result. Later set-op calls
         // leave the frozen head alone.
-        if self.compound.is_empty() {
+        if self.compound.as_ref().is_ok_and(Vec::is_empty) {
             self.apply_reverse();
             self.head_order_by = std::mem::take(&mut self.order_by);
             self.head_limit = self.limit.take();
             self.head_offset = self.offset.take();
         }
-        self.compound.push(crate::core::CompoundBranch {
-            op,
-            query: Box::new(branch),
-        });
+        if let Ok(branches) = &mut self.compound {
+            branches.push(crate::core::CompoundBranch {
+                op,
+                query: Box::new(branch),
+            });
+        }
         self
     }
 
@@ -1240,6 +1230,7 @@ impl<T: Model> QuerySet<T> {
     }
 
     /// Cap the number of returned rows. A later call replaces the cap.
+    /// A negative `n` fails `compile()`.
     #[must_use]
     pub fn limit(mut self, n: i64) -> Self {
         self.limit = Some(n);
@@ -1247,6 +1238,7 @@ impl<T: Model> QuerySet<T> {
     }
 
     /// Skip the first `n` rows. Pair with [`limit`](Self::limit) for paging.
+    /// A negative `n` fails `compile()`.
     #[must_use]
     pub fn offset(mut self, n: i64) -> Self {
         self.offset = Some(n);
@@ -2028,9 +2020,13 @@ impl<T: Model> QuerySet<T> {
     ///
     /// # Errors
     /// Returns [`QueryError::UnknownField`] if a filter names a field not
-    /// present on the model, and [`QueryError::TypeMismatch`] if the bound
-    /// value's type does not match the field's declared type.
+    /// present on the model, [`QueryError::TypeMismatch`] if the bound
+    /// value's type does not match the field's declared type, and
+    /// [`QueryError::NegativeSlice`] for a negative limit or offset.
     pub fn compile(mut self) -> Result<SelectQuery, QueryError> {
+        let compound = std::mem::replace(&mut self.compound, Ok(Vec::new()))?;
+        check_slice(self.model, self.head_limit, self.head_offset)?;
+        check_slice(self.model, self.limit, self.offset)?;
         // Fold the schema's global scopes into the pending list, minus
         // any opt-outs, before the resolver sees it. After this the
         // resolver cannot tell a scope filter from a user filter.
@@ -2065,7 +2061,7 @@ impl<T: Model> QuerySet<T> {
         // a compound, `head_*` holds what was frozen at the first
         // set-op call and the live slots apply to the merged result.
         // Without one, the live slots are the query's own.
-        let has_compound = !self.compound.is_empty();
+        let has_compound = !compound.is_empty();
         let (head_pending, head_limit, head_offset, comb_pending, comb_limit, comb_offset) =
             if has_compound {
                 (
@@ -2159,7 +2155,7 @@ impl<T: Model> QuerySet<T> {
             limit,
             offset: head_offset,
             lock_mode: self.lock_mode,
-            compound: self.compound,
+            compound,
             projection: None,
             distinct: self.distinct,
             compound_order_by,
@@ -3250,6 +3246,25 @@ fn never_match_clause(
     })
 }
 
+/// Refuse a negative limit or offset: SQLite reads it as "none", PG and
+/// MySQL fail at run time.
+fn check_slice(
+    model: &'static ModelSchema,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<(), QueryError> {
+    for (clause, n) in [("limit", limit), ("offset", offset)] {
+        if let Some(value) = n.filter(|n| *n < 0) {
+            return Err(QueryError::NegativeSlice {
+                model: model.name,
+                clause,
+                value,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Bound an UPDATE/DELETE: `<where> AND pk IN (SELECT pk … ORDER BY …, pk LIMIT … OFFSET …)`.
 /// The outer `<where>` stays so a row changed by a concurrent writer is not claimed.
 /// Without a limit or offset the order cannot change the row set, so it is left out.
@@ -3270,8 +3285,7 @@ fn bound_dml_where(
             reason,
         })
     };
-    // SQLite reads `LIMIT -1` as no limit at all.
-    if limit.is_some_and(|n| n < 0) || offset.is_some_and(|n| n < 0) {
+    if check_slice(model, limit, offset).is_err() {
         return refuse(Why::Negative);
     }
     let mut pks = model.fields.iter().filter(|f| f.primary_key);
@@ -3988,9 +4002,8 @@ fn validate_expr_columns_in_model(
             }
             Ok(())
         }
-        // The flat aggregate variants hold raw column names this
-        // walker does not visit — a known gap. Window-shaped
-        // aggregates go through `resolve_aggregate_expr_columns`.
+        // The writer refuses an aggregate where this walker runs; the
+        // places that take one go through `AggregateColumns`.
         Expr::Aggregate(_) => Ok(()),
         // Only a JSON path's `source` is a column expression; the
         // steps are keys and indices, not model columns.
@@ -4108,16 +4121,22 @@ impl<T: Model> AggregateBuilder<T> {
             _ => RelAggKind::Count,
         };
 
+        // `column` belongs to the related model: any of `models` may name it.
+        let unknown = |models: &[&'static ModelSchema]| {
+            let col = column?;
+            let model = models.first()?;
+            let known = models.iter().any(|m| m.field_by_column(col).is_some());
+            (!known).then(|| QueryError::UnknownField {
+                model: model.name,
+                field: col.to_owned(),
+            })
+        };
+
         // Reverse-FK relation — aggregate over the child table directly.
         if let Some(rel) = T::reverse_relations().iter().find(|r| r.name == name) {
-            if let Some(col) = column {
-                if rel.child_schema.field_by_column(col).is_none() {
-                    self.deferred_error.get_or_insert(QueryError::UnknownField {
-                        model: rel.child_schema.name,
-                        field: col.to_owned(),
-                    });
-                    return;
-                }
+            if let Some(e) = unknown(&[rel.child_schema]) {
+                self.deferred_error.get_or_insert(e);
+                return;
             }
             let expr = AggregateExpr::RelatedAggregate(Box::new(subquery::reverse_has_aggregate(
                 rel, agg,
@@ -4127,10 +4146,19 @@ impl<T: Model> AggregateBuilder<T> {
         }
 
         // Many-to-many: `Count` over the junction table, and the other
-        // aggregates over a target column reached through it. The
-        // target table has no `ModelSchema` here, so a bad `column`
-        // only surfaces at the database.
+        // aggregates over a target column reached through it. Only the model
+        // that owns the target table knows all its columns; without one, the
+        // column is not checked.
         if let Some(m2m) = T::SCHEMA.m2m.iter().find(|m| m.name == name) {
+            let targets: Vec<_> = crate::core::inventory::iter::<crate::core::ModelEntry>
+                .into_iter()
+                .map(|e| e.schema)
+                .filter(|s| s.table == m2m.to && s.owns_table())
+                .collect();
+            if let Some(e) = unknown(&targets) {
+                self.deferred_error.get_or_insert(e);
+                return;
+            }
             let pk = T::SCHEMA.primary_key().map_or("id", |f| f.column);
             let expr = AggregateExpr::RelatedAggregate(Box::new(subquery::m2m_has_aggregate(
                 m2m,
@@ -4148,14 +4176,9 @@ impl<T: Model> AggregateBuilder<T> {
             .iter()
             .find(|g| g.name == name)
         {
-            if let Some(col) = column {
-                if g.child_schema.field_by_column(col).is_none() {
-                    self.deferred_error.get_or_insert(QueryError::UnknownField {
-                        model: g.child_schema.name,
-                        field: col.to_owned(),
-                    });
-                    return;
-                }
+            if let Some(e) = unknown(&[g.child_schema]) {
+                self.deferred_error.get_or_insert(e);
+                return;
             }
             let expr = AggregateExpr::RelatedAggregate(Box::new(subquery::generic_has_aggregate(
                 g,
@@ -4310,10 +4333,7 @@ impl<T: Model> AggregateBuilder<T> {
     /// matching `.filter(alias, ...)`, because the alias is resolved
     /// at call time, not when the query compiles.
     ///
-    /// **Gap**: an alias-routed HAVING predicate skips the schema
-    /// column check, because the alias is not a real column, so a
-    /// typo surfaces at the database rather than at `compile()`.
-    /// WHERE-routed predicates are still checked.
+    /// A misspelled column fails `compile()` on both routes.
     #[must_use]
     pub fn filter(
         mut self,
@@ -4403,9 +4423,10 @@ impl<T: Model> AggregateBuilder<T> {
     /// Compile to an [`AggregateQuery`] IR.
     ///
     /// # Errors
-    /// Returns [`QueryError`] if any filter or having clause names an
-    /// unknown field, or if `.values()` was called without a
-    /// subsequent aggregating `.annotate(...)`.
+    /// Returns [`QueryError`] if any filter, aggregate or having clause
+    /// names an unknown field, if a limit or offset is negative, or if
+    /// `.values()` was called without a subsequent aggregating
+    /// `.annotate(...)`.
     ///
     /// # GROUP BY inference
     ///
@@ -4425,11 +4446,13 @@ impl<T: Model> AggregateBuilder<T> {
             return Err(e);
         }
         let model = T::SCHEMA;
+        check_slice(model, self.limit, self.offset)?;
         let is_none = self.qs.is_none;
         // DISTINCT, a set operation, a derived join or a limit shape the
         // rows, so group the compiled queryset (joins included) as a derived table.
         let (where_clause, mut source, joins) = if self.qs.distinct.is_some()
-            || !self.qs.compound.is_empty()
+            // A bad branch too: compiling reports it.
+            || !self.qs.compound.as_ref().is_ok_and(Vec::is_empty)
             || !self.qs.subquery_joins.is_empty()
             || self.qs.limit.is_some()
             || self.qs.offset.is_some()
@@ -4446,12 +4469,23 @@ impl<T: Model> AggregateBuilder<T> {
             let joins = std::mem::take(&mut self.qs.ad_hoc_joins);
             (resolve_pending(model, self.qs.pending)?, None, joins)
         };
-        // Check each AggregateExpr for column typos. This covers the
-        // partition_by, order_by and args of a window aggregate. The
-        // flat `Sum("col")` / `Count(Some("col"))` shapes are a known
-        // gap and are not checked.
+        // Check every aggregate's columns, so a typo fails here on every
+        // backend and never reaches the database.
+        let columns = AggregateColumns {
+            model,
+            joins: &joins,
+            source: source.as_ref(),
+            annotated: &[],
+        };
         for (_alias, expr) in self.aggregates.iter_mut().chain(self.aliases.iter_mut()) {
-            resolve_aggregate_expr_columns(model, expr)?;
+            columns.resolve(expr)?;
+        }
+        if let Some(having) = &mut self.having {
+            let columns = AggregateColumns {
+                annotated: &self.aggregates,
+                ..columns
+            };
+            columns.resolve_in_where(having)?;
         }
         // `.order_by((name, desc))` uses the same alias registry as
         // `.filter(name, ...)`. On a match, lift the whole aggregate
@@ -4618,52 +4652,204 @@ fn project_group_cols(
     Ok(())
 }
 
-/// Walk an [`AggregateExpr`] for column references that must resolve
-/// against `model`. Only `AggregateExpr::Window` carries columns this
-/// can check: its `partition_by`, `order_by` and any `Expr::Column`
-/// argument. The flat variants such as `Sum("col")` hold a bare
-/// `&'static str` that no validator visits — a known gap.
-///
-/// [`AggregateExpr`]: crate::core::AggregateExpr
-fn resolve_aggregate_expr_columns(
+/// The columns an aggregate may read: the model's own, plus what the
+/// joins bring in. The one check behind every aggregate.
+struct AggregateColumns<'a> {
     model: &'static ModelSchema,
-    expr: &mut crate::core::AggregateExpr,
-) -> Result<(), QueryError> {
-    use crate::core::AggregateExpr;
-    match expr {
-        AggregateExpr::Filtered { inner, filter } => {
-            filter.validate(model)?;
-            resolve_aggregate_expr_columns(model, inner)
+    joins: &'a [crate::core::Join],
+    /// The derived table, which shows a joined column as `alias__col`.
+    source: Option<&'a SelectQuery>,
+    /// The projected aggregates, whose aliases HAVING may name on MySQL and
+    /// SQLite. Empty while the aggregates themselves are checked.
+    annotated: &'a [(std::borrow::Cow<'static, str>, AggregateExpr)],
+}
+
+impl AggregateColumns<'_> {
+    /// The column `name` stands for: a column first, so a typed key and a
+    /// joined column keep their meaning, else a field name.
+    fn column(&self, name: &'static str) -> Result<&'static str, QueryError> {
+        let joined = self
+            .joins
+            .iter()
+            .any(|j| j.target.field_by_column(name).is_some());
+        let derived = self.source.is_some_and(|s| {
+            s.joins.iter().any(|j| {
+                j.project
+                    .iter()
+                    .any(|c| crate::core::joins::joined_label(j.alias, c).as_str() == name)
+            })
+        });
+        if joined || derived || self.model.field_by_column(name).is_some() {
+            return Ok(name);
         }
-        AggregateExpr::Coalesced { inner, .. } => resolve_aggregate_expr_columns(model, inner),
-        // Field names or columns, rewritten to the columns the writer emits.
-        // A typed key is a column already: only check it is this model's.
-        AggregateExpr::Window(w) => {
-            let resolve = |col: &'static str, typed: bool| match typed {
-                true => model.field_by_column(col).map(|f| f.column).ok_or_else(|| {
-                    QueryError::UnknownField {
-                        model: model.name,
-                        field: col.to_owned(),
-                    }
-                }),
-                false => model.resolve_column(col),
-            };
-            for (i, col) in w.partition_by.iter_mut().enumerate() {
-                *col = resolve(col, w.typed.partition(i))?;
+        self.model.resolve_column(name)
+    }
+
+    /// Check `expr`'s columns and rewrite field names to columns.
+    fn resolve(&self, expr: &mut AggregateExpr) -> Result<(), QueryError> {
+        match expr {
+            AggregateExpr::Count(None) => Ok(()),
+            AggregateExpr::Count(Some(col))
+            | AggregateExpr::CountDistinct(col)
+            | AggregateExpr::Sum(col)
+            | AggregateExpr::Avg(col)
+            | AggregateExpr::Max(col)
+            | AggregateExpr::Min(col)
+            | AggregateExpr::AnyValue(col)
+            | AggregateExpr::StdDev(col)
+            | AggregateExpr::StdDevPop(col)
+            | AggregateExpr::Variance(col)
+            | AggregateExpr::VariancePop(col)
+            | AggregateExpr::ArrayAgg { column: col, .. }
+            | AggregateExpr::JsonbAgg { column: col } => {
+                *col = self.column(col)?;
+                Ok(())
             }
-            for (i, o) in w.order_by.iter_mut().enumerate() {
-                o.column = resolve(o.column, w.typed.order(i))?;
+            AggregateExpr::StringAgg {
+                column, order_by, ..
+            } => {
+                *column = self.column(column)?;
+                for o in order_by {
+                    o.column = self.column(o.column)?;
+                }
+                Ok(())
             }
-            for arg in &w.args {
-                validate_expr_columns_in_model(model, arg)?;
+            AggregateExpr::Filtered { inner, filter } => {
+                filter.validate(self.model)?;
+                self.resolve(inner)
             }
-            Ok(())
+            AggregateExpr::Coalesced { inner, .. } => self.resolve(inner),
+            // Its own query over the child table.
+            AggregateExpr::RelatedAggregate(sub) => match &mut **sub {
+                Expr::AggregateSubquery(q) => {
+                    let child = AggregateColumns {
+                        model: q.model,
+                        joins: &q.joins,
+                        source: q.source.as_deref(),
+                        annotated: &[],
+                    };
+                    q.aggregates
+                        .iter_mut()
+                        .try_for_each(|(_, e)| child.resolve(e))
+                }
+                _ => Ok(()),
+            },
+            AggregateExpr::Window(w) => self.resolve_window(w),
         }
-        // The flat variants (Count, Sum, Avg, Max, Min, CountDistinct,
-        // StdDev*, Variance*) name their column with a bare
-        // `&'static str` that nothing here checks, so a typo only
-        // surfaces at execution. Known gap.
-        _ => Ok(()),
+    }
+
+    /// Field names or columns, rewritten to the columns the writer emits.
+    /// A typed key is a column already: only check it is this model's.
+    fn resolve_window(&self, w: &mut crate::core::WindowExpr) -> Result<(), QueryError> {
+        let model = self.model;
+        let resolve = |col: &'static str, typed: bool| match typed {
+            true => model.field_by_column(col).map(|f| f.column).ok_or_else(|| {
+                QueryError::UnknownField {
+                    model: model.name,
+                    field: col.to_owned(),
+                }
+            }),
+            false => model.resolve_column(col),
+        };
+        for (i, col) in w.partition_by.iter_mut().enumerate() {
+            *col = resolve(col, w.typed.partition(i))?;
+        }
+        for (i, o) in w.order_by.iter_mut().enumerate() {
+            o.column = resolve(o.column, w.typed.order(i))?;
+        }
+        for arg in &w.args {
+            validate_expr_columns_in_model(model, arg)?;
+        }
+        Ok(())
+    }
+
+    /// A bare name in HAVING: an annotation alias, as it is, or a column.
+    fn having_name(&self, name: &'static str) -> Result<&'static str, QueryError> {
+        if self.annotated.iter().any(|(alias, _)| alias == name) {
+            return Ok(name);
+        }
+        self.column(name)
+    }
+
+    /// A joined `alias.column` in HAVING. An alias of a derived join, or a
+    /// joined model that does not own its table, is left to the database.
+    fn check_aliased(&self, alias: &str, column: &str) -> Result<(), QueryError> {
+        let joins = self.source.map_or(self.joins, |s| &s.joins);
+        let joined = joins.iter().find(|j| j.alias == alias).map(|j| j.target);
+        let own = (alias == self.model.table).then_some(self.model);
+        match joined.or(own) {
+            Some(m) if m.owns_table() && m.field_by_column(column).is_none() => {
+                Err(QueryError::UnknownField {
+                    model: m.name,
+                    field: column.to_owned(),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Check each aggregate and column a HAVING predicate holds.
+    fn resolve_in_where(&self, having: &mut WhereExpr) -> Result<(), QueryError> {
+        match having {
+            WhereExpr::And(items) | WhereExpr::Or(items) | WhereExpr::Xor(items) => {
+                items.iter_mut().try_for_each(|w| self.resolve_in_where(w))
+            }
+            WhereExpr::Not(inner) => self.resolve_in_where(inner),
+            WhereExpr::ExprCompare { lhs, rhs, .. } => {
+                self.resolve_in_expr(lhs)?;
+                self.resolve_in_expr(rhs)
+            }
+            WhereExpr::ColumnCompare(c) => {
+                c.column = self.having_name(c.column)?;
+                self.resolve_in_expr(&mut c.rhs)
+            }
+            WhereExpr::Predicate(f) => {
+                f.column = self.having_name(f.column)?;
+                Ok(())
+            }
+            WhereExpr::InSubquery { column, .. } => {
+                *column = self.having_name(column)?;
+                Ok(())
+            }
+            // Queries of their own.
+            WhereExpr::Exists(_) | WhereExpr::NotExists(_) | WhereExpr::RelExists { .. } => Ok(()),
+        }
+    }
+
+    fn resolve_in_expr(&self, expr: &mut Expr) -> Result<(), QueryError> {
+        match expr {
+            Expr::Aggregate(agg) => self.resolve(agg),
+            Expr::BinOp { left, right, .. } => {
+                self.resolve_in_expr(left)?;
+                self.resolve_in_expr(right)
+            }
+            Expr::Function { args, .. } => {
+                args.iter_mut().try_for_each(|a| self.resolve_in_expr(a))
+            }
+            Expr::Cast { expr, .. } => self.resolve_in_expr(expr),
+            Expr::JsonPath { source, .. } => self.resolve_in_expr(source),
+            Expr::Case { branches, default } => {
+                for b in branches {
+                    self.resolve_in_where(&mut b.condition)?;
+                    self.resolve_in_expr(&mut b.then)?;
+                }
+                default
+                    .as_deref_mut()
+                    .map_or(Ok(()), |d| self.resolve_in_expr(d))
+            }
+            Expr::Column(name) => {
+                *name = self.having_name(name)?;
+                Ok(())
+            }
+            Expr::AliasedColumn { alias, column } => self.check_aliased(alias, column),
+            // Values, and queries of their own.
+            Expr::Literal(_)
+            | Expr::OuterRef(_)
+            | Expr::Subquery(_)
+            | Expr::AggregateSubquery(_)
+            | Expr::RelAggregate { .. }
+            | Expr::Window(_) => Ok(()),
+        }
     }
 }
 

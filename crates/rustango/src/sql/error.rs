@@ -296,6 +296,30 @@ macro_rules! from_driver {
 }
 pub(crate) use from_driver;
 
+/// [`RetryError`](crate::sql::RetryError) for a framework error: the variants
+/// that hold an error with the trait, and the one that holds a raw sqlx error.
+macro_rules! retry_error {
+    ($t:ty, [$($v:ident),+] $(, driver $driver:ident)?) => {
+        impl $crate::sql::RetryError for $t {
+            fn exec_error(&self) -> Option<&$crate::sql::ExecError> {
+                match self {
+                    $(Self::$v(e) => $crate::sql::RetryError::exec_error(e),)+
+                    _ => None,
+                }
+            }
+
+            fn is_transient(&self) -> bool {
+                match self {
+                    $(Self::$v(e) => $crate::sql::RetryError::is_transient(e),)+
+                    $(Self::$driver(e) => $crate::sql::is_transient_driver(e),)?
+                    _ => false,
+                }
+            }
+        }
+    };
+}
+pub(crate) use retry_error;
+
 /// Raised while compiling, writing, or executing a query end-to-end.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -740,17 +764,7 @@ impl ExecError {
     /// A deadlock the database broke by aborting this transaction:
     /// MySQL 1213, PG 40P01.
     pub(crate) fn is_deadlock(&self) -> bool {
-        let Self::Driver(sqlx::Error::Database(db)) = self else {
-            return false;
-        };
-        #[cfg(feature = "mysql")]
-        if db
-            .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
-            .is_some_and(|m| m.number() == 1213)
-        {
-            return true;
-        }
-        db.code().as_deref() == Some("40P01")
+        matches!(self, Self::Driver(e) if is_deadlock_driver(e))
     }
 
     /// A lock another session holds: MySQL 1205, PG 55P03.
@@ -771,28 +785,48 @@ impl ExecError {
     /// [`atomic_retry`](crate::sql::atomic_retry) does.
     #[must_use]
     pub fn is_transient(&self) -> bool {
-        if self.is_deadlock() {
-            return true;
-        }
-        let db = match self {
-            Self::Driver(sqlx::Error::PoolTimedOut) => return true,
-            Self::Driver(sqlx::Error::Database(db)) => db,
-            _ => return false,
-        };
-        #[cfg(feature = "mysql")]
-        if let Some(m) = db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
-            return m.number() == 1205;
-        }
-        #[cfg(feature = "sqlite")]
-        if db.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some() {
-            // Every extended code of SQLITE_BUSY (5).
-            return db
-                .code()
-                .and_then(|c| c.parse::<i32>().ok())
-                .is_some_and(|c| c & 0xff == 5);
-        }
-        db.code().as_deref() == Some("40001")
+        matches!(self, Self::Driver(e) if is_transient_driver(e))
     }
+}
+
+/// [`ExecError::is_deadlock`] on the driver's error.
+fn is_deadlock_driver(e: &sqlx::Error) -> bool {
+    let sqlx::Error::Database(db) = e else {
+        return false;
+    };
+    #[cfg(feature = "mysql")]
+    if db
+        .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
+        .is_some_and(|m| m.number() == 1213)
+    {
+        return true;
+    }
+    db.code().as_deref() == Some("40P01")
+}
+
+/// [`ExecError::is_transient`] on the driver's error.
+pub(crate) fn is_transient_driver(e: &sqlx::Error) -> bool {
+    if is_deadlock_driver(e) {
+        return true;
+    }
+    let db = match e {
+        sqlx::Error::PoolTimedOut => return true,
+        sqlx::Error::Database(db) => db,
+        _ => return false,
+    };
+    #[cfg(feature = "mysql")]
+    if let Some(m) = db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
+        return m.number() == 1205;
+    }
+    #[cfg(feature = "sqlite")]
+    if db.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some() {
+        // Every extended code of SQLITE_BUSY (5).
+        return db
+            .code()
+            .and_then(|c| c.parse::<i32>().ok())
+            .is_some_and(|c| c & 0xff == 5);
+    }
+    db.code().as_deref() == Some("40001")
 }
 
 /// The one answer to "was this refused for want of rights": PG `42501`;
