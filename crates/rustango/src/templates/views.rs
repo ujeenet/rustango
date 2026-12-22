@@ -4139,13 +4139,13 @@ fn collect_fk_target_lookups(schema: &'static ModelSchema, object_list: &[Value]
         let Some(target) = lookup_target_schema(to) else {
             continue;
         };
-        // Never a secret in `<fk>_display`: the key then, as in the admin.
-        let Some(display_field) = crate::core::label_field(target) else {
-            continue;
-        };
         let Some(target_field) = target.field_by_column(on) else {
             continue;
         };
+        // Never a secret in `<fk>_display`: the key then, as in the admin.
+        // Is that one secret too, the value the row stores anyway, so a
+        // template that prints the display still renders.
+        let display_field = crate::core::label_field(target).unwrap_or(target_field);
         // The target's PK column is what we filter on; `on` from
         // the Relation IR is the remote column the local FK
         // references (usually the PK).

@@ -160,13 +160,31 @@ pub struct Door {
     #[rustango(max_length = 32)]
     pub code: String,
 }
+/// `badge`, not `token`: a list leaves a column with a credential's name out.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "tvop_visit", app = "tvop")]
 pub struct Visit {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    pub token: ForeignKey<Token>,
+    pub badge: ForeignKey<Token>,
     pub door: ForeignKey<Door>,
+}
+/// Its primary key has a credential's name, so no field may name a row.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "tvop_vault", app = "tvop", display = "api_key")]
+pub struct Vault {
+    #[rustango(primary_key, max_length = 16)]
+    pub token: String,
+    #[rustango(max_length = 32)]
+    pub api_key: String,
+}
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "tvop_deposit", app = "tvop")]
+pub struct Deposit {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 16)]
+    pub vault: ForeignKey<Vault, String>,
 }
 
 /// A field stored under another column name.
@@ -195,6 +213,9 @@ async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Token>(pool).await;
     rustango::testkit::matrix::fresh_table::<Door>(pool).await;
     rustango::testkit::matrix::fresh_table::<Visit>(pool).await;
+    rustango::testkit::matrix::drop_table(pool, Deposit::SCHEMA.table).await;
+    rustango::testkit::matrix::fresh_table::<Vault>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Deposit>(pool).await;
     rustango::testkit::matrix::fresh_table::<Post>(pool).await;
     rustango::testkit::matrix::fresh_table::<Reply>(pool).await;
     rustango::testkit::matrix::fresh_table::<Mark>(pool).await;
@@ -227,7 +248,11 @@ fn app(pool: &Pool) -> axum::Router {
         ),
         (
             "visits.html",
-            "{% for r in object_list %}{{ r.token_display }},{{ r.door_display }};{% endfor %}",
+            "{% for r in object_list %}{{ r.badge_display }},{{ r.door_display }};{% endfor %}",
+        ),
+        (
+            "deposits.html",
+            "{% for r in object_list %}{{ r.vault_display }};{% endfor %}",
         ),
     ])
     .unwrap();
@@ -294,6 +319,13 @@ fn app(pool: &Pool) -> axum::Router {
             .template("visits.html")
             .with_fk_display(true)
             .router("/visits", t.clone(), pool.clone()),
+    )
+    .merge(
+        ListView::for_model(Deposit::SCHEMA)
+            .allow_anonymous()
+            .template("deposits.html")
+            .with_fk_display(true)
+            .router("/deposits", t.clone(), pool.clone()),
     )
     .merge(
         CreateView::for_model(Pin::SCHEMA, &["note"])
@@ -594,12 +626,31 @@ async fn a_secret_never_becomes_an_fk_display(pool: &Pool) {
     let (token, door) = (*token.id.get().expect("pk"), *door.id.get().expect("pk"));
     let mut v = Visit {
         id: Auto::default(),
-        token: ForeignKey::new(token),
+        badge: ForeignKey::new(token),
         door: ForeignKey::new(door),
     };
     v.insert(pool).await.expect("seed visit");
     let (_, body) = send(&app(pool), Method::GET, "/visits", "").await;
     assert_eq!(body, format!("{token},{door};"));
+}
+
+/// With no field left to name the row, the page still renders: the display
+/// is the value the row stores anyway.
+async fn an_fk_to_a_secret_key_still_has_a_display(pool: &Pool) {
+    Vault {
+        token: "main".into(),
+        api_key: "s3cret".into(),
+    }
+    .insert(pool)
+    .await
+    .expect("seed vault");
+    let mut d = Deposit {
+        id: Auto::default(),
+        vault: ForeignKey::new("main".to_owned()),
+    };
+    d.insert(pool).await.expect("seed deposit");
+    let (_, body) = send(&app(pool), Method::GET, "/deposits", "").await;
+    assert_eq!(body, "main;");
 }
 
 /// A queryset scope narrows every template view.
@@ -1090,6 +1141,7 @@ tri_dialect_test!(
         item_views_hide_with_404_and_refuse_with_403,
         lists_and_bulk_actions_skip_hidden_rows,
         a_secret_never_becomes_an_fk_display,
+        an_fk_to_a_secret_key_still_has_a_display,
         a_queryset_scope_narrows_template_views,
     ],
 );

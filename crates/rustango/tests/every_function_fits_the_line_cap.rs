@@ -50,11 +50,6 @@ const EXEMPT: &[(&str, &str, &str)] = &[
         "joins every generated impl",
     ),
     (
-        "rustango/src/admin/helpers.rs",
-        "render_form_with_inlines_and_picker",
-        "builds one form context",
-    ),
-    (
         "rustango/src/admin/inlines.rs",
         "plan_target",
         "all checks of one inline target",
