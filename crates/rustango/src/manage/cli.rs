@@ -5232,7 +5232,10 @@ mod tests {
     }
 
     /// Plain cookies are named only where nobody said this is a dev machine.
-    #[cfg(any(feature = "admin", feature = "tenancy", feature = "csrf"))]
+    #[cfg(all(
+        feature = "config",
+        any(feature = "admin", feature = "tenancy", feature = "csrf")
+    ))]
     #[test]
     fn plain_cookies_without_a_tier_are_warned_about() {
         for env in [None, Some(""), Some("  ")] {

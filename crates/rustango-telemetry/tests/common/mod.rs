@@ -219,14 +219,14 @@ pub fn attribute(span: &Span, key: &str) -> Option<String> {
 
 /// The app, in a folder of its own.
 pub struct App {
-    dir: tempfile::TempDir,
+    dir: Arc<tempfile::TempDir>,
     env: Vec<(String, String)>,
 }
 
 impl App {
     /// It exports to `endpoint` and logs at `warn`, plus the line with its port.
     pub fn new(endpoint: &str) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = Arc::new(tempfile::tempdir().unwrap());
         std::fs::create_dir(dir.path().join("config")).unwrap();
         std::fs::create_dir(dir.path().join("migrations")).unwrap();
         std::fs::write(
@@ -311,6 +311,7 @@ impl App {
             child,
             port,
             output,
+            _dir: Arc::clone(&self.dir),
         }
     }
 }
@@ -337,6 +338,8 @@ pub struct Server {
     child: Child,
     port: u16,
     output: PathBuf,
+    /// The server's folder outlives an `App` that was dropped first.
+    _dir: Arc<tempfile::TempDir>,
 }
 
 impl Server {

@@ -105,6 +105,14 @@ fn postgres_lifecycle_goldens() {
     assert!(d.discard_old_password_sql(&caps, &login("u")).is_none());
     assert_eq!(d.drop_login_sql(&login("u")), r#"DROP ROLE IF EXISTS "u""#);
     assert_eq!(
+        d.disable_login_sql(&login("u")),
+        r#"ALTER ROLE "u" NOLOGIN"#
+    );
+    assert_eq!(
+        d.as_role_sql("a\"b", r#"REVOKE USAGE ON SCHEMA "s" FROM "u""#),
+        Some(r#"SET ROLE "a""b"; REVOKE USAGE ON SCHEMA "s" FROM "u"; RESET ROLE;"#.to_owned())
+    );
+    assert_eq!(
         d.login_options_sql(&caps, &login("u")),
         [r#"ALTER ROLE "u" LOGIN NOINHERIT NOCREATEROLE"#]
     );
@@ -167,13 +175,23 @@ fn mysql_lifecycle_goldens() {
     let odd = login("u").with_host("a`b").unwrap();
     assert_eq!(d.drop_login_sql(&odd), "DROP USER IF EXISTS `u`@`a``b`");
     assert_eq!(
+        d.disable_login_sql(&odd),
+        "ALTER USER `u`@`a``b` ACCOUNT LOCK"
+    );
+    assert_eq!(
         d.login_options_sql(&caps, &login("u")),
-        ["ALTER USER `u`@`%` DEFAULT ROLE NONE"]
+        [
+            "ALTER USER `u`@`%` DEFAULT ROLE NONE",
+            "ALTER USER `u`@`%` ACCOUNT UNLOCK"
+        ]
     );
     let maria = ServerCaps::mysql_for_tests("11.4.2-MariaDB", false);
     assert_eq!(
         d.login_options_sql(&maria, &login("u")),
-        ["SET DEFAULT ROLE NONE FOR `u`@`%`"]
+        [
+            "SET DEFAULT ROLE NONE FOR `u`@`%`",
+            "ALTER USER `u`@`%` ACCOUNT UNLOCK"
+        ]
     );
     let exists = d.login_exists_sql(&u);
     assert_eq!(
@@ -516,6 +534,7 @@ fn catalog_reads_bind_every_placeholder() {
 
     let (d, caps) = (Postgres, pg_caps());
     pg_binds_match(&d.held_grants_sql(&caps, &u));
+    pg_binds_match(&d.held_grantors_sql(&u).unwrap());
     pg_binds_match(&d.effective_reach_sql(&caps, &u));
     pg_binds_match(&d.definers_of_sql(&u));
     let pg_db = DbIdent::new("acme", DialectKind::Postgres).unwrap();
@@ -757,6 +776,10 @@ fn a_held_row_has_one_revoke() {
     assert_eq!(
         pg("database", "acme", "TEMPORARY"),
         [r#"REVOKE TEMPORARY ON DATABASE "acme" FROM "u""#]
+    );
+    assert_eq!(
+        pg("type", "acme.mood", "USAGE"),
+        [r#"REVOKE USAGE ON TYPE "acme"."mood" FROM "u""#]
     );
     assert_eq!(
         pg("sequence", "acme.s", "USAGE"),

@@ -104,6 +104,24 @@ pub enum TenancyError {
     #[non_exhaustive]
     RoleNotReady { slug: String, role: String },
 
+    /// Storage a purge could not drop in time: another session holds a lock
+    /// on it. Nothing of it was dropped; run the purge again.
+    #[error(
+        "{what} is in use: another session holds it open or locked (a transaction, a backup \
+         or a migration), so it was not dropped; end that session and purge again"
+    )]
+    #[non_exhaustive]
+    InUse { what: String },
+
+    /// A purge that stopped after something was gone; the report has what
+    /// and how much. The tenant is off: purge it again to finish.
+    #[error("{}", stopped(.source, .report))]
+    #[non_exhaustive]
+    PurgeStopped {
+        report: Box<super::decommission::Report>,
+        source: Box<TenancyError>,
+    },
+
     /// A schema-mode tenant where only database mode works: a non-Postgres
     /// backend, or a database-mode-only path.
     #[error(
@@ -170,6 +188,12 @@ pub enum TenancyError {
     #[error(transparent)]
     PermissionSource(#[from] crate::auth::permissions::PermissionSourceError),
 }
+
+fn stopped(why: &dyn std::fmt::Display, report: &super::decommission::Report) -> String {
+    let gone = report.already_gone().unwrap_or_default();
+    format!("{why}. Already gone: {gone}. The tenant is switched off; purge it again to finish")
+}
+
 crate::sql::from_driver!(TenancyError, Driver);
 crate::sql::retry_error!(TenancyError, [Exec, Migrate], driver Driver);
 
@@ -187,6 +211,14 @@ impl From<rustango::sql::UnsavedRow> for TenancyError {
 }
 
 impl TenancyError {
+    /// A failed drop of `what`: [`Self::InUse`] when a lock wait ran out.
+    pub(crate) fn of_drop(e: crate::sql::ExecError, what: impl FnOnce() -> String) -> Self {
+        if e.is_lock_wait() {
+            return Self::InUse { what: what() };
+        }
+        e.into()
+    }
+
     /// The 503 for [`Self::PoolBusy`], with `Retry-After`.
     pub(crate) fn pool_busy_response() -> axum::response::Response {
         use axum::response::IntoResponse as _;
@@ -213,6 +245,14 @@ impl TenancyError {
         resp
     }
 
+    /// What a purge that stopped had already removed.
+    pub(crate) fn already_gone(&self) -> Option<String> {
+        match self {
+            Self::PurgeStopped { report, .. } => report.already_gone(),
+            _ => None,
+        }
+    }
+
     /// The text of an error the operator can act on; `None` for a cause to withhold (#2171).
     pub(crate) fn user_facing(&self) -> Option<String> {
         match self {
@@ -232,6 +272,7 @@ impl TenancyError {
             | Self::BackendMismatch { .. }
             | Self::BadOrgRow(_)
             | Self::OpenHeaderResolver { .. }
+            | Self::InUse { .. }
             | Self::SchemaAlias(_)
             | Self::SiblingRights { .. } => {
                 let text = self.to_string();
@@ -240,6 +281,9 @@ impl TenancyError {
                         .unwrap_or(&text)
                         .to_owned(),
                 )
+            }
+            Self::PurgeStopped { report, source } => {
+                source.refusal().map(|why| stopped(&why, report))
             }
             // Login errors carry no driver text: a failed step keeps its code only.
             Self::Login(_) => Some(self.to_string()),

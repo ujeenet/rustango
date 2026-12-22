@@ -151,6 +151,9 @@ server connection, so neither holds. Point the migrator at the database directly
 
 - Give the Job its own `DB_HOST` that bypasses PgBouncer (a `DATABASE_URL` in the Job loses to a complete `DB_*` set it shares with the pods), and run the pods with `boot = "wait"`.
 - With boot migrate, the pods migrate on their own URL, so it must be direct or go through PgBouncer in session mode.
+- Purging a tenant sets `lock_timeout` for the session around `DROP DATABASE`. Give saved database servers, and the
+  URLs of databases you brought, a direct address too. See
+  [Purge a tenant](tenant-databases.md#6-purge-a-tenant).
 
 ## TCP keepalive
 

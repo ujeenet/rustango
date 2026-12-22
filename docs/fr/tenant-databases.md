@@ -313,8 +313,8 @@ revendiquée ni supprimée. `check` refuse quand un autre tenant en a revendiqu�
 une, quand une revendication nomme un nom partagé ou celui du registry, ou quand
 la règle donne maintenant un autre nom que celui revendiqué ; en mode schéma,
 chaque schéma sœur subit les mêmes contrôles que le schéma du tenant (schéma d'un
-autre tenant, objets extérieurs). Une base MySQL apportée reste en place, mais
-ses sœurs sont supprimées par le login propre du tenant. Les sœurs d'une base
+autre tenant, objets extérieurs). Les sœurs d'une base MySQL apportée
+sont supprimées par le login propre du tenant. Les sœurs d'une base
 MySQL enregistrée sont supprimées par l'admin du serveur. MySQL les supprime
 sur une seule connexion avec `FOREIGN_KEY_CHECKS = 0` : les FK entre la base du
 tenant et ses sœurs vont dans les deux sens, donc aucun ordre ne passerait les

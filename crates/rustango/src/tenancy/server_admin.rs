@@ -8,6 +8,7 @@
 //! Tenant databases need PostgreSQL 15 or later: before 15 every login may
 //! create tables in `public` of every shared database (registry, template1).
 
+use crate::migrate::TableLockTimeout;
 use crate::sql::DialectKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -31,7 +32,8 @@ pub enum TenantDbError {
     DatabaseExists(DatabaseName),
     #[error("login `{0}` already exists — choose another, or drop it first")]
     LoginExists(LoginName),
-    #[error("database `{0}` has open sessions — close them and drop again")]
+    /// Open sessions, or a lock another session held past the wait.
+    #[error("database `{0}` is in use: another session holds it open or locked, so it was not dropped — end that session and drop again")]
     InUse(DatabaseName),
     /// The tenant's own sessions kept the database busy after they were ended.
     #[error("database `{0}` still had this tenant's sessions after they were ended — drop again")]
@@ -80,6 +82,9 @@ impl From<TenantDbError> for TenancyError {
         match e {
             TenantDbError::Exec(e) => Self::Exec(e),
             TenantDbError::Io(e) => Self::Io(e),
+            TenantDbError::InUse(db) => Self::InUse {
+                what: format!("database `{db}`"),
+            },
             TenantDbError::Connect(d) => Self::Validation(d.summary()),
             // The causes carry driver text: logged, not shown.
             TenantDbError::RollbackFailed {
@@ -769,6 +774,16 @@ impl ServerAdmin {
         name: &DatabaseName,
         tag: Option<&str>,
     ) -> Result<(), TenantDbError> {
+        self.drop_database_with(name, tag, ForeignKeys::Checked)
+            .await
+    }
+
+    pub(crate) async fn drop_database_with(
+        &self,
+        name: &DatabaseName,
+        tag: Option<&str>,
+        fks: ForeignKeys,
+    ) -> Result<(), TenantDbError> {
         if self.is_protected(name.as_str()) {
             return Err(TenantDbError::Protected(name.to_string()));
         }
@@ -779,7 +794,7 @@ impl ServerAdmin {
         let Some(tag) = tag else {
             return drop_server(pool, name, None, false).await;
         };
-        drop_closed(pool, &name.into(), tag)
+        drop_closed(pool, &name.into(), tag, fks)
             .await
             .map_err(|e| e.for_database(name))
     }
@@ -1099,6 +1114,8 @@ pub(crate) enum ClosedDropError {
     Foreign,
     /// The tenant's own sessions were still there when the wait ran out.
     Busy,
+    /// Another session held a lock on the database for all of [`drop_lock_wait`].
+    Locked,
     Db(TenantDbError),
     /// `cause`, and new sessions could not be let in again.
     LeftClosed {
@@ -1111,7 +1128,7 @@ impl ClosedDropError {
     /// As [`ServerAdmin::drop_database`] reports it for `name`.
     fn for_database(self, name: &DatabaseName) -> TenantDbError {
         match self {
-            Self::Foreign => TenantDbError::InUse(name.clone()),
+            Self::Foreign | Self::Locked => TenantDbError::InUse(name.clone()),
             Self::Busy => TenantDbError::Busy(name.clone()),
             Self::Db(e) => e,
             Self::LeftClosed { cause, reopen } => TenantDbError::LeftClosed {
@@ -1127,6 +1144,74 @@ impl ClosedDropError {
 const DROP_GRACE: Duration = Duration::from_secs(5);
 const DROP_RETRY_EVERY: Duration = Duration::from_millis(250);
 
+/// How long a drop goes on: the settle time plus [`DROP_GRACE`].
+fn drop_wait() -> Duration {
+    super::resolver::org_change_settles_within() + DROP_GRACE
+}
+
+/// How long a purge's statement waits for another session's lock. Without
+/// one PostgreSQL waits for ever and MySQL for a year.
+pub(crate) fn drop_lock_wait() -> TableLockTimeout {
+    TableLockTimeout::from_secs(drop_wait().as_secs()).unwrap_or_default()
+}
+
+/// Whether a drop heeds the foreign keys of other databases (MySQL).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ForeignKeys {
+    Checked,
+    /// For a tenant's database and its siblings, which all go.
+    Ignored,
+}
+
+/// Run one statement of a drop on a connection of its own that waits at
+/// most [`drop_lock_wait`] for a lock. The connection closes after, so no
+/// other borrower gets its settings; behind a pooler in transaction mode
+/// the server's connection would keep them.
+pub(crate) async fn execute_bounded(
+    pool: &Pool,
+    sql: &str,
+    fks: ForeignKeys,
+) -> Result<(), ExecError> {
+    let mut conn = pool.acquire().await?;
+    bound_lock_waits(&mut conn).await?;
+    if fks == ForeignKeys::Ignored {
+        ignore_foreign_keys(&mut conn).await?;
+    }
+    crate::sql::raw_execute_on(sql, Vec::new(), &mut conn).await?;
+    Ok(())
+}
+
+/// Bound every lock wait on `conn`, which then closes on drop.
+pub(crate) async fn bound_lock_waits(conn: &mut crate::sql::PoolConn) -> Result<(), ExecError> {
+    Ok(drop_lock_wait().on_conn(conn).await?)
+}
+
+/// Turn foreign key checks off on `conn`; call [`bound_lock_waits`] first,
+/// so it never goes back to its pool like this.
+pub(crate) async fn ignore_foreign_keys(conn: &mut crate::sql::PoolConn) -> Result<(), ExecError> {
+    if let Some(sql) = conn.dialect().ignore_foreign_keys_sql() {
+        crate::sql::raw_execute_on(sql, Vec::new(), conn).await?;
+    }
+    Ok(())
+}
+
+/// Drop each `(sql, what)` in one transaction, so all go or none
+/// (Postgres). The wait's setting ends with it, also behind a pooler.
+pub(crate) async fn drop_together(
+    pool: &Pool,
+    drops: &[(String, String)],
+) -> Result<(), TenancyError> {
+    let mut conn = pool.acquire().await?;
+    let mut tx = drop_lock_wait().begin(&mut conn).await?;
+    for (sql, what) in drops {
+        crate::sql::raw_execute_tx(sql, Vec::new(), &mut tx)
+            .await
+            .map_err(|e| TenancyError::of_drop(e, || what.clone()))?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Drop `db`, ending the sessions tagged `tag` (the tenant's pools on any
 /// pod) first. A foreign session refuses it before anything changes. Where
 /// the backend can (Postgres), new sessions are refused next, so no pod
@@ -1136,6 +1221,7 @@ pub(crate) async fn drop_closed(
     pool: &Pool,
     db: &crate::sql::server::BroughtDatabase,
     tag: &str,
+    fks: ForeignKeys,
 ) -> Result<(), ClosedDropError> {
     let d = pool.dialect();
     let open = sessions_in(pool, db.as_str(), tag)
@@ -1160,20 +1246,23 @@ pub(crate) async fn drop_closed(
     };
     let close = d.allow_connections_sql(db.as_str(), false);
     if let (Some(true), Some(sql)) = (open_before, close) {
-        match step(pool, &sql, "refuse new sessions").await {
+        match let_in_step(pool, &sql, "refuse new sessions").await {
             Ok(()) => {}
             Err(TenantDbError::Exec(e)) if fault(&e) == Fault::Missing => return Ok(()),
+            Err(TenantDbError::Exec(e)) if fault(&e) == Fault::Locked => {
+                return Err(ClosedDropError::Locked)
+            }
             Err(e) => return Err(ClosedDropError::Db(e)),
         }
     }
-    let Err(cause) = drop_ending_sessions(pool, db, tag).await else {
+    let Err(cause) = drop_ending_sessions(pool, db, tag, fks).await else {
         return Ok(());
     };
     let reopen = d.allow_connections_sql(db.as_str(), true);
     let (Some(true), Some(sql)) = (open_before, reopen) else {
         return Err(cause);
     };
-    match step(pool, &sql, "let new sessions in again").await {
+    match let_in_step(pool, &sql, "let new sessions in again").await {
         Ok(()) => Err(cause),
         Err(reopen) => Err(ClosedDropError::LeftClosed {
             cause: Box::new(cause),
@@ -1183,15 +1272,15 @@ pub(crate) async fn drop_closed(
 }
 
 /// End the tenant's sessions and drop, again while one is still exiting,
-/// for at most the org-change settle time plus [`DROP_GRACE`].
+/// for at most [`drop_wait`].
 async fn drop_ending_sessions(
     pool: &Pool,
     db: &crate::sql::server::BroughtDatabase,
     tag: &str,
+    fks: ForeignKeys,
 ) -> Result<(), ClosedDropError> {
     let d = pool.dialect();
-    let deadline =
-        std::time::Instant::now() + super::resolver::org_change_settles_within() + DROP_GRACE;
+    let deadline = std::time::Instant::now() + drop_wait();
     loop {
         let open = sessions_in(pool, db.as_str(), tag)
             .await
@@ -1204,8 +1293,11 @@ async fn drop_ending_sessions(
                 .await
                 .map_err(|e| ClosedDropError::Db(denied_or_exec(e, "end the tenant's sessions")))?;
         }
-        match step(pool, &db.drop_sql(d), "drop a database").await {
+        match drop_step(pool, &db.drop_sql(d), fks).await {
             Ok(()) => return Ok(()),
+            Err(TenantDbError::Exec(e)) if fault(&e) == Fault::Locked => {
+                return Err(ClosedDropError::Locked)
+            }
             Err(TenantDbError::Exec(e)) if fault(&e) == Fault::InUse => {
                 if std::time::Instant::now() >= deadline {
                     return Err(ClosedDropError::Busy);
@@ -1227,10 +1319,10 @@ async fn drop_server(
     let d = pool.dialect();
     let forced = force.then(|| d.force_drop_database_sql(name)).flatten();
     if let Some(sql) = forced.or_else(|| d.drop_database_sql(name)) {
-        step(pool, &sql, "drop a database")
+        drop_step(pool, &sql, ForeignKeys::Checked)
             .await
             .map_err(|e| match e {
-                TenantDbError::Exec(ref x) if fault(x) == Fault::InUse => {
+                TenantDbError::Exec(ref x) if matches!(fault(x), Fault::InUse | Fault::Locked) => {
                     TenantDbError::InUse(name.clone())
                 }
                 other => other,
@@ -1269,6 +1361,8 @@ enum Fault {
     Exists,
     Denied,
     InUse,
+    /// A lock wait that ran out.
+    Locked,
     Missing,
     Other,
 }
@@ -1278,6 +1372,9 @@ enum Fault {
 fn fault(e: &ExecError) -> Fault {
     if e.is_permission_denied() {
         return Fault::Denied;
+    }
+    if e.is_lock_wait() {
+        return Fault::Locked;
     }
     let ExecError::Driver(sqlx::Error::Database(db)) = e else {
         return Fault::Other;
@@ -1324,6 +1421,25 @@ async fn step(pool: &Pool, sql: &str, what: &'static str) -> Result<(), TenantDb
         Ok(_) => Ok(()),
         Err(e) => Err(denied_or_exec(e, what)),
     }
+}
+
+/// [`step`] for a drop: it waits a bounded time for another session's lock.
+async fn drop_step(pool: &Pool, sql: &str, fks: ForeignKeys) -> Result<(), TenantDbError> {
+    execute_bounded(pool, sql, fks)
+        .await
+        .map_err(|e| denied_or_exec(e, "drop a database"))
+}
+
+/// [`step`] for whether a database takes sessions (Postgres), bounded like
+/// a drop; in a transaction, so the setting ends with it.
+async fn let_in_step(pool: &Pool, sql: &str, what: &'static str) -> Result<(), TenantDbError> {
+    let run = async {
+        let mut conn = pool.acquire().await?;
+        let mut tx = drop_lock_wait().begin(&mut conn).await?;
+        crate::sql::raw_execute_tx(sql, Vec::new(), &mut tx).await?;
+        tx.commit().await
+    };
+    run.await.map_err(|e| denied_or_exec(e, what))
 }
 
 fn denied_or_exec(e: ExecError, what: &'static str) -> TenantDbError {
@@ -1775,7 +1891,13 @@ mod tests {
         let foreign = Pool::connect(&t.tenant_url).await.unwrap();
         let one = crate::sql::raw_execute_pool("SELECT 1", Vec::new(), &foreign).await;
         t.set_allow(false).await;
-        let refused = drop_closed(t.pool(), &(&t.name).into(), "rustango-tenant:0").await;
+        let refused = drop_closed(
+            t.pool(),
+            &(&t.name).into(),
+            "rustango-tenant:0",
+            ForeignKeys::Checked,
+        )
+        .await;
         let open = t.allows_connections().await;
         foreign.close().await;
         t.done().await;
@@ -1823,7 +1945,7 @@ mod tests {
         };
         let target = (&t.name).into();
         let (refused, foreign) = tokio::join!(
-            drop_closed(t.pool(), &target, "rustango-tenant:0"),
+            drop_closed(t.pool(), &target, "rustango-tenant:0", ForeignKeys::Checked),
             foreign_in
         );
         let open = t.allows_connections().await;

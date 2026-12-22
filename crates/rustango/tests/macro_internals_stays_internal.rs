@@ -137,8 +137,9 @@ fn macros_emit_only_root_rt_paths() {
     );
 }
 
-/// `__rt` is the only hidden module at the crate root, and nothing outside
-/// the macros names it.
+/// `__rt` is the only hidden module for macros at the crate root, and nothing
+/// outside the macros names it. `__dynmodels` is the private door of the crate
+/// `rustango-dynmodels`.
 #[test]
 fn nothing_outside_the_macros_names_rt() {
     let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -146,7 +147,9 @@ fn nothing_outside_the_macros_names_rt() {
     let stray: Vec<&str> = lib
         .lines()
         .filter(|l| {
-            (l.starts_with("pub mod __") && !l.starts_with("pub mod __rt "))
+            (l.starts_with("pub mod __")
+                && !l.starts_with("pub mod __rt ")
+                && *l != "pub mod __dynmodels;")
                 || (l.starts_with("pub use ") && l.contains(" as __"))
         })
         .collect();

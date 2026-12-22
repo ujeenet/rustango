@@ -552,25 +552,23 @@ pub(super) async fn drop_tenant<W: Write + Send, DB: TenantDb>(
 
 // ---------- purge-tenant (v0.6 step 6) ----------
 
+const PURGE_HELP: &str = "purge-tenant <slug> [--confirm <slug>] [--purge-database]\n  \
+     HARD-DELETE. There is no undo and no backup is made: take one first.\n  \
+     It deletes the tenant's schema or database, also a database you made\n  \
+     yourself and only gave the URL of, its sibling databases or schemas,\n  \
+     its media files, and its Org row.\n  \
+     Database-mode: refuses unless `--purge-database` is also passed.\n  \
+     To keep the data use `drop-tenant`: it only switches the tenant off.\n  \
+     `--confirm` must repeat the slug verbatim — interactive\n  \
+     terminals can omit it and answer the prompt instead.";
+
 pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
     pools: &TenantPools<DB>,
     args: &[String],
     w: &mut W,
     brand_storage: Option<crate::storage::BoxedStorage>,
 ) -> Result<(), TenancyError> {
-    reject_leading_flag(
-        args,
-        "purge-tenant",
-        "slug",
-        "purge-tenant <slug> [--confirm <slug>] [--purge-database]\n  \
-         HARD-DELETE. Schema-mode: DROP SCHEMA <slug> CASCADE.\n  \
-         Database-mode: refuses unless `--purge-database` is also\n  \
-         passed; with it, runs `DROP DATABASE` against an admin\n  \
-         connection. The Org row is deleted in both cases.\n  \
-         Data is unrecoverable. Use `drop-tenant` for soft-delete.\n  \
-         `--confirm` must repeat the slug verbatim — interactive\n  \
-         terminals can omit it and answer the prompt instead.",
-    )?;
+    reject_leading_flag(args, "purge-tenant", "slug", PURGE_HELP)?;
     let mut iter = args.iter();
     let slug_arg = iter.next().cloned();
     let mut confirm: Option<String> = None;
@@ -582,17 +580,7 @@ pub(super) async fn purge_tenant<W: Write + Send, DB: TenantDb>(
             }
             "--purge-database" => purge_database = true,
             "--help" | "-h" => {
-                return Err(TenancyError::Validation(
-                    "purge-tenant <slug> [--confirm <slug>] [--purge-database]\n  \
-                     HARD-DELETE. Schema-mode: DROP SCHEMA <slug> CASCADE.\n  \
-                     Database-mode: refuses unless `--purge-database` is also\n  \
-                     passed; with it, runs `DROP DATABASE` against an admin\n  \
-                     connection. The Org row is deleted in both cases.\n  \
-                     Data is unrecoverable. Use `drop-tenant` for soft-delete.\n  \
-                     `--confirm` must repeat the slug verbatim — interactive\n  \
-                     terminals can omit it and answer the prompt instead."
-                        .into(),
-                ));
+                return Err(TenancyError::Validation(PURGE_HELP.to_owned()));
             }
             other => {
                 return Err(TenancyError::Validation(format!(

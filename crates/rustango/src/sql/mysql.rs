@@ -700,6 +700,10 @@ impl Dialect for MySql {
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?"
     }
 
+    fn ignore_foreign_keys_sql(&self) -> Option<&'static str> {
+        Some("SET FOREIGN_KEY_CHECKS = 0")
+    }
+
     fn default_schemas_sql(&self) -> Option<&'static str> {
         Some("SELECT DATABASE()")
     }

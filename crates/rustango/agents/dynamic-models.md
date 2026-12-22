@@ -10,7 +10,13 @@ A dynamic model, also called a runtime model, queries, writes and serves a table
 
 ## Cargo feature
 
-Add the crate, with the database your app uses: `rustango-dynmodels = { version = "0.1", features = ["postgres", "admin"] }`. `viewset` and `DynRouter` need its feature `admin` or `tenancy`.
+Add the crate, with the database your app uses:
+
+```toml
+rustango-dynmodels = { version = "0.1", features = ["postgres", "admin"] }
+```
+
+`viewset` and `DynRouter` need its feature `admin` or `tenancy`.
 
 ## Example
 

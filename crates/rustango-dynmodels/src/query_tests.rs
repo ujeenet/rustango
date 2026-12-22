@@ -933,20 +933,20 @@ async fn a_table_without_a_single_key_is_query_only() {
         for (table, key) in [("dyn_pair", composite.as_str()), ("dyn_loose", "")] {
             drop_table(&pool, table).await;
             let ddl = format!(
-                "CREATE TABLE {} ({} INTEGER NOT NULL, {} VARCHAR(20) NOT NULL{key})",
+                "CREATE TABLE {} ({} BIGINT NOT NULL, {} VARCHAR(20) NOT NULL{key})",
                 q(table),
                 q("owner_id"),
                 q("name"),
             );
             exec(&pool, &ddl, Vec::new()).await;
-            for (owner, name) in [(1_i32, "a"), (1, "b"), (2, "a")] {
+            for (owner, name) in [(1_i64, "a"), (1, "b"), (2, "a")] {
                 let binds = vec![owner.into(), name.into()];
                 insert(&pool, table, &["owner_id", "name"], binds).await;
             }
             let m = DynModel::reflect(&id(table), &pool).await.unwrap();
             assert!(m.pk().is_none(), "{b:?} {table}");
 
-            let one = || m.objects().filter("owner_id", 1_i32);
+            let one = || m.objects().filter("owner_id", 1_i64);
             assert_eq!(one().fetch(&pool).await.unwrap().len(), 2, "{b:?} {table}");
             assert_eq!(one().count(&pool).await.unwrap(), 2, "{b:?} {table}");
             assert!(one().exists(&pool).await.unwrap(), "{b:?} {table}");

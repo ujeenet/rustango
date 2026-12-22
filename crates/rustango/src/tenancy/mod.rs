@@ -144,6 +144,8 @@ pub mod provision_store;
 /// to compile signature machinery for it.
 #[cfg(feature = "webhook")]
 pub mod provision_webhook;
+#[cfg(feature = "media")]
+mod purge_media;
 pub(crate) mod resolver;
 mod resolver_cache;
 #[cfg(any(feature = "mcp", feature = "sso"))]

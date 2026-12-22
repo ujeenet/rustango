@@ -3307,6 +3307,90 @@ async fn a_changed_step_is_warned_or_refused(b: B) {
     );
 }
 
+/// Make `hash` the last one recorded for `greet_v1`.
+async fn record_greet_hash(pool: &Pool, hash: &str) {
+    let detail = format!("greet_v1 {hash}");
+    Ledger::default_names()
+        .event(
+            pool,
+            STEP_HASH,
+            ("steps", "0002_step"),
+            None,
+            "test",
+            Some(&detail),
+        )
+        .await
+        .unwrap();
+}
+
+/// A step hash of 0.98 or older: the same code is not a change, applied or
+/// half done, and two servers starting at once record the new form once. A
+/// hash another compiler may have made warns once, then compares by the new form.
+async fn an_old_step_hash_is_renewed(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = st_project(pool, json!([rust_op("greet_v1", json!("rust"))])).await;
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let step = super::super::step::registered("steps", "greet_v1")[0];
+    let ledger = Ledger::default_names();
+    // The step would set it again if it ran twice.
+    crate::sql::raw_execute_pool("UPDATE st_user SET greeting = NULL", Vec::new(), pool)
+        .await
+        .unwrap();
+    record_greet_hash(pool, &step.old_code_hash()).await;
+    let options = opts();
+    let (one, two) = tokio::join!(migrate(pool, &dir, &options), migrate(pool, &dir, &options));
+    for rep in [one.unwrap(), two.unwrap()] {
+        assert!(rep.applied.is_empty() && rep.warnings.is_empty(), "{rep:?}");
+    }
+    assert_eq!(
+        count(pool, "SELECT COUNT(*) FROM st_user WHERE greeting IS NULL").await,
+        2,
+        "the applied step ran again"
+    );
+    let hashes = ledger.step_hashes(pool).await.unwrap();
+    assert_eq!(
+        hashes.get(&("steps".into(), "greet_v1".into())),
+        Some(&step.code_hash())
+    );
+    let kinds = ledger
+        .event_kinds(pool, ("steps", "0002_step"))
+        .await
+        .unwrap();
+    // The run, the old one written above, and one renewal.
+    assert_eq!(
+        kinds.iter().filter(|e| *e == STEP_HASH).count(),
+        3,
+        "{kinds:?}"
+    );
+
+    record_greet_hash(pool, &"a".repeat(64)).await;
+    let rep = migrate(pool, &dir, &opts()).await.unwrap();
+    assert!(
+        rep.warnings.iter().any(|w| w.contains("rustango 0.98")),
+        "{rep:?}"
+    );
+    let rep = migrate(pool, &dir, &opts()).await.unwrap();
+    assert!(rep.warnings.is_empty(), "{rep:?}");
+
+    // Half done: the same code resumes, an unclear hash is refused.
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = st_project(pool, json!([rust_op("greet_v1", json!("rust"))])).await;
+    let crashing = Options {
+        crash: Some(Crash::AfterData(0)),
+        ..Options::default()
+    };
+    migrate(pool, &dir, &crashing).await.expect_err("crashed");
+    record_greet_hash(pool, &"a".repeat(64)).await;
+    assert_eq!(code(migrate(pool, &dir, &opts()).await), Code::StepChanged);
+    record_greet_hash(pool, &step.old_code_hash()).await;
+    assert_eq!(
+        migrate(pool, &dir, &opts()).await.unwrap().applied,
+        ["0002_step"]
+    );
+}
+
 /// `migrate::v2::testing`: a database before the step, then up/down and
 /// the resume check.
 async fn the_testing_helper_runs_a_step(b: B) {
@@ -6772,6 +6856,7 @@ per_backend!(
     a_panicking_step_is_resumable,
     a_missing_rust_step_runs_nothing,
     a_changed_step_is_warned_or_refused,
+    an_old_step_hash_is_renewed,
     the_testing_helper_runs_a_step,
     the_testing_helper_after_a_squash_and_in_parallel,
     example_d_unit_kills,

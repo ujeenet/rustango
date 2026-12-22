@@ -230,6 +230,10 @@ impl LoginEmitter for Postgres {
         format!("DROP ROLE IF EXISTS {}", q(login.name().as_str()))
     }
 
+    fn disable_login_sql(&self, login: &Login) -> String {
+        format!("ALTER ROLE {} NOLOGIN", q(login.name().as_str()))
+    }
+
     /// SUPERUSER, REPLICATION, BYPASSRLS and (PG 16+) CREATEDB only a
     /// holder may name, even to unset; `check` reads them instead.
     fn login_options_sql(&self, _caps: &ServerCaps, login: &Login) -> Vec<String> {
@@ -303,6 +307,7 @@ impl LoginEmitter for Postgres {
             out.push(Allowed::new(&["default"], inside(), or_any(later)));
             if own {
                 out.push(Allowed::new(&["routine"], inside(), or_any(&["EXECUTE"])));
+                out.push(Allowed::new(&["type"], inside(), or_any(&["USAGE"])));
             }
             out
         };
@@ -384,6 +389,7 @@ impl LoginEmitter for Postgres {
                 one(match kind {
                     "database" => Some(format!("REVOKE {p} ON DATABASE {} FROM {g}", q(o))),
                     "schema" => Some(format!("REVOKE {p} ON SCHEMA {} FROM {g}", q(o))),
+                    "type" => in_schema(o).map(|t| format!("REVOKE {p} ON TYPE {t} FROM {g}")),
                     "table" => in_schema(o).map(|t| format!("REVOKE {p} ON TABLE {t} FROM {g}")),
                     "sequence" => {
                         in_schema(o).map(|t| format!("REVOKE {p} ON SEQUENCE {t} FROM {g}"))
@@ -668,40 +674,15 @@ impl LoginEmitter for Postgres {
     /// Role attributes must all be false and memberships empty: NOINHERIT
     /// does not stop `SET ROLE`.
     fn held_grants_sql(&self, _caps: &ServerCaps, login: &Login) -> CompiledStatement {
-        CompiledStatement::with_text(
-            format!(
-                "WITH r AS (SELECT * FROM pg_catalog.pg_roles WHERE rolname = $1) \
-                 SELECT 'database', d.datname::text, a.privilege_type::text \
-                   FROM pg_catalog.pg_database d CROSS JOIN LATERAL aclexplode(d.datacl) a \
-                   WHERE a.grantee = (SELECT oid FROM r) \
-                 UNION ALL SELECT 'schema', n.nspname::text, a.privilege_type::text \
-                   FROM pg_catalog.pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a \
-                   WHERE a.grantee = (SELECT oid FROM r) \
-                 UNION ALL SELECT {RELATION_KIND}, n.nspname || '.' || c.relname, \
-                   a.privilege_type::text FROM pg_catalog.pg_class c \
-                   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                   CROSS JOIN LATERAL aclexplode(c.relacl) a \
-                   WHERE a.grantee = (SELECT oid FROM r) \
-                 UNION ALL SELECT 'routine', {ROUTINE_NAME}, a.privilege_type::text \
-                   FROM pg_catalog.pg_proc p \
-                   JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
-                   CROSS JOIN LATERAL aclexplode(p.proacl) a \
-                   WHERE a.grantee = (SELECT oid FROM r) \
-                 UNION ALL SELECT 'default', {DEFAULT_NAME}, a.privilege_type::text \
-                   FROM pg_catalog.pg_default_acl d \
-                   LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace \
-                   CROSS JOIN LATERAL aclexplode(d.defaclacl) a \
-                   WHERE a.grantee = (SELECT oid FROM r) \
-                 UNION ALL SELECT 'attribute', x.attr, '' FROM r, LATERAL (VALUES \
-                   ('superuser', r.rolsuper), ('createrole', r.rolcreaterole), \
-                   ('createdb', r.rolcreatedb), ('replication', r.rolreplication), \
-                   ('bypassrls', r.rolbypassrls)) x(attr, held) WHERE x.held \
-                 UNION ALL SELECT 'member', pg_catalog.pg_get_userbyid(m.roleid)::text, '' \
-                   FROM pg_catalog.pg_auth_members m WHERE m.member = (SELECT oid FROM r) \
-                 ORDER BY 1, 2, 3"
-            ),
-            [login.name().as_str().to_owned()],
-        )
+        held_grants(login, false)
+    }
+
+    fn held_grantors_sql(&self, login: &Login) -> Option<CompiledStatement> {
+        Some(held_grants(login, true))
+    }
+
+    fn as_role_sql(&self, role: &str, sql: &str) -> Option<String> {
+        Some(format!("SET ROLE {}; {sql}; RESET ROLE;", q(role)))
     }
 
     /// Through PUBLIC and group roles too.
@@ -1002,6 +983,60 @@ impl LoginEmitter for Postgres {
             q(&from.user)
         )]
     }
+}
+
+/// `(kind, object, privilege)` of what `login` holds, with `grantors` also
+/// who may take it back (for a default privilege the role that set it) and
+/// the database read.
+fn held_grants(login: &Login, grantors: bool) -> CompiledStatement {
+    let (by, by_default, none) = if grantors {
+        (
+            ", pg_catalog.pg_get_userbyid(a.grantor)::text, current_database()::text",
+            ", pg_catalog.pg_get_userbyid(d.defaclrole)::text, current_database()::text",
+            ", '', ''",
+        )
+    } else {
+        ("", "", "")
+    };
+    CompiledStatement::with_text(
+        format!(
+            "WITH r AS (SELECT * FROM pg_catalog.pg_roles WHERE rolname = $1) \
+         SELECT 'database', d.datname::text, a.privilege_type::text{by} \
+           FROM pg_catalog.pg_database d CROSS JOIN LATERAL aclexplode(d.datacl) a \
+           WHERE a.grantee = (SELECT oid FROM r) \
+         UNION ALL SELECT 'schema', n.nspname::text, a.privilege_type::text{by} \
+           FROM pg_catalog.pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a \
+           WHERE a.grantee = (SELECT oid FROM r) \
+         UNION ALL SELECT {RELATION_KIND}, n.nspname || '.' || c.relname, \
+           a.privilege_type::text{by} FROM pg_catalog.pg_class c \
+           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+           CROSS JOIN LATERAL aclexplode(c.relacl) a \
+           WHERE a.grantee = (SELECT oid FROM r) \
+         UNION ALL SELECT 'routine', {ROUTINE_NAME}, a.privilege_type::text{by} \
+           FROM pg_catalog.pg_proc p \
+           JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+           CROSS JOIN LATERAL aclexplode(p.proacl) a \
+           WHERE a.grantee = (SELECT oid FROM r) \
+         UNION ALL SELECT 'type', n.nspname || '.' || t.typname, a.privilege_type::text{by} \
+           FROM pg_catalog.pg_type t \
+           JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
+           CROSS JOIN LATERAL aclexplode(t.typacl) a \
+           WHERE a.grantee = (SELECT oid FROM r) \
+         UNION ALL SELECT 'default', {DEFAULT_NAME}, a.privilege_type::text{by_default} \
+           FROM pg_catalog.pg_default_acl d \
+           LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace \
+           CROSS JOIN LATERAL aclexplode(d.defaclacl) a \
+           WHERE a.grantee = (SELECT oid FROM r) \
+         UNION ALL SELECT 'attribute', x.attr, ''{none} FROM r, LATERAL (VALUES \
+           ('superuser', r.rolsuper), ('createrole', r.rolcreaterole), \
+           ('createdb', r.rolcreatedb), ('replication', r.rolreplication), \
+           ('bypassrls', r.rolbypassrls)) x(attr, held) WHERE x.held \
+         UNION ALL SELECT 'member', pg_catalog.pg_get_userbyid(m.roleid)::text, ''{none} \
+           FROM pg_catalog.pg_auth_members m WHERE m.member = (SELECT oid FROM r) \
+         ORDER BY 1, 2, 3"
+        ),
+        [login.name().as_str().to_owned()],
+    )
 }
 
 /// The `ALTER` keyword for an owned-object kind a `foreign_owners_sql`
