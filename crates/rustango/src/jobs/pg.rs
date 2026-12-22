@@ -795,6 +795,9 @@ impl PgJobQueue {
     /// frees its rows. `older_than` is raised to three of this queue's
     /// heartbeats. The heartbeat runs in its own task, so a handler that
     /// blocks its thread keeps its lease, except on a current-thread runtime.
+    ///
+    /// A worker also keeps its lease while it writes how a job ended, for 30
+    /// minutes at most: a write that hangs longer lets the job run again.
     #[must_use]
     pub fn reclaim_stuck_after(mut self, older_than: Duration) -> Self {
         self.reclaim_after = Some(older_than);
@@ -890,6 +893,7 @@ impl PgJobQueue {
             shape: self.shape.clone(),
             queue_name: self.core.queue_name.clone(),
             history: self.retention.mode(),
+            ending_lease: ENDING_LEASE,
         }
     }
 
@@ -1372,7 +1376,7 @@ async fn unique_holder(
         is("unique_key", key.as_str().to_owned()),
     ];
     let mut holder = matching(&JOBS, held).projection(vec!["id", "created_at"]);
-    if crate::sql::in_block(pool) {
+    let found: Result<Vec<(i64, DateTime<Utc>)>, ExecError> = if crate::sql::in_block(pool) {
         // A locking read sees a holder committed after the block's
         // snapshot, which MySQL's plain read would not.
         holder.lock_mode = Some(LockMode {
@@ -1380,11 +1384,18 @@ async fn unique_holder(
             silent_on_sqlite: true,
             ..LockMode::default()
         });
-    }
-    let found: Vec<(i64, DateTime<Utc>)> = crate::sql::select_rows_on(&holder, pool)
+        // In a savepoint: a lock wait that times out must not end the block.
+        crate::sql::atomic(pool, move |tx| {
+            Box::pin(
+                async move { crate::sql::select_rows_on(&holder, &mut *tx.lock().await?).await },
+            )
+        })
         .await
-        .map_err(|e| JobError::Queue(e.to_string()))?;
+    } else {
+        crate::sql::select_rows_on(&holder, pool).await
+    };
     Ok(found
+        .map_err(|e| JobError::Queue(e.to_string()))?
         .into_iter()
         .next()
         .map(|(id, at)| JobId::of_row(id, Some(at))))
@@ -1679,6 +1690,8 @@ pub(crate) struct Worker {
     pub(crate) queue_name: Option<Arc<str>>,
     /// Which runs its queue records.
     pub(crate) history: HistoryMode,
+    /// [`ENDING_LEASE`]; shorter in tests.
+    pub(crate) ending_lease: Duration,
 }
 
 impl Worker {
@@ -2756,7 +2769,7 @@ where
     F: std::future::Future,
 {
     let worker_id = worker.id.clone();
-    let lease = keep_lease(pool, worker, id, move || {
+    let lease = keep_lease(pool, worker, id, None, move || {
         warn_lost(&worker_id, id);
         // Tell the job, which may stop early (`JobCtx::stopping`).
         loss.fire();
@@ -2767,18 +2780,32 @@ where
     (out, !lease.0.is_finished())
 }
 
-/// Refresh the lease of row `id` every heartbeat until the guard is dropped;
-/// `gone` is called once a beat finds it lost.
+/// The longest one ending write keeps its job leased. A write whose
+/// connection died without a word never returns: after this the lease runs
+/// out, and a reclaim runs the job again unless the write did land. Far above
+/// the reclaim age (5 min), so a merely slow write is safe.
+pub(super) const ENDING_LEASE: Duration = Duration::from_secs(30 * 60);
+
+/// [`keep_lease`] while an ending is written, for [`Worker::ending_lease`]
+/// at most, so a write that hangs never holds the job and its seat for good.
+async fn keep_ending(pool: &Pool, worker: &Worker, id: i64) -> AbortOnDrop {
+    keep_lease(pool, worker, id, Some(worker.ending_lease), || {}).await
+}
+
+/// Refresh the lease of row `id` every heartbeat until the guard is dropped
+/// or `longest` is over; `gone` is called once a beat finds it lost.
 async fn keep_lease(
     pool: &Pool,
     worker: &Worker,
     id: i64,
+    longest: Option<Duration>,
     gone: impl FnOnce() + Send + 'static,
 ) -> AbortOnDrop {
     // Its own task: a handler that blocks its thread cannot starve the
     // lease, and a heartbeat waiting on a connection never stops the caller.
     let (pool, worker_id, every) = (pool.clone(), worker.id.clone(), worker.heartbeat);
     let (started, ready) = tokio::sync::oneshot::channel();
+    let from = tokio::time::Instant::now();
     let lease = AbortOnDrop(tokio::spawn(async move {
         let mut beat = tokio::time::interval(every);
         beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -2786,6 +2813,13 @@ async fn keep_lease(
         let _ = started.send(());
         loop {
             beat.tick().await;
+            if longest.is_some_and(|longest| from.elapsed() >= longest) {
+                tracing::error!(
+                    target: "rustango::jobs::pg", id, worker = %worker_id,
+                    "writing how a job ended hangs; its lease runs out now, and a reclaim runs the job again"
+                );
+                return;
+            }
             if !refresh(&pool, &worker_id, id).await {
                 return gone();
             }
@@ -2917,7 +2951,9 @@ const FINISH_BUDGET: Duration = Duration::from_secs(2);
 /// Run a finishing write, again after a short wait while it fails: left
 /// unwritten, a finished job would run again. `false` once this worker no
 /// longer holds the row. The lease is kept meanwhile, so a write that waits
-/// for a locked table never lets a reclaim start the job a second time.
+/// for a locked table lets no reclaim start the job a second time, up to
+/// [`ENDING_LEASE`]. No timeout on the write itself: the server may still
+/// commit it, and the next try would then take the lease for lost.
 async fn finish_write<F, Fut>(
     pool: &Pool,
     worker: &Worker,
@@ -2929,7 +2965,7 @@ where
     F: Fn() -> Fut,
     Fut: std::future::Future<Output = Result<bool, JobError>>,
 {
-    let _lease = keep_lease(pool, worker, id, || {}).await;
+    let _lease = keep_ending(pool, worker, id).await;
     let mut last = match write().await {
         Err(e) => e,
         held => return held,
@@ -3126,7 +3162,7 @@ async fn spend_attempts(
     row: Option<&EndedRun>,
 ) {
     // Until it is written a reclaim would run the job again.
-    let _lease = keep_lease(pool, worker, id, || {}).await;
+    let _lease = keep_ending(pool, worker, id).await;
     let more = WhereExpr::ExprCompare {
         lhs: F("max_attempts").into(),
         op: Op::Gt,
@@ -3468,6 +3504,7 @@ mod tests {
             shape: TableShape::default(),
             queue_name: None,
             history: HistoryMode::Never,
+            ending_lease: ENDING_LEASE,
         };
         let job = async {
             let _conn = sqlite.acquire().await.expect("conn");
@@ -3554,11 +3591,9 @@ mod tests {
         }
     }
 
-    /// A write that waits for a locked table keeps the lease, so no reclaim
-    /// frees the job and runs it again meanwhile.
+    /// A database whose one job `worker` holds, and the job's row id.
     #[cfg(feature = "sqlite")]
-    #[tokio::test]
-    async fn a_slow_ending_keeps_the_lease() {
+    async fn one_claimed_job(worker: &str) -> (Pool, i64) {
         let sqlite = crate::sql::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
@@ -3577,14 +3612,32 @@ mod tests {
         let id = insert_id(&with_id(InsertQuery::new(&JOBS, columns, values)), &pool)
             .await
             .expect("insert");
-        let job = pick_one(&pool, "w", &TAKE, QueueFilter::All, &Skip(None), Claim::Any).await;
+        let job = pick_one(
+            &pool,
+            worker,
+            &TAKE,
+            QueueFilter::All,
+            &Skip(None),
+            Claim::Any,
+        )
+        .await;
         assert!(matches!(job, Ok((Pick::Job(_), _))), "picked");
+        (pool, id)
+    }
+
+    /// A write that waits for a locked table keeps the lease, so no reclaim
+    /// frees the job and runs it again meanwhile.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_slow_ending_keeps_the_lease() {
+        let (pool, id) = one_claimed_job("w").await;
         let worker = Worker {
             id: "w".into(),
             heartbeat: Duration::from_millis(5),
             shape: TableShape::default(),
             queue_name: None,
             history: HistoryMode::Never,
+            ending_lease: ENDING_LEASE,
         };
         let leased_at = || async {
             let row = matching(&JOBS, vec![is("id", id)]).projection(vec!["locked_at"]);
@@ -3603,6 +3656,40 @@ mod tests {
         let ending = finish_write(&pool, &worker, id, "delete", slow);
         let ended = tokio::time::timeout(Duration::from_secs(10), ending).await;
         assert!(ended.expect("no beat while it ended").expect("held"));
+    }
+
+    /// An ending that never returns keeps its job only so long: then a reclaim
+    /// frees it.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_hanging_ending_gives_the_job_up() {
+        let (pool, id) = one_claimed_job("w").await;
+        let worker = Worker {
+            id: "w".into(),
+            heartbeat: Duration::from_millis(5),
+            shape: TableShape::default(),
+            queue_name: None,
+            history: HistoryMode::Never,
+            ending_lease: Duration::from_millis(100),
+        };
+        let hangs = std::future::pending::<Result<bool, JobError>>;
+        let ending = finish_write(&pool, &worker, id, "delete", hangs);
+        let freed = async {
+            let age = Duration::from_millis(300);
+            while PgJobQueue::reclaim_stuck_jobs(&pool, age)
+                .await
+                .expect("sweep")
+                == 0
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            _ = ending => panic!("the write returned"),
+            freed = tokio::time::timeout(Duration::from_secs(10), freed) => {
+                freed.expect("the hanging write kept the job");
+            }
+        }
     }
 
     /// Lease times come from the database's clock; the host's is read only
@@ -3701,6 +3788,7 @@ mod tests {
             shape: TableShape::default(),
             queue_name: None,
             history: HistoryMode::Never,
+            ending_lease: ENDING_LEASE,
         };
         // Warm: the shape's catalog reads are not the poll's.
         assert!(worker.shape.get(&pool).await.expect("shape").can_limit());

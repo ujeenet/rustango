@@ -577,7 +577,9 @@ CREATE TABLE rustango_jobs_failed (
                     "SELECT 'c|' || cid || '|' || name || '|' || type || '|' || (\"notnull\" OR pk) || '|' || \
                        coalesce(dflt_value, '') || '|' || pk FROM pragma_table_info('{table}') \
                      UNION ALL SELECT 'i|' || sql FROM sqlite_master \
-                       WHERE type = 'index' AND tbl_name = '{table}' AND sql IS NOT NULL"
+                       WHERE type = 'index' AND tbl_name = '{table}' AND sql IS NOT NULL \
+                     UNION ALL SELECT 'autoincrement|' || (sql LIKE '%AUTOINCREMENT%') \
+                       FROM sqlite_master WHERE type = 'table' AND name = '{table}'"
                 ),
             };
             let lines: Vec<(String,)> = crate::sql::raw_query_pool(&read, Vec::new(), pool)

@@ -1174,6 +1174,11 @@ threshold is raised to at least three heartbeats. Change it with
 let reclaimed = DatabaseJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(300)).await?;
 ```
 
+A worker holds a job until it has written how the job ended. If that write waits
+for a locked table, the job stays held and does not run twice. The worker waits
+like this for 30 minutes at most. After that it logs an error, and the next sweep
+gives the job to another worker.
+
 Jobs run at least once: a reclaimed job runs again, so key the job's own
 writes on `(ctx.id(), ctx.attempt())`. A queue sweeps only its own rows (its
 `queue_name`, or unnamed rows for an unnamed queue), so differently named queues

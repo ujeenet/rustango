@@ -6,7 +6,8 @@ use sqlx::{Row as _, ValueRef as _};
 use super::atomic::{self, AtomicOptions, Isolation};
 use super::{from_row, run_on, write_on, ExecError, PoolTx, ReusableExecutor, RowRef, SqlExecutor};
 use super::{MaybeMyFromRow, MaybePgFromRow, MaybeSqliteFromRow};
-use crate::core::{ClaimQuery, Expr, RowChange};
+use crate::core::{ClaimQuery, Expr, InsertQuery, RowChange};
+use crate::sql::writers::compile_insert_if_changed;
 use crate::sql::writers::queue::{
     claim_steps, compile_change, compile_claim, compile_value_rows, key_of, ClaimSql, ALSO,
 };
@@ -128,6 +129,20 @@ pub(crate) async fn change_on<'c>(
     write_on(executor, &stmt.sql, stmt.params).await
 }
 
+/// Add `insert`'s row only if `gate` changes one, in one statement; the rows
+/// added. See [`compile_insert_if_changed`].
+///
+/// # Errors
+/// [`ExecError`] if either is invalid here or the driver rejects it.
+pub(crate) async fn insert_if_changed_on<'c>(
+    gate: &RowChange,
+    insert: InsertQuery,
+    executor: impl SqlExecutor<'c>,
+) -> Result<u64, ExecError> {
+    let stmt = executor.render(|d| compile_insert_if_changed(d, gate, insert))?;
+    write_on(executor, &stmt.sql, stmt.params).await
+}
+
 /// `rows` of values with no table, in one round trip; see
 /// [`compile_value_rows`].
 ///
@@ -149,8 +164,8 @@ mod tests {
     use super::*;
     use crate::core::{
         funcs, AggregateExpr, Assignment, CountQuery, DeleteQuery, FieldSchema, FieldType, Filter,
-        InsertQuery, InsertSelectQuery, ModelSchema, Op, OrderClause, SelectQuery, SqlValue,
-        UpdateQuery, WhereExpr, F,
+        InsertSelectQuery, ModelSchema, Op, OrderClause, SelectQuery, SqlValue, UpdateQuery,
+        WhereExpr, F,
     };
 
     const fn field(name: &'static str, ty: FieldType, nullable: bool) -> FieldSchema {

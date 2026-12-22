@@ -19,7 +19,7 @@ use rustango::core::SqlValue;
 use rustango::jobs::pg::PgJobQueue;
 use rustango::jobs::{
     Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobQueue, JobRegistry,
-    JobSink, JobState, UniqueKey,
+    JobSink, JobState, RunHistory, UniqueKey,
 };
 use rustango::sql::Pool;
 use rustango::tri_dialect_test;
@@ -2005,6 +2005,9 @@ tri_dialect_test! {
         a_default_queue_reclaims_a_stale_row,
         a_sweep_leaves_another_queues_rows_alone,
         a_fatal_job_that_cannot_be_kept_does_not_run_again,
+        a_slow_dead_letter_is_not_run_twice,
+        a_slow_attempt_spend_is_not_run_twice,
+        a_timed_out_holder_read_leaves_the_block_usable,
         a_queue_without_the_failed_table_is_refused,
         a_failed_finish_is_written_again,
         a_failed_retry_write_is_written_again,
@@ -2481,6 +2484,198 @@ async fn a_fatal_job_that_cannot_be_kept_does_not_run_again(pool: &Pool) {
     q.shutdown().await;
     assert_eq!(counts(&tok).0, 1, "a reclaim ran the fatal job again");
     assert_eq!(job_rows(pool).await, 1, "the dead job vanished");
+}
+
+/// Another session holding a lock, until it is freed.
+struct Held {
+    free: tokio::sync::oneshot::Sender<()>,
+    done: tokio::task::JoinHandle<()>,
+}
+
+/// Run `take` on a connection of its own, and `give` when freed.
+async fn hold(pool: &Pool, take: &'static str, give: &'static str) -> Held {
+    use rustango::sql::{sqlx, PoolConn, PooledConn};
+    async fn run(conn: &mut PoolConn, sql: &'static str) {
+        let done = match conn.conn() {
+            #[cfg(feature = "postgres")]
+            PooledConn::Postgres(c) => sqlx::raw_sql(sql).execute(&mut **c).await.map(drop),
+            #[cfg(feature = "mysql")]
+            PooledConn::Mysql(c) => sqlx::raw_sql(sql).execute(&mut **c).await.map(drop),
+            #[cfg(feature = "sqlite")]
+            PooledConn::Sqlite(c) => sqlx::raw_sql(sql).execute(&mut **c).await.map(drop),
+            _ => unreachable!("three backends"),
+        };
+        done.unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    let mut conn = pool.acquire().await.expect("a connection");
+    run(&mut conn, take).await;
+    let (free, wait) = tokio::sync::oneshot::channel();
+    let done = tokio::spawn(async move {
+        let _ = wait.await;
+        run(&mut conn, give).await;
+    });
+    Held { free, done }
+}
+
+impl Held {
+    async fn free(self) {
+        let _ = self.free.send(());
+        self.done.await.expect("the lock is given back");
+    }
+}
+
+/// Two workers and a sweep far quicker than the slow endings below: a lease
+/// that is not kept meanwhile gives the job to the second worker.
+async fn eager(pool: &Pool) -> PgJobQueue {
+    queue(pool, 2, Duration::from_millis(20))
+        .await
+        .reclaim_stuck_after(Duration::from_millis(400))
+}
+
+/// A dead letter that waits for a locked table outlasts the reclaim age, and
+/// the job still runs once. SQLite locks no single table, so there the move
+/// fails and is tried again for 1.3 s.
+async fn a_slow_dead_letter_is_not_run_twice(pool: &Pool) {
+    use rustango::sql::DialectKind;
+    let tok = token(pool, "slow_bury");
+    let q = eager(pool).await;
+    let job = FailFirst {
+        token: tok.clone(),
+        first_ms: 0,
+    };
+    q.dispatch(&job).await.unwrap();
+    let lock = match pool.dialect().kind() {
+        DialectKind::Postgres => {
+            let take = "BEGIN; LOCK TABLE rustango_jobs_failed IN ACCESS EXCLUSIVE MODE";
+            Some(hold(pool, take, "ROLLBACK").await)
+        }
+        DialectKind::Mysql => Some(
+            hold(
+                pool,
+                "LOCK TABLES rustango_jobs_failed WRITE",
+                "UNLOCK TABLES",
+            )
+            .await,
+        ),
+        _ => {
+            rustango::testkit::matrix::drop_table(pool, "rustango_jobs_failed").await;
+            None
+        }
+    };
+    q.start().await;
+    wait_for("the first run", || counts(&tok).0 >= 1).await;
+    tokio::time::sleep(Duration::from_millis(1800)).await;
+    assert_eq!(counts(&tok), (1, 1), "a reclaim ran the job again");
+    if let Some(lock) = lock {
+        assert_eq!(the_row(pool).await, (1, true), "the job changed hands");
+        lock.free().await;
+        let end = Instant::now() + Duration::from_secs(10);
+        while rows_in(pool, "rustango_jobs_failed").await == 0 {
+            assert!(Instant::now() < end, "the dead job was not kept");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(job_rows(pool).await, 0);
+    }
+    q.shutdown().await;
+    assert_eq!(counts(&tok), (1, 1), "a reclaim ran the job again");
+}
+
+/// The write that spends a dead job's attempts is slow too, and still no
+/// reclaim runs the job. PostgreSQL: a trigger of that write sleeps before it
+/// locks the row. MySQL: its history row waits for a locked table.
+async fn a_slow_attempt_spend_is_not_run_twice(pool: &Pool) {
+    use rustango::sql::DialectKind;
+    let tok = token(pool, "slow_spend");
+    let q = eager(pool).await.run_history(RunHistory::new());
+    let job = FailFirst {
+        token: tok.clone(),
+        first_ms: 0,
+    };
+    q.dispatch(&job).await.unwrap();
+    // The move fails at once, so the spend follows.
+    rustango::testkit::matrix::drop_table(pool, "rustango_jobs_failed").await;
+    let lock = match pool.dialect().kind() {
+        DialectKind::Postgres => {
+            for sql in [
+                "CREATE OR REPLACE FUNCTION rustango_t_slow_spend() RETURNS trigger \
+                 LANGUAGE plpgsql AS 'BEGIN PERFORM pg_sleep(1.5); RETURN NULL; END'",
+                // Only the spend writes `last_error` here, never a heartbeat,
+                // a claim or a reclaim.
+                "CREATE TRIGGER slow_spend BEFORE UPDATE OF last_error ON rustango_jobs \
+                 FOR EACH STATEMENT EXECUTE FUNCTION rustango_t_slow_spend()",
+            ] {
+                rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
+                    .await
+                    .expect(sql);
+            }
+            None
+        }
+        DialectKind::Mysql => {
+            Some(hold(pool, "LOCK TABLES rustango_job_runs WRITE", "UNLOCK TABLES").await)
+        }
+        // SQLite's one write lock stops the reclaim as well.
+        _ => return,
+    };
+    q.start().await;
+    let spent = i32::try_from(FailFirst::MAX_ATTEMPTS).unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while job_rows(pool).await == 1 && the_row(pool).await.0 < spent {
+        assert!(Instant::now() < end, "the attempts were not spent");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(counts(&tok), (1, 1), "a reclaim ran the job again");
+    if let Some(lock) = lock {
+        lock.free().await;
+    }
+    q.shutdown().await;
+    assert_eq!(job_rows(pool).await, 1, "the dead job vanished");
+    if pool.dialect().kind() == DialectKind::Postgres {
+        let sql = "DROP FUNCTION rustango_t_slow_spend() CASCADE";
+        rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
+            .await
+            .expect(sql);
+    }
+}
+
+/// A unique dispatch that gives up waiting for the holder's row fails alone:
+/// the caller's block still writes and commits.
+async fn a_timed_out_holder_read_leaves_the_block_usable(pool: &Pool) {
+    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
+        return; // `lock_timeout` is PostgreSQL's
+    }
+    let q = Arc::new(queue(pool, 1, Duration::from_secs(60)).await);
+    let tick = || Tick {
+        token: token(pool, "holder"),
+    };
+    let key = |k: &str| Dispatch::now().unique(UniqueKey::new(k).unwrap());
+    q.enqueue(&tick(), key("held")).await.unwrap();
+    let lock = hold(
+        pool,
+        "BEGIN; SELECT id FROM rustango_jobs FOR UPDATE",
+        "ROLLBACK",
+    )
+    .await;
+    let (qa, ta, tb, held, other) = (q.clone(), tick(), tick(), key("held"), key("other"));
+    let refused = rustango::sql::atomic(pool, move |tx| {
+        Box::pin(async move {
+            rustango::sql::raw_execute_tx(
+                "SET LOCAL lock_timeout = '200ms'",
+                Vec::new(),
+                &mut *tx.lock().await?,
+            )
+            .await?;
+            let refused = qa.enqueue(&ta, held).await;
+            let next = qa.enqueue(&tb, other).await;
+            assert!(matches!(next, Ok(Enqueued::Queued(_))), "{next:?}");
+            Ok::<_, rustango::sql::ExecError>(refused)
+        })
+    })
+    .await
+    .expect("the block commits");
+    let why = refused.expect_err("the holder's row is locked").to_string();
+    assert!(why.contains("lock timeout"), "{why}");
+    lock.free().await;
+    assert_eq!(job_rows(pool).await, 2, "the block's own job is there");
 }
 
 /// A queue without `rustango_jobs_failed` refuses at once, not at the

@@ -748,7 +748,9 @@ pub use on::{write_tx, PoolConn, PooledConn, ReusableExecutor, SqlExecutor, Writ
 #[cfg(feature = "jobs-postgres")]
 mod queue;
 #[cfg(feature = "jobs-postgres")]
-pub(crate) use queue::{begin_claim, change_on, claim_on, claims_alone, select_values_on};
+pub(crate) use queue::{
+    begin_claim, change_on, claim_on, claims_alone, insert_if_changed_on, select_values_on,
+};
 
 mod atomic;
 #[cfg(any(

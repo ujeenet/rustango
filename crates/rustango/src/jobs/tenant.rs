@@ -2025,6 +2025,7 @@ impl<DB: TenantDb> Turn<DB> {
             shape: self.shared.shape(self.slug.org_id, pool),
             queue_name: self.lanes[lane].name.as_ref().map(QueueName::arc),
             history: self.config.retention.mode(),
+            ending_lease: super::pg::ENDING_LEASE,
         }
     }
 

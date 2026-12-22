@@ -16,7 +16,9 @@ use crate::core::{
     case, Assignment, Column as _, DeleteQuery, FieldType, InsertQuery, Model as _, ModelSchema,
     Op, RowChange, SelectQuery, SqlValue,
 };
-use crate::sql::{Auto, Cancel, CounterPool as _, DialectKind, ExecError, Pool};
+use crate::sql::{
+    AtomicOptions, Auto, Cancel, CounterPool as _, DialectKind, ExecError, Isolation, Pool,
+};
 use crate::Model;
 
 /// The history's table.
@@ -411,17 +413,9 @@ async fn with_history(pool: &Pool, change: &[RowChange], row: &EndedRun) -> Resu
             // The server may run it after this client gave up: the attempt
             // keeps it off a later run of the same job on the same worker.
             let gate = one.clone().only(is("attempt", row.run.attempt));
-            let write =
-                crate::sql::compile_insert_if_changed(d, &gate, row.insert()).map_err(|e| {
-                    Failed::History {
-                        blocked: false,
-                        error: e.to_string(),
-                    }
-                })?;
             // Not on the history's time. Dropped part way, it is discarded.
             let mut conn = pool.acquire().await.map_err(Failed::Job)?;
-            let (sql, binds) = write.into_parts();
-            let write = crate::sql::write_on(&mut conn, &sql, binds);
+            let write = crate::sql::insert_if_changed_on(&gate, row.insert(), &mut conn);
             match tokio::time::timeout(HISTORY_LIMIT, write).await {
                 Ok(Ok(changed)) => Ok(changed > 0),
                 Ok(Err(e)) => Err(Failed::History {
@@ -470,7 +464,14 @@ async fn in_one_transaction(
     struct Lost;
     let in_history = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let at = std::sync::Arc::clone(&in_history);
-    let done = crate::sql::atomic(pool, move |tx| {
+    let mut opts = AtomicOptions::new();
+    // At MySQL's default level the copy of a dead job locks the job's row
+    // shared: a heartbeat waits behind it, and could deadlock the delete.
+    // A caller's open block keeps its own level.
+    if pool.dialect().kind() == DialectKind::Mysql && !crate::sql::in_block(pool) {
+        opts = opts.isolation(Isolation::ReadCommitted);
+    }
+    let done = crate::sql::atomic_with(pool, opts, move |tx| {
         Box::pin(async move {
             let history = |on| at.store(on, std::sync::atomic::Ordering::Relaxed);
             let mut tx = tx.lock().await?;

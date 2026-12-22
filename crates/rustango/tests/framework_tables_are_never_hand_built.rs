@@ -188,12 +188,15 @@ fn before_tests(src: &str) -> String {
 }
 
 /// Text that runs SQL written by hand.
-const BY_HAND: [&str; 7] = [
+const BY_HAND: [&str; 10] = [
     "raw_execute",
     "raw_query",
     "raw_insert_id",
     "raw_write",
     "raw_sql",
+    "write_on(",
+    "run_on(",
+    "execute_unprepared",
     "::query",
     "CREATE TABLE",
 ];
