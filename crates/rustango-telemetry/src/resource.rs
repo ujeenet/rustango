@@ -164,7 +164,7 @@ mod tests {
         for place in [Place::Server, Place::Container, Place::Kubernetes] {
             let found = Detected(place).detect();
             assert!(found.get(&INSTANCE.into()).is_some());
-            for (key, _) in found.iter() {
+            for (key, _) in &found {
                 assert!(place.sends(key.as_str()), "{place:?} sent {key}");
             }
         }
