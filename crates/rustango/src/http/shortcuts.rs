@@ -47,6 +47,7 @@ pub enum ShortcutError {
     /// Driver / SQL failure on the underlying query. Rendered as 500.
     Database(ExecError),
 }
+crate::sql::retry_error!(ShortcutError, [Database]);
 
 impl ShortcutError {
     /// Construct a `NotFound` variant with a custom message.

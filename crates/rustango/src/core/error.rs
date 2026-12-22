@@ -234,6 +234,17 @@ pub enum QueryError {
     #[error("join alias `{alias}` is used twice in one queryset")]
     #[non_exhaustive]
     DuplicateJoinAlias { alias: String },
+
+    /// `limit` or `offset` got a negative number. SQLite reads it as "no
+    /// limit"; the other databases refuse it.
+    #[error("`{model}`: {clause} must not be negative, got {value}")]
+    #[non_exhaustive]
+    NegativeSlice {
+        model: &'static str,
+        /// `"limit"` or `"offset"`.
+        clause: &'static str,
+        value: i64,
+    },
 }
 
 impl QueryError {

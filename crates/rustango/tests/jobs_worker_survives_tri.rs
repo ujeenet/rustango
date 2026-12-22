@@ -611,7 +611,7 @@ async fn a_dispatch_after_a_write_commits_with_its_block(pool: &Pool) {
             )
             .await?;
             q.dispatch(&Tick { token: tok }).await.expect("dispatch");
-            Ok(())
+            Ok::<_, rustango::sql::ExecError>(())
         })
     })
     .await
@@ -667,7 +667,7 @@ async fn a_dispatch_in_a_block_wakes_the_worker_after_commit(pool: &Pool) {
                 .expect("dispatch");
             tokio::time::sleep(Duration::from_millis(300)).await;
             assert_eq!(counts(&t2).0, 0, "the job ran before its block committed");
-            Ok(())
+            Ok::<_, rustango::sql::ExecError>(())
         })
     })
     .await
@@ -697,13 +697,13 @@ async fn a_dispatch_under_another_pools_block_wakes_after_its_own_commit(pool: &
             rustango::sql::atomic(&other.clone(), move |_| {
                 Box::pin(async move {
                     q2.dispatch(&Tick { token: t2 }).await.expect("dispatch");
-                    Ok(())
+                    Ok::<_, rustango::sql::ExecError>(())
                 })
             })
             .await?;
             // The worker woken now would find nothing and sleep out the poll.
             tokio::time::sleep(Duration::from_millis(300)).await;
-            Ok(())
+            Ok::<_, rustango::sql::ExecError>(())
         })
     })
     .await
@@ -1858,7 +1858,7 @@ async fn a_unique_key_holds_inside_a_block(pool: &Pool) {
                 .await
                 .unwrap();
             let b = q.enqueue(&tick, Dispatch::now().unique(key)).await.unwrap();
-            Ok((a, b))
+            Ok::<_, rustango::sql::ExecError>((a, b))
         })
     })
     .await
@@ -1881,7 +1881,7 @@ async fn the_memory_queue_holds_a_key_inside_a_block(pool: &Pool) {
         Box::pin(async move {
             let a = qa.enqueue(&ta, key()).await.unwrap();
             let b = qa.enqueue(&tb, key()).await.unwrap();
-            Ok((a, b))
+            Ok::<_, rustango::sql::ExecError>((a, b))
         })
     })
     .await
@@ -2064,7 +2064,7 @@ async fn a_first_dispatch_in_a_block_needs_no_second_connection(pool: &Pool) {
     let block = rustango::sql::atomic(&one, move |_tx| {
         Box::pin(async move {
             q.dispatch(&Tick { token: tok }).await.expect("dispatch");
-            Ok(())
+            Ok::<_, rustango::sql::ExecError>(())
         })
     });
     tokio::time::timeout(Duration::from_secs(20), with_source(source, block))

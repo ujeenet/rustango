@@ -243,7 +243,7 @@ async fn set_skips_a_link_a_concurrent_add_commits(pool: &Pool) {
                     post.loose_m2m().add(tag, &pool).await?;
                     held.send(()).unwrap();
                     wait_go.await.unwrap();
-                    Ok(())
+                    Ok::<_, rustango::sql::ExecError>(())
                 })
             })
             .await

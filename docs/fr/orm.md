@@ -380,7 +380,7 @@ let mixed = qs_a
 
 **Tri-dialecte** : PostgreSQL + SQLite prennent en charge les quatre opérateurs sur toutes les versions que **Rustango** supporte. MySQL 8.0+ prend en charge `UNION`/`UNION ALL` ; `INTERSECT`/`EXCEPT` sont arrivés dans MySQL 8.0.31. Les versions plus anciennes de MySQL font remonter l'erreur de syntaxe du pilote au moment du fetch — il n'y a pas de garde côté client.
 
-**Chemin d'erreur sur le builder typé** : `.union(other_qs)` (ainsi que `.intersection()` / `.difference()`) compile la branche de manière anticipée et panique si la branche échoue à la compilation (colonne mal orthographiée, etc.). Pour une composition faillible où l'appelant veut un `Result`, compilez d'abord la branche et passez-la via `.with_compound(SetOp::Union, branch)` — un seul point d'entrée générique couvre tous les opérateurs. La panique est délibérée : une mauvaise branche est une erreur du programmeur, pas une condition de données à l'exécution.
+**Une branche fautive est une erreur, pas un panic.** Si le queryset passé à `.union(..)`, `.union_all(..)`, `.intersection(..)` ou `.difference(..)` contient une faute, comme une colonne mal écrite ou une limite négative, la requête combinée garde cette erreur. Vous la recevez de `.fetch(..)`, `.count(..)` ou `.compile()`. La première erreur l'emporte. Une requête déjà compilée se passe avec `.with_compound(SetOp::Union, branch)`.
 
 ### Traitement en flux de grands ensembles de résultats
 

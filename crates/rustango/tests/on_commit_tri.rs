@@ -59,7 +59,7 @@ async fn callback_fires_only_after_commit(pool: &Pool) {
         on_commit(move || {
             f.fetch_add(1, Ordering::SeqCst);
         });
-        Ok(())
+        Ok::<_, ExecError>(())
     })
     .await
     .unwrap();
@@ -75,7 +75,7 @@ async fn callbacks_fire_in_registration_order(pool: &Pool) {
             let order = Arc::clone(&seen);
             on_commit(move || order.lock().unwrap().push(i));
         }
-        Ok(())
+        Ok::<_, ExecError>(())
     })
     .await
     .unwrap();

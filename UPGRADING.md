@@ -153,6 +153,55 @@ untouched.
 
 ---
 
+## 0.99.0
+
+- **A transaction can end with your own error.** `atomic`, `atomic_with` and `atomic_retry` have a third type parameter, the error: any `E: From<ExecError>`. Most code compiles as it is. Two kinds of calls need one small change:
+
+  1. The compiler says "type annotations needed". This happens when the block ends in `Ok(..)` and its result goes into `?`, `.unwrap()` or `let _ =`, so nothing names the error. Name it in the last line of the block. The same goes for the `atomic!` macro:
+
+     ```rust
+     // before
+     atomic(&pool, move |_tx| Box::pin(async move {
+         post.save(&p).await?;
+         Ok(())
+     })).await?;
+     // after
+     atomic(&pool, move |_tx| Box::pin(async move {
+         post.save(&p).await?;
+         Ok::<_, ExecError>(())
+     })).await?;
+     ```
+
+  2. Types written out on the call get one more: `atomic::<_, ()>(..)` becomes `atomic::<_, (), ExecError>(..)`.
+
+  You no longer need a made-up database error to cancel a block:
+
+  ```rust
+  // before
+  let r = atomic(&pool, move |_tx| Box::pin(async move {
+      if left == 0 { return Err(ExecError::Driver(sqlx::Error::RowNotFound)); }
+      Ok(())
+  })).await;
+  // after: ShopError is From<ExecError>
+  let r = atomic(&pool, move |_tx| Box::pin(async move {
+      if left == 0 { return Err(ShopError::OutOfStock); }
+      Ok(())
+  })).await;
+  ```
+
+  To use your own error with `atomic_retry`, implement `RetryError` for it: return the `ExecError` inside, or `None` when there is none. The framework's errors that hold an `ExecError` have it; `Box<dyn Error>` does not, because it can hide a deadlock.
+- **A negative `limit` or `offset` is refused** with `QueryError::NegativeSlice`, also through `paginate`, `for_page`, `take` and `chunk`. If you used `limit(-1)` on SQLite for "no limit", leave the call out:
+
+  ```rust
+  // before
+  Post::objects().limit(-1).fetch(&pool).await?;
+  // after
+  Post::objects().fetch(&pool).await?;
+  ```
+
+- **A union with a bad branch returns an error** from `compile()` and every terminal. `union`, `union_all`, `intersection` and `difference` used to panic.
+- **A misspelled column in an aggregate or in `having` is `ExecError::Query(QueryError::UnknownField)`**, no longer a driver error, and it comes before the query runs. Change code that matched the driver error.
+
 ## 0.98.0
 
 - **The Jobs page.** `migrate` adds a nullable `budget` to `rustango_jobs`, and `budget`, `max_attempts` and an index on `job_id` to `rustango_jobs_failed`; old dead rows retry with one more run. `migrate` adds four codenames under `rustango_jobs`; grant `rustango_jobs.view` to users who should see the page (a superuser already does). Workers still on an older version do not record the runs of a job they bury, so its retry gives one. The admin path `__jobs` is taken: a model whose table is named `__jobs` now stops the admin build, so rename it.

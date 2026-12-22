@@ -244,7 +244,7 @@ async fn add_refused_by_another_unique_key(pool: &Pool) {
     rustango::atomic!(pool, |_tx| {
         q.add(5_i64, &inner).await?;
         q.add(5_i64, &inner).await?;
-        Ok(())
+        Ok::<_, rustango::sql::ExecError>(())
     })
     .await
     .expect("duplicate add in one block");
@@ -295,7 +295,7 @@ async fn add_inside_atomic_that_updated_the_source(pool: &Pool) {
         tokio::time::timeout(std::time::Duration::from_secs(5), late.add(8_i64, &p))
             .await
             .expect("add waited on the caller's row")?;
-        Ok(())
+        Ok::<_, rustango::sql::ExecError>(())
     })
     .await
     .expect("atomic");
