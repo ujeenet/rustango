@@ -380,7 +380,7 @@ let mixed = qs_a
 
 **Tri-dialecto**: PostgreSQL + SQLite soportan los cuatro operadores en todas las versiones que **Rustango** soporta. MySQL 8.0+ soporta `UNION`/`UNION ALL`; `INTERSECT`/`EXCEPT` llegaron en MySQL 8.0.31. Las versiones más antiguas de MySQL exponen el error de sintaxis del driver en el momento del fetch — no hay un gate del lado del cliente.
 
-**Camino de error en el builder tipado**: `.union(other_qs)` (y `.intersection()` / `.difference()`) compila la rama de forma anticipada y hace panic si la rama no compila (columna con errata, etc.). Para composición falible donde quien llama quiere un `Result`, compila la rama primero y pásala vía `.with_compound(SetOp::Union, branch)` — un único punto de entrada genérico cubre todos los operadores. El panic es deliberado: una rama incorrecta es un error de programador, no una condición de datos en tiempo de ejecución.
+**Una rama con errores es un error, no un panic.** Si el queryset que pasas a `.union(..)`, `.union_all(..)`, `.intersection(..)` o `.difference(..)` tiene un fallo, como una columna mal escrita o un límite negativo, la consulta combinada guarda ese error. Lo recibes de `.fetch(..)`, `.count(..)` o `.compile()`. Gana el primer error. Una consulta ya compilada se pasa con `.with_compound(SetOp::Union, branch)`.
 
 ### Streaming de conjuntos de resultados grandes
 

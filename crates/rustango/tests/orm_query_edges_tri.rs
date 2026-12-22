@@ -1572,16 +1572,16 @@ async fn a_misspelled_having_column_is_refused(pool: &Pool) {
     };
     let bad = [
         WhereExpr::Predicate(Filter::new("categroy", Op::Eq, "a")),
-        WhereExpr::ColumnCompare(ColumnFilter {
-            column: "categroy",
-            op: Op::Eq,
-            rhs: Expr::Column("category"),
-        }),
-        WhereExpr::ColumnCompare(ColumnFilter {
-            column: "category",
-            op: Op::Eq,
-            rhs: Expr::Column("categroy"),
-        }),
+        WhereExpr::ColumnCompare(ColumnFilter::new(
+            "categroy",
+            Op::Eq,
+            Expr::Column("category"),
+        )),
+        WhereExpr::ColumnCompare(ColumnFilter::new(
+            "category",
+            Op::Eq,
+            Expr::Column("categroy"),
+        )),
         compare(Expr::Column("categroy"), Expr::Literal("a".into())),
         WhereExpr::Not(Box::new(WhereExpr::Predicate(Filter::new(
             "categroy",
@@ -1597,6 +1597,26 @@ async fn a_misspelled_having_column_is_refused(pool: &Pool) {
     for w in bad {
         assert_unknown(having(w).fetch(pool).await, "categroy");
     }
+    // A joined column, on the joined rows and on the ones DISTINCT derives.
+    let on = || WhereExpr::ExprCompare {
+        lhs: aliased("c", "num"),
+        op: Op::Eq,
+        rhs: aliased("oqe_city", "country"),
+    };
+    for (alias, distinct) in [("c", false), ("c", true), ("oqe_city", false)] {
+        let mut qs = City::objects().join(Join::inner(Country::SCHEMA, "c", on()));
+        if distinct {
+            qs = qs.distinct();
+        }
+        let q =
+            qs.values(&["c.num"])
+                .annotate("n", A::Count(None))
+                .having(TypedExpr::from_where_expr(compare(
+                    aliased(alias, "nmu"),
+                    Expr::Literal(1_i64.into()),
+                )));
+        assert_unknown(q.fetch(pool).await, "nmu");
+    }
     for w in [
         WhereExpr::Predicate(Filter::new("category", Op::Eq, "a")),
         compare(Expr::Column("category"), Expr::Literal("a".into())),
@@ -1606,11 +1626,7 @@ async fn a_misspelled_having_column_is_refused(pool: &Pool) {
     }
     for w in [
         WhereExpr::Predicate(Filter::new("n", Op::Gt, 1_i64)),
-        WhereExpr::ColumnCompare(ColumnFilter {
-            column: "n",
-            op: Op::Gt,
-            rhs: Expr::Literal(1_i64.into()),
-        }),
+        WhereExpr::ColumnCompare(ColumnFilter::new("n", Op::Gt, Expr::Literal(1_i64.into()))),
         WhereExpr::ExprCompare {
             lhs: Expr::Column("n"),
             op: Op::Gt,

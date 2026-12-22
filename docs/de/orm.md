@@ -380,7 +380,7 @@ let mixed = qs_a
 
 **Tri-dialektisch**: PostgreSQL + SQLite unterstützen alle vier Operatoren auf jeder Version, die **Rustango** unterstützt. MySQL 8.0+ unterstützt `UNION`/`UNION ALL`; `INTERSECT`/`EXCEPT` kamen in MySQL 8.0.31 dazu. Ältere MySQL-Versionen liefern den Syntaxfehler des Treibers zur Fetch-Zeit — es gibt kein clientseitiges Gate.
 
-**Fehlerpfad auf dem typisierten Builder**: `.union(other_qs)` (und `.intersection()` / `.difference()`) kompiliert den Zweig sofort und panickt, wenn der Zweig sich nicht kompilieren lässt (falsch geschriebene Spalte etc.). Für fehlbare Komposition, bei der der Aufrufer ein `Result` will, kompiliere den Zweig zuerst und übergib ihn per `.with_compound(SetOp::Union, branch)` — ein generischer Einstiegspunkt deckt jeden Operator ab. Die Panic-Form ist Absicht: ein fehlerhafter Zweig ist ein Programmierfehler, keine Laufzeit-Datenbedingung.
+**Ein fehlerhafter Zweig ist ein Fehler, kein Panic.** Hat das Queryset, das du an `.union(..)`, `.union_all(..)`, `.intersection(..)` oder `.difference(..)` gibst, einen Fehler, etwa eine falsch geschriebene Spalte oder ein negatives Limit, behält die kombinierte Abfrage ihn. Du bekommst ihn von `.fetch(..)`, `.count(..)` oder `.compile()`. Der erste Fehler gewinnt. Eine schon kompilierte Abfrage übergibst du mit `.with_compound(SetOp::Union, branch)`.
 
 ### Große Ergebnismengen streamen
 

@@ -4771,7 +4771,24 @@ impl AggregateColumns<'_> {
         self.column(name)
     }
 
-    /// Check each aggregate and bare column a HAVING predicate holds.
+    /// A joined `alias.column` in HAVING. An alias of a derived join, or a
+    /// joined model that does not own its table, is left to the database.
+    fn check_aliased(&self, alias: &str, column: &str) -> Result<(), QueryError> {
+        let joins = self.source.map_or(self.joins, |s| &s.joins);
+        let joined = joins.iter().find(|j| j.alias == alias).map(|j| j.target);
+        let own = (alias == self.model.table).then_some(self.model);
+        match joined.or(own) {
+            Some(m) if m.owns_table() && m.field_by_column(column).is_none() => {
+                Err(QueryError::UnknownField {
+                    model: m.name,
+                    field: column.to_owned(),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Check each aggregate and column a HAVING predicate holds.
     fn resolve_in_where(&self, having: &mut WhereExpr) -> Result<(), QueryError> {
         match having {
             WhereExpr::And(items) | WhereExpr::Or(items) | WhereExpr::Xor(items) => {
@@ -4824,9 +4841,9 @@ impl AggregateColumns<'_> {
                 *name = self.having_name(name)?;
                 Ok(())
             }
-            // Values, a join's own columns, and queries of their own.
+            Expr::AliasedColumn { alias, column } => self.check_aliased(alias, column),
+            // Values, and queries of their own.
             Expr::Literal(_)
-            | Expr::AliasedColumn { .. }
             | Expr::OuterRef(_)
             | Expr::Subquery(_)
             | Expr::AggregateSubquery(_)
