@@ -205,6 +205,36 @@ untouched.
   ```
 
   A `match` on `DbDriver` meets the new `Sqlite` in its `_` arm.
+- **Browsers get HTML error pages by default.** Before, an app without `[errors] enabled = true` answered an unknown page with JSON or plain text, also in a browser. This needs the `template_views` feature.
+
+  | Who asks | Before | After |
+  |---|---|---|
+  | A browser that opens a page or sends a form | JSON, text or an empty body | a styled page, never stored in a cache |
+  | `fetch`, htmx, API clients, `HEAD`, images | as the app sent it | the same |
+  | A browser, and the app sent its own HTML error page | that page | the same |
+
+  The status stays the same. If `templates/errors/404.html` exists it is used. If you set `enabled = true`, nothing changes. To turn the pages off:
+
+  ```toml
+  [errors]
+  enabled = false
+  ```
+
+  ```rust
+  // the same in code, on server::Builder, AppBuilder and Cli
+  .error_pages(None)
+  ```
+
+  A test that sends `Accept: text/html` and reads a JSON error must ask with `Accept: application/json`, or turn the pages off.
+
+  `ErrorPagesLayer::from_settings` now returns a layer when `enabled` is not set. Give it to `.error_pages(..)` as it is:
+
+  ```rust
+  // before
+  if let Some(layer) = ErrorPagesLayer::from_settings(&s) { builder = builder.error_pages(layer); }
+  // after (the old code would leave the default on when the setting is `false`)
+  builder = builder.error_pages(ErrorPagesLayer::from_settings(&s));
+  ```
 - **Scripts that read the output of `about`:** the line `DATABASE_URL:` is now `database:`.
 - **Runtime models are a crate now, `rustango-dynmodels`.** `rustango::dynmodel` and the feature `dyn_models` are gone. Nothing changes in your database, and the names stay the same.
 

@@ -55,7 +55,7 @@ async fn main() {
 
 - `ErrorFormat::Rustango` (default): `{"error", "message", "status", "details"}`. `ProblemDetails`: RFC 7807. `ErrorFormat::custom(renderer)`: your own.
 - `RustangoResult<T>`: `?` works on every error of the framework.
-- HTML error pages: `[errors] enabled = true`.
+- HTML error pages: on for page loads in a browser. `[errors] enabled = true` adds htmx fragments, `false` turns them off.
 
 ## Errors
 

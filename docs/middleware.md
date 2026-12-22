@@ -165,7 +165,7 @@ to get the method.
 | Idempotency keys | `IdempotencyLayer` | `.idempotency(..)` |
 | Restrict HTTP methods | `MethodRestrictLayer` | `.require_get()` / `.require_post()` / `.require_safe()` / `.require_methods([..])` |
 | Method override (`_method` field / `X-HTTP-Method-Override`) | `MethodOverrideLayer` | `.layer(..)` |
-| Custom error pages | `ErrorPagesLayer` | `.error_pages(..)` |
+| [Error pages](html-views.md#error-pages) (on by default for page loads) | `ErrorPagesLayer` | `.error_pages(..)` |
 | **Observability** | | |
 | Request id (`X-Request-Id`) | `RequestIdLayer` | `.request_id(..)` |
 | [Access log](logging.md#the-access-log) (PII-redacted) | `AccessLogLayer` | `.access_log(..)` |

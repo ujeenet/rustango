@@ -681,7 +681,7 @@ read_only_tables = ["orders"]
 A tenancy app (`Cli::tenancy()`) applies `title`, `subtitle`, `url_prefix`,
 `allowed_tables` and `read_only_tables` to the tenant admin too.
 
-`[brand]` also styles the built-in error pages, which `[errors]` turns on; see [Error pages](html-views.md#error-pages).
+`[brand]` also styles the built-in error pages, which a page load in a browser gets; see [Error pages](html-views.md#error-pages).
 
 `[brand] primary_color` tints this admin, the operator console and the error
 pages. Through `Cli` and

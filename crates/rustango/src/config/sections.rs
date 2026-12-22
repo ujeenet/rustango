@@ -967,7 +967,7 @@ with_setters!(BrandSettings {
 ///
 /// ```toml
 /// [errors]
-/// enabled = true             # default false
+/// enabled = true             # unset: pages only for page loads in a browser
 /// templates = "templates"    # template root holding errors/404.html etc.
 /// htmx_target = "#flash"     # HX-Retarget for htmx errors; "" sends none
 /// format = "problem"         # "rustango" (default) or "problem"
@@ -976,7 +976,9 @@ with_setters!(BrandSettings {
 #[serde(default)]
 #[non_exhaustive]
 pub struct ErrorsSettings {
-    /// Turn the error pages on. Default `false`.
+    /// Unset: a page load in a browser gets an error page, every other
+    /// response stays as it is. `true`: htmx errors become fragments and an
+    /// unmarked HTML error body is replaced too. `false`: no pages.
     pub enabled: Option<bool>,
     /// Template root searched for `errors/*.html`. Default `"templates"`.
     pub templates: Option<String>,

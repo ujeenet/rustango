@@ -20,6 +20,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- A page load in a browser that ends in a 4xx or 5xx gets an HTML error page by default, in `server::Builder`, `AppBuilder` and `Cli`. API clients, `fetch`, htmx, `HEAD` and an app's own HTML errors do not change. `[errors] enabled = false` or `.error_pages(None)` turns it off. See UPGRADING.md.
+- Error pages cost a request that succeeds no allocation, and the built-in page no longer looks up the signed-in user.
 - New projects use `DB_DRIVER`, `DB_HOST`, `DB_USER`, `DB_PASSWORD` and `DB_NAME`, not `DATABASE_URL`.
 - `about` prints the line `database:` instead of `DATABASE_URL:`, and the messages about a missing or local database name both styles.
 - ViewSet throttles count in the app's shared cache when there is one, so all servers share one limit. Without a shared cache each process counts alone, as before, and boot says so. This needs no new feature; Redis needs `cache-redis`. A database cache needs its own pool when `atomic_requests` is on.
@@ -34,6 +36,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `Cli::error_pages` and `ErrorPagesLayer::navigation_only`.
 - `[database]` takes the address in parts: `driver`, `host`, `port`, `user`, `password`, `password_file`, `name` and `params`, also as `RUSTANGO__DATABASE__*`.
 - A tenant's `database_url` can be `env://ACME_DB_*`: the address is built from `ACME_DB_HOST`, `ACME_DB_USER` and so on.
 - `DB_HOST` can be a socket path or an IPv6 address.

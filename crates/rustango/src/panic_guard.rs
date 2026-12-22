@@ -56,7 +56,7 @@ pub fn catch_panics(router: axum::Router) -> axum::Router {
     router.layer(service::CatchPanicsLayer)
 }
 
-#[cfg(feature = "manage")]
+#[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]
 pub(crate) use service::CatchPanicsLayer;
 
 #[cfg(any(feature = "manage", feature = "tenancy", feature = "runserver"))]

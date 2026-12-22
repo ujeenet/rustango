@@ -243,7 +243,7 @@ impl<DB: TenantDb> Builder<DB> {
             unresolved: None,
             brand_storage: None,
             #[cfg(feature = "template_views")]
-            error_pages: None,
+            error_pages: Some(crate::http::error_pages::ErrorPagesLayer::new().navigation_only()),
             error_format: crate::http::error_format::ErrorFormat::default(),
             atomic_requests: None,
             auth_routes: None,
@@ -271,13 +271,19 @@ impl<DB: TenantDb> Builder<DB> {
         self
     }
 
-    /// Dress every 4xx/5xx with an error page: the api, login, tenant
-    /// admin and console denials, unknown paths, unknown hosts and the
-    /// framework layers (panics, body limit, CSRF, timeouts). Off by default.
+    /// The pages for every 4xx/5xx: the api, login, tenant admin and
+    /// console denials, unknown paths, unknown hosts and the framework
+    /// layers (panics, body limit, CSRF, timeouts). By default a page load
+    /// in a browser gets the built-in page and nothing else changes.
+    /// `ErrorPagesLayer::new()` dresses htmx errors too; `None` turns the
+    /// pages off.
     #[cfg(feature = "template_views")]
     #[must_use]
-    pub fn error_pages(mut self, layer: crate::http::error_pages::ErrorPagesLayer) -> Self {
-        self.error_pages = Some(layer);
+    pub fn error_pages(
+        mut self,
+        layer: impl Into<Option<crate::http::error_pages::ErrorPagesLayer>>,
+    ) -> Self {
+        self.error_pages = layer.into();
         self
     }
 
@@ -1414,19 +1420,21 @@ impl<DB: TenantDb> Builder<DB> {
             }
         }));
 
-        // Inside the security headers, so a panic's 500 carries them.
-        let app = crate::panic_guard::catch_panics(app);
-        // Outside the panic guard so its 500 is dressed; inside the CSP
-        // nonce, so the page's inline style carries it.
         #[cfg(feature = "template_views")]
-        let app = match self.error_pages {
-            Some(mut layer) => {
-                use crate::http::error_pages::ErrorPagesRouterExt as _;
-                layer.user_context.insert(ctx.clone());
-                app.error_pages(layer)
-            }
-            None => app,
-        };
+        let pages = self.error_pages.map(|mut layer| {
+            layer.user_context.insert(ctx.clone());
+            crate::http::error_pages::layer::PagesStep::from(layer)
+        });
+        #[cfg(not(feature = "template_views"))]
+        let pages = None::<tower::layer::util::Identity>;
+        // The panic guard is inside the security headers, so its 500 carries
+        // them. The pages are outside the guard, so that 500 is dressed, and
+        // inside the CSP nonce, so the page's inline style carries it.
+        let app = app.layer(
+            tower::ServiceBuilder::new()
+                .option_layer(pages)
+                .layer(crate::panic_guard::CatchPanicsLayer),
+        );
         #[cfg(feature = "admin")]
         let app = match self.security_headers {
             Some(layer) => {
@@ -2815,7 +2823,35 @@ pub(crate) mod resolver_tests {
         assert!(page(&body) && !body.contains("hunter2"), "panic: {body}");
     }
 
-    /// Off by default: no page; the 404 and 403 are in the error format.
+    /// With nothing set, a page load gets the page on every branch; the same
+    /// request from a script keeps the error format.
+    #[cfg(feature = "template_views")]
+    #[tokio::test]
+    async fn page_loads_get_error_pages_by_default() {
+        let _iso = crate::tenancy::isolated_resolver().await;
+        let (_tmp, sq, url) = registry().await;
+        let app = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
+            .api(Router::new())
+            .into_router()
+            .await
+            .unwrap();
+        for (method, host, path) in [
+            ("GET", "localhost", "/nowhere"),
+            ("GET", "acme.localhost", "/nowhere"),
+            ("POST", "acme.localhost", "/login"),
+        ] {
+            let (_, page) = send(&app, html(method, host, path)).await;
+            assert!(page.contains("<!doctype html>"), "{host}{path}: {page}");
+            let mut script = html(method, host, path);
+            script
+                .headers_mut()
+                .insert("sec-fetch-mode", "cors".parse().unwrap());
+            let (_, body) = send(&app, script).await;
+            assert!(!body.contains("<!doctype html>"), "{host}{path}: {body}");
+        }
+    }
+
+    /// Turned off: no page; the 404 and 403 are in the error format.
     #[cfg(feature = "template_views")]
     #[tokio::test]
     async fn without_error_pages_errors_use_the_error_format() {
@@ -2823,6 +2859,7 @@ pub(crate) mod resolver_tests {
         let (_tmp, sq, url) = registry().await;
         let app = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
             .api(Router::new())
+            .error_pages(None)
             .into_router()
             .await
             .unwrap();

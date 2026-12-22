@@ -143,7 +143,7 @@ fn the_errors_settings_section_parses_as_documented() {
     let s: rustango::config::Settings = toml::from_str(
         r##"
 [errors]
-enabled = true            # default false
+enabled = true            # unset: pages only for page loads in a browser
 templates = "templates"   # template root holding errors/404.html etc.; default "templates"
 htmx_target = "#flash"    # HX-Retarget for htmx errors; default "#flash", "" sends none
 "##,
@@ -152,7 +152,11 @@ htmx_target = "#flash"    # HX-Retarget for htmx errors; default "#flash", "" se
     assert_eq!(s.errors.enabled, Some(true));
     assert_eq!(s.errors.templates.as_deref(), Some("templates"));
     assert!(ErrorPagesLayer::from_settings(&s).is_some());
-    assert!(ErrorPagesLayer::from_settings(&rustango::config::Settings::default()).is_none());
+    // Unset keeps the pages for page loads; only `false` turns them off.
+    let mut s = rustango::config::Settings::default();
+    assert!(ErrorPagesLayer::from_settings(&s).is_some());
+    s.errors.enabled = Some(false);
+    assert!(ErrorPagesLayer::from_settings(&s).is_none());
 }
 
 /// The `Builder` example compiles.

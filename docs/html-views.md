@@ -693,14 +693,37 @@ asserts.
 
 ## Error pages
 
-One layer turns every 4xx/5xx of an app into a page for people, and leaves
-API clients alone. It is **off by default**; nothing changes until you turn it
-on. Needs the `template_views` feature.
+When somebody opens a page that does not exist, they should see a page, not a
+line of JSON. Rustango does this for you: a *page load* in a browser that ends
+in an error (a 4xx or 5xx status) gets a small, styled page. A page load is a
+click on a link, an address typed in the address bar, or a form sent the plain
+way. It is **on by default** in `server::Builder`, `AppBuilder` and `Cli`, and
+needs the `template_views` feature.
 
-### Turning it on
+All other answers stay exactly as they are: for `fetch` and htmx requests, for
+API clients, for images and scripts, for `HEAD`, and for an HTML error page
+your app made itself. A 5xx page never shows what broke; that is in your log.
+
+### Changing it or turning it off
+
+| `[errors] enabled` | In code | What you get |
+|---|---|---|
+| not set | nothing | Pages for page loads only |
+| `true` | `.error_pages(ErrorPagesLayer::new())` | Also: fragments for htmx, and your own HTML error bodies are replaced |
+| `false` | `.error_pages(None)` | No pages |
+
+```toml
+[errors]
+enabled = false
+```
+
+What you set in code wins over the settings.
+
+### Your own setup
 
 On the multi-tenant server, the layer wraps everything: your api, the tenant
 login, the tenant admin, the operator console and the framework's own layers.
+Give it your templates like this:
 
 ```rust
 use std::sync::Arc;
@@ -712,7 +735,8 @@ let app = rustango::server::Builder::from_env().await?
     .error_pages(ErrorPagesLayer::new().templates(tera));
 ```
 
-`AppBuilder::error_pages` does the same for a single-pool app. On a router of
+`AppBuilder::error_pages` and `Cli::error_pages` do the same for a single-pool
+app. Add `.navigation_only()` to the layer to keep it to page loads. On a router of
 your own, mount it with `ErrorPagesRouterExt` and add the 404 fallback:
 
 ```rust
@@ -724,23 +748,26 @@ let app = Router::new()
     .error_pages(ErrorPagesLayer::new().templates(tera.clone()));
 ```
 
-With `Cli` and a config file, use the `[errors]` section instead:
+With a config file, use the `[errors]` section instead:
 
 ```toml
 [errors]
-enabled = true            # default false
+enabled = true            # unset: pages only for page loads in a browser
 templates = "templates"   # template root holding errors/404.html etc.; default "templates"
 htmx_target = "#flash"    # HX-Retarget for htmx errors; default "#flash", "" sends none
 ```
 
-A `templates` directory that does not exist is skipped quietly; one that does
+An `errors` folder in `templates` that does not exist is skipped quietly; one that does
 not parse logs a warning. Either way the built-in pages are used.
 
 `cargo rustango new` writes `[errors] enabled = true` into
-`config/default.toml`, so a new project has the pages on. Older projects stay
-off until they add the section.
+`config/default.toml`, so a new project has the htmx fragments too.
 
 ### What each client gets
+
+This is with `enabled = true` or `ErrorPagesLayer::new()`. In the default, only
+the first row applies, and only to bodies that are empty, plain text, or JSON
+with a `Message`.
 
 | Request | Response |
 |---|---|
@@ -751,7 +778,7 @@ off until they add the section.
 | `HEAD` | Unchanged |
 | A response marked `rustango::http::error_pages::KeepBody` | Unchanged |
 
-**A `text/html` error body is replaced too**, unless the response is marked
+**With `enabled = true`, a `text/html` error body is replaced too**, unless the response is marked
 `KeepBody`: mark any HTML error page you build yourself.
 
 Only text bodies (`text/plain`, `text/html`, none) and JSON with a message are
@@ -862,7 +889,7 @@ statuses. `ErrorPagesLayer::htmx_swap(..)` changes the `HX-Reswap` value.
 
 ### What is covered
 
-Mounted by `Builder::error_pages` (or `[errors]`), the layer sits inside the
+In the servers, the layer sits inside the
 security headers and outside everything else, so it dresses:
 
 - unknown paths and unknown hosts (404), and 405s;
