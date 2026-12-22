@@ -1431,6 +1431,7 @@ The old schema's login role is dropped after the move, because nobody logs in wi
 
 - Another tenant still uses the schema, and so the role. It keeps working for that tenant.
 - Another login gave the role rights that the registry's login may not take back. The role can no longer log in, so its old password is worth nothing. The message lists each right with its database, who gave it, and the SQL to paste. Paste it as a superuser, or as the login that gave the right, connected to that database. The `SET ROLE` it needs is already in it. Then drop the role.
+- The role owns a database or data elsewhere. Another app may use it, so it stays on, and the message says so. If nothing uses it, run the SQL from the message to turn it off.
 
 ### Database servers
 

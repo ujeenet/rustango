@@ -335,6 +335,16 @@ async fn lifecycle(var: &str, backend: &str) {
         // It owns `t`: kept unless the data goes too.
         let kept = a.drop(&own, DropData::Keep).await;
         assert!(matches!(kept, Err(LoginError::OwnsData { .. })), "{kept:?}");
+        // What it owns may serve another app, so it is not turned off.
+        let kept = a.retire(&own).await;
+        assert!(
+            matches!(&kept, Err(LoginError::Kept { off: false, source, .. })
+                if matches!(**source, LoginError::OwnsData { .. })),
+            "{kept:?}"
+        );
+        a.check(&r.login, &r.plan, ProbeAt::Url(&r.url))
+            .await
+            .expect("a login that owns data was turned off");
     }
     a.drop(&own, DropData::Purge).await.expect("drop");
     let gone: Vec<(i64,)> = raw_query_pool(

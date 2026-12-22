@@ -1441,7 +1441,8 @@ impl LoginAdmin {
     }
 
     /// [`Self::drop`] for a login nobody uses any more. One that has to
-    /// stay may not log in with its old password: [`LoginError::Kept`].
+    /// stay may not log in with its old password: [`LoginError::Kept`]. One
+    /// that owns something is left on: it may serve another database.
     ///
     /// # Errors
     /// [`LoginError::Kept`] with the reason [`Self::drop`] gave.
@@ -1454,13 +1455,18 @@ impl LoginAdmin {
             return Err(source);
         }
         let sql = self.emitter.disable_login_sql(&login.0);
-        let off = exec(&self.pool, &sql, LoginStep::DisableLogin).await;
-        if let Err(e) = &off {
-            tracing::warn!(target: "rustango::tenancy", login = %login.0.name(), error = %e, "could not turn a kept login off");
-        }
+        let off = if source.may_serve_others() {
+            false
+        } else {
+            let off = exec(&self.pool, &sql, LoginStep::DisableLogin).await;
+            if let Err(e) = &off {
+                tracing::warn!(target: "rustango::tenancy", login = %login.0.name(), error = %e, "could not turn a kept login off");
+            }
+            off.is_ok()
+        };
         Err(LoginError::Kept {
             login: login.0.name().clone(),
-            off: off.is_ok(),
+            off,
             off_sql: sql,
             source: Box::new(source),
         })

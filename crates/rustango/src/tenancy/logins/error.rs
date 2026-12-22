@@ -21,6 +21,19 @@ fn kept_grants(grants: &[KeptGrant]) -> String {
     grants.iter().map(one).collect::<Vec<_>>().join(", ")
 }
 
+fn kept_login(login: &LoginName, off: bool, off_sql: &str, why: &LoginError) -> String {
+    if off {
+        format!("Until then `{login}` can no longer log in")
+    } else if why.may_serve_others() {
+        format!(
+            "`{login}` can still log in, because something else may use it; if nothing does, run \
+             `{off_sql};`"
+        )
+    } else {
+        format!("Until then `{login}` can still log in with its old password: run `{off_sql};`")
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum LoginError {
@@ -214,15 +227,9 @@ pub enum LoginError {
     },
 
     /// A login nobody uses any more that could not be dropped. `off`: it
-    /// can no longer log in; else run `off_sql` as the admin.
-    #[error(
-        "{source}. {}",
-        if *.off {
-            format!("Until then `{login}` can no longer log in")
-        } else {
-            format!("Until then `{login}` can still log in with its old password: run `{off_sql};`")
-        }
-    )]
+    /// can no longer log in; else `off_sql`, run as the admin, turns it off.
+    /// One that owns a database or data is left on.
+    #[error("{source}. {}", kept_login(.login, *.off, .off_sql, .source))]
     #[non_exhaustive]
     Kept {
         login: LoginName,
@@ -412,6 +419,12 @@ impl std::fmt::Display for LoginStep {
 }
 
 impl LoginError {
+    /// The login owns something that is not this tenant's storage, so an app
+    /// may still log in as it.
+    pub(crate) fn may_serve_others(&self) -> bool {
+        matches!(self, Self::OwnsDatabase { .. } | Self::OwnsData { .. })
+    }
+
     /// `e` at `step`, keeping only the driver's code.
     pub(crate) fn at(step: LoginStep, e: &crate::sql::ExecError) -> Self {
         Self::Step {
@@ -436,6 +449,33 @@ fn driver_code(e: &crate::sql::ExecError) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A kept login that owns something is left on, and the text says why.
+    #[test]
+    fn a_kept_owner_is_said_to_be_on_for_others() {
+        let login = LoginName::new("rgo_t_x").unwrap();
+        for source in [
+            LoginError::OwnsData {
+                login: login.clone(),
+                objects: vec!["relation acme.t".into()],
+            },
+            LoginError::OwnsDatabase {
+                login: login.clone(),
+                databases: vec!["other".into()],
+            },
+        ] {
+            assert!(source.may_serve_others());
+            let kept = LoginError::Kept {
+                login: login.clone(),
+                off: false,
+                off_sql: "ALTER ROLE x NOLOGIN".into(),
+                source: Box::new(source),
+            };
+            let text = kept.to_string();
+            assert!(text.contains("something else may use it"), "{text}");
+            assert!(text.contains("ALTER ROLE x NOLOGIN"), "{text}");
+        }
+    }
 
     #[test]
     fn every_refusal_names_its_fix() {
