@@ -886,6 +886,9 @@ pub(crate) fn in_any_block() -> bool {
 /// [`on_commit`] inside `f` fire **only on the commit path** —
 /// never on rollback.
 ///
+/// The error is the app's own: any `E: From<ExecError>`. When nothing names
+/// it (`Ok(())` inside, `.await?` outside), write `Ok::<_, ExecError>(())`.
+///
 /// Without this guarantee, side effects like "send the welcome
 /// email" after an `INSERT` can leak: the email goes out, the
 /// transaction rolls back, the user record never lands, the email
@@ -999,14 +1002,15 @@ pub(crate) fn in_any_block() -> bool {
 /// had when queued. A panicking callback is logged and the rest still run.
 ///
 /// # Errors
-/// Returns the first `ExecError` produced by `f`, or a driver error
-/// from `BEGIN` / `SAVEPOINT` / `COMMIT` / `ROLLBACK`.
-pub async fn atomic<F, T>(pool: &Pool, f: F) -> Result<T, ExecError>
+/// The error `f` returns, as it is, or an [`ExecError`] from `BEGIN` /
+/// `SAVEPOINT` / `COMMIT` / `ROLLBACK` turned into `E`.
+pub async fn atomic<F, T, E>(pool: &Pool, f: F) -> Result<T, E>
 where
+    E: From<ExecError>,
     F: for<'tx> FnOnce(
         &'tx AtomicTx,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, ExecError>> + Send + 'tx>,
+        Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'tx>,
     >,
 {
     atomic_with(pool, AtomicOptions::new(), f).await
@@ -1035,15 +1039,18 @@ where
 /// As [`atomic`]; settings on MySQL or SQLite are
 /// [`SqlError::FeatureNotSupportedInDialect`](crate::sql::SqlError::FeatureNotSupportedInDialect),
 /// and options on a nested block (it cannot change them) [`ExecError::InAtomic`].
-pub async fn atomic_with<F, T>(pool: &Pool, opts: AtomicOptions, f: F) -> Result<T, ExecError>
+pub async fn atomic_with<F, T, E>(pool: &Pool, opts: AtomicOptions, f: F) -> Result<T, E>
 where
+    E: From<ExecError>,
     F: for<'tx> FnOnce(
         &'tx AtomicTx,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, ExecError>> + Send + 'tx>,
+        Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'tx>,
     >,
 {
-    run(pool, Begin::Immediate, opts, f, |_| End::Commit).await
+    run(pool, Begin::Immediate, opts, f, |_| End::Commit)
+        .await
+        .map_err(Failed::into_app)
 }
 
 /// [`atomic_with`] for one request: rolls back unless `keep(&value)`, and
@@ -1064,7 +1071,9 @@ where
     >,
 {
     let decide = move |v: &T| if keep(v) { End::Commit } else { End::Abandon };
-    run(pool, Begin::Deferred, opts, f, decide).await
+    run(pool, Begin::Deferred, opts, f, decide)
+        .await
+        .map_err(Failed::into_app)
 }
 
 /// How [`atomic_retry`] repeats a block.
@@ -1118,7 +1127,8 @@ impl RetryOptions {
 
 /// [`atomic`] that runs the whole block again when it lost a conflict another
 /// try can win: a deadlock, a serialization failure, a lock-wait timeout, a
-/// busy SQLite file ([`ExecError::is_transient`]). Any other error returns at once.
+/// busy SQLite file ([`ExecError::is_transient`]). Any other error returns at
+/// once; an app error tells which it is through [`RetryError`].
 ///
 /// ```no_run
 /// # async fn demo(pool: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> {
@@ -1146,40 +1156,54 @@ impl RetryOptions {
 ///
 /// # Errors
 /// As [`atomic_with`]; the last attempt's error when all of them lost.
-pub async fn atomic_retry<F, T>(pool: &Pool, retry: RetryOptions, mut f: F) -> Result<T, ExecError>
+pub async fn atomic_retry<F, T, E>(pool: &Pool, retry: RetryOptions, mut f: F) -> Result<T, E>
 where
+    E: RetryError,
     F: for<'tx> FnMut(
         &'tx AtomicTx,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, ExecError>> + Send + 'tx>,
+        Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'tx>,
     >,
 {
     let attempts = if in_any_block() { 1 } else { retry.attempts };
     let mut tries = 1;
     loop {
         let mut slot = None;
-        let r = atomic_with(pool, retry.atomic.clone(), |tx| {
-            slot = Some(Arc::clone(&tx.block.slot));
-            f(tx)
-        })
+        let r = run(
+            pool,
+            Begin::Immediate,
+            retry.atomic.clone(),
+            |tx| {
+                slot = Some(Arc::clone(&tx.block.slot));
+                f(tx)
+            },
+            |_| End::Commit,
+        )
         .await;
-        let e = match r {
+        let failed = match r {
             Ok(v) => return Ok(v),
             Err(e) => e,
         };
+        let db = match &failed {
+            Failed::App(e) => e.exec_error(),
+            Failed::Block(e) => Some(e),
+        };
         // The closure may have swallowed the conflict; what follows it, or
         // the commit, then only says the block was aborted.
-        let hidden = matches!(e, ExecError::AtomicAborted)
-            && slot.is_some_and(|s| s.transient.load(Ordering::SeqCst));
-        if tries >= attempts || !(hidden || e.is_transient()) {
-            return Err(e);
-        }
+        let hidden = || slot.is_some_and(|s| s.transient.load(Ordering::SeqCst));
+        let lost =
+            db.filter(|e| e.is_transient() || (matches!(e, ExecError::AtomicAborted) && hidden()));
+        let Some(e) = lost.filter(|_| tries < attempts) else {
+            return Err(failed.into_app());
+        };
         let wait = crate::backoff::jittered(retry.first_wait, retry.max_wait, tries);
         tracing::debug!(
             target: "rustango::sql",
             error = %e, attempt = tries, attempts, ?wait,
             "atomic block lost a conflict; running it again"
         );
+        // Not held across the wait: `E` need not be `Sync`.
+        drop(failed);
         tokio::time::sleep(wait).await;
         tries += 1;
     }
@@ -1322,6 +1346,90 @@ enum Begin {
     Immediate,
 }
 
+/// Why a block failed. Kept apart until the caller gets it, so
+/// [`atomic_retry`] sees the block's own error, such as a lost `COMMIT`.
+enum Failed<E> {
+    /// The closure's error.
+    App(E),
+    /// `BEGIN`, a savepoint, the state check or `COMMIT`.
+    Block(ExecError),
+}
+
+impl<E> From<ExecError> for Failed<E> {
+    fn from(e: ExecError) -> Self {
+        Self::Block(e)
+    }
+}
+
+impl<E: From<ExecError>> Failed<E> {
+    fn into_app(self) -> E {
+        match self {
+            Self::App(e) => e,
+            Self::Block(e) => e.into(),
+        }
+    }
+}
+
+/// The error of a framework block that may cancel itself: its reason, or
+/// the database's error.
+#[cfg(any(feature = "tenancy", feature = "jobs-postgres"))]
+pub(crate) enum Cancel<R> {
+    With(R),
+    Db(ExecError),
+}
+
+#[cfg(any(feature = "tenancy", feature = "jobs-postgres"))]
+impl<R> From<ExecError> for Cancel<R> {
+    fn from(e: ExecError) -> Self {
+        Self::Db(e)
+    }
+}
+
+/// An app error [`atomic_retry`] can look into: it repeats a block only for
+/// the database's conflict, so it must find the [`ExecError`] inside.
+///
+/// ```
+/// use rustango::sql::{ExecError, RetryError};
+///
+/// enum OrderError {
+///     OutOfStock,
+///     Db(ExecError),
+/// }
+///
+/// impl From<ExecError> for OrderError {
+///     fn from(e: ExecError) -> Self {
+///         Self::Db(e)
+///     }
+/// }
+///
+/// impl RetryError for OrderError {
+///     fn exec_error(&self) -> Option<&ExecError> {
+///         match self {
+///             Self::Db(e) => Some(e),
+///             Self::OutOfStock => None, // never run again
+///         }
+///     }
+/// }
+/// ```
+pub trait RetryError: From<ExecError> {
+    /// The database error this one carries; `None` is never retried.
+    fn exec_error(&self) -> Option<&ExecError>;
+}
+
+impl RetryError for ExecError {
+    fn exec_error(&self) -> Option<&ExecError> {
+        Some(self)
+    }
+}
+
+/// The first [`ExecError`] in the chain of sources.
+impl RetryError for Box<dyn std::error::Error + Send + Sync> {
+    fn exec_error(&self) -> Option<&ExecError> {
+        let first: &(dyn std::error::Error + 'static) = &**self;
+        std::iter::successors(Some(first), |e| e.source()).find_map(|e| e.downcast_ref())
+    }
+}
+
 /// How a block ends when its closure returns `Ok`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum End {
@@ -1348,22 +1456,23 @@ where
         End::Rollback
     })
     .await
+    .map_err(Failed::into_app)
 }
 
 /// `begin` is the SQLite begin when `opts` name none; `end` decides how a
 /// block whose closure returned `Ok` ends.
-async fn run<F, T>(
+async fn run<F, T, E>(
     pool: &Pool,
     begin: Begin,
     opts: AtomicOptions,
     f: F,
     end: impl FnOnce(&T) -> End,
-) -> Result<T, ExecError>
+) -> Result<T, Failed<E>>
 where
     F: for<'tx> FnOnce(
         &'tx AtomicTx,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, ExecError>> + Send + 'tx>,
+        Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'tx>,
     >,
 {
     let id = PoolId::of(pool);
@@ -1375,7 +1484,8 @@ where
         Some(_) if opts.changes_the_begin() => Err(ExecError::InAtomic {
             op: "an isolation level, setting or begin mode",
             reason: "it applies only when the outermost block begins",
-        }),
+        }
+        .into()),
         Some(parent) => nested(parent, enclosing, f, end).await,
         None => {
             let begin = opts.begin.unwrap_or(begin);
@@ -1440,19 +1550,19 @@ fn setting_binds(settings: &[TxSetting]) -> Vec<crate::core::SqlValue> {
         .collect()
 }
 
-async fn outermost<F, T>(
+async fn outermost<F, T, E>(
     pool: &Pool,
     id: PoolId,
     enclosing: Option<Arc<Block>>,
     begin: (Begin, &AtomicOptions),
     f: F,
     end: impl FnOnce(&T) -> End,
-) -> Result<T, ExecError>
+) -> Result<T, Failed<E>>
 where
     F: for<'tx> FnOnce(
         &'tx AtomicTx,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, ExecError>> + Send + 'tx>,
+        Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'tx>,
     >,
 {
     let fatal = Arc::new(AtomicBool::new(false));
@@ -1461,7 +1571,8 @@ where
     let mut tx = begin_block(pool, begin.1, immediate).await?;
     let hook = Arc::clone(&fatal);
     tx.on_sqlite_rollback(move || hook.store(true, Ordering::SeqCst))
-        .await?;
+        .await
+        .map_err(ExecError::from)?;
     let state = Arc::new(tokio::sync::Mutex::new(TxState {
         tx: Some(tx),
         depth: 0,
@@ -1499,17 +1610,17 @@ where
     out
 }
 
-async fn outermost_body<F, T>(
+async fn outermost_body<F, T, E>(
     block: &Arc<Block>,
     slot: &Arc<Slot>,
     f: F,
     end: impl FnOnce(&T) -> End,
-) -> (Result<T, ExecError>, bool)
+) -> (Result<T, Failed<E>>, bool)
 where
     F: for<'tx> FnOnce(
         &'tx AtomicTx,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, ExecError>> + Send + 'tx>,
+        Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'tx>,
     >,
 {
     let handle = AtomicTx {
@@ -1522,7 +1633,10 @@ where
     // A guard still held now was carried out of the block, e.g. by a
     // `Tenant` lending its connection: refuse; the drop rolls back.
     if slot.guards.load(Ordering::SeqCst) > 0 {
-        return (Err(res.err().unwrap_or(ExecError::NestedAtomic)), false);
+        let e = res
+            .err()
+            .map_or(ExecError::NestedAtomic.into(), Failed::App);
+        return (Err(e), false);
     }
     // Waits for any background savepoint work, then rolls back a
     // cancelled nested block before deciding.
@@ -1541,12 +1655,16 @@ where
     drop(st);
     tx.clear_sqlite_rollback().await;
     let block = Arc::clone(block);
-    let out = match res.and_then(|v| settled.map(|()| v)) {
+    let res = res.map_err(Failed::App);
+    let out = match res.and_then(|v| settled.map(|()| v).map_err(Failed::Block)) {
         Ok(v) if end == Some(End::Abandon) => {
             let _ = tx.rollback().await;
             Ok(v)
         }
-        Ok(v) if end == Some(End::Rollback) => tx.rollback().await.map(|()| v).map_err(Into::into),
+        Ok(v) if end == Some(End::Rollback) => match tx.rollback().await {
+            Ok(()) => Ok(v),
+            Err(e) => Err(ExecError::from(e).into()),
+        },
         Ok(v) => {
             // On its own task, so a caller dropped mid-COMMIT (a client
             // disconnect) cannot commit the data and skip the callbacks.
@@ -1560,6 +1678,7 @@ where
             })
             .await
             .map(|()| v)
+            .map_err(Failed::Block)
         }
         Err(e) => {
             // Callbacks drop with `block`.
@@ -1650,17 +1769,17 @@ pub(crate) async fn commit_then(
     }
 }
 
-async fn nested<F, T>(
+async fn nested<F, T, E>(
     parent: Arc<Block>,
     enclosing: Option<Arc<Block>>,
     f: F,
     end: impl FnOnce(&T) -> End,
-) -> Result<T, ExecError>
+) -> Result<T, Failed<E>>
 where
     F: for<'tx> FnOnce(
         &'tx AtomicTx,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<T, ExecError>> + Send + 'tx>,
+        Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'tx>,
     >,
 {
     let slot = Arc::clone(&parent.slot);
@@ -1695,7 +1814,7 @@ where
     drop(claim);
     if let Err(e) = opened {
         open.ending = true;
-        return Err(e);
+        return Err(e.into());
     }
     let block = Arc::new(Block::new(
         parent.pool.clone(),
@@ -1712,7 +1831,7 @@ where
     let guard = match acquire(&slot).await {
         Ok(g) => g,
         // `open` is still armed: the next use rolls this savepoint back.
-        Err(e) => return Err(res.err().unwrap_or(e)),
+        Err(e) => return Err(res.err().map_or(e.into(), Failed::App)),
     };
     // From here the background task finishes the savepoint, callbacks
     // included, even if this future is dropped.
@@ -1743,7 +1862,7 @@ where
     .await;
     drop(claim);
     // A block's own error wins over a failure to end its savepoint.
-    let v = res?;
+    let v = res.map_err(Failed::App)?;
     if end != Some(End::Abandon) {
         ended?;
     }

@@ -618,7 +618,7 @@ pub async fn grant_skill(
             if grant.insert_or_ignore(pool).await? {
                 grants_changed(pool, &tenant, agent_id).await?;
             }
-            Ok(())
+            Ok::<_, ExecError>(())
         })
     })
     .await?;
@@ -1498,7 +1498,7 @@ pub async fn add_skill_tools(
                 use crate::mcp::cluster::{changed, Kind};
                 changed(&inner, &tenant, None, Kind::Tools).await?;
             }
-            Ok(added)
+            Ok::<_, ExecError>(added)
         })
     })
     .await?

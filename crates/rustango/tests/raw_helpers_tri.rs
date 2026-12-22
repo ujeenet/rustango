@@ -10,9 +10,9 @@ use std::time::Duration;
 use rustango::core::funcs::{now, now_plus_secs};
 use rustango::core::{Column as _, SqlValue};
 use rustango::sql::{
-    atomic, atomic_retry, on_commit, raw_execute_pool, raw_execute_tx, raw_insert_id,
+    atomic, atomic_retry, atomic_with, on_commit, raw_execute_pool, raw_execute_tx, raw_insert_id,
     raw_query_pool, raw_query_rows, AtomicOptions, Auto, DialectKind, ExecError, FetcherPool as _,
-    Isolation, Pool, RetryOptions, UpdaterPool as _,
+    Isolation, Pool, RetryError, RetryOptions, UpdaterPool as _,
 };
 use rustango::{tri_dialect_test, Model};
 
@@ -168,7 +168,7 @@ async fn an_empty_result_still_names_its_columns(pool: &Pool) {
             assert_eq!(got.columns(), names);
             let got = raw_query_rows(&sql, binds(), &mut *tx.lock().await?).await?;
             assert_eq!(got.columns(), names);
-            Ok(())
+            Ok::<_, ExecError>(())
         })
     })
     .await
@@ -415,7 +415,191 @@ async fn a_swallowed_conflict_is_retried(pool: &Pool) {
             if runs.fetch_add(1, Ordering::SeqCst) == 0 {
                 let _ = lose(&p, &other).await;
             }
+            Ok::<_, ExecError>(())
+        })
+    })
+    .await
+    .unwrap();
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
+
+/// An app's own error, with the database's inside one variant.
+#[derive(Debug)]
+enum ShopError {
+    OutOfStock,
+    Db(ExecError),
+}
+
+impl From<ExecError> for ShopError {
+    fn from(e: ExecError) -> Self {
+        Self::Db(e)
+    }
+}
+
+impl RetryError for ShopError {
+    fn exec_error(&self) -> Option<&ExecError> {
+        match self {
+            Self::Db(e) => Some(e),
+            Self::OutOfStock => None,
+        }
+    }
+}
+
+/// `atomic` hands the closure's error back as it is, and rolls back.
+async fn a_block_ends_with_the_apps_own_error(pool: &Pool) {
+    let fired = Arc::new(AtomicU32::new(0));
+    for deferred in [false, true] {
+        let mut opts = AtomicOptions::new();
+        if deferred {
+            opts = opts.deferred();
+        }
+        let (p, n) = (pool.clone(), fired.clone());
+        let r = atomic_with(pool, opts, |_tx| {
+            Box::pin(async move {
+                on_commit(move || {
+                    n.fetch_add(1, Ordering::SeqCst);
+                });
+                add(&p, "a").await?;
+                Err::<(), _>(ShopError::OutOfStock)
+            })
+        })
+        .await;
+        assert!(matches!(r, Err(ShopError::OutOfStock)), "{r:?}");
+    }
+    assert!(bodies(pool).await.is_empty(), "rolled back");
+    assert_eq!(fired.load(Ordering::SeqCst), 0, "no commit, no callback");
+
+    // A statement's error, and the block's own, arrive through `From`.
+    let p = pool.clone();
+    let r: Result<i64, ShopError> = atomic(pool, |_tx| {
+        Box::pin(async move {
+            add(&p, "a").await?;
+            Ok(add(&p, "a").await?)
+        })
+    })
+    .await;
+    assert!(
+        matches!(&r, Err(ShopError::Db(e)) if e.is_unique_violation()),
+        "{r:?}"
+    );
+    let p = pool.clone();
+    let r: Result<(), ShopError> = atomic(pool, |_tx| {
+        Box::pin(async move {
+            let opts = AtomicOptions::new().deferred();
+            atomic_with(&p, opts, |_sp| Box::pin(async move { Ok(()) })).await
+        })
+    })
+    .await;
+    assert!(
+        matches!(r, Err(ShopError::Db(ExecError::InAtomic { .. }))),
+        "{r:?}"
+    );
+    assert!(bodies(pool).await.is_empty());
+}
+
+/// A nested block's app error undoes that block only.
+async fn a_nested_app_error_keeps_the_outer_writes(pool: &Pool) {
+    let (p, fired) = (pool.clone(), Arc::new(AtomicU32::new(0)));
+    let n = fired.clone();
+    rustango::atomic!(pool, |_tx| {
+        add(&p, "outer").await?;
+        let (q, m) = (p.clone(), n.clone());
+        let inner = rustango::atomic!(&p, |_sp| {
+            on_commit(move || {
+                m.fetch_add(100, Ordering::SeqCst);
+            });
+            add(&q, "inner").await?;
+            Err::<(), _>(ShopError::OutOfStock)
+        })
+        .await;
+        assert!(matches!(inner, Err(ShopError::OutOfStock)), "{inner:?}");
+        on_commit(move || {
+            n.fetch_add(1, Ordering::SeqCst);
+        });
+        Ok::<_, ShopError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(bodies(pool).await, ["outer"]);
+    assert_eq!(fired.load(Ordering::SeqCst), 1, "the outer callback only");
+}
+
+/// A conflict inside an app error runs the block again; the app's own
+/// refusal never does, not even in a block that lost a conflict before it.
+async fn an_app_error_is_retried_for_its_conflict_only(pool: &Pool) {
+    add(pool, "hot").await.unwrap();
+    let p = impatient(pool).await;
+    let runs = Arc::new(AtomicU32::new(0));
+    let retried = atomic_retry(&p, quick(3), |_tx| {
+        let (p, other, runs) = (p.clone(), pool.clone(), runs.clone());
+        Box::pin(async move {
+            if runs.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(ShopError::from(lose(&p, &other).await));
+            }
+            add(&p, "second").await?;
             Ok(())
+        })
+    });
+    fn is_send<T: Send>(t: T) -> T {
+        t
+    }
+    is_send(retried).await.unwrap();
+    assert_eq!(runs.swap(0, Ordering::SeqCst), 2);
+    assert_eq!(bodies(pool).await, ["hot", "second"]);
+
+    let r = atomic_retry(&p, quick(3), |_tx| {
+        let (p, other, runs) = (p.clone(), pool.clone(), runs.clone());
+        Box::pin(async move {
+            runs.fetch_add(1, Ordering::SeqCst);
+            assert!(lose(&p, &other).await.is_transient());
+            Err::<(), _>(ShopError::OutOfStock)
+        })
+    })
+    .await;
+    assert!(matches!(r, Err(ShopError::OutOfStock)), "{r:?}");
+    assert_eq!(runs.swap(0, Ordering::SeqCst), 1);
+
+    // A boxed error is searched down its chain of sources.
+    let r: Result<(), Box<dyn std::error::Error + Send + Sync>> =
+        atomic_retry(&p, quick(2), |_tx| {
+            let (p, other, runs) = (p.clone(), pool.clone(), runs.clone());
+            Box::pin(async move {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Err(std::io::Error::other(lose(&p, &other).await).into())
+            })
+        })
+        .await;
+    assert!(r.is_err());
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
+
+/// The block's own error is judged before the app's `From` can lose it.
+async fn a_conflict_the_app_error_forgets_is_still_retried(pool: &Pool) {
+    #[derive(Debug)]
+    struct Forgetful;
+    impl From<ExecError> for Forgetful {
+        fn from(_: ExecError) -> Self {
+            Self
+        }
+    }
+    impl RetryError for Forgetful {
+        fn exec_error(&self) -> Option<&ExecError> {
+            None
+        }
+    }
+    if kind(pool) != DialectKind::Postgres {
+        return; // Only PostgreSQL aborts a block whose closure went on.
+    }
+    add(pool, "hot").await.unwrap();
+    let p = impatient(pool).await;
+    let runs = Arc::new(AtomicU32::new(0));
+    atomic_retry(&p, quick(3), |_tx| {
+        let (p, other, runs) = (p.clone(), pool.clone(), runs.clone());
+        Box::pin(async move {
+            if runs.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = lose(&p, &other).await;
+            }
+            Ok::<_, Forgetful>(())
         })
     })
     .await
@@ -536,6 +720,10 @@ tri_dialect_test! {
         an_open_block_is_never_retried_inside,
         a_swallowed_conflict_is_retried,
         a_deadlock_heals,
+        a_block_ends_with_the_apps_own_error,
+        a_nested_app_error_keeps_the_outer_writes,
+        an_app_error_is_retried_for_its_conflict_only,
+        a_conflict_the_app_error_forgets_is_still_retried,
         a_lease_ends_by_the_database_clock,
         raw_sql_uses_the_same_expression,
     ],

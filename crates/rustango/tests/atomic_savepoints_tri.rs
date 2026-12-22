@@ -182,7 +182,7 @@ async fn inner_rollback_keeps_outer_write(pool: &Pool) {
         .await;
         assert!(inner.is_err());
         put(tx, 3).await?;
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .expect("outer commits");
@@ -210,7 +210,7 @@ async fn on_commit_waits_for_outermost(pool: &Pool) {
                 on_commit(move || {
                     f2.fetch_add(1, Ordering::SeqCst);
                 });
-                Ok(())
+                Ok::<_, ExecError>(())
             })
             .await
         })
@@ -256,7 +256,7 @@ async fn panicking_on_commit_runs_the_rest(pool: &Pool) {
         on_commit(move || {
             f.fetch_add(1, Ordering::SeqCst);
         });
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await;
     assert!(res.is_ok(), "{res:?}");
@@ -285,7 +285,7 @@ async fn cancelled_nested_block_rolls_back(pool: &Pool) {
             .await
             .is_err());
         put(tx, 3).await?;
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .unwrap();
@@ -316,7 +316,7 @@ async fn cancelled_nested_block_last_is_not_committed(pool: &Pool) {
         });
         let _ = tokio::time::timeout(Duration::from_millis(300), slow).await;
         // Nothing touches `tx` again before the commit.
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .unwrap();
@@ -338,7 +338,7 @@ async fn panicking_nested_block_rolls_back(pool: &Pool) {
         });
         assert!(CatchUnwind(Box::pin(boom)).await.is_err());
         put(tx, 3).await?;
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .unwrap();
@@ -357,7 +357,7 @@ async fn guard_held_across_nested_is_an_error(pool: &Pool) {
         );
         drop(guard);
         put(tx, 1).await?;
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .unwrap();
@@ -436,7 +436,7 @@ async fn other_pools_in_try_join_stay_independent(pool: &Pool) {
             2,
             "each fired on its own commit"
         );
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .unwrap();
@@ -453,7 +453,7 @@ async fn same_pool_found_from_inside_another_pool(pool: &Pool) {
             rustango::atomic!(&a2, |sp| { put(sp, 2).await }).await
         })
         .await?;
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .unwrap();
@@ -560,7 +560,7 @@ async fn cancel_while_savepoint_opens(pool: &Pool) {
         poll_once_then_drop(rustango::atomic!(&q, |sp| { put(sp, 2).await })).await;
         put(tx, 1).await?;
         put(tx, 3).await?;
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .expect("the half-opened savepoint is rolled back, not left open");
@@ -584,7 +584,7 @@ async fn cancel_while_savepoint_releases_keeps_hooks(pool: &Pool) {
         // The body finished; drop the block while its RELEASE is pending.
         drop_once_flagged(inner, done).await;
         put(tx, 1).await?;
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .unwrap();
@@ -660,7 +660,7 @@ async fn joined_blocks_on_other_pools_keep_their_own_hooks(pool: &Pool) {
             0,
             "r rolled back: its hook drops"
         );
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .unwrap();
@@ -684,7 +684,7 @@ async fn on_commit_in_the_closures_sync_part_belongs_to_its_block(pool: &Pool) {
         })
         .await;
         assert!(inner.is_err());
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .unwrap();
@@ -830,7 +830,7 @@ async fn join_lock_during_background_settle_is_refused(pool: &Pool) {
             .count();
         assert_eq!(refused, 1, "one branch is refused, none hangs: {a:?} {b:?}");
         put(tx, 1).await?;
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .unwrap();
@@ -1001,7 +1001,7 @@ async fn pool_writes_commit_with_the_block(pool: &Pool) {
         }
         .insert(&q)
         .await?;
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .unwrap();
@@ -1022,7 +1022,7 @@ async fn pool_write_with_the_guard_held_is_refused(pool: &Pool) {
         .await;
         assert!(matches!(r, Err(ExecError::NestedAtomic)), "got {r:?}");
         drop(guard);
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .unwrap();

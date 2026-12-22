@@ -208,11 +208,13 @@ pub(crate) use executor::{in_migration_step, migration_step};
 pub(crate) use executor::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
 // The executor's entry points. `FetcherPool` & co are derive-implemented:
 // prefer `QuerySet<T>: FetcherPool<T>` as a bound.
+#[cfg(any(feature = "tenancy", feature = "jobs-postgres"))]
+pub(crate) use executor::Cancel;
 pub use executor::{
     AtomicOptions, AtomicTx, CounterPool, ExistsPool, ExplainFormat, ExplainOptions, FetcherPool,
     FetcherTx, FlatScalar, Isolation, Page, PoolConn, PoolTx, PooledConn, RawRow, RawRows,
-    RetryOptions, ReusableExecutor, SqlExecutor, TxConn, TxGuard, TxSetting, UpdaterPool,
-    __reverse_fk_key, __rustango_dedupe_by_pk, __rustango_delete_all_or_none,
+    RetryError, RetryOptions, ReusableExecutor, SqlExecutor, TxConn, TxGuard, TxSetting,
+    UpdaterPool, __reverse_fk_key, __rustango_dedupe_by_pk, __rustango_delete_all_or_none,
     __rustango_in_batches, __rustango_require_join, atomic, atomic_retry, atomic_with,
     bulk_insert_pool, bulk_insert_tx, bulk_update_pool, column_takes, count_rows_pool, count_tx,
     delete_pool, delete_tx, explain_pool, fetch_aggregate_dict, fetch_aggregate_pool,

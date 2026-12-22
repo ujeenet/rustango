@@ -471,7 +471,7 @@ async fn dispatch_joins_request_block<DB: TenantDb>(tt: &TwoTenants<DB>, _row: R
     rustango::sql::atomic(tenant.pool(), move |_tx| {
         Box::pin(async move {
             q.dispatch(&mark("kept")).await.expect("dispatch");
-            Ok(())
+            Ok::<_, ExecError>(())
         })
     })
     .await

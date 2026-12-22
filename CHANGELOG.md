@@ -8,15 +8,18 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Breaking changes
 
+- `atomic`, `atomic_with` and `atomic_retry` end with the app's own error, any `E: From<ExecError>`. A call that names no error (`Ok(())` inside, `.await?` outside) needs `Ok::<_, ExecError>(())`. See UPGRADING.md.
 - A negative `limit` or `offset` fails with the new `QueryError::NegativeSlice` when the query is built, on every database. SQLite read a negative limit as "no limit" and returned every row; the others failed at run time.
 
 ### Added
 
+- `RetryError`: shows `atomic_retry` the database error inside an app error. Only a conflict there runs the block again; an error of your own never does.
 - Aggregates take the field name too: `sum("author")` for a field stored in `author_id`.
 
 ### Fixed
 
 - A misspelled column in any aggregate (`sum`, `avg`, `count`, `min`, `max` and the rest) fails with `QueryError::UnknownField` when the query is built, grouped or not, and in `having`. `annotate_sum` and its siblings check a many-to-many target too.
+- Switching a tenant to a derived login reports an aborted transaction as itself, not as "changed meanwhile".
 
 ## [0.98.0] — 2026-12-21
 
