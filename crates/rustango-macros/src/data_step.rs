@@ -3,7 +3,7 @@
 //! engine v2 `data_rust` ops, keyed `(app, id)`, with its source for the
 //! code hash.
 
-use proc_macro2::{Delimiter, TokenStream as TokenStream2, TokenTree};
+use proc_macro2::{Delimiter, Punct, Spacing, TokenStream as TokenStream2, TokenTree};
 use quote::quote;
 use syn::parse::Parser as _;
 
@@ -98,7 +98,8 @@ pub(crate) fn expand(args: TokenStream2, item: TokenStream2) -> syn::Result<Toke
 
 /// `tokens` in a form of our own, one token per line, so no compiler or
 /// layout moves it. Whitespace, comments, doc comments and trailing commas
-/// leave no trace. Frozen: a change here makes every applied step look changed.
+/// leave no trace; braces a formatter adds or removes do. Frozen: a change
+/// here makes every applied step look changed.
 fn fixed_form(tokens: TokenStream2) -> String {
     let mut out = String::new();
     write_tokens(&visible(tokens), &mut out);
@@ -129,10 +130,11 @@ fn write_tokens(tokens: &[TokenTree], out: &mut String) {
         }
         match t {
             TokenTree::Ident(x) => out.push_str(&format!("i:{x}\n")),
-            // No spacing: `>>` and `> >` are one text in different layouts.
             TokenTree::Punct(p) => {
-                let trailing = p.as_char() == ',' && is_punct(tokens.get(i + 1), '>');
-                if !trailing {
+                if let Some(op) = glued(p, tokens.get(i + 1)) {
+                    out.push_str(&format!("p:{op}\n"));
+                    i += 1;
+                } else if !spare_comma(tokens, i) {
                     out.push_str(&format!("p:{}\n", p.as_char()));
                 }
             }
@@ -149,8 +151,7 @@ fn write_tokens(tokens: &[TokenTree], out: &mut String) {
                     Delimiter::None => ("", ""),
                 };
                 let mut inner = visible(g.stream());
-                let before = i.checked_sub(1).map(|b| &tokens[b]);
-                if is_punct(inner.last(), ',') && !one_tuple(g.delimiter(), &inner, before) {
+                if is_punct(inner.last(), ',') && !one_tuple(g.delimiter(), &inner, &tokens[..i]) {
                     inner.pop();
                 }
                 out.push_str(&format!("{open}\n"));
@@ -160,6 +161,48 @@ fn write_tokens(tokens: &[TokenTree], out: &mut String) {
         }
         i += 1;
     }
+}
+
+/// The operators whose halves also mean something apart: `a && b` and
+/// `a & &b`, `a || b` and `a | |b| c`, `a << b` and `a < <b>::C`. No other
+/// pair does (`> =` is no code), and `>>` closes generics as `> >` does.
+fn glued(p: &Punct, next: Option<&TokenTree>) -> Option<&'static str> {
+    let Some(TokenTree::Punct(n)) = next else {
+        return None;
+    };
+    if p.spacing() != Spacing::Joint || n.as_char() != p.as_char() {
+        return None;
+    }
+    match p.as_char() {
+        '&' => Some("&&"),
+        '|' => Some("||"),
+        '<' => Some("<<"),
+        _ => None,
+    }
+}
+
+/// Whether the comma at `i` ends a list no delimiter closes: generics
+/// (`, >`), a `where` clause (before `{` or `;`), or a `=> { .. }` match arm.
+fn spare_comma(tokens: &[TokenTree], i: usize) -> bool {
+    let brace = |t: Option<&TokenTree>| matches!(t, Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace);
+    if !is_punct(tokens.get(i), ',') {
+        return false;
+    }
+    let next = tokens.get(i + 1);
+    if is_punct(next, '>') {
+        return true;
+    }
+    if brace(next) || is_punct(next, ';') {
+        return tokens[..i]
+            .iter()
+            .rev()
+            .take_while(|t| !brace(Some(t)) && !is_punct(Some(t), ';'))
+            .any(|t| matches!(t, TokenTree::Ident(w) if w == "where"));
+    }
+    i >= 3
+        && brace(tokens.get(i - 1))
+        && is_punct(tokens.get(i - 2), '>')
+        && is_punct(tokens.get(i - 3), '=')
 }
 
 fn is_punct(t: Option<&TokenTree>, c: char) -> bool {
@@ -182,27 +225,82 @@ fn doc_attribute(tokens: &[TokenTree]) -> Option<usize> {
 }
 
 /// Whether `(x,)` may be a one-element tuple, where the comma counts: no
-/// call or parameter list stands before it. In doubt it counts.
-fn one_tuple(delimiter: Delimiter, inner: &[TokenTree], before: Option<&TokenTree>) -> bool {
-    const KEYWORDS: [&str; 20] = [
-        "as", "break", "const", "dyn", "else", "for", "if", "impl", "in", "let", "match", "move",
-        "mut", "ref", "return", "static", "where", "while", "yield", "box",
-    ];
-    if delimiter != Delimiter::Parenthesis
-        || (0..inner.len())
-            .filter(|i| is_punct(inner.get(*i), ','))
-            .count()
-            != 1
-    {
-        return false;
-    }
-    let call = match before {
-        Some(TokenTree::Ident(i)) => !KEYWORDS.contains(&i.to_string().as_str()),
-        Some(TokenTree::Group(g)) => g.delimiter() != Delimiter::Brace,
-        Some(TokenTree::Punct(p)) => p.as_char() == '!',
-        _ => false,
+/// call or parameter list stands `before` it. In doubt it counts.
+fn one_tuple(delimiter: Delimiter, inner: &[TokenTree], before: &[TokenTree]) -> bool {
+    delimiter == Delimiter::Parenthesis && !takes_arguments(before) && !two_elements(inner)
+}
+
+/// Whether a comma before the last one surely separates elements: not one
+/// that may stand in generics (`(Map<A, B>,)`) or closure parameters.
+fn two_elements(inner: &[TokenTree]) -> bool {
+    let between = |i: usize, open: char, close: char| {
+        inner[..i].iter().any(|t| is_punct(Some(t), open))
+            && inner[i..].iter().any(|t| is_punct(Some(t), close))
     };
-    !call
+    (0..inner.len().saturating_sub(1))
+        .any(|i| is_punct(inner.get(i), ',') && !between(i, '<', '>') && !between(i, '|', '|'))
+}
+
+/// Whether a `(` after `before` opens arguments or parameters: after a name,
+/// a macro's `!`, a call or index, `?`, or the generics of one of them.
+fn takes_arguments(before: &[TokenTree]) -> bool {
+    const KEYWORDS: [&str; 22] = [
+        "as", "async", "break", "const", "dyn", "else", "for", "if", "impl", "in", "let", "match",
+        "move", "mut", "ref", "return", "static", "unsafe", "where", "while", "yield", "box",
+    ];
+    let Some((last, rest)) = before.split_last() else {
+        return false;
+    };
+    // `&'a (T,)`: a lifetime is no name.
+    let name = |t: &TokenTree, rest: &[TokenTree]| {
+        matches!(t, TokenTree::Ident(i) if !KEYWORDS.contains(&i.to_string().as_str()))
+            && !is_punct(rest.last(), '\'')
+    };
+    match last {
+        TokenTree::Ident(_) => name(last, rest),
+        TokenTree::Group(g) => g.delimiter() != Delimiter::Brace,
+        TokenTree::Punct(p) if p.as_char() == '?' => true,
+        TokenTree::Punct(p) if p.as_char() == '!' => rest
+            .split_last()
+            .is_some_and(|(macro_name, rest)| name(macro_name, rest)),
+        TokenTree::Punct(p) if p.as_char() == '>' => {
+            let Some(open) = generics_open(before) else {
+                return false;
+            };
+            let head = &before[..open];
+            // `f::<T>(..)`, `fn f<T>(..)`, `struct S<T>(..)`; else `a < b > (c,)`.
+            let turbofish = is_punct(head.last(), ':');
+            let defined = head.len() >= 2
+                && matches!(&head[head.len() - 2], TokenTree::Ident(k) if k == "fn" || k == "struct");
+            turbofish || defined
+        }
+        _ => false,
+    }
+}
+
+/// Where the `<` is that the `>` at the end of `tokens` closes.
+fn generics_open(tokens: &[TokenTree]) -> Option<usize> {
+    let mut depth = 0;
+    for i in (0..tokens.len()).rev() {
+        // The `>` of `->` and `=>` closes nothing.
+        let arrow = i > 0
+            && matches!(&tokens[i - 1], TokenTree::Punct(p)
+                if matches!(p.as_char(), '-' | '=') && p.spacing() == Spacing::Joint);
+        if is_punct(tokens.get(i), '>') {
+            if arrow && depth == 0 {
+                return None;
+            }
+            depth += usize::from(!arrow);
+        } else if is_punct(tokens.get(i), '<') {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        } else if is_punct(tokens.get(i), ';') {
+            return None;
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -265,8 +363,83 @@ mod tests {
             ("{ a }", "( a )"),
             ("#[cfg(x)] a", "a"),
             ("\"a\\ni:b\"", "\"a\" b"),
+            ("(Map<A, B>,)", "(Map<A, B>)"),
+            ("(|a, b| a,)", "(|a, b| a)"),
+            ("a && b", "a & &b"),
+            ("a || b | c", "a | |b| c"),
+            ("a << b > ::c", "a < <b>::c"),
+            ("a > (b,)", "a > (b)"),
+            ("f::<A>(x) && c > (d,)", "f::<A>(x) && c > (d)"),
+            ("fn f() -> (A,) {}", "fn f() -> (A) {}"),
+            ("x => (a,), y => b", "x => (a), y => b"),
+            ("&'a (T,)", "&'a (T)"),
+            ("m![a, { b }]", "m![a { b }]"),
+            ("x => { a }", "x => a"),
         ] {
             assert_ne!(form(a), form(b), "{a} | {b}");
+        }
+    }
+
+    /// Frozen: what a formatter does to long calls, generics and clauses.
+    #[test]
+    fn golden_trailing_commas() {
+        let line = |form: &str| -> String { form.split(' ').map(|t| format!("{t}\n")).collect() };
+        for (one_line, multi_line, want) in [
+            (
+                "f::<T>(a)",
+                "f::<\n T,\n>(\n a,\n)",
+                "i:f p:: p:: p:< i:T p:> ( i:a )",
+            ),
+            (
+                "f::<Vec<fn() -> T>>(a)",
+                "f::<Vec<fn() -> T> >(a,)",
+                "i:f p:: p:: p:< i:Vec p:< i:fn ( ) p:- p:> i:T p:> p:> ( i:a )",
+            ),
+            (
+                "fn up<'a>(x: A) where A: B {}",
+                "fn up<'a,>(\n x: A,\n)\nwhere\n A: B,\n{\n}",
+                "i:fn i:up p:< p:' i:a p:> ( i:x p:: i:A ) i:where i:A p:: i:B { }",
+            ),
+            (
+                "struct S<T>(T) where T: B;",
+                "struct S<T>(T,) where T: B,;",
+                "i:struct i:S p:< i:T p:> ( i:T ) i:where i:T p:: i:B p:;",
+            ),
+            (
+                "a()?(b) + c.await(d)",
+                "a()?(b,) + c.await(d,)",
+                "i:a ( ) p:? ( i:b ) p:+ i:c p:. i:await ( i:d )",
+            ),
+            (
+                "match a { b => { c } _ => d }",
+                "match a { b => { c }, _ => d, }",
+                "i:match i:a { i:b p:= p:> { i:c } i:_ p:= p:> i:d }",
+            ),
+            ("(a, b)", "(a, b,)", "( i:a p:, i:b )"),
+            (
+                "vec![(a,), b]",
+                "vec![(a,), b,]",
+                "i:vec p:! [ ( i:a p:, ) p:, i:b ]",
+            ),
+        ] {
+            assert_eq!(form(one_line), line(want), "{one_line}");
+            assert_eq!(form(multi_line), line(want), "{multi_line}");
+        }
+    }
+
+    /// Frozen: `&&`, `||` and `<<` are one token; `>>` is two.
+    #[test]
+    fn golden_operators() {
+        for (src, want) in [
+            ("a && b", "i:a p:&& i:b"),
+            ("a & &b", "i:a p:& p:& i:b"),
+            ("a && &b", "i:a p:&& p:& i:b"),
+            ("a || b", "i:a p:|| i:b"),
+            ("a << b >> c", "i:a p:<< i:b p:> p:> i:c"),
+            ("a >= b", "i:a p:> p:= i:b"),
+        ] {
+            let want: String = want.split(' ').map(|t| format!("{t}\n")).collect();
+            assert_eq!(form(src), want, "{src}");
         }
     }
 
