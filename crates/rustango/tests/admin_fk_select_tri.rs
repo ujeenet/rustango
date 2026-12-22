@@ -149,9 +149,43 @@ pub struct Own {
     pub fixed_id: Option<i64>,
 }
 
+/// Its key and its name are both secrets.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "fks_vault", display = "api_key")]
+#[allow(dead_code)]
+pub struct Vault {
+    #[rustango(primary_key, max_length = 16)]
+    pub token: String,
+    #[rustango(max_length = 32)]
+    pub api_key: String,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "fks_loan",
+    admin(list_display = "id, vault_id", list_filter = "vault_id")
+)]
+#[allow(dead_code)]
+pub struct Loan {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 16, fk = "fks_vault", on = "token")]
+    pub vault_id: String,
+    #[rustango(fk = "fks_label", on = "id")]
+    pub label_id: i64,
+}
+
+rustango::register_admin_inline!(
+    parent = "fks_label",
+    child = "fks_loan",
+    fk = "label_id",
+    fields = &["vault_id"],
+    extra = 0,
+);
+
 async fn setup(pool: &Pool) {
     use rustango::testkit::matrix::{drop_table, fresh_table};
-    for t in ["fks_own", "fks_step", "fks_task"] {
+    for t in ["fks_own", "fks_step", "fks_task", "fks_loan"] {
         drop_table(pool, t).await;
     }
     fresh_table::<Team>(pool).await;
@@ -161,6 +195,8 @@ async fn setup(pool: &Pool) {
     fresh_table::<Task>(pool).await;
     fresh_table::<Step>(pool).await;
     fresh_table::<Own>(pool).await;
+    fresh_table::<Vault>(pool).await;
+    fresh_table::<Loan>(pool).await;
 }
 
 fn admin(pool: &Pool) -> rustango::admin::Builder {
@@ -567,6 +603,53 @@ async fn a_secret_never_labels_a_row(pool: &Pool) {
     }
 }
 
+/// A key that is a secret itself is no label: the pages a user reads say
+/// only that it is set. Links and forms carry the value, as they must.
+async fn a_secret_key_is_never_shown_as_text(pool: &Pool) {
+    let text = |body: &str| -> String {
+        body.split('<')
+            .filter_map(|s| s.split_once('>').map(|(_, t)| t))
+            .collect()
+    };
+    let token = "live-tok-7f3a";
+    Vault {
+        token: token.into(),
+        api_key: "s3cret".into(),
+    }
+    .insert(pool)
+    .await
+    .expect("insert vault");
+    let label_id = label(pool, "open").await;
+    let mut l = Loan {
+        id: Auto::default(),
+        vault_id: token.into(),
+        label_id,
+    };
+    l.insert(pool).await.expect("insert loan");
+    let id = *l.id.get().expect("pk");
+    for uri in [
+        "/fks_loan".to_owned(),
+        format!("/fks_loan?vault_id={token}"),
+        format!("/fks_loan/{id}"),
+        format!("/fks_label/{label_id}"),
+    ] {
+        let shown = text(&page(pool, &uri).await);
+        assert!(!shown.contains(token), "{uri}: {shown}");
+        assert!(!shown.contains("s3cret"), "{uri}: {shown}");
+    }
+    let list = page(pool, "/fks_loan").await;
+    assert!(
+        list.contains(r#"data-label="Vault ID"><em>set</em></td>"#),
+        "{list}"
+    );
+    for uri in [
+        "/fks_vault/__autocomplete?q=",
+        "/fks_vault/__autocomplete?q=&from=fks_loan.vault_id",
+    ] {
+        assert_eq!(page(pool, uri).await, r#"{"results":[]}"#, "{uri}");
+    }
+}
+
 /// An FK stores the column it names, and a UUID key matches its own option
 /// however the backend keeps it.
 async fn text_and_uuid_keys_are_selected(pool: &Pool) {
@@ -701,6 +784,7 @@ tri_dialect_test! {
         each_target_is_read_once_per_form,
         no_view_permission_no_list,
         a_secret_never_labels_a_row,
+        a_secret_key_is_never_shown_as_text,
         text_and_uuid_keys_are_selected,
         equal_and_empty_names_show_the_key,
         inline_rows_have_the_select,

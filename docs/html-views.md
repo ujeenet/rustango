@@ -176,9 +176,10 @@ POST with an `action` field and the selected pks: `delete_selected` is built in,
 `.action(...)` adds your own, and `.with_delete_confirmation(true)` shows a
 confirm page first. `.with_fk_display(true)` adds a `<column>_display` value for
 each foreign key, at one extra query per FK column per page. If the target's `display`
-field is a secret, the value is the target's primary key. A foreign key whose own column
-has a secret's name, like `token`, is left out of the rows, so it has no
-`_display` either. Name it in `.fields(...)` to get both.
+field is a secret, the value is the target's primary key. If the key is a secret too,
+like the token of a session, the value is the word `set`, never the key. A foreign
+key whose own column has a secret's name, like `token`, is left out of the rows, so
+it has no `_display` either. Name it in `.fields(...)` to get both.
 
 **`?ordering=` is the exception.** A `ListView`'s allowlist starts *empty*, so
 the parameter is ignored until you name the sortable columns yourself:

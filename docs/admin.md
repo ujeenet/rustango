@@ -471,7 +471,8 @@ Three more registration macros hook into a model's admin pages:
 - **Secret fields** — a field with the `password` widget
   (`formfield_overrides = "x: password"`) never shows its value and is never
   searched, filtered or faceted. Nothing else marks a secret: give `token` / `api_key` fields that
-  widget too.
+  widget too. A foreign key that stores such a secret shows as `set` too, in lists,
+  detail pages, inlines and filters. Links and edit forms still carry the value.
 
 For coarser, codename-based access control, `Builder::with_user_perms([...])`
 gates each table on `{table}.view` / `.add` / `.change` / `.delete`: missing

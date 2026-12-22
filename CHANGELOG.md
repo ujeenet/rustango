@@ -62,7 +62,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
-- The admin never names a row by a secret `display` field in lists, facets and suggestions: it shows the primary key. `with_fk_display(true)` on template views does the same in `<column>_display`.
+- The admin never names a row by a secret `display` field in lists, facets and suggestions: it shows the primary key. `with_fk_display(true)` on template views does the same in `<column>_display`. If the key is a secret too, both show `set`.
 - The docs no longer say that an OpenTelemetry layer joins an incoming trace from the request span's fields. It does not; `rustango-telemetry` reads the header itself.
 - A misspelled column in any aggregate (`sum`, `avg`, `count`, `min`, `max` and the rest) fails with `QueryError::UnknownField` when the query is built, grouped or not, and so does a plain or joined column in `having`. `annotate_sum` and its siblings check a many-to-many target too.
 - `union`, `union_all`, `intersection` and `difference` no longer panic on a branch that does not compile: the combined query returns the branch's error.

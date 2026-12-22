@@ -11,6 +11,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use rustango::core::{Filter, Op, SqlValue};
 use rustango::sql::{Auto, ForeignKey, Pool};
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
+use rustango::testkit::assertions::QueryCounter;
 use rustango::{tri_dialect_test, Model};
 use serde_json::Value;
 use tera::Tera;
@@ -185,6 +186,8 @@ pub struct Deposit {
     pub id: Auto<i64>,
     #[rustango(max_length = 16)]
     pub vault: ForeignKey<Vault, String>,
+    #[rustango(max_length = 16, related_name = "+")]
+    pub spare: Option<ForeignKey<Vault, String>>,
 }
 
 /// A field stored under another column name.
@@ -252,7 +255,7 @@ fn app(pool: &Pool) -> axum::Router {
         ),
         (
             "deposits.html",
-            "{% for r in object_list %}{{ r.vault_display }};{% endfor %}",
+            r#"{% for r in object_list %}{{ r.vault_display }},{{ r.spare_display | default(value="-") }};{% endfor %}"#,
         ),
     ])
     .unwrap();
@@ -634,11 +637,11 @@ async fn a_secret_never_becomes_an_fk_display(pool: &Pool) {
     assert_eq!(body, format!("{token},{door};"));
 }
 
-/// With no field left to name the row, the page still renders: the display
-/// is the value the row stores anyway.
+/// With no field left to name the row, the page still renders, but the
+/// display is a fixed text, not the key, and costs no query.
 async fn an_fk_to_a_secret_key_still_has_a_display(pool: &Pool) {
     Vault {
-        token: "main".into(),
+        token: "live-tok-7f3a".into(),
         api_key: "s3cret".into(),
     }
     .insert(pool)
@@ -646,11 +649,19 @@ async fn an_fk_to_a_secret_key_still_has_a_display(pool: &Pool) {
     .expect("seed vault");
     let mut d = Deposit {
         id: Auto::default(),
-        vault: ForeignKey::new("main".to_owned()),
+        vault: ForeignKey::new("live-tok-7f3a".to_owned()),
+        spare: None,
     };
     d.insert(pool).await.expect("seed deposit");
-    let (_, body) = send(&app(pool), Method::GET, "/deposits", "").await;
-    assert_eq!(body, "main;");
+    let (body, queries) = QueryCounter::scope(async {
+        let (status, body) = send(&app(pool), Method::GET, "/deposits", "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        (body, QueryCounter::current())
+    })
+    .await;
+    assert!(!body.contains("live-tok-7f3a"), "{body}");
+    assert_eq!(body, "set,-;");
+    assert_eq!(queries, 2, "the rows and their count");
 }
 
 /// A queryset scope narrows every template view.
