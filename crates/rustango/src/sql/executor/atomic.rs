@@ -1427,8 +1427,13 @@ pub trait RetryError: From<ExecError> {
     /// The database error this one carries; `None` is never retried.
     fn exec_error(&self) -> Option<&ExecError>;
 
-    /// Whether another try can win. Write it yourself only for an error that
-    /// can also hold a conflict without an [`ExecError`], as a bare driver error.
+    /// Whether another try can win. The default asks [`Self::exec_error`],
+    /// and is right when every database error you hold is an [`ExecError`].
+    ///
+    /// Override it when a variant holds a database error in another type, for
+    /// which `exec_error` answers `None`: a bare `sqlx::Error`, or an error
+    /// that wraps one, such as `TenancyError`. Without it that deadlock is
+    /// not retried. For an error with this trait, call its `is_transient`.
     fn is_transient(&self) -> bool {
         self.exec_error().is_some_and(ExecError::is_transient)
     }

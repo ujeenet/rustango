@@ -149,6 +149,48 @@ impl RetryError for PayError {
     }
 }
 
+/// The page's error that wraps a framework error: a bare driver error inside
+/// it is no `ExecError`, so only `is_transient` can tell.
+#[cfg(feature = "tenancy")]
+#[test]
+fn a_wrapped_framework_error_answers_is_transient() {
+    use rustango::tenancy::TenancyError;
+
+    enum SignupError {
+        NameTaken,
+        Tenant(TenancyError),
+    }
+
+    impl From<ExecError> for SignupError {
+        fn from(e: ExecError) -> Self {
+            Self::Tenant(e.into())
+        }
+    }
+
+    impl RetryError for SignupError {
+        fn exec_error(&self) -> Option<&ExecError> {
+            match self {
+                Self::Tenant(e) => e.exec_error(),
+                Self::NameTaken => None,
+            }
+        }
+
+        fn is_transient(&self) -> bool {
+            match self {
+                Self::Tenant(e) => e.is_transient(),
+                Self::NameTaken => false,
+            }
+        }
+    }
+
+    let busy = || rustango::sql::sqlx::Error::PoolTimedOut;
+    let wrapped = SignupError::from(ExecError::Driver(busy()));
+    assert!(wrapped.exec_error().is_some() && wrapped.is_transient());
+    let bare = SignupError::Tenant(TenancyError::Driver(busy()));
+    assert!(bare.exec_error().is_none() && bare.is_transient());
+    assert!(!SignupError::NameTaken.is_transient());
+}
+
 async fn withdraw(pool: &Pool, id: i64, amount: i64) -> Result<(), PayError> {
     let p = pool.clone();
     atomic(pool, move |_tx| {

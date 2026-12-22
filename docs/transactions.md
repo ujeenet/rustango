@@ -350,8 +350,45 @@ impl RetryError for PayError {
 ```
 
 `ExecError` has it already, and so do the framework's errors that hold one,
-such as `TenancyError` and `MigrateError`. If your enum wraps one of those, ask
-it in `exec_error` and in `is_transient`: `Self::Tenant(e) => e.is_transient()`.
+such as `TenancyError` and `MigrateError`.
+
+The trait has a second method, `is_transient`: "can another try win?". You get
+it for free. It looks at what `exec_error` returned, so with `PayError` you
+write nothing more. Write it yourself in one case: a variant holds a database
+error that is **not** an `ExecError`. That is a bare `sqlx::Error`, or a
+framework error such as `TenancyError`, which can hold one inside. Hand the
+question on in both methods:
+
+```rust
+use rustango::tenancy::TenancyError;
+
+enum SignupError {
+    NameTaken,
+    Tenant(TenancyError),
+}
+
+impl From<ExecError> for SignupError {
+    fn from(e: ExecError) -> Self {
+        Self::Tenant(e.into())
+    }
+}
+
+impl RetryError for SignupError {
+    fn exec_error(&self) -> Option<&ExecError> {
+        match self {
+            Self::Tenant(e) => e.exec_error(),
+            Self::NameTaken => None,
+        }
+    }
+
+    fn is_transient(&self) -> bool {
+        match self {
+            Self::Tenant(e) => e.is_transient(),
+            Self::NameTaken => false,
+        }
+    }
+}
+```
 
 `Box<dyn std::error::Error + Send + Sync>` does not have it. A box can hide the
 database error, and then a deadlock would not be retried and nobody would tell
