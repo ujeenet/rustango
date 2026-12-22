@@ -17,6 +17,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - ViewSet throttles count in the app's shared cache when there is one, so all servers share one limit. Without a shared cache each process counts alone, as before, and boot says so.
 - An app without `manage` that runs single sign-on on the central host may use plain cookies on the `test` tier too, not only on `dev`.
 
+### Security
+
+- The sign-in hand-off value is now hidden in logs.
+
 ### Added
 
 - `[tenancy]` settings `max_cached_database_pools`, `database_pool_max_connections`, `max_cached_scoped_pools` and `scoped_pool_max_connections` size the tenant pools without a new build. Unset keeps the defaults, `0` stops the start, and a number set in code wins. New projects have them in `config/default.toml`, commented out.

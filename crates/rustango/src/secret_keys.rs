@@ -127,6 +127,8 @@ pub(crate) struct SecretNames {
     runs: Vec<Box<[Box<str>]>>,
     /// Lowercase alphanumeric forms also matched inside a joined key.
     joined: Vec<Box<str>>,
+    /// Names that match only the whole key.
+    exact: &'static [&'static str],
 }
 
 #[cfg(any(feature = "mcp", feature = "_http_layers"))]
@@ -153,9 +155,19 @@ impl SecretNames {
         out
     }
 
+    /// Also match a key that is exactly one of `names`.
+    #[cfg(feature = "_http_layers")]
+    pub(crate) fn with_exact(mut self, names: &'static [&'static str]) -> Self {
+        self.exact = names;
+        self
+    }
+
     /// `true` when a run of `key`'s words is a name, or the key joined
     /// up contains a long name. Errs toward hiding: `token_count` matches.
     pub(crate) fn matches(&self, key: &str) -> bool {
+        if self.exact.contains(&key) {
+            return true;
+        }
         let lower = key.to_lowercase();
         // Lowering keeps ASCII byte offsets, so split the original and
         // keep its case breaks; other text is split lowered.

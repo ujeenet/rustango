@@ -534,6 +534,10 @@ pub(crate) fn default_redact_params() -> Vec<String> {
 /// signed-URL and SSO callback params the framework itself sends.
 const ALWAYS_REDACTED: &[&str] = &["signature", "code"];
 
+/// The same for a name too short to match as a word of a longer one: `t`
+/// carries the central sign-in's sealed hand-off.
+const ALWAYS_REDACTED_EXACT: &[&str] = &["t"];
+
 /// The configured list plus the credential words and [`ALWAYS_REDACTED`], split once per layer.
 pub(crate) fn query_names(redact_keys: &[String]) -> crate::secret_keys::SecretNames {
     crate::secret_keys::SecretNames::new(
@@ -543,6 +547,7 @@ pub(crate) fn query_names(redact_keys: &[String]) -> crate::secret_keys::SecretN
             .copied()
             .chain(redact_keys.iter().map(String::as_str)),
     )
+    .with_exact(ALWAYS_REDACTED_EXACT)
 }
 
 /// Replace the values of redacted params with `[redacted]` in a raw
@@ -780,6 +785,20 @@ mod tests {
         assert_eq!(
             r,
             "token=[redacted]&signature=[redacted]&code=[redacted]&page=2"
+        );
+    }
+
+    /// The sign-in hand-off's `t` is hidden with any list; a name that only
+    /// has the letter in it is not.
+    #[test]
+    fn only_a_param_named_t_is_the_hand_off() {
+        let r = redact_query_list(
+            "t=v&%74=v&t_id=1&t1=2&at=3&is-t=4&isT=5&T=6",
+            &["only_this".to_owned()],
+        );
+        assert_eq!(
+            r,
+            "t=[redacted]&%74=[redacted]&t_id=1&t1=2&at=3&is-t=4&isT=5&T=6"
         );
     }
 
