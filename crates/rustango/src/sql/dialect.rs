@@ -1105,6 +1105,14 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
+    /// One nullable number, binding `(table, column)`: the last id the own
+    /// schema's table gave out for that generated column. `None` where an id
+    /// written by hand moves the generator itself.
+    #[doc(hidden)]
+    fn last_generated_id_sql(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Turns this session's foreign key checks off, for a drop of databases
     /// whose tables point at each other. `None` where a drop needs no such step.
     #[doc(hidden)]

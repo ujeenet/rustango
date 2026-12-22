@@ -215,6 +215,18 @@ pub struct CompositeFkSnapshot {
     pub on: Vec<String>,
 }
 
+/// A MySQL text type a model's field cannot name.
+#[cfg(feature = "jobs-postgres")]
+#[derive(Clone, Copy)]
+pub(crate) enum MySqlText {
+    /// `VARCHAR(n)` in the table's own collation.
+    Chars(u32),
+    /// `VARCHAR(n)` that compares byte for byte.
+    Bytes(u32),
+    /// `TEXT`, up to 65,535 bytes.
+    Text,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[non_exhaustive]
 pub struct FieldSnapshot {
@@ -530,6 +542,41 @@ impl SchemaSnapshot {
             .flat_map(|t| &mut t.fields)
         {
             f.case_sensitive |= columns.contains(&f.column.as_str());
+        }
+        self
+    }
+
+    /// Keep `model`, a bootstrap table older than its model, as releases
+    /// before it made the table on `d`: its columns in the model's order, and
+    /// on MySQL the text types `texts` and the clock those defaults use.
+    #[cfg(feature = "jobs-postgres")]
+    #[must_use]
+    pub(crate) fn as_first_made(
+        mut self,
+        d: &dyn crate::sql::Dialect,
+        model: &ModelSchema,
+        texts: &[(&str, MySqlText)],
+    ) -> Self {
+        let Some(table) = self.tables.iter_mut().find(|t| t.name == model.table) else {
+            return self;
+        };
+        table
+            .fields
+            .sort_by_key(|f| model.fields.iter().position(|m| m.column == f.column));
+        if d.kind() == crate::sql::DialectKind::Mysql {
+            for f in &mut table.fields {
+                match texts.iter().find(|(c, _)| *c == f.column).map(|t| t.1) {
+                    Some(MySqlText::Chars(n)) => f.max_length = Some(n),
+                    Some(MySqlText::Bytes(n)) => {
+                        f.ty = format!("varchar({n}) character set utf8mb4 collate utf8mb4_bin");
+                    }
+                    Some(MySqlText::Text) => f.ty = "text".to_owned(),
+                    None => {}
+                }
+                if f.default.as_deref() == Some("now()") {
+                    f.default = Some("CURRENT_TIMESTAMP(6)".to_owned());
+                }
+            }
         }
         self
     }

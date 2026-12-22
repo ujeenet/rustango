@@ -47,9 +47,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `decommission` records a purge as a run, as the command and the console do.
 - A login a purge or a storage move cannot drop is turned off, so its old password no longer works. One that owns a database or data stays on, because another app may use it. `LoginError::Kept` says which.
 - A purge or password change refused because another one runs says when that one was last seen and when to try again.
+- The job queue builds its tables and statements with the ORM. Tables, columns, indexes, locks and round trips stay as they were, so there is nothing to migrate, and workers of 0.98.0 and 0.99.0 can share a database.
 
 ### Fixed
 
+- A worker keeps its hold on a job while it writes how the job ended. Before, a write that waited longer than `reclaim_stuck_after` for a locked table let a second worker run the job again.
 - The admin never names a row by a secret `display` field in lists, facets and suggestions: it shows the primary key. `with_fk_display(true)` on template views does the same in `<column>_display`.
 - The docs no longer say that an OpenTelemetry layer joins an incoming trace from the request span's fields. It does not; `rustango-telemetry` reads the header itself.
 - A misspelled column in any aggregate (`sum`, `avg`, `count`, `min`, `max` and the rest) fails with `QueryError::UnknownField` when the query is built, grouped or not, and so does a plain or joined column in `having`. `annotate_sum` and its siblings check a many-to-many target too.

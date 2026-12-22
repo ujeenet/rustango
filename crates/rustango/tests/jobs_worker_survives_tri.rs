@@ -2457,9 +2457,7 @@ async fn a_job_id_tells_where_its_job_stands(pool: &Pool) {
 /// reclaim: its attempts are spent.
 async fn a_fatal_job_that_cannot_be_kept_does_not_run_again(pool: &Pool) {
     let tok = token(pool, "fatal_unkept");
-    let q = queue(pool, 1, Duration::from_millis(10))
-        .await
-        .reclaim_stuck_after(Duration::from_millis(50));
+    let q = queue(pool, 1, Duration::from_millis(10)).await;
     q.dispatch(&FailFirst {
         token: tok.clone(),
         first_ms: 0,
@@ -2468,8 +2466,18 @@ async fn a_fatal_job_that_cannot_be_kept_does_not_run_again(pool: &Pool) {
     .unwrap();
     rustango::testkit::matrix::drop_table(pool, "rustango_jobs_failed").await;
     q.start().await;
-    wait_for("the first run", || counts(&tok).0 >= 1).await;
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    // No reclaim yet: a slow runner may take its time to spend the attempts.
+    let spent = i32::try_from(FailFirst::MAX_ATTEMPTS).unwrap();
+    wait_row(pool, (spent, true)).await;
+    q.shutdown().await;
+    let q = q.reclaim_stuck_after(Duration::from_millis(50));
+    q.start().await;
+    // A reclaim freed it and it was claimed again, each claim an attempt.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while the_row(pool).await.0 <= spent {
+        assert!(Instant::now() < deadline, "no reclaim took the job");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     q.shutdown().await;
     assert_eq!(counts(&tok).0, 1, "a reclaim ran the fatal job again");
     assert_eq!(job_rows(pool).await, 1, "the dead job vanished");

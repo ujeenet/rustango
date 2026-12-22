@@ -1245,6 +1245,21 @@ impl AtomicOptions {
         self
     }
 
+    /// PG: a read-only transaction whose statements each stop after `limit`.
+    /// MySQL and MariaDB take the limit in the query, `run_time_limit`.
+    #[cfg(all(feature = "admin", feature = "jobs-postgres"))]
+    pub(crate) fn read_only_within(mut self, limit: Duration) -> Self {
+        let set = |name: &str, value: String| TxSetting {
+            name: name.to_owned(),
+            value,
+        };
+        self.settings.extend([
+            set("transaction_read_only", "on".to_owned()),
+            set("statement_timeout", limit.as_millis().to_string()),
+        ]);
+        self
+    }
+
     /// SQLite: begin with a plain `BEGIN`, so a block that only reads takes
     /// no write lock. Its first write after a read then fails at once with
     /// `SQLITE_BUSY` if another connection wrote meanwhile. No effect on PG
@@ -1511,7 +1526,7 @@ where
 
 /// Begin the outermost block's transaction as `opts` say. Without a level or
 /// settings it sends what it always did.
-async fn begin_block(
+pub(super) async fn begin_block(
     pool: &Pool,
     opts: &AtomicOptions,
     immediate: bool,

@@ -109,7 +109,7 @@ pub(crate) use engine::require_v1_project;
 pub(crate) use engine::DeclaredEngine;
 pub use engine::ProjectEngine;
 pub(crate) use engine::DBMIGRATE;
-#[cfg(all(feature = "admin", feature = "totp"))]
+#[cfg(any(all(feature = "admin", feature = "totp"), feature = "jobs-postgres"))]
 pub(crate) use ensure::add_columns_idempotent;
 pub(crate) use ensure::apply_idempotent;
 pub use error::MigrateError;
@@ -179,6 +179,8 @@ pub use runner::{
 };
 #[doc(hidden)]
 pub use runner::{registered_models, sqlmigrate_one};
+#[cfg(feature = "jobs-postgres")]
+pub(crate) use snapshot::MySqlText;
 pub use snapshot::{FieldSnapshot, IndexSnapshot, RelationSnapshot, SchemaSnapshot, TableSnapshot};
 
 /// `make`'s future on the heap, built in this frame: in a debug build each

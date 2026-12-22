@@ -1959,6 +1959,8 @@ jobs:
           (binary(=rustango) & test(/^migrate::runner::tests::a_failed_table_probe_is_an_error$/)) |
           (binary(=rustango) & test(/^jobs::admin_ops::tests::/)) |
           (binary(=rustango) & test(/^jobs::run_list::tests::/)) |
+          (binary(=rustango) & test(/^jobs::tables::tests::/)) |
+          (binary(=rustango) & test(/^sql::executor::queue::tests::/)) |
           binary(=agent_grants_unique_tri) |
           binary(=mcp_resources_order_tri) |
           binary(=mcp_add_skill_tools_tri) |

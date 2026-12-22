@@ -21,6 +21,8 @@ mod identity;
 pub(crate) mod intern;
 pub mod joins;
 mod query;
+#[cfg(feature = "jobs-postgres")]
+mod queue;
 mod schema;
 pub mod subquery;
 #[cfg(any(feature = "admin", feature = "template_views"))]
@@ -52,6 +54,8 @@ pub use query::{
     OrderClause, OrderItem, RelAggKind, RelCorrelation, SearchClause, SelectQuery, SetOp,
     SubqueryJoin, UpdateQuery, WhereExpr, LIKE_ESCAPE_CHAR, LIKE_ESCAPE_CLAUSE,
 };
+#[cfg(feature = "jobs-postgres")]
+pub(crate) use queue::{ClaimQuery, RowChange};
 #[cfg(feature = "_dynmodels")]
 pub(crate) use schema::is_framework_table;
 #[cfg(feature = "admin")]

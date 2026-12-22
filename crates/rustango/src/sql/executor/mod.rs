@@ -745,6 +745,11 @@ pub(crate) use on::RowRef;
 use on::{on_pool, pool_exec, pool_rows};
 pub use on::{write_tx, PoolConn, PooledConn, ReusableExecutor, SqlExecutor, WriteTx};
 
+#[cfg(feature = "jobs-postgres")]
+mod queue;
+#[cfg(feature = "jobs-postgres")]
+pub(crate) use queue::{begin_claim, change_on, claim_on, claims_alone, select_values_on};
+
 mod atomic;
 #[cfg(any(
     all(feature = "signals", feature = "sso"),
@@ -863,7 +868,7 @@ pub(crate) async fn insert_or_ignore_tx(
 }
 
 /// [`raw_execute_pool`] that joins an open [`atomic`] block on `pool`.
-#[cfg(any(feature = "jobs-postgres", feature = "sse"))]
+#[cfg(feature = "sse")]
 pub(crate) async fn raw_write(
     pool: &Pool,
     sql: &str,
@@ -1923,6 +1928,75 @@ async fn ensure_indexes_locked(
         built?;
     }
     Ok(())
+}
+
+/// The columns and lowercased types of the `table` an unqualified name finds,
+/// if it is in the connection's own schema. Joins an open block on `pool`.
+///
+/// # Errors
+/// The catalog read's driver error.
+#[cfg(feature = "jobs-postgres")]
+pub(crate) async fn column_types(
+    pool: &Pool,
+    table: &str,
+) -> Result<std::collections::HashMap<String, String>, ExecError> {
+    let rows: Vec<(String, String)> = raw_query_pool(
+        pool.dialect().column_types_sql(),
+        vec![SqlValue::String(table.to_owned())],
+        pool,
+    )
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(name, ty)| (name, ty.to_ascii_lowercase()))
+        .collect())
+}
+
+/// Fails when the connection's own schema has `table` and this login may not
+/// read it: MySQL's catalog hides such a table, so [`column_types`] is empty.
+///
+/// # Errors
+/// The denial, or a failed read of the schema's name.
+#[cfg(feature = "jobs-postgres")]
+pub(crate) async fn check_not_denied(pool: &Pool, table: &str) -> Result<(), ExecError> {
+    let d = pool.dialect();
+    // Qualified: an unqualified name would reach `public`'s table on a schema tenant.
+    let own = match d.own_schema_sql() {
+        Some(sql) => raw_query_pool::<(Option<String>,)>(sql, Vec::new(), pool)
+            .await?
+            .into_iter()
+            .next()
+            .and_then(|(name,)| name),
+        None => None,
+    };
+    let target = match own {
+        Some(schema) => format!("{}.{}", d.quote_ident(&schema), d.quote_ident(table)),
+        None => d.quote_ident(table),
+    };
+    let probe = format!("SELECT 1 FROM {target} LIMIT 0");
+    match raw_query_pool::<(i32,)>(&probe, Vec::new(), pool).await {
+        Err(e) if e.is_permission_denied() => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// The last id `table`'s generated `column` gave out, `Some(None)` before the
+/// first. `None` where an id written by hand moves the generator itself.
+///
+/// # Errors
+/// The driver's.
+#[cfg(all(feature = "admin", feature = "jobs-postgres"))]
+pub(crate) async fn last_generated_id_tx(
+    table: &str,
+    column: &str,
+    tx: &mut tx::PoolTx<'_>,
+) -> Result<Option<Option<i64>>, ExecError> {
+    let Some(sql) = tx.dialect().last_generated_id_sql() else {
+        return Ok(None);
+    };
+    let binds = vec![table.into(), column.into()];
+    let last: Vec<(Option<i64>,)> = raw_query_tx(sql, binds, tx).await?;
+    Ok(Some(last.into_iter().next().and_then(|r| r.0)))
 }
 
 /// The indexes on `table` in the connection's own schema, from the catalog:

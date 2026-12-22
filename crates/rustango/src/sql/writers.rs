@@ -21,6 +21,9 @@ use crate::core::{
 
 use super::{CompiledStatement, Dialect, DialectKind, ListBind, SqlError};
 
+#[cfg(feature = "jobs-postgres")]
+pub(crate) mod queue;
+
 /// Where a FROM, JOIN or DML table name is qualified. A qualified table is
 /// still exposed under its bare name, so `<table>.<column>` stays as it is.
 #[derive(Clone, Copy)]
@@ -660,18 +663,6 @@ pub(crate) fn split_statement_vars(sql: &str) -> (&str, &str) {
     sql.split_at(at.map_or(0, |at| at + end.len()))
 }
 
-/// How a hand-written read starts to stop after `limit`, as
-/// `SelectQuery::run_time_limit` does for a compiled one.
-#[cfg(all(feature = "admin", feature = "jobs-postgres"))]
-pub(crate) fn limited_select_keyword(d: &dyn Dialect, limit: std::time::Duration) -> String {
-    if d.kind() != DialectKind::Mysql {
-        return "SELECT".to_owned();
-    }
-    let vars = [StatementVar::run_time(limit)];
-    let (prefix, hint) = (statement_vars_prefix(&vars), statement_vars_hint(&vars));
-    format!("{prefix}SELECT{hint}")
-}
-
 /// The `::TYPE` a bind for a column gets on Postgres.
 #[derive(Clone, Copy)]
 pub(super) enum BindCast {
@@ -986,6 +977,7 @@ pub(super) fn write_insert_select(
     }
     if let Some(projection) = &query.source.projection {
         let values = projection.len()
+            + query.source.computed.len()
             + query
                 .source
                 .joins
@@ -1155,6 +1147,8 @@ fn write_compound_select(b: &mut Sql<'_>, query: &SelectQuery) -> Result<(), Sql
         compound_offset: _,
         select_related: _,
         run_time_limit: _,
+        computed,
+        index_hint,
     } = query;
     let head = SelectQuery {
         where_clause: where_clause.clone(),
@@ -1166,6 +1160,8 @@ fn write_compound_select(b: &mut Sql<'_>, query: &SelectQuery) -> Result<(), Sql
         offset: *offset,
         projection: projection.clone(),
         distinct: distinct.clone(),
+        computed: computed.clone(),
+        index_hint: *index_hint,
         ..SelectQuery::new(model)
     };
     // An INTERSECT after a UNION / EXCEPT since the last wrap closes one.
@@ -1675,6 +1671,11 @@ fn write_select_body_qualified(
     // Only a SELECT that opens the statement sets its result columns.
     let opens_statement = b.sql.is_empty();
     b.sql.push_str("SELECT ");
+    if let Some(index) = query.index_hint {
+        if b.d.kind() == DialectKind::Mysql {
+            let _ = write!(b.sql, "/*+ INDEX({} {index}) */ ", scope.name);
+        }
+    }
     // Plain `DISTINCT` works on every dialect; `DISTINCT ON` is PG
     // only, and the other dialects already returned above.
     if let Some(distinct) = &query.distinct {
@@ -1726,7 +1727,20 @@ fn write_select_body_qualified(
             b.write_ident(col);
             b.sql.push_str(" AS ");
             b.write_joined_label(join.alias, col);
+            first_col = false;
         }
+    }
+    let aggregates = std::mem::replace(&mut b.aggregate_allowed, true);
+    let computed = query.computed.iter().try_for_each(|value| {
+        if !std::mem::take(&mut first_col) {
+            b.sql.push_str(", ");
+        }
+        write_expr(b, value, None)
+    });
+    b.aggregate_allowed = aggregates;
+    computed?;
+    if first_col {
+        b.sql.push('1');
     }
     let needs_helpers = query.distinct.is_some() && distinct_order_helpers(query).next().is_some();
     if order_helpers && needs_helpers {
@@ -2689,7 +2703,7 @@ pub(super) fn write_insert(b: &mut Sql<'_>, query: Cow<'_, InsertQuery>) -> Resu
 }
 
 /// `insert`'s row, written only when `gate` changed one: one statement, on a
-/// dialect with data-modifying CTEs. `gate` is an UPDATE or DELETE and its binds.
+/// dialect with data-modifying CTEs. `gate` stays what it is, its binds first.
 ///
 /// # Errors
 /// [`SqlError::FeatureNotSupportedInDialect`] on another dialect, or for an
@@ -2697,7 +2711,7 @@ pub(super) fn write_insert(b: &mut Sql<'_>, query: Cow<'_, InsertQuery>) -> Resu
 #[cfg(feature = "jobs-postgres")]
 pub(crate) fn compile_insert_if_changed(
     d: &dyn Dialect,
-    (gate, binds): (&str, Vec<SqlValue>),
+    gate: &crate::core::RowChange,
     insert: InsertQuery,
 ) -> Result<CompiledStatement, SqlError> {
     const GATE: &str = "_rustango_gate";
@@ -2712,12 +2726,10 @@ pub(crate) fn compile_insert_if_changed(
         return Err(SqlError::EmptyInsert);
     }
     let mut b = Sql::new(d);
-    // The gate's placeholders are numbered already: its binds come first.
-    b.params = binds;
     b.sql.push_str("WITH ");
     b.write_ident(GATE);
     b.sql.push_str(" AS (");
-    b.sql.push_str(gate);
+    queue::write_change(&mut b, gate)?;
     b.sql.push_str(" RETURNING 1) ");
     let (insert, values) = split_values(Cow::<InsertQuery>::Owned(insert));
     write_insert_values(&mut b, &insert, values.into(), Some(GATE))?;
@@ -2936,37 +2948,43 @@ pub(super) fn write_update(b: &mut Sql<'_>, query: &UpdateQuery) -> Result<(), S
         return Err(SqlError::EmptyUpdateSet);
     }
     b.limit_table_lock_wait(query.table_lock_wait)?;
-    // MySQL assigns left to right, so an expression sees columns assigned
-    // before it; the others read the row's old values.
-    let set = if b.d.kind() == DialectKind::Mysql {
-        old_value_order(&query.set, b.d.name())?
-    } else {
-        query.set.iter().collect()
-    };
     b.scope_stack.push(Scope::plain(query.model));
     b.dml_target = Some(query.model.table);
     let r = (|| {
         b.sql.push_str("UPDATE ");
         b.write_model_target(query.model);
-        b.sql.push_str(" SET ");
-
-        let mut first = true;
-        for assignment in set {
-            if !first {
-                b.sql.push_str(", ");
-            }
-            first = false;
-            b.write_ident(assignment.column);
-            b.sql.push_str(" = ");
-            let cast = null_cast_for(b.d, query.model, assignment.column);
-            write_expr(b, &assignment.value, cast)?;
-        }
-
+        write_set(b, query.model, &query.set)?;
         write_where(b, &query.where_clause, Some(query.model))?;
         Ok(())
     })();
     b.scope_stack.pop();
     r
+}
+
+/// ` SET <column> = <value>, …`.
+fn write_set(
+    b: &mut Sql<'_>,
+    model: &'static ModelSchema,
+    set: &[crate::core::Assignment],
+) -> Result<(), SqlError> {
+    // MySQL assigns left to right, so an expression sees columns assigned
+    // before it; the others read the row's old values.
+    let set = if b.d.kind() == DialectKind::Mysql {
+        old_value_order(set, b.d.name())?
+    } else {
+        set.iter().collect()
+    };
+    b.sql.push_str(" SET ");
+    for (i, assignment) in set.into_iter().enumerate() {
+        if i > 0 {
+            b.sql.push_str(", ");
+        }
+        b.write_ident(assignment.column);
+        b.sql.push_str(" = ");
+        let cast = null_cast_for(b.d, model, assignment.column);
+        write_expr(b, &assignment.value, cast)?;
+    }
+    Ok(())
 }
 
 /// `set` ordered so each column is assigned after every expression that
@@ -3130,7 +3148,12 @@ fn write_expr(
                         dialect: b.d.name(),
                     })?;
             b.sql.push_str("CAST(");
-            write_expr(b, expr, None)?;
+            // Nothing to bind: the type is all a cast NULL says.
+            if matches!(**expr, Expr::Literal(SqlValue::Null)) {
+                b.sql.push_str("NULL");
+            } else {
+                write_expr(b, expr, None)?;
+            }
             b.sql.push_str(" AS ");
             b.sql.push_str(ty_token);
             b.sql.push(')');

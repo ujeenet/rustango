@@ -728,6 +728,13 @@ pub struct SelectQuery {
     /// has no such limit; on Postgres the caller's transaction sets
     /// `statement_timeout`.
     pub(crate) run_time_limit: Option<std::time::Duration>,
+    /// Values selected after the columns, read by position; aggregates too.
+    /// With an empty [`Self::projection`] these are the whole select list, and
+    /// with neither each row is a bare `1`.
+    pub(crate) computed: Vec<Expr>,
+    /// The index MySQL should read; the other backends plan without it. A
+    /// name that is not there is only a warning.
+    pub(crate) index_hint: Option<&'static str>,
 }
 
 impl SelectQuery {
@@ -770,7 +777,18 @@ impl SelectQuery {
             compound_offset: None,
             select_related: Vec::new(),
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         }
+    }
+
+    /// Select exactly `values`, no column of their own accord.
+    #[cfg(any(feature = "jobs-postgres", test))]
+    #[must_use]
+    pub(crate) fn computed(mut self, values: Vec<Expr>) -> Self {
+        self.projection = Some(Vec::new());
+        self.computed = values;
+        self
     }
 
     /// A single-PK lookup — the most common shape in the framework.
@@ -969,6 +987,8 @@ impl PartialEq for SelectQuery {
             && self.compound_offset == other.compound_offset
             && self.select_related == other.select_related
             && self.run_time_limit == other.run_time_limit
+            && self.computed == other.computed
+            && self.index_hint == other.index_hint
     }
 }
 

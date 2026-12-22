@@ -96,6 +96,13 @@ impl Dialect for Postgres {
         Some("SELECT current_schema()::text")
     }
 
+    fn last_generated_id_sql(&self) -> Option<&'static str> {
+        Some(
+            "SELECT pg_sequence_last_value(pg_get_serial_sequence(\
+             quote_ident(current_schema()) || '.' || quote_ident($1), $2)::regclass)",
+        )
+    }
+
     fn column_types_sql(&self) -> &'static str {
         // The table DML finds (`to_regclass`), and only in the connection's
         // own schema: a schema tenant must not fall through to `public`'s.
