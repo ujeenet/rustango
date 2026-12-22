@@ -76,6 +76,7 @@ pub enum DecideError {
     #[error(transparent)]
     Storage(#[from] TenancyError),
 }
+crate::sql::retry_error!(DecideError, [Storage]);
 
 impl From<crate::sql::ExecError> for DecideError {
     fn from(e: crate::sql::ExecError) -> Self {

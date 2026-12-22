@@ -149,6 +149,7 @@ pub enum AgentError {
     Tenancy(#[from] super::error::TenancyError),
 }
 crate::sql::from_driver!(AgentError, Driver);
+crate::sql::retry_error!(AgentError, [Db, Tenancy], driver Driver);
 
 /// Generate a fresh `prefix.secret` credential: returns
 /// `(full_token, prefix, secret_hash)`. Mirrors
@@ -618,7 +619,7 @@ pub async fn grant_skill(
             if grant.insert_or_ignore(pool).await? {
                 grants_changed(pool, &tenant, agent_id).await?;
             }
-            Ok(())
+            Ok::<_, ExecError>(())
         })
     })
     .await?;
@@ -1498,7 +1499,7 @@ pub async fn add_skill_tools(
                 use crate::mcp::cluster::{changed, Kind};
                 changed(&inner, &tenant, None, Kind::Tools).await?;
             }
-            Ok(added)
+            Ok::<_, ExecError>(added)
         })
     })
     .await?

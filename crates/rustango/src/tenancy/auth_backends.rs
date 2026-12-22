@@ -70,6 +70,7 @@ pub enum AuthError {
     Refused(crate::auth::login_throttle::LoginRefused),
 }
 crate::sql::from_driver!(AuthError, Database);
+crate::sql::retry_error!(AuthError, [Exec], driver Database);
 
 impl From<crate::sql::UnsavedRow> for AuthError {
     fn from(e: crate::sql::UnsavedRow) -> Self {

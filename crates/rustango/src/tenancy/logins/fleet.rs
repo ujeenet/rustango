@@ -996,6 +996,9 @@ async fn switch<DB: TenantDb>(
     };
     let derived = a.login.name().to_owned();
     let pool = registry.clone();
+    use crate::sql::Cancel;
+    /// Someone else wrote the tenant's URL or record first.
+    struct Changed;
     let switched = crate::sql::atomic(&registry, move |_| {
         Box::pin(async move {
             let n = Org::objects()
@@ -1006,7 +1009,7 @@ async fn switch<DB: TenantDb>(
                 .execute(&pool)
                 .await?;
             if n != 1 {
-                return Ok(false);
+                return Err(Cancel::With(Changed));
             }
             if let Some(old) = stored {
                 let m = TenantDatabase::objects()
@@ -1018,23 +1021,23 @@ async fn switch<DB: TenantDb>(
                     .await?;
                 if m != 1 {
                     // The URL write goes back with it.
-                    return Err(crate::sql::ExecError::AtomicAborted);
+                    return Err(Cancel::With(Changed));
                 }
             }
-            Ok(true)
+            Ok(())
         })
     })
     .await;
     match switched {
-        Ok(true) => {}
-        Ok(false) | Err(crate::sql::ExecError::AtomicAborted) => {
+        Ok(()) => {}
+        Err(Cancel::With(Changed)) => {
             return Err(TenancyError::Validation(format!(
                 "tenant `{}`'s URL or database record changed meanwhile, so it was not switched; \
                  run the adopt again",
                 org.slug
             )))
         }
-        Err(e) => return Err(e.into()),
+        Err(Cancel::Db(e)) => return Err(e.into()),
     }
     crate::tenancy::invalidate_org_cache();
     pools.invalidate(&org.slug).await;
