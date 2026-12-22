@@ -50,6 +50,9 @@
 
 #[cfg(feature = "jobs-postgres")]
 pub mod pg;
+/// The job tables: their columns, indexes and query parts.
+#[cfg(feature = "jobs-postgres")]
+mod tables;
 
 /// The run history: one row per ended run, and its clean-up.
 #[cfg(feature = "jobs-postgres")]

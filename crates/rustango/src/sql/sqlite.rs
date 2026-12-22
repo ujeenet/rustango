@@ -984,6 +984,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = Sqlite.compile_select(&q).unwrap();
         // SQLite emits ANSI-quoted identifiers and `?` placeholders.

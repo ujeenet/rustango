@@ -2202,6 +2202,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert_eq!(
@@ -2237,6 +2239,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert!(stmt.sql.contains("LOWER(`name`) NOT LIKE LOWER(?)"));
@@ -2268,6 +2272,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert!(stmt.sql.contains("NOT (`email` <=> ?)"));
@@ -2299,6 +2305,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         // No outer NOT; bare null-safe equality.
@@ -2332,6 +2340,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert!(stmt.sql.contains("JSON_CONTAINS(`meta`, ?)"));
@@ -2364,6 +2374,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         // Argument order is swapped vs JSON_CONTAINS — value first.
@@ -2396,6 +2408,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert!(stmt
@@ -2432,6 +2446,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert!(stmt
@@ -2469,6 +2485,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert!(stmt
@@ -2568,6 +2586,8 @@ mod tests {
             compound_offset: None,
             select_related: vec![],
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         };
         let stmt = MySql.compile_select(&q).unwrap();
         assert_eq!(

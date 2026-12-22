@@ -178,3 +178,44 @@ fn the_scan_sees_each_spelling() {
     assert_eq!(declared_tables(src), ["rustango_users"]);
     assert_eq!(created_tables(src), ["rustango_users", "rustango_orgs"]);
 }
+
+/// The code of `src` before its unit tests, comments left out.
+fn before_tests(src: &str) -> String {
+    let code: Vec<&str> = code_lines(src)
+        .take_while(|l| !l.starts_with("mod tests {"))
+        .collect();
+    code.join("\n")
+}
+
+/// Text that runs SQL written by hand.
+const BY_HAND: [&str; 10] = [
+    "raw_execute",
+    "raw_query",
+    "raw_insert_id",
+    "raw_write",
+    "raw_sql",
+    "write_on(",
+    "run_on(",
+    "execute_unprepared",
+    "::query",
+    "CREATE TABLE",
+];
+
+/// The queue's tables and statements come from the ORM, so every backend
+/// gets them from one place.
+#[test]
+fn the_job_queue_writes_no_sql_by_hand() {
+    let mut files = Vec::new();
+    rust_files(&crate_dir().join("src/jobs"), &mut files);
+    assert!(files.len() > 5, "the job queue moved: {files:?}");
+    let mut found = Vec::new();
+    for file in &files {
+        let src = std::fs::read_to_string(file).expect("read src");
+        for line in before_tests(&src).lines() {
+            if BY_HAND.iter().any(|raw| line.contains(raw)) {
+                found.push(format!("{}: {}", file.display(), line.trim()));
+            }
+        }
+    }
+    assert!(found.is_empty(), "use the ORM:\n{}", found.join("\n"));
+}

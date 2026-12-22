@@ -2163,6 +2163,8 @@ impl<T: Model> QuerySet<T> {
             compound_offset: comb_offset,
             select_related,
             run_time_limit: None,
+            computed: Vec::new(),
+            index_hint: None,
         })
     }
 

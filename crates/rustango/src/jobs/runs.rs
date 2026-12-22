@@ -3,21 +3,22 @@
 //!
 //! It never changes a job's fate: when the history part of a write fails,
 //! the job's part runs again alone, at once.
-//!
-//! The table is a model; only the job's own change comes in as SQL, as the
-//! job tables have no model.
 
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
-use super::pg::{live_column_types, local_now, Columns, QueueFilter, TableShape};
+use super::pg::{local_now, Columns, QueueFilter, TableShape};
+use super::tables::{filter, is, matching, null_of, order, FAILED};
 use super::{HistoryMode, JobError};
+use crate::core::funcs::now;
 use crate::core::{
-    Column as _, DeleteQuery, FieldSchema, FieldType, Filter, InsertQuery, Model as _, ModelSchema,
-    Op, OrderClause, SelectQuery, SqlValue, WhereExpr,
+    case, Assignment, Column as _, DeleteQuery, FieldType, InsertQuery, Model as _, ModelSchema,
+    Op, RowChange, SelectQuery, SqlValue,
 };
-use crate::sql::{Auto, Cancel, CounterPool as _, DialectKind, ExecError, Pool};
+use crate::sql::{
+    AtomicOptions, Auto, Cancel, CounterPool as _, DialectKind, ExecError, Isolation, Pool,
+};
 use crate::Model;
 
 /// The history's table.
@@ -246,7 +247,7 @@ inventory::submit! {
 
 /// Whether the connection's own schema has the table, never another one's.
 pub(super) async fn runs_here(pool: &Pool) -> Result<bool, ExecError> {
-    Ok(!live_column_types(pool, RUNS).await?.is_empty())
+    Ok(!crate::sql::column_types(pool, RUNS).await?.is_empty())
 }
 
 // ------------------------------------------------------------------ the ending
@@ -339,13 +340,6 @@ impl EndedRun {
     }
 }
 
-/// One statement of an ending, with its binds.
-#[derive(Clone)]
-pub(crate) struct Change {
-    pub(crate) sql: String,
-    pub(crate) binds: Vec<SqlValue>,
-}
-
 /// The longest a write waits for the history: its table may be locked by a
 /// maintenance command. MySQL counts lock waits in whole seconds.
 const HISTORY_LIMIT: Duration = Duration::from_secs(1);
@@ -361,7 +355,7 @@ const HISTORY_PAUSE: Duration = Duration::from_secs(60);
 pub(super) async fn end_run(
     pool: &Pool,
     shape: &TableShape,
-    change: &[Change],
+    change: &[RowChange],
     row: Option<&EndedRun>,
 ) -> Result<bool, ExecError> {
     let Some(row) = row.filter(|_| !shape.history_rests()) else {
@@ -400,10 +394,9 @@ enum Failed {
 }
 
 /// The change without a history row.
-async fn change_only(pool: &Pool, change: &[Change]) -> Result<bool, ExecError> {
+async fn change_only(pool: &Pool, change: &[RowChange]) -> Result<bool, ExecError> {
     if let [one] = change {
-        let changed = crate::sql::raw_execute_pool(&one.sql, one.binds.clone(), pool).await?;
-        return Ok(changed > 0);
+        return Ok(crate::sql::change_on(one, pool).await? > 0);
     }
     in_one_transaction(pool, change, None)
         .await
@@ -411,7 +404,7 @@ async fn change_only(pool: &Pool, change: &[Change]) -> Result<bool, ExecError> 
 }
 
 /// The change and its history row, both or none.
-async fn with_history(pool: &Pool, change: &[Change], row: &EndedRun) -> Result<bool, Failed> {
+async fn with_history(pool: &Pool, change: &[RowChange], row: &EndedRun) -> Result<bool, Failed> {
     let d = pool.dialect();
     match change {
         // One round trip: the row comes only from a change that met the job.
@@ -419,17 +412,10 @@ async fn with_history(pool: &Pool, change: &[Change], row: &EndedRun) -> Result<
         [one] if d.supports_dml_in_cte() && !crate::sql::in_atomic(pool) => {
             // The server may run it after this client gave up: the attempt
             // keeps it off a later run of the same job on the same worker.
-            let gate = format!("{} AND attempt = {}", one.sql, row.run.attempt);
-            let write =
-                crate::sql::compile_insert_if_changed(d, (&gate, one.binds.clone()), row.insert())
-                    .map_err(|e| Failed::History {
-                        blocked: false,
-                        error: e.to_string(),
-                    })?;
+            let gate = one.clone().only(is("attempt", row.run.attempt));
             // Not on the history's time. Dropped part way, it is discarded.
             let mut conn = pool.acquire().await.map_err(Failed::Job)?;
-            let (sql, binds) = write.into_parts();
-            let write = crate::sql::write_on(&mut conn, &sql, binds);
+            let write = crate::sql::insert_if_changed_on(&gate, row.insert(), &mut conn);
             match tokio::time::timeout(HISTORY_LIMIT, write).await {
                 Ok(Ok(changed)) => Ok(changed > 0),
                 Ok(Err(e)) => Err(Failed::History {
@@ -461,7 +447,7 @@ async fn with_history(pool: &Pool, change: &[Change], row: &EndedRun) -> Result<
 /// transaction never outlives this call.
 async fn in_one_transaction(
     pool: &Pool,
-    change: &[Change],
+    change: &[RowChange],
     row: Option<&EndedRun>,
 ) -> Result<bool, (ExecError, bool)> {
     let on_postgres = pool.dialect().kind() == DialectKind::Postgres;
@@ -478,7 +464,14 @@ async fn in_one_transaction(
     struct Lost;
     let in_history = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let at = std::sync::Arc::clone(&in_history);
-    let done = crate::sql::atomic(pool, move |tx| {
+    let mut opts = AtomicOptions::new();
+    // At MySQL's default level the copy of a dead job locks the job's row
+    // shared: a heartbeat waits behind it, and could deadlock the delete.
+    // A caller's open block keeps its own level.
+    if pool.dialect().kind() == DialectKind::Mysql && !crate::sql::in_block(pool) {
+        opts = opts.isolation(Isolation::ReadCommitted);
+    }
+    let done = crate::sql::atomic_with(pool, opts, move |tx| {
         Box::pin(async move {
             let history = |on| at.store(on, std::sync::atomic::Ordering::Relaxed);
             let mut tx = tx.lock().await?;
@@ -489,7 +482,7 @@ async fn in_one_transaction(
                 history(false);
             }
             for (n, one) in change.into_iter().enumerate() {
-                if crate::sql::raw_execute_tx(&one.sql, one.binds, &mut tx).await? == 0 {
+                if crate::sql::change_on(&one, &mut *tx).await? == 0 {
                     // Lost between two statements: roll the first back.
                     return if n == 0 {
                         Ok(false)
@@ -553,27 +546,24 @@ impl Stamp {
         }
     }
 
-    /// The `, started_at = …` of the claim's `SET`, its names bound from
-    /// placeholder `first` on.
-    pub(super) fn set(&self, d: &dyn crate::sql::Dialect, now: &str, first: usize) -> String {
-        match self {
-            Self::Absent => String::new(),
-            Self::Clear => CLEAR_START.to_owned(),
-            Self::Now { except } => match except.any_of(d, first) {
-                None => format!(", started_at = {now}"),
-                // Only a type's own mode, so usually no names and no CASE.
-                Some(never) => {
-                    format!(", started_at = CASE WHEN {never} THEN NULL ELSE {now} END")
-                }
+    /// What the claim sets the start to; `None` without the column.
+    pub(super) fn set(&self) -> Option<Assignment> {
+        let except = match self {
+            Self::Absent => return None,
+            Self::Clear => return clear_start(true),
+            Self::Now { except } => except,
+        };
+        // Only a type's own mode, so usually no names and no CASE.
+        Some(Assignment::new(
+            "started_at",
+            match except.any_of() {
+                None => now(),
+                Some(never) => case()
+                    .when(never, null_of(FieldType::DateTime))
+                    .default(now())
+                    .build(),
             },
-        }
-    }
-
-    pub(super) fn names(&self) -> &[String] {
-        match self {
-            Self::Now { except } => except.names(),
-            Self::Absent | Self::Clear => &[],
-        }
+        ))
     }
 
     /// The claim reads the start back.
@@ -583,16 +573,9 @@ impl Stamp {
 }
 
 /// Clears the start wherever a row is unlocked, so a later claim of an older
-/// worker never leaves a stale one.
-pub(super) const CLEAR_START: &str = ", started_at = NULL";
-
-/// [`CLEAR_START`] on a table with the column.
-pub(super) fn clear_start(has: bool) -> &'static str {
-    if has {
-        CLEAR_START
-    } else {
-        ""
-    }
+/// worker never leaves a stale one. `None` on a table without the column.
+pub(super) fn clear_start(has: bool) -> Option<Assignment> {
+    has.then(|| Assignment::new("started_at", SqlValue::Null))
 }
 
 pub(super) fn records(queue: HistoryMode, job: HistoryMode, outcome: RunOutcome) -> bool {
@@ -683,58 +666,16 @@ struct Old<'a> {
     queue: QueueFilter<'a>,
 }
 
-/// What a clean-up reads of `rustango_jobs_failed`, which has no model.
-static DEAD_JOBS: ModelSchema = {
-    const ID: FieldSchema = {
-        let mut id = FieldSchema::new("id", "id", FieldType::I64);
-        id.primary_key = true;
-        id
-    };
-    const QUEUE: FieldSchema = {
-        let mut queue = FieldSchema::new("queue_name", "queue_name", FieldType::String);
-        queue.nullable = true;
-        queue
-    };
-    let mut dead = ModelSchema::new("DeadJob", "rustango_jobs_failed");
-    dead.fields = &[
-        ID,
-        FieldSchema::new("failed_at", "failed_at", FieldType::DateTime),
-        QUEUE,
-    ];
-    dead
-};
-
 impl Old<'_> {
     /// The next rows to delete, oldest first, from `from` on.
     fn next(&self, cutoff: DateTime<Utc>, from: Option<DateTime<Utc>>) -> SelectQuery {
-        let filter = |column, op, value| WhereExpr::from(Filter::new(column, op, value));
-        let mut all = vec![filter(self.at, Op::Lte, SqlValue::DateTime(cutoff))];
-        if let Some(outcome) = self.outcome {
-            let name = SqlValue::String(outcome.as_str().to_owned());
-            all.push(filter("outcome", Op::Eq, name));
-        }
+        let mut all = vec![filter(self.at, Op::Lte, cutoff)];
+        all.extend(self.outcome.map(|o| is("outcome", o.as_str().to_owned())));
         // Not again over rows another queue keeps longer.
-        if let Some(from) = from {
-            all.push(filter(self.at, Op::Gte, SqlValue::DateTime(from)));
-        }
-        match self.queue {
-            QueueFilter::All => {}
-            QueueFilter::Unnamed => {
-                all.push(filter("queue_name", Op::IsNull, SqlValue::Bool(true)));
-            }
-            QueueFilter::Named(name) => {
-                let name = SqlValue::String(name.to_owned());
-                all.push(filter("queue_name", Op::Eq, name));
-            }
-        }
-        let mut next = SelectQuery::new(self.model)
-            .where_clause(WhereExpr::And(all))
-            .projection(vec!["id", self.at]);
-        next.order_by = vec![OrderClause {
-            column: self.at,
-            desc: false,
-        }
-        .into()];
+        all.extend(from.map(|from| filter(self.at, Op::Gte, from)));
+        all.extend(self.queue.rows());
+        let mut next = matching(self.model, all).projection(vec!["id", self.at]);
+        next.order_by = order([(self.at, false)]);
         next.limit = Some(BATCH as i64);
         next
     }
@@ -826,7 +767,7 @@ pub(super) async fn purge_dead(
     until: Option<Instant>,
 ) -> Result<Swept, ExecError> {
     let old = Old {
-        model: &DEAD_JOBS,
+        model: &FAILED,
         at: "failed_at",
         outcome: None,
         queue,
@@ -1048,10 +989,8 @@ mod tests {
                     sqlx::raw_sql("ROLLBACK").execute(&mut **t).await?;
                 }
                 drop(guard);
-                let change = Change {
-                    sql: "SELECT 1".into(),
-                    binds: Vec::new(),
-                };
+                let job = is("id", 1_i64);
+                let change = RowChange::Delete(DeleteQuery::new(&super::super::tables::JOBS, job));
                 let ended = in_one_transaction(&p, &[change], None).await;
                 assert!(
                     matches!(ended, Err((ExecError::AtomicAborted, false))),
@@ -1075,17 +1014,18 @@ mod tests {
     #[cfg(feature = "postgres")]
     #[test]
     fn postgres_ends_a_run_in_one_statement() {
-        let change = "DELETE FROM rustango_jobs WHERE id = $1";
-        let gate = (change, vec![SqlValue::I64(7)]);
+        let job =
+            super::super::tables::matching(&super::super::tables::JOBS, vec![is("id", 7_i64)]);
+        let gate = RowChange::Delete(DeleteQuery::new(job.model, job.where_clause));
         let insert = ended().insert();
         let columns = insert.columns.len();
-        let stmt = crate::sql::compile_insert_if_changed(&crate::sql::Postgres, gate, insert)
+        let stmt = crate::sql::compile_insert_if_changed(&crate::sql::Postgres, &gate, insert)
             .expect("compiles");
         assert_eq!(stmt.params().len(), columns + 1);
         let sql = &stmt.sql;
         assert!(
             sql.starts_with(
-                "WITH \"_rustango_gate\" AS (DELETE FROM rustango_jobs WHERE id = $1 RETURNING 1) \
+                "WITH \"_rustango_gate\" AS (DELETE FROM \"rustango_jobs\" WHERE \"id\" = $1 RETURNING 1) \
                  INSERT INTO \"rustango_job_runs\" (\"job_id\", "
             ),
             "{sql}"

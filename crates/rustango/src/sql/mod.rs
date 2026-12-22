@@ -96,16 +96,27 @@ mod sqlite;
 pub(crate) mod temp;
 mod vector;
 mod writers;
+#[cfg(all(feature = "admin", feature = "jobs-postgres"))]
+pub(crate) use executor::last_generated_id_tx;
+#[cfg(feature = "jobs-postgres")]
+pub(crate) use executor::{
+    begin_claim, change_on, check_not_denied, claim_on, claims_alone, column_types,
+    fetch_aggregate_rows_on, insert_if_changed_on, select_rows_on, select_values_on,
+};
+#[cfg(all(test, feature = "jobs-postgres", feature = "postgres"))]
+pub(crate) use writers::compile_insert_if_changed;
+#[cfg(feature = "jobs-postgres")]
+pub(crate) use writers::compile_insert_lock;
+#[cfg(all(
+    test,
+    feature = "jobs-postgres",
+    feature = "sqlite",
+    feature = "tenancy"
+))]
+pub(crate) use writers::queue::compile_value_rows;
 #[doc(hidden)]
 pub use writers::DeletePlan;
 pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
-#[cfg(feature = "jobs-postgres")]
-pub(crate) use writers::{compile_insert_if_changed, compile_insert_lock};
-#[cfg(all(feature = "admin", feature = "jobs-postgres"))]
-pub(crate) use {
-    executor::{fetch_aggregate_rows_on, select_rows_on},
-    writers::limited_select_keyword,
-};
 
 pub use array::Array;
 pub use auto::{Auto, UnsavedRow};
@@ -172,9 +183,11 @@ pub(crate) use executor::atomic_request;
 pub(crate) use executor::in_any_block;
 #[cfg(feature = "tenancy")]
 pub(crate) use executor::insert_or_ignore_tx;
+#[cfg(feature = "jobs-postgres")]
+pub(crate) use executor::lock_for_insert_tx;
 #[cfg(feature = "tenancy")]
 pub(crate) use executor::lock_on;
-#[cfg(any(feature = "jobs-postgres", feature = "sse"))]
+#[cfg(feature = "sse")]
 pub(crate) use executor::raw_write;
 #[cfg(any(feature = "tenancy", feature = "cache"))]
 pub(crate) use executor::refuse_in_block;
@@ -199,8 +212,6 @@ pub(crate) use executor::{check_prefetch_related, prefetch_related_of};
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub(crate) use executor::{commit_then, AfterCommit};
 pub(crate) use executor::{ensure_indexes, index_names, BootIndex};
-#[cfg(feature = "jobs-postgres")]
-pub(crate) use executor::{lock_for_insert_tx, write_on};
 // Only the ViewSet's serializer render path reads hidden parents as unloaded.
 #[cfg(feature = "_dynmodels")]
 pub(crate) use executor::rows_as_json_strict_on;
@@ -243,10 +254,16 @@ pub use executor::{
     MaybeSqliteScalar,
 };
 // For the framework modules that open joined writes or read through the executor.
+#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
+pub(crate) use executor::run_on;
+#[cfg(any(
+    feature = "tenancy",
+    feature = "admin-staff",
+    feature = "jobs-postgres"
+))]
+pub(crate) use executor::RowRef;
 #[allow(unused_imports)]
 pub(crate) use executor::WriteTx;
-#[cfg(any(feature = "tenancy", feature = "admin-staff"))]
-pub(crate) use executor::{run_on, RowRef};
 #[cfg(any(feature = "admin", feature = "template_views"))]
 pub(crate) use executor::{select_one_row_as_json_tx, select_rows_as_json_tx};
 pub(crate) use executor::{select_rows_as_json_with, CellDecode, OnBadCell};
