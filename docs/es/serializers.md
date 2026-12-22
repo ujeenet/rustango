@@ -36,10 +36,10 @@ escrituras *a través* de él.
 - [Inicio rápido](#inicio-rápido) · [El trait `ModelSerializer`](#el-trait-modelserializer)
 - [Atributos de campo](#atributos-de-campo) — la referencia completa
 - [Campos calculados](#campos-calculados) · [Serializadores anidados](#serializadores-anidados) · [Colecciones](#colecciones-many) · [Campos slug](#campos-slug-relacionados)
-- [Validación](#validación) · [Validación unique-together](#validación-unique-together)
+- [Validación](#validación) · [Campos enum](#campos-enum) · [Validación unique-together](#validación-unique-together)
 - [Salida con hipervínculos](#salida-con-hipervínculos) · [Serializar listas](#serializar-listas)
 - [Usar un serializador con un ViewSet](#usar-un-serializador-con-un-viewset) · [Validar en un handler personalizado](#validar-en-un-handler-personalizado)
-- [OpenAPI](#esquemas-openapi) · [Scaffolding](#scaffolding) · [Ajustes y límites](#ajustes-y-límites-actuales)
+- [OpenAPI](#esquemas-openapi) · [Scaffolding](#scaffolding) · [Renombrar claves](#renombrar-y-ocultar-claves-con-serde) · [Ajustes y límites](#ajustes-y-límites-actuales)
 
 ---
 
@@ -134,6 +134,7 @@ Todo se controla con `#[serializer(...)]` en cada campo. El conjunto completo:
 | `many = ChildSer` | inicializa `Vec::new()`; rellena vía `set_<field>(&[Child])` | sí | no |
 | `slug = "name"` | clona `model.<source>.value()?.name` | sí | no |
 | `validate = "fn"` | validador por campo ejecutado por `validate(&self)` | n/a | n/a |
+| `validate_in = "fn"` en la struct | comprobación async de todo el cuerpo en la transacción de la escritura; ver [Validación](#validación) | n/a | n/a |
 
 **Mutuamente excluyentes** (errores de compilación si se combinan): `read_only` +
 `write_only`; `method` + `source`; `slug` + cualquiera de `method` / `nested` /
@@ -180,6 +181,35 @@ impl PostSerializer {
 ```
 
 Los campos calculados son solo de salida (excluidos de `writable_fields()`).
+
+---
+
+## Campos enum
+
+Un enum es una lista fija de opciones, como las tallas S, M y L. Un campo de modelo
+guardado como [`TextEnum`](models.md) va tal cual en un serializador:
+
+```rust
+#[derive(rustango::TextEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[text_enum(rename_all = "snake_case")]
+pub enum Status { #[default] Draft, OnAir }
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostOut {
+    pub title: String,
+    pub status: Status, // "draft" / "on_air"
+}
+```
+
+```text
+POST /api/posts {"title": "Hi", "status": "burnt"}
+422 { "error": "validation_failed", "details": { "status": ["…"] }, … }
+```
+
+El JSON lleva el nombre guardado. Un nombre que no está en la lista da un `422` que
+nombra el campo, y el documento [OpenAPI](openapi.md) lista los nombres permitidos.
+Para describir el enum tú mismo, implementa `OpenApiSchema`; entonces se usa el tuyo.
 
 ---
 
@@ -364,6 +394,46 @@ En una actualización parcial (`PATCH`), un ViewSet llama a `validate_patch` en 
 lugar: las reglas de campo solo corren sobre las claves que envía el cuerpo, y el
 enganche entre campos ve la fila guardada con esas claves encima.
 
+**Una comprobación que pregunta a la base de datos** — `validate` no puede ejecutar una
+consulta. `validate_in` sí: es una `async fn` que se ejecuta en la transacción de la
+escritura, después de pasar las comprobaciones simples.
+
+```rust
+use rustango::api::serializer::ValidateCtx;
+use rustango::http::api_errors::ApiError;
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post, validate_in = "title_is_free")]
+pub struct PostIn { pub title: String }
+
+impl PostIn {
+    async fn title_is_free(&self, ctx: &mut ValidateCtx<'_>) -> Result<(), ApiError> {
+        let mut same = Post::objects().where_(Post::title.eq(self.title.clone()));
+        if let Some(SqlValue::I64(id)) = ctx.key() {
+            same = same.where_(Post::id.ne(*id)); // la propia fila no cuenta
+        }
+        let found = same.count_on(ctx.tx()).await;
+        match found.map_err(|e| ApiError::internal(e.to_string()))? {
+            0 => Ok(()),
+            _ => Err(ApiError::validation("invalid input")
+                .with_details(serde_json::json!({ "title": ["is already taken"] }))),
+        }
+    }
+}
+```
+
+```text
+POST /api/posts {"title": "Hello"}
+422 { "error": "validation_failed", "details": { "title": ["is already taken"] }, … }
+```
+
+- Se ejecuta al crear, al crear en masa, en PUT y en PATCH de un ViewSet. En un PATCH, `self`
+  es la fila guardada con los cambios enviados.
+- `ctx.tx()` es la transacción, `ctx.key()` la clave de la fila cambiada (`None` al crear), y
+  `ctx.parts()`, `ctx.user_id()` y `ctx.is_superuser()` dicen quién pregunta.
+- Mantén también la restricción de unicidad en la base de datos: dos peticiones pueden
+  comprobar a la vez, y solo la base de datos ve las dos.
+
 ---
 
 ## Validación unique-together
@@ -540,6 +610,33 @@ Dos cosas necesitan la feature `tenancy`. `#[serializer(requires_perm = "codenam
 
 Un campo `nested` o `many` lee relaciones que la consulta ya cargó: añade `select_related` / `prefetch_related` en el ViewSet (consulta [ViewSets](viewsets.md)); una relación no cargada se muestra como `null` o lista vacía.
 
+El contexto también lee la petición: `ctx.header("accept-language")`, `ctx.query("expand")` y `ctx.extension::<T>()` (consulta [ViewSets](viewsets.md#renderizar-para-quien-llama)).
+
+---
+
+## Renombrar y ocultar claves con `#[serde(...)]`
+
+La clave JSON es el nombre del campo. Para escribir otra, por ejemplo `type`, que
+es una palabra reservada en Rust, pon `#[serde(rename = "…")]` en el campo:
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Ticket)]
+pub struct TicketSerializer {
+    #[serde(rename = "type")] // el JSON dice "type", la columna del modelo sigue siendo `kind`
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")] // sin clave "note" cuando está vacío
+    pub note: Option<String>,
+}
+```
+
+`{ "type": "bug" }` es entonces la salida, y también lo que un ViewSet lee del
+cliente. El derive entiende `rename`, `skip`, `skip_serializing`,
+`skip_deserializing` y `skip_serializing_if` en un campo, y `rename_all =
+"camelCase"` en el struct. Funcionan igual en `to_value()`, en un ViewSet y en tu
+propio `Json(out)`. `source` va en la otra dirección: el campo tiene su propio
+nombre y `source` dice qué columna del modelo lo llena.
+
 ---
 
 ## Ajustes y límites actuales
@@ -547,10 +644,9 @@ Un campo `nested` o `many` lee relaciones que la consulta ya cargó: añade `sel
 Unos cuantos filos afilados y escotillas de escape que conviene conocer:
 
 - **Campos condicionales.** No hay selección de campos en tiempo de ejecución (los
-  campos están fijados en tiempo de compilación). Un campo `Option<T>` siempre se
-  muestra, como `null` cuando está vacío. La impl `Serialize` propia del derive
-  ignora los atributos de campo `#[serde(...)]` como `skip_serializing_if` o
-  `rename`; renombra con `source`.
+  campos están fijados en tiempo de compilación). Un campo `Option<T>` vacío se
+  muestra como `null`; con `#[serde(skip_serializing_if = "Option::is_none")]`
+  desaparece.
 - **Forma de salida personalizada.** Para un objeto JSON totalmente a medida,
   post-procesa el resultado de `to_value()`, o escribe `impl ModelSerializer` a
   mano (con tu propio `serde::Serialize`) en lugar de derivarlo.

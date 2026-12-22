@@ -292,6 +292,8 @@ Se compose avec les filtres `.where_()` précédents — la liste `IN` se joint 
 
 Variante limitée au tenant : `in_bulk_on(column, ids, extract, &executor)` prend n'importe quel `SqlExecutor` — à combiner avec `tenant.conn().await?` pour les tenants en mode schéma.
 
+Une instruction contient au plus 65535 binds (32766 sur SQLite). `in_bulk`, `find_many`, `destroy` et les prefetch donnés avec un pool répartissent une longue liste de clés sur plusieurs instructions. Quand une liste ne peut pas être scindée, l'appel renvoie `ExecError::InListUnsplittable { table, keys, max }`, `max` étant le nombre de binds restants. C'est le cas pour une liste `IN` d'un filtre `QuerySet` qui dépasse le plafond, pour un prefetch ou un `in_bulk` dont la limite ou le décalage s'appliquerait par lot, et pour `in_bulk_on` avec plus de clés qu'une liste n'en contient, car un exécuteur lance une seule instruction. L'instruction n'est pas envoyée. Lancez-la sur un pool, ou envoyez moins de clés.
+
 ### Verrouillage de lignes pour mise à jour
 
 Verrouille les lignes que vous sélectionnez pour qu'aucune autre transaction ne puisse les modifier jusqu'à votre commit — la manière standard de réclamer du travail ou d'éviter les mises à jour perdues. Appelez `.select_for_update()` ; cela ajoute `SELECT … FOR UPDATE` (ou une variante) et le verrou dure pendant la transaction englobante.
@@ -773,6 +775,7 @@ Order::objects()
 | Builder | PG | MySQL | SQLite |
 |---|---|---|---|
 | `now()` | `NOW()` | `UTC_TIMESTAMP(6)` | `strftime('%Y-%m-%dT%H:%M:%f000+00:00','now')` |
+| `now_plus_secs(n)` | `NOW() + make_interval(secs => n)` | `DATE_ADD(UTC_TIMESTAMP(6), INTERVAL n SECOND)` | `strftime(…, 'now', n \|\| ' seconds')` |
 | `extract_year(x)` | `CAST(EXTRACT(YEAR FROM x) AS INTEGER)` | `YEAR(x)` | `CAST(strftime('%Y', x) AS INTEGER)` |
 | `extract_week(x)` | `EXTRACT(WEEK FROM x)` — ISO 8601, plage 1–53 | `WEEK(x, 3)` — ISO 8601 | ISO 8601, à partir du jeudi de la semaine |
 | `extract_weekday(x)` | `CAST(EXTRACT(DOW FROM x) AS INTEGER)` | `(DAYOFWEEK(x) - 1)` | `CAST(strftime('%w', x) AS INTEGER)` |
@@ -1797,13 +1800,14 @@ Nettoyage :
 ```rust
 rustango::orm::audit::cleanup_older_than(&pool, 90).await?;  // delete > 90 days
 rustango::orm::audit::cleanup_keep_last_n(&pool, 50).await?; // keep most recent 50/row
+```
 
-// CLI
+```bash
 manage audit-cleanup --days 90
 manage audit-cleanup --keep-last 50 --tenant acme
 ```
 
-Les utilitaires `_pool` prennent un `&Pool` et fonctionnent sur les trois backends. Le verbe `audit-cleanup` élague le journal d'audit de l'application. Avec la tenancy, il élague le journal du registre et celui de chaque tenant actif ; `--tenant <slug>` ou `--registry` (qui exigent la feature `tenancy`) le restreint, et un `N` de 0 ou moins exige `--yes`.
+Les utilitaires prennent un `&Pool` et fonctionnent sur les trois backends. Le verbe `audit-cleanup` élague le journal d'audit de l'application. Avec la tenancy, il élague le journal du registre et celui de chaque tenant actif ; `--tenant <slug>` ou `--registry` (qui exigent la feature `tenancy`) le restreint, et un `N` de 0 ou moins exige `--yes`.
 
 ---
 
@@ -1848,6 +1852,58 @@ let rows = raw_query_pool::<(i64,)>(
 ).await?;
 let count = rows.first().map(|r| r.0).unwrap_or(0);
 ```
+
+`raw_query_on` et `raw_execute_on` prennent les mêmes arguments mais s'exécutent sur ce que vous passez en dernier : un `&Pool`, un `&mut PoolTx` ou un `&mut PoolConn` obtenu par `pool.acquire().await?`. Utilisez une connexion détenue quand des instructions doivent partager une même session sans transaction : un verrou consultatif ou `GET_LOCK` de MySQL autour d'un DDL, des variables `SET`, des tables temporaires. La connexion reste à vous ; rien d'autre n'y tourne entre vos appels.
+
+### Des lignes sans struct
+
+Un rapport exécute souvent du SQL construit à l'exécution : aucune struct Rust ne peut le lire. `raw_query_rows` lit chaque cellule selon le type indiqué par la base, et vous donne aussi les noms des colonnes :
+
+```rust
+use rustango::sql::raw_query_rows;
+
+let report = raw_query_rows("SELECT id, email FROM users", vec![], &pool).await?;
+println!("{}", report.columns().join(","));   // les noms, même sans aucune ligne
+for row in report.rows() {
+    println!("{:?}", row.get("email"));        // Some(String("ada@example.com"))
+    println!("{}", row.to_json());             // {"id":1,"email":"ada@example.com"}
+}
+```
+
+Chaque cellule est un `SqlValue` : un entier reste un entier, un `DECIMAL` est un `Decimal`, un `DATETIME` une heure UTC, et `NULL` est `SqlValue::Null`. Deux bases en savent moins qu'on ne voudrait : MySQL n'a pas de vrai booléen, vous recevez `0` ou `1`, et SQLite n'a pas de type décimal, vous recevez le nombre ou le texte stocké. Un type sans valeur Rust (un `interval` PostgreSQL) est une erreur qui nomme la colonne : convertissez-la en texte dans le SQL.
+
+### L'id de la nouvelle ligne
+
+`raw_insert_id(sql, binds, "id", &pool)` exécute un `INSERT` d'une ligne et renvoie son nouvel id. N'écrivez pas `RETURNING` ; il est ajouté là où la base le connaît.
+
+```rust
+use rustango::sql::raw_insert_id;
+
+let d = pool.dialect();
+let sql = format!("INSERT INTO notes (body) VALUES ({})", d.placeholder(1));
+let id = raw_insert_id(&sql, vec!["hello".into()], "id", &pool).await?;
+```
+
+Un insert qui a sauté sa ligne (`ON CONFLICT DO NOTHING`, `INSERT IGNORE`) n'a pas d'id : l'erreur répond `true` à `is_not_found()`.
+
+### Le temps selon l'horloge de la base
+
+Un *lease* est une réservation qui se termine toute seule : « ce job est à moi pendant 30 secondes ». Si chaque serveur utilisait sa propre horloge, deux serveurs pourraient ne pas être d'accord sur la fin, comme deux personnes dont les montres diffèrent. Avec `now_plus_secs`, c'est la base qui fait le calcul : il n'y a qu'une horloge.
+
+```rust
+use rustango::core::funcs::{now, now_plus_secs};
+use rustango::core::Column as _;
+use rustango::sql::UpdaterPool as _;
+
+Job::objects()
+    .where_(Job::lease_until.lt_expr(now()))          // l'ancienne réservation est finie
+    .update()
+    .set_expr("lease_until", now_plus_secs(30_i64))   // à moi pendant 30 secondes
+    .execute(&pool)
+    .await?;
+```
+
+Un nombre négatif remonte dans le temps. En SQL brut, écrivez la même chose avec `pool.dialect().utc_now_sql()` et `pool.dialect().utc_now_plus_secs_sql(&placeholder)`.
 
 ---
 

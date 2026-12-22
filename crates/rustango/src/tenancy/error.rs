@@ -56,6 +56,16 @@ pub enum TenancyError {
     #[error("{}", crate::sql::driver_message(.0))]
     Driver(sqlx::Error),
 
+    /// An [`on_tenant_migrated`](super::TenantPools::on_tenant_migrated)
+    /// hook failed or panicked after the tenant's migrations went in.
+    #[error("tenant `{slug}`: {applied} migration(s) were applied, but the on_tenant_migrated hook failed: {reason}")]
+    #[non_exhaustive]
+    MigratedHook {
+        slug: String,
+        applied: usize,
+        reason: String,
+    },
+
     /// I/O failure when writing user-facing output through the
     /// `manage` runner's writer (broken pipe etc.).
     #[error(transparent)]
@@ -111,6 +121,15 @@ pub enum TenancyError {
     )]
     #[non_exhaustive]
     MissingDatabaseUrl { slug: String },
+
+    /// A database-mode SQLite tenant whose file is not there (purged, or
+    /// never provisioned). A tenant pool never creates one.
+    #[error(
+        "tenancy validation: the database file of tenant `{slug}` does not exist; \
+         only provisioning creates it"
+    )]
+    #[non_exhaustive]
+    DatabaseMissing { slug: String },
 
     /// The tenant's `backend_kind` is not the backend this process serves.
     #[error(
@@ -208,6 +227,7 @@ impl TenancyError {
             Self::Validation(m) => Some(m.clone()),
             Self::SchemaModeUnsupported { .. }
             | Self::MissingDatabaseUrl { .. }
+            | Self::DatabaseMissing { .. }
             | Self::BackendMismatch { .. }
             | Self::BadOrgRow(_)
             | Self::OpenHeaderResolver { .. }
@@ -235,6 +255,6 @@ impl From<crate::core::tenant::BadOrgRow> for TenancyError {
 
 impl From<crate::cli_args::ArgError> for TenancyError {
     fn from(e: crate::cli_args::ArgError) -> Self {
-        Self::Validation(e.0)
+        Self::Validation(e.to_string())
     }
 }

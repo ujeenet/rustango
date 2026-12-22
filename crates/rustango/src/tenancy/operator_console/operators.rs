@@ -579,17 +579,22 @@ mod tests {
             "generated password should be at least 20 chars, got {}",
             p.chars().count()
         );
+        let typed = crate::testkit::secrets::password("typed");
         assert!(
-            chosen_password(true, "typed", "typed").is_err(),
+            chosen_password(true, &typed, &typed).is_err(),
             "supplying both is ambiguous and should be refused"
         );
     }
 
     #[test]
     fn a_typed_password_must_be_confirmed_and_long_enough() {
+        let (good, other) = (
+            crate::testkit::secrets::password("typed"),
+            crate::testkit::secrets::password("other"),
+        );
         assert!(chosen_password(false, "", "").is_err(), "empty");
         assert!(
-            chosen_password(false, "long-enough-1", "different").is_err(),
+            chosen_password(false, &good, &other).is_err(),
             "mismatched confirmation"
         );
         assert!(
@@ -597,8 +602,8 @@ mod tests {
             "too short"
         );
         assert_eq!(
-            chosen_password(false, "long-enough-1", "long-enough-1").as_deref(),
-            Ok("long-enough-1")
+            chosen_password(false, &good, &good).as_deref(),
+            Ok(good.as_str())
         );
     }
 }

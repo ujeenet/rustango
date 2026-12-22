@@ -391,6 +391,9 @@ colonnes que vous utilisez (`unique: true` quand une FK la vise) et `unique_sets
 `system` pour les tables du framework, que `make` déclare pour vous. Un fichier peut écrire des lignes d'une telle table mais pas la
 créer, la modifier, la supprimer ni la renommer (`MV2-E034`).
 
+Besoin plus tard d'une autre colonne de la même table ? Écrivez un second `extern_table` avec cette seule colonne ; `make` fait de même.
+Il ne fait qu'ajouter. S'il donne un autre type à une colonne connue, ou un autre `schema` ou `owner` à la table, le fichier est refusé.
+
 ## Opérations non activées
 
 `alter_check`, `rename_constraint`, `add_exclusion`, `drop_exclusion`, `create_m2m`, `drop_m2m` et `verify` sont

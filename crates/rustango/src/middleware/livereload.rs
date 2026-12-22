@@ -256,26 +256,32 @@ mod tests {
     #[test]
     fn inject_script_inserts_before_body_close() {
         let html = "<html><body>Hello</body></html>";
-        let out = inject_script(html, "abc", 1000, "");
+        let session = crate::testkit::secrets::password("session");
+        let out = inject_script(html, &session, 1000, "");
         assert!(out.contains("<script>"));
         let body_close = out.find("</body>").unwrap();
         let script_pos = out.find("<script>").unwrap();
         assert!(script_pos < body_close, "script must come before </body>");
-        assert!(out.contains("\"abc\""));
+        assert!(out.contains(&format!("\"{session}\"")));
         assert!(out.contains("1000"));
     }
 
     #[test]
     fn inject_script_appends_when_no_body_tag() {
         let html = "<p>fragment</p>";
-        let out = inject_script(html, "x", 500, "");
+        let out = inject_script(html, &crate::testkit::secrets::password("session"), 500, "");
         assert!(out.starts_with("<p>fragment</p>"));
         assert!(out.contains("<script>"));
     }
 
     #[test]
     fn inject_script_uses_endpoint_constant() {
-        let out = inject_script("<body></body>", "x", 100, "");
+        let out = inject_script(
+            "<body></body>",
+            &crate::testkit::secrets::password("session"),
+            100,
+            "",
+        );
         assert!(out.contains(ENDPOINT));
     }
 

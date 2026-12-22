@@ -32,7 +32,9 @@ seule la configuration change.
 - [Valeurs JSON typées](#valeurs-json-typées)
 - [TTL et expiration](#ttl-et-expiration)
 - [Changer de backend](#changer-de-backend)
+- [Feature flags](#feature-flags)
 - [La mise en cache en multi-tenancy](#la-mise-en-cache-en-multi-tenancy)
+- [Partager le travail entre pods](#partager-le-travail-entre-pods)
 - [Mettre en cache des pages entières](#mettre-en-cache-des-pages-entières)
 - [Référence](#référence)
 - [Voir aussi](#voir-aussi)
@@ -252,6 +254,48 @@ Les mêmes appels `get` / `set` / `get_or_set` — seul le constructeur a chang�
 
 ---
 
+Les stores de sécurité (limites de connexion, verrouillage de compte, limiteur de débit et store de nonces HMAC) comptent dans le cache partagé, sinon par processus. Chaque chemin de service intégré appelle `cache::warn_weak_stores()` au moment du bind ; il journalise une fois, sous la cible `rustango::security_stores`, chaque store qui compte par processus ou ne stocke rien. Si vous servez l'application autrement, appelez-le vous-même après avoir construit l'application.
+
+### Délais d'attente Redis
+
+Un Redis qui ne répond plus ne doit pas figer votre app. Deux clés posent une limite de temps (en millisecondes) au backend Redis :
+
+```toml
+[cache]
+backend = "redis"
+redis_url = "redis://localhost"
+redis_connect_timeout_ms = 5000   # one connect attempt
+redis_command_timeout_ms = 2000   # one command, from send to reply
+```
+
+Si vous omettez une clé, la valeur indiquée ci-dessus s'applique. Un appel de cache qui dépasse le délai renvoie une erreur de cache, et l'appelant peut se rabattre sur la base de données.
+
+---
+
+## Feature flags
+
+Un feature flag est un interrupteur marche/arrêt que vous basculez à l'exécution, sans déploiement. Servez-vous-en pour livrer du code éteint, l'allumer pour quelques personnes, puis pour tout le monde. `FeatureFlags` garde les interrupteurs dans n'importe quel `Cache` ; prenez Redis quand chaque réplique doit voir le même état.
+
+```rust
+use rustango::cache::feature_flags::FeatureFlags;
+use rustango::cache::{BoxedCache, InMemoryCache};
+use std::sync::Arc;
+
+let cache: BoxedCache = Arc::new(InMemoryCache::new());
+let flags = FeatureFlags::new(cache);
+
+flags.enable_for_user("new_checkout", "u-42").await?; // one person
+flags.set_percentage("new_checkout", 25).await?;      // a quarter of everyone
+
+if flags.is_enabled_for("new_checkout", "u-7").await {
+    // new path
+}
+```
+
+Pour un utilisateur, la première règle qui s'applique gagne : son propre override, puis le `enable` ou `disable` global, puis le pourcentage. Le pourcentage hache l'identifiant de l'utilisateur, si bien qu'une personne reste du même côté et ne clignote pas. `is_enabled(name)` lit seulement l'interrupteur global. Les flags n'expirent jamais, sauf si vous appelez `.ttl(duration)`. Avec la tenancy, `FeatureFlags::for_tenant(&slug)` garde séparés les overrides par utilisateur de chaque tenant.
+
+---
+
 ## La mise en cache en multi-tenancy
 
 `Cache` est un magasin plat indexé par `&str`, ce qui en multi-tenancy fait de
@@ -299,6 +343,34 @@ Une valeur stockée ne compte que sous la forme exacte écrite par `incr`
 valeur texte contenant un caractère NUL est refusée par tous les backends ;
 stockez ces données avec `set_bytes`.
 
+**Agir seulement si la valeur est encore la vôtre.** Un *pod* est une copie de
+votre application qui tourne. `delete_if(key, expected)` supprime une clé
+seulement si elle contient encore la valeur attendue.
+`touch_if(key, expected, ttl)` lui donne une nouvelle durée de vie, avec la même
+règle. Les deux répondent `true` quand l'action a eu lieu.
+
+```rust
+// Write our own mark, for one minute.
+cache.set("export:owner", "pod-7", Some(Duration::from_secs(60))).await?;
+
+// Still ours? Then keep it one more minute.
+let kept = cache.touch_if("export:owner", "pod-7", Some(Duration::from_secs(60))).await?;
+
+// Done: remove our mark, but never the mark of another pod.
+let removed = cache.delete_if("export:owner", "pod-7").await?;
+```
+
+Pensez à un vestiaire : on ne vous rend un manteau qu'avec le bon ticket. Le
+contrôle et l'action sont une seule étape dans chaque backend intégré : aucun
+autre pod ne peut écrire entre les deux. Un `DistributedLock` est libéré ainsi :
+un pod lent ne libère jamais le verrou du suivant. Si vous écrivez votre propre
+`Cache`, implémentez les deux : la version par défaut lit d'abord et agit
+ensuite, ce qui n'est pas sûr en cas de course.
+
+Dans un bloc `atomic` sur la base du cache, les deux renvoient
+`CacheError::Refused`, car la réponse est nécessaire tout de suite. Un verrou
+libéré à cet endroit devient libre à la fin du bloc.
+
 Deux choses à savoir :
 
 | | |
@@ -309,8 +381,23 @@ Deux choses à savoir :
 Le `Cache::clear()` non cadré reste global au processus : utilisez la vue cadrée
 dès que c'est le changement d'un seul tenant qui a déclenché l'invalidation.
 
+**Où se trouve la table.** `migrate` crée la table `rustango_cache` chez chaque
+tenant : dans sa base, ou dans son schéma. Jamais dans le *registre*, la base qui
+liste vos tenants. Un `DatabaseCache` pour un tenant ne demande donc aucune
+préparation :
+
+```rust
+// `pool` est le pool du tenant, par exemple `ctx.pool()` dans un job de tenant.
+let cache = Arc::new(DatabaseCache::new(pool.clone(), "rustango_cache"));
+let locks = CacheScope::for_tenant(cache, &tenant).locks();
+```
+
+Les workers n'utilisent que les bases des tenants. Si le cache partagé
+(`configure_shared`) garde sa table dans la base du registre, `run-workers`
+s'arrête au démarrage et le dit. Donnez-lui Redis, ou sa propre base.
+
 Les clés de tenant sont `tenant:#org:<id>:<slug>:<area>:<rest>`, avec une zone
-pour les clés de l'app, les verrous, l'idempotence, les pages, les limites de
+pour les clés de l'app, les verrous, les permis, les tampons, l'idempotence, les pages, les limites de
 débit `KeyBy::Tenant`, les sessions et les overrides de flags. Le throttle de
 login, le verrouillage de compte et le cache de clés MCP gardent leur propre
 format et leur propre purge. Un `clear()` du cache d'app du
@@ -322,6 +409,146 @@ Le slug d'un tenant purgé peut être réutilisé par un nouveau tenant. Pour qu
 `rustango::tenancy::decommission::clear_on_purge(cache)` au démarrage pour
 chaque cache qui les contient. La purge y supprime toutes les zones
 (`CacheScope::for_tenant(cache, &tenant).purge()` fait de même à la main).
+
+---
+
+## Partager le travail entre pods
+
+Un *pod* est une copie de votre app en cours d'exécution. Ces outils font
+travailler plusieurs pods ensemble. Utilisez Redis ou `DatabaseCache` : un cache
+en mémoire n'est vu que par un seul pod.
+
+### Attendre un verrou
+
+Un *verrou* (lock) laisse un seul pod à la fois faire une tâche. `try_acquire`
+demande une fois, puis abandonne. `acquire(name, ttl, wait)` redemande, aussi
+longtemps que vous le permettez :
+
+```rust
+use rustango::cache::distributed_lock::{AcquireError, DistributedLock};
+
+let lock = DistributedLock::new(cache.clone());
+// Le verrou vit une minute ; on l'attend dix secondes au plus.
+match lock.acquire("import", Duration::from_secs(60), Duration::from_secs(10)).await {
+    Ok(guard) => {
+        run_import().await;
+        guard.release().await;
+    }
+    Err(AcquireError::TimedOut) => println!("un autre pod importe encore"),
+    Err(e) => return Err(e.into()),
+}
+```
+
+La pause entre deux essais passe d'environ 50 ms à une seconde, avec un peu de
+hasard. Ainsi, les pods qui attendent ne frappent pas tous au même moment.
+
+| Erreur | Ce qu'elle veut dire |
+|---|---|
+| `TimedOut` | Quelqu'un d'autre a gardé le verrou tout ce temps. |
+| `Refused` | Vous avez demandé dans un bloc `atomic`. Attendre là garderait la transaction ouverte. Prenez d'abord le verrou, puis ouvrez le bloc. |
+| `Cache` | Le cache n'a pas répondu : personne ne sait qui a le verrou. |
+
+Le verrou n'est pas prolongé pendant le travail. Choisissez un `ttl` plus long
+que la tâche.
+
+### N'en laisser entrer que quelques-uns : `Semaphore`
+
+Un *sémaphore* est un verrou à plusieurs places. Pensez à un parking de cinq
+places : la sixième voiture attend qu'une autre parte. Utilisez-le quand l'API
+d'un partenaire n'accepte que cinq appels à la fois, tous vos pods compris.
+
+```rust
+use std::num::NonZeroU32;
+
+let five = NonZeroU32::new(5).expect("not zero");
+// Chaque tenant a ses cinq places. `Semaphore::new(cache, ..)` en a une série pour tous.
+let calls = CacheScope::for_tenant(cache.clone(), &tenant)
+    .semaphore("partner-api", five, Duration::from_secs(30))?;
+
+let permit = calls.acquire(Duration::from_secs(10)).await?;
+tokio::select! {
+    answer = call_partner() => save(answer?).await?,
+    () = permit.lost() => return Err("we lost our place".into()),
+}
+permit.release().await;
+```
+
+La place que vous tenez s'appelle un *permis* (permit).
+
+- **Vous ne le prolongez pas vous-même.** Un permis est renouvelé à chaque tiers
+  de `ttl`.
+- **Un pod planté ne bloque personne longtemps.** Ses permis finissent après `ttl`.
+- **`permit.lost()`** se termine quand les renouvellements échouent trop
+  longtemps, par exemple si le cache est en panne. Arrêtez alors le travail :
+  bientôt un autre pod peut prendre la place.
+- **Un permis abandonné (drop) se libère** en arrière-plan. Dans un job du
+  planificateur, l'arrêt attend cette libération.
+
+| Option | Règle |
+|---|---|
+| `permits` | De 1 à 256. Au-delà, c'est l'erreur `TooManyPermits`. Mettez le même nombre dans chaque pod. |
+| `ttl` | Au moins 30 secondes, sinon `TtlTooShort`. |
+| `try_acquire()` / `acquire(wait)` | Demander une fois, ou essayer pendant `wait`. |
+
+`Full` : toutes les places sont prises. `Cache` : le cache n'a pas répondu.
+`Refused` : vous avez demandé dans un bloc `atomic`.
+
+**Gardez les horloges à l'heure.** Avec `DatabaseCache`, chaque pod décide avec
+sa propre horloge de ce qui a expiré. L'écart permis est d'un sixième de `ttl` :
+5 secondes pour un `ttl` de 30 secondes. Redis n'utilise que sa propre horloge.
+
+### Garder en mémoire des valeurs toutes prêtes : `StampedCache`
+
+Certaines valeurs sont lentes à construire : une clé déchiffrée, un template
+compilé. Vous voulez les garder en mémoire, mais chaque pod doit alors savoir
+quand l'une d'elles change.
+
+`StampedCache` règle cela avec un *tampon* (stamp) : un petit mot aléatoire dans
+le cache partagé. La valeur reste dans la mémoire de votre pod. À chaque lecture,
+le pod regarde le tampon. Même tampon : la valeur en mémoire est bonne. Nouveau
+tampon : on la reconstruit. C'est comme la date sur une brique de lait : on lit la
+date, on ne goûte pas le lait.
+
+```rust
+use rustango::cache::StampedCache;
+
+// Au plus 500 valeurs par tenant, et aucune de plus de dix minutes.
+let keys: StampedCache<Arc<ApiKey>> = CacheScope::for_tenant(cache.clone(), &tenant)
+    .stamped("api-keys", 500, Duration::from_secs(600));
+
+// N'appelle `decrypt_key` que s'il n'y a pas de valeur à jour.
+let key = keys.get_or_load("stripe", || decrypt_key(&pool, "stripe")).await?;
+
+// La clé a changé : prévenez tous les pods, après le commit.
+rustango::sql::atomic(&pool, move |_tx| Box::pin(async move {
+    save_new_key(&tx_pool).await?;
+    keys.invalidate(&tx_pool, "stripe").await?;
+    Ok::<_, AppError>(())
+})).await?;
+```
+
+- **`capacity`** (ici 500) compte les valeurs par tenant. La plus longtemps
+  inutilisée part en premier.
+- **`max_age`** est obligatoire. Si un pod meurt entre le commit et le nouveau
+  tampon, l'ancienne valeur ne vit pas plus longtemps que cela.
+- **`invalidate`** dans un bloc `atomic` attend le commit. Après un rollback, rien
+  ne change. Appelez-le dans le même bloc que l'écriture.
+- **Dans un bloc `atomic`**, `get_or_load` charge toujours et ne garde rien : des
+  données sans commit ne restent jamais en mémoire.
+- **Cache partagé en panne ?** Il charge à chaque fois et ne garde rien.
+
+**Quand est-ce rentable ?** Chaque lecture interroge une fois le cache partagé.
+Avec `DatabaseCache`, c'est une requête : utilisez-le seulement si construire la
+valeur coûte plus qu'une requête. Pour une simple ligne, lisez la ligne.
+
+`StampedCache::new(cache, name, capacity, max_age)` est la même chose pour toute
+la plateforme, sans tenant. Un nouvel appel avec le même cache, nom et type donne
+les mêmes valeurs : vous pouvez créer l'objet dans chaque requête.
+
+« Le même cache » veut dire, pour un `DatabaseCache`, le même pool et la même
+table, même si vous créez un nouveau `DatabaseCache` à chaque fois. Tout autre
+cache, comme Redis, se crée une seule fois ; clonez ensuite son `Arc` : un
+nouveau cache commence sans valeurs.
 
 ---
 
@@ -365,7 +592,7 @@ En multi-tenancy, montez la couche à l'intérieur de la couche tenancy ; voir
 
 **Trait `Cache` :** `get` · `set(key, value, ttl)` · `set_forever` · `delete` ·
 `exists` / `has_key` · `clear` · `delete_prefix` · `incr` / `decr` ·
-`add` (si absent) · `touch` (nouveau TTL) · `get_bytes` / `set_bytes` ·
+`add` (si absent) · `touch` (nouveau TTL) · `delete_if` / `touch_if` (seulement si la valeur correspond) · `get_bytes` / `set_bytes` ·
 `get_many` / `set_many` / `delete_many` · `get_or(key, default)`.
 
 **Helpers libres :** `get_or_set(cache, key, factory, ttl)` ·

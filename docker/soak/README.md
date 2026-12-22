@@ -47,11 +47,10 @@ runs the driver against a subset (the edge instances are
 ## Reading the log
 
 `INFO` is the default and tells the story — what each instance is,
-which tenant queues started, every order queued, every job completed:
+every order queued, every job completed:
 
 ```
 web-saas-pg   INFO platform_commerce_saas: starting tenants=20 fail_ratio_pct=2
-web-saas-pg   INFO supervisor: tenant queue started tenant=t01 workers=2
 web-saas-pg   INFO urls: order queued for fulfilment order=8123 tenant=t07
 worker-pg     INFO jobs: order confirmed tenant=t07 order=8123
 ```
@@ -71,7 +70,7 @@ invisible. A soak whose output cannot be read is worse at its job than
 no soak.
 
 For per-attempt detail — each retry of an injected failure, each
-storefront render, each supervisor tick:
+storefront render:
 
 ```bash
 RUST_LOG='info,platform_commerce=debug,platform_commerce_saas=debug' \

@@ -43,20 +43,25 @@
 //! On the pool of an open block (a request under `atomic_requests`), reads
 //! run in the block, writes are queued by
 //! [`outside_atomic`](crate::sql::outside_atomic) and land when it ends,
-//! rollback or not, and `incr`, `add` and the table DDL are refused: they
-//! would need a second connection while the block holds one. A cache on its
+//! rollback or not, and `incr`, `add`, `replace`, `delete_if`, `touch_if` and
+//! the table DDL are refused: they would need a second connection while the block holds one. A cache on its
 //! own pool is never affected.
 //!
 //! ## Why not a migration?
 //!
 //! The cache table does not follow the app's data. You can drop it,
-//! recreate it, or keep it in another database.
-//! [`DatabaseCache::ensure_table`] runs the right
-//! `CREATE TABLE IF NOT EXISTS` at boot; `manage createcachetable`
-//! does the same from the CLI.
+//! recreate it, or keep it in another database. `migrate` creates the default
+//! one, `rustango_cache`, in the single database or in each tenant, never in a
+//! registry. For another name or place, [`DatabaseCache::ensure_table`] runs
+//! `CREATE TABLE IF NOT EXISTS` at boot; `manage createcachetable` does the
+//! same from the CLI.
 //!
-//! Under tenancy, put it on the registry pool and scope it per tenant with
-//! [`super::CacheScope::for_tenant`]: a schema tenant's role creates nothing.
+//! ## Under tenancy
+//!
+//! Build one on the tenant's pool, `DatabaseCache::new(tenant_pool,
+//! "rustango_cache")`, and scope it with `CacheScope::for_tenant`. Workers use
+//! only the tenants' databases: `run-workers` refuses to start when the cache
+//! of [`super::configure_shared`] is in the registry's database.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -125,6 +130,54 @@ fn head(s: &str) -> &str {
     &s[..end]
 }
 
+/// The table `migrate` creates, and the CLI verbs' default.
+pub(crate) const DEFAULT_TABLE: &str = "rustango_cache";
+
+/// The `expires` index of [`DEFAULT_TABLE`].
+const DEFAULT_INDEXES: &[crate::sql::BootIndex] = &[crate::sql::BootIndex {
+    name: "rustango_cache_expires_idx",
+    columns: &["expires"],
+    unique: false,
+    partial: None,
+}];
+
+/// `CREATE TABLE` for the quoted name `table`.
+fn table_ddl(dialect: &dyn crate::sql::Dialect, table: &str) -> String {
+    let (key, value, expires) = match dialect.kind() {
+        DialectKind::Postgres => ("TEXT", "TEXT", "BIGINT"),
+        DialectKind::Mysql => ("VARBINARY(255)", "LONGTEXT", "BIGINT"),
+        DialectKind::Sqlite => ("TEXT", "TEXT", "INTEGER"),
+    };
+    format!(
+        "CREATE TABLE IF NOT EXISTS {table} (\
+         cache_key {key} PRIMARY KEY, \
+         value {value} NOT NULL, \
+         expires {expires} NOT NULL DEFAULT 0\
+         )"
+    )
+}
+
+fn default_table_ddl(d: &dyn crate::sql::Dialect) -> String {
+    table_ddl(d, &d.quote_ident(DEFAULT_TABLE))
+}
+
+// Locks, permits and stamps of a worker live in the tenant's own database, and
+// a schema tenant's role may create no table itself.
+inventory::submit! {
+    crate::migrate::ensure::BootstrapTable {
+        table: DEFAULT_TABLE,
+        holder: crate::migrate::ensure::BootstrapHolder::Tenant,
+        ensure: |pool| Box::pin(async move {
+            crate::sql::run_ddl_idempotent(&default_table_ddl(pool.dialect()), pool).await?;
+            crate::sql::ensure_indexes(pool, DEFAULT_TABLE, DEFAULT_INDEXES).await
+        }),
+        ddl: |d| {
+            let indexes = DEFAULT_INDEXES.iter().map(|ix| ix.ddl(d, DEFAULT_TABLE));
+            Ok(std::iter::once(default_table_ddl(d)).chain(indexes).collect())
+        },
+    }
+}
+
 /// Cache stored in a SQL table. Holds a [`Pool`] and a table name;
 /// every operation runs one statement written for that dialect.
 #[derive(Clone)]
@@ -156,6 +209,10 @@ impl DatabaseCache {
     pub fn purge_every(mut self, writes: u32) -> Self {
         self.purge_every = writes;
         self
+    }
+
+    pub(crate) fn pool(&self) -> &Pool {
+        &self.pool
     }
 
     /// The configured table name.
@@ -212,30 +269,7 @@ impl DatabaseCache {
         self.refuse_in_block("DatabaseCache::ensure_table")?;
         let dialect = self.pool.dialect();
         let table = crate::sql::quote_qualified(dialect, &self.table);
-        let sql = match dialect.kind() {
-            DialectKind::Postgres => format!(
-                "CREATE TABLE IF NOT EXISTS {table} (\
-                 cache_key TEXT PRIMARY KEY, \
-                 value TEXT NOT NULL, \
-                 expires BIGINT NOT NULL DEFAULT 0\
-                 )"
-            ),
-            DialectKind::Mysql => format!(
-                "CREATE TABLE IF NOT EXISTS {table} (\
-                 cache_key VARBINARY(255) PRIMARY KEY, \
-                 value LONGTEXT NOT NULL, \
-                 expires BIGINT NOT NULL DEFAULT 0\
-                 )"
-            ),
-            // SQLite, and a reasonable default for anything else.
-            DialectKind::Sqlite => format!(
-                "CREATE TABLE IF NOT EXISTS {table} (\
-                 cache_key TEXT PRIMARY KEY, \
-                 value TEXT NOT NULL, \
-                 expires INTEGER NOT NULL DEFAULT 0\
-                 )"
-            ),
-        };
+        let sql = table_ddl(dialect, &table);
         // PG's `IF NOT EXISTS` is not atomic: a racing boot loses on a catalog row.
         crate::migrate::ensure::run_statements(&self.pool, std::slice::from_ref(&sql))
             .await
@@ -337,15 +371,9 @@ impl DatabaseCache {
         // Keep no-TTL rows. Use the same clock as `get`/`set` so both
         // agree on what "expired" means.
         let expired = format!("expires <> 0 AND expires < {p1}");
-        // MySQL rejects LIMIT inside IN (…); PG has no DELETE … LIMIT.
-        let sql = if dialect.kind() == DialectKind::Mysql {
-            format!("DELETE FROM {table} WHERE {expired} LIMIT {PURGE_BATCH}")
-        } else {
-            format!(
-                "DELETE FROM {table} WHERE cache_key IN \
-                 (SELECT cache_key FROM {table} WHERE {expired} LIMIT {PURGE_BATCH})"
-            )
-        };
+        let batch = usize::try_from(PURGE_BATCH).unwrap_or(usize::MAX);
+        let sql =
+            crate::sql::delete_batch_sql(dialect, &table, "cache_key", &expired, "expires", batch);
         self.write(sql, vec![SqlValue::I64(now)])
             .await
             .map(Option::unwrap_or_default)
@@ -411,6 +439,10 @@ impl DatabaseCache {
 
 #[async_trait]
 impl Cache for DatabaseCache {
+    fn as_database(&self) -> Option<&DatabaseCache> {
+        Some(self)
+    }
+
     async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
         let dialect = self.pool.dialect();
         let table = crate::sql::quote_qualified(dialect, &self.table);
@@ -430,7 +462,7 @@ impl Cache for DatabaseCache {
         Ok(Some(value))
     }
 
-    /// One statement per [`GET_MANY_CHUNK`] keys; a `CASE` names each row's key,
+    /// One statement per `GET_MANY_CHUNK` keys; a `CASE` names each row's key,
     /// since MySQL's `VARBINARY` key does not decode as text.
     async fn get_many(&self, keys: &[&str]) -> Result<HashMap<String, String>, CacheError> {
         let dialect = self.pool.dialect();
@@ -795,6 +827,59 @@ impl Cache for DatabaseCache {
         Ok(n.map_or(live, |n| n == 1))
     }
 
+    /// One `DELETE` that checks the value too, so it never removes a newer one.
+    async fn delete_if(&self, key: &str, expected: &str) -> Result<bool, CacheError> {
+        super::check_text(expected)?;
+        self.refuse_in_block("DatabaseCache::delete_if")?;
+        let dialect = self.pool.dialect();
+        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let [p1, p2, p3] = [1, 2, 3].map(|i| dialect.placeholder(i));
+        let same = dialect.exact_text_eq("value", &p2);
+        let sql = format!(
+            "DELETE FROM {table} WHERE cache_key = {p1} AND {same} \
+             AND (expires = 0 OR expires >= {p3})"
+        );
+        let binds = vec![
+            StoredKey::new(key).into_value(),
+            SqlValue::String(expected.to_owned()),
+            SqlValue::I64(Self::now_unix_ms()),
+        ];
+        let n = crate::sql::raw_execute_pool(&sql, binds, &self.pool)
+            .await
+            .map_err(|e| CacheError::Connection(format!("delete_if: {e}")))?;
+        Ok(n == 1)
+    }
+
+    /// One `UPDATE` of a live row that still holds `expected`.
+    async fn touch_if(
+        &self,
+        key: &str,
+        expected: &str,
+        ttl: Option<Duration>,
+    ) -> Result<bool, CacheError> {
+        super::check_text(expected)?;
+        self.refuse_in_block("DatabaseCache::touch_if")?;
+        let dialect = self.pool.dialect();
+        let table = crate::sql::quote_qualified(dialect, &self.table);
+        let [p1, p2, p3, p4] = [1, 2, 3, 4].map(|i| dialect.placeholder(i));
+        let same = dialect.exact_text_eq("value", &p3);
+        let sql = format!(
+            "UPDATE {table} SET expires = {p1} WHERE cache_key = {p2} AND {same} \
+             AND (expires = 0 OR expires >= {p4})"
+        );
+        // Binds in text order: MySQL and SQLite are positional.
+        let binds = vec![
+            SqlValue::I64(Self::expires_for(ttl)),
+            StoredKey::new(key).into_value(),
+            SqlValue::String(expected.to_owned()),
+            SqlValue::I64(Self::now_unix_ms()),
+        ];
+        let n = crate::sql::raw_execute_pool(&sql, binds, &self.pool)
+            .await
+            .map_err(|e| CacheError::Connection(format!("touch_if: {e}")))?;
+        Ok(n == 1)
+    }
+
     async fn delete(&self, key: &str) -> Result<(), CacheError> {
         let dialect = self.pool.dialect();
         let table = crate::sql::quote_qualified(dialect, &self.table);
@@ -879,6 +964,22 @@ mod tests {
     #[test]
     fn expires_for_zero_when_no_ttl() {
         assert_eq!(DatabaseCache::expires_for(None), 0);
+    }
+
+    /// `migrate` makes the very table and index `ensure_table` would.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn migrate_makes_the_default_table() {
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
+        crate::migrate::ensure::ensure_tenant_bootstrap_tables(&pool)
+            .await
+            .unwrap();
+        let cache = DatabaseCache::new(pool.clone(), DEFAULT_TABLE);
+        assert_eq!(cache.expires_index(), DEFAULT_INDEXES[0].name);
+        assert!(cache.add("k", "v", None).await.unwrap());
+        cache.ensure_table().await.unwrap();
+        let names = crate::sql::index_names(&pool, DEFAULT_TABLE).await.unwrap();
+        assert!(names.contains(DEFAULT_INDEXES[0].name), "{names:?}");
     }
 
     /// The expired-read cleanup must spare a value a racing `set` just wrote (#1906).

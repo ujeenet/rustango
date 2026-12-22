@@ -403,7 +403,8 @@ mod tests {
             );
             assert!(!crate::auth::passwords::strength_score(weak).is_empty());
         }
-        let strong = "Tr0ub4dor&3-Battery";
+        let strong = crate::testkit::secrets::password("strong");
+        let strong = strong.as_str();
         assert_eq!(
             read(
                 &mut Script::default(),
@@ -476,14 +477,15 @@ mod tests {
 
     #[test]
     fn a_password_in_argv_warns() {
+        let password = crate::testkit::secrets::password("user");
         let mut c = Script {
-            argv: vec!["long-enough-1".into()],
+            argv: vec![password.clone()],
             ..Script::default()
         };
-        read(&mut c, PasswordInput::Argv("long-enough-1".into()), false).unwrap();
+        read(&mut c, PasswordInput::Argv(password.clone()), false).unwrap();
         assert_eq!(c.warnings.len(), 1);
         let mut c = Script::default();
-        read(&mut c, PasswordInput::Argv("long-enough-1".into()), false).unwrap();
+        read(&mut c, PasswordInput::Argv(password), false).unwrap();
         assert!(c.warnings.is_empty(), "an in-process call is not in ps");
     }
 

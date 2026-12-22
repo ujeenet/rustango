@@ -14,7 +14,9 @@ db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "deny"
 # RUSTSEC-2026-0543 (chrono is unmaintained). Not a vulnerability, and no
 # maintained release replaces it yet; dates across the ORM and sqlx use it.
-ignore = ["RUSTSEC-2026-0543"]
+# RUSTSEC-2026-0594 (cookie < 0.18.3, private cookies). Only the actix-web
+# example has it, through actix-web 4, which leaves the `private` feature off.
+ignore = ["RUSTSEC-2026-0543", "RUSTSEC-2026-0594"]
 
 [licenses]
 allow = [

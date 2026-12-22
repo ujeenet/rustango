@@ -6,6 +6,9 @@
 #[path = "support/field_text.rs"]
 mod field_text;
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -20,8 +23,6 @@ use rustango::tri_dialect_test;
 mod scratch_db;
 
 const KEY: &str = "db-servers-tri-key-0123456789abcdef0123";
-/// Distinctive, so any echo of it is found.
-const SECRET: &str = "Hunter2-Leak-q7Zx";
 
 /// The scenarios set and unset `RUSTANGO_SECRET_KEY`; the SQLite arm takes no lock.
 fn env_lock() -> &'static tokio::sync::Mutex<()> {
@@ -195,7 +196,7 @@ async fn the_password_is_sealed_and_never_shown(pool: &Pool) {
     with_key();
     let env = Env::new(pool).await;
     let var = format!("RUSTANGO_DBS_PW_{}", std::process::id());
-    std::env::set_var(&var, SECRET);
+    std::env::set_var(&var, &secrets::password("leak"));
     if env.backend() == BackendKind::Sqlite {
         let dir = env.dir().display().to_string();
         let err = env
@@ -210,7 +211,7 @@ async fn the_password_is_sealed_and_never_shown(pool: &Pool) {
             .await
             .expect_err("a directory has no login")
             .to_string();
-        assert!(!err.contains(SECRET), "{err}");
+        assert!(!err.contains(&secrets::password("leak")), "{err}");
         return;
     }
     let s = env.server();
@@ -234,7 +235,7 @@ async fn the_password_is_sealed_and_never_shown(pool: &Pool) {
         .expect("add");
     let stored = env.stored_password("main").await.expect("a password");
     assert!(
-        stored.starts_with("enc:v1:") && !stored.contains(SECRET),
+        stored.starts_with("enc:v1:") && !stored.contains(&secrets::password("leak")),
         "{stored}"
     );
 
@@ -266,7 +267,7 @@ async fn the_password_is_sealed_and_never_shown(pool: &Pool) {
         unreachable.connect(Duration::from_secs(3)).await.err()
     ));
     for text in &seen {
-        assert!(!text.contains(SECRET), "{text}");
+        assert!(!text.contains(&secrets::password("leak")), "{text}");
     }
     assert!(
         seen[1].contains("main") && seen[1].contains("saved"),
@@ -277,7 +278,7 @@ async fn the_password_is_sealed_and_never_shown(pool: &Pool) {
     // The driver names the login it refused; the diagnosis must not.
     const USER: &str = "leakuser-q7";
     let ghost = env.spec("ghost").with_admin_user(Some(USER.into()));
-    db_server::add(&env.registry, &ghost, Some(&pw(SECRET)))
+    db_server::add(&env.registry, &ghost, Some(&pw(&secrets::password("leak"))))
         .await
         .unwrap();
     let row = db_server::get(&env.registry, "ghost").await.unwrap();
@@ -289,7 +290,10 @@ async fn the_password_is_sealed_and_never_shown(pool: &Pool) {
         .expect_err("refused")
         .to_string();
     for text in [format!("{report:?}"), diagnosis, err] {
-        assert!(!text.contains(USER) && !text.contains(SECRET), "{text}");
+        assert!(
+            !text.contains(USER) && !text.contains(&secrets::password("leak")),
+            "{text}"
+        );
     }
 }
 
@@ -303,13 +307,18 @@ async fn without_a_key_a_password_is_refused(pool: &Pool) {
     // Off dev/test, so the saved dev key does not stand in.
     std::env::set_var("RUSTANGO_ENV", "staging");
     std::env::remove_var("RUSTANGO_SECRET_KEY");
-    let err = db_server::add(&env.registry, &env.spec("nokey"), Some(&pw(SECRET)))
-        .await
-        .expect_err("no key");
+    let err = db_server::add(
+        &env.registry,
+        &env.spec("nokey"),
+        Some(&pw(&secrets::password("leak"))),
+    )
+    .await
+    .expect_err("no key");
     with_key();
     assert!(matches!(err, DbServerError::Seal(_)), "{err:?}");
     assert!(
-        err.to_string().contains("RUSTANGO_SECRET_KEY") && !err.to_string().contains(SECRET),
+        err.to_string().contains("RUSTANGO_SECRET_KEY")
+            && !err.to_string().contains(&secrets::password("leak")),
         "{err}"
     );
     let gone = db_server::get(&env.registry, "nokey")
@@ -318,9 +327,13 @@ async fn without_a_key_a_password_is_refused(pool: &Pool) {
     assert!(matches!(gone, DbServerError::NotFound(_)), "{gone:?}");
     // A blank key would seal under SHA-256 of nothing.
     std::env::set_var("RUSTANGO_SECRET_KEY", "");
-    let err = db_server::add(&env.registry, &env.spec("blankkey"), Some(&pw(SECRET)))
-        .await
-        .expect_err("blank key");
+    let err = db_server::add(
+        &env.registry,
+        &env.spec("blankkey"),
+        Some(&pw(&secrets::password("leak"))),
+    )
+    .await
+    .expect_err("blank key");
     with_key();
     std::env::remove_var("RUSTANGO_ENV");
     assert!(matches!(err, DbServerError::Seal(_)), "{err:?}");
@@ -384,9 +397,13 @@ async fn an_edit_keeps_the_password_unless_told(pool: &Pool) {
         assert_eq!(changed, vec!["active"]);
         return;
     }
-    let row = db_server::add(&env.registry, &env.spec("e"), Some(&pw(SECRET)))
-        .await
-        .unwrap();
+    let row = db_server::add(
+        &env.registry,
+        &env.spec("e"),
+        Some(&pw(&secrets::password("leak"))),
+    )
+    .await
+    .unwrap();
     let first = env.stored_password("e").await.unwrap();
     let mut spec = row.spec().unwrap();
     spec.port = Some(1);
@@ -402,7 +419,7 @@ async fn an_edit_keeps_the_password_unless_told(pool: &Pool) {
         &env.registry,
         "e",
         &spec,
-        PasswordChange::Set(pw("other")),
+        PasswordChange::Set(pw(&secrets::password("other"))),
         None,
     )
     .await
@@ -654,9 +671,13 @@ async fn reseal_covers_server_passwords(pool: &Pool) {
         "RUSTANGO_SECRET_KEY",
         "old-dbs-key-0123456789abcdef0123456789",
     );
-    db_server::add(&env.registry, &env.spec("rot"), Some(&pw(SECRET)))
-        .await
-        .unwrap();
+    db_server::add(
+        &env.registry,
+        &env.spec("rot"),
+        Some(&pw(&secrets::password("leak"))),
+    )
+    .await
+    .unwrap();
     let old = env.stored_password("rot").await.unwrap();
     std::env::set_var(
         "RUSTANGO_SECRET_KEY_PREVIOUS",
@@ -676,7 +697,7 @@ async fn reseal_covers_server_passwords(pool: &Pool) {
     assert!(out.contains("server rot: re-sealed"), "{out}");
     let new = env.stored_password("rot").await.unwrap();
     assert!(
-        new != old && new.starts_with("enc:v1:") && !out.contains(SECRET),
+        new != old && new.starts_with("enc:v1:") && !out.contains(&secrets::password("leak")),
         "{out}"
     );
     // Opens without the old key now.
@@ -755,7 +776,15 @@ async fn reseal_covers_operator_totp(pool: &Pool) {
         assert!(again.contains(" 0 failed"), "{again}");
 
         // The password opens the code step, not a 503.
-        let login = c.post("/login", "username=op&password=letmein").await;
+        let login = c
+            .post(
+                "/login",
+                &format!(
+                    "username=op&password={pw_letmein}",
+                    pw_letmein = secrets::password("letmein")
+                ),
+            )
+            .await;
         let to = login
             .headers()
             .get("location")
@@ -784,8 +813,10 @@ enum Mode {
 }
 
 async fn seed_operator(env: &Env) {
-    let mut op =
-        rustango::tenancy::Operator::new("op", rustango::auth::passwords::hash("letmein").unwrap());
+    let mut op = rustango::tenancy::Operator::new(
+        "op",
+        rustango::auth::passwords::hash(&secrets::password("letmein")).unwrap(),
+    );
     op.insert(&env.registry).await.expect("seed operator");
 }
 
@@ -835,10 +866,19 @@ async fn a_nul_byte_in_a_console_path_or_typed_form_is_400(pool: &Pool) {
     let c = Console::boot(&env, true).await;
     let mut wrong = Vec::new();
     for (uri, form) in [
-        ("/login", "username=o%00p&password=letmein"),
+        (
+            "/login",
+            &*format!(
+                "username=o%00p&password={pw_letmein}",
+                pw_letmein = secrets::password("letmein")
+            ),
+        ),
         (
             "/operators",
-            "username=a%00b&password=Long-enough-1&confirm_password=Long-enough-1",
+            &*format!(
+                "username=a%00b&password={pw_long_enough_1}&confirm_password={pw_long_enough_1}",
+                pw_long_enough_1 = secrets::password("Long-enough-1")
+            ),
         ),
         ("/orgs/acme/hosts/add", "hostname=a%00b.example.com"),
         ("/orgs/a%00b/hosts/add", "hostname=x.example.com"),
@@ -911,7 +951,15 @@ impl Console {
             app,
             cookie: String::new(),
         };
-        let login = c.post("/login", "username=op&password=letmein").await;
+        let login = c
+            .post(
+                "/login",
+                &format!(
+                    "username=op&password={pw_letmein}",
+                    pw_letmein = secrets::password("letmein")
+                ),
+            )
+            .await;
         c.cookie = login
             .headers()
             .get("set-cookie")
@@ -1010,8 +1058,9 @@ async fn the_console_never_shows_the_password(pool: &Pool) {
     if !sqlite {
         pairs.push(("port", &port));
     }
+    let leak = secrets::password("leak");
     let mut with_pw = pairs.clone();
-    with_pw.push(("admin_password", SECRET));
+    with_pw.push(("admin_password", &leak));
     let mut seen = Vec::new();
 
     let resp = c.post("/db-servers", &form(&with_pw)).await;
@@ -1074,10 +1123,11 @@ async fn the_console_never_shows_the_password(pool: &Pool) {
     assert!(page.contains("changed meanwhile"), "{page}");
     assert!(!db_server::get(&env.registry, "web").await.unwrap().active);
     if !sqlite {
+        let leak = secrets::password("leak");
         let mut bad = edited.clone();
         bad.retain(|(k, _)| *k != "port");
         bad.push(("port", "eighty"));
-        bad.push(("admin_password", SECRET));
+        bad.push(("admin_password", &leak));
         let page = body(c.post("/db-servers/web/edit", &form(&bad)).await).await;
         assert!(page.contains("Port must be"), "{page}");
         seen.push(page);
@@ -1114,7 +1164,7 @@ async fn the_console_never_shows_the_password(pool: &Pool) {
     seen.push(audit);
 
     for text in &seen {
-        assert!(!text.contains(SECRET), "{text}");
+        assert!(!text.contains(&secrets::password("leak")), "{text}");
     }
     let resp = c.post("/db-servers/web/delete", "").await;
     assert_eq!(resp.status().as_u16(), 303);

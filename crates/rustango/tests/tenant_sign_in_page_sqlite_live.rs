@@ -54,10 +54,10 @@ async fn org(reg: &Registry, display_name: &str) -> String {
         std::process::id(),
         UNIQ.fetch_add(1, Ordering::SeqCst)
     );
-    let tenant_url = format!(
-        "sqlite://{}?mode=rwc",
-        reg.tmp.path().join(format!("{slug}.db")).display()
-    );
+    let db = reg.tmp.path().join(format!("{slug}.db"));
+    // Provisioned: a tenant pool never creates its file.
+    std::fs::File::create(&db).expect("tenant file");
+    let tenant_url = format!("sqlite://{}?mode=rwc", db.display());
     let mut org = Org::new(slug.clone());
     org.display_name = display_name.to_owned();
     org.backend_kind = rustango::core::tenant::BackendKind::Sqlite;

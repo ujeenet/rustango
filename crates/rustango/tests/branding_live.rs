@@ -5,6 +5,9 @@
 
 #![cfg(feature = "tenancy")]
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -84,12 +87,12 @@ async fn brand_asset_url_uses_direct_url_when_storage_has_one() {
 /// Seed an operator + a schema-mode org and log in. Returns
 /// `(app, cookie, slug, username)`.
 async fn seed_and_login(pool: &rustango::sql::PgPool) -> (axum::Router, String, String, String) {
-    // Seed an operator + an org. Pre-hashed password = "letmein".
+    // Seed an operator + an org. Pre-hashed password = &secrets::password("letmein").
     let username = format!(
         "brand_op_{}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
     );
-    let password = "letmein".to_owned();
+    let password = secrets::password("letmein");
     let hash = rustango::auth::passwords::hash(&password).unwrap();
     let mut op = rustango::tenancy::Operator::new(username.clone(), hash);
     op.created_at = now();

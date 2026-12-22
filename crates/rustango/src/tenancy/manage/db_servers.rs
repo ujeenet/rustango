@@ -330,7 +330,7 @@ mod tests {
     #[test]
     fn a_blank_prompt_keeps_the_password() {
         assert!(matches!(prompted_change(None), PasswordChange::Keep));
-        let pw = LoginPassword::new("x").unwrap();
+        let pw = LoginPassword::new(crate::testkit::secrets::password("user")).unwrap();
         assert!(matches!(prompted_change(Some(pw)), PasswordChange::Set(_)));
     }
 }

@@ -123,7 +123,7 @@ pub fn generate(length: usize) -> String {
     out
 }
 
-/// A valid argon2id hash of a fixed throwaway password at the current
+/// A valid argon2id hash of a random throwaway password at the current
 /// [`argon2_params`] cost, like a real stored hash. Backs
 /// [`verify_dummy`].
 fn dummy_hash() -> &'static str {
@@ -139,8 +139,8 @@ fn dummy_hash_for(params: Argon2Params) -> &'static str {
             return h;
         }
     }
-    let h: &'static str = hash_with(params, "rustango-timing-equalization-dummy")
-        .expect("argon2id hashing of a fixed dummy input cannot fail")
+    let h: &'static str = hash_with(params, &generate(32))
+        .expect("argon2id hashing of a dummy input cannot fail")
         .leak();
     *DUMMY.write().unwrap_or_else(PoisonError::into_inner) = Some((params, h));
     h
@@ -420,6 +420,7 @@ pub(crate) fn rehash_update(
             eq("id", SqlValue::I64(id)),
             eq("password_hash", SqlValue::String(old.to_owned())),
         ]),
+        table_lock_wait: None,
     }
 }
 
@@ -687,19 +688,23 @@ mod tests {
 
     #[test]
     fn hash_and_verify_match() {
-        let h = hash("CorrectHorseBatteryStaple!42").unwrap();
-        assert!(verify("CorrectHorseBatteryStaple!42", &h).unwrap());
+        let pw = crate::testkit::secrets::password("user");
+        let h = hash(&pw).unwrap();
+        assert!(verify(&pw, &h).unwrap());
     }
 
     #[test]
     fn verify_rejects_wrong_password() {
-        let h = hash("real-password").unwrap();
-        assert!(!verify("wrong-password", &h).unwrap());
+        let h = hash(&crate::testkit::secrets::password("user")).unwrap();
+        assert!(!verify(&crate::testkit::secrets::password("wrong"), &h).unwrap());
     }
 
     #[test]
     fn verify_invalid_hash_errors() {
-        let r = verify("anything", "not-a-valid-hash");
+        let r = verify(
+            &crate::testkit::secrets::password("user"),
+            "not-a-valid-hash",
+        );
         assert!(r.is_err());
     }
 
@@ -708,22 +713,27 @@ mod tests {
         // The dummy hash must be a valid PHC string. Otherwise
         // verify() returns Err early, skips the argon2 work, and the
         // timing gap it exists to close comes back.
-        assert!(!verify("whatever-an-attacker-types", dummy_hash()).unwrap());
+        let attacker = crate::testkit::secrets::password("wrong");
+        assert!(!verify(&attacker, dummy_hash()).unwrap());
         // The public entry point never panics.
-        verify_dummy("whatever-an-attacker-types");
+        verify_dummy(&attacker);
     }
 
     /// On a current-thread runtime an inline hash freezes every other
     /// task; off the runtime a 1 ms ticker keeps running (#1709).
     #[tokio::test(flavor = "current_thread")]
     async fn async_variants_do_not_block_the_runtime() {
-        let (h, n) = ticks_while(hash_async("correct horse battery staple")).await;
+        let pw = crate::testkit::secrets::password("user");
+        let (h, n) = ticks_while(hash_async(&pw)).await;
         assert!(n >= 2, "hash_async stalled the runtime ({n} ticks)");
         let h = h.unwrap();
-        let (ok, n) = ticks_while(verify_async("correct horse battery staple", &h)).await;
+        let (ok, n) = ticks_while(verify_async(&pw, &h)).await;
         assert!(ok.unwrap());
         assert!(n >= 2, "verify_async stalled the runtime ({n} ticks)");
-        let (r, n) = ticks_while(verify_dummy_async("nobody")).await;
+        let (r, n) = ticks_while(verify_dummy_async(&crate::testkit::secrets::password(
+            "wrong",
+        )))
+        .await;
         assert!(r.is_ok());
         assert!(n >= 2, "verify_dummy_async stalled the runtime ({n} ticks)");
     }
@@ -814,7 +824,7 @@ mod tests {
 
     #[test]
     fn strong_password_has_no_issues() {
-        let issues = strength_score("Tr0ub4dor&3-CorrectBattery");
+        let issues = strength_score(&crate::testkit::secrets::password("user"));
         assert!(issues.is_empty(), "got issues: {:?}", issues);
     }
 
@@ -852,7 +862,7 @@ mod tests {
 
     #[test]
     fn long_password_with_digit_passes_length_and_variety_check() {
-        let issues = strength_score("ThisIsLongEnough1");
+        let issues = strength_score(&crate::testkit::secrets::password("user"));
         assert!(!issues.contains(&StrengthIssue::TooShort));
         assert!(!issues.contains(&StrengthIssue::NoDigitsOrSymbols));
     }

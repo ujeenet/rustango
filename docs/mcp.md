@@ -7,6 +7,9 @@ production MCP server: register a tool with one macro, mount a router, and any
 MCP client can discover and call it over the standard JSON-RPC transport — with
 per-agent, **fail-closed** authorization and OAuth 2.1 built in.
 
+This page lets agents **use** your running app. To help an agent **write** the
+app, see [Using AI agents with Rustango](ai-agents.md).
+
 [![MCP server in Rustango: an LLM agent connects over JSON-RPC + SSE; the server authenticates the agent's JWT, lists only the tools its granted skills allow, and runs the tool handler against your app's pool](img/mcp.png)](img/mcp.png)
 
 > **New to a term here?** *MCP*, *JSON-RPC*, *tool/resource/prompt*, *agent*,
@@ -64,7 +67,7 @@ MCP is the optional `mcp` feature (off by default). Turn it on:
 
 ```toml
 # Cargo.toml
-rustango = { version = "0.97", features = ["mcp"] }
+rustango = { version = "0.98", features = ["mcp"] }
 ```
 
 It pulls in `tenancy` (agents/skills), `sse` (the notification stream),
@@ -166,10 +169,59 @@ logs a warning and uses a random per-process key, so tokens die on restart.
 Each process keeps at most 8 open SSE streams per agent and 256 per tenant; past
 that `GET {prefix}` answers `429`. Set `RUSTANGO_MCP_SSE_PER_AGENT` /
 `RUSTANGO_MCP_SSE_PER_TENANT` to change them (`0` is no cap).
-The notification bus and the cancel registry live in one process too. With
-several replicas, a `list_changed` or progress frame reaches only SSE clients on
-the same pod, and a `notifications/cancelled` that lands on another pod does not
-stop the call.
+With several replicas, see [Several processes](#several-processes).
+
+### Several processes
+
+A client's stream is open on one pod. A grant may happen on another, or in
+`manage grant-skill`. By default the client is not told. Turn on shared events
+and it is:
+
+```rust
+use rustango::{manage::Cli, mcp::McpEvents};
+
+Cli::new().tenancy().mcp_events(McpEvents::new()).run().await?;
+```
+
+- `grant_skill`, `revoke_skill` and `add_skill_tools` then write one row to the
+  tenant's `rustango_events` table, in the same transaction as the change. The
+  change and its news are saved together or not at all: if the row cannot be
+  written, the grant fails. Run `migrate` first, it creates the table.
+- The row holds the agent's id and what changed. The client lists its tools
+  again under its own token.
+- Each process looks once a second, only at tenants with an open stream here. A
+  tenant without one costs no query.
+- Events are signed with `RUSTANGO_SESSION_SECRET`. On prod `runserver` and
+  `run-workers` do not start without it. Other verbs, like `migrate`, need it
+  only when they change a grant, like `grant-skill`. While you change the secret, add
+  `.previous_secret(old)`; `.secret(key)` uses another key.
+- An app without `Cli` calls `McpEvents::new().install()?` at boot. It gives
+  `McpEventsError::Secret` on prod without a valid secret, and
+  `McpEventsError::AlreadyInstalled` when events are already on with other
+  secrets. The same settings twice are fine.
+- `Cli::mcp_events` without `.tenancy()` is refused at start.
+
+| `McpEvents` option | Default | Meaning |
+|---|---|---|
+| `.secret(key)` | `RUSTANGO_SESSION_SECRET`; off prod, else the key file in `./var/` | Signs events; the same in every process |
+| `.previous_secret(key)` | none | Also accepted while you change the secret |
+
+`notify_tools_list_changed` and its sisters, progress frames and
+`notifications/cancelled` still work inside one process only.
+
+| Stream cap | Default | Counts |
+|---|---|---|
+| `RUSTANGO_MCP_SSE_PER_AGENT` | 8 | one agent, in one process |
+| `RUSTANGO_MCP_SSE_PER_TENANT` | 256 | one tenant, in one process |
+| `RUSTANGO_MCP_SSE_PER_AGENT_CLUSTER` | off | one agent, over all processes |
+
+Past a cap the client gets `429`. The first two count one process. To cap an agent over all of them, set
+`RUSTANGO_MCP_SSE_PER_AGENT_CLUSTER` (off by default, 256 at most) and give the
+app a [shared cache](caching.md). Each open stream holds one place there and
+renews it every 30 seconds; a crashed pod's places come free after 90. The
+per-process caps stay on too. While the cache is down, streams still open under
+the per-process caps, with a warning in the log, and are counted again within a
+minute of its return.
 
 The `initialize` handshake is a plain JSON-RPC POST. On the authed mount every
 POST needs a Bearer token, `initialize` and `ping` included; an unauthed call
@@ -184,7 +236,7 @@ gets `401`.
 // ← 200
 { "jsonrpc": "2.0", "id": 1, "result": {
     "protocolVersion": "2025-06-18",
-    "serverInfo": { "name": "rustango", "version": "0.97.2" },
+    "serverInfo": { "name": "rustango", "version": "0.98.0" },
     "capabilities": { "tools": { "listChanged": true }, "prompts": { "listChanged": true },
                       "resources": { "listChanged": true, "subscribe": false },
                       "logging": {}, "completions": {} } } }
@@ -217,6 +269,25 @@ create_skill(&pool, "calculator", "Calculator", "does arithmetic",
 // 3. Grant it to the agent in tenant "acme".
 grant_skill(&pool, &rustango::core::tenant::TenantSlug::new(1, "acme"), "calc-bot", "calculator").await?;
 ```
+
+**Add tools to a skill later.** `create_skill` makes a skill once. To give an
+existing skill more tools, call `add_skill_tools`. `tenant` is the request's
+`TenantSlug`.
+
+```rust
+use rustango::tenancy::add_skill_tools;
+
+let added = add_skill_tools(&pool, &tenant, "calculator",
+                            &["add".into(), "subtract".into()]).await?;
+// added == 1: `add` was already there.
+```
+
+It adds only the names the skill does not have yet, so you can call it at every
+start. All names are saved, or none. If something was new, the agents connected
+to this process are told that the tool list changed, and with
+[`McpEvents`](#several-processes) those on every other process too. An agent on a JWT sees the
+new tool after its next token. A name that no tool is registered under is saved
+too, with a warning in the log: check your spelling.
 
 The client exchanges its credential for a **tenant-pinned, scoped JWT** at
 `POST /mcp/token` (or the OAuth `client_credentials` flow at `/mcp/oauth/token`).

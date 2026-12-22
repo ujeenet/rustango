@@ -39,6 +39,7 @@ templates.
 - [Single-tenant vs multi-tenant](#single-tenant-vs-multi-tenant)
 - [Serving one model both ways](#serving-one-model-both-ways)
 - [Error pages](#error-pages)
+- [Page helpers: flash messages, CSV and SEO files](#page-helpers-flash-messages-csv-and-seo-files)
 - [See also](#see-also)
 
 ---
@@ -889,6 +890,101 @@ An app that had its own `error_pages` middleware can delete:
 
 Keep `templates/error.html` as `templates/errors/default.html` and the htmx
 alert as `templates/errors/partial.html`; the context keys are the same.
+
+---
+
+## Page helpers: flash messages, CSV and SEO files
+
+Small pieces that most sites need sooner or later. Each is a plain function or a layer you wire in; nothing is mounted for you.
+
+### Flash messages
+
+A flash message is a note that shows once, such as "Saved." The handler stores it in a signed cookie, redirects, and the next page reads and clears it. The signature means a visitor cannot write their own.
+
+```rust
+use rustango::http::messages;
+
+const SECRET: &[u8] = b"load this from your secret store";
+
+// After a save: stage the message and redirect, in one call.
+async fn save(headers: axum::http::HeaderMap) -> axum::response::Response {
+    messages::redirect_with_success(SECRET, &headers, "Saved.", "/items")
+}
+```
+
+`redirect_with_info`, `redirect_with_warning` and `redirect_with_error` do the same at other levels. On the page that shows it, `stamp_into_context(SECRET, &headers, &mut ctx)` puts a `messages` list into the Tera context and returns the cookie that clears it. Send that cookie back, or the notes show twice:
+
+```html
+{% for msg in messages %}
+  <div class="message message--{{ msg.level }}">{{ msg.body }}</div>
+{% endfor %}
+```
+
+The cookie is `HttpOnly` and `SameSite=Lax`, but not `Secure`. Keep secrets out of message text and end TLS in front of the app.
+
+### CSV downloads
+
+`CsvResponse` makes the browser offer a "Save as" box. Build the body with `csv_from_json_rows`, which quotes fields and also defuses cells that start with `=`, `+`, `-` or `@`, so a spreadsheet cannot run them as formulas.
+
+```rust
+use rustango::http::csv_response::CsvResponse;
+use rustango::text::csv::csv_from_json_rows;
+use serde_json::json;
+
+async fn export() -> CsvResponse {
+    let rows = vec![json!({"id": 1, "name": "Alice"}), json!({"id": 2, "name": "Bob, Jr."})];
+    CsvResponse::new(csv_from_json_rows(&["id", "name"], &rows)).filename("users.csv")
+}
+```
+
+`.inline()` shows the file in the browser instead. `CsvResponse` needs the `admin` feature; `CsvWriter` (`headers`, `row`) is always there.
+
+### Sitemaps and feeds
+
+These two only build the XML text. You add the route and set the `Content-Type` (`application/xml` for a sitemap, `application/rss+xml` or `application/atom+xml` for a feed).
+
+```rust
+use rustango::templates::sitemaps::{render_sitemap, ChangeFreq, SitemapEntry};
+use rustango::templates::syndication::{render_rss, Feed, FeedItem};
+
+let sitemap = render_sitemap(&vec![
+    SitemapEntry::new("https://example.com/articles/hello")
+        .with_changefreq(ChangeFreq::Weekly)
+        .with_priority(0.8),
+]);
+
+let feed = Feed {
+    title: "Example blog".into(),
+    link: "https://example.com/".into(),
+    description: "Latest articles.".into(),
+    language: Some("en".into()),
+    last_build_date: None,
+    items: vec![FeedItem::new("Hello", "https://example.com/articles/hello")],
+};
+let rss = render_rss(&feed); // render_atom(&feed) for Atom
+```
+
+A site with many pages splits the sitemap: `render_sitemap_index` writes the index file that points at the parts. Use full URLs; crawlers refuse relative ones.
+
+### Flat pages and redirects
+
+For "About" and "Privacy" pages that never change, fill a `FlatPageMap` and mount `flatpages_middleware`. For retired URLs, fill a `RedirectMap` and mount `redirects_middleware`. Both match the exact path and let every other request through.
+
+```rust
+use axum::{middleware::from_fn_with_state, Router};
+use rustango::http::redirects::{redirects_middleware, RedirectMap};
+use rustango::templates::flatpages::{flatpages_middleware, FlatPage, FlatPageMap};
+use std::sync::Arc;
+
+let pages = Arc::new(FlatPageMap::new().add("/about", FlatPage::new("About", "<h1>About us</h1>")));
+let moved = Arc::new(RedirectMap::new().add_permanent("/old-blog", "/blog"));
+
+let app: Router = Router::new()
+    .layer(from_fn_with_state(pages, flatpages_middleware))
+    .layer(from_fn_with_state(moved, redirects_middleware));
+```
+
+`add_permanent` sends a `301`, `add` a `302`. A request other than GET or HEAD gets `308` or `307`, so its body survives. The query string is kept. A flat page body is sent as it is, so never put unescaped user text in it, and only build the redirect map from values you control: a destination that comes from a visitor is an open redirect.
 
 ---
 

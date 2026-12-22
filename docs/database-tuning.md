@@ -6,7 +6,8 @@ chosen by the driver, not by your workload, and the defaults are wrong for
 most production deployments in at least one way.
 
 This page explains what each knob does, what goes wrong when it is left
-alone, and where to set it.
+alone, and where to set it. For the bigger picture (allocator, worker threads,
+middleware, how to measure), see [Making Rustango fast on axum](speed-tuning.md).
 
 ## Why tune at all
 
@@ -190,7 +191,9 @@ boot, in `configure_pools` (which `Cli::with_settings` calls), unless a
 SQLite pool was opened before. Set `sqlite_memory_stats = true` if you read
 `sqlite3_memory_used`. An app that opens SQLite itself before that, or never
 calls `configure_pools`, can build SQLite with
-`LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0` instead.
+`LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0` instead. An app without `Cli`, such as
+[one on actix-web](actix-web.md#step-3-pool-settings-come-first), calls
+`configure_pools` itself before its first `Pool::connect`.
 
 **SQLite reads `"x"` only as a name.** By default SQLite takes a
 double-quoted name that is not a column as the string `'x'`, so a query
@@ -215,6 +218,13 @@ that connection poolers such as PgBouncer change the arithmetic.
 PgBouncer keeps one server pool per user, and schema tenants log in as
 their own roles, so cap the total with `max_db_connections`, not
 `default_pool_size` alone.
+
+**Naming the backend.** `[database] backend` takes `"postgres"`, `"mysql"` or `"sqlite"`. You rarely need it: left out, the backend is read from the URL scheme. It is a promise, not a switch. The URL still decides what the app connects to, and `check --deploy` reports a `backend` that disagrees with it. It also warns when `backend` is not `postgres` and the `tenancy` feature is on, because schema-mode tenants need Postgres.
+
+```toml
+[database]
+backend = "postgres"
+```
 
 ## The pool types
 
@@ -298,13 +308,14 @@ their names say.
 halves the round trips of a short query. It is closed instead of reused when:
 
 - its query was cancelled while the driver waited on the server;
-- a `DbTx` was dropped without `commit` or `rollback` (on an owned
-  connection; a borrowed one rolls back on its next use);
+- a `DbTx` was dropped while its `commit` or `rollback` was in flight;
 - you called `conn.close_on_drop()`. Call it after a raw `BEGIN`, or after you
   change session state (`SET ...`) the next caller must not see.
 
 One left between rows of a result, or used through a bare `&mut *conn`, is
-pinged first, which drains it. `conn.detach()` takes the driver connection out
+pinged first, which drains it. A `DbTx` dropped without `commit` or `rollback`
+is rolled back by that ping and kept, so a SQLite in-memory or attached
+database on it survives; a failed rollback closes it. `conn.detach()` takes the driver connection out
 of the pool for good.
 
 **Errors.** `acquire` and `begin` return `sqlx::Error`: `PoolTimedOut` past

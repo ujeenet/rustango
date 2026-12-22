@@ -4,7 +4,7 @@
 //! Use it for short public IDs, such as URL-shortener slugs. It
 //! packs about 17% more per character than base36.
 //!
-//! ```ignore
+//! ```
 //! use rustango::text::base62::{int_to_base62, base62_to_int};
 //!
 //! assert_eq!(int_to_base62(0), "0");
@@ -49,7 +49,7 @@ pub enum Base62Error {
 /// Encode a non-negative integer as a base62 string. Unlike base36,
 /// the output is case-sensitive.
 ///
-/// ```ignore
+/// ```
 /// use rustango::text::base62::int_to_base62;
 /// assert_eq!(int_to_base62(0), "0");
 /// assert_eq!(int_to_base62(10), "A");

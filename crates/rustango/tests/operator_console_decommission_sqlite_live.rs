@@ -5,6 +5,9 @@
 //! happen: a mistyped confirmation, a database-mode purge without the
 //! explicit flag, an unauthenticated post.
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -60,7 +63,7 @@ async fn boot() -> Booted {
 
     let registry = pools.registry_pool();
     let username = unique("op");
-    let password = "letmein-please";
+    let password = &secrets::password("letmein-please");
     let mut op = Operator::new(
         username.clone(),
         rustango::auth::passwords::hash(password).unwrap(),
@@ -264,8 +267,9 @@ async fn a_login_next_cannot_carry_a_message() {
         .post(
             "/login",
             &format!(
-                "username={}&password=letmein-please&next={next}",
-                b.username
+                "username={}&password={pw_letmein_please}&next={next}",
+                b.username,
+                pw_letmein_please = secrets::password("letmein-please")
             ),
         )
         .await;
@@ -324,7 +328,10 @@ async fn a_mistyped_confirmation_destroys_nothing() {
 
     for body in [
         "confirm=&purge_database=on",
-        "confirm=wrong&purge_database=on",
+        &format!(
+            "confirm={pw_wrong}&purge_database=on",
+            pw_wrong = secrets::password("wrong")
+        ),
         &format!("confirm={}X&purge_database=on", slug),
     ] {
         let resp = b.post(&format!("/orgs/{slug}/purge"), body).await;

@@ -1005,7 +1005,8 @@ async fn run_for_one_tenant_db<DB: TenantDb>(
     // database-mode), apply migrations through `migrate`, then
     // run the audit/permission/contenttype/api-key DDL backfills
     // through the same backend-agnostic helpers the registry-side
-    // bootstrap uses.
+    // bootstrap uses. A tenant pool never creates its SQLite file; a migration does.
+    pools.create_sqlite_file(org).await?;
     let inner_pool = DB::into_pool((*pools.database_pool_for_org(org).await?).clone());
     // Read off the pool: resolving the tenant's URL again can be a vault call.
     *databases = tenant_databases(crate::sql::schema_alias::pool_target_name(&inner_pool));
@@ -1039,19 +1040,26 @@ async fn run_for_one_tenant_db<DB: TenantDb>(
     )
     .await?;
     crate::migrate::ensure::ensure_tenant_bootstrap_tables(&inner_pool).await?;
-    // Data seeders (rows, not DDL — kept): the CRUD permission codenames
-    // for every registered model (#61) + the content-type catalog (#89).
-    if let Err(e) = crate::auth::permissions::auto_create_permissions(&inner_pool).await {
-        tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "auto_create_permissions failed for database-mode tenant");
-    }
-    if let Err(e) = crate::orm::contenttypes::ensure_seeded(&inner_pool).await {
-        tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "contenttypes::ensure_seeded failed for database-mode tenant");
-    }
+    seed_tenant_rows(&inner_pool, &org.slug).await;
     // #1464 — see the registry seam. SQLite tenancy is
     // database-per-tenant, so a missed tenant is a whole database left
     // holding a shape the ORM no longer compares against.
     normalise_datetimes_quietly(&inner_pool, &org.slug).await;
+    let names = applied.iter().map(|m| m.name.clone()).collect();
+    pools.migrated_hooks().run(org, &inner_pool, names).await?;
     Ok(applied)
+}
+
+/// The rows every tenant gets after its migrations, on both engines: the
+/// permission codenames and content types of the registered models.
+/// Idempotent. A failure warns: the migrations themselves succeeded.
+pub(super) async fn seed_tenant_rows(pool: &crate::sql::Pool, slug: &str) {
+    if let Err(e) = crate::auth::permissions::auto_create_permissions(pool).await {
+        tracing::warn!(target: "rustango::tenancy", slug = %slug, error = %e, "seeding a tenant's permission codenames failed");
+    }
+    if let Err(e) = crate::orm::contenttypes::ensure_seeded(pool).await {
+        tracing::warn!(target: "rustango::tenancy", slug = %slug, error = %e, "seeding a tenant's content types failed");
+    }
 }
 
 /// Run the #1464 datetime sweep on one pool, warning rather than
@@ -1262,25 +1270,21 @@ async fn run_for_one_tenant(
                 pool.close().await;
                 return Err(e);
             }
-            // Data seeders (rows, not DDL — kept): CRUD permission
-            // codenames for every registered model (#61) + the
-            // content-type catalog (#89). Idempotent.
-            if let Err(e) = crate::auth::permissions::auto_create_permissions(&dbpool).await {
-                tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "auto_create_permissions failed for schema-mode tenant");
-            }
-            if let Err(e) = crate::orm::contenttypes::ensure_seeded(&dbpool).await {
-                tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "contenttypes::ensure_seeded failed for schema-mode tenant");
-            }
+            seed_tenant_rows(&dbpool, &org.slug).await;
             // #1464 — schema mode is PG-only, so the sweep is a no-op
             // here today. Wired anyway: the invariant is "every database
             // the migrator touches gets swept", and an exception that
             // happens to be harmless is how the single-database-only
             // version of this shipped.
             normalise_datetimes_quietly(&dbpool, &org.slug).await;
+            let names = applied.iter().map(|m| m.name.clone()).collect();
+            let hooked = pools.migrated_hooks().run(org, &dbpool, names).await;
             pool.close().await;
-            Ok(applied)
+            hooked.map(|()| applied)
         }
         StorageMode::Database => {
+            // A tenant pool never creates its SQLite file; a migration does.
+            pools.create_sqlite_file(org).await?;
             // System-app migrations before user migrations (issue #1171).
             let dbpool: crate::sql::Pool =
                 (*pools.database_pool_for_org(org).await?).clone().into();
@@ -1307,16 +1311,12 @@ async fn run_for_one_tenant(
             )
             .await?;
             crate::migrate::ensure::ensure_tenant_bootstrap_tables(&dbpool).await?;
-            // Data seeders (rows, not DDL — kept): #61 + #89.
-            if let Err(e) = crate::auth::permissions::auto_create_permissions(&dbpool).await {
-                tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "auto_create_permissions failed for database-mode tenant");
-            }
-            if let Err(e) = crate::orm::contenttypes::ensure_seeded(&dbpool).await {
-                tracing::warn!(target: "rustango::tenancy", slug = %org.slug, error = %e, "contenttypes::ensure_seeded failed for database-mode tenant");
-            }
+            seed_tenant_rows(&dbpool, &org.slug).await;
             // #1464 — database mode on a non-PG backend is exactly the
             // deployment shape the sweep exists for.
             normalise_datetimes_quietly(&dbpool, &org.slug).await;
+            let names = applied.iter().map(|m| m.name.clone()).collect();
+            pools.migrated_hooks().run(org, &dbpool, names).await?;
             Ok(applied)
         }
     }

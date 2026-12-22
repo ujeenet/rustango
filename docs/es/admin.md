@@ -415,6 +415,7 @@ Tres macros de registro más se enganchan al comportamiento de un modelo registr
   `__action`, `__autocomplete`, `{pk}`, `{pk}/edit`, `{pk}/delete` se omiten con una
   advertencia.) Con `with_user_perms`, un GET necesita `{table}.view` y un
   POST/PUT/PATCH/DELETE `{table}.change`; añade `perm = "publish"` para exigir `{table}.publish`.
+  [Más abajo](#una-página-propia-dentro-del-marco-del-admin): mostrarla dentro del marco del admin.
 - **Acotación de querysets** —
   `register_queryset_scope!("posts", hook)` donde `hook: fn(&Parts) -> Vec<Filter>`
   restringe lo que una petición puede ver (por ejemplo, solo las filas del usuario
@@ -444,6 +445,67 @@ Para un control de acceso más grueso basado en codename, `Builder::with_user_pe
 condiciona cada tabla a `{table}.view` / `.add` / `.change` / `.delete`: la ausencia de
 `view` oculta el modelo y devuelve 403 con `{table}.view` a un usuario con sesión (404 sin sesión) en accesos directos, la ausencia de `change` lo
 renderiza de solo lectura, y la ausencia de `add` / `delete` elimina esos botones.
+
+### Una página propia dentro del marco del admin
+
+Una vista personalizada puede responder con cualquier respuesta. Para que su
+página se vea como el resto del admin (barra lateral, marca, mensajes), pide a la
+petición su `AdminViewCtx` y deja que él muestre la página:
+
+```rust
+use axum::response::{IntoResponse, Response};
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode},
+};
+use rustango::admin::{AdminHtml, AdminPage, AdminViewCtx};
+use rustango::sql::Pool;
+
+async fn stats(_pool: Pool, req: Request<Body>) -> Response {
+    let Some(ctx) = AdminViewCtx::from_extensions(req.extensions()) else {
+        return StatusCode::FORBIDDEN.into_response(); // not an admin request
+    };
+    let mut body = AdminHtml::text("42 posts, 3 drafts");
+    if ctx.holds("posts", "publish") {
+        body = body
+            .push(AdminHtml::trusted(r#"<form method="post" action=""#))
+            .push(AdminHtml::text(&ctx.url("/posts/publish-all")))
+            .push(AdminHtml::trusted(r#"">"#))
+            .push(ctx.csrf_input())
+            .push(AdminHtml::trusted(
+                "<button>Publish the drafts</button></form>",
+            ));
+    }
+    ctx.render(AdminPage::new("Post statistics", body))
+}
+
+rustango::register_admin_view!("posts", "stats", Method::GET, "Statistics", stats);
+```
+
+- **Quién entra** no cambia: el admin comprueba primero la sesión y el codename de
+  la vista. Solo después la petición lleva un `AdminViewCtx`; en cualquier otro
+  sitio `from_extensions` devuelve `None`.
+- **`holds(table, codename)`** pregunta a la comprobación de permisos del propio
+  admin. Un superusuario lo tiene todo, y una denegación personal gana al permiso
+  de un rol. Es `false` para una tabla que este admin no muestra, y para `add`,
+  `change` y `delete` en una tabla de solo lectura. Compruébalo otra vez en la
+  vista que hace el trabajo: ocultar un botón no impide a nadie enviar la petición.
+- **`AdminHtml`** tiene dos entradas. `text` escapa; úsalo para cada valor de un
+  usuario o de la base de datos. `trusted` escribe el marcado tal cual; úsalo solo
+  para marcado tuyo o de una plantilla que escapa sus valores.
+- **`csrf_input()`** va en cada formulario que envía datos al admin. Un `<script>`
+  o `<style>` en línea necesita `nonce="{csp_nonce()}"` con una política de
+  seguridad de contenido estricta.
+- `AdminPage` acepta además `with_subtitle`, `with_crumbs` (enlaces a páginas
+  superiores, como `AdminCrumb::new(label, url)`) y `with_status`, por ejemplo 422
+  para un formulario que se muestra otra vez con sus errores.
+- **Solo tus páginas.** Con `#[rustango(access = "own_pages")]` en el modelo, el
+  admin no tiene lista, formulario, borrado ni acción en lote para la tabla,
+  tampoco para superusuarios. Tus vistas pueden usar entonces esas rutas: `""` es
+  la página que enlaza la barra lateral, `"new"` el enlace para añadir, `"{id}"`
+  una fila. Los nombres de permiso funcionan como antes.
+- **`read_only(table)`** dice si el admin es de solo lectura ahí para todos.
+  Pregúntalo antes de una escritura que exige un permiso propio, como `publish`.
 
 ---
 
@@ -640,48 +702,40 @@ comparten host, así que una ruta funciona. Una URL completa a un CDN también.
 
 ### Colores, fuentes y tema
 
-Todos los colores viven en un único archivo de tokens, `styles/tokens.css`, como
-propiedades personalizadas CSS (`--rg-bg`, `--rg-fg`, `--rg-primary`, …), con el valor
-claro y el oscuro juntos (`light-dark()`). El admin, el inicio de sesión del inquilino,
-la consola de operador y las páginas de error solo leen estos tokens; ninguna otra hoja
-de estilo ni plantilla contiene un color, y un test falla si alguna lo hace. Un color de
-marca fija un solo token, `--rg-brand`; los tonos de hover, suaves y del modo oscuro se
-derivan de él en el archivo de tokens. Para cambiar colores, sobrescribe tokens en tu
-propio bloque `:root { … }`.
+Todas las páginas incorporadas comparten un tema: el admin, el login de tenant, la consola de operadores, las páginas de error, la página de bienvenida y las páginas de depuración. Son dos archivos en `styles/`:
 
-El tema sigue al sistema (`auto`) hasta que el usuario elige claro u oscuro con el botón
-de la barra superior; la elección queda en `localStorage`. Los tokens necesitan un
-navegador de 2024 o posterior (`light-dark()`, colores relativos).
+- `tokens.css` guarda cada token de diseño como propiedad personalizada de CSS: colores (`--rg-bg`, `--rg-fg`, `--rg-primary`, …, claro y oscuro juntos con `light-dark()`), fuentes (`--rg-font-body`, `--rg-font-head`, `--rg-font-mono`), tamaños de texto (`--rg-fs-xs` … `--rg-fs-2xl`), espaciado (`--rg-s1` … `--rg-s7`), radios (`--rg-r1` … `--rg-r4`), sombras (`--rg-shadow-1` … `-3`) y apilado (`--rg-z-*`).
+- `theme.css` guarda las reglas de los componentes y solo lee esos tokens.
 
-**Tu propio tema.** `[theme] css = "static/theme.css"`, `Builder::theme_css(css)`
-o `rustango::theme::set_css(css)` carga tu hoja después del tema integrado en
-cada página (admin, login del tenant, consola de operador, páginas de error,
-bienvenida y depuración). Los tokens redefinidos (`--rg-brand`, `--rg-r2`,
-`--rg-font-body`, …) se aplican en todas. `tokens.css` contiene también fuentes,
-tamaños (`--rg-fs-*`), espaciado (`--rg-s*`), radios (`--rg-r*`), sombras y
-`--rg-z-*`. `[brand] primary_color` sigue siendo el atajo de `--rg-brand`.
+Ninguna otra plantilla ni cadena de Rust contiene un bloque `<style>`, un atributo `style="…"` ni un color; un test falla si alguna lo hace.
 
-El CSS de las páginas es un archivo, `theme.css`, servido bajo la URL estática
-(`/__static__` por defecto) con sus fuentes: Instrument Sans, Red Hat Text y Spline Sans
-Mono, subconjunto latino, alojadas por el propio servidor bajo la SIL Open Font License
-(`fonts/OFL.txt` va al lado). Nada se carga de un CDN, y cada pila de fuentes recurre a
-las del sistema. Los enlaces llevan `?v=<hash>`, así que los archivos se guardan en
-caché un año y cada build nuevo recibe URLs nuevas. Si `static_url` apunta a otro host,
-sirve también `theme.css` y `fonts/` desde allí.
+**Tu propio tema.** Apunta `[theme] css` a una hoja de estilo, o llama a `Builder::theme_css(css)`, o a `rustango::theme::set_css(css)` en código. Se carga después del tema incorporado en cada página, así que cambiar un token restiliza todas:
 
-**CSP estricta.** La hoja de estilo y las fuentes son del mismo origen, así que
-`default-src 'self'` las cubre. Los tokens y el color de marca son un `<style>` inline y
-los scripts `<script>` inline, cada uno con el nonce de la petición. Ninguna página usa
-un atributo `style="…"` ni un manejador de eventos inline.
+```toml
+[theme]
+css = "static/theme.css"
+```
 
-Tras crear, guardar, borrar o una acción en lote, la página siguiente muestra una breve
-confirmación que se oculta a los cinco segundos. La redirección lleva un código fijo
-(`?_notice=saved`), nunca texto, así que un enlace manipulado solo puede mostrar uno de
-los mensajes previstos.
+```css
+/* static/theme.css */
+:root {
+  --rg-brand: #0f766e;
+  --rg-r2: 2px;
+  --rg-font-body: "Inter", system-ui, sans-serif;
+}
+```
 
-La página de inicio de sesión lista datos leídos de la configuración de este servidor:
-métodos de acceso, doble factor, opciones de la cookie de sesión y el registro de
-auditoría. Nunca muestra la versión; la página de inicio la muestra tras iniciar sesión.
+El archivo se lee una vez al arrancar y se sirve como `theme-override.css?v=<hash>` junto a `theme.css`; las páginas que incrustan el tema (páginas de error, bienvenida) lo incrustan también. Un archivo que contiene `</style` se rechaza. `[brand] primary_color` sigue siendo el atajo de `--rg-brand`; los tonos de hover, suave y oscuro se derivan de él. Las sobrescrituras de bloques de plantilla siguen funcionando encima.
+
+El tema sigue al sistema (`auto`) hasta que el usuario elige claro u oscuro con el botón de la barra superior; la elección se guarda en `localStorage`. Los tokens necesitan un navegador de 2024 o posterior (`light-dark()`, colores relativos).
+
+`theme.css` se sirve bajo la URL estática (`/__static__` por defecto) con sus fuentes: Instrument Sans, Red Hat Text y Spline Sans Mono, subconjunto latino, alojadas por ti bajo la SIL Open Font License (`fonts/OFL.txt` está junto a ellas). Nada se carga desde un CDN. Cada pila de fuentes cae a las fuentes del sistema. Los enlaces llevan `?v=<hash>`, así que los archivos se cachean un año y un build nuevo obtiene URL nuevas. Si apuntas `static_url` a otro host, sirve también desde allí `theme.css`, `theme-override.css` y `fonts/`.
+
+**CSP estricta.** Las hojas de estilo y las fuentes son del mismo origen, así que `default-src 'self'` las cubre. El color de marca es un `<style>` en línea y los scripts son etiquetas `<script>` en línea, cada uno con el nonce de la petición. Ninguna página usa un atributo `style="…"` ni un manejador de eventos en línea.
+
+Tras crear, guardar, borrar o una acción en bloque, la página siguiente muestra una breve confirmación que se oculta sola a los cinco segundos. La redirección lleva un código fijo (`?_notice=saved`), nunca texto, así que un enlace manipulado solo puede mostrar uno de los mensajes de serie.
+
+La página de inicio de sesión lista datos leídos de la configuración de este servidor: métodos de acceso, dos factores, las banderas de la cookie de sesión y el registro de auditoría. Nunca muestra la versión; la página de inicio la muestra tras iniciar sesión.
 
 ### El admin de inquilino
 

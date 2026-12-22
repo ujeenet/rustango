@@ -487,6 +487,23 @@ pub trait ReusableExecutor: sealed::Reusable + Send {
     /// Lend this executor to one statement.
     #[doc(hidden)]
     fn again(&mut self) -> Self::Exec<'_>;
+
+    /// The column names `sql` returns, without running it.
+    #[doc(hidden)]
+    fn columns<'a>(&'a mut self, sql: &'a str) -> BoxFuture<'a, Result<Vec<String>, ExecError>>;
+
+    /// One raw query and its column names, all on one connection.
+    #[doc(hidden)]
+    fn raw_rows<'a>(
+        &'a mut self,
+        sql: &'a str,
+        params: crate::sql::BindParams,
+    ) -> BoxFuture<'a, Result<super::RawRows, ExecError>>
+    where
+        Self: Sized,
+    {
+        Box::pin(super::raw_rows::on_one_conn(self, sql, params))
+    }
 }
 
 impl sealed::Reusable for &Pool {}
@@ -498,6 +515,36 @@ impl ReusableExecutor for &Pool {
 
     fn again(&mut self) -> &Pool {
         self
+    }
+
+    fn columns<'a>(&'a mut self, sql: &'a str) -> BoxFuture<'a, Result<Vec<String>, ExecError>> {
+        let pool: &Pool = self;
+        Box::pin(async move {
+            on_pool!(
+                pool,
+                Stmt::Plain,
+                |tx| { &mut *tx }.columns(sql).await,
+                (&mut pool.acquire().await?).columns(sql).await
+            )
+        })
+    }
+
+    /// On the open block's transaction, else on one connection: the names of
+    /// an empty result are read where the query ran.
+    fn raw_rows<'a>(
+        &'a mut self,
+        sql: &'a str,
+        params: crate::sql::BindParams,
+    ) -> BoxFuture<'a, Result<super::RawRows, ExecError>> {
+        let pool: &Pool = self;
+        Box::pin(async move {
+            on_pool!(
+                pool,
+                Stmt::Plain,
+                |tx| { &mut *tx }.raw_rows(sql, params).await,
+                (&mut pool.acquire().await?).raw_rows(sql, params).await
+            )
+        })
     }
 }
 
@@ -511,6 +558,18 @@ impl ReusableExecutor for &mut PoolConn {
     fn again(&mut self) -> &mut PoolConn {
         self
     }
+
+    fn columns<'a>(&'a mut self, sql: &'a str) -> BoxFuture<'a, Result<Vec<String>, ExecError>> {
+        use super::raw_rows::statement_columns;
+        match &mut self.conn {
+            #[cfg(feature = "postgres")]
+            PooledConn::Postgres(c) => Box::pin(statement_columns(c, sql)),
+            #[cfg(feature = "mysql")]
+            PooledConn::Mysql(c) => Box::pin(statement_columns(c, sql)),
+            #[cfg(feature = "sqlite")]
+            PooledConn::Sqlite(c) => Box::pin(statement_columns(c, sql)),
+        }
+    }
 }
 
 impl<'t> sealed::Reusable for &mut PoolTx<'t> {}
@@ -522,6 +581,18 @@ impl<'t> ReusableExecutor for &mut PoolTx<'t> {
 
     fn again(&mut self) -> &mut PoolTx<'t> {
         self
+    }
+
+    fn columns<'a>(&'a mut self, sql: &'a str) -> BoxFuture<'a, Result<Vec<String>, ExecError>> {
+        use super::raw_rows::statement_columns;
+        match &mut self.conn {
+            #[cfg(feature = "postgres")]
+            TxConn::Postgres(t) => Box::pin(statement_columns(&mut **t, sql)),
+            #[cfg(feature = "mysql")]
+            TxConn::Mysql(t) => Box::pin(statement_columns(&mut **t, sql)),
+            #[cfg(feature = "sqlite")]
+            TxConn::Sqlite(t) => Box::pin(statement_columns(&mut **t, sql)),
+        }
     }
 }
 
@@ -583,6 +654,16 @@ where
         Err(e) => return Box::pin(std::future::ready(Err(e.into()))),
     };
     Box::pin(drain(exec.fetch(q), move |r| decode(RowRef::Sqlite(r))))
+}
+
+/// Rows on a pool's connection, `$conn`, checked out once the query is bound.
+macro_rules! conn_rows {
+    ($conn:expr, $bind:path, $row:ident, $held:expr, $sql:expr, $params:expr, $decode:expr) => {{
+        let q = $bind(crate::sql::audited::query($sql.to_owned()), $params, $held)?;
+        let mut decode = $decode;
+        let rows = $conn.read_rows(q, |r| decode(RowRef::$row(r))).await?;
+        Ok(rows)
+    }};
 }
 
 #[cfg(feature = "postgres")]
@@ -712,11 +793,35 @@ where
             |tx| tx.fetch_rows(sql, params, decode).await,
             match pool {
                 #[cfg(feature = "postgres")]
-                Pool::Postgres(p) => pg_rows(p, &NO_TEMPS, sql, params, decode).await,
+                Pool::Postgres(p) => conn_rows!(
+                    p.acquire().await?,
+                    super::bind_pg,
+                    Postgres,
+                    &NO_TEMPS,
+                    sql,
+                    params,
+                    decode
+                ),
                 #[cfg(feature = "mysql")]
-                Pool::Mysql(p) => my_rows(p, &NO_TEMPS, sql, params, decode).await,
+                Pool::Mysql(p) => conn_rows!(
+                    p.acquire().await?,
+                    super::bind_my,
+                    Mysql,
+                    &NO_TEMPS,
+                    sql,
+                    params,
+                    decode
+                ),
                 #[cfg(feature = "sqlite")]
-                Pool::Sqlite(p) => sq_rows(p, &NO_TEMPS, sql, params, decode).await,
+                Pool::Sqlite(p) => conn_rows!(
+                    p.acquire().await?,
+                    super::bind_sqlite,
+                    Sqlite,
+                    &NO_TEMPS,
+                    sql,
+                    params,
+                    decode
+                ),
             }
         )
     })
@@ -945,11 +1050,19 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolConn {
         let held = &self.temps;
         match &mut self.conn {
             #[cfg(feature = "postgres")]
-            PooledConn::Postgres(c) => pg_rows(c, held, sql, params, decode),
+            PooledConn::Postgres(c) => Box::pin(async move {
+                conn_rows!(c, super::bind_pg, Postgres, held, sql, params, decode)
+            }),
             #[cfg(feature = "mysql")]
-            PooledConn::Mysql(c) => my_rows(c, held, sql, params, decode),
+            PooledConn::Mysql(c) => {
+                Box::pin(
+                    async move { conn_rows!(c, super::bind_my, Mysql, held, sql, params, decode) },
+                )
+            }
             #[cfg(feature = "sqlite")]
-            PooledConn::Sqlite(c) => sq_rows(c, held, sql, params, decode),
+            PooledConn::Sqlite(c) => Box::pin(async move {
+                conn_rows!(c, super::bind_sqlite, Sqlite, held, sql, params, decode)
+            }),
         }
     }
 
@@ -1164,6 +1277,10 @@ impl<C: crate::sql::TempHost> ReusableExecutor for &mut crate::sql::TempConn<C> 
 
     fn again(&mut self) -> &mut crate::sql::TempConn<C> {
         self
+    }
+
+    fn columns<'a>(&'a mut self, sql: &'a str) -> BoxFuture<'a, Result<Vec<String>, ExecError>> {
+        Box::pin(async move { self.conn_mut().columns(sql).await })
     }
 }
 
@@ -1416,6 +1533,13 @@ macro_rules! tenant_conn_executor {
 
             fn again(&mut self) -> &mut crate::sql::tenant_conn::TenantConn<$db> {
                 self
+            }
+
+            fn columns<'a>(
+                &'a mut self,
+                sql: &'a str,
+            ) -> BoxFuture<'a, Result<Vec<String>, ExecError>> {
+                Box::pin(super::raw_rows::statement_columns(&mut ***self, sql))
             }
         }
         #[cfg(all(feature = "tenancy", feature = $feature))]

@@ -15,8 +15,13 @@
 //!
 //! ## Example
 //!
-//! ```ignore
+//! ```
 //! use rustango::testkit::factory::{Factory, Sequence};
+//!
+//! #[derive(Default)]
+//! struct User {
+//!     username: String,
+//! }
 //!
 //! struct UserFactory {
 //!     usernames: Sequence<String>,

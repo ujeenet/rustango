@@ -43,6 +43,8 @@ pub mod router;
 
 mod schema_for;
 pub use schema_for::OpenApiSchema;
+#[doc(hidden)]
+pub use schema_for::{FromSchema, FromTextEnum, SchemaOf};
 
 use indexmap::IndexMap;
 use serde::Serialize;

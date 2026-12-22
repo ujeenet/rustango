@@ -49,6 +49,35 @@ fn sign_with_a_private_key_verify_with_the_public_one() {
     ));
 }
 
+/// A claims struct and an expired token, with a key pair.
+#[test]
+fn a_claims_struct_and_an_expired_token_with_a_key_pair() {
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Access {
+        sub: String,
+        exp: u64,
+    }
+    let mine = Access {
+        sub: "user-42".into(),
+        exp: 1_000,
+    };
+    let signing = PrivateKey::from_pem(&private_pem()).unwrap();
+    let token = encode_with_key(&Claims::from_typed(&mine).unwrap(), &signing).unwrap();
+
+    let key = PublicKey::from_pem(PUBLIC_PEM).unwrap();
+    assert!(matches!(
+        decode_with_key(&token, &key, &Validation::new()),
+        Err(JwtError::Expired(1_000))
+    ));
+    let check = Validation::new().allow_expired();
+    let read = decode_with_key(&token, &key, &check).unwrap();
+    assert_eq!(read.to_typed::<Access>().unwrap(), mine);
+    assert!(matches!(
+        decode_with_key(&token, &key, &check.audience("api")),
+        Err(JwtError::InvalidAudience)
+    ));
+}
+
 /// The JWKS snippet compiles; the unit tests run it against a local server.
 #[cfg(feature = "jwt-jwks")]
 #[allow(dead_code)]

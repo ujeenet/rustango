@@ -78,6 +78,7 @@ pub enum InlineKind {
 // ============================================================ InlineAdmin
 
 /// One inline-admin registration, collected by inventory.
+#[non_exhaustive]
 pub struct InlineAdmin {
     /// Parent model's SQL table. Must equal [`ModelSchema::table`].
     pub parent_table: &'static str,
@@ -102,6 +103,70 @@ pub struct InlineAdmin {
     /// Field names to render as plain text in edit mode, a subset of
     /// `fields`. The POST never writes them.
     pub readonly_fields: &'static [&'static str],
+}
+
+impl InlineAdmin {
+    /// One registration, for `inventory::submit!`.
+    #[must_use]
+    pub const fn new(
+        parent_table: &'static str,
+        child_table: &'static str,
+        fk_column: &'static str,
+    ) -> Self {
+        Self {
+            parent_table,
+            child_table,
+            fk_column,
+            kind: InlineKind::Tabular,
+            label: "",
+            fields: &[],
+            extra: 0,
+            max_num: None,
+            readonly_fields: &[],
+        }
+    }
+
+    /// Tabular (the default) or stacked.
+    #[must_use]
+    pub const fn kind(mut self, kind: InlineKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// Set the panel header.
+    #[must_use]
+    pub const fn label(mut self, label: &'static str) -> Self {
+        self.label = label;
+        self
+    }
+
+    /// Render only these child fields, in order.
+    #[must_use]
+    pub const fn fields(mut self, fields: &'static [&'static str]) -> Self {
+        self.fields = fields;
+        self
+    }
+
+    /// Offer this many blank rows.
+    #[must_use]
+    pub const fn extra(mut self, extra: usize) -> Self {
+        self.extra = extra;
+        self
+    }
+
+    /// Cap the total rows.
+    #[must_use]
+    pub const fn max_num(mut self, max_num: Option<usize>) -> Self {
+        self.max_num = max_num;
+        self
+    }
+
+    /// Show these fields as plain text.
+    #[must_use]
+    pub const fn readonly_fields(mut self, readonly_fields: &'static [&'static str]) -> Self {
+        self.readonly_fields = readonly_fields;
+        self
+    }
 }
 
 inventory::collect!(InlineAdmin);
@@ -162,21 +227,21 @@ macro_rules! register_admin_inline {
         $(,)?
     ) => {
         $crate::inventory::submit! {
-            $crate::admin::inlines::InlineAdmin {
-                parent_table: $parent,
-                child_table: $child,
-                fk_column: $fk,
-                kind: $crate::register_admin_inline!(@or $($kind)?; $crate::admin::inlines::InlineKind::Tabular),
-                label: $crate::register_admin_inline!(@or $($label)?; ""),
-                fields: $crate::register_admin_inline!(@or $($fields)?; &[]),
-                extra: $crate::register_admin_inline!(@or $($extra)?; 0usize),
-                max_num: $crate::register_admin_inline!(@or $($max_num)?; ::core::option::Option::<usize>::None),
-                readonly_fields: $crate::register_admin_inline!(@or $($ro)?; &[]),
-            }
+            $crate::admin::inlines::InlineAdmin::new($parent, $child, $fk)
+            $(.kind($kind))?
+            $(.label($label))?
+            $(.fields({
+                const _FIELDS: &[&str] = $fields;
+                _FIELDS
+            }))?
+            $(.extra($extra))?
+            $(.max_num($max_num))?
+            $(.readonly_fields({
+                const _RO: &[&str] = $ro;
+                _RO
+            }))?
         }
     };
-    (@or $given:expr; $default:expr) => { $given };
-    (@or ; $default:expr) => { $default };
 }
 
 // ============================================================ InlineAdminGeneric (issue #242)
@@ -190,6 +255,7 @@ macro_rules! register_admin_inline {
 /// `(content_type_id, object_pk)` matches this parent. Slice 1
 /// (read-only display) is the foundation that #243 will build the
 /// editable / FormSet POST handler on top of.
+#[non_exhaustive]
 pub struct InlineAdminGeneric {
     /// Parent model's SQL table — must match [`ModelSchema::table`].
     pub parent_table: &'static str,
@@ -214,6 +280,72 @@ pub struct InlineAdminGeneric {
     pub max_num: Option<usize>,
     /// Field names the edit form shows as plain text and the POST never writes.
     pub readonly_fields: &'static [&'static str],
+}
+
+impl InlineAdminGeneric {
+    /// One registration, for `inventory::submit!`.
+    #[must_use]
+    pub const fn new(
+        parent_table: &'static str,
+        child_table: &'static str,
+        ct_column: &'static str,
+        pk_column: &'static str,
+    ) -> Self {
+        Self {
+            parent_table,
+            child_table,
+            ct_column,
+            pk_column,
+            kind: InlineKind::Tabular,
+            label: "",
+            fields: &[],
+            extra: 0,
+            max_num: None,
+            readonly_fields: &[],
+        }
+    }
+
+    /// Tabular (the default) or stacked.
+    #[must_use]
+    pub const fn kind(mut self, kind: InlineKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// Set the panel header.
+    #[must_use]
+    pub const fn label(mut self, label: &'static str) -> Self {
+        self.label = label;
+        self
+    }
+
+    /// Render only these child fields, in order.
+    #[must_use]
+    pub const fn fields(mut self, fields: &'static [&'static str]) -> Self {
+        self.fields = fields;
+        self
+    }
+
+    /// Offer this many blank rows.
+    #[must_use]
+    pub const fn extra(mut self, extra: usize) -> Self {
+        self.extra = extra;
+        self
+    }
+
+    /// Cap the total rows.
+    #[must_use]
+    pub const fn max_num(mut self, max_num: Option<usize>) -> Self {
+        self.max_num = max_num;
+        self
+    }
+
+    /// Show these fields as plain text.
+    #[must_use]
+    pub const fn readonly_fields(mut self, readonly_fields: &'static [&'static str]) -> Self {
+        self.readonly_fields = readonly_fields;
+        self
+    }
 }
 
 inventory::collect!(InlineAdminGeneric);
@@ -258,22 +390,21 @@ macro_rules! register_admin_inline_generic {
         $(,)?
     ) => {
         $crate::inventory::submit! {
-            $crate::admin::inlines::InlineAdminGeneric {
-                parent_table: $parent,
-                child_table: $child,
-                ct_column: $ct,
-                pk_column: $pk,
-                kind: $crate::register_admin_inline_generic!(@or $($kind)?; $crate::admin::inlines::InlineKind::Tabular),
-                label: $crate::register_admin_inline_generic!(@or $($label)?; ""),
-                fields: $crate::register_admin_inline_generic!(@or $($fields)?; &[]),
-                extra: $crate::register_admin_inline_generic!(@or $($extra)?; 0usize),
-                max_num: $crate::register_admin_inline_generic!(@or $($max_num)?; ::core::option::Option::<usize>::None),
-                readonly_fields: $crate::register_admin_inline_generic!(@or $($ro)?; &[]),
-            }
+            $crate::admin::inlines::InlineAdminGeneric::new($parent, $child, $ct, $pk)
+            $(.kind($kind))?
+            $(.label($label))?
+            $(.fields({
+                const _FIELDS: &[&str] = $fields;
+                _FIELDS
+            }))?
+            $(.extra($extra))?
+            $(.max_num($max_num))?
+            $(.readonly_fields({
+                const _RO: &[&str] = $ro;
+                _RO
+            }))?
         }
     };
-    (@or $given:expr; $default:expr) => { $given };
-    (@or ; $default:expr) => { $default };
 }
 
 // ============================================================ Render helpers

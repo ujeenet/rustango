@@ -6,6 +6,9 @@
 
 #![cfg(all(feature = "sqlite", feature = "passwords", feature = "auth_flows"))]
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::time::Duration;
 
 use rustango::auth::flows::{
@@ -72,7 +75,7 @@ async fn confirm_updates_password_on_valid_token() {
     let user_id = confirm_password_reset_into(
         LinkTarget::audience(SingleDb::new(&pool), "app"),
         &url,
-        "brand-new-strong-password",
+        &secrets::password("brand-new-strong-password"),
         SECRET,
         "prc_users",
         "id",
@@ -88,7 +91,11 @@ async fn confirm_updates_password_on_valid_token() {
         "stored hash should be a real password hash: {stored}"
     );
     // The hash should verify against the cleartext we passed in.
-    assert!(rustango::auth::passwords::verify("brand-new-strong-password", &stored).unwrap());
+    assert!(rustango::auth::passwords::verify(
+        &secrets::password("brand-new-strong-password"),
+        &stored
+    )
+    .unwrap());
 }
 
 #[tokio::test]
@@ -133,7 +140,7 @@ async fn tampered_signature_rejected() {
     let err = confirm_password_reset_into(
         LinkTarget::audience(SingleDb::new(&pool), "app"),
         &tampered,
-        "brand-new-strong-password",
+        &secrets::password("brand-new-strong-password"),
         SECRET,
         "prc_users",
         "id",
@@ -158,7 +165,7 @@ async fn wrong_secret_rejected() {
     let err = confirm_password_reset_into(
         LinkTarget::audience(SingleDb::new(&pool), "app"),
         &url,
-        "brand-new-strong-password",
+        &secrets::password("brand-new-strong-password"),
         b"different-secret-32-bytes-long-xxx",
         "prc_users",
         "id",

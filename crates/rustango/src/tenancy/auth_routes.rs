@@ -220,14 +220,14 @@ impl Config {
         // Fail closed: never sign JWTs with an empty / too-short key.
         // A misconfigured deployment must refuse to start rather than
         // silently mint forgeable access + refresh tokens.
+        let long_enough = secret.len() >= MIN_HMAC_KEY_LEN;
         assert!(
-            secret.len() >= MIN_HMAC_KEY_LEN,
-            "JWT signing key is {} bytes; need >= {MIN_HMAC_KEY_LEN}. Set \
+            long_enough,
+            "JWT signing key is shorter than {MIN_HMAC_KEY_LEN} bytes. Set \
              RUSTANGO_SESSION_SECRET to a base64-encoded 32+ byte value \
              (e.g. `openssl rand -base64 32`) or pass an explicit \
              auth_routes::Config::session_secret. Refusing to start with a \
              guessable key (would allow JWT forgery).",
-            secret.len(),
         );
         crate::auth::signed_cookie::SessionSecret::from_bytes(secret)
     }

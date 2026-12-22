@@ -45,6 +45,7 @@ pub type ComputedFieldLinkFn = fn(&serde_json::Value) -> Option<String>;
 
 /// One computed-field registration, collected by inventory. Each
 /// `register_admin_computed!` submits one.
+#[non_exhaustive]
 pub struct ComputedField {
     /// SQL table the field belongs to. Must equal `ModelSchema::table`.
     pub table: &'static str,
@@ -61,6 +62,32 @@ pub struct ComputedField {
     /// URL links, any other scheme renders plain. On `None`, the default,
     /// `list_display_links` decides whether the cell links.
     pub link: Option<ComputedFieldLinkFn>,
+}
+
+impl ComputedField {
+    /// One registration, for `inventory::submit!`.
+    #[must_use]
+    pub const fn new(
+        table: &'static str,
+        name: &'static str,
+        label: &'static str,
+        render: ComputedFieldRenderFn,
+    ) -> Self {
+        Self {
+            table,
+            name,
+            label,
+            render,
+            link: None,
+        }
+    }
+
+    /// Link the cell.
+    #[must_use]
+    pub const fn link(mut self, link: ComputedFieldLinkFn) -> Self {
+        self.link = Some(link);
+        self
+    }
 }
 
 inventory::collect!(ComputedField);
@@ -127,13 +154,12 @@ macro_rules! register_admin_computed {
     // 4-arg form: no link, so the `link` field stays `None`.
     ($table:expr, $name:expr, $label:expr, $render:expr $(,)?) => {
         $crate::inventory::submit! {
-            $crate::admin::computed_fields::ComputedField {
-                table: $table,
-                name: $name,
-                label: $label,
-                render: $render,
-                link: ::core::option::Option::None,
-            }
+            $crate::admin::computed_fields::ComputedField::new(
+                $table,
+                $name,
+                $label,
+                $render,
+            )
         }
     };
     // 5-arg form, with a `link = …` callable. The expression must be a
@@ -147,13 +173,13 @@ macro_rules! register_admin_computed {
         link = $link:expr $(,)?
     ) => {
         $crate::inventory::submit! {
-            $crate::admin::computed_fields::ComputedField {
-                table: $table,
-                name: $name,
-                label: $label,
-                render: $render,
-                link: ::core::option::Option::Some($link),
-            }
+            $crate::admin::computed_fields::ComputedField::new(
+                $table,
+                $name,
+                $label,
+                $render,
+            )
+            .link($link)
         }
     };
 }

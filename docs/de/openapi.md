@@ -158,7 +158,14 @@ PATCH, DELETE), und es bleibt mit der Konfiguration des ViewSet synchron:
 - **Gates** → `403` (und `401` mit `tenancy`) bei einer Aktion mit
   Berechtigungs-Codenames und `429` mit `Retry-After` bei einer Aktion mit
   Throttle.
-- **List-Parameter** → `page_size` nennt die echte `max_page_size`-Obergrenze.
+- **Ein Serializer pro Aktion** → Listenzeilen verweisen auf `<Name>List`, wenn die
+  Liste einen eigenen Serializer hat, alles andere auf `<Name>`.
+  `vs.openapi_schemas("Post")` liefert die Namen mit ihren Schemas; gib jedes an
+  `add_schema`.
+- **Envelope** → `.envelope(..)` steht in jeder Erfolgsantwort: der Body unter
+  seinem Schlüssel, jede Konstante als `enum` mit einem Wert.
+- **List-Parameter** → `.page_size_param(name)` erscheint unter dem neuen Namen;
+  `page_size` nennt die echte `max_page_size`-Obergrenze.
   `?ordering=` wird bei jedem ViewSet aufgeführt außer bei cursor-paginierten,
   die immer nach der Cursor-Spalte sortieren. Binärfelder sind `format: hex`, so
   wie der Server sie liest und schreibt.

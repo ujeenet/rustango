@@ -768,6 +768,7 @@ async fn rotate_user_password(
         where_clause: (Q::eq("id", user_id)
             & (Q::is_null(Rotation::COLUMN) | Q::lt(Rotation::COLUMN, since)))
         .into(),
+        table_lock_wait: None,
     };
     crate::sql::update_pool(&query, pool)
         .await
@@ -1177,7 +1178,8 @@ mod tests {
         let id = *u.id.get().unwrap();
         let tenant = crate::tenancy::extractors::Tenant::for_test_sqlite(org("b", 2), sq);
         let ttl = Duration::from_secs(600);
-        let strong = "brand-new-strong-password-7!";
+        let strong = crate::testkit::secrets::password("new");
+        let strong = strong.as_str();
 
         let foreign = PasswordReset::issue(
             &LinkScope::from(&org("x", 1)),
@@ -1217,7 +1219,8 @@ mod tests {
         let id = *u.id.get().unwrap();
         let scope = crate::tenancy::extractors::TenantScope::for_test(org("b", 2), pool);
         let ttl = Duration::from_secs(600);
-        let strong = "brand-new-strong-password-7!";
+        let strong = crate::testkit::secrets::password("new");
+        let strong = strong.as_str();
 
         let audience =
             PasswordReset::issue(&LinkScope::unbound("app"), "https://b/r", id, SECRET, ttl);

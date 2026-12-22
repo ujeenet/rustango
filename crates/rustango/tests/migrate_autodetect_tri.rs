@@ -4468,6 +4468,44 @@ async fn fk_column_rename_frees_the_old_name(pool: &Pool) {
     orphan_refused(pool, b, "writer_id").await;
 }
 
+/// A new FK index whose name an index on another column holds fails on
+/// every backend; PG and SQLite skipped it under `IF NOT EXISTS`.
+async fn taken_fk_index_name_fails(pool: &Pool) {
+    let (a, b) = ("mad_ft_author", "mad_ft_book");
+    let chain = Chain::new(pool, "ft", &[b, a]).await;
+    let with = |fields: Vec<Value>| json!({"tables": [table(a, vec![id()]), table(b, fields)]});
+    chain
+        .step(pool, with(vec![id(), col("author_id", "i64", fk(a))]))
+        .await
+        .expect("initial");
+    // The rename leaves the FK's index under its old name.
+    chain
+        .hand(
+            pool,
+            with(vec![id(), col("writer_id", "i64", fk(a))]),
+            vec![SchemaChange::RenameColumn {
+                table: b.into(),
+                old_column: "author_id".into(),
+                new_column: "writer_id".into(),
+            }],
+            None,
+        )
+        .await
+        .expect("RenameColumn");
+    let err = chain
+        .step(
+            pool,
+            with(vec![
+                id(),
+                col("writer_id", "i64", fk(a)),
+                col("author_id", "i64", fk(a)),
+            ]),
+        )
+        .await
+        .expect_err("the new FK index's name is taken");
+    assert!(err.contains("mad_ft_book_author_id_idx"), "{err}");
+}
+
 /// A dropped NOT NULL column with no default comes back on an empty table;
 /// with rows its unapply is still refused.
 async fn not_null_drop_unapplies_on_an_empty_table(pool: &Pool) {
@@ -5128,6 +5166,7 @@ tri_dialect_test!(
         dry_run_follows_a_squash,
         composite_fk_drop_after_its_index,
         fk_column_rename_frees_the_old_name,
+        taken_fk_index_name_fails,
         not_null_drop_unapplies_on_an_empty_table,
         not_null_drop_unapplies_without_a_transaction,
         created_tables_unapply_child_first,

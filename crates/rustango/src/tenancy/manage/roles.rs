@@ -381,7 +381,8 @@ pub(super) async fn seed_permissions_cmd<W: Write + Send, DB: TenantDb>(
                     w,
                     "seed-permissions [--slug <s>]\n  \
                      Re-run auto_create_permissions for one (with --slug) or every\n  \
-                     active tenant, and ensure the permission and API-key tables.\n  \
+                     active tenant, add missing content types, and ensure the\n  \
+                     permission and API-key tables.\n  \
                      Idempotent — UNIQUE on (table_name, codename)\n  \
                      means re-running on a populated catalog is a no-op."
                 )?;
@@ -439,6 +440,7 @@ async fn seed_one<DB: TenantDb>(pools: &TenantPools<DB>, org: &Org) -> Result<()
     // The one path that recreates `rustango_api_keys` or its FK without minting a key (#1731).
     auth_backends::ensure_api_keys_table(&pool).await?;
     permissions::auto_create_permissions(&pool).await?;
+    crate::orm::contenttypes::ensure_seeded(&pool).await?;
     Ok(())
 }
 

@@ -594,32 +594,40 @@ pub async fn grant_skill(
     use crate::sql::FetcherPool as _;
 
     let (agent_id, skill_id) = resolve_ids(pool, agent_name, skill_codename).await?;
-
-    let existing: Vec<AgentGrant> = AgentGrant::objects()
-        .where_(AgentGrant::agent_id.eq(agent_id))
-        .where_(AgentGrant::skill_id.eq(skill_id))
-        .limit(1)
-        .fetch(pool)
-        .await?;
-    if existing.is_empty() {
-        pin_user_key(pool, agent_id).await?;
-        let mut grant = AgentGrant {
-            id: Auto::default(),
-            agent_id,
-            skill_id,
-            data: serde_json::json!({}),
-        };
-        // A concurrent grant may have won the race; the unique key makes this a no-op.
-        if grant.insert_or_ignore(pool).await? {
-            notify_grants_changed(tenant, agent_id);
-        }
-    }
+    let (inner, tenant) = (pool.clone(), tenant.clone());
+    crate::sql::atomic(pool, |_tx| {
+        Box::pin(async move {
+            let pool = &inner;
+            let existing: Vec<AgentGrant> = AgentGrant::objects()
+                .where_(AgentGrant::agent_id.eq(agent_id))
+                .where_(AgentGrant::skill_id.eq(skill_id))
+                .limit(1)
+                .fetch(pool)
+                .await?;
+            if !existing.is_empty() {
+                return Ok(());
+            }
+            pin_user_key(pool, agent_id).await?;
+            let mut grant = AgentGrant {
+                id: Auto::default(),
+                agent_id,
+                skill_id,
+                data: serde_json::json!({}),
+            };
+            // A concurrent grant may have won the race; the unique key makes this a no-op.
+            if grant.insert_or_ignore(pool).await? {
+                grants_changed(pool, &tenant, agent_id).await?;
+            }
+            Ok(())
+        })
+    })
+    .await?;
     Ok(())
 }
 
 /// Mark a user key scoped before its grants change: a pinned key that
 /// loses its last grant must get nothing, not widen (#2537).
-async fn pin_user_key(pool: &Pool, agent_id: i64) -> Result<(), AgentError> {
+async fn pin_user_key(pool: &Pool, agent_id: i64) -> Result<(), ExecError> {
     use crate::core::Column as _;
     use crate::sql::{FetcherPool as _, UpdaterPool as _};
     let Some(agent) = Agent::objects()
@@ -663,36 +671,43 @@ pub async fn revoke_skill(
     use crate::sql::FetcherPool as _;
 
     let (agent_id, skill_id) = resolve_ids(pool, agent_name, skill_codename).await?;
-    let grants: Vec<AgentGrant> = AgentGrant::objects()
-        .where_(AgentGrant::agent_id.eq(agent_id))
-        .where_(AgentGrant::skill_id.eq(skill_id))
-        .fetch(pool)
-        .await?;
-    let had_grant = !grants.is_empty();
-    if had_grant {
-        pin_user_key(pool, agent_id).await?;
-    }
-    for grant in grants {
-        grant.delete(pool).await?;
-    }
-    if had_grant {
-        notify_grants_changed(tenant, agent_id);
-    }
+    let (inner, tenant) = (pool.clone(), tenant.clone());
+    crate::sql::atomic(pool, |_tx| {
+        Box::pin(async move {
+            let pool = &inner;
+            let grants: Vec<AgentGrant> = AgentGrant::objects()
+                .where_(AgentGrant::agent_id.eq(agent_id))
+                .where_(AgentGrant::skill_id.eq(skill_id))
+                .fetch(pool)
+                .await?;
+            if grants.is_empty() {
+                return Ok(());
+            }
+            pin_user_key(pool, agent_id).await?;
+            for grant in grants {
+                grant.delete(pool).await?;
+            }
+            grants_changed(pool, &tenant, agent_id).await
+        })
+    })
+    .await?;
     Ok(())
 }
 
-/// Notify in-process MCP clients that an agent's granted tools / prompts /
-/// resources changed (review fix #1093). No-op without the `mcp` feature and
-/// a no-op in a separate process (e.g. the `manage` CLI) — see the
-/// notifications module's cross-process caveat.
-#[allow(unused_variables)]
-fn notify_grants_changed(tenant: &crate::core::tenant::TenantSlug, agent_id: i64) {
+/// Tell the agent's open MCP streams that its tools, prompts and resources
+/// changed. Part of the grant's block: the news commits or rolls back with it.
+#[allow(unused_variables, clippy::unused_async)]
+async fn grants_changed(
+    pool: &Pool,
+    tenant: &crate::core::tenant::TenantSlug,
+    agent_id: i64,
+) -> Result<(), ExecError> {
     #[cfg(feature = "mcp")]
     {
-        crate::mcp::notify_tools_list_changed(tenant, Some(agent_id));
-        crate::mcp::notify_prompts_list_changed(tenant, Some(agent_id));
-        crate::mcp::notify_resources_list_changed(tenant, Some(agent_id));
+        use crate::mcp::cluster::{changed, Kind};
+        changed(pool, tenant, Some(agent_id), Kind::Grants).await?;
     }
+    Ok(())
 }
 
 // A `notify_credential_revoked` hook used to live here, clearing the
@@ -1455,6 +1470,98 @@ pub async fn add_skill_resource(
     };
     res.insert(pool).await?;
     Ok(res)
+}
+
+/// Add `tools` (by name) to a skill that already exists, and return how many
+/// were new. Tools the skill already has are left alone, so calling it again
+/// is safe. All tools are added, or none.
+///
+/// When something was new, the tenant's open MCP streams are told that the
+/// tool list changed, after the commit: on this process, or on every one
+/// with [`McpEvents`](crate::mcp::McpEvents) on. A name no tool is
+/// registered under is added with a warning, as [`create_skill`] accepts it.
+///
+/// # Errors
+/// [`AgentError::NotFound`] if the skill codename doesn't exist.
+pub async fn add_skill_tools(
+    pool: &Pool,
+    tenant: &crate::core::tenant::TenantSlug,
+    skill_codename: &str,
+    tools: &[String],
+) -> Result<usize, AgentError> {
+    let (codename, wanted) = (skill_codename.to_owned(), tools.to_vec());
+    let (tenant, inner) = (tenant.clone(), pool.clone());
+    let added = crate::sql::atomic(pool, |_tx| {
+        Box::pin(async move {
+            let added = insert_missing_tools(&inner, &codename, wanted).await?;
+            if added.is_some_and(|n| n > 0) {
+                use crate::mcp::cluster::{changed, Kind};
+                changed(&inner, &tenant, None, Kind::Tools).await?;
+            }
+            Ok(added)
+        })
+    })
+    .await?
+    .ok_or_else(|| AgentError::NotFound(skill_codename.to_owned()))?;
+    if added > 0 {
+        for name in tools {
+            if crate::mcp::tools::find_tool(name).is_none() {
+                tracing::warn!(
+                    target: "rustango::mcp",
+                    skill = skill_codename,
+                    tool = %name,
+                    "skill names a tool this process has not registered"
+                );
+            }
+        }
+    }
+    Ok(added)
+}
+
+/// [`add_skill_tools`] in the caller's transaction; `None`: no such skill.
+async fn insert_missing_tools(
+    pool: &Pool,
+    codename: &str,
+    wanted: Vec<String>,
+) -> Result<Option<usize>, ExecError> {
+    use crate::core::Column as _;
+    use crate::sql::FetcherPool as _;
+
+    // The row lock makes two callers take turns: no unique key stops a double.
+    let skill = AgentSkill::objects()
+        .where_(AgentSkill::codename.eq(codename))
+        .select_for_update()
+        .fetch(pool)
+        .await?
+        .into_iter()
+        .find(|s| s.codename == codename);
+    let Some(skill) = skill else {
+        return Ok(None);
+    };
+    let skill_id = skill.id.require()?;
+    // Locked too: on MySQL a plain read could show a snapshot from before the wait.
+    let mut have: std::collections::HashSet<String> = AgentSkillTool::objects()
+        .where_(AgentSkillTool::skill_id.eq(skill_id))
+        .select_for_update()
+        .fetch(pool)
+        .await?
+        .into_iter()
+        .map(|t| t.tool_name)
+        .collect();
+    let mut added = 0;
+    for tool_name in wanted {
+        if have.insert(tool_name.clone()) {
+            AgentSkillTool {
+                id: Auto::default(),
+                skill_id,
+                tool_name,
+            }
+            .insert(pool)
+            .await?;
+            added += 1;
+        }
+    }
+    Ok(Some(added))
 }
 
 /// Fetch the granted skills (by codename) — each is an MCP prompt source

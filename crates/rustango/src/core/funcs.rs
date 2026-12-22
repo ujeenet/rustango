@@ -82,6 +82,7 @@
 //! [`Expr::Function`]: crate::core::Expr::Function
 
 use super::expr::{Expr, ScalarFn};
+use super::SqlValue;
 
 // ---------- Unary functions ----------
 
@@ -242,6 +243,29 @@ pub fn now() -> Expr {
         kind: ScalarFn::Now,
         args: Vec::new(),
     }
+}
+
+/// [`now`] plus `secs` seconds, by the database's clock; a negative number
+/// is in the past. Lease and claim code on several servers then shares one
+/// clock. NULL seconds give NULL.
+///
+/// ```
+/// use rustango::core::funcs::now_plus_secs;
+/// let lease_until = now_plus_secs(30_i64);
+/// ```
+#[must_use]
+pub fn now_plus_secs(secs: impl Into<Expr>) -> Expr {
+    // One bind type: a cached PostgreSQL statement keeps its first one, so a
+    // fraction after a whole number would be read as the wrong type.
+    let secs = match secs.into() {
+        Expr::Literal(SqlValue::I16(n)) => Expr::Literal(SqlValue::F64(n.into())),
+        Expr::Literal(SqlValue::I32(n)) => Expr::Literal(SqlValue::F64(n.into())),
+        #[allow(clippy::cast_precision_loss)]
+        Expr::Literal(SqlValue::I64(n)) => Expr::Literal(SqlValue::F64(n as f64)),
+        Expr::Literal(SqlValue::F32(n)) => Expr::Literal(SqlValue::F64(n.into())),
+        other => other,
+    };
+    unary(ScalarFn::NowPlusSecs, secs)
 }
 
 /// `EXTRACT(YEAR FROM x)` — calendar year as integer.

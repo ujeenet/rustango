@@ -13,10 +13,11 @@ use axum::Router;
 use http_body_util::BodyExt;
 use rustango::admin::AdminUser;
 use rustango::sql::{FetcherPool as _, Pool};
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use rustango::tri_dialect_test;
 use tower::ServiceExt as _;
-
-const PASSWORD: &str = "self-deactivate-pw-1";
 
 async fn setup(pool: &Pool) {
     // Shared with other suites: create what is missing, never drop.
@@ -80,7 +81,12 @@ async fn send(
 }
 
 async fn seed(pool: &Pool, prefix: &str) -> AdminUser {
-    let mut u = AdminUser::new_with_password(unique(prefix), PASSWORD, true).unwrap();
+    let mut u = AdminUser::new_with_password(
+        unique(prefix),
+        &secrets::password("self-deactivate-pw-1"),
+        true,
+    )
+    .unwrap();
     u.insert(pool).await.expect("seed admin");
     u
 }
@@ -113,7 +119,11 @@ async fn admin_cannot_deactivate_themselves(pool: &Pool) {
             vec![9u8; 32],
         ))
         .build();
-    let login = format!("_csrf=t&username={}&password={PASSWORD}", me.username);
+    let login = format!(
+        "_csrf=t&username={}&password={pw_self_deactivate_pw_1}",
+        me.username,
+        pw_self_deactivate_pw_1 = secrets::password("self-deactivate-pw-1")
+    );
     let (status, body, cookie) = send(&app, "POST", "/login", login, "").await;
     let cookie = cookie.unwrap_or_else(|| panic!("no session cookie: {status} {body}"));
 

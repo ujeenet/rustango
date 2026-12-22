@@ -3,6 +3,9 @@
 //! single-use set-password link, from the console, the CLI and the webhook.
 //! The link reaches the operator once and is never stored, audited or logged.
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -298,7 +301,7 @@ async fn operator_cookie(console: &axum::Router, registry: &rustango::sql::Pool)
     let username = unique("op");
     let mut op = rustango::tenancy::Operator::new(
         username.clone(),
-        rustango::auth::passwords::hash("letmein").unwrap(),
+        rustango::auth::passwords::hash(&secrets::password("letmein")).unwrap(),
     );
     op.insert(registry).await.expect("seed operator");
     let login = console
@@ -310,7 +313,10 @@ async fn operator_cookie(console: &axum::Router, registry: &rustango::sql::Pool)
                 .header("cookie", "rustango_csrf=t")
                 .header("x-csrf-token", "t")
                 .header("content-type", "application/x-www-form-urlencoded")
-                .body(Body::from(format!("username={username}&password=letmein")))
+                .body(Body::from(format!(
+                    "username={username}&password={pw_letmein}",
+                    pw_letmein = secrets::password("letmein")
+                )))
                 .unwrap(),
         )
         .await

@@ -6,6 +6,9 @@
 //!
 //! Reads `DATABASE_URL`. Skips silently when unset.
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -325,7 +328,8 @@ async fn schema_mode_admin_refuses_grant_escalation() {
     let seed = |name: &str| {
         let mut u = rustango::testkit::user();
         u.username = unique(name);
-        u.password_hash = rustango::auth::passwords::hash("pw-123456789").unwrap();
+        u.password_hash =
+            rustango::auth::passwords::hash(&secrets::password("pw-123456789")).unwrap();
         u
     };
     let mut mgr = seed("mgr");
@@ -362,7 +366,11 @@ async fn schema_mode_admin_refuses_grant_escalation() {
             .unwrap();
         app.clone().oneshot(req)
     };
-    let login = format!("username={}&password=pw-123456789&_csrf=t", mgr.username);
+    let login = format!(
+        "username={}&password={pw_pw_123456789}&_csrf=t",
+        mgr.username,
+        pw_pw_123456789 = secrets::password("pw-123456789")
+    );
     let res = send("/__login", login, "").await.unwrap();
     let cookie = res
         .headers()

@@ -682,19 +682,23 @@ mod tests {
             "required"
         );
         assert_eq!(reg["extensions"], serde_json::json!({ "prf": {} }));
+        let (salt0, salt1) = (
+            crate::testkit::secrets::key("salt0"),
+            crate::testkit::secrets::key("salt1"),
+        );
         let ids = ["c1".to_owned()];
         let auth = AuthenticationOptions::new("example.com", b"chal")
             .allow(&ids)
             .user_verification(UserVerification::Required)
-            .prf_salt(b"s0")
-            .prf_salt_for("c1", b"s1")
+            .prf_salt(&salt0)
+            .prf_salt_for("c1", &salt1)
             .to_json();
         assert_eq!(auth["userVerification"], "required");
         assert_eq!(
             auth["extensions"]["prf"],
             serde_json::json!({
-                "eval": { "first": verify::b64url_encode(b"s0") },
-                "evalByCredential": { "c1": { "first": verify::b64url_encode(b"s1") } },
+                "eval": { "first": verify::b64url_encode(&salt0) },
+                "evalByCredential": { "c1": { "first": verify::b64url_encode(&salt1) } },
             })
         );
     }

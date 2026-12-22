@@ -1125,7 +1125,7 @@ pub(super) fn worker_template(
 use std::sync::Arc;
 use std::time::Duration;
 
-use {crate_root}::jobs::{{DatabaseJobQueue, JobQueue}};
+use {crate_root}::jobs::{{DatabaseJobQueue, JobQueue, RunHistory}};
 use {crate_root}::sql::Pool;
 // Uncomment with the `queue.register` line below:
 // use {crate_root}::jobs::JobRegistry as _;
@@ -1147,7 +1147,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {{
     // so its rows stay locked. This unlocks them at start and every minute.
     let queue = Arc::new(
         DatabaseJobQueue::with_workers(pool.clone(), 4)
-            .reclaim_stuck_after(Duration::from_secs(300)),
+            .reclaim_stuck_after(Duration::from_secs(300))
+            // A row per ended run, on the admin's Jobs page under History:
+            // 7 days for good runs, 90 for the others.
+            .run_history(RunHistory::new()),
     );
 
     // Register EVERY job type this queue might see, not just the ones

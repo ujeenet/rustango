@@ -7,7 +7,9 @@ elige el driver, no tu carga de trabajo, y en la mayoría de despliegues
 en producción son incorrectos en al menos un aspecto.
 
 Esta página explica qué hace cada parámetro, qué falla si lo dejas como
-está, y dónde configurarlo.
+está, y dónde configurarlo. Para el panorama completo (allocator, threads
+workers, middleware, cómo medir), mira
+[Hacer Rustango rápido en axum](speed-tuning.md).
 
 ## Por qué ajustarlo
 
@@ -199,7 +201,9 @@ llama `Cli::with_settings`), salvo que ya se hubiera abierto un pool de
 SQLite. Use `sqlite_memory_stats = true` si lee `sqlite3_memory_used`. Una
 app que abre SQLite por su cuenta antes, o que nunca llama a
 `configure_pools`, puede compilar SQLite con
-`LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0`.
+`LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0`. Una aplicación sin `Cli`, como
+[una en actix-web](actix-web.md#paso-3-primero-los-ajustes-del-pool), llama a
+`configure_pools` ella misma antes de su primer `Pool::connect`.
 
 **SQLite lee `"x"` solo como nombre.** Por defecto, SQLite toma un nombre
 entre comillas dobles que no es una columna como la cadena `'x'`, así que
@@ -224,6 +228,13 @@ servidor. Dimensiona tus pools contra ese presupuesto sumando todas las
 réplicas, y recuerda que los *poolers* como PgBouncer cambian las
 cuentas.
 PgBouncer mantiene un pool de servidor por usuario, y los tenants en modo esquema inician sesión con sus propios roles, así que limita el total con `max_db_connections`, no solo con `default_pool_size`.
+
+**Nombrar el backend.** `[database] backend` acepta `"postgres"`, `"mysql"` o `"sqlite"`. Rara vez lo necesitas: si lo omites, el backend se lee del esquema de la URL. Es una promesa, no un interruptor. La URL sigue decidiendo a qué se conecta la app, y `check --deploy` avisa de un `backend` que la contradice. También avisa cuando `backend` no es `postgres` y la feature `tenancy` está activa, porque los tenants en modo esquema necesitan Postgres.
+
+```toml
+[database]
+backend = "postgres"
+```
 
 ## Los tipos de pool
 
@@ -307,13 +318,15 @@ que dice su nombre.
 los viajes de ida y vuelta de una consulta corta. Se cierra en lugar de reutilizarse cuando:
 
 - su consulta se canceló mientras el driver esperaba al servidor;
-- una `DbTx` se soltó sin `commit` ni `rollback` (en una conexión propia; una
-  prestada hace el rollback en su siguiente uso);
+- una `DbTx` se soltó mientras su `commit` o `rollback` estaba en curso;
 - llamaste a `conn.close_on_drop()`. Llámalo tras un `BEGIN` crudo, o después de
   cambiar estado de sesión (`SET ...`) que el siguiente llamador no debe ver.
 
 Una que quedó entre filas de un resultado, o que se usó con un `&mut *conn` sin
-más, recibe antes un ping, que la vacía. `conn.detach()` saca la conexión del
+más, recibe antes un ping, que la vacía. Una `DbTx` soltada sin `commit` ni
+`rollback` se revierte con ese ping y la conexión se conserva, así que una base
+SQLite en memoria o adjunta en ella sobrevive; un rollback fallido la cierra.
+`conn.detach()` saca la conexión del
 driver del pool para siempre.
 
 **Errores.** `acquire` y `begin` devuelven `sqlx::Error`: `PoolTimedOut` tras el

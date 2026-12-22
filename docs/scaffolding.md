@@ -37,7 +37,7 @@ That is almost always what you want, and it is why the install command above is 
 It is worth knowing when you deliberately want an older release — to match a project already on it, or to reproduce a report. Pin the generator, not the project:
 
 ```sh
-cargo install cargo-rustango --version 0.97.2
+cargo install cargo-rustango --version 0.98.0
 ```
 
 Check which one you have with `cargo rustango --version`. Upgrading later is the same command with `--force`, and it only affects projects you generate afterwards — an existing project's pin is a line in its own `Cargo.toml`, which you edit yourself.
@@ -148,6 +148,7 @@ A template turns on a sensible set; `--features` adds the opt-ins none of them r
 | `email-smtp` | SMTP transport for the email framework (already in `fullstack` and `tenant`; for `api`) |
 | `mcp` | Model Context Protocol server for AI agents (tenant template only) |
 | `http2` | Serve cleartext HTTP/2 (h2c) next to HTTP/1 |
+| `azure-identity` | Microsoft Entra ID tokens for Azure services (already in `fullstack` and `tenant`; for `api`) |
 | `static-files` / `security-headers` | Static file serving with hashed asset names / security headers and the CSP builder, without the admin |
 | `test-client` | In-process HTTP test client, without the admin |
 | `testkit` / `test_utils` | Test-only schema builders, factories, and constructors |
@@ -166,7 +167,7 @@ cargo rgo new shop --alias rgo
 
 ```toml
 [dependencies]
-rgo = { package = "rustango", version = "0.97", default-features = false, features = ["batteries"] }
+rgo = { package = "rustango", version = "0.98", default-features = false, features = ["batteries"] }
 
 [features]
 postgres = ["rgo/postgres"]
@@ -257,7 +258,9 @@ How the templates differ inside `main.rs` / `urls.rs`:
 
 Settings load `config/default.toml` first, then `config/<RUSTANGO_ENV>_settings.toml` on top. `RUSTANGO_ENV` defaults to `dev`, so a freshly scaffolded `cargo run` works with no edits; set `RUSTANGO_ENV=prod` in production to pick up `prod_settings.toml`.
 
-The environment always wins over the files. `RUSTANGO__SECTION__KEY` overrides `[section] key`, and a few keys also have a bare env var that wins over both: `DATABASE_URL` (or the `DB_*` vars) for `[database] url`, `RUSTANGO_BIND` for `[server] bind`, `RUSTANGO_APEX_DOMAIN` for `[tenancy] apex_domain`. So the database URL comes from `DATABASE_URL` / `DB_*`, then `RUSTANGO__DATABASE__URL`, then `[database] url`; the prod tier refuses a URL from a settings file. `cargo run -- check --settings` lists every key and where its value comes from, with secrets hidden.
+The environment always wins over the files. `RUSTANGO__SECTION__KEY` overrides `[section] key`, and a few keys also have a bare env var that wins over both: `DATABASE_URL` (or the `DB_*` vars) for `[database] url`, `RUSTANGO_BIND` for `[server] bind`, `RUSTANGO_APEX_DOMAIN` for `[tenancy] apex_domain`, `RUSTANGO_PROBE_ADDR` for `[workers] probe_addr`. So the database URL comes from `DATABASE_URL` / `DB_*`, then `RUSTANGO__DATABASE__URL`, then `[database] url`; the prod tier refuses a URL from a settings file. `cargo run -- check --settings` lists every key and where its value comes from, with secrets hidden.
+
+A key that nothing reads, often a typo such as `[server] bnd`, is skipped with a warning on stderr, so an older binary can still read a newer file. To make it an error instead, start the app with `RUSTANGO_CONFIG_STRICT=1` (`true`, `yes` and `on` work too). A deploy script is a good place for it: a typo then stops the release instead of hiding in the logs.
 
 The dev and staging files set a `[brand] tagline` of `dev` and `staging`. To change it, or to set your own name and logo, see [Branding](operator-console.md#branding) and the admin's [config keys](admin.md#config-admin-and-brand).
 

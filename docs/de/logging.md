@@ -39,9 +39,59 @@ unterscheiden.
 - [In eine Datei schreiben](#in-eine-datei-schreiben)
 - [Das Access-Log](#das-access-log)
 - [Welcher Mandant war das?](#welcher-mandant-war-das)
+- [Metriken für Prometheus](#metriken-für-prometheus)
 - [Request-Spans und OpenTelemetry](#request-spans-und-opentelemetry)
 - [Logging in Tests](#logging-in-tests)
 - [Es kommt nichts heraus](#es-kommt-nichts-heraus)
+
+---
+
+## Metriken für Prometheus
+
+Prometheus ist ein Werkzeug, das alle paar Sekunden eine Seite voller Zahlen abruft und daraus Graphen zeichnet. `MetricsRegistry` sammelt Zähler (Zahlen, die nur steigen), Gauges (Zahlen, die steigen und fallen, wie eine Tankanzeige) und Histogramme (wie lange etwas dauerte), und `metrics_router` liefert sie unter `/metrics` aus.
+
+```rust
+use rustango::auth::access::RouteAccess;
+use rustango::metrics::{metrics_router, MetricsRegistry};
+
+let reg = MetricsRegistry::new();
+let app = axum::Router::new().merge(metrics_router(reg.clone(), RouteAccess::allow_anonymous()));
+
+reg.counter("http_requests_total", &[("path", "/api/posts"), ("status", "200")]).inc();
+reg.histogram("http_request_duration_seconds", &[("path", "/api/posts")]).observe(0.024);
+```
+
+Du musst festlegen, wer `/metrics` lesen darf. `RouteAccess::allow_anonymous()` lässt jeden hinein, der den Port erreicht, also biete ihn auf einem internen Port an; `RouteAccess::superuser()` (mit `tenancy`) verlangt einen angemeldeten Superuser. Die Histogramm-Buckets reichen von 5 ms bis 10 s. Es gibt keine Summaries: Berechne Quantile in Prometheus. `metrics_router` braucht das Feature `admin`.
+
+### Gauges
+
+Nimm einen Gauge für das, was gerade jetzt stimmt: wartende Jobs, offene Verbindungen, freier Speicherplatz.
+
+```rust
+// Setz ihn, wenn du die Zahl kennst.
+let depth = reg.gauge("queue_depth", &[("queue", "mail")]);
+depth.set(12.0);
+
+// Oder zähl, was kommt und geht.
+let open = reg.gauge("uploads_open", &[]);
+open.inc(); // ein Upload beginnt
+open.dec(); // er endet
+```
+
+`/metrics` zeigt dann:
+
+```text
+# TYPE queue_depth gauge
+queue_depth{queue="mail"} 12
+# TYPE uploads_open gauge
+uploads_open 0
+```
+
+- Ein Gauge beginnt bei 0 und darf unter 0 fallen. `value()` liest ihn.
+- Gleicher Name und gleiche Labels geben dir denselben Gauge, du kannst ihn also überall erneut holen.
+- Ruf `dec()` auf jedem Weg hinaus auf, auch nach einem Fehler. Ein vergessener Aufruf lässt die Zahl bis zum Neustart zu hoch.
+- Jeder Prozess hat eigene Gauges. Bei drei Servern addierst du sie in Prometheus: `sum(uploads_open)`.
+- Nimm einen Zähler für das, was nur wächst, etwa bediente Anfragen. Gib Gauge und Zähler verschiedene Namen.
 
 ---
 
@@ -132,6 +182,7 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::email_jobs` | Zwei Queues auf einer Jobs-Tabelle mit verschiedenen Mailern |
 | `rustango::error` | Die Ursache eines 5xx, die der Response-Body zurückhält |
 | `rustango::errors` | Ein Fehlerseiten-Template, das nicht renderte, oder ein Template-Verzeichnis, das nicht lud |
+| `rustango::http` | Eine fehlgeschlagene Erneuerung des Access Tokens einer aufgerufenen API |
 | `rustango::http::errors` | Ein Framework-Fehler, im Fehlerformat der App gerendert (`debug`) |
 | `rustango::auth_flows` | Vom Cache abgewiesene Einmal-Auth-Links |
 | `rustango::aead` | Ein leerer vorheriger Geheimschlüssel oder ein Dev-Schlüssel, der sich nicht speichern lässt |
@@ -139,10 +190,13 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::humanize` | Humanize-Filter |
 | `rustango::i18n` | Übersetzungsschlüssel, die nicht in der Datenbank landen; fehlgeschlagenes Neuladen des Katalogs |
 | `rustango::jobs` | Hintergrund-Job-Queues |
+| `rustango::jobs::pg` | Datenbank-Job-Queue: Start, Fehler beim Abholen, eine Tabelle ohne ihre Spalte `context` |
+| `rustango::jobs::runs` | Lauf-Historie: eine Zeile, die nicht geschrieben wurde, ein Aufräumen, das fehlschlug |
 | `rustango::jti_store` | Der In-Memory-Speicher für JWT-Sperren ist voll |
 | `rustango::login` | Login-Drossel- und Sperrzustand, den ein Tenant-Purge nicht löschen konnte |
 | `rustango::logging` | Warnungen dieses Subsystems selbst |
 | `rustango::manage` | `manage`-Verben |
+| `rustango::mcp` | Ein Skill bekam ein Tool, das dieser Prozess nicht registriert hat |
 | `rustango::media::auth` | Ablehnungen der Media-Router-Autorisierung |
 | `rustango::messages` | Flash-Messages |
 | `rustango::migrate` | Migrations-Runner |
@@ -155,6 +209,7 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::request_timeout` | Request-Timeout |
 | `rustango::scheduler` | Cron / geplante Tasks |
 | `rustango::security_stores` | Sicherheits-Stores, die beim Start pro Prozess zählen, und ein nicht erreichbares `[cache]`-Redis |
+| `rustango::semaphore` | `Semaphore`-Permits, die nicht erneuert werden konnten oder verloren gingen |
 | `rustango::server` | Serverstart und -shutdown |
 | `rustango::session` | Session- und Schlüsseldateien: geladen, erzeugt, Rechte verschärft |
 | `rustango::sessions` | Fehler des Session-Stores in `SessionLayer` |
@@ -163,8 +218,12 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::sql::pool` | Verbindungspool: fehlgeschlagene Pings, Fehler in `after_connect`, SQLite-WAL-Checkpoints |
 | `rustango::sql::lock` | Row-Lock-Klauseln |
 | `rustango::sql::temp` | Aufräumen der Temp-Tabellen einer unfertigen `TempConn` |
+| `rustango::sse` | Nachrichten eines anderen Prozesses für `KeyedEventBus`, die nicht lesbar waren |
+| `rustango::sse::pg` | `ClusterEventBus::connect_postgres`: eine verlorene oder fehlgeschlagene `LISTEN`-Verbindung |
+| `rustango::sse::table` | `ClusterEventBus::table`: fehlgeschlagene Abfragen und Events mit falscher Signatur |
 | `rustango::sso` | SSO-Kontoverknüpfung |
 | `rustango::sso::landing` | SSO-Landing-Regeln: eine übersprungene Regel (nur ID und Tenant) oder eine unlesbare Regeltabelle |
+| `rustango::stamped_cache` | `StampedCache`: Der gemeinsame Cache fiel aus, oder eine Invalidierung ging verloren |
 | `rustango::static_files` | Statische Datei-Mounts |
 | `rustango::template_views` | Template-basierte Views |
 | `rustango::tenancy` | Mandantenfähigkeit, allgemein |
@@ -425,6 +484,17 @@ enthält, wortweise verglichen; also zählen `api_key`, `reset_token` und
 `signature` und `code` bleiben in jedem Fall maskiert, auch in einem
 zusammengesetzten Schlüssel (`secretary` enthält `secret`); eine eigene Liste hebt das nicht auf. Das `url.query` des Request-Spans wird genauso maskiert. Das betrifft **nur Query-Strings**; für den Rest siehe
 [security.md](security.md#secrets-aus-deinen-logs-heraushalten).
+
+### Weitere Query-Parameter aus den Einstellungen maskieren
+
+Gibt deine App `?ref=abc` weiter, und das soll auch verborgen werden? Trag den Namen in `[audit]` ein, statt Code zu ändern:
+
+```toml
+[audit]
+redact_query_params = ["ref", "invite"]
+```
+
+Diese Namen kommen zur eingebauten Liste hinzu, sie ersetzen sie nie. Übergib die geladenen Einstellungen mit `AccessLogLayer::default().with_audit_settings(&settings.audit)` an den Layer. Das `url.query` des Request-Spans nutzt dieselbe Liste.
 
 ## Welcher Mandant war das?
 

@@ -21,9 +21,9 @@ pub(crate) const SETTINGS_ROW: &str = "default";
 /// spelling would be ignored on some backends.
 #[cfg(feature = "admin")]
 pub(crate) fn admin_settings_name<'a>(
-    values: &'a mut Vec<(&'static str, crate::core::SqlValue)>,
-    _before: Option<&'a serde_json::Value>,
+    ctx: crate::admin::derived_fields::DeriveContext<'a>,
 ) -> crate::admin::derived_fields::DeriveFuture<'a> {
+    let crate::admin::derived_fields::DeriveContext { values, .. } = ctx;
     let mut out = Ok(());
     for (col, v) in values.iter_mut() {
         if *col == "name" {
@@ -40,10 +40,10 @@ pub(crate) fn admin_settings_name<'a>(
 
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField {
-        table: "rustango_sso_tenant_policy",
-        derive: admin_settings_name,
-    }
+    crate::admin::derived_fields::AdminDerivedField::new(
+        "rustango_sso_tenant_policy",
+        admin_settings_name,
+    )
 }
 
 fn named(col: &'static str) -> impl Fn(PolicyError) -> PolicyError {
@@ -285,9 +285,9 @@ async fn with_later_columns(
 /// Admin hook: an override whose slug changes binds again on its next use.
 #[cfg(feature = "admin")]
 pub(crate) fn admin_rebind<'a>(
-    values: &'a mut Vec<(&'static str, crate::core::SqlValue)>,
-    before: Option<&'a serde_json::Value>,
+    ctx: crate::admin::derived_fields::DeriveContext<'a>,
 ) -> crate::admin::derived_fields::DeriveFuture<'a> {
+    let crate::admin::derived_fields::DeriveContext { values, before, .. } = ctx;
     use crate::core::SqlValue;
     let was = before.and_then(|b| b.get("shared_slug")?.as_str().map(str::to_owned));
     let slug = values.iter_mut().find(|(c, _)| *c == "shared_slug");
@@ -308,10 +308,10 @@ pub(crate) fn admin_rebind<'a>(
 
 #[cfg(feature = "admin")]
 inventory::submit! {
-    crate::admin::derived_fields::AdminDerivedField {
-        table: "rustango_sso_shared_overrides",
-        derive: admin_rebind,
-    }
+    crate::admin::derived_fields::AdminDerivedField::new(
+        "rustango_sso_shared_overrides",
+        admin_rebind,
+    )
 }
 
 /// The tenant-wide SSO settings. The default is the behaviour without them.
@@ -473,10 +473,20 @@ mod tests {
     async fn the_admin_names_the_settings_row_default() {
         use crate::core::SqlValue as V;
         let mut ok = vec![("name", V::String(" Default ".into()))];
-        admin_settings_name(&mut ok, None).await.unwrap();
+        admin_settings_name(crate::admin::derived_fields::DeriveContext::new(
+            &mut ok, None,
+        ))
+        .await
+        .unwrap();
         assert_eq!(ok[0].1, V::String("default".into()));
         let mut bad = vec![("name", V::String("main".into()))];
-        assert!(admin_settings_name(&mut bad, None).await.is_err());
+        assert!(
+            admin_settings_name(crate::admin::derived_fields::DeriveContext::new(
+                &mut bad, None
+            ))
+            .await
+            .is_err()
+        );
     }
 
     #[test]

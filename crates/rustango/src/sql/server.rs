@@ -619,9 +619,8 @@ impl LoginPassword {
     #[cfg(feature = "tenancy")]
     pub(crate) fn pg_secret(&self) -> std::borrow::Cow<'_, str> {
         if self.0.bytes().all(|b| (0x20..0x7f).contains(&b)) {
-            use rand::RngCore as _;
-            let mut salt = [0u8; 16];
-            rand::rngs::OsRng.fill_bytes(&mut salt);
+            use rand::Rng as _;
+            let salt: [u8; 16] = rand::rngs::OsRng.gen();
             return scram_sha256_verifier(&self.0, &salt, 4096).into();
         }
         std::borrow::Cow::Borrowed(&self.0)
@@ -998,8 +997,9 @@ mod tests {
 
     #[test]
     fn password_debug_hides_it() {
-        let pw = LoginPassword::new("s3cret").unwrap();
-        assert!(!format!("{pw:?}").contains("s3cret"));
+        let secret = crate::testkit::secrets::password("login");
+        let pw = LoginPassword::new(secret.as_str()).unwrap();
+        assert!(!format!("{pw:?}").contains(&secret));
         assert!(LoginPassword::new("").is_err());
         assert!(LoginPassword::new("a\0b").is_err());
     }

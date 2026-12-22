@@ -244,7 +244,7 @@ pub(crate) enum Scope {
     not(any(feature = "postgres", feature = "mysql")),
     allow(unused_variables)
 )]
-fn is_lock_wait(e: &sqlx::Error) -> bool {
+pub(crate) fn is_lock_wait(e: &sqlx::Error) -> bool {
     let sqlx::Error::Database(db) = e else {
         return false;
     };

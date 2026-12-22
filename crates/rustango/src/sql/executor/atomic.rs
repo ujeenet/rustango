@@ -9,6 +9,7 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use tokio::sync::OwnedMutexGuard;
 
@@ -16,7 +17,14 @@ use super::tx::TxStatus;
 use super::{ExecError, PoolTx};
 use crate::sql::{Pool, PoolId};
 
-type Callback = Box<dyn FnOnce() + Send>;
+/// What runs after the commit: a callback, or work the commit waits for.
+enum Callback {
+    Sync(Box<dyn FnOnce() + Send>),
+    Async(AfterCommit),
+}
+
+/// Async work for after a commit; it logs its own failure.
+pub(crate) type AfterCommit = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// The transaction of one outermost block.
 struct Slot {
@@ -868,7 +876,6 @@ impl Drop for RetryPoint {
 
 /// Whether the running task is inside an [`atomic`] block whose commit
 /// is still ahead, on any pool.
-#[cfg(any(feature = "jobs", all(feature = "admin", feature = "cache")))]
 pub(crate) fn in_any_block() -> bool {
     current().is_some_and(|b| !b.committed.load(Ordering::SeqCst))
 }
@@ -1058,6 +1065,124 @@ where
 {
     let decide = move |v: &T| if keep(v) { End::Commit } else { End::Abandon };
     run(pool, Begin::Deferred, opts, f, decide).await
+}
+
+/// How [`atomic_retry`] repeats a block.
+///
+/// ```
+/// use rustango::sql::{AtomicOptions, Isolation, RetryOptions};
+/// use std::time::Duration;
+/// let retry = RetryOptions::new(5)
+///     .backoff(Duration::from_millis(20), Duration::from_secs(1))
+///     .atomic(AtomicOptions::new().isolation(Isolation::Serializable));
+/// ```
+#[derive(Debug, Clone)]
+#[must_use]
+pub struct RetryOptions {
+    attempts: u32,
+    first_wait: Duration,
+    max_wait: Duration,
+    atomic: AtomicOptions,
+}
+
+impl RetryOptions {
+    /// The most attempts [`Self::new`] takes.
+    pub const MAX_ATTEMPTS: u32 = 20;
+
+    /// Run the block at most `attempts` times, the first run included: from 1
+    /// to [`Self::MAX_ATTEMPTS`], anything else is moved into that range.
+    pub fn new(attempts: u32) -> Self {
+        Self {
+            attempts: attempts.clamp(1, Self::MAX_ATTEMPTS),
+            first_wait: Duration::from_millis(50),
+            max_wait: Duration::from_secs(2),
+            atomic: AtomicOptions::new(),
+        }
+    }
+
+    /// Wait about `first` before the second attempt and double it each time,
+    /// up to `max` (default 50 ms and 2 s). A random half is taken off, so
+    /// two blocks that collided do not meet again.
+    pub fn backoff(mut self, first: Duration, max: Duration) -> Self {
+        self.first_wait = first;
+        self.max_wait = max;
+        self
+    }
+
+    /// How each attempt begins, as for [`atomic_with`].
+    pub fn atomic(mut self, options: AtomicOptions) -> Self {
+        self.atomic = options;
+        self
+    }
+}
+
+/// [`atomic`] that runs the whole block again when it lost a conflict another
+/// try can win: a deadlock, a serialization failure, a lock-wait timeout, a
+/// busy SQLite file ([`ExecError::is_transient`]). Any other error returns at once.
+///
+/// ```no_run
+/// # async fn demo(pool: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> {
+/// use rustango::sql::{atomic_retry, raw_execute_pool, RetryOptions};
+/// atomic_retry(pool, RetryOptions::new(3), |_tx| {
+///     let p = pool.clone();
+///     Box::pin(async move {
+///         raw_execute_pool("UPDATE stock SET n = n - 1 WHERE id = 1", vec![], &p).await
+///     })
+/// })
+/// .await?;
+/// # Ok(()) }
+/// ```
+///
+/// The closure can run several times, and each failed run is rolled back. Keep
+/// work the database cannot undo (mail, HTTP calls) in [`on_commit`], which
+/// fires for the run that commits only.
+///
+/// **Inside an open [`atomic`] block**, on any pool, the block runs once and is
+/// never repeated: the conflict belongs to the outer transaction, which may
+/// already be gone. The error returns; retry the outermost block.
+///
+/// On MySQL keep DDL out: it commits, and a later conflict would repeat what
+/// is already stored.
+///
+/// # Errors
+/// As [`atomic_with`]; the last attempt's error when all of them lost.
+pub async fn atomic_retry<F, T>(pool: &Pool, retry: RetryOptions, mut f: F) -> Result<T, ExecError>
+where
+    F: for<'tx> FnMut(
+        &'tx AtomicTx,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<T, ExecError>> + Send + 'tx>,
+    >,
+{
+    let attempts = if in_any_block() { 1 } else { retry.attempts };
+    let mut tries = 1;
+    loop {
+        let mut slot = None;
+        let r = atomic_with(pool, retry.atomic.clone(), |tx| {
+            slot = Some(Arc::clone(&tx.block.slot));
+            f(tx)
+        })
+        .await;
+        let e = match r {
+            Ok(v) => return Ok(v),
+            Err(e) => e,
+        };
+        // The closure may have swallowed the conflict; what follows it, or
+        // the commit, then only says the block was aborted.
+        let hidden = matches!(e, ExecError::AtomicAborted)
+            && slot.is_some_and(|s| s.transient.load(Ordering::SeqCst));
+        if tries >= attempts || !(hidden || e.is_transient()) {
+            return Err(e);
+        }
+        let wait = crate::backoff::jittered(retry.first_wait, retry.max_wait, tries);
+        tracing::debug!(
+            target: "rustango::sql",
+            error = %e, attempt = tries, attempts, ?wait,
+            "atomic block lost a conflict; running it again"
+        );
+        tokio::time::sleep(wait).await;
+        tries += 1;
+    }
 }
 
 /// Whether the running task is inside an [`atomic`] block on `pool`, so
@@ -1286,6 +1411,12 @@ async fn begin_block(
         // `run` found no block on `pool`: this is its outermost transaction.
         _ => super::tx::begin(pool, immediate).await?,
     };
+    // `tx::begin` counts its own.
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    if opts.isolation.is_some() && !matches!(pool.dialect().kind(), crate::sql::DialectKind::Sqlite)
+    {
+        crate::sql::query_counter::bump_begin();
+    }
     if let Some(sql) = settings {
         super::raw_execute_tx(&sql, setting_binds(&opts.settings), &mut tx).await?;
     }
@@ -1423,7 +1554,8 @@ where
                 tx.commit().await?;
                 block.committed.store(true, Ordering::SeqCst);
                 let callbacks = block.take_callbacks();
-                BLOCK.sync_scope(Some(block), || run_callbacks(callbacks));
+                let work = BLOCK.sync_scope(Some(block), || run_callbacks(callbacks));
+                run_after_commit(work).await;
                 Ok(())
             })
             .await
@@ -1438,8 +1570,17 @@ where
     (out, true)
 }
 
-fn run_callbacks(callbacks: Vec<Callback>) {
+/// Run the sync callbacks and hand back the async work.
+fn run_callbacks(callbacks: Vec<Callback>) -> Vec<AfterCommit> {
+    let mut work = Vec::new();
     for cb in callbacks {
+        let cb = match cb {
+            Callback::Sync(cb) => cb,
+            Callback::Async(fut) => {
+                work.push(fut);
+                continue;
+            }
+        };
         // The data is committed: one panicking hook must not skip the rest.
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(cb));
         if let Err(panic) = run {
@@ -1448,6 +1589,63 @@ fn run_callbacks(callbacks: Vec<Callback>) {
                 panic = crate::panic_guard::panic_message(&*panic),
                 "on_commit callback panicked"
             );
+        }
+    }
+    work
+}
+
+/// Run `work` in order. The data is committed: a panic is logged and must
+/// not skip the rest.
+async fn run_after_commit(work: Vec<AfterCommit>) {
+    for fut in work {
+        let Err(e) = tokio::spawn(fut).await else {
+            continue;
+        };
+        if let Ok(panic) = e.try_into_panic() {
+            tracing::error!(
+                target: "rustango::error",
+                panic = crate::panic_guard::panic_message(&*panic),
+                "after-commit work panicked"
+            );
+        }
+    }
+}
+
+/// Commit `tx`, then run `after` and wait for it, also when the caller is
+/// dropped meanwhile. Inside an open [`atomic`] block on `pool` the work
+/// waits for that block's commit.
+#[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
+pub(crate) async fn commit_then(
+    pool: &Pool,
+    tx: super::WriteTx,
+    after: Vec<AfterCommit>,
+) -> Result<(), ExecError> {
+    if after.is_empty() {
+        return tx.commit().await;
+    }
+    // It runs on another task: carry the caller's task-locals.
+    let after = after.into_iter().map(|work| -> AfterCommit {
+        let carried = crate::core::task_context::Inherited::capture();
+        Box::pin(carried.scope(work))
+    });
+    match block_on(pool).filter(|b| !b.committed.load(Ordering::SeqCst)) {
+        Some(block) => {
+            tx.commit().await?;
+            block
+                .callbacks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(after.map(Callback::Async));
+            Ok(())
+        }
+        None => {
+            let after = after.collect();
+            in_background(async move {
+                tx.commit().await?;
+                run_after_commit(after).await;
+                Ok(())
+            })
+            .await
         }
     }
 }
@@ -1615,7 +1813,12 @@ where
 
 /// Run `f` once the open [`atomic`] block on `pool` commits, or now when
 /// none is open: a write joined to that block is not committed before.
-#[cfg(any(all(feature = "signals", feature = "sso"), feature = "jobs-postgres"))]
+#[cfg(any(
+    all(feature = "signals", feature = "sso"),
+    feature = "jobs-postgres",
+    feature = "cache",
+    feature = "sse"
+))]
 pub(crate) fn after_commit_on<F>(pool: &Pool, f: F)
 where
     F: FnOnce() + Send + 'static,
@@ -1640,7 +1843,7 @@ where
             .callbacks
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(Box::new(move || carried.sync_scope(f)));
+            .push(Callback::Sync(Box::new(move || carried.sync_scope(f))));
     }
 }
 

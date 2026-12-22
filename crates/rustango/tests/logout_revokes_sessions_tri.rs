@@ -3,6 +3,9 @@
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "sso"))]
 
 use rustango::tenancy::operator_console::OperatorConsole;
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -105,7 +108,6 @@ async fn send(
 // ---- bare admin ---------------------------------------------------------
 
 const ADMIN_COOKIE: &str = "rustango_admin_session";
-const ADMIN_PASSWORD: &str = "admin-password-1855";
 
 struct Bare {
     app: Router,
@@ -114,7 +116,12 @@ struct Bare {
 }
 
 async fn bare(pool: &Pool) -> Bare {
-    let mut admin = AdminUser::new_with_password(&unique("adm"), ADMIN_PASSWORD, true).unwrap();
+    let mut admin = AdminUser::new_with_password(
+        &unique("adm"),
+        &secrets::password("admin-password-1855"),
+        true,
+    )
+    .unwrap();
     admin.insert(pool).await.expect("seed admin");
     let app = rustango::admin::Builder::new(pool.clone())
         .admin_prefix("")
@@ -130,8 +137,9 @@ async fn bare(pool: &Pool) -> Bare {
 impl Bare {
     async fn login(&self) -> String {
         let form = format!(
-            "username={}&password={ADMIN_PASSWORD}&_csrf=t",
-            self.admin.username
+            "username={}&password={pw_admin_password_1855}&_csrf=t",
+            self.admin.username,
+            pw_admin_password_1855 = secrets::password("admin-password-1855")
         );
         set_cookie(
             &send(&self.app, "POST", "/login", "admin.test", form, "").await,
@@ -229,7 +237,12 @@ async fn a_bare_admin_logout_ends_a_cookie_from_a_faster_clock(pool: &Pool) {
 async fn a_bare_admin_password_edit_applies_the_policy(pool: &Pool) {
     let env = bare(pool).await;
     let editor = env.login().await;
-    let mut other = AdminUser::new_with_password(&unique("pw"), ADMIN_PASSWORD, true).unwrap();
+    let mut other = AdminUser::new_with_password(
+        &unique("pw"),
+        &secrets::password("admin-password-1855"),
+        true,
+    )
+    .unwrap();
     other.insert(pool).await.expect("seed admin");
     let uri = format!("/rustango_admin_users/{}", other.id.get().copied().unwrap());
     let edit = |pw: &str| {
@@ -253,7 +266,7 @@ async fn a_bare_admin_password_edit_applies_the_policy(pool: &Pool) {
         "POST",
         &uri,
         "admin.test",
-        edit("pw-policy-strong"),
+        edit(&secrets::password("pw-policy-strong")),
         &editor,
     )
     .await;
@@ -265,11 +278,17 @@ async fn a_bare_admin_password_edit_applies_the_policy(pool: &Pool) {
 async fn deactivating_a_bare_admin_ends_their_sessions(pool: &Pool) {
     let env = bare(pool).await;
     let editor = env.login().await;
-    let mut other = AdminUser::new_with_password(&unique("off"), ADMIN_PASSWORD, true).unwrap();
+    let mut other = AdminUser::new_with_password(
+        &unique("off"),
+        &secrets::password("admin-password-1855"),
+        true,
+    )
+    .unwrap();
     other.insert(pool).await.expect("seed admin");
     let form = format!(
-        "username={}&password={ADMIN_PASSWORD}&_csrf=t",
-        other.username
+        "username={}&password={pw_admin_password_1855}&_csrf=t",
+        other.username,
+        pw_admin_password_1855 = secrets::password("admin-password-1855")
     );
     let theirs = set_cookie(
         &send(&env.app, "POST", "/login", "admin.test", form, "").await,
@@ -375,8 +394,9 @@ async fn a_bare_admin_login_db_error_is_503_and_not_a_failure(pool: &Pool) {
         .with_session_auth(SessionSecret::from_bytes(vec![7u8; 32]))
         .build();
     let form = format!(
-        "username={}&password={ADMIN_PASSWORD}&_csrf=t",
-        env.admin.username
+        "username={}&password={pw_admin_password_1855}&_csrf=t",
+        env.admin.username,
+        pw_admin_password_1855 = secrets::password("admin-password-1855")
     );
     // One past the default lockout of five failures.
     for _ in 0..6 {
@@ -392,8 +412,6 @@ async fn a_bare_admin_login_db_error_is_503_and_not_a_failure(pool: &Pool) {
 
 // ---- tenant admin + operator console -----------------------------------
 
-const TENANT_PASSWORD: &str = "tenant-password-1855";
-const OPERATOR_PASSWORD: &str = "operator-password-1855";
 const OP_COOKIE: &str = "rustango_op_session";
 
 struct Tenancy {
@@ -517,7 +535,8 @@ impl Tenancy {
         let mut user = rustango::testkit::user();
         user.username = unique("u");
         user.is_superuser = true;
-        user.password_hash = rustango::auth::passwords::hash(TENANT_PASSWORD).unwrap();
+        user.password_hash =
+            rustango::auth::passwords::hash(&secrets::password("tenant-password-1855")).unwrap();
         user.insert(&self.tenant_pool).await.expect("seed user");
         user
     }
@@ -539,8 +558,9 @@ impl Tenancy {
 
     async fn login(&self, user: &User) -> String {
         let form = format!(
-            "username={}&password={TENANT_PASSWORD}&_csrf=t",
-            user.username
+            "username={}&password={pw_tenant_password_1855}&_csrf=t",
+            user.username,
+            pw_tenant_password_1855 = secrets::password("tenant-password-1855")
         );
         let res = self.admin_req("POST", "/__login", form, "").await;
         set_cookie(&res, tenant_console::COOKIE_NAME)
@@ -567,7 +587,7 @@ impl Tenancy {
     async fn operator(&self) -> Operator {
         let mut op = Operator::new(
             unique("op"),
-            rustango::auth::passwords::hash(OPERATOR_PASSWORD).unwrap(),
+            rustango::auth::passwords::hash(&secrets::password("operator-password-1855")).unwrap(),
         );
         op.insert(&self.registry).await.expect("seed operator");
         op
@@ -589,7 +609,11 @@ impl Tenancy {
     }
 
     async fn console_login(&self, op: &Operator) -> String {
-        let form = format!("username={}&password={OPERATOR_PASSWORD}", op.username);
+        let form = format!(
+            "username={}&password={pw_operator_password_1855}",
+            op.username,
+            pw_operator_password_1855 = secrets::password("operator-password-1855")
+        );
         set_cookie(
             &self.console_req("POST", "/login", form, "").await,
             OP_COOKIE,
@@ -873,7 +897,7 @@ async fn a_tenant_password_change_ends_only_the_other_sessions(pool: &Pool) {
         .admin_req(
             "POST",
             "/__change-password",
-            change_form(TENANT_PASSWORD, NEW_PASSWORD),
+            change_form(&secrets::password("tenant-password-1855"), NEW_PASSWORD),
             &this,
         )
         .await;
@@ -898,13 +922,17 @@ async fn a_tenant_password_change_refuses_a_weak_password(pool: &Pool) {
         .admin_req(
             "POST",
             "/__change-password",
-            change_form(TENANT_PASSWORD, "password1"),
+            change_form(&secrets::password("tenant-password-1855"), "password1"),
             &cookie,
         )
         .await;
     assert!(location(&res).contains("error="), "{}", location(&res));
     let row = env.user_row(&user).await;
-    assert!(rustango::auth::passwords::verify(TENANT_PASSWORD, &row.password_hash).unwrap());
+    assert!(rustango::auth::passwords::verify(
+        &secrets::password("tenant-password-1855"),
+        &row.password_hash
+    )
+    .unwrap());
 }
 
 /// The same on the operator console.
@@ -917,7 +945,7 @@ async fn a_console_password_change_ends_only_the_other_sessions(pool: &Pool) {
         .console_req(
             "POST",
             "/change-password",
-            change_form(OPERATOR_PASSWORD, NEW_PASSWORD),
+            change_form(&secrets::password("operator-password-1855"), NEW_PASSWORD),
             &this,
         )
         .await;

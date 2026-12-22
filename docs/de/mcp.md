@@ -67,7 +67,7 @@ MCP ist das optionale `mcp`-Feature (standardmäßig aus). Schalten Sie es ein:
 
 ```toml
 # Cargo.toml
-rustango = { version = "0.97", features = ["mcp"] }
+rustango = { version = "0.98", features = ["mcp"] }
 ```
 
 Es zieht `tenancy` (Agenten/Skills), `sse` (den Benachrichtigungsstrom),
@@ -184,7 +184,7 @@ und `ping`; ein Aufruf ohne Token erhält `401`.
 // ← 200
 { "jsonrpc": "2.0", "id": 1, "result": {
     "protocolVersion": "2025-06-18",
-    "serverInfo": { "name": "rustango", "version": "0.97.2" },
+    "serverInfo": { "name": "rustango", "version": "0.98.0" },
     "capabilities": { "tools": { "listChanged": true }, "prompts": { "listChanged": true },
                       "resources": { "listChanged": true, "subscribe": false },
                       "logging": {}, "completions": {} } } }
@@ -218,6 +218,25 @@ create_skill(&pool, "calculator", "Calculator", "does arithmetic",
 // 3. Grant it to the agent in tenant "acme".
 grant_skill(&pool, &rustango::core::tenant::TenantSlug::new(1, "acme"), "calc-bot", "calculator").await?;
 ```
+
+**Einem Skill später Tools hinzufügen.** `create_skill` legt einen Skill einmal
+an. Um einem bestehenden Skill weitere Tools zu geben, rufen Sie
+`add_skill_tools` auf. `tenant` ist der `TenantSlug` der Anfrage.
+
+```rust
+use rustango::tenancy::add_skill_tools;
+
+let added = add_skill_tools(&pool, &tenant, "calculator",
+                            &["add".into(), "subtract".into()]).await?;
+// added == 1: `add` was already there.
+```
+
+Die Funktion fügt nur die Namen hinzu, die der Skill noch nicht hat. Sie können
+sie also bei jedem Start aufrufen. Alle Namen werden gespeichert oder keiner. War
+etwas neu, erfahren die mit diesem Prozess verbundenen Agenten, dass sich die
+Tool-Liste geändert hat. Ein Agent mit JWT sieht das neue Tool nach seinem
+nächsten Token. Ein Name ohne registriertes Tool wird auch gespeichert, mit einer
+Warnung im Log: Prüfen Sie die Schreibweise.
 
 Der Client tauscht sein Credential gegen ein **tenant-gepinntes, scoped JWT** an
 `POST /mcp/token` (oder über den OAuth-`client_credentials`-Flow an
@@ -260,6 +279,8 @@ Tokens sind tenant-gepinnt: Ein für `acme` ausgestelltes Token wird gegen jeden
 anderen Tenant abgelehnt (Cross-Tenant-Replay → 401). Ein rotiertes Secret oder
 ein deaktivierter Agent lässt seine Tokens bei der nächsten Anfrage scheitern;
 eine über den `JwtLifecycle` widerrufene JTI ebenso.
+
+Das Subjekt eines Agent-Tokens ist eine `core::AgentId` (eine `rustango_agents.id`), nie eine Nutzer-ID. Lesen Sie sie aus verifizierten Claims mit `claims.agent_id_in(&tenant)`: Sie liefert die `AgentId` nur für einen Agent-Token, der an diesen Tenant gebunden ist, sonst einen `ClaimsError` (`NotAnAgentToken` für einen Nutzer-Token, einen Tenant-Fehler für den Token eines anderen Tenants). `user_id_in` ist das Gegenstück und weist einen Agent-Token mit `NotAUserToken` ab.
 
 ### Was der Handler sieht
 

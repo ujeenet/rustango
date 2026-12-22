@@ -4,6 +4,9 @@
 //!
 //! Reads `DATABASE_URL`. Skips silently when unset.
 
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -251,15 +254,18 @@ async fn login_without_a_csrf_token_is_refused() {
     let slug = unique("logincsrf");
     seed_db_mode_tenant(&pool, &slug, &url).await;
     reset_users_table(&pool).await;
-    insert_user(&pool, "alice", "hunter2", true).await;
+    insert_user(&pool, "alice", &secrets::password("hunter2"), true).await;
 
     let pools = Arc::new(TenantPools::new(pool.clone()));
     let app = build_app(pools, url);
 
     // Correct credentials, no token. Must be 403 — not a 303 into a
     // session, and not the invalid-credentials redirect either.
-    let body =
-        serde_urlencoded::to_string([("username", "alice"), ("password", "hunter2")]).unwrap();
+    let body = serde_urlencoded::to_string([
+        ("username", "alice"),
+        ("password", &secrets::password("hunter2")),
+    ])
+    .unwrap();
     let req = Request::builder()
         .method("POST")
         .uri("/__login")
@@ -286,8 +292,11 @@ async fn login_without_a_csrf_token_is_refused() {
     // A cookie without a matching form field is still refused — the
     // token has to be posted back, not merely held.
     let token = login_csrf(&app, &slug).await.expect("csrf cookie seeded");
-    let body =
-        serde_urlencoded::to_string([("username", "alice"), ("password", "hunter2")]).unwrap();
+    let body = serde_urlencoded::to_string([
+        ("username", "alice"),
+        ("password", &secrets::password("hunter2")),
+    ])
+    .unwrap();
     let req = Request::builder()
         .method("POST")
         .uri("/__login")
@@ -306,7 +315,7 @@ async fn login_without_a_csrf_token_is_refused() {
     // share an apex, so another tenant's page can plant the cookie.
     let body = serde_urlencoded::to_string([
         ("username", "alice"),
-        ("password", "hunter2"),
+        ("password", &secrets::password("hunter2")),
         ("_csrf", token.as_str()),
     ])
     .unwrap();
@@ -329,7 +338,7 @@ async fn login_without_a_csrf_token_is_refused() {
     // And the real flow still works.
     let body = serde_urlencoded::to_string([
         ("username", "alice"),
-        ("password", "hunter2"),
+        ("password", &secrets::password("hunter2")),
         ("_csrf", token.as_str()),
     ])
     .unwrap();
@@ -364,7 +373,7 @@ async fn login_with_wrong_credentials_redirects_to_error() {
     let slug = unique("badcreds");
     seed_db_mode_tenant(&pool, &slug, &url).await;
     reset_users_table(&pool).await;
-    insert_user(&pool, "alice", "hunter2", true).await;
+    insert_user(&pool, "alice", &secrets::password("hunter2"), true).await;
 
     let pools = Arc::new(TenantPools::new(pool.clone()));
     let app = build_app(pools, url);
@@ -427,7 +436,7 @@ async fn superuser_login_grants_read_write_admin() {
     let slug = unique("super");
     seed_db_mode_tenant(&pool, &slug, &url).await;
     reset_users_table(&pool).await;
-    insert_user(&pool, "alice", "hunter2", true).await;
+    insert_user(&pool, "alice", &secrets::password("hunter2"), true).await;
 
     // Seed a widget so the list view has content.
     let mut w = Widget {
@@ -443,7 +452,7 @@ async fn superuser_login_grants_read_write_admin() {
     let token = login_csrf(&app, &slug).await.unwrap_or_default();
     let form = serde_urlencoded::to_string([
         ("username", "alice"),
-        ("password", "hunter2"),
+        ("password", &secrets::password("hunter2")),
         ("_csrf", token.as_str()),
     ])
     .unwrap();
@@ -497,7 +506,7 @@ async fn non_superuser_session_forces_read_only_admin() {
     let slug = unique("ronly");
     seed_db_mode_tenant(&pool, &slug, &url).await;
     reset_users_table(&pool).await;
-    insert_user(&pool, "bob", "hunter2", false).await;
+    insert_user(&pool, "bob", &secrets::password("hunter2"), false).await;
     let bob = {
         use rustango::auth::User;
         use rustango::core::Column as _;
@@ -554,7 +563,7 @@ async fn non_superuser_session_forces_read_only_admin() {
     let token = login_csrf(&app, &slug).await.unwrap_or_default();
     let form = serde_urlencoded::to_string([
         ("username", "bob"),
-        ("password", "hunter2"),
+        ("password", &secrets::password("hunter2")),
         ("_csrf", token.as_str()),
     ])
     .unwrap();
@@ -617,7 +626,7 @@ async fn cookie_from_one_tenant_is_rejected_at_another() {
     seed_db_mode_tenant(&pool, &slug_a, &url).await;
     seed_db_mode_tenant(&pool, &slug_b, &url).await;
     reset_users_table(&pool).await;
-    insert_user(&pool, "alice", "hunter2", true).await;
+    insert_user(&pool, "alice", &secrets::password("hunter2"), true).await;
 
     let pools = Arc::new(TenantPools::new(pool.clone()));
     let app = build_app(pools, url);
@@ -625,7 +634,7 @@ async fn cookie_from_one_tenant_is_rejected_at_another() {
     let token = login_csrf(&app, &slug_a).await.unwrap_or_default();
     let form = serde_urlencoded::to_string([
         ("username", "alice"),
-        ("password", "hunter2"),
+        ("password", &secrets::password("hunter2")),
         ("_csrf", token.as_str()),
     ])
     .unwrap();
@@ -680,7 +689,7 @@ async fn admin_write_records_user_source_via_with_source_install() {
     let slug = unique("aud");
     seed_db_mode_tenant(&pool, &slug, &url).await;
     reset_users_table(&pool).await;
-    insert_user(&pool, "alice", "hunter2", true).await;
+    insert_user(&pool, "alice", &secrets::password("hunter2"), true).await;
     let alice_uid: i64 =
         sqlx::query_scalar(r#"SELECT "id" FROM "rustango_users" WHERE "username" = 'alice'"#)
             .fetch_one(&pool)
@@ -701,7 +710,7 @@ async fn admin_write_records_user_source_via_with_source_install() {
     let token = login_csrf(&app, &slug).await.unwrap_or_default();
     let form = serde_urlencoded::to_string([
         ("username", "alice"),
-        ("password", "hunter2"),
+        ("password", &secrets::password("hunter2")),
         ("_csrf", token.as_str()),
     ])
     .unwrap();

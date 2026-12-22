@@ -34,6 +34,7 @@ terminal to real SMTP with a one-line change.
 - [Templates](#templates)
 - [Send it off the request](#send-it-off-the-request)
 - [Reference](#reference)
+- [Notifications on several channels](#notifications-on-several-channels)
 - [See also](#see-also)
 
 ---
@@ -105,6 +106,7 @@ email_subject_prefix = "[My App] "        # before mail_admins / mail_managers s
 admins               = ["ops@example.com"]
 managers             = ["team@example.com"]
 # file_email_dir     = "var/mail"         # needed with backend = "file"
+# allow_recipients  = ["*@example.com"]   # only these may get mail (see below)
 ```
 
 `smtp_username` and `smtp_password` only take effect together. With neither, the
@@ -113,6 +115,48 @@ mailer connects without logging in.
 The SMTP backend needs the `email-smtp` feature, which `batteries` (and so the `fullstack` and
 `tenant` templates) already turns on. With the `api` template, pass `--features email-smtp` to
 `cargo rustango new`, or add it to the `rustango` line in your `Cargo.toml`.
+
+### Only mail the people you allow
+
+A test server often runs on a copy of the live data. One wrong click, and real customers get a test
+email. `allow_recipients` is a guest list at the door: whoever is not on it gets no mail.
+
+```toml
+# config/staging_settings.toml
+[mail]
+allow_recipients = ["*@example.com", "ada@partner.example"]
+```
+
+| You write | Who may get mail |
+|---|---|
+| nothing (the default) | everyone |
+| `"ada@partner.example"` | this one address |
+| `"*@example.com"` | every address at `example.com`, not at `sub.example.com` |
+| `[]` | nobody: all mail is refused |
+
+To, Cc and Bcc are all checked. One address that is not on the list stops the **whole** message, for
+everyone, and `send` returns `MailError::RecipientNotAllowed`:
+
+```text
+recipient not allowed: eve@live.test (not in [mail] allow_recipients); nothing was sent
+```
+
+Upper and lower case do not matter in the domain. They do matter before the `@`: `Ada@` is not `ada@`.
+An entry that is neither an address nor `*@domain` (such as `example.com`) is a `MailError::Config`, so a
+typo stops the app at boot. From the environment, write a list:
+`RUSTANGO__MAIL__ALLOW_RECIPIENTS='["*@example.com"]'`. A queued email that is refused fails for good; it
+is not retried.
+
+The list covers every mailer from `from_settings`, the one you give `Cli::mailer` (when the `Cli` has your
+settings), and `sendtestemail`. Do you build a mailer and use it without `Cli`? Then put the list around
+it yourself:
+
+```rust
+use rustango::email::RecipientAllowList;
+
+let list = RecipientAllowList::parse(["*@example.com"])?;
+let mailer = list.wrap(Arc::new(my_mailer));
+```
 
 ### Keep the SMTP password out of git
 
@@ -169,6 +213,17 @@ builds one mailer per process and gives every handler `Extension<BoxedMailer>`;
 `Cli::jobs` gets the same one, so there is one SMTP pool. The prod tier refuses a
 `console` or `memory` mailer there. You can also build one with `from_settings`
 and give it to your routes yourself, as below. A handler takes it as an argument.
+
+The short way, with a mailer you made in code. Every handler and every job in
+`Cli::jobs` now has this one:
+
+```rust
+use std::sync::Arc;
+use rustango::email::BoxedMailer;
+
+let mailer: BoxedMailer = Arc::new(my_mailer); // any `Mailer`, also your own
+rustango::manage::Cli::new().mailer(mailer).run().await?;
+```
 
 This example adds a contact form to the app from [Getting started](getting-started.md).
 First the route, in a new file. Add `pub mod contact;` to `src/lib.rs`:
@@ -349,7 +404,7 @@ you. `register_email_job` gives a job queue a handler that holds your mailer.
 only a `Transport` failure retries. Attachment bytes are queued as base64.
 On a database queue the email is sealed under `RUSTANGO_SECRET_KEY`, so
 `rustango_jobs` never holds its body or links in plain text; see
-[sealed payloads](jobs.md#the-persistent-queue-production).
+[sealed payloads](jobs.md#sealed-payloads-keep-a-jobs-data-secret).
 
 Here is the contact form from [Send from a handler](#send-from-a-handler), changed
 to queue the email. The route now holds the queue instead of the mailer:
@@ -442,7 +497,44 @@ type with the mailer, see [Step 4 of the jobs guide](jobs.md#step-4--wire-it-int
 
 **`MailError`:** `InvalidMessage` (incomplete) · `BadHeader` (CRLF injection) ·
 `Transport` (backend/delivery failure, the only one `EmailJob` retries) ·
-`Rejected` (the SMTP server refused the message for good) · `Config` (bad `[mail]` section).
+`Rejected` (the SMTP server refused the message for good) · `RecipientNotAllowed` (`allow_recipients`) · `Config` (bad `[mail]` section).
+
+---
+
+## Notifications on several channels
+
+One event, many places: "Alice signed up" can send an email, store a row, write a log line and ping a chat room. Write the notification once, and `notify` sends it to every channel you filled in. A channel that fails does not stop the others. Needs the `notifications` feature.
+
+```rust
+use rustango::email::Email;
+use rustango::notifications::{
+    notify, Notifiable, Notification, NotificationContext, NotificationDispatch,
+};
+
+struct Welcome { name: String }
+
+impl Notification<User> for Welcome {
+    fn build(&self, user: &User) -> NotificationDispatch {
+        NotificationDispatch {
+            email: Some(Email::new().to(&user.email).subject("Welcome!").body("Thanks for signing up.")),
+            database: Some(serde_json::json!({ "type": "user.welcome", "name": self.name })),
+            log: Some(format!("welcomed {}", user.email)),
+            broadcast: None,
+        }
+    }
+}
+
+impl Notifiable for User {
+    fn notification_id(&self) -> Option<i64> { Some(self.id) }
+}
+
+let ctx = NotificationContext::new()
+    .with_mailer(mailer)
+    .with_database(pool.clone(), "user_notifications");
+let result = notify(&user, &Welcome { name: "Alice".into() }, &ctx).await;
+```
+
+A channel without a payload (`None`) is skipped. A payload for a channel you did not set up in the context is reported as failed; the other channels still run. The database channel inserts into the table you name, with the columns `notifiable_id` (bigint), `type` (text), `data` (JSON) and `created_at`; create that table in your own migration. `notification_id` returning `None` skips it for that user. The broadcast channel calls a function you give to `with_broadcast`; `notifications::slack::webhook_callback(url)` is one for a Slack webhook (needs `http-client`). `notify_many` sends one notification to a list of users. `result.delivered_count()` and `result.no_failures()` tell you what happened.
 
 ---
 

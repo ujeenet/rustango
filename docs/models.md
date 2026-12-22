@@ -13,6 +13,11 @@ attribute. For *querying* models once they're declared, see the
 > **New to a term here?** *model*, *primary key*, *foreign key*, *migration*,
 > *nullable* — see the [glossary](glossary.md).
 
+> **You do not know the table when you write the code?** Your customers design
+> their own tables, or the table belongs to another program. Then use a
+> **dynamic model** (also called a runtime model): the same queries and REST
+> endpoints, with no struct. See [Runtime models](runtime-models.md).
+
 > **Source:** `rustango::Model` (`#[derive(Model)]`), `rustango::core`
 > (`Model` trait, `ModelSchema`, `FieldType`, `Auto`, `ForeignKey`), and the
 > dialect type mappings in `rustango::sql::{dialect, mysql, sqlite}` — always
@@ -604,7 +609,7 @@ above; this is the complete list, including advanced/PostgreSQL-specific ones.
 | `scope` | `"tenant"` / `"registry"` | multi-tenancy scope |
 | `proxy` | flag | proxy model (shares another's table) |
 | `temporary` | flag | a temporary table on one connection; its `table` must start with `tmp_` (see [temporary tables](orm.md#temporary-tables)) |
-| `access` | `"open"` / `"admin_only"` / `"never"` | which generic surfaces may serve the table: any (admin, ViewSet, template view), the admin only, or none |
+| `access` | `"open"` / `"admin_only"` / `"own_pages"` / `"never"` | which generic surfaces may serve the table: any (admin, ViewSet, template view), the admin only, none but the [custom admin views](admin.md) you register on it, or none |
 | `global_scope(name, apply = fn)` | name + fn | filter auto-applied to querysets and shortcuts, not to PK-keyed instance methods or `truncate` |
 | `through(...)` | relation spec | custom through-relation accessor |
 | `reverse_has(...)` / `generic_has(...)` | relation spec | reverse has-many / reverse generic-FK accessor |
@@ -692,6 +697,8 @@ The `schema` value can be a logical name each tenant resolves to its own databas
 
 ## See also
 
+- [Runtime models](runtime-models.md) — dynamic models, for tables known only
+  while the app runs.
 - [ORM cookbook](orm.md) — querying, filters, aggregations, joins, transactions
   (what to do with a model once it's declared).
 - [Serializers](serializers.md) — shape a model into JSON for an API.

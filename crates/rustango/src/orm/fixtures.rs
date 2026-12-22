@@ -254,6 +254,7 @@ async fn insert_typed_row(
         returning: vec![],
         on_conflict: None,
         generated: vec![],
+        table_lock_wait: None,
     };
     crate::sql::insert_tx(&query, tx)
         .await

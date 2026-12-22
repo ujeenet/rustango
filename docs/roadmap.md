@@ -1,28 +1,29 @@
 # Roadmap and feature status
 
-This page says where Rustango is going, how complete each feature is today, and how it compares with Django, Laravel and Cot. The status table is checked against the code and the guides of the 0.95.0 release; when a row and the code disagree, the code wins and the row is a bug you can report.
+This page says where Rustango is going, how complete each feature is today, and how it compares with Django, Laravel and Cot. The status table was checked against the code and the guides of the 0.95.0 release, and the rows that changed since then are updated up to 0.98.0. When a row and the code disagree, the code wins and the row is a bug you can report.
 
 ## Roadmap
 
-The goal is to finish the work that has to happen before 1.0 and stabilise it before the end of 2026, then ship 1.0.0 with the promise on the [stability page](stability.md). The dates are targets, not promises: a release can move, shrink or be split if a fix needs more time. 1.0.0 also waits for axum 0.9, which is not released yet.
+The goal is to finish the work that has to happen before 1.0 and stabilise it, then ship 1.0.0 with the promise on the [stability page](stability.md). The dates are targets, not promises: a release can move, shrink or be split if a fix needs more time. 1.0.0 also waits for axum 0.9, which is not released yet.
 
 | Release | Target date | Goal |
 |---|---|---|
-| 0.95.0 | Released 12 December 2026 | The last release that is allowed to break the API. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) lists each break and its fix. |
-| 0.96.0 | December 2026 (target) | Migrations and jobs reliability, and tenant database logins. |
-| 0.97.0 | December 2026 (target) | ORM reporting (expression aggregates, group by date, join projections), the jobs API, and one error format. |
-| 0.98.0 | December 2026 (target) | Docs, developer experience and CI quality. |
-| 1.0.0 | End of December 2026 (target) | axum 0.9 and the API freeze. |
-| 1.1.0 | February 2027 (target) | Identity and access: permission sources, shared single sign-on, 2FA recovery codes, ready-made sign-up and password reset pages. |
+| 0.95.0 | Released 12 December 2026 | The big clean-up of the public API. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) lists each break and its fix. |
+| 0.96.0 | Released 16 December 2026 | Migrations and jobs reliability, tenant database logins, shared single sign-on, the new admin look. |
+| 0.97.0 | Released 18 December 2026 | Models defined at run time, one error format, permission sources, staff logins for the admin, sealed job payloads. |
+| 0.98.0 | Released 21 December 2026 | Coordination between several servers, a Jobs page and job run history, schedules with cron expressions, many more ViewSet options, speed. |
+| 0.99.0 | After 0.98.0 | The last release that is allowed to break the API. Your own error type in a transaction, wrong column names and negative limits refused, a rate limit per signed-in user, secure cookies by default, sorting and pickers in the admin, HTML error pages by default, a better deploy guide. |
+| 1.0.0 | After 0.99.0, once axum 0.9 is out | axum 0.9 and the API freeze. |
+| 1.1.0 | February 2027 (target) | Identity and access: 2FA recovery codes, ready-made sign-up and password reset pages, sign-in for the users of an app without tenants. |
 | 1.2.0 | April 2027 (target) | Observability: OpenTelemetry export of traces, metrics and logs, query and job spans, trace context on outgoing calls, error tracking, dashboards. |
-| 1.3.0 | June 2027 (target) | Jobs and scheduling: cron expressions, chains and batches, a Redis queue, a queue dashboard. |
-| 1.4.0 | August 2027 (target) | ORM and data: composite primary keys, full-text search on MySQL and SQLite, data migrations written in Rust. |
+| 1.3.0 | June 2027 (target) | Jobs: chains and batches, a Redis queue, SMS and custom notification channels. |
+| 1.4.0 | August 2027 (target) | ORM and data: reports (sums over an expression, group by date, reading joined rows), composite primary keys, full-text search on MySQL and SQLite, data migrations written in Rust. |
 | 1.5.0 | October 2027 (target) | APIs: an OAuth2 authorization server and GraphQL. |
 | 1.6.0 | December 2027 (target) | Operations and developer experience: an interactive shell, browser tests, a Helm chart, admin dashboards. |
 | 1.7.0 | February 2028 (target) | Real time and front end: presence and private channels with a JavaScript client, template partials, `.po` files. |
 | 2.0.0 | Second half of 2028 (target) | The next breaking release: defaults that 1.x cannot change, and the next majors of axum and sqlx. |
 
-After 1.0.0 each 1.x release only adds: new behaviour is opt-in, and nothing you use breaks before 2.0.0.
+After 1.0.0 each 1.x release only adds: new behaviour is opt-in, and nothing you use breaks before 2.0.0. If 1.0.0 has to wait longer for axum, the 1.x dates move with it.
 
 Until 1.0.0 a 0.x minor can break things, so pin a version you have tested.
 
@@ -39,17 +40,16 @@ Status values:
 |---|---|---|---|
 | ORM | Models, relations, filters, transactions, soft delete | done | PostgreSQL, MySQL 8 and SQLite from one model. See the [ORM guide](orm.md). |
 | ORM | Aggregates, window functions, SQL functions | done | Trigonometric functions are missing; use the raw SQL escape hatch. |
-| ORM | Expression aggregates, group by date, join projections | planned | 0.97.0. |
-| ORM | JSON columns | partial | `json_contains` works on PostgreSQL and MySQL, not on SQLite. A path extract is text on every backend, so numeric comparisons go through a cast. |
+| ORM | Expression aggregates, group by date, join projections | planned | 1.4.0. |
+| ORM | JSON columns | partial | A key path reads as text, a number or a bool on every backend. `json_contains` works on PostgreSQL and MySQL, not on SQLite (planned, 1.4.0). |
 | Migrations | Engine v2 (`dbmigrate`) | done | Recommended. PostgreSQL 11+, SQLite and MySQL 8.0.16+. See [migrations v2](migrations-v2.md). |
 | Migrations | Engine v1 (`makemigrations`, `migrate`) | done | Frozen: kept for MariaDB and for projects not yet switched; `dbmigrate adopt` moves a project to v2. |
-| Migrations | Reliability work | planned | 0.96.0. |
 | Multi-tenancy | Schema mode | done | PostgreSQL only; a login role per tenant. See [multi-tenancy](tenancy.md). |
 | Multi-tenancy | Database mode | done | PostgreSQL, MySQL and SQLite; databases and logins made on a saved server (see [tenant databases](tenant-databases.md)). |
 | Multi-tenancy | Schema aliases | done | A model can live in another schema or database; changing the rule for existing tenants is not supported (see [schema aliases](schema-aliases.md)). |
-| Multi-tenancy | Tenant database logins | partial | Logins exist today (see [tenant databases](tenant-databases.md)); more work in 0.96.0. |
+| Multi-tenancy | Tenant database logins | done | Each tenant's database can have its own login, with a password made from a secret. See [tenant databases](tenant-databases.md). |
 | REST | ViewSets, serializers, pagination, filters | done | See [ViewSets](viewsets.md) and [serializers](serializers.md). |
-| REST | One error format across the API | partial | Planned in 0.97.0. |
+| REST | One error format across the API | done | The built-in format, RFC 7807 or your own. |
 | REST | GraphQL | planned | 1.5.0. |
 | OpenAPI | Spec generated from ViewSets | done | Behind the `openapi` feature. See [OpenAPI](openapi.md). |
 | Auth | Sessions, passwords, login throttling | done | See [sessions](auth-sessions.md) and [passwords](auth-passwords.md). |
@@ -57,10 +57,12 @@ Status values:
 | Auth | API keys and HMAC | done | See [API keys](auth-api-keys.md) and [HMAC](auth-hmac.md). |
 | Auth | Passkeys (WebAuthn) and TOTP | done | Behind the `passkey` and `totp` features. See [security](security.md). |
 | Auth | SSO with OIDC and built-in providers | done | See [SSO](sso.md). |
-| Auth | Permission sources, shared SSO | planned | 1.1.0. |
+| Auth | Permission sources, shared SSO | done | Read permissions from your own tables; share one sign-in provider between tenants. See [SSO](sso.md). |
+| Auth | 2FA recovery codes, ready-made sign-up and password reset pages | planned | 1.1.0. |
 | Admin | Auto-admin, audit log, permissions | done | Operators of a multi-tenant app get an [operator console](operator-console.md). |
-| Jobs | Queue (memory or database) and scheduler | done | The database queue runs on PostgreSQL, MySQL 8 and SQLite. See [jobs](jobs.md). |
-| Jobs | Jobs API changes | planned | 0.97.0. |
+| Jobs | Queue (memory or database) and scheduler | done | The database queue runs on PostgreSQL, MySQL 8 and SQLite, with named queues, limits over all servers and a Jobs page in the admin. See [jobs](jobs.md). |
+| Jobs | Schedules with cron expressions | done | From 0.98.0, in the add-on crate `rustango-schedules`. The built-in scheduler has fixed intervals only. See [schedules](schedules.md). |
+| Jobs | Chains and batches, Redis queue | planned | 1.3.0. |
 | Caching | In-memory, Redis and database backends | done | Redis is behind `cache-redis`. See [caching](caching.md). |
 | Storage | Local disk, S3-compatible, Azure Blob | done | See [files](files.md). |
 | Email | Console, SMTP and in-memory backends | done | SMTP is behind `email-smtp`. See [email](email.md). |
@@ -78,7 +80,7 @@ Status values:
 | Databases | SQLite | done | 3.35 or later, bundled. |
 | Databases | MariaDB | partial | Runs on the MySQL driver with migrations engine v1 only; engine v2 refuses it. |
 | Databases | MongoDB | planned | Low priority. |
-| Models | Models defined at run time | not planned | Models are Rust types checked at compile time. |
+| Models | Models defined at run time | done | Behind `dyn_models` (in `batteries`). See [runtime models](runtime-models.md). |
 
 ## Parity with other frameworks
 
@@ -99,7 +101,7 @@ Status values for the comparison:
 | Model relations | ForeignKey, OneToOne, ManyToMany, generic relations | done | The same four, plus polymorphic many-to-many. See [models](models.md). |
 | Composite primary keys | `CompositePrimaryKey` | planned (1.4.0) | Today: a surrogate key plus `unique_together`. |
 | Queries and expressions | Q, F, Case, subqueries, union | done | Typed filters; in the strict flavour a wrong column does not compile. See the [ORM guide](orm.md). |
-| Aggregates and GROUP BY | `aggregate`, `annotate`, conditional aggregates | partial | Aggregates, conditional aggregates and HAVING work. Expression aggregates and group by date: planned (0.97.0). |
+| Aggregates and GROUP BY | `aggregate`, `annotate`, conditional aggregates | partial | Aggregates, conditional aggregates and HAVING work. Expression aggregates and group by date: planned (1.4.0). |
 | Window functions | `Window` expressions | done | On all three backends. |
 | Raw SQL | `raw()`, `connection.cursor()` | done | A raw SQL escape hatch with bound parameters. |
 | Avoiding N+1 queries | `select_related`, `prefetch_related`, fetch modes | done | The same two tools. A foreign key is never loaded behind your back, so there is no hidden lazy query. |
@@ -118,7 +120,7 @@ Status values for the comparison:
 | OpenAPI | drf-spectacular | done | Generated from ViewSets. See [OpenAPI](openapi.md). |
 | GraphQL | Graphene, Strawberry | planned (1.5.0) | Use async-graphql with axum in the meantime. |
 | Multi-tenancy | django-tenants (PostgreSQL schemas) | done | Ahead: schema per tenant on PostgreSQL or database per tenant on all three backends, with an operator console. See [multi-tenancy](tenancy.md). |
-| Background jobs and scheduling | Tasks framework; Celery and Celery beat for workers and cron | partial | Memory and database queues with retries, delays, unique jobs and a dead-letter handler, plus a fixed-interval scheduler. No chains or groups, no cron expressions (planned, 1.3.0), no monitor like Flower. |
+| Background jobs and scheduling | Tasks framework; Celery and Celery beat for workers and cron | partial | Memory and database queues with retries, delays, unique jobs and a dead-letter handler, a fixed-interval scheduler and a Jobs page in the admin. Cron expressions are in the add-on crate `rustango-schedules`. No chains or groups (planned, 1.3.0). |
 | Caching | Per-view, fragment, low level; Redis, Memcached, database, file | done | Memory, Redis and database; per-page and fragment caching. No Memcached. |
 | Storage | `FileSystemStorage`, django-storages | done | Local disk, S3-compatible and Azure Blob, plus a media library. |
 | Email | SMTP, console, file and in-memory backends | done | The same four. See [email](email.md). |
@@ -127,7 +129,7 @@ Status values for the comparison:
 | Signals and events | Signals | done | Model signals and a typed event bus. |
 | Testing | TestCase, test client, fixtures, Selenium live server | partial | Test client, rollback per test, factories, one suite on three backends. No browser driver. Browser tests: planned (1.6.0). |
 | CLI | `manage.py`, `shell` | done | Manage verbs, `make:*` generators, `check --deploy`. No interactive shell. See [manage](manage.md). Interactive shell: planned (1.6.0). |
-| Real time | Channels (package) | partial | WebSockets and SSE built in. The cross-process bus is PostgreSQL only; no presence. |
+| Real time | Channels (package) | partial | WebSockets and SSE built in. The cross-process bus works on every database; no presence. |
 | Compile-time checks | Errors show at run time | done | Ahead: models, queries and field names are checked by the compiler. |
 | Ecosystem | Thousands of packages, about 20 years of use | partial | Far smaller. Any axum or tower crate works, but there are few packages made for this framework. |
 
@@ -154,8 +156,8 @@ Status values for the comparison:
 | API resources | Eloquent API resources, JSON:API resources | done | Serializers and JSON:API. See [serializers](serializers.md). |
 | OpenAPI | Packages such as Scramble | done | Generated from ViewSets. |
 | Multi-tenancy | Packages; teams in the starter kits | done | Ahead: schema or database per tenant, built in. |
-| Queues and dashboard | Redis, SQS, database and Beanstalkd drivers; chains and batches; Horizon | partial | Memory and database queues. No Redis or SQS driver, no chains or batches, no dashboard (planned, 1.3.0). Jobs API changes: planned (0.97.0). |
-| Task scheduling | Scheduler with cron expressions and `onOneServer` | partial | Fixed intervals and a distributed lock helper. No cron expressions (planned, 1.3.0). |
+| Queues and dashboard | Redis, SQS, database and Beanstalkd drivers; chains and batches; Horizon | partial | Memory and database queues. No Redis or SQS driver, no chains or batches (planned, 1.3.0). A Jobs page in the admin shows waiting, running and dead jobs. |
+| Task scheduling | Scheduler with cron expressions and `onOneServer` | partial | Fixed intervals in the core. Cron expressions, time zones and one start per period over all servers are in the add-on crate `rustango-schedules`. |
 | Cache | File, Redis, Memcached, database, DynamoDB; atomic locks | done | Memory, Redis and database; distributed locks; feature flags like Pennant. |
 | Storage | Local, S3, FTP, SFTP | done | Local disk, S3-compatible and Azure Blob. No FTP or SFTP. |
 | Mail and notifications | Mailables; mail, database, broadcast, Slack and SMS channels | partial | Mail, database and Slack channels. No SMS or broadcast channel. |

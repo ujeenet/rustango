@@ -27,8 +27,10 @@ pub(super) fn parse(args: &[String], tenancy: bool) -> Result<ServeArgs, String>
         match name {
             "--help" | "-h" if inline.is_none() => return Ok(ServeArgs::Help(usage(tenancy))),
             "--no-scheduler" if inline.is_none() => no_scheduler = true,
-            "--bind" => bind = Some(value(name, inline, &mut iter)?),
-            "--apex" | "--apex-domain" if tenancy => apex = Some(value(name, inline, &mut iter)?),
+            "--bind" => bind = Some(value(VERB, name, inline, &mut iter)?),
+            "--apex" | "--apex-domain" if tenancy => {
+                apex = Some(value(VERB, name, inline, &mut iter)?)
+            }
             "--apex" | "--apex-domain" => {
                 return Err(format!(
                     "run-server: `{name}` needs a tenancy app (`Cli::tenancy()`)"
@@ -49,14 +51,18 @@ pub(super) fn parse(args: &[String], tenancy: bool) -> Result<ServeArgs, String>
     })
 }
 
-fn value<'a>(
+const VERB: &str = "run-server";
+
+/// The value of `name`, after `=` or as the next argument.
+pub(super) fn value<'a>(
+    verb: &str,
     name: &str,
     inline: Option<String>,
     iter: &mut impl Iterator<Item = &'a String>,
 ) -> Result<String, String> {
     match inline.or_else(|| iter.next().cloned()) {
         Some(v) if !v.is_empty() && !v.starts_with("--") => Ok(v),
-        _ => Err(format!("run-server: `{name}` needs a value")),
+        _ => Err(format!("{verb}: `{name}` needs a value")),
     }
 }
 

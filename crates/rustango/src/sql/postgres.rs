@@ -84,6 +84,13 @@ impl Dialect for Postgres {
         "statement_timestamp()".to_owned()
     }
 
+    fn utc_now_plus_secs_sql(&self, secs: &str) -> String {
+        format!(
+            "({} + make_interval(secs => CAST({secs} AS double precision)))",
+            self.utc_now_sql()
+        )
+    }
+
     /// The first path schema that exists; never NULL.
     fn own_schema_sql(&self) -> Option<&'static str> {
         Some("SELECT current_schema()::text")
@@ -104,6 +111,21 @@ impl Dialect for Postgres {
          JOIN pg_class i ON i.oid = x.indexrelid \
          WHERE x.indrelid = to_regclass($1) \
          AND i.relnamespace = (SELECT n.oid FROM pg_namespace n WHERE n.nspname = current_schema())"
+    }
+
+    fn invalid_index_names_sql(&self) -> Option<&'static str> {
+        Some(
+            "SELECT i.relname::text FROM pg_index x \
+             JOIN pg_class i ON i.oid = x.indexrelid \
+             WHERE x.indrelid = to_regclass($1) AND NOT x.indisvalid \
+             AND i.relnamespace = (SELECT n.oid FROM pg_namespace n WHERE n.nspname = current_schema())",
+        )
+    }
+
+    fn index_build_lock_sql(&self) -> Option<&'static str> {
+        Some(
+            "SELECT pg_try_advisory_lock(hashtextextended('rustango_index:' || current_schema() || '.' || $1, 0))",
+        )
     }
 
     fn default_schemas_sql(&self) -> Option<&'static str> {
@@ -654,6 +676,10 @@ impl Dialect for Postgres {
 
     fn share_lock_suffix(&self) -> Option<&'static str> {
         Some(" FOR SHARE")
+    }
+
+    fn update_lock_suffix(&self) -> Option<&'static str> {
+        Some(" FOR UPDATE")
     }
 
     fn acquire_xact_lock_sql(&self) -> Option<String> {

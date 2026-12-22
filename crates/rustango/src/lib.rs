@@ -17,10 +17,10 @@
 //!
 //! ```toml
 //! [dependencies]
-//! rustango = "0.97"                                        # Postgres (the default backend)
+//! rustango = "0.98"                                        # Postgres (the default backend)
 //! # or pick another backend — see [`sql`] for choosing one:
-//! rustango = { version = "0.97", default-features = false, features = ["sqlite", "batteries"] }
-//! rustango = { version = "0.97", default-features = false, features = ["mysql",  "batteries"] }
+//! rustango = { version = "0.98", default-features = false, features = ["sqlite", "batteries"] }
+//! rustango = { version = "0.98", default-features = false, features = ["mysql",  "batteries"] }
 //! ```
 //!
 //! The default features are Postgres plus `manage`, `admin`, `config`,
@@ -72,6 +72,7 @@
 //! | `admin` | Auto-generated admin UI + session auth; `#[derive(ViewSet)]` REST endpoints (also under `tenancy`). |
 //! | `tenancy` | Multi-tenant resolver, per-tenant pools, operator console. |
 //! | `serializer` | `#[derive(Serializer)]` JSON serializers. |
+//! | `dyn_models` | [`dynmodel`]: dynamic (runtime) models for tables not known at compile time. |
 //! | `jwt` / `oauth2` | Token auth; social / OIDC login. |
 //! | `jobs` / `jobs-postgres` | Background jobs (in-memory / durable). |
 //! | `cache` / `cache-redis` | Cache layer; Redis backend. |
@@ -81,9 +82,13 @@
 //!
 //! Every feature is listed in the crate's `Cargo.toml` with a one-line note.
 //!
+//! AI agents: read the one-page card of a feature in this package's `agents/`
+//! folder ([on GitHub](https://github.com/ujeenet/rustango/tree/main/crates/rustango/agents/)),
+//! listed in [`llms.txt`](https://github.com/ujeenet/rustango/blob/main/llms.txt).
+//!
 //! # Where to look
 //!
-//! - ORM — [`core`], [`sql`] (pools, backends), [`query`], [`migrate`], [`orm`]
+//! - ORM — [`core`], [`sql`] (pools, backends), [`query`], [`migrate`], [`orm`], [`dynmodel`]
 //! - Web — [`http`], [`middleware`], [`api`], [`templates`], [`forms`]
 //! - Auth and tenants — [`auth`], [`tenancy`], [`admin`]
 //! - Background work — [`jobs`], [`scheduler`], [`email`], [`notifications`], [`cache`]
@@ -145,6 +150,18 @@ macro_rules! with_setters {
     };
 }
 
+/// The examples of the cards in `agents/`, as doctests. Every feature they
+/// use must be on, so they run under `--all-features`.
+#[cfg(all(
+    doctest,
+    feature = "batteries",
+    feature = "sqlite",
+    feature = "tenancy",
+    feature = "mcp",
+    feature = "admin-staff"
+))]
+mod agent_cards;
+
 pub(crate) mod cli_args;
 /// The built-in `manage` verbs and the did-you-mean hint, for both CLIs.
 pub(crate) mod cli_verbs;
@@ -205,6 +222,17 @@ pub mod crypto;
 pub mod http;
 pub mod middleware;
 pub mod templates;
+
+/// The jittered pause before a retry.
+pub(crate) mod backoff;
+
+/// Microsoft Entra ID sign-in for Azure services. See [`azure::AzureCredential`].
+#[cfg(feature = "azure-identity")]
+pub mod azure;
+
+/// One cached access token, shared by its callers.
+#[cfg(any(feature = "http-client", feature = "azure-identity"))]
+pub(crate) mod token_slot;
 
 /// Lowercase-hex codec, no external deps. It sits outside
 /// [`crate::crypto::internal`] so always-on callers (pagination cursors,
@@ -485,7 +513,6 @@ pub use rustango_macros::embed_static;
 ///     .fetch(&pool).await?;
 /// // → WHERE "email" ILIKE $1   ($1 = "%alice%")
 /// ```
-#[allow(non_upper_case_globals)]
 pub use rustango_macros::Q;
 
 /// `#[derive(Form)]` — implements [`forms::Form`] so a struct can be

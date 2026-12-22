@@ -321,6 +321,10 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    fn pw() -> String {
+        crate::testkit::secrets::password("user")
+    }
+
     /// Test-only hasher storing `"legacy$<password>"` verbatim, so the
     /// chain can be tested without a bcrypt dev-dependency.
     struct LegacyPlainHasher {
@@ -378,7 +382,7 @@ mod tests {
     fn empty_chain_hash_errors() {
         let chain = PasswordHasherChain::new();
         assert!(chain.is_empty());
-        let err = chain.hash("anything").unwrap_err();
+        let err = chain.hash(&pw()).unwrap_err();
         assert!(matches!(err, HasherError::Hash(_)));
     }
 
@@ -387,7 +391,7 @@ mod tests {
         let chain = PasswordHasherChain::new()
             .with(Box::new(LegacyPlainHasher::new()))
             .with(Box::new(AltLegacyHasher));
-        let h = chain.hash("hunter2").unwrap();
+        let h = chain.hash(&pw()).unwrap();
         // Preferred = LegacyPlainHasher → "legacy$..."
         assert!(h.starts_with("legacy$"), "got: {h}");
     }
@@ -395,7 +399,7 @@ mod tests {
     #[test]
     fn verify_match_against_preferred_returns_no_rehash() {
         let chain = PasswordHasherChain::new().with(Box::new(LegacyPlainHasher::new()));
-        let outcome = chain.verify("hunter2", "legacy$hunter2").unwrap();
+        let outcome = chain.verify(&pw(), &format!("legacy${}", pw())).unwrap();
         assert_eq!(outcome, VerifyOutcome::Match { needs_rehash: None });
         assert!(outcome.is_match());
         assert!(outcome.rehash().is_none());
@@ -407,14 +411,14 @@ mod tests {
         let chain = PasswordHasherChain::new()
             .with(Box::new(AltLegacyHasher))
             .with(Box::new(LegacyPlainHasher::new()));
-        let outcome = chain.verify("hunter2", "legacy$hunter2").unwrap();
+        let outcome = chain.verify(&pw(), &format!("legacy${}", pw())).unwrap();
         match outcome {
             VerifyOutcome::Match {
                 needs_rehash: Some(new_hash),
             } => {
                 // The new hash uses the preferred "alt!" format.
                 assert!(new_hash.starts_with("alt!"), "got: {new_hash}");
-                assert_eq!(new_hash, "alt!hunter2");
+                assert_eq!(new_hash, format!("alt!{}", pw()));
             }
             other => panic!("expected Match with rehash, got: {other:?}"),
         }
@@ -423,7 +427,12 @@ mod tests {
     #[test]
     fn verify_mismatch_against_known_format() {
         let chain = PasswordHasherChain::new().with(Box::new(LegacyPlainHasher::new()));
-        let outcome = chain.verify("wrong", "legacy$hunter2").unwrap();
+        let outcome = chain
+            .verify(
+                &crate::testkit::secrets::password("wrong"),
+                &format!("legacy${}", pw()),
+            )
+            .unwrap();
         assert_eq!(outcome, VerifyOutcome::Mismatch);
         assert!(!outcome.is_match());
     }
@@ -431,7 +440,7 @@ mod tests {
     #[test]
     fn verify_unknown_format_errors_with_no_matching_hasher() {
         let chain = PasswordHasherChain::new().with(Box::new(LegacyPlainHasher::new()));
-        let err = chain.verify("anything", "$2b$bcrypt-style").unwrap_err();
+        let err = chain.verify(&pw(), "$2b$bcrypt-style").unwrap_err();
         assert!(matches!(err, HasherError::NoMatchingHasher));
     }
 
@@ -451,7 +460,7 @@ mod tests {
             .with(Box::new(LegacyPlainHasher::new()))
             .with(Box::new(AltLegacyHasher));
         // "alt!…" routes to AltLegacyHasher at index 1, so it rehashes.
-        let outcome = chain.verify("hunter2", "alt!hunter2").unwrap();
+        let outcome = chain.verify(&pw(), &format!("alt!{}", pw())).unwrap();
         match outcome {
             VerifyOutcome::Match {
                 needs_rehash: Some(new),
@@ -479,10 +488,12 @@ mod tests {
     #[test]
     fn argon2id_hasher_round_trip() {
         let h = Argon2idHasher;
-        let stored = h.hash("CorrectHorseBatteryStaple!42").unwrap();
+        let stored = h.hash(&pw()).unwrap();
         assert!(h.identify(&stored));
-        assert!(h.verify("CorrectHorseBatteryStaple!42", &stored).unwrap());
-        assert!(!h.verify("wrong", &stored).unwrap());
+        assert!(h.verify(&pw(), &stored).unwrap());
+        assert!(!h
+            .verify(&crate::testkit::secrets::password("wrong"), &stored)
+            .unwrap());
     }
 
     #[cfg(feature = "passwords")]
@@ -501,7 +512,7 @@ mod tests {
             .with(Box::new(Argon2idHasher))
             .with(Box::new(LegacyPlainHasher::new()));
         // Stored as legacy; logging in upgrades to argon2id.
-        let outcome = chain.verify("hunter2", "legacy$hunter2").unwrap();
+        let outcome = chain.verify(&pw(), &format!("legacy${}", pw())).unwrap();
         let VerifyOutcome::Match {
             needs_rehash: Some(new_hash),
         } = outcome
@@ -510,7 +521,7 @@ mod tests {
         };
         assert!(new_hash.starts_with("$argon2id$"));
         // The new hash verifies through the chain too.
-        let re = chain.verify("hunter2", &new_hash).unwrap();
+        let re = chain.verify(&pw(), &new_hash).unwrap();
         assert_eq!(re, VerifyOutcome::Match { needs_rehash: None });
     }
 
@@ -524,14 +535,14 @@ mod tests {
             argon2::Version::V0x13,
             argon2::Params::new(8_192, 1, 1, None).unwrap(),
         )
-        .hash_password(b"hunter2", &SaltString::generate(&mut OsRng))
+        .hash_password(pw().as_bytes(), &SaltString::generate(&mut OsRng))
         .unwrap()
         .to_string();
         let chain = PasswordHasherChain::new().with(Box::new(Argon2idHasher));
-        let outcome = chain.verify("hunter2", &weak).unwrap();
+        let outcome = chain.verify(&pw(), &weak).unwrap();
         let new_hash = outcome.rehash().expect("weaker cost is rehashed");
         assert!(!crate::auth::passwords::needs_rehash(new_hash));
-        let again = chain.verify("hunter2", new_hash).unwrap();
+        let again = chain.verify(&pw(), new_hash).unwrap();
         assert_eq!(again, VerifyOutcome::Match { needs_rehash: None });
     }
 
@@ -550,7 +561,7 @@ mod tests {
         let chain = password_hashers();
         assert_eq!(chain.len(), 1);
         assert!(matches!(
-            chain.verify("hunter2", "legacy$hunter2"),
+            chain.verify(&pw(), &format!("legacy${}", pw())),
             Err(HasherError::NoMatchingHasher)
         ));
     }
@@ -571,9 +582,9 @@ mod tests {
     async fn async_chain_does_not_block_the_runtime() {
         use crate::auth::passwords::ticks_while;
         let chain = std::sync::Arc::new(PasswordHasherChain::new().with(Box::new(Argon2idHasher)));
-        let (h, n) = ticks_while(chain.hash_async("hunter2")).await;
+        let (h, n) = ticks_while(chain.hash_async(&pw())).await;
         assert!(n >= 2, "hash_async stalled the runtime ({n} ticks)");
-        let (ok, n) = ticks_while(chain.verify_async("hunter2", &h.unwrap())).await;
+        let (ok, n) = ticks_while(chain.verify_async(&pw(), &h.unwrap())).await;
         assert_eq!(ok.unwrap(), VerifyOutcome::Match { needs_rehash: None });
         assert!(n >= 2, "verify_async stalled the runtime ({n} ticks)");
     }

@@ -35,6 +35,9 @@
 //!     rebuild_index().await;
 //! }).await;
 //!
+//! // Or wait for it, here for at most ten seconds:
+//! let guard = lock.acquire("import", Duration::from_secs(60), Duration::from_secs(10)).await?;
+//!
 //! // From a scheduler: once per UTC day across every pod. Tick often;
 //! // the first tick of each day runs it. `every(day)` alone can miss a
 //! // day across a deploy, and `with_lock` runs it once per pod.
@@ -52,10 +55,10 @@
 //!
 //! - **The lock is advisory and best-effort.** It suits cron-style
 //!   work. It is not a replacement for a transaction where
-//!   correctness matters. One race remains: release reads the key and
-//!   then deletes it, so a lock whose TTL ran out during release could
-//!   be freed just as the next holder takes it. A compare-and-delete
-//!   script would close that window.
+//!   correctness matters.
+//! - **A custom [`Cache`](crate::cache::Cache) should override `delete_if`.**
+//!   Release calls it to free only its own lock. The built-in backends do
+//!   that in one atomic step; the trait default can free the next holder's.
 //! - **Across replicas use Redis or the database.** `RedisCache` does
 //!   `SET NX` and `DatabaseCache::add` is one conditional write, so
 //!   either picks a single winner between machines. `InMemoryCache`
@@ -70,11 +73,73 @@
 //!   `CacheScope::for_tenant(cache, &tenant).locks()` to give each tenant
 //!   its own lock. Stay unscoped only for process-wide work.
 
+pub(crate) use crate::server::shutdown::ReleaseRegistry;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::cache::keyspace::{Area, KeySpace};
-use crate::cache::BoxedCache;
+use crate::cache::{BoxedCache, CacheError};
+
+/// Why [`DistributedLock::acquire`] gave no lock.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum AcquireError {
+    /// Someone else held the lock for the whole wait.
+    #[error("the lock was still taken when the wait ran out")]
+    TimedOut,
+    /// The call cannot run here: inside an `atomic` block.
+    #[error("no lock: {0}")]
+    Refused(String),
+    /// The cache failed, so nobody knows who holds the lock.
+    #[error("the lock's cache failed: {0}")]
+    Cache(#[source] CacheError),
+}
+
+impl From<CacheError> for AcquireError {
+    fn from(e: CacheError) -> Self {
+        match e {
+            CacheError::Refused(why) => Self::Refused(why),
+            e => Self::Cache(e),
+        }
+    }
+}
+
+/// The pause between two tries, before jitter: the first and the longest.
+const RETRY: (Duration, Duration) = (Duration::from_millis(50), Duration::from_secs(1));
+
+/// Call `attempt` until it gives a value or `wait` runs out (`None`), with one
+/// last try then. Refused in an `atomic` block: the wait would hold it open.
+pub(super) async fn keep_trying<T, F>(
+    wait: Duration,
+    mut attempt: impl FnMut() -> F,
+) -> Result<Option<T>, CacheError>
+where
+    F: std::future::Future<Output = Result<Option<T>, CacheError>>,
+{
+    use tokio::time::Instant;
+    if crate::sql::in_any_block() {
+        return Err(CacheError::Refused(
+            "waiting inside an `atomic` block keeps its transaction open; \
+             take it before the block"
+                .to_owned(),
+        ));
+    }
+    // `None`: too far away for the clock, so no end.
+    let end = Instant::now().checked_add(wait);
+    let mut tries = 0u32;
+    loop {
+        if let Some(got) = attempt().await? {
+            return Ok(Some(got));
+        }
+        tries = tries.saturating_add(1);
+        let pause = crate::backoff::jittered(RETRY.0, RETRY.1, tries);
+        let left = end.map_or(pause, |e| e.saturating_duration_since(Instant::now()));
+        if left.is_zero() {
+            return Ok(None);
+        }
+        tokio::time::sleep(pause.min(left)).await;
+    }
+}
 
 /// Lock factory. Cheap to clone.
 #[derive(Clone)]
@@ -107,34 +172,35 @@ impl DistributedLock {
     /// the guard instead is safe, but the lock then stays taken until
     /// the TTL runs out.
     pub async fn try_acquire(&self, name: &str, ttl: Duration) -> Option<LockGuard> {
+        // Another holder or a cache that is down: both fail closed — skip
+        // the work rather than run it unguarded.
+        LockGuard::take(&self.cache, self.key_for(name), ttl)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// Take `name` for `ttl`, trying again for up to `wait` while someone
+    /// else holds it. The pause between tries grows from 50 ms to 1 s, with
+    /// jitter. The lock is not renewed: choose `ttl` above the run time.
+    ///
+    /// `wait` limits the pauses, not a call the cache is slow to answer.
+    ///
+    /// # Errors
+    /// [`AcquireError::TimedOut`] when it stayed taken,
+    /// [`AcquireError::Cache`] when the cache fails, and
+    /// [`AcquireError::Refused`] inside any `atomic` block, because the wait
+    /// would keep the transaction open: take the lock before the block.
+    pub async fn acquire(
+        &self,
+        name: &str,
+        ttl: Duration,
+        wait: Duration,
+    ) -> Result<LockGuard, AcquireError> {
         let key = self.key_for(name);
-        // The whole acquire is one atomic set-if-absent: `add` writes
-        // the key only when it is absent and says whether it did. The
-        // key's value IS the token, so there is no second write that
-        // could fall out of step with it.
-        let token = format!(
-            "{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        );
-        let guard = LockGuard {
-            cache: self.cache.clone(),
-            key,
-            token: Arc::new(token),
-            released: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
-        match self.cache.add(&guard.key, &guard.token, Some(ttl)).await {
-            Ok(true) => Some(guard),
-            // `Ok(false)`: another holder. `Err`: the cache is down.
-            // Both fail closed — skip the work rather than run it
-            // unguarded.
-            _ => {
-                guard.keep_until_ttl();
-                None
-            }
-        }
+        keep_trying(wait, || LockGuard::take(&self.cache, key.clone(), ttl))
+            .await?
+            .ok_or(AcquireError::TimedOut)
     }
 
     /// Run `body` only if we get the lock, then release it. Gives
@@ -214,10 +280,10 @@ impl DistributedLock {
             return None;
         };
         // Frees both locks if this future is dropped mid-run (an aborted task).
-        let mut held = ReleaseOnDrop(Some((guard, running)));
+        let mut held = ReleaseOnDrop(vec![running, guard]);
         let result = crate::panic_guard::catch_unwind(async move { body().await }).await;
-        let (guard, running) = held.0.take().expect("held until here");
-        running.release().await;
+        let guard = held.0.pop().expect("held until here");
+        held.release().await;
         match result {
             Ok(Ok(v)) => {
                 guard.keep_until_ttl();
@@ -235,22 +301,43 @@ impl DistributedLock {
     }
 }
 
-/// Releases the window and run locks when a run is dropped before it ends.
-struct ReleaseOnDrop(Option<(LockGuard, LockGuard)>);
+/// Releases its guards, in order, when dropped before [`Self::release`]: the
+/// run and window locks of a period run, or a semaphore permit.
+pub(super) struct ReleaseOnDrop(Vec<LockGuard>);
+
+impl ReleaseOnDrop {
+    pub(super) fn one(guard: LockGuard) -> Self {
+        Self(vec![guard])
+    }
+
+    pub(super) async fn release(&mut self) {
+        for guard in std::mem::take(&mut self.0) {
+            guard.release().await;
+        }
+    }
+}
 
 impl Drop for ReleaseOnDrop {
     fn drop(&mut self) {
         // Best effort: without a runtime the TTLs free them.
-        if let (Some((window, running)), Ok(rt)) =
-            (self.0.take(), tokio::runtime::Handle::try_current())
-        {
-            let _task = rt.spawn(async move {
-                running.release().await;
-                window.release().await;
+        let guards = std::mem::take(&mut self.0);
+        if guards.is_empty() {
+            return;
+        }
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let task = rt.spawn(async move {
+                for guard in guards {
+                    guard.release().await;
+                }
             });
-            // Only a run the scheduler owns is tracked; anyone else's drop is best effort.
+            // A scheduler waits for its own; the server's stop for the rest.
             #[cfg(feature = "scheduler")]
-            let _ = RELEASES.try_with(|r| r.push(_task));
+            let own = RELEASES.try_with(ReleaseRegistry::clone).ok();
+            #[cfg(not(feature = "scheduler"))]
+            let own: Option<ReleaseRegistry> = None;
+            own.as_ref()
+                .unwrap_or(ReleaseRegistry::process())
+                .push(task);
         }
     }
 }
@@ -261,21 +348,9 @@ tokio::task_local! {
     static RELEASES: ReleaseRegistry;
 }
 
-/// Join handles of the lock releases a scheduler's aborted jobs spawned.
-/// One per scheduler, so two schedulers never wait on each other's releases.
-#[cfg(feature = "scheduler")]
-#[derive(Clone, Default)]
-pub(crate) struct ReleaseRegistry(Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>);
-
 #[cfg(feature = "scheduler")]
 impl ReleaseRegistry {
-    fn push(&self, task: tokio::task::JoinHandle<()>) {
-        let mut tasks = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        tasks.retain(|t| !t.is_finished());
-        tasks.push(task);
-    }
-
-    /// Run `fut` so a `once_per_period` run dropped inside it registers its release here.
+    /// Run `fut` so a `once_per_period` run or a permit dropped inside it registers its release here.
     /// The scope also covers the drop of `fut`, so an abort is seen too.
     pub(crate) fn scope<F: std::future::Future>(
         &self,
@@ -283,16 +358,23 @@ impl ReleaseRegistry {
     ) -> impl std::future::Future<Output = F::Output> {
         RELEASES.scope(self.clone(), fut)
     }
+}
 
-    /// Wait, up to `timeout`, for the registered releases to finish.
-    pub(crate) async fn drain(&self, timeout: Duration) {
-        let tasks = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
-        let _ = tokio::time::timeout(timeout, async {
-            for t in tasks {
-                let _ = t.await;
-            }
-        })
-        .await;
+/// Extends a held key, for a holder that renews in the background.
+pub(super) struct Renewer {
+    cache: BoxedCache,
+    key: String,
+    token: Arc<String>,
+}
+
+impl Renewer {
+    pub(super) fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// `false`: the key is gone or someone else's.
+    pub(super) async fn renew(&self, ttl: Duration) -> Result<bool, CacheError> {
+        self.cache.touch_if(&self.key, &self.token, Some(ttl)).await
     }
 }
 
@@ -305,6 +387,33 @@ pub struct LockGuard {
 }
 
 impl LockGuard {
+    /// Take `key` for `ttl`; `None` when someone holds it.
+    pub(super) async fn take(
+        cache: &BoxedCache,
+        key: String,
+        ttl: Duration,
+    ) -> Result<Option<Self>, CacheError> {
+        // Random: in containers every pod can be process 1.
+        let token = uuid::Uuid::new_v4().to_string();
+        // The whole acquire is one atomic set-if-absent, and the key's value
+        // IS the token, so no second write can fall out of step with it.
+        let won = cache.add(&key, &token, Some(ttl)).await?;
+        Ok(won.then(|| Self {
+            cache: cache.clone(),
+            key,
+            token: Arc::new(token),
+            released: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }))
+    }
+
+    pub(super) fn renewer(&self) -> Renewer {
+        Renewer {
+            cache: self.cache.clone(),
+            key: self.key.clone(),
+            token: self.token.clone(),
+        }
+    }
+
     /// Release the lock, if we still hold it. Calling it again does
     /// nothing.
     pub async fn release(self) {
@@ -324,14 +433,15 @@ impl LockGuard {
         {
             return;
         }
-        let key = self.key.as_str();
-        // Delete only if the stored value is still our token. If our
-        // TTL ran out and someone else took the lock, the value is
-        // theirs and we must not free it. Get-then-delete leaves a
-        // small window; a compare-and-delete script would close it.
-        let stored = self.cache.get(key).await.ok().flatten();
-        if stored.as_deref() == Some(self.token.as_str()) {
-            let _ = self.cache.delete(key).await;
+        // Only while the value is still our token: after our TTL ran out
+        // the lock may be someone else's.
+        let freed = self.cache.delete_if(&self.key, &self.token).await;
+        // A database cache refuses that inside an `atomic` block on its own
+        // pool: free the lock when the block ends.
+        if matches!(freed, Err(CacheError::Refused(_))) {
+            let (cache, key, token) = (self.cache.clone(), self.key.clone(), self.token.clone());
+            let _ = crate::sql::outside_atomic(async move { cache.delete_if(&key, &token).await })
+                .await;
         }
     }
 }
@@ -352,7 +462,7 @@ impl Drop for LockGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cache::InMemoryCache;
+    use crate::cache::{Cache as _, InMemoryCache};
     use std::sync::Arc as StdArc;
 
     fn lock() -> DistributedLock {
@@ -497,6 +607,96 @@ mod tests {
             "g2 still holds the lock — late g1.release() must not clear it"
         );
         drop(g2);
+    }
+
+    /// The next holder takes the key right after each `get`; `1`: it did.
+    struct TakenOnRead(InMemoryCache, std::sync::atomic::AtomicBool);
+
+    #[async_trait::async_trait]
+    impl crate::cache::Cache for TakenOnRead {
+        async fn get(&self, k: &str) -> Result<Option<String>, CacheError> {
+            let v = self.0.get(k).await;
+            self.0.set(k, "next", None).await?;
+            self.1.store(true, std::sync::atomic::Ordering::SeqCst);
+            v
+        }
+        async fn set(&self, k: &str, v: &str, t: Option<Duration>) -> Result<(), CacheError> {
+            self.0.set(k, v, t).await
+        }
+        async fn add(&self, k: &str, v: &str, t: Option<Duration>) -> Result<bool, CacheError> {
+            self.0.add(k, v, t).await
+        }
+        async fn delete(&self, k: &str) -> Result<(), CacheError> {
+            self.0.delete(k).await
+        }
+        async fn delete_if(&self, k: &str, v: &str) -> Result<bool, CacheError> {
+            self.0.delete_if(k, v).await
+        }
+        async fn exists(&self, k: &str) -> Result<bool, CacheError> {
+            self.0.exists(k).await
+        }
+        async fn clear(&self) -> Result<(), CacheError> {
+            self.0.clear().await
+        }
+        async fn touch(&self, k: &str, t: Option<Duration>) -> Result<bool, CacheError> {
+            self.0.touch(k, t).await
+        }
+    }
+
+    /// Release is one `delete_if`: no read, so no gap to free the next holder in.
+    #[tokio::test]
+    async fn release_never_reads_and_then_deletes() {
+        let cache = StdArc::new(TakenOnRead(InMemoryCache::new(), false.into()));
+        let l = DistributedLock::new(cache.clone());
+        let ttl = Duration::from_secs(5);
+        l.try_acquire("job", ttl).await.unwrap().release().await;
+        assert!(!cache.0.exists("lock:job").await.unwrap(), "still held");
+        let read = cache.1.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(!read, "read first, then freed the next holder's lock");
+    }
+
+    /// Tries go on until the holder leaves, with growing pauses.
+    #[tokio::test(start_paused = true)]
+    async fn acquire_waits_for_the_holder() {
+        let l = lock();
+        let ttl = Duration::from_secs(600);
+        let held = l.try_acquire("job", ttl).await.unwrap();
+        let start = tokio::time::Instant::now();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            held.release().await;
+        });
+        let got = l.acquire("job", ttl, Duration::from_secs(60)).await;
+        assert!(got.is_ok());
+        let after = start.elapsed();
+        assert!((5..=6).contains(&after.as_secs()), "{after:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn acquire_ends_at_its_deadline() {
+        let l = lock();
+        let ttl = Duration::from_secs(600);
+        let _held = l.try_acquire("job", ttl).await.unwrap();
+        for wait in [Duration::ZERO, Duration::from_millis(2300)] {
+            let start = tokio::time::Instant::now();
+            let r = l.acquire("job", ttl, wait).await;
+            assert!(matches!(r, Err(AcquireError::TimedOut)));
+            assert_eq!(start.elapsed(), wait);
+        }
+        // A wait past the clock's range is not a panic.
+        assert!(l.acquire("free", ttl, Duration::MAX).await.is_ok());
+    }
+
+    /// An outage is told apart from a taken lock, at once.
+    #[tokio::test(start_paused = true)]
+    async fn acquire_reports_a_cache_that_is_down() {
+        let l = DistributedLock::new(StdArc::new(crate::cache::shared::testing::Down));
+        let start = tokio::time::Instant::now();
+        let r = l
+            .acquire("job", Duration::from_secs(5), Duration::from_secs(60))
+            .await;
+        assert!(matches!(r, Err(AcquireError::Cache(_))));
+        assert_eq!(start.elapsed(), Duration::ZERO);
     }
 
     #[tokio::test]

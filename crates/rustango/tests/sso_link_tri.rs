@@ -9,6 +9,9 @@ use rustango::auth::sso::link::{
 use rustango::auth::sso::{list_enabled, resolve_by_slug, LinkSource, ProviderKey, SsoProvider};
 use rustango::orm::casts::{Cast, EncryptedString};
 use rustango::sql::{Auto, Pool};
+#[allow(dead_code)]
+#[path = "../src/testkit/secrets.rs"]
+mod secrets;
 use rustango::{tri_dialect_test, Model};
 
 #[path = "support/member_sign_in.rs"]
@@ -868,9 +871,12 @@ async fn check_finds_providers_that_refuse_every_user(pool: &Pool) {
     {
         use rustango::testkit::sso_check as check;
         // The admin never links by email, so `open` counts too.
-        let mut root =
-            rustango::admin::AdminUser::new_with_password(&format!("chk{n}"), "pw-123456789", true)
-                .unwrap();
+        let mut root = rustango::admin::AdminUser::new_with_password(
+            &format!("chk{n}"),
+            &secrets::password("pw-123456789"),
+            true,
+        )
+        .unwrap();
         root.insert(pool).await.unwrap();
         let mut got = check::admin_providers(pool).await.unwrap();
         got.sort();

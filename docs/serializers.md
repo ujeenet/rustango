@@ -32,11 +32,11 @@ validates. You compose it with the ORM and ViewSets rather than routing writes
 ## Table of contents
 - [Quick start](#quick-start) · [The `ModelSerializer` trait](#the-modelserializer-trait)
 - [Field attributes](#field-attributes) — the full reference
-- [Computed fields](#computed-fields) · [Nested serializers](#nested-serializers) · [Collections](#collections-many) · [Slug fields](#slug-related-fields)
-- [Validation](#validation) · [Unique-together](#unique-together-validation)
+- [Computed fields](#computed-fields) · [One query per page](#one-query-for-the-whole-page-computed_batch) · [Nested serializers](#nested-serializers) · [Collections](#collections-many) · [Writable links](#change-the-links-too-manywritable) · [Slug fields](#slug-related-fields)
+- [Validation](#validation) · [Enum fields](#enum-fields) · [Unique-together](#unique-together-validation)
 - [Hyperlinked output](#hyperlinked-output) · [Serializing lists](#serializing-lists)
 - [Using a serializer with a ViewSet](#using-a-serializer-with-a-viewset) · [Validating in a custom handler](#validating-in-a-custom-handler)
-- [OpenAPI](#openapi-schemas) · [Scaffolding](#scaffolding) · [Tweaks & limits](#tweaks-and-current-limits)
+- [OpenAPI](#openapi-schemas) · [Scaffolding](#scaffolding) · [Renaming keys](#renaming-and-hiding-keys-with-serde) · [Tweaks & limits](#tweaks-and-current-limits)
 
 ---
 
@@ -93,7 +93,7 @@ feature). The trait surface:
 | `many` | `fn(&[Self::Model]) -> Vec<Self>` | Batch `from_model`. Overridable. |
 | `many_to_value` | `fn(&[Self::Model]) -> serde_json::Value` | Batch → JSON array. Overridable. |
 | `readable_source_fields` | `fn() -> &'static [&'static str]` | The **model columns** the output copies straight from the model (`source`-resolved; not `write_only`, `skip`, computed or relation fields). `?ordering=` on a ViewSet falls back to these. Generated. |
-| `writable_fields` | `fn() -> &'static [&'static str]` | Serializer field names accepted on write (excludes `read_only`, `skip`, `method`, `nested`, `many`, `slug`). |
+| `writable_fields` | `fn() -> &'static [&'static str]` | Serializer field names accepted on write (excludes `read_only`, `skip`, `method`, `computed_batch`, `nested`, `many`, `slug`). |
 | `writable_source_fields` | `fn() -> &'static [&'static str]` | The **model columns** of the writable fields (`source`-resolved). The ViewSet write path persists only these. Generated. |
 | `from_writable_json` | `fn(&Value) -> Result<Self, FormErrors>` | Build an instance from a request body using only the writable fields (the rest default); per-field parse errors → `FormErrors`. Generated. |
 | `validate_patch` | `fn(&Self::Model, &Value) -> Result<(), FormErrors>` | Validate a partial update: field rules run only on the keys the body sends; the cross-field hook runs on the stored row with those keys laid over it. Generated. |
@@ -124,16 +124,20 @@ Everything is controlled by `#[serializer(...)]` on each field. The full set:
 | `source = "x"` | maps from `model.x` (renames) | yes | yes |
 | `skip` | `Default::default()` — set it yourself | yes | no |
 | `method = "fn"` | calls `Self::fn(&model)` | yes | no |
+| `computed_batch = "fn"` | `Default::default()`; a ViewSet fills it with one call per page | yes | no |
 | `nested` | walks an FK → `Child::from_model(parent)` | yes | no |
 | `nested(strict)` | same, but `from_model` panics if the FK wasn't loaded (a ViewSet renders `null` instead) | yes | no |
 | `requires_perm = "codename"` | output and input only for a caller holding the codename; see [ViewSets](viewsets.md#permissions-and-throttling) | per caller | per caller |
 | `method = "fn", context` | the method also takes the caller: `fn(&Model, &SerializerContext)` | yes | no |
 | `many = ChildSer` | inits `Vec::new()`; fill via `set_<field>(&[Child])` | yes | no |
+| `many(writable)` | `Vec::new()`; a ViewSet reads and stores the linked keys | yes | yes, through a ViewSet |
 | `slug = "name"` | clones `model.<source>.value()?.name` | yes | no |
 | `validate = "fn"` | per-field validator run by `validate(&self)` | n/a | n/a |
+| `validate_in = "fn"` on the struct | async check of the whole body in the write's transaction; see [Validation](#validation) | n/a | n/a |
 
 **Mutually exclusive** (compile errors if combined): `read_only` + `write_only`;
-`method` + `source`; `slug` + any of `method` / `nested` / `many`.
+`method` + `source`; `computed_batch` + `method` / `source` / `nested` / `many` /
+`slug` / `write_only`; `slug` + any of `method` / `nested` / `many`.
 
 **Declarative validators.** `max_length = N`, `min_length = N`, `min = N`, and
 `max = N` add write-time validation to a field without changing its output shape
@@ -176,6 +180,85 @@ impl PostSerializer {
 ```
 
 Computed fields are output-only (excluded from `writable_fields()`).
+
+### One query for the whole page: `computed_batch`
+
+A `method` sees one row and cannot ask the database. If you count the comments
+of each post, one query per post is slow: 50 posts, 50 queries.
+`computed_batch` gets **all** rows of the page at once, so it needs one query.
+Think of one trip to the shop with a list, not one trip per item.
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostSerializer {
+    #[serializer(read_only)]
+    pub id: Auto<i64>,
+    pub title: String,
+    #[serializer(computed_batch = "comment_counts")]
+    pub comments: i64,
+}
+
+impl PostSerializer {
+    async fn comment_counts(
+        _ctx: &SerializerContext,
+        pool: &Pool,
+        posts: &[Post],
+    ) -> Result<HashMap<i64, i64>, ExecError> {
+        let ids: Vec<i64> = posts.iter().filter_map(|p| p.id.get().copied()).collect();
+        let mut counts = HashMap::new();
+        for c in Comment::objects().where_(Comment::post_id.is_in(ids)).fetch(pool).await? {
+            *counts.entry(c.post_id).or_insert(0) += 1;
+        }
+        Ok(counts)
+    }
+}
+```
+
+The function returns a map from the **primary key** of a row to its value.
+
+- A row that is not in the map keeps the default of its type (`0`, `""`, `None`).
+- It runs once for a list page, a single row and a bulk create alike. An empty
+  page does not run it.
+- With `tenant_router`, `pool` is the pool of the tenant that asks.
+- `requires_perm` works here too. If the caller may not see the field, the
+  function does not run.
+- If it fails on a read, the answer is a `500`. If it fails after a write, the
+  row is already saved, so the answer is a `2xx` with only the key
+  (`{"id": 7}`) and the error goes to the log. A client then does not send the
+  same row twice.
+- Only a ViewSet runs it, and only for its own serializer. Inside a `nested`
+  or `many` serializer, and in a plain `from_model`, the field keeps its
+  default, so leave it out of a serializer you use there.
+
+---
+
+## Enum fields
+
+An enum is a fixed list of choices, like the sizes S, M and L. A model field stored
+as a [`TextEnum`](models.md#enum-fields-stored-as-text) goes into a serializer as it is:
+
+```rust
+#[derive(rustango::TextEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[text_enum(rename_all = "snake_case")]
+pub enum Status { #[default] Draft, OnAir }
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostOut {
+    pub title: String,
+    pub status: Status, // "draft" / "on_air"
+}
+```
+
+```text
+POST /api/posts {"title": "Hi", "status": "burnt"}
+422 { "error": "validation_failed", "details": { "status": ["…"] }, … }
+```
+
+The JSON holds the stored name. A name that is not in the list is a `422` that names
+the field, and the [OpenAPI](openapi.md) document lists the allowed names. To
+describe the enum yourself, implement `OpenApiSchema` for it; yours is then used.
 
 ---
 
@@ -237,6 +320,31 @@ let mut s = PostWithTags::from_model(&post);
 s.set_tags(&tags);                       // generated setter, named set_<field>
 let json = s.to_value();
 ```
+
+### Change the links too: `many(writable)`
+
+A many-to-many relation is like stickers on a box: one box has many stickers,
+one sticker design sits on many boxes. `many(writable)` lets a client say which
+stickers a box has. The body holds the **keys** of the linked rows, and the
+answer shows them the same way.
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Service)]
+pub struct ServiceSerializer {
+    #[serializer(read_only)]
+    pub id: Auto<i64>,
+    pub name: String,
+    #[serializer(many(writable))]
+    pub methods: Vec<i64>,
+}
+```
+
+The field is a `Vec` of the target's key: `i64`, `i32`, `String` or `Uuid`. Its
+name is the name of the `m2m(...)` relation on the model; use `source = "..."`
+for another name. `requires_perm` and `write_only` work here too. Only a
+ViewSet reads and stores the links. See
+[ViewSets](viewsets.md#many-to-many-links-in-the-body-manywritable) for the rules.
 
 ---
 
@@ -358,6 +466,45 @@ answers `422`, but with the errors as one text message. For the
 On a partial update (`PATCH`) a ViewSet calls `validate_patch` instead: field
 rules run only on the keys the body sends, and the cross-field hook sees the
 stored row with those keys laid over it.
+
+**A check that asks the database** — `validate` cannot run a query. `validate_in` can: it
+is an `async fn` that runs in the write's transaction, after the plain checks passed.
+
+```rust
+use rustango::api::serializer::ValidateCtx;
+use rustango::http::api_errors::ApiError;
+
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post, validate_in = "title_is_free")]
+pub struct PostIn { pub title: String }
+
+impl PostIn {
+    async fn title_is_free(&self, ctx: &mut ValidateCtx<'_>) -> Result<(), ApiError> {
+        let mut same = Post::objects().where_(Post::title.eq(self.title.clone()));
+        if let Some(SqlValue::I64(id)) = ctx.key() {
+            same = same.where_(Post::id.ne(*id)); // the row itself does not count
+        }
+        let found = same.count_on(ctx.tx()).await;
+        match found.map_err(|e| ApiError::internal(e.to_string()))? {
+            0 => Ok(()),
+            _ => Err(ApiError::validation("invalid input")
+                .with_details(serde_json::json!({ "title": ["is already taken"] }))),
+        }
+    }
+}
+```
+
+```text
+POST /api/posts {"title": "Hello"}
+422 { "error": "validation_failed", "details": { "title": ["is already taken"] }, … }
+```
+
+- It runs for create, bulk create, PUT and PATCH of a ViewSet. On a PATCH, `self` is the
+  stored row with the sent changes.
+- `ctx.tx()` is the transaction, `ctx.key()` the changed row's key (`None` on a create),
+  and `ctx.parts()`, `ctx.user_id()` and `ctx.is_superuser()` tell who asks.
+- Keep the unique constraint in the database too: two requests may check at the same
+  moment, and only the database sees both.
 
 ---
 
@@ -531,6 +678,33 @@ Two things need the `tenancy` feature. `#[serializer(requires_perm = "codename")
 
 A `nested` or `many` field reads relations the query already loaded: add `select_related` / `prefetch_related` on the ViewSet (see [ViewSets](viewsets.md)); an unloaded relation renders as `null` or an empty list.
 
+The context also reads the request: `ctx.header("accept-language")`, `ctx.query("expand")` and `ctx.extension::<T>()` (see [ViewSets](viewsets.md#rendering-for-the-caller)).
+
+---
+
+## Renaming and hiding keys with `#[serde(...)]`
+
+The JSON key is the field's name. To write another one, for example `type`, which
+is a reserved word in Rust, put `#[serde(rename = "…")]` on the field:
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Ticket)]
+pub struct TicketSerializer {
+    #[serde(rename = "type")] // the JSON says "type", the model column stays `kind`
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")] // no "note" key when it is empty
+    pub note: Option<String>,
+}
+```
+
+`{ "type": "bug" }` is then the output, and also what a ViewSet reads from a
+client. The derive understands `rename`, `skip`, `skip_serializing`,
+`skip_deserializing` and `skip_serializing_if` on a field, and `rename_all =
+"camelCase"` on the struct. They work the same in `to_value()`, in a ViewSet and
+in your own `Json(out)`. `source` is the other direction: the field has its own
+name, and `source` says which model column fills it.
+
 ---
 
 ## Tweaks and current limits
@@ -538,14 +712,14 @@ A `nested` or `many` field reads relations the query already loaded: add `select
 A few sharp edges and escape hatches worth knowing:
 
 - **Conditional fields.** There's no runtime field selection (fields are fixed
-  at compile time). An `Option<T>` field always renders, as `null` when empty.
-  The derive's own `Serialize` ignores `#[serde(...)]` field attributes such as
-  `skip_serializing_if` or `rename`; rename with `source` instead.
+  at compile time). An `Option<T>` field renders as `null` when empty; add
+  `#[serde(skip_serializing_if = "Option::is_none")]` to leave it out.
 - **Custom output shape.** For a fully bespoke JSON object, post-process the
   `to_value()` result, or write `impl ModelSerializer` by hand (with your own
   `serde::Serialize`) instead of deriving it.
-- **Writable nested objects** aren't supported — `nested` / `many` / `slug`
-  fields are output-only. Accept writes as scalar ids and resolve them yourself.
+- **Writable nested objects** aren't supported — `nested` / `many = Child` / `slug`
+  fields are output-only. To write a relation, send keys: the foreign key column for
+  one row, [`many(writable)`](#change-the-links-too-manywritable) for a list.
 - **Built-in validators are length/range/choice only** — `max_length` /
   `min_length` / `min` / `max` (and inherited `choices`) are declarative; other
   rules (`email`, regex, …) are functions you write (see

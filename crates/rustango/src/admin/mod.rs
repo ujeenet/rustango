@@ -51,8 +51,12 @@ pub mod derived_fields;
 mod docs;
 mod errors;
 mod forms;
+pub mod frame;
 mod helpers;
 pub mod inlines;
+/// `{admin_prefix}/__jobs`: the database queue's jobs.
+#[cfg(feature = "jobs-postgres")]
+mod jobs_page;
 pub mod list_filters;
 pub(crate) mod login_facts;
 mod login_view;
@@ -81,7 +85,6 @@ pub mod user;
 // `render_value_for_input` for its `/orgs/{slug}/edit` form. The
 // signatures stay internal to the crate.
 pub(crate) mod render;
-mod row_total;
 pub(crate) mod templates;
 pub(crate) mod urls;
 mod views;
@@ -92,6 +95,7 @@ pub use auth::{protect_with_basic_auth, protect_with_csrf};
 pub use computed_fields::{ComputedField, ComputedFieldLinkFn, ComputedFieldRenderFn};
 pub use custom_views::{AdminCustomView, CustomViewFuture, CustomViewHandler};
 pub use errors::AdminError;
+pub use frame::{duration_words, AdminCrumb, AdminHtml, AdminPage, AdminViewCtx};
 pub(crate) use helpers::current_csrf_input;
 pub use inlines::{InlineAdmin, InlineAdminGeneric, InlineFormPanel, InlineKind, InlinePanel};
 #[cfg(feature = "totp")]

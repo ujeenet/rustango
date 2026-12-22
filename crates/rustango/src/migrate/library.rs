@@ -1,7 +1,7 @@
 //! Engine v2 migrations a library crate ships into a project.
 //!
 //! The library keeps its chain as an ordinary app folder in its own repo
-//! and embeds it. Its sync command ([`Library::sync`]) writes the files
+//! and embeds it. Its sync command ([`Library::sync_on`]) writes the files
 //! into the project's `<app>/migrations/` with a `library.marker`
 //! [`Marker`]. The files then run as project files; the marker makes the
 //! folder the library's: `make`, `squash`, `rebase` and `merge` refuse it,
@@ -14,11 +14,11 @@
 //! pub const MIGRATIONS_V2: &[(&str, &str)] = &[];
 //! rustango::register_library!(MIGRATIONS_V2);
 //!
-//! // Its `manage blog sync` command:
-//! fn sync() -> Result<(), rustango::migrate::library::LibraryError> {
+//! // Its `manage blog sync` command, with `ctx.pool()`:
+//! async fn sync(pool: &rustango::sql::Pool) -> Result<(), rustango::migrate::library::LibraryError> {
 //!     let lib = rustango::migrate::library::Library::new(
 //!         env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"), MIGRATIONS_V2)?;
-//!     lib.sync(std::path::Path::new("migrations"))?;
+//!     lib.sync_on(std::path::Path::new("migrations"), pool).await?;
 //!     Ok(())
 //! }
 //! # fn main() {}
@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use super::v2::load::Loaded;
 use super::v2::{Code, LoadError};
 use super::MigrateError;
+use crate::sql::Pool;
 
 /// The marker's file name, in the library's app folder. JSON, but not
 /// `*.json`: every migration reader skips it, old releases included.
@@ -340,6 +341,10 @@ pub struct SyncReport {
     /// `dbmigrate adopt` leaves the library's tables to its chain. Sync
     /// again after `adopt` to write the files.
     pub marker_only: bool,
+    /// With [`Self::marker_only`]: the server does not run engine v2
+    /// (MariaDB), so the project stays on engine v1 and `makemigrations`
+    /// makes the library's tables. Only [`Library::sync_on`] asks it.
+    pub server_v1_only: bool,
     /// With [`Self::marker_only`]: the library's tables the project's v1
     /// chain holds, which its chain takes over at `adopt`.
     pub taken: Vec<String>,
@@ -475,6 +480,21 @@ impl Library {
     /// [`LibraryError::Project`] for a mixed or unreadable project, and
     /// [`LibraryError::Owned`] when a project file owns one of its tables.
     pub fn sync(&self, dir: &Path) -> Result<SyncReport, LibraryError> {
+        self.sync_as(dir, false)
+    }
+
+    /// [`Self::sync`] for the database behind `pool`: when its server does
+    /// not run engine v2 (MariaDB), a project with no migration yet gets only
+    /// the marker too, as its files would be of no use. A server that does
+    /// not answer in 3 seconds is not asked.
+    ///
+    /// # Errors
+    /// As [`Self::sync`].
+    pub async fn sync_on(&self, dir: &Path, pool: &Pool) -> Result<SyncReport, LibraryError> {
+        self.sync_as(dir, super::v2::ledger::refusal(pool).await.is_some())
+    }
+
+    fn sync_as(&self, dir: &Path, server_v1: bool) -> Result<SyncReport, LibraryError> {
         let m = &self.marker;
         let krate = || m.crate_name.clone();
         let project_err = |e: MigrateError| LibraryError::Project {
@@ -508,9 +528,11 @@ impl Library {
         if let super::ProjectEngine::Mixed { v1, v2 } = engine {
             return Err(project_err(MigrateError::MixedEngine { v1, v2 }));
         }
-        // Only real v1 files hold the project on engine v1; a fresh one takes the files.
+        // Only real v1 files, or the server, hold the project on engine v1; a
+        // fresh one takes the files.
         let v1 = v1_files(dir).map_err(project_err)?;
-        let marker_only = !v1.is_empty();
+        let server_v1_only = server_v1 && matches!(engine, super::ProjectEngine::V1);
+        let marker_only = !v1.is_empty() || server_v1_only;
         let mut taken = Vec::new();
         let mut todo: Vec<(PathBuf, &str)> = Vec::new();
         if marker_only {
@@ -563,6 +585,7 @@ impl Library {
             folder,
             written,
             marker_only,
+            server_v1_only,
             taken,
         })
     }

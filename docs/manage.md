@@ -109,16 +109,16 @@ project and name the `dbmigrate` verb to use.
 | `sqlmigrate <name>` | Print the SQL a migration would run, without running it |
 | `forget-pending <name>` | Delete an un-applied migration JSON no later file builds on |
 | `add-data-op --sql <SQL> [--reverse-sql <SQL>] [--scope <s>]` | Append a hand-written data operation |
-| `inspectdb [--schema <s>] [--table <t>]` | Read a live schema and emit `#[derive(Model)]` source |
+| `inspectdb [--schema <s>] [--table <t>] [--crate <name>]` | Read a live schema and emit `#[derive(Model)]` source. `--crate <name>` renames the framework crate in the emitted `use` lines. |
 
 ### Data
 
 | Verb | What it does |
 |---|---|
-| `dumpdata` | Export rows as JSON fixtures. Floats keep every bit; a JSON column holding JSON `null` is written `{"$json": null}`, apart from SQL NULL (`null`) |
-| `loaddata <fixture.json> [--fail-fast]` | Load JSON fixtures back in. A failed or partial load is not rolled back |
+| `dumpdata [--model <name>]... [--exclude <name>]... [--indent <N>] [--output <file>]` | Export rows as JSON fixtures. Floats keep every bit; a JSON column holding JSON `null` is written `{"$json": null}`, apart from SQL NULL (`null`). `--model` and `--exclude` take `app.Model` or a bare model name and can repeat. `--indent 0` writes one line (default 2). `--output` writes UTF-8 to a file. With tenancy, `--tenant <slug>` picks one tenant's models; without it you get the registry's. |
+| `loaddata <fixture.json> [--fail-fast]` | Load JSON fixtures back in. A failed or partial load is not rolled back. With tenancy, `--tenant <slug>` loads into that tenant; without it the registry's models are loaded. |
 | `flush [--yes] [--app <label>] [--model <name>]` | Wipe every model table; the flags limit the set. Unmanaged models and views are skipped. Postgres uses `TRUNCATE … RESTART IDENTITY` and fails if a table outside the filter references a target (an `ON DELETE CASCADE` link from it still empties it on MySQL / SQLite); MySQL / SQLite delete rows in one transaction, children first, and keep id counters. A tenancy project needs `--tenant <slug>` and clears only that tenant |
-| `prune [--model <name>] [--except <name>] [--pretend]` | Streaming bulk delete; `--pretend` reports without deleting |
+| `prune [--model <name>]... [--except <name>]... [--batch <N>] [--pretend]` | Delete old rows; `--batch` does it N rows at a time, `--pretend` only counts. See [`prune`](#prune---batch-n) |
 | `db:dump` / `db:restore` / `db:info` | PostgreSQL dump (`pg_dump`) / restore (`psql`) / show the configured database |
 | `dbshell` | Exec the native client (`psql` / `mysql` / `sqlite3`). Needs only `DATABASE_URL`, not a working pool — it is handled before the pool is built, so it works when sqlx cannot connect |
 
@@ -136,8 +136,9 @@ project and name the `dbmigrate` verb to use.
 | Verb | What it does |
 |---|---|
 | `createcachetable` / `create-cache-table` `[--table <name>]` | Create the cache table (and the session table when sessions go to the DB) |
+| `createeventstable` | Create the table of [`ClusterEventBus::table`](websockets.md#across-processes), for an app that never runs `migrate` |
 | `clear-cache [--table <name>]` / `clearsessions` | Empty it; returns the number of rows deleted. With no table yet, reports that nothing needs clearing |
-| `sendtestemail --to <addr>` | Send a fixed test email through the configured backend |
+| `sendtestemail --to <addr> [--from <addr>] [--subject <text>]` | Send a fixed test email through the configured backend. `--from` defaults to `[mail] from_address`, `--subject` to `rustango: test email`. |
 
 The two cache verbs need the `cache` feature; without it they are left out of `--help` and say so when run.
 
@@ -155,7 +156,7 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 | `showmodels [--format plain\|json] [--app <label>]` | Every registered model, sorted for deterministic output |
 | `showurls [--format plain\|json]` | Every named route, sorted |
 | `check [--deploy]` | Health checks, model changes no migration holds, and migrations not yet applied; `--deploy` adds the production audits |
-| `create-admin` | Bootstrap an `AdminUser` row for projects using `admin::Builder::with_session_auth`. **Not** tenancy-gated — it takes a plain `&Pool` and writes `rustango_admin_users`, creating the table if absent. The only way to get a first admin login on a non-tenancy project |
+| `create-admin` | Bootstrap an `AdminUser` row for projects using `admin::Builder::with_session_auth`. **Not** tenancy-gated — it takes a plain `&Pool` and writes `rustango_admin_users`, creating the table if absent. The only way to get a first admin login on a non-tenancy project. Set the password with `--password <p>`, `--password-stdin` (keeps it out of shell history) or `--generate`, or get a prompt. `--skip-validation` skips the strength rules; `--superuser` makes a superuser. |
 | `reset-password <username>` / `change-password <username>` | Set a single-database admin user's password; `change-password` checks the current one first. Same password flags as `create-admin` |
 | `set-admin-active <username> --on\|--off` | Turn an admin user off (their sessions end) or back on |
 | `reset-admin-totp <username>` | Remove an admin user's two-factor device after a lost phone. Audited with source `cli` |
@@ -169,7 +170,7 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 
 | Verb | What it does |
 |---|---|
-| `create-superuser` / `set-superuser` | Create a superuser, or promote an existing user |
+| `create-superuser <slug> <username>` / `set-superuser <slug> <username> [--on\|--off]` | Create a superuser, or promote an existing user. `--off` demotes the user; `--on` is the default. |
 | `create-user` / `create-operator` | Create a tenant user or an operator |
 | `reset-password` / `change-password` | Tenant-user password recovery. `change-password` takes the current password from `--current-stdin` or `RUSTANGO_CURRENT_PASSWORD` off a terminal; `--current` in argv warns |
 | `set-password-link <slug> <username>` | Print a single-use link for the user to set their own password |
@@ -179,7 +180,7 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 | `create-role` / `adopt-role` / `assign-role` / `revoke-role` / `list-roles` | Roles |
 | `grant-perm` / `revoke-perm` | Permissions by codename |
 | `clear-builtin-grants [<slug>]` | Under `GrantSource::replace`, empty the framework grant tables of a tenant (no slug on a single database) |
-| `seed-permissions [--slug <s>]` | Seed the default permission rows |
+| `seed-permissions [--slug <s>]` | Add missing permission and content-type rows to each tenant; safe to run again |
 | `create-api-key` | Issue an API key |
 | `revoke-passkey <slug> <username> [--credential <id>]` | Delete one of a tenant user's passkeys, or all of them (`passkey` feature) |
 | `reset-user-totp <slug> <username>` | Remove a tenant user's two-factor device after a lost phone and end their sessions (`totp` feature). Audited with source `cli` |
@@ -192,7 +193,7 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 | `check-tenants` / `repair-tenant <slug> [--storage-mode <m>] [--backend <b>]` | List registry rows whose storage mode or backend cannot be read / rewrite one of those values (moves no data) |
 | `drop-tenant` / `purge-tenant` | Deactivate (reversible) / destroy (not) |
 | `migrate-tenants` / `migrate-registry` | Engine v1: apply migrations across tenants, or to the registry. On engine v2, `dbmigrate apply` does both |
-| `migrate-tenant-storage <slug> --to schema\|database` | Move a tenant between storage modes |
+| `migrate-tenant-storage <slug> --to schema\|database [--database-url <s>] [--schema-name <s>] [--allow-extension <name>]... [--drain-secs <n>] [--dry-run]` | Move a tenant between storage modes. Postgres only. See [`migrate-tenant-storage`](#migrate-tenant-storage). |
 | `add-host` / `remove-host` / `list-hosts` / `set-host-enabled` | Host routing |
 | `add-db-server` / `edit-db-server` / `list-db-servers` / `test-db-server` / `remove-db-server` | Saved database servers |
 | `test-tenant-connection` | Verify a tenant's database is reachable |
@@ -773,6 +774,9 @@ systemd send. The drain then never runs, the container is killed after
 its grace period, and in-flight jobs are lost with nothing logged. The
 generated worker awaits `server::shutdown::shutdown_signal()`, which takes both.
 
+It also keeps a [run history](jobs.md#run-history-when-did-it-run-and-how-long): when each job
+started, when it finished and how it went. Remove the `.run_history(..)` line if you do not want it.
+
 ```bash
 cargo run -- make:worker JobsWorker
 ```
@@ -856,6 +860,68 @@ cargo run -- db:restore backups/before-migrate.sql
 cargo run -- db:restore backups/before-migrate.sql --clean --yes
 ```
 
+### `prune [--batch <N>]`
+
+Deletes old rows you no longer need. Each model says which of its rows are old:
+
+```rust
+use rustango::orm::prunable::Prunable;
+use rustango::query::QuerySet;
+
+impl Prunable for Visit {
+    fn prune_queryset() -> QuerySet<Self> {
+        let month_ago = chrono::Utc::now() - chrono::Duration::days(30);
+        Visit::objects().filter("seen_at__lt", month_ago)
+    }
+}
+rustango::register_prunable!(Visit);
+```
+
+```bash
+cargo run -- prune --pretend       # count only, delete nothing
+cargo run -- prune --batch 5000    # delete 5000 rows at a time
+```
+
+```text
+prune: deleted 12000 row(s):
+  - visit: 12000 row(s)
+```
+
+Without `--batch`, each model is **one** `DELETE`. That is fine for small tables. On a big table it holds
+its locks for a long time, and requests wait. `--batch 5000` is like carrying boxes in many small trips:
+it deletes 5000 rows, commits, and takes the next 5000, in primary-key order, until no old row is left.
+
+| Flag | What it does |
+|---|---|
+| `--model <table>` | Only this table. Can repeat |
+| `--except <table>` | Not this table. Can repeat; beats `--model` |
+| `--batch <N>` | At most N rows per `DELETE`, from 1. Default: all in one |
+| `--pretend` | Count the rows, delete nothing |
+| `--tenant <slug>` / `--registry` **T** | One tenant, or only the registry |
+
+Good to know:
+
+- `prune_queryset` is asked once per run, so rows that get old meanwhile wait for the next run.
+  Its own `order_by` and `limit` hold for the whole run, not for each batch.
+- Ctrl-C or SIGTERM stops a batched run after the running batch. It prints how much it deleted and exits
+  with an error. What is deleted stays deleted; run it again for the rest.
+- An error (such as a row another table still points at) stops the run and tells how many rows went before.
+- Batches need a model with one primary-key column. On a composite key `--batch` is an error.
+- An [audited](admin.md) model writes one audit row per deleted row, also in batches.
+
+From code, for example in a nightly job:
+
+```rust
+use rustango::orm::prunable::{prune_all, PruneOptions};
+use std::num::NonZeroU32;
+
+let opts = PruneOptions::default().with_batch(NonZeroU32::new(5000));
+let reports = prune_all(&pool, &opts).await?;
+```
+
+`prune_each_batch` does the same and calls you after each batch, so you can log it or stop in time.
+With many tenants, see [scheduled sweeps](jobs.md#scheduled-sweeps-under-multi-tenancy).
+
 ---
 
 ## System commands
@@ -866,7 +932,7 @@ Prints the **Rustango** framework version.
 
 ```bash
 $ cargo run -- version
-rustango 0.97.2
+rustango 0.98.0
 ```
 
 ### `about`
@@ -878,7 +944,7 @@ variables. Drop this into support tickets when something's wrong.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.97.2
+  version:        0.98.0
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local
@@ -1044,6 +1110,12 @@ registry-scoped tables you define. Tenant tables are untouched.
 cargo run -- migrate-registry
 ```
 
+`--dry-run` shows the SQL that would run and changes nothing.
+
+```bash
+cargo run -- migrate-registry --dry-run
+```
+
 ### `migrate-tenants`
 
 Engine v1 only; on engine v2, `dbmigrate apply` migrates every tenant,
@@ -1136,8 +1208,8 @@ A Job reads them in its `podFailurePolicy`: see [Deploying on Kubernetes](deploy
 
 Runs what `Cli::jobs` and `Cli::scheduler` (single database) or `Cli::tenant_jobs` (tenancy) register, with no
 HTTP listener. It waits for migrations like `[migrate] boot = "wait"` (engine v2;
-`"off"` skips the wait), never applies them, and stops on SIGTERM. It takes no
-flags. See [Jobs](jobs.md#run-workers-the-same-binary-no-http).
+`"off"` skips the wait), never applies them, and stops on SIGTERM.
+`--probe-addr <addr>` answers `/health` and `/ready` there, for Kubernetes. See [Jobs](jobs.md#run-workers-the-same-binary-no-http).
 
 ```bash
 cargo run -- run-workers
@@ -1333,6 +1405,24 @@ of its own, so it cannot be removed here — change it with
 deliberately no `rename-host`: remove and add instead, so the change
 reaches other running pods.
 
+### `migrate-tenant-storage`
+
+Moves one tenant between a schema in the shared database and a database of its own. Think of moving house: the boxes go first and the old flat stays until you hand back the keys. It is Postgres only and shells out to `pg_dump` and `psql`, so both must be on `PATH`.
+
+```bash
+cargo run -- migrate-tenant-storage acme --to database --database-url "$NEW_DB_URL" --dry-run
+```
+
+| Flag | What it does |
+|---|---|
+| `--database-url <s>` | The target database. Needed with `--to database`, refused with `--to schema`. It must exist already |
+| `--schema-name <s>` | The new schema's name. Only with `--to schema` |
+| `--allow-extension <name>` | Let the move create this untrusted extension. Repeat it for more |
+| `--drain-secs <n>` | Seconds to wait after switching the tenant off, so servers stop writing. Default: the tenant cache lifetime |
+| `--dry-run` | Check everything and print the plan. Nothing changes |
+
+The tenant is switched off during the move and comes back on when it ends, fails or is cancelled. If the process dies, run `edit-tenant <slug> --activate`. The old schema or database is **not** dropped: do that by hand once the new side is healthy.
+
 ### Database servers
 
 Save a database server's admin login once, so tenant databases can be
@@ -1348,7 +1438,7 @@ cargo run -- remove-db-server main
 
 | Verb | What it does |
 |---|---|
-| `add-db-server <name> --host <h> [--port <n>] --user <u> [--tls <mode>] [--maintenance-db <db>]` | Save a server. SQLite: `--sqlite-dir <dir>` instead |
+| `add-db-server <name> --host <h> [--port <n>] --user <u> [--tls <mode>] [--maintenance-db <db>] [--inactive]` | Save a server. SQLite: `--sqlite-dir <dir>` instead. `--inactive` saves it switched off. |
 | `list-db-servers` | Every saved server, without secrets |
 | `test-db-server <name>` | Log in and list the version and the admin login's rights, one line each; fails naming what is missing and the `GRANT` to run |
 | `edit-db-server <name> [same flags] [--prompt-password \| --clear-password] [--on\|--off]` | Change a server; `none` clears `--tls` or `--maintenance-db` |
@@ -1793,18 +1883,32 @@ On SIGTERM the server:
    in `Shutdown::cut`, such as the MCP stream ([WebSockets](websockets.md)).
 4. Waits for open connections up to `[server] shutdown_timeout_secs`
    (default 20; `server::Builder::drain_timeout` in code), then logs a warning
-   and closes the rest.
+   and closes the rest. Permits that closed streams held are freed first, for up
+   to five seconds.
 5. Stops the scheduler, the `Cli::jobs` queue and the `Cli::tenant_jobs` workers, in that order, then runs
    `Cli::on_shutdown`.
 
 Kubernetes takes a stopping pod out of its Service a moment after it sends
 SIGTERM, so a few new connections still arrive and are refused. Add a short
 `preStop` sleep, so the pod keeps serving until it is removed. Set
-`terminationGracePeriodSeconds` above the sleep plus `shutdown_timeout_secs`:
+`terminationGracePeriodSeconds` above the sum of what may run:
+
+| Step | At most |
+|---|---|
+| The `preStop` sleep | 5 s in the example |
+| Open requests | `shutdown_timeout_secs`, 20 s |
+| Freeing the permits of closed streams | 5 s |
+| The scheduler, if you run one | its `shutdown_grace`, 10 s |
+| The job queue, if you run one | its `shutdown_grace`, 5 s |
+| Freeing the permits of stopped jobs | 5 s |
+| Your `on_shutdown` | up to you |
+
+That is about 50 s for a server with everything on, so the Kubernetes default of
+30 is too low:
 
 ```yaml
 spec:
-  terminationGracePeriodSeconds: 30
+  terminationGracePeriodSeconds: 60
   containers:
     - name: web
       lifecycle:
@@ -1881,6 +1985,89 @@ The handler gets a `CommandContext` and the arguments after the verb:
 ```bash
 cargo run -- reset-link --tenant acme alice
 ```
+
+#### Reading the arguments
+
+`args` is a plain list of words. `ArgSpec` reads it for you. You say what the
+command accepts, like the list of fields on a paper form, and it fills them in:
+
+```rust
+use rustango::manage::{ArgSpec, Cli};
+
+Cli::new().command("remind", "Mail a reminder", |_ctx, args| async move {
+    let a = ArgSpec::new("remind <user> [--days <n>] [--tag <t>]... [--dry-run]")
+        .positionals(1)
+        .option("--days")
+        .option("--tag")
+        .switch("--dry-run")
+        .parse(&args)?;
+
+    let user = a.required(0)?;                                  // "alice"
+    let days: u32 = a.value("--days")?.unwrap_or("7").parse()?; // 3
+    let tags = a.values("--tag");                               // ["vip", "new"]
+    if a.has("--dry-run") {
+        println!("would remind {user} after {days} days, tags {tags:?}");
+        return Ok(());
+    }
+    // ... send the mail ...
+    Ok(())
+})
+```
+
+```bash
+cargo run -- remind alice --days 3 --tag vip --tag=new --dry-run
+```
+
+| Declare | Read | Meaning |
+|---|---|---|
+| `.positionals(n)` | `required(i)`, `positional(i)` | Up to `n` words that are not flags, counted from 0 |
+| `.switch("--dry-run")` | `has("--dry-run")` | A flag that is there or not |
+| `.option("--days")` | `value("--days")`, `values("--tag")` | A flag with a value: `--days 3` or `--days=3` |
+
+Anything you did not declare is refused, so a typo never runs the command by
+accident:
+
+| You type | Answer |
+|---|---|
+| `remind alice --dry-rnu` | ``remind: unknown flag `--dry-rnu` `` and the usage |
+| `remind alice bob` | ``remind does not take `bob` `` and the usage |
+| `remind alice --days` | `--days requires a value` |
+| `remind` | `usage: remind <user> …` (from `required(0)`) |
+| `remind --help` | Prints the usage, exit code 0 |
+
+`value` refuses a flag given twice; use `values` for one that can repeat. Reading
+a flag you never declared panics, so you find that mistake on the first run.
+
+#### One command, every tenant
+
+`--all-tenants` runs the command for every active tenant, one after the
+other. Think of a postman with one letter for each house: your handler is
+called once per tenant, and each call gets that tenant in `ctx.tenant()` and
+`ctx.tenant_pool()`. You write the handler once; it does not loop.
+
+```bash
+cargo run -- reset-link --tenant acme alice     # one tenant
+cargo run -- reset-link --all-tenants alice     # every active tenant
+```
+
+A tenant that fails does not stop the others. At the end the command fails
+(exit code 1) and lists each failed tenant with its reason:
+
+```text
+reset-link failed for 1 of 3 tenant(s):
+  globex: sweep failed: no user alice
+```
+
+| You type | What happens |
+|---|---|
+| `--tenant acme` | Runs once, on `acme` |
+| `--all-tenants` | Runs once per active tenant; inactive ones are left out |
+| neither flag | Runs once; `ctx.tenant()` is `None` |
+| both flags | Refused: `--tenant and --all-tenants: pick one` |
+
+rustango prints no line per tenant, so your output stays clean for scripts.
+Print `ctx.tenant()`'s slug yourself when you want it. Both flags need
+`Cli::tenancy()`; without it they stay in the arguments.
 
 A name that clashes with a built-in verb, or one registered twice, makes
 `Cli::run` fail at startup with both names in the error.

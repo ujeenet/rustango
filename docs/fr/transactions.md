@@ -17,6 +17,7 @@ ligne, voir le [guide de l'ORM](orm.md).
 - [Blocs imbriqués](#blocs-imbriqués)
 - [Après le commit](#après-le-commit)
 - [Quand une instruction échoue](#quand-une-instruction-échoue)
+- [Recommencer après un conflit](#recommencer-après-un-conflit)
 - [SQLite prend le verrou d'écriture au BEGIN](#sqlite-prend-le-verrou-décriture-au-begin)
 - [Niveaux d'isolation et paramètres](#niveaux-disolation-et-paramètres)
 - [Ce code est-il dans un bloc ?](#ce-code-est-il-dans-un-bloc-)
@@ -240,6 +241,47 @@ instruction sur laquelle MySQL valide) fait renvoyer au bloc
 `ExecError::AtomicEndedEarly`. Les instructions suivantes ont tourné sans
 transaction : ne réessayez pas à l'aveugle.
 
+## Recommencer après un conflit
+
+Deux transactions peuvent se gêner. Dans un *interblocage* (deadlock), chacune
+attend une ligne que l'autre détient, comme deux personnes dans une porte étroite
+qui disent toutes les deux « après vous ». La base arrête alors l'une d'elles
+avec une erreur. Votre code n'y est pour rien : relancez le bloc et ça marche.
+`atomic_retry` le fait pour vous :
+
+```rust
+use rustango::sql::{atomic_retry, raw_execute_pool, RetryOptions};
+
+atomic_retry(&pool, RetryOptions::new(3), |_tx| {
+    let p = pool.clone();   // a fresh clone for each run
+    Box::pin(async move {
+        raw_execute_pool("UPDATE stock SET n = n - 1 WHERE id = 1", vec![], &p).await
+    })
+})
+.await?;
+```
+
+- **Ce qui est relancé :** un interblocage, un échec de sérialisation, un délai
+  de verrou MySQL, un fichier SQLite occupé, aucune connexion libre.
+  `ExecError::is_transient()` répond à la même question dans votre propre code.
+  Toute autre erreur revient aussitôt.
+- **Combien de fois :** `RetryOptions::new(3)` veut dire trois passages au plus,
+  le premier compris (20 est le maximum). Si le dernier perd aussi, vous recevez
+  son erreur.
+- **La pause :** environ 50 ms, doublée à chaque fois jusqu'à 2 s, avec une part
+  de hasard, pour que deux blocs ne se croisent pas encore. Changez-la avec
+  `.backoff(first, max)`.
+- **Niveau d'isolation :** `.atomic(AtomicOptions::new().isolation(..))`.
+- **Effets de bord :** la closure peut s'exécuter plusieurs fois, et la base
+  annule les passages perdus. Elle ne peut pas annuler un e-mail : envoyez-le
+  depuis `on_commit`, qui se déclenche une fois, pour le passage validé.
+- **Dans un bloc ouvert**, sur n'importe quel pool, `atomic_retry` exécute son
+  bloc une seule fois. La transaction perdue est celle de l'extérieur, et seul
+  le bloc extérieur peut recommencer. Vous recevez l'erreur ; placez
+  `atomic_retry` autour du bloc le plus externe.
+- **MySQL :** gardez `CREATE TABLE` et tout autre DDL hors du bloc. Le DDL
+  valide, donc un second passage répéterait un travail déjà enregistré.
+
 ## SQLite prend le verrou d'écriture au BEGIN
 
 Sur SQLite, le bloc le plus externe commence par `BEGIN IMMEDIATE`. Un bloc qui
@@ -403,6 +445,7 @@ bloc). L'instruction s'exécute sur ce que vous passez.
 - `rustango::sql::fetch_with_prefetch_on`
 - `rustango::sql::model_shortcuts::increment_one_on`
 - mises à jour et suppressions de queryset : `.update().execute_on(..)`, `.delete_on(..)`
+- SQL brut : `rustango::sql::raw_query_on` et `raw_execute_on` ; avec une `PoolConn` détenue, les instructions partagent une session sans transaction (verrous consultatifs, variables `SET`, tables temporaires)
 
 ```rust
 use rustango::core::{BulkUpdateQuery, Model as _, SqlValue}; // `Model` brings `Account::SCHEMA` into scope

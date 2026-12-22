@@ -313,8 +313,7 @@ pub(crate) fn encrypt_with(
     aad: &[u8],
 ) -> Result<String, AeadError> {
     let cipher = AeadKey::new(secret)?.cipher();
-    let mut nonce = [0u8; NONCE_LEN];
-    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce);
+    let nonce: [u8; NONCE_LEN] = rand::random();
     let ciphertext = cipher
         .encrypt(
             &XNonce::from(nonce),
@@ -445,7 +444,9 @@ mod tests {
     fn empty_aad_matches_the_plain_slice_api() {
         let digest = Sha256::digest(KEY.unwrap().as_bytes());
         let cipher = cipher_for(&digest);
-        let nonce = [7u8; NONCE_LEN];
+        let nonce: [u8; NONCE_LEN] = crate::testkit::secrets::key("nonce")[..NONCE_LEN]
+            .try_into()
+            .unwrap();
         let ct = cipher
             .encrypt(&XNonce::from(nonce), b"legacy".as_slice())
             .unwrap();
@@ -482,7 +483,9 @@ mod tests {
             ));
         }
         let digest = Sha256::digest(b"");
-        let nonce = [1u8; NONCE_LEN];
+        let nonce: [u8; NONCE_LEN] = crate::testkit::secrets::key("nonce")[..NONCE_LEN]
+            .try_into()
+            .unwrap();
         let ct = cipher_for(&digest)
             .encrypt(&XNonce::from(nonce), b"old".as_slice())
             .unwrap();

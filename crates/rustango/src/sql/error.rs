@@ -753,6 +753,12 @@ impl ExecError {
         db.code().as_deref() == Some("40P01")
     }
 
+    /// A lock another session holds: MySQL 1205, PG 55P03.
+    #[cfg(feature = "jobs-postgres")]
+    pub(crate) fn is_lock_wait(&self) -> bool {
+        matches!(self, Self::Driver(e) if crate::migrate::lock_wait::is_lock_wait(e))
+    }
+
     /// The login may not do this, on any backend (see [`is_permission_denied`]).
     #[cfg(any(feature = "tenancy", feature = "jobs-postgres"))]
     pub(crate) fn is_permission_denied(&self) -> bool {
@@ -761,8 +767,10 @@ impl ExecError {
 
     /// A conflict a retry can win: a deadlock, a serialization failure
     /// (40001), a MySQL lock-wait timeout (1205), `SQLITE_BUSY`, or no free
-    /// pool connection.
-    pub(crate) fn is_transient(&self) -> bool {
+    /// pool connection. Repeat the whole transaction, not the one statement:
+    /// [`atomic_retry`](crate::sql::atomic_retry) does.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
         if self.is_deadlock() {
             return true;
         }

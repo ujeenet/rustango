@@ -90,8 +90,6 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
-use cookie::time::Duration as CookieDuration;
-use cookie::{Cookie, SameSite};
 use serde::Deserialize;
 use std::sync::Arc;
 use tera::{Context, Tera};
@@ -1577,19 +1575,10 @@ async fn logout(
         tracing::warn!(target: "rustango::tenancy::operator_console", error = %e, "logout revoke");
         return (StatusCode::INTERNAL_SERVER_ERROR, "logout failed").into_response();
     }
-    let clear = Cookie::build((COOKIE_NAME, ""))
-        .path("/")
-        .http_only(true)
-        .same_site(SameSite::Lax)
-        // Match the Secure attribute used when the cookie was set so the
-        // browser reliably clears it (audit H2).
-        .secure(crate::auth::signed_cookie::secure_cookies())
-        .max_age(CookieDuration::seconds(0))
-        .build();
     let mut resp = Redirect::to("/login").into_response();
     resp.headers_mut().append(
         header::SET_COOKIE,
-        HeaderValue::from_str(&clear.to_string()).expect("cookie is ascii"),
+        crate::auth::signed_cookie::console_cookie(COOKIE_NAME, "", "/", 0),
     );
     send_user_logged_out(UserLoggedOutContext {
         source: "operator",
@@ -1617,16 +1606,8 @@ fn new_session_cookie(state: &ConsoleState, id: i64, op: &auth::Operator) -> Hea
 /// The `Set-Cookie` for `payload`; the browser drops it at the idle deadline.
 fn session_cookie(secret: &SessionSecret, payload: &SessionPayload) -> HeaderValue {
     let left = payload.exp - chrono::Utc::now().timestamp();
-    let cookie = Cookie::build((COOKIE_NAME, session::encode(secret, payload)))
-        .path("/")
-        .http_only(true)
-        .same_site(SameSite::Lax)
-        // Audit H2 — Secure on the prod tier (HTTPS); off in dev so
-        // local plain-HTTP login still works.
-        .secure(crate::auth::signed_cookie::secure_cookies())
-        .max_age(CookieDuration::seconds(left.max(0)))
-        .build();
-    HeaderValue::from_str(&cookie.to_string()).expect("cookie is ascii")
+    let value = session::encode(secret, payload);
+    crate::auth::signed_cookie::console_cookie(COOKIE_NAME, &value, "/", left)
 }
 
 /// Whether `resp` already carries a console session `Set-Cookie`.
@@ -2415,6 +2396,7 @@ async fn org_edit_branding(
             op: crate::core::Op::Eq,
             value: crate::core::SqlValue::String(slug.clone()),
         }]),
+        table_lock_wait: None,
     };
     if let Err(e) = crate::sql::update_pool(&update_q, &state.registry).await {
         return redirect_with_error(

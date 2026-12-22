@@ -1056,6 +1056,7 @@ async fn write_if_unchanged(
             set("updated_at", SqlValue::DateTime(now)),
         ],
         where_clause: WhereExpr::and_predicates(filters),
+        table_lock_wait: None,
     };
     if crate::sql::update_pool(&query, registry).await? == 0 {
         return Err(DbServerError::Stale(row.name.clone()));
@@ -1144,6 +1145,7 @@ pub(crate) async fn reseal_password(registry: &Pool, row: &DbServer, apply: bool
                 value: SqlValue::String(old.to_owned()),
             },
         ]),
+        table_lock_wait: None,
     };
     match crate::sql::update_pool(&query, registry).await {
         Ok(0) => Resealed::Skipped,
@@ -1384,11 +1386,16 @@ mod tests {
         .unwrap();
         crate::testkit::migrate_framework(&pool).await.unwrap();
         let mut row = pg("db.internal");
-        row.admin_password = Some(sealed(&LoginPassword::new("first-pass").unwrap()).unwrap());
+        row.admin_password = Some(
+            sealed(&LoginPassword::new(crate::testkit::secrets::password("first")).unwrap())
+                .unwrap(),
+        );
         row.insert(&pool).await.unwrap();
         let stale = row.clone();
         let id = row.id.get().copied().unwrap();
-        let newer = sealed(&LoginPassword::new("second-pass").unwrap()).unwrap();
+        let newer =
+            sealed(&LoginPassword::new(crate::testkit::secrets::password("second")).unwrap())
+                .unwrap();
         DbServer::objects()
             .where_(DbServer::id.eq(id))
             .update()

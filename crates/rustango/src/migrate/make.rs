@@ -1734,6 +1734,7 @@ mod tests {
                 auto: true,
                 unique: false,
                 case_insensitive: false,
+                case_sensitive: false,
                 generated_as: None,
                 db_comment: None,
                 fk: None,

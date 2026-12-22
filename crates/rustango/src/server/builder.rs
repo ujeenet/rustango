@@ -72,6 +72,9 @@ pub struct Builder<DB: TenantDb> {
     /// [`Self::tenant_jobs`]: started after boot, stopped after the drain.
     #[cfg(feature = "jobs-postgres")]
     tenant_jobs: Option<crate::jobs::TenantJobs>,
+    /// `Cli::tenant_tasks`: started last, once the workers run.
+    #[cfg(feature = "manage")]
+    tenant_tasks: Option<TenantTasksFn>,
     /// `Cli::jobs` and `Cli::mailer`: started on the registry after boot.
     #[cfg(feature = "manage")]
     app_services: Option<crate::manage::app_services::AppServices>,
@@ -90,7 +93,7 @@ pub struct Builder<DB: TenantDb> {
     /// that "routes added after `layer` is called will not have the
     /// middleware added". So the entire tenant-admin surface and the
     /// whole operator console served with no access log and no request
-    /// span, on the multi-tenant path #1480 was opened about.
+    /// span, on the multi-tenant path.
     ///
     /// Separate from `access_log` on purpose: `[logging] access_log =
     /// false` turns off the log, not the trace context.
@@ -107,14 +110,14 @@ pub struct Builder<DB: TenantDb> {
     /// rather than a list is what keeps the two in step: a default of
     /// `default_redact_params()` would silently drop a configured list
     /// whenever `observability()` was called without this setter,
-    /// which is #1610 again with the access log *on*.
+    /// the same silent drop, now with the access log *on*.
     span_redact: Option<Vec<String>>,
     /// Applied to the outermost router, so the tenant login, tenant
-    /// admin and operator console carry them too (#1699).
+    /// admin and operator console carry them too.
     #[cfg(feature = "admin")]
     security_headers: Option<crate::middleware::security_headers::SecurityHeadersLayer>,
     /// Same reason: the Host allowlist and HTTPS redirect must see the
-    /// tenant and console routes too (#1700).
+    /// tenant and console routes too.
     #[cfg(feature = "admin")]
     allowed_hosts: Option<crate::middleware::host_validation::AllowedHostsLayer>,
     #[cfg(feature = "admin")]
@@ -126,10 +129,10 @@ pub struct Builder<DB: TenantDb> {
     #[cfg(feature = "_http_layers")]
     pub(crate) request_timeout: Option<crate::middleware::request_timeout::RequestTimeoutLayer>,
     /// Outermost, so the access log and every throttle see its
-    /// `TrustedRealIp` (#1745).
+    /// `TrustedRealIp`.
     #[cfg(feature = "_http_layers")]
     real_ip: Option<crate::middleware::real_ip::RealIpLayer>,
-    /// Opt-in `X-Org`-style fallback after the host resolvers (#1856).
+    /// Opt-in `X-Org`-style fallback after the host resolvers.
     header_resolver: Option<HeaderResolver>,
     /// Serves requests that resolve no tenant; `None` routes them as before.
     unresolved: Option<ApiRouter>,
@@ -216,6 +219,8 @@ impl<DB: TenantDb> Builder<DB> {
             #[cfg(feature = "jobs-postgres")]
             tenant_jobs: None,
             #[cfg(feature = "manage")]
+            tenant_tasks: None,
+            #[cfg(feature = "manage")]
             app_services: None,
             static_dirs: Vec::new(),
             observability: false,
@@ -286,7 +291,7 @@ impl<DB: TenantDb> Builder<DB> {
     }
 
     /// Send these security headers on every response, the tenant
-    /// login, tenant admin and operator console included (#1699).
+    /// login, tenant admin and operator console included.
     /// `Cli` calls this for you from `[security]`.
     #[cfg(feature = "admin")]
     #[must_use]
@@ -299,7 +304,7 @@ impl<DB: TenantDb> Builder<DB> {
     }
 
     /// Refuse requests whose `Host` is not allowed, on every route
-    /// (#1700). `Cli` calls this from `[security] allowed_hosts`.
+    ///. `Cli` calls this from `[security] allowed_hosts`.
     #[cfg(feature = "admin")]
     #[must_use]
     pub fn allowed_hosts(
@@ -310,7 +315,7 @@ impl<DB: TenantDb> Builder<DB> {
         self
     }
 
-    /// Redirect plain HTTP to HTTPS on every route (#1700). `Cli`
+    /// Redirect plain HTTP to HTTPS on every route. `Cli`
     /// calls this from `[security] secure_ssl_redirect`.
     #[cfg(feature = "admin")]
     #[must_use]
@@ -416,7 +421,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// that — the admin is merged in afterwards and the operator
     /// console is a sibling — which is how the multi-tenant path ended
     /// up with the two surfaces that most need attribution being the
-    /// two that had none (#1480).
+    /// two that had none.
     ///
     /// `Cli` calls this for you from `[logging]`. A hand-built server also
     /// needs `security_headers`, `allowed_hosts` and `ssl_redirect`.
@@ -446,7 +451,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// [`Self::observability`]'s access-log layer, and
     /// `default_redact_params()` when there is no layer — so a
     /// configured list reaches the span whether or not `[logging]
-    /// access_log` is on (#1610). `Cli` calls this for you.
+    /// access_log` is on. `Cli` calls this for you.
     ///
     /// Reach for it only when the span should redact something the
     /// access log does not.
@@ -466,7 +471,7 @@ impl<DB: TenantDb> Builder<DB> {
         self
     }
 
-    /// Let operators **create** tenants from the console (#1322):
+    /// Let operators **create** tenants from the console:
     /// `GET`/`POST /orgs/new`, the connection probe, and the
     /// provisioning run view + SSE stream.
     ///
@@ -580,13 +585,13 @@ impl<DB: TenantDb> Builder<DB> {
     /// Read access, mirroring [`TenantPools::pool_config`]. Useful for
     /// asserting that a [`Builder::tenant_pools`] call actually reached
     /// the pools — a setter that stores a value nothing reads is the
-    /// shape of #1456, so being able to check is worth the method.
+    /// shape of that bug, so being able to check is worth the method.
     #[must_use]
     pub fn pools(&self) -> &Arc<TenantPools<DB>> {
         &self.pools
     }
 
-    /// Size the per-tenant connection pools (#1456).
+    /// Size the per-tenant connection pools.
     ///
     /// `from_pool` builds `TenantPools` with
     /// [`TenantPoolsConfig::default`](crate::tenancy::TenantPoolsConfig),
@@ -621,13 +626,35 @@ impl<DB: TenantDb> Builder<DB> {
         self
     }
 
+    /// Run `hook` on each tenant after its migrations succeed, at boot and
+    /// when the console provisions or migrates a tenant. See
+    /// [`TenantPools::on_tenant_migrated`] for when it runs again.
+    #[must_use]
+    pub fn on_tenant_migrated<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::tenancy::TenantMigrated) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send + 'static,
+    {
+        self.pools = Arc::new(self.pools.fresh().on_tenant_migrated(hook));
+        self
+    }
+
+    /// [`Self::on_tenant_migrated`] for the `Cli`'s hooks.
+    #[cfg(feature = "manage")]
+    #[must_use]
+    pub(crate) fn migrated_hooks(mut self, hooks: &crate::tenancy::MigratedHooks) -> Self {
+        self.pools = Arc::new(self.pools.fresh().with_migrated_hooks(hooks));
+        self
+    }
+
     /// Open tenant `database_url` references with `resolver` instead of
     /// [`ChainSecretsResolver::standard`](crate::tenancy::ChainSecretsResolver::standard).
     #[must_use]
     pub fn secrets(mut self, resolver: impl crate::tenancy::SecretsResolver) -> Self {
         let config = self.pools.pool_config().clone();
-        let mut pools =
-            TenantPools::<DB>::with_secrets(self.registry.clone(), resolver).config(config);
+        let mut pools = TenantPools::<DB>::with_secrets(self.registry.clone(), resolver)
+            .config(config)
+            .with_migrated_hooks(self.pools.migrated_hooks());
         if self.pools.secrets().requires_sealed() {
             pools = pools.require_sealed_secrets();
         }
@@ -802,7 +829,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// Surfaces whatever the hook returns.
     ///
     /// The hook's error type is widened to `Box<dyn Error + Send +
-    /// Sync>` (PR #606) so seed closures can hold non-`Send` errors
+    /// Sync>` so seed closures can hold non-`Send` errors
     /// across `.await` boundaries without losing future-Send-ness.
     /// The return type stays the bare `Box<dyn Error>` shape that
     /// callers propagate through `?` chains; the boundary coercion
@@ -1213,10 +1240,10 @@ impl<DB: TenantDb> Builder<DB> {
         // `<sub>.<apex><handoff_url>?token=<...>`, and the tenant
         // admin redeems the token + sets a host-scoped cookie. No
         // cookie is set on the operator-console origin.
-        // #1322 — only when the deployment asked for it. See
+        // Only when the deployment asked for it. See
         // `with_tenant_provisioning` for why creating tenants is not
         // on by default.
-        // Runs are detached tasks; close the ones a stopped process left `running` (#1883).
+        // Runs are detached tasks; close the ones a stopped process left `running`.
         if self.provisioning_dir.is_some() {
             let registry = DB::into_pool(self.registry.clone());
             let after = self.stale_run_after;
@@ -1288,7 +1315,7 @@ impl<DB: TenantDb> Builder<DB> {
         .layer(Extension(link_apex));
         #[cfg(feature = "_http_layers")]
         let operator_admin = limits(operator_admin, self.body_limit, self.request_timeout);
-        // With an outer access log, it logs the console (#1788).
+        // With an outer access log, it logs the console.
         let operator_admin = if self.access_log.is_some() {
             operator_admin
         } else {
@@ -1387,7 +1414,7 @@ impl<DB: TenantDb> Builder<DB> {
             }
         }));
 
-        // Inside the security headers, so a panic's 500 carries them (#1541).
+        // Inside the security headers, so a panic's 500 carries them.
         let app = crate::panic_guard::catch_panics(app);
         // Outside the panic guard so its 500 is dressed; inside the CSP
         // nonce, so the page's inline style carries it.
@@ -1406,7 +1433,7 @@ impl<DB: TenantDb> Builder<DB> {
                 use crate::middleware::csp_nonce::{CspNonceLayer, CspNonceRouterExt as _};
                 use crate::middleware::security_headers::SecurityHeadersRouterExt as _;
                 // Outside the headers, so it fills their nonce placeholder;
-                // the bundled pages nonce their inline tags (#1703).
+                // the bundled pages nonce their inline tags.
                 app.security_headers(layer)
                     .csp_nonce(CspNonceLayer::default())
             }
@@ -1455,7 +1482,7 @@ impl<DB: TenantDb> Builder<DB> {
         // branches are behind the Host dispatch, so tenant app, tenant
         // admin, operator console and the health endpoints all carry
         // it. Anything layered on the api router before it reached this
-        // builder covered only the api router (#1480).
+        // builder covered only the api router.
         let app = if self.observability {
             // Resolved here rather than at each setter, so the order
             // `observability()` and `span_redact()` are called in
@@ -1530,6 +1557,14 @@ impl<DB: TenantDb> Builder<DB> {
         self
     }
 
+    /// [`Cli::tenant_tasks`](crate::manage::Cli::tenant_tasks).
+    #[cfg(feature = "manage")]
+    #[must_use]
+    pub(crate) fn tenant_tasks(mut self, start: TenantTasksFn) -> Self {
+        self.tenant_tasks = Some(start);
+        self
+    }
+
     /// The tenant job workers to start once the router is built.
     fn pending_jobs(&mut self) -> PendingJobs<DB> {
         PendingJobs {
@@ -1537,6 +1572,8 @@ impl<DB: TenantDb> Builder<DB> {
             jobs: self.tenant_jobs.take(),
             #[cfg(feature = "manage")]
             app: self.app_services.take(),
+            #[cfg(feature = "manage")]
+            tasks: self.tenant_tasks.take(),
             pools: Arc::clone(&self.pools),
         }
     }
@@ -1649,7 +1686,7 @@ impl<DB: TenantDb> Builder<DB> {
         })
     }
 
-    /// `run-workers`: no listener. Wait for the fleet when `wait` names the
+    /// `run-workers`: no listener but the probes, when `probe_addr` is set. Wait for the fleet when `wait` names the
     /// migrations dir, start the tenant workers and the app's queue, hold
     /// until a stop signal, then stop them.
     ///
@@ -1659,18 +1696,29 @@ impl<DB: TenantDb> Builder<DB> {
     pub(crate) fn run_workers(
         self,
         wait: Option<(std::path::PathBuf, crate::tenancy::migrate_v2::FleetOptions)>,
+        probe_addr: Option<String>,
     ) -> BoxFut<'static, Result<(), Box<dyn std::error::Error>>> {
-        Box::pin(self.run_workers_inner(wait))
+        Box::pin(self.run_workers_inner(wait, probe_addr))
     }
 
     #[cfg(feature = "manage")]
     async fn run_workers_inner(
         mut self,
         wait: Option<(std::path::PathBuf, crate::tenancy::migrate_v2::FleetOptions)>,
+        probe_addr: Option<String>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let on_signal = crate::server::shutdown::StopOnSignal::listen();
         let stop = on_signal.flag();
+        let probes = crate::manage::workers::Probes::bind(probe_addr.as_deref()).await?;
         crate::tenancy::boot_checks_read_only(self.pools.as_ref()).await?;
+        #[cfg(feature = "cache")]
+        {
+            let registry = self.pools.registry_pool();
+            crate::manage::workers::refuse_registry_cache(crate::cache::shared(), &registry)
+                .await?;
+        }
+        #[cfg(feature = "sse")]
+        crate::manage::workers::refuse_registry_events(&self.pools.registry_pool()).await?;
         if let Some((dir, fleet)) = wait {
             self.fleet = fleet;
             self.fleet.stop = Some(stop.clone());
@@ -1679,9 +1727,18 @@ impl<DB: TenantDb> Builder<DB> {
         if let Some((registry, _)) = self.migrator.take() {
             registry.close().await;
         }
+        let registry = self.pools.registry_pool();
         let jobs = self.pending_jobs();
         let served = jobs.start(Router::new()).await?.1;
-        crate::manage::workers::run_until_stopped(&stop, served.shutdown()).await;
+        let loops = served.pulses();
+        crate::manage::workers::run_until_stopped(
+            &stop,
+            probes,
+            registry,
+            loops,
+            served.shutdown(),
+        )
+        .await;
         Ok(())
     }
 
@@ -1727,12 +1784,24 @@ impl<DB: TenantDb> Builder<DB> {
     }
 }
 
+/// `Cli::tenant_tasks`'s hook.
+#[cfg(feature = "manage")]
+pub(crate) type TenantTasksFn = Box<
+    dyn FnOnce(
+            crate::tenancy::TenantPoolsHandle,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send>,
+        > + Send,
+>;
+
 /// [`Builder::tenant_jobs`] and the `Cli`'s queue before the server starts them.
 struct PendingJobs<DB: TenantDb> {
     #[cfg(feature = "jobs-postgres")]
     jobs: Option<crate::jobs::TenantJobs>,
     #[cfg(feature = "manage")]
     app: Option<crate::manage::app_services::AppServices>,
+    #[cfg(feature = "manage")]
+    tasks: Option<TenantTasksFn>,
     #[cfg_attr(
         not(any(feature = "jobs-postgres", feature = "manage")),
         allow(dead_code)
@@ -1767,6 +1836,16 @@ impl<DB: TenantDb> PendingJobs<DB> {
                 }
             }
         }
+        // Last: a task may dispatch to the workers at once.
+        #[cfg(feature = "manage")]
+        if let Some(start) = self.tasks {
+            let pools = crate::tenancy::TenantPoolsHandle::new(self.pools);
+            if let Err(e) = start(pools).await {
+                served.shutdown().await;
+                let e: Box<dyn std::error::Error> = e;
+                return Err(e);
+            }
+        }
         Ok((app, served))
     }
 }
@@ -1785,6 +1864,16 @@ struct ServedJobs {
 }
 
 impl ServedJobs {
+    /// The loops `/health` of `run-workers` follows.
+    #[cfg(feature = "manage")]
+    fn pulses(&self) -> Vec<crate::server::shutdown::Pulse> {
+        #[allow(unused_mut)]
+        let mut loops = Vec::new();
+        #[cfg(feature = "jobs-postgres")]
+        loops.extend(self.tenants.as_ref().map(crate::jobs::TenantWorkers::pulse));
+        loops
+    }
+
     async fn shutdown(self) {
         // The scheduler feeds the queues: it stops first, then the app's queue, then the tenants'.
         #[cfg(feature = "manage")]
@@ -2062,7 +2151,7 @@ fn limits(
     }
 }
 
-/// `PortResolver` reads this, never the client-sent URI port (#1856).
+/// `PortResolver` reads this, never the client-sent URI port.
 fn tag_listener_port(app: Router, listener: &tokio::net::TcpListener) -> std::io::Result<Router> {
     Ok(app.layer(Extension(ListenerPort(listener.local_addr()?.port()))))
 }
@@ -2111,6 +2200,11 @@ fn build_admin_routes(tenant_admin: &Router, routes: &crate::tenancy::RouteConfi
                     .get::<crate::middleware::real_ip::TrustedRealIp>()
                 {
                     ext.insert(*ip);
+                }
+                // For the custom admin views, as any other handler gets it.
+                #[cfg(feature = "jobs-postgres")]
+                if let Some(jobs) = parts.extensions.get::<crate::jobs::TenantJobs>() {
+                    ext.insert(jobs.clone());
                 }
                 svc.oneshot(fresh)
                     .await
@@ -2225,6 +2319,51 @@ pub(crate) mod resolver_tests {
         });
         org.insert(&pool).await.expect("insert org");
         (tmp, sq, url)
+    }
+
+    /// A tenant task gets the pools the server serves with, also when they
+    /// were configured after it was registered; its error stops the start.
+    #[cfg(feature = "manage")]
+    #[tokio::test]
+    async fn a_tenant_task_gets_the_servers_own_pools() {
+        let (_tmp, sq, url) = registry().await;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut b = Builder::<sqlx::Sqlite>::from_pool(sq.clone(), url.clone(), "localhost")
+            .tenant_tasks(Box::new(move |pools| {
+                Box::pin(async move {
+                    tx.send(pools).expect("the test waits");
+                    Ok(())
+                })
+            }))
+            .tenant_pools(crate::tenancy::TenantPoolsConfig::default());
+        let own = Arc::clone(b.pools());
+        let _router = b.pending_jobs().start(Router::new()).await.expect("start");
+        let pools = rx.await.expect("the task ran");
+        let typed = pools.typed::<sqlx::Sqlite>().expect("SQLite tenants");
+        assert!(Arc::ptr_eq(&own, &typed));
+        let slugs = pools.active_tenants().await.expect("tenants");
+        assert_eq!(slugs[0].slug, "acme");
+
+        let mut b = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
+            .tenant_tasks(Box::new(|_| Box::pin(async { Err("no broker".into()) })));
+        let e = b.pending_jobs().start(Router::new()).await.err();
+        assert_eq!(e.expect("refused").to_string(), "no broker");
+    }
+
+    /// Setters that rebuild the pools keep the migrated hooks, and the boot
+    /// fleet on a migrator's own registry pool has them too.
+    #[cfg(feature = "manage")]
+    #[tokio::test]
+    async fn the_migrated_hook_survives_later_setters() {
+        let (_tmp, sq, url) = registry().await;
+        let b = Builder::<sqlx::Sqlite>::from_pool(sq.clone(), url.clone(), "localhost")
+            .on_tenant_migrated(|_| async { Ok(()) })
+            .secrets(crate::tenancy::ChainSecretsResolver::standard())
+            .tenant_pools(crate::tenancy::TenantPoolsConfig::default())
+            .require_sealed_secrets()
+            .migrate_through(sq, url);
+        assert!(!b.pools().migrated_hooks().is_empty());
+        assert!(!b.migrator_pools().0.migrated_hooks().is_empty());
     }
 
     /// The slug the builder's chain picks for `X-Org: acme` on an unknown host.
@@ -2561,7 +2700,7 @@ pub(crate) mod resolver_tests {
         assert_eq!(res.expect("the response waited on the lookup").0, 200);
     }
 
-    /// #1856 — without `.header_resolver()` a client `X-Org` picks no tenant.
+    /// Without `.header_resolver()` a client `X-Org` picks no tenant.
     #[tokio::test]
     async fn x_org_is_ignored_unless_opted_in() {
         let _iso = crate::tenancy::isolated_resolver().await;
@@ -2698,7 +2837,7 @@ pub(crate) mod resolver_tests {
         assert!(body.contains("CSRF token missing or mismatched"), "{body}");
     }
 
-    /// #1856 — handlers see the port the listener accepted on.
+    /// Handlers see the port the listener accepted on.
     #[tokio::test]
     async fn served_router_carries_the_listener_port() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2875,7 +3014,7 @@ mod span_redact_tests {
     /// Defaulting the field to `default_redact_params()` instead made
     /// a hand-built `Builder` drop a configured name unless the caller
     /// also remembered the setter: redacted in the access-log event
-    /// and in clear text on the span, same request (#1610).
+    /// and in clear text on the span, same request.
     #[test]
     fn without_an_explicit_list_the_span_follows_the_access_log() {
         let got = resolve_span_redact(None, Some(&layer_with("invite_token")));
@@ -2955,6 +3094,8 @@ mod prefix_tests {
         )
         .await
         .expect("migrate-registry");
+        // Provisioned: a tenant pool never creates its file.
+        std::fs::File::create(tmp.path().join("t.db")).unwrap();
         let tenant_url = format!("sqlite://{}?mode=rwc", tmp.path().join("t.db").display());
         let mut org = crate::core::tenant::Org::new("pfx-acme");
         org.display_name = "Acme".into();

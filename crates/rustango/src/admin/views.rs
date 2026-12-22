@@ -142,7 +142,9 @@ async fn gfk_ct_map(
 /// Whether the Add link shows: the add permission and the `add` hook.
 /// The home tiles and the list page share it.
 fn may_add(state: &AppState, parts: &axum::http::request::Parts, table: &str) -> bool {
-    state.can_add(table) && crate::auth::object_permissions::is_allowed(table, "add", parts, None)
+    state.can_add(table)
+        && state.has_page(table, CREATE_SEGMENT)
+        && crate::auth::object_permissions::is_allowed(table, "add", parts, None)
 }
 
 pub(crate) async fn index(parts: axum::http::request::Parts, state: AppState) -> Html<String> {
@@ -528,10 +530,10 @@ pub(crate) async fn table_view(
                 .await?,
         )
     };
-    let total: i64 = row_total.map_or(0, super::row_total::RowTotal::shown);
+    let total: i64 = row_total.map_or(0, crate::sql::row_total::RowTotal::shown);
     // No exact total: "Page N" with prev/next from one extra row.
     let open_pager = row_total
-        .and_then(super::row_total::RowTotal::exact)
+        .and_then(crate::sql::row_total::RowTotal::exact)
         .is_none();
     let joins = build_fk_joins(&state, model, &parts);
     let order_by = list_order_by(model, &admin_cfg);
@@ -898,7 +900,7 @@ pub(crate) async fn table_view(
     // A `skip_count_for` table is too big for the facet and date-bucket scans too.
     let big_table = state.count_skipped_for_table(model.table);
     // Past the count cap no GROUP BY runs over the table.
-    let over_cap = matches!(row_total, Some(super::row_total::RowTotal::AtLeast(_)));
+    let over_cap = matches!(row_total, Some(crate::sql::row_total::RowTotal::AtLeast(_)));
     let facets_ctx: Vec<serde_json::Value> = if aggregates_withheld || big_table {
         Vec::new()
     } else {
@@ -2518,6 +2520,7 @@ pub(crate) async fn create_submit(
         returning: vec![pk_field.column],
         on_conflict: None,
         generated: vec![],
+        table_lock_wait: None,
     };
     // A database-assigned key is not known yet, so `pk` is empty then.
     let typed_pk = query
@@ -3115,6 +3118,7 @@ pub(crate) async fn update_submit(
             op: Op::Eq,
             value: pk_value.clone(),
         }),
+        table_lock_wait: None,
     };
     crate::orm::signals::admin::send_admin_pre_save(crate::orm::signals::admin::AdminSaveContext {
         table: model.table,

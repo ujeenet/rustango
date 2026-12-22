@@ -1805,9 +1805,20 @@ fn diff(
     let split_fills = !opts.no_split && backends.iter().any(|b| *b != Backend::Sqlite);
 
     for (name, e) in &new.externs {
-        if old.externs.get(name.as_str()).map(|x| x.normalised()) != Some(e.normalised()) {
-            externs.push(op("extern_table", serde_json::to_value(e).expect("extern")));
-            lines.push((0, format!("+ extern_table {name}")));
+        let known = old.externs.get(name.as_str()).map(|x| &**x);
+        if let Some(more) = e.since(known) {
+            let names: Vec<&str> = more.columns.iter().map(|c| c.name.as_str()).collect();
+            lines.push((
+                0,
+                match known {
+                    None => format!("+ extern_table {name}"),
+                    Some(_) => format!("+ extern_table {name} ({})", names.join(", ")),
+                },
+            ));
+            externs.push(op(
+                "extern_table",
+                serde_json::to_value(more).expect("extern"),
+            ));
         }
     }
 

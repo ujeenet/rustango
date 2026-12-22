@@ -74,6 +74,11 @@ pub(super) trait DecodeRow: sqlx::Row {
     fn plan_cell(&self, i: usize, declared: Option<FieldType>) -> Cell;
     /// Column `i` read as `cell`. NULL or a failed read gives `Null`.
     fn decode_cell(&self, i: usize, cell: Cell) -> SqlValue;
+    /// The type the table itself declares for column `i`, where
+    /// [`Self::plan_cell`] cannot see it.
+    fn own_type(&self, _i: usize) -> Option<FieldType> {
+        None
+    }
 }
 
 /// The names and decoders of a result set's first `width` columns, from
@@ -105,6 +110,15 @@ impl RowPlan {
                 (name, scaled(first.plan_cell(i, declared), scale))
             })
             .unzip();
+        Self { names, cells }
+    }
+
+    /// Every column, by the database's own types.
+    fn raw<R: DecodeRow>(first: &R) -> Self {
+        use sqlx::Column as _;
+        let cell = |i| first.plan_cell(i, first.own_type(i));
+        let columns = first.columns().iter().enumerate();
+        let (names, cells) = columns.map(|(i, c)| (c.name().to_owned(), cell(i))).unzip();
         Self { names, cells }
     }
 
@@ -169,6 +183,59 @@ impl<F: Fn() -> Vec<TypedCol>> RowReader<F> {
             #[cfg(feature = "sqlite")]
             RowRef::Sqlite(r) => self.plan(r, true).dict(r),
         }
+    }
+}
+
+/// Decodes the rows of a raw query, which has no model: the database's own
+/// types plan the cells, and a cell that does not read is an error, not NULL.
+#[derive(Default)]
+pub(super) struct RawReader {
+    plan: Option<RowPlan>,
+}
+
+impl RawReader {
+    /// The row's cells, in column order.
+    pub(super) fn list(&mut self, row: RowRef<'_>) -> Result<Vec<SqlValue>, sqlx::Error> {
+        match row {
+            #[cfg(feature = "postgres")]
+            RowRef::Postgres(r) => self.read(r),
+            #[cfg(feature = "mysql")]
+            RowRef::Mysql(r) => self.read(r),
+            #[cfg(feature = "sqlite")]
+            RowRef::Sqlite(r) => self.read(r),
+        }
+    }
+
+    /// The column names, once a row was read.
+    pub(super) fn into_names(self) -> Option<Vec<String>> {
+        self.plan.map(|p| p.names)
+    }
+
+    fn read<R: DecodeRow>(&mut self, row: &R) -> Result<Vec<SqlValue>, sqlx::Error>
+    where
+        usize: sqlx::ColumnIndex<R>,
+    {
+        let plan = self.plan.get_or_insert_with(|| RowPlan::raw(row));
+        let cells = plan.row(row).enumerate().map(|(i, v)| {
+            if v == SqlValue::Null && !super::row_to_json::cell_is_null(row, i) {
+                return Err(unreadable(row, i));
+            }
+            Ok(v)
+        });
+        cells.collect()
+    }
+}
+
+fn unreadable<R: sqlx::Row>(row: &R, i: usize) -> sqlx::Error {
+    use sqlx::Column as _;
+    let c = &row.columns()[i];
+    sqlx::Error::ColumnDecode {
+        index: format!("{:?}", c.name()),
+        source: format!(
+            "no Rust value for the database type {}; cast the column to text",
+            c.type_info()
+        )
+        .into(),
     }
 }
 
@@ -404,6 +471,17 @@ impl DecodeRow for sqlx::sqlite::SqliteRow {
             Some(FieldType::Date) => Cell::Date,
             Some(FieldType::Time) => Cell::Time,
             _ => Cell::Dynamic,
+        }
+    }
+
+    fn own_type(&self, i: usize) -> Option<FieldType> {
+        use sqlx::{Column as _, Row as _, TypeInfo as _};
+        match self.column(i).type_info().name() {
+            "BOOLEAN" => Some(FieldType::Bool),
+            "DATETIME" => Some(FieldType::DateTime),
+            "DATE" => Some(FieldType::Date),
+            "TIME" => Some(FieldType::Time),
+            _ => None,
         }
     }
 

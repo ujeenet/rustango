@@ -575,6 +575,50 @@ impl ExternTable {
         e.unique_sets.sort();
         e
     }
+
+    /// Adds the columns and unique sets of a later declaration of the same
+    /// table. One that contradicts this is refused, with the reason.
+    pub(crate) fn widen(&mut self, more: Self) -> Result<(), String> {
+        let t = &self.table;
+        if self.schema != more.schema || self.owner != more.owner {
+            return Err(format!(
+                "extern `{t}` is already declared with another schema or owner"
+            ));
+        }
+        for c in more.columns {
+            match self.columns.iter().find(|k| k.name == c.name) {
+                Some(k) if *k != c => {
+                    return Err(format!(
+                        "extern `{t}.{}` is already declared as `{}`{}",
+                        c.name,
+                        k.ty,
+                        if k.unique { ", unique" } else { ", not unique" },
+                    ))
+                }
+                Some(_) => {}
+                None => self.columns.push(c),
+            }
+        }
+        for u in more.unique_sets {
+            if !self.unique_sets.iter().any(|k| same_column_set(k, &u)) {
+                self.unique_sets.push(u);
+            }
+        }
+        Ok(())
+    }
+
+    /// What this declares and `old` does not, as the op `make` writes;
+    /// `None` when nothing is new.
+    pub(crate) fn since(&self, old: Option<&Self>) -> Option<Self> {
+        let Some(old) = old else {
+            return Some(self.clone());
+        };
+        let mut e = self.clone();
+        e.columns.retain(|c| !old.columns.contains(c));
+        e.unique_sets
+            .retain(|u| !old.unique_sets.iter().any(|k| same_column_set(k, u)));
+        (!e.columns.is_empty() || !e.unique_sets.is_empty()).then_some(e)
+    }
 }
 
 /// One target's schema.
@@ -850,6 +894,44 @@ mod tests {
         let mut memo = HashMemo::default();
         assert_eq!(back.hash(&mut memo), st.hash(&mut memo));
         assert!(text.contains("\"restrict\""), "{text}");
+    }
+
+    /// A second declaration adds columns; one that contradicts is refused.
+    #[test]
+    fn a_second_extern_declaration_only_adds() {
+        let ext = |cols: &[(&str, &str, bool)], owner| ExternTable {
+            table: "t".into(),
+            schema: None,
+            columns: cols
+                .iter()
+                .map(|(n, ty, unique)| ExternColumn {
+                    name: (*n).into(),
+                    ty: (*ty).into(),
+                    unique: *unique,
+                })
+                .collect(),
+            unique_sets: vec![],
+            owner,
+        };
+        let sys = ExternOwner::System;
+        let base = ext(&[("id", "i64", true)], sys);
+        let both = ext(&[("id", "i64", true), ("email", "string", true)], sys);
+        let mut e = base.clone();
+        e.widen(both.clone()).unwrap();
+        assert_eq!(e, both);
+        assert_eq!(
+            both.since(Some(&base)),
+            Some(ext(&[("email", "string", true)], sys))
+        );
+        assert_eq!(both.since(Some(&both)), None);
+        for bad in [
+            ext(&[("id", "i32", true)], sys),
+            ext(&[("id", "i64", false)], sys),
+            ext(&[("x", "i64", true)], ExternOwner::Unmanaged),
+        ] {
+            let why = base.clone().widen(bad).unwrap_err();
+            assert!(why.contains("already declared"), "{why}");
+        }
     }
 
     /// Extern tables hash by their normal form too.

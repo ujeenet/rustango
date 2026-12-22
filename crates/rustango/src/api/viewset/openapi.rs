@@ -1,5 +1,5 @@
-//! ViewSet → OpenAPI: auto-generate path items for the 5 standard CRUD
-//! routes a [`ViewSet`] mounts.
+//! ViewSet → OpenAPI: auto-generate path items for the routes a [`ViewSet`]
+//! mounts: CRUD, bulk delete and its extra actions.
 //!
 //! ## Quick start
 //!
@@ -72,7 +72,7 @@ fn body_too_large() -> Response {
 
 /// `run_list` refuses an unknown lookup, a bad value, an oversized IN list or a bad cursor.
 fn bad_list_criteria() -> Response {
-    Response::new("bad filter lookup or value, IN list too long, or invalid cursor")
+    Response::new("bad filter lookup or value, IN list too long, invalid cursor, or too many rows")
 }
 
 /// Which write a request schema describes.
@@ -91,6 +91,9 @@ impl ViewSet {
     /// the item (`/{prefix}/{pk}`) routes. Skips create/update/destroy when
     /// `read_only()` was called, and any action left out by `without()`.
     ///
+    /// With a [`Self::list_serializer`] of its own, list rows reference
+    /// `<item_schema_ref>List`; [`Self::openapi_schemas`] gives both schemas.
+    ///
     /// `item_schema_ref` is the name of the schema you registered in the
     /// spec's `components.schemas` (typically the model name, e.g. `"Post"`).
     /// Responses reference it. Request bodies are inlined from the
@@ -103,11 +106,139 @@ impl ViewSet {
         let collection_path = prefix.clone();
         let item_path = format!("{prefix}/{{{}}}", self.pk_param_name());
         let tag = item_schema_ref.to_owned();
+        let mut paths = if self.item.is_singleton() {
+            vec![(
+                collection_path.clone(),
+                self.item_path_item(&tag, item_schema_ref),
+            )]
+        } else {
+            let collection = self.collection_path_item(&tag, item_schema_ref);
+            let item = self.item_path_item(&tag, item_schema_ref);
+            vec![
+                (collection_path.clone(), collection),
+                (item_path.clone(), item),
+            ]
+        };
+        paths.extend(self.action_path_items(&collection_path, &item_path, &tag));
+        if let Some(parent) = self.parent_param(&prefix) {
+            for (_, item) in &mut paths {
+                *item = std::mem::take(item).parameter(parent.clone());
+                self.document_parent_check(item);
+            }
+        }
+        paths
+    }
 
-        let collection = self.collection_path_item(&tag, item_schema_ref);
-        let item = self.item_path_item(&tag, item_schema_ref);
+    /// One path item per action path, its methods documented as `enter` gates them.
+    fn action_path_items(
+        &self,
+        collection: &str,
+        item: &str,
+        tag: &str,
+    ) -> Vec<(String, PathItem)> {
+        let mut out: Vec<(String, PathItem)> = Vec::new();
+        for a in &self.actions {
+            let path = a.path(self, collection, item);
+            let r = &a.route;
+            // An id is unique in the document: a name on several methods adds them.
+            let shared = self
+                .actions
+                .iter()
+                .filter(|b| b.route.name == r.name)
+                .count()
+                > 1;
+            let method = match shared {
+                true => format!("{}_", r.method.as_str().to_ascii_lowercase()),
+                false => String::new(),
+            };
+            let mut op = Operation::new()
+                .summary(format!("{} {tag}", r.name))
+                .operation_id(format!("{method}{}_{}", snake(&r.name), snake(tag)))
+                .tag(tag)
+                .response("400", malformed_body());
+            op = match r.response {
+                Some(schema) => op.response("200", Response::new("done").json_content(schema())),
+                None => op.response("200", Response::new("done")),
+            };
+            if let Some(schema) = r.request {
+                op = op.request_body(RequestBody::json(schema()));
+            }
+            let detail = a.kind == super::actions::Kind::Detail;
+            if detail {
+                op = op.response("404", Response::new("not found"));
+            }
+            let (need, base) = a.needs(self);
+            let need = if need.is_empty() {
+                base.unwrap_or(need)
+            } else {
+                need
+            };
+            let op = self.gated(op, need, &a.label());
+            let at = match out.iter().position(|(p, _)| *p == path) {
+                Some(i) => i,
+                None => {
+                    let mut p = PathItem::new();
+                    if detail && !self.item.is_singleton() {
+                        p = p.parameter(self.pk_path_param());
+                    }
+                    out.push((path, p));
+                    out.len() - 1
+                }
+            };
+            let p = std::mem::take(&mut out[at].1);
+            out[at].1 = match r.method.as_str() {
+                "GET" => p.get(op),
+                "POST" => p.post(op),
+                "PUT" => p.put(op),
+                "PATCH" => p.patch(op),
+                _ => p.delete(op),
+            };
+        }
+        out
+    }
 
-        vec![(collection_path, collection), (item_path, item)]
+    /// The name and schema of each shape the serializers render, to register
+    /// with `OpenApiSpec::add_schema` beside [`Self::openapi_paths`]. One
+    /// entry when the list and the detail share a serializer; none for a
+    /// hand-written one, whose shape only you know.
+    ///
+    /// ```no_run
+    /// # use rustango::api::openapi::OpenApiSpec;
+    /// # use rustango::api::viewset::ViewSet;
+    /// # use rustango::core::Model as _;
+    /// # #[derive(rustango::Model)] #[rustango(table = "post")]
+    /// # pub struct Post { #[rustango(primary_key)] pub id: rustango::sql::Auto<i64> }
+    /// # fn main() {
+    /// # let posts_vs = ViewSet::for_model(Post::SCHEMA, &["id"]);
+    /// let mut spec = OpenApiSpec::new("Blog API", "1.0");
+    /// for (name, schema) in posts_vs.openapi_schemas("Post") {
+    ///     spec = spec.add_schema(name, schema); // "Post", then "PostList"
+    /// }
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn openapi_schemas(&self, item_schema_ref: &str) -> Vec<(String, Schema)> {
+        let list_ref = self.list_ref(item_schema_ref);
+        let item = self.serializers.retrieve().and_then(|b| b.shape());
+        let list = self
+            .serializers
+            .list()
+            .filter(|_| list_ref != item_schema_ref)
+            .and_then(|b| b.shape());
+        item.map(|s| (item_schema_ref.to_owned(), s))
+            .into_iter()
+            .chain(list.map(|s| (list_ref, s)))
+            .collect()
+    }
+
+    /// The schema name of a list row: its own when a list renders differently.
+    fn list_ref(&self, item_ref: &str) -> String {
+        let name = |b: Option<&super::Bridged>| b.map(|b| b.type_name());
+        if name(self.serializers.list()) == name(self.serializers.retrieve()) {
+            item_ref.to_owned()
+        } else {
+            format!("{item_ref}List")
+        }
     }
 
     fn collection_path_item(&self, tag: &str, item_ref: &str) -> PathItem {
@@ -173,6 +304,43 @@ impl ViewSet {
             p = p.post(self.gated(create_op, self.perms.create_need(), "create"));
         }
 
+        // -------- bulk delete (DELETE)
+        if self.bulk_destroys() {
+            let key = self.key_field().map_or("id", |f| f.name);
+            let max = self.bulk_destroy.unwrap_or_default();
+            let keys = Schema::array_of(Schema::string());
+            let skipped = Schema::object()
+                .property("deleted", keys.clone())
+                .property("missing", keys)
+                .required(["deleted", "missing"]);
+            let op = Operation::new()
+                .summary(format!("Delete many {tag}"))
+                .description(format!(
+                    "Up to {max} keys in `{key}__in=a,b`, or as a JSON array body. All rows \
+                     or none: a missing or hidden key is a 404 unless the app skips it."
+                ))
+                .operation_id(format!("bulk_destroy_{}", snake(tag)))
+                .tag(tag)
+                .parameter(Parameter::query(format!("{key}__in"), Schema::string()))
+                .response("204", Response::new("all deleted"))
+                .response(
+                    "200",
+                    Response::new("the rows found deleted; the missing keys skipped")
+                        .json_content(self.enveloped(skipped)),
+                )
+                .response(
+                    "400",
+                    Response::new("no keys, too many, or another parameter"),
+                )
+                .response("404", Response::new("a key names no row you reach"))
+                .response("409", Response::new("still referenced by other rows"))
+                .response(
+                    "413",
+                    Response::new("more keys than the destroy throttle allows"),
+                );
+            p = p.delete(self.gated(op, self.perms.destroy_need(), "destroy"));
+        }
+
         // -------- query (QUERY, RFC 10008)
         //
         // Gated exactly as the route is (`viewset/mod.rs` mounts
@@ -235,7 +403,10 @@ impl ViewSet {
     }
 
     fn item_path_item(&self, tag: &str, item_ref: &str) -> PathItem {
-        let mut p = PathItem::new().parameter(self.pk_path_param());
+        let mut p = PathItem::new();
+        if !self.item.is_singleton() {
+            p = p.parameter(self.pk_path_param());
+        }
 
         // -------- retrieve (GET)
         let mut retrieve_op = Operation::new()
@@ -244,7 +415,7 @@ impl ViewSet {
             .tag(tag)
             .response(
                 "200",
-                Response::new("found").json_content(Schema::ref_(item_ref)),
+                Response::new("found").json_content(self.enveloped(Schema::ref_(item_ref))),
             )
             .response("404", Response::new("not found"));
         if self.pk_can_be_malformed() {
@@ -259,7 +430,7 @@ impl ViewSet {
         };
 
         if self.mounts(WriteAction::Update) {
-            let update_op = Operation::new()
+            let mut update_op = Operation::new()
                 .summary(format!("Replace {tag}"))
                 .operation_id(format!("update_{}", snake(tag)))
                 .tag(tag)
@@ -275,6 +446,11 @@ impl ViewSet {
                 .response("413", body_too_large())
                 .response("415", unsupported_body())
                 .response("422", validation_failed());
+            if self.item.upserts() {
+                let created = Response::new("created at this URL; needs the create codename")
+                    .json_content(self.written_row_schema(item_ref));
+                update_op = update_op.response("201", created);
+            }
             p = p.put(self.gated(update_op, self.perms.update_need(), "update"));
 
             let patch_op = Operation::new()
@@ -315,7 +491,7 @@ impl ViewSet {
 
     /// What `enter()` answers before the handler: 401/403 from the
     /// action's codenames, 429 from its throttle.
-    fn gated(
+    pub(super) fn gated(
         &self,
         mut op: Operation,
         need: crate::auth::access::Need<'_>,
@@ -329,7 +505,7 @@ impl ViewSet {
             }
             op = op.response("403", Response::new("permission denied"));
         }
-        if self.throttle.for_action(action).is_some() {
+        if self.throttle_rule(action).is_some() {
             op = op.response(
                 "429",
                 Response::new("throttled; retry after `Retry-After` seconds")
@@ -348,22 +524,20 @@ impl ViewSet {
             .primary_key()
             .filter(|_| !self.perms.retrieve_need().is_empty())
         else {
-            return item;
+            return self.enveloped(item);
         };
         let key_only = Schema::object()
             .property(pk.name, field_type_to_schema(pk.ty))
             .required([pk.name]);
-        Schema {
+        self.enveloped(Schema {
             any_of: vec![item, key_only],
             ..Schema::default()
-        }
+        })
     }
 
     /// `parse_pk_string` takes any text for a `String` key.
     fn pk_can_be_malformed(&self) -> bool {
-        self.schema
-            .primary_key()
-            .is_some_and(|f| f.ty != FieldType::String)
+        !self.item.is_singleton() && self.key_field().is_some_and(|f| f.ty != FieldType::String)
     }
 
     /// The body a write accepts, from the same field set the handlers
@@ -375,11 +549,11 @@ impl ViewSet {
         };
         let mut s = Schema::object();
         let mut required = Vec::new();
-        for f in self.body_fields() {
+        for f in self.body_fields(kind) {
             if !f.accepts_input(kind) {
                 continue;
             }
-            let key = self.body_key(f.name);
+            let key = self.body_key(f.name, kind);
             let prop = field_to_schema(f);
             s = s.property(key, if f.nullable { prop.nullable() } else { prop });
             let defaulted = body == Body::Create && absent_takes_default(f, Encoding::Json);
@@ -387,13 +561,22 @@ impl ViewSet {
                 required.push(key);
             }
         }
+        // Never required: a body without the key changes no link.
+        let bridge = self.serializers.write(kind);
+        for link in bridge.map_or(&[][..], |b| b.link_fields()) {
+            s = s.property(link.key, Schema::array_of(field_type_to_schema(link.ty)));
+        }
         s.required(required)
     }
 
     fn pk_path_param(&self) -> Parameter {
-        let pk_field = self.schema.primary_key();
+        let pk_field = self.key_field();
         let schema = pk_field.map_or_else(Schema::integer, |f| field_type_to_schema(f.ty));
         let name = pk_field.map_or("pk", |f| f.name);
+        if self.item.lookup().is_some() {
+            return Parameter::path(self.pk_param_name(), schema)
+                .description(format!("Lookup field ({name})"));
+        }
         // The parameter must be spelled the same as the route capture, which
         // `ViewSet::pk_param` can rename (#1194) — otherwise the generated
         // spec documents a path variable the server never binds.
@@ -402,16 +585,18 @@ impl ViewSet {
 
     fn list_query_params(&self) -> Vec<Parameter> {
         let mut out = Vec::new();
+        let unpaged = self.unpaged.is_some();
         // `run_list` clamps to `max_page_size` rather than refusing, so no `maximum`.
         let cap = self.max_page_size;
         let default = self.default_page_size.clamp(1, cap);
         let page_size = || {
-            Parameter::query("page_size", Schema::int32()).description(format!(
+            Parameter::query(self.page_size_param.as_str(), Schema::int32()).description(format!(
                 "Items per page (default {default}; values above {cap} are clamped to {cap})"
             ))
         };
         // Pagination params
         match self.pagination {
+            _ if unpaged => {}
             PaginationStyle::PageNumber => {
                 out.push(
                     Parameter::query("page", Schema::int32()).description("1-based page number"),
@@ -489,6 +674,7 @@ impl ViewSet {
     /// offset, a `view` hook's scan cap, or a NUL in `search`.
     fn list_can_refuse(&self) -> bool {
         !self.filter_fields.is_empty()
+            || self.unpaged.is_some()
             || matches!(self.pagination, PaginationStyle::Cursor { .. })
             || self.max_offset > 0
             || !self.search_fields.is_empty()
@@ -505,8 +691,16 @@ impl ViewSet {
     }
 
     fn list_response_schema(&self, item_ref: &str) -> Schema {
-        let items = Schema::array_of(Schema::ref_(item_ref));
-        match self.pagination {
+        let items = Schema::array_of(Schema::ref_(&self.list_ref(item_ref)));
+        if self.unpaged.is_some() {
+            return self.enveloped(
+                Schema::object()
+                    .property("count", Schema::integer())
+                    .property("results", items)
+                    .required(["count", "results"]),
+            );
+        }
+        self.enveloped(match self.pagination {
             PaginationStyle::PageNumber => Schema::object()
                 .property("count", self.total_schema(Schema::integer()))
                 .property("page", Schema::int32())
@@ -525,6 +719,14 @@ impl ViewSet {
                 .property("offset", Schema::int32())
                 .property("results", items)
                 .required(["count", "limit", "offset", "results"]),
+        })
+    }
+
+    /// What [`ViewSet::success`] makes of a body with schema `body`.
+    fn enveloped(&self, body: Schema) -> Schema {
+        match &self.envelope {
+            Some(envelope) => envelope.schema(body),
+            None => body,
         }
     }
 }
@@ -534,7 +736,7 @@ fn field_to_schema(f: &crate::core::FieldSchema) -> Schema {
     field_type_to_schema(f.ty).field_limits(Some(f), None, None, None, None)
 }
 
-fn field_type_to_schema(t: FieldType) -> Schema {
+pub(super) fn field_type_to_schema(t: FieldType) -> Schema {
     match t {
         FieldType::I16 => {
             // JSON Schema has no `int16`. Render as `int32` and clamp
@@ -618,6 +820,8 @@ fn snake(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
     use crate::core::{FieldSchema, FieldType, ModelSchema};
 
@@ -1408,6 +1612,60 @@ mod tests {
                 desc.contains("250") && !desc.contains("1000"),
                 "{name}: {desc}"
             );
+        }
+    }
+
+    #[test]
+    fn the_page_size_param_is_documented_under_its_name() {
+        for vs in [vs(), vs().cursor_pagination("id")] {
+            let op = list_op(&vs.page_size_param("per_page"));
+            assert!(param(&op, "per_page").is_some(), "{op}");
+            assert!(param(&op, "page_size").is_none(), "{op}");
+        }
+    }
+
+    /// Every success body, and no error, is described inside the envelope.
+    #[test]
+    fn the_envelope_is_in_every_success_schema() {
+        use crate::api::viewset::Envelope;
+        let envelope = Envelope::new("data")
+            .field("status", "success")
+            .field("v", 2);
+        let spec = |vs: &ViewSet| {
+            let paths = vs.openapi_paths("/api/posts", "Post");
+            paths
+                .into_iter()
+                .map(|(p, item)| (p, serde_json::to_value(item).unwrap()))
+                .collect::<HashMap<_, _>>()
+        };
+        let body = |spec: &HashMap<String, serde_json::Value>, path: &str, op: &str, code: &str| {
+            spec[path][op]["responses"][code]["content"]["application/json"]["schema"].clone()
+        };
+        let (bare, wrapped) = (spec(&vs()), spec(&vs().envelope(envelope)));
+        let item = "/api/posts/{pk}";
+        for (path, op, code) in [
+            ("/api/posts", "get", "200"),
+            ("/api/posts", "post", "201"),
+            (item, "get", "200"),
+            (item, "put", "200"),
+            (item, "patch", "200"),
+        ] {
+            let got = body(&wrapped, path, op, code);
+            let inner = body(&bare, path, op, code);
+            assert!(inner.is_object(), "{op} {path}");
+            assert_eq!(got["properties"]["data"], inner, "{op} {path}");
+            assert_eq!(
+                got["properties"]["status"],
+                serde_json::json!({"type": "string", "enum": ["success"]})
+            );
+            assert_eq!(
+                got["properties"]["v"],
+                serde_json::json!({"type": "integer", "enum": [2]})
+            );
+            assert_eq!(got["required"].as_array().unwrap().len(), 3);
+            for (c, r) in wrapped[path][op]["responses"].as_object().unwrap() {
+                assert!(c.as_str() == code || r["content"].is_null(), "{op} {c}");
+            }
         }
     }
 

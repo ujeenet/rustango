@@ -42,15 +42,31 @@ pub use crate::panic_guard::catch_panics;
 pub use app::AppBuilder;
 #[cfg(all(test, feature = "tenancy", feature = "sqlite", feature = "manage"))]
 pub(crate) use builder::resolver_tests;
-#[cfg(all(feature = "tenancy", feature = "manage"))]
-pub(crate) use builder::FleetBoot;
 #[cfg(feature = "tenancy")]
 pub use builder::{ApiRouter, Builder};
+#[cfg(all(feature = "tenancy", feature = "manage"))]
+pub(crate) use builder::{FleetBoot, TenantTasksFn};
 
 /// Graceful-shutdown signal handling — SIGINT **and** SIGTERM in one place,
 /// so no serve path handles only half of them. See
 /// [`shutdown::shutdown_signal`].
 pub mod shutdown;
+
+/// Bind `addr`; a failure names the knob the address came from.
+#[cfg(feature = "_axum")]
+pub(crate) async fn bind(
+    addr: &str,
+    from: shutdown::AddrFrom,
+) -> Result<(tokio::net::TcpListener, std::net::SocketAddr), shutdown::BindError> {
+    let fail = |source| shutdown::BindError {
+        addr: addr.to_owned(),
+        from,
+        source,
+    };
+    let listener = tokio::net::TcpListener::bind(addr).await.map_err(fail)?;
+    let bound = listener.local_addr().map_err(fail)?;
+    Ok((listener, bound))
+}
 
 /// Bind `addr` and log where the server listens: every serve path binds
 /// here, so none starts silently. `apex` adds the operator console URL.
@@ -64,13 +80,7 @@ pub(crate) async fn bind_announced(
     apex: Option<&str>,
     from: shutdown::AddrFrom,
 ) -> Result<tokio::net::TcpListener, shutdown::BindError> {
-    let fail = |source| shutdown::BindError {
-        addr: addr.to_owned(),
-        from,
-        source,
-    };
-    let listener = tokio::net::TcpListener::bind(addr).await.map_err(fail)?;
-    let bound = listener.local_addr().map_err(fail)?;
+    let (listener, bound) = bind(addr, from).await?;
     match apex {
         Some(apex) => tracing::info!(
             target: "rustango::server",

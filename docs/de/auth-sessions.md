@@ -134,6 +134,8 @@ store.revoke(user_id, &key).await?;                 // one device
 store.revoke_all(user_id, session.id().as_deref()).await?; // all but this one
 ```
 
+Der Eigentümer ist ein `SessionOwner`: eine `UserId` oder ein beliebiger Schlüssel Ihrer App, etwa `"op:1"` für einen Operator (`SessionOwner::from("op:1")`). Er wird als Text gespeichert, daher teilen sich `UserId::new(1)` und `"op:1"` nie Sitzungen; `session.user()?.user_id()` liest einen Nutzer zurück.
+
 Der Besitzer ist eine `UserId` oder ein beliebiger Schlüssel der App, etwa
 `"op:1"` für einen Operator. Er wird als Text gespeichert, daher teilen sich
 `UserId::new(1)` und `"op:1"` nie Sessions; `session.user()?.user_id()` liest

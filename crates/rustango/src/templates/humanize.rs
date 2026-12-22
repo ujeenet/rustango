@@ -824,7 +824,7 @@ pub fn naturaltime(now: DateTime<Utc>, then: DateTime<Utc>) -> String {
 /// Months count as 30 days and years as 365. The cut-off points are
 /// the same as [`naturaltime`].
 ///
-/// ```ignore
+/// ```
 /// use chrono::{Duration, TimeZone, Utc};
 /// use rustango::templates::humanize::naturaltime_short;
 ///
@@ -1002,7 +1002,7 @@ fn duration_from_value(value: &Value) -> Option<chrono::Duration> {
 /// Use it for a length of time on its own, such as elapsed work or
 /// a task's runtime. For a time relative to now, use `timesince`.
 ///
-/// ```ignore
+/// ```
 /// use chrono::Duration;
 /// use rustango::templates::humanize::format_duration_long;
 ///
@@ -1042,7 +1042,7 @@ pub fn format_duration_long(d: chrono::Duration) -> String {
 /// gets a leading minus sign. Use it where the long form is too
 /// wide, such as a dashboard or a table cell.
 ///
-/// ```ignore
+/// ```
 /// use chrono::Duration;
 /// use rustango::templates::humanize::format_duration_short;
 ///

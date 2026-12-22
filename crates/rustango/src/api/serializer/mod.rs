@@ -137,6 +137,21 @@
 //! associated method. The generated `validate(&self)` collects every
 //! field's result into one `FormErrors`.
 
+mod guards;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+mod request;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+mod validate_in;
+
+/// For the derive: what a `validate_in` check ends with.
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+#[doc(hidden)]
+pub use crate::api::viewset::HookError;
+#[doc(hidden)]
+pub use guards::FieldGuards;
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+pub use validate_in::ValidateCtx;
+
 use serde_json::Value;
 
 /// A relation field read by `#[serializer(nested)]` and `slug`. A nullable
@@ -214,14 +229,27 @@ where
     <R::Target as crate::core::Model>::SCHEMA.table
 }
 
-/// Who a serializer renders for: the caller and the codenames they hold.
-/// A ViewSet builds one per request; [`Self::anonymous`] holds nothing.
-#[derive(Clone, Debug, Default)]
+/// Who a serializer renders for: the caller, the codenames they hold and
+/// the request they sent. A ViewSet builds one per request;
+/// [`Self::anonymous`] holds nothing.
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct SerializerContext {
     user_id: Option<crate::core::UserId>,
     superuser: bool,
     codenames: Vec<String>,
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    request: Option<std::sync::Arc<request::RequestView>>,
+}
+
+/// The user and the superuser flag only: a request holds secrets.
+impl std::fmt::Debug for SerializerContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SerializerContext")
+            .field("user_id", &self.user_id)
+            .field("superuser", &self.superuser)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SerializerContext {
@@ -242,6 +270,7 @@ impl SerializerContext {
             user_id: Some(user_id),
             superuser: is_superuser,
             codenames: codenames.into_iter().map(Into::into).collect(),
+            ..Self::default()
         }
     }
 
@@ -426,6 +455,26 @@ impl<'a, S: ModelSerializer> PrefetchBatch<'a, S> {
     }
 }
 
+/// The work [`ModelSerializer::computed_batch`] returns.
+#[doc(hidden)]
+pub type ComputedBatch<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<(), crate::sql::ExecError>> + Send + 'a>,
+>;
+
+/// A `computed_batch` function's answer as `pk text → value`, so each row
+/// finds its own by its key.
+#[doc(hidden)]
+pub fn computed_by_key<K, T>(
+    map: std::collections::HashMap<K, T>,
+) -> std::collections::HashMap<String, T>
+where
+    K: Into<crate::core::SqlValue>,
+{
+    map.into_iter()
+        .map(|(k, v)| (k.into().to_display_string(), v))
+        .collect()
+}
+
 /// The serializer trait. `#[derive(Serializer)]` implements it.
 ///
 /// The macro writes `from_model` and `writable_fields` for you. The
@@ -489,6 +538,38 @@ pub trait ModelSerializer: serde::Serialize + Sized {
         &[]
     }
 
+    /// The model fields whose FK a field reads, or `None` when a `method`
+    /// may read any: which `select_related` joins a ViewSet can leave out.
+    #[doc(hidden)]
+    fn joined_fields() -> Option<&'static [&'static str]> {
+        None
+    }
+
+    /// Add each field's column and codename to `out`. The macro writes this;
+    /// the default knows the plain fields only.
+    #[doc(hidden)]
+    fn field_guards(out: &mut FieldGuards) {
+        for column in Self::readable_source_fields() {
+            out.field(column, None, (true, false));
+        }
+        let locked = Self::write_perms();
+        for (name, column) in Self::writable_fields()
+            .iter()
+            .zip(Self::writable_source_fields())
+        {
+            let perm = locked.iter().find(|(n, _)| n == name).map(|(_, p)| *p);
+            out.field(column, perm, (false, true));
+        }
+    }
+
+    /// The JSON shape [`Self::to_value`] gives, for an OpenAPI document. The
+    /// macro writes this.
+    #[cfg(feature = "openapi")]
+    #[doc(hidden)]
+    fn shape() -> Option<crate::api::openapi::Schema> {
+        None
+    }
+
     /// Fill the `many` field over `relation` from one query. The macro
     /// writes this; `None` for a relation no `many` field renders.
     #[doc(hidden)]
@@ -497,6 +578,45 @@ pub trait ModelSerializer: serde::Serialize + Sized {
         Self: 'a,
     {
         let _ = (relation, batch);
+        None
+    }
+
+    /// The `many(writable)` fields. The macro writes this.
+    #[doc(hidden)]
+    fn link_fields() -> &'static [crate::sql::m2m::LinkField] {
+        &[]
+    }
+
+    /// The key a `many(writable)` relation links `model` by.
+    #[doc(hidden)]
+    fn link_owner(model: &Self::Model) -> crate::core::SqlValue {
+        let _ = model;
+        crate::core::SqlValue::Null
+    }
+
+    /// Set the `many(writable)` field a body calls `key`.
+    #[doc(hidden)]
+    fn fill_link(&mut self, key: &str, keys: Vec<Value>) -> Result<(), serde_json::Error> {
+        let _ = (key, keys);
+        Ok(())
+    }
+
+    /// Whether a field is `computed_batch`. The macro writes this.
+    #[doc(hidden)]
+    fn has_computed_batch() -> bool {
+        false
+    }
+
+    /// Fill the `computed_batch` fields of `out`, one call per field for the
+    /// whole batch. The macro writes this; `None` when there is none.
+    #[doc(hidden)]
+    fn computed_batch<'a>(
+        models: &'a [Self::Model],
+        out: &'a mut [Self],
+        ctx: &'a SerializerContext,
+        pool: &'a crate::sql::Pool,
+    ) -> Option<ComputedBatch<'a>> {
+        let _ = (models, out, ctx, pool);
         None
     }
 
@@ -579,6 +699,37 @@ pub trait ModelSerializer: serde::Serialize + Sized {
     fn validate_patch(stored: &Self::Model, body: &Value) -> Result<(), crate::forms::FormErrors> {
         let _ = stored;
         Self::from_writable_json(body)?.validate()
+    }
+
+    /// Whether the serializer has a container `validate_in` check.
+    #[doc(hidden)]
+    const CHECKS_IN_TX: bool = false;
+
+    /// The `stored` row with the keys of `body` over it, as a PATCH saves it.
+    ///
+    /// # Errors
+    /// A `FormErrors` naming every field that failed to parse.
+    #[doc(hidden)]
+    fn merged_with(stored: &Self::Model, body: &Value) -> Result<Self, crate::forms::FormErrors> {
+        let _ = stored;
+        Self::from_writable_json(body)
+    }
+
+    /// Run the `validate_in` check in the write's transaction.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    #[doc(hidden)]
+    fn check_in_tx<'a>(
+        &'a self,
+        ctx: &'a mut ValidateCtx<'_>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<(), crate::api::viewset::HookError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        let _ = ctx;
+        Box::pin(async { Ok(()) })
     }
 
     /// Run the serializer's validators. The macro overrides this when
@@ -720,7 +871,7 @@ pub async fn check_unique_together<E: crate::sql::ReusableExecutor>(
 /// themselves. Anything else falls back to its debug form, which is
 /// rare: almost every key is an integer, a UUID or a string.
 ///
-/// ```ignore
+/// ```
 /// use rustango::core::SqlValue;
 /// let url = rustango::api::serializer::hyperlink_url("/api/posts/{pk}", &SqlValue::I64(42));
 /// assert_eq!(url, "/api/posts/42");

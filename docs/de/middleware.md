@@ -426,6 +426,23 @@ Verwende lokal `dev()` — HSTS würde deinen Browser sonst ein Jahr lang auf
 `.csp_report_only(true)` + `.csp_report_uri("/csp-report")` aus, bevor du sie
 durchsetzt.
 
+### CSP für eine WebAssembly-App
+
+`CspBuilder::strict_wasm_app()` ist eine strikte Richtlinie für eine same-origin-WASM-App: `default-src 'none'`, `script-src 'self' 'wasm-unsafe-eval'` (WASM wird kompiliert, JS-`eval` nicht), kein Inline-Script oder -Style, `blob:`-Bilder und -Medien sowie `require-trusted-types-for 'script'`. Erweitere sie nur dort, wo nötig:
+
+```rust
+use rustango::middleware::security_headers::CspBuilder;
+
+let csp = CspBuilder::strict_wasm_app()
+    // A storage bucket the client uploads to.
+    .add_source("connect-src", "https://bucket.example.com")
+    // Workers from `blob:` URLs, minted only by the `app-boot` Trusted Types policy.
+    .blob_workers("app-boot")
+    .build();
+```
+
+Nutze `blob_workers` nur, wenn das Worker-Script mit SRI geholt wird und die Richtlinie genau dieses eine Blob zulässt. Eine Seite mit einer Inline-Import-Map braucht deren Hash: Baue die CSP pro Response mit `.script_hash(&import_map)`, wobei du den Text der Map übergibst, den dein Code einbettet (nie Text, der aus dem HTML zurückgelesen wurde, den eingeschleustes Markup wählen könnte), und setze sie auf dieser Response. Der Layer behält einen CSP-Header, den der Handler schon gesetzt hat, die statische Richtlinie deckt also weiter jede andere Response ab.
+
 ---
 
 ## CSRF-Schutz

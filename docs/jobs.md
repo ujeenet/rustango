@@ -35,7 +35,10 @@ failures.
 - [Retries and backoff](#retries-and-backoff)
 - [The job context: id, attempt, stop](#the-job-context-id-attempt-stop)
 - [The dead-letter handler](#the-dead-letter-handler)
-- [The persistent queue (production)](#the-persistent-queue-production)
+- [Run history: when did it run, and how long?](#run-history-when-did-it-run-and-how-long)
+- [The Jobs page in the admin](#the-jobs-page-in-the-admin)
+- [The persistent queue (production)](#the-persistent-queue-production) · [Sealed payloads](#sealed-payloads-keep-a-jobs-data-secret)
+- [Who started this job?](#who-started-this-job)
 - [Jobs under multi-tenancy](#jobs-under-multi-tenancy)
 - [Scheduled sweeps under multi-tenancy](#scheduled-sweeps-under-multi-tenancy)
 - [Scheduler shutdown](#scheduler-shutdown)
@@ -439,9 +442,9 @@ A binary that registers its queue with `Cli::jobs` (or `Cli::tenant_jobs` with
 cargo run -- run-workers
 ```
 
-It takes no flags. It never migrates: it waits until the database (under
+It never migrates: it waits until the database (under
 tenancy the registry and every tenant) holds every migration of this binary,
-then starts the queue and the scheduler, and binds no port. That needs an engine
+then starts the queue and the scheduler, and binds no port unless you ask for [probes](#probes-for-run-workers). That needs an engine
 v2 project; on engine v1, or to skip the wait, set `[migrate] boot = "off"`.
 `[migrate] database_url` is used for the wait like at boot. The `seed` and
 `before_serve` hooks do not run. It logs `workers running` every minute on
@@ -466,7 +469,42 @@ Cli::new()
 
 `Cli::scheduler` is refused with `Cli::tenancy()` (`SchedulerUnderTenancy`): its
 pool would be the registry's. The scheduler's `every` ticks from each process's own start, so run one
-`run-workers` pod for it, or guard the task with `once_per_period`.
+`run-workers` pod for it, or guard the task with `once_per_period`. Under tenancy start your own loop in
+[`Cli::tenant_tasks`](tenancy.md#tenant-pools-in-a-background-task), which gets every tenant's pool.
+
+#### Probes for `run-workers`
+
+A *probe* is a small HTTP question that Kubernetes asks your pod again and again:
+"are you alive?" and "are you ready?". A worker has no web server, so by default
+nothing answers. Give it an address, and it answers these two questions and
+nothing else:
+
+```bash
+cargo run -- run-workers --probe-addr 0.0.0.0:8081
+curl -i http://127.0.0.1:8081/ready
+```
+
+```yaml
+livenessProbe:
+  httpGet: { path: /health, port: 8081 }
+  periodSeconds: 10
+readinessProbe:
+  httpGet: { path: /ready, port: 8081 }
+  periodSeconds: 5
+```
+
+| Path | Answer |
+|---|---|
+| `/health` | 200 as soon as the process starts, also during a long wait for migrations. 503 when the main loop of `run-workers`, or under tenancy the loop that hands out tenant jobs, has not moved for 30 seconds. Kubernetes then restarts the pod. |
+| `/ready` | 503 while it waits for migrations and while it stops. 200 when the workers run and the database answers (with tenancy: the registry). |
+
+`/health` watches the process, not your jobs: one slow job does not make it fail,
+and a database that is down does not either. A restart would not repair those.
+
+The address comes from `--probe-addr`, then the variable `RUSTANGO_PROBE_ADDR`,
+then `probe_addr` under `[workers]` in the settings file. If the port is taken,
+the process stops at once and says so. The answers hold only a status, no names
+and no errors. Keep the port inside your cluster anyway.
 
 ### A dedicated worker process (production)
 
@@ -619,6 +657,38 @@ impl Job for ChargeCard {
 A handler passed to `register_with` gets the payload and the `JobCtx`:
 `register_with(|job: T, ctx: JobCtx| async move { … })`.
 
+### A job that starts another job
+
+Sometimes one job ends and a second one must start, like a runner who hands over
+the baton. The second job is a *follow-up*. Queue it with `ctx.enqueue`:
+
+```rust
+use rustango::jobs::{Dispatch, JobCtx, JobRegistry as _};
+use std::time::Duration;
+
+queue
+    .register_with(|order: PayOrder, ctx: JobCtx| async move {
+        // ... take the payment, then:
+        let receipt = SendReceipt { order_id: order.order_id };
+        ctx.enqueue(&receipt, Dispatch::after(Duration::from_secs(60))).await?;
+        Ok(())
+    })
+    .await;
+queue.register::<SendReceipt>().await; // the follow-up needs a handler too
+```
+
+- The follow-up goes to the queue this job came from. On a tenant's worker it
+  goes to the same tenant. You do not need to carry the queue around.
+- It works on every built-in queue. A job type with no handler there is refused
+  with an error.
+- `ctx.pool()` is the database of this queue (the tenant's own one on a tenant's
+  worker). It is an `Option`: the in-memory queue has no database, so there it is
+  `None`.
+- Inside an `atomic` block on `ctx.pool()` (a transaction: all of it is saved, or
+  none) the follow-up is saved together with your other writes. No worker sees it
+  before the commit. The block needs its own copy of the context, so call
+  `ctx.clone()` first.
+
 ---
 
 ## The dead-letter handler
@@ -649,12 +719,18 @@ The test confirms the callback fires exactly once for a `Fatal` job, with the
 job's `name` and `error` intact.
 
 On the database queue a dead job first moves to `rustango_jobs_failed` (name,
-payload, attempts, error, context, queue name and unique key), then the callback
+payload, attempts, error, context, queue name, unique key and limit), then the callback
 runs. A panicking or missing callback loses nothing. The callback runs at most
 once: a crash between the move and the callback skips it, so treat the table,
-not the callback, as the record. Delete old rows on a schedule:
+not the callback, as the record. Dead jobs stay until you say otherwise, because
+you can still retry them. Let the queue delete old ones, or do it yourself:
 
 ```rust
+// The queue does it, about once an hour.
+let queue = DatabaseJobQueue::with_workers(pool.clone(), 4)
+    .purge_failed_after(Duration::from_secs(90 * 86_400));
+
+// Or by hand.
 DatabaseJobQueue::purge_failed_jobs(&pool, Duration::from_secs(30 * 86_400)).await?;
 ```
 
@@ -674,11 +750,323 @@ CREATE TABLE rustango_jobs_failed (
     context    JSONB,
     queue_name TEXT,
     unique_key TEXT,
+    limit_key  TEXT,
+    limit_max  INTEGER,
     created_at TIMESTAMPTZ,
-    failed_at  TIMESTAMPTZ NOT NULL
+    failed_at  TIMESTAMPTZ NOT NULL,
+    max_attempts INTEGER,
+    budget     INTEGER
 );
 CREATE INDEX rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at);
+CREATE INDEX rustango_jobs_failed_job_idx ON rustango_jobs_failed (job_id);
 ```
+
+`max_attempts` is the run limit the job died with. `budget` is how many runs a
+retry gives; it is empty until the first retry, and then `max_attempts` counts.
+`rustango_jobs` has a `budget INTEGER` column too.
+
+**Missing indexes.** `migrate` and `ensure_table` add them to tables you already
+have. On PostgreSQL a table with rows gets them with `CREATE INDEX CONCURRENTLY`:
+slower, but jobs keep running meanwhile. It waits for older open transactions to
+end. Two servers that start together take turns. An index that a crash left half
+built is dropped and built again. Inside an `atomic` block, and on MySQL and
+SQLite, the build is a normal one.
+
+---
+
+## Run history: when did it run, and how long?
+
+A finished job leaves the queue without a trace, like a guest who cleans up and
+goes home. That keeps the table small. But then nobody can say whether last
+night's report ran at all.
+
+The **run history** is the guest book. The queue writes one row for every run
+that ended: when it was due, when it started and finished, how long it took, and
+how it went. A **run** is one try of a job. A job that needed three tries has
+three runs.
+
+It is off by default. Turn it on where you build the queue:
+
+```rust
+use rustango::jobs::{DatabaseJobQueue, RunHistory};
+
+let queue = DatabaseJobQueue::with_workers(pool.clone(), 4)
+    .run_history(RunHistory::new());
+```
+
+That is all. `migrate` already made the table, `rustango_job_runs`, in the same
+database as the jobs. Under tenancy, call the same method on `TenantJobs`: each
+tenant's runs stay in its own database.
+
+Each run has one **result**:
+
+| Result | What it means |
+|---|---|
+| `ok` | It went well. |
+| `retry` | It failed and will run again. |
+| `failed` | It failed for good. The job is on the Dead tab. |
+| `lost` | The worker went away in the middle: a crash, or a stop that did not wait. The job runs again if it has tries left. |
+
+You see the runs on the [Jobs page](#the-jobs-page-in-the-admin), under
+**History**, and on the page of each job.
+
+### Your jobs come first
+
+The history never changes what happens to a job. If a row cannot be written, the
+job still finishes, retries or fails as it would without a history. The log gets
+one warning per database, not one per job.
+
+What if something locks the history table, such as a long `ALTER TABLE`? A job
+waits for it one second at most, and then ends without a history row. After that
+the history of this database rests for a minute: jobs do not wait at all, and
+their runs are not recorded.
+
+### How long are runs kept?
+
+Good runs stay 7 days. All other runs stay 90 days, because you look for them
+later. The running queue deletes old rows about once an hour, in small steps, so
+jobs are not held up. You choose the ages:
+
+```rust
+use rustango::jobs::{HistoryMode, RunHistory};
+
+let history = RunHistory::new()
+    .keep_ok(Duration::from_secs(86_400))              // good runs: one day
+    .keep_failures(Duration::from_secs(30 * 86_400))   // all others: 30 days
+    .mode(HistoryMode::FailuresOnly);                  // write only runs that did not go well
+```
+
+**How big does it get?** Count about 230 MB for a million runs. A queue with
+100,000 jobs a day keeps 700,000 good runs in 7 days: about 160 MB. For a busy
+queue of tiny jobs use `HistoryMode::FailuresOnly`, or say it on the noisy job
+type alone:
+
+```rust
+impl Job for Heartbeat {
+    const NAME: &'static str = "heartbeat";
+    const HISTORY: HistoryMode = HistoryMode::FailuresOnly;   // or HistoryMode::Never
+    // ...
+}
+```
+
+When the queue and the job type disagree, the stricter one wins.
+
+Good to know:
+
+- **To switch it off, use `run_history(RunHistory::off())`** for a while. It
+  writes nothing new and still deletes old rows. Without any `run_history` call
+  nobody deletes them.
+- Each queue deletes the rows of its own [name](#the-persistent-queue-production) only.
+  So two queues can keep their runs for different times.
+- The settings belong to the process that runs the workers. Give all processes
+  the same ones.
+- Under tenancy a suspended tenant is not visited. Call
+  `DatabaseJobQueue::purge_runs(&pool, &RunHistory::new())` on its pool if its
+  old runs must go too.
+
+### Read it from your code
+
+```rust
+use rustango::jobs::{DatabaseJobQueue, RunFilter, RunOutcome};
+
+// What failed since yesterday? Newest first, 50 at a time.
+let yesterday = chrono::Utc::now() - chrono::Duration::days(1);
+let failed = RunFilter::new().outcome(RunOutcome::Failed).since(yesterday);
+let page = DatabaseJobQueue::runs(&pool, &failed).await?;
+for run in &page.runs {
+    println!("{} failed after {:?}: {:?}", run.name, run.duration, run.error);
+}
+// The next page, if there is one.
+if let Some(next) = page.next {
+    let older = DatabaseJobQueue::runs(&pool, &failed.before(next)).await?;
+    println!("and {} more", older.runs.len());
+}
+
+// How is each job type doing?
+for t in DatabaseJobQueue::run_summary(&pool, yesterday).await? {
+    println!("{}: {} good, {} not, average {:?}", t.name, t.ok, t.failed, t.average);
+}
+```
+
+- `RunFilter` also has `job_type`, `job`, `until` and `limit` (500 at most).
+- A `JobRun` has `due_at`, `started_at`, `finished_at` and `duration`, and
+  `waited()`: how long it stood in the queue.
+- `last_runs(&pool, &ids)` gives the newest run of each job you name.
+- `run_summary` reads every run of the period, so a month costs more than a day.
+
+### Errors can hold personal data
+
+The history never stores the payload. It does store the error text, cut at 4 KB,
+and an error can quote anything: "no mailbox for ann@example.com".
+
+- A [sealed job](#sealed-payloads-keep-a-jobs-data-secret) keeps its secrets: the
+  history shows only the length and a hash of its error. If the texts are
+  harmless, set `const HISTORY_ERRORS: bool = true` on the job.
+- Somebody asks you to delete their data? `DatabaseJobQueue::forget_runs(&pool, &job_id)`
+  blanks the errors of that job. **Delete** on the Jobs page does the same.
+  **Cancel** does not: a try that failed before you cancelled is still true, so
+  its error stays. Call `forget_runs` if it must go.
+- When a tenant is purged, its history goes with its database. Your backups still
+  have it, as they have everything else.
+
+### What it cannot know
+
+- During a deploy, workers of the version before 0.98 do not write the history.
+  Their runs, and some `lost` rows, are missing. While both versions work on one
+  database, a `lost` row can also show a wrong start and a wrong execution time.
+- The wait compares two clocks: the one of the server that queued the job and the
+  one of the database. If they disagree, a wait can be a little wrong. It is never
+  below zero.
+- The in-memory queue has no history. The tasks of
+  `rustango::scheduler::Scheduler` have none either: they are not jobs. Use
+  [schedules](schedules.md), or let the task dispatch a job.
+
+---
+
+## The Jobs page in the admin
+
+The admin has a page for background jobs. It needs the features `admin` and
+`jobs-postgres`; there is nothing else to turn on. Open `/admin/__jobs` (your
+admin prefix, then `/__jobs`), or click **Jobs** in the sidebar. A **job** is one
+piece of work for a worker, such as "send this email". The page shows the jobs of
+the database this admin uses: the app database, or the tenant's own database in a
+tenant admin.
+
+The page has a tab for each **state** (where a job stands now), and one for what is over:
+
+| Tab | What it means |
+|---|---|
+| Dead | It failed for good. It does not run again on its own. |
+| Waiting | The job waits for a worker. A job that failed and will try again waits here too, with its last error. |
+| Running | A worker has it now. The badge "out of attempts" means it has no tries left. |
+| History | Runs that ended. It stays empty until you [turn the run history on](#run-history-when-did-it-run-and-how-long). |
+
+[![The Jobs page on the Dead tab: three failed jobs with their type, queue, attempts, time and error](img/jobs-page.png)](img/jobs-page.png)
+
+The page opens on Dead, because that is why people come here. Click a job id
+to see its details: type, queue, attempts, times, the worker that holds it, and
+the full error.
+
+A running job shows **Last seen**. That is the last time its worker said "I am
+still on it", every 10 seconds by default. It is not the time the job started. With
+the run history on, **Started** stands beside it.
+
+The **History** tab shows each run: its type, result, start, end, execution time
+(how long the job worked), wait (how long it stood in the queue), attempt and the
+beginning of the error. Below the list you find one line per job type: how many
+runs went well, the average time and the longest time, over the latest 10,000
+runs. Above the list stands how long the oldest waiting job has been due. Look
+there first when the history is quiet: workers that are switched off write no
+runs, so silence alone is not good news.
+
+A finished job opens from its history. You see its runs, not its payload: that
+went away with the job. There are no buttons, because there is nothing left to
+retry.
+
+[![One dead job: Retry and Delete buttons, the error, the payload, and when it was queued and failed](img/jobs-page-detail.png)](img/jobs-page-detail.png)
+
+You can filter by job type and queue. A filter must match exactly. On a big
+table a filter looks at 2,000 rows of the tab at a time. The page tells you
+when there may be more, and "next" goes on. A list shows 50 rows per page. The
+History tab can also filter by result.
+
+### What you can do
+
+| Button | When | What happens |
+|---|---|---|
+| Retry | A dead job | It waits again, **under the same job id**, and is due now. It gets its tries again: a job with `MAX_ATTEMPTS = 5` gets 5 more runs, on every retry. |
+| Cancel | A waiting job | It is removed and will not run. A job that already started cannot be cancelled. |
+| Delete | A dead job, or a live one with no tries left that no worker runs now | The row is removed for good. Its runs stay in the history, but their error texts are blanked. |
+
+Retry keeps the attempt count. So inside the job, `ctx.attempt()` keeps rising:
+a job that died after 1 run sees `2` on its first retry. A run that a worker
+lost may still be busy somewhere, and a retry does not stop it. **Make handlers
+idempotent**: running one twice must be safe. If your job writes to another
+system, send `ctx.idempotency_key(..)` with it: the key stays the same after a
+retry, because the job id does.
+
+A retried job also keeps its queue, unique key and [limit](#limits-over-all-processes).
+An example: a job with a limit of 1 waits after the retry until the running job
+with the same key ends.
+
+A live job can be deleted when its tries are used up and no worker holds it. A
+worker that is gone counts as holding it for 5 minutes.
+
+A worker in the same process starts a retried job at once. A worker in another
+process finds it at its next check (for a tenant worker that is up to
+`idle_poll_max`, 5 minutes by default).
+
+Some retries are refused, and the page says why:
+
+- Another job that waits or runs holds the same unique key. The page opens that job.
+- The dead row is very old and has no enqueue time. Dispatch a new job instead.
+- The jobs table lacks a column the job needs. Run `migrate`, then retry.
+- The job id is in use again, or (PostgreSQL) is higher than any id the jobs
+  table gave out, for example after a restore. Dispatch a new job instead.
+
+### Who may do what
+
+Four permissions (codenames) guard the page. A superuser holds all of them.
+
+| Codename | Lets you |
+|---|---|
+| `rustango_jobs.view` | See the page, the history, the errors and the sizes |
+| `rustango_jobs.view_payload` | See a job's input (its payload) |
+| `rustango_jobs.manage` | Retry and cancel |
+| `rustango_jobs.delete` | Delete |
+
+```rust
+// This user can look and retry, but not delete.
+let admin = rustango::admin::Builder::new(pool)
+    .with_user_perms(["rustango_jobs.view".to_owned(), "rustango_jobs.manage".to_owned()])
+    .build();
+```
+
+Admin staff logins can hold `view` and `manage` only. A read-only admin
+(`.read_only(["rustango_jobs"])` or `.read_only_all()`) shows the page but
+no buttons. The admin's table list (`show_only`) does not hide this page:
+the codenames do. `migrate` adds the four codenames to every tenant. Without the
+right codename the page answers 403 and the sidebar has no link.
+
+Your own admin page can link to a job. `job_url` gives `None` when the user may
+not see jobs, so no dead link shows up:
+
+```rust
+// `ctx` is the page's `AdminViewCtx`; `job_id` came from `enqueue`.
+if let Some(url) = ctx.job_url(job_id.as_str()) {
+    // show a link to `url`
+}
+```
+
+If your page shows why a job failed, ask `ctx.may_view_jobs()` first. It is the
+same right, as a yes or no.
+
+The path `__jobs` belongs to this page. A model whose table is named `__jobs`
+stops the admin build with a clear error. Rename that table.
+
+### What the page never shows
+
+- A **sealed** payload (a job with `PayloadCodec::Sealed`) is never opened.
+  The page shows only "sealed", its key id and its size.
+- A plain payload needs `view_payload`. Without it you see only its size.
+- Of the job's context, only "queued by" is shown.
+
+Every action writes one entry to the audit log ("Activity"). The entry keeps
+the job type, queue, attempts and sizes, plus the error's length and a hash.
+It never keeps the error text or the payload: an error can quote personal data,
+and the audit log lives longer.
+
+### Jobs that must stay
+
+A job type can ask not to be cancelled or deleted from the page. Retry still
+works. The schedules crate does this for its clock job:
+
+```rust
+rustango::inventory::submit! { rustango::jobs::ProtectedJob::new("app:clock") }
+```
+
+The page lists only the database queue (`DatabaseJobQueue`, `TenantJobs`).
+The in-memory queue lives in one process, so no page can show it.
 
 ---
 
@@ -713,6 +1101,8 @@ queue.start().await;
 // 3. Dispatch exactly as before — now it's durable.
 queue.dispatch(&WelcomeEmail { to: "ada@example.com".into() }).await?;
 ```
+
+### Sealed payloads: keep a job's data secret
 
 **Payloads are plain JSON unless the job is sealed.** `rustango_jobs` and
 `rustango_jobs_failed` keep a plain job's payload as you passed it. For a job
@@ -766,6 +1156,12 @@ tenant). `check --deploy` warns while rows still need the old key.
 pool, `dispatch` joins the block: the job is rolled back with it, and no worker
 wakes before the commit. Don't hold the block's `TxGuard` across the call.
 
+**A job this process does not know.** During a deploy an old worker can meet a job
+that only the new release has. It puts the job back at once, and the job loses no
+attempt. The worker then leaves that job type alone, so a worker with the handler
+can take it. The log names each such type once. Register the handler later and
+this worker takes the type again.
+
 **Recovering crashed workers.** If a worker dies mid-job, its row stays locked
 until a sweep frees it. A started queue sweeps its own pool at `start` and then
 every `min(threshold, 60s)`, unlocking rows locked longer than 5 minutes; the
@@ -801,6 +1197,63 @@ panics is a `Retryable` failure; the worker keeps running.
 
 Both the dispatch-and-run flow and `reclaim_stuck_jobs` are dogfooded
 against SQLite in `jobs_sqlite_live.rs`.
+
+### Where does my job stand?
+
+`enqueue` gives you the job's id. Store it as text, and later ask the database
+queue about it. This is how a page can say "your export is still running":
+
+```rust
+use rustango::jobs::{DatabaseJobQueue, Dispatch, JobId, JobState};
+
+let queued = queue.enqueue(&BuildExport { user_id: user.id }, Dispatch::now()).await?;
+export.job_id = queued.id().as_str().to_owned();   // save it with your row
+
+// Later, in another request:
+let id = JobId::from(export.job_id.clone());
+let states = DatabaseJobQueue::states(&pool, &[id.clone()]).await?;
+let text = match states.get(&id) {
+    Some(JobState::Waiting { attempts: 0, .. }) => "In the queue.".to_owned(),
+    Some(JobState::Waiting { attempts, .. }) => format!("Failed {attempts} times, will try again."),
+    Some(JobState::Running) => "Running.".to_owned(),
+    Some(JobState::Failed { .. }) => "It failed and will not run again.".to_owned(),
+    Some(JobState::Finished { finished_at, .. }) => format!("Done at {finished_at}."),
+    _ => "Finished or cancelled.".to_owned(),
+};
+```
+
+- **No entry means the row is gone:** the job finished, was cancelled, or was
+  never in this database. The queue does not keep finished jobs.
+- **`Finished`** needs the [run history](#run-history-when-did-it-run-and-how-long).
+  It means: the job is gone, and its last run went well. A cancelled job never
+  says it. After the history deleted the run (7 days by default) there is no
+  entry again, so save a result you need for longer. Does your code read "no
+  entry" as "done"? Then let it accept `Finished` too.
+- A tenant with its own schema that has no job tables yet gives
+  `JobError::TableMissing`. Run `migrate` for that tenant.
+- `Waiting` also carries `last_error`, and `Failed` carries `error`. An error can
+  quote your data: show it to staff, not to the user.
+- Ask for many ids in one call. It reads them in batches, not one by one.
+- Pass the pool of the database the job is in. For a tenant's job that is the
+  tenant's pool.
+- It reads the job tables, so an `InMemoryJobQueue` has nothing to show here.
+
+---
+
+## Who started this job?
+
+A background task has no request around it. Without help, an audit row written by a job would say `system`, and "who deleted this customer?" would have no answer. So the queues carry a small snapshot of the request along with the job: who triggered it (the audit source), the time zone override and the tenant's schema names. `InMemoryJobQueue` takes it at `dispatch`, the `Scheduler` at `every()`, and the Postgres queue stores it in the `context` column of `rustango_jobs`.
+
+A transaction, a CSRF token or a log label is never copied: those belong to one request. For your own `tokio::spawn`, carry the snapshot by hand:
+
+```rust
+use rustango::core::task_context::TaskContext;
+
+let ctx = TaskContext::capture(); // still on the request here
+tokio::spawn(ctx.install(async move {
+    // audit rows written here name the person who started the request
+}));
+```
 
 ---
 
@@ -865,26 +1318,24 @@ worker wakes after the commit. Code that holds an `Org`, such as a scheduled
 task, uses `jobs.for_org(&org, &pools).await?`, which refuses an `Org` that was
 not read from the registry.
 
-**Inside a job.** `ctx.tenant()` names the tenant and its pool. Capture the
-`TenantJobs` handle to dispatch a follow-up on the same tenant:
+**Inside a job.** `ctx.tenant()` names the tenant and its pool, and `ctx.enqueue`
+queues a follow-up for the same tenant:
 
 ```rust
 use rustango::core::Column as _;
-use rustango::jobs::{JobCtx, JobError, JobRegistry as _, JobSink as _};
+use rustango::jobs::{Dispatch, JobCtx, JobError, JobRegistry as _};
 use rustango::sql::FetcherPool as _;
 
-let handle = jobs.clone();
-jobs.register_with(move |job: CloseInvoice, ctx: JobCtx| {
-    let jobs = handle.clone();
-    async move {
-        let t = ctx.tenant().ok_or_else(|| JobError::Fatal("not a tenant job".into()))?;
-        let lines = InvoiceLine::objects()
-            .where_(InvoiceLine::invoice_id.eq(job.invoice_id))
-            .fetch(t.pool())
-            .await
-            .map_err(|e| JobError::Retryable(e.to_string()))?;
-        jobs.on(t).dispatch(&SendReceipt { lines: lines.len() }).await
-    }
+jobs.register_with(|job: CloseInvoice, ctx: JobCtx| async move {
+    let t = ctx.tenant().ok_or_else(|| JobError::Fatal("not a tenant job".into()))?;
+    let lines = InvoiceLine::objects()
+        .where_(InvoiceLine::invoice_id.eq(job.invoice_id))
+        .fetch(t.pool())
+        .await
+        .map_err(|e| JobError::Retryable(e.to_string()))?;
+    let receipt = SendReceipt { lines: lines.len() };
+    ctx.enqueue(&receipt, Dispatch::now()).await?;
+    Ok(())
 })
 .await;
 ```
@@ -894,6 +1345,36 @@ schema-alias names, as in `with_tenant`. `JobDeadLetter::tenant` names a dead
 job's tenant. Both carry the registry id with the slug, so a purged tenant and
 a new one with the same slug are told apart.
 
+### A first job for every tenant
+
+`on_tenant_ready` runs your function (a *hook*) once the job tables of a tenant
+are ready. That is the moment to queue a tenant's first job. A tenant you create
+later gets it too, without a restart:
+
+```rust
+use rustango::jobs::{Dispatch, UniqueKey};
+
+jobs.on_tenant_ready(|ready| async move {
+    // The key keeps it at one waiting job, however often the hook runs.
+    let once = Dispatch::now().unique(UniqueKey::new("nightly-report")?);
+    ready.enqueue(&NightlyReport, once).await?;
+    Ok(())
+});
+```
+
+Think of it as the welcome desk of a hotel: every new guest passes it, also the
+one who arrives at midnight. The rules:
+
+- Set it before `start`. Several hooks run in the order you added them.
+- It can run more than once for a tenant: in every process, after a restart, and
+  when a tenant comes back or moves to another database. Make the second run
+  harmless, as the unique key does above.
+- If it returns an error, panics or takes longer than 10 seconds, the log says so
+  and it runs again: after 1 second, then 2, 4, and so on up to 5 minutes. The
+  tenant's jobs still run between the tries, and other tenants never wait.
+- It gets the tenant's pool, `ready.pool()`, never the registry's. Keep it short
+  and queue a job for long work.
+
 ### How workers find tenants
 
 - An idle tenant is probed with one plain read, on its cached pool or on a
@@ -901,8 +1382,9 @@ a new one with the same slug are told apart.
   tenant with work moves to its cached pool. A probe never evicts a request
   pool and never creates a SQLite file.
 - The wait between probes of an idle tenant doubles from 1 s up to
-  `idle_poll_max` (default 5 minutes), with ±10 % jitter. A delayed job is
-  picked up when it is due.
+  `idle_poll_max` (default 5 minutes), with ±10 % jitter (a small random shift,
+  so tenants are not all read at the same moment). A delayed job has no jitter: its
+  tenant is probed at the job's own time.
 - A dispatch through `on` or `for_org` in this process wakes its tenant at
   once. A busy tenant runs a slice (8 jobs or 250 ms), then goes to the back of
   the line.
@@ -956,6 +1438,85 @@ default, that is about 3 reads a second in total.
   does not answer never holds a job's slot.
 - A shutdown takes at most `shutdown_grace`, plus half a second to hand the
   aborted jobs back.
+
+### Named queues
+
+Every tenant has one queue with no name. You can add more, for example a
+`bulk` queue for big imports, so slow work never blocks quick emails. Think of
+the lanes at a supermarket: a full cart in one lane does not stop the
+"10 items or less" lane.
+
+```rust
+use std::num::NonZeroUsize;
+use rustango::jobs::{JobSink as _, QueueLimits, QueueName, TenantJobs};
+
+let bulk = QueueName::new("bulk")?;
+let jobs = TenantJobs::new()
+    .workers(NonZeroUsize::new(8).unwrap())
+    .queue(
+        QueueLimits::new(bulk.clone())
+            .per_tenant(NonZeroUsize::new(2).unwrap()) // jobs per tenant, per process
+            .workers(NonZeroUsize::new(4).unwrap()),   // at most 4 of the 8 workers
+    );
+
+// In a handler:
+jobs.on(&t).queue(bulk).dispatch(&ImportFile { id }).await?;
+```
+
+- A queue name is 1 to 64 characters: `a-z`, `0-9`, `_`, `-`, `.` and `:`.
+- `per_tenant` (default 1) caps one tenant's jobs of that queue in one process.
+  `workers` caps the whole queue over all tenants; by default it may use every
+  worker.
+- When one queue is full, the tenant's turn takes a job from its other queues.
+  It never waits for a place while it holds a worker.
+- A follow-up job (`ctx.enqueue`) goes to the queue of the job that queued it.
+- The unnamed queue never runs a named queue's jobs. You can dispatch to a
+  queue this process does not run: another process runs it. The log warns once.
+
+### Limits over all processes
+
+With several pods, `per_tenant` counts per pod. Two limits count over every
+pod, because they count the running rows in the tenant's own `rustango_jobs`.
+No Redis and no extra database are needed.
+
+```rust
+use std::num::NonZeroU32;
+use rustango::jobs::{Dispatch, JobLimit, JobSink as _, TenantJobs};
+
+// At most 3 jobs of one tenant run at once, over all pods and queues.
+let jobs = TenantJobs::new().per_tenant_cluster(NonZeroU32::new(3).unwrap());
+
+// At most 2 jobs with this key run at once, for example per mail server.
+let limit = JobLimit::new("smtp:mail.example.com", NonZeroU32::new(2).unwrap())?;
+jobs.on(&t).enqueue(&SendMail { to }, Dispatch::now().limit(limit)).await?;
+```
+
+- A key covers every job type and queue of one tenant. Each waiting job is
+  checked against its own maximum.
+- A job with a limit is claimed through a one-row table, `rustango_job_gate`
+  (a *gate*: only one worker passes at a time). `migrate` creates it, and the
+  `limit_key` and `limit_max` columns, in every tenant. Without them a limited
+  dispatch is refused with the fix, and workers never run a limited job
+  without its limit.
+- When the gate is busy, the worker gives its slot back and tries again in
+  50 ms, or up to 500 ms while the gate stays busy. When a limit is full, the tenant waits 250 ms, then up to 5 s.
+  A job that ends in this process wakes it sooner.
+- A limited job with room takes its turn by `run_at`, so a long line of free
+  jobs never pushes it to the back.
+- With `reclaim_stuck_after`, a seat a dead process left locked is freed in
+  every queue, also in queues this process does not run. There it waits at
+  least 5 minutes, since those workers may beat slower. Give every worker on
+  one database the same heartbeat and `reclaim_stuck_after`.
+- Cost: a job without a limit pays nothing extra. A limited job takes about 4
+  database round trips to claim on PostgreSQL instead of 1.
+- `DatabaseJobQueue` and `InMemoryJobQueue` honour `Dispatch::limit` too.
+- A dead limited job keeps its key in `rustango_jobs_failed`. A retry from the
+  admin's Jobs page puts the limit back, so the job waits for a free seat again.
+
+The limit holds once every worker on the table runs 0.98 with the same
+settings. Update all workers before you use limits. One gap: when a reclaim
+frees a job whose worker is in fact still alive (see `reclaim_stuck_after`),
+that job may run beside a new one for a moment.
 
 ### Without the supervisor
 
@@ -1095,6 +1656,7 @@ handle.shutdown().await;
 | `Retryable(String)` | re-queue with exponential backoff, up to `MAX_ATTEMPTS` |
 | `Fatal(String)` | skip retries → dead-letter immediately |
 | `Queue(String)` | internal queue error (serialization/registration) |
+| `Invalid { what, reason }` | a queue name or a limit you gave is not allowed; nothing was queued |
 | `TableMissing { table }` | a job table is missing; run `ensure_table` |
 | `Store(ExecError)` | the queue's own read or write failed |
 
@@ -1104,11 +1666,13 @@ handle.shutdown().await;
 `JobQueue` adds `start()`, `shutdown()` and `pending_count()` (jobs waiting to
 be picked up). Import the trait whose method you call. `TenantJobs` is a
 `JobRegistry`, and `TenantJobs::on` returns a `JobSink`. `Job::run_with` gets a
-`JobCtx` (`id`, `attempt`, `stopping`, and `tenant` on tenant workers). Both queues have `on_dead_letter` and
+`JobCtx` (`id`, `attempt`, `stopping`, `enqueue`, `pool`, and `tenant` on tenant
+workers). `TenantJobs` also has `on_tenant_ready`. Both queues have `on_dead_letter` and
 `shutdown_grace`. The `DatabaseJobQueue` adds `ensure_table`,
 `with_workers`, `new`, `poll_interval`, `heartbeat_interval`,
-`queue_name`, `reclaim_stuck_after`, `no_reclaim`, `reclaim_stuck_jobs` and
-`purge_failed_jobs`.
+`queue_name`, `reclaim_stuck_after`, `no_reclaim`, `reclaim_stuck_jobs`,
+`purge_failed_jobs`, `purge_failed_after`, `run_history`, `runs`, `last_runs`,
+`run_summary`, `purge_runs` and `forget_runs`.
 `jobs::inmemory_from_settings(&settings.jobs)` builds an `InMemoryJobQueue` with
 `[jobs] concurrency` workers (default 4).
 
@@ -1118,7 +1682,9 @@ be picked up). Import the trait whose method you call. `TenantJobs` is a
 |---|---|---|
 | `NAME` | required | Routes a row to its handler. Unique per queue. |
 | `MAX_ATTEMPTS` | `5` | One run plus four retries, then dead-letter. |
-| `PAYLOAD` | `PayloadCodec::Plain` | `PayloadCodec::Sealed` encrypts the payload ([sealed payloads](#the-persistent-queue-production)). |
+| `HISTORY` | `HistoryMode::All` | Which runs the [run history](#run-history-when-did-it-run-and-how-long) keeps: `All`, `FailuresOnly` or `Never`. |
+| `HISTORY_ERRORS` | `false` | `true` keeps a sealed job's error text in the history. |
+| `PAYLOAD` | `PayloadCodec::Plain` | `PayloadCodec::Sealed` encrypts the payload ([sealed payloads](#sealed-payloads-keep-a-jobs-data-secret)). |
 
 **`Cli` hooks**
 
@@ -1154,6 +1720,8 @@ default.
 - [Scheduler](manage.md) — for *time-based* recurring work at a fixed interval
   (`Scheduler::every` + a `Duration`; there are no cron expressions), as opposed to
   on-demand jobs.
+- [Schedules](schedules.md) — an add-on crate: jobs at set times (cron and time zones too),
+  one start per period on many servers, changed in the admin.
 - [Email](email.md) — the canonical "do it in a job" workload.
 - [Caching](caching.md) — the other way to keep request handlers fast.
 - [Signals](orm.md) — fire-and-forget hooks that often *dispatch* a job.

@@ -1887,7 +1887,23 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Scalars {
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "email") ?, token :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "token") ?, doubled :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "doubled") ?, slug :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "slug") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "slug") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, name :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "full_name") ?, age :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "age") ?, code :
+    ::rustango::__rt::sql::try_get_at(row, at, 3, "code") ?, email :
+    ::rustango::__rt::sql::try_get_at(row, at, 4, "email") ?, token :
+    ::rustango::__rt::sql::try_get_at(row, at, 5, "token") ?, doubled :
+    ::rustango::__rt::sql::try_get_at(row, at, 6, "doubled") ?, slug :
+    ::rustango::__rt::sql::try_get_at(row, at, 7, "slug") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 1),
+    ::rustango::__rt::sql::column_takes:: < _, i32 > (row, 2),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 3),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 4),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 5),
+    ::rustango::__rt::sql::column_takes:: < _, i32 > (row, 6),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 7)]
 );
 ::rustango::__rt::__impl_my_from_row!(
     Scalars, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?, name
@@ -1897,7 +1913,23 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Scalars {
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "email") ?, token :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "token") ?, doubled :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "doubled") ?, slug :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "slug") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "slug") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, name :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "full_name") ?, age :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "age") ?, code :
+    ::rustango::__rt::sql::try_get_at(row, at, 3, "code") ?, email :
+    ::rustango::__rt::sql::try_get_at(row, at, 4, "email") ?, token :
+    ::rustango::__rt::sql::try_get_at(row, at, 5, "token") ?, doubled :
+    ::rustango::__rt::sql::try_get_at(row, at, 6, "doubled") ?, slug :
+    ::rustango::__rt::sql::try_get_at(row, at, 7, "slug") ? }
+    types[::rustango::__rt::sql::column_takes:: < _, Auto < i64 > > (row, 0),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 1),
+    ::rustango::__rt::sql::column_takes:: < _, i32 > (row, 2),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 3),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 4),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 5),
+    ::rustango::__rt::sql::column_takes:: < _, i32 > (row, 6),
+    ::rustango::__rt::sql::column_takes:: < _, String > (row, 7)]
 );
 ::rustango::__rt::__impl_sqlite_from_row!(
     Scalars, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?, name
@@ -1907,7 +1939,15 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Scalars {
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "email") ?, token :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "token") ?, doubled :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "doubled") ?, slug :
-    ::rustango::__rt::sql::sqlx::Row::try_get(row, "slug") ? }
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "slug") ? } at | at | { id :
+    ::rustango::__rt::sql::try_get_at(row, at, 0, "id") ?, name :
+    ::rustango::__rt::sql::try_get_at(row, at, 1, "full_name") ?, age :
+    ::rustango::__rt::sql::try_get_at(row, at, 2, "age") ?, code :
+    ::rustango::__rt::sql::try_get_at(row, at, 3, "code") ?, email :
+    ::rustango::__rt::sql::try_get_at(row, at, 4, "email") ?, token :
+    ::rustango::__rt::sql::try_get_at(row, at, 5, "token") ?, doubled :
+    ::rustango::__rt::sql::try_get_at(row, at, 6, "doubled") ?, slug :
+    ::rustango::__rt::sql::try_get_at(row, at, 7, "slug") ? }
 );
 #[doc(hidden)]
 #[allow(non_camel_case_types, non_snake_case)]
