@@ -185,7 +185,7 @@ Tenants created from the CLI are recorded too, tagged `requested_by = cli`, so t
 lives, which login is used and which rights it needs:
 
 - **Schema** (PostgreSQL registry only): a schema in the registry database.
-  It uses the registry's login (`DATABASE_URL`); tenants share it and get no
+  It uses the registry's login (`DB_USER`); tenants share it and get no
   login of their own. Needs `CREATE` on the registry database.
 
 In database mode, pick one:
@@ -202,7 +202,7 @@ In database mode, pick one:
 - **Use an existing database URL**: nothing is created; the database must
   exist. Masked, and never sent back to the page. No admin rights needed.
 - **A database on the registry's server**: a database name; it uses the
-  registry's login (`DATABASE_URL`), so tenants are not isolated from each
+  registry's login (`DB_USER`), so tenants are not isolated from each
   other. Nothing is created.
 
 **Test connection** checks what the chosen option needs and creates nothing.

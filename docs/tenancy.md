@@ -23,7 +23,7 @@ and [tenant databases on a saved server](tenant-databases.md).
 
 ## Registry and tenant
 
-The **registry** is the one database the app knows at boot (`DATABASE_URL`).
+The **registry** is the one database the app knows at boot (`DB_*` or `DATABASE_URL`).
 It holds what is shared by the whole deployment:
 
 - `rustango_orgs`: one row per tenant, with its slug, storage mode,
@@ -261,6 +261,12 @@ are two ways to get one:
   server. See [tenant databases on a saved server](tenant-databases.md).
 
 A tenant uses the registry's backend.
+
+The `env://` reference can also name a group of variables. Store
+`env://ACME_DB_*` and the tenant is found by `ACME_DB_HOST`, `ACME_DB_USER`,
+`ACME_DB_PASSWORD` (or `ACME_DB_PASSWORD_FILE`), `ACME_DB_NAME` and so on, with
+[the same rule](database-tuning.md#where-the-database-is) as the app's own
+address. `ACME_DATABASE_URL` works there too.
 
 ### Which one to choose
 

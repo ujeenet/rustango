@@ -266,11 +266,32 @@ impl McpSettings {
 #[serde(default)]
 #[non_exhaustive]
 pub struct DatabaseSettings {
-    /// Connection URL, used when no env var names one. Order:
-    /// `DATABASE_URL` (or the `DB_*` vars), `RUSTANGO__DATABASE__URL`,
-    /// then this key once `Cli::with_settings` has loaded it. The prod
-    /// tier refuses this key.
+    /// Connection URL, used when no env var names a database. Order: the
+    /// `DB_*` vars or `DATABASE_URL`, `RUSTANGO__DATABASE__*`, then this
+    /// section once `Cli::with_settings` has loaded it. The prod tier
+    /// refuses an address from a file. See [`crate::env::database_url_from_env`].
     pub url: Option<String>,
+    /// The database program: `"postgres"`, `"mysql"`, `"mariadb"` or
+    /// `"sqlite"`. This and the next seven keys name the database piece by
+    /// piece; with `host`, `user` and `name` set they win over `url`.
+    /// `None` takes `backend`, else PostgreSQL.
+    pub driver: Option<String>,
+    /// Server name, IP address, or a path starting with `/` for a Unix
+    /// socket. `None` means `localhost`.
+    pub host: Option<String>,
+    /// Server port. `None` means the driver's own.
+    pub port: Option<u16>,
+    /// The login. Required, except for SQLite.
+    pub user: Option<String>,
+    /// The login's password, as it is: no percent-encoding. Keep it out of
+    /// a committed file: use `password_file` or `RUSTANGO__DATABASE__PASSWORD`.
+    pub password: Option<String>,
+    /// A file that holds the password, instead of `password`.
+    pub password_file: Option<String>,
+    /// The database name; the file path for SQLite.
+    pub name: Option<String>,
+    /// Connection options, e.g. `"sslmode=require"`.
+    pub params: Option<String>,
     /// Which backend this deploy expects: `"postgres"`, `"mysql"` or
     /// `"sqlite"`. Optional. When unset,
     /// [`DatabaseSettings::resolved_backend`] reads it from the URL
@@ -347,8 +368,8 @@ impl DatabaseSettings {
 }
 
 impl DatabaseSettings {
-    /// Work out the backend: `self.backend` if set, else the scheme
-    /// of `self.url`. `None` when neither is given. The result is
+    /// Work out the backend: `self.backend` if set, else `self.driver`,
+    /// else the scheme of `self.url`. `None` when none is given. The result is
     /// always `"postgres"`, `"mysql"` or `"sqlite"`; aliases such as
     /// `"postgresql"` and `"mariadb"` collapse into those.
     ///
@@ -357,7 +378,7 @@ impl DatabaseSettings {
     /// settings are.
     #[must_use]
     pub fn resolved_backend(&self) -> Option<&'static str> {
-        if let Some(b) = self.backend.as_deref() {
+        if let Some(b) = self.backend.as_deref().or(self.driver.as_deref()) {
             return Some(canonicalize_backend(b));
         }
         let url = self.url.as_deref()?;
@@ -1253,6 +1274,14 @@ impl std::fmt::Debug for DatabaseSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DatabaseSettings")
             .field("url", &redacted_url(&self.url))
+            .field("driver", &self.driver)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("password", &redacted(&self.password))
+            .field("password_file", &redacted(&self.password_file))
+            .field("name", &self.name)
+            .field("params", &redacted(&self.params))
             .field("backend", &self.backend)
             .field("pool_max_size", &self.pool_max_size)
             .field("pool_min_size", &self.pool_min_size)
@@ -1393,6 +1422,9 @@ mod tests {
     fn settings_debug_redacts_every_secret() {
         let mut s = Settings::default();
         s.database.url = Some("postgres://app:DBSECRET@db/app?password=QSECRET".into());
+        s.database.password = Some("PARTSECRET".into());
+        s.database.password_file = Some("FILESECRET".into());
+        s.database.params = Some("password=PARAMSECRET".into());
         s.cache.redis_url = Some("redis://:REDISSECRET@cache:6379/0".into());
         s.mail.smtp_password = Some("SMTPSECRET".into());
         s.migrate.database_url = Some("postgres://migrator:MIGSECRET@db/app".into());
@@ -1400,6 +1432,9 @@ mod tests {
         for secret in [
             "DBSECRET",
             "QSECRET",
+            "PARTSECRET",
+            "FILESECRET",
+            "PARAMSECRET",
             "REDISSECRET",
             "SMTPSECRET",
             "MIGSECRET",

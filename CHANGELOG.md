@@ -15,9 +15,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `ThrottleRule` is `#[non_exhaustive]`: build it with `ThrottleRule::new(max, window_secs)`.
 - `atomic`, `atomic_with` and `atomic_retry` end with the app's own error, any `E: From<ExecError>`. A call that names no error (`Ok(())` inside, `.await?` outside) needs `Ok::<_, ExecError>(())`. See UPGRADING.md.
 - A negative `limit` or `offset` fails with the new `QueryError::NegativeSlice` when the query is built, on every database. SQLite read a negative limit as "no limit" and returned every row; the others failed at run time.
+- A complete set of separate database variables (`DB_HOST`, `DB_USER`, `DB_NAME`) now wins over `DATABASE_URL`. Before, `DATABASE_URL` won. An incomplete set beside a URL is ignored. One warning names the address in use, without the password. This also decides where migrations run: see UPGRADING.md.
+- `DbDriver::default_port` returns an `Option`: the new `DbDriver::Sqlite` has no port.
 
 ### Changed
 
+- New projects use `DB_DRIVER`, `DB_HOST`, `DB_USER`, `DB_PASSWORD` and `DB_NAME`, not `DATABASE_URL`.
+- `about` prints the line `database:` instead of `DATABASE_URL:`, and the messages about a missing or local database name both styles.
 - ViewSet throttles count in the app's shared cache when there is one, so all servers share one limit. Without a shared cache each process counts alone, as before, and boot says so. This needs no new feature; Redis needs `cache-redis`. A database cache needs its own pool when `atomic_requests` is on.
 - A ViewSet throttle has one budget per mount, by the full path. Two copies of `/posts` nested under `/a` and `/b` no longer share a limit.
 - The server warns at start when the settings turn `Secure` cookies off and `RUSTANGO_ENV` is not set.
@@ -26,9 +30,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Security
 
 - The sign-in hand-off value is now hidden in logs.
+- An error about an unknown database driver no longer shows a URL that was put there by mistake, and one about an unreadable password file no longer shows the path.
 
 ### Added
 
+- `[database]` takes the address in parts: `driver`, `host`, `port`, `user`, `password`, `password_file`, `name` and `params`, also as `RUSTANGO__DATABASE__*`.
+- A tenant's `database_url` can be `env://ACME_DB_*`: the address is built from `ACME_DB_HOST`, `ACME_DB_USER` and so on.
+- `DB_HOST` can be a socket path or an IPv6 address.
 - `[tenancy]` settings `max_cached_database_pools`, `database_pool_max_connections`, `max_cached_scoped_pools` and `scoped_pool_max_connections` size the tenant pools without a new build. Unset keeps the defaults, `0` stops the start, and a number set in code wins. New projects have them in `config/default.toml`, commented out.
 - `Cache::incr_within(key, by, max, ttl)` adds to a counter only when the result is at most `max`. A cache of your own needs no change, but a wrapper around another cache should forward it.
 - `check --deploy` warns when a tenant pool cap is smaller than the number of active tenants.

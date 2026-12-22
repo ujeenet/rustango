@@ -9,7 +9,7 @@
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     let pool = Pool::connect(&std::env::var("DATABASE_URL")?).await?;
+//!     let pool = Pool::connect_from_env().await?;
 //!     migrate::apply_all(&pool).await?;
 //!
 //!     let app = admin::router(pool);

@@ -529,9 +529,9 @@ impl Pool {
 
     /// Read connection details from environment variables and connect.
     /// See [`crate::env::database_url_from_env`] for the var resolution
-    /// order (`DATABASE_URL` takes precedence; otherwise assembled from
-    /// `DB_DRIVER` / `DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASSWORD`
-    /// / `DB_NAME` / `DB_PARAMS`).
+    /// order: a complete set of `DB_DRIVER` / `DB_HOST` / `DB_PORT` /
+    /// `DB_USER` / `DB_PASSWORD` / `DB_NAME` / `DB_PARAMS`, else
+    /// `DATABASE_URL`.
     ///
     /// # Errors
     /// [`PoolError::Env`] when the env-var pass fails (missing required

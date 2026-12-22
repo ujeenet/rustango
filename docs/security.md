@@ -1069,7 +1069,7 @@ Always-on checks (run with or without `--deploy`):
 Additional `--deploy` (production-hardening) checks:
 - ✅ `RUSTANGO_ENV` is `prod` or `production`
 - ✅ `RUSTANGO_SESSION_SECRET` set and **decoding to** ≥ 32 bytes (the HMAC key for cookie + JWT signing — `SECRET_KEY` is **not** read by the framework), with no scaffolder placeholder left in. It is base64: `openssl rand -base64 32` gives you 44 characters. A 32-*character* secret is only 24 bytes and is refused — by `check --deploy` and the runtime alike, which is the point: the check used to measure the encoded string and pass a value the app then rejected
-- ✅ A database is configured: `DATABASE_URL`, or `DB_USER` + `DB_NAME` (and warns if it points at localhost)
+- ✅ A database is configured: `DB_HOST` + `DB_USER` + `DB_NAME`, or `DATABASE_URL` (and warns if it points at localhost, or if both are set)
 - ⚠️ `RUSTANGO_APEX_DOMAIN` / `RUSTANGO_BIND` sanity warnings for tenancy + non-loopback binding
 - ⚠️ Settings left at dev values in the prod tier: `[security] headers_preset`, `secure_cookies = false`, `hsts_max_age_secs = 0`, empty or `"*"` `allowed_hosts`, `"*"` in `cors_allowed_origins`, empty `csrf_trusted_origins`, no `secure_ssl_redirect`; `[server] request_timeout_secs` and `max_body_bytes` unset; a low `[auth] argon2_memory_kib`; an `[auth.jwt] access_ttl_secs` over an hour; `[mail] backend` unset or `console`
 - ⚠️ An admin router with no authentication, a login lockout store that is per process, the database collation and time zone, models whose `required_db_vendor` or `required_db_features` the database lacks, and SSO providers that would refuse every user

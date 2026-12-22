@@ -2582,13 +2582,18 @@ fn deploy_audit_unset_database_url_errors() {
 }
 
 /// On prod a URL only a settings file names is a deploy error.
+#[cfg(feature = "config")]
 #[test]
 fn deploy_audit_refuses_a_settings_file_database_url_on_prod() {
     let get = |n: &str| (n == "RUSTANGO_ENV").then(|| "prod".to_owned());
     let env = DeployAuditEnv {
-        database_url: crate::env::resolve_database_url_from(&get, Some("postgres://dev/x"))
-            .map(|(url, _)| url)
-            .map_err(|e| e.to_string()),
+        database_url: {
+            let mut s = crate::config::DatabaseSettings::default();
+            s.url = Some("postgres://dev/x".into());
+            crate::env::resolve_database_from(&get, &crate::env::FileDatabase::from(&s))
+                .map(|r| r.url)
+                .map_err(|e| e.to_string())
+        },
         ..good_prod_env()
     };
     let r = run(&env);

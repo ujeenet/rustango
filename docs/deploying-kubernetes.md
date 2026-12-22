@@ -133,8 +133,12 @@ spec:
           image: registry.example.com/shop:1.4.0
           args: ["dbmigrate", "apply", "--max-duration", "900"]
           env:
-            - name: DATABASE_URL
-              valueFrom: { secretKeyRef: { name: shop-db-direct, key: url } }
+            - { name: DB_DRIVER, value: postgres }
+            - { name: DB_HOST, value: shop-db-direct }
+            - { name: DB_USER, value: shop }
+            - { name: DB_NAME, value: shop }
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: shop-db, key: password } }
 ```
 
 `--max-duration` makes a long backfill stop cleanly between batches with 75, and the next attempt resumes it.
@@ -145,7 +149,7 @@ The migrate lock is a session lock (PostgreSQL advisory lock, MySQL `GET_LOCK`),
 such as `statement_timeout`. PgBouncer in transaction or statement pooling mode hands each transaction to another
 server connection, so neither holds. Point the migrator at the database directly:
 
-- Give the Job its own `DATABASE_URL` that bypasses PgBouncer, and run the pods with `boot = "wait"`.
+- Give the Job its own `DB_HOST` that bypasses PgBouncer (a `DATABASE_URL` in the Job loses to a complete `DB_*` set it shares with the pods), and run the pods with `boot = "wait"`.
 - With boot migrate, the pods migrate on their own URL, so it must be direct or go through PgBouncer in session mode.
 
 ## TCP keepalive

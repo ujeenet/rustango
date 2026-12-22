@@ -388,9 +388,9 @@ use serde_json::json;
 async fn app() -> (TestClient, i64) {
     // `cargo test` does not read `.env`; load it as main.rs does.
     let _ = dotenvy::dotenv();
-    // `Pool::connect` picks the backend from the URL scheme, so the
+    // `connect_from_env` reads `DB_*` or `DATABASE_URL`, so the
     // same test runs against sqlite, Postgres or MySQL.
-    let pool = Pool::connect(&std::env::var("DATABASE_URL").unwrap()).await.unwrap();
+    let pool = Pool::connect_from_env().await.unwrap();
     let mut author = Author {
         id: Auto::default(),
         name: "Test author".into(),

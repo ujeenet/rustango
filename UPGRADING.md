@@ -155,6 +155,57 @@ untouched.
 
 ## 0.99.0
 
+- **Separate database variables win over `DATABASE_URL`.** This matters only if you set both. Read this before you migrate, because it decides which database is changed.
+
+  | You set | Before | After |
+  |---|---|---|
+  | only `DATABASE_URL`, or only `DB_*` | that one | that one |
+  | `DATABASE_URL`, and `DB_HOST` + `DB_USER` + `DB_NAME` | `DATABASE_URL` | `DB_*` |
+  | `DATABASE_URL`, and only some of the three | `DATABASE_URL` | `DATABASE_URL` |
+  | a MySQL or SQLite `DATABASE_URL`, and the three without `DB_DRIVER` | `DATABASE_URL` | `DATABASE_URL` |
+  | `DATABASE_URL`, `DB_DRIVER=sqlite` and `DB_NAME` | `DATABASE_URL` | the SQLite file |
+
+  Some hosting platforms set both for you. Look at your server's variables, then ask the new version before you migrate:
+
+  ```sh
+  myapp check --deploy   # warns when both are set, and names the one in use
+  myapp db:info          # shows the host and the database
+  ```
+
+  To keep the old address, remove the `DB_*` variables:
+
+  ```sh
+  # before: the app used "shop"
+  DATABASE_URL=postgres://app:pw@db1/shop
+  DB_HOST=db2
+  DB_USER=app
+  DB_NAME=other
+  # after: the same variables mean "other" on db2. For "shop", keep only this:
+  DATABASE_URL=postgres://app:pw@db1/shop
+  ```
+
+  A complete set with a mistake in it, such as a port that is no number or a password file that cannot be read, stops the start. It does not fall back to `DATABASE_URL`. `DATABASE_URL=… myapp migrate` has no effect while the `.env` file has a complete `DB_*` set. The environment still wins over `[database]` in the settings files.
+- **SQLite with `DB_DRIVER=sqlite`: `DB_NAME` is the plain path.** A `?`, `%` or `#` in it is part of the file name. Move options out:
+
+  ```sh
+  # before
+  DB_NAME=app.db?mode=rwc
+  # after
+  DB_NAME=app.db
+  DB_PARAMS=mode=rwc
+  ```
+- **`DB_HOST` holds a host name only.** A value with a port or a login in it is an error. Use `DB_PORT` and `DB_USER`.
+- **Rust code that uses `rustango::env::DbDriver`:**
+
+  ```rust
+  // before
+  let port: u16 = DbDriver::Postgres.default_port();
+  // after: SQLite has no port
+  let port: Option<u16> = DbDriver::Postgres.default_port();
+  ```
+
+  A `match` on `DbDriver` meets the new `Sqlite` in its `_` arm.
+- **Scripts that read the output of `about`:** the line `DATABASE_URL:` is now `database:`.
 - **Runtime models are a crate now, `rustango-dynmodels`.** `rustango::dynmodel` and the feature `dyn_models` are gone. Nothing changes in your database, and the names stay the same.
 
   1. Add the crate, with your database, plus `admin` or `tenancy` as in your app (needed for `viewset` and `DynRouter`). Take `dyn_models` out of the `rustango` features:

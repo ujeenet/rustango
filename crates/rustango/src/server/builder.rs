@@ -159,7 +159,7 @@ struct PendingAction {
 
 #[cfg(feature = "postgres")]
 impl Builder<sqlx::Postgres> {
-    /// Connect to `DATABASE_URL` (or the `DB_*` vars), build [`TenantPools`], read
+    /// Connect with the `DB_*` vars (or `DATABASE_URL`), build [`TenantPools`], read
     /// `RUSTANGO_APEX_DOMAIN`, else `[tenancy] apex_domain` if
     /// `Cli::with_settings` already ran in this process. Tracing init is
     /// left to the caller — one `tracing_subscriber::fmt().init()` away.

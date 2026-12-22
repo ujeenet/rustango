@@ -21,7 +21,7 @@ use rustango::sql::Pool;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let pool = Pool::connect(&std::env::var("DATABASE_URL")?).await?;
+    let pool = Pool::connect_from_env().await?;
     // The same scope, name and secret in every process.
     let secret = SessionSecret::require_from_env()?;
     let orders = EventChannel::new(EventScope::global("shop"), "orders", &secret).capacity(100);

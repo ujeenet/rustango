@@ -13,7 +13,7 @@
 //!     // Bring user models into this binary so inventory sees them.
 //!     use my_app::models::*;
 //!
-//!     let pool = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
+//!     let pool = PgPool::connect(&rustango::env::database_url_from_env()?).await?;
 //!     let dir: &std::path::Path = "./migrations".as_ref();
 //!     rustango::manage::migrate::run(&pool, dir, std::env::args().skip(1)).await?;
 //!     Ok(())

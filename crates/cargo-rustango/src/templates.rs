@@ -139,7 +139,12 @@ unexpected_cfgs = {{ level = "warn", check-cfg = ['cfg(target_os, values("qnx"))
 // ---------------- .env.example ----------------
 
 pub fn env_example(name: &str, template: Template, backend: Backend) -> String {
-    let url = backend.compose_url(name);
+    // In the compose network the service name is the host.
+    let database: String = backend
+        .database_parts(name, backend.service().unwrap_or_default())
+        .into_iter()
+        .map(|(key, value)| format!("DB_{}={value}\n", key.to_ascii_uppercase()))
+        .collect();
     // Only a tenancy project has an operator console and tenant secrets.
     let (apex, reseal) = if template == Template::Tenant {
         (
@@ -161,7 +166,7 @@ pub fn env_example(name: &str, template: Template, backend: Backend) -> String {
         Some(svc) => format!(
             "# Defaults suit `docker compose up -d`; the database name matches
 # docker-compose.yml. Running cargo on the host instead of in the rust
-# container? Change `{svc}` -> `localhost` below."
+# container? Change `DB_HOST={svc}` to `DB_HOST=localhost`."
         ),
         None => "# SQLite needs no database server — the file lives beside the
 # project and is created on first `cargo run -- dbmigrate apply`."
@@ -170,8 +175,9 @@ pub fn env_example(name: &str, template: Template, backend: Backend) -> String {
     format!(
         "# Copy to .env and edit for your environment; src/main.rs loads it at startup.
 {host_note}
-DATABASE_URL={url}
-{bind_note}
+# In production give the password as a file: DB_PASSWORD_FILE=/run/secrets/db.
+# These win over a DATABASE_URL.
+{database}{bind_note}
 # RUSTANGO_BIND=127.0.0.1:8080
 {apex}
 # Session signing key — base64 of at least 32 bytes. Outside prod a bad
@@ -498,7 +504,8 @@ pub fn dockerfile_prod(name: &str, template: Template, engine: Engine) -> String
 # docker-compose.yml uses; this one is for shipping.
 #
 #   docker build -t {name}:latest .
-#   docker run --rm -p 8080:8080 -e DATABASE_URL=... \
+#   docker run --rm -p 8080:8080 -e DB_HOST=... -e DB_USER=... \
+#     -e DB_PASSWORD=... -e DB_NAME=... \
 #     {run_keys} {name}:latest
 #
 {keys_note}
@@ -712,10 +719,7 @@ fn host_steps(template: Template, backend: Backend) -> String {
     let mut step = |cmd: &str, note: &str| steps.push((cmd.to_owned(), note.to_owned()));
     match backend.service() {
         Some(svc) => {
-            step(
-                "cp .env.example .env",
-                &format!("then change `{svc}` -> `localhost` in DATABASE_URL"),
-            );
+            step("cp .env.example .env", "then set `DB_HOST=localhost` in it");
             step(
                 &format!("docker compose up -d --no-deps {svc}"),
                 "only the database: the rust service holds 8080",
@@ -1340,11 +1344,29 @@ pub fn api() -> Router<()> {
 // scaffolded `cargo run` works without any TOML edits; production
 // deploys override the prod tier with their own values.
 
+/// The `[database]` keys of the development database, for cargo on the host.
+fn database_toml(name: &str, backend: Backend) -> String {
+    let line = |(key, value): (&str, String)| match key {
+        "port" => format!("{key} = {value}\n"),
+        _ => format!("{key} = \"{value}\"\n"),
+    };
+    backend
+        .database_parts(name, "localhost")
+        .into_iter()
+        .map(line)
+        .collect()
+}
+
+/// `text` with every line commented out.
+fn commented(text: &str) -> String {
+    text.lines().map(|l| format!("# {l}\n")).collect()
+}
+
 /// `config/default.toml` — shared values that don't depend on tier.
 /// Intentionally sparse — every section is optional and defaults to
 /// the section's `Default` impl. Tier files override here.
 pub fn config_default_toml(name: &str, backend: Backend) -> String {
-    let example_url = backend.host_url(name);
+    let database = commented(&database_toml(name, backend));
     format!(
         r##"# {name} — shared defaults across every tier
 # (`config/default.toml` is loaded first; `config/<RUSTANGO_ENV>_settings.toml`
@@ -1352,8 +1374,7 @@ pub fn config_default_toml(name: &str, backend: Backend) -> String {
 # what you need.
 
 # [database]
-# url           = "{example_url}"
-# pool_min_size = 2
+{database}# pool_min_size = 2
 # pool_max_size = 20
 
 # [tenancy]                        # needs `Cli::tenancy()`
@@ -1442,7 +1463,7 @@ enabled = true
 /// (so http→https rebinds don't lock the browser), debug-friendly
 /// settings.
 pub fn config_dev_settings_toml(name: &str, backend: Backend) -> String {
-    let url = backend.host_url(name);
+    let database = database_toml(name, backend);
     format!(
         r##"# {name} — local development tier
 # Loaded when RUSTANGO_ENV=dev (the default when unset).
@@ -1451,8 +1472,7 @@ pub fn config_dev_settings_toml(name: &str, backend: Backend) -> String {
 # Matches docker-compose.yml and .env.example. Host is `localhost`, not
 # the compose service name: this tier runs the app on the host against
 # the container.
-url = "{url}"
-
+{database}
 [server]
 bind = "127.0.0.1:8080"
 
@@ -1505,19 +1525,19 @@ retention_days = 30
 }
 
 /// `config/prod_settings.toml` — production. Strict defaults; expects
-/// real values (DATABASE_URL, RUSTANGO_SESSION_SECRET, etc.) supplied via env
+/// real values (DB_HOST, RUSTANGO_SESSION_SECRET, etc.) supplied via env
 /// vars or out-of-band secret management. The TOML leaves the database
-/// url out: the prod tier refuses one from a settings file.
+/// address out: the prod tier refuses one from a settings file.
 pub fn config_prod_settings_toml(name: &str) -> String {
     format!(
         r##"# {name} — production tier
 # Loaded when RUSTANGO_ENV=prod. Strict-by-default; sensitive values
-# (database url, secret key) come from the environment or your secrets
+# (database address, secret key) come from the environment or your secrets
 # manager — leaving them out of source control.
 
-# The database URL comes from the environment: `DATABASE_URL` (or the
-# `DB_*` vars), then `RUSTANGO__DATABASE__URL`. On this tier a `[database] url`
-# in a settings file is refused. Set it from your secrets manager.
+# The database address comes from the environment: DB_DRIVER, DB_HOST,
+# DB_USER, DB_PASSWORD_FILE and DB_NAME, or one DATABASE_URL. On this tier an
+# address in a settings file is refused. Set it from your secrets manager.
 #
 # Pool sizes can be pinned here. If you do, uncomment the header *with*
 # the keys: a key left uncommented under a commented-out `[database]`

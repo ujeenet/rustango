@@ -10,7 +10,8 @@
 //! The contract: given a reference string from an Org row's
 //! `database_url`, return the actual Postgres connection URL.
 //! Implementations decide what reference format they accept —
-//! `vault://path/to/secret`, `env://VAR_NAME`, `aws-sm://arn:...`,
+//! `vault://path/to/secret`, `env://VAR_NAME`, `env://ACME_DB_*` (the
+//! separate variables `ACME_DB_HOST` and so on), `aws-sm://arn:...`,
 //! or just a literal `postgres://...` URL.
 //!
 //! ## Caching
@@ -82,7 +83,10 @@ impl SecretsResolver for LiteralSecretsResolver {
 
 // ---------------- EnvSecretsResolver ----------------
 
-/// Resolve `env://VAR_NAME` references via [`std::env::var`]. Bare
+/// Resolve `env://VAR_NAME` references via [`std::env::var`], and
+/// `env://ACME_DB_*` from the separate variables `ACME_DB_HOST`,
+/// `ACME_DB_USER`, `ACME_DB_PASSWORD` (or `_FILE`), `ACME_DB_NAME` and so
+/// on, by the rules of [`crate::env::database_url_from_env`]. Bare
 /// references (no scheme) error — mix with [`ChainSecretsResolver`]
 /// + [`LiteralSecretsResolver`] if you want fallback to literal.
 ///
@@ -103,6 +107,10 @@ impl SecretsResolver for EnvSecretsResolver {
             return Err(SecretsError::Invalid(
                 "env:// reference has an empty variable name".into(),
             ));
+        }
+        if let Some(prefix) = var.strip_suffix("DB_*") {
+            return crate::env::database_url_from_prefixed_env(prefix)
+                .map_err(|e| SecretsError::Invalid(e.to_string()));
         }
         std::env::var(var).map_err(|_| SecretsError::NotFound(var.to_owned()))
     }
@@ -368,6 +376,31 @@ mod tests {
         let r = EnvSecretsResolver;
         let v = r.resolve(&format!("env://{key}")).await.unwrap();
         assert!(!v.is_empty(), "{key} should be a non-empty env var");
+    }
+
+    /// `env://ACME_DB_*` builds the tenant's URL from its separate variables;
+    /// an incomplete set names the variable that is missing.
+    #[tokio::test]
+    async fn env_resolver_builds_a_url_from_separate_vars() {
+        const REF: &str = "env://SECRETS_T1_DB_*";
+        // The guard must not live across the await: resolve outside it.
+        let resolve = || {
+            futures_util::FutureExt::now_or_never(ChainSecretsResolver::standard().resolve(REF))
+                .expect("reads only the environment")
+        };
+        let mut g = crate::error::test_env::lock();
+        g.set("SECRETS_T1_DB_HOST", "db.internal");
+        g.set("SECRETS_T1_DB_USER", "acme");
+        g.set("SECRETS_T1_DB_PASSWORD", "p@ss");
+        let err = resolve().unwrap_err().to_string();
+        assert!(err.contains("SECRETS_T1_DB_NAME"), "{err}");
+        assert!(!err.contains("p@ss"), "{err}");
+        g.set("SECRETS_T1_DB_NAME", "acme_db");
+        assert_eq!(
+            resolve().unwrap(),
+            "postgres://acme:p%40ss@db.internal:5432/acme_db"
+        );
+        assert_eq!(shown_reference(REF), REF, "the reference holds no secret");
     }
 
     fn with_key() {

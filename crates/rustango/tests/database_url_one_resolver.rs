@@ -7,8 +7,26 @@
 
 use std::path::{Path, PathBuf};
 
-/// Raw reads of the variable that bypass `env::database_url_from_env`.
-const RAW: &[&str] = &["var(\"DATABASE_URL\")", "var_os(\"DATABASE_URL\")"];
+/// Raw reads that bypass `env::database_url_from_env`: any call with only
+/// the name, such as `var("DATABASE_URL")` or `required::<String>(..)`.
+const RAW: &[&str] = &[
+    "(\"DATABASE_URL\")",
+    "(\"DB_HOST\")",
+    "(\"DB_USER\")",
+    "(\"DB_PASSWORD\")",
+    "(\"DB_NAME\")",
+];
+
+/// The other places with app or framework code, from this crate's root.
+const OTHER_ROOTS: &[&str] = &[
+    "../cargo-rustango/src",
+    "../rustango-dynmodels/src",
+    "../rustango-schedules/src",
+    "../rustango-schedules/examples",
+    "../rustango-telemetry/src",
+    "examples",
+    "../../examples",
+];
 
 /// Files allowed a raw read, with the reason.
 const ALLOWED: &[(&str, &str)] = &[
@@ -29,9 +47,13 @@ fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
         if path.is_dir() {
-            source_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
+            // Tests read a test database's URL.
+            if !matches!(name.as_str(), "tests" | "target" | "node_modules") {
+                source_files(&path, out);
+            }
+        } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
             out.push(path);
         }
     }
@@ -99,6 +121,11 @@ fn production_code_resolves_the_database_url_in_one_place() {
     let mut files = Vec::new();
     source_files(&root.join("src"), &mut files);
     assert!(!files.is_empty(), "found no source files to scan");
+    for other in OTHER_ROOTS {
+        let before = files.len();
+        source_files(&root.join(other), &mut files);
+        assert!(files.len() > before, "no source files in `{other}`");
+    }
 
     let mut problems = Vec::new();
     for path in &files {

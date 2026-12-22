@@ -12,7 +12,7 @@ pub(crate) struct DeployAuditEnv {
     pub session_secret: Option<String>,
     /// The resolver's URL, or its error text (never holds a URL).
     pub database_url: Result<String, String>,
-    /// `DATABASE_URL` and `DB_*` both set: the resolver's warning.
+    /// A URL and separate settings are both set: the resolver's warning.
     pub database_style_conflict: Option<String>,
     pub apex_domain: ApexDomain,
     pub bind: Option<String>,
@@ -35,11 +35,15 @@ pub(crate) enum ApexDomain {
 }
 
 pub(super) fn deploy_audit_env(tenancy: bool) -> DeployAuditEnv {
+    let (database_url, database_style_conflict) = match crate::env::resolve_database() {
+        Ok(r) => (Ok(r.url), r.warning),
+        Err(e) => (Err(e.to_string()), None),
+    };
     DeployAuditEnv {
         rustango_env: std::env::var("RUSTANGO_ENV").ok(),
         session_secret: std::env::var("RUSTANGO_SESSION_SECRET").ok(),
-        database_url: crate::env::database_url_from_env().map_err(|e| e.to_string()),
-        database_style_conflict: crate::env::database_style_conflict(),
+        database_url,
+        database_style_conflict,
         #[cfg(feature = "tenancy")]
         apex_domain: if tenancy {
             ApexDomain::Tenancy(crate::tenancy::server::configured_apex_domain())
@@ -189,17 +193,17 @@ pub(crate) fn run_deploy_audit(env: &DeployAuditEnv, out: &mut DeployAuditFindin
         ),
     }
 
-    // DATABASE_URL — required.
+    // A database address — required.
     match env.database_url.as_deref() {
-        Err(e) => out.errors.push(format!("no usable database URL: {e}")),
+        Err(e) => out.errors.push(format!("no usable database address: {e}")),
         Ok(url) if url.contains("localhost") || url.contains("127.0.0.1") => {
             out.warnings.push(
-                "DATABASE_URL points at localhost / 127.0.0.1 — verify this is intended in \
-                 production (typically a managed service hostname)"
+                "the database address (DB_HOST or DATABASE_URL) points at localhost / 127.0.0.1 \
+                 — verify this is intended in production (typically a managed service hostname)"
                     .into(),
             );
         }
-        Ok(_) => out.info.push("DATABASE_URL set".into()),
+        Ok(_) => out.info.push("database address set".into()),
     }
     if let Some(conflict) = &env.database_style_conflict {
         out.warnings.push(conflict.clone());
@@ -322,12 +326,17 @@ pub(super) fn write_settings_report<W: Write>(
     for key in KEYS {
         let mut missing = None;
         let source = if key.path == "database.url" {
-            let file_url = loaded
+            let file = loaded
                 .as_ref()
-                .and_then(|l| l.settings.database.url.clone());
-            match crate::env::resolve_database_url_from(get, file_url.as_deref()) {
-                Ok((_, SettingSource::File(_))) => file_source(key.path),
-                Ok((_, src)) => src,
+                .map(|l| crate::env::FileDatabase::from(&l.settings.database))
+                .unwrap_or_default();
+            // The database in use, whichever style names it.
+            match crate::env::resolve_database_from(get, &file).map(|r| r.source) {
+                Ok(src @ SettingSource::File(_)) => match file_source(key.path) {
+                    SettingSource::Default => src,
+                    file => file,
+                },
+                Ok(src) => src,
                 Err(e) => {
                     let kind = match e {
                         crate::env::EnvError::MissingRequired { .. } => "MISSING (required)",

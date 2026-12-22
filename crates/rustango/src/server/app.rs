@@ -45,8 +45,8 @@ pub struct AppBuilder {
 }
 
 impl AppBuilder {
-    /// Connect via [`Pool::connect`] using `DATABASE_URL`, or the `DB_*`
-    /// vars ([`crate::env::database_url_from_env`]). Recognized
+    /// Connect via [`Pool::connect`] using the `DB_*` vars, or
+    /// `DATABASE_URL` ([`crate::env::database_url_from_env`]). Recognized
     /// URL schemes (each gated on the matching feature):
     ///
     /// - `postgres://` / `postgresql://`  (feature `postgres`)

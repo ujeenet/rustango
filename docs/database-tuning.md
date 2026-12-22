@@ -9,6 +9,53 @@ This page explains what each knob does, what goes wrong when it is left
 alone, and where to set it. For the bigger picture (allocator, worker threads,
 middleware, how to measure), see [Making Rustango fast on axum](speed-tuning.md).
 
+## Where the database is
+
+Before the pool can open anything, the app needs an address. Give it in parts,
+as environment variables or in `[database]`:
+
+| variable | `[database]` key | what it is |
+|---|---|---|
+| `DB_DRIVER` | `driver` | `postgres` (the default), `mysql` (MariaDB too) or `sqlite` |
+| `DB_HOST` | `host` | The server's name or IP address. A value that starts with `/` is a socket: a folder for PostgreSQL, a file for MySQL |
+| `DB_PORT` | `port` | Unset: 5432 for PostgreSQL, 3306 for MySQL |
+| `DB_USER` | `user` | The login |
+| `DB_PASSWORD` | `password` | Written as it is, `@` and `/` too: nothing to escape |
+| `DB_PASSWORD_FILE` | `password_file` | A file that holds the password, as Docker and Kubernetes secrets do. Set this or the password, not both |
+| `DB_NAME` | `name` | The database. For SQLite, the path of the file |
+| `DB_PARAMS` | `params` | Extra options, such as `sslmode=require` |
+
+Or give it in one line: `DATABASE_URL`, or `url` in `[database]`. In that form
+you must escape special characters in the password yourself.
+
+**Which one is used?** Rustango looks in three places and takes the first one
+that has an address:
+
+1. `DB_*` and `DATABASE_URL`
+2. `RUSTANGO__DATABASE__HOST`, `RUSTANGO__DATABASE__URL` and the others
+3. `[database]` in the settings files. The prod tier refuses an address here
+
+If one place has both the parts and a URL, the parts win when they are
+**complete**:
+
+| the URL is for | complete means |
+|---|---|
+| PostgreSQL | `DB_HOST`, `DB_USER` and `DB_NAME` |
+| MySQL or SQLite | the same three and `DB_DRIVER` |
+| anything, and you want SQLite | `DB_DRIVER=sqlite` and `DB_NAME` |
+
+If a part is missing, the URL stays in use. So one forgotten `DB_HOST` cannot
+send your app, or your migrations, to another database. Both ways the log has
+one warning that names the address in use, without the password, and
+`check --deploy` shows it too. `cargo run -- db:info` tells you where you are
+connected.
+
+With no URL at all, `DB_USER` and `DB_NAME` are enough, and the host is
+`localhost`.
+
+> **A trap:** `DATABASE_URL=… cargo run` does nothing when your `.env` has a
+> complete `DB_*` set. Change one part instead: `DB_NAME=other cargo run`.
+
 ## Why tune at all
 
 Four failures, each caused by a different default:
@@ -349,7 +396,8 @@ call `close_on_drop()` so a later checkout does not inherit it.
 
 The knobs above are about the *pool*. Options about a single
 *connection* — TLS, connection timeouts, the application name the server
-sees — travel in the connection URL:
+sees — go in `DB_PARAMS` (`DB_PARAMS=sslmode=require&application_name=myapp`,
+in quotes in a shell), or at the end of the connection URL:
 
 ```
 postgres://user:pw@host:5432/db?sslmode=require&connect_timeout=10&application_name=myapp
@@ -364,7 +412,7 @@ parser accepts works.
 TLS**: rustango builds the driver without RSA key exchange, so with
 `ssl-mode=DISABLED` a login the server has not cached (after a restart or a
 password change) is refused. Keep the default `PREFERRED`, or `REQUIRED`. MySQL pools set the connection collation to
-`utf8mb4_unicode_ci`; add `collation=…` to the URL for another one.
+`utf8mb4_unicode_ci`; add `collation=…` to `DB_PARAMS` or the URL for another one.
 
 ## Tenant pools
 

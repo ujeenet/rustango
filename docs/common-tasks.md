@@ -59,6 +59,7 @@ with the code. The pages assume the app from
 | Tell AI agents on every server that their tools changed | Call `Cli::mcp_events(McpEvents::new())`. | [MCP](mcp.md) |
 | See where a slow request spends its time | Add the crate `rustango-telemetry` and wrap your routes in `rustango_telemetry::trace(..)`. It sends traces and metrics to an OpenTelemetry collector. | [Telemetry](telemetry.md) |
 | Test a view | Wrap your router in `TestClient` and send requests in process, with no server. | [Testing](testing.md#step-1--drive-your-app-with-testclient) |
+| Say where the database is | Set `DB_HOST`, `DB_USER`, `DB_PASSWORD` and `DB_NAME`, or one `DATABASE_URL`. | [Where the database is](database-tuning.md#where-the-database-is) |
 | Make the app faster | Keep mimalloc on, size the pool to the database, and measure with `oha` before and after. | [Making Rustango fast on axum](speed-tuning.md) · [Database tuning](database-tuning.md) |
 | Use the ORM from actix-web | Turn off default features, call `configure_pools` before `Pool::connect`, and share one `Pool` through `web::Data`. | [Rustango with actix-web](actix-web.md) |
 | Deploy | Set `RUSTANGO_ENV=prod`, run `dbmigrate apply` and `check --deploy`, then build with `cargo build --release`. | [Getting started, Step 18](getting-started.md#step-18-deploy-to-production) · [Auditing before you deploy](security.md#auditing-before-you-deploy) · [Deploying on Kubernetes](deploying-kubernetes.md) |

@@ -4,7 +4,7 @@ use super::*;
 
 // ============================================================ about / check / docs / version
 
-/// `DATABASE_URL` as `manage about` prints it: through the shared `redact`.
+/// The database address as `manage about` prints it: through the shared `redact`.
 pub(super) fn about_db_url(raw: Option<String>) -> String {
     raw.map_or_else(|| "(unset)".into(), |s| redact_url(&s))
 }
@@ -37,7 +37,7 @@ pub(super) async fn about_cmd<W: Write>(pool: &Pool, w: &mut W) -> Result<(), Mi
     let env_label = std::env::var("RUSTANGO_ENV").unwrap_or_else(|_| "(unset)".into());
     writeln!(w, "  RUSTANGO_ENV:   {env_label}")?;
     let db_url = about_db_url(crate::env::database_url_from_env().ok());
-    writeln!(w, "  DATABASE_URL:   {db_url}")?;
+    writeln!(w, "  database:       {db_url}")?;
 
     // DB connectivity — tri-dialect: SELECT 1 is universal across PG/MySQL/SQLite.
     write!(w, "  db_connect:     ")?;

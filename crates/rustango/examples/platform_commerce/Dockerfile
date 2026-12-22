@@ -2,7 +2,8 @@
 # docker-compose.yml uses; this one is for shipping.
 #
 #   docker build -t platform_commerce:latest .
-#   docker run --rm -p 8080:8080 -e DATABASE_URL=... \
+#   docker run --rm -p 8080:8080 -e DB_HOST=... -e DB_USER=... \
+#     -e DB_PASSWORD=... -e DB_NAME=... \
 #     -e RUSTANGO_SESSION_SECRET=... -e RUSTANGO_SECRET_KEY=... platform_commerce:latest
 #
 # The image runs on the prod tier, which needs RUSTANGO_SESSION_SECRET

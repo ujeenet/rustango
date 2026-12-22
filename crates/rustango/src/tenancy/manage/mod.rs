@@ -14,7 +14,7 @@
 //! ```ignore
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     let registry_url = std::env::var("DATABASE_URL")?;
+//!     let registry_url = rustango::env::database_url_from_env()?;
 //!     let pool = rustango::sql::PgPool::connect(&registry_url).await?;
 //!     let pools = crate::tenancy::TenantPools::new(pool);
 //!     let dir = std::path::Path::new("./migrations");

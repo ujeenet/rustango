@@ -46,7 +46,7 @@
 //! Once written, `new` prints `templates::next_steps`: cargo on the host,
 //! compose for the database only.
 //!
-//!   $ cd `<name>` && cp .env.example .env   # `postgres` -> `localhost`
+//!   $ cd `<name>` && cp .env.example .env   # DB_HOST=localhost
 //!   $ docker compose up -d --no-deps postgres
 //!   $ cargo run -- dbmigrate apply
 //!   $ cargo run
@@ -275,26 +275,29 @@ impl Backend {
         }
     }
 
-    /// Connection URL for cargo running on the host.
-    pub fn host_url(self, name: &str) -> String {
-        match self {
-            Self::Postgres => format!("postgres://rustango:rustango@localhost:5432/{name}_dev"),
-            Self::Mysql | Self::Mariadb => {
-                format!("mysql://rustango:rustango@localhost:3306/{name}_dev")
+    /// The separate settings of the development database on `host`, as
+    /// `(key, value)`: `DB_*` in `.env.example`, `[database]` in the dev tier.
+    /// SQLite is a file, so it has no server settings.
+    pub fn database_parts(self, name: &str, host: &str) -> Vec<(&'static str, String)> {
+        let (driver, port) = match self {
+            Self::Postgres => ("postgres", "5432"),
+            Self::Mysql | Self::Mariadb => ("mysql", "3306"),
+            Self::Sqlite => {
+                return vec![
+                    ("driver", "sqlite".to_owned()),
+                    ("name", format!("./{name}_dev.db")),
+                    ("params", "mode=rwc".to_owned()),
+                ]
             }
-            Self::Sqlite => self.compose_url(name),
-        }
-    }
-
-    /// Same, from inside the compose network — the service name is the host.
-    /// SQLite is a file, so both forms are the bind-mounted path.
-    pub fn compose_url(self, name: &str) -> String {
-        match self {
-            Self::Postgres => format!("postgres://rustango:rustango@postgres:5432/{name}_dev"),
-            Self::Mysql => format!("mysql://rustango:rustango@mysql:3306/{name}_dev"),
-            Self::Mariadb => format!("mysql://rustango:rustango@mariadb:3306/{name}_dev"),
-            Self::Sqlite => format!("sqlite://./{name}_dev.db?mode=rwc"),
-        }
+        };
+        vec![
+            ("driver", driver.to_owned()),
+            ("host", host.to_owned()),
+            ("port", port.to_owned()),
+            ("user", "rustango".to_owned()),
+            ("password", "rustango".to_owned()),
+            ("name", format!("{name}_dev")),
+        ]
     }
 
     /// Whether a new project starts on migrations engine v2. Engine v2
@@ -2085,14 +2088,23 @@ mod tests {
     fn backend_reaches_env_compose_and_settings() {
         let name = "app";
         for (backend, needle) in [
-            (Backend::Postgres, "postgres://"),
-            (Backend::Mysql, "mysql://"),
-            (Backend::Sqlite, "sqlite://"),
+            (Backend::Postgres, "postgres"),
+            (Backend::Mysql, "mysql"),
+            (Backend::Sqlite, "sqlite"),
         ] {
             let env = templates::env_example(name, Template::DEFAULT, backend);
-            assert!(env.contains(needle), "{backend:?} .env.example: {env}");
+            let driver = format!("\nDB_DRIVER={needle}\n");
+            assert!(env.contains(&driver), "{backend:?} .env.example: {env}");
+            assert!(!env.contains("\nDATABASE_URL="), "one style only: {env}");
             let dev = templates::config_dev_settings_toml(name, backend);
-            assert!(dev.contains(needle), "{backend:?} dev tier: {dev}");
+            let tree: toml::Table = toml::from_str(&dev).expect("dev tier parses");
+            assert_eq!(tree["database"]["driver"].as_str(), Some(needle), "{dev}");
+            assert!(tree["database"].get("url").is_none(), "{dev}");
+            assert_eq!(
+                tree["database"].get("host").and_then(toml::Value::as_str),
+                backend.service().map(|_| "localhost"),
+                "{dev}"
+            );
         }
         // SQLite is a file — compose must not invent a server for it.
         let lite = templates::docker_compose(name, Backend::Sqlite);
@@ -2124,7 +2136,11 @@ mod tests {
             !compose.contains("mysql:8") && !compose.contains("0900"),
             "{compose}"
         );
-        assert!(b.compose_url("app").contains("@mariadb:3306/"));
+        let env = templates::env_example("app", Template::DEFAULT, b);
+        assert!(
+            env.contains("\nDB_DRIVER=mysql\nDB_HOST=mariadb\nDB_PORT=3306\n"),
+            "{env}"
+        );
         for template in [Template::Api, Template::Fullstack, Template::Tenant] {
             let readme = templates::readme("app", template, b);
             assert!(readme.contains("backend `mariadb`"), "{readme}");
@@ -2134,13 +2150,13 @@ mod tests {
 
     /// `.env.example` defaults must work out-of-box for `docker
     /// compose up -d` (host = `postgres`). Users running cargo on the
-    /// host edit `postgres` -> `localhost`.
+    /// host set `DB_HOST=localhost`.
     #[test]
     fn env_example_defaults_to_docker_friendly_values() {
         let body = templates::env_example("myapp", Template::DEFAULT, Backend::Postgres);
         assert!(
-            body.contains("@postgres:5432/"),
-            "DATABASE_URL host must default to `postgres` (compose service name), \
+            body.contains("\nDB_HOST=postgres\nDB_PORT=5432\n"),
+            "DB_HOST must default to `postgres` (compose service name), \
              got: {body}"
         );
     }
@@ -2270,7 +2286,7 @@ mod tests {
         );
     }
 
-    /// The printed steps run cargo on the host: the URL names `localhost`,
+    /// The printed steps run cargo on the host: `DB_HOST` is `localhost`,
     /// and compose starts only the database, so 8080 stays free.
     #[test]
     fn next_steps_run_cargo_on_the_host() {
@@ -2288,10 +2304,7 @@ mod tests {
                         steps.contains(&format!("docker compose up -d --no-deps {svc}")),
                         "{steps}"
                     );
-                    assert!(
-                        steps.contains(&format!("`{svc}` -> `localhost`")),
-                        "{steps}"
-                    );
+                    assert!(steps.contains("set `DB_HOST=localhost`"), "{steps}");
                 }
                 None => assert!(!steps.contains("docker compose"), "{steps}"),
             }

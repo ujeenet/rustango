@@ -1416,8 +1416,9 @@ impl Cli {
     ///   `RUSTANGO_APEX_DOMAIN` still wins.
     /// - The four pool caps of `Settings.tenancy` → the tenant pools, where
     ///   [`Cli::with_tenant_pools`] left the default.
-    /// - `Settings.database.url` → the database URL when no env var
-    ///   names one (`DATABASE_URL`, `DB_*`, `RUSTANGO__DATABASE__URL`).
+    /// - `Settings.database` (`host`, `user`, `name` and the like, or
+    ///   `url`) → the database when no env var names one (`DB_*`,
+    ///   `DATABASE_URL`, `RUSTANGO__DATABASE__*`).
     ///
     /// Future fields land here as the wiring catches up — the method
     /// is forward-compatible because every Settings field is
@@ -1448,9 +1449,7 @@ impl Cli {
         }
 
         // Below every env var in the one URL resolver; first call wins.
-        if let Some(url) = s.database.url.as_deref() {
-            crate::env::set_settings_database_url(url);
-        }
+        crate::env::set_settings_database(&s.database);
 
         // `[tenancy] apex_domain` was parsed and dropped.
         // Process-wide like the cookie policy below; env still wins.
