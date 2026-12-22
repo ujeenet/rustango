@@ -1151,7 +1151,7 @@ fn drop_wait() -> Duration {
 
 /// How long a purge's statement waits for another session's lock. Without
 /// one PostgreSQL waits for ever and MySQL for a year.
-fn drop_lock_wait() -> TableLockTimeout {
+pub(crate) fn drop_lock_wait() -> TableLockTimeout {
     TableLockTimeout::from_secs(drop_wait().as_secs()).unwrap_or_default()
 }
 

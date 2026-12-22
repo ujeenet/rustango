@@ -304,13 +304,23 @@ Then, in this order:
    the purge runs again.
 4. `drop_login`: the database's own login.
 5. `purge_media`: the files on the list are deleted. Only now, so a drop that
-   fails never costs you a file.
+   fails never costs you a file. A long delete shows how far it is on the run
+   page. When a disk fails five times in a row, or gives no answer, the purge
+   does not try its other files and reports them.
 6. `remove_org` and `delete_record`: the tenant's row and the database's record.
 
 A retry after a failed step skips what is already gone. It also finds the media
 list of the earlier run, so no file is forgotten when the process dies after
 the drop. If the process was killed, its run still looks alive: a new purge is
-refused until that run counts as dead, after an hour.
+refused until that run counts as dead, an hour after its last step. The refusal
+tells you the time of that step and when to try again.
+
+A media list belongs to one database or schema. Say a purge stopped with "in
+use", and you then gave the tenant another database and its old one to somebody
+else. A later purge does not touch the files of the old database: they are the
+new owner's now. If an earlier purge did drop the old database, its files are
+still not deleted, but reported, because you may have restored it from a backup
+for another tenant.
 
 **"… is in use".** Another session may hold a lock on the storage: an open
 transaction, a backup, a migration. The purge waits for it about 15 seconds

@@ -928,14 +928,14 @@ async fn destroy<DB: TenantDb>(
     rep.ok(Step::Deactivate).await;
 
     #[cfg(feature = "media")]
-    {
+    let media = {
         #[cfg(feature = "postgres")]
         let brought_pg = matches!(plan, DropPlan::Brought(_));
         #[cfg(not(feature = "postgres"))]
         let brought_pg = false;
         let exclusive = brought_pg || matches!(plan, DropPlan::Server(_));
-        super::purge_media::list(pools, registry, org, exclusive, report, rep).await?;
-    }
+        super::purge_media::list(pools, registry, org, exclusive, report, rep).await?
+    };
     #[cfg(not(feature = "media"))]
     rep.skipped(Step::ListMedia, "this build has no media feature")
         .await;
@@ -960,6 +960,7 @@ async fn destroy<DB: TenantDb>(
             }
             report.schema_dropped = Some(schema.as_str().to_owned());
             report.siblings_dropped = siblings.iter().map(|s| s.as_str().to_owned()).collect();
+            rep.storage_gone(Step::DropSchema).await;
             // A rerun finds the schema gone and drops the role again.
             #[cfg(feature = "postgres")]
             if let Err(e) = super::pools::drop_schema_role(pools, schema.as_str()).await {
@@ -982,6 +983,7 @@ async fn destroy<DB: TenantDb>(
                 .map(|l| l.url().to_owned())
                 .unwrap_or_default();
             report.database_dropped = Some(crate::sql::connect_diagnosis::redact(&url));
+            rep.storage_gone(Step::DropDatabase).await;
             rep.ok(Step::DropDatabase).await;
             leave_login_and_record(rep).await;
         }
@@ -997,6 +999,7 @@ async fn destroy<DB: TenantDb>(
                 .map(|l| l.url().to_owned())
                 .unwrap_or_default();
             report.database_dropped = Some(crate::sql::connect_diagnosis::redact(&url));
+            rep.storage_gone(Step::DropDatabase).await;
             // The tenant's own login drops what the rule made for it.
             #[cfg(feature = "mysql")]
             if let (false, BroughtDrop::Server { pool, .. }) = (siblings.is_empty(), &*target) {
@@ -1020,7 +1023,7 @@ async fn destroy<DB: TenantDb>(
     }
     // Now that no row names them any more.
     #[cfg(feature = "media")]
-    super::purge_media::delete(pools, registry, org, report, rep).await?;
+    super::purge_media::delete(pools, registry, media, report, rep).await?;
     #[cfg(not(feature = "media"))]
     rep.skipped(Step::PurgeMedia, "this build has no media feature")
         .await;
@@ -1095,6 +1098,7 @@ async fn drop_server_database(
         "database `{}` on server `{}`",
         s.database, s.server
     ));
+    rep.storage_gone(Step::DropDatabase).await;
     if let (false, Some(pool)) = (siblings.is_empty(), s.admin.server().server_pool()) {
         let dropped = &mut report.siblings_dropped;
         if let Err(e) = super::siblings::drop_all(pool, siblings, dropped).await {

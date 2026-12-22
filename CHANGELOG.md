@@ -40,10 +40,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Changed
 
 - A purge no longer waits without end for another session's lock. After about 15 seconds it fails with the new `TenancyError::InUse`, on PostgreSQL, MySQL and MariaDB; nothing is dropped then, and running it again finishes the job.
-- A purge deletes the tenant's media files only after its database or schema is dropped. It writes the list of files down first, so a purge that died in between still finds them when you run it again.
+- A purge deletes the tenant's media files only after its database or schema is dropped. It writes the list of files down first, so a purge that died in between still finds them when you run it again. Files of a database the tenant no longer has are never deleted, because another tenant may use them. A disk that fails five times in a row is not asked again; what is left is reported.
 - A purge that stops after something is gone fails with the new `TenancyError::PurgeStopped`, which names what is gone and holds the report. PostgreSQL drops a tenant's schema and its sibling schemas together or not at all; MySQL drops the tenant's own database before the siblings.
 - `decommission` records a purge as a run, as the command and the console do.
-- A login a purge or a storage move cannot drop is turned off, so its old password no longer works. `LoginError::Kept` says so.
+- A login a purge or a storage move cannot drop is turned off, so its old password no longer works. One that owns a database or data stays on, because another app may use it. `LoginError::Kept` says which.
+- A purge or password change refused because another one runs says when that one was last seen and when to try again.
 
 ### Fixed
 

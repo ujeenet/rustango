@@ -1492,85 +1492,433 @@ async fn media_lists(pool: &Pool, slug: &str) -> Vec<String> {
     out
 }
 
-/// A purge that died after its drop: the rows naming the files are gone, but
-/// its run lists them, so the next purge deletes them. One that may not
-/// delete them leaves the list in its run.
+/// A SQLite registry, and the URL of a database beside it.
 #[cfg(all(feature = "sqlite", feature = "media"))]
-#[tokio::test]
-async fn a_purge_that_stopped_after_the_drop_still_deletes_the_media() {
-    use rustango::sql::UpdaterPool as _;
-    use rustango::storage::Storage as _;
-    use rustango::tenancy::provision_store::{self as store, ProvisioningEvent, RunKind};
-    use rustango::tenancy::TenantPoolsConfig;
+struct Shelf {
+    dir: tempfile::TempDir,
+    raw: rustango::sql::SqlitePool,
+    reg: Pool,
+}
 
-    let dir = tempfile::tempdir().unwrap();
-    let url = |n: &str| format!("sqlite://{}?mode=rwc", dir.path().join(n).display());
-    let raw = rustango::sql::SqlitePool::connect(&url("reg.db"))
-        .await
-        .unwrap();
-    let reg = Pool::Sqlite(raw.clone());
-    setup(&reg).await;
-    let (disk, storage) = media_disk();
-    let action = Action::Purge {
-        purge_database: true,
-    };
-    for (tag, with_storage) in [("dead", true), ("bare", false)] {
-        // The rows live in a database the tenant's URL no longer finds.
-        let elsewhere = Pool::connect(&url(&format!("{tag}-src.db"))).await.unwrap();
-        let keys = upload(&elsewhere, &storage).await;
+/// How an earlier purge's drop went.
+#[cfg(all(feature = "sqlite", feature = "media"))]
+const DROPPED: &[(&str, &str)] = &[("drop_database", "started"), ("drop_database", "info")];
+#[cfg(all(feature = "sqlite", feature = "media"))]
+const DROP_FAILED: &[(&str, &str)] = &[("drop_database", "started"), ("drop_database", "failed")];
+#[cfg(all(feature = "sqlite", feature = "media"))]
+const DIED_IN_DROP: &[(&str, &str)] = &[("drop_database", "started")];
+
+#[cfg(all(feature = "sqlite", feature = "media"))]
+impl Shelf {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
+        let raw = rustango::sql::SqlitePool::connect(&url).await.unwrap();
+        let reg = Pool::Sqlite(raw.clone());
+        setup(&reg).await;
+        Self { dir, raw, reg }
+    }
+
+    fn url(&self, name: &str) -> String {
+        format!("sqlite://{}?mode=rwc", self.dir.path().join(name).display())
+    }
+
+    async fn tenant(&self, tag: &str, database: &str) -> Org {
         let slug = format!("purge-{tag}-{}", std::process::id());
         let mut org = rustango::testkit::org_with(|o| {
             o.slug = slug.clone();
-            o.display_name = slug.clone();
+            o.display_name = slug;
             o.active = false;
             o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
-            o.database_url = Some(url(&format!("{tag}-gone.db")));
+            o.database_url = Some(self.url(database));
         });
-        org.save(&reg).await.unwrap();
-        let run = store::open_operation_run(&reg, RunKind::Purge, &org, None)
+        org.save(&self.reg).await.unwrap();
+        org
+    }
+
+    /// A purge of `org` that listed `keys` of `database` and then ended, its
+    /// drop as `drop` says.
+    async fn earlier_purge(
+        &self,
+        org: &Org,
+        database: &str,
+        keys: &[String],
+        drop: &[(&str, &str)],
+    ) {
+        use rustango::sql::UpdaterPool as _;
+        use rustango::tenancy::provision_store::{self as store, ProvisioningEvent, RunKind};
+        let run = store::open_operation_run(&self.reg, RunKind::Purge, org, None)
             .await
             .unwrap();
         let run_id = run.id.get().copied().unwrap();
-        let list: Vec<(&str, &String)> = keys.iter().map(|k| ("default", k)).collect();
-        for (seq, step, status) in [(1, "media_list", "info"), (2, "list_media", "ok")] {
-            store::append_event_text(&reg, run_id, seq, step, status, &store::RunText::fixed(""))
+        let steps = [("media_list", "info"), ("list_media", "ok")];
+        for (seq, (step, status)) in (1..).zip(steps.iter().chain(drop)) {
+            let none = store::RunText::fixed("");
+            store::append_event_text(&self.reg, run_id, seq, step, status, &none)
                 .await
                 .unwrap();
         }
+        let path = self.dir.path().canonicalize().unwrap().join(database);
+        let list = serde_json::json!({
+            "place": format!("sqlite {}", path.display()),
+            "complete": true,
+            "files": keys.iter().map(|k| ("default", k)).collect::<Vec<_>>(),
+        });
         ProvisioningEvent::objects()
             .where_(ProvisioningEvent::run_id.eq(run_id))
             .where_(ProvisioningEvent::step.eq("media_list".to_owned()))
             .update()
-            .set("message", serde_json::to_string(&list).unwrap())
-            .execute(&reg)
+            .set("message", list.to_string())
+            .execute(&self.reg)
             .await
             .unwrap();
-        store::finish_run_text(&reg, run_id, store::RunState::Failed, None)
+        store::finish_run_text(&self.reg, run_id, store::RunState::Failed, None)
             .await
             .unwrap();
+    }
+
+    async fn purge(
+        &self,
+        org: &Org,
+        storage: Option<rustango::storage::StorageRegistry>,
+    ) -> Result<Report, TenancyError> {
+        let config = rustango::tenancy::TenantPoolsConfig::default().with_media_storage(storage);
+        let pools = TenantPools::new(self.raw.clone()).config(config);
+        let action = Action::Purge {
+            purge_database: true,
+        };
+        decommission(&pools, &org.slug, action).await
+    }
+}
+
+/// Keys of the shape the media manager makes.
+#[cfg(all(feature = "sqlite", feature = "media"))]
+fn made_up_keys(n: usize) -> Vec<String> {
+    (0..n)
+        .map(|i| format!("docs/00000000-0000-4000-8000-{i:012}-a.txt"))
+        .collect()
+}
+
+/// A purge that died in or after its drop: the rows naming the files are
+/// gone, but its run lists them, so the next purge deletes them. One that may
+/// not delete them leaves the list in its run.
+#[cfg(all(feature = "sqlite", feature = "media"))]
+#[tokio::test]
+async fn a_purge_that_stopped_after_the_drop_still_deletes_the_media() {
+    use rustango::storage::Storage as _;
+    use rustango::tenancy::provision_store as store;
+
+    let shelf = Shelf::new().await;
+    let (disk, storage) = media_disk();
+    for (tag, with_storage, drop) in [
+        ("dead", true, DROPPED),
+        ("killed", true, DIED_IN_DROP),
+        ("bare", false, DROPPED),
+    ] {
+        // The rows live in a database the tenant's URL no longer finds.
+        let elsewhere = Pool::connect(&shelf.url(&format!("{tag}-src.db")))
+            .await
+            .unwrap();
+        let keys = upload(&elsewhere, &storage).await;
+        let gone = format!("{tag}-gone.db");
+        let org = shelf.tenant(tag, &gone).await;
+        shelf.earlier_purge(&org, &gone, &keys, drop).await;
         // Its list is still needed, whatever its age.
         let later = chrono::Utc::now() + chrono::Duration::days(1);
-        store::prune_runs(&reg, later).await.unwrap();
+        store::prune_runs(&shelf.reg, later).await.unwrap();
 
-        let config =
-            TenantPoolsConfig::default().with_media_storage(with_storage.then(|| storage.clone()));
-        let pools = TenantPools::new(raw.clone()).config(config);
-        let report = decommission(&pools, &slug, action).await.expect("purge");
+        let report = shelf
+            .purge(&org, with_storage.then(|| storage.clone()))
+            .await
+            .expect("purge");
         assert!(report.row_deleted);
-        let lists = media_lists(&reg, &slug).await;
+        let lists = media_lists(&shelf.reg, &org.slug).await;
         if with_storage {
             assert_eq!((report.media_deleted, report.media_left.len()), (2, 0));
-            assert!(report.notes.is_empty(), "{:?}", report.notes);
-            assert!(lists.is_empty(), "file names outlived the files: {lists:?}");
         } else {
             assert_eq!((report.media_deleted, report.media_left.len()), (0, 2));
-            assert_eq!(lists.len(), 1, "{lists:?}");
         }
+        // Died in the drop: it can't tell that nothing came after its list.
+        let unlisted = report.notes.iter().any(|n| n.contains("not be listed"));
+        assert_eq!(unlisted, tag == "killed", "{:?}", report.notes);
         for key in &keys {
             assert_eq!(disk.exists(key).await.unwrap(), !with_storage, "{key}");
-            assert_eq!(lists.iter().any(|l| l.contains(key)), !with_storage);
+            assert_eq!(
+                lists.iter().filter(|l| l.contains(key)).count(),
+                usize::from(!with_storage),
+                "{lists:?}"
+            );
         }
     }
+}
+
+/// A list names the files of one storage. When the tenant has another one by
+/// now, those files may be another tenant's: they stay, and only files of a
+/// storage a purge did drop are reported.
+#[cfg(all(feature = "sqlite", feature = "media"))]
+#[tokio::test]
+async fn a_moved_tenants_purge_leaves_the_files_of_its_old_storage() {
+    use rustango::storage::Storage as _;
+
+    let shelf = Shelf::new().await;
+    let (disk, storage) = media_disk();
+    for (tag, drop, new_is_there, reported) in [
+        ("held", DROP_FAILED, true, 0),
+        ("held-gone", DROP_FAILED, false, 0),
+        ("dropped", DROPPED, true, 2),
+        ("dropped-gone", DROPPED, false, 2),
+    ] {
+        let (old, new) = (format!("{tag}-old.db"), format!("{tag}-new.db"));
+        let theirs = Pool::connect(&shelf.url(&old)).await.unwrap();
+        let old_keys = upload(&theirs, &storage).await;
+        theirs.close().await;
+        let org = shelf.tenant(tag, &new).await;
+        shelf.earlier_purge(&org, &old, &old_keys, drop).await;
+        // The database it could not drop went to another tenant.
+        shelf.tenant(&format!("{tag}-b"), &old).await;
+        let mut new_keys = Vec::new();
+        if new_is_there {
+            let mine = Pool::connect(&shelf.url(&new)).await.unwrap();
+            new_keys = upload(&mine, &storage).await;
+            mine.close().await;
+        }
+
+        let report = shelf
+            .purge(&org, Some(storage.clone()))
+            .await
+            .expect("purge");
+        assert_eq!(report.media_deleted, new_keys.len(), "{tag}");
+        assert_eq!(report.media_left.len(), reported, "{tag}");
+        for key in &new_keys {
+            assert!(!disk.exists(key).await.unwrap(), "{tag}: {key} survived");
+        }
+        for key in &old_keys {
+            assert!(
+                disk.exists(key).await.unwrap(),
+                "{tag}: {key} of another tenant was deleted"
+            );
+        }
+    }
+}
+
+/// A list from a purge that dropped nothing is no word on the files that came
+/// after it: a listing that fails is reported.
+#[cfg(all(feature = "sqlite", feature = "media"))]
+#[tokio::test]
+async fn an_old_list_does_not_hide_a_failed_listing() {
+    let shelf = Shelf::new().await;
+    let (_disk, storage) = media_disk();
+    let keys = made_up_keys(2);
+    for (tag, drop, told) in [("kept", DROP_FAILED, true), ("gone", DROPPED, false)] {
+        let database = format!("list-{tag}.db");
+        let org = shelf.tenant(&format!("list-{tag}"), &database).await;
+        shelf.earlier_purge(&org, &database, &keys, drop).await;
+        let report = shelf
+            .purge(&org, Some(storage.clone()))
+            .await
+            .expect("purge");
+        let unlisted = report.notes.iter().any(|n| n.contains("not be listed"));
+        assert_eq!(unlisted, told, "{tag}: {:?}", report.notes);
+        assert_eq!(report.media_left.len(), if told { 2 } else { 0 }, "{tag}");
+    }
+}
+
+/// A disk that never deletes; counts the tries.
+#[cfg(all(feature = "sqlite", feature = "media"))]
+struct DeadDisk(std::sync::atomic::AtomicUsize);
+
+#[cfg(all(feature = "sqlite", feature = "media"))]
+#[async_trait::async_trait]
+impl rustango::storage::Storage for DeadDisk {
+    async fn save(&self, _: &str, _: &[u8]) -> Result<(), rustango::storage::StorageError> {
+        Ok(())
+    }
+    async fn load(&self, key: &str) -> Result<Vec<u8>, rustango::storage::StorageError> {
+        Err(rustango::storage::StorageError::NotFound(key.to_owned()))
+    }
+    async fn delete(&self, _: &str) -> Result<(), rustango::storage::StorageError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Err(rustango::storage::StorageError::Io("disk is down".into()))
+    }
+    async fn exists(&self, _: &str) -> Result<bool, rustango::storage::StorageError> {
+        Ok(true)
+    }
+    fn url(&self, _: &str) -> Option<String> {
+        None
+    }
+}
+
+/// A long delete shows in the run that it is alive, and a disk that is down
+/// is not asked for every file; what is left is reported and listed.
+#[cfg(all(feature = "sqlite", feature = "media"))]
+#[tokio::test]
+async fn a_long_media_delete_shows_progress_and_gives_up_on_a_dead_disk() {
+    use rustango::tenancy::provision_store::{events_since, ProvisioningRun};
+    let shelf = Shelf::new().await;
+
+    let (_disk, storage) = media_disk();
+    let org = shelf.tenant("long", "long.db").await;
+    let keys = made_up_keys(501);
+    shelf.earlier_purge(&org, "long.db", &keys, DROPPED).await;
+    let report = shelf.purge(&org, Some(storage)).await.expect("purge");
+    assert_eq!(report.media_deleted, 501, "{:?}", report.notes);
+    let runs: Vec<ProvisioningRun> = ProvisioningRun::objects()
+        .where_(ProvisioningRun::slug.eq(org.slug.clone()))
+        .fetch(&shelf.reg)
+        .await
+        .unwrap();
+    let last = runs
+        .iter()
+        .filter_map(|r| r.id.get().copied())
+        .max()
+        .unwrap();
+    let events = events_since(&shelf.reg, last, 0).await.unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.step == "purge_media" && e.message.contains("500 of 501")),
+        "{events:?}"
+    );
+
+    let dead = std::sync::Arc::new(DeadDisk(0.into()));
+    let storage = rustango::storage::StorageRegistry::new()
+        .set("default", dead.clone() as rustango::storage::BoxedStorage)
+        .with_default("default");
+    let org = shelf.tenant("dead-disk", "dead-disk.db").await;
+    let keys = made_up_keys(20);
+    shelf
+        .earlier_purge(&org, "dead-disk.db", &keys, DROPPED)
+        .await;
+    let report = shelf.purge(&org, Some(storage)).await.expect("purge");
+    assert_eq!(dead.0.load(std::sync::atomic::Ordering::Relaxed), 5);
+    assert_eq!((report.media_deleted, report.media_left.len()), (0, 20));
+    assert!(
+        report.notes.iter().any(|n| n.contains("in a row")),
+        "{:?}",
+        report.notes
+    );
+    let lists = media_lists(&shelf.reg, &org.slug).await;
+    for key in &keys {
+        assert!(lists.iter().any(|l| l.contains(key)), "{key} is not listed");
+    }
+}
+
+/// A purge refused by another run says when that one was last seen and when
+/// a retry works, as its process may be dead.
+#[cfg(all(feature = "sqlite", feature = "media"))]
+#[tokio::test]
+async fn a_purge_beside_a_running_one_says_when_to_try_again() {
+    use rustango::tenancy::provision_store::{self as store, RunKind};
+    let shelf = Shelf::new().await;
+    let org = shelf.tenant("twice", "twice.db").await;
+    let run = store::open_operation_run(&shelf.reg, RunKind::Purge, &org, None)
+        .await
+        .unwrap();
+    let run_id = run.id.get().copied().unwrap();
+    let none = store::RunText::fixed("");
+    store::append_event_text(&shelf.reg, run_id, 1, "deactivate", "ok", &none)
+        .await
+        .unwrap();
+    let events = store::events_since(&shelf.reg, run_id, 0).await.unwrap();
+    let last = events[0].at.get().copied().unwrap();
+    let retry = last + chrono::Duration::from_std(store::STALE_RUN_AFTER).unwrap();
+
+    let err = shelf.purge(&org, None).await.expect_err("one is running");
+    let text = err.to_string();
+    let last = last.format("last step was at %Y-%m-%d %H:%M:%S UTC");
+    assert!(text.contains(&last.to_string()), "{text}");
+    let retry = retry + chrono::Duration::seconds(1);
+    let retry = retry.format("try again after %Y-%m-%d %H:%M:%S UTC");
+    assert!(text.contains(&retry.to_string()), "{text}");
+}
+
+/// A purge that found its database in use, after which that database went to
+/// another tenant: purging the first one leaves the files the second uses.
+#[cfg(all(feature = "mysql", feature = "media"))]
+#[tokio::test]
+#[allow(irrefutable_let_patterns)]
+async fn mysql_purge_leaves_the_files_of_a_database_that_changed_hands() {
+    use rustango::sql::UpdaterPool as _;
+    use rustango::storage::Storage as _;
+    let _guard = rustango::testkit::matrix::live_lock().lock().await;
+    let Some(pool) = rustango::testkit::matrix::Backend::MySql.pool().await else {
+        eprintln!("MYSQL_TEST_URL not set — skipping");
+        return;
+    };
+    setup(&pool).await;
+    let Pool::Mysql(my) = &pool else {
+        unreachable!()
+    };
+    let pid = std::process::id();
+    let (x, y) = (
+        format!("rustango_purge_hand_x_{pid}"),
+        format!("rustango_purge_hand_y_{pid}"),
+    );
+    rustango::testkit::sql::raw_sql(&format!(
+        "DROP DATABASE IF EXISTS `{x}`; CREATE DATABASE `{x}`; CREATE TABLE `{x}`.held (id INT); \
+         DROP DATABASE IF EXISTS `{y}`; CREATE DATABASE `{y}`"
+    ))
+    .execute(my)
+    .await
+    .unwrap();
+    let base = rustango::testkit::matrix::Backend::MySql.url().unwrap();
+    let url = |db: &str| format!("{}/{db}", base.rsplit_once('/').unwrap().0);
+    let org = |tag: &str| {
+        rustango::testkit::org_with(|o| {
+            o.slug = format!("purge-hand-{tag}-{pid}");
+            o.display_name = o.slug.clone();
+            o.backend_kind = rustango::core::tenant::BackendKind::MySql;
+            o.database_url = Some(url(&x));
+        })
+    };
+    let (mut a, mut b) = (org("a"), org("b"));
+    a.save(&pool).await.unwrap();
+    let (disk, storage) = media_disk();
+    let mut keys = Vec::new();
+    for db in [&x, &y] {
+        let tenant = Pool::connect(&url(db)).await.unwrap();
+        keys.push(upload(&tenant, &storage).await);
+        tenant.close().await;
+    }
+    let pools = TenantPools::new(my.clone())
+        .config(rustango::tenancy::TenantPoolsConfig::default().with_media_storage(Some(storage)));
+    let purge = |slug: String| {
+        let pools = &pools;
+        async move {
+            let action = Action::Purge {
+                purge_database: true,
+            };
+            decommission(pools, &slug, action).await
+        }
+    };
+
+    let mut held = my.begin().await.unwrap();
+    rustango::testkit::sql::query(&format!("SELECT * FROM `{x}`.held"))
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let err = purge(a.slug.clone()).await.expect_err("locked");
+    assert!(matches!(err, TenancyError::InUse { .. }), "{err:?}");
+    held.rollback().await.unwrap();
+
+    Org::objects()
+        .where_(Org::slug.eq(a.slug.clone()))
+        .update()
+        .set("database_url", Some(url(&y)))
+        .execute(&pool)
+        .await
+        .unwrap();
+    b.save(&pool).await.unwrap();
+    let report = purge(a.slug.clone()).await.expect("purge the first");
+    assert_eq!(report.media_deleted, 2, "{:?}", report.notes);
+    for key in &keys[0] {
+        assert!(disk.exists(key).await.unwrap(), "{key} is the second's");
+    }
+    for key in &keys[1] {
+        assert!(!disk.exists(key).await.unwrap(), "{key} survived");
+    }
+    let report = purge(b.slug.clone()).await.expect("purge the second");
+    assert_eq!(report.media_deleted, 2, "{:?}", report.notes);
 }
 
 /// Another session's lock ends the purge with "in use" after a bounded wait,
