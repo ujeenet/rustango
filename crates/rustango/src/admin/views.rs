@@ -14,12 +14,13 @@ use axum::extract::{Path, Query};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 
 use super::errors::AdminError;
+use super::fk_choices::FkChoices;
 use super::forms;
 use super::helpers::{
     admin_config_or_default, build_fk_joins, chrome_context, fk_display_targets,
-    fk_map_from_joined_rows_json, is_secret_field, lookup_model, parse_pk, primary_key_or_internal,
-    render_cell_json, render_secret_cell, resolve_model, resolve_model_and_pk, search_columns,
-    url_filterable, FormLayout, ListQuery,
+    fk_map_from_joined_rows_json, is_secret_field, label_field, lookup_model, parse_pk,
+    primary_key_or_internal, render_cell_json, render_secret_cell, resolve_model,
+    resolve_model_and_pk, search_columns, url_filterable, FormLayout, ListQuery,
 };
 use super::notice::Notice;
 use super::queryset_hooks::{LinkedWrite, RowScope};
@@ -258,6 +259,8 @@ const RESERVED_PARAMS: &[&str] = &[
     "day",
     // `trashed=1` lists the soft-deleted rows (#1918).
     "trashed",
+    // The clicked column header.
+    ListSort::PARAM,
     // The toast code a write's redirect carries.
     super::notice::Notice::PARAM,
 ];
@@ -536,7 +539,16 @@ pub(crate) async fn table_view(
         .and_then(crate::sql::row_total::RowTotal::exact)
         .is_none();
     let joins = build_fk_joins(&state, model, &parts);
-    let order_by = list_order_by(model, &admin_cfg);
+    // Withheld rows leave gaps on a page, and an order picked by the user
+    // would place them: no sorting then.
+    let sort = (!aggregates_withheld)
+        .then(|| ListSort::parse(model, &admin_cfg, &params))
+        .flatten();
+    let default_order = list_order_by(model, &admin_cfg);
+    let order_by = match sort {
+        Some(s) => model.with_pk_tiebreak(vec![s.order_item(&joins)]),
+        None => default_order.clone(),
+    };
     // With the count skipped, fetch one extra row to detect "has
     // more" without counting the table. The extra row is trimmed
     // before rendering.
@@ -546,8 +558,8 @@ pub(crate) async fn table_view(
         &SelectQuery {
             where_clause: where_clause.clone(),
             search: search.clone(),
-            joins,
-            order_by,
+            joins: joins.clone(),
+            order_by: order_by.clone(),
             limit: Some(fetch_limit),
             offset: Some(offset),
             ..SelectQuery::new(model)
@@ -570,8 +582,8 @@ pub(crate) async fn table_view(
             &SelectQuery {
                 where_clause: where_clause.clone(),
                 search: search.clone(),
-                joins: build_fk_joins(&state, model, &parts),
-                order_by: list_order_by(model, &admin_cfg),
+                joins: joins.clone(),
+                order_by,
                 limit: Some(cap.max(1)),
                 offset: Some(offset + page_size),
                 ..SelectQuery::new(model)
@@ -682,6 +694,34 @@ pub(crate) async fn table_view(
     )
     .await;
 
+    // The whole filter state; every link below derives from it (#1916).
+    let mut list_query = ListQuery::new(format!("{}/{}", state.config.admin_prefix, model.table));
+    if let Some(qv) = q.as_deref() {
+        list_query.push("q", qv);
+    }
+    for (k, v) in &active_field_filters {
+        list_query.push(k.clone(), v.clone());
+    }
+    for (k, v) in &active_custom_filters {
+        list_query.push(*k, v.clone());
+    }
+    if !admin_cfg.date_hierarchy.is_empty() {
+        push_date(&mut list_query, date_sel.year, date_sel.month, date_sel.day);
+    }
+    for key in ["count", "facet_show_all"] {
+        if let Some(v) = params.get(key).filter(|v| !v.is_empty()) {
+            list_query.push(key, v.clone());
+        }
+    }
+    if trashed {
+        list_query.push("trashed", "1");
+    }
+    if let Some(sort) = sort {
+        list_query.push(ListSort::PARAM, sort.value());
+    }
+    let sort_links = (!aggregates_withheld)
+        .then(|| SortLinks::new(model, sort, &default_order, &joins, &list_query));
+
     // Per-column header label. The PK gets a `<small>(pk)</small>`
     // suffix. Computed fields show their declared label, or the bare
     // identifier when they have none.
@@ -711,8 +751,22 @@ pub(crate) async fn table_view(
                     | crate::core::FieldType::I64 | crate::core::FieldType::F32
                     | crate::core::FieldType::F64 | crate::core::FieldType::Decimal));
             let id = matches!(item, DisplayItem::Field(f) if f.primary_key);
-            serde_json::json!({ "label": label, "text": text, "num": num, "id": id })
+            // Computed, generic and JSON-path cells have no column to sort on.
+            let sort = match item {
+                DisplayItem::Field(f) => sort_links.as_ref().and_then(|l| l.header(&admin_cfg, f)),
+                _ => None,
+            };
+            serde_json::json!({ "label": label, "text": text, "num": num, "id": id, "sort": sort })
         })
+        .collect();
+    // A narrow screen has no header row, so it gets a select.
+    let sort_options: Vec<serde_json::Value> = display_items
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Field(f) if sortable(&admin_cfg, f) => Some(*f),
+            _ => None,
+        })
+        .flat_map(|f| sort_links.iter().flat_map(move |l| l.options(f)))
         .collect();
 
     // `list_display_links`: every named column has its cell wrapped
@@ -819,28 +873,6 @@ pub(crate) async fn table_view(
         })
         .collect();
 
-    // The whole filter state; every link below derives from it (#1916).
-    let mut list_query = ListQuery::new(format!("{}/{}", state.config.admin_prefix, model.table));
-    if let Some(qv) = q.as_deref() {
-        list_query.push("q", qv);
-    }
-    for (k, v) in &active_field_filters {
-        list_query.push(k.clone(), v.clone());
-    }
-    for (k, v) in &active_custom_filters {
-        list_query.push(*k, v.clone());
-    }
-    if !admin_cfg.date_hierarchy.is_empty() {
-        push_date(&mut list_query, date_sel.year, date_sel.month, date_sel.day);
-    }
-    for key in ["count", "facet_show_all"] {
-        if let Some(v) = params.get(key).filter(|v| !v.is_empty()) {
-            list_query.push(key, v.clone());
-        }
-    }
-    if trashed {
-        list_query.push("trashed", "1");
-    }
     let pager_suffix_str = list_query.suffix();
     // Each active filter as a chip with a link that drops just it.
     let active_filters_ctx: Vec<serde_json::Value> = active_field_filters
@@ -877,7 +909,7 @@ pub(crate) async fn table_view(
     for (k, v) in list_query
         .pairs()
         .iter()
-        .filter(|(k, _)| k == "q" || k == "trashed")
+        .filter(|(k, _)| matches!(k.as_str(), "q" | "trashed" | ListSort::PARAM))
     {
         reset.push(k.clone(), v.clone());
     }
@@ -1011,6 +1043,10 @@ pub(crate) async fn table_view(
         "active_filters": active_filters_ctx,
         "q_remove_url": q_remove_url,
         "filters_reset_url": filters_reset_url,
+        "sort_options": sort_options,
+        "sort_default_url": list_query.without(&[ListSort::PARAM]).url(),
+        // "Clear all" drops the filters, not the order.
+        "sort_suffix": sort.map(|s| format!("?{}={}", ListSort::PARAM, s.value())),
         "pages": pages_ctx,
         "first_row": first_row,
         "last_row": last_row,
@@ -1267,7 +1303,7 @@ fn fk_facet_target(
     match field.relation? {
         crate::core::Relation::Fk { to, on } | crate::core::Relation::O2O { to, on } => {
             let target = lookup_model(state, to)?;
-            Some((target, target.field_by_column(on)?, target.display_field()?))
+            Some((target, target.field_by_column(on)?, label_field(target)?))
         }
     }
 }
@@ -1538,7 +1574,7 @@ async fn fk_display_names(
     keys: Vec<SqlValue>,
 ) -> Result<HashMap<String, (String, Option<String>)>, AdminError> {
     let scope = RowScope::of(target, parts);
-    let columns = fk_name_columns(target, on_field, display_field);
+    let columns = fk_name_columns(target, &[on_field], display_field);
     let mut names = HashMap::new();
     for chunk in keys.chunks(MAX_IN_KEYS) {
         let rows = crate::sql::select_rows_as_json(
@@ -1568,38 +1604,57 @@ async fn fk_first_names(
     display_field: &'static FieldSchema,
     limit: i64,
 ) -> Result<Vec<(String, (String, Option<String>))>, AdminError> {
+    let by_name = vec![crate::core::OrderItem::column(display_field.column, false)];
+    let shown = (&[on_field][..], display_field);
+    let rows = fk_first_rows(state, parts, target, shown, by_name, limit).await?;
+    Ok(fk_name_entries(&rows, parts, target, on_field, display_field).collect())
+}
+
+/// The first `limit` target rows in `order`, then by primary key, with the
+/// `keys` columns, inside the queryset hooks. The "view" hook is the caller's.
+pub(super) async fn fk_first_rows(
+    state: &AppState,
+    parts: &axum::http::request::Parts,
+    target: &'static crate::core::ModelSchema,
+    (keys, display_field): (&[&'static FieldSchema], &'static FieldSchema),
+    order: Vec<crate::core::OrderItem>,
+    limit: i64,
+) -> Result<Vec<serde_json::Value>, crate::sql::ExecError> {
     let scope = RowScope::of(target, parts);
-    let order = vec![crate::core::OrderItem::column(display_field.column, false)];
-    let rows = crate::sql::select_rows_as_json(
+    crate::sql::select_rows_as_json(
         &SelectQuery {
             where_clause: scope.constrain(WhereExpr::And(Vec::new())),
             order_by: target.with_pk_tiebreak(order),
             limit: Some(limit),
             ..SelectQuery::new(target)
         },
-        &fk_name_columns(target, on_field, display_field),
+        &fk_name_columns(target, keys, display_field),
         &state.pool,
     )
-    .await?;
-    Ok(fk_name_entries(&rows, parts, target, on_field, display_field).collect())
+    .await
 }
 
 /// Columns an FK name lookup reads: the whole row when a "view" hook
-/// needs it (#2231), else the key, display and pk columns.
+/// needs it (#2231), else the keys, display and pk columns.
 fn fk_name_columns(
     target: &'static crate::core::ModelSchema,
-    on_field: &'static FieldSchema,
+    keys: &[&'static FieldSchema],
     display_field: &'static FieldSchema,
 ) -> Vec<&'static FieldSchema> {
     if crate::auth::object_permissions::has_hook(target.table, "view") {
         return target.scalar_fields().collect();
     }
-    let mut cols = vec![on_field, display_field];
-    cols.extend(
-        target
-            .primary_key()
-            .filter(|pk| !cols.iter().any(|c| c.column == pk.column)),
-    );
+    let mut cols: Vec<&'static FieldSchema> = Vec::new();
+    for f in keys
+        .iter()
+        .copied()
+        .chain([display_field])
+        .chain(target.primary_key())
+    {
+        if !cols.iter().any(|c| c.column == f.column) {
+            cols.push(f);
+        }
+    }
     cols
 }
 
@@ -1901,6 +1956,176 @@ async fn bucket_counts(
         .collect())
 }
 
+/// A clicked column header: `?sort=title`, or `?sort=-title` for descending.
+#[derive(Clone, Copy)]
+struct ListSort {
+    field: &'static FieldSchema,
+    desc: bool,
+}
+
+impl ListSort {
+    const PARAM: &'static str = "sort";
+
+    /// `None` keeps the default order: no param, or one that names anything
+    /// but a listed column the list may sort on.
+    fn parse(
+        model: &'static crate::core::ModelSchema,
+        admin_cfg: &crate::core::AdminConfig,
+        params: &HashMap<String, String>,
+    ) -> Option<Self> {
+        let raw = params.get(Self::PARAM)?;
+        let (name, desc) = raw
+            .strip_prefix('-')
+            .map_or((raw.as_str(), false), |n| (n, true));
+        let field = model.field(name)?;
+        let listed =
+            admin_cfg.list_display.is_empty() || admin_cfg.list_display.contains(&field.name);
+        (listed && sortable(admin_cfg, field)).then_some(Self { field, desc })
+    }
+
+    fn value(self) -> String {
+        format!("{}{}", if self.desc { "-" } else { "" }, self.field.name)
+    }
+
+    /// The joined target name for an FK, as its cell shows, else the column.
+    /// NULLs sit past the largest value on every backend.
+    fn order_item(self, joins: &[crate::core::Join]) -> crate::core::OrderItem {
+        use crate::core::{NullsOrder, OrderItem};
+        let nulls = if self.desc {
+            NullsOrder::First
+        } else {
+            NullsOrder::Last
+        };
+        if let Some(expr) = self.joined_name(joins) {
+            return OrderItem::expr_with_nulls(expr, self.desc, nulls);
+        }
+        // Without NULLs the plain form keeps the index usable on MySQL.
+        let nulls = if self.field.nullable {
+            nulls
+        } else {
+            NullsOrder::Default
+        };
+        OrderItem::column_with_nulls(self.field.column, self.desc, nulls)
+    }
+
+    /// The target's label column, unless the cell shows the stored key itself.
+    fn joined_name(self, joins: &[crate::core::Join]) -> Option<crate::core::Expr> {
+        let (crate::core::Relation::Fk { on, .. } | crate::core::Relation::O2O { on, .. }) =
+            self.field.relation?;
+        let join = joins.iter().find(|j| j.alias == self.field.name)?;
+        let column = *join.project.first()?;
+        let shown = join.target.field_by_column(column)?;
+        (column != on && orderable(shown.ty)).then_some(crate::core::Expr::AliasedColumn {
+            alias: join.alias,
+            column,
+        })
+    }
+}
+
+/// Whether a header may sort on `field`: never a secret, whose order would
+/// tell its value, nor a type with no order.
+fn sortable(admin_cfg: &crate::core::AdminConfig, field: &FieldSchema) -> bool {
+    !is_secret_field(admin_cfg, field) && orderable(field.ty)
+}
+
+/// Types every backend can put in order.
+fn orderable(ty: crate::core::FieldType) -> bool {
+    use crate::core::FieldType as T;
+    matches!(
+        ty,
+        T::I16
+            | T::I32
+            | T::I64
+            | T::F32
+            | T::F64
+            | T::Decimal
+            | T::Bool
+            | T::String
+            | T::Uuid
+            | T::Date
+            | T::DateTime
+            | T::Time
+    )
+}
+
+/// The sort links of one list page.
+struct SortLinks<'a> {
+    clicked: Option<ListSort>,
+    /// The column the default order starts with, when its header would say so.
+    default: Option<(&'static str, bool)>,
+    query: &'a ListQuery,
+}
+
+impl<'a> SortLinks<'a> {
+    fn new(
+        model: &'static crate::core::ModelSchema,
+        clicked: Option<ListSort>,
+        default_order: &[crate::core::OrderItem],
+        joins: &[crate::core::Join],
+        query: &'a ListQuery,
+    ) -> Self {
+        let default = default_order.first().and_then(|o| {
+            let field = model.field_by_column(o.column_name()?)?;
+            let desc = o.is_desc();
+            // Ordered by the FK key, the names on the page look unsorted.
+            let by_key = ListSort { field, desc }.joined_name(joins).is_none();
+            by_key.then_some((field.name, desc))
+        });
+        Self {
+            clicked,
+            default,
+            query,
+        }
+    }
+
+    fn url(&self, field: &'static FieldSchema, desc: bool) -> String {
+        let sort = ListSort { field, desc };
+        self.query
+            .without(&[ListSort::PARAM])
+            .with(ListSort::PARAM, sort.value())
+            .url()
+    }
+
+    /// A header's state and its next click: ascending, descending, default order.
+    fn header(
+        &self,
+        admin_cfg: &crate::core::AdminConfig,
+        field: &'static FieldSchema,
+    ) -> Option<serde_json::Value> {
+        if !sortable(admin_cfg, field) {
+            return None;
+        }
+        let current = self
+            .clicked
+            .map_or(self.default, |s| Some((s.field.name, s.desc)))
+            .filter(|(name, _)| *name == field.name)
+            .map(|(_, desc)| desc);
+        let (url, hint) = match current {
+            Some(false) => (self.url(field, true), "Sort descending"),
+            Some(true) if self.default != Some((field.name, true)) => (
+                self.query.without(&[ListSort::PARAM]).url(),
+                "Back to the default order",
+            ),
+            _ => (self.url(field, false), "Sort ascending"),
+        };
+        let dir = current.map(|desc| if desc { "descending" } else { "ascending" });
+        Some(serde_json::json!({ "dir": dir, "url": url, "hint": hint }))
+    }
+
+    /// Both directions of `field`, for the narrow-screen select.
+    fn options(&self, field: &'static FieldSchema) -> [serde_json::Value; 2] {
+        [(false, "ascending"), (true, "descending")].map(|(desc, dir)| {
+            serde_json::json!({
+                "label": format!("{}, {dir}", render::caption(field)),
+                "url": self.url(field, desc),
+                "active": self
+                    .clicked
+                    .is_some_and(|s| s.field.name == field.name && s.desc == desc),
+            })
+        })
+    }
+}
+
 /// `admin.ordering`, else the model's `default_order`, then the PK as a
 /// tiebreak so paging is stable (#1917).
 fn list_order_by(
@@ -2066,7 +2291,7 @@ pub(crate) async fn autocomplete_view(
             return Ok(axum::Json(serde_json::json!({ "results": [] })));
         }
     };
-    let display_field = model.display_field().unwrap_or(pk_field);
+    let display_field = label_field(model).unwrap_or(pk_field);
     // The column the asking FK stores (`on = "code"`), else the pk.
     let key_field = match params.get("from") {
         Some(from) => autocomplete_key(model, from)
@@ -2381,6 +2606,7 @@ pub(crate) async fn create_form(
     // renders as a `<select>` rather than a raw integer input. An
     // empty list on failure falls back to the plain input.
     let gfk_cts = preload_gfk_cts(&state, model).await;
+    let fk_choices = FkChoices::for_form(&state, &parts, model, false).await;
     Ok(Html(super::helpers::render_form_with_inlines_and_picker(
         &state,
         model,
@@ -2389,6 +2615,7 @@ pub(crate) async fn create_form(
         None,
         Vec::new(),
         &gfk_cts,
+        &fk_choices,
     )))
 }
 
@@ -2410,11 +2637,13 @@ async fn preload_gfk_cts(
 /// The create form again after a refused save, with the ContentType picker.
 async fn create_form_again(
     state: &AppState,
+    parts: &axum::http::request::Parts,
     model: &'static crate::core::ModelSchema,
     form: &HashMap<String, String>,
     msg: &str,
 ) -> Response {
     let gfk_cts = preload_gfk_cts(state, model).await;
+    let fk_choices = FkChoices::for_form(state, parts, model, false).await;
     Html(super::helpers::render_form_with_inlines_and_picker(
         state,
         model,
@@ -2423,6 +2652,7 @@ async fn create_form_again(
         Some(msg),
         Vec::new(),
         &gfk_cts,
+        &fk_choices,
     ))
     .into_response()
 }
@@ -2450,9 +2680,10 @@ pub(crate) async fn create_submit(
 
     let pk_field = primary_key_or_internal(model)?;
     // A refused save shows the form again with what was typed.
-    let (state_ref, form_ref) = (&state, &form);
-    let refused =
-        |msg: String| async move { create_form_again(state_ref, model, form_ref, &msg).await };
+    let (state_ref, parts_ref, form_ref) = (&state, &parts, &form);
+    let refused = |msg: String| async move {
+        create_form_again(state_ref, parts_ref, model, form_ref, &msg).await
+    };
     // `readonly_fields` are display-only, so they are not form input.
     // An auto PK never is; a `default_uuid_v7` one is stamped (#1725).
     let admin_cfg = admin_config_or_default(model);
@@ -2873,7 +3104,10 @@ pub(crate) async fn edit_form(
             render::render_value_for_input_json(&row, f),
         );
     }
-    let inline_panels = edit_inline_panels(&state, &parts, model, pk_value, None).await;
+    // One read per FK target, shared by the form and its inline rows.
+    let fk_choices = FkChoices::for_form(&state, &parts, model, true).await;
+    let inline_panels =
+        edit_inline_panels(&state, &parts, model, pk_value, None, &fk_choices).await;
     // Same preload as `create_form`, so the edit form also gets the
     // ContentType `<select>`.
     let gfk_cts = preload_gfk_cts(&state, model).await;
@@ -2885,6 +3119,7 @@ pub(crate) async fn edit_form(
         None,
         inline_panels,
         &gfk_cts,
+        &fk_choices,
     ))
     .into_response())
 }
@@ -2898,12 +3133,13 @@ async fn edit_inline_panels(
     model: &'static crate::core::ModelSchema,
     pk_value: SqlValue,
     submitted: Option<&HashMap<String, String>>,
+    fk_choices: &FkChoices,
 ) -> Vec<super::inlines::InlineFormPanel> {
     let mut inline_panels = super::inlines::render_form_for_parent_in(
         &state.pool,
         model,
         pk_value.clone(),
-        Some((state, parts)),
+        Some((state, parts, fk_choices)),
         submitted,
     )
     .await
@@ -2912,7 +3148,7 @@ async fn edit_inline_panels(
         &state.pool,
         model,
         pk_value,
-        Some((state, parts)),
+        Some((state, parts, fk_choices)),
         submitted,
     )
     .await
@@ -2935,7 +3171,16 @@ async fn edit_form_again(
     form: &HashMap<String, String>,
     msg: &str,
 ) -> Response {
-    let inline_panels = edit_inline_panels(state, parts, model, pk_value.clone(), Some(form)).await;
+    let fk_choices = FkChoices::for_form(state, parts, model, true).await;
+    let inline_panels = edit_inline_panels(
+        state,
+        parts,
+        model,
+        pk_value.clone(),
+        Some(form),
+        &fk_choices,
+    )
+    .await;
     let gfk_cts = preload_gfk_cts(state, model).await;
     // The form action is built from the PK, which a crafted POST may omit.
     let mut prefill = form.clone();
@@ -2950,6 +3195,7 @@ async fn edit_form_again(
         Some(msg),
         inline_panels,
         &gfk_cts,
+        &fk_choices,
     ))
     .into_response()
 }

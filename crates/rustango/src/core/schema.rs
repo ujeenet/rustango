@@ -2171,17 +2171,15 @@ pub struct AdminConfig {
     /// for the change form's client-side slug JS. An empty slice
     /// fills nothing in.
     pub prepopulated_fields: &'static [PrepopulatedField],
-    /// `raw_id_fields`: FK fields whose change-form
-    /// widget gets a lookup link next to the input. The link opens
-    /// the target model's list view, so the operator can find the PK
-    /// without scrolling a `<select>` of every row. An empty slice
-    /// adds no link.
+    /// `raw_id_fields`: FK fields edited as a plain key input with a
+    /// lookup link, not as a `<select>`. The link opens the target
+    /// model's list view. An empty slice adds no link.
     pub raw_id_fields: &'static [&'static str],
     /// `autocomplete_fields`: FK fields whose
-    /// change-form widget becomes a typeahead. Typing fires
-    /// `GET <admin>/<target>/__autocomplete?q=…`, which filters the
-    /// target rows by display field and fills a `<datalist>`. An
-    /// empty slice keeps the plain input.
+    /// change-form widget is always a typeahead. Typing fires
+    /// `GET <admin>/<target>/__autocomplete?q=…`, which searches the
+    /// target's `search_fields` and fills a `<datalist>`. Other FKs are a
+    /// `<select>` until the target has too many rows.
     pub autocomplete_fields: &'static [&'static str],
     /// `list_select_related`: how the list view auto-joins FK
     /// columns.
@@ -2799,6 +2797,31 @@ impl ModelEntry {
         }
         infer_app_label_from_module_path(self.module_path)
     }
+}
+
+/// `true` for a [credential](FieldSchema::is_credential) or a field with a
+/// `password` widget override. Its value is never echoed: forms render it empty,
+/// lists and detail show only whether it is set, and the audit log records only that it changed.
+#[cfg(any(feature = "admin", feature = "template_views"))]
+#[must_use]
+pub(crate) fn is_secret_field(admin_cfg: &AdminConfig, field: &FieldSchema) -> bool {
+    field.is_credential()
+        || admin_cfg
+            .formfield_overrides
+            .iter()
+            .any(|(f, w)| *f == field.name && *w == "password")
+}
+
+/// The field that names a row of `target` to a user, in the admin and in
+/// template views: its `display` field, or the primary key when that one is a secret.
+#[cfg(any(feature = "admin", feature = "template_views"))]
+#[must_use]
+pub(crate) fn label_field(target: &ModelSchema) -> Option<&'static FieldSchema> {
+    let cfg = target.admin.copied().unwrap_or(AdminConfig::DEFAULT);
+    [target.display_field(), target.primary_key()]
+        .into_iter()
+        .flatten()
+        .find(|f| !is_secret_field(&cfg, f))
 }
 
 /// Return the first module segment after the crate root, or `None`

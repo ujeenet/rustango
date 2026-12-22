@@ -175,7 +175,8 @@ The page size defaults to 20. A client may ask for `?page_size=N`, capped by
 POST with an `action` field and the selected pks: `delete_selected` is built in,
 `.action(...)` adds your own, and `.with_delete_confirmation(true)` shows a
 confirm page first. `.with_fk_display(true)` adds a `<column>_display` value for
-each foreign key, at one extra query per FK column per page.
+each foreign key, at one extra query per FK column per page. If the target's `display`
+field is a secret, the value is the target's primary key.
 
 **`?ordering=` is the exception.** A `ListView`'s allowlist starts *empty*, so
 the parameter is ignored until you name the sortable columns yourself:

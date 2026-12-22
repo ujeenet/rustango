@@ -34,6 +34,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `Cache::incr_within(key, by, max, ttl)` adds to a counter only when the result is at most `max`. A cache of your own needs no change, but a wrapper around another cache should forward it.
 - `check --deploy` warns when a tenant pool cap is smaller than the number of active tenants.
 - New workspace crate `rustango-telemetry` 0.1.0: sends one span for each request, your own spans, request metrics and, when asked, the logs to an OpenTelemetry collector. A span never holds the real path or the query, and error texts only when asked, and an outside caller's trace is linked, not joined. Guide: `docs/telemetry.md`.
+- Admin lists sort by a click on a column header, or with `?sort=title` and `?sort=-title` in the address. It works with search, filters and pages. Only listed columns sort, never a secret one.
+- Admin forms show a foreign key as a `<select>` of the target's rows, in inline rows too. Only rows the user may see are listed, and more than 100 rows give the search input of `autocomplete_fields`. `autocomplete_fields` of an inline's child model works too.
 - `RetryError`: shows `atomic_retry` the database error inside an app error. Only a conflict there runs the block again; an error of your own never does. `TenancyError`, `MigrateError` and the other framework errors that hold an `ExecError` have it.
 - Aggregates take the field name too: `sum("author")` for a field stored in `author_id`.
 
@@ -48,6 +50,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- The admin never names a row by a secret `display` field in lists, facets and suggestions: it shows the primary key. `with_fk_display(true)` on template views does the same in `<column>_display`.
 - The docs no longer say that an OpenTelemetry layer joins an incoming trace from the request span's fields. It does not; `rustango-telemetry` reads the header itself.
 - A misspelled column in any aggregate (`sum`, `avg`, `count`, `min`, `max` and the rest) fails with `QueryError::UnknownField` when the query is built, grouped or not, and so does a plain or joined column in `having`. `annotate_sum` and its siblings check a many-to-many target too.
 - `union`, `union_all`, `intersection` and `difference` no longer panic on a branch that does not compile: the combined query returns the branch's error.

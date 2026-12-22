@@ -129,14 +129,14 @@ breadcrumb, the detail-page title.
 | `list_filter` | `"status, author_id"` | Right-rail facet cards — distinct values + counts, click to filter. Works on scalar and FK columns. |
 | `search_fields` | `"title, body"` | Fields the `?q=` search box matches (case-insensitive `ILIKE`/`LIKE`). |
 | `search_help_text` | `"Search by title"` | Caption rendered beside the search box. |
-| `ordering` | `"-published_at, id"` | Default sort. `-` prefix = DESC; bare = ASC. Multiple keys comma-separated. |
+| `ordering` | `"-published_at, id"` | Default sort, until someone clicks a header. `-` prefix = DESC; bare = ASC. Multiple keys comma-separated. |
 | `list_per_page` | `10` | Page size (default 50). |
 | `date_hierarchy` | `"published_at"` | Year → month → day drill-down strip above the list, on a Date/DateTime column. |
 | `fieldsets` | `"Content: title, body \| Meta: status"` | Group the change form into titled sections. Pipe `\|` separates sections, comma separates fields; the `Title:` legend is optional. |
 | `actions` | `"publish, archive"` | Bulk actions offered in the list's action picker (each needs a registered handler — see [Bulk actions](#bulk-actions)). |
 | `readonly_fields` | `"created_at"` | Fields rendered as text (no input) on the change form. |
-| `raw_id_fields` | `"author_id"` | FK fields edited via a raw id input + lookup link (good for large target tables). |
-| `autocomplete_fields` | `"author_id"` | FK fields edited via an Ajax typeahead backed by the target's `__autocomplete` endpoint. |
+| `raw_id_fields` | `"author_id"` | FK fields edited via a raw id input + lookup link, not a `<select>`. |
+| `autocomplete_fields` | `"author_id"` | FK fields always edited via a typeahead backed by the target's `__autocomplete` endpoint. Targets with over 100 rows get it by themselves. |
 | `prepopulated_fields` | `"slug:title"` | Auto-fill a field by slugifying another as you type (`target:source`; combine sources with `+`). |
 | `list_select_related` | `"all"` / `"none"` / `"author_id"` | Controls auto-JOIN of FK columns in the list query. `"all"` (default) joins every FK; `"none"` disables; a CSV restricts to named FKs. |
 | `formfield_overrides` | `"status:textarea"` | Override a field's form widget (`field:widget`) — see the [widget table](#form-widgets). |
@@ -164,8 +164,26 @@ A facet card shows up to 15 values; the rest collapse into a "+N more" link
 
 [![The posts list filtered by status=published: an active filter chip, the matching facet highlighted, search box, and the bulk-action picker](img/admin-list-filtered.png)](img/admin-list-filtered.png)
 
-**Sorting.** The list order comes from the admin `ordering` config. Column
-headers do not sort, and `?sort=` is ignored.
+**Sorting.** The list starts in the order of the admin `ordering` config. Click a
+column header to sort by it. The first click sorts ascending, the second descending,
+the third goes back to the default order. An arrow marks the sorted column.
+On a phone there is no header row, so a **Sort by** menu does the same.
+
+The order is in the address: `?sort=title`, or `?sort=-title` for descending. It
+works together with search, filters and pages, and rows with the same value stay in
+primary-key order. Good to know:
+
+- Only listed columns sort. A computed column, a dotted JSON path, a JSON, array or
+  binary field has no link. A secret field never sorts, because the order would tell
+  something about its value. Any other name in `?sort=` is ignored.
+- A foreign key sorts by the name you see. If the target has a `view` hook, it sorts
+  by the stored key.
+- Empty values come last when ascending and first when descending, on every database.
+- A field with choices sorts by the stored value, not by its label.
+- Sorting a big table needs an index on that column, or the database sorts every row.
+- A `view` hook that finds more rows than `Builder::view_hook_scan_cap` switches sorting
+  off: the headers have no links and `?sort=` is ignored. The gaps on a sorted page would
+  hint at the hidden rows. Narrow the list with search or filters to sort again.
 
 **Pagination.** `list_per_page` sets the page size; navigate with `?page=N`.
 A page past row 100 000 (list and audit log) answers 400; narrow it with search or filters.
@@ -211,7 +229,7 @@ the form and the delete confirmation.
 
 Each field renders an input matching its type by default — `<input type="number">`
 for integers, `type="date"`/`datetime-local` for dates, `type="checkbox"` for
-bools, a `<textarea>` for long strings, and so on. An FK column is a plain input (see below).
+bools, a `<textarea>` for long strings, and so on. An FK column is a `<select>` of the target's rows (see below).
 A `choices` or `text_enum` field is a `<select>` of its values; any other posted
 value is refused with a form error.
 Override per field with `formfield_overrides = "field:widget"`:
@@ -230,13 +248,34 @@ Override per field with `formfield_overrides = "field:widget"`:
 
 ### Editing foreign keys
 
-FK columns have three editing modes:
+A foreign key is a `<select>` with the names of the target's rows, in inline rows too.
+You write nothing for it. The name is the target's `display` field.
 
-- **Default** — a plain input for the target id.
-- **`raw_id_fields`** — a plain id input plus a lookup link; best when the target
-  table is too large to look up by hand.
-- **`autocomplete_fields`** — an input with a `<datalist>` that fetches suggestions from the target model's
-  `search_fields` via `GET /<prefix>/<target>/__autocomplete?q=…`.
+- **Which rows.** Only rows this user may see: the target's queryset hooks, its `view`
+  hook and soft deletes apply. Without the `view` permission on the target the field
+  is a plain input for the key, with no names.
+- **Big tables.** With more than 100 rows the field becomes a search input, the same as
+  `autocomplete_fields`. Give the target a `search_fields`, or typing finds nothing.
+  Type a name and pick a row; the field then holds its key. A table in
+  `Builder::skip_count_for` always gets the search input.
+  An inline panel with very many rows does the same earlier, to keep the page small.
+- **A row that is not in the list.** The record may point at a row that is now deleted
+  or hidden. Its key stays selected, without a name, and a save keeps it. You cannot
+  pick such a row anew: the server refuses it.
+- **Empty.** A nullable field can be set to empty. A required one starts empty on a new
+  form, so nobody saves the first row by accident.
+- **Same names.** Rows with the same name show their key too: `Alan Turing (3)`. A
+  secret field is never used as a name; the primary key is.
+
+The form reads each target table once, however many fields and inline rows point at it.
+It reads 101 rows at most and does not count.
+
+To choose another way, name the field in the `admin(...)` block:
+
+- **`raw_id_fields`** — a plain id input plus a lookup link to the target's list.
+- **`autocomplete_fields`** — always the search input. It fetches suggestions from the
+  target model's `search_fields` via `GET /<prefix>/<target>/__autocomplete?q=…`.
+- **`formfield_overrides`** — any widget from the table above.
 
 Many-to-many fields are not editable in the admin. The form has no input for an
 `m2m(...)` relation, so a save leaves its junction rows as they are. Change them in
@@ -858,7 +897,7 @@ All paths are relative to `admin_prefix`:
 | Path | Method | What |
 |---|---|---|
 | `/` | GET | Home — model index + recent actions. |
-| `/<table>` | GET | List view (search, filters, sort, pagination). |
+| `/<table>` | GET | List view (`?q=`, filters, `?sort=`, `?page=`). |
 | `/<table>` | POST | Create-submit. |
 | `/<table>/new` | GET | Create form. |
 | `/<table>/<pk>` | GET | Detail (read-only) view, with inlines + audit card. |

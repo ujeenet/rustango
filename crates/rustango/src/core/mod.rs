@@ -54,6 +54,10 @@ pub use query::{
 };
 #[cfg(feature = "_dynmodels")]
 pub(crate) use schema::is_framework_table;
+#[cfg(feature = "admin")]
+pub(crate) use schema::is_secret_field;
+#[cfg(any(feature = "admin", feature = "template_views"))]
+pub(crate) use schema::label_field;
 pub(crate) use schema::{framework_table, is_temp_table_name};
 pub use schema::{
     infer_app_label_from_module_path, AdminConfig, CheckConstraint, CompositeFkRelation,

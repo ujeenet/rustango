@@ -325,6 +325,17 @@ td.error { display: table-cell; border-radius: 0; }
 .table-wrap { overflow-x: auto; }
 .content .list-card table { border: 0; border-radius: 0; }
 .list-table th { position: sticky; top: 0; z-index: var(--rg-z-raised); }
+.th-sort { display: inline-flex; align-items: center; gap: 2px; color: inherit; border-radius: var(--rg-r1); }
+.th-sort:hover, th[aria-sort] .th-sort { color: var(--rg-fg); }
+.th-sort .icon { opacity: 0; transition: opacity var(--rg-t); }
+.th-sort:hover .icon, .th-sort:focus-visible .icon { opacity: 0.6; }
+th[aria-sort] .th-sort .icon { opacity: 1; }
+/* Up for ascending, also as the hint of the first click. */
+.th-sort .icon { transform: rotate(180deg); }
+th[aria-sort=descending] .th-sort .icon { transform: none; }
+/* Before the text, so a number column keeps its right edge. */
+th.num .th-sort { flex-direction: row-reverse; }
+.sort-narrow { display: none; }
 .list-table td { white-space: nowrap; height: 46px; padding-top: 6px; padding-bottom: 6px; }
 .list-table td.cell-json, .list-table td:has(.cell-json) { white-space: normal; min-width: 240px; }
 .list-table td a:not(.btn-row-action) { font-weight: 500; }
@@ -447,6 +458,11 @@ tr:has(.inline-delete input:checked) input:not([type=checkbox]) { text-decoratio
 .inline-form-stacked legend { font: 500 var(--rg-fs-sm) var(--rg-font-mono); color: var(--rg-fg-subtle); padding: 0 4px; }
 .inline-form-table td { padding: 8px 10px; }
 .inline-form-table input, .inline-form-table select { min-height: 32px !important; padding: 5px 10px !important; font-size: 13.5px !important; }
+/* Keeps the hidden labels inside the scroll box. */
+.inline-form-table { position: relative; }
+/* Readable on a phone, where the table scrolls; the select keeps room for its chevron. */
+.inline-form-table input:not([type=checkbox], [type=hidden]) { min-width: 96px; }
+.inline-form-table select { min-width: 132px; padding-right: 28px !important; }
 .inline-form-gone td { color: var(--rg-error-fg); }
 dl { display: grid; grid-template-columns: minmax(140px, max-content) 1fr; gap: 0; margin: 0; background: var(--rg-surface); border: 1px solid var(--rg-border); border-radius: var(--rg-r3); overflow: hidden; }
 dt, dd { padding: 10px var(--rg-s4); border-bottom: 1px solid var(--rg-border); margin: 0; font-size: 13.5px; }
@@ -799,6 +815,7 @@ dt:nth-last-of-type(1), dd:nth-last-of-type(1) { border-bottom: 0; }
   .topbar .add-link { display: none; }
   .fab { display: inline-flex; position: fixed; right: var(--rg-s4); bottom: var(--rg-s4); z-index: var(--rg-z-fab); border-radius: 999px; min-height: 48px; padding: 0 20px; box-shadow: var(--rg-shadow-3); }
   .list-table thead { display: none; }
+  .content .sort-narrow { display: flex; align-items: center; gap: var(--rg-s3); padding: var(--rg-s2) var(--rg-s4); border-bottom: 1px solid var(--rg-border); white-space: nowrap; }
   .list-table, .list-table tbody, .list-table tr, .list-table td { display: block; width: 100%; }
   .list-table tr { position: relative; padding: var(--rg-s3); border-bottom: 1px solid var(--rg-border); }
   /* Room for the checkbox only when the row has one. */
