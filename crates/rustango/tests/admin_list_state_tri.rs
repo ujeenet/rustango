@@ -111,7 +111,7 @@ pub struct Pet {
 #[derive(Model, Debug, Clone)]
 #[rustango(
     table = "adminls_car",
-    admin(list_display = "name, year, page", list_filter = "year, page")
+    admin(list_display = "name, year, page", list_filter = "year, page, sort")
 )]
 #[allow(dead_code)]
 pub struct Car {
@@ -121,6 +121,7 @@ pub struct Car {
     pub name: String,
     pub year: i32,
     pub page: i32,
+    pub sort: i32,
 }
 
 /// Owner ids whose row the admin read for a display name.
@@ -159,14 +160,73 @@ pub struct Counter {
     pub qty: i32,
 }
 
+/// Its FK target has a "view" hook.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "adminls_chew")]
+#[allow(dead_code)]
+pub struct Chew {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub title: String,
+    #[rustango(fk = "adminls_owner", on = "id")]
+    pub owner_id: i64,
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "adminls_shelf", display = "label")]
+#[allow(dead_code)]
+pub struct Shelf {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub label: String,
+}
+
+/// Header sorting: an FK shown by name, a nullable number, a listed secret
+/// and a computed column.
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "adminls_book",
+    admin(
+        list_display = "title, shelf_id, price, token, shout",
+        search_fields = "title",
+        ordering = "-title",
+        list_per_page = 3,
+        formfield_overrides = "token:password"
+    )
+)]
+#[allow(dead_code)]
+pub struct Book {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub title: String,
+    #[rustango(fk = "adminls_shelf", on = "id")]
+    pub shelf_id: Option<i64>,
+    pub price: Option<i64>,
+    #[rustango(max_length = 32)]
+    pub token: String,
+    pub hidden_rank: i64,
+}
+
+rustango::register_admin_computed!("adminls_book", "shout", "", |row| {
+    row["title"].as_str().unwrap_or_default().to_uppercase()
+});
+
 async fn setup(pool: &Pool) {
+    rustango::testkit::matrix::drop_table(pool, "adminls_book").await;
+    rustango::testkit::matrix::fresh_table::<Shelf>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Book>(pool).await;
     rustango::testkit::matrix::fresh_table::<Counter>(pool).await;
     rustango::testkit::matrix::fresh_table::<Slugged>(pool).await;
     rustango::testkit::matrix::fresh_table::<Item>(pool).await;
     rustango::testkit::matrix::fresh_table::<Tagged>(pool).await;
     rustango::testkit::matrix::drop_table(pool, "adminls_pet").await;
+    rustango::testkit::matrix::drop_table(pool, "adminls_chew").await;
     rustango::testkit::matrix::fresh_table::<Owner>(pool).await;
     rustango::testkit::matrix::fresh_table::<Pet>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Chew>(pool).await;
     rustango::testkit::matrix::fresh_table::<Car>(pool).await;
 }
 
@@ -298,11 +358,12 @@ async fn links_keep_the_whole_filter_state(pool: &Pool) {
     }
     let body = get(
         pool,
-        "/adminls_item?rank=0&kind=low&year=2024&count=skip&q=it",
+        "/adminls_item?rank=0&kind=low&year=2024&count=skip&q=it&sort=-title",
     )
     .await;
-    // "Clear all" is the one link meant to drop everything.
-    let clear = format!(r#"<a class="clear" href="{PREFIX}/adminls_item">Clear all</a>"#);
+    // "Clear all" drops every filter; the order is no filter.
+    let clear =
+        format!(r#"<a class="clear" href="{PREFIX}/adminls_item?sort=-title">Clear all</a>"#);
     assert!(body.contains(&clear), "{body}");
     // Each chip drops its own filter and keeps the rest; the rail's
     // "Reset" keeps only the search.
@@ -323,9 +384,16 @@ async fn links_keep_the_whole_filter_state(pool: &Pool) {
         .iter()
         .find(|l| l.contains("page=2"))
         .unwrap_or_else(|| panic!("no next link: {links:?}"));
-    for want in ["rank=0", "kind=low", "year=2024", "count=skip"] {
+    for want in [
+        "rank=0",
+        "kind=low",
+        "year=2024",
+        "count=skip",
+        "sort=-title",
+    ] {
         assert!(next.contains(want), "pager drops {want}: {next}");
     }
+    assert!(body.contains(r#"name="sort" value="-title""#), "{body}");
     for l in &links {
         assert!(l.starts_with(&format!("{PREFIX}/")), "unprefixed: {l}");
         assert!(l.contains("count=skip"), "drops count: {l}");
@@ -670,6 +738,7 @@ async fn reserved_name_facets_filter(pool: &Pool) {
             name: name.into(),
             year,
             page,
+            sort: page + 7,
         };
         c.insert(pool).await.expect("insert car");
     }
@@ -677,12 +746,18 @@ async fn reserved_name_facets_filter(pool: &Pool) {
     for link in [
         "/adminls_car?year__exact=2020",
         "/adminls_car?page__exact=2",
+        "/adminls_car?sort__exact=9",
     ] {
         assert!(body.contains(link), "{link}: {body}");
     }
     let body = get(pool, "/adminls_car?year__exact=2020").await;
     assert!(
         body.contains("car-aaa") && !body.contains("car-bbb"),
+        "{body}"
+    );
+    let body = get(pool, "/adminls_car?sort__exact=9").await;
+    assert!(
+        body.contains("car-bbb") && !body.contains("car-aaa"),
         "{body}"
     );
     let body = get(pool, "/adminls_car?page__exact=2").await;
@@ -933,6 +1008,162 @@ async fn a_page_past_the_offset_cap_is_400(pool: &Pool) {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
+/// `(title, shelf, price)` in insert order: b, c, a, d.
+async fn seed_books(pool: &Pool) {
+    let mut shelves = Vec::new();
+    // The names sort against the keys.
+    for label in ["zoo", "attic"] {
+        let mut s = Shelf {
+            id: Auto::default(),
+            label: label.into(),
+        };
+        s.insert(pool).await.expect("insert shelf");
+        shelves.push(*s.id.get().expect("pk"));
+    }
+    for (title, shelf, price, token, rank) in [
+        ("book-b", Some(shelves[0]), Some(5), "t1", 4),
+        ("book-c", None, None, "t2", 3),
+        ("book-a", Some(shelves[1]), Some(9), "t3", 2),
+        ("book-d", Some(shelves[1]), Some(5), "t4", 1),
+    ] {
+        let mut b = Book {
+            id: Auto::default(),
+            title: title.into(),
+            shelf_id: shelf,
+            price,
+            token: token.into(),
+            hidden_rank: rank,
+        };
+        b.insert(pool).await.expect("insert book");
+    }
+}
+
+/// The last letters of the books on the page, in row order.
+fn books(body: &str) -> String {
+    body.split(r#"data-label="Title">book-"#)
+        .skip(1)
+        .filter_map(|s| s.chars().next())
+        .collect()
+}
+
+/// The `<th …>…</th>` whose text starts with `label`.
+fn header<'b>(body: &'b str, label: &str) -> &'b str {
+    let head = body.split("<tbody").next().unwrap_or(body);
+    head.split("<th")
+        .find(|th| th.contains(&format!(">{label}<")))
+        .unwrap_or_else(|| panic!("no {label} header: {body}"))
+}
+
+/// A header sorts by its column over every page, NULLs last when ascending,
+/// ties in pk order; an FK sorts by the name its cell shows.
+async fn a_header_sorts_the_whole_list(pool: &Pool) {
+    seed_books(pool).await;
+    for (sort, page1, page2) in [
+        ("title", "abc", "d"),
+        ("-title", "dcb", "a"),
+        ("price", "bda", "c"),
+        ("-price", "cab", "d"),
+        ("shelf_id", "adb", "c"),
+        ("-shelf_id", "cba", "d"),
+    ] {
+        let body = get(pool, &format!("/adminls_book?sort={sort}")).await;
+        assert_eq!(books(&body), page1, "{sort}");
+        let body = get(pool, &format!("/adminls_book?sort={sort}&page=2")).await;
+        assert_eq!(books(&body), page2, "{sort} page 2");
+        // Without a count the page is cut from one extra row.
+        let body = get(pool, &format!("/adminls_book?sort={sort}&count=skip")).await;
+        assert_eq!(books(&body), page1, "{sort}, no count");
+    }
+    // Joined to the FK name, a search column of the same table still works.
+    let body = get(pool, "/adminls_book?sort=shelf_id&q=book-").await;
+    assert_eq!(books(&body), "adb");
+}
+
+/// The first click sorts up, the next down, the third goes back to the
+/// default order, whose own column is marked too.
+async fn a_header_shows_its_order_and_the_next_click(pool: &Pool) {
+    seed_books(pool).await;
+    let link = |sort: &str| format!(r#"href="{PREFIX}/adminls_book{sort}""#);
+    let body = get(pool, "/adminls_book").await;
+    assert_eq!(books(&body), "dcb", "the admin's own order");
+    let title = header(&body, "Title");
+    assert!(title.contains(r#"aria-sort="descending""#), "{title}");
+    assert!(title.contains(&link("?sort=title")), "{title}");
+    assert_eq!(body.matches("aria-sort").count(), 1, "{body}");
+
+    let price = |body: &str| header(body, "Price").to_owned();
+    let plain = price(&body);
+    assert!(plain.contains(&link("?sort=price")), "{plain}");
+    let up = price(&get(pool, "/adminls_book?sort=price&page=2").await);
+    assert!(up.contains(r#"aria-sort="ascending""#), "{up}");
+    assert!(
+        up.contains(&link("?sort=-price")),
+        "a new order starts at page one: {up}"
+    );
+    let body = get(pool, "/adminls_book?sort=-price").await;
+    let down = price(&body);
+    assert!(down.contains(r#"aria-sort="descending""#), "{down}");
+    assert!(down.contains(&link("")), "{down}");
+    assert_eq!(body.matches("aria-sort").count(), 1, "{body}");
+}
+
+/// A secret, unlisted, computed or unknown column never orders the list,
+/// is no link, and is left out of the page's own links.
+async fn only_listed_plain_columns_sort(pool: &Pool) {
+    seed_books(pool).await;
+    for sort in [
+        "token",
+        "-token",
+        "hidden_rank",
+        "shout",
+        "nope",
+        "",
+        "-",
+        "--title",
+        "title%20DESC",
+        "id",
+    ] {
+        let body = get(pool, &format!("/adminls_book?sort={sort}")).await;
+        assert_eq!(books(&body), "dcb", "sort={sort}");
+        let next = body
+            .split("href=\"")
+            .filter_map(|s| s.split('"').next())
+            .find(|l| l.contains("page=2"))
+            .unwrap_or_else(|| panic!("no next link: {body}"));
+        assert!(!next.contains("sort"), "sort={sort}: {next}");
+        for name in ["token", "hidden_rank", "shout"] {
+            assert!(!body.contains(&format!("sort={name}")), "{name}: {body}");
+        }
+    }
+    let body = get(pool, "/adminls_book").await;
+    for label in ["Token", "Shout"] {
+        let th = header(&body, label);
+        assert!(!th.contains("href"), "{th}");
+    }
+}
+
+/// The names of a target with a "view" hook come through the hook, so its
+/// column sorts by the stored key: the order tells nothing about them.
+async fn a_hooked_fk_sorts_by_its_key(pool: &Pool) {
+    let _g = OWNERS_LOCK.lock().await;
+    for (i, name) in ["zed", "amy"].into_iter().enumerate() {
+        let mut o = Owner {
+            id: Auto::default(),
+            name: name.into(),
+        };
+        o.insert(pool).await.expect("insert owner");
+        let mut c = Chew {
+            id: Auto::default(),
+            title: format!("chew-{i}"),
+            owner_id: *o.id.get().expect("pk"),
+        };
+        c.insert(pool).await.expect("insert chew");
+    }
+    let body = get(pool, "/adminls_chew?sort=owner_id").await;
+    let at = |s: &str| body.find(s).unwrap_or_else(|| panic!("no {s}: {body}"));
+    assert!(at(">zed<") < at(">amy<"), "{body}");
+}
+
 tri_dialect_test! {
     setup: setup,
     scenarios: [
@@ -960,5 +1191,9 @@ tri_dialect_test! {
         reserved_name_facets_filter,
         a_nul_byte_in_search_or_a_filter_is_400,
         a_page_past_the_offset_cap_is_400,
+        a_header_sorts_the_whole_list,
+        a_header_shows_its_order_and_the_next_click,
+        only_listed_plain_columns_sort,
+        a_hooked_fk_sorts_by_its_key,
     ],
 }

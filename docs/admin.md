@@ -129,7 +129,7 @@ breadcrumb, the detail-page title.
 | `list_filter` | `"status, author_id"` | Right-rail facet cards — distinct values + counts, click to filter. Works on scalar and FK columns. |
 | `search_fields` | `"title, body"` | Fields the `?q=` search box matches (case-insensitive `ILIKE`/`LIKE`). |
 | `search_help_text` | `"Search by title"` | Caption rendered beside the search box. |
-| `ordering` | `"-published_at, id"` | Default sort. `-` prefix = DESC; bare = ASC. Multiple keys comma-separated. |
+| `ordering` | `"-published_at, id"` | Default sort, until someone clicks a header. `-` prefix = DESC; bare = ASC. Multiple keys comma-separated. |
 | `list_per_page` | `10` | Page size (default 50). |
 | `date_hierarchy` | `"published_at"` | Year → month → day drill-down strip above the list, on a Date/DateTime column. |
 | `fieldsets` | `"Content: title, body \| Meta: status"` | Group the change form into titled sections. Pipe `\|` separates sections, comma separates fields; the `Title:` legend is optional. |
@@ -164,8 +164,23 @@ A facet card shows up to 15 values; the rest collapse into a "+N more" link
 
 [![The posts list filtered by status=published: an active filter chip, the matching facet highlighted, search box, and the bulk-action picker](img/admin-list-filtered.png)](img/admin-list-filtered.png)
 
-**Sorting.** The list order comes from the admin `ordering` config. Column
-headers do not sort, and `?sort=` is ignored.
+**Sorting.** The list starts in the order of the admin `ordering` config. Click a
+column header to sort by it. The first click sorts ascending, the second descending,
+the third goes back to the default order. An arrow marks the sorted column.
+On a phone there is no header row, so a **Sort by** menu does the same.
+
+The order is in the address: `?sort=title`, or `?sort=-title` for descending. It
+works together with search, filters and pages, and rows with the same value stay in
+primary-key order. Good to know:
+
+- Only listed columns sort. A computed column, a dotted JSON path, a JSON, array or
+  binary field has no link. A secret field never sorts, because the order would tell
+  something about its value. Any other name in `?sort=` is ignored.
+- A foreign key sorts by the name you see. If the target has a `view` hook, it sorts
+  by the stored key.
+- Empty values come last when ascending and first when descending, on every database.
+- A field with choices sorts by the stored value, not by its label.
+- Sorting a big table needs an index on that column, or the database sorts every row.
 
 **Pagination.** `list_per_page` sets the page size; navigate with `?page=N`.
 A page past row 100 000 (list and audit log) answers 400; narrow it with search or filters.
@@ -858,7 +873,7 @@ All paths are relative to `admin_prefix`:
 | Path | Method | What |
 |---|---|---|
 | `/` | GET | Home — model index + recent actions. |
-| `/<table>` | GET | List view (search, filters, sort, pagination). |
+| `/<table>` | GET | List view (`?q=`, filters, `?sort=`, `?page=`). |
 | `/<table>` | POST | Create-submit. |
 | `/<table>/new` | GET | Create form. |
 | `/<table>/<pk>` | GET | Detail (read-only) view, with inlines + audit card. |

@@ -33,6 +33,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `Cache::incr_within(key, by, max, ttl)` adds to a counter only when the result is at most `max`. A cache of your own needs no change, but a wrapper around another cache should forward it.
 - `check --deploy` warns when a tenant pool cap is smaller than the number of active tenants.
 - New workspace crate `rustango-telemetry` 0.1.0: sends one span for each request, your own spans, request metrics and, when asked, the logs to an OpenTelemetry collector. A span never holds the real path or the query, and error texts only when asked, and an outside caller's trace is linked, not joined. Guide: `docs/telemetry.md`.
+- Admin lists sort by a click on a column header, or with `?sort=title` and `?sort=-title` in the address. It works with search, filters and pages. Only listed columns sort, never a secret one.
 - `RetryError`: shows `atomic_retry` the database error inside an app error. Only a conflict there runs the block again; an error of your own never does. `TenancyError`, `MigrateError` and the other framework errors that hold an `ExecError` have it.
 - Aggregates take the field name too: `sum("author")` for a field stored in `author_id`.
 

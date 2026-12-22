@@ -258,6 +258,8 @@ const RESERVED_PARAMS: &[&str] = &[
     "day",
     // `trashed=1` lists the soft-deleted rows (#1918).
     "trashed",
+    // The clicked column header.
+    ListSort::PARAM,
     // The toast code a write's redirect carries.
     super::notice::Notice::PARAM,
 ];
@@ -536,7 +538,12 @@ pub(crate) async fn table_view(
         .and_then(crate::sql::row_total::RowTotal::exact)
         .is_none();
     let joins = build_fk_joins(&state, model, &parts);
-    let order_by = list_order_by(model, &admin_cfg);
+    let sort = ListSort::parse(model, &admin_cfg, &params);
+    let default_order = list_order_by(model, &admin_cfg);
+    let order_by = match sort {
+        Some(s) => model.with_pk_tiebreak(vec![s.order_item(&joins)]),
+        None => default_order.clone(),
+    };
     // With the count skipped, fetch one extra row to detect "has
     // more" without counting the table. The extra row is trimmed
     // before rendering.
@@ -546,8 +553,8 @@ pub(crate) async fn table_view(
         &SelectQuery {
             where_clause: where_clause.clone(),
             search: search.clone(),
-            joins,
-            order_by,
+            joins: joins.clone(),
+            order_by: order_by.clone(),
             limit: Some(fetch_limit),
             offset: Some(offset),
             ..SelectQuery::new(model)
@@ -570,8 +577,8 @@ pub(crate) async fn table_view(
             &SelectQuery {
                 where_clause: where_clause.clone(),
                 search: search.clone(),
-                joins: build_fk_joins(&state, model, &parts),
-                order_by: list_order_by(model, &admin_cfg),
+                joins: joins.clone(),
+                order_by,
                 limit: Some(cap.max(1)),
                 offset: Some(offset + page_size),
                 ..SelectQuery::new(model)
@@ -682,6 +689,33 @@ pub(crate) async fn table_view(
     )
     .await;
 
+    // The whole filter state; every link below derives from it (#1916).
+    let mut list_query = ListQuery::new(format!("{}/{}", state.config.admin_prefix, model.table));
+    if let Some(qv) = q.as_deref() {
+        list_query.push("q", qv);
+    }
+    for (k, v) in &active_field_filters {
+        list_query.push(k.clone(), v.clone());
+    }
+    for (k, v) in &active_custom_filters {
+        list_query.push(*k, v.clone());
+    }
+    if !admin_cfg.date_hierarchy.is_empty() {
+        push_date(&mut list_query, date_sel.year, date_sel.month, date_sel.day);
+    }
+    for key in ["count", "facet_show_all"] {
+        if let Some(v) = params.get(key).filter(|v| !v.is_empty()) {
+            list_query.push(key, v.clone());
+        }
+    }
+    if trashed {
+        list_query.push("trashed", "1");
+    }
+    if let Some(sort) = sort {
+        list_query.push(ListSort::PARAM, sort.value());
+    }
+    let sort_links = SortLinks::new(model, sort, &default_order, &joins, &list_query);
+
     // Per-column header label. The PK gets a `<small>(pk)</small>`
     // suffix. Computed fields show their declared label, or the bare
     // identifier when they have none.
@@ -711,8 +745,22 @@ pub(crate) async fn table_view(
                     | crate::core::FieldType::I64 | crate::core::FieldType::F32
                     | crate::core::FieldType::F64 | crate::core::FieldType::Decimal));
             let id = matches!(item, DisplayItem::Field(f) if f.primary_key);
-            serde_json::json!({ "label": label, "text": text, "num": num, "id": id })
+            // Computed, generic and JSON-path cells have no column to sort on.
+            let sort = match item {
+                DisplayItem::Field(f) => sort_links.header(&admin_cfg, f),
+                _ => None,
+            };
+            serde_json::json!({ "label": label, "text": text, "num": num, "id": id, "sort": sort })
         })
+        .collect();
+    // A narrow screen has no header row, so it gets a select.
+    let sort_options: Vec<serde_json::Value> = display_items
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Field(f) if sortable(&admin_cfg, f) => Some(*f),
+            _ => None,
+        })
+        .flat_map(|f| sort_links.options(f))
         .collect();
 
     // `list_display_links`: every named column has its cell wrapped
@@ -819,28 +867,6 @@ pub(crate) async fn table_view(
         })
         .collect();
 
-    // The whole filter state; every link below derives from it (#1916).
-    let mut list_query = ListQuery::new(format!("{}/{}", state.config.admin_prefix, model.table));
-    if let Some(qv) = q.as_deref() {
-        list_query.push("q", qv);
-    }
-    for (k, v) in &active_field_filters {
-        list_query.push(k.clone(), v.clone());
-    }
-    for (k, v) in &active_custom_filters {
-        list_query.push(*k, v.clone());
-    }
-    if !admin_cfg.date_hierarchy.is_empty() {
-        push_date(&mut list_query, date_sel.year, date_sel.month, date_sel.day);
-    }
-    for key in ["count", "facet_show_all"] {
-        if let Some(v) = params.get(key).filter(|v| !v.is_empty()) {
-            list_query.push(key, v.clone());
-        }
-    }
-    if trashed {
-        list_query.push("trashed", "1");
-    }
     let pager_suffix_str = list_query.suffix();
     // Each active filter as a chip with a link that drops just it.
     let active_filters_ctx: Vec<serde_json::Value> = active_field_filters
@@ -877,7 +903,7 @@ pub(crate) async fn table_view(
     for (k, v) in list_query
         .pairs()
         .iter()
-        .filter(|(k, _)| k == "q" || k == "trashed")
+        .filter(|(k, _)| matches!(k.as_str(), "q" | "trashed" | ListSort::PARAM))
     {
         reset.push(k.clone(), v.clone());
     }
@@ -1011,6 +1037,10 @@ pub(crate) async fn table_view(
         "active_filters": active_filters_ctx,
         "q_remove_url": q_remove_url,
         "filters_reset_url": filters_reset_url,
+        "sort_options": sort_options,
+        "sort_default_url": list_query.without(&[ListSort::PARAM]).url(),
+        // "Clear all" drops the filters, not the order.
+        "sort_suffix": sort.map(|s| format!("?{}={}", ListSort::PARAM, s.value())),
         "pages": pages_ctx,
         "first_row": first_row,
         "last_row": last_row,
@@ -1899,6 +1929,176 @@ async fn bucket_counts(
     Ok((0..children.len())
         .map(|i| sql_int(row.get(&format!("b{i}"))))
         .collect())
+}
+
+/// A clicked column header: `?sort=title`, or `?sort=-title` for descending.
+#[derive(Clone, Copy)]
+struct ListSort {
+    field: &'static FieldSchema,
+    desc: bool,
+}
+
+impl ListSort {
+    const PARAM: &'static str = "sort";
+
+    /// `None` keeps the default order: no param, or one that names anything
+    /// but a listed column the list may sort on.
+    fn parse(
+        model: &'static crate::core::ModelSchema,
+        admin_cfg: &crate::core::AdminConfig,
+        params: &HashMap<String, String>,
+    ) -> Option<Self> {
+        let raw = params.get(Self::PARAM)?;
+        let (name, desc) = raw
+            .strip_prefix('-')
+            .map_or((raw.as_str(), false), |n| (n, true));
+        let field = model.field(name)?;
+        let listed =
+            admin_cfg.list_display.is_empty() || admin_cfg.list_display.contains(&field.name);
+        (listed && sortable(admin_cfg, field)).then_some(Self { field, desc })
+    }
+
+    fn value(self) -> String {
+        format!("{}{}", if self.desc { "-" } else { "" }, self.field.name)
+    }
+
+    /// The joined target name for an FK, as its cell shows, else the column.
+    /// NULLs sit past the largest value on every backend.
+    fn order_item(self, joins: &[crate::core::Join]) -> crate::core::OrderItem {
+        use crate::core::{NullsOrder, OrderItem};
+        let nulls = if self.desc {
+            NullsOrder::First
+        } else {
+            NullsOrder::Last
+        };
+        if let Some(expr) = self.joined_name(joins) {
+            return OrderItem::expr_with_nulls(expr, self.desc, nulls);
+        }
+        // Without NULLs the plain form keeps the index usable on MySQL.
+        let nulls = if self.field.nullable {
+            nulls
+        } else {
+            NullsOrder::Default
+        };
+        OrderItem::column_with_nulls(self.field.column, self.desc, nulls)
+    }
+
+    /// The target's label column, unless the cell shows the stored key itself.
+    fn joined_name(self, joins: &[crate::core::Join]) -> Option<crate::core::Expr> {
+        let (crate::core::Relation::Fk { on, .. } | crate::core::Relation::O2O { on, .. }) =
+            self.field.relation?;
+        let join = joins.iter().find(|j| j.alias == self.field.name)?;
+        let column = *join.project.first()?;
+        let shown = join.target.field_by_column(column)?;
+        (column != on && orderable(shown.ty)).then_some(crate::core::Expr::AliasedColumn {
+            alias: join.alias,
+            column,
+        })
+    }
+}
+
+/// Whether a header may sort on `field`: never a secret, whose order would
+/// tell its value, nor a type with no order.
+fn sortable(admin_cfg: &crate::core::AdminConfig, field: &FieldSchema) -> bool {
+    !is_secret_field(admin_cfg, field) && orderable(field.ty)
+}
+
+/// Types every backend can put in order.
+fn orderable(ty: crate::core::FieldType) -> bool {
+    use crate::core::FieldType as T;
+    matches!(
+        ty,
+        T::I16
+            | T::I32
+            | T::I64
+            | T::F32
+            | T::F64
+            | T::Decimal
+            | T::Bool
+            | T::String
+            | T::Uuid
+            | T::Date
+            | T::DateTime
+            | T::Time
+    )
+}
+
+/// The sort links of one list page.
+struct SortLinks<'a> {
+    clicked: Option<ListSort>,
+    /// The column the default order starts with, when its header would say so.
+    default: Option<(&'static str, bool)>,
+    query: &'a ListQuery,
+}
+
+impl<'a> SortLinks<'a> {
+    fn new(
+        model: &'static crate::core::ModelSchema,
+        clicked: Option<ListSort>,
+        default_order: &[crate::core::OrderItem],
+        joins: &[crate::core::Join],
+        query: &'a ListQuery,
+    ) -> Self {
+        let default = default_order.first().and_then(|o| {
+            let field = model.field_by_column(o.column_name()?)?;
+            let desc = o.is_desc();
+            // Ordered by the FK key, the names on the page look unsorted.
+            let by_key = ListSort { field, desc }.joined_name(joins).is_none();
+            by_key.then_some((field.name, desc))
+        });
+        Self {
+            clicked,
+            default,
+            query,
+        }
+    }
+
+    fn url(&self, field: &'static FieldSchema, desc: bool) -> String {
+        let sort = ListSort { field, desc };
+        self.query
+            .without(&[ListSort::PARAM])
+            .with(ListSort::PARAM, sort.value())
+            .url()
+    }
+
+    /// A header's state and its next click: ascending, descending, default order.
+    fn header(
+        &self,
+        admin_cfg: &crate::core::AdminConfig,
+        field: &'static FieldSchema,
+    ) -> Option<serde_json::Value> {
+        if !sortable(admin_cfg, field) {
+            return None;
+        }
+        let current = self
+            .clicked
+            .map_or(self.default, |s| Some((s.field.name, s.desc)))
+            .filter(|(name, _)| *name == field.name)
+            .map(|(_, desc)| desc);
+        let (url, hint) = match current {
+            Some(false) => (self.url(field, true), "Sort descending"),
+            Some(true) if self.default != Some((field.name, true)) => (
+                self.query.without(&[ListSort::PARAM]).url(),
+                "Back to the default order",
+            ),
+            _ => (self.url(field, false), "Sort ascending"),
+        };
+        let dir = current.map(|desc| if desc { "descending" } else { "ascending" });
+        Some(serde_json::json!({ "dir": dir, "url": url, "hint": hint }))
+    }
+
+    /// Both directions of `field`, for the narrow-screen select.
+    fn options(&self, field: &'static FieldSchema) -> [serde_json::Value; 2] {
+        [(false, "ascending"), (true, "descending")].map(|(desc, dir)| {
+            serde_json::json!({
+                "label": format!("{}, {dir}", render::caption(field)),
+                "url": self.url(field, desc),
+                "active": self
+                    .clicked
+                    .is_some_and(|s| s.field.name == field.name && s.desc == desc),
+            })
+        })
+    }
 }
 
 /// `admin.ordering`, else the model's `default_order`, then the PK as a

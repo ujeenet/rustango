@@ -81,7 +81,7 @@
   <span class="chips-label">Filtered by</span>
   {% if q %}<span class="chip"><b>Search</b> {{ q }} <a class="chip-x" href="{{ q_remove_url | safe }}" aria-label="Remove search"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-x"/></svg></a></span>{% endif %}
   {% for f in active_filters %}<span class="chip" data-key="{{ f.key }}"><b>{{ f.label }}</b> {{ f.value }} <a class="chip-x" href="{{ f.remove_url | safe }}" aria-label="Remove {{ f.label }} filter"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-x"/></svg></a></span>{% endfor %}
-  <a class="clear" href="{{ admin_prefix }}/{{ model.table }}">Clear all</a>
+  <a class="clear" href="{{ admin_prefix }}/{{ model.table }}{{ sort_suffix | default(value='') | safe }}">Clear all</a>
 </div>
 {% endif %}
 
@@ -91,14 +91,20 @@
   {% if q or active_filters | length > 0 %}
   <h2>No results</h2>
   <p>No rows match {% if q %}&ldquo;{{ q }}&rdquo;{% else %}these filters{% endif %}.</p>
-  <div class="actions"><a class="btn btn-secondary" href="{{ admin_prefix }}/{{ model.table }}">Clear {% if q %}search{% else %}filters{% endif %}</a></div>
+  <div class="actions"><a class="btn btn-secondary" href="{{ admin_prefix }}/{{ model.table }}{{ sort_suffix | default(value='') | safe }}">Clear {% if q %}search{% else %}filters{% endif %}</a></div>
   {% else %}
   <h2>No rows yet</h2>
   <p>{% if can_add %}Add the first {{ model.label | default(value=model.name) }} to get started.{% endif %}</p>
   {% if can_add %}<div class="actions"><a class="btn btn-primary" href="{{ admin_prefix }}/{{ model.table }}/new"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add {{ model.label | default(value=model.name) }}</a></div>{% endif %}
   {% endif %}
 </div>
-{% else %}
+{% else %}{% if sort_options %}
+<label class="sort-narrow">Sort by
+  <select data-nav>
+    <option data-href="{{ sort_default_url | safe }}">Default order</option>
+    {% for o in sort_options %}<option data-href="{{ o.url | safe }}"{% if o.active %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+  </select>
+</label>{% endif %}
 <form method="post" action="{{ admin_prefix }}/{{ model.table }}/__action" class="list-form" data-rustango-bulk>
   {{ csrf_input | safe }}
   {% if trashed %}<input type="hidden" name="trashed" value="1">{% endif %}
@@ -125,7 +131,7 @@
         <th class="checkbox-col col-check"><input type="checkbox" class="check" data-rustango-select-all aria-label="Select all rows on this page"></th>
       {% endif %}
       {% for col in columns %}
-        <th{% if col.num %} class="num"{% endif %} scope="col">{{ col.label | safe }}</th>
+        <th{% if col.num %} class="num"{% endif %} scope="col"{% if col.sort.dir %} aria-sort="{{ col.sort.dir }}"{% endif %}>{% if col.sort %}<a class="th-sort" href="{{ col.sort.url | safe }}" title="{{ col.sort.hint }}">{{ col.label | safe }}<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chev-down"/></svg></a>{% else %}{{ col.label | safe }}{% endif %}</th>
       {% endfor %}
         <th class="col-actions"><span class="sr-only">Actions</span></th>
       </tr>

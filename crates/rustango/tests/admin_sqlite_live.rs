@@ -519,11 +519,15 @@ async fn the_changelist_has_labels_icons_chips_and_a_row_range() {
     let app = rustango::admin::router(pool);
     let (status, _, body) = get(&app, "/admin_blog_post?q=a").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains(r#"scope="col">Is published</th>"#), "{body}");
-    assert!(
-        body.contains(r#"<th class="num" scope="col">Views</th>"#),
-        "{body}"
-    );
+    for (class, name, label) in [
+        ("", "is_published", "Is published"),
+        (r#" class="num""#, "views", "Views"),
+    ] {
+        let th = format!(
+            r#"<th{class} scope="col"><a class="th-sort" href="/__admin/admin_blog_post?q=a&sort={name}" title="Sort ascending">{label}<svg"#
+        );
+        assert!(body.contains(&th), "{th}: {body}");
+    }
     assert!(
         body.contains(r#"data-label="Views" class="num">"#),
         "{body}"
