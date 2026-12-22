@@ -166,6 +166,30 @@ mod b_8ce5df71 {
     }
 }
 
+// use std::time::Duration;
+mod b_de61216e {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use std::time::Duration;
+            use rustango::sql::update_on;
+
+            let update = Job::objects()
+                .where_(Job::id.eq(7))
+                .update()
+                .set("status", "done")
+                .compile()?
+                .table_lock_wait(Duration::from_secs(2));
+            match update_on(&update, &pool).await {
+                Ok(changed) => println!("{changed} changed"),
+                Err(e) if e.is_transient() => println!("the table is busy, try later"),
+                Err(e) => return Err(e.into()),
+            }
+        };
+        Ok(())
+    }
+}
+
 // // Posts that are EITHER drafts OR currently in review.
 mod b_93cae6e9 {
     use crate::prelude::*;
