@@ -292,17 +292,22 @@ async fn step_findings(
         }
     }
     if let Some(pool) = pool {
+        use super::step::CodeMatch;
         let recorded = super::ledger::Ledger::default_names()
             .step_hashes(pool)
             .await
             .map_err(|e| LoadError::new(super::Code::Io, &at, e.to_string()))?;
         for ((app, id), was) in recorded {
             if let Some(s) = super::step::registered(&app, &id).first() {
-                if s.code_hash() != was {
+                let found = s.matches(&was);
+                if matches!(found, CodeMatch::Unclear | CodeMatch::Changed) {
                     out.push(Finding {
                         severity: Severity::Warning,
                         at: s.type_name.to_owned(),
-                        msg: format!("data step `{app}:{id}` changed after it ran"),
+                        msg: format!(
+                            "data step `{app}:{id}` changed after it ran{}",
+                            found.note()
+                        ),
                     });
                 }
             }

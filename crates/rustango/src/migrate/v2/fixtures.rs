@@ -49,3 +49,17 @@ fn fixtures_load_with_their_golden_checksum() {
         assert_eq!(loaded.checksum, *want, "{name}");
     }
 }
+
+/// A checkpoint using every field a state has, and its state hash: also from
+/// an independent implementation, and frozen. Adopted projects hold such hashes.
+#[test]
+fn the_checkpoint_state_hash_is_frozen() {
+    use super::state::{HashMemo, State};
+    let want = "bd266ee695784130dac0a74aea7558ea24d6a7b38b5bed3ef2891eab16717bbe";
+    let text = include_str!("fixtures/0016_adopt_state.json");
+    let loaded = super::load::load_file(std::path::Path::new("0016_adopt_state.json"), text)
+        .expect("the loader accepts the recorded hash");
+    let state = State::from_doc(loaded.file.state.expect("a checkpoint has a state"));
+    assert_eq!(state.hash(&mut HashMemo::default()), want);
+    assert_eq!(loaded.file.base.expect("base").state_sha256, want);
+}

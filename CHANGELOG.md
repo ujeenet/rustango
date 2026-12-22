@@ -4,6 +4,16 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.99.0] — unreleased
+
+### Breaking changes
+
+- The hash of a data step has a new form that no longer depends on the Rust compiler or on formatting. `apply` accepts the old hashes and replaces them. See UPGRADING.md.
+
+### Fixed
+
+- A comment, a line break or a new compiler no longer makes an applied data step look changed.
+
 ## [0.98.0] — 2026-12-21
 
 ### Breaking changes

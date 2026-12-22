@@ -153,6 +153,10 @@ untouched.
 
 ---
 
+## 0.99.0
+
+- **Data steps of engine v2 get a new hash.** Run `apply` once with 0.99.0 before you change the Rust compiler, or change or reformat a step. That run knows the old hashes and writes the new ones; no step runs again. It is safe when several servers start at once. An applied step whose old hash it cannot read any more gives one warning and gets the new hash. A partial or failed one is refused with `MV2-E032`, as for changed code: check the step, then use `--accept-step-change`. A server still on 0.98 may warn that an applied step changed until you deploy it too.
+
 ## 0.98.0
 
 - **The Jobs page.** `migrate` adds a nullable `budget` to `rustango_jobs`, and `budget`, `max_attempts` and an index on `job_id` to `rustango_jobs_failed`; old dead rows retry with one more run. `migrate` adds four codenames under `rustango_jobs`; grant `rustango_jobs.view` to users who should see the page (a superuser already does). Workers still on an older version do not record the runs of a job they bury, so its retry gives one. The admin path `__jobs` is taken: a model whose table is named `__jobs` now stops the admin build, so rename it.

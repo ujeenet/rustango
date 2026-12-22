@@ -242,10 +242,14 @@ ctx.table("orders")?.query().filter_eq("id", id).update(ctx, &[("total", SqlValu
   again, up to five times with a growing pause.
 - A step that returns an error stops `apply` with that error and leaves the migration `[!]` or `[~]` in `status`.
   Fix the code and `apply` again.
-- The ledger keeps a hash of the `impl` block's source for each step. Change the code of a step that is
-  applied and `apply` only warns. Change one that is partial or failed and `apply` refuses (`MV2-E032`): read the
-  change, then `apply --accept-step-change <step id> --reason "<why>"`. Helpers the step calls are not part of
-  the hash.
+- The ledger keeps a hash of the code of each step's `impl` block. It reads the code word by word, so comments,
+  doc comments, line breaks, trailing commas and another Rust compiler do not change it. Change the code of a
+  step that is applied and `apply` only warns. Change one that is partial or failed and `apply` refuses
+  (`MV2-E032`): read the change, then `apply --accept-step-change <step id> --reason "<why>"`. Helpers the step
+  calls are not part of the hash.
+- A hash written before 0.99.0 still counts, and `apply` replaces it with the new form. The old form depended on
+  the layout and the compiler, so run `apply` once with 0.99.0 before you change either (see
+  [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md)).
 - `apply --plan` prints only the migration's name for a Rust step: no SQL, because the code decides. A batched
   move also gets a line with the table, key, batch size and a row estimate (marked `MV2-W011` above the
   long-move limit).
