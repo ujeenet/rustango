@@ -983,6 +983,7 @@ mod tests {
             compound_limit: None,
             compound_offset: None,
             select_related: vec![],
+            run_time_limit: None,
         };
         let stmt = Sqlite.compile_select(&q).unwrap();
         // SQLite emits ANSI-quoted identifiers and `?` placeholders.

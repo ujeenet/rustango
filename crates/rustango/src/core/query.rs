@@ -726,6 +726,10 @@ pub struct SelectQuery {
     /// model's `ForeignKey`s: the `select_related` ones. Other joins
     /// only filter, order or project into value rows (#2412).
     pub select_related: Vec<&'static str>,
+    /// Stop the whole statement after this long, on MySQL and MariaDB. SQLite
+    /// has no such limit; on Postgres the caller's transaction sets
+    /// `statement_timeout`.
+    pub(crate) run_time_limit: Option<std::time::Duration>,
 }
 
 impl SelectQuery {
@@ -767,6 +771,7 @@ impl SelectQuery {
             compound_limit: None,
             compound_offset: None,
             select_related: Vec::new(),
+            run_time_limit: None,
         }
     }
 
@@ -965,6 +970,7 @@ impl PartialEq for SelectQuery {
             && self.compound_limit == other.compound_limit
             && self.compound_offset == other.compound_offset
             && self.select_related == other.select_related
+            && self.run_time_limit == other.run_time_limit
     }
 }
 
@@ -1896,7 +1902,7 @@ pub struct CountQuery {
 }
 
 impl SelectQuery {
-    /// Only WHERE and search shape the row set, so `COUNT(*)` or an
+    /// Only WHERE and search shape the read, so `COUNT(*)` or an
     /// aggregate can read the table directly instead of a derived table.
     fn is_plain_filter(&self) -> bool {
         self.joins.is_empty()
@@ -1905,6 +1911,8 @@ impl SelectQuery {
             && self.offset.is_none()
             && self.distinct.is_none()
             && self.compound.is_empty()
+            // A plain count has no slot for it.
+            && self.run_time_limit.is_none()
     }
 
     /// Return at most one row: caps `LIMIT`, or the whole result's limit

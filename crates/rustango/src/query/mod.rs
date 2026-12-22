@@ -2166,6 +2166,7 @@ impl<T: Model> QuerySet<T> {
             compound_limit,
             compound_offset: comb_offset,
             select_related,
+            run_time_limit: None,
         })
     }
 

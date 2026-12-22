@@ -2610,8 +2610,19 @@ pub async fn select_rows_pool<T>(query: &SelectQuery, pool: &Pool) -> Result<Vec
 where
     T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
 {
-    let stmt = pool.render(|d| d.compile_select(query))?;
-    run_on(pool, &stmt.sql, stmt.params, from_row::<T>).await
+    select_rows_on(query, pool).await
+}
+
+/// [`select_rows_pool`] on any [`SqlExecutor`].
+pub(crate) async fn select_rows_on<'c, T>(
+    query: &SelectQuery,
+    executor: impl SqlExecutor<'c>,
+) -> Result<Vec<T>, ExecError>
+where
+    T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
+{
+    let stmt = executor.render(|d| d.compile_select(query))?;
+    run_on(executor, &stmt.sql, stmt.params, from_row::<T>).await
 }
 
 /// Decode `row` into `T`, on any backend.
@@ -2662,8 +2673,19 @@ pub async fn fetch_aggregate_pool<T>(
 where
     T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
 {
-    let stmt = pool.render(|d| d.compile_aggregate(query))?;
-    run_on(pool, &stmt.sql, stmt.params, from_row::<T>).await
+    fetch_aggregate_rows_on(query, pool).await
+}
+
+/// [`fetch_aggregate_pool`] on any [`SqlExecutor`].
+pub(crate) async fn fetch_aggregate_rows_on<'c, T>(
+    query: &AggregateQuery,
+    executor: impl SqlExecutor<'c>,
+) -> Result<Vec<T>, ExecError>
+where
+    T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
+{
+    let stmt = executor.render(|d| d.compile_aggregate(query))?;
+    run_on(executor, &stmt.sql, stmt.params, from_row::<T>).await
 }
 
 // `.values_dict()` / `.values_list()` projection.
