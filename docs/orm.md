@@ -422,7 +422,7 @@ let mixed = qs_a
 
 **Tri-dialect**: PostgreSQL + SQLite support all four operators on every version **Rustango** supports. MySQL 8.0+ supports `UNION`/`UNION ALL`; `INTERSECT`/`EXCEPT` landed in MySQL 8.0.31. Older MySQL versions surface the driver's syntax error at fetch time — there's no client-side gate.
 
-**Error path on the typed builder**: `.union(other_qs)` (and `.intersection()` / `.difference()`) compiles the branch eagerly and panics if the branch fails to compile (typo'd column, etc.). For fallible composition where the caller wants a `Result`, compile the branch first and pass it via `.with_compound(SetOp::Union, branch)` — one generic entry point covers every operator. The panic is deliberate: a bad branch is a programmer error, not a runtime data condition.
+**A bad branch is an error, not a panic.** When the queryset you pass to `.union(..)`, `.union_all(..)`, `.intersection(..)` or `.difference(..)` has a mistake, such as a misspelled column or a negative limit, the combined query keeps that error. You get it from `.fetch(..)`, `.count(..)` or `.compile()`. The first mistake wins. If you already hold a compiled query, pass it with `.with_compound(SetOp::Union, branch)`.
 
 ### Streaming large result sets
 
@@ -1096,7 +1096,7 @@ let result = rustango::sql::fetch_aggregate_dict(&rows, &pool).await?;
 | `stddev(col)` / `stddev_pop(col)` | `STDDEV_SAMP` / `STDDEV_POP` |
 | `variance(col)` / `variance_pop(col)` | `VAR_SAMP` / `VAR_POP` |
 
-`col` is a typed column (`sum(Post::view_count)`), or the column or field name (`sum("view_count")`). A misspelled name fails with `QueryError::UnknownField` before the query reaches the database, in every aggregate, in `.filter(alias, ..)` and in `.having(..)`. A column of a joined model works too. Each returns an `AggregateBuilder` with two chainable modifiers:
+`col` is a typed column (`sum(Post::view_count)`), or the column or field name (`sum("view_count")`). A misspelled name fails with `QueryError::UnknownField` before the query reaches the database, in every aggregate, in `.filter(alias, ..)` and in `.having(..)`, where a plain column is checked too. A column of a joined model works too. Each returns an `AggregateBuilder` with two chainable modifiers:
 
 - `.filter(predicate)` — wrap in `FILTER (WHERE predicate)`. The predicate is any `WhereExpr` (typed `.eq()` / `.and()` / raw `WhereExpr::Or(...)`), so it composes the same way as a normal WHERE.
 - `.default(value)` — wrap in `COALESCE(..., value)` so an empty queryset returns the default instead of `NULL`.

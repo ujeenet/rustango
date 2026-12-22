@@ -189,7 +189,7 @@ untouched.
   })).await;
   ```
 
-  To use your own error with `atomic_retry`, implement `RetryError` for it: return the `ExecError` inside, or `None` when there is none.
+  To use your own error with `atomic_retry`, implement `RetryError` for it: return the `ExecError` inside, or `None` when there is none. The framework's errors that hold an `ExecError` have it; `Box<dyn Error>` does not, because it can hide a deadlock.
 - **A negative `limit` or `offset` is refused** with `QueryError::NegativeSlice`, also through `paginate`, `for_page`, `take` and `chunk`. If you used `limit(-1)` on SQLite for "no limit", leave the call out:
 
   ```rust
@@ -199,7 +199,8 @@ untouched.
   Post::objects().fetch(&pool).await?;
   ```
 
-- **A misspelled column in an aggregate is `ExecError::Query(QueryError::UnknownField)`**, no longer a driver error, and it comes before the query runs. Change code that matched the driver error.
+- **A union with a bad branch returns an error** from `compile()` and every terminal. `union`, `union_all`, `intersection` and `difference` used to panic.
+- **A misspelled column in an aggregate or in `having` is `ExecError::Query(QueryError::UnknownField)`**, no longer a driver error, and it comes before the query runs. Change code that matched the driver error.
 
 ## 0.98.0
 

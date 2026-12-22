@@ -222,9 +222,24 @@ pub struct Faded {
         through = "oqe_basket_item",
         src = "basket_id",
         dst = "item_id"
+    ),
+    m2m(
+        name = "parts",
+        to = "oqe_part",
+        through = "oqe_basket_part",
+        src = "basket_id",
+        dst = "part_id"
     )
 )]
 pub struct Basket {
+    #[rustango(primary_key)]
+    pub id: i64,
+}
+
+/// Another app's table, of which this one declares the key only.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "oqe_part", app = "oqe", managed = false)]
+pub struct Part {
     #[rustango(primary_key)]
     pub id: i64,
 }
@@ -1534,7 +1549,83 @@ async fn a_misspelled_relation_aggregate_column_is_refused(pool: &Pool) {
     assert_unknown(q.map_err(ExecError::from), "scroe");
     let q = Basket::objects().annotate_sum("items", "score").compile();
     assert!(q.is_ok(), "{q:?}");
+    // A partial, unmanaged model does not know the table's other columns.
+    let q = Basket::objects().annotate_sum("parts", "weight").compile();
+    assert!(q.is_ok(), "{q:?}");
     let _ = pool;
+}
+
+/// A bare column in `having` is checked; a column and an alias still work.
+async fn a_misspelled_having_column_is_refused(pool: &Pool) {
+    use rustango::core::{AggregateExpr as A, ColumnFilter, Expr, Filter, TypedExpr};
+    seed_scores(pool).await;
+    let having = |w: WhereExpr| {
+        Item::objects()
+            .values(&["category"])
+            .annotate("n", A::Count(None))
+            .having(TypedExpr::from_where_expr(w))
+    };
+    let compare = |lhs, rhs| WhereExpr::ExprCompare {
+        lhs,
+        op: Op::Eq,
+        rhs,
+    };
+    let bad = [
+        WhereExpr::Predicate(Filter::new("categroy", Op::Eq, "a")),
+        WhereExpr::ColumnCompare(ColumnFilter {
+            column: "categroy",
+            op: Op::Eq,
+            rhs: Expr::Column("category"),
+        }),
+        WhereExpr::ColumnCompare(ColumnFilter {
+            column: "category",
+            op: Op::Eq,
+            rhs: Expr::Column("categroy"),
+        }),
+        compare(Expr::Column("categroy"), Expr::Literal("a".into())),
+        WhereExpr::Not(Box::new(WhereExpr::Predicate(Filter::new(
+            "categroy",
+            Op::Eq,
+            "a",
+        )))),
+        WhereExpr::InSubquery {
+            column: "categroy",
+            negated: false,
+            subquery: Box::new(Item::objects().compile().unwrap()),
+        },
+    ];
+    for w in bad {
+        assert_unknown(having(w).fetch(pool).await, "categroy");
+    }
+    for w in [
+        WhereExpr::Predicate(Filter::new("category", Op::Eq, "a")),
+        compare(Expr::Column("category"), Expr::Literal("a".into())),
+    ] {
+        let rows = having(w).fetch(pool).await.expect("a grouped column");
+        assert_eq!((rows.len(), &rows[0]["n"]), (1, &2_i64.into()));
+    }
+    for w in [
+        WhereExpr::Predicate(Filter::new("n", Op::Gt, 1_i64)),
+        WhereExpr::ColumnCompare(ColumnFilter {
+            column: "n",
+            op: Op::Gt,
+            rhs: Expr::Literal(1_i64.into()),
+        }),
+        WhereExpr::ExprCompare {
+            lhs: Expr::Column("n"),
+            op: Op::Gt,
+            rhs: Expr::Literal(1_i64.into()),
+        },
+    ] {
+        let q = having(w);
+        if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
+            // PostgreSQL knows no alias in HAVING; the check lets it through.
+            assert!(q.compile().is_ok());
+            continue;
+        }
+        let rows = q.fetch(pool).await.expect("an alias");
+        assert_eq!((rows.len(), &rows[0]["n"]), (1, &2_i64.into()));
+    }
 }
 
 async fn seed_scores(pool: &Pool) {
@@ -1666,6 +1757,22 @@ async fn a_negative_limit_or_offset_is_refused(pool: &Pool) {
         "offset",
         -1,
     );
+    // The other branch: kept for the terminal, and never a panic.
+    let bad = || items().limit(-1);
+    refused(items().union(bad()).fetch(pool).await, "limit", -1);
+    refused(items().union_all(bad()).fetch(pool).await, "limit", -1);
+    refused(items().intersection(bad()).fetch(pool).await, "limit", -1);
+    refused(items().difference(bad()).fetch(pool).await, "limit", -1);
+    refused(items().union(bad()).count(pool).await, "limit", -1);
+    let two = items().union(bad()).union(items().offset(-2));
+    refused(two.fetch(pool).await, "limit", -1);
+    let summed = items().union(bad()).aggregate();
+    let summed = summed.annotate("n", rustango::core::AggregateExpr::Count(None));
+    refused(summed.fetch(pool).await, "limit", -1);
+    // A write must not lose the branch and reach every row.
+    let gone = items().union(bad()).compile_delete();
+    refused(gone.map_err(ExecError::from), "limit", -1);
+    assert_eq!(items().count(pool).await.unwrap(), 3);
     let grouped = || {
         items()
             .values(&["category"])
@@ -1739,6 +1846,7 @@ tri_dialect_test! {
         a_dropped_column_is_an_error,
         a_misspelled_aggregate_column_is_refused,
         a_misspelled_relation_aggregate_column_is_refused,
+        a_misspelled_having_column_is_refused,
         good_aggregate_columns_still_work,
         a_negative_limit_or_offset_is_refused,
     ],

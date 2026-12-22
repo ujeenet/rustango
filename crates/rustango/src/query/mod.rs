@@ -62,8 +62,9 @@ pub struct QuerySet<T: Model> {
     lock_mode: Option<crate::core::LockMode>,
     /// Set-algebra branches from `.union()` / `.intersection()` /
     /// `.difference()`. Each entry is a compiled
-    /// [`crate::core::CompoundBranch`]. Empty emits a plain SELECT.
-    compound: Vec<crate::core::CompoundBranch>,
+    /// [`crate::core::CompoundBranch`]. Empty emits a plain SELECT; `Err`
+    /// is the first branch that did not compile, and every terminal's error.
+    compound: Result<Vec<crate::core::CompoundBranch>, QueryError>,
     /// Head-branch `ORDER BY`, frozen at the first set-op call.
     /// `order_by` / `limit` / `offset` set BEFORE the first set-op belong
     /// to the first queryset only.
@@ -270,7 +271,7 @@ impl<T: Model> QuerySet<T> {
             order_by: Vec::new(),
             reversed: false,
             lock_mode: None,
-            compound: Vec::new(),
+            compound: Ok(Vec::new()),
             head_order_by: Vec::new(),
             head_limit: None,
             head_offset: None,
@@ -352,7 +353,7 @@ impl<T: Model> QuerySet<T> {
     /// UPDATE/DELETE carry no set operation or join; dropping one widens the write.
     fn refuse_unwritable_shape(&self) -> Result<(), QueryError> {
         let model = self.model.name;
-        if !self.compound.is_empty() {
+        if !self.compound.as_ref().map_err(Clone::clone)?.is_empty() {
             return Err(QueryError::SetOperationDml { model });
         }
         if !self.ad_hoc_joins.is_empty() || !self.subquery_joins.is_empty() {
@@ -509,11 +510,8 @@ impl<T: Model> QuerySet<T> {
     ///
     /// Works on every supported backend.
     ///
-    /// # Panics
-    /// If `other.compile()` fails, for example on a typo'd column in
-    /// the branch. A malformed branch is a programmer error. To get a
-    /// `Result` instead, pre-compile the branch and pass it to
-    /// [`Self::with_compound`].
+    /// A branch that does not compile, such as one with a misspelled
+    /// column or a negative limit, fails this queryset's `compile()`.
     #[must_use]
     pub fn union(self, other: QuerySet<T>) -> Self {
         self.add_compound(crate::core::SetOp::Union, other)
@@ -522,9 +520,6 @@ impl<T: Model> QuerySet<T> {
     /// `UNION ALL` — combine without removing duplicates. Cheaper than
     /// [`Self::union`] because the database skips the DISTINCT pass.
     /// Use it when you know the branches do not overlap.
-    ///
-    /// # Panics
-    /// As [`Self::union`].
     #[must_use]
     pub fn union_all(self, other: QuerySet<T>) -> Self {
         self.add_compound(crate::core::SetOp::UnionAll, other)
@@ -532,9 +527,6 @@ impl<T: Model> QuerySet<T> {
 
     /// Rows present in BOTH
     /// querysets. Postgres, SQLite and MySQL 8.0.31+.
-    ///
-    /// # Panics
-    /// As [`Self::union`].
     #[must_use]
     pub fn intersection(self, other: QuerySet<T>) -> Self {
         self.add_compound(crate::core::SetOp::Intersection, other)
@@ -542,9 +534,6 @@ impl<T: Model> QuerySet<T> {
 
     /// Emits `EXCEPT`: rows in this
     /// queryset but not in `other`. Postgres, SQLite and MySQL 8.0.31+.
-    ///
-    /// # Panics
-    /// As [`Self::union`].
     #[must_use]
     pub fn difference(self, other: QuerySet<T>) -> Self {
         self.add_compound(crate::core::SetOp::Difference, other)
@@ -570,18 +559,17 @@ impl<T: Model> QuerySet<T> {
     }
 
     /// Shared lowering for [`Self::union`], [`Self::union_all`],
-    /// [`Self::intersection`] and [`Self::difference`]. Compiles the
-    /// branch and appends a `CompoundBranch`. Panics if the branch
-    /// fails to compile; use [`Self::with_compound`] for the fallible
-    /// form.
-    fn add_compound(self, op: crate::core::SetOp, other: QuerySet<T>) -> Self {
+    /// [`Self::intersection`] and [`Self::difference`]. A branch that
+    /// fails to compile leaves its error for `compile()`; the first wins.
+    fn add_compound(mut self, op: crate::core::SetOp, other: QuerySet<T>) -> Self {
         match other.compile() {
             Ok(branch) => self.add_compound_compiled(op, branch),
-            Err(e) => panic!(
-                "rustango: set-algebra branch failed to compile: {e}. \
-                 Pre-compile the branch and pass via .with_compound(op, \
-                 branch) to surface this error as a Result."
-            ),
+            Err(e) => {
+                if self.compound.is_ok() {
+                    self.compound = Err(e);
+                }
+                self
+            }
         }
     }
 
@@ -595,16 +583,18 @@ impl<T: Model> QuerySet<T> {
         // queryset. Clearing the live slots means anything chained after
         // this point applies to the combined result. Later set-op calls
         // leave the frozen head alone.
-        if self.compound.is_empty() {
+        if self.compound.as_ref().is_ok_and(Vec::is_empty) {
             self.apply_reverse();
             self.head_order_by = std::mem::take(&mut self.order_by);
             self.head_limit = self.limit.take();
             self.head_offset = self.offset.take();
         }
-        self.compound.push(crate::core::CompoundBranch {
-            op,
-            query: Box::new(branch),
-        });
+        if let Ok(branches) = &mut self.compound {
+            branches.push(crate::core::CompoundBranch {
+                op,
+                query: Box::new(branch),
+            });
+        }
         self
     }
 
@@ -2034,6 +2024,7 @@ impl<T: Model> QuerySet<T> {
     /// value's type does not match the field's declared type, and
     /// [`QueryError::NegativeSlice`] for a negative limit or offset.
     pub fn compile(mut self) -> Result<SelectQuery, QueryError> {
+        let compound = std::mem::replace(&mut self.compound, Ok(Vec::new()))?;
         check_slice(self.model, self.head_limit, self.head_offset)?;
         check_slice(self.model, self.limit, self.offset)?;
         // Fold the schema's global scopes into the pending list, minus
@@ -2070,7 +2061,7 @@ impl<T: Model> QuerySet<T> {
         // a compound, `head_*` holds what was frozen at the first
         // set-op call and the live slots apply to the merged result.
         // Without one, the live slots are the query's own.
-        let has_compound = !self.compound.is_empty();
+        let has_compound = !compound.is_empty();
         let (head_pending, head_limit, head_offset, comb_pending, comb_limit, comb_offset) =
             if has_compound {
                 (
@@ -2164,7 +2155,7 @@ impl<T: Model> QuerySet<T> {
             limit,
             offset: head_offset,
             lock_mode: self.lock_mode,
-            compound: self.compound,
+            compound,
             projection: None,
             distinct: self.distinct,
             compound_order_by,
@@ -4155,13 +4146,14 @@ impl<T: Model> AggregateBuilder<T> {
         }
 
         // Many-to-many: `Count` over the junction table, and the other
-        // aggregates over a target column reached through it. A target
-        // table no model declares is not checked.
+        // aggregates over a target column reached through it. Only the model
+        // that owns the target table knows all its columns; without one, the
+        // column is not checked.
         if let Some(m2m) = T::SCHEMA.m2m.iter().find(|m| m.name == name) {
             let targets: Vec<_> = crate::core::inventory::iter::<crate::core::ModelEntry>
                 .into_iter()
                 .map(|e| e.schema)
-                .filter(|s| s.table == m2m.to)
+                .filter(|s| s.table == m2m.to && s.owns_table())
                 .collect();
             if let Some(e) = unknown(&targets) {
                 self.deferred_error.get_or_insert(e);
@@ -4459,7 +4451,8 @@ impl<T: Model> AggregateBuilder<T> {
         // DISTINCT, a set operation, a derived join or a limit shape the
         // rows, so group the compiled queryset (joins included) as a derived table.
         let (where_clause, mut source, joins) = if self.qs.distinct.is_some()
-            || !self.qs.compound.is_empty()
+            // A bad branch too: compiling reports it.
+            || !self.qs.compound.as_ref().is_ok_and(Vec::is_empty)
             || !self.qs.subquery_joins.is_empty()
             || self.qs.limit.is_some()
             || self.qs.offset.is_some()
@@ -4482,11 +4475,16 @@ impl<T: Model> AggregateBuilder<T> {
             model,
             joins: &joins,
             source: source.as_ref(),
+            annotated: &[],
         };
         for (_alias, expr) in self.aggregates.iter_mut().chain(self.aliases.iter_mut()) {
             columns.resolve(expr)?;
         }
         if let Some(having) = &mut self.having {
+            let columns = AggregateColumns {
+                annotated: &self.aggregates,
+                ..columns
+            };
             columns.resolve_in_where(having)?;
         }
         // `.order_by((name, desc))` uses the same alias registry as
@@ -4661,6 +4659,9 @@ struct AggregateColumns<'a> {
     joins: &'a [crate::core::Join],
     /// The derived table, which shows a joined column as `alias__col`.
     source: Option<&'a SelectQuery>,
+    /// The projected aggregates, whose aliases HAVING may name on MySQL and
+    /// SQLite. Empty while the aggregates themselves are checked.
+    annotated: &'a [(std::borrow::Cow<'static, str>, AggregateExpr)],
 }
 
 impl AggregateColumns<'_> {
@@ -4725,6 +4726,7 @@ impl AggregateColumns<'_> {
                         model: q.model,
                         joins: &q.joins,
                         source: q.source.as_deref(),
+                        annotated: &[],
                     };
                     q.aggregates
                         .iter_mut()
@@ -4761,7 +4763,15 @@ impl AggregateColumns<'_> {
         Ok(())
     }
 
-    /// [`Self::resolve`] for each aggregate a HAVING predicate holds.
+    /// A bare name in HAVING: an annotation alias, as it is, or a column.
+    fn having_name(&self, name: &'static str) -> Result<&'static str, QueryError> {
+        if self.annotated.iter().any(|(alias, _)| alias == name) {
+            return Ok(name);
+        }
+        self.column(name)
+    }
+
+    /// Check each aggregate and bare column a HAVING predicate holds.
     fn resolve_in_where(&self, having: &mut WhereExpr) -> Result<(), QueryError> {
         match having {
             WhereExpr::And(items) | WhereExpr::Or(items) | WhereExpr::Xor(items) => {
@@ -4772,13 +4782,20 @@ impl AggregateColumns<'_> {
                 self.resolve_in_expr(lhs)?;
                 self.resolve_in_expr(rhs)
             }
-            WhereExpr::ColumnCompare(c) => self.resolve_in_expr(&mut c.rhs),
-            // No aggregate of this query inside.
-            WhereExpr::Predicate(_)
-            | WhereExpr::Exists(_)
-            | WhereExpr::NotExists(_)
-            | WhereExpr::InSubquery { .. }
-            | WhereExpr::RelExists { .. } => Ok(()),
+            WhereExpr::ColumnCompare(c) => {
+                c.column = self.having_name(c.column)?;
+                self.resolve_in_expr(&mut c.rhs)
+            }
+            WhereExpr::Predicate(f) => {
+                f.column = self.having_name(f.column)?;
+                Ok(())
+            }
+            WhereExpr::InSubquery { column, .. } => {
+                *column = self.having_name(column)?;
+                Ok(())
+            }
+            // Queries of their own.
+            WhereExpr::Exists(_) | WhereExpr::NotExists(_) | WhereExpr::RelExists { .. } => Ok(()),
         }
     }
 
@@ -4803,9 +4820,12 @@ impl AggregateColumns<'_> {
                     .as_deref_mut()
                     .map_or(Ok(()), |d| self.resolve_in_expr(d))
             }
-            // Plain values and columns, and queries of their own.
+            Expr::Column(name) => {
+                *name = self.having_name(name)?;
+                Ok(())
+            }
+            // Values, a join's own columns, and queries of their own.
             Expr::Literal(_)
-            | Expr::Column(_)
             | Expr::AliasedColumn { .. }
             | Expr::OuterRef(_)
             | Expr::Subquery(_)
