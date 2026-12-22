@@ -9,18 +9,7 @@ x-with-passwords: &with-passwords
     - ./secrets:/secrets:ro
 
 x-app: &app
-  # Each start gets an id of its own. Two copies with one id would write over
-  # each other's numbers.
-  entrypoint:
-    - sh
-    - -c
-    - |
-      set -a; . /secrets/.env; set +a
-      export OTEL_RESOURCE_ATTRIBUTES="service.instance.id=$$(cat /proc/sys/kernel/random/uuid)"
-      exec "$$@"
-    - --
-  volumes:
-    - ./secrets:/secrets:ro
+  <<: *with-passwords
   image: rustango-telemetry-demo
   environment: &app-env
     RUSTANGO_ENV: dev

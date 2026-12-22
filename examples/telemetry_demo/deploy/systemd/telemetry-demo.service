@@ -10,8 +10,7 @@ User=telemetry-demo
 WorkingDirectory=/opt/telemetry-demo
 # DB_*, OTEL_SERVICE_NAME, OTEL_EXPORTER_OTLP_ENDPOINT and the secrets.
 EnvironmentFile=/etc/telemetry-demo.env
-# systemd gives each start a new INVOCATION_ID; %H is the name of the server.
-ExecStart=/bin/sh -ec 'export OTEL_RESOURCE_ATTRIBUTES="service.instance.id=$$INVOCATION_ID,host.name=%H"; exec ./telemetry_demo'
+ExecStart=/opt/telemetry-demo/telemetry_demo
 Restart=on-failure
 # Room for open requests, running jobs and the last telemetry.
 TimeoutStopSec=60

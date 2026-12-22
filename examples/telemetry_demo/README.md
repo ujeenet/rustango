@@ -139,7 +139,7 @@ kubectl -n telemetry-demo port-forward service/jaeger 16686:16686 # in a second 
 In the first minute some pods start again: the database is not ready yet. The small traffic program keeps its connection
 open, so most of its visits go to one pod.
 
-Look at `OTEL_RESOURCE_ATTRIBUTES` in [`web.yaml`](deploy/kubernetes/web.yaml): that is how a pod tells its name. In Jaeger
+Look at `OTEL_RESOURCE_ATTRIBUTES` in [`web.yaml`](deploy/kubernetes/web.yaml): that is how a pod learns its name. In Jaeger
 you find it under "Process" of each span. `kind delete cluster --name telemetry-demo` removes everything.
 
 ## On one server
