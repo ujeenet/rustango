@@ -1,0 +1,61 @@
+# rustango-telemetry
+
+See inside a [rustango](https://github.com/ujeenet/rustango) app while it runs: which requests are slow, and where the time
+goes. This crate sends traces, metrics and, if you want, logs to any collector that speaks OpenTelemetry.
+
+- One span for each request, named after the route, with your own spans inside it
+- Four metrics: how many requests, how long, how many are open, how big
+- Traces that go on into the services you call, and join those of callers you trust
+- Private by default: no error texts, no log lines, no real paths, no queries
+- A dead collector never slows a request, and holds up a stop for three seconds at most
+- The tenant on each request span, in an app with tenants
+
+## Start
+
+```toml
+[dependencies]
+rustango-telemetry = "0.1"
+```
+
+```rust
+#[rustango::main(logging = false)]
+async fn main() -> std::process::ExitCode {
+    if let Err(e) = run().await {
+        eprintln!("Error: {e}");
+        return rustango::manage::exit_code(&*e);
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let _ = dotenvy::dotenv();
+    let _telemetry = rustango_telemetry::init()?;
+    rustango::manage::Cli::new()
+        .api(rustango_telemetry::trace(my_app::urls::api()))
+        .with_health()
+        .with_settings_from_env()
+        .run()
+        .await
+}
+```
+
+Say where to send it, with the standard variables:
+
+```bash
+export OTEL_SERVICE_NAME=shop
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+```
+
+Without an address nothing is sent, and the app works as before.
+
+## More
+
+- [The guide](https://github.com/ujeenet/rustango/blob/main/docs/telemetry.md): every option, private data, tenants, and
+  what to do when nothing arrives
+- [The example app](https://github.com/ujeenet/rustango/tree/main/crates/rustango-telemetry/examples/app): runs with one
+  SQLite file
+- [Changelog](https://github.com/ujeenet/rustango/blob/main/crates/rustango-telemetry/CHANGELOG.md)
+
+## License
+
+MIT or Apache-2.0, as you prefer.

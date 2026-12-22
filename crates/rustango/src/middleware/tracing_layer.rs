@@ -32,8 +32,9 @@
 //! when no tenant resolves.
 //!
 //! When the request carries a W3C `traceparent` header, the trace_id
-//! and parent_span_id are recorded, so a `tracing-opentelemetry` layer
-//! picks them up on its own.
+//! and parent_span_id are recorded, so you can search the logs for them.
+//! They are plain fields: an OpenTelemetry layer does not join the trace
+//! from them.
 //!
 //! ## Why not just use `tower-http::TraceLayer`?
 //!
@@ -59,10 +60,9 @@
 //!
 //! ## Distributed tracing wiring
 //!
-//! For full distributed traces, add a `tracing-opentelemetry` layer
-//! to your subscriber. This module does not depend on it, because the
-//! dependency is heavy. That layer reads the `traceparent` and
-//! `parent_span_id` fields this one records.
+//! For full distributed traces, use the add-on crate
+//! `rustango-telemetry`. It reads the `traceparent` header itself and
+//! sends the spans to a collector.
 
 use std::convert::Infallible;
 use std::task::{Context, Poll};

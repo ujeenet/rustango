@@ -13,11 +13,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- New workspace crate `rustango-telemetry` 0.1.0: sends one span for each request, your own spans, request metrics and, when asked, the logs to an OpenTelemetry collector. A span never holds the real path or the query, and error texts only when asked, and an outside caller's trace is linked, not joined. Guide: `docs/telemetry.md`.
 - `RetryError`: shows `atomic_retry` the database error inside an app error. Only a conflict there runs the block again; an error of your own never does. `TenancyError`, `MigrateError` and the other framework errors that hold an `ExecError` have it.
 - Aggregates take the field name too: `sum("author")` for a field stored in `author_id`.
 
 ### Fixed
 
+- The docs no longer say that an OpenTelemetry layer joins an incoming trace from the request span's fields. It does not; `rustango-telemetry` reads the header itself.
 - A misspelled column in any aggregate (`sum`, `avg`, `count`, `min`, `max` and the rest) fails with `QueryError::UnknownField` when the query is built, grouped or not, and so does a plain or joined column in `having`. `annotate_sum` and its siblings check a many-to-many target too.
 - `union`, `union_all`, `intersection` and `difference` no longer panic on a branch that does not compile: the combined query returns the branch's error.
 - Switching a tenant to a derived login reports an aborted transaction as itself, not as "changed meanwhile".

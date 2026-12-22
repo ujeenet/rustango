@@ -132,8 +132,8 @@ pub mod access_log;
 pub mod tenant_log;
 
 /// Per-request `tracing` span with OpenTelemetry field names and
-/// `traceparent` header propagation. Add `tracing_opentelemetry::layer()`
-/// to your subscriber to get distributed tracing. See
+/// the ids of an incoming `traceparent` header. The add-on crate
+/// `rustango-telemetry` sends traces to a collector. See
 /// [`tracing_layer::TracingLayer`].
 #[cfg(feature = "_http_layers")]
 pub mod tracing_layer;
