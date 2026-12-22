@@ -153,6 +153,19 @@ untouched.
 
 ---
 
+## 0.99.0
+
+- **A negative `limit` or `offset` is refused** with `QueryError::NegativeSlice`, also through `paginate`, `for_page`, `take` and `chunk`. If you used `limit(-1)` on SQLite for "no limit", leave the call out:
+
+  ```rust
+  // before
+  Post::objects().limit(-1).fetch(&pool).await?;
+  // after
+  Post::objects().fetch(&pool).await?;
+  ```
+
+- **A misspelled column in an aggregate is `ExecError::Query(QueryError::UnknownField)`**, no longer a driver error, and it comes before the query runs. Change code that matched the driver error.
+
 ## 0.98.0
 
 - **The Jobs page.** `migrate` adds a nullable `budget` to `rustango_jobs`, and `budget`, `max_attempts` and an index on `job_id` to `rustango_jobs_failed`; old dead rows retry with one more run. `migrate` adds four codenames under `rustango_jobs`; grant `rustango_jobs.view` to users who should see the page (a superuser already does). Workers still on an older version do not record the runs of a job they bury, so its retry gives one. The admin path `__jobs` is taken: a model whose table is named `__jobs` now stops the admin build, so rename it.

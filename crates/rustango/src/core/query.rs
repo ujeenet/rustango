@@ -622,10 +622,8 @@ fn validate_expr_columns(model: &'static ModelSchema, expr: &Expr) -> Result<(),
             }
             Ok(())
         }
-        // Known gap: bare-column aggregate args (`Sum("col")`) hold
-        // raw names this walker never visits. Window-shaped
-        // aggregates are checked by the dedicated walker that
-        // `AggregateBuilder::compile()` calls.
+        // The writer refuses an aggregate where this walker runs;
+        // `AggregateBuilder::compile()` checks those of a grouped query.
         Expr::Aggregate(_) => Ok(()),
         // Only `source` names a model column; the path steps are JSON
         // keys and indices.

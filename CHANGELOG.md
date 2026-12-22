@@ -4,6 +4,20 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.99.0] — unreleased
+
+### Breaking changes
+
+- A negative `limit` or `offset` fails with the new `QueryError::NegativeSlice` when the query is built, on every database. SQLite read a negative limit as "no limit" and returned every row; the others failed at run time.
+
+### Added
+
+- Aggregates take the field name too: `sum("author")` for a field stored in `author_id`.
+
+### Fixed
+
+- A misspelled column in any aggregate (`sum`, `avg`, `count`, `min`, `max` and the rest) fails with `QueryError::UnknownField` when the query is built, grouped or not, and in `having`. `annotate_sum` and its siblings check a many-to-many target too.
+
 ## [0.98.0] — 2026-12-21
 
 ### Breaking changes
