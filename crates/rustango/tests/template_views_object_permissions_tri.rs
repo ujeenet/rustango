@@ -389,6 +389,75 @@ fn app(pool: &Pool) -> axum::Router {
     )
 }
 
+/// A browser gets a missing, hidden or refused row and a bad request as an
+/// error page, with the status and no more than the JSON says; an API client
+/// keeps the JSON.
+async fn a_browser_gets_a_page_for_every_refusal(pool: &Pool) {
+    use rustango::http::error_pages::{ErrorPagesLayer, ErrorPagesRouterExt as _};
+    let ids = notes(pool, &["hidden-a", "locked-b", "keep-c"]).await;
+    let (hidden, locked, keep) = (ids[0], ids[1], ids[2]);
+    let missing = keep + 1000;
+    let bare = app(pool);
+    let app = app(pool).error_pages(ErrorPagesLayer::new().navigation_only());
+    let ask = |app: &axum::Router, method: Method, uri: &str, body: &str, accept: &str| {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::ACCEPT, accept)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, format!("rustango_csrf={CSRF}"))
+            .body(Body::from(format!("_csrf={CSRF}&{body}")))
+            .unwrap();
+        let app = app.clone();
+        async move {
+            let resp = app.oneshot(req).await.unwrap();
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        }
+    };
+    let (get, post) = (Method::GET, Method::POST);
+    let (gone, no) = (StatusCode::NOT_FOUND, StatusCode::FORBIDDEN);
+    let mut pages = Vec::new();
+    for (method, uri, form, want) in [
+        (&get, format!("/notes/{missing}"), "", gone),
+        (&get, format!("/notes/{hidden}"), "", gone),
+        (&get, "/notes/no-key".to_owned(), "", gone),
+        (&get, format!("/notes/{hidden}/edit"), "", gone),
+        (&get, format!("/notes/{locked}/edit"), "", no),
+        (&post, format!("/notes/{hidden}/edit"), "title=x", gone),
+        (&post, format!("/notes/{locked}/edit"), "title=x", no),
+        (&get, format!("/notes/{keep}/delete"), "", no),
+        (&post, format!("/notes/{missing}/delete"), "", gone),
+        (&post, format!("/notes/{keep}/delete"), "", no),
+        (&post, "/notes/new".to_owned(), "title=noadd", no),
+        (
+            &post,
+            "/notes".to_owned(),
+            "action=nope&_selected_action=1",
+            StatusCode::BAD_REQUEST,
+        ),
+        (&get, "/capped".to_owned(), "", StatusCode::BAD_REQUEST),
+    ] {
+        let at = format!("{method} {uri}");
+        let (status, page) = ask(&app, method.clone(), &uri, form, "text/html").await;
+        assert_eq!(status, want, "{at}: {page}");
+        assert!(page.contains("<!doctype html>"), "{at}: {page}");
+        for secret in ["hidden-a", "locked-b", "keep-c", "tvop_"] {
+            assert!(!page.contains(secret), "{at}: {page}");
+        }
+        let (status, json) = ask(&app, method.clone(), &uri, form, "application/json").await;
+        let plain = ask(&bare, method.clone(), &uri, form, "text/html").await;
+        assert_eq!((status, &json), (plain.0, &plain.1), "{at}");
+        assert_eq!(status, want, "{at}");
+        assert!(serde_json::from_str::<Value>(&json).is_ok(), "{at}: {json}");
+        pages.push(page.replace(&uri, ""));
+    }
+    assert_eq!(pages[0], pages[1], "a hidden row looks like a missing one");
+}
+
 /// The `touch` action: retitles the rows it is handed.
 fn touch_rows<'a>(
     pool: &'a Pool,
@@ -1088,6 +1157,7 @@ tri_dialect_test!(
         a_form_fk_to_a_hidden_target_is_refused,
         a_hooked_bulk_action_matches_uuid_keys,
         item_views_hide_with_404_and_refuse_with_403,
+        a_browser_gets_a_page_for_every_refusal,
         lists_and_bulk_actions_skip_hidden_rows,
         a_secret_never_becomes_an_fk_display,
         a_queryset_scope_narrows_template_views,

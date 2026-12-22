@@ -523,7 +523,7 @@ async fn gate_user(
     let mut user = match Caller::signed_in(parts, &org).await {
         Ok(Some(user)) => user,
         Ok(None) | Err(Outcome::Unavailable(_)) => return Ok(None),
-        Err(refused) => return Err(refused.refusal().unwrap_or_else(forbidden)),
+        Err(outcome) => return Err(refused(outcome)),
     };
     if row && user.row.is_none() {
         user.row = user_row(parts, &org, user.caller.id).await;
@@ -587,10 +587,11 @@ fn forbidden() -> Response {
     refused(crate::auth::access::Outcome::Forbidden)
 }
 
-/// The one refusal every gate sends, shared with `RouteAccess`.
+/// The one refusal every gate sends, shared with `RouteAccess`; a browser
+/// gets it as an error page.
 #[cfg(feature = "tenancy")]
 fn refused(outcome: crate::auth::access::Outcome) -> Response {
-    outcome.refusal().expect("a refusal, not Allow")
+    crate::http::error_pages::with_page_words(outcome.refusal().expect("a refusal, not Allow"))
 }
 
 #[cfg(feature = "tenancy")]

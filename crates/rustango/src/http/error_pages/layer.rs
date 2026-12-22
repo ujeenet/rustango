@@ -479,10 +479,14 @@ async fn dress(seen: Seen, mut res: Response) -> Response {
     }
 
     let (mut parts, body) = res.into_parts();
-    // The page wins over the error format.
-    parts
+    // The page wins over the error format, but keeps the id to find in the log.
+    let tag = parts
         .extensions
         .remove::<crate::http::error_format::FrameworkError>();
+    let error_id = tag
+        .as_ref()
+        .and_then(|t| t.0.details()?.get("correlation_id")?.as_str())
+        .unwrap_or("");
     let (title, default_message) = error_words(status);
     let message = match parts.extensions.remove::<Message>() {
         Some(Message(m)) if shows_message => m,
@@ -506,6 +510,7 @@ async fn dress(seen: Seen, mut res: Response) -> Response {
     ctx.insert("title", title);
     ctx.insert("message", &message);
     ctx.insert("path", seen.uri.path());
+    ctx.insert("error_id", error_id);
     ctx.insert("csp_nonce", seen.nonce());
     ctx.insert("brand_name", &cfg.brand_name);
     ctx.insert("brand_logo_url", &cfg.brand_logo_url);
@@ -1039,6 +1044,66 @@ mod tests {
         let got = call_with(&app, Method::GET, "/broken", PAGE_LOAD).await;
         assert!(got.body.contains("Something went wrong"), "{}", got.body);
         assert!(!got.body.contains("hunter2"), "the cause is not shown");
+    }
+
+    /// Every JSON error of the admin and the console is a page, not only the
+    /// ones with words of their own; the app's words win.
+    #[cfg(feature = "admin")]
+    #[tokio::test]
+    async fn own_pages_gives_json_errors_words() {
+        use crate::http::{api_errors::ApiError, error_pages::own_pages};
+        let inner = Router::new()
+            .route("/plain", get(|| async { ApiError::forbidden("denied") }))
+            .route(
+                "/worded",
+                get(|| async { (Message::new("ask Bob"), ApiError::forbidden("denied")) }),
+            )
+            .route("/app", get(|| async { axum::Json(json!({"ok": 1})) }));
+        let app = own_pages(inner).error_pages(ErrorPagesLayer::new().navigation_only());
+        for (path, want) in [("/plain", "Ask an admin"), ("/worded", "Ask Bob")] {
+            let got = call_with(&app, Method::GET, path, PAGE_LOAD).await;
+            assert_eq!(got.status, StatusCode::FORBIDDEN);
+            assert!(got.body.contains(want), "{path}: {}", got.body);
+        }
+        let got = call_with(&app, Method::GET, "/app", PAGE_LOAD).await;
+        assert_eq!(got.body, r#"{"ok":1}"#);
+    }
+
+    /// A page route's JSON error becomes a page: the status's words for a
+    /// plain refusal, its own for the rest, and the id its log line has.
+    #[tokio::test]
+    async fn with_page_words_makes_a_json_error_a_page() {
+        use crate::http::{api_errors::ApiError, error_pages::with_page_words};
+        let route = |e: ApiError| get(move || async move { with_page_words(e.into_response()) });
+        let app = Router::new()
+            .route("/gone", route(ApiError::not_found("secret-row")))
+            .route("/no", route(ApiError::forbidden("permission denied")))
+            .route("/bad", route(ApiError::bad_request("unknown action `<b>`")))
+            .route("/busy", route(ApiError::service_unavailable("busy-text")))
+            .route(
+                "/broken",
+                route(
+                    ApiError::internal("db: password=hunter2")
+                        .with_details(json!({"correlation_id": "abc123"})),
+                ),
+            )
+            .error_pages(ErrorPagesLayer::new().navigation_only());
+        for (path, want, hidden) in [
+            ("/gone", "or it was moved or deleted", "secret-row"),
+            ("/no", "Ask an admin for a role", "permission denied"),
+            ("/bad", "Unknown action", "<b>"),
+            ("/busy", "Try again in a moment", "busy-text"),
+            ("/broken", "abc123", "hunter2"),
+        ] {
+            let got = call_with(&app, Method::GET, path, PAGE_LOAD).await;
+            assert!(got.body.contains("<!doctype html>"), "{path}: {}", got.body);
+            let text = got.body.replace("&#x27;", "'").replace("&#39;", "'");
+            assert!(text.contains(want), "{path}: {text}");
+            assert!(!text.contains(hidden), "{path}: {text}");
+            let api = call_with(&app, Method::GET, path, &[("accept", "application/json")]).await;
+            assert_eq!(api.status, got.status, "{path}");
+            assert!(api.body.contains(r#""error":"#), "{path}: {}", api.body);
+        }
     }
 
     /// Everything else is byte for byte what the app sent, headers too.

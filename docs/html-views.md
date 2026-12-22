@@ -841,6 +841,7 @@ Context:
 | `user` | `{ username, is_superuser }` of the signed-in tenant user, or null |
 | `username`, `is_superuser` | The same, flat |
 | `csrf_token`, `csrf_input` | A CSRF token and its hidden input, under your CSRF layer's cookie name. The cookie is set only when the template uses them |
+| `error_id` | The id of the log line when the admin logged the error, or `""` |
 | `csp_nonce` | This request's CSP nonce, or `""` |
 | `brand_name`, `brand_logo_url`, `brand_css`, `theme_mode` | From `[brand]` |
 
@@ -899,7 +900,15 @@ security headers and outside everything else, so it dresses:
 - `login_required_or_401` / `*_or_403` gates (401, 403);
 - the body limit (413), request timeout (504), rate limit and login throttle (429);
 - axum's rejections (400, 415, 422);
-- the tenant admin's denials and 404s, and unknown paths on the operator console.
+- a missing, hidden or refused row and a bad request in the generated views
+  (list, detail, create, update, delete, bulk actions), and their access gates;
+- every JSON error of the admin, the tenant admin and the operator console;
+- the IP filter (403), maintenance mode (503) and a tenant that is starting or in
+  maintenance (503).
+
+A hidden row and a missing row get the same page, as they get the same JSON.
+Your own API handlers are not in this list: an `ApiError` stays JSON, also in a
+browser, until you add a `Message`.
 
 Pages that carry their own controls keep their look: every HTML error page of
 the admin, the tenant admin, the operator console and the generic views, such
