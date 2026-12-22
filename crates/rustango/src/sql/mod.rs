@@ -101,6 +101,11 @@ pub use writers::DeletePlan;
 pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
 #[cfg(feature = "jobs-postgres")]
 pub(crate) use writers::{compile_insert_if_changed, compile_insert_lock};
+#[cfg(all(feature = "admin", feature = "jobs-postgres"))]
+pub(crate) use {
+    executor::{fetch_aggregate_rows_on, select_rows_on},
+    writers::limited_select_keyword,
+};
 
 pub use array::Array;
 pub use auto::{Auto, UnsavedRow};

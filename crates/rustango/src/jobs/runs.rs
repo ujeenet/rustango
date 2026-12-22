@@ -170,56 +170,56 @@ impl RunOutcome {
 )]
 pub struct RunRow {
     #[rustango(primary_key)]
-    id: Auto<i64>,
+    pub(super) id: Auto<i64>,
     #[rustango(verbose_name = "Job", help_text = "The job's row id.")]
-    job_id: i64,
+    pub(super) job_id: i64,
     #[rustango(
         verbose_name = "Job created at",
         help_text = "When the job was queued."
     )]
-    job_created_at: Option<DateTime<Utc>>,
+    pub(super) job_created_at: Option<DateTime<Utc>>,
     #[rustango(verbose_name = "Attempt", help_text = "Which try it was, from 1.")]
-    attempt: i32,
+    pub(super) attempt: i32,
     #[rustango(max_length = 255)]
     #[rustango(verbose_name = "Name", help_text = "The job type.")]
-    name: String,
+    pub(super) name: String,
     #[rustango(max_length = 255)]
     #[rustango(
         verbose_name = "Queue",
         help_text = "The named queue; empty for the default."
     )]
-    queue_name: Option<String>,
+    pub(super) queue_name: Option<String>,
     #[rustango(max_length = 200)]
     #[rustango(verbose_name = "Source", help_text = "Who queued the job.")]
-    source: Option<String>,
+    pub(super) source: Option<String>,
     #[rustango(max_length = 16)]
     #[rustango(
         verbose_name = "Outcome",
         help_text = "`ok`, `retry`, `failed` or `lost`."
     )]
-    outcome: String,
+    pub(super) outcome: String,
     #[rustango(
         verbose_name = "Due at",
         help_text = "The earliest time it could start."
     )]
-    due_at: Option<DateTime<Utc>>,
+    pub(super) due_at: Option<DateTime<Utc>>,
     #[rustango(verbose_name = "Started at", help_text = "When a worker took it.")]
-    started_at: DateTime<Utc>,
+    pub(super) started_at: DateTime<Utc>,
     #[rustango(verbose_name = "Finished at", help_text = "When it came back.")]
-    finished_at: DateTime<Utc>,
+    pub(super) finished_at: DateTime<Utc>,
     #[rustango(
         verbose_name = "Duration",
         help_text = "Microseconds the job's code worked."
     )]
-    duration_us: i64,
+    pub(super) duration_us: i64,
     #[rustango(
         verbose_name = "Error",
         help_text = "Why it did not end well, cut at 4 KB."
     )]
-    error: Option<String>,
+    pub(super) error: Option<String>,
     #[rustango(max_length = 255)]
     #[rustango(verbose_name = "Worker", help_text = "The worker that ran it.")]
-    worker: String,
+    pub(super) worker: String,
 }
 
 /// The table as [`ensure_runs_table`] creates it. Names compare by case on
@@ -993,6 +993,7 @@ mod tests {
         run.ended(RunOutcome::Failed, at, Duration::from_micros(5), Some("no"))
     }
 
+    #[cfg(any(feature = "mysql", feature = "sqlite"))]
     fn table(d: &dyn crate::sql::Dialect) -> Vec<String> {
         crate::migrate::ensure::idempotent_ddl(&bootstrap_snapshot(), d).expect("renders")
     }
