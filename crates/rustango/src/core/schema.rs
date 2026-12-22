@@ -2799,6 +2799,31 @@ impl ModelEntry {
     }
 }
 
+/// `true` for a [credential](FieldSchema::is_credential) or a field with a
+/// `password` widget override. Its value is never echoed: forms render it empty,
+/// lists and detail show only whether it is set, and the audit log records only that it changed.
+#[cfg(any(feature = "admin", feature = "template_views"))]
+#[must_use]
+pub(crate) fn is_secret_field(admin_cfg: &AdminConfig, field: &FieldSchema) -> bool {
+    field.is_credential()
+        || admin_cfg
+            .formfield_overrides
+            .iter()
+            .any(|(f, w)| *f == field.name && *w == "password")
+}
+
+/// The field that names a row of `target` to a user, in the admin and in
+/// template views: its `display` field, or the primary key when that one is a secret.
+#[cfg(any(feature = "admin", feature = "template_views"))]
+#[must_use]
+pub(crate) fn label_field(target: &ModelSchema) -> Option<&'static FieldSchema> {
+    let cfg = target.admin.copied().unwrap_or(AdminConfig::DEFAULT);
+    [target.display_field(), target.primary_key()]
+        .into_iter()
+        .flatten()
+        .find(|f| !is_secret_field(&cfg, f))
+}
+
 /// Return the first module segment after the crate root, or `None`
 /// when the model lives at the project root. Public so the admin, the
 /// makemigrations CLI and `manage list-apps` all infer the app label

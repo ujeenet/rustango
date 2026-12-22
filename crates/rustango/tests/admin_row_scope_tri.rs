@@ -582,6 +582,26 @@ async fn view_hook_rows_are_uncounted(pool: &Pool) {
         "date strip kept: {body}"
     );
     assert!(!body.contains("hide-1"), "denied row shown: {body}");
+    // Nor can a user pick an order, whose gaps would place the denied row.
+    let titles = |body: &str| -> Vec<String> {
+        body.split(r#"data-label="Title">"#)
+            .skip(1)
+            .filter_map(|s| s.split('<').next().map(str::to_owned))
+            .collect()
+    };
+    let link = "/rowscope_doc?sort=";
+    let (_, body) = get_as(pool, "/rowscope_doc?sort=-title", |b| {
+        b.view_hook_scan_cap(2)
+    })
+    .await;
+    assert!(titles(&body).is_empty(), "sorted past the cap: {body}");
+    assert!(
+        !body.contains(link) && !body.contains("sort=-title") && !body.contains("aria-sort"),
+        "sort links past the cap: {body}"
+    );
+    let (_, body) = get(pool, "/rowscope_doc?sort=-title").await;
+    assert_eq!(titles(&body), ["ok-2"], "under the cap it sorts: {body}");
+    assert!(body.contains("aria-sort"), "{body}");
     // A search that narrows the scan under the cap counts again.
     let (_, body) = get_as(pool, "/rowscope_doc?q=ok-1", |b| b.view_hook_scan_cap(2)).await;
     assert!(body.contains("1 row"), "filtered scan: {body}");

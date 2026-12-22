@@ -290,6 +290,12 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
 
 
 
+<label class="sort-narrow">Sort by
+  <select data-nav>
+    <option data-href="?q=hello">Default order</option>
+    <option data-href="?sort=title" selected>Title, ascending</option><option data-href="?sort=-title">Title, descending</option>
+  </select>
+</label>
 <form method="post" action="/admin/post/__action" class="list-form" data-rustango-bulk>
   <input type="hidden" name="csrf_token" value="TOKEN">
   
@@ -316,7 +322,9 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
         <th class="checkbox-col col-check"><input type="checkbox" class="check" data-rustango-select-all aria-label="Select all rows on this page"></th>
       
       
-        <th scope="col">Title</th>
+        <th scope="col" aria-sort="ascending"><a class="th-sort" href="?sort=-title" title="Sort descending">Title<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chev-down"/></svg></a></th>
+      
+        <th class="num" scope="col"><a class="th-sort" href="?sort=views" title="Sort ascending">Views<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chev-down"/></svg></a></th>
       
         <th scope="col">Status</th>
       
@@ -329,7 +337,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
         
         <td class="checkbox-col col-check"><input type="checkbox" class="check" name="_selected" value="1" aria-label="Select row 1"></td>
         
-        <td data-label="Title">First</td><td data-label="Status">draft</td>
+        <td data-label="Title">First</td><td data-label="Views" class="num">3</td><td data-label="Status">draft</td>
         <td class="col-actions"><a class="btn-row-action" href="/admin/post/1">View</a></td>
       </tr>
     
@@ -337,7 +345,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
         
         <td class="checkbox-col col-check"><input type="checkbox" class="check" name="_selected" value="2" aria-label="Select row 2"></td>
         
-        <td data-label="Title">Second</td><td data-label="Status">live</td>
+        <td data-label="Title">Second</td><td data-label="Views" class="num">4</td><td data-label="Status">live</td>
         <td class="col-actions"><a class="btn-row-action" href="/admin/post/2">View</a></td>
       </tr>
     

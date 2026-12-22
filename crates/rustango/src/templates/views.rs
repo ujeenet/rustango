@@ -4139,7 +4139,8 @@ fn collect_fk_target_lookups(schema: &'static ModelSchema, object_list: &[Value]
         let Some(target) = lookup_target_schema(to) else {
             continue;
         };
-        let Some(display_field) = target.display_field() else {
+        // Never a secret in `<fk>_display`: the key then, as in the admin.
+        let Some(display_field) = crate::core::label_field(target) else {
             continue;
         };
         let Some(target_field) = target.field_by_column(on) else {

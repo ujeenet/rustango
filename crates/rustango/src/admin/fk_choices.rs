@@ -95,14 +95,22 @@ impl FkChoices {
         let Some(label) = label_field(target) else {
             return Ok(());
         };
-        // One past the cap tells whether there are more, without a count.
-        let limit = i64::try_from(MAX_ROWS + 1).unwrap_or(i64::MAX);
-        let mut rows =
-            super::views::fk_first_rows(state, parts, target, keys, label, limit).await?;
-        let too_many = rows.len() > MAX_ROWS;
+        // A table marked too big to count is too big to list.
+        let mut too_many = state.count_skipped_for_table(target.table);
+        let mut rows = Vec::new();
+        if !too_many {
+            // One past the cap tells whether there are more, without a count.
+            // In key order: by name the database would sort the whole table.
+            let limit = i64::try_from(MAX_ROWS + 1).unwrap_or(i64::MAX);
+            let shown = (keys, label);
+            rows =
+                super::views::fk_first_rows(state, parts, target, shown, Vec::new(), limit).await?;
+            too_many = rows.len() > MAX_ROWS;
+        }
         rows.retain(|row| {
             crate::auth::object_permissions::is_allowed(target.table, "view", parts, Some(row))
         });
+        rows.sort_by(|a, b| by_label(a, b, label));
         for on in keys {
             let listed = if too_many {
                 Listed::TooMany
@@ -174,6 +182,20 @@ fn select_target(
     let target = lookup_model(state, to)?;
     let on = target.field_by_column(on)?;
     (!is_secret_field(&admin_config_or_default(target), on)).then_some((target, on))
+}
+
+/// Numbers by value, everything else as text without case.
+fn by_label(
+    a: &serde_json::Value,
+    b: &serde_json::Value,
+    label: &'static FieldSchema,
+) -> std::cmp::Ordering {
+    let number = |row: &serde_json::Value| row.get(label.name)?.as_f64();
+    let text = |row| render::render_value_for_input_json(row, label).to_lowercase();
+    match (number(a), number(b)) {
+        (Some(a), Some(b)) => a.total_cmp(&b),
+        _ => text(a).cmp(&text(b)),
+    }
 }
 
 /// `(stored value, label)` per row. A blank label shows the key, and rows

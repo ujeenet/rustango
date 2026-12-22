@@ -1894,7 +1894,7 @@ async fn no_admin_attr_falls_back_to_all_scalar_fields() {
     let body = body_string(resp).await;
     let head = body.split("<tbody").next().expect("tbody marker present");
     for col in [
-        r#">ID <small>(pk)</small><svg"#,
+        r#"<th scope="col" aria-sort="ascending"><a class="th-sort" href="/__admin/admin_user?sort=-id" title="Sort descending">ID <small>(pk)</small><svg"#,
         r#"<th scope="col"><a class="th-sort" href="/__admin/admin_user?sort=name" title="Sort ascending">Name<svg"#,
         r#"<th class="num" scope="col"><a class="th-sort" href="/__admin/admin_user?sort=age" title="Sort ascending">Age<svg"#,
         r#"<th scope="col"><a class="th-sort" href="/__admin/admin_user?sort=is_active" title="Sort ascending">Is active<svg"#,

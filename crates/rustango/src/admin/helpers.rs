@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use crate::core::{inventory, FieldSchema, Join, ModelEntry, ModelSchema, Relation};
+pub(crate) use crate::core::{is_secret_field, label_field};
 #[allow(unused_imports)]
 use crate::sql::sqlx;
 
@@ -441,29 +442,6 @@ pub(crate) fn admin_config_or_default(model: &'static ModelSchema) -> crate::cor
         .admin
         .copied()
         .unwrap_or(crate::core::AdminConfig::DEFAULT)
-}
-
-/// `true` for a [credential](FieldSchema::is_credential) or a field with a
-/// `password` widget override. Its value is never echoed: forms render it empty,
-/// lists and detail show only whether it is set, and the audit log records only that it changed.
-#[must_use]
-pub(crate) fn is_secret_field(admin_cfg: &crate::core::AdminConfig, field: &FieldSchema) -> bool {
-    field.is_credential()
-        || admin_cfg
-            .formfield_overrides
-            .iter()
-            .any(|(f, w)| *f == field.name && *w == "password")
-}
-
-/// The field that names a row of `target` in cells, facets and pickers: its
-/// `display` field, or the primary key when that one is a secret.
-#[must_use]
-pub(crate) fn label_field(target: &'static ModelSchema) -> Option<&'static FieldSchema> {
-    let cfg = admin_config_or_default(target);
-    [target.display_field(), target.primary_key()]
-        .into_iter()
-        .flatten()
-        .find(|f| !is_secret_field(&cfg, f))
 }
 
 /// Columns `?q=` searches, for the list and autocomplete alike:

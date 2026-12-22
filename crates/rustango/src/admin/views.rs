@@ -539,7 +539,11 @@ pub(crate) async fn table_view(
         .and_then(crate::sql::row_total::RowTotal::exact)
         .is_none();
     let joins = build_fk_joins(&state, model, &parts);
-    let sort = ListSort::parse(model, &admin_cfg, &params);
+    // Withheld rows leave gaps on a page, and an order picked by the user
+    // would place them: no sorting then.
+    let sort = (!aggregates_withheld)
+        .then(|| ListSort::parse(model, &admin_cfg, &params))
+        .flatten();
     let default_order = list_order_by(model, &admin_cfg);
     let order_by = match sort {
         Some(s) => model.with_pk_tiebreak(vec![s.order_item(&joins)]),
@@ -715,7 +719,8 @@ pub(crate) async fn table_view(
     if let Some(sort) = sort {
         list_query.push(ListSort::PARAM, sort.value());
     }
-    let sort_links = SortLinks::new(model, sort, &default_order, &joins, &list_query);
+    let sort_links = (!aggregates_withheld)
+        .then(|| SortLinks::new(model, sort, &default_order, &joins, &list_query));
 
     // Per-column header label. The PK gets a `<small>(pk)</small>`
     // suffix. Computed fields show their declared label, or the bare
@@ -748,7 +753,7 @@ pub(crate) async fn table_view(
             let id = matches!(item, DisplayItem::Field(f) if f.primary_key);
             // Computed, generic and JSON-path cells have no column to sort on.
             let sort = match item {
-                DisplayItem::Field(f) => sort_links.header(&admin_cfg, f),
+                DisplayItem::Field(f) => sort_links.as_ref().and_then(|l| l.header(&admin_cfg, f)),
                 _ => None,
             };
             serde_json::json!({ "label": label, "text": text, "num": num, "id": id, "sort": sort })
@@ -761,7 +766,7 @@ pub(crate) async fn table_view(
             DisplayItem::Field(f) if sortable(&admin_cfg, f) => Some(*f),
             _ => None,
         })
-        .flat_map(|f| sort_links.options(f))
+        .flat_map(|f| sort_links.iter().flat_map(move |l| l.options(f)))
         .collect();
 
     // `list_display_links`: every named column has its cell wrapped
@@ -1599,22 +1604,23 @@ async fn fk_first_names(
     display_field: &'static FieldSchema,
     limit: i64,
 ) -> Result<Vec<(String, (String, Option<String>))>, AdminError> {
-    let rows = fk_first_rows(state, parts, target, &[on_field], display_field, limit).await?;
+    let by_name = vec![crate::core::OrderItem::column(display_field.column, false)];
+    let shown = (&[on_field][..], display_field);
+    let rows = fk_first_rows(state, parts, target, shown, by_name, limit).await?;
     Ok(fk_name_entries(&rows, parts, target, on_field, display_field).collect())
 }
 
-/// The first `limit` target rows by display value, with the `keys` columns,
-/// inside the queryset hooks. The "view" hook is the caller's.
+/// The first `limit` target rows in `order`, then by primary key, with the
+/// `keys` columns, inside the queryset hooks. The "view" hook is the caller's.
 pub(super) async fn fk_first_rows(
     state: &AppState,
     parts: &axum::http::request::Parts,
     target: &'static crate::core::ModelSchema,
-    keys: &[&'static FieldSchema],
-    display_field: &'static FieldSchema,
+    (keys, display_field): (&[&'static FieldSchema], &'static FieldSchema),
+    order: Vec<crate::core::OrderItem>,
     limit: i64,
 ) -> Result<Vec<serde_json::Value>, crate::sql::ExecError> {
     let scope = RowScope::of(target, parts);
-    let order = vec![crate::core::OrderItem::column(display_field.column, false)];
     crate::sql::select_rows_as_json(
         &SelectQuery {
             where_clause: scope.constrain(WhereExpr::And(Vec::new())),

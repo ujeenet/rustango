@@ -291,9 +291,10 @@ async fn step(pool: &Pool, task_id: i64, team_id: i64) {
 }
 
 /// Rows outside the queryset hook, soft-deleted ones and those the "view"
-/// hook denies are not offered; the rest come by name.
+/// hook denies are not offered; the rest come by name, without case.
 async fn the_select_lists_only_rows_in_reach(pool: &Pool) {
     let b = team(pool, "beta", 1, false).await;
+    let c = team(pool, "Cedar", 1, false).await;
     let a = team(pool, "alpha", 1, false).await;
     team(pool, "foreign", 2, false).await;
     team(pool, "removed", 1, true).await;
@@ -306,6 +307,7 @@ async fn the_select_lists_only_rows_in_reach(pool: &Pool) {
             (String::new(), String::new(), false),
             (a.to_string(), "alpha".to_owned(), false),
             (b.to_string(), "beta".to_owned(), false),
+            (c.to_string(), "Cedar".to_owned(), false),
         ]
     );
     assert_eq!(labels(&body, "label_id"), ["", "open"]);
@@ -424,6 +426,68 @@ async fn a_big_target_gets_the_search_input(pool: &Pool) {
     let input = edit.split(r#"name="label_id""#).nth(1).expect("input");
     let input = input.split('>').next().unwrap();
     assert!(input.contains(&format!(r#"value="{last}""#)), "{input}");
+}
+
+/// Names are typed into the search input, so it takes letters although the
+/// key is a number, also in an inline row and for `autocomplete_fields`.
+async fn the_search_input_takes_text(pool: &Pool) {
+    let a = team(pool, "alpha", 1, false).await;
+    for i in 0..100 {
+        team(pool, &format!("team-{i:03}"), 1, false).await;
+    }
+    let t = insert_task(pool, a_task(a)).await;
+    let edit = page(pool, &format!("/fks_task/{t}/edit")).await;
+    let own = page(pool, "/fks_own/new").await;
+    for (body, name) in [
+        (&edit, "team_id"),
+        (&edit, "backup_id"),
+        (&edit, "fks_step-0-team_id"),
+        (&own, "typed_id"),
+    ] {
+        let input = format!(r#"<input type="text" name="{name}" list="{name}_options""#);
+        assert!(body.contains(&input), "{input}: {body}");
+    }
+    // The server still reads a number: a name that was not picked is refused.
+    let (status, body) = post(pool, "/fks_task", "title=t&team_id=team-001").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains(r#"value="team-001""#), "{body}");
+    assert_eq!(Task::objects().fetch(pool).await.unwrap().len(), 1);
+}
+
+/// A target marked too big to count is never read for a list.
+async fn an_uncounted_target_is_not_listed(pool: &Pool) {
+    label(pool, "open").await;
+    let queries = |skip: bool| async move {
+        QueryCounter::scope(async {
+            let tables = skip.then_some("fks_label");
+            let body = page_as(admin(pool).skip_count_for(tables), "/fks_task/new").await;
+            assert_eq!(select(&body, "label_id").is_none(), skip, "{body}");
+            assert_eq!(body.contains(r#"list="label_id_options""#), skip, "{body}");
+            QueryCounter::current()
+        })
+        .await
+    };
+    let listed = queries(false).await;
+    assert_eq!(
+        queries(true).await + 1,
+        listed,
+        "no read of the label table"
+    );
+}
+
+/// A refused save shows an add row as it was sent, and it can still be
+/// cleared: the picked row does not take the blank option away.
+async fn a_refused_add_row_can_be_cleared(pool: &Pool) {
+    let a = team(pool, "alpha", 1, false).await;
+    let t = insert_task(pool, a_task(a)).await;
+    let form = format!(
+        "title=t&team_id=999999&fks_step-TOTAL_FORMS=1&fks_step-INITIAL_FORMS=0\
+         &fks_step-0-team_id={a}&fks_step-0-title=new"
+    );
+    let (status, body) = post(pool, &format!("/fks_task/{t}"), &form).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(chosen(&body, "fks_step-0-team_id"), a.to_string());
+    assert_eq!(labels(&body, "fks_step-0-team_id"), ["", "alpha"]);
 }
 
 /// Three FKs to one table, two on the form and one in each inline row, cost
@@ -631,6 +695,9 @@ tri_dialect_test! {
         a_value_outside_the_list_stays_selected,
         a_forged_value_is_not_saved,
         a_big_target_gets_the_search_input,
+        the_search_input_takes_text,
+        an_uncounted_target_is_not_listed,
+        a_refused_add_row_can_be_cleared,
         each_target_is_read_once_per_form,
         no_view_permission_no_list,
         a_secret_never_labels_a_row,

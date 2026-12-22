@@ -138,6 +138,37 @@ pub struct Mark {
 }
 rustango::register_object_permission!("tvop_mark", "change", change);
 
+/// Named by a credential, and by a field only the admin form marks secret.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "tvop_token", app = "tvop", display = "api_key")]
+pub struct Token {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub api_key: String,
+}
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "tvop_door",
+    app = "tvop",
+    display = "code",
+    admin(formfield_overrides = "code:password")
+)]
+pub struct Door {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 32)]
+    pub code: String,
+}
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "tvop_visit", app = "tvop")]
+pub struct Visit {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    pub token: ForeignKey<Token>,
+    pub door: ForeignKey<Door>,
+}
+
 /// A field stored under another column name.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "tvop_alias", app = "tvop")]
@@ -160,6 +191,10 @@ async fn setup(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, Pin::SCHEMA.table).await;
     rustango::testkit::matrix::drop_table(pool, Reply::SCHEMA.table).await;
     rustango::testkit::matrix::drop_table(pool, Mark::SCHEMA.table).await;
+    rustango::testkit::matrix::drop_table(pool, Visit::SCHEMA.table).await;
+    rustango::testkit::matrix::fresh_table::<Token>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Door>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Visit>(pool).await;
     rustango::testkit::matrix::fresh_table::<Post>(pool).await;
     rustango::testkit::matrix::fresh_table::<Reply>(pool).await;
     rustango::testkit::matrix::fresh_table::<Mark>(pool).await;
@@ -189,6 +224,10 @@ fn app(pool: &Pool) -> axum::Router {
         (
             "pins.html",
             r#"{% for r in object_list %}{{ r.note_display | default(value="-") }};{% endfor %}"#,
+        ),
+        (
+            "visits.html",
+            "{% for r in object_list %}{{ r.token_display }},{{ r.door_display }};{% endfor %}",
         ),
     ])
     .unwrap();
@@ -248,6 +287,13 @@ fn app(pool: &Pool) -> axum::Router {
             .template("pins.html")
             .with_fk_display(true)
             .router("/pins", t.clone(), pool.clone()),
+    )
+    .merge(
+        ListView::for_model(Visit::SCHEMA)
+            .allow_anonymous()
+            .template("visits.html")
+            .with_fk_display(true)
+            .router("/visits", t.clone(), pool.clone()),
     )
     .merge(
         CreateView::for_model(Pin::SCHEMA, &["note"])
@@ -531,6 +577,29 @@ async fn lists_and_bulk_actions_skip_hidden_rows(pool: &Pool) {
     }
     let (_, body) = send(&app, Method::GET, "/pins", "").await;
     assert_eq!(body, "-;open-c;");
+}
+
+/// A foreign key named by a secret shows the target's key instead.
+async fn a_secret_never_becomes_an_fk_display(pool: &Pool) {
+    let mut token = Token {
+        id: Auto::default(),
+        api_key: "s3cret".into(),
+    };
+    token.insert(pool).await.expect("seed token");
+    let mut door = Door {
+        id: Auto::default(),
+        code: "s3cret".into(),
+    };
+    door.insert(pool).await.expect("seed door");
+    let (token, door) = (*token.id.get().expect("pk"), *door.id.get().expect("pk"));
+    let mut v = Visit {
+        id: Auto::default(),
+        token: ForeignKey::new(token),
+        door: ForeignKey::new(door),
+    };
+    v.insert(pool).await.expect("seed visit");
+    let (_, body) = send(&app(pool), Method::GET, "/visits", "").await;
+    assert_eq!(body, format!("{token},{door};"));
 }
 
 /// A queryset scope narrows every template view.
@@ -1020,6 +1089,7 @@ tri_dialect_test!(
         a_hooked_bulk_action_matches_uuid_keys,
         item_views_hide_with_404_and_refuse_with_403,
         lists_and_bulk_actions_skip_hidden_rows,
+        a_secret_never_becomes_an_fk_display,
         a_queryset_scope_narrows_template_views,
     ],
 );

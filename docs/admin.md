@@ -181,6 +181,9 @@ primary-key order. Good to know:
 - Empty values come last when ascending and first when descending, on every database.
 - A field with choices sorts by the stored value, not by its label.
 - Sorting a big table needs an index on that column, or the database sorts every row.
+- A `view` hook that finds more rows than `Builder::view_hook_scan_cap` switches sorting
+  off: the headers have no links and `?sort=` is ignored. The gaps on a sorted page would
+  hint at the hidden rows. Narrow the list with search or filters to sort again.
 
 **Pagination.** `list_per_page` sets the page size; navigate with `?page=N`.
 A page past row 100 000 (list and audit log) answers 400; narrow it with search or filters.
@@ -253,6 +256,8 @@ You write nothing for it. The name is the target's `display` field.
   is a plain input for the key, with no names.
 - **Big tables.** With more than 100 rows the field becomes a search input, the same as
   `autocomplete_fields`. Give the target a `search_fields`, or typing finds nothing.
+  Type a name and pick a row; the field then holds its key. A table in
+  `Builder::skip_count_for` always gets the search input.
   An inline panel with very many rows does the same earlier, to keep the page small.
 - **A row that is not in the list.** The record may point at a row that is now deleted
   or hidden. Its key stays selected, without a name, and a save keeps it. You cannot

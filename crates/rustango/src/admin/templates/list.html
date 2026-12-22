@@ -131,7 +131,7 @@
         <th class="checkbox-col col-check"><input type="checkbox" class="check" data-rustango-select-all aria-label="Select all rows on this page"></th>
       {% endif %}
       {% for col in columns %}
-        <th{% if col.num %} class="num"{% endif %} scope="col"{% if col.sort.dir %} aria-sort="{{ col.sort.dir }}"{% endif %}>{% if col.sort %}<a class="th-sort" href="{{ col.sort.url | safe }}" title="{{ col.sort.hint }}">{{ col.label | safe }}<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chev-down"/></svg></a>{% else %}{{ col.label | safe }}{% endif %}</th>
+        <th{% if col.num %} class="num"{% endif %} scope="col"{% if col.sort and col.sort.dir %} aria-sort="{{ col.sort.dir }}"{% endif %}>{% if col.sort %}<a class="th-sort" href="{{ col.sort.url | safe }}" title="{{ col.sort.hint }}">{{ col.label | safe }}<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chev-down"/></svg></a>{% else %}{{ col.label | safe }}{% endif %}</th>
       {% endfor %}
         <th class="col-actions"><span class="sr-only">Actions</span></th>
       </tr>

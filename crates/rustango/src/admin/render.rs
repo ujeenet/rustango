@@ -297,21 +297,15 @@ pub(crate) fn render_fk_input(
     id: &str,
     fk: Option<FkWidget<'_>>,
 ) -> String {
-    // A search box is one line: a `<textarea>` takes no suggestions.
-    let one_line = (fk.is_some() && field.ty == FieldType::String).then_some("text");
-    let named = |f: &FieldSchema| render_input_with_widget(f, value, locked, widget.or(one_line));
     match fk {
-        None => named(field),
+        None => render_input_with_widget(field, value, locked, widget),
         Some(FkWidget::Select(options)) => {
-            let required = if field.nullable || field.blank {
-                ""
-            } else {
-                " required"
-            };
+            let optional = field.nullable || field.blank;
+            let required = if optional { "" } else { " required" };
             // With nothing picked yet, a blank option comes first: a
             // browser would send the first row.
             let field = FieldSchema {
-                nullable: field.nullable || value.is_empty(),
+                nullable: optional || value.is_empty(),
                 ..*field
             };
             render_select(
@@ -326,13 +320,20 @@ pub(crate) fn render_fk_input(
         }
         // `form.html` fills the `<datalist>` from the URL as you type.
         Some(FkWidget::Search(url)) => {
+            // A name is typed here, so one line of text whatever the key's type.
+            let typed = FieldSchema {
+                ty: FieldType::String,
+                ..*field
+            };
+            let widget = widget.filter(|w| *w == "hidden").unwrap_or("text");
+            let input = render_input_with_widget(&typed, value, locked, Some(widget));
             let list = format!("{}_options", escape(id));
             let own = format!(r#"name="{}""#, escape(field.name));
             let wired = format!(
                 r#"{own} list="{list}" autocomplete="off" data-fk-search="{}""#,
                 escape(&url)
             );
-            let input = named(field).replacen(&own, &wired, 1);
+            let input = input.replacen(&own, &wired, 1);
             format!(r#"{input} <datalist id="{list}"></datalist>"#)
         }
     }

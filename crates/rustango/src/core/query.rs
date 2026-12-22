@@ -1012,12 +1012,11 @@ impl OrderClause {
 
 /// Where NULLs sort next to real values.
 ///
-/// The default differs per dialect: PG and SQLite put NULLs last on
-/// `ASC` and first on `DESC` (the SQL standard), while MySQL treats
-/// NULL as smaller than any value, so it comes first on `ASC` and
-/// last on `DESC`. `First` or `Last` gives the same order on all
-/// three; MySQL has no `NULLS` keywords, so the writer sorts on
-/// `<col> IS NULL` first there.
+/// The default differs per dialect: PG puts NULLs last on `ASC` and
+/// first on `DESC`, while MySQL and SQLite treat NULL as smaller than
+/// any value, so it comes first on `ASC` and last on `DESC`. `First` or
+/// `Last` gives the same order on all three; MySQL has no `NULLS`
+/// keywords, so the writer sorts on `<col> IS NULL` first there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[allow(clippy::exhaustive_enums)] // SQL has only FIRST and LAST.
 pub enum NullsOrder {

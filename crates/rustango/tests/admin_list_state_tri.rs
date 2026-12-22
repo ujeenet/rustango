@@ -1159,9 +1159,15 @@ async fn a_hooked_fk_sorts_by_its_key(pool: &Pool) {
         };
         c.insert(pool).await.expect("insert chew");
     }
-    let body = get(pool, "/adminls_chew?sort=owner_id").await;
-    let at = |s: &str| body.find(s).unwrap_or_else(|| panic!("no {s}: {body}"));
-    assert!(at(">zed<") < at(">amy<"), "{body}");
+    // Descending too: ascending by key is also the default order.
+    for (sort, first, second) in [
+        ("owner_id", ">zed<", ">amy<"),
+        ("-owner_id", ">amy<", ">zed<"),
+    ] {
+        let body = get(pool, &format!("/adminls_chew?sort={sort}")).await;
+        let at = |s: &str| body.find(s).unwrap_or_else(|| panic!("no {s}: {body}"));
+        assert!(at(first) < at(second), "{sort}: {body}");
+    }
 }
 
 tri_dialect_test! {
