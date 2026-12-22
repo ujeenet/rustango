@@ -381,7 +381,7 @@ unmanaged role. After the run, mark each role they name with
 
 A library crate can ship its own chain. It keeps the files as an ordinary app folder in its repo, embeds them,
 and calls `rustango::register_library!(FILES)`. Its sync command (`manage cms sync` for rustango-cms) calls
-`migrate::library::Library::sync`, which writes the files into `<project>/<app>/migrations/` with a
+`migrate::library::Library::sync_on`, which writes the files into `<project>/<app>/migrations/` with a
 `library.marker` file (JSON, format 1: crate, version, app, owned tables, file ids and checksums; not `*.json`, so
 no migration reader takes it for a file). Commit both, and sync again after each upgrade of the crate. The files
 run as project files on the project ledger.
@@ -396,6 +396,9 @@ run as project files on the project ledger.
   `depends_on` to the library file that first has each table. Sync again to write the files; the library's first
   file adopts its tables (`adopt_table`, no DDL). The tables must be at the crate's last v1 release. A project with
   no migration file yet gets the files at once.
+- **MariaDB.** `sync_on` asks the server. When it does not run engine v2, only the marker is written, and
+  `server_v1_only` in the report says so: tell the user to run `makemigrations`, then `migrate`. Plain `sync` asks
+  no server.
 - **A project that owns a library table** (in a checkpoint or its own ops) is refused (`MV2-E034`). Keep those tables
   in your chain and leave the library's folder out.
 - **Removing a library.** While the crate is linked, rows of its app with no files in this build only warn. Once it

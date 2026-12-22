@@ -14,7 +14,9 @@ The first version, 0.1.0.
   them until it is reset.
 - `install` for an app's one database, `install_tenant` for every tenant, with `spread` so tenants do not all start at once.
 - Runs that are more than one period late are skipped, or started once with `catch_up`.
-- `manage schedules sync` writes the crate's engine v2 migrations into the project.
+- `manage schedules sync` writes the crate's engine v2 migrations into the project. On MariaDB it writes none and names
+  the engine v1 commands that make the tables. A project that leaves MariaDB later can switch to engine v2 and keep its
+  schedules.
 - `create`, `update`, `set_enabled`, `reset`, `delete` and `run_now`, each with one audit row.
 - With the `admin` feature: pages to see, add, edit, switch, run and reset schedules, each action by its own permission.
   `admin-staff` adds logins for staff.

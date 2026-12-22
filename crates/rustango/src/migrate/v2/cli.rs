@@ -222,17 +222,13 @@ pub(crate) async fn run<W: Write + Send, F: Fleet>(
     let rest = args.get(1..).unwrap_or_default();
     let pool = &route.pool();
     if !matches!(verb, "" | "help" | "--help" | "-h") {
-        let check = super::ledger::refuse_unsupported(pool);
         if pool_free(args) {
             // An offline verb never needs the server: refused when it answers.
-            let probe = std::time::Duration::from_secs(3);
-            if let Ok(Err(e @ MigrateError::UnsupportedServer { .. })) =
-                tokio::time::timeout(probe, check).await
-            {
+            if let Some(e) = super::ledger::refusal(pool).await {
                 return Err(e);
             }
         } else {
-            check.await?;
+            super::ledger::refuse_unsupported(pool).await?;
         }
     }
     // A typo is refused, never ignored; the fleet parses its own verbs.

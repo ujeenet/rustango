@@ -20,7 +20,7 @@
           "name": "sched_run_schedule_id_id_idx"
         }
       ],
-      "op": "create_table",
+      "op": "adopt_table",
       "table": {
         "fields": [
           {
