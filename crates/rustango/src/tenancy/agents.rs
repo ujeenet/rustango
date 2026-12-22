@@ -149,6 +149,7 @@ pub enum AgentError {
     Tenancy(#[from] super::error::TenancyError),
 }
 crate::sql::from_driver!(AgentError, Driver);
+crate::sql::retry_error!(AgentError, [Db, Tenancy], driver Driver);
 
 /// Generate a fresh `prefix.secret` credential: returns
 /// `(full_token, prefix, secret_hash)`. Mirrors

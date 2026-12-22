@@ -115,6 +115,7 @@ pub enum StepError {
     #[error("{0}")]
     Message(String),
 }
+crate::sql::retry_error!(StepError, [Exec, Hist]);
 
 impl From<crate::sql::SqlError> for StepError {
     fn from(e: crate::sql::SqlError) -> Self {
@@ -781,6 +782,7 @@ pub enum HistError {
     #[error(transparent)]
     Exec(#[from] ExecError),
 }
+crate::sql::retry_error!(HistError, [Exec]);
 
 impl From<crate::sql::SqlError> for HistError {
     fn from(e: crate::sql::SqlError) -> Self {

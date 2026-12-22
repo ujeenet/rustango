@@ -227,7 +227,7 @@ async fn on_commit_waits_for_outermost(pool: &Pool) {
             0,
             "nothing fires before the outer commit"
         );
-        Ok(())
+        Ok::<_, ExecError>(())
     }))
     .await
     .unwrap();

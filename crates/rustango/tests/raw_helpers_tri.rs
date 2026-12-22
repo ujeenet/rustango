@@ -558,19 +558,59 @@ async fn an_app_error_is_retried_for_its_conflict_only(pool: &Pool) {
     .await;
     assert!(matches!(r, Err(ShopError::OutOfStock)), "{r:?}");
     assert_eq!(runs.swap(0, Ordering::SeqCst), 1);
+}
 
-    // A boxed error is searched down its chain of sources.
-    let r: Result<(), Box<dyn std::error::Error + Send + Sync>> =
-        atomic_retry(&p, quick(2), |_tx| {
-            let (p, other, runs) = (p.clone(), pool.clone(), runs.clone());
-            Box::pin(async move {
-                runs.fetch_add(1, Ordering::SeqCst);
-                Err(std::io::Error::other(lose(&p, &other).await).into())
-            })
+/// Lose a conflict once, as `wrap` holds it: the block must run twice.
+async fn heals<E>(p: &Pool, other: &Pool, wrap: fn(ExecError) -> E)
+where
+    E: RetryError + std::fmt::Debug + Send + 'static,
+{
+    let runs = Arc::new(AtomicU32::new(0));
+    atomic_retry(p, quick(3), |_tx| {
+        let (p, other, runs) = (p.clone(), other.clone(), runs.clone());
+        Box::pin(async move {
+            if runs.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(wrap(lose(&p, &other).await));
+            }
+            Ok(())
         })
-        .await;
-    assert!(r.is_err());
+    })
+    .await
+    .unwrap();
     assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
+
+/// The driver's own error out of `e`, as `?` on a raw sqlx call gives it.
+fn driver(e: ExecError) -> rustango::sql::sqlx::Error {
+    match e {
+        ExecError::Driver(e) => e,
+        e => panic!("not a driver error: {e}"),
+    }
+}
+
+/// A conflict inside the framework's own errors is found, though their
+/// `source()` hides it: as an `ExecError`, a bare driver error, or nested.
+async fn a_framework_error_is_retried_for_its_conflict(pool: &Pool) {
+    use rustango::migrate::MigrateError;
+    add(pool, "hot").await.unwrap();
+    let p = impatient(pool).await;
+    heals(&p, pool, MigrateError::Exec).await;
+    heals(&p, pool, |e| MigrateError::Driver(driver(e))).await;
+    #[cfg(feature = "tenancy")]
+    {
+        use rustango::tenancy::TenancyError;
+        heals(&p, pool, TenancyError::Exec).await;
+        heals(&p, pool, |e| TenancyError::Driver(driver(e))).await;
+        heals(&p, pool, |e| TenancyError::Migrate(MigrateError::Exec(e))).await;
+    }
+    let runs = AtomicU32::new(0);
+    let r: Result<(), _> = atomic_retry(&p, quick(3), |_tx| {
+        runs.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move { Err(MigrateError::Validation("no".into())) })
+    })
+    .await;
+    assert!(matches!(r, Err(MigrateError::Validation(_))), "{r:?}");
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
 }
 
 /// The block's own error is judged before the app's `From` can lose it.
@@ -723,6 +763,7 @@ tri_dialect_test! {
         a_block_ends_with_the_apps_own_error,
         a_nested_app_error_keeps_the_outer_writes,
         an_app_error_is_retried_for_its_conflict_only,
+        a_framework_error_is_retried_for_its_conflict,
         a_conflict_the_app_error_forgets_is_still_retried,
         a_lease_ends_by_the_database_clock,
         raw_sql_uses_the_same_expression,

@@ -1184,22 +1184,18 @@ where
             Ok(v) => return Ok(v),
             Err(e) => e,
         };
-        let db = match &failed {
-            Failed::App(e) => e.exec_error(),
-            Failed::Block(e) => Some(e),
-        };
         // The closure may have swallowed the conflict; what follows it, or
         // the commit, then only says the block was aborted.
-        let hidden = || slot.is_some_and(|s| s.transient.load(Ordering::SeqCst));
-        let lost =
-            db.filter(|e| e.is_transient() || (matches!(e, ExecError::AtomicAborted) && hidden()));
-        let Some(e) = lost.filter(|_| tries < attempts) else {
+        let hidden = matches!(failed.exec_error(), Some(ExecError::AtomicAborted))
+            && slot.is_some_and(|s| s.transient.load(Ordering::SeqCst));
+        if tries >= attempts || !(hidden || failed.is_transient()) {
             return Err(failed.into_app());
-        };
+        }
         let wait = crate::backoff::jittered(retry.first_wait, retry.max_wait, tries);
         tracing::debug!(
             target: "rustango::sql",
-            error = %e, attempt = tries, attempts, ?wait,
+            error = failed.exec_error().map(tracing::field::display),
+            attempt = tries, attempts, ?wait,
             "atomic block lost a conflict; running it again"
         );
         // Not held across the wait: `E` need not be `Sync`.
@@ -1370,6 +1366,22 @@ impl<E: From<ExecError>> Failed<E> {
     }
 }
 
+impl<E: RetryError> Failed<E> {
+    fn exec_error(&self) -> Option<&ExecError> {
+        match self {
+            Self::App(e) => e.exec_error(),
+            Self::Block(e) => Some(e),
+        }
+    }
+
+    fn is_transient(&self) -> bool {
+        match self {
+            Self::App(e) => e.is_transient(),
+            Self::Block(e) => e.is_transient(),
+        }
+    }
+}
+
 /// The error of a framework block that may cancel itself: its reason, or
 /// the database's error.
 #[cfg(any(feature = "tenancy", feature = "jobs-postgres"))]
@@ -1414,19 +1426,17 @@ impl<R> From<ExecError> for Cancel<R> {
 pub trait RetryError: From<ExecError> {
     /// The database error this one carries; `None` is never retried.
     fn exec_error(&self) -> Option<&ExecError>;
+
+    /// Whether another try can win. Write it yourself only for an error that
+    /// can also hold a conflict without an [`ExecError`], as a bare driver error.
+    fn is_transient(&self) -> bool {
+        self.exec_error().is_some_and(ExecError::is_transient)
+    }
 }
 
 impl RetryError for ExecError {
     fn exec_error(&self) -> Option<&ExecError> {
         Some(self)
-    }
-}
-
-/// The first [`ExecError`] in the chain of sources.
-impl RetryError for Box<dyn std::error::Error + Send + Sync> {
-    fn exec_error(&self) -> Option<&ExecError> {
-        let first: &(dyn std::error::Error + 'static) = &**self;
-        std::iter::successors(Some(first), |e| e.source()).find_map(|e| e.downcast_ref())
     }
 }
 
@@ -1876,7 +1886,7 @@ where
 /// rustango::atomic!(&pool, |tx| {
 ///     insert_tx(&q, &mut *tx.lock().await?).await?;
 ///     on_commit(|| spawn_email());
-///     Ok(())
+///     Ok::<_, ExecError>(())
 /// })
 /// .await?;
 /// ```

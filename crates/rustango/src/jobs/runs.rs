@@ -1026,6 +1026,44 @@ mod tests {
         assert_eq!(ddl.len(), 3, "the table and two indexes: {ddl:#?}");
     }
 
+    /// A transaction the database ended is an error, not a job another
+    /// worker took.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn an_aborted_block_is_not_a_lost_job() {
+        use crate::sql::{sqlx, TxConn};
+        let sqlite = crate::sql::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("pool");
+        let pool = Pool::Sqlite(sqlite);
+        let p = pool.clone();
+        let block: Result<(), ExecError> = crate::sql::atomic(&pool, move |tx| {
+            Box::pin(async move {
+                let mut guard = tx.lock().await?;
+                #[allow(irrefutable_let_patterns)] // SQLite-only builds
+                if let TxConn::Sqlite(t) = guard.conn() {
+                    // Stands in for SQLite rolling back on its own (a full disk).
+                    sqlx::raw_sql("ROLLBACK").execute(&mut **t).await?;
+                }
+                drop(guard);
+                let change = Change {
+                    sql: "SELECT 1".into(),
+                    binds: Vec::new(),
+                };
+                let ended = in_one_transaction(&p, &[change], None).await;
+                assert!(
+                    matches!(ended, Err((ExecError::AtomicAborted, false))),
+                    "{ended:?}"
+                );
+                Ok(())
+            })
+        })
+        .await;
+        assert!(matches!(block, Err(ExecError::AtomicAborted)), "{block:?}");
+    }
+
     #[cfg(feature = "sqlite")]
     #[test]
     fn sqlite_stores_text_and_integers() {

@@ -137,7 +137,9 @@ pub use dialect::{Dialect, DialectKind, TableTarget};
 pub(crate) use error::note_stale;
 #[cfg(all(feature = "dyn_models", any(feature = "admin", feature = "tenancy")))]
 pub(crate) use error::watch_stale;
-pub(crate) use error::{driver_message, from_driver, is_permission_denied};
+pub(crate) use error::{
+    driver_message, from_driver, is_permission_denied, is_transient_driver, retry_error,
+};
 pub use error::{is_mysql_dup_index_error, is_pg_dup_object_error, ExecError, SqlError};
 #[cfg(any(feature = "template_views", feature = "admin", feature = "tenancy"))]
 pub(crate) use error::{Refusal, STILL_REFERENCED};

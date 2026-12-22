@@ -742,6 +742,7 @@ pub enum ModelFormError {
     #[error("database error")]
     Database(#[from] crate::sql::ExecError),
 }
+crate::sql::retry_error!(ModelFormError, [Database]);
 
 /// Schema-driven form that can insert or update any
 /// [`Model`](crate::core::Model) row.

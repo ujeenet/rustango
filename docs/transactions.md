@@ -333,7 +333,8 @@ atomic_retry(&pool, RetryOptions::new(3), |_tx| {
 - **MySQL:** keep `CREATE TABLE` and other DDL out of the block. DDL commits, so
   a second run would repeat work that is already stored.
 
-With `PayError` from [Your own error](#your-own-error):
+`atomic_retry` cannot look inside your error by itself. You show it where the
+database error is. With `PayError` from [Your own error](#your-own-error):
 
 ```rust
 use rustango::sql::RetryError;
@@ -348,8 +349,14 @@ impl RetryError for PayError {
 }
 ```
 
-`ExecError` and `Box<dyn std::error::Error + Send + Sync>` have it already. The
-box is searched, with all its sources, for an `ExecError`.
+`ExecError` has it already, and so do the framework's errors that hold one,
+such as `TenancyError` and `MigrateError`. If your enum wraps one of those, ask
+it in `exec_error` and in `is_transient`: `Self::Tenant(e) => e.is_transient()`.
+
+`Box<dyn std::error::Error + Send + Sync>` does not have it. A box can hide the
+database error, and then a deadlock would not be retried and nobody would tell
+you. Use an enum like the one above with `atomic_retry`; the box is fine with
+plain `atomic`.
 
 ## SQLite takes the write lock at BEGIN
 

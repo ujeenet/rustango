@@ -3,7 +3,7 @@
 use std::future::Future;
 
 use rustango::jobs::JobError;
-use rustango::sql::{atomic, sqlx, ExecError, Pool};
+use rustango::sql::{atomic, sqlx, ExecError, Pool, RetryError};
 
 use crate::schedule::ScheduleError;
 
@@ -44,6 +44,15 @@ pub enum Error {
     Setup(String),
     #[error("schedule tables: {0} (run `manage schedules sync`, then migrate)")]
     Store(#[from] ExecError),
+}
+
+impl RetryError for Error {
+    fn exec_error(&self) -> Option<&ExecError> {
+        match self {
+            Self::Store(e) => Some(e),
+            _ => None,
+        }
+    }
 }
 
 /// A queue error as the store's, so a block rolls back on it.
