@@ -71,6 +71,8 @@ cargo run -- schedules sync     # writes them to sched/migrations; commit them
 cargo run -- dbmigrate apply
 ```
 
+MariaDB is not supported yet: engine v2 refuses it.
+
 ## More
 
 - [The guide](https://github.com/ujeenet/rustango/blob/main/docs/schedules.md): time zones, missed runs, rights, tenants

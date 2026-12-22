@@ -190,6 +190,9 @@ Commit the new files. Run `schedules sync` again each time you update the crate.
 The tables need [migrations engine v2](migrations-v2.md). On an engine v1 project the command tells you to run
 `dbmigrate adopt` first.
 
+**MariaDB is not supported yet.** Engine v2 refuses it, so these tables cannot be made there. Use
+PostgreSQL, MySQL 8.0.16 or newer, or SQLite.
+
 ---
 
 ## Try the example app

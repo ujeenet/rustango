@@ -14,7 +14,7 @@ use rustango::jobs::{DatabaseJobQueue, Job as _, JobRegistry as _};
 use rustango::manage::migrate::run_with_writer;
 use rustango::sql::Pool;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-use rustango::testkit::matrix::{Backend, ScratchDb};
+use rustango::testkit::matrix::{Backend, Needs, ScratchDb};
 use rustango_schedules::{sync_migrations, Draft, Home, Schedule, Schedules, Tick};
 
 async fn dbmigrate(pool: &Pool, dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -80,7 +80,13 @@ async fn on_a_server(backend: Backend) {
     };
     let db = ScratchDb::create(&url, "sched_chain").await;
     let pool = Pool::connect(db.url()).await.unwrap();
-    a_synced_project_migrates_and_runs(&pool).await;
+    // The shipped files are engine v2's, which MariaDB refuses.
+    if !Needs::EngineV2
+        .unmet(&pool, "a_synced_project_migrates_and_runs")
+        .await
+    {
+        a_synced_project_migrates_and_runs(&pool).await;
+    }
     pool.close().await;
 }
 
