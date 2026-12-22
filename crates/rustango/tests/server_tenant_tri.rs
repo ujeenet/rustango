@@ -578,9 +578,9 @@ async fn purge_reports_a_locked_database_and_runs_again(pool: &Pool) {
                 .expect(&sql);
             Box::new(tx) as Box<dyn std::any::Any>
         }
-        _ => unreachable!("a server backend"),
+        _ => unreachable!("no server to run {sql} on"),
     };
-    let held = if env.backend() == BackendKind::Postgres {
+    let held: Box<dyn std::any::Any> = if env.backend() == BackendKind::Postgres {
         hold(format!("COMMENT ON DATABASE \"{db}\" IS 'held'")).await
     } else {
         hold(format!("SELECT * FROM `{db}`.st_notes")).await
