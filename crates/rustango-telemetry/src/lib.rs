@@ -24,6 +24,7 @@ mod console;
 mod error;
 mod export;
 mod layer;
+mod request;
 mod resource;
 mod setup;
 mod target;

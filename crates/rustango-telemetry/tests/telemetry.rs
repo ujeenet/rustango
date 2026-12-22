@@ -21,7 +21,7 @@ use tracing::Instrument as _;
 const OUTSIDE: &str = "traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 const OUTSIDE_TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 
-fn api() -> Router {
+fn api<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
         .route("/posts/{id}", any(post))
         .route("/sign-up", get(sign_up))
@@ -30,6 +30,8 @@ fn api() -> Router {
         .route("/boom", get(boom))
         .route("/spawn", get(spawn))
         .route("/calls", get(calls))
+        .route("/only-get", get(calls))
+        .route("/audit/mine", get(calls))
 }
 
 async fn post(Path(_): Path<u32>) -> &'static str {
@@ -158,6 +160,9 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
     if has("trust-nonsense") {
         setup = setup.trust_callers(["the office"]);
     }
+    if has("body-sizes") {
+        setup = setup.body_sizes(true);
+    }
     if has("no-tenant") {
         setup = setup.tenant(TenantField::Off);
     }
@@ -171,6 +176,13 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
     println!("{telemetry:?}");
     if has("twice") {
         let _second = rustango_telemetry::init()?;
+    }
+    if has("alone") {
+        use tower::ServiceExt as _;
+        let request = axum::http::Request::get("/posts/7").body(axum::body::Body::empty());
+        let app = rustango_telemetry::trace(api::<()>());
+        app.oneshot(request?).await?;
+        return Ok(());
     }
     let mut kept = Some(telemetry);
     if has("dropped") {
@@ -186,7 +198,11 @@ async fn run(args: &str) -> Result<(), Box<dyn std::error::Error>> {
             println!("42");
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         })
-        .api(rustango_telemetry::trace(api()))
+        .api(if has("twice-traced") {
+            rustango_telemetry::trace(rustango_telemetry::trace(api()))
+        } else {
+            rustango_telemetry::trace(api())
+        })
         .run_with_args(args.split_whitespace().map(str::to_owned).collect())
         .await;
     drop(kept);
@@ -237,13 +253,9 @@ fn an_address_leaves_without_what_the_visitor_typed() {
     let known = collector.span("GET /posts/{id}");
     assert_eq!(attribute(&known, "url.path").unwrap(), "/posts/{id}");
     assert_eq!(attribute(&known, "url.query"), None);
-    // The unknown page is traced, and only its path is gone.
-    let unknown = collector.span("GET");
-    assert_eq!(
-        attribute(&unknown, "http.response.status_code").unwrap(),
-        "404"
-    );
-    assert_eq!(attribute(&unknown, "url.path"), None);
+    // The unknown page is counted, without its address, and has no span.
+    assert_eq!(requests(&collector, "404"), [None]);
+    assert_eq!(names(&collector, "GET ").len(), 1);
     let made_up = collector.span("HTTP /posts/{id}");
     assert_eq!(
         attribute(&made_up, "http.request.method").unwrap(),
@@ -251,6 +263,96 @@ fn an_address_leaves_without_what_the_visitor_typed() {
     );
     assert!(!collector.has("zzleak") && !collector.has("ZZLEAK"));
     assert!(!collector.has("/posts/7"));
+}
+
+/// The names of the spans that start with `start`.
+fn names(collector: &Collector, start: &str) -> Vec<String> {
+    let names = collector.spans().into_iter().map(|s| s.name);
+    names.filter(|n| n.starts_with(start)).collect()
+}
+
+/// The routes that were answered with `status`; `None` is an answer without one.
+fn requests(collector: &Collector, status: &str) -> Vec<Option<String>> {
+    let status = format!("http.response.status_code={status}");
+    let counted = collector.metric("http.server.request.duration");
+    let answered = counted.iter().filter(|(l, _)| l.contains(&status));
+    answered
+        .map(|(l, _)| fact(l, "http.route").map(ToOwned::to_owned))
+        .collect()
+}
+
+/// Answers that no route gave: rustango's own page, a wrong method, a probe.
+#[test]
+fn an_answer_from_outside_the_routes_is_seen() {
+    let collector = Collector::start();
+    let server = App::new(&collector.url).serve();
+    server.get("/admin/users/zzleak1?key=zzleak2", &["User-Agent: zzleak3"]);
+    server.send("POST", "/only-get", &[], Duration::from_secs(30));
+    server.get("/audit/mine", &[]);
+    server.get("/health", &[]);
+    server.stop();
+    let page = collector.span("GET /admin");
+    assert_eq!(attribute(&page, "url.path").unwrap(), "/admin");
+    assert!(page.parent_span_id.is_empty());
+    // The app's own route under a name of the operator console.
+    let own = collector.span("GET /audit/mine");
+    let routes = own.attributes.iter().filter(|a| a.key == "http.route");
+    assert_eq!(routes.count(), 1);
+    assert_eq!(requests(&collector, "405").len(), 1);
+    let counted = collector.metric("http.server.request.duration");
+    let all: i64 = counted.iter().map(|(_, n)| n).sum();
+    assert_eq!(all, 3, "the probe is not counted: {counted:?}");
+    assert!(!collector.has("zzleak") && !collector.has("/health"));
+}
+
+/// `trace(trace(api()))` is one span and one request.
+#[test]
+fn a_router_given_twice_counts_once() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url).with("TEL_SETUP", "twice-traced");
+    let server = app.serve();
+    server.get("/posts/7", &[]);
+    server.stop();
+    collector.span("GET /posts/{id}");
+    let counted = collector.metric("http.server.request.duration");
+    assert_eq!(counted.len(), 1);
+    assert_eq!(counted[0].1, 1);
+}
+
+/// How big a request is costs two thirds of the series, so it waits to be asked.
+#[test]
+fn body_sizes_are_counted_when_asked() {
+    for (option, sets) in [("", 0), ("body-sizes", 1)] {
+        let collector = Collector::start();
+        let server = App::new(&collector.url).with("TEL_SETUP", option).serve();
+        server.get("/posts/7", &["Content-Length: 0"]);
+        server.stop();
+        for name in [
+            "http.server.request.body.size",
+            "http.server.response.body.size",
+        ] {
+            assert_eq!(collector.metric(name).len(), sets, "{name}");
+        }
+    }
+}
+
+/// A router served without rustango around it.
+#[test]
+fn a_router_of_its_own_is_traced() {
+    let collector = Collector::start();
+    let app = App::new(&collector.url).with("TEL_SETUP", "alone");
+    let ended = app.run("alone");
+    assert!(ended.ok, "{}", ended.err);
+    let request = collector.span("GET /posts/{id}");
+    assert_eq!(collector.span("load_post").parent_span_id, request.span_id);
+    assert_eq!(
+        attribute(&request, "http.response.status_code").unwrap(),
+        "200"
+    );
+    assert_eq!(
+        requests(&collector, "200"),
+        [Some("/posts/{id}".to_owned())]
+    );
 }
 
 /// A span does not say in which folder the app was built.
@@ -520,11 +622,13 @@ fn a_cut_or_broken_request_is_not_open_for_ever() {
     assert_eq!(attribute(&broken, "error.type").unwrap(), "panic");
     assert_eq!(broken.status.unwrap().code, StatusCode::Error as i32);
     let spans = collector.spans();
-    let cut: Vec<_> = spans.iter().filter(|s| s.name == "GET /slow").collect();
-    assert_eq!(cut.len(), 2);
-    for span in cut {
-        assert_eq!(attribute(span, "error.type").unwrap(), "cancelled");
-    }
+    let cut = spans.iter().filter(|s| s.name == "GET /slow");
+    let mut why: Vec<_> = cut.map(|s| attribute(s, "error.type").unwrap()).collect();
+    why.sort();
+    assert_eq!(why, ["504", "cancelled"]);
+    // The 500 and the 504 are made outside the routes, and counted with them.
+    assert_eq!(requests(&collector, "500"), [Some("/boom".to_owned())]);
+    assert_eq!(requests(&collector, "504"), [Some("/slow".to_owned())]);
 }
 
 /// The request's time is not the time of the task it left behind.

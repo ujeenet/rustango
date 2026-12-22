@@ -4,7 +4,7 @@ See inside a [rustango](https://github.com/ujeenet/rustango) app while it runs: 
 goes. This crate sends traces, metrics and, if you want, logs to any collector that speaks OpenTelemetry.
 
 - One span for each request, named after the route, with your own spans inside it
-- Four metrics: how many requests, how long, how many are open, how big
+- Metrics: how many requests, how long, how many are open and, if you want, how big
 - Traces that go on into the services you call, and join those of callers you trust
 - Private by default: no error texts, no log lines, no real paths, no queries
 - Any number of pods or processes under one service name: each has an id of its own

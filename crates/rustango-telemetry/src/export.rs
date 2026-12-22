@@ -3,18 +3,18 @@
 
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use axum::http::Method;
-use opentelemetry::trace::{SpanKind, Status};
-use opentelemetry::{KeyValue, Value};
+use opentelemetry::trace::Status;
+use opentelemetry::Context;
 use opentelemetry_otlp::{WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::logs::{LogBatch, LogExporter};
 use opentelemetry_sdk::metrics::data::ResourceMetrics;
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::metrics::Temporality;
-use opentelemetry_sdk::trace::{SpanData, SpanExporter};
+use opentelemetry_sdk::trace::{BatchSpanProcessor, Span, SpanData, SpanExporter, SpanProcessor};
 use opentelemetry_sdk::Resource;
 
 use crate::target::Target;
@@ -25,7 +25,7 @@ use crate::Error;
 pub(crate) struct Watched<E> {
     inner: E,
     url: String,
-    failing: AtomicBool,
+    failing: Arc<AtomicBool>,
     /// Spans keep their events and error text.
     events: bool,
 }
@@ -35,7 +35,7 @@ impl<E> Watched<E> {
         Self {
             inner,
             url: target.url.clone(),
-            failing: AtomicBool::new(false),
+            failing: Arc::default(),
             events: false,
         }
     }
@@ -126,11 +126,59 @@ macro_rules! exporter {
     };
 }
 
-pub(crate) fn spans(
-    target: &Target,
-    events: bool,
-) -> Result<Watched<opentelemetry_otlp::SpanExporter>, Error> {
-    exporter!(SpanExporter, target).map(|e| Watched { events, ..e })
+/// The name of the tracer whose spans are queries.
+pub(crate) const QUERIES: &str = "rustango_telemetry.sql";
+
+/// A full queue drops the newest span, and a request's comes last. So the many
+/// queries wait in a queue of their own and cannot push a request out.
+#[derive(Debug)]
+pub(crate) struct Queues {
+    queries: BatchSpanProcessor,
+    rest: BatchSpanProcessor,
+}
+
+pub(crate) fn spans(target: &Target, events: bool) -> Result<Queues, Error> {
+    let rest = Watched {
+        events,
+        ..exporter!(SpanExporter, target)?
+    };
+    // One collector, so one line when it is down.
+    let queries = Watched {
+        failing: Arc::clone(&rest.failing),
+        ..exporter!(SpanExporter, target)?
+    };
+    Ok(Queues {
+        queries: BatchSpanProcessor::builder(queries).build(),
+        rest: BatchSpanProcessor::builder(rest).build(),
+    })
+}
+
+impl SpanProcessor for Queues {
+    fn on_start(&self, _: &mut Span, _: &Context) {}
+
+    fn on_end(&self, span: SpanData) {
+        if span.instrumentation_scope.name() == QUERIES {
+            self.queries.on_end(span);
+        } else {
+            self.rest.on_end(span);
+        }
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        self.rest.force_flush().and(self.queries.force_flush())
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        let start = Instant::now();
+        let rest = self.rest.shutdown_with_timeout(timeout);
+        let left = timeout.saturating_sub(start.elapsed());
+        rest.and(self.queries.shutdown_with_timeout(left))
+    }
+
+    fn set_resource(&mut self, resource: &Resource) {
+        self.rest.set_resource(resource);
+        self.queries.set_resource(resource);
+    }
 }
 
 pub(crate) fn metrics(
@@ -161,7 +209,8 @@ fn client(target: &Target) -> Result<reqwest::blocking::Client, Error> {
         .map_err(|e| Error::Export(e.to_string()))
 }
 
-/// What comes out of a span before it leaves.
+/// What comes out of the app's own span before it leaves. The request's span is
+/// built from a list, see `request.rs`.
 fn scrub(span: &mut SpanData, events: bool) {
     if !events {
         span.events.events.clear();
@@ -170,58 +219,8 @@ fn scrub(span: &mut SpanData, events: bool) {
             *description = Cow::Borrowed("");
         }
     }
-    if span.span_kind != SpanKind::Server {
-        return;
-    }
-    // The visitor typed both: the route stands for the path, the query stays home.
-    let route = value(&span.attributes, "http.route").cloned();
-    span.attributes.retain_mut(|a| match a.key.as_str() {
-        "url.path" => match &route {
-            Some(route) => {
-                a.value = route.clone();
-                true
-            }
-            None => false,
-        },
-        "url.query" => false,
-        _ => true,
-    });
-    // A method is free text too; a made-up one must not become a span name.
-    let method = value(&span.attributes, "http.request.method").map(ToString::to_string);
-    if method.is_some_and(|m| !is_known_method(&m)) {
-        span.name = route.map_or(Cow::Borrowed("HTTP"), |r| format!("HTTP {r}").into());
-        for a in &mut span.attributes {
-            if a.key.as_str() == "http.request.method" {
-                a.value = Value::from("_OTHER");
-            }
-        }
-    }
-}
-
-fn value<'a>(attributes: &'a [KeyValue], key: &str) -> Option<&'a Value> {
-    attributes
-        .iter()
-        .find(|a| a.key.as_str() == key)
-        .map(|a| &a.value)
 }
 
 fn is_error_text(key: &str) -> bool {
     matches!(key, "error" | "err") || key.starts_with("exception.")
-}
-
-fn is_known_method(method: &str) -> bool {
-    [
-        Method::GET,
-        Method::HEAD,
-        Method::POST,
-        Method::PUT,
-        Method::PATCH,
-        Method::DELETE,
-        Method::OPTIONS,
-        Method::CONNECT,
-        Method::TRACE,
-    ]
-    .iter()
-    .any(|m| m.as_str() == method)
-        || method == "QUERY"
 }

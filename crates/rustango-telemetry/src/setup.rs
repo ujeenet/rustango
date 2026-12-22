@@ -1,8 +1,9 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ipnet::IpNet;
 use opentelemetry::trace::TracerProvider as _;
-use opentelemetry::KeyValue;
+use opentelemetry::{metrics::MeterProvider as _, KeyValue};
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::metrics::SdkMeterProvider;
@@ -13,14 +14,15 @@ use rustango::config::Settings;
 use rustango::middleware::access_log::TenantField;
 use tracing::Metadata;
 use tracing_appender::non_blocking::WorkerGuard;
-use tracing_subscriber::filter::{filter_fn, FilterExt as _};
+use tracing_subscriber::filter::{filter_fn, FilterExt as _, LevelFilter};
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 use tracing_subscriber::{EnvFilter, Layer as _};
 
 use crate::console;
 use crate::export;
-use crate::layer::{self, Rules};
+use crate::layer;
+use crate::request::{is_the_request, Numbers, Pages, Requests, Rules};
 use crate::resource;
 use crate::target::{self, Plan, Signal};
 use crate::Error;
@@ -37,6 +39,7 @@ pub struct Setup {
     trusted: Vec<String>,
     spans: Option<String>,
     span_events: bool,
+    body_sizes: bool,
     resource: Vec<KeyValue>,
 }
 
@@ -87,6 +90,13 @@ impl Setup {
         self
     }
 
+    /// Count how big requests and answers are, too. Off, because it triples the
+    /// number of series a copy of the app makes in Prometheus.
+    pub fn body_sizes(mut self, on: bool) -> Self {
+        self.body_sizes = on;
+        self
+    }
+
     /// Facts about this app that go with everything it sends, such as
     /// `("deployment.environment.name", "staging")`. They win over the
     /// `OTEL_*` variables and over what the crate finds out by itself.
@@ -132,12 +142,7 @@ impl Setup {
         };
         target::check_sampler()?;
         let trusted = self.trusted.iter().map(|n| network(n));
-        let rules = Rules {
-            traces: matches!(plans.traces, Plan::On(_)),
-            metrics: matches!(plans.metrics, Plan::On(_)),
-            trusted: trusted.collect::<Result<_, _>>()?,
-            tenant: self.tenant,
-        };
+        let trusted = trusted.collect::<Result<_, _>>()?;
         let filter = self.spans.unwrap_or_else(|| "info".to_owned());
         let filter = EnvFilter::try_new(&filter).map_err(|e| Error::SpanFilter {
             filter,
@@ -147,7 +152,24 @@ impl Setup {
         let (resource, shared_id) = resource::resource(self.resource);
         let senders = Senders::build(&plans, events, &resource)?;
 
+        let tracer = |name| senders.traces.as_ref().map(|t| t.tracer(name));
+        let rules = Arc::new(Rules {
+            tracer: tracer("rustango_telemetry"),
+            numbers: senders
+                .metrics
+                .as_ref()
+                .map(|m| Numbers::new(&m.meter("rustango_telemetry"), self.body_sizes)),
+            trusted,
+            tenant: self.tenant,
+            pages: Pages::new(&settings.routes),
+        });
+
         let mut console = console::layers(&settings.logging);
+        if senders.traces.is_some() || senders.metrics.is_some() {
+            let only = filter_fn(is_the_request).with_max_level_hint(LevelFilter::INFO);
+            let requests = Requests(Arc::clone(&rules));
+            console.layers.push(requests.with_filter(only).boxed());
+        }
         if let Some(traces) = &senders.traces {
             // Whatever the filter says: rustango's own spans name operators and
             // double the request span.
@@ -244,7 +266,7 @@ impl Senders {
         if let Plan::On(target) = &plans.traces {
             let provider = SdkTracerProvider::builder()
                 .with_resource(resource.clone())
-                .with_batch_exporter(export::spans(target, events)?);
+                .with_span_processor(export::spans(target, events)?);
             out.traces = Some(provider.build());
         }
         if let Plan::On(target) = &plans.metrics {

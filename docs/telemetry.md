@@ -190,22 +190,37 @@ Wait five seconds: spans leave in groups. Open <http://localhost:16686>, choose 
 ## What is sent
 
 **For each request, one span.** Its name is the method and the route, such as `GET /posts/{id}`. It holds the method, the
-route, the status code, the browser's name and, with [tenants](#several-tenants), the tenant. A status of 500
-or more marks it as an error. A handler that panicked has `error.type=panic`. A request that was cut off, by the visitor
-or by your time limit, has `error.type=cancelled`.
+route, the status code, the browser's name and, with [tenants](#several-tenants), the tenant.
+
+What went wrong is in `error.type`:
+
+| `error.type` | What happened |
+|---|---|
+| `500`, `503`, `504` and so on | The app answered with this status. `504` is your time limit |
+| `panic` | The handler panicked |
+| `cancelled` | The visitor left before the answer was ready |
+
+**rustango's own pages** have a span too, with a short name. Every page of the admin is `GET /admin`: the name of a table
+or the key of a row does not leave your server. The same goes for the login and the operator console.
+
+**No span:** `/health`, `/ready` and static files, because they only make noise. An address that does not exist has no
+span either. It is in the numbers, without its address.
 
 **For each of your own spans, one more**, inside the request it belongs to.
 
-**Four metrics**, every 60 seconds:
+**Two metrics**, every 60 seconds:
 
 | Metric | What it tells you |
 |---|---|
 | `http.server.request.duration` | How many requests, and how long they took |
 | `http.server.active_requests` | How many are open right now |
-| `http.server.request.body.size` | How big the requests are |
-| `http.server.response.body.size` | How big the answers are |
 
-The numbers are split by method, route and status code.
+The numbers are split by method, route and status code. A wrong method (405), a refused form token and the 500 after a
+panic are counted as well.
+
+Two more tell you how big the requests and the answers are: `http.server.request.body.size` and
+`http.server.response.body.size`. They are off, because each number costs space in your metrics store. Switch them on with
+the option [`body_sizes(true)`](#options).
 
 **A stream** (server-sent events, a big download) counts as answered when its headers leave. The span and the time end
 there, not with the last byte. An open **WebSocket** is the same: it is not in `active_requests`.
@@ -506,6 +521,7 @@ let _telemetry = Setup::new()
     .trust_callers(["10.20.0.0/16"])
     .spans("info,my_app=debug")
     .span_events(true)
+    .body_sizes(true)
     .resource([("deployment.environment.name", "staging")])
     .init()?;
 ```
@@ -517,6 +533,7 @@ let _telemetry = Setup::new()
 | `trust_callers([..])` | nobody | Whose traces a request may join. Never a network with [your proxy](#calls-from-other-services) |
 | `spans("info,my_app=debug")` | `info` | Which of your own spans are sent. The same form as `RUST_LOG`. The request span is always sent |
 | `span_events(true)` | off | Sends the log lines inside your own spans, and error texts |
+| `body_sizes(true)` | off | Two more metrics: how big the requests and the answers are |
 | `resource([("zone", "b")])` | none | Facts that go with everything the app sends. See [Where the app runs](#where-the-app-runs) |
 
 ---
@@ -606,14 +623,10 @@ The usual `Variable` messages:
 ## Limits
 
 - The query of an address (`?page=2`) is never on a span, not even a harmless one. Put what you need on your own span.
-- Give a route to `trace()` once. In `trace(trace(api()))` each request has two spans and is counted twice.
 - A stream ends in the trace when its headers leave. An open WebSocket is not counted as open.
-- Only the routes you give to `trace()` are traced. The admin, the operator console, routes from `nest_with`, health checks
-  and static files are not.
-- A page that does not exist may be missing, and a wrong method (the answer 405) always is: both are answered outside
-  your routes.
-- An error that is made outside your routes is not in the metrics: the 500 after a panic, a refused form token (CSRF), the
-  504 of a time limit.
+- Of your own routes, only those you give to `trace()` have a span. Wrap a router for `nest_with` too:
+  `nest_with(trace(shop()))`. Without that its requests are counted, but without a route.
+- A wrong method (the answer 405) and a refused form token (CSRF) are counted, and have no span of your route.
 - `span_events` sends only the lines written inside one of your own spans. A line written straight in a handler stays out.
 - Background jobs, database queries and the connection pool have no spans of their own yet. Your own spans work in a job.
 - It speaks HTTP, not gRPC.

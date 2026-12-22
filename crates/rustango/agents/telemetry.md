@@ -50,7 +50,7 @@ async fn main() {
 ## Options
 
 - Variables: `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` switches it on; `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_HEADERS` (keys), `OTEL_TRACES_SAMPLER`, `OTEL_LOGS_EXPORTER=otlp` (sends the logs too).
-- `Setup::new()`: `.trust_callers(["10.0.0.0/8"])`, `.tenant(TenantField::Id)`, `.spans("info,my_app=debug")`, `.span_events(true)`, `.resource([("deployment.environment.name", "staging")])`, then `.init()?`.
+- `Setup::new()`: `.trust_callers(["10.0.0.0/8"])`, `.tenant(TenantField::Id)`, `.spans("info,my_app=debug")`, `.span_events(true)`, `.body_sizes(true)` (two more metrics), `.resource([("deployment.environment.name", "staging")])`, then `.init()?`.
 - Each process gets its own `service.instance.id` at every start; many pods or processes share one `OTEL_SERVICE_NAME`. Pod facts on Kubernetes: `OTEL_RESOURCE_ATTRIBUTES=k8s.pod.name=$(POD_NAME)` from the downward API.
 - Calls to other services: `rustango_telemetry::inject(&mut headers)`, never automatic.
 
@@ -63,7 +63,7 @@ async fn main() {
 - `span_events` and the logs send error texts, and a database error can quote an email address.
 - Never list a network with your proxy or load balancer in `trust_callers`: every visitor would be trusted.
 - Never set a fixed `service.instance.id` for several copies: their metrics overwrite each other.
-- Only routes given to `trace()` are traced, not the admin or `nest_with`.
+- Your own routes need `trace()`, a router for `nest_with` too. The admin, login and operator console are traced without it, as `GET /admin`. `/health`, `/ready` and static files never are.
 
 ## Full guide
 

@@ -29,12 +29,10 @@ tenancy = ["rustango/tenancy"]
 [dependencies]
 rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["config", "http-client", "manage"] }
 axum = { workspace = true, features = ["matched-path"] }
-axum-otel-metrics = "0.15"
 ipnet = "2"
 opentelemetry = "0.33.1"
 opentelemetry-appender-tracing = "0.33.1"
 opentelemetry-http = { version = "0.33.1", features = ["reqwest", "reqwest-blocking"] }
-opentelemetry-instrumentation-tower = { version = "0.19", features = ["axum"] }
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["gzip-http", "http-proto", "internal-logs", "logs", "metrics", "trace"] }
 opentelemetry-resource-detectors = "0.13.1"
 opentelemetry_sdk = "0.33.1"
@@ -50,6 +48,7 @@ opentelemetry-proto = { version = "0.33.1", default-features = false, features =
 prost = "0.14"
 rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["testkit"] }
 tempfile = "3"
+tower = { workspace = true, features = ["util"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 # `docs/telemetry.md` quotes it. Add a database feature to run it.

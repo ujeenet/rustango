@@ -72,6 +72,7 @@ mod blocks {
             .trust_callers(["10.20.0.0/16"])
             .spans("info,my_app=debug")
             .span_events(true)
+            .body_sizes(true)
             .resource([("deployment.environment.name", "staging")])
             .init()?;
         Ok(())
@@ -152,7 +153,7 @@ fn every_option_is_on_the_page() {
         .filter(|l| l.contains("(mut self"))
         .map(|l| l.split(['(', '<']).next().unwrap())
         .collect();
-    assert_eq!(names.len(), 6, "{names:?}");
+    assert_eq!(names.len(), 7, "{names:?}");
     let page = read("docs/telemetry.md");
     for name in names {
         assert!(has_row(&page, &format!("{name}("), 3), "no row for {name}");
