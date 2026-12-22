@@ -1,0 +1,58 @@
+[package]
+name = "rustango-telemetry"
+# Its own version: it releases apart from rustango.
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Traces, metrics and logs of a rustango app, sent to an OpenTelemetry collector."
+keywords = ["rustango", "opentelemetry", "tracing", "metrics", "otlp"]
+categories = ["development-tools::profiling", "web-programming"]
+
+[package.metadata.docs.rs]
+features = ["sqlite", "tenancy"]
+
+[lints]
+workspace = true
+
+[features]
+default = []
+postgres = ["rustango/postgres"]
+mysql = ["rustango/mysql"]
+sqlite = ["rustango/sqlite"]
+# Only for the tests and the example: the crate itself needs no feature for tenants.
+tenancy = ["rustango/tenancy"]
+
+[dependencies]
+rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["config", "http-client", "manage"] }
+axum = { workspace = true, features = ["matched-path"] }
+axum-otel-metrics = "0.15"
+ipnet = "2"
+opentelemetry = "0.33.1"
+opentelemetry-appender-tracing = "0.33.1"
+opentelemetry-http = { version = "0.33.1", features = ["reqwest", "reqwest-blocking"] }
+opentelemetry-instrumentation-tower = { version = "0.19", features = ["axum"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["gzip-http", "http-proto", "internal-logs", "logs", "metrics", "trace"] }
+opentelemetry_sdk = "0.33.1"
+reqwest = { workspace = true, features = ["blocking"] }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-appender = { workspace = true }
+tracing-opentelemetry = { version = "0.34", default-features = false }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt", "json"] }
+
+[dev-dependencies]
+dotenvy = { workspace = true }
+opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "logs", "metrics", "trace"] }
+prost = "0.14"
+rustango = { path = "../rustango", version = "0.98.0", default-features = false, features = ["testkit"] }
+tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+# `docs/telemetry.md` quotes it. Add a database feature to run it.
+[[example]]
+name = "app"
+required-features = ["sqlite"]

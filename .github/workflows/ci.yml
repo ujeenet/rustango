@@ -1281,6 +1281,12 @@ jobs:
               cargo check -p rustango-dynmodels --features mysql,tenancy --all-targets &&
               cargo check -p rustango-dynmodels --features sqlite,tenancy --all-targets &&
               cargo test -p rustango-dynmodels --features sqlite,admin,rustango/tenancy
+          - name: telemetry
+            run: >-
+              cargo check -p rustango-telemetry --features sqlite --all-targets &&
+              cargo check -p rustango-telemetry --features postgres --all-targets &&
+              cargo check -p rustango-telemetry --features mysql --all-targets &&
+              cargo test -p rustango-telemetry --features sqlite,tenancy
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94

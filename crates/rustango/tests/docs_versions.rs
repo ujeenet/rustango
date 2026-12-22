@@ -434,6 +434,7 @@ const ADDON_CRATES: &[&str] = &[
     "rustango-oidc-provider",
     "rustango-schedules",
     "rustango-dynmodels",
+    "rustango-telemetry",
     "rustango-cms",
 ];
 

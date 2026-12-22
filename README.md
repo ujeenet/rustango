@@ -19,7 +19,7 @@ One `#[derive(Model)]` is the whole contract — from it Rustango emits typed qu
 🌍 **Also in:** [Deutsch](https://github.com/ujeenet/rustango/tree/main/docs/de/) · [Español](https://github.com/ujeenet/rustango/tree/main/docs/es/) · [Français](https://github.com/ujeenet/rustango/tree/main/docs/fr/) — every published guide, not a subset.
 🍳 **Cookbook:** [`cookbook_blog/COOKBOOK.md`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/cookbook_blog/COOKBOOK.md) — a runnable, test-backed recipe for every feature below.
 🧱 **Rustango CMS:** [cms.rustango.com](https://cms.rustango.com) — the page-tree content management system built on Rustango: an editor-friendly admin with live preview, typed page types and a headless API ([GitHub](https://github.com/ujeenet/rustango-cms) · [crates.io](https://crates.io/crates/rustango-cms)).
-🧩 **Add-on crates:** [crates that extend Rustango](#crates-that-extend-rustango) — schedules, sign-in for your other apps, and a CMS.
+🧩 **Add-on crates:** [crates that extend Rustango](#crates-that-extend-rustango) — schedules, telemetry, sign-in for your other apps, and a CMS.
 
 ---
 
@@ -305,6 +305,7 @@ Some features live in their own crate, so your app carries only what it uses. Ad
 |---|---|---|---|
 | [`rustango-schedules`](https://crates.io/crates/rustango-schedules) | Jobs at set times, kept in the database and changed in the admin | 0.98 | [schedules](https://github.com/ujeenet/rustango/blob/main/docs/schedules.md) |
 | [`rustango-dynmodels`](https://crates.io/crates/rustango-dynmodels) | Dynamic (runtime) models: query, write and serve tables your code does not know in advance | 0.99 | [runtime models](https://github.com/ujeenet/rustango/blob/main/docs/runtime-models.md) |
+| [`rustango-telemetry`](https://github.com/ujeenet/rustango/tree/main/crates/rustango-telemetry) | Traces, metrics and logs, sent to an OpenTelemetry collector. Not released yet | 0.98 | [telemetry](https://github.com/ujeenet/rustango/blob/main/docs/telemetry.md) |
 | [`rustango-oidc-provider`](https://crates.io/crates/rustango-oidc-provider) | "Sign in with *Your App*": your other apps use this app's accounts | 0.97 | [guide](https://github.com/ujeenet/rustango-oidc-provider/blob/main/docs/guide.md) |
 | [`rustango-cms`](https://crates.io/crates/rustango-cms) | A page editor for content sites: page tree, live preview, headless API | 0.69 | [cms.rustango.com](https://cms.rustango.com) |
 

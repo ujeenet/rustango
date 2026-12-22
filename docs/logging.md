@@ -530,8 +530,10 @@ The span carries `http.request.method`, `url.path`, `url.query`,
 `http.response.status_code`, `http.response.body.size`, `duration_ms`, and
 `tenant` / `org_id` once a tenant resolves. When the request arrives with a W3C
 `traceparent` header, `trace_id`, `parent_span_id` and `trace_flags` are
-recorded too, which is what a `tracing-opentelemetry` layer picks up to join
-the trace.
+recorded too, so you can search the logs for a trace. They are plain fields: an
+OpenTelemetry layer does not join the trace from them. To send traces to a
+collector and to join them, use the add-on crate
+[`rustango-telemetry`](telemetry.md).
 
 Status, body size and duration are recorded when the response comes back,
 after the request's events are already written. The `fmt` subscriber prints

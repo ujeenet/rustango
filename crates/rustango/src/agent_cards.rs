@@ -46,6 +46,7 @@ cards! {
     Sessions = "sessions.md",
     Sso = "sso.md",
     Storage = "storage.md",
+    Telemetry = "telemetry.md",
     Tenancy = "tenancy.md",
     Testing = "testing.md",
     Transactions = "transactions.md",

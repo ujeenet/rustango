@@ -136,9 +136,9 @@ The order:
 
 `rustango-renamed-smoke` is `publish = false` and never ships.
 
-`rustango-schedules` and `rustango-dynmodels` have their own versions and
-changelogs. Publish them after `rustango`; each rustango minor needs a new
-release of both. The bump script moves only their `rustango` pin.
+`rustango-schedules`, `rustango-dynmodels` and `rustango-telemetry` have their
+own versions and changelogs. Publish them after `rustango`; each rustango minor
+needs a new release of all three. The bump script moves only their `rustango` pin.
 
 `rustango-dynmodels` stands on the hidden module `rustango::__dynmodels`. That
 module changes only in a minor release, so a published `rustango-dynmodels`
