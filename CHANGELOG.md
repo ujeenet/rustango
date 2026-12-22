@@ -106,9 +106,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - New workspace crate `rustango-schedules` 0.1.0 (not published yet): interval and cron schedules kept in the database, with time zones, seeds from code and run now, one start per period however many servers run. Single database and per tenant. With its `admin` feature the admin gets pages to see, add, edit, switch, run and reset them, each action by its own permission and in the audit log.
 - Queries on a pool or a pooled connection read the driver's rows directly, without a second stream around them.
 - `InsertQuery::table_lock_wait(limit)`, also on `UpdateQuery`: one statement stops waiting after `limit` for a table an `ALTER TABLE` or `LOCK TABLES` holds, on MySQL and MariaDB. PostgreSQL has no such limit and refuses it; on SQLite it does nothing.
+- Library chains: `Library::sync_on` asks the server first, and on one without engine v2 (MariaDB) writes only the marker and sets `SyncReport::server_v1_only`.
 
 ### Fixed
 
+- `dumpdata` works on a single database built with the `tenancy` feature: it skips the framework's tables that such an app never makes. Before, it failed on the first one.
 - `cargo rustango new --features` offers `azure-identity`.
 - The example `tenant_user_extension` builds on SQLite and MySQL too.
 - `cargo rustango new`: the development image (`Dockerfile.dev`) no longer runs as root. An older project that copies it needs `docker compose down` and new `cargo-*` volumes once.

@@ -995,6 +995,16 @@ pub(crate) async fn refuse_unsupported(pool: &Pool) -> Result<(), MigrateError> 
     Ok(())
 }
 
+/// [`refuse_unsupported`] for a command that works without the server: its
+/// refusal, or `None` when it runs engine v2 or does not answer in 3 seconds.
+pub(crate) async fn refusal(pool: &Pool) -> Option<MigrateError> {
+    let probe = std::time::Duration::from_secs(3);
+    match tokio::time::timeout(probe, refuse_unsupported(pool)).await {
+        Ok(Err(e @ MigrateError::UnsupportedServer { .. })) => Some(e),
+        _ => None,
+    }
+}
+
 impl Ledger {
     /// Whether the ledger table exists. Every v2 contact reads the ledger
     /// first, so an unsupported server is refused here, in the same query.

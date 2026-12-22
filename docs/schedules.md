@@ -190,15 +190,37 @@ Commit the new files. Run `schedules sync` again each time you update the crate.
 These files are for [migrations engine v2](migrations-v2.md). On an engine v1 project the command tells you to
 run `dbmigrate adopt` first.
 
-**On MariaDB**, skip `schedules sync`. Engine v2 does not run there, but engine v1 does, and it makes the same
-tables from the crate's models:
+**On MariaDB**, use engine v1. Engine v2 does not run there, but engine v1 makes the same tables from the crate's
+models:
 
 ```bash
 cargo run -- makemigrations     # writes the migration; commit it
 cargo run -- migrate            # creates the tables
 ```
 
-Run both again each time you update the crate.
+Run both again each time you update the crate. If you run `schedules sync` by mistake, nothing breaks: it sees the
+MariaDB server, writes no migration, and tells you to run these two commands. The one small file it leaves,
+`sched/migrations/library.marker`, is harmless.
+
+**Moving from MariaDB to MySQL or PostgreSQL later?** Your schedules can come along:
+
+```bash
+# 1. Still on MariaDB, with the app stopped: save the schedules and their runs to a file.
+cargo run -- dumpdata --model sched.ScheduleRow --model sched.ScheduleRun --output schedules.json
+
+# 2. Point DATABASE_URL at the new, empty database. Make the tables, load the rows.
+cargo run -- migrate
+cargo run -- loaddata schedules.json
+
+# 3. Switch the project to engine v2.
+cargo run -- schedules sync     # leaves a note: these tables belong to the crate
+cargo run -- dbmigrate adopt    # turns your engine v1 files into engine v2 files
+cargo run -- schedules sync     # now writes the crate's migrations
+cargo run -- dbmigrate apply    # checks the tables it finds; does not make them again
+```
+
+This moves the schedules only; plan how to move the rest of your app's data too. Commit the files after step 3.
+Read [switching from engine v1](migrations-v2-switch.md) first: `adopt` is one way.
 
 ---
 

@@ -174,8 +174,13 @@ pub(crate) async fn dumpdata_cmd<W: Write>(
     for entry in selected {
         let schema = entry.schema;
         let dotted_name = dotted_model_name(entry);
-        // Unmanaged tables such as TOTP are made on first use: none yet, no rows.
-        if !schema.managed && !runner::try_table_resolves(pool, schema.table).await? {
+        // No table yet, no rows: unmanaged ones such as TOTP are made on first
+        // use, and a single database has none of the framework's tenancy ones.
+        let optional = !schema.managed
+            || (entry.is_framework()
+                && matches!(scope, DataScope::All)
+                && model_filters.is_empty());
+        if optional && !runner::try_table_resolves(pool, schema.table).await? {
             continue;
         }
 

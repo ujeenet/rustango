@@ -71,7 +71,9 @@ cargo run -- schedules sync     # writes them to sched/migrations; commit them
 cargo run -- dbmigrate apply
 ```
 
-On MariaDB, run `makemigrations` and `migrate` instead: engine v2 does not run there.
+On MariaDB, run `makemigrations` and `migrate` instead: engine v2 does not run there. The
+[guide](https://github.com/ujeenet/rustango/blob/main/docs/schedules.md#6-create-the-tables) also shows how to move
+to MySQL or PostgreSQL later.
 
 ## More
 
