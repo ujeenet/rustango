@@ -525,7 +525,7 @@ mod worker {
         rustango::env::load_dotenv();
         let settings = rustango::config::Settings::load_from_env()?;
         let mailer = rustango::email::from_settings(&settings.mail)?;
-        let pool = Pool::connect_from_env().await?; // DATABASE_URL
+        let pool = Pool::connect_from_env().await?; // DB_* or DATABASE_URL
         DatabaseJobQueue::ensure_table(&pool).await?;
 
         let queue = Arc::new(DatabaseJobQueue::with_workers(pool.clone(), 8));

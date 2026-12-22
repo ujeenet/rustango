@@ -275,12 +275,7 @@ mod tests {
         // bootstrap a model here (a Model derive inside a test mod
         // can't satisfy inventory's `super::` lookup); the live
         // round-trip check is in `tests/sqlite_live.rs`.
-        let sqlx_pool = crate::sql::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        let pool: Pool = sqlx_pool.into();
+        let pool = Pool::connect("sqlite::memory:").await.unwrap();
         let builder = AppBuilder::from_pool(pool);
         assert_eq!(
             builder.pool().dialect().kind(),
@@ -330,7 +325,8 @@ mod tests {
             assert!(!page.contains("hunter2"), "{path}: {page}");
             for (app, accept) in [(&app, "application/json"), (&off, "text/html")] {
                 let body = get(app, path, accept).await;
-                assert!(body.starts_with('{'), "{path} {accept}: {body}");
+                let json = serde_json::from_str::<serde_json::Value>(&body);
+                assert!(json.is_ok(), "{path} {accept}: {body}");
             }
         }
     }

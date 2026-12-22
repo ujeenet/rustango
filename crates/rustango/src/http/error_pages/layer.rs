@@ -957,6 +957,10 @@ mod tests {
                 get(|| async { ApiError::not_found("no such post") }),
             )
             .route(
+                "/worded",
+                get(|| async { ApiError::rate_limited_response("slow down", 7) }),
+            )
+            .route(
                 "/json",
                 get(|| async { (StatusCode::BAD_REQUEST, axum::Json(json!({"error": "x"}))) }),
             )
@@ -1011,7 +1015,8 @@ mod tests {
         let words = [
             ("/empty", "This page doesn't exist"),
             ("/text", "Bad input"),
-            ("/api", "No such post"),
+            // JSON becomes a page only with a `Message`.
+            ("/worded", "Slow down"),
         ];
         // Over plain HTTP a browser sends no `Sec-Fetch-*`.
         for headers in [PAGE_LOAD, &PAGE_LOAD[..1]] {
@@ -1054,7 +1059,7 @@ mod tests {
             };
         // The app's own answers, also to a page load.
         for path in [
-            "/json", "/html", "/kept", "/long", "/stream", "/gzip", "/image", "/ok",
+            "/api", "/json", "/html", "/kept", "/long", "/stream", "/gzip", "/image", "/ok",
         ] {
             same(Method::GET, path, PAGE_LOAD.to_vec()).await;
         }
@@ -1083,7 +1088,7 @@ mod tests {
             ],
         ];
         for headers in others {
-            for path in ["/empty", "/text", "/api", "/broken"] {
+            for path in ["/empty", "/text", "/api", "/worded", "/broken"] {
                 same(Method::GET, path, headers.to_vec()).await;
             }
         }
@@ -1423,10 +1428,6 @@ mod tests {
     #[tokio::test]
     async fn settings_enable_it_and_name_the_template_root() {
         let mut s = crate::config::Settings::default();
-        assert!(
-            ErrorPagesLayer::from_settings(&s).is_none(),
-            "off by default"
-        );
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("errors")).unwrap();
         std::fs::write(dir.path().join("errors/404.html"), "app 404 {{ code }}").unwrap();

@@ -482,8 +482,8 @@ use rustango::Auto;
 
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
-    let pool = Pool::connect(&std::env::var("DATABASE_URL")?).await?;
+    rustango::env::load_dotenv();
+    let pool = Pool::connect_from_env().await?;
 
     // CREATE
     let mut p = Post {
@@ -570,7 +570,7 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     let loaded = rustango::config::Settings::load_from_env();
     let settings = loaded.as_ref().cloned().unwrap_or_default();
     let admin_settings = settings.clone();
@@ -1253,7 +1253,7 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     let loaded = rustango::config::Settings::load_from_env();
     let settings = loaded.as_ref().cloned().unwrap_or_default();
     let admin_settings = settings.clone();
@@ -1316,7 +1316,7 @@ async fn test_pool() -> Pool {
 async fn app() -> axum::Router {
     // A test in `tests/` is a separate crate and never runs `main`, so
     // nothing has loaded `.env` for it. This line loads `JWT_SECRET` (Step 14b).
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
 
     axum::Router::new().nest("/api", urls::rest_api(test_pool().await))
 }
@@ -1364,7 +1364,7 @@ async fn a_signed_in_user_can_write_a_post() {
 
 Trois points de cet extrait sont faciles à rater :
 
-- **`dotenvy::dotenv()`** — si vous l'omettez, la connexion échoue, car `JWT_SECRET` manque.
+- **`rustango::env::load_dotenv()`** — si vous l'omettez, la connexion échoue, car `JWT_SECRET` manque.
 - **`sqlite::memory:` demande le backend SQLite.** Compilez les tests avec les mêmes options de fonctionnalités que `cargo run` ; pour un projet que vous avez passé à SQLite, ce sont `--no-default-features --features sqlite`.
 - **`content`, pas `body`** — le serializer accepte les deux ici, puisque `source = "body"` garde le nom du modèle valable en entrée, mais `content` est le nom que votre API publie réellement.
 
