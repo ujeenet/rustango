@@ -107,7 +107,7 @@ Votre binaire est la ligne de commande. `Cli::new()...run()` dans `src/main.rs` 
 ```rust
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::dotenv();
+    rustango::env::load_dotenv();
     rustango::manage::Cli::new().api(urls::api()).run().await
 }
 ```

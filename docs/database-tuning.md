@@ -51,9 +51,9 @@ The parts must also cover what the URL has:
 - a URL that requires TLS (`sslmode=require` or stricter, or a certificate):
   put the TLS option in `DB_PARAMS` too.
 
-If a part is missing, the URL stays in use, and the warning names the part. So one forgotten `DB_HOST` cannot
-send your app, or your migrations, to another database. Both ways the log has
-one warning that names the address in use, without the password, and
+If a part is missing, the URL stays in use, and the warning names the part. So
+one forgotten `DB_HOST` cannot send your app, or your migrations, to another
+database. Both ways the log has one warning that names the address in use, without the password, and
 `check --deploy` shows it too. `cargo run -- db:info` tells you where you are
 connected.
 
