@@ -1,5 +1,15 @@
 impl ::rustango::__rt::serializer::ModelSerializer for WirePost {
     type Model = Post;
+    fn joined_fields() -> ::core::option::Option<&'static [&'static str]> {
+        ::core::option::Option::Some(&[])
+    }
+    fn field_guards(__out: &mut ::rustango::__rt::serializer::FieldGuards) {
+        __out.field("post_id", ::core::option::Option::None, (true, true));
+        __out.field("title", ::core::option::Option::None, (true, true));
+        __out.field("summary", ::core::option::Option::None, (true, true));
+        __out.field("internal", ::core::option::Option::None, (false, true));
+        __out.field("computed", ::core::option::Option::None, (true, false));
+    }
     fn related_tables() -> ::std::vec::Vec<(&'static str, &'static str)> {
         ::std::vec![]
     }
@@ -100,6 +110,18 @@ impl ::rustango::__rt::serializer::ModelSerializer for WirePost {
         __stored: &Self::Model,
         __body: &::rustango::__rt::serde_json::Value,
     ) -> ::core::result::Result<(), ::rustango::__rt::forms::FormErrors> {
+        let __obj = __body.as_object();
+        let __merged = <Self as ::rustango::__rt::serializer::ModelSerializer>::merged_with(
+            __stored,
+            __body,
+        )?;
+        __merged.__rustango_validate_patch(__obj)
+    }
+    fn merged_with(
+        __stored: &Self::Model,
+        __body: &::rustango::__rt::serde_json::Value,
+    ) -> ::core::result::Result<Self, ::rustango::__rt::forms::FormErrors> {
+        #[allow(unused_mut)]
         let mut __errors = ::rustango::__rt::forms::FormErrors::default();
         let __obj = __body.as_object();
         #[allow(unused_mut)]
@@ -154,10 +176,11 @@ impl ::rustango::__rt::serializer::ModelSerializer for WirePost {
                 }
             }
         }
-        if !__errors.is_empty() {
-            return ::core::result::Result::Err(__errors);
+        if __errors.is_empty() {
+            ::core::result::Result::Ok(__merged)
+        } else {
+            ::core::result::Result::Err(__errors)
         }
-        __merged.__rustango_validate_patch(__obj)
     }
     fn validate(
         &self,

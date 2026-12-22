@@ -465,6 +465,9 @@ jobs:
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite,dyn_models --lib
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features postgres --lib
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features mysql --lib
+      # The workspace runs turn `openapi` on, which only compares its own
+      # snapshots; this run compares the ones without it.
+      - run: cargo nextest run --profile ci -p rustango-macros
       - name: Failed tests as annotations
         if: failure()
         run: python3 .github/scripts/junit-annotate.py
