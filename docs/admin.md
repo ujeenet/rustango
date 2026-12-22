@@ -135,8 +135,8 @@ breadcrumb, the detail-page title.
 | `fieldsets` | `"Content: title, body \| Meta: status"` | Group the change form into titled sections. Pipe `\|` separates sections, comma separates fields; the `Title:` legend is optional. |
 | `actions` | `"publish, archive"` | Bulk actions offered in the list's action picker (each needs a registered handler — see [Bulk actions](#bulk-actions)). |
 | `readonly_fields` | `"created_at"` | Fields rendered as text (no input) on the change form. |
-| `raw_id_fields` | `"author_id"` | FK fields edited via a raw id input + lookup link (good for large target tables). |
-| `autocomplete_fields` | `"author_id"` | FK fields edited via an Ajax typeahead backed by the target's `__autocomplete` endpoint. |
+| `raw_id_fields` | `"author_id"` | FK fields edited via a raw id input + lookup link, not a `<select>`. |
+| `autocomplete_fields` | `"author_id"` | FK fields always edited via a typeahead backed by the target's `__autocomplete` endpoint. Targets with over 100 rows get it by themselves. |
 | `prepopulated_fields` | `"slug:title"` | Auto-fill a field by slugifying another as you type (`target:source`; combine sources with `+`). |
 | `list_select_related` | `"all"` / `"none"` / `"author_id"` | Controls auto-JOIN of FK columns in the list query. `"all"` (default) joins every FK; `"none"` disables; a CSV restricts to named FKs. |
 | `formfield_overrides` | `"status:textarea"` | Override a field's form widget (`field:widget`) — see the [widget table](#form-widgets). |
@@ -226,7 +226,7 @@ the form and the delete confirmation.
 
 Each field renders an input matching its type by default — `<input type="number">`
 for integers, `type="date"`/`datetime-local` for dates, `type="checkbox"` for
-bools, a `<textarea>` for long strings, and so on. An FK column is a plain input (see below).
+bools, a `<textarea>` for long strings, and so on. An FK column is a `<select>` of the target's rows (see below).
 A `choices` or `text_enum` field is a `<select>` of its values; any other posted
 value is refused with a form error.
 Override per field with `formfield_overrides = "field:widget"`:
@@ -245,13 +245,32 @@ Override per field with `formfield_overrides = "field:widget"`:
 
 ### Editing foreign keys
 
-FK columns have three editing modes:
+A foreign key is a `<select>` with the names of the target's rows, in inline rows too.
+You write nothing for it. The name is the target's `display` field.
 
-- **Default** — a plain input for the target id.
-- **`raw_id_fields`** — a plain id input plus a lookup link; best when the target
-  table is too large to look up by hand.
-- **`autocomplete_fields`** — an input with a `<datalist>` that fetches suggestions from the target model's
-  `search_fields` via `GET /<prefix>/<target>/__autocomplete?q=…`.
+- **Which rows.** Only rows this user may see: the target's queryset hooks, its `view`
+  hook and soft deletes apply. Without the `view` permission on the target the field
+  is a plain input for the key, with no names.
+- **Big tables.** With more than 100 rows the field becomes a search input, the same as
+  `autocomplete_fields`. Give the target a `search_fields`, or typing finds nothing.
+  An inline panel with very many rows does the same earlier, to keep the page small.
+- **A row that is not in the list.** The record may point at a row that is now deleted
+  or hidden. Its key stays selected, without a name, and a save keeps it. You cannot
+  pick such a row anew: the server refuses it.
+- **Empty.** A nullable field can be set to empty. A required one starts empty on a new
+  form, so nobody saves the first row by accident.
+- **Same names.** Rows with the same name show their key too: `Alan Turing (3)`. A
+  secret field is never used as a name; the primary key is.
+
+The form reads each target table once, however many fields and inline rows point at it.
+It reads 101 rows at most and does not count.
+
+To choose another way, name the field in the `admin(...)` block:
+
+- **`raw_id_fields`** — a plain id input plus a lookup link to the target's list.
+- **`autocomplete_fields`** — always the search input. It fetches suggestions from the
+  target model's `search_fields` via `GET /<prefix>/<target>/__autocomplete?q=…`.
+- **`formfield_overrides`** — any widget from the table above.
 
 Many-to-many fields are not editable in the admin. The form has no input for an
 `m2m(...)` relation, so a save leaves its junction rows as they are. Change them in

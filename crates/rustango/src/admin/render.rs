@@ -5,6 +5,7 @@
 
 use std::fmt::Write as _;
 
+use super::fk_choices::FkWidget;
 use crate::core::{FieldSchema, FieldType};
 
 /// Escape for HTML body or attribute context: the crate's one escaper (#1663).
@@ -284,6 +285,57 @@ pub(crate) fn render_codename_picker(
         required,
         known.iter().map(|c| (c.as_str(), c.as_str())),
     )
+}
+
+/// An FK input: the `<select>` or search box `fk` asks for, else the
+/// field's usual input. `id` is the `name` attribute the page posts.
+pub(crate) fn render_fk_input(
+    field: &FieldSchema,
+    value: &str,
+    locked: bool,
+    widget: Option<&str>,
+    id: &str,
+    fk: Option<FkWidget<'_>>,
+) -> String {
+    // A search box is one line: a `<textarea>` takes no suggestions.
+    let one_line = (fk.is_some() && field.ty == FieldType::String).then_some("text");
+    let named = |f: &FieldSchema| render_input_with_widget(f, value, locked, widget.or(one_line));
+    match fk {
+        None => named(field),
+        Some(FkWidget::Select(options)) => {
+            let required = if field.nullable || field.blank {
+                ""
+            } else {
+                " required"
+            };
+            // With nothing picked yet, a blank option comes first: a
+            // browser would send the first row.
+            let field = FieldSchema {
+                nullable: field.nullable || value.is_empty(),
+                ..*field
+            };
+            render_select(
+                &field,
+                value,
+                locked,
+                required,
+                options
+                    .iter()
+                    .map(|(v, label)| (v.as_str(), label.as_str())),
+            )
+        }
+        // `form.html` fills the `<datalist>` from the URL as you type.
+        Some(FkWidget::Search(url)) => {
+            let list = format!("{}_options", escape(id));
+            let own = format!(r#"name="{}""#, escape(field.name));
+            let wired = format!(
+                r#"{own} list="{list}" autocomplete="off" data-fk-search="{}""#,
+                escape(&url)
+            );
+            let input = named(field).replacen(&own, &wired, 1);
+            format!(r#"{input} <datalist id="{list}"></datalist>"#)
+        }
+    }
 }
 
 /// A `password`-widget input: always empty, `required` only when asked.

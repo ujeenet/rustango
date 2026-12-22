@@ -458,6 +458,11 @@ tr:has(.inline-delete input:checked) input:not([type=checkbox]) { text-decoratio
 .inline-form-stacked legend { font: 500 var(--rg-fs-sm) var(--rg-font-mono); color: var(--rg-fg-subtle); padding: 0 4px; }
 .inline-form-table td { padding: 8px 10px; }
 .inline-form-table input, .inline-form-table select { min-height: 32px !important; padding: 5px 10px !important; font-size: 13.5px !important; }
+/* Keeps the hidden labels inside the scroll box. */
+.inline-form-table { position: relative; }
+/* Readable on a phone, where the table scrolls; the select keeps room for its chevron. */
+.inline-form-table input:not([type=checkbox], [type=hidden]) { min-width: 96px; }
+.inline-form-table select { min-width: 132px; padding-right: 28px !important; }
 .inline-form-gone td { color: var(--rg-error-fg); }
 dl { display: grid; grid-template-columns: minmax(140px, max-content) 1fr; gap: 0; margin: 0; background: var(--rg-surface); border: 1px solid var(--rg-border); border-radius: var(--rg-r3); overflow: hidden; }
 dt, dd { padding: 10px var(--rg-s4); border-bottom: 1px solid var(--rg-border); margin: 0; font-size: 13.5px; }

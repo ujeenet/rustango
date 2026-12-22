@@ -14,12 +14,13 @@ use axum::extract::{Path, Query};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 
 use super::errors::AdminError;
+use super::fk_choices::FkChoices;
 use super::forms;
 use super::helpers::{
     admin_config_or_default, build_fk_joins, chrome_context, fk_display_targets,
-    fk_map_from_joined_rows_json, is_secret_field, lookup_model, parse_pk, primary_key_or_internal,
-    render_cell_json, render_secret_cell, resolve_model, resolve_model_and_pk, search_columns,
-    url_filterable, FormLayout, ListQuery,
+    fk_map_from_joined_rows_json, is_secret_field, label_field, lookup_model, parse_pk,
+    primary_key_or_internal, render_cell_json, render_secret_cell, resolve_model,
+    resolve_model_and_pk, search_columns, url_filterable, FormLayout, ListQuery,
 };
 use super::notice::Notice;
 use super::queryset_hooks::{LinkedWrite, RowScope};
@@ -1297,7 +1298,7 @@ fn fk_facet_target(
     match field.relation? {
         crate::core::Relation::Fk { to, on } | crate::core::Relation::O2O { to, on } => {
             let target = lookup_model(state, to)?;
-            Some((target, target.field_by_column(on)?, target.display_field()?))
+            Some((target, target.field_by_column(on)?, label_field(target)?))
         }
     }
 }
@@ -1568,7 +1569,7 @@ async fn fk_display_names(
     keys: Vec<SqlValue>,
 ) -> Result<HashMap<String, (String, Option<String>)>, AdminError> {
     let scope = RowScope::of(target, parts);
-    let columns = fk_name_columns(target, on_field, display_field);
+    let columns = fk_name_columns(target, &[on_field], display_field);
     let mut names = HashMap::new();
     for chunk in keys.chunks(MAX_IN_KEYS) {
         let rows = crate::sql::select_rows_as_json(
@@ -1598,38 +1599,56 @@ async fn fk_first_names(
     display_field: &'static FieldSchema,
     limit: i64,
 ) -> Result<Vec<(String, (String, Option<String>))>, AdminError> {
+    let rows = fk_first_rows(state, parts, target, &[on_field], display_field, limit).await?;
+    Ok(fk_name_entries(&rows, parts, target, on_field, display_field).collect())
+}
+
+/// The first `limit` target rows by display value, with the `keys` columns,
+/// inside the queryset hooks. The "view" hook is the caller's.
+pub(super) async fn fk_first_rows(
+    state: &AppState,
+    parts: &axum::http::request::Parts,
+    target: &'static crate::core::ModelSchema,
+    keys: &[&'static FieldSchema],
+    display_field: &'static FieldSchema,
+    limit: i64,
+) -> Result<Vec<serde_json::Value>, crate::sql::ExecError> {
     let scope = RowScope::of(target, parts);
     let order = vec![crate::core::OrderItem::column(display_field.column, false)];
-    let rows = crate::sql::select_rows_as_json(
+    crate::sql::select_rows_as_json(
         &SelectQuery {
             where_clause: scope.constrain(WhereExpr::And(Vec::new())),
             order_by: target.with_pk_tiebreak(order),
             limit: Some(limit),
             ..SelectQuery::new(target)
         },
-        &fk_name_columns(target, on_field, display_field),
+        &fk_name_columns(target, keys, display_field),
         &state.pool,
     )
-    .await?;
-    Ok(fk_name_entries(&rows, parts, target, on_field, display_field).collect())
+    .await
 }
 
 /// Columns an FK name lookup reads: the whole row when a "view" hook
-/// needs it (#2231), else the key, display and pk columns.
+/// needs it (#2231), else the keys, display and pk columns.
 fn fk_name_columns(
     target: &'static crate::core::ModelSchema,
-    on_field: &'static FieldSchema,
+    keys: &[&'static FieldSchema],
     display_field: &'static FieldSchema,
 ) -> Vec<&'static FieldSchema> {
     if crate::auth::object_permissions::has_hook(target.table, "view") {
         return target.scalar_fields().collect();
     }
-    let mut cols = vec![on_field, display_field];
-    cols.extend(
-        target
-            .primary_key()
-            .filter(|pk| !cols.iter().any(|c| c.column == pk.column)),
-    );
+    let mut cols: Vec<&'static FieldSchema> = Vec::new();
+    for f in keys
+        .iter()
+        .copied()
+        .chain([display_field])
+        .chain(target.primary_key())
+    {
+        if !cols.iter().any(|c| c.column == f.column) {
+            cols.push(f);
+        }
+    }
     cols
 }
 
@@ -2266,7 +2285,7 @@ pub(crate) async fn autocomplete_view(
             return Ok(axum::Json(serde_json::json!({ "results": [] })));
         }
     };
-    let display_field = model.display_field().unwrap_or(pk_field);
+    let display_field = label_field(model).unwrap_or(pk_field);
     // The column the asking FK stores (`on = "code"`), else the pk.
     let key_field = match params.get("from") {
         Some(from) => autocomplete_key(model, from)
@@ -2581,6 +2600,7 @@ pub(crate) async fn create_form(
     // renders as a `<select>` rather than a raw integer input. An
     // empty list on failure falls back to the plain input.
     let gfk_cts = preload_gfk_cts(&state, model).await;
+    let fk_choices = FkChoices::for_form(&state, &parts, model, false).await;
     Ok(Html(super::helpers::render_form_with_inlines_and_picker(
         &state,
         model,
@@ -2589,6 +2609,7 @@ pub(crate) async fn create_form(
         None,
         Vec::new(),
         &gfk_cts,
+        &fk_choices,
     )))
 }
 
@@ -2610,11 +2631,13 @@ async fn preload_gfk_cts(
 /// The create form again after a refused save, with the ContentType picker.
 async fn create_form_again(
     state: &AppState,
+    parts: &axum::http::request::Parts,
     model: &'static crate::core::ModelSchema,
     form: &HashMap<String, String>,
     msg: &str,
 ) -> Response {
     let gfk_cts = preload_gfk_cts(state, model).await;
+    let fk_choices = FkChoices::for_form(state, parts, model, false).await;
     Html(super::helpers::render_form_with_inlines_and_picker(
         state,
         model,
@@ -2623,6 +2646,7 @@ async fn create_form_again(
         Some(msg),
         Vec::new(),
         &gfk_cts,
+        &fk_choices,
     ))
     .into_response()
 }
@@ -2650,9 +2674,10 @@ pub(crate) async fn create_submit(
 
     let pk_field = primary_key_or_internal(model)?;
     // A refused save shows the form again with what was typed.
-    let (state_ref, form_ref) = (&state, &form);
-    let refused =
-        |msg: String| async move { create_form_again(state_ref, model, form_ref, &msg).await };
+    let (state_ref, parts_ref, form_ref) = (&state, &parts, &form);
+    let refused = |msg: String| async move {
+        create_form_again(state_ref, parts_ref, model, form_ref, &msg).await
+    };
     // `readonly_fields` are display-only, so they are not form input.
     // An auto PK never is; a `default_uuid_v7` one is stamped (#1725).
     let admin_cfg = admin_config_or_default(model);
@@ -3073,7 +3098,10 @@ pub(crate) async fn edit_form(
             render::render_value_for_input_json(&row, f),
         );
     }
-    let inline_panels = edit_inline_panels(&state, &parts, model, pk_value, None).await;
+    // One read per FK target, shared by the form and its inline rows.
+    let fk_choices = FkChoices::for_form(&state, &parts, model, true).await;
+    let inline_panels =
+        edit_inline_panels(&state, &parts, model, pk_value, None, &fk_choices).await;
     // Same preload as `create_form`, so the edit form also gets the
     // ContentType `<select>`.
     let gfk_cts = preload_gfk_cts(&state, model).await;
@@ -3085,6 +3113,7 @@ pub(crate) async fn edit_form(
         None,
         inline_panels,
         &gfk_cts,
+        &fk_choices,
     ))
     .into_response())
 }
@@ -3098,12 +3127,13 @@ async fn edit_inline_panels(
     model: &'static crate::core::ModelSchema,
     pk_value: SqlValue,
     submitted: Option<&HashMap<String, String>>,
+    fk_choices: &FkChoices,
 ) -> Vec<super::inlines::InlineFormPanel> {
     let mut inline_panels = super::inlines::render_form_for_parent_in(
         &state.pool,
         model,
         pk_value.clone(),
-        Some((state, parts)),
+        Some((state, parts, fk_choices)),
         submitted,
     )
     .await
@@ -3112,7 +3142,7 @@ async fn edit_inline_panels(
         &state.pool,
         model,
         pk_value,
-        Some((state, parts)),
+        Some((state, parts, fk_choices)),
         submitted,
     )
     .await
@@ -3135,7 +3165,16 @@ async fn edit_form_again(
     form: &HashMap<String, String>,
     msg: &str,
 ) -> Response {
-    let inline_panels = edit_inline_panels(state, parts, model, pk_value.clone(), Some(form)).await;
+    let fk_choices = FkChoices::for_form(state, parts, model, true).await;
+    let inline_panels = edit_inline_panels(
+        state,
+        parts,
+        model,
+        pk_value.clone(),
+        Some(form),
+        &fk_choices,
+    )
+    .await;
     let gfk_cts = preload_gfk_cts(state, model).await;
     // The form action is built from the PK, which a crafted POST may omit.
     let mut prefill = form.clone();
@@ -3150,6 +3189,7 @@ async fn edit_form_again(
         Some(msg),
         inline_panels,
         &gfk_cts,
+        &fk_choices,
     ))
     .into_response()
 }

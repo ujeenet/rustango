@@ -2171,17 +2171,15 @@ pub struct AdminConfig {
     /// for the change form's client-side slug JS. An empty slice
     /// fills nothing in.
     pub prepopulated_fields: &'static [PrepopulatedField],
-    /// `raw_id_fields`: FK fields whose change-form
-    /// widget gets a lookup link next to the input. The link opens
-    /// the target model's list view, so the operator can find the PK
-    /// without scrolling a `<select>` of every row. An empty slice
-    /// adds no link.
+    /// `raw_id_fields`: FK fields edited as a plain key input with a
+    /// lookup link, not as a `<select>`. The link opens the target
+    /// model's list view. An empty slice adds no link.
     pub raw_id_fields: &'static [&'static str],
     /// `autocomplete_fields`: FK fields whose
-    /// change-form widget becomes a typeahead. Typing fires
-    /// `GET <admin>/<target>/__autocomplete?q=…`, which filters the
-    /// target rows by display field and fills a `<datalist>`. An
-    /// empty slice keeps the plain input.
+    /// change-form widget is always a typeahead. Typing fires
+    /// `GET <admin>/<target>/__autocomplete?q=…`, which searches the
+    /// target's `search_fields` and fills a `<datalist>`. Other FKs are a
+    /// `<select>` until the target has too many rows.
     pub autocomplete_fields: &'static [&'static str],
     /// `list_select_related`: how the list view auto-joins FK
     /// columns.

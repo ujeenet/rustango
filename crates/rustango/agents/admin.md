@@ -53,6 +53,7 @@ Make the first login: `cargo run -- create-admin alice --superuser`.
 - On the model, `admin(..)`: `list_display`, `search_fields`, `list_filter`, `ordering`, `readonly_fields`, `list_per_page`.
 - On the builder: `.secure_cookies(true)` (the default unless `RUSTANGO_ENV` is `dev` or `test`), `.primary_color("#2c6fb0")`, `.theme_mode("auto")`, `.from_settings(pool, &settings)`.
 - Users sort the list by clicking a header (`?sort=title`, `?sort=-title`); `ordering` is the start order. Only listed columns sort, never a computed or secret one.
+- A foreign key is a `<select>` of target rows by their `display` field; over 100 rows it is a search input, so give the target `search_fields`. `raw_id_fields` and `autocomplete_fields` choose another input.
 - `#[rustango(access = "own_pages")]`: no standard pages for this table.
 
 ## Errors

@@ -53,6 +53,7 @@ use crate::sql::{select_rows_as_json, ExecError, Pool};
 use std::collections::{HashMap, HashSet};
 
 use super::errors::AdminError;
+use super::fk_choices::{FkChoices, FkWidget};
 use super::helpers::{admin_config_or_default, is_secret_field, lookup_model};
 use super::queryset_hooks::RowScope;
 use super::urls::AppState;
@@ -907,10 +908,10 @@ pub(crate) async fn render_form_for_parent_in(
     pool: &Pool,
     parent_model: &'static ModelSchema,
     parent_pk: SqlValue,
-    req: Option<(&AppState, &Parts)>,
+    req: Option<(&AppState, &Parts, &FkChoices)>,
     submitted: Option<&HashMap<String, String>>,
 ) -> Result<Vec<InlineFormPanel>, ExecError> {
-    let parts = req.map(|(_, p)| p);
+    let parts = req.map(|(_, p, _)| p);
     let registrations = for_parent_table(parent_model.table);
     if registrations.is_empty() {
         return Ok(Vec::new());
@@ -961,17 +962,16 @@ pub(crate) async fn render_form_for_parent_in(
         let pins = [inline.fk_column];
         let prefix = formset_prefix(parent_model.table, child_model.table, &pins);
         let initial_forms = rows.len();
-        let child_cfg = admin_config_or_default(child_model);
         let locked = inline_locks(
             child_model,
             inline.readonly_fields,
             &pins,
-            req.map(|(s, _)| s),
+            req.map(|(s, ..)| s),
         );
         let (total_forms, rendered_rows) = form_panel_rows(
-            &child_cfg,
+            child_model,
             &display_fields,
-            pk_field,
+            req.map(|(s, _, fk)| (s.config.admin_prefix.as_str(), fk)),
             (&prefix, &locked),
             &rows,
             extra,
@@ -1017,15 +1017,17 @@ pub(crate) async fn render_form_for_parent_in(
 /// values. Typed rows are matched to stored ones by PK; a typed row whose
 /// row is gone shows as an error, so its values land on no other row.
 fn form_panel_rows(
-    child_cfg: &crate::core::AdminConfig,
+    child: &'static ModelSchema,
     display_fields: &[&'static FieldSchema],
-    pk_field: Option<&'static FieldSchema>,
+    fk_choices: Option<(&str, &FkChoices)>,
     (prefix, locked): (&str, &[&str]),
     rows: &[serde_json::Value],
     extra: usize,
     submitted: Option<&HashMap<String, String>>,
 ) -> (usize, Vec<serde_json::Value>) {
     let initial_forms = rows.len();
+    let child_cfg = &admin_config_or_default(child);
+    let pk_field = child.primary_key();
     let pk_field_name = pk_field.map_or("id", |p| p.name);
     // Only a POST that carried this panel's formset replaces its values.
     let posted = submitted.and_then(|form| {
@@ -1035,6 +1037,10 @@ fn form_panel_rows(
     let total_forms = posted.as_ref().map_or(initial_forms + extra, |p| {
         (initial_forms + p.new.len()).min(crate::forms::formset::MAX_FORMS)
     });
+    let fk = |f: &FieldSchema| {
+        let (admin_prefix, choices) = fk_choices?;
+        choices.widget(admin_prefix, child, f, total_forms)
+    };
     // `slot` is the posted index; `None` keeps the stored value.
     let typed = |slot: Option<usize>, f: &FieldSchema, kind: WriteKind| -> Option<String> {
         let form = submitted.filter(|_| f.accepts_input(kind) && !locked.contains(&f.name))?;
@@ -1063,6 +1069,7 @@ fn form_panel_rows(
                     &raw_str,
                     (prefix, idx, WriteKind::Update),
                     locked.contains(&f.name),
+                    fk(f),
                 );
                 serde_json::json!({
                     "label": crate::admin::render::caption(f),
@@ -1130,6 +1137,7 @@ fn form_panel_rows(
                     &raw_str,
                     (prefix, idx, WriteKind::Insert),
                     locked.contains(&f.name),
+                    fk(f),
                 );
                 serde_json::json!({
                     "label": crate::admin::render::caption(f),
@@ -1222,6 +1230,7 @@ fn render_prefixed_input(
     value: &str,
     (prefix, idx, kind): (&str, usize, crate::core::WriteKind),
     locked: bool,
+    fk: Option<FkWidget<'_>>,
 ) -> String {
     // A locked, auto or generated column is shown, never input; a secret only as set or not.
     if locked || !field.accepts_input(kind) {
@@ -1249,7 +1258,8 @@ fn render_prefixed_input(
             .iter()
             .find(|(name, _)| *name == field.name)
             .map(|(_, w)| *w);
-        crate::admin::render::render_input_with_widget(field, value, false, widget)
+        let id = format!("{prefix}-{idx}-{}", field.name);
+        crate::admin::render::render_fk_input(field, value, false, widget, &id, fk)
     };
     let target_name = format!(r#"name="{}""#, field.name);
     let new_name = format!(r#"name="{prefix}-{idx}-{}""#, field.name);
@@ -1358,6 +1368,41 @@ fn inline_locks(
                 out.extend_from_slice(admin_config_or_default(child).readonly_fields);
                 out.extend(superuser_fields(child.table, action));
             }
+        }
+    }
+    out
+}
+
+/// The fields the inline rows of `parent`'s edit form take as input, with
+/// their model: only of children this user may change.
+pub(crate) fn editable_fields(
+    state: &AppState,
+    parent: &'static ModelSchema,
+) -> Vec<(&'static ModelSchema, &'static FieldSchema)> {
+    let mut out = Vec::new();
+    let mut add = |child: &'static ModelSchema,
+                   shown: Vec<&'static FieldSchema>,
+                   readonly: &[&'static str],
+                   pins: &[&str]| {
+        let locked = inline_locks(child, readonly, pins, Some(state));
+        out.extend(
+            shown
+                .into_iter()
+                .filter(|f| f.accepts_input(WriteKind::Insert) && !locked.contains(&f.name))
+                .map(|f| (child, f)),
+        );
+    };
+    let child = |table: &str| lookup_model(state, table).filter(|_| !state.is_read_only(table));
+    for i in for_parent_table(parent.table) {
+        if let Some(c) = child(i.child_table) {
+            let shown = resolve_render_fields(c, i);
+            add(c, shown, i.readonly_fields, &[i.fk_column]);
+        }
+    }
+    for i in generic_for_parent_table(parent.table) {
+        if let Some(c) = child(i.child_table) {
+            let shown = resolve_render_fields_generic(c, i);
+            add(c, shown, i.readonly_fields, &[i.ct_column, i.pk_column]);
         }
     }
     out
@@ -2499,10 +2544,10 @@ pub(crate) async fn render_form_generic_for_parent_in(
     pool: &Pool,
     parent_model: &'static ModelSchema,
     parent_pk: SqlValue,
-    req: Option<(&AppState, &Parts)>,
+    req: Option<(&AppState, &Parts, &FkChoices)>,
     submitted: Option<&HashMap<String, String>>,
 ) -> Result<Vec<InlineFormPanel>, ExecError> {
-    let parts = req.map(|(_, p)| p);
+    let parts = req.map(|(_, p, _)| p);
     let registrations = generic_for_parent_table(parent_model.table);
     if registrations.is_empty() {
         return Ok(Vec::new());
@@ -2581,17 +2626,16 @@ pub(crate) async fn render_form_generic_for_parent_in(
         let pins = [inline.ct_column, inline.pk_column];
         let prefix = formset_prefix(parent_model.table, child_model.table, &pins);
         let initial_forms = rows.len();
-        let child_cfg = admin_config_or_default(child_model);
         let locked = inline_locks(
             child_model,
             inline.readonly_fields,
             &pins,
-            req.map(|(s, _)| s),
+            req.map(|(s, ..)| s),
         );
         let (total_forms, rendered_rows) = form_panel_rows(
-            &child_cfg,
+            child_model,
             &display_fields,
-            pk_field,
+            req.map(|(s, _, fk)| (s.config.admin_prefix.as_str(), fk)),
             (&prefix, &locked),
             &rows,
             extra,
@@ -2743,7 +2787,8 @@ mod tests {
             decimal: None,
         };
         let cfg = crate::core::AdminConfig::DEFAULT;
-        let html = render_prefixed_input(&cfg, &f, "s3cret", ("c", 0, WriteKind::Update), false);
+        let html =
+            render_prefixed_input(&cfg, &f, "s3cret", ("c", 0, WriteKind::Update), false, None);
         assert!(!html.contains("s3cret"), "{html}");
         assert!(html.contains("<em>set</em>"), "{html}");
     }
@@ -2760,8 +2805,8 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
-        let cfg = crate::core::AdminConfig::DEFAULT;
-        let (_, rows) = form_panel_rows(&cfg, &[], None, ("c", &[]), &[], 0, Some(&form));
+        let child = <crate::orm::contenttypes::ContentType as crate::core::Model>::SCHEMA;
+        let (_, rows) = form_panel_rows(child, &[], None, ("c", &[]), &[], 0, Some(&form));
         let error = rows[0]["error"].as_str().expect("an error row");
         assert!(error.contains("1002"), "{error}");
         assert!(!error.contains("was deleted"), "{error}");
